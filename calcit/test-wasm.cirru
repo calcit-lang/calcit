@@ -582,8 +582,8 @@
                   :value $ + x 1
                 opt-point $ Some $ %{} MeasuredPoint
                   :value $ + x 2
-                holder $ %{} MeasuredHolder $ :point
-                  %{} MeasuredPoint $ :value $ + x 3
+                holder $ MeasuredHolder :point $ %{} MeasuredPoint
+                  :value $ + x 3
                 param-score $ coherent:point-param-score $ %{} MeasuredPoint (:value x)
                 list-score $ .score $ &list:nth points 0
                 opt-score $ match opt-point
@@ -2023,7 +2023,7 @@
           :doc "|验证 Struct 的类型化字段谓词：已声明的 Tag 字段存在，未声明字段不存在；返回 1 表示全部断言成立。"
           :code $ quote $ defwasm-export test-struct-contains-field ()
             let
-                point $ %{} Point (:x 1) (:y 2)
+                point $ Point :x 1 :y 2
               if
                 and (point .contains-field? :x) (point .contains-field? :y)
                   not $ point .contains-field? :missing
@@ -2062,7 +2062,7 @@
         'test-struct-eq $ %{} 'CodeEntry (:doc "|struct definition equals source struct")
           :code $ quote $ defwasm-export test-struct-eq ()
             &let
-              point $ %{} Point (:x 1) (:y 2)
+              point $ Point :x 1 :y 2
               if
                 &=
                   .unwrap $ &struct:definition point
@@ -2115,7 +2115,7 @@
         'test-struct-field-tag $ %{} 'CodeEntry (:doc "|struct field-tag resolves by index")
           :code $ quote $ defwasm-export test-struct-field-tag ()
             &let
-              point $ %{} Point (:x 1) (:y 2)
+              point $ Point :x 1 :y 2
               if
                 &= (&struct:field-tag point 0) :x
                 , 1 0
@@ -2124,7 +2124,7 @@
         'test-struct-get-name $ %{} 'CodeEntry (:doc "|struct get-name returns struct tag")
           :code $ quote $ defwasm-export test-struct-get-name ()
             &let
-              point $ %{} Point (:x 1) (:y 2)
+              point $ Point :x 1 :y 2
               if
                 &= (&struct:get-name point) :Point
                 , 1 0
@@ -2188,9 +2188,9 @@
         'test-struct-matches-true $ %{} 'CodeEntry (:doc "|struct:matches? returns true for same type")
           :code $ quote $ defwasm-export test-struct-matches-true ()
             &let
-              a $ %{} Point (:x 1) (:y 2)
+              a $ Point :x 1 :y 2
               &let
-                b $ %{} Point (:x 3) (:y 4)
+                b $ Point :x 3 :y 4
                 if (&struct:matches? a b) 1 0
           :examples $ []
           :schema $ quote $ Fn (-> Number)
@@ -2212,14 +2212,14 @@
         'test-struct-sum $ %{} 'CodeEntry (:doc "|Struct create + field access")
           :code $ quote $ defwasm-export test-struct-sum (x y)
             &let
-              p $ %{} Point (:x x) (:y y)
+              p $ Point :x x :y y
               &+ (:x p) (:y p)
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
         'test-struct-to-map $ %{} 'CodeEntry (:doc "|struct to-map exposes field values by tag")
           :code $ quote $ defwasm-export test-struct-to-map ()
             &let
-              point $ %{} Point (:x 1) (:y 2)
+              point $ Point :x 1 :y 2
               &let
                 m $ &struct:to-map point
                 &+

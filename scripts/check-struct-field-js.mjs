@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFile, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -32,7 +31,10 @@ const mismatch = spawnSync(binary, ["src/cirru/calcit-core.cirru", "eval", inval
 assert.notEqual(mismatch.status, 0, "String field names must fail strict type checking");
 assert.match(mismatch.stderr, /E_METHOD_ARG_TYPE_MISMATCH/);
 
-const output = await mkdtemp(join(tmpdir(), "calcit-struct-field-js-"));
+// Linux `/tmp` makes the CLI warn about a snapshot in a global temporary directory.
+const scratchRoot = resolve("target/tmp");
+await mkdir(scratchRoot, { recursive: true });
+const output = await mkdtemp(join(scratchRoot, "calcit-struct-field-js-"));
 try {
   const writeFixture = "tests/fixtures/def-value-schema.cirru";
   const writeSource = await readFile(writeFixture);

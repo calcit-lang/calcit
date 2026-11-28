@@ -139,7 +139,9 @@
               , 0
             assert= 2 $ if-let (a None) 1 2
             assert= &unit $ if-let (a None) 1
-            assert= &unit $ if-let (a $ Some 10) a
+            assert= &unit $ if-let
+              a $ Some 10
+              , a
             assert= None $ when-let (a None) 1 2
             assert= (Some 2)
               when-let
@@ -274,4 +276,4 @@
           :schema $ quote $ Fn (-> Unit) (:features :io :state)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-macro.main
-          :require $ [] util.core :refer $ [] log-title inside-eval:
+          :require $ util.core :refer $ log-title inside-eval:

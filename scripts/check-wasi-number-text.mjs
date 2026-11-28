@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
 const wasmtime = process.env.WASMTIME_CLI ?? "wasmtime";
-const output = await mkdtemp(join(tmpdir(), "calcit-wasi-number-text-"));
+// Linux `/tmp` makes the CLI warn about a snapshot in a global temporary directory.
+const scratchRoot = resolve("target/tmp");
+await mkdir(scratchRoot, { recursive: true });
+const output = await mkdtemp(join(scratchRoot, "calcit-wasi-number-text-"));
 const snapshot = join(output, "calcit.cirru");
 const artifact = join(output, "component");
 const cases = [

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFile, mkdtemp, rm, symlink } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
-const project = await mkdtemp(join(tmpdir(), "calcit-typed-source-alias-"));
+// Linux `/tmp` makes the CLI warn about a snapshot in a global temporary directory.
+const scratchRoot = resolve("target/tmp");
+await mkdir(scratchRoot, { recursive: true });
+const project = await mkdtemp(join(scratchRoot, "calcit-typed-source-alias-"));
 const snapshot = join(project, "calcit.cirru");
 const options = { encoding: "utf8", timeout: 60000, maxBuffer: 16 * 1024 * 1024 };
 const run = (...args) => execFileSync(binary, [snapshot, ...args], options);

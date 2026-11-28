@@ -408,4 +408,4 @@
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-js.main
           :require (|os :as os) (|assert :as assert)
-            util.core :refer $ [] log-title make-reel-for-tag-access
+            util.core :refer $ log-title make-reel-for-tag-access
