@@ -5384,6 +5384,44 @@ fn process_macro_source(
     None
   };
   let _defimpl_scope = defimpl_context.map(|context| DefimplContextScope::enter(Some(context)));
+  let macro_expansion_before_type = if matches!(phase, MacroSourcePhase::Check) && post_lowering::enabled() {
+    match &info.signature.expansion {
+      MacroExpansionType::Expr(expected) => {
+        let resolved_expected = expected.substitute_type_vars(&expansion.type_bindings);
+        let enclosing_generics = ctx.scope_types.generic_names();
+        let has_unbound_macro_var = resolved_expected
+          .any_component(|annotation| matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if !enclosing_generics.contains(name)));
+        let has_open_or_deferred_expr_input = args.iter().enumerate().any(|(idx, arg)| {
+          let Some(MacroSyntaxType::Expr(param)) = macro_input_contract(&info.signature, idx) else {
+            return false;
+          };
+          if matches!(param.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            return false;
+          }
+          match infer_type_from_expr(arg, ctx.scope_types) {
+            Some(actual) => {
+              matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic)
+                || (matches!(param.as_ref(), CalcitTypeAnnotation::Bool)
+                  && core_condition_macro_defers_bool_input(info.def_ns.as_ref(), info.name.as_ref())
+                  && !matches!(actual.as_ref(), CalcitTypeAnnotation::Bool))
+            }
+            None => true,
+          }
+        });
+        if !matches!(resolved_expected.as_ref(), CalcitTypeAnnotation::Dynamic)
+          && !has_unbound_macro_var
+          && !has_open_or_deferred_expr_input
+        {
+          Some(resolved_expected)
+        } else {
+          None
+        }
+      }
+      _ => None,
+    }
+  } else {
+    None
+  };
   let processed = phase.process(
     &expansion.code,
     PreprocessContext {
@@ -5395,6 +5433,16 @@ fn process_macro_source(
       call_location: ctx.call_location.clone(),
     },
   )?;
+  if let Some(before_type) = macro_expansion_before_type {
+    post_lowering::record_rewrite_with_expected_type(
+      post_lowering::RewriteOrigin::MacroExpansion,
+      || Calcit::List(source.clone()),
+      before_type,
+      &processed,
+      ctx.scope_types,
+      ctx.call_location.clone(),
+    );
+  }
   validate_macro_expansion_result(
     info.name.as_ref(),
     info.signature.as_ref(),
@@ -5635,7 +5683,22 @@ fn preprocess_list_call(
               Calcit::Number(idx as f64),
               Calcit::Tag(field_tag.to_owned()),
             ];
-            return Ok(Calcit::from(CalcitList::from(items.as_slice())));
+            let nth_call = Calcit::from(CalcitList::from(items.as_slice()));
+            if post_lowering::enabled() {
+              let Calcit::List(nth_items) = &nth_call else {
+                unreachable!("nth_call is a list");
+              };
+              let before_head = nth_items[1].clone();
+              let before_tag = first_arg.to_owned();
+              post_lowering::record_rewrite(
+                post_lowering::RewriteOrigin::TagFieldAccess,
+                move || Calcit::from(CalcitList::from(&[before_head, before_tag])),
+                &nth_call,
+                scope_types,
+                call_location.or_else(|| first_arg.get_location()),
+              );
+            }
+            return Ok(nth_call);
           }
 
           if type_info.as_ref().resolve_to_struct().is_some() {
@@ -5981,6 +6044,20 @@ fn preprocess_list_call(
               Calcit::Tag(tag.to_owned()),
             ];
             let nth_call = Calcit::from(CalcitList::from(items.as_slice()));
+            if post_lowering::enabled() {
+              let Calcit::List(nth_items) = &nth_call else {
+                unreachable!("nth_call is a list");
+              };
+              let before_head = head_form.clone();
+              let before_arg = nth_items[1].clone();
+              post_lowering::record_rewrite(
+                post_lowering::RewriteOrigin::TagFieldAccess,
+                move || Calcit::from(CalcitList::from(&[before_head, before_arg])),
+                &nth_call,
+                scope_types,
+                call_location.or_else(|| head.get_location()),
+              );
+            }
             return Ok(nth_call);
           }
           if let Some(type_info) = resolve_type_value(&processed_arg, scope_types) {

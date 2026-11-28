@@ -1,4 +1,4 @@
-//! Post-lowering invariant validation (#1553).
+//! Post-lowering invariant validation (#1553, #1938, #1939).
 //!
 //! Preprocess resolves, infers, checks and rewrites in one walk. This module
 //! re-examines the *final* tree of every definition after all rewrites, so a
@@ -11,11 +11,14 @@
 //! rewrite origin chain. It never changes the tree and adds no user-facing
 //! diagnostic code.
 //!
-//! Invariants enforced today:
-//! - (b) a lowering that is recorded at a rewrite point (method inlining,
-//!   typed optional access, trait-bound method lowering, struct field-index
-//!   lowering) must produce a node
-//!   whose inferred type still proves the pre-rewrite type;
+//! Invariants enforced:
+//! - (a) every checked node in the final tree has a static type (including user
+//!   `Dynamic`) or an explicit justified `Unknown` classification, never missing
+//!   inference silently filled in as `Dynamic` (#1938);
+//! - (b) a lowering recorded at a rewrite point (`method-inline`,
+//!   `typed-access`, `trait-call`, `struct-field-index`, `tag-field-access`,
+//!   `macro-expansion`) must produce a node whose inferred type still proves
+//!   the pre-rewrite type (#1553, #1939);
 //! - (c) every `Proc` call, every call to a compiled user function and every
 //!   `recur` in the final tree passes the same argument checks as the source
 //!   form; a check that fires on the final tree
@@ -26,9 +29,6 @@
 //!   call), whose warning text differs from the lowered call's; a warning
 //!   preprocess reported at the same call location therefore counts as the
 //!   check having run.
-//!
-//! Invariant (a), "every checked node has a type or an explicit Unknown", is
-//! documented but not enforced yet: it needs per-node type slots.
 use super::*;
 use crate::calcit::CalcitErrProvenance;
 
@@ -44,6 +44,10 @@ pub(super) enum RewriteOrigin {
   /// `&struct:get` / `&struct:assoc` / `&struct:with` on a known struct
   /// lowered to the field-index procedures.
   StructFieldIndex,
+  /// `(value :field)` or `(:field value)` on a known struct lowered to `&struct:nth`.
+  TagFieldAccess,
+  /// A macro with a concrete `Expr<T>` expansion contract expanded into its lowered form.
+  MacroExpansion,
 }
 
 impl RewriteOrigin {
@@ -53,6 +57,28 @@ impl RewriteOrigin {
       Self::TypedAccess => "typed-access",
       Self::TraitCall => "trait-call",
       Self::StructFieldIndex => "struct-field-index",
+      Self::TagFieldAccess => "tag-field-access",
+      Self::MacroExpansion => "macro-expansion",
+    }
+  }
+}
+
+/// Explicit three-way classification of a checked node's type evidence (#1938).
+/// Distinguishes inferred types (including user-declared `Dynamic`), justified
+/// open/untyped `Unknown` boundaries, and broken missing inference (`Uninferred`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NodeTypeEvidence {
+  Typed(Arc<CalcitTypeAnnotation>),
+  ExplicitUnknown(&'static str),
+  Uninferred(&'static str),
+}
+
+impl NodeTypeEvidence {
+  fn label(&self) -> String {
+    match self {
+      Self::Typed(ty) => ty.to_brief_string(),
+      Self::ExplicitUnknown(reason) => format!("Unknown({reason})"),
+      Self::Uninferred(reason) => format!("<uninferred: {reason}>"),
     }
   }
 }
@@ -64,7 +90,7 @@ pub(super) struct RewriteEvidence {
   before_form: Calcit,
   before_type: Arc<CalcitTypeAnnotation>,
   after_form: Calcit,
-  after_type: Arc<CalcitTypeAnnotation>,
+  after_evidence: NodeTypeEvidence,
   location: Option<NodeLocation>,
 }
 
@@ -140,7 +166,7 @@ impl Drop for Scope {
   }
 }
 
-/// Record the pre-rewrite type of `before` and the type of the lowered `after`.
+/// Record the pre-rewrite type inferred from `before` and the evidence of `after`.
 /// `before` is only built when the pass is enabled.
 pub(super) fn record_rewrite(
   origin: RewriteOrigin,
@@ -156,13 +182,31 @@ pub(super) fn record_rewrite(
   let Some(before_type) = infer_type_from_expr(&before, scope_types) else {
     return;
   };
-  let after_type = infer_type_from_expr(after, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
+  record_rewrite_with_expected_type(origin, || before, before_type, after, scope_types, source_location);
+}
+
+/// Record a rewrite whose pre-rewrite type comes from an explicit source contract
+/// (such as a `Macro`'s `Expr<T>` expansion signature) rather than re-inferring the
+/// unexpanded syntax form.
+pub(super) fn record_rewrite_with_expected_type(
+  origin: RewriteOrigin,
+  before: impl FnOnce() -> Calcit,
+  before_type: Arc<CalcitTypeAnnotation>,
+  after: &Calcit,
+  scope_types: &ScopeTypes,
+  source_location: Option<NodeLocation>,
+) {
+  if !enabled() {
+    return;
+  }
+  let before = before();
+  let after_evidence = classify_node_evidence(after, scope_types, None);
   let evidence = RewriteEvidence {
     origin,
     before_form: before.clone(),
     before_type,
     after_form: after.clone(),
-    after_type,
+    after_evidence,
     location: source_location.or_else(|| find_calcit_location_matching(&before, |_| true)),
   };
   FRAMES.with(|frames| {
@@ -170,6 +214,128 @@ pub(super) fn record_rewrite(
       frame.push(evidence);
     }
   });
+}
+
+fn classify_list_call_evidence(
+  expr: &Calcit,
+  items: &CalcitList,
+  scope: &ScopeTypes,
+  call_stack: Option<&CallStackList>,
+) -> NodeTypeEvidence {
+  if let Some(inferred) = infer_type_from_expr(expr, scope) {
+    return NodeTypeEvidence::Typed(inferred);
+  }
+  match items.first() {
+    Some(Calcit::Proc(CalcitProc::Recur)) => NodeTypeEvidence::ExplicitUnknown("tail-recur control transfer"),
+    Some(Calcit::Proc(CalcitProc::NativeStructNth)) => {
+      let known_struct = items
+        .get(1)
+        .and_then(|receiver| resolve_type_value(receiver, scope))
+        .and_then(|ty| ty.resolve_to_struct());
+      if let Some(struct_def) = known_struct
+        && matches!(items.get(2), Some(Calcit::Number(n)) if (*n as usize) < struct_def.fields.len())
+      {
+        NodeTypeEvidence::Uninferred("known struct field index failed to infer")
+      } else {
+        NodeTypeEvidence::ExplicitUnknown("dynamic or invalid struct-nth access")
+      }
+    }
+    Some(Calcit::Proc(CalcitProc::NativeStructGet)) => NodeTypeEvidence::ExplicitUnknown("dynamic or missing struct-get field"),
+    Some(Calcit::Proc(proc)) => {
+      if proc.get_type_signature().is_none() {
+        NodeTypeEvidence::ExplicitUnknown("intrinsic proc without static signature")
+      } else {
+        NodeTypeEvidence::Uninferred("typed proc inference returned none")
+      }
+    }
+    Some(head @ (Calcit::Import(_) | Calcit::Fn { .. })) => {
+      let info = match (head, call_stack) {
+        (Calcit::Fn { info, .. }, _) => Some(info.clone()),
+        (Calcit::Import(_), Some(stack)) => resolved_user_fn(head, stack),
+        _ => None,
+      };
+      if let Some(info) = info
+        && info.generics.is_empty()
+        && !info.return_type.contains_type_var()
+        && !matches!(info.return_type.as_ref(), CalcitTypeAnnotation::Dynamic)
+      {
+        NodeTypeEvidence::Uninferred("compiled non-generic callee inference returned none")
+      } else {
+        NodeTypeEvidence::ExplicitUnknown("generic, uncompiled, or open callee")
+      }
+    }
+    Some(Calcit::Local(_) | Calcit::Registered(_) | Calcit::Symbol { .. } | Calcit::List(_)) => {
+      NodeTypeEvidence::ExplicitUnknown("dynamic, generic, or unresolved callable expression")
+    }
+    Some(Calcit::Method(_, calcit::MethodKind::Invoke(_) | calcit::MethodKind::ExternalInvoke(_))) => {
+      NodeTypeEvidence::ExplicitUnknown("dynamic or unresolved method receiver")
+    }
+    Some(Calcit::Method(..)) => NodeTypeEvidence::ExplicitUnknown("untyped method/property access"),
+    Some(Calcit::Syntax(
+      CalcitSyntax::If | CalcitSyntax::Match | CalcitSyntax::Try | CalcitSyntax::CoreLet | CalcitSyntax::Reset,
+      _,
+    )) => NodeTypeEvidence::ExplicitUnknown("unjoined, diverging, or open control-flow branches"),
+    Some(Calcit::Syntax(CalcitSyntax::CallSpread, _)) => {
+      NodeTypeEvidence::ExplicitUnknown("spread call over dynamic or unproven arguments")
+    }
+    Some(Calcit::Syntax(CalcitSyntax::DynBox, _)) => {
+      if matches!(items.get(2), Some(Calcit::Trait(_))) {
+        NodeTypeEvidence::Uninferred("dyn box over known trait returned none")
+      } else {
+        NodeTypeEvidence::ExplicitUnknown("dynamic trait box target")
+      }
+    }
+    Some(Calcit::Syntax(
+      CalcitSyntax::AssertType
+      | CalcitSyntax::UnsafeCoerce
+      | CalcitSyntax::JsCast
+      | CalcitSyntax::ParseCirruEdnAs
+      | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::DecodeMapAs
+      | CalcitSyntax::TryDecodeMapAs
+      | CalcitSyntax::AnyBox
+      | CalcitSyntax::AnyDowncast,
+      _,
+    )) => NodeTypeEvidence::Uninferred("type annotation form inference returned none"),
+    _ => NodeTypeEvidence::ExplicitUnknown("unannotated non-call expression list"),
+  }
+}
+
+/// Classify any expression node into `Typed`, `ExplicitUnknown`, or `Uninferred` (#1938).
+fn classify_node_evidence(expr: &Calcit, scope: &ScopeTypes, call_stack: Option<&CallStackList>) -> NodeTypeEvidence {
+  if let Some(inferred) = infer_type_from_expr(expr, scope) {
+    return NodeTypeEvidence::Typed(inferred);
+  }
+  match expr {
+    Calcit::List(items) if !items.is_empty() => classify_list_call_evidence(expr, items, scope, call_stack),
+    _ => NodeTypeEvidence::ExplicitUnknown("non-call expression without static value type"),
+  }
+}
+
+fn should_enforce_invariant_a(items: &CalcitList) -> bool {
+  matches!(
+    items.first(),
+    Some(
+      Calcit::Proc(_)
+        | Calcit::Import(_)
+        | Calcit::Fn { .. }
+        | Calcit::Method(..)
+        | Calcit::Syntax(
+          CalcitSyntax::If
+            | CalcitSyntax::Match
+            | CalcitSyntax::Try
+            | CalcitSyntax::CoreLet
+            | CalcitSyntax::Reset
+            | CalcitSyntax::AssertType
+            | CalcitSyntax::ParseCirruEdnAs
+            | CalcitSyntax::TryParseCirruEdnAs
+            | CalcitSyntax::AnyBox
+            | CalcitSyntax::AnyDowncast
+            | CalcitSyntax::DynBox,
+          _
+        )
+    )
+  ) && !matches!(items.first(), Some(Calcit::Proc(CalcitProc::Recur)))
 }
 
 struct Violation {
@@ -211,7 +377,7 @@ fn rewrite_chain(item: &RewriteEvidence) -> [CalcitErrProvenance; 2] {
       "lowering",
       format!("{} => {}", item.origin.label(), item.after_form),
       item.location.as_ref(),
-      item.after_type.to_brief_string(),
+      item.after_evidence.label(),
     ),
   ]
 }
@@ -224,41 +390,128 @@ fn call_chain(operation: String, location: Option<&NodeLocation>, rewrites: &[&R
   chain
 }
 
-/// Visit every list node of a lowered tree, skipping quoted data.
-fn visit_lists(expr: &Calcit, scope: &ScopeTypes, namespace: &str, visit: &mut impl FnMut(&Calcit, &CalcitList, &ScopeTypes)) {
+/// Visit executable list nodes of a lowered tree while maintaining lexical
+/// parameter and binding types (#1938). Skips non-executable syntax slots
+/// (parameter lists, `hint-fn`, `quote`, `let` binding pairs, match patterns,
+/// and type arguments in annotation syntax forms).
+fn visit_checked_nodes(expr: &Calcit, scope: &ScopeTypes, namespace: &str, visit: &mut impl FnMut(&Calcit, &CalcitList, &ScopeTypes)) {
   let Calcit::List(items) = expr else {
     return;
   };
-  if let Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _)) = items.first() {
-    return;
-  }
-  let function_scope = if matches!(
-    items.first(),
-    Some(Calcit::Syntax(
-      CalcitSyntax::Defn | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport,
-      _
-    ))
-  ) {
-    let mut nested = scope.clone();
-    let generics = scope.generic_names();
-    for form in items.iter().skip(3) {
-      if let Some(annotation) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form_in_scope(form, &generics)
-        && let CalcitTypeAnnotation::Fn(signature) = annotation.as_ref()
-      {
-        nested.bind_function_generics(signature, namespace);
-        if let Some(aliases) = CalcitTypeAnnotation::checked_hint_binder_aliases(form, &generics) {
-          nested.bind_generic_aliases(&aliases);
+  match items.first() {
+    Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote | CalcitSyntax::HintFn, _)) => return,
+    Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport, _)) => {
+      let mut nested = scope.clone();
+      let generics = scope.generic_names();
+      for form in items.iter().skip(3) {
+        if let Some(annotation) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form_in_scope(form, &generics)
+          && let CalcitTypeAnnotation::Fn(signature) = annotation.as_ref()
+        {
+          nested.bind_function_generics(signature, namespace);
+          if let Some(aliases) = CalcitTypeAnnotation::checked_hint_binder_aliases(form, &generics) {
+            nested.bind_generic_aliases(&aliases);
+          }
         }
       }
+      if let Some(Calcit::List(params)) = items.get(2) {
+        for param in params.iter() {
+          if let Calcit::Local(local) = param {
+            nested.bind_parameter(local.sym.clone(), local.type_info.clone());
+          }
+        }
+      }
+      visit(expr, items, &nested);
+      for body in items.iter().skip(3) {
+        visit_checked_nodes(body, &nested, namespace, visit);
+      }
+      return;
     }
-    Some(nested)
-  } else {
-    None
-  };
-  let scope = function_scope.as_ref().unwrap_or(scope);
+    Some(Calcit::Syntax(CalcitSyntax::Defmacro, _)) => return,
+    Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
+      visit(expr, items, scope);
+      if let Some(Calcit::List(pair)) = items.get(1)
+        && let Some(rhs) = pair.get(1)
+      {
+        visit_checked_nodes(rhs, scope, namespace, visit);
+      }
+      let let_scope = if let Some(Calcit::List(pair)) = items.get(1)
+        && let Some(Calcit::Local(local)) = pair.first()
+        && !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic)
+      {
+        let mut next = scope.clone();
+        next.insert(local.sym.clone(), local.type_info.clone());
+        next
+      } else {
+        super::type_inference::core_let_scope(items, scope)
+      };
+      for body in items.iter().skip(2) {
+        visit_checked_nodes(body, &let_scope, namespace, visit);
+      }
+      return;
+    }
+    Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+      visit(expr, items, scope);
+      if let Some(cond) = items.get(1) {
+        visit_checked_nodes(cond, scope, namespace, visit);
+        let narrowing = super::condition_evidence::infer(cond, scope);
+        let cond_is_bool_literal = matches!(cond, Calcit::Bool(_));
+        let prune_dead = !cond_is_bool_literal && narrowing.preserves_locals;
+        let prune_true = prune_dead && !narrowing.true_reachable && narrowing.false_reachable;
+        let prune_false = prune_dead && narrowing.true_reachable && !narrowing.false_reachable;
+        if !prune_true && let Some(then_branch) = items.get(2) {
+          let mut true_scope = scope.clone();
+          for (sym, inferred) in &narrowing.when_true {
+            true_scope.refine(sym.clone(), inferred.clone());
+          }
+          visit_checked_nodes(then_branch, &true_scope, namespace, visit);
+        }
+        if !prune_false && let Some(else_branch) = items.get(3) {
+          let mut false_scope = scope.clone();
+          for (sym, inferred) in &narrowing.when_false {
+            false_scope.refine(sym.clone(), inferred.clone());
+          }
+          visit_checked_nodes(else_branch, &false_scope, namespace, visit);
+        }
+      }
+      return;
+    }
+    Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+      visit(expr, items, scope);
+      if let Some(scrutinee) = items.get(1) {
+        visit_checked_nodes(scrutinee, scope, namespace, visit);
+      }
+      if let Some(branches) = super::type_inference::preprocessed_match_branches(items) {
+        for (pattern, body) in branches {
+          let mut branch_scope = scope.clone();
+          super::type_inference::bind_pattern_scope(pattern, &mut branch_scope);
+          visit_checked_nodes(body, &branch_scope, namespace, visit);
+        }
+      }
+      return;
+    }
+    Some(Calcit::Syntax(
+      CalcitSyntax::AssertType
+      | CalcitSyntax::UnsafeCoerce
+      | CalcitSyntax::JsCast
+      | CalcitSyntax::ParseCirruEdnAs
+      | CalcitSyntax::TryParseCirruEdnAs
+      | CalcitSyntax::DecodeMapAs
+      | CalcitSyntax::TryDecodeMapAs
+      | CalcitSyntax::AnyDowncast
+      | CalcitSyntax::DynBox,
+      _,
+    )) => {
+      visit(expr, items, scope);
+      if let Some(target) = items.get(1) {
+        visit_checked_nodes(target, scope, namespace, visit);
+      }
+      return;
+    }
+    _ => {}
+  }
   visit(expr, items, scope);
   for item in items.iter() {
-    visit_lists(item, scope, namespace, visit);
+    visit_checked_nodes(item, scope, namespace, visit);
   }
 }
 
@@ -302,9 +555,21 @@ pub(super) fn validate_definition(
   let mut violations: Vec<Violation> = vec![];
   let mut live: Vec<&RewriteEvidence> = vec![];
 
-  visit_lists(resolved, &ScopeTypes::new(), ns, &mut |node, items, scope| {
+  visit_checked_nodes(resolved, &ScopeTypes::new(), ns, &mut |node, items, scope| {
     let produced_by = evidence.iter().filter(|item| item.after_form == *node).collect::<Vec<_>>();
     live.extend(produced_by.iter().copied());
+    if should_enforce_invariant_a(items)
+      && let NodeTypeEvidence::Uninferred(reason) = classify_list_call_evidence(node, items, scope, Some(call_stack))
+    {
+      let location = find_calcit_location_matching(node, |location| location.def.as_ref() != GENERATED_DEF);
+      let op = items.first().map_or_else(String::new, ToString::to_string);
+      violations.push(Violation {
+        invariant: "(a) every checked node has a type or explicit Unknown",
+        detail: format!("node `{node}` lost static type evidence without explicit Unknown: {reason}"),
+        location: location.clone(),
+        chain: call_chain(op, location.as_ref(), &produced_by),
+      });
+    }
     // A lowered call can retain only an operand coordinate, not its source
     // call coordinate. Every matching rewrite must have its own reported
     // check, and any retained operand must belong to a matching source call.
@@ -385,24 +650,48 @@ pub(super) fn validate_definition(
     if matches!(item.before_type.as_ref(), CalcitTypeAnnotation::Dynamic) {
       continue;
     }
-    if item
-      .after_type
-      .prove_with_bindings(&item.before_type, &mut HashMap::new())
-      .is_proven()
-    {
-      continue;
+    match &item.after_evidence {
+      NodeTypeEvidence::Uninferred(reason) => {
+        violations.push(Violation {
+          invariant: "(a) every checked node has a type or explicit Unknown",
+          detail: format!(
+            "`{}` lowering left type evidence `{}` without static type or explicit Unknown: {reason}",
+            item.origin.label(),
+            item.before_type.to_brief_string(),
+          ),
+          location: item.location.clone(),
+          chain: rewrite_chain(item).to_vec(),
+        });
+      }
+      NodeTypeEvidence::ExplicitUnknown(reason) => {
+        violations.push(Violation {
+          invariant: "(b) rewriting never lowers type precision",
+          detail: format!(
+            "`{}` lowering turned type `{}` into `Unknown({reason})`",
+            item.origin.label(),
+            item.before_type.to_brief_string(),
+          ),
+          location: item.location.clone(),
+          chain: rewrite_chain(item).to_vec(),
+        });
+      }
+      NodeTypeEvidence::Typed(after_type) => {
+        if after_type.prove_with_bindings(&item.before_type, &mut HashMap::new()).is_proven() {
+          continue;
+        }
+        violations.push(Violation {
+          invariant: "(b) rewriting never lowers type precision",
+          detail: format!(
+            "`{}` lowering turned type `{}` into `{}`",
+            item.origin.label(),
+            item.before_type.to_brief_string(),
+            after_type.to_brief_string()
+          ),
+          location: item.location.clone(),
+          chain: rewrite_chain(item).to_vec(),
+        });
+      }
     }
-    violations.push(Violation {
-      invariant: "(b) rewriting never lowers type precision",
-      detail: format!(
-        "`{}` lowering turned type `{}` into `{}`",
-        item.origin.label(),
-        item.before_type.to_brief_string(),
-        item.after_type.to_brief_string()
-      ),
-      location: item.location.clone(),
-      chain: rewrite_chain(item).to_vec(),
-    });
   }
 
   if violations.is_empty() {
@@ -535,7 +824,7 @@ mod tests {
       before_form: Calcit::Number(value),
       before_type: number(),
       after_form: Calcit::Number(value),
-      after_type: number(),
+      after_evidence: NodeTypeEvidence::Typed(number()),
       location: None,
     };
     assert!(FRAMES.with(|frames| frames.borrow().is_empty()));
@@ -693,7 +982,7 @@ mod tests {
       before_form: Calcit::from(vec![Calcit::new_str(".assoc"), Calcit::new_str("m")]),
       before_type: map.clone(),
       after_form: call.clone(),
-      after_type: map,
+      after_evidence: NodeTypeEvidence::Typed(map),
       location: None,
     };
     let error = validate(&call, &[], &[evidence]).expect_err("the lowered call must be checked");
@@ -732,7 +1021,7 @@ mod tests {
       before_form: Calcit::Nil,
       before_type: map.clone(),
       after_form: call.clone(),
-      after_type: map,
+      after_evidence: NodeTypeEvidence::Typed(map),
       location: None,
     };
     let source_warning = LocatedWarning::new("[Warn] Method `.assoc` arg 3 expects type `number`".to_owned(), at);
@@ -751,7 +1040,7 @@ mod tests {
       before_form: Calcit::Nil,
       before_type: number(),
       after_form: call.clone(),
-      after_type: number(),
+      after_evidence: NodeTypeEvidence::Typed(number()),
       location: Some(at.clone()),
     };
     let warning = LocatedWarning::new("[Warn] source method argument mismatch".to_owned(), at);
@@ -784,7 +1073,7 @@ mod tests {
       before_form: Calcit::Nil,
       before_type: number(),
       after_form: call.clone(),
-      after_type: number(),
+      after_evidence: NodeTypeEvidence::Typed(number()),
       location: Some(at.clone()),
     };
     let warning = LocatedWarning::new("[Warn] source method argument mismatch".to_owned(), at);
@@ -813,10 +1102,10 @@ mod tests {
       before_form: Calcit::from(vec![Calcit::new_str("get"), Calcit::new_str("m")]),
       before_type: Arc::new(CalcitTypeAnnotation::Nullable(number(), crate::calcit::NullableOrigin::Inferred)),
       after_form: node.clone(),
-      after_type: Arc::new(CalcitTypeAnnotation::Nullable(
+      after_evidence: NodeTypeEvidence::Typed(Arc::new(CalcitTypeAnnotation::Nullable(
         calcit::DYNAMIC_TYPE.clone(),
         crate::calcit::NullableOrigin::Inferred,
-      )),
+      ))),
       location: None,
     };
     let error = validate(&node, &[], std::slice::from_ref(&evidence)).expect_err("precision loss must be reported");
@@ -838,7 +1127,7 @@ mod tests {
       before_form: Calcit::Nil,
       before_type: number(),
       after_form: node.clone(),
-      after_type: calcit::DYNAMIC_TYPE.clone(),
+      after_evidence: NodeTypeEvidence::Typed(calcit::DYNAMIC_TYPE.clone()),
       location: None,
     };
     let error = validate(&node, &[], &[evidence]).expect_err("precision loss must be reported");
@@ -853,9 +1142,98 @@ mod tests {
       before_form: Calcit::Nil,
       before_type: number(),
       after_form: node.clone(),
-      after_type: number(),
+      after_evidence: NodeTypeEvidence::Typed(number()),
       location: None,
     };
     validate(&node, &[], &[evidence]).expect("equal precision is valid");
+  }
+
+  /// #1939: `tag-field-access` and `macro-expansion` rewrites report precision drops
+  /// with their source coordinate and rewrite label.
+  #[test]
+  fn tag_field_access_and_macro_expansion_report_precision_loss_with_origin() {
+    let at = NodeLocation::new(Arc::from("tests.post-lowering"), Arc::from("main"), Arc::new(vec![4, 1]));
+    let node = Calcit::from(vec![Calcit::Proc(CalcitProc::NativeStructNth), Calcit::Number(0.0)]);
+    for (origin, label) in [
+      (RewriteOrigin::TagFieldAccess, "tag-field-access"),
+      (RewriteOrigin::MacroExpansion, "macro-expansion"),
+    ] {
+      let evidence = RewriteEvidence {
+        origin,
+        before_form: Calcit::from(vec![Calcit::Tag(cirru_edn::EdnTag::from("x")), Calcit::new_str("p")]),
+        before_type: number(),
+        after_form: node.clone(),
+        after_evidence: NodeTypeEvidence::Typed(calcit::DYNAMIC_TYPE.clone()),
+        location: Some(at.clone()),
+      };
+      let error = validate(&node, &[], &[evidence]).expect_err("precision loss must fail validation");
+      assert!(error.msg.contains(label), "expected `{label}` in {}", error.msg);
+      assert!(error.msg.contains("code@4.1"), "expected source coordinate in {}", error.msg);
+    }
+  }
+
+  /// #1938: invariant (a) distinguishes inferred `Dynamic`, justified `ExplicitUnknown`,
+  /// and broken missing inference (`Uninferred`).
+  #[test]
+  fn invariant_a_rejects_uninferred_nodes_without_turning_them_into_dynamic() {
+    let mut point_raw = crate::calcit::CalcitStructDef::from_fields(cirru_edn::EdnTag::new("Point"), vec![cirru_edn::EdnTag::new("x")]);
+    point_raw.field_types = Arc::new(vec![number()]);
+    let point = Arc::new(point_raw);
+    let mut scope = ScopeTypes::new();
+    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::StructValue(point)));
+    let valid_nth = Calcit::from(vec![
+      Calcit::Proc(CalcitProc::NativeStructNth),
+      local("p", scope.get("p").unwrap().clone()),
+      Calcit::Number(0.0),
+    ]);
+    assert!(matches!(
+      classify_node_evidence(&valid_nth, &scope, None),
+      NodeTypeEvidence::Typed(ref ann) if matches!(ann.as_ref(), CalcitTypeAnnotation::Number)
+    ));
+
+    let malformed_assert = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::AssertType, Arc::from("calcit.core")),
+      Calcit::Number(1.0),
+    ]);
+    let uninferred = classify_node_evidence(&malformed_assert, &scope, None);
+    assert!(
+      matches!(uninferred, NodeTypeEvidence::Uninferred(_)),
+      "expected Uninferred, got {uninferred:?}"
+    );
+    let error = validate(&malformed_assert, &[], &[]).expect_err("uninferred node must violate invariant (a)");
+    assert!(
+      error.msg.contains("(a) every checked node has a type or explicit Unknown"),
+      "{}",
+      error.msg
+    );
+
+    let dynamic_local = local("dyn-val", calcit::DYNAMIC_TYPE.clone());
+    assert!(matches!(
+      classify_node_evidence(&dynamic_local, &scope, None),
+      NodeTypeEvidence::Typed(ref ann) if matches!(ann.as_ref(), CalcitTypeAnnotation::Dynamic)
+    ));
+
+    let dynamic_nth = Calcit::from(vec![
+      Calcit::Proc(CalcitProc::NativeStructNth),
+      local("dyn-val", calcit::DYNAMIC_TYPE.clone()),
+      Calcit::Number(0.0),
+    ]);
+    assert!(matches!(
+      classify_node_evidence(&dynamic_nth, &scope, None),
+      NodeTypeEvidence::Typed(ref ann) if matches!(ann.as_ref(), CalcitTypeAnnotation::Dynamic)
+    ));
+    validate(&dynamic_nth, &[], &[]).expect("Typed(Dynamic) satisfies invariant (a)");
+
+    let unjoined_if = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::If, Arc::from("calcit.core")),
+      Calcit::Bool(true),
+      Calcit::Number(1.0),
+      Calcit::new_str("mismatch"),
+    ]);
+    assert!(matches!(
+      classify_node_evidence(&unjoined_if, &scope, None),
+      NodeTypeEvidence::ExplicitUnknown(_)
+    ));
+    validate(&unjoined_if, &[], &[]).expect("explicit Unknown satisfies invariant (a)");
   }
 }
