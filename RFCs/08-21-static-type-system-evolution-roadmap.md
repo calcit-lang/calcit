@@ -1,6 +1,8 @@
 # RFC：Calcit 静态类型系统长期演进路线
 
-状态：Draft
+状态：Historical
+
+> 本文方向已并入 [当前分层契约](09-12-layered-semantics-and-agent-fixes-rfc.md) 与 #2456；示例使用旧的 `::` 类型写法，当前写法见 [类型指南](../docs/type-guidance.md)。
 
 > 0.19 更新：本文关于 `analyze quality`、coverage 数量和 baseline ratchet 的阶段性门禁设想
 > 已由 [默认严格诊断与类库验收](../docs/run/library-quality.md) 取代，不再作为新项目 CI 方案。
@@ -316,10 +318,10 @@ ratchet，避免每次类型增强引发全生态同步重写。
 
 ## 与既有 RFC 的关系
 
-- `02-18-language-theory-evolution-plan.md` 继续描述 law、语义分层和类型驱动诊断愿景；本 RFC
-  补充静态类型 sound boundary、推断、控制流和生态采用路线。
+- 早期语言理论路线图（law 与类型驱动诊断愿景）已删除，可从 Git 历史检索；语义分层以
+  `09-12-layered-semantics-and-agent-fixes-rfc.md` 为准。
 - `07-26-static-semantic-analysis-rfc.md` 是 evidence/diagnostic 基础。
 - `08-05-systematic-nil-reduction-rfc.md` 是 Option/Result/Unit/Never 路线的具体迁移。
 - `08-18-calcit-typed-js-ffi-boundary-rfc.md` 和
   `08-21-js-ffi-runtime-contract-validation-rfc.md` 负责宿主边界。
-- `08-21-type-quality-ci-adoption-rfc.md` 记录早期 baseline ratchet 方案，现已被默认严格诊断和类库验收流程取代。
+- 早期 baseline ratchet 方案（`analyze quality`）已在 0.41.0 删除（#2655），由默认严格诊断和类库验收流程取代。

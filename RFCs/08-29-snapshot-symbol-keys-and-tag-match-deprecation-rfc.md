@@ -2,6 +2,10 @@
 
 Status: Implemented / 已实现
 
+> 后续变化：`tag-match` 已在 0.14.16 删除，`analyze quality` 已在 0.41.0 删除（#2655）。下文的废弃步骤是当时的过渡记录。
+>
+> Later changes: `tag-match` was removed in 0.14.16 and `analyze quality` was removed in 0.41.0 (#2655); the deprecation steps below record the transition.
+
 ## 中文
 
 ### 背景

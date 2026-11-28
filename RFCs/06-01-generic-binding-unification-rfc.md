@@ -2,7 +2,7 @@
 
 日期：2026-06-01
 
-状态：Draft
+状态：Partial
 
 ## 背景
 
@@ -20,7 +20,7 @@
 - `CalcitStruct.generics` 已参与 `Struct <-> Struct` 与 `Struct <-> TypeRef` 的单边 applied 绑定
 - `CalcitEnum` 现在也已经保存 `generics` 元数据
 - `&enum::new` 已支持泛型参数列表，enum payload 里的类型变量可以稳定保留下来
-- `defstruct Box ([] 'T) (:value 'T)` 这一类表层 struct 泛型声明已经能直接运行
+- `defstruct Box (:generics T) (:value T)` 这一类表层 struct 泛型声明已经能直接运行
 
 这意味着 RFC 的关注点可以收窄成两部分：
 
@@ -128,33 +128,26 @@ enum 侧现在也具备做同等级修复的前提，不再属于“缺底层表
 
 ```cirru
 defn id2 (x)
-	hint-fn $ {}
-		:generics $ [] 'T
-		:args $ [] 'T
-		:return 'T
-	x
+	hint-fn $ Fn T (-> T) (:generics T)
+	, x
 
 defn show-id (x)
-	hint-fn $ {}
-		:generics $ [] 'T
-		:where $ {} ('T Show)
-		:args $ [] 'T
-		:return :string
+	hint-fn $ Fn T (-> String) (:generics T) (:where $ T Show)
 	.show x
 ```
 
 这一层已经很像 Rust：
 
-- `'T` 是泛型变量
-- `:where` 约束表示 `'T` 必须满足某个 trait
-- 调用点先绑定 `'T`，再拿绑定结果检查 `:where`
+- `T` 是泛型变量
+- `:where` 约束表示 `T` 必须满足某个 trait
+- 调用点先绑定 `T`，再拿绑定结果检查 `:where`
 
 而命名类型这边，用户实际写的是：
 
 ```cirru
 defstruct Pair
-	:left :number
-	:right :string
+	:left Number
+	:right String
 
 defstruct Holder
 	:box Pair
@@ -174,50 +167,44 @@ defenum Wrapped
 
 ```cirru
 defn echo-box (x)
-	hint-fn $ {}
-		:generics $ [] 'T
-		:args $ [] (:: Box 'T)
-		:return 'T
-	get x :value
+	hint-fn $ Fn (Box T) (-> T) (:generics T)
+	:value x
 
-defstruct Box $ :value 'T
+defstruct Box (:generics T) (:value T)
 
 defn demo-ok ()
 	let
-			b $ %{} Box (:value 1)
+			b $ Box :value 1
 			n $ echo-box b
-		assert-type n :number
+		assert-type n Number
 ```
 
 你希望编译器在调用 `echo-box b` 时做的事情其实很简单：
 
 1. 从参数 `b` 看出它是 `Box<number>`
-2. 把 schema 里的 `'T` 绑定成 `:number`
-3. 再把返回类型 `'T` 专门化成 `:number`
+2. 把 schema 里的 `T` 绑定成 `Number`
+3. 再把返回类型 `T` 专门化成 `Number`
 
 这条链路本身没有争议。
 
-真正的分歧出在：如果 `Box 'T` 不是直接出现在同一种内部表示里，而是有时被保留成命名引用，有时已经解成结构定义，那还要不要留下 `'T -> :number` 这组绑定？
+真正的分歧出在：如果 `Box T` 不是直接出现在同一种内部表示里，而是有时被保留成命名引用，有时已经解成结构定义，那还要不要留下 `T -> Number` 这组绑定？
 
 ### 场景 1：`Struct(Applied)` 对 `TypeRef(Bare)`
 
 对应的用户代码可以想成：
 
 ```cirru
-defstruct Pair
-	:left 'A
-	:right 'B
+defstruct Pair (:generics A B)
+	:left A
+	:right B
 
 defn keep-pair (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:args $ [] Pair
-		:return Pair
-	p
+	hint-fn $ Fn Pair (-> Pair)
+	, p
 
 defn demo-struct-to-named ()
 	let
-			p $ %{} Pair (:left 1) (:right |hi)
+			p $ Pair :left 1 :right |hi
 			out $ keep-pair p
 		assert-type out Pair
 ```
@@ -226,49 +213,43 @@ defn demo-struct-to-named ()
 
 但内部其实还有一个更细的问题：
 
-- `p` 这一侧已经知道是 `Pair<number, string>`
+- `p` 这一侧已经知道是 `Pair<Number, String>`
 - `keep-pair` 的参数 schema 另一侧可能只保留成名字 `Pair`
 
-如果这一步只判断“都是 Pair，所以 ok”，那 `'A` / `'B` 实际上没有被绑定下来。
+如果这一步只判断“都是 Pair，所以 ok”，那 `A` / `B` 实际上没有被绑定下来。
 
 这就会影响后续更依赖精确信息的场景，比如：
 
 ```cirru
 defn pair-left (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:args $ [] Pair
-		:return 'A
-	get p :left
+	hint-fn $ Fn (Pair A B) (-> A) (:generics A B)
+	:left p
 ```
 
-如果前一步没有留下 `'A -> :number`，这里的 `:return 'A` 就更容易退回弱类型。
+如果前一步没有留下 `A -> Number`，这里的返回类型 `A` 就更容易退回弱类型。
+
+当前编译器要求这里写出 `(Pair A B)`：参数只写裸 `Pair` 而返回 `A` 会报 `E_ERASED_GENERIC_RELATION`；`:generics` 中声明却未在参数或返回值里使用的变量在加载时报错。
 
 ### 场景 2：`TypeRef(Applied)` 对 `Struct(Bare)`
 
 这个场景在表面代码里更像“类型信息从引用侧来，而不是从结构定义侧来”。
 
 ```cirru
-defstruct Pair
-	:left 'A
-	:right 'B
+defstruct Pair (:generics A B)
+	:left A
+	:right B
 
 defn pass-through (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:args $ [] (:: Pair 'A 'B)
-		:return (:: Pair 'A 'B)
-	p
+	hint-fn $ Fn (Pair A B) (-> (Pair A B)) (:generics A B)
+	, p
 
 defn takes-pair (p)
-	hint-fn $ {}
-		:args $ [] Pair
-		:return Pair
-	p
+	hint-fn $ Fn Pair (-> Pair)
+	, p
 
 defn demo-named-to-struct ()
 	let
-			p $ pass-through $ %{} Pair (:left 1) (:right |hi)
+			p $ pass-through $ Pair :left 1 :right |hi
 			out $ takes-pair p
 		assert-type out Pair
 ```
@@ -277,8 +258,8 @@ defn demo-named-to-struct ()
 
 理论上它们之间没有本质差异，都该把：
 
-- `'A -> :number`
-- `'B -> :string`
+- `A -> Number`
+- `B -> String`
 
 留给后续链路。
 
@@ -289,34 +270,29 @@ defn demo-named-to-struct ()
 这是下一步最值得讨论的点，因为它表面上最“正常”，但内部最容易宽松放过。
 
 ```cirru
-defstruct Pair
-	:left 'A
-	:right 'B
+defstruct Pair (:generics A B)
+	:left A
+	:right B
 
 defn id-pair (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:args $ [] (:: Pair 'A 'B)
-		:return (:: Pair 'A 'B)
-	p
+	hint-fn $ Fn (Pair A B) (-> (Pair A B)) (:generics A B)
+	, p
 
 defn erase-pair (p)
-	hint-fn $ {}
-		:args $ [] Pair
-		:return Pair
-	p
+	hint-fn $ Fn Pair (-> Pair)
+	, p
 
 defn demo-named-to-named ()
 	let
-			p $ id-pair $ %{} Pair (:left 1) (:right |hi)
+			p $ id-pair $ Pair :left 1 :right |hi
 			out $ erase-pair p
 		assert-type out Pair
 ```
 
 这段为什么难判断？
 
-- 用户只看到 `Pair` 和 `(:: Pair 'A 'B)` 都是“同一个名字”
-- 但实现上 `TypeRef` 自己并不知道 `Pair` 的第 0 个参数叫 `'A`，第 1 个参数叫 `'B`
+- 用户只看到 `Pair` 和 `(Pair A B)` 都是“同一个名字”
+- 但实现上 `TypeRef` 自己并不知道 `Pair` 的第 0 个参数叫 `A`，第 1 个参数叫 `B`
 - 只有再去 resolve schema，才知道参数位和变量名的对应关系
 
 所以这里的核心不是“要不要更严格”，而是：
@@ -331,28 +307,25 @@ defn demo-named-to-named ()
 enum 侧更容易读懂这个结构性缺口：
 
 ```cirru
-defenum Result
-	:ok 'T
-	:err 'E
+defenum Outcome (:generics T E)
+	:ok T
+	:err E
 
 defn pass-result (x)
-	hint-fn $ {}
-		:generics $ [] 'T 'E
-		:args $ [] Result
-		:return Result
+	hint-fn $ Fn Outcome (-> Outcome)
 	, x
 
 defn demo-result ()
 	let
-			v $ %:: Result :ok 1
+			v $ Outcome :ok 1
 			out $ pass-result v
-		assert-type out Result
+		assert-type out Outcome
 ```
 
 在当前版本里，你期待的绑定已经变成一个可以直接实现的小步，而不是纯设计目标：
 
-- `'T -> :number`
-- `'E -> :string`（如果调用点给出的 applied 参数完整）
+- `T -> Number`
+- `E -> String`（如果调用点给出的 applied 参数完整）
 
 或者至少在仅一侧 applied 的情况下，把已有那一侧参数回填到 enum 声明的泛型名上。
 
@@ -372,30 +345,23 @@ defn demo-result ()
 
 ```cirru
 defn pair-left (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:args $ [] Pair
-		:return 'A
-	get p :left
+	hint-fn $ Fn (Pair A B) (-> A) (:generics A B)
+	:left p
 
 defn show-left (p)
-	hint-fn $ {}
-		:generics $ [] 'A 'B
-		:where $ {} ('A Show)
-		:args $ [] Pair
-		:return :string
+	hint-fn $ Fn (Pair A B) (-> String) (:generics A B) (:where $ A Show)
 	.show $ pair-left p
 ```
 
-如果 `Pair<number, string>` 在更早一层只是“名字匹配成功”但没有留下：
+如果 `Pair<Number, String>` 在更早一层只是“名字匹配成功”但没有留下：
 
-- `'A -> :number`
-- `'B -> :string`
+- `A -> Number`
+- `B -> String`
 
 那么：
 
 - `pair-left` 的返回类型就更容易变弱
-- `show-left` 的 `:where ('A Show)` 也更容易看不到真实绑定
+- `show-left` 的 `:where (A Show)` 也更容易看不到真实绑定
 
 所以这个 RFC 讨论的不是“让更多代码报错”，而是“让后续推断不要过早丢信息”。
 

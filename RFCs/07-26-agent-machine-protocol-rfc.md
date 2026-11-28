@@ -1,6 +1,6 @@
 # RFC: Agent 机器语义协议与按需解析
 
-状态：Draft
+状态：Partial
 日期：2026-07-26
 关联：`07-06-semantic-tree-navigation-rfc.md`、`07-26-static-semantic-analysis-rfc.md`
 

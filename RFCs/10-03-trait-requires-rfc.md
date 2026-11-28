@@ -1,6 +1,6 @@
 # RFC：trait 的 requires 声明
 
-状态：Partial
+状态：Implemented
 
 日期：2026-10-03
 
@@ -51,21 +51,17 @@ js-ffi 的浏览器事件（`js-ffi.browser`）现在把 `KeyboardEventHost`、`
 
 ```cirru.no-check
 deftrait EventHost
-  :event-type 'String
-  :target $ :: 'JsNullish 'JsObject
-  .prevent-default! $ :: 'Fn $ {}
-    :args $ [] 'js-ffi.browser/EventHost
-    :return 'Unit
+  :event-type String
+  :target $ JsNullish JsObject
+  .prevent-default! $ Fn js-ffi.browser/EventHost (-> Unit)
 
 deftrait KeyboardEventHost
-  :key 'String
-  :code 'String
-  .prevent-default! $ :: 'Fn $ {}
-    :args $ [] 'js-ffi.browser/KeyboardEventHost
-    :return 'Unit
+  :key String
+  :code String
+  .prevent-default! $ Fn js-ffi.browser/KeyboardEventHost (-> Unit)
 ```
 
-于是每个子事件都要重复声明 `.prevent-default!` 等公共成员；接受任意事件的业务函数只能写成泛型 `'T`
+于是每个子事件都要重复声明 `.prevent-default!` 等公共成员；接受任意事件的业务函数只能写成泛型 `T`
 入口再 `unsafe-coerce`（如 `keyboard-event-host`、`mouse-event-from-event`），这正是 #1704 缺口 1 的来源。
 拟议写法：
 
@@ -73,21 +69,21 @@ deftrait KeyboardEventHost
 defexternal KeyboardEventHost
   :target :browser
   requires EventHost
-  :key 'String
-  :code 'String
+  :key String
+  :code String
 
 defn log-event (event)
-  hint-fn $ :: 'Fn $ {} (:args $ [] 'EventHost) (:return 'Unit)
+  hint-fn $ Fn EventHost (-> Unit) (:features :js-ffi :io)
   println $ event :event-type
 
 defn on-key (event)
-  hint-fn $ :: 'Fn $ {} (:args $ [] 'KeyboardEventHost) (:return 'Unit)
+  hint-fn $ Fn KeyboardEventHost (-> Unit) (:features :js-ffi :io)
   log-event event
   event .prevent-default!
 ```
 
 `log-event` 接受 `KeyboardEventHost` 无需转换；`event .prevent-default!` 解析到 `EventHost` 的声明。
-从 `EventHost` 得到 `KeyboardEventHost` 仍需 `js-cast event 'KeyboardEventHost`（检查全部可达成员）。
+从 `EventHost` 得到 `KeyboardEventHost` 仍需 `js-cast event KeyboardEventHost`（检查全部可达成员）。
 
 ## 表层写法
 
@@ -97,7 +93,7 @@ defn on-key (event)
 deftrait Shape
   requires Debug
   requires app.geometry/HasArea
-  .draw $ :: 'Fn $ {} (:args $ [] 'Shape) (:return 'Unit)
+  .draw $ Fn Self (-> Unit)
 ```
 
 - 每个子句恰好一个 trait，需要多个父 trait 时重复书写；与 `defexternal` 已有的“每个条目一个值”规则一致。
@@ -165,7 +161,7 @@ deftrait Shape
 | `KeyboardEventHost` 值传给 `EventHost` 参数 | 通过 |
 | `KeyboardEventHost` 接收者调用 `.prevent-default!`、读取 `:event-type` | 通过，解析到 `EventHost` |
 | `EventHost` 值传给 `KeyboardEventHost` 参数 | 类型错误；`js-cast` 后通过 |
-| `js-cast value 'KeyboardEventHost` 缺少父 trait 的宿主成员 | 运行时契约错误，信息含父 trait 成员名 |
+| `js-cast value KeyboardEventHost` 缺少父 trait 的宿主成员 | 运行时契约错误，信息含父 trait 成员名 |
 | `A requires B`、`B requires A` | `E_TRAIT_REQUIRES`（环） |
 | 两条路径到达同一父 trait（菱形） | 通过，按 origin 去重 |
 | 不同命名空间的同名 trait 作为父 trait | 视为不同 trait |

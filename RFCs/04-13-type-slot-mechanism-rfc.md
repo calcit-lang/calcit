@@ -52,16 +52,15 @@ Calcit 的静态分析能检查 enum variant、载荷数量和载荷类型。但
 ;; library schema
 deftype-slot :dispatch-op
 
-:: :fn $ {} (:return :unit)
-  :args $ [] '*dispatch-op
+quote $ Fn *dispatch-op (-> Unit)
 ```
 
 应用定义自己的操作类型：
 
 ```cirru
 defenum Op
-  :add :string
-  :remove :tag
+  :add String
+  :remove Tag
   :clear
 ```
 

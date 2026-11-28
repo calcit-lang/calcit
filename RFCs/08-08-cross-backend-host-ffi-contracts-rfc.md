@@ -1,6 +1,6 @@
 # RFC：跨后端宿主/FFI 契约与稳定宿主能力
 
-状态：草案
+状态：Partial（`:ffi` 元数据与 JS external trait 已落地，native/WASM adapter 未做）
 日期：2026-08-08
 
 ## 1. 摘要
@@ -9,7 +9,7 @@ Calcit 的 FFI 类型声明应继续使用 Snapshot 已有的 schema 体系，�
 
 本 RFC 将 FFI 声明拆成两个正交部分：
 
-1. `CodeEntry :schema` 描述 Calcit 看见的类型。函数仍使用 `:: 'Fn`，trait、impl、struct 等定义仍使用 `:: 'Trait`、`:: 'Impl`、`:: 'Struct`。
+1. `CodeEntry :schema` 描述 Calcit 看见的类型。函数使用 `quote $ Fn …`，trait、impl、struct 等定义使用 `quote Trait`、`quote Impl`、`quote StructDef`。
 2. `CodeEntry :ffi` 描述后端如何实现这个定义，例如 JavaScript 宿主路径、属性读写、native method call、原生注册符号或 WASM module/field。它是 lowering 元数据，不参与普通类型匹配。
 
 JavaScript 宿主对象不建立一套类似 TypeScript 的结构化类型系统。稳定成员以 Calcit trait 描述：tag member 声明属性类型，method member 声明调用签名；JS codegen 根据 receiver 的 external trait 类型，把现有 tag access 降为属性读取，把现有 method invoke 降为保留 receiver 的 JavaScript 方法调用。
@@ -20,7 +20,7 @@ JavaScript 宿主对象不建立一套类似 TypeScript 的结构化类型系统
 
 本 RFC 明确放弃以下设计：
 
-- 不引入 `(:: 'Ffi {...})` schema wrapper；
+- 不引入包住函数 schema 的 `Ffi` wrapper；
 - 不在 `:schema` payload 中保存 `:backend`、`:implementation`、`:transport` 或成员表；
 - 不把普通 EDN map 伪装成新的类型表达式；
 - 不为宿主字段另建复杂的 shape/type/member AST；
@@ -29,8 +29,8 @@ JavaScript 宿主对象不建立一套类似 TypeScript 的结构化类型系统
 
 修订后的设计遵循三个已有事实：
 
-- Snapshot 的 `:schema` 是 Cirru EDN 类型数据，不是源码 AST，也不需要额外 `quote`；
-- 函数 schema 的规范形式是 `:: 'Fn`，类型名使用 quoted symbol，例如 `'String`、`'Number`、`'JsObject`；
+- Snapshot 的 `:schema` 以 `quote` 保存精简类型表达式，是类型数据，不是可执行源码；
+- 函数 schema 写成 `Fn`，类型名直接写，例如 `String`、`Number`、`JsObject`（写法见 [类型指南](../docs/type-guidance.md#精简类型表达式)）；
 - Calcit 已有 trait、trait method schema、泛型与 `:where`，宿主能力应尽量复用这些机制。
 
 ## 3. 目标与非目标
@@ -65,11 +65,7 @@ JavaScript 宿主对象不建立一套类似 TypeScript 的结构化类型系统
   |read-text $ %{} 'CodeEntry (:doc "|Read text through a host binding")
     :code $ quote &runtime-implementation
     :examples $ []
-    :schema $ :: 'Fn
-      {}
-        :args $ [] 'String
-        :return 'String
-        :features $ #{} :js-ffi
+    :schema $ quote $ Fn String (-> String) (:features :js-ffi)
     :tags $ #{} :ffi
 ```
 
@@ -80,33 +76,32 @@ JavaScript 宿主对象不建立一套类似 TypeScript 的结构化类型系统
 定义种类沿用当前 Snapshot 表示：
 
 ```cirru.edn
-:: 'Trait
+quote Trait
 ```
 
 ```cirru.edn
-:: 'Impl
+quote Impl
 ```
 
 ```cirru.edn
-:: 'Struct
+quote StructDef
 ```
 
 宿主能力声明使用 `Trait`。它不是普通 Calcit 数据结构，也不需要新增 `Shape` schema kind。
 
 ### 4.3 类型引用
 
-类型位置统一使用 quoted symbol 和现有 enum-tuple 形式。下面用一个 EDN list 并列展示这些形式：
+类型位置统一使用精简类型表达式。下面并列展示 Snapshot 中的几种写法：
 
 ```cirru.edn
-[] 'String 'respo.dom/DomElement
-  :: 'JsNullish 'respo.dom/DomElement
-  :: 'List 'String
-  :: 'Fn $ {}
-    :args $ [] 'String
-    :return 'Bool
+quote String
+quote respo.dom/DomElement
+quote $ JsNullish respo.dom/DomElement
+quote $ List String
+quote $ Fn String (-> Bool)
 ```
 
-`:string`、`:fn`、`:js-object` 等旧 tag 形式可以作为兼容输入，但新文档和生成器应输出规范的 quoted-symbol 形式。
+`:string`、`:fn`、`:js-object` 等旧 tag 形式和 `:: 'Fn` 形式加载时报告 `E_LEGACY_TYPE_SYNTAX`，用 `calcit edit format` 迁移。
 
 ## 5. `CodeEntry :ffi` lowering 元数据
 
@@ -136,11 +131,7 @@ pub struct CodeEntry {
   |query-selector $ %{} 'CodeEntry (:doc "|Typed binding for document.querySelector")
     :code $ quote &runtime-implementation
     :examples $ []
-    :schema $ :: 'Fn
-      {}
-        :args $ [] 'String
-        :return $ :: 'JsNullish 'respo.dom/DomElement
-        :features $ #{} :js-ffi
+    :schema $ quote $ Fn String (-> (JsNullish respo.dom/DomElement)) (:features :js-ffi)
     :tags $ #{} :ffi
     :ffi $ {}
       :backend :js
@@ -176,10 +167,7 @@ MVP 只需要三种 JavaScript import 调用方式：
   |read-file $ %{} 'CodeEntry (:doc "|Registered native procedure")
     :code $ quote &runtime-implementation
     :examples $ []
-    :schema $ :: 'Fn
-      {}
-        :args $ [] 'String
-        :return $ :: 'Result 'String 'String
+    :schema $ quote $ Fn String (-> (Result String String))
     :tags $ #{} :ffi
     :ffi $ {}
       :backend :native
@@ -200,7 +188,7 @@ WASM import/export 仍由现有专用语法声明；预处理后可暴露等价�
     :transport :string-handle
 ```
 
-逻辑签名仍从该 definition 的 `:: 'Fn` schema 读取。`:transport` 只供 WASM adapter 检查和 lowering，不参与普通 Calcit 类型匹配。`defwasm-export` 使用相同的规范化视图，但 `:direction :export`；它同样必须有 `:module`、`:symbol` 与 `:transport`，以便 query 与 adapter 验证不会混淆 import/export。
+逻辑签名仍从该 definition 的 `Fn` schema 读取。`:transport` 只供 WASM adapter 检查和 lowering，不参与普通 Calcit 类型匹配。`defwasm-export` 使用相同的规范化视图，但 `:direction :export`；它同样必须有 `:module`、`:symbol` 与 `:transport`，以便 query 与 adapter 验证不会混淆 import/export。
 
 ## 6. 用 trait 描述 external object
 
@@ -211,7 +199,7 @@ WASM import/export 仍由现有专用语法声明；预处理后可暴露等价�
 - `:field Type`：字段能力，通过 tag access 读取；
 - `.method FnSchema`：方法能力，通过 method invoke 调用。
 
-成员种类由键的语法决定，而不是由值类型猜测。tag member 即使声明为 `'Fn` 也只是读取一个函数值，不自动绑定 JavaScript `this`；method member 则必须声明为完整 `Fn` schema，并按 receiver call 生成。
+成员种类由键的语法决定，而不是由值类型猜测。tag member 即使声明为 `Fn` 类型也只是读取一个函数值，不自动绑定 JavaScript `this`；method member 则必须声明为完整 `Fn` schema，并按 receiver call 生成。
 
 这只需要在 trait 的内部 member descriptor 中保留来源种类。当前 `CalcitTrait` 会把 tag 与 method 都收敛成 `EdnTag`；实现 external object 前，应将其扩展成类似 `{name, kind, type}` 的描述，而不是再维护一份平行的 field/method schema。
 
@@ -222,20 +210,12 @@ WASM import/export 仍由现有专用语法声明；预处理后可暴露等价�
   |DomElement $ %{} 'CodeEntry (:doc "|Small stable capability set for DOM elements")
     :code $ quote
       deftrait DomElement
-        :id 'String
-        :text-content $ :: 'JsNullish 'String
-        .matches? $ :: 'Fn
-          {}
-            :generics $ [] 'T
-            :args $ [] 'T 'String
-            :return 'Bool
-        .query-selector $ :: 'Fn
-          {}
-            :generics $ [] 'T
-            :args $ [] 'T 'String
-            :return $ :: 'JsNullish 'respo.dom/DomElement
+        :id String
+        :text-content $ JsNullish String
+        .matches? $ Fn respo.dom/DomElement String (-> Bool)
+        .query-selector $ Fn respo.dom/DomElement String (-> (JsNullish respo.dom/DomElement))
     :examples $ []
-    :schema $ :: 'Trait
+    :schema $ quote Trait
     :tags $ #{} :ffi :js-host
     :ffi $ {}
       :backend :js
@@ -246,7 +226,7 @@ WASM import/export 仍由现有专用语法声明；预处理后可暴露等价�
         :query-selector |querySelector
 ```
 
-每个 method schema 仍把 receiver 放在 `:args` 的第一个位置，这与 Calcit 当前 trait method 检查一致。`'T` 只用于让 receiver 类型参与已有泛型绑定。
+每个 method schema 仍把 receiver 放在第一个参数位置，这与 Calcit 当前 trait method 检查一致；external-object trait 的 receiver 直接写该 trait 名。
 
 `:names` 是 external trait 的逐成员 JavaScript 名称覆盖，也是所有特殊命名的唯一入口；它不重复保存成员种类和类型。没有覆盖时，JS backend 使用稳定默认转换：`kebab-case` 转为 `camelCase`，尾部 `?` 与 `!` 去除（例如 `:text-content → textContent`、`.matches? → matches`、`.set-item! → setItem`）。其余字符保持原样，codegen 以 bracket access 发射属性名。
 
@@ -284,25 +264,20 @@ method invoke 同样复用现有 postfix/prefix 规则。普通 Calcit trait 继
 
 ### 6.3 trait 约束
 
-普通函数通过现有 `:where` 使用 external object 能力：
+普通函数直接以 external-object trait 作为参数类型，并在 schema 中声明 `:js-ffi`：
 
 ```cirru.edn
 {}
   |read-element-id $ %{} 'CodeEntry (:doc "|Read id from any value with DomElement capability")
     :code $ quote
       defn read-element-id (element)
+        hint-fn $ Fn respo.dom/DomElement (-> String) (:features :js-ffi)
         element :id
     :examples $ []
-    :schema $ :: 'Fn
-      {}
-        :generics $ [] 'T
-        :args $ [] 'T
-        :return 'String
-        :where $ {}
-          'T 'respo.dom/DomElement
+    :schema $ quote $ Fn respo.dom/DomElement (-> String) (:features :js-ffi)
 ```
 
-这里完全沿用现有泛型与 trait bound 语义。预处理器根据 `DomElement` 中的 `:id 'String` 推断结果为 `String`，JS codegen 再根据该 trait 的 `:ffi` 标记选择 property lowering。
+预处理器根据 `DomElement` 中的 `:id String` 推断结果为 `String`，JS codegen 再根据该 trait 的 `:ffi` 标记选择 property lowering。
 
 External trait 不通过运行时 `impl-traits` 附加到 JavaScript 对象。它由可信 binding 的返回 schema、受检转换或显式 unsafe 边界提供静态证据。若没有这些证据，原始值仍是 `JsObject`。
 
@@ -312,14 +287,10 @@ External trait 不通过运行时 `impl-traits` 附加到 JavaScript 对象。�
 
 ```cirru.no-check
 deftrait DomInput
-  :value 'String
-  :checked 'Bool
-  :disabled 'Bool
-  .focus! $ :: 'Fn
-    {}
-      :generics $ [] 'T
-      :args $ [] 'T
-      :return 'Unit
+  :value String
+  :checked Bool
+  :disabled Bool
+  .focus! $ Fn DomInput (-> Unit)
 ```
 
 其 `:ffi` metadata 只需声明后端、external object 身份和必要的名称覆盖：
@@ -345,23 +316,16 @@ ns app.npm.markdown $ :require
   |nanoid :refer $ nanoid
 
 deftrait RemarkModule
-  .create-processor $ :: 'Fn
-    {}
-      :generics $ [] 'T
-      :args $ [] 'T
-      :return 'app.npm.markdown/RemarkProcessor
+  .create-processor $ Fn RemarkModule (-> app.npm.markdown/RemarkProcessor)
 
 defn create-processor ()
   let
-      module $ unsafe-coerce remark 'app.npm.markdown/RemarkModule
+      module $ unsafe-coerce remark app.npm.markdown/RemarkModule
     module .create-processor
 
 defn make-id (size)
   let
-      generate $ unsafe-coerce nanoid $ :: 'Fn
-        {}
-          :args $ [] 'Number
-          :return 'String
+      generate $ unsafe-coerce nanoid $ Fn Number (-> String)
     generate size
 ```
 
@@ -394,7 +358,7 @@ defn make-id (size)
 JavaScript 的 `null`/`undefined` 继续使用 `JsNullish<T>`。External trait 不自行携带 optional/nullable 标记：
 
 ```cirru.edn
-:: 'JsNullish 'respo.dom/DomElement
+quote $ JsNullish respo.dom/DomElement
 ```
 
 在执行 `element :id` 或 `element .focus!` 前，接收者必须已经通过 `js-present?` 等路径收窄。存在性检查只证明值存在，不重新验证成员。
@@ -476,7 +440,7 @@ MVP 建议使用少量稳定诊断：
 2. `JsObject`、`JsNullish<JsObject>` 和 `:features #{:js-ffi}` 保持现有语义。
 3. 现有手写 JS binding 可以继续使用普通 `defn`；只有需要生成或查询宿主绑定时才增加 `:ffi`。
 4. `defwasm-import`、`defwasm-export` 与 registered proc 先只在 query 中暴露规范化 metadata，不立即改变运行时。
-5. 旧的 `:string`、`:: :fn` 等 schema 输入仍可读取；重新保存和新生成内容使用 quoted-symbol 形式。
+5. 旧的 `:string`、`:: :fn` 等 schema 输入加载时报告 `E_LEGACY_TYPE_SYNTAX`，`calcit edit format` 负责迁移；新生成内容使用精简类型表达式。
 6. Snapshot loader 在正式写入 `:ffi` 前必须先做到未知字段无损保留，或明确实现 `CodeEntry.ffi`；不能让一次 `calcit edit` 静默删除 binding 元数据。
 
 ## 12. 实施阶段
@@ -569,15 +533,14 @@ JS codegen 测试：
 - unsafe external trait 断言的公开名称与审计输出格式；
 - typed property write 是否使用带 `:writable` 校验的 `set!`，还是始终保留为显式 binding。
 
-这些问题不影响 schema 边界：无论最终选择如何，函数类型仍是 `:: 'Fn`，宿主能力定义仍是 `:: 'Trait`，后端实现信息仍不属于类型表达式。
+这些问题不影响 schema 边界：无论最终选择如何，函数类型仍是 `Fn`，宿主能力定义仍是 `Trait`，后端实现信息仍不属于类型表达式。
 
 ## 15. 相关文档
 
 - `RFCs/07-08-ffi-features-and-js-object-type-rfc.md`
 - `RFCs/02-17-register-platform-api-rfc.md`
-- `RFCs/04-15-wasm-compilation-feasibility.md`
-- `RFCs/04-16-wasm-data-structures.md`
-- `RFCs/07-31-unsafe-coerce-driven-static-type-boundary-plan.md`
+- `RFCs/09-12-layered-semantics-and-agent-fixes-rfc.md`
+- `docs/installation/wasm-support.md`
 - `RFCs/08-05-systematic-nil-reduction-rfc.md`
 - `docs/features/js-interop.md`
 - `docs/features/polymorphism.md`

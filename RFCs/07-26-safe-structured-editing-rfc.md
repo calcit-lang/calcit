@@ -1,6 +1,6 @@
 # RFC: 可验证的结构化编辑与受影响范围检查
 
-状态：Draft
+状态：Partial
 日期：2026-07-26
 关联：`07-06-semantic-tree-navigation-rfc.md`、`05-12-program-diff-rfc.md`、`07-26-agent-machine-protocol-rfc.md`
 

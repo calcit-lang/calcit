@@ -1,6 +1,6 @@
 # RFC：external-object trait 的简写声明形式
 
-状态：Partial
+状态：Implemented
 
 日期：2026-09-19
 
@@ -12,9 +12,9 @@
 
 > P1 已落地：`defexternal` 在 Snapshot 载入期规范化为 `deftrait` 代码 + `:ffi` 元数据
 > （`src/snapshot.rs` 的 `normalize_defexternal_code` / `normalize_entry_external`），并带有稳定错误。
-> P2 已落地：`calcit edit def` 可直接写入 `defexternal` 简写，写盘 schema 归一化为 `:: 'Trait`
+> P2 已落地：`calcit edit def` 可直接写入 `defexternal` 简写，写盘 schema 归一化为 `quote Trait`
 > （`normalize_schema_for_code` 识别 `defexternal`），且写盘前用 `validate_defexternal_shorthand`
-> 快速失败。P3（可选保留源码头）仍待评估。
+> 快速失败。P3（可选保留源码头）已延后。
 
 ## 摘要
 
@@ -42,15 +42,9 @@ lowering 为与今天完全相同的 `deftrait` 代码 + `:ffi` 元数据。**�
 
 ```cirru.no-check
 deftrait QueryHost
-  :length 'Number
-  .query $ :: 'Fn
-    {}
-      :args $ [] 'QueryHost 'String
-      :return 'QueryHost
-  .text $ :: 'Fn
-    {}
-      :args $ [] 'QueryHost
-      :return 'String
+  :length Number
+  .query $ Fn QueryHost String (-> QueryHost)
+  .text $ Fn QueryHost (-> String)
 
 :ffi $ {}
   :backend :js
@@ -106,15 +100,9 @@ defexternal QueryHost
   :target :browser
   :names $ {} (:query |querySelector)
   :writable $ #{} :text-content
-  :length 'Number
-  .query $ :: 'Fn
-    {}
-      :args $ [] 'QueryHost 'String
-      :return 'QueryHost
-  .text $ :: 'Fn
-    {}
-      :args $ [] 'QueryHost
-      :return 'String
+  :length Number
+  .query $ Fn QueryHost String (-> QueryHost)
+  .text $ Fn QueryHost (-> String)
 ```
 
 规则：
@@ -125,7 +113,7 @@ defexternal QueryHost
   - `:writable`：字段 tag 集合，默认空（只读）；
   - `:backend`：可省略，external-object 固定为 `:js`；显式传入其他值报错。
 - 成员语法与 `deftrait` 一致：`:field Type` 声明字段，`.method Schema` 声明方法；方法 schema 的
-  `:args` 首个位置必须是本 trait（self），与今天相同。
+  `Fn` 的首个参数必须是本 trait（self），与今天相同。
 - `:kind` 不在简写里出现：`defexternal` 固定产出 `:kind :external-object`。
 - 成员的默认宿主名映射沿用现有规则（例如 `text-content → textContent`、`matches? → matches`、
   `set-item! → setItem`）；`:names` 只覆盖例外。

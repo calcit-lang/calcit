@@ -1,6 +1,6 @@
 # RFC: 语义化树形导航与编辑
 
-状态：Draft  
+状态：Partial（path 选择器与 anchors 已实现；按 `--anchor` 编辑未做）  
 日期：2026-07-06  
 关联：`calcit tree search-replace`、`calcit tree show`、`calcit query search`、`03-18-query-def-tree-show-chunked-display-plan.md`
 

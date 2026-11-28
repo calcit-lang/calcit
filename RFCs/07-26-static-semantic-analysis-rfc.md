@@ -2,7 +2,7 @@
 
 状态：Draft
 日期：2026-07-26
-关联：`03-05-function-schema-dual-track-rfc.md`、`07-26-agent-machine-protocol-rfc.md`
+关联：`docs/type-guidance.md`、`07-26-agent-machine-protocol-rfc.md`
 
 ## 1. 目标
 
@@ -11,8 +11,8 @@
 ## 2. 静态查询
 
 ```bash
-calcit query type :number --format json
-calcit query type ':: :list :number' --format json
+calcit query type Number --format json
+calcit query type 'List Number' --format json
 calcit query type app.schema/Person --format json
 calcit query type-at app.main/f --path code@3.2 --format json
 ```
@@ -42,12 +42,12 @@ calcit query type-at app.main/f --path code@3.2 --format json
 
 | 需求 | 类型表达 | 静态收益 |
 |---|---|---|
-| 参数与返回值保持同一类型 | `:generics $ [] 'T`，在 `:args`/`:return` 复用 `'T` | 调用点绑定和返回类型替换 |
-| 只要求值具有某些能力 | `'T` 加 trait `:where` bounds | method 候选校验与静态 specialization |
-| 容器保持同质元素关系 | `:: :list 'T`、`:: :map 'K 'V`、`:: :ref 'T` | element/get/callback 类型继续传播 |
+| 参数与返回值保持同一类型 | `(:generics T)`，在参数和 `(-> T)` 中复用 `T` | 调用点绑定和返回类型替换 |
+| 只要求值具有某些能力 | `T` 加 trait `:where` bounds | method 候选校验与静态 specialization |
+| 容器保持同质元素关系 | `List T`、`Map K V`、`Ref T` | element/get/callback 类型继续传播 |
 | 数据结构携带类型参数 | generic `defstruct` / `defenum` 的 applied type args | 构造、字段、variant payload 与 match 保持一致 |
-| 回调的参数/返回关系 | 完整 `:: :fn`，保留 generics、rest 与 variance | 高阶函数调用检查，不把 callback 降为 `:fn`/`:dynamic` |
-| 有限异构分支 | 命名 `defenum`，可空值用 `:: :optional T` | 穷举 variant/payload 检查 |
+| 回调的参数/返回关系 | 完整 `Fn` 签名，保留 generics、rest 与 variance | 高阶函数调用检查，不把 callback 降为 `AnyFn`/`Dynamic` |
+| 有限异构分支 | 命名 `defenum`，可缺失值用 `Option T` | 穷举 variant/payload 检查 |
 | 库声明、应用为 entry 选择一个全局类型 | `deftype-slot` / `:type-slots` entry 配置 | 跨编译单元注入；不是 per-call parametric polymorphism |
 
 当前不引入通用 union/intersection 类型。已知的有限分支优先用 enum，nil 分支用 optional；只有开放世界输入、无法建模的 FFI/global state 或宏边界使用 `:dynamic`。Bare `:list`、`:map`、`:ref` 及 `:fn` 只保留外形，不能表达元素、状态或 callback 之间的多态关系，因此 coverage 最多为 partial。

@@ -1,6 +1,8 @@
 # RFC: 函数参数字面量自动改写 — Map-to-Record & Tuple-to-Enum
 
-状态：Implemented
+状态：Historical
+
+> 当前行为见 [structs 文档的 Map-to-Struct 改写](../docs/features/structs.md#automatic-map-to-struct-rewrite)。本文示例使用旧写法（`%{}`、`%::`、map 形式 schema），不要直接复制。
 日期：2026-04-13
 
 ---

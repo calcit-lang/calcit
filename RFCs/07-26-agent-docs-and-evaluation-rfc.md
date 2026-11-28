@@ -1,6 +1,6 @@
 # RFC: 结构化文档上下文与 Agent 工具链评估
 
-状态：Draft
+状态：Partial
 日期：2026-07-26
 关联：`07-19-doc-knowledge-index-rfc.md`、`07-26-agent-machine-protocol-rfc.md`
 

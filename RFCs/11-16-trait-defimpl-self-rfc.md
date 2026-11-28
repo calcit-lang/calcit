@@ -1,6 +1,6 @@
 # RFC：`defimpl Type Trait` 与 `Self` 的收敛
 
-状态：Accepted（范围已确认，待实现）
+状态：Implemented（#2727）
 
 日期：2026-11-16
 

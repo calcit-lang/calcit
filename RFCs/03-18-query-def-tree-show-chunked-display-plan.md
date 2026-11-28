@@ -1,5 +1,7 @@
 # `calcit query def` / `calcit tree show` 分片展示方案
 
+> 状态：Implemented。分块展示由 `--chunk-*` 参数控制，当前用法见 [Agent 指南](../docs/CalcitAgent.md) 与 CLI 帮助。
+
 ## 目标
 
 当定义或子树比较小时，继续保持当前直接输出的体验。

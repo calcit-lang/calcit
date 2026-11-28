@@ -1,6 +1,8 @@
 # RFC: `:features` 函数能力标记 + `:js-object` 类型收敛
 
 状态：Implemented（设计记录；当前规则以 docs/features/js-interop.md 为准）
+
+> 本文示例使用旧写法（`:: :fn` schema、`:js-object` 类型），当前写法为 `Fn … (:features :js-ffi)` 与 `JsObject`，见 [类型指南](../docs/type-guidance.md) 与 [js-interop 文档](../docs/features/js-interop.md)。
 日期：2026-07-08
 
 ---
@@ -220,4 +222,4 @@ flowchart TD
 - 现有 JS FFI 函数定义：`src/builtins.rs:649` `is_js_syntax_procs()`
 - 现有 Schema 结构：`src/calcit/type_annotation.rs:3826` `CalcitFnTypeAnnotation`
 - 现有预处理入口：`src/runner/preprocess/mod.rs` `preprocess_expr()`
-- 相关 RFC：[Type Slot 机制](./04-13-type-slot-mechanism-rfc.md)、[泛型 `:where` 约束](./05-31-generic-where-bounds-mfs.md)
+- 相关 RFC：[Type Slot 机制](./04-13-type-slot-mechanism-rfc.md)、[泛型 `:where` 约束（类型指南）](../docs/type-guidance.md)

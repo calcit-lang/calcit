@@ -1,6 +1,8 @@
 # RFC: Native `match` Syntax with Exhaustiveness Checking
 
-状态：Implemented
+状态：Historical
+
+> 原生 `match` 当前写法见 [enums 文档](../docs/features/enums.md)；`tag-match` 已删除。本文示例使用旧的 enum 声明与 `%::` 构造写法，不要直接复制。
 日期：2026-04-15
 
 ---

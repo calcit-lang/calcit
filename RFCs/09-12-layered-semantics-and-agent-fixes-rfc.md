@@ -181,8 +181,8 @@ Dynamic 是用户明确选择的开放 Calcit 值。它允许内容暂时未知�
 - 参与不观察其具体内容、且契约明确的结构操作。
 
 将 Dynamic 当作 Number/String、访问具体 Struct 字段、调用需要特定 trait 的能力，必须先 decode、narrow，
-或进入显式 unsafe boundary。泛型函数若真正对 `'T` 参数化，可以用 `Dynamic` 实例化 `'T`；若函数通过
-`'T` 声称了内容相等、具体 trait 或其他无法证明的关系，则继续拒绝。
+或进入显式 unsafe boundary。泛型函数若真正对 `T` 参数化，可以用 `Dynamic` 实例化 `T`；若函数通过
+`T` 声称了内容相等、具体 trait 或其他无法证明的关系，则继续拒绝。
 
 因此 #994–#996 的目标是修复“安全携带未知 payload”与“具体使用 payload”之间的界线，而不是复制一套
 `*-dynamic` 标准库。
@@ -202,7 +202,7 @@ value，JsObject 的属性、方法、生命周期和空值行为受 JS 边界�
 
 ```cirru.no-check
 let
-    data $ assert-type ({} (:count 1) (:title |demo)) (:: 'Map 'Tag 'Dynamic)
+    data $ assert-type ({} (:count 1) (:title |demo)) (Map Tag Dynamic)
     value $ .get data :count
   ; Transport value as Option<Dynamic>; narrow/decode before Number operations.
   consume-open-option value
