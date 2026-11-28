@@ -7,7 +7,7 @@
 - **构建验证**：执行 `yarn compile` 确保前端 TS 与 Rust 核心构建正常。
 - **运行测试**：执行 `cargo test` 验证单元测试；本仓库全量集成回归沿用 CI 的 `CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 yarn check-all`。fixture 模式与默认审计门禁的关系见[主仓库开发回归](docs/features/testing.md#主仓库开发回归)，普通业务项目继续使用默认证明审计。
 - **本地并发与高速回归**：优先利用本机硬件并发与 `--profile ci`（`Cargo.toml` 定义：在关闭 LTO 的同时开启优化，并保留 `debug-assertions` 与 `overflow-checks`）压缩测试执行时间：
-  - Rust 单元测试与集成测试优先使用 `cargo test --profile ci`；若本机已安装 `cargo-nextest`，优先使用 `cargo nextest run --profile ci` 跨测试二进制并行调度。
+  - Rust 单元测试与集成测试优先使用 `cargo test --profile ci`；若本机已安装 `cargo-nextest`，优先使用 `cargo nextest run --cargo-profile ci` 跨测试二进制并行调度（nextest 的 `--profile` 指它自己的配置档）。
   - 全量 `check-all` 回归先构建一次共享产物 `yarn compile && cargo build --profile ci --bin calcit`，再执行 `CALCIT_BIN="$(pwd)/target/ci/calcit" CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 node scripts/ci-check-all.mjs --shard 0/1`：复用预编译的优化二进制、跳过重复 `cargo build`/`tsc`，并在 >4 核开发机上自动放开 `check-known-assertion.mjs`、独立顶层检查与 `check-core-tests` 的并发上限（仅对共享 `./js-out/` 的 `try-js`/`try-wasm` 串行隔离；可用 `CALCIT_CHECK_JOBS=<n>` 微调并发数）。不要在运行完整门禁前重复串行前置 `check-known-assertion.mjs` 等已包含在 `check-all` 中的重型脚本。
   - Markdown 文档检查同样复用预编译产物：`CALCIT_BIN=target/ci/calcit bash scripts/check-docs-md.sh`。
 - **Agent CLI 协议检查**：在本仓库执行 `yarn check-agent-interface`，验证显式选择 `--format json` 的兼容路径 stdout 可解析为单个 JSON，并记录语义查询耗时与输出字节数。该命令属于 Calcit 仓库开发流程，不适用于普通业务项目；它不改变 Cirru EDN 的原生格式地位。

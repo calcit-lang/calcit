@@ -2,7 +2,6 @@ on:
   push:
     branches:
       - main
-      - release/0.30.1
   pull_request: {}
   # Manual full run on any branch.
   workflow_dispatch: {}
@@ -419,15 +418,21 @@ jobs:
       # The integration tests start the CLI many times and each start preprocesses the whole
       # core library; the `ci` profile runs that several times faster than plain debug while
       # keeping debug assertions and overflow checks.
-      - name: cargo test --profile ci (integration tests)
+      - uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: cargo-nextest@0.9.152
+
+      # nextest schedules tests from every test binary on one pool, instead of running the
+      # binaries one after another, which cuts this job by about a third.
+      - name: cargo nextest --cargo-profile ci (integration tests)
         run: |
           if [[ "$FULL" == "true" ]]; then
             # Only tests/*.rs; the Rust unit tests job already runs the lib and bin tests.
-            cargo test --profile ci --test '*'
+            cargo nextest run --cargo-profile ci --test '*' --no-fail-fast
           else
             echo "light run: integration tests [${RUST_TESTS}]"
             # shellcheck disable=SC2086
-            cargo test --profile ci $RUST_TESTS
+            cargo nextest run --cargo-profile ci $RUST_TESTS --no-fail-fast
           fi
         env:
           FULL: ${{ needs.plan.outputs.full }}
