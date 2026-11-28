@@ -87,9 +87,7 @@ const runtimeMetadata = new Set([
 ]);
 const runtimePolymorphic = new Set([
   "%::",
-  "&=",
   "&buffer",
-  "&compare",
   "&enum:assoc",
   "&enum:nth",
   "&enum:params",
@@ -97,7 +95,6 @@ const runtimePolymorphic = new Set([
   "&get-def-schema",
   "&get-in",
   "&get-raw",
-  "&hash",
   "&impl:get",
   "&impl:nth",
   "&inspect-methods",

@@ -485,7 +485,7 @@ jobs:
         # `intents.unresolved` for the core Snapshot. When it drops, lower the
         # limit in the same PR.
         env:
-          UNRESOLVED_LIMIT: "91"
+          UNRESOLVED_LIMIT: "0"
         run: |
           set -euo pipefail
           actual="$("$CALCIT_BIN" src/cirru/calcit-core.cirru analyze weak-types --summary-only --format json | jq -e '.data.summary.intents.unresolved')"
