@@ -54,7 +54,7 @@ pub fn compact_type_syntax_error(form: &Calcit) -> Option<String> {
 pub use calcit_impl::CalcitImpl;
 pub use calcit_struct::{CalcitStructDef, struct_field_default_code, struct_field_default_from_code};
 pub use calcit_trait::{CalcitTrait, CalcitTraitMemberKind};
-pub use enum_value::CalcitEnumValue;
+pub use enum_value::{CalcitEnumValue, empty_enum_extra};
 pub(crate) use fns::trailing_option_arg_count;
 pub use fns::{CalcitArgLabel, CalcitFn, CalcitFnArgs, CalcitFnCallShape, CalcitFnDefRef, CalcitFnUsageMeta, CalcitMacro, CalcitScope};
 pub use fns::{ParamShape, ParamShapeToken, compare_param_shapes, validate_definition_schema_shape};
@@ -62,7 +62,7 @@ pub use list::{CalcitCallKind, CalcitList, CalcitListView, CalcitNumberBinaryOp}
 pub use local::CalcitLocal;
 pub use proc_failure::ProcFailure;
 pub use proc_name::{CalcitProc, ProcArity, ProcTypeSignature};
-pub use struct_value::CalcitStructValue;
+pub use struct_value::{CalcitStructValue, empty_struct_values};
 pub use sum_type::{CalcitEnumDef, EnumVariant};
 pub use symbol::{CalcitImport, CalcitSymbolInfo, ImportInfo};
 pub use syntax_name::{CalcitSyntax, SyntaxTypeSignature};
@@ -1721,14 +1721,8 @@ mod tests {
   #[test]
   fn cmp_structs_compares_values_when_same_name() {
     let struct_ref = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Person"), vec![EdnTag::new("age")]));
-    let left = Calcit::Struct(CalcitStructValue {
-      struct_ref: struct_ref.clone(),
-      values: Arc::new(vec![Calcit::Number(1.0)]),
-    });
-    let right = Calcit::Struct(CalcitStructValue {
-      struct_ref,
-      values: Arc::new(vec![Calcit::Number(2.0)]),
-    });
+    let left = Calcit::Struct(CalcitStructValue::from_values(struct_ref.clone(), vec![Calcit::Number(1.0)]));
+    let right = Calcit::Struct(CalcitStructValue::from_values(struct_ref, vec![Calcit::Number(2.0)]));
 
     let ord = left.cmp(&right);
     assert_eq!(ord, right.cmp(&left).reverse());
@@ -1845,14 +1839,14 @@ mod tests {
     assert_ne!(struct_left, struct_right);
     assert_ne!(struct_left.cmp(&struct_right), Equal);
 
-    let enum_left_struct = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok")])),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::Vector(vec![])))]),
-    };
-    let enum_right_struct = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok")])),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("string")])))]),
-    };
+    let enum_left_struct = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok")])),
+      vec![Calcit::List(Arc::new(CalcitList::Vector(vec![])))],
+    );
+    let enum_right_struct = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(EdnTag::new("Result"), vec![EdnTag::new("ok")])),
+      vec![Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("string")])))],
+    );
     let enum_left = Calcit::EnumDef(Arc::new(CalcitEnumDef::from_struct(enum_left_struct).expect("valid enum")));
     let enum_right = Calcit::EnumDef(Arc::new(CalcitEnumDef::from_struct(enum_right_struct).expect("valid enum")));
     assert_ne!(enum_left, enum_right);
@@ -1861,16 +1855,16 @@ mod tests {
 
   #[test]
   fn enum_display_includes_variants() {
-    let enum_struct = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    let enum_struct = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("Result"),
         vec![EdnTag::new("ok"), EdnTag::new("err")],
       )),
-      values: Arc::new(vec![
+      vec![
         Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("string")]))),
-      ]),
-    };
+      ],
+    );
     let enum_value = Calcit::EnumDef(Arc::new(CalcitEnumDef::from_struct(enum_struct).expect("valid enum")));
     let text = enum_value.to_string();
     assert!(text.starts_with("(%enum-def 'Result"), "unexpected display: {text}");
@@ -1880,10 +1874,10 @@ mod tests {
 
   #[test]
   fn named_data_display_uses_symbol_name() {
-    let struct_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("TodoState"), vec![EdnTag::new("draft")])),
-      values: Arc::new(vec![Calcit::Str(Arc::from(""))]),
-    });
+    let struct_value = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(EdnTag::new("TodoState"), vec![EdnTag::new("draft")])),
+      vec![Calcit::Str(Arc::from(""))],
+    ));
     let struct_def = Calcit::StructDef(Arc::new(CalcitStructDef::from_fields(
       EdnTag::new("TodoState"),
       vec![EdnTag::new("draft")],
@@ -2019,10 +2013,7 @@ mod tests {
     let build = |definition_ref: Option<&str>, value: f64| {
       let mut def = CalcitStructDef::from_fields(EdnTag::new("Point"), vec![EdnTag::new("x")]);
       def.definition_ref = definition_ref.map(Arc::from);
-      Calcit::Struct(CalcitStructValue {
-        struct_ref: Arc::new(def),
-        values: Arc::new(vec![Calcit::Number(value)]),
-      })
+      Calcit::Struct(CalcitStructValue::from_values(Arc::new(def), vec![Calcit::Number(value)]))
     };
 
     let a = build(Some("app.a/Point"), 1.0);
@@ -2127,5 +2118,16 @@ mod tests {
       "Calcit enum size regressed to {} bytes",
       std::mem::size_of::<Calcit>()
     );
+    assert_eq!(std::mem::size_of::<CalcitStructValue>(), 24);
+    assert_eq!(std::mem::size_of::<CalcitEnumValue>(), 32);
+
+    let unit_enum_a = CalcitEnumValue::new(Arc::new(Calcit::tag("none")), vec![], None);
+    let unit_enum_b = CalcitEnumValue::new(Arc::new(Calcit::tag("none")), vec![], None);
+    assert!(Arc::ptr_eq(&unit_enum_a.extra, &unit_enum_b.extra));
+
+    let empty_def = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Marker"), vec![]));
+    let empty_struct_a = CalcitStructValue::from_values(empty_def.clone(), vec![]);
+    let empty_struct_b = CalcitStructValue::from_values(empty_def, vec![]);
+    assert!(Arc::ptr_eq(&empty_struct_a.values, &empty_struct_b.values));
   }
 }

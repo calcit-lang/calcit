@@ -407,10 +407,7 @@ pub fn edn_to_calcit(x: &Edn, options: &Calcit) -> Calcit {
         Some(Calcit::Struct(struct_value)) if fields == *struct_value.struct_ref.fields => Arc::clone(&struct_value.struct_ref),
         _ => Arc::new(CalcitStructDef::from_fields(EdnTag::new(name.as_ref()), fields)),
       };
-      Calcit::Struct(CalcitStructValue {
-        struct_ref,
-        values: Arc::new(values),
-      })
+      Calcit::Struct(CalcitStructValue::from_values(struct_ref, values))
     }
     Edn::Buffer(buf) => Calcit::Buffer(Arc::from(buf.as_slice())),
     Edn::AnyRef(r) => Calcit::AnyRef(r.to_owned()),
@@ -475,10 +472,7 @@ mod tests {
       EdnTag::new("Person"),
       vec![EdnTag::new("age"), EdnTag::new("name")],
     ));
-    let prototype = Calcit::Struct(CalcitStructValue {
-      struct_ref: declared.clone(),
-      values: Arc::new(vec![Calcit::Nil, Calcit::Nil]),
-    });
+    let prototype = Calcit::Struct(CalcitStructValue::from_values(declared.clone(), vec![Calcit::Nil, Calcit::Nil]));
     let mut options = rpds::HashTrieMap::new_sync();
     options.insert_mut(Calcit::tag("Person"), prototype);
 

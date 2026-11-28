@@ -18,7 +18,7 @@ impl CalcitImpl {
       name: struct_value.struct_ref.name.to_owned(),
       origin: None,
       fields: struct_value.struct_ref.fields.to_owned(),
-      values: struct_value.values.to_owned(),
+      values: Arc::new(struct_value.values.to_vec()),
     }
   }
 

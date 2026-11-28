@@ -373,12 +373,7 @@ pub fn fs_read_dir(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
       paths.sort();
       let values = paths
         .into_iter()
-        .map(|child| {
-          Calcit::Struct(CalcitStructValue {
-            struct_ref: path_type.to_owned(),
-            values: std::sync::Arc::new(vec![Calcit::new_str(child)]),
-          })
-        })
+        .map(|child| Calcit::Struct(CalcitStructValue::from_values(path_type.to_owned(), vec![Calcit::new_str(child)])))
         .collect::<Vec<_>>();
       new_named_enum_value(&[result_type.to_owned(), Calcit::tag("ok"), Calcit::from(values)])
     }

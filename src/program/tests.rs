@@ -699,13 +699,13 @@ fn write_runtime_ready_attaches_struct_and_enum_definition_identity() {
   };
   assert_eq!(stored_struct.definition_ref.as_deref(), Some("app.models/User"));
 
-  let enum_struct = crate::calcit::CalcitStructValue {
-    struct_ref: Arc::new(crate::calcit::CalcitStructDef::from_fields(
+  let enum_struct = crate::calcit::CalcitStructValue::from_values(
+    Arc::new(crate::calcit::CalcitStructDef::from_fields(
       cirru_edn::EdnTag::new("Status"),
       vec![cirru_edn::EdnTag::new("ready")],
     )),
-    values: Arc::new(vec![Calcit::Nil]),
-  };
+    vec![Calcit::Nil],
+  );
   let enum_value = crate::calcit::CalcitEnumDef::from_struct(enum_struct).expect("build runtime enum");
   write_runtime_ready("app.models", "Status", Calcit::EnumDef(Arc::new(enum_value))).expect("store runtime enum");
   let Calcit::EnumDef(stored_enum) = lookup_runtime_ready("app.models", "Status").expect("stored enum") else {

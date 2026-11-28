@@ -13,7 +13,7 @@ fn main() {
   let values = vec![Calcit::from(CalcitList::Vector(vec![])); fields.len()];
   let enum_def = CalcitEnumDef::from_struct(CalcitStructValue {
     struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("DispatchState"), fields)),
-    values: Arc::new(values),
+    values: Arc::from(values),
   })
   .expect("valid benchmark enum");
   let target = enum_def.variants().last().expect("last variant").tag.clone();

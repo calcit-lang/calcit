@@ -477,13 +477,7 @@ mod tests {
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
     }));
-    scope.insert_mut(
-      idx,
-      Calcit::Struct(CalcitStructValue {
-        struct_ref: Arc::new(person_struct),
-        values: Arc::new(vec![]),
-      }),
-    );
+    scope.insert_mut(idx, Calcit::Struct(CalcitStructValue::from_values(Arc::new(person_struct), vec![])));
 
     let empty_trait = Calcit::Trait(empty_trait_def);
     let expr = CalcitList::Vector(vec![
@@ -506,13 +500,13 @@ mod tests {
   #[test]
   fn indexed_match_selects_variant_and_falls_back_on_arity_mismatch() {
     let enum_def = Arc::new(
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(CalcitStructDef::from_fields(
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef::from_fields(
           EdnTag::from("MaybeNumber"),
           vec![EdnTag::from("none"), EdnTag::from("some")],
         )),
-        values: Arc::new(vec![Calcit::Nil, Calcit::from(vec![Calcit::Tag(EdnTag::from("number"))])]),
-      })
+        vec![Calcit::Nil, Calcit::from(vec![Calcit::Tag(EdnTag::from("number"))])],
+      ))
       .expect("valid enum definition"),
     );
     let binding = make_local("value", "tests.match", "indexed");
@@ -524,11 +518,11 @@ mod tests {
     let table = Calcit::from(vec![Calcit::Nil, some_branch, wildcard]);
     let make_expr = |extra: Vec<Calcit>| {
       CalcitList::Vector(vec![
-        Calcit::Enum(CalcitEnumValue {
-          tag: Arc::new(Calcit::Tag(EdnTag::from("some"))),
-          extra: Arc::new(extra),
-          sum_type: Some(enum_def.clone()),
-        }),
+        Calcit::Enum(CalcitEnumValue::new(
+          Arc::new(Calcit::Tag(EdnTag::from("some"))),
+          extra,
+          Some(enum_def.clone()),
+        )),
         Calcit::EnumDef(enum_def.clone()),
         table.to_owned(),
       ])

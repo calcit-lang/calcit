@@ -7554,6 +7554,13 @@ fn preprocess_list_call(
           return Ok(qualified_call);
         }
 
+        if !has_spread
+          && let Some(call_head) = ys.first()
+          && let Some(optimized_call) = try_inline_trait_call(call_head, &processed_args, scope_types, &call_info, call_stack)?
+        {
+          return Ok(optimized_call);
+        }
+
         if let Some(call_head) = ys.first()
           && let Some(optimized_call) = try_inline_method_call(call_head, &processed_args, scope_types, &call_info, call_stack)?
         {
@@ -13010,6 +13017,91 @@ fn try_inline_method_call(
   }
 }
 
+/// Lower explicit `(&trait-call trait :method receiver ...)` to a direct call
+/// when the trait, method name, concrete receiver type, and unique matching impl
+/// are all statically resolved at preprocess time.
+fn try_inline_trait_call(
+  head: &Calcit,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  call_info: &CallTypeCheckInfo<'_>,
+  call_stack: &CallStackList,
+) -> Result<Option<Calcit>, CalcitErr> {
+  if !matches!(head, Calcit::Proc(CalcitProc::NativeTraitCall)) || args.len() < 3 {
+    return Ok(None);
+  }
+  let (Some(trait_expr), Some(Calcit::Tag(method_tag)), Some(receiver)) = (args.get(0), args.get(1), args.get(2)) else {
+    return Ok(None);
+  };
+  let trait_def = match trait_expr {
+    Calcit::Trait(definition) => definition.to_owned(),
+    Calcit::Import(import) => match resolve_program_value_for_preprocess(&import.ns, &import.def, import.def_id) {
+      Some(Calcit::Trait(definition)) => definition,
+      _ => return Ok(None),
+    },
+    _ => return Ok(None),
+  };
+  let method_name = method_tag.ref_str();
+  if !trait_def.has_method(method_name) {
+    return Ok(None);
+  }
+  let Some(receiver_type) = resolve_type_value(receiver, scope_types) else {
+    return Ok(None);
+  };
+  if matches!(
+    receiver_type.as_ref(),
+    CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::Nullable(_, _)
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::DynTrait(_)
+      | CalcitTypeAnnotation::TraitSet(_)
+      | CalcitTypeAnnotation::Trait(_)
+      | CalcitTypeAnnotation::Never
+  ) {
+    return Ok(None);
+  }
+  let Some(impls) = get_impls_from_type(receiver_type.as_ref()) else {
+    return Ok(None);
+  };
+  let matching = impls.iter().filter(|imp| imp.implements_trait(&trait_def)).collect::<Vec<_>>();
+  let [selected] = matching.as_slice() else {
+    return Ok(None);
+  };
+  let default_entry;
+  let method_entry = if let Some(entry) = selected.get(method_name) {
+    entry
+  } else if let Some(default_fn) = trait_def.get_default(method_name) {
+    default_entry = Calcit::Fn {
+      id: Arc::from(format!("default:{}:{method_name}", trait_def.name.ref_str())),
+      info: default_fn.clone(),
+    };
+    &default_entry
+  } else {
+    return Ok(None);
+  };
+  let file_ns = call_info.file_ns;
+  let Some(callable_head) =
+    pick_callable_from_method_entry(method_entry, selected, receiver_type.as_ref(), method_name, file_ns, call_stack)?
+  else {
+    return Ok(None);
+  };
+  let remaining: Vec<Calcit> = args.iter().skip(2).cloned().collect();
+  let call_args = CalcitList::from(remaining.as_slice());
+  let inlined = build_inlined_call(callable_head, &call_args, scope_types, file_ns);
+  post_lowering::record_rewrite(
+    post_lowering::RewriteOrigin::TraitCall,
+    || {
+      let mut call = vec![head.clone()];
+      call.extend(args.iter().cloned());
+      Calcit::from(call)
+    },
+    &inlined,
+    scope_types,
+    preferred_source_call_location(call_info.call_location.clone(), call_stack),
+  );
+  Ok(Some(inlined))
+}
+
 /// Convert a selected method entry into a stable direct-call head.
 fn pick_callable_from_method_entry(
   entry: &Calcit,
@@ -14214,12 +14306,20 @@ fn collect_impls_from_value(value: &Calcit) -> Option<Vec<Arc<CalcitImpl>>> {
 fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitImpl>>> {
   if let CalcitTypeAnnotation::TypeRef(name, _) = type_value {
     let reference = name.trim_start_matches('\'').trim_start_matches(':');
-    if let Some((ns, def)) = reference.rsplit_once('/')
-      && let Some(Calcit::StructDef(struct_def)) = resolve_program_value_for_preprocess(ns, def, None)
-    {
-      let mut impls = resolve_core_impls("&core-struct-impls").unwrap_or_default();
-      impls.extend(struct_def.impls.iter().cloned());
-      return Some(impls);
+    if let Some((ns, def)) = reference.rsplit_once('/') {
+      match resolve_program_value_for_preprocess(ns, def, None) {
+        Some(Calcit::StructDef(struct_def)) => {
+          let mut impls = resolve_core_impls("&core-struct-impls").unwrap_or_default();
+          impls.extend(struct_def.impls.iter().cloned());
+          return Some(impls);
+        }
+        Some(Calcit::EnumDef(enum_def)) => {
+          let mut impls = resolve_core_impls("&core-enum-impls").unwrap_or_default();
+          impls.extend(enum_def.impls.iter().cloned());
+          return Some(impls);
+        }
+        _ => {}
+      }
     }
   }
 
@@ -14541,19 +14641,34 @@ fn is_builtin_method_candidate(type_ref: &CalcitTypeAnnotation, candidate: &Impl
         })
       });
   }
+  if type_ref.resolve_to_enum().is_some() {
+    return candidate.impl_value.is_inherent()
+      && resolve_core_impls("&core-enum-impls").is_some_and(|impls| {
+        impls.iter().any(|builtin| {
+          builtin.name() == candidate.impl_value.name()
+            && Arc::ptr_eq(&builtin.fields, &candidate.impl_value.fields)
+            && Arc::ptr_eq(&builtin.values, &candidate.impl_value.values)
+        })
+      });
+  }
   if let Some(schema) = type_ref.resolve_schema_alias() {
     return is_builtin_method_candidate(schema.as_ref(), candidate);
   }
-  let expected_name = match type_ref {
-    // A tuple value is a list at runtime and dispatches to the list methods.
-    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => "&core-list-methods",
-    CalcitTypeAnnotation::String => "&core-string-methods",
-    CalcitTypeAnnotation::Map(_, _) => "&core-map-methods",
-    CalcitTypeAnnotation::Set(_) => "&core-set-methods",
-    CalcitTypeAnnotation::Ref(_) => "&core-ref-methods",
-    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => "&core-number-methods",
-    CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Fn(_) => "&core-fn-methods",
-    CalcitTypeAnnotation::CirruQuote => "&core-cirru-quote-methods",
+  let expected_name = match core_impl_list_symbol_from_type_annotation(type_ref) {
+    Some("&core-list-impls") => "&core-list-methods",
+    Some("&core-string-impls") => "&core-string-methods",
+    Some("&core-map-impls") => "&core-map-methods",
+    Some("&core-set-impls") => "&core-set-methods",
+    Some("&core-ref-impls") => "&core-ref-methods",
+    Some("&core-buffer-impls") => "&core-buffer-methods",
+    Some("&core-buf-list-impls") => "&core-buf-list-methods",
+    Some("&core-number-impls") => "&core-number-methods",
+    Some("&core-fn-impls") => "&core-fn-methods",
+    Some("&core-text-scalar-impls") => "&core-text-scalar-methods",
+    Some("&core-scalar-impls") => "&core-scalar-methods",
+    Some("&core-cirru-quote-impls") => "&core-cirru-quote-methods",
+    Some("&core-any-box-impls") => "&core-any-box-methods",
+    Some("&core-def-impls") => "&core-def-methods",
     _ => return false,
   };
   candidate.impl_value.is_inherent() && candidate.impl_value.name().ref_str() == expected_name
@@ -23357,7 +23472,7 @@ mod tests {
     ];
     CalcitEnumDef::from_struct(CalcitStructValue {
       struct_ref: Arc::new(CalcitStructDef::from_fields(cirru_edn::EdnTag::from("State"), fields)),
-      values: Arc::new(vec![Calcit::from(vec![]), Calcit::from(vec![]), Calcit::from(vec![])]),
+      values: Arc::from([Calcit::from(vec![]), Calcit::from(vec![]), Calcit::from(vec![])]),
     })
     .expect("valid enum")
   }
@@ -28212,7 +28327,7 @@ mod tests {
     let event_def = Arc::new(
       CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::from("Event"), vec![EdnTag::from("none")])),
-        values: Arc::new(vec![Calcit::Nil]),
+        values: Arc::from([Calcit::Nil]),
       })
       .expect("valid Event enum"),
     );
@@ -28320,7 +28435,7 @@ mod tests {
     let enum_def = Arc::new(
       CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(enum_struct),
-        values: Arc::new(vec![
+        values: Arc::from([
           Calcit::from(CalcitList::default()),
           Calcit::from(vec![CalcitTypeAnnotation::TypeVar(generic).to_calcit()]),
         ]),
@@ -28834,7 +28949,7 @@ mod tests {
         EdnTag::from("Result"),
         vec![EdnTag::from("ok"), EdnTag::from("err")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::default())),
       ]),
@@ -29102,11 +29217,11 @@ mod tests {
     let person_struct = CalcitStructDef::from_fields(EdnTag::from("Person"), vec![EdnTag::from("name")]);
     let person = Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(person_struct),
-      values: Arc::new(vec![Calcit::Str(Arc::from("Alice"))]),
+      values: Arc::from([Calcit::Str(Arc::from("Alice"))]),
     });
     let enum_struct = CalcitStructValue {
       struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::from("Result"), vec![EdnTag::from("ok")])),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+      values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
     };
     let result_enum = CalcitEnumDef::from_struct(enum_struct).expect("valid enum");
     let enum_value = Calcit::Enum(CalcitEnumValue {
@@ -29649,7 +29764,7 @@ mod tests {
         EdnTag::from("Result"),
         vec![EdnTag::from("ok"), EdnTag::from("err")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::default())),
       ]),
@@ -29711,7 +29826,7 @@ mod tests {
         EdnTag::from("Result"),
         vec![EdnTag::from("ok"), EdnTag::from("err")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::default())),
       ]),
@@ -29773,7 +29888,7 @@ mod tests {
         EdnTag::from("Mode"),
         vec![EdnTag::from("dark"), EdnTag::from("light")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::default())),
       ]),
@@ -29908,7 +30023,7 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![Arc::new(method_impl)],
       }),
-      values: Arc::new(vec![method_import]),
+      values: Arc::from([method_import]),
     };
     scope_types.insert(
       Arc::from("user"),
@@ -31082,7 +31197,7 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![Arc::new(method_impl)],
       }),
-      values: Arc::new(vec![method_value]),
+      values: Arc::from([method_value]),
     };
 
     // Test expression: (.greet user |hello) - wrong argument type
@@ -31135,7 +31250,7 @@ mod tests {
         vec![EdnTag::from("err"), EdnTag::from("ok")],
       )),
       // :err expects 1 string payload, :ok expects 0 payloads
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(vec![Calcit::tag("string")]), // :err payload types
         Calcit::from(CalcitList::default()),       // :ok payload types (empty)
       ]),
@@ -31179,7 +31294,7 @@ mod tests {
         EdnTag::from("Result"),
         vec![EdnTag::from("err"), EdnTag::from("ok")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(vec![Calcit::tag("string")]), // :err expects 1 payload
         Calcit::from(CalcitList::default()),       // :ok expects 0 payloads
       ]),
@@ -31224,7 +31339,7 @@ mod tests {
         EdnTag::from("Result"),
         vec![EdnTag::from("err"), EdnTag::from("ok")],
       )),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(vec![Calcit::tag("string")]), // :err expects string payload
         Calcit::from(CalcitList::default()),       // :ok expects no payloads
       ]),
@@ -32024,7 +32139,7 @@ mod tests {
     let value_scope = ScopeTypes::from([(Arc::from("dynamic-value"), dynamic)]);
     let box_value = CalcitStructValue {
       struct_ref: box_def.clone(),
-      values: Arc::new(vec![dynamic_value]),
+      values: Arc::from([dynamic_value]),
     };
 
     let inferred = infer_struct_value_annotation(&box_value, &value_scope);
@@ -32704,6 +32819,160 @@ mod tests {
         .iter()
         .any(|warning| warning.code() == Some(crate::snapshot::LEGACY_NIL_USAGE_ERROR) && warning.message().contains("nil?")),
       "expected uncached helper compiled inside case mode to retain E_LEGACY_NIL_USAGE, got: {advisories:?}"
+    );
+  }
+
+  #[test]
+  fn try_inline_trait_call_directs_concrete_receivers_and_preserves_open_receivers() {
+    let _lock = lock_preprocess_test_state();
+
+    let ns = "tests.trait-inline";
+    let show_trait = Arc::new(CalcitTrait::new_runtime(
+      EdnTag::new("Show"),
+      vec![EdnTag::new("render")],
+      vec![Arc::new(CalcitTypeAnnotation::DynFn)],
+    ));
+    let method_import = Calcit::Import(CalcitImport {
+      ns: Arc::from(ns),
+      def: Arc::from("show-box"),
+      info: Arc::new(ImportInfo::SameFile {
+        at_def: Arc::from("show-box"),
+      }),
+      def_id: None,
+    });
+    let box_impl = Arc::new(CalcitImpl {
+      name: EdnTag::new("BoxShow"),
+      origin: Some(show_trait.clone()),
+      fields: Arc::new(vec![EdnTag::new("render")]),
+      values: Arc::new(vec![method_import.clone()]),
+    });
+    let mut box_def = CalcitStructDef::from_fields(EdnTag::from("Box"), vec![EdnTag::from("value")]);
+    box_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
+    box_def.impls = vec![box_impl];
+    let concrete_ty = Arc::new(CalcitTypeAnnotation::Struct(Arc::new(box_def), Arc::new(vec![])));
+
+    let make_local = |name: &str, ty: Arc<CalcitTypeAnnotation>| {
+      let sym: Arc<str> = Arc::from(name);
+      Calcit::Local(CalcitLocal {
+        idx: CalcitLocal::track_sym(&sym),
+        sym,
+        info: Arc::new(CalcitSymbolInfo {
+          at_ns: Arc::from(ns),
+          at_def: Arc::from("demo"),
+        }),
+        location: None,
+        type_info: ty,
+      })
+    };
+
+    let receiver = make_local("boxed", concrete_ty.clone());
+    let mut scope_types = ScopeTypes::new();
+    scope_types.insert(Arc::from("boxed"), concrete_ty.clone());
+
+    let call_info = CallTypeCheckInfo {
+      file_ns: ns,
+      def_name: "demo",
+      call_location: None,
+    };
+    let stack = CallStackList::default();
+    let concrete_args = CalcitList::from(
+      &[
+        Calcit::Trait(show_trait.clone()),
+        Calcit::tag("render"),
+        receiver.clone(),
+        Calcit::Number(2.0),
+      ][..],
+    );
+
+    let inlined = try_inline_trait_call(
+      &Calcit::Proc(CalcitProc::NativeTraitCall),
+      &concrete_args,
+      &scope_types,
+      &call_info,
+      &stack,
+    )
+    .expect("inline concrete trait call")
+    .expect("concrete nominal receiver should rewrite &trait-call to direct call");
+    let Calcit::List(nodes) = inlined else {
+      panic!("expected direct call list, got {inlined}");
+    };
+    assert_eq!(nodes.first(), Some(&method_import));
+    assert_eq!(nodes.get(1), Some(&receiver));
+    assert_eq!(nodes.get(2), Some(&Calcit::Number(2.0)));
+    assert_eq!(nodes.len(), 3);
+
+    for (label, open_ty) in [
+      ("dynamic", crate::calcit::DYNAMIC_TYPE.clone()),
+      ("dyn-trait", Arc::new(CalcitTypeAnnotation::DynTrait(show_trait.clone()))),
+      ("type-var", Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))),
+      (
+        "nullable-inferred",
+        Arc::new(CalcitTypeAnnotation::Nullable(concrete_ty, NullableOrigin::Inferred)),
+      ),
+    ] {
+      let open_local = make_local(label, open_ty.clone());
+      scope_types.insert(Arc::from(label), open_ty);
+      let open_args = CalcitList::from(&[Calcit::Trait(show_trait.clone()), Calcit::tag("render"), open_local][..]);
+      let unchanged = try_inline_trait_call(
+        &Calcit::Proc(CalcitProc::NativeTraitCall),
+        &open_args,
+        &scope_types,
+        &call_info,
+        &stack,
+      )
+      .expect("open receiver check");
+      assert!(
+        unchanged.is_none(),
+        "{label} receiver must remain on &trait-call dispatch, got {unchanged:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn get_impls_from_type_resolves_qualified_enum_typeref() {
+    let _lock = lock_preprocess_test_state();
+
+    let ns = "tests.enum-typeref-impls";
+    let marker_impl = Arc::new(CalcitImpl {
+      name: EdnTag::new("StatusMarker"),
+      origin: None,
+      fields: Arc::new(vec![EdnTag::new("code")]),
+      values: Arc::new(vec![Calcit::Nil]),
+    });
+    let mut proto = CalcitStructDef::from_fields(EdnTag::from("Status"), vec![EdnTag::from("ok")]);
+    proto.impls = vec![marker_impl];
+    let enum_def = Arc::new(
+      CalcitEnumDef::from_struct(CalcitStructValue {
+        struct_ref: Arc::new(proto),
+        values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
+      })
+      .expect("valid enum definition"),
+    );
+
+    program::PROGRAM_CODE_DATA.write().expect("open program code").insert(
+      Arc::from(ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::from([(
+          Arc::from("Status"),
+          program::ProgramDefEntry {
+            tags: Default::default(),
+            code: Calcit::EnumDef(enum_def.clone()),
+            schema: crate::calcit::DYNAMIC_TYPE.clone(),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        )]),
+      },
+    );
+    program::write_runtime_ready(ns, "Status", Calcit::EnumDef(enum_def)).expect("register enum runtime metadata");
+
+    let enum_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/Status")), Arc::new(vec![]));
+    let impls = get_impls_from_type(&enum_ref).expect("enum TypeRef must resolve impls");
+    assert!(
+      impls.iter().any(|imp| imp.name().ref_str() == "StatusMarker"),
+      "expected StatusMarker impl on enum TypeRef, got {impls:?}"
     );
   }
 }

@@ -17820,8 +17820,8 @@ fn wasi_component_read_dir_imports() -> Vec<HostImport> {
 
 #[cfg(test)]
 fn tests_option_enum_def_for_codec() -> Arc<CalcitEnumDef> {
-  let prototype = crate::wasm::host::calcit::CalcitStructValue {
-    struct_ref: Arc::new(CalcitStructDef {
+  let prototype = crate::wasm::host::calcit::CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef {
       field_defaults: Default::default(),
       definition_ref: Some(Arc::from("calcit.core/Option")),
       name: cirru_edn::EdnTag::new("Option"),
@@ -17831,18 +17831,18 @@ fn tests_option_enum_def_for_codec() -> Arc<CalcitEnumDef> {
       where_bounds: Arc::new(vec![]),
       impls: vec![],
     }),
-    values: Arc::new(vec![
+    vec![
       Calcit::from(vec![]),
       Calcit::from(vec![CalcitTypeAnnotation::TypeVar(Arc::from("T")).to_calcit()]),
-    ]),
-  };
+    ],
+  );
   Arc::new(CalcitEnumDef::from_struct(prototype).expect("valid test Option enum"))
 }
 
 #[cfg(test)]
 fn tests_flag_enum_def_with_none() -> Arc<CalcitEnumDef> {
-  let prototype = crate::wasm::host::calcit::CalcitStructValue {
-    struct_ref: Arc::new(CalcitStructDef {
+  let prototype = crate::wasm::host::calcit::CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef {
       field_defaults: Default::default(),
       definition_ref: Some(Arc::from("app.main/Flag")),
       name: cirru_edn::EdnTag::new("Flag"),
@@ -17852,15 +17852,15 @@ fn tests_flag_enum_def_with_none() -> Arc<CalcitEnumDef> {
       where_bounds: Arc::new(vec![]),
       impls: vec![],
     }),
-    values: Arc::new(vec![Calcit::from(vec![])]),
-  };
+    vec![Calcit::from(vec![])],
+  );
   Arc::new(CalcitEnumDef::from_struct(prototype).expect("valid test Flag enum"))
 }
 
 #[cfg(test)]
 fn tests_state_enum_def_for_codec() -> Arc<CalcitEnumDef> {
-  let prototype = crate::wasm::host::calcit::CalcitStructValue {
-    struct_ref: Arc::new(CalcitStructDef {
+  let prototype = crate::wasm::host::calcit::CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef {
       field_defaults: Default::default(),
       definition_ref: Some(Arc::from("app.main/State")),
       name: cirru_edn::EdnTag::new("State"),
@@ -17870,8 +17870,8 @@ fn tests_state_enum_def_for_codec() -> Arc<CalcitEnumDef> {
       where_bounds: Arc::new(vec![]),
       impls: vec![],
     }),
-    values: Arc::new(vec![Calcit::from(vec![])]),
-  };
+    vec![Calcit::from(vec![])],
+  );
   Arc::new(CalcitEnumDef::from_struct(prototype).expect("valid test State enum"))
 }
 
@@ -18804,8 +18804,8 @@ mod tests {
         )))
       })
       .collect::<Vec<_>>();
-    let prototype = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef {
+    let prototype = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef {
         field_defaults: Default::default(),
         definition_ref: Some(Arc::from(format!("app.main/{name}"))),
         name: EdnTag::new(name),
@@ -18815,8 +18815,8 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![],
       }),
-      values: Arc::new(values),
-    };
+      values,
+    );
     Arc::new(CalcitEnumDef::from_struct(prototype).expect("valid test Enum declaration"))
   }
 
@@ -20928,10 +20928,10 @@ mod tests {
   #[test]
   fn enum_identity_and_collection_helper_guards_preserve_type_evidence() {
     let make_enum = |payloads: Vec<Calcit>| {
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::from("Entry"), vec![EdnTag::from("item")])),
-        values: Arc::new(vec![Calcit::from(payloads)]),
-      })
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef::from_fields(EdnTag::from("Entry"), vec![EdnTag::from("item")])),
+        vec![Calcit::from(payloads)],
+      ))
       .expect("valid enum def")
     };
     let original = make_enum(vec![Calcit::Tag(EdnTag::from("string"))]);

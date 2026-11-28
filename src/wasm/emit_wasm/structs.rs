@@ -2447,16 +2447,16 @@ mod tests {
     use crate::wasm::host::calcit::{CalcitList, CalcitStructValue};
     use cirru_edn::EdnTag;
 
-    let huge_proto = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    let huge_proto = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("HugeEnum"),
         vec![EdnTag::new("Small"), EdnTag::new("Wide")],
       )),
-      values: Arc::new(vec![
+      vec![
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("bool")]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("number"); 8192]))),
-      ]),
-    };
+      ],
+    );
     let enum_rc = Arc::new(
       CalcitEnumDef::from_struct(huge_proto)
         .expect("valid huge enum")
@@ -2468,13 +2468,13 @@ mod tests {
     assert!(layouts.get_for_def(&enum_rc, "Small", 1).is_some());
     assert!(layouts.get_for_def(&enum_rc, "Wide", 8192).is_none());
 
-    let overflow_proto = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("TooMany"), vec![EdnTag::new("Overflow")])),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::Vector(vec![
+    let overflow_proto = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(EdnTag::new("TooMany"), vec![EdnTag::new("Overflow")])),
+      vec![Calcit::List(Arc::new(CalcitList::Vector(vec![
         Calcit::tag("unit");
         usize::from(u16::MAX) + 1
-      ])))]),
-    };
+      ])))],
+    );
     let too_many = Arc::new(
       CalcitEnumDef::from_struct(overflow_proto)
         .expect("valid overflow enum def")

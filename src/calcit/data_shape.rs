@@ -407,7 +407,7 @@ impl DataShapeGraph {
             .as_ref()
             .is_some_and(|actual| Arc::ptr_eq(actual, nominal) || actual.same_nominal_definition(nominal)) =>
         {
-          match (enum_value.tag.as_ref(), enum_value.extra.as_slice()) {
+          match (enum_value.tag.as_ref(), enum_value.extra.as_ref()) {
             (Calcit::Tag(tag), []) if tag.ref_str() == "none" => Ok(()),
             (Calcit::Tag(tag), [item]) if tag.ref_str() == "some" => self.validate_node_value(*inner, item, path, depth + 1),
             _ => Err(DataShapeValueError::at(path, "invalid Option value")),
@@ -1395,19 +1395,18 @@ mod tests {
     let nominal = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Point"), vec![]));
     let shape = DataShapeGraph::build(&CalcitTypeAnnotation::Struct(nominal, Arc::new(vec![])), "tests.shape").expect("point shape");
     let impostor = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Point"), vec![]));
-    let struct_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: impostor,
-      values: Arc::new(vec![]),
-    });
+    let struct_value = Calcit::Struct(CalcitStructValue::from_values(impostor, vec![]));
 
     let error = shape
       .validate_value(&struct_value)
       .expect_err("distinct struct declaration must fail");
     assert!(error.message.contains("expected nominal struct"), "unexpected error: {error}");
 
-    let enum_prototype = || CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("Outcome"), vec![EdnTag::new("none")])),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+    let enum_prototype = || {
+      CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef::from_fields(EdnTag::new("Outcome"), vec![EdnTag::new("none")])),
+        vec![Calcit::List(Arc::new(CalcitList::default()))],
+      )
     };
     let nominal = Arc::new(CalcitEnumDef::from_struct(enum_prototype()).expect("outcome enum"));
     let shape = DataShapeGraph::build(&CalcitTypeAnnotation::Enum(nominal, Arc::new(vec![])), "tests.shape").expect("outcome shape");
@@ -1427,10 +1426,7 @@ mod tests {
     let nominal = Arc::new(CalcitStructDef::from_fields(EdnTag::new("User"), vec![]).with_definition_ref("app.models", "User"));
     let shape = DataShapeGraph::build(&CalcitTypeAnnotation::Struct(nominal.clone(), Arc::new(vec![])), "tests.shape")
       .expect("qualified user shape");
-    let cloned_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(nominal.as_ref().clone()),
-      values: Arc::new(vec![]),
-    });
+    let cloned_value = Calcit::Struct(CalcitStructValue::from_values(Arc::new(nominal.as_ref().clone()), vec![]));
     shape
       .validate_value(&cloned_value)
       .expect("a clone of the same qualified declaration and schema remains the same data type");
@@ -1438,10 +1434,10 @@ mod tests {
     let mut reloaded = CalcitStructDef::from_fields(EdnTag::new("User"), vec![EdnTag::new("name")]);
     reloaded.definition_ref = Some(Arc::from("app.models/User"));
     reloaded.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]);
-    let stale_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(reloaded),
-      values: Arc::new(vec![Calcit::Str(Arc::from("Ada"))]),
-    });
+    let stale_value = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(reloaded),
+      vec![Calcit::Str(Arc::from("Ada"))],
+    ));
     let error = shape
       .validate_value(&stale_value)
       .expect_err("a changed schema must invalidate the old shape proof");
