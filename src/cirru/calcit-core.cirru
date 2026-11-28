@@ -47,7 +47,7 @@
           :doc "|Internal native constructor for a struct value from a StructDef and field/value pairs."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn StructDef (& Dynamic) (-> Struct)
+          :schema $ quote $ Fn StructDef (& Dynamic) (-> Struct) (:open :intrinsic)
           :tags $ #{} :builtin :internal
         '&* $ %{} 'CodeEntry
           :doc "|internal function for multiplication\nSyntax: (&* a b)\nParams: a (number), b (number)\nReturns: number\nMultiplies two numbers together, supports integers and floats"
@@ -124,7 +124,7 @@
           :doc "|internal function for equality comparison\nSyntax: (&= a b & values)\nParams: a (any), b (any), values (any, variadic)\nReturns: boolean\nReturns true if all values are equal using deep comparison"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> Bool)
+          :schema $ quote $ Fn A B (-> Bool) (:generics A B)
           :tags $ #{} :builtin :internal
         '&> $ %{} 'CodeEntry
           :doc "|internal function for greater than comparison\nSyntax: (&> a b & values)\nParams: a (number), b (number), values (number, variadic)\nReturns: boolean\nReturns true if values are in descending order"
@@ -216,6 +216,7 @@
               assert= ([] 1 2) (&buf-list:to-list buf)
           :schema $ quote $ Fn BufList
             -> $ List Dynamic
+            :open :reflect
           :tags $ #{} :builtin :internal :state
           :tests $ [] $ %{} 'TestEntry (:name |freezes-heterogeneous-members-in-order)
             :code $ quote $ let
@@ -235,7 +236,7 @@
           :doc "|internal function for buffer operations\nSyntax: (&buffer data)\nParams: data (list of numbers or bytes)\nReturns: buffer object\nCreates a binary buffer from list of byte values"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Buffer)
+          :schema $ quote $ Fn (& Dynamic) (-> Buffer) (:open :decode)
           :tags $ #{} :builtin :internal :state
         '&call-spread $ %{} 'CodeEntry
           :doc "|internal syntax for handling & spreading in function calls\nSyntax: (&call-spread fn args)\nParams: fn (function), args (list with spread)\nReturns: function call result\nHandles argument spreading in function calls"
@@ -287,7 +288,7 @@
           :doc "|internal function for native comparison\nSyntax: (&compare a b)\nParams: a (any), b (any)\nReturns: number (-1, 0, or 1)\nPerforms three-way comparison returning -1 (less), 0 (equal), or 1 (greater)"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> Number)
+          :schema $ quote $ Fn A B (-> Number) (:generics A B)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |orders-cross-type-values)
@@ -1041,7 +1042,7 @@
         '&display-stack $ %{} 'CodeEntry (:doc "|打印当前调用栈并返回 Unit。可以省略参数。历史调用的参数按从左到右求值，值不进入栈输出。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Unit)
+          :schema $ quote $ Fn (& Dynamic) (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :internal :io :log
           :tests $ [] $ %{} 'TestEntry (:name |returns-unit-and-evaluates-legacy-arguments)
             :code $ quote $ let
@@ -1665,7 +1666,7 @@
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             &enum-def:new :Result ([] :ok :number) ([] :err :string)
-          :schema $ quote $ Fn Tag Dynamic (& Dynamic) (-> EnumDef)
+          :schema $ quote $ Fn Tag Dynamic (& Dynamic) (-> EnumDef) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |reads-variants-with-and-without-metadata)
             :code $ quote $ let
@@ -1686,7 +1687,7 @@
         '&enum:assoc $ %{} 'CodeEntry (:doc "|Associate a payload position on an enum value.")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum Number Dynamic (-> Enum)
+          :schema $ quote $ Fn Enum Number Dynamic (-> Enum) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:count $ %{} 'CodeEntry
           :doc "|Count tag and payload positions in an enum value."
@@ -1719,12 +1720,12 @@
           :doc "|Read a tag or payload position from an enum value."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum Number (-> Dynamic)
+          :schema $ quote $ Fn Enum Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:params $ %{} 'CodeEntry (:doc "|Return enum payload parameters as a list.")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Enum (-> List)
+          :schema $ quote $ Fn Enum (-> List) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&enum:validate $ %{} 'CodeEntry
           :doc "|Validate an enum value against its definition.\nReturns &unit when validation succeeds; raises an error otherwise."
@@ -2297,14 +2298,14 @@
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             assert= true $ includes? (&get-def-doc |calcit.core/map) |map
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn Dynamic (-> String) (:open :reflect)
           :tags $ #{} :builtin :internal :io :meta
         '&get-def-schema $ %{} 'CodeEntry
           :doc "|internal function for reading definition schema metadata (cr/eval runtime only)\nSyntax: (&get-def-schema ns/def)\nParams: target (string or symbol in `ns/def` form)\nReturns: EDN data\nReturns the `:schema` value stored on a loaded definition as EDN data. Not available in calcit-js."
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             assert= :fn $ &enum:nth (&get-def-schema |calcit.core/map) 0
-          :schema $ quote $ Fn Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal :io :meta
         '&get-env $ %{} 'CodeEntry
           :doc "|internal function for getting environment variables\nSyntax: (&get-env var-name)\nParams: var-name (string)\nReturns: Option<String>\nReturns `Option :some value` when the variable is set and `Option :none` when it is not"
@@ -2418,7 +2419,7 @@
           :doc "|internal function for hashing\nSyntax: (&hash value)\nParams: value (any)\nReturns: number (hash code)\nComputes hash code for any Calcit value for use in hash tables"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn T (-> Number) (:generics T)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |ignores-insertion-order)
             :code $ quote $ assert=
@@ -2434,7 +2435,7 @@
               &impl::new DemoTrait $ :: .show $ fn (x) x
             quote $ &impl::new :DemoImpl $ [] :show
               fn (x) x
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Impl)
+          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Impl) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:get $ %{} 'CodeEntry
           :doc "|internal function for getting impl entry by name\nSyntax: (&impl:get impl name)\nParams: impl (impl), name (tag/string/symbol/.method)\nReturns: any\nReturns impl entry value by method name"
@@ -2445,13 +2446,13 @@
               def DemoImpl $ &impl::new DemoTrait $ :: .show
                 fn (x) x
               fn? $ &impl:get DemoImpl .show
-          :schema $ quote $ Fn Impl Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Impl Dynamic (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:nth $ %{} 'CodeEntry
           :doc "|internal function for getting impl entry by index\nSyntax: (&impl:nth impl index)\nParams: impl (impl), index (number)\nReturns: any\nReturns impl entry value by index"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Impl Number (-> Dynamic)
+          :schema $ quote $ Fn Impl Number (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&impl:origin $ %{} 'CodeEntry
           :doc "|Internal primitive for reading the trait origin stored on an impl: `Option :some Trait`, or `Option :none` for an inherent impl."
@@ -2952,7 +2953,7 @@
           :doc "|Short-circuit left fold over a List, Set, or Map. Map reducers receive a two-item List. The reducer returns :: Bool payload; true returns the payload and false continues. Exhaustion returns the supplied default."
           :code $ quote $ &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic Fn (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic Fn (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |proven-shortcut-bool)
@@ -3418,6 +3419,7 @@
           :schema $ quote $ Fn (Map K V) K V (& Dynamic)
             -> $ Map K V
             :generics K V
+            :open :intrinsic
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |associates-map-entry-directly)
@@ -4360,7 +4362,7 @@
           :doc "|internal function for string concatenation\nSyntax: (&str:concat a b)\nParams: a (any value), b (any value)\nReturns: string\nConcatenates two strings together"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> String)
+          :schema $ quote $ Fn Dynamic Dynamic (-> String) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |concatenates-string-and-number-values)
@@ -4638,7 +4640,7 @@
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             &struct-def:new :Person ([] :name :string) ([] :age :number)
-          :schema $ quote $ Fn Tag (& Dynamic) (-> StructDef)
+          :schema $ quote $ Fn Tag (& Dynamic) (-> StructDef) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct-match-internal $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro &struct-match-internal (value & body)
@@ -4680,7 +4682,7 @@
         '&struct:assoc-at $ %{} 'CodeEntry (:doc "|更新指定索引的结构体字段。字段标签必须与索引匹配，字段值仍按已声明的字段类型检查。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Struct Number Tag Dynamic (-> Struct)
+          :schema $ quote $ Fn Struct Number Tag Dynamic (-> Struct) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:contains? $ %{} 'CodeEntry (:doc "|Test whether a struct value declares a field.")
           :code $ quote &runtime-implementation
@@ -4723,7 +4725,7 @@
           :doc "|Read a required declared field from a struct value."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Struct Tag (-> Dynamic)
+          :schema $ quote $ Fn Struct Tag (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:get-name $ %{} 'CodeEntry (:doc "|Return the name tag of a struct value.")
           :code $ quote &runtime-implementation
@@ -4746,13 +4748,14 @@
         '&struct:nth $ %{} 'CodeEntry (:doc "|读取指定索引的结构体字段。可选标签用于验证索引仍指向编译时选定的字段。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Struct Number Tag (-> Dynamic)
+          :schema $ quote $ Fn Struct Number Tag (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&struct:to-map $ %{} 'CodeEntry (:doc "|Convert a struct value to a map.")
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn Struct
             -> $ Map Tag Dynamic
+            :open :reflect
           :tags $ #{} :builtin :internal
         '&struct:with $ %{} 'CodeEntry (:doc "|Return a struct value with updated fields.")
           :code $ quote &runtime-implementation
@@ -4781,7 +4784,7 @@
           :doc "|internal function for creating trait values\nSyntax: (&trait::new name methods)\nParams: name (tag/symbol), methods (list of tags)\nReturns: trait\nCreates a trait definition value"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic List List (-> Trait)
+          :schema $ quote $ Fn Dynamic List List (-> Trait) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&try-parse-cirru $ %{} 'CodeEntry
           :doc "|内部 Cirru 解析边界；显式接收 Result 原型，将语法失败收敛为 Result :err，供 try-parse-cirru 使用。"
@@ -4831,7 +4834,7 @@
           :doc "|内部标量转换 primitive，仅供内建 ToString 实现使用；支持 Bool、Number、String、Tag、Symbol（0.47.0 起不再接受 nil）。应用代码使用 to-string。"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn Dynamic (-> String) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&union $ %{} 'CodeEntry
           :doc "|合并两个集合，返回去重后的新集合。两侧使用同一元素类型；空集合可从另一侧推断类型。需要合并多个集合时使用 union，需要混合元素时使用显式开放的 Set Dynamic。"
@@ -4866,7 +4869,7 @@
           :doc "|内部联合类型构造器。名称后至少跟两个类型形式，成员由联合类型预处理校验。用户代码使用 defunion。"
           :code $ quote &runtime-implementation
           :examples $ [] $ quote (&union-def:new :CssValue 'String 'Number)
-          :schema $ quote $ Fn Tag Dynamic Dynamic (& Dynamic) (-> UnionDef)
+          :schema $ quote $ Fn Tag Dynamic Dynamic (& Dynamic) (-> UnionDef) (:open :reflect)
           :tags $ #{} :builtin :internal
         '&unreachable! $ %{} 'CodeEntry (:doc "|编译器内部的不可到达分支入口，接收包含调用位置的错误消息。")
           :code $ quote $ def &unreachable! &runtime-implementation
@@ -4884,7 +4887,7 @@
           :doc "|internal function for creating maps\nSyntax: (&{} & key-value-pairs)\nParams: key-value-pairs (any, variadic)\nReturns: map\nCreates new map from key-value pairs"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Map)
+          :schema $ quote $ Fn (& Dynamic) (-> Map) (:open :intrinsic)
           :tags $ #{} :builtin :internal
         '' $ %{} 'CodeEntry (:doc "|alias for []")
           :code $ quote $ def ' []
@@ -5038,7 +5041,7 @@
           :doc "|Construct an anonymous enum value. The implicit enum definition is `_`."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Enum)
+          :schema $ quote $ Fn Dynamic (& Dynamic) (-> Enum) (:open :intrinsic)
           :tags $ #{} :builtin :internal
         '< $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn < (x & ys)
@@ -5224,7 +5227,7 @@
         '?{} $ %{} 'CodeEntry (:doc "|内部匿名 Struct 构造器。交替接收字段标签和值，并检查重复字段。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn (& Dynamic) (-> Struct)
+          :schema $ quote $ Fn (& Dynamic) (-> Struct) (:open :intrinsic)
           :tags $ #{} :builtin :internal
         'Add $ %{} 'CodeEntry (:doc "|Core trait: Add")
           :code $ quote $ deftrait Add
@@ -8415,7 +8418,7 @@
                   :meta $ {} $ :kind :nested
                   :body $ {} $ :kind :json
                 , RuntimeMapResponse
-          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |decodes-struct-and-option)
@@ -9735,7 +9738,7 @@
                   :body $ {} $ :kind :json
                   :meta None
                 , RuntimeMapResponse
-          :schema $ quote $ Fn T Dynamic (-> Dynamic) (:generics T)
+          :schema $ quote $ Fn T Dynamic (-> Dynamic) (:generics T) (:open :decode)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |round-trips-struct-and-option)
@@ -10697,6 +10700,7 @@
             Fn U T (-> Enum) (:features :pass)
             -> Dynamic
             :generics T U
+            :open :intrinsic
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |returns-shortcut-accumulator)
@@ -10715,7 +10719,7 @@
           :doc "|将由字符串与嵌套 List 组成的 Cirru 程序树格式化为文本。语法：format-cirru data [inline?]，返回 String；可选 Bool 默认 false，true 使用 inline 布局。省略与 false 保持相同输出，和 format-cirru-edn 的默认 true 不同。无效树或非 Bool 参数被拒绝；native 与 JS 支持，WASM/WASI 明确 unsupported。"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn List Bool (-> String)
+          :schema $ quote $ Fn List Bool (-> String) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |formats-nested-lines)
             :code $ quote $ do
@@ -10766,7 +10770,7 @@
           :doc "|internal function for formatting Cirru as one-liner\nSyntax: (format-cirru-one-liner data)\nParams: data (list)\nReturns: string\nFormats nested list structure into Cirru one-liner syntax text"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn List (-> String)
+          :schema $ quote $ Fn List (-> String) (:open :reflect)
           :tags $ #{} :builtin :internal
           :tests $ []
             %{} 'TestEntry (:name |formats-simple-form-on-one-line)
@@ -12350,7 +12354,7 @@
               json-parse "|{\"a\":1}"
             quote $ assert= ([] true nil)
               get (json-parse "|{\"items\":[true,null]}") :items
-          :schema $ quote $ Fn String (-> Dynamic)
+          :schema $ quote $ Fn String (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :internal
         'json-pretty $ %{} 'CodeEntry
           :doc "|internal function for pretty-printing JSON\nSyntax: (json-pretty value)\nParams: value (any JSON-compatible Calcit data)\nReturns: string\nConverts Calcit data into formatted JSON text using 2-space indentation"
@@ -14045,7 +14049,7 @@
           :doc "|internal function for parsing Cirru EDN\nSyntax: (parse-cirru-edn text)\nParams: text (string)\nReturns: any\nParses Cirru EDN format text into Calcit data structures"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn String Dynamic (-> Dynamic)
+          :schema $ quote $ Fn String Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :internal
           :tests $ [] $ %{} 'TestEntry (:name |parses-enums-comments-and-quoted-code)
             :code $ quote $ do
@@ -14425,7 +14429,7 @@
         'register-calcit-builtin-impls $ %{} 'CodeEntry (:doc "|注册 JavaScript 后端内建方法实现。Native 入口返回 Unit。")
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Unit)
+          :schema $ quote $ Fn Dynamic (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :effect :internal
         'remove-watch! $ %{} 'CodeEntry
           :doc "|按 Tag key 移除 Ref<T> 的 watcher，返回 Unit；key 不存在时报错。移除会修改 watcher 状态。"
@@ -15587,7 +15591,7 @@
               (:err message)
                 assert= true $ string? message
               (:ok _) false
-          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :data :syntax
           :tests $ []
             %{} 'TestEntry (:name |result-contract)
@@ -15794,7 +15798,7 @@
               (:err message)
                 assert= true $ string? message
               (:ok _) false
-          :schema $ quote $ Fn String Dynamic (-> Dynamic)
+          :schema $ quote $ Fn String Dynamic (-> Dynamic) (:open :decode)
           :tags $ #{} :builtin :data :syntax
           :tests $ []
             %{} 'TestEntry (:name |result-contract)
@@ -16685,17 +16689,17 @@
           :code $ quote $ def &core-add-list-impl
             &impl::new :&core-add-list-impl $ :: :add &list:concat
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-add-number-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on number")
           :code $ quote $ def &core-add-number-impl
             &impl::new :&core-add-number-impl $ :: :add &+
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-add-string-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Add on string")
           :code $ quote $ def &core-add-string-impl
             &impl::new :&core-add-string-impl $ :: :add &str:concat
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-compare-impl $ %{} 'CodeEntry
           :doc "|Core trait impl for Compare on comparable scalars"
           :code $ quote $ def &core-compare-impl
@@ -16706,12 +16710,12 @@
           :code $ quote $ def &core-compare-number-impl
             &impl::new :&core-compare-number-impl $ :: :compare &compare
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-compare-string-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-compare-string-impl
             &impl::new :&core-compare-string-impl $ :: :compare &str:compare
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-contains-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-enum-impl
             &impl::new :&core-contains-enum-impl $ :: :contains? $ fn (x k)
@@ -16722,55 +16726,57 @@
                   , false
                 raise "|Enum .contains? expected a Number index"
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-contains-field-struct-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-field-struct-impl
             &impl::new :&core-contains-field-struct-impl $ :: :contains-field? contains-field?
           :examples $ []
+          :schema $ quote Impl
         '&core-contains-index-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-index-enum-impl
             &impl::new :&core-contains-index-enum-impl $ :: :contains-index? contains-index?
           :examples $ []
+          :schema $ quote Impl
         '&core-contains-struct-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-contains-struct-impl
             &impl::new :&core-contains-struct-impl $ :: :contains? &struct:contains?
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-enum-impl
             &impl::new :&core-countable-enum-impl $ :: :count &enum:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-list-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-list-impl
             &impl::new :&core-countable-list-impl $ :: :count &list:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-map-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-map-impl
             &impl::new :&core-countable-map-impl $ :: :count &map:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-set-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-set-impl
             &impl::new :&core-countable-set-impl $ :: :count &set:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-string-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-string-impl
             &impl::new :&core-countable-string-impl $ :: :count &str:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-countable-struct-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-struct-impl
             &impl::new :&core-countable-struct-impl $ :: :count &struct:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-debug-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Debug")
           :code $ quote $ def &core-debug-impl
             &impl::new :&core-debug-impl $ :: :debug &core-debug-value
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-debug-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &core-debug-value (value) (&str value)
           :examples $ []
@@ -16779,7 +16785,7 @@
           :code $ quote $ def &core-eq-impl
             &impl::new :&core-eq-impl $ :: :eq? &=
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-hash-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Hash")
           :code $ quote $ def &core-hash-impl
             &impl::new :&core-hash-impl $ :: :hash &hash
@@ -16789,42 +16795,42 @@
           :code $ quote $ def &core-len-list-impl
             &impl::new :&core-len-list-impl $ :: :len &list:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-len-map-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on map")
           :code $ quote $ def &core-len-map-impl
             &impl::new :&core-len-map-impl $ :: :len &map:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-len-set-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on set")
           :code $ quote $ def &core-len-set-impl
             &impl::new :&core-len-set-impl $ :: :len &set:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-len-string-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on string")
           :code $ quote $ def &core-len-string-impl
             &impl::new :&core-len-string-impl $ :: :len &str:count
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-mappable-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Mappable on list")
           :code $ quote $ def &core-mappable-list-impl
             &impl::new :&core-mappable-list-impl $ :: :map &list:map
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-mappable-map-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Mappable on map")
           :code $ quote $ def &core-mappable-map-impl
             &impl::new :&core-mappable-map-impl $ :: :map &map:map
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-mappable-set-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-mappable-set-impl
             &impl::new :&core-mappable-set-impl $ :: :map &set:map
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&core-multiply-number-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Multiply on number")
           :code $ quote $ def &core-multiply-number-impl
             &impl::new :&core-multiply-number-impl $ :: :multiply &*
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
         '&slice-list $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn &slice-list (xs start end)
             match end
@@ -16876,7 +16882,7 @@
                                 , t0
               , t0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
       :ns $ %{} 'NsEntry (:doc "|internal function and macros for `calcit.core`")
         :code $ quote $ ns calcit.internal (:require)
     'calcit.test $ %{} 'FileEntry

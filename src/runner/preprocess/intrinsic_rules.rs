@@ -39,6 +39,13 @@ pub fn intrinsic_rule_summary(def: &str) -> Option<&'static [&'static str]> {
     "update-in" => &["nested Map with a literal path, (Fn (Option Leaf) (-> Leaf)) -> the same Map type"],
     "dissoc-in" => &["nested Map / List with a literal path -> the receiver's type"],
     "apply" => &["(Fn A... (-> R)), a List literal or List of matching arguments -> R"],
+    "&list:foldl-shortcut" => &["List/Set/Map, initial Acc, default Acc, shortcut reducer -> inferred Acc"],
+    "foldr-shortcut" => &["List T, initial U, default U, shortcut reducer -> inferred shortcut Acc U"],
+    "&{}" => &["key/value pairs -> inferred nominal Map K V from key and value types"],
+    "&map:assoc" => &["Map K V, key/value pairs -> widened Map type preserving keys and values"],
+    "&%{}" => &["StructDef, field/value pairs -> nominal Struct type validating declared fields"],
+    "?{}" => &["tag/value pairs -> anonymous Struct type"],
+    "::" => &["Tag variant, optional payloads -> anonymous Enum type"],
     "&list:sort-by" => &["List T, field tag -> List T"],
     "&fs-read-dir" => &[
       "由已知 enum 定义和单 String 字段的路径 struct 推断结果，成功分支包含该 struct 的 List",
