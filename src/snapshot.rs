@@ -3251,7 +3251,9 @@ pub const PERCENT_STRUCT_LITERAL_WARNING: &str = "W_PERCENT_STRUCT_LITERAL";
 /// Legacy `nil`-oriented helpers (`either`, `;nil`, `non-nil!`, `keys-non-nil`, `merge-non-nil`)
 /// and `nil?`/`non-nil?` checks on concrete non-nullable types.
 pub const LEGACY_NIL_USAGE_ERROR: &str = "E_LEGACY_NIL_USAGE";
-/// Runtime type/nil predicates (`nil?`, `non-nil?`, `list?`, `type-of`, ...) that bypass static pattern matching.
+/// Runtime type/nil predicates (`nil?`, `non-nil?`, `list?`, `type-of`, ...) banned on ordinary code paths.
+pub const RUNTIME_TYPE_PREDICATE_ERROR: &str = "E_RUNTIME_TYPE_PREDICATE";
+/// Runtime type/nil predicates (`nil?`, `non-nil?`, `list?`, `type-of`, ...) kept only on explicit `(:open :reflect|:decode)` boundaries.
 pub const RUNTIME_TYPE_PREDICATE_WARNING: &str = "W_RUNTIME_TYPE_PREDICATE";
 /// Legacy dynamic styles (`impl-traits`, `%{} _`, `%::`) replaced by nominal `defstruct`/`defenum`
 /// direct constructors, top-level `(:impls …)` + `defimpl`, or `(Dyn Trait)`.

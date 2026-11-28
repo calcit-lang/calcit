@@ -1940,7 +1940,7 @@ try {
           ["edit", "def", "app.short-circuit/rejected", "--overwrite", "--input-format", "json-ast", "--code",
             JSON.stringify(["defn", "rejected", ["k", "effect"], ["if", condition, otherwise ? "0" : consume, otherwise ? consume : "0"]])],
           ["edit", "schema", "app.short-circuit/rejected", "--input-format", "cirru", "--code",
-            `quote $ :: 'Fn $ {} (:args ([] 'Dynamic (:: 'Fn $ {} (:args ([] 'Dynamic)) (:return 'Bool)))) (:return 'Number)${jsFfi ? " (:features $ #{} :js-ffi)" : ""}`],
+            `quote $ :: 'Fn $ {} (:args ([] 'Dynamic (:: 'Fn $ {} (:args ([] 'Dynamic)) (:return 'Bool)))) (:return 'Number) (:open :reflect)${jsFfi ? " (:features $ #{} :js-ffi)" : ""}`],
         ]);
         const original = await readFile(snapshot);
         const rejected = spawnSync(binary, [snapshot, "fix", "--ns", "app.short-circuit", "--def", "rejected",
@@ -2020,7 +2020,7 @@ try {
           JSON.stringify(["defn", "run-tests", [], ...truthinessTests.map(test => test.code),
             ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"])],
         ["edit", "schema", "calcit.core-truthiness/run-tests", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Unit)"],
+          "quote $ Fn (-> Unit) (:open :reflect)"],
       ];
       const truthinessRevision = JSON.parse(replay("query", "config", "--format", "json")).revision;
       const truthinessTransaction = ["edit", "transaction", "--code", JSON.stringify(truthinessOperations),
@@ -2081,7 +2081,7 @@ try {
         ["edit", "def", "calcit.core-truthiness-wasm/run-tests", "--input-format", "json-ast", "--code",
           JSON.stringify(["defwasm-export", "run-tests", [], ...truthinessWasmTests.map(test => test.code), "&unit"])],
         ["edit", "schema", "calcit.core-truthiness-wasm/run-tests", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Unit)"],
+          "quote $ Fn (-> Unit) (:open :reflect)"],
         ...truthinessTraps.flatMap(({ name, expression }) => [
           ["edit", "def", `calcit.core-truthiness-wasm/${name}`, "--input-format", "json-ast", "--code",
             JSON.stringify(["defwasm-export", name, [], expression])],
@@ -2379,7 +2379,7 @@ try {
         ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "json-ast", "--code",
           JSON.stringify(["defn", "main!", [], ...[...resetTests, ...resetCoreTests].map(test => test.code), "&unit"])],
         ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Unit) (:features :state)"],
+          "quote $ Fn (-> Unit) (:features :state) (:open :reflect)"],
         ["edit", "def", "app.main/reload!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn reload! () &unit"],
       );
       const resetRevision = JSON.parse(resetRun("query", "config", "--format", "json")).revision;
@@ -2934,7 +2934,7 @@ try {
       run("edit", "def", "calcit.data-view-replay/run!", "--input-format", "json-ast", "--code",
         JSON.stringify(["defn", "run!", [], ...dataViewTests.map(test => test.code), "&unit"]));
       run("edit", "schema", "calcit.data-view-replay/run!", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Unit)");
+        "quote $ Fn (-> Unit) (:open :reflect)");
       const dataViewEntry = ["--init-fn", "calcit.data-view-replay/run!", "--reload-fn", "calcit.data-view-replay/run!"];
       run(...dataViewEntry);
       const dataViewOutput = join(project, "data-view-js");
@@ -2956,7 +2956,7 @@ try {
         run("edit", "def", "calcit.data-view-replay/rejected", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defn rejected () (${body})`);
         run("edit", "schema", "calcit.data-view-replay/rejected", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Number)");
+          "quote $ Fn (-> Number) (:open :reflect)");
         const before = await readFile(snapshot);
         for (const mode of [["--check-only"], ["js"]]) {
           const output = join(project, `data-view-${label}-${mode[0] === "js" ? "js" : "native"}`);
@@ -3095,7 +3095,7 @@ try {
       assert.equal(applyTests.length, 1);
       setBody([...tailTests, ...recurTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...definitionTests, ...assertionTests, ...resultTests, ...exitTests, ...getTests, ...applyTests].map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number)");
+        "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run();
@@ -3170,7 +3170,7 @@ try {
       assert.equal(directShortcutTests.length, 3);
       setBody(directShortcutTests.map(test => test.code.slice(0, -1)));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number)");
+        "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.assert-evidence", "--def", "run-tests", "--format", "edn");
@@ -3261,7 +3261,7 @@ try {
       // that input without instantiating the variable (#2187): the guarded input and
       // its direct aliases keep `T`, while a new value of the guarded kind does not.
       // Unguarded exits and predicates on other values still owe the original contract (#1529).
-      const genericReturnSchema = "quote $ Fn T Bool (-> T) (:generics T)";
+      const genericReturnSchema = "quote $ Fn T Bool (-> T) (:generics T) (:open :reflect)";
       for (const [name, code, accepted, jsFfi] of [
         ["kind-refined", ["defn", "kind-refined", ["x", "flag"], ["if", ["list?", "x"], ["&list:rest", "x"], ["if", ["string?", "x"], ["&str:rest", "x"], ["raise", "|neither"]]]], false],
         ["kind-refined-binding", ["defn", "kind-refined-binding", ["x", "flag"], ["&let", ["open-x", "x"], ["if", ["list?", "x"], ["&list:rest", "x"], ["raise", "|not-list"]]]], false],
@@ -3352,7 +3352,7 @@ try {
       run("edit", "rm-def", "calcit.assert-evidence/open-fold-bad");
       setBody([...tests, ...returnTests, ...callTests, ...hintTests, ...asyncTests, ...quoteTests].map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number)");
+        "quote $ Fn (-> Number) (:open :reflect)");
       run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       const concreteCalls = callTests.filter(test => test.tags.includes("concrete-call-proof"));
@@ -3573,7 +3573,7 @@ try {
       await assert.rejects(readFile(join(project, "parameter-format", "program.wasm")), { code: "ENOENT" });
       setBody(scalar.map(test => test.code));
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number)");
+        "quote $ Fn (-> Number) (:open :reflect)");
       // Source imports are values, not automatically callable namespace bindings.
       run("edit", "add-ns", "calcit.call-values");
       run("edit", "def", "calcit.call-values/site", "--input-format", "cirru", "--code",
@@ -3642,8 +3642,8 @@ try {
         "let ((facade (fn (callback) (hint-fn ({} (:args ([] 'AnyFn)) (:return (:: 'Option 'Number)))) callback))) facade (fn (x) x)",
         "let ((facade (fn (value) (hint-fn ({} (:args ([] 'String)) (:return 'Number))) value))) facade |hello",
         "let ((facade (fn (value) (hint-fn ({} (:args ([] (:: 'List 'Number))) (:return (:: 'List 'String)))) value))) facade ([] 1 2)",
-        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'Number)) (:return 'Number))) x)) (forward (fn (x) (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) (load x)))) (fn? forward)",
-        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'String))) x)) (forward (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'Number))) (load x)))) (fn? forward)",
+        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'Number)) (:return 'Number))) x)) (forward (fn (x) (hint-fn ({} (:args ([] 'Number)) (:return 'Number))) (load x)))) (forward 1)",
+        "let ((load (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'String))) x)) (forward (fn (x) (hint-fn ({} (:async true) (:args ([] 'String)) (:return 'Number))) (load x)))) (forward |a)",
       ];
       const badCalls = [
         "let ((consume (fn (value) (hint-fn ({} (:args ([] 'Number)) (:return 'Unit))) &unit))) (consume |hello)",
@@ -3785,7 +3785,7 @@ try {
         ["loop-once-log", "defmacro loop-once-log () (println |loop-expansion-token) (quasiquote 7)", ":: 'Macro $ {} (:required $ []) (:capabilities $ #{} :log) (:expansion $ :: 'Expr 'Number)"],
         ["require-string-expression", "defmacro require-string-expression (value) (quasiquote 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr 'String) (:expansion $ :: 'Expr 'Number)"],
         ["require-string-option", "defmacro require-string-option (value) (quasiquote 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr 'Number)"],
-        ["string-option-recur", "defmacro string-option-recur (value replacement pending?) (if (and (bool? pending?) pending?) (recur replacement replacement false) (quasiquote 42))", ":: 'Macro $ {} (:required $ [] (:: 'Expr (:: 'Option 'String)) 'Syntax 'Syntax) (:expansion $ :: 'Expr 'Number)"],
+        ["string-option-recur", "defmacro string-option-recur (value replacement pending?) (let ((flag? (fn (v) (hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)) (and (bool? v) v)))) (if (flag? pending?) (recur replacement replacement false) (quasiquote 42)))", ":: 'Macro $ {} (:required $ [] (:: 'Expr (:: 'Option 'String)) 'Syntax 'Syntax) (:expansion $ :: 'Expr 'Number)"],
         ["string-option-result", "defmacro string-option-result (value) , value", ":: 'Macro $ {} (:required $ [] 'Syntax) (:expansion $ :: 'Expr $ :: 'Option 'String)"],
         ["string-option-head", "defmacro string-option-head (value) (quasiquote $ fn () 42)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr $ :: 'Fn $ {} (:args $ []) (:return 'Number))"],
         ["string-option-type", "defmacro string-option-type (value) (quasiquote Option)", ":: 'Macro $ {} (:required $ [] $ :: 'Expr $ :: 'Option 'String) (:expansion $ :: 'Expr 'EnumDef)"],
@@ -3903,8 +3903,13 @@ try {
     if (&< n 1)
       recur 1 $ Option :some 7
       value .unwrap-or 0
-  assert= true $ struct? $ :value $ :cell broad
-  assert= true $ struct? $ (:tree broad).unwrap
+  let
+      check-broad-struct! $ fn ()
+        hint-fn $ Fn (-> Unit) (:open :reflect)
+        assert= true $ struct? $ :value $ :cell broad
+        assert= true $ struct? $ (:tree broad).unwrap
+        , &unit
+    check-broad-struct!
   assert= 5 $ (:handler callback) 4
   assert= 5 $ (:handler literal-callback) 4
   assert= nil $ :handler nullish-callback
@@ -4624,7 +4629,7 @@ try {
         run("edit", "def", "fix-command.main/bare-return", "--input-format", "cirru", "--code",
           `quote $ defn bare-return (xs) ${body}`);
         run("edit", "schema", "fix-command.main/bare-return", "--input-format", "cirru", "--code",
-          "quote $ Fn T (-> T) (:generics T)");
+          "quote $ Fn T (-> T) (:generics T) (:open :reflect)");
         run("edit", "def", "fix-command.main/bare-return-entry", "--input-format", "cirru", "--code",
           "quote $ defn bare-return-entry () (bare-return 1) &unit");
         run("edit", "schema", "fix-command.main/bare-return-entry", "--input-format", "cirru", "--code",

@@ -52,7 +52,7 @@
                 after $ monotonic-time-ms
               and (number? wall) (> wall 0) (number? before) (number? after) (>= after before)
           :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:features :io)
+          :schema $ quote $ Fn (-> Bool) (:features :io) (:open :reflect)
           :tags $ #{} :core :time :unit :wasi :wasm
           :tests $ [] $ %{} 'TestEntry (:name |valid-readings)
             :code $ quote $ assert= true (clocks-valid?)
@@ -747,7 +747,7 @@
               (:ok _) false
               (:err message) (string? message)
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
           :tags $ #{} :core :crypto :unit :wasi :wasm
           :tests $ []
             %{} 'TestEntry (:name |rejects-negative-length)
@@ -780,7 +780,7 @@
               (:ok bytes) (buffer? bytes)
               (:err _) false
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
           :tags $ #{} :core :crypto :unit :wasi :wasm
           :tests $ []
             %{} 'TestEntry (:name |returns-empty-buffer)
@@ -821,7 +821,7 @@
               (:ok _) false
               (:err message) (string? message)
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
           :tags $ #{} :core :io :time :unit :wasi
           :tests $ []
             %{} 'TestEntry (:name |rejects-negative)

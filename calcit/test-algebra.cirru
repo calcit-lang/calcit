@@ -25,7 +25,7 @@
         'AlgebraBoxApplyImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl AlgebraBox AlgebraApply
             .apply $ fn (box fs)
-              hint-fn $ Fn AlgebraBox AlgebraBox $ -> Dynamic
+              hint-fn $ Fn AlgebraBox AlgebraBox (-> Dynamic) (:open :reflect)
               let
                   f $ &struct:get fs :value
                 if (fn? f)

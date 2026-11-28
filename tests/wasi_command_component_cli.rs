@@ -1027,7 +1027,7 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
               println $ str (if same-fn? |T |F) |: r1 |: r2 |: r3 |: c1 |: (= (type-of chosen) :fn)
               , &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []

@@ -42,8 +42,8 @@
           :examples $ []
           :schema $ quote StructDef
         'GreetPersonImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl GreetPerson PersonGreeting $ .greet
-            fn (self)
+          :code $ quote $ defimpl GreetPerson PersonGreeting
+            .greet $ fn (self)
               str "|Hello, I'm " $ :name self
           :examples $ []
           :schema $ quote Impl
@@ -77,8 +77,8 @@
                   , &unit
             :tags $ #{} :type-slot :unit
         'PersonGreeting $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait PersonGreeting $ .greet
-            Fn Self $ -> String
+          :code $ quote $ deftrait PersonGreeting
+            .greet $ Fn Self $ -> String
           :examples $ []
           :schema $ quote Trait
         'Result $ %{} 'CodeEntry (:doc "|Enum prototype for type checks")
@@ -293,7 +293,8 @@
               &+ final-result 5
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Number)
-        'test-defstruct-defenum $ %{} 'CodeEntry (:doc "|Smoke test for defstruct/defenum and direct enum constructors")
+        'test-defstruct-defenum $ %{} 'CodeEntry
+          :doc "|Smoke test for defstruct/defenum and direct enum constructors"
           :code $ quote $ defn test-defstruct-defenum ()
             assert= :struct-def $ type-of Person
             assert= :enum-def $ type-of Result
@@ -307,7 +308,7 @@
               assert= "|(%:: 'CoherentResult :ok 1)" $ str ok
             , "|defstruct/defenum checks passed"
           :examples $ []
-          :schema $ quote $ Fn (-> String)
+          :schema $ quote $ Fn (-> String) (:open :reflect)
         'test-deftype $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-deftype ()
             assert= ([] 4 6)

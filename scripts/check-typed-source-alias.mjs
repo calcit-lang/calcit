@@ -67,7 +67,8 @@ try {
   });
   const entry = ["defn", "main!", [], ...trees, "&unit"];
   run("edit", "def", "fix-command.reader/main!", "--overwrite", "--input-format", "json-ast", "--code", JSON.stringify(entry));
-  run("edit", "schema", "fix-command.reader/main!", "--add-feature", "state");
+  run("edit", "schema", "fix-command.reader/main!", "--input-format", "cirru", "--code",
+    "quote $ Fn (-> Unit) (:features :state) (:open :reflect)");
   // The alias fixtures keep loose proc wrappers on purpose; the run checks behavior, not the proof audit.
   run("--no-proof-audit");
   const output = join(project, "js-out");

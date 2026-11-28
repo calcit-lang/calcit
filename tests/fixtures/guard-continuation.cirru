@@ -15,13 +15,12 @@
             assert |expected-function $ fn? f
             f & args
           :examples $ []
-          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |uses-expanded-core-not-macro-name)
             :code $ quote $ let
                 value $ call-after-assert
                   fn () |ok
                   []
-              assert |expected-string $ string? value
               assert= |ok value
             :tags $ #{} :guard-continuation :unit
         'call-after-block $ %{} 'CodeEntry (:doc |)
@@ -34,13 +33,12 @@
               count items
             f & args
           :examples $ []
-          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |carries-common-normal-exit-evidence)
             :code $ quote $ let
                 value $ call-after-block
                   fn () |ok
                   []
-              assert |expected-string $ string? value
               assert= |ok value
             :tags $ #{} :guard-continuation :unit
         'call-after-read $ %{} 'CodeEntry (:doc |)
@@ -51,13 +49,12 @@
             count-items args
             f & args
           :examples $ []
-          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |proven-readonly-call-keeps-guard)
             :code $ quote $ let
                 value $ call-after-read
                   fn () 7
                   []
-              assert |expected-number $ number? value
               assert= 7 value
             :tags $ #{} :guard-continuation :unit
         'call-in-let $ %{} 'CodeEntry (:doc |)
@@ -69,13 +66,12 @@
                 raise |expected-function
               f & items
           :examples $ []
-          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |keeps-guard-in-lexical-sequence)
             :code $ quote $ let
                 value $ call-in-let
                   fn () |ok
                   []
-              assert |expected-string $ string? value
               assert= |ok value
             :tags $ #{} :guard-continuation :unit
         'call-value $ %{} 'CodeEntry (:doc |)
@@ -85,7 +81,7 @@
               raise |expected-function
             f & args
           :examples $ []
-          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (List Dynamic) (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |argument-order-and-call-count)
               :code $ quote $ let
@@ -107,7 +103,6 @@
                         hint-fn $ Fn String $ -> String
                         str text |R
                       , 4
-                assert |expected-numeric-result $ number? result
                 assert= 7 result
                 assert= |LRC $ deref order
               :tags $ #{} :guard-continuation :unit
@@ -156,7 +151,7 @@
                 , &unit
             , &unit
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Unit) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Unit) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |guard-runs-again-after-capture-mutation)
             :code $ quote $ let
                 message $ try
@@ -180,7 +175,7 @@
                   recur $ .inc idx
                 , idx
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |immediate-loop-keeps-captured-list-evidence)
             :code $ quote $ assert= 2
               count-checked-loop $ [] nil false
@@ -196,7 +191,7 @@
               raise |expected-number
             .inc value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |uses-number-guard-for-method-lowering)
             :code $ quote $ assert= 8 (inc-checked 7)
             :tags $ #{} :guard-continuation :unit
@@ -213,7 +208,7 @@
               set! f 1
               get-value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> AnyFn) (:features :js-ffi) (:open :host)
+          :schema $ quote $ Fn Dynamic (-> AnyFn) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry
             :name |checked-value-is-independent-of-original-binding
             :code $ quote $ let
@@ -230,6 +225,7 @@
           :schema $ quote $ Fn
             Fn Number $ -> Number
             -> $ Fn Number $ -> Number
+            :open :reflect
           :tests $ []
             %{} 'TestEntry (:name |guard-keeps-known-signature)
               :code $ quote $ let
@@ -263,7 +259,7 @@
                 entry $ .get value 0
               .len value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |option-construction-keeps-list-evidence)
             :code $ quote $ do
               assert= 0 $ read-checked $ []
@@ -278,6 +274,7 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic Number
             -> $ Option Dynamic
+            :open :reflect
           :tests $ [] $ %{} 'TestEntry (:name |readonly-index-query-preserves-list-guard)
             :code $ quote $ do
               assert= (Option :some nil)

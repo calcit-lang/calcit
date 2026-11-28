@@ -263,7 +263,7 @@
               not $ number? value
               recur (dec remaining) value extra
           :examples $ []
-          :schema $ quote $ Fn Number Bool T (-> Bool) (:generics T)
+          :schema $ quote $ Fn Number Bool T (-> Bool) (:generics T) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |known-bool-false-keeps-unrelated-generic)
               :code $ quote $ assert= true (recursive-bool-number-kind 2 false :unused)
@@ -287,7 +287,7 @@
             if (<= remaining 0) (number? value)
               recur (dec remaining) value extra
           :examples $ []
-          :schema $ quote $ Fn Number Int8 T (-> Bool) (:generics T)
+          :schema $ quote $ Fn Number Int8 T (-> Bool) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |known-number-keeps-generic-recursion)
             :code $ quote $ assert= true
               recursive-number-kind 2 (assert-type 1 Int8) :unused
@@ -297,7 +297,7 @@
             if (<= remaining 0) (number? value)
               recur (dec remaining) value extra
           :examples $ []
-          :schema $ quote $ Fn Number Number T (-> Bool) (:generics T)
+          :schema $ quote $ Fn Number Number T (-> Bool) (:generics T) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |known-number-keeps-generic-recursion)
             :code $ quote $ assert= true (recursive-number-kind-control 2 1 :unused)
             :tags $ #{} :numeric-recursion-evidence :unit :wasm
@@ -539,7 +539,7 @@
                 and (= r1 16) (= r2 13) (= r3 20) same-static? same-local? diff-id? kind-ok? pred-ok? str-ok?
                 , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |lifted-closures-and-composition)
             :code $ quote $ assert= 1 (test-closure-lifted-suite)
             :tags $ #{} :core :unit :wasm
@@ -1333,14 +1333,14 @@
           :code $ quote $ defwasm-export test-list?-false ()
             if (list? 42) 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-list?-true $ %{} 'CodeEntry (:doc "|list? on a list returns true (1)")
           :code $ quote $ defwasm-export test-list?-true ()
             if
               list? $ [] 1 2
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-lte $ %{} 'CodeEntry (:doc |less-than-or-equal)
           :code $ quote $ defwasm-export test-lte (a b)
             if (&< a b) 1 $ if (&= a b) 1 0
@@ -1481,7 +1481,7 @@
               map? $ &{} :a 1
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-match-sub $ %{} 'CodeEntry (:doc "|Match on second variant")
           :code $ quote $ defwasm-export test-match-sub (x y)
             &let
@@ -1561,7 +1561,7 @@
           :code $ quote $ defwasm-export test-number?-true ()
             if (number? 42) 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-option-some-method $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export test-option-some-method ()
             (Some 1) .some?
@@ -1588,7 +1588,7 @@
               do (println |scalar-kind-argument-error) (raise |scalar-kind-argument-error)
               , false
           :examples $ []
-          :schema $ quote $ Fn Bool (-> Bool)
+          :schema $ quote $ Fn Bool (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |known-bool-false-is-not-number)
             :code $ quote $ assert= false (test-proven-scalar-argument-error false)
             :tags $ #{} :scalar-kind-evidence :unit :wasm
@@ -2292,16 +2292,6 @@
           :tests $ [] $ %{} 'TestEntry (:name |bool-text-parity)
             :code $ quote $ assert= true (test-turn-string-bool)
             :tags $ #{} :core :wasm
-        'test-turn-string-string $ %{} 'CodeEntry (:doc "|验证 String 转文本在 WASM 与 native 中一致。")
-          :code $ quote $ defwasm-export test-turn-string-string ()
-            and
-              = (to-string |) |
-              = (to-string |hello) |hello
-          :examples $ []
-          :schema $ quote $ Fn (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |string-text-parity)
-            :code $ quote $ assert= true (test-turn-string-string)
-            :tags $ #{} :core :wasm
         'test-turn-string-number $ %{} 'CodeEntry (:doc "|验证整数和小数转文本在 WASM 与 native 中一致。")
           :code $ quote $ defwasm-export test-turn-string-number ()
             and
@@ -2312,6 +2302,16 @@
           :schema $ quote $ Fn (-> Bool)
           :tests $ [] $ %{} 'TestEntry (:name |number-text-parity)
             :code $ quote $ assert= true (test-turn-string-number)
+            :tags $ #{} :core :wasm
+        'test-turn-string-string $ %{} 'CodeEntry (:doc "|验证 String 转文本在 WASM 与 native 中一致。")
+          :code $ quote $ defwasm-export test-turn-string-string ()
+            and
+              = (to-string |) |
+              = (to-string |hello) |hello
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool)
+          :tests $ [] $ %{} 'TestEntry (:name |string-text-parity)
+            :code $ quote $ assert= true (test-turn-string-string)
             :tags $ #{} :core :wasm
         'test-turn-string-tag $ %{} 'CodeEntry (:doc "|验证 Tag 转文本在 WASM 与 native 中一致。")
           :code $ quote $ defwasm-export test-turn-string-tag ()
@@ -2330,7 +2330,7 @@
                 , :enum
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-type-of-list $ %{} 'CodeEntry (:doc "|type-of list == :list tag")
           :code $ quote $ defwasm-export test-type-of-list ()
             if
@@ -2339,7 +2339,7 @@
                 , :list
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-type-of-map $ %{} 'CodeEntry (:doc "|type-of map == :map tag")
           :code $ quote $ defwasm-export test-type-of-map ()
             if
@@ -2348,14 +2348,14 @@
                 , :map
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-type-of-number $ %{} 'CodeEntry (:doc "|type-of number == :number tag")
           :code $ quote $ defwasm-export test-type-of-number ()
             if
               &= (type-of 42) :number
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'test-type-of-set $ %{} 'CodeEntry (:doc "|type-of set == :set tag")
           :code $ quote $ defwasm-export test-type-of-set ()
             if
@@ -2364,7 +2364,7 @@
                 , :set
               , 1 0
           :examples $ []
-          :schema $ quote $ Fn (-> Number)
+          :schema $ quote $ Fn (-> Number) (:open :reflect)
         'wasm-add-four $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export wasm-add-four (x)
             hint-fn $ Fn Number $ -> Number

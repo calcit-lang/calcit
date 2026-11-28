@@ -125,9 +125,20 @@ const runKnownAssertion = !smoke || changed.some((path) => touches(KNOWN_ASSERTI
   || touches(scripts["check-strict-default"], path))
   || steps.some((step) => step.step === "yarn check-strict-default" && redefined(step));
 
+const SHARED_JS_OUT_STEPS = new Set(["yarn try-js", "yarn try-wasm"]);
+const SPLITTABLE_STEPS = new Set(["yarn check-core-tests", "yarn check-js-runtime", "yarn check-strict-default"]);
+const cpus = Math.max(1, availableParallelism());
+const parsedJobs = process.env.CALCIT_CHECK_JOBS ? Number.parseInt(process.env.CALCIT_CHECK_JOBS, 10) : NaN;
+const stepJobs = Number.isInteger(parsedJobs) && parsedJobs > 0
+  ? parsedJobs
+  : cpus > 4
+    ? Math.max(2, cpus - (runKnownAssertion ? Math.min(4, Math.floor(cpus / 3)) : 0))
+    : 1;
+const knownAssertionJobs = Math.max(1, Math.min(11, cpus > 4 ? Math.ceil(cpus * 0.6) : cpus - 1));
+
 console.log(smoke
-  ? `check-all smoke: ${mine.length} of ${steps.length} steps (${changed.length} changed files), known-assertion ${runKnownAssertion ? "on" : "off"}`
-  : `check-all shard ${index + 1}/${count}: known-assertion parts with index % ${count} == ${index}`);
+  ? `check-all smoke: ${mine.length} of ${steps.length} steps (${changed.length} changed files), known-assertion ${runKnownAssertion ? "on" : "off"} (stepJobs=${stepJobs}, knownAssertionJobs=${knownAssertionJobs})`
+  : `check-all shard ${index + 1}/${count}: known-assertion parts with index % ${count} == ${index} (stepJobs=${stepJobs}, knownAssertionJobs=${knownAssertionJobs})`);
 for (const { step, commands } of mine) console.log(`  ${step}\n    ${commands.join("\n    ")}`);
 if (dryRun) process.exit(0);
 
@@ -138,6 +149,7 @@ const run = (command, env = process.env) => new Promise((done) => {
   child.on("close", (status, signal) => done(status === 0 ? null : `${command} failed (${signal ?? `exit ${status}`})`));
 });
 const runBuffered = (command, env = process.env) => new Promise((done) => {
+  const stepStarted = Date.now();
   const child = spawn("bash", ["-c", command], { stdio: ["ignore", "pipe", "pipe"], env });
   const chunks = [];
   child.stdout.on("data", (chunk) => chunks.push(chunk));
@@ -146,20 +158,22 @@ const runBuffered = (command, env = process.env) => new Promise((done) => {
     done({
       command,
       output: Buffer.concat(chunks).toString("utf8"),
+      seconds: ((Date.now() - stepStarted) / 1000).toFixed(1),
       failure: status === 0 ? null : `${command} failed (${signal ?? `exit ${status}`})`,
     });
   });
 });
 const isCoreTestCommand = (command) => /^(?:[A-Z_]+=\S+\s+)*node scripts\/run-core-tests\.mjs(?:\s|$)/.test(command);
-const runParallel = async (commands, concurrency, env = process.env) => {
-  const queue = [...commands];
+const runParallel = async (tasks, concurrency, env = process.env) => {
+  const queue = tasks.map((task) => typeof task === "string" ? { label: task, command: task } : task);
   const failures = [];
   const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
     while (queue.length > 0) {
-      const command = queue.shift();
-      const result = await runBuffered(command, env);
+      const task = queue.shift();
+      const result = await runBuffered(task.command, env);
       const newline = result.output.length === 0 || result.output.endsWith("\n") ? "" : "\n";
-      process.stdout.write(`::group::${result.command}\n${result.output}${newline}::endgroup::\n`);
+      const statusLabel = result.failure ? "failed" : "passed";
+      process.stdout.write(`::group::${task.label}\n${result.output}${newline}::endgroup::\n${task.label} ${statusLabel} in ${result.seconds}s (at ${elapsed()})\n`);
       if (result.failure) failures.push(result.failure);
     }
   });
@@ -167,42 +181,67 @@ const runParallel = async (commands, concurrency, env = process.env) => {
   return failures;
 };
 
-// Known-assertion parts buffer their own output, so they can run beside the sequential steps.
+// Known-assertion parts buffer their own output, so they can run beside the other steps.
 const knownAssertion = !runKnownAssertion ? Promise.resolve(null) : run(KNOWN_ASSERTION, {
   ...process.env,
   CALCIT_KNOWN_ASSERTION_SHARD: `${index}/${count}`,
-  CALCIT_KNOWN_ASSERTION_JOBS: String(Math.max(1, availableParallelism() - 1)),
+  CALCIT_KNOWN_ASSERTION_JOBS: process.env.CALCIT_KNOWN_ASSERTION_JOBS ?? String(knownAssertionJobs),
 }).then((failure) => {
   console.log(`known-assertion shard finished after ${elapsed()}`);
   return failure;
 });
 
 const failures = [];
-for (const { step, commands } of mine) {
-  const firstCoreTest = commands.findIndex(isCoreTestCommand);
-  const canParallelizeCoreTests = firstCoreTest >= 0
-    && commands.slice(firstCoreTest).every(isCoreTestCommand)
-    && commands.length - firstCoreTest > 1;
-  if (canParallelizeCoreTests) {
-    const prefix = commands.slice(0, firstCoreTest);
-    const coreTests = commands.slice(firstCoreTest);
-    console.log(`::group::${step} (${coreTests.length} core-test runs)`);
-    let stepFailure = prefix.length > 0 ? await run(prefix.join(" && ")) : null;
-    console.log(`::endgroup::`);
-    if (!stepFailure) {
-      const concurrency = runKnownAssertion ? 2 : Math.min(3, Math.max(1, availableParallelism()));
-      const subFailures = await runParallel(coreTests, concurrency);
-      if (subFailures.length > 0) stepFailure = subFailures.join("\n");
-    }
-    console.log(`${step} ${stepFailure ? "failed" : "passed"} at ${elapsed()}`);
-    if (stepFailure) failures.push(stepFailure);
-    continue;
+if (stepJobs > 1) {
+  const parallelTasks = [];
+  const sharedJsOutSteps = mine.filter(({ step }) => SHARED_JS_OUT_STEPS.has(step));
+  if (sharedJsOutSteps.length > 0) {
+    parallelTasks.push({
+      label: sharedJsOutSteps.map(({ step }) => step).join(" && "),
+      command: sharedJsOutSteps.flatMap(({ commands }) => commands).join(" && "),
+      weight: sharedJsOutSteps.reduce((sum, { weight }) => sum + weight, 0),
+    });
   }
-  console.log(`::group::${step}`);
-  const failure = await run(commands.join(" && "));
-  console.log(`::endgroup::`);
-  console.log(`${step} ${failure ? "failed" : "passed"} at ${elapsed()}`);
-  if (failure) failures.push(failure);
+  for (const { step, commands, weight } of mine) {
+    if (SHARED_JS_OUT_STEPS.has(step)) continue;
+    if (SPLITTABLE_STEPS.has(step) && commands.length > 1) {
+      const perCommandWeight = Math.max(10, Math.round(weight / commands.length));
+      for (const command of commands) {
+        parallelTasks.push({ label: `${step}: ${command}`, command, weight: perCommandWeight });
+      }
+      continue;
+    }
+    parallelTasks.push({ label: step, command: commands.join(" && "), weight });
+  }
+  parallelTasks.sort((a, b) => b.weight - a.weight);
+  failures.push(...await runParallel(parallelTasks, stepJobs));
+} else {
+  for (const { step, commands } of mine) {
+    const firstCoreTest = commands.findIndex(isCoreTestCommand);
+    const canParallelizeCoreTests = firstCoreTest >= 0
+      && commands.slice(firstCoreTest).every(isCoreTestCommand)
+      && commands.length - firstCoreTest > 1;
+    if (canParallelizeCoreTests) {
+      const prefix = commands.slice(0, firstCoreTest);
+      const coreTests = commands.slice(firstCoreTest);
+      console.log(`::group::${step} (${coreTests.length} core-test runs)`);
+      let stepFailure = prefix.length > 0 ? await run(prefix.join(" && ")) : null;
+      console.log(`::endgroup::`);
+      if (!stepFailure) {
+        const concurrency = runKnownAssertion ? 2 : Math.min(3, cpus);
+        const subFailures = await runParallel(coreTests, concurrency);
+        if (subFailures.length > 0) stepFailure = subFailures.join("\n");
+      }
+      console.log(`${step} ${stepFailure ? "failed" : "passed"} at ${elapsed()}`);
+      if (stepFailure) failures.push(stepFailure);
+      continue;
+    }
+    console.log(`::group::${step}`);
+    const failure = await run(commands.join(" && "));
+    console.log(`::endgroup::`);
+    console.log(`${step} ${failure ? "failed" : "passed"} at ${elapsed()}`);
+    if (failure) failures.push(failure);
+  }
 }
 const knownFailure = await knownAssertion;
 if (knownFailure) failures.push(knownFailure);

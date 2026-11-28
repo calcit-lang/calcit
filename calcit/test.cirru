@@ -184,7 +184,7 @@
               assert= "|(%:: 'Demo :a 1)" $ str b
             assert= "|(%:: _ :a :b :c)" $ str $ :: :a :b :c
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'test-arguments $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing arguments")
             let
@@ -283,9 +283,9 @@
               {,} :a $ [] 1
               [] :a 1
             assert= false $ .ok? $ get-in ([] 1 2 3) ([] :a)
-            assert= 1 $ .unwrap (Some 1)
+            assert= 1 $ .unwrap $ Some 1
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'test-display-stack $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing display stack") (&display-stack "|show stack here")
           :examples $ []
@@ -456,7 +456,7 @@
               assert= 2 $ reset! watched 2
               assert= 1 @notifications
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+          :schema $ quote $ Fn (-> Unit) (:features :io :state) (:open :reflect)
         'test-tag $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-tag ()
             ; assert "|tag function" $ =

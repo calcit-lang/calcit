@@ -113,7 +113,7 @@
             match (data-view x)
               (:string s) :red
               _ :green
-          :schema $ quote $ Fn Dynamic (-> Color)
+          :schema $ quote $ Fn Dynamic (-> Color) (:open :reflect)
         'match-scrutinee-keeps-tag $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn match-scrutinee-keeps-tag ()
             match (Some :sentinel)

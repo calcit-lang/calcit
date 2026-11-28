@@ -244,8 +244,7 @@
                 try-decode-map-as
                   :value $ retain-open $ Option :some |text
                   , 'String
-              assert= true $ nil? $ :value
-                retain-open $ Option :none
+              assert= nil $ :value $ retain-open (Option :none)
             :tags $ #{} :open-match-payload
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.binding-proof
@@ -978,13 +977,17 @@
             try (%{} prototype)
               fn (_error) nil
           :examples $ []
-          :schema $ quote $ Fn StructDef (-> Dynamic)
+          :schema $ quote $ Fn StructDef (-> Dynamic) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |zero-field-and-missing)
             :code $ quote $ do
               assert=
                 checked-map EmptyBox $ {}
                 checked-empty EmptyBox
-              assert= true $ struct? $ checked-empty EmptyBox
+              assert= true $ let
+                  check-empty! $ fn ()
+                    hint-fn $ Fn (-> Bool) (:open :reflect)
+                    struct? $ checked-empty EmptyBox
+                check-empty!
               assert= nil $ checked-empty PairBox
               assert= nil $ checked-map EmptyBox $ {} (:extra nil)
             :tags $ #{} :checked-struct-construction :unit
@@ -1210,7 +1213,7 @@
                 fn (_error) nil
               , nil
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |runtime-field-check)
               :code $ quote $ let
@@ -1382,7 +1385,7 @@
                 fn (_error) nil
               , nil
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |runtime-field-check)
               :code $ quote $ let
@@ -1493,7 +1496,7 @@
                 fn (_error) nil
               , nil
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |runtime-field-check)
               :code $ quote $ let
@@ -1664,7 +1667,7 @@
                 fn (_error) nil
               , nil
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |runtime-field-check)
               :code $ quote $ let
@@ -1945,7 +1948,7 @@
                   set! item |changed
               , item
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |local-alias-write-contract)
             :code $ quote $ do
               assert= |changed $ aliased-assignment 1
@@ -1959,7 +1962,7 @@
                 &+ value 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |dead-write-keeps-live-evidence)
             :code $ quote $ assert= 2 (dead-branch-assignment 1)
             :tags $ #{} :empty-collection-assignment
@@ -2071,7 +2074,7 @@
                 _ $ &+ value 1
               , value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (Option Number) (-> Dynamic) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (Option Number) (-> Dynamic) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |match-branches-use-independent-evidence)
             :code $ quote $ do
               assert= |changed $ match-peer-assignment 1 $ Option :some 2
@@ -2082,7 +2085,7 @@
             if (number? value) (set! value |changed)
             , value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |dynamic-binding-keeps-write-contract)
             :code $ quote $ do
               assert= |changed $ narrowed-assignment 1
@@ -2187,7 +2190,7 @@
                 set! value |changed
             , value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |shadowing-restores-outer-contract)
             :code $ quote $ assert= |changed (shadowed-assignment 1)
             :tags $ #{} :empty-collection-assignment
@@ -2201,7 +2204,7 @@
                 &+ value 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (Option Number) (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (Option Number) (-> Number) (:features :js-ffi) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |payload-binding-does-not-write-outer-local)
             :code $ quote $ do
               assert= 2 $ shadowed-match-assignment 1 $ Option :some 8
@@ -2213,7 +2216,7 @@
               do (set! value |changed) (&+ value 1)
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi) (:open :reflect)
         'stale-branch-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn stale-branch-assignment (value flag)
             if (number? value)
@@ -2222,7 +2225,7 @@
                 &+ value 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic Bool (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic Bool (-> Number) (:features :js-ffi) (:open :reflect)
         'stale-let-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn stale-let-assignment (value)
             if (number? value)
@@ -2233,7 +2236,7 @@
                 &+ value 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi) (:open :reflect)
         'stale-match-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn stale-match-assignment (value choice)
             if (number? value)
@@ -2244,7 +2247,7 @@
                 &+ value 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (Option Number) (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Dynamic (Option Number) (-> Number) (:features :js-ffi) (:open :reflect)
         'typed-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn typed-assignment ()
             let
@@ -2324,7 +2327,7 @@
             if (number? value) (set! value |wrong)
             , value
           :examples $ []
-          :schema $ quote $ Fn Number (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn Number (-> Number) (:features :js-ffi) (:open :reflect)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.empty-evidence
     'app.empty-fields $ %{} 'FileEntry
@@ -2756,7 +2759,7 @@
           :code $ quote $ defn add-with-user-guard (k)
             if (guarded-number? k) (&+ k 1) 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |uses-proven-definition-guard)
             :code $ quote $ do
               assert= 2 $ add-with-user-guard 1
@@ -2771,7 +2774,7 @@
               &+ k 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic Bool (-> Number)
+          :schema $ quote $ Fn Dynamic Bool (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |both-or-paths)
             :code $ quote $ do
               assert= 2 $ common-or 1 false
@@ -2790,6 +2793,7 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ List Number
+            :open :reflect
           :tests $ []
             %{} 'TestEntry (:name |checked-index)
               :code $ quote $ do
@@ -2825,6 +2829,7 @@
           :schema $ quote $ Fn Dynamic Bool
             Fn Dynamic $ -> Unit
             -> Number
+            :open :reflect
           :tests $ [] $ %{} 'TestEntry (:name |keeps-true-path-after-false-only-effect)
             :code $ quote $ do
               assert= 2 $ false-branch-effect 1 true $ fn (x) (raise |unexpected-call)
@@ -2837,7 +2842,7 @@
               if (number? k) false true
               , 0 $ &+ k 1
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |false-branch-proof)
             :code $ quote $ do
               assert= 2 $ false-path 1
@@ -2848,7 +2853,7 @@
           :code $ quote $ defn guarded-number? (k)
             if (number? k) true false
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Bool) (:guard Number)
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect) (:guard Number)
         'lexical-guard $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn lexical-guard (k)
             if
@@ -2858,7 +2863,7 @@
               &+ k 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |bound-predicate)
             :code $ quote $ do
               assert= 2 $ lexical-guard 1
@@ -2874,7 +2879,7 @@
               &+ k 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic Bool (-> Number)
+          :schema $ quote $ Fn Dynamic Bool (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |match-true-path-proof)
             :code $ quote $ do
               assert= 2 $ match-guard 1 true
@@ -2895,6 +2900,7 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ List Number
+            :open :reflect
           :tests $ [] $ %{} 'TestEntry (:name |checked-index)
             :code $ quote $ do
               assert= ([] 1 3) (nested 1)
@@ -2910,7 +2916,7 @@
               &+ k 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |known-body-preserves-number-proof)
             :code $ quote $ do
               assert= 2 $ readonly-call 1
@@ -2926,7 +2932,7 @@
               &+ k 1
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |known-body-preserves-number-proof)
             :code $ quote $ do
               assert= 2 $ readonly-call-alias 1
@@ -2943,7 +2949,7 @@
               &+ x y
               , 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |both-operands)
             :code $ quote $ do
               assert= 5 $ two-values 2 3

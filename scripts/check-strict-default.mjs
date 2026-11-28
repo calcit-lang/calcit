@@ -154,7 +154,7 @@ try {
     ["config", "set", "target", "native"],
     ["edit", "def", "app.main/guarded", "--input-format", "cirru", "--code", "quote $ defn guarded (f) f"],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi)"],
+      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi) (:open :reflect)"],
     ["edit", "add-ns", "app.fake"],
     ["edit", "def", "app.fake/js-present?", "--input-format", "cirru", "--code", "quote $ defn js-present? (value) true"],
     ["edit", "schema", "app.fake/js-present?", "--input-format", "cirru", "--code",
@@ -192,7 +192,7 @@ try {
     ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
       `quote $ defn guarded (f)\n  ${guard}\n  , f`],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-      "quote $ Fn Dynamic (-> $ Fn Number (-> Number))"],
+      "quote $ Fn Dynamic (-> $ Fn Number (-> Number)) (:open :reflect)"],
   ]);
   const kindOnly = inFixture("fix", "--rule", "concrete-return-proof-v1", "--ns", "app.main", "--def", "guarded", "--format", "json");
   expectStatus(kindOnly, 1, "fn? cannot manufacture a Number callback signature");
@@ -217,7 +217,7 @@ try {
         , &unit
     , &unit`],
       ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-        "quote $ Fn Dynamic (-> Unit) (:features :js-ffi)"],
+        "quote $ Fn Dynamic (-> Unit) (:features :js-ffi) (:open :reflect)"],
     ]);
     const staleLoop = inFixture("fix", "--rule", "callable-contract-proof-v1", "--ns", "app.main", "--def", "guarded", "--format", "json");
     expectStatus(staleLoop, 1, `${label}: a re-entrant body cannot borrow loop-entry evidence`);
@@ -277,7 +277,7 @@ try {
       ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
         `quote $ defn guarded (f)\n  ${body}`],
       ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-        `quote $ :: 'Fn $ {} (:args $ [] 'Dynamic) (:return ${returnType})`],
+        `quote $ :: 'Fn $ {} (:args $ [] 'Dynamic) (:return ${returnType}) (:open :reflect)`],
     ]);
     const kept = inFixture("fix", "--rule", rule, "--ns", "app.main", "--def", "guarded", "--format", "json");
     expectStatus(kept, 0, `${label} keeps predicate evidence for a local no set! rewrites`);
@@ -295,7 +295,7 @@ try {
   ${guard}
   let ((get-value (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))) (clobber! f) (get-value)`],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi)"],
+      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi) (:open :reflect)"],
   ]);
   const macroWrite = inFixture("fix", "--rule", "concrete-return-proof-v1", "--ns", "app.main", "--def", "guarded", "--format", "json");
   expectStatus(macroWrite, 1, "a macro-generated set! revokes captured predicate evidence");
@@ -319,7 +319,7 @@ try {
     fake/opaque!
     , f`],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
-      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi)"],
+      "quote $ Fn Dynamic (-> Fn) (:features :js-ffi) (:open :reflect)"],
   ]);
   const opaque = inFixture("fix", "--rule", "concrete-return-proof-v1", "--ns", "app.main", "--def", "guarded", "--format", "json");
   expectStatus(opaque, 1, "an opaque FFI implementation revokes captured predicate evidence");

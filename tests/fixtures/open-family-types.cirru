@@ -43,7 +43,7 @@
                 fn (_error) nil
               , nil
           :examples $ []
-          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic Dynamic Dynamic (-> Dynamic) (:open :reflect)
         'listen $ %{} 'CodeEntry
           :doc "|A library callback that carries enums the application defines."
           :code $ quote $ defn listen (dispatch!)
@@ -86,15 +86,20 @@
               :tags $ #{} :open-family :unit
             %{} 'TestEntry (:name |dynamic-writes-check-the-family)
               :code $ quote $ let
-                  holder $ %{} Holder (:callback inc)
-                    :item $ %{} Point $ :x 1
-                    :op $ Op :reset
-                assert= true $ struct? $ checked-assoc holder :callback dec
-                assert= nil $ checked-assoc holder :callback 1
-                assert= nil $ checked-assoc holder :item 1
-                assert= nil $ checked-assoc holder :op 1
-                assert= true $ struct? $ checked-assoc holder :item $ %{} Point $ :x 2
-                assert= true $ struct? $ checked-assoc holder :op $ Op :reset
+                  check! $ fn ()
+                    hint-fn $ Fn (-> Unit) (:open :reflect)
+                    let
+                        holder $ %{} Holder (:callback inc)
+                          :item $ %{} Point $ :x 1
+                          :op $ Op :reset
+                      assert= true $ struct? $ checked-assoc holder :callback dec
+                      assert= nil $ checked-assoc holder :callback 1
+                      assert= nil $ checked-assoc holder :item 1
+                      assert= nil $ checked-assoc holder :op 1
+                      assert= true $ struct? $ checked-assoc holder :item $ %{} Point $ :x 2
+                      assert= true $ struct? $ checked-assoc holder :op $ Op :reset
+                    , &unit
+                check!
               :tags $ #{} :open-family :unit
             %{} 'TestEntry (:name |enum-callbacks-stay-compatible)
               :code $ quote $ let

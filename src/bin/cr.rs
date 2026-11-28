@@ -2259,6 +2259,9 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
   let (legacy_dynamic, blocking): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(snapshot::LEGACY_DYNAMIC_STYLE_ERROR));
+  let (runtime_predicate_errors, blocking): (Vec<_>, Vec<_>) = blocking
+    .into_iter()
+    .partition(|error| error.code() == Some(snapshot::RUNTIME_TYPE_PREDICATE_ERROR));
   let (runtime_predicates, blocking): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(snapshot::RUNTIME_TYPE_PREDICATE_WARNING));
@@ -2299,6 +2302,19 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
       legacy_dynamic.len()
     ));
   }
+  if !runtime_predicate_errors.is_empty() {
+    eprintln!(
+      "\n{} ({} runtime type predicate errors)",
+      "Errors:".red(),
+      runtime_predicate_errors.len()
+    );
+    LocatedWarning::print_list(&runtime_predicate_errors);
+    summaries.push(format!(
+      "[{}] Found {} runtime type predicate error(s); prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match` or `Any`/`(Dyn Trait)`, or declare `(:open :reflect)`/`(:open :decode)` on intentional open boundaries",
+      snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
+      runtime_predicate_errors.len()
+    ));
+  }
   if !runtime_predicates.is_empty() {
     eprintln!(
       "\n{} ({} runtime type predicate warnings denied)",
@@ -2307,7 +2323,7 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     );
     LocatedWarning::print_list(&runtime_predicates);
     summaries.push(format!(
-      "[{}] Found {} runtime type predicate(s) denied by `--deny-migration-warnings`; prefer closed nominal `defenum`/`defstruct`/`Option<T>` with `match` or `Any`/`(Dyn Trait)`",
+      "[{}] Found {} runtime type predicate warning(s) on open boundaries denied by `--deny-migration-warnings`; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match` or `Any`/`(Dyn Trait)`",
       snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
       runtime_predicates.len()
     ));

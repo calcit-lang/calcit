@@ -982,7 +982,7 @@ fn core_wasm_static_defref_initializers_and_stale_magic_type_of() {
               if (&= tag :string) 1
                 if (&= tag :number) 2 0
           :examples $ []
-          :schema $ quote $ Fn String (-> Number)
+          :schema $ quote $ Fn String (-> Number) (:open :reflect)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
@@ -1417,7 +1417,7 @@ fn core_wasm_shared_scratch_dag_promotes_once_without_corrupting_scratch() {
                   tag $ type-of shared
                 if (&= tag :string) , shared (raise |corrupted-scratch-magic)
           :examples $ []
-          :schema $ quote $ Fn Number (-> String)
+          :schema $ quote $ Fn Number (-> String) (:open :reflect)
         'dag-elem-ptr $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export dag-elem-ptr (idx) (&list:nth @*dag idx)
           :examples $ []
@@ -3319,7 +3319,7 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
               reset! *saved outer
               if (and same-id? diff-id? is-fn? tag-ok? text-ok? esc-same?) 1 0
           :examples $ []
-          :schema $ quote $ Fn Number String (-> Number)
+          :schema $ quote $ Fn Number String (-> Number) (:open :reflect)
         'churn-heap $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export churn-heap (s)
             reset! *churn s
@@ -4128,7 +4128,7 @@ fn core_wasm_exact_pointer_heap_address_aliasing_across_growable_compaction() {
                 lbl-ok $ &= (type-of (:label p)) :string
               if (and num-ok box-ok lbl-ok) (:label p) |mismatch
           :examples $ []
-          :schema $ quote $ Fn Number (-> String)
+          :schema $ quote $ Fn Number (-> String) (:open :reflect)
         'read-churn-ptr $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export read-churn-ptr () , @*churn
           :examples $ []

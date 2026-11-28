@@ -1069,6 +1069,7 @@ mod tests {
 
   #[test]
   fn cases_clause_round_trips_and_validates() {
+    let _guard = crate::program::lock_program_test_state();
     let source = "Fn Dynamic Dynamic\n  -> $ Option Dynamic\n  :open :intrinsic\n  :cases\n    Fn (Map K V) K (-> (Option V)) (:generics K V)\n    Fn (List T) Number (-> (Option T)) (:generics T)\n    Fn String Number (-> (Option String))";
     let compact = parse_one(source);
     let desugared = desugar_type_expr(&compact).expect("desugar :cases");
@@ -1183,6 +1184,7 @@ mod tests {
 
   #[test]
   fn dyn_trait_type_forms_round_trip() {
+    let _guard = crate::program::lock_program_test_state();
     assert_eq!(desugar_text("Dyn Show").unwrap(), "(:: 'Dyn 'Show)");
     assert_eq!(desugar_text("List (Dyn Show)").unwrap(), "(:: 'List (:: 'Dyn 'Show))");
     assert_eq!(

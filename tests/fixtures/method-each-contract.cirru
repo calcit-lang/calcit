@@ -27,7 +27,7 @@
             .each ([] :code :delay)
               fn (t)
                 hint-fn $ Fn Tag (-> Unit)
-                assert |tag $ tag? t
+                assert |tag $ or (= t :code) (= t :delay)
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
         'main! $ %{} 'CodeEntry (:doc |)

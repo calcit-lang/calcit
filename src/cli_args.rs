@@ -49,7 +49,7 @@ pub struct ToplevelCalcit {
   /// keep strict diagnostics but skip the default assertion-proof audit
   #[argh(switch)]
   pub no_proof_audit: bool,
-  /// treat advisory migration warnings (W_RUNTIME_TYPE_PREDICATE) as blocking errors
+  /// treat downgraded runtime predicate warnings (W_RUNTIME_TYPE_PREDICATE on `(:open :reflect|:decode)` boundaries) as blocking errors
   #[argh(switch, long = "deny-migration-warnings")]
   pub deny_migration_warnings: bool,
   /// print FFI dylib calls and callbacks for debugging native crashes
