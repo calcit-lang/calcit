@@ -751,3 +751,109 @@ fn reader_shorthand_inside_a_sibling_does_not_shift_type_at_expected_context() {
   );
   assert_eq!(report["diagnostics"], serde_json::json!([]), "{report}");
 }
+
+#[test]
+fn tag_field_access_and_macro_expansion_evidence_pass_under_lint_core() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/add.cirru", &snapshot).expect("minimal source should copy");
+  guarded_transaction(
+    &snapshot,
+    serde_json::json!([
+      [
+        "edit",
+        "def",
+        "app.main/Box",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defstruct Box (:generics T) (:count Number) (:value T)"
+      ],
+      [
+        "edit",
+        "def",
+        "app.main/add-two",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro add-two (x) $ quasiquote $ + (~ x) 2"
+      ],
+      [
+        "edit",
+        "schema",
+        "app.main/add-two",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Macro (Expr Number) (-> (Expr Number))"
+      ],
+      [
+        "edit",
+        "def",
+        "app.main/id-expr",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro id-expr (x) x"
+      ],
+      [
+        "edit",
+        "schema",
+        "app.main/id-expr",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Macro (Expr T) (-> (Expr T)) (:generics T)"
+      ],
+      [
+        "edit",
+        "def",
+        "app.main/read-fields",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn read-fields (box)\n  + (box :count) (id-expr (:value box))"
+      ],
+      [
+        "edit",
+        "schema",
+        "app.main/read-fields",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (Box Number) (-> Number)"
+      ],
+      [
+        "edit",
+        "def",
+        "app.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! ()\n  let ((b (Box :count (add-two 3) :value 7)))\n    assert= 12 (read-fields b)\n    assert= 5 (b :count)\n    assert= 7 (:value b)\n  , &unit"
+      ],
+      [
+        "edit",
+        "schema",
+        "app.main/main!",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn (-> Unit)"
+      ],
+      ["config", "set", "init-fn", "app.main/main!"],
+      ["config", "set", "reload-fn", "app.main/main!"]
+    ]),
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "check-only under CALCIT_LINT_CORE=1",
+  );
+  assert_success(&run_calcit(&snapshot, &[]), "native execution under CALCIT_LINT_CORE=1");
+  let js_out = directory.0.join("js-out");
+  assert_success(
+    &run_calcit(&snapshot, &["--emit-path", js_out.to_str().unwrap(), "js"]),
+    "js codegen under CALCIT_LINT_CORE=1",
+  );
+}

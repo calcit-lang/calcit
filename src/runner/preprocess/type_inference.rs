@@ -1122,7 +1122,7 @@ pub(super) fn bind_pattern_scope(pattern: &Calcit, scope: &mut ScopeTypes) {
 /// Missing evidence becomes Dynamic and still shadows same-named outer evidence.
 /// Resolves type evidence and impl completeness in a single pass so nested
 /// `CoreLet` initializers are visited once.
-fn core_let_scope(items: &CalcitList, scope_types: &ScopeTypes) -> ScopeTypes {
+pub(super) fn core_let_scope(items: &CalcitList, scope_types: &ScopeTypes) -> ScopeTypes {
   let mut scope = scope_types.clone();
   if let Some(Calcit::List(pair)) = items.get(1)
     && let (Some(Calcit::Local(local)), Some(value)) = (pair.first(), pair.get(1))
@@ -2321,6 +2321,13 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
     // Function call or Proc call or special forms
     Calcit::List(xs) => {
       let head = xs.first()?;
+      if xs.len() == 2
+        && !matches!(head, Calcit::Syntax(..))
+        && let Some(Calcit::Tag(field_tag)) = xs.get(1)
+        && let Some(field_type) = infer_struct_field_type(head, field_tag.ref_str(), scope_types)
+      {
+        return Some(field_type);
+      }
       match head {
         Calcit::Syntax(CalcitSyntax::CallSpread, _) => {
           let callable = xs.get(1)?;
@@ -2542,6 +2549,9 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
             })?;
             Some(invocation_return_type(&fn_type, returned, false))
           } else {
+            if xs.len() == 2 && matches!(xs.get(1), Some(Calcit::Tag(_))) && type_ann.resolve_to_struct().is_some() {
+              return None;
+            }
             match type_ann.as_ref() {
               CalcitTypeAnnotation::DynFn => Some(calcit::DYNAMIC_TYPE.clone()),
               _ => Some(type_ann.clone()),
@@ -2727,6 +2737,9 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
               })?;
               Some(invocation_return_type(&fn_type, returned, false))
             } else {
+              if xs.len() == 2 && matches!(xs.get(1), Some(Calcit::Tag(_))) && head_type.resolve_to_struct().is_some() {
+                return None;
+              }
               match head_type.as_ref() {
                 CalcitTypeAnnotation::DynFn => Some(calcit::DYNAMIC_TYPE.clone()),
                 // If head returns a non-function type, the call will fail at runtime
@@ -2738,6 +2751,10 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
             None
           }
         }
+
+        Calcit::Tag(field_tag) if xs.len() == 2 => xs
+          .get(1)
+          .and_then(|target| infer_struct_field_type(target, field_tag.ref_str(), scope_types)),
 
         _ => None,
       }
@@ -7809,5 +7826,53 @@ mod tests {
       expr_has_complete_impls(&sym("val-good"), &coherent_val, &value_scope),
       "nominal StructValue binding must have complete static impls"
     );
+  }
+
+  /// #1939 / #1918: both `(value :field)` and `(:field value)` infer the field type
+  /// (never the whole struct), return `None` when a field is missing, and do not
+  /// intercept ordinary functions typed `Fn Tag (-> R)`.
+  #[test]
+  fn tag_field_access_forms_infer_field_types_without_struct_false_positive() {
+    let mut scope = ScopeTypes::new();
+    let mut struct_raw = CalcitStructDef::from_fields(EdnTag::new("Pair"), vec![EdnTag::new("left"), EdnTag::new("right")]);
+    struct_raw.field_types = Arc::new(vec![tag_annotation("number"), tag_annotation("string")]);
+    let struct_def = Arc::new(struct_raw);
+    scope.insert(Arc::from("p"), Arc::new(CalcitTypeAnnotation::StructValue(struct_def)));
+
+    let fn_sig = CalcitTypeAnnotation::from_function_parts(vec![tag_annotation("tag")], tag_annotation("bool"));
+    scope.insert(Arc::from("f"), Arc::new(fn_sig));
+
+    let p_local = Calcit::Local(CalcitLocal {
+      idx: 0,
+      sym: Arc::from("p"),
+      info: Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from("tests.field"),
+        at_def: Arc::from("main"),
+      }),
+      location: None,
+      type_info: scope.get("p").unwrap().clone(),
+    });
+    let f_local = Calcit::Local(CalcitLocal {
+      idx: 1,
+      sym: Arc::from("f"),
+      info: Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from("tests.field"),
+        at_def: Arc::from("main"),
+      }),
+      location: None,
+      type_info: scope.get("f").unwrap().clone(),
+    });
+
+    let postfix_x = Calcit::from(CalcitList::from(&[p_local.clone(), Calcit::Tag(EdnTag::new("left"))]));
+    let prefix_y = Calcit::from(CalcitList::from(&[Calcit::Tag(EdnTag::new("right")), p_local.clone()]));
+    let missing_postfix = Calcit::from(CalcitList::from(&[p_local.clone(), Calcit::Tag(EdnTag::new("missing"))]));
+    let missing_prefix = Calcit::from(CalcitList::from(&[Calcit::Tag(EdnTag::new("missing")), p_local]));
+    let fn_call = Calcit::from(CalcitList::from(&[f_local, Calcit::Tag(EdnTag::new("left"))]));
+
+    assert_eq!(infer_type_from_expr(&postfix_x, &scope), Some(tag_annotation("number")));
+    assert_eq!(infer_type_from_expr(&prefix_y, &scope), Some(tag_annotation("string")));
+    assert_eq!(infer_type_from_expr(&missing_postfix, &scope), None);
+    assert_eq!(infer_type_from_expr(&missing_prefix, &scope), None);
+    assert_eq!(infer_type_from_expr(&fn_call, &scope), Some(tag_annotation("bool")));
   }
 }
