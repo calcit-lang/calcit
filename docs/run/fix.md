@@ -215,10 +215,10 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
 - 0.29.0 起，`core-set-include-v1`、`core-list-fold-v1`、`core-list-flat-map-v1`、`core-list-join-string-v1`、
   `core-list-get-v1`、`core-collection-combine-v1`、`core-predicate-method-v1` 随 List `.reduce` / `.bind` / `.join-str` / `.nth`、
   Map/Set `.mappend`、Set `.add`、Map/Set `.contains?` 与 Map `.includes?` 一起退役；Map `.add` 没有迁移规则，需人工改写为 `.assoc key value`。这些规则只在 0.28.x 的 CLI 中提供，需在升级 CLI
-  前运行；当前 CLI 用 `--rule` 选择它们时会报错并给出该提示，残留调用由严格检查的 `E_RETIRED_METHOD` 定位。删除项与迁移命令见
+  前运行；当前 CLI 用 `--rule` 选择它们时报未知规则，残留调用由严格检查的 `E_RETIRED_METHOD` 定位。删除项与迁移命令见
   [升级指南](upgrade.md#兼容入口的退场节奏)。
 - `core-non-nil-predicate-v1` 随函数 `some?` 在 0.29.0 退役，只在 0.28.x 的 CLI 中提供：它把编译器已解析到
-  `calcit.core/some?` 的源码引用改为 `calcit.core/non-nil?`。当前 CLI 用 `--rule` 选择它时会报错并给出该提示；残留的
+  `calcit.core/some?` 的源码引用改为 `calcit.core/non-nil?`。当前 CLI 用 `--rule` 选择它时报未知规则；残留的
   `some?` 调用在检查时报告未知名字，告警末尾给出 `non-nil?`。同版本删除的函数 `join-str`、`add-watch`、`cpu-time`
   分别改写为 `join-string`、`add-watch!`、`monotonic-time-ms`，残留调用得到同样的提示。
 - `core-function-alias-v1` 与 `case-default-to-match-v1` 已随 `vals`、`case-default` 在 0.31.0 退场（`optionally`、`join`、`section-by`、`merge-dynamic`、`concat-dynamic` 同批退场）；`core-nominal-constructor-v1` 与 `core-ref-constructor-v1` 随 `%ok` / `%err` 与 `defatom` 同版本退场，`core-identity-conversion-v1` 也不再处理已删除的 `turn-string`。仍有这些调用的项目须在升级 CLI 前用 0.30.x 的 CLI 运行同名规则，见[升级指南](upgrade.md#0310-删除最后一批已弃用的核心名字)。
