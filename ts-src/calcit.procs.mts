@@ -26,7 +26,7 @@ import {
 import { typeBoundsIdentity } from "./js-type-form.mjs";
 
 import { CalcitRef, ref } from "./js-ref.mjs";
-import { CalcitStructValue } from "./js-struct-value.mjs";
+import { CalcitStructValue, assertFieldValue } from "./js-struct-value.mjs";
 import { CalcitImpl } from "./js-impl.mjs";
 import { CalcitStructDef } from "./js-struct-def.mjs";
 import { CalcitEnumDef } from "./js-enum-def.mjs";
@@ -642,12 +642,26 @@ export let _$n_atom_$o_deref = (x: CalcitRef): CalcitValue => {
   }
 };
 
+const assertNumber = (x: CalcitValue, op: string): number => {
+  if (typeof x !== "number") {
+    throw new Error(`${op} expected a number, but received: ${toString(x, true)}`);
+  }
+  return x;
+};
+
+const assertString = (x: CalcitValue, op: string): string => {
+  if (typeof x !== "string") {
+    throw new Error(`${op} expected a string, but received: ${toString(x, true)}`);
+  }
+  return x;
+};
+
 export let _$n__ADD_ = (x: number, y: number): number => {
-  return x + y;
+  return assertNumber(x, "+") + assertNumber(y, "+");
 };
 
 export let _$n__$s_ = (x: number, y: number): number => {
-  return x * y;
+  return assertNumber(x, "*") * assertNumber(y, "*");
 };
 
 export let _$n_str = (x: CalcitValue): string => {
@@ -1137,11 +1151,11 @@ export function _$n_str_$o_empty_$q_(xs: CalcitValue): boolean {
 export function _$n_map_$o_empty_$q_(xs: CalcitValue): boolean {
   if (xs instanceof CalcitMap || xs instanceof CalcitSliceMap) return xs.isEmpty();
 
-  throw new Error(`expected a list ${xs}`);
+  throw new Error(`expected a map ${xs}`);
 }
 export function _$n_set_$o_empty_$q_(xs: CalcitValue): boolean {
   if (xs instanceof CalcitSet) return xs.len() === 0;
-  throw new Error(`expected a list ${xs}`);
+  throw new Error(`expected a set ${xs}`);
 }
 
 export let _$n_list_$o_first = (xs: CalcitValue): CalcitValue => {
@@ -1293,11 +1307,6 @@ export let butlast = (xs: CalcitValue): CalcitList | CalcitSliceList | string =>
   throw new Error("Data not ready for butlast");
 };
 
-export let initCrTernary = (x: string): CalcitValue => {
-  console.error("Ternary for js not implemented yet!");
-  return null;
-};
-
 export let _SHA__$M_ = (...xs: CalcitValue[]): CalcitValue => {
   var result: CalcitValue[] = [];
   for (let idx = 0; idx < xs.length; idx++) {
@@ -1362,16 +1371,16 @@ export let _$n_list_$o_reverse = (xs: CalcitList): CalcitList => {
 };
 
 export let _$n__GT_ = (a: number, b: number): boolean => {
-  return a > b;
+  return assertNumber(a, ">") > assertNumber(b, ">");
 };
 export let _$n__LT_ = (a: number, b: number): boolean => {
-  return a < b;
+  return assertNumber(a, "<") < assertNumber(b, "<");
 };
 export let _$n__ = (a: number, b: number): number => {
-  return a - b;
+  return assertNumber(a, "-") - assertNumber(b, "-");
 };
 export let _$n__SLSH_ = (a: number, b: number): number => {
-  return a / b;
+  return assertNumber(a, "/") / assertNumber(b, "/");
 };
 /** Truncated remainder over safe integers, matching native and WASM; the result is never `-0`.
  * Operands in the error use the native number text (`inf`, expanded exponents) so messages match native. */
@@ -1385,6 +1394,7 @@ export let _$n_number_$o_rem = (a: number, b: number): number => {
   return (a % b) + 0;
 };
 export let _$n_number_$o_fits_$q_ = (value: number, target: CalcitTag): boolean => {
+  assertNumber(value, "&number:fits?");
   if (!(target instanceof CalcitTag)) {
     throw new TypeError(`&number:fits? expected a numeric refinement tag, got ${toString(target, true)}`);
   }
@@ -1415,7 +1425,7 @@ export let _$n_number_$o_fits_$q_ = (value: number, target: CalcitTag): boolean 
   }
 };
 export let integer_$q_ = (a: number) => {
-  return Number.isInteger(a);
+  return Number.isInteger(assertNumber(a, "integer?"));
 };
 export let _$n_str_$o_concat = (a: string, b: string) => {
   if (a === null || b === null) {
@@ -1435,7 +1445,7 @@ export let sort = (xs: CalcitList | CalcitSliceList, f: CalcitFn): CalcitSliceLi
 };
 
 export let floor = (n: number): number => {
-  return Math.floor(n);
+  return Math.floor(assertNumber(n, "floor"));
 };
 
 export let _$n_merge = (a: CalcitValue, b: CalcitMap | CalcitSliceMap): CalcitValue => {
@@ -1448,10 +1458,7 @@ export let _$n_merge = (a: CalcitValue, b: CalcitMap | CalcitSliceMap): CalcitVa
   }
   if (a instanceof CalcitStructValue) {
     if (b instanceof CalcitMap || b instanceof CalcitSliceMap) {
-      let values = [];
-      for (let idx = 0; idx < a.values.length; idx++) {
-        values.push(a.values[idx]);
-      }
+      let values = a.values.slice();
       let pairs = b.pairs();
       for (let idx = 0; idx < pairs.length; idx++) {
         let k = pairs[idx][0];
@@ -1464,12 +1471,13 @@ export let _$n_merge = (a: CalcitValue, b: CalcitMap | CalcitSliceMap): CalcitVa
         }
         let position = a.findIndex(field);
         if (position >= 0) {
+          assertFieldValue(a.structRef, position, v, "&merge", true);
           values[position] = v;
         } else {
           throw new Error(`Cannot find field ${field} among (${a.fields.join(", ")})`);
         }
       }
-      return new CalcitStructValue(a.name, a.fields, values);
+      return new CalcitStructValue(a.name, a.fields, values, a.structRef, true);
     }
   }
   throw new Error("Expected map or struct value");
@@ -1497,12 +1505,14 @@ export let to_pairs = (xs: CalcitValue): CalcitValue | CalcitSliceList => {
 // Math functions
 
 export let sin = (n: number) => {
-  return Math.sin(n);
+  return Math.sin(assertNumber(n, "sin"));
 };
 export let cos = (n: number) => {
-  return Math.cos(n);
+  return Math.cos(assertNumber(n, "cos"));
 };
 export let pow = (n: number, m: number) => {
+  assertNumber(n, "pow");
+  assertNumber(m, "pow");
   // IEEE 754 pow, which Math.pow breaks: pow(1, y) is 1 for any y, pow(-1, ±Infinity) is 1.
   if (n === 1 || (n === -1 && (m === Infinity || m === -Infinity))) {
     return 1;
@@ -1510,18 +1520,20 @@ export let pow = (n: number, m: number) => {
   return Math.pow(n, m);
 };
 export let ceil = (n: number) => {
-  return Math.ceil(n);
+  return Math.ceil(assertNumber(n, "ceil"));
 };
 export let round = (n: number) => {
+  assertNumber(n, "round");
   // Ties round away from zero; `Math.round` alone rounds them toward +Infinity.
   // Negating keeps `-0` for inputs such as -0.4.
   return n < 0 ? -Math.round(-n) : Math.round(n);
 };
 export let _$n_number_$o_fract = (n: number) => {
+  assertNumber(n, "&number:fract");
   return n - Math.floor(n);
 };
 export let sqrt = (n: number) => {
-  return Math.sqrt(n);
+  return Math.sqrt(assertNumber(n, "sqrt"));
 };
 
 // Set functions
@@ -1571,6 +1583,9 @@ export let _$n_set_$o_intersection = (xs: CalcitSet, ys: CalcitSet): CalcitSet =
 };
 
 export let _$n_str_$o_replace = (x: string, y: string, z: string): string => {
+  assertString(x, "&str:replace");
+  assertString(y, "&str:replace");
+  assertString(z, "&str:replace");
   // Use a callback replacement so `$` sequences in `z` remain literal, matching Rust's
   // `str::replace`. Escaping `y` preserves the proc's literal-pattern contract, while the
   // global regex completes each original match once even when `z` contains `y`.
@@ -1579,6 +1594,8 @@ export let _$n_str_$o_replace = (x: string, y: string, z: string): string => {
 };
 
 export let split = (xs: string, x: string): CalcitSliceList => {
+  assertString(xs, "split");
+  assertString(x, "split");
   // An empty delimiter splits by code point, matching native for astral characters.
   if (x === "") {
     return new CalcitSliceList(Array.from(xs));
@@ -1587,6 +1604,7 @@ export let split = (xs: string, x: string): CalcitSliceList => {
   return new CalcitSliceList(xs.split(x).filter((piece) => piece !== ""));
 };
 export let split_lines = (xs: string): CalcitSliceList => {
+  assertString(xs, "split-lines");
   return new CalcitSliceList(xs.split("\n"));
 };
 function checkStringIndex(index: CalcitValue): asserts index is number {
@@ -1620,6 +1638,8 @@ export let _$n_str_$o_slice = (xs: string, m: number, n?: number): string => {
 };
 
 export let _$n_str_$o_find_index = (x: string, y: string): number => {
+  assertString(x, "&str:find-index");
+  assertString(y, "&str:find-index");
   const index = x.indexOf(y);
   if (index <= 0 || !/[\uD800-\uDBFF]/.test(x)) return index;
   // Count only the matched prefix, without allocating a character array.
@@ -1632,6 +1652,7 @@ export let _$n_str_$o_find_index = (x: string, y: string): number => {
 };
 
 export let _$n_parse_float = (x: string): CalcitValue => {
+  assertString(x, "&parse-float");
   if (/^[+-]?nan$/i.test(x)) return option_some(NaN);
   if (/^[+-]?(?:inf|infinity)$/i.test(x)) return option_some(x.startsWith("-") ? -Infinity : Infinity);
   if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(x)) {
@@ -1641,7 +1662,9 @@ export let _$n_parse_float = (x: string): CalcitValue => {
   return Number.isNaN(value) ? option_none() : option_some(value);
 };
 export let trim = (x: string, c?: string): string => {
-  if (c != null) {
+  assertString(x, "trim");
+  if (c !== undefined) {
+    assertString(c, "trim");
     // Validate single Unicode scalar value (not UTF-16 code unit length) to match Native and WASM.
     const scalars = Array.from(c);
     if (scalars.length !== 1) {
@@ -1662,7 +1685,7 @@ export let trim = (x: string, c?: string): string => {
 };
 
 export let _$n_number_$o_format = (x: number, n: number): string => {
-  return x.toFixed(n);
+  return assertNumber(x, "&number:format").toFixed(assertNumber(n, "&number:format"));
 };
 
 export let _$n_number_$o_display_by = (x: number, n: number): string => {
@@ -1902,7 +1925,7 @@ export let starts_with_$q_ = (xs: CalcitValue, y: CalcitValue): boolean => {
   throw new Error("expected strings or tags");
 };
 export let ends_with_$q_ = (xs: string, y: string): boolean => {
-  return xs.endsWith(y);
+  return assertString(xs, "ends-with?").endsWith(assertString(y, "ends-with?"));
 };
 
 export let blank_$q_ = (x: string): boolean => {
@@ -1914,6 +1937,8 @@ export let blank_$q_ = (x: string): boolean => {
 };
 
 export let _$n_str_$o_compare = (x: string, y: string) => {
+  assertString(x, "&str:compare");
+  assertString(y, "&str:compare");
   if (x < y) {
     return -1;
   }
@@ -1928,14 +1953,10 @@ export let arrayToList = (xs: Array<CalcitValue>): CalcitSliceList => {
 };
 
 export let listToArray = (xs: CalcitList | CalcitSliceList): Array<CalcitValue> => {
-  if (xs === null) {
-    return null;
-  }
   if (xs instanceof CalcitList || xs instanceof CalcitSliceList) {
     return xs.toArray();
-  } else {
-    throw new Error("Expected list");
   }
+  throw new Error("Expected list");
 };
 
 export let number_$q_ = (x: CalcitValue): boolean => {
@@ -1987,7 +2008,7 @@ export let buffer_$q_ = (x: CalcitValue): boolean => {
   return x instanceof Uint8Array;
 };
 
-export let _$n_str_$o_escape = (x: string) => JSON.stringify(x);
+export let _$n_str_$o_escape = (x: string) => JSON.stringify(assertString(x, "&str:escape"));
 
 export type CalcitFileInjections = {
   read_stdin?: (maximumBytes: number) => unknown;
@@ -3840,10 +3861,16 @@ const strPadding = (procName: string, s: string, size: number, pattern: string):
 };
 
 export let _$n_str_$o_pad_left = (s: string, size: number, pattern: string): string => {
+  assertString(s, "&str:pad-left");
+  assertNumber(size, "&str:pad-left");
+  assertString(pattern, "&str:pad-left");
   return strPadding("&str:pad-left", s, size, pattern) + s;
 };
 
 export let _$n_str_$o_pad_right = (s: string, size: number, pattern: string): string => {
+  assertString(s, "&str:pad-right");
+  assertNumber(size, "&str:pad-right");
+  assertString(pattern, "&str:pad-right");
   return s + strPadding("&str:pad-right", s, size, pattern);
 };
 

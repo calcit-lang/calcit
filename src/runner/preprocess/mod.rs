@@ -13064,7 +13064,6 @@ fn pick_callable_from_method_entry(
 
 /// Resolve checked runtime dispatch through a fixed builtin method table, or
 /// a nominal receiver whose actual value proves its attached implementations.
-#[cfg(any(feature = "wasm", test))]
 pub(crate) fn resolve_runtime_method_callable(
   receiver_type: &CalcitTypeAnnotation,
   exact_impls: bool,
@@ -13115,7 +13114,6 @@ pub(crate) fn resolve_runtime_method_callable(
 /// Select a direct target for a trait call whose receiver type is proven at a
 /// static backend call site. The trait identity, not only the method name, is
 /// part of the dispatch evidence.
-#[cfg(any(feature = "wasm", test))]
 pub(crate) fn resolve_static_trait_callable(
   trait_expr: &Calcit,
   method_name: &str,

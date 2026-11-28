@@ -25,9 +25,6 @@ export class CalcitList {
     return this.value.size;
   }
   get(idx: number) {
-    if (this.value.size === 0) {
-      return null;
-    }
     if (idx < 0 || idx >= this.value.size) {
       throw new Error(`Index ${idx} out of range for list of size ${this.value.size}`);
     }
@@ -123,11 +120,11 @@ export class CalcitSliceList {
     if (value == null) {
       value = []; // dirty, better handled from outside
     }
-    this.cachedHash = null;
-
     this.value = value;
     this.start = 0;
     this.end = value.length;
+    this.cachedHash = null;
+    this.cachedTreeListRef = null;
   }
   turnListMode(): CalcitList {
     if (this.cachedTreeListRef != null) {
@@ -141,10 +138,11 @@ export class CalcitSliceList {
     return this.end - this.start;
   }
   get(idx: number) {
-    if (idx >= 0 && this.start + idx < this.end) {
-      return this.value[this.start + idx];
+    const size = this.end - this.start;
+    if (idx < 0 || idx >= size) {
+      throw new Error(`Index ${idx} out of range for list of size ${size}`);
     }
-    return null;
+    return this.value[this.start + idx];
   }
   assoc(idx: number, v: CalcitValue) {
     return this.turnListMode().assoc(idx, v);
@@ -221,11 +219,10 @@ export class CalcitSliceList {
     return this.turnListMode().prepend(v);
   }
   first() {
-    if (this.value.length > this.start) {
-      return this.value[this.start];
-    } else {
-      return null;
+    if (this.len() === 0) {
+      throw new Error("Cannot get from empty list");
     }
+    return this.value[this.start];
   }
   rest() {
     return this.slice(1, this.end - this.start);

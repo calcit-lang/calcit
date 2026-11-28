@@ -46,6 +46,72 @@ pub(super) fn gen_args_code(
   Ok(result)
 }
 
+fn arg_hoist_max_depth(arg_count: usize, aggressive: bool) -> usize {
+  if aggressive {
+    0
+  } else if arg_count <= 2 {
+    2
+  } else if arg_count > 4 {
+    0
+  } else {
+    1
+  }
+}
+
+struct ArgTempContext<'a> {
+  ns: &'a str,
+  local_defs: &'a HashSet<Arc<str>>,
+  file_imports: &'a RefCell<ImportsDict>,
+  tags: &'a RefCell<HashSet<EdnTag>>,
+  max_depth: usize,
+  inline_all: bool,
+}
+
+fn emit_arg_with_temp(x: &Calcit, ctx: &ArgTempContext<'_>, prelude: &mut String) -> Result<String, String> {
+  let should_inline = if is_complex_syntax(x) {
+    false
+  } else if ctx.inline_all {
+    true
+  } else {
+    is_expr_depth_at_most(x, ctx.max_depth)
+  };
+
+  if should_inline {
+    to_js_code(x, ctx.ns, ctx.local_defs, ctx.file_imports, ctx.tags, None)
+  } else {
+    let tmp = escape_var(&js_gensym("tmp"));
+    let expr = to_js_code(x, ctx.ns, ctx.local_defs, ctx.file_imports, ctx.tags, None)?;
+    writeln!(prelude, "let {tmp} = {expr};").expect("write");
+    Ok(tmp)
+  }
+}
+
+pub(super) fn gen_fixed_args_with_temps(
+  args: &[Calcit],
+  ns: &str,
+  local_defs: &HashSet<Arc<str>>,
+  file_imports: &RefCell<ImportsDict>,
+  tags: &RefCell<HashSet<EdnTag>>,
+  aggressive: bool,
+  inline_all: bool,
+) -> Result<(String, Vec<String>), String> {
+  let mut prelude = String::new();
+  let mut arg_codes = Vec::with_capacity(args.len());
+  let ctx = ArgTempContext {
+    ns,
+    local_defs,
+    file_imports,
+    tags,
+    max_depth: arg_hoist_max_depth(args.len(), aggressive),
+    inline_all,
+  };
+  for x in args {
+    let arg_code = emit_arg_with_temp(x, &ctx, &mut prelude)?;
+    arg_codes.push(arg_code);
+  }
+  Ok((prelude, arg_codes))
+}
+
 pub(super) fn gen_call_args_with_temps(
   body: &CalcitList,
   ns: &str,
@@ -59,14 +125,13 @@ pub(super) fn gen_call_args_with_temps(
   let mut args_code = String::from("");
   let mut spreading = false;
   let var_prefix = if ns == calcit::CORE_NS { "" } else { "$clt." };
-  let max_depth = if aggressive {
-    0
-  } else if body.len() <= 2 {
-    2
-  } else if body.len() > 4 {
-    0
-  } else {
-    1
+  let ctx = ArgTempContext {
+    ns,
+    local_defs,
+    file_imports,
+    tags,
+    max_depth: arg_hoist_max_depth(body.len(), aggressive),
+    inline_all,
   };
 
   for x in body {
@@ -79,22 +144,7 @@ pub(super) fn gen_call_args_with_temps(
           args_code.push_str(", ");
         }
 
-        let should_inline = if is_complex_syntax(x) {
-          false
-        } else if inline_all {
-          true
-        } else {
-          is_expr_depth_at_most(x, max_depth)
-        };
-
-        let arg_code = if should_inline {
-          to_js_code(x, ns, local_defs, file_imports, tags, None)?
-        } else {
-          let tmp = escape_var(&js_gensym("tmp"));
-          let expr = to_js_code(x, ns, local_defs, file_imports, tags, None)?;
-          writeln!(prelude, "let {tmp} = {expr};").expect("write");
-          tmp
-        };
+        let arg_code = emit_arg_with_temp(x, &ctx, &mut prelude)?;
 
         if spreading {
           write!(args_code, "...{var_prefix}listToArray({arg_code})").expect("write");
