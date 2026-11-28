@@ -1,6 +1,6 @@
 # RFC: Register API / Host Capability 规范化（与当前实现对齐）
 
-状态：Draft  
+状态：Active  
 作者：Copilot（基于当前代码审阅）  
 日期：2026-02-17
 

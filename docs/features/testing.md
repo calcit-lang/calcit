@@ -218,7 +218,13 @@ Test workflow 分两档，由 `plan` 任务（[`scripts/ci-plan.mjs`](../../scri
   `try-core-tests`、`try-rs`、`try-js`、`try-wasm`，加上命令里引用了改动文件、或
   `package.json` 中定义有变化的步骤）以及 Rust lib/CLI 单元测试（纯文档 PR 跳过）；集成
   测试只跑改动相关的文件，WASI 与平台二进制任务只在 PR 改到对应路径（含 Test workflow
-  与 `scripts/ci-*.mjs` 本身）时运行。
+  与 `scripts/ci-*.mjs` 本身）时运行。冒烟选中的步骤较重（例如改到
+  `check-strict-default` 而需要跑 `check-known-assertion.mjs`）时，`plan` 用
+  `ci-check-all.mjs --smoke --suggest-shards` 估算分片数，冒烟最多拆成 5 个并行任务。
+
+集成测试任务只运行 `tests/*.rs`（`cargo test --profile ci --test '*'`），lib 与 CLI 的单元
+测试只在 Rust unit tests 任务中运行一次。Rust 编译缓存只由 main 上的运行写入，PR 只读取，
+避免 PR 缓存挤占仓库缓存配额后把 main 的缓存淘汰。
 
 full 档全绿时记录 `full-ci-tree-<tree>` artifact；发版 PR 合并后 main 上 tree 相同的
 发版提交（`chore: release` 标题，或 `Cargo.toml` 版本号有变化）据此保持 light，publish 流程等待的仍是该提交的 Test。

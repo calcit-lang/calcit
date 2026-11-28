@@ -2,7 +2,7 @@
 
 状态：Implemented / Phase 1 + DataShape 内核（非递归类型）
 日期：2026-08-04
-关联：`07-31-unsafe-coerce-driven-static-type-boundary-plan.md`、`06-01-generic-binding-unification-rfc.md`、`05-31-generic-where-bounds-mfs.md`、Issue #295
+关联：`09-12-layered-semantics-and-agent-fixes-rfc.md`、`06-01-generic-binding-unification-rfc.md`、`docs/type-guidance.md`、Issue #295
 
 ## 1. 摘要
 
@@ -54,12 +54,12 @@ unsafe-coerce (parse-cirru-edn text) TypeExpr
 ```cirru
 parse-cirru-edn-as raw Person
 
-parse-cirru-edn-as raw $ :: 'List 'Number
+parse-cirru-edn-as raw $ List Number
 
-parse-cirru-edn-as raw $ :: Box 'String
+parse-cirru-edn-as raw $ Box String
 ```
 
-`TypeExpr` 使用现有类型表达式规则。命名 struct/enum 推荐直接使用声明值（如 `Person`、`Box`）；内建类型与泛型应用继续使用现有 `::` 表达方式。
+`TypeExpr` 使用现有类型表达式规则。命名 struct/enum 推荐直接使用声明值（如 `Person`、`Box`）；内建类型与泛型应用使用精简类型表达式（如 `List Number`、`Box String`）。
 
 该形式是 syntax，而不是普通 proc，原因有三点：
 

@@ -1,8 +1,8 @@
 # RFC: `calcit analyze effects-graph` — State / Transform / Effect 分解图
 
-状态：Draft  
+状态：Partial（Phase A 只读分析已实现，effect schema 未做）  
 日期：2026-06-15  
-关联：`call_tree.rs`、`analyze check-types`、`03-05-function-schema-dual-track-rfc.md`、`02-18-language-theory-evolution-plan.md`
+关联：`call_tree.rs`、`analyze check-types`、`docs/type-guidance.md`、`09-12-layered-semantics-and-agent-fixes-rfc.md`
 
 ---
 
@@ -70,7 +70,7 @@ Transform 不等于删除逻辑，而是**降采样**：
 | kind | 说明 | 检测线索 |
 |------|------|----------|
 | `param` | 函数入参 | `defn` 参数列表 + schema `:args` |
-| `return` | 函数返回值 | schema `:return`、尾表达式类型 |
+| `return` | 函数返回值 | schema 返回类型 `(-> T)`、尾表达式类型 |
 | `local` | 局部绑定 | `let` / `&let` 绑定名 + 推断类型 |
 | `atom` | 可变引用单元 | `defatom`、`atom`、`reset!`、`swap!` |
 | `field` | 记录/map 字段流 | `assoc`、`get`、`%{}` 构造、`:key` 读写 |
@@ -83,7 +83,7 @@ Transform 不等于删除逻辑，而是**降采样**：
 {
   "id": "app.comp.container/message-box-state:content",
   "kind": "field",
-  "type": ":string",
+  "type": "String",
   "direction": "inout",
   "source": "app.comp.container/comp-message-box:3.2"
 }
@@ -166,7 +166,7 @@ fun greet(name: string) : console ()
   println("hello " ++ name)
 ```
 
-Calcit **不**在第一阶段引入完整 effect handler 语义（见 `02-18-language-theory-evolution-plan.md` 非目标），但借鉴：
+Calcit **不**在第一阶段引入完整 effect handler 语义（分析层优先，不改变求值语义），但借鉴：
 
 | Koka 概念 | Calcit 对应（分阶段） |
 |-----------|----------------------|
@@ -178,14 +178,10 @@ Calcit **不**在第一阶段引入完整 effect handler 语义（见 `02-18-lan
 
 ### 4.1 建议的 schema 扩展（Phase B）
 
-在现有 `:: :fn` payload 中增加：
+在现有 `Fn` schema 中增加 `:effects` 子句（提案，尚未实现）：
 
-```cirru
-:schema $ :: :fn
-  {}
-    :args $ [] :dynamic
-    :return :dynamic
-    :effects $ [] :console :render
+```cirru.no-check
+:schema $ quote $ Fn Dynamic (-> Dynamic) (:effects :console :render)
 ```
 
 或独立 effect 声明（`defeffect` 已在 snapshot 词法表预留，尚未实现）：
@@ -293,7 +289,7 @@ Max depth: 2  (2 nodes truncated; rerun with larger --max-depth to expand)
     │   └── main/load-config  [depth limit ↑]
     ├── main/watch-helper  [program]
     │   ├── State
-    │   │   └── watch    *store  schema: :number  init=0
+    │   │   └── watch    *store  schema: Number  init=0
     │   ├── Transform
     │   │   └── (no calls)
     │   └── Effects
@@ -434,7 +430,7 @@ effects_graph/
 
 当某 `ns/def` 缺少 `:schema` 或 `:effects` 时：
 
-1. 用现有 `analyze_code_entry` / type inference 收集 `:args`/`:return` 候选
+1. 用现有 `analyze_code_entry` / type inference 收集参数与返回类型候选
 2. 用 effect 分类器扫描函数体，汇总 effect 集合
 3. 输出 unified diff 建议（仅 stdout 或 `--write-suggestions file` 未来扩展）
 
@@ -442,11 +438,7 @@ effects_graph/
 
 ```text
 ## Suggested schema patch: app.comp.container/comp-message-box
-:schema $ :: :fn
-  {}
-    :args $ [] :dynamic
-    :return :dynamic
-    :effects $ [] :render :console
+:schema $ quote $ Fn Dynamic (-> Dynamic) (:effects :render :console)
 ```
 
 与 `calcit edit` 集成留作 Phase C。
@@ -551,7 +543,7 @@ app.comp.container/comp-container
 2. **`d!` 语义**：算 state 突变还是 effect？建议 state，但是否要单独 `effect/state-notify`？
 3. **宏生成代码**：`quasiquote` 残留是否进入 Transform？建议分析**展开后** IR。
 4. **递归节点展开**：同一 `fqn` 多次出现是 inline 子图还是 `seen` 引用（对齐 call-graph）？
-5. **`:effects` 与 `:return` 交叉**：`:: :fn {:return :unit}` 且含 `:console` 是否强制标注？建议 warning。
+5. **`:effects` 与 `:return` 交叉**：返回 `Unit` 的 `Fn` 且含 `:console` 是否强制标注？建议 warning。
 6. **`defeffect` 与 `deftrait` 关系**：effect 是否复用 trait 机制？第一版独立，避免混淆。
 
 ---
@@ -560,8 +552,7 @@ app.comp.container/comp-container
 
 | 文档 | 关系 |
 |------|------|
-| `03-05-function-schema-dual-track-rfc.md` | `:schema` 是 State/Transform 签名的主来源；本 RFC 扩展 `:effects` |
-| `02-18-language-theory-evolution-plan.md` | 分析层优先、不求值语义变更 |
+| `docs/type-guidance.md` | `:schema` 是 State/Transform 签名的主来源；本 RFC 扩展 `:effects` |
 | `02-17-register-platform-api-rfc.md` | 宿主 proc effect 描述符 |
 | `03-16-runtime-boundary-refactor-plan.md` | 长期 state slot 与 ref 显式化可强化 State 分析 |
 | `05-12-program-diff-rfc.md` | 未来 `effects-graph-diff` 可对比 STE 结构变化 |

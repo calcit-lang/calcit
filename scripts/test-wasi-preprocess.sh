@@ -80,7 +80,9 @@ readonly STARTER_STDERR="${STARTER_OUT}/stderr.txt"
 readonly CHECK_ONLY_OUT="${CARGO_TARGET_DIR:-target}/wasi-check-only-smoke"
 readonly NATIVE_HARNESS_BIN="${CARGO_TARGET_DIR:-target}/debug/${HARNESS_BIN_NAME}"
 readonly CALCIT_BIN="${CALCIT_BIN:-${CARGO_TARGET_DIR:-target}/debug/calcit}"
-WASI_FS_HOST_DIR=$(mktemp -d "${TMPDIR:-/tmp}/calcit-wasi-fs.XXXXXX")
+# Linux `/tmp` makes the CLI warn about a snapshot in a global temporary directory.
+mkdir -p "${CARGO_TARGET_DIR:-target}/tmp"
+WASI_FS_HOST_DIR=$(cd "$(mktemp -d "${CARGO_TARGET_DIR:-target}/tmp/calcit-wasi-fs.XXXXXX")" && pwd)
 readonly WASI_FS_HOST_DIR
 trap 'rm -rf "$WASI_FS_HOST_DIR"' EXIT
 

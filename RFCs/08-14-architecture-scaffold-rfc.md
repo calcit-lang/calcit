@@ -1,8 +1,8 @@
 # RFC: 基于 definition graph 的功能架构脚手架
 
-状态：Draft  
+状态：Implemented  
 日期：2026-08-14  
-关联：`08-14-todo-placeholder-rfc.md`、`03-05-function-schema-dual-track-rfc.md`、`05-12-program-diff-rfc.md`、`07-26-safe-structured-editing-rfc.md`、`07-28-persistent-tree-cursor-rfc.md`
+关联：`08-14-todo-placeholder-rfc.md`、`docs/type-guidance.md`、`05-12-program-diff-rfc.md`、`07-26-safe-structured-editing-rfc.md`、`07-28-persistent-tree-cursor-rfc.md`
 
 ## 1. 概要
 
@@ -96,42 +96,30 @@ definition identity 统一使用 Cirru EDN Symbol，例如 `'app.order/submit-or
       :kind :fn
       :doc "|Validate one order and persist it when accepted."
       :params $ [] 'order 'context
-      :schema $ :: :fn
-        {}
-          :args $ [] 'Order 'RequestContext
-          :return 'OrderResult
+      :schema $ quote $ Fn Order RequestContext (-> OrderResult)
     'app.order/validate-order $ {}
       :mode :ensure
       :kind :fn
       :doc "|Return normalized order data or validation errors."
       :params $ [] 'order
-      :schema $ :: :fn
-        {}
-          :args $ [] 'Order
-          :return $ :: :tuple :ok 'Order
+      :schema $ quote $ Fn Order (-> (Result Order ValidationError))
     'app.order/persist-order! $ {}
       :mode :ensure
       :kind :fn
       :doc "|Persist an accepted order."
       :params $ [] 'order 'context
-      :schema $ :: :fn
-        {}
-          :args $ [] 'Order 'RequestContext
-          :return $ :: :tuple :ok 'OrderId
+      :schema $ quote $ Fn Order RequestContext (-> (Result OrderId String))
     'app.order/order-total $ {}
       :mode :ensure
       :kind :fn
       :doc "|Calculate the total payable amount."
       :params $ [] 'order
-      :schema $ :: :fn
-        {}
-          :args $ [] 'Order
-          :return :number
+      :schema $ quote $ Fn Order (-> Number)
     'app.order/OrderResult $ {}
       :mode :ensure
       :kind :data
       :doc "|Public result returned by order submission."
-      :schema 'OrderResult
+      :schema $ quote EnumDef
       :code $ quote
         defenum OrderResult
           :accepted OrderId
@@ -139,10 +127,7 @@ definition identity 统一使用 Cirru EDN Symbol，例如 `'app.order/submit-or
     'app.db/save-record! $ {}
       :mode :external
       :kind :fn
-      :schema $ :: :fn
-        {}
-          :args $ [] 'Order 'RequestContext
-          :return $ :: :tuple :ok 'OrderId
+      :schema $ quote $ Fn Order RequestContext (-> (Result OrderId String))
   :edges $ #{}
     :: :call 'app.order/submit-order! 'app.order/validate-order
     :: :call 'app.order/submit-order! 'app.order/persist-order!
@@ -151,7 +136,7 @@ definition identity 统一使用 Cirru EDN Symbol，例如 `'app.order/submit-or
     :: :call 'app.order/persist-order! 'app.db/save-record!
 ```
 
-`:schema` 直接使用当前 `CodeEntry.:schema` 的 canonical EDN，不加 `quote`。只有 `:code` 保存 Cirru AST，因此使用 `quote`。
+`:schema` 与当前 `CodeEntry.:schema` 写法相同，例如 `quote $ Fn Order (-> Number)` 或 `quote Dynamic`；`:code` 保存 Cirru AST，同样使用 `quote`。
 
 ### 3.3 顶层字段
 
@@ -214,11 +199,11 @@ defn validate-order (order)
 - 名称和参数来自声明，不从 doc/schema 猜测；
 - `:params` 每一项必须是 `Edn::Symbol`，不接受 String/Tag 隐式转换；
 - body 使用 compiler-known `todo!`，internal Never 可满足声明返回类型；
-- 静态检查产生带 definition/path 的 `W_TODO`，运行时抵达则明确失败；
+- 静态检查产生带 definition/path 的 `E_TODO`，运行时抵达则明确失败；
 - TODO 文本仅提供人类上下文，机器关系仍以 typed edges 为准；
 - stub 带 `:scaffold` tag；完成实现后由编辑命令或检查器移除；
 - schema、doc、examples、tags 和 code 在同一次 Snapshot 写入中提交；
-- scaffold apply 接受本次新 stub 的 expected `W_TODO`，完成门禁仍在 TODO 尚存时失败。
+- scaffold apply 接受本次新 stub 的 expected `E_TODO`，完成门禁仍在 TODO 尚存时失败。
 
 具体行为见 `08-14-todo-placeholder-rfc.md`。
 
@@ -313,13 +298,10 @@ Cirru EDN stdout 是单个 map：
       :origin :project
       :existing $ {}
         :doc "|Existing validation entry."
-        :schema :dynamic
+        :schema $ quote Dynamic
       :planned $ {}
         :doc "|Return normalized order data or validation errors."
-        :schema $ :: :fn
-          {}
-            :args $ [] 'Order
-            :return $ :: :tuple :ok 'Order
+        :schema $ quote $ Fn Order (-> (Result Order ValidationError))
       :diff $ #{} :doc :schema
   :operations $ []
   :work-items $ []
@@ -352,7 +334,7 @@ CLI 只负责产生结构化 work items。parent agent 或外部 orchestrator �
 4. subagent 基于稳定 schema/doc/edges/examples 产出 definition 实现；
 5. parent 使用现有 `edit def` 或 `edit transaction` 串行写回 Snapshot；
 6. 每次写回使用最新 Snapshot revision，并运行按影响范围选择的检查；
-7. 全部 work item 完成后检查残留 `W_TODO`、类型、测试和 graph drift。
+7. 全部 work item 完成后检查残留 `E_TODO`、类型、测试和 graph drift。
 
 这种模型允许并行完成代码设计和实现，但只保留一个 Snapshot writer。它不需要第一版实现 daemon、lease、共享锁或三方 AST merge。
 
@@ -368,10 +350,7 @@ CLI 只负责产生结构化 work items。parent agent 或外部 orchestrator �
   :base-snapshot-revision |md5:scaffolded
   :write-set $ #{} 'app.order/validate-order
   :doc "|Return normalized order data or validation errors."
-  :schema $ :: :fn
-    {}
-      :args $ [] 'Order
-      :return $ :: :tuple :ok 'Order
+  :schema $ quote $ Fn Order (-> (Result Order ValidationError))
   :planned-edges $ #{}
     :: :call 'app.order/validate-order 'app.order/order-total
   :examples $ []
@@ -468,7 +447,7 @@ CLI 仍接受任意 `--file`。目录只是约定，不由第一版自动创建�
 ### Phase 0：规范与兼容基础
 
 - RFC、canonical schema 和可解析 Cirru EDN fixture；
-- 修正所有示例为当前 unquoted `:: :fn` schema；
+- 修正所有示例为当前 schema 写法（`quote $ Fn …`）；
 - cursor v4 无损保留 named entries，新建默认名称使用 `default`；
 - 抽出可复用 Snapshot revision、staged commit 和 typed result renderer。
 
@@ -485,7 +464,7 @@ CLI 仍接受任意 `--file`。目录只是约定，不由第一版自动创建�
 
 ### Phase 2：atomic scaffold apply（基础版本已实现）
 
-- `todo!`、`W_TODO`、function/data `CodeEntry` operation 生成；
+- `todo!`、`E_TODO`、function/data `CodeEntry` operation 生成；
 - 复用 staged Snapshot、revision precondition 和 atomic write；
 - apply 后调用现有 cursor 后置校验；
 - 已覆盖幂等 apply、部分 conflict 零写入和 function stub 原子创建；
@@ -516,7 +495,7 @@ CLI 仍接受任意 `--file`。目录只是约定，不由第一版自动创建�
 - dry-run 不修改 Snapshot/cursor，EDN stdout 是单个可解析 value；
 - 已有 definition 在 tree/reconciliation 中可见，包含 origin、existing/planned 和字段差异；
 - compatible existing definition 被复用且不覆盖，具体 kind/schema 冲突使整个 apply 零写入；
-- apply 一次创建全部缺失 definition，function stub 使用 `todo!` 并产生精确 `W_TODO`；
+- apply 一次创建全部缺失 definition，function stub 使用 `todo!` 并产生精确 `E_TODO`；
 - 再次 apply 同一输入保持 Snapshot 幂等，未完成的 reuse-pending work item 仍可恢复；
 - 每个待实现 function 产生稳定 work item，含 target、write-set、schema、doc 和 planned edges；
 - work item 不绑定 cursor user，也不把 call adjacency 当成写入冲突；

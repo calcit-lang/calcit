@@ -1,6 +1,6 @@
 # RFC: 文档知识节点与增量关系索引
 
-状态：Draft  
+状态：Partial（`docs graph` 已实现；snapshot code_refs 与 LLM 上下文未做）  
 日期：2026-07-19  
 关联：`docs/docs-indexing.md`、`07-06-semantic-tree-navigation-rfc.md`
 

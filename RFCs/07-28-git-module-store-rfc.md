@@ -1,6 +1,6 @@
 # RFC: Git 模块依赖图与项目级模块视图
 
-状态：Draft
+状态：Implemented（当前行为见 `docs/run/load-deps.md`）
 日期：2026-07-28
 更新：2026-08-12
 关联：`docs/run/load-deps.md`

@@ -17,9 +17,10 @@ permissions:
 #   runs, pushes to maintenance branches, and a release commit on main whose tree has no
 #   green full run yet. Every job below runs, check-all in 5 shards.
 # - light: other pull requests and main pushes. Build, clippy, core/docs checks, a
-#   check-all smoke plus the check-all steps that name a changed file, and Rust unit tests
-#   always run; integration tests, WASI jobs and platform binaries run only when the
-#   pull request touches them.
+#   check-all smoke plus the check-all steps that name a changed file (spread over up to
+#   5 shards when those steps are heavy), and Rust unit tests always run; integration
+#   tests, WASI jobs and platform binaries run only when the pull request touches them.
+# Rust caches are saved only from main, so pull request caches never evict them.
 # The aggregate `Test` check keeps its name and is green only when each job either
 # succeeded or was skipped by the plan.
 
@@ -44,6 +45,8 @@ jobs:
       wasi: ${{ steps.plan.outputs.wasi }}
       platform: ${{ steps.plan.outputs.platform }}
       tree: ${{ steps.plan.outputs.tree }}
+      smoke_shards: ${{ steps.plan.outputs.smoke_shards }}
+      smoke_shard_count: ${{ steps.plan.outputs.smoke_shard_count }}
       # Jobs re-run alone ("Re-run failed jobs") keep this attempt's artifact.
       artifact: ci-plan-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -78,6 +81,8 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build optimized CLI
         # Both consumers retain debug assertions and overflow checks.
         run: cargo build --locked --profile ci --bin calcit
@@ -104,6 +109,8 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@v8.0.2
         with:
           name: calcit-cli-${{ github.sha }}
@@ -146,6 +153,8 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Wasmtime 49.0.1
         uses: bytecodealliance/actions/wasmtime/setup@v1.1.3
         with:
@@ -267,6 +276,8 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache published Calcit tools
         id: published_tools
         uses: actions/cache@v6.1.0
@@ -297,6 +308,8 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --bin calcit
       - name: Verify the reserved process-main stack
         run: |
@@ -317,6 +330,8 @@ jobs:
         with:
           toolchain: 1.100.0
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify no-WASM normal dependency graph
         run: |
           if cargo tree --locked --no-default-features --edges normal | grep -E ' (wasm-encoder|calcit-bindgen|wasmtime) v'; then
@@ -360,6 +375,8 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: cargo test --profile ci --lib --bins
         run: cargo test --profile ci --lib --bins
@@ -384,6 +401,8 @@ jobs:
           toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-node@v6.5.0
         with:
@@ -403,7 +422,8 @@ jobs:
       - name: cargo test --profile ci (integration tests)
         run: |
           if [[ "$FULL" == "true" ]]; then
-            cargo test --profile ci --tests
+            # Only tests/*.rs; the Rust unit tests job already runs the lib and bin tests.
+            cargo test --profile ci --test '*'
           else
             echo "light run: integration tests [${RUST_TESTS}]"
             # shellcheck disable=SC2086
@@ -545,12 +565,16 @@ jobs:
         run: node scripts/ci-check-all.mjs --shard ${{ matrix.shard }}/5
 
   check_all_smoke:
-    name: check-all smoke with post-lowering validation
+    name: check-all smoke with post-lowering validation (${{ matrix.shard }}/${{ needs.plan.outputs.smoke_shard_count }})
     # Light runs: native/JS/WASM smoke of the shared test entries plus every check-all
-    # step whose commands name a file the pull request changed.
+    # step whose commands name a file the pull request changed, over the planned shards.
     needs: [plan, cli_build]
     if: needs.plan.outputs.full != 'true'
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.smoke_shards) }}
     env:
       CALCIT_BIN: target/ci/calcit
       CALCIT_LINT_CORE: "1"
@@ -586,7 +610,7 @@ jobs:
           ln -s ../../ node_modules/@calcit/procs
 
       - name: "yarn check-all smoke (CALCIT_LINT_CORE=1)"
-        run: node scripts/ci-check-all.mjs --smoke --changed target/ci-plan/changed.txt
+        run: node scripts/ci-check-all.mjs --smoke --shard ${{ matrix.shard }}/${{ needs.plan.outputs.smoke_shard_count }} --changed target/ci-plan/changed.txt
 
   docs_checks:
     name: Docs checks
@@ -667,6 +691,8 @@ jobs:
           components: clippy, rustfmt
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - run: cargo fmt --all -- --check
 

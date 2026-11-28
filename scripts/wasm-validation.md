@@ -267,5 +267,4 @@ node scripts/run-core-tests.mjs --backend native,wasm
 
 ## 设计文档
 
-- 设计决策与改进路线见 `RFCs/04-16-wasm-data-structures.md`
-- 可行性评估见 `RFCs/04-15-wasm-compilation-feasibility.md`
+- 当前支持范围与数据结构内存布局见 `docs/installation/wasm-support.md`

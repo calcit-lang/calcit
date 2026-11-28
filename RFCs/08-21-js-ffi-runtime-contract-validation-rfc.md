@@ -287,9 +287,9 @@ unsafe 模式可以有意跳过这些检查，但必须把 `unsafe-coerce` 保�
 ## 相关资料
 
 - `RFCs/07-08-ffi-features-and-js-object-type-rfc.md`
-- `RFCs/07-31-unsafe-coerce-driven-static-type-boundary-plan.md`
+- `RFCs/09-12-layered-semantics-and-agent-fixes-rfc.md`
 - `RFCs/08-08-cross-backend-host-ffi-contracts-rfc.md`
 - `RFCs/08-18-calcit-typed-js-ffi-boundary-rfc.md`
-- `RFCs/08-21-type-quality-ci-adoption-rfc.md`
+- 早期 `analyze quality` baseline 方案已在 0.41.0 删除（#2655）
 - `docs/features/js-interop.md`
 - `docs/data/edn.md`

@@ -50,9 +50,9 @@
                 wall $ unix-time-ms
                 before $ monotonic-time-ms
                 after $ monotonic-time-ms
-              and (number? wall) (> wall 0) (number? before) (number? after) (>= after before)
+              and (> wall 0) (>= after before)
           :examples $ []
-          :schema $ quote $ Fn (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn (-> Bool) (:features :io)
           :tags $ #{} :core :time :unit :wasi :wasm
           :tests $ [] $ %{} 'TestEntry (:name |valid-readings)
             :code $ quote $ assert= true (clocks-valid?)
@@ -745,9 +745,10 @@
           :code $ quote $ defn random-error? (size)
             match (secure-random-bytes size)
               (:ok _) false
-              (:err message) (string? message)
+              (:err message)
+                not $ .empty? message
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io)
           :tags $ #{} :core :crypto :unit :wasi :wasm
           :tests $ []
             %{} 'TestEntry (:name |rejects-negative-length)
@@ -777,10 +778,10 @@
         'random-success? $ %{} 'CodeEntry (:doc "|验证指定长度的安全随机请求返回 Buffer。")
           :code $ quote $ defn random-success? (size)
             match (secure-random-bytes size)
-              (:ok bytes) (buffer? bytes)
+              (:ok _) true
               (:err _) false
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io)
           :tags $ #{} :core :crypto :unit :wasi :wasm
           :tests $ []
             %{} 'TestEntry (:name |returns-empty-buffer)
@@ -819,9 +820,10 @@
           :code $ quote $ defn wait-error? (duration)
             match (wait-ms duration)
               (:ok _) false
-              (:err message) (string? message)
+              (:err message)
+                not $ .empty? message
           :examples $ []
-          :schema $ quote $ Fn Number (-> Bool) (:features :io) (:open :reflect)
+          :schema $ quote $ Fn Number (-> Bool) (:features :io)
           :tags $ #{} :core :io :time :unit :wasi
           :tests $ []
             %{} 'TestEntry (:name |rejects-negative)

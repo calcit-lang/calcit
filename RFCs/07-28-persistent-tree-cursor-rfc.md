@@ -1,6 +1,6 @@
 # RFC: 可持续迁移的树形 Cursor
 
-状态：Draft
+状态：Partial
 日期：2026-07-28
 关联：`07-06-semantic-tree-navigation-rfc.md`、`07-26-safe-structured-editing-rfc.md`、`03-18-query-def-tree-show-chunked-display-plan.md`
 

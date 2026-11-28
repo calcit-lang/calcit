@@ -1,5 +1,7 @@
 # Runtime Boundary Refactor Plan
 
+> 状态：Historical。DefId/CompiledDef/RuntimeCell 已落地，本文是内部重构记录；当前结构以 `src/program` 与 `src/runner` 代码为准。
+
 > 调整后的目标排序：先把 **compiled/runtime 边界站稳并让结构清晰**，其次争取 **热路径性能收益**，再次才考虑 **减少实体与语义收口**。watch 热更新与 JS codegen 继续保留，但不再作为继续扩张新层的理由。
 
 ## 为什么现在做

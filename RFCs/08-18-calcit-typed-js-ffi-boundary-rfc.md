@@ -1,6 +1,6 @@
 # RFC：以 Calcit 现有类型系统约束 JavaScript FFI 边界
 
-状态：Draft
+状态：Partial
 
 日期：2026-08-18
 
@@ -196,18 +196,9 @@ raw adapter 可以返回 `JsObject`、`JsNullish<Trait>` 或 external trait，�
 
 ```cirru
 deftrait StorageHost
-  .get-item $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.browser/StorageHost 'String
-      :return $ :: 'JsNullish 'String
-  .set-item! $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.browser/StorageHost 'String 'String
-      :return 'Unit
-  .remove-item! $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.browser/StorageHost 'String
-      :return 'Unit
+  .get-item $ Fn js-ffi.browser/StorageHost String (-> (JsNullish String))
+  .set-item! $ Fn js-ffi.browser/StorageHost String String (-> Unit)
+  .remove-item! $ Fn js-ffi.browser/StorageHost String (-> Unit)
 ```
 
 trait 的 `CodeEntry :ffi` 声明 `:backend :js`、`:kind :external-object` 和必要的
@@ -221,19 +212,19 @@ trait 的 `CodeEntry :ffi` 声明 `:backend :js`、`:kind :external-object` 和�
 defenum Runtime (:browser) (:node)
 
 defstruct JsError
-  :name 'String
-  :message 'String
-  :stack $ :: 'Option 'String
+  :name String
+  :message String
+  :stack $ Option String
 
 defstruct BrowserProbe
-  :runtime 'js-ffi.types/Runtime
-  :document? 'Bool
-  :storage $ :: 'Result 'String 'js-ffi.types/JsError
+  :runtime js-ffi.types/Runtime
+  :document? Bool
+  :storage $ Result String js-ffi.types/JsError
 
 defstruct NodeProbe
-  :runtime 'js-ffi.types/Runtime
-  :cwd 'String
-  :argv-count 'Number
+  :runtime js-ffi.types/Runtime
+  :cwd String
+  :argv-count Number
 ```
 
 当前 probe 使用 `Map<Tag, Dynamic>`，应迁移成命名 Struct。Storage mutation、console、
@@ -265,10 +256,7 @@ defn viewport-width ()
 对应 schema：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ []
-  :return 'Number
-  :features $ #{} :js-ffi
+Fn (-> Number) (:features :js-ffi)
 ```
 
 公共函数可以继续返回 `Number`。调用者不需要 `:js-ffi`，因为 raw property access 已封装
@@ -282,19 +270,13 @@ defn viewport-width ()
 `document.querySelector` 的原始结果是宿主 nullish：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'JsNullish 'js-ffi.browser/DomElement
-  :features $ #{} :js-ffi
+Fn String (-> (JsNullish js-ffi.browser/DomElement)) (:features :js-ffi)
 ```
 
 低层 typed host wrapper 可以转换为：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'Option 'js-ffi.browser/DomElement
-  :features $ #{} :js-ffi
+Fn String (-> (Option js-ffi.browser/DomElement)) (:features :js-ffi)
 ```
 
 这里 Option 中仍然装着宿主对象。调用者若继续读取 external field 或调用 external method，
@@ -304,16 +286,13 @@ defn viewport-width ()
 
 ```cirru
 defstruct ElementSnapshot
-  :id 'String
-  :text 'String
-  :visible? 'Bool
+  :id String
+  :text String
+  :visible? Bool
 ```
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'Option 'js-ffi.browser/ElementSnapshot
-  :features $ #{} :js-ffi
+Fn String (-> (Option js-ffi.browser/ElementSnapshot)) (:features :js-ffi)
 ```
 
 业务层拿到 `Option<ElementSnapshot>` 后只处理 Calcit 数据，不再依赖宿主 identity。
@@ -333,21 +312,16 @@ defenum JsErrorKind
   :unknown
 
 defstruct JsError
-  :kind 'js-ffi.types/JsErrorKind
-  :name 'String
-  :message 'String
-  :stack $ :: 'Option 'String
+  :kind js-ffi.types/JsErrorKind
+  :name String
+  :message String
+  :stack $ Option String
 ```
 
 Storage read 的公共类型应为：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'Result
-    :: 'Option 'String
-    , 'js-ffi.types/JsError
-  :features $ #{} :js-ffi
+Fn String (-> (Result (Option String) js-ffi.types/JsError)) (:features :js-ffi)
 ```
 
 三层语义分别为：
@@ -371,10 +345,7 @@ defn console-log! (message)
 ```
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return 'Unit
-  :features $ #{} :js-ffi
+Fn String (-> Unit) (:features :js-ffi)
 ```
 
 如果 effect 可能失败，则使用 `Result<Unit, JsError>`。
@@ -385,13 +356,10 @@ DOM input 不建模为 Struct，因为对象仍由浏览器拥有。使用 capab
 
 ```cirru.no-check
 deftrait DomInput
-  :value 'String
-  :checked 'Bool
-  :disabled 'Bool
-  .focus! $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.browser/DomInput
-      :return 'Unit
+  :value String
+  :checked Bool
+  :disabled Bool
+  .focus! $ Fn js-ffi.browser/DomInput (-> Unit)
 ```
 
 对应 lowering metadata：
@@ -430,51 +398,39 @@ JavaScript nullish 语义。两者不应混成同一个推断规则。
 
 ```cirru.no-check
 deftrait ClickEvent
-  :target $ :: 'JsNullish 'js-ffi.browser/DomElement
-  :meta-key 'Bool
-  :ctrl-key 'Bool
-  :shift-key 'Bool
-  .prevent-default! $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.browser/ClickEvent
-      :return 'Unit
+  :target $ JsNullish js-ffi.browser/DomElement
+  :meta-key Bool
+  :ctrl-key Bool
+  :shift-key Bool
+  .prevent-default! $ Fn js-ffi.browser/ClickEvent (-> Unit)
 ```
 
 低层 listener schema：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ []
-    'js-ffi.browser/DomElement
-    :: 'Fn $ {}
-      :args $ [] 'js-ffi.browser/ClickEvent
-      :return 'Unit
-      :features $ #{} :js-ffi
-  :return 'Unit
-  :features $ #{} :js-ffi
+Fn js-ffi.browser/DomElement
+  Fn js-ffi.browser/ClickEvent (-> Unit) (:features :js-ffi)
+  -> Unit
+  :features :js-ffi
 ```
 
 如果业务 callback 不需要宿主操作，应先转换事件：
 
 ```cirru
 defstruct ClickInfo
-  :target-id $ :: 'Option 'String
-  :meta? 'Bool
-  :ctrl? 'Bool
-  :shift? 'Bool
+  :target-id $ Option String
+  :meta? Bool
+  :ctrl? Bool
+  :shift? Bool
 ```
 
 然后暴露纯 callback：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ []
-    'js-ffi.browser/DomElement
-    :: 'Fn $ {}
-      :args $ [] 'js-ffi.browser/ClickInfo
-      :return 'Unit
-  :return 'Unit
-  :features $ #{} :js-ffi
+Fn js-ffi.browser/DomElement
+  Fn js-ffi.browser/ClickInfo (-> Unit)
+  -> Unit
+  :features :js-ffi
 ```
 
 event name 与 event type 的关联不使用 dependent string type。分别提供 `on-click!`、
@@ -494,7 +450,7 @@ defenum DocumentReadyState
   :loading
   :interactive
   :complete
-  :unknown 'String
+  :unknown String
 ```
 
 raw adapter 先得到 String，decoder 再返回
@@ -508,17 +464,11 @@ string；不要给业务函数暴露任意 String 后再依赖运行时约定。
 原始 JavaScript Array 首先是 `JsObject`。若 adapter 会遍历并验证元素，应返回：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :generics $ [] 'T
-  :args $ []
-    'JsObject
-    :: 'Fn $ {}
-      :args $ [] 'JsObject
-      :return $ :: 'Result 'T 'js-ffi.types/JsError
-  :return $ :: 'Result
-    :: 'List 'T
-    , 'js-ffi.types/JsError
-  :features $ #{} :js-ffi
+Fn JsObject
+  Fn JsObject (-> (Result T js-ffi.types/JsError))
+  -> $ Result (List T) js-ffi.types/JsError
+  :generics T
+  :features :js-ffi
 ```
 
 这保留了 decoder input/output 的类型关系。不要用裸 `List` 或 `List<Dynamic>`。
@@ -541,10 +491,7 @@ callback，逐项推送已经验证的 item。若需要暂停、取消或错误�
 例如 `process.env` 的公共读取 API：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'Option 'String
-  :features $ #{} :js-ffi
+Fn String (-> (Option String)) (:features :js-ffi)
 ```
 
 只有需要快照所有环境变量时才返回 `Map<String, String>`；不要暴露
@@ -558,20 +505,14 @@ schema：
 ```cirru.no-check
 defn make-id (size)
   let
-      generate $ unsafe-coerce nanoid $ :: 'Fn
-        {}
-          :args $ [] 'Number
-          :return 'String
+      generate $ unsafe-coerce nanoid $ Fn Number (-> String)
     generate size
 ```
 
 `make-id` 自身的 schema：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'Number
-  :return 'String
-  :features $ #{} :js-ffi
+Fn Number (-> String) (:features :js-ffi)
 ```
 
 业务层只看到 `Number -> String`。如果 module export 是带 receiver 的对象方法，应定义
@@ -583,10 +524,7 @@ external trait method，不能把 method 取出来后当作普通 function，以
 当前可实现的推荐 API是在 adapter 内 await 并捕获 rejection：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'Result 'String 'js-ffi.types/JsError
-  :features $ #{} :js-ffi :async
+Fn String (-> (Result String js-ffi.types/JsError)) (:features :js-ffi :async)
 ```
 
 如果返回值在 JavaScript backend 上仍然是 Promise，`:async`/lowering metadata 负责调用
@@ -619,13 +557,13 @@ defenum FsErrorKind
   :already-exists
   :invalid-path
   :io
-  :unknown 'String
+  :unknown String
 
 defstruct FsError
-  :kind 'js-ffi.node/FsErrorKind
-  :message 'String
-  :path $ :: 'Option 'String
-  :code $ :: 'Option 'String
+  :kind js-ffi.node/FsErrorKind
+  :message String
+  :path $ Option String
+  :code $ Option String
 ```
 
 ### 案例 13：constructor 与有 identity 的实例
@@ -634,22 +572,16 @@ defstruct FsError
 
 ```cirru
 deftrait DateHost
-  .timestamp $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.shared/DateHost
-      :return 'Number
-  .to-iso-string $ :: 'Fn
-    {}
-      :args $ [] 'js-ffi.shared/DateHost
-      :return 'String
+  .timestamp $ Fn js-ffi.shared/DateHost (-> Number)
+  .to-iso-string $ Fn js-ffi.shared/DateHost (-> String)
 ```
 
 若业务只需要不可变数据，转换为：
 
 ```cirru
 defstruct DateSnapshot
-  :timestamp 'Number
-  :iso 'String
+  :timestamp Number
+  :iso String
 ```
 
 同样适用于 URL、Request、Response、AbortController 和 Node class instances。
@@ -692,10 +624,10 @@ fetch-request request
 
 ```cirru
 defstruct FetchOptions
-  :method 'js-ffi.http/HttpMethod
-  :headers $ :: 'Map 'String 'String
-  :body $ :: 'Option 'String
-  :timeout-ms $ :: 'Option 'Number
+  :method js-ffi.http/HttpMethod
+  :headers $ Map String String
+  :body $ Option String
+  :timeout-ms $ Option Number
 ```
 
 adapter 负责把 FetchOptions 转成 JS object。不要直接把开放 `JsObject` options 传播到
@@ -706,10 +638,7 @@ adapter 负责把 FetchOptions 转成 JS object。不要直接把开放 `JsObjec
 确实无法静态描述的 plugin/global object 可以保留：
 
 ```cirru.no-check
-:: 'Fn $ {}
-  :args $ [] 'String
-  :return $ :: 'JsNullish 'JsObject
-  :features $ #{} :js-ffi
+Fn String (-> (JsNullish JsObject)) (:features :js-ffi)
 ```
 
 约束是：
@@ -999,6 +928,6 @@ generic trait 与 associated type 若要重新讨论，必须进入独立、面�
 
 - Calcit `RFCs/07-08-ffi-features-and-js-object-type-rfc.md`
 - Calcit `RFCs/08-08-cross-backend-host-ffi-contracts-rfc.md`
-- Calcit `RFCs/07-31-unsafe-coerce-driven-static-type-boundary-plan.md`
+- Calcit `RFCs/09-12-layered-semantics-and-agent-fixes-rfc.md`
 - Calcit `docs/features/js-interop.md`
 - `js-ffi` README 与 `calcit.cirru`

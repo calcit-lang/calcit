@@ -1,6 +1,6 @@
 # RFC：setup-calcit 版本来源与基础工具链契约
 
-状态：Draft
+状态：Implemented
 
 日期：2026-08-21
 
@@ -238,4 +238,4 @@ Action 在 `@v1` 内保持兼容：优先下载 `calcit`，对旧 release 回退
 - `README.md`
 - `docs/run/library-quality.md`
 - `RFCs/07-28-git-module-store-rfc.md`
-- `RFCs/08-21-type-quality-ci-adoption-rfc.md`
+- 早期 `analyze quality` baseline 方案已在 0.41.0 删除（#2655），以默认严格诊断为准
