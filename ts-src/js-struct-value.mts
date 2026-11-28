@@ -20,7 +20,7 @@ import { CalcitStructDef } from "./js-struct-def.mjs";
 import { valueMatchesTypeForm } from "./js-type-form.mjs";
 
 /// Field writes check the declared field type, like the native runtime.
-let assertFieldValue = (structRef: CalcitStructDef, idx: number, value: CalcitValue, operation: string, requireEvidence = false): void => {
+export let assertFieldValue = (structRef: CalcitStructDef, idx: number, value: CalcitValue, operation: string, requireEvidence = false): void => {
   const fieldType = structRef?.fieldTypes?.[idx];
   const validator = structRef?.fieldValidators?.[idx];
   if (validator != null ? !validator(value, requireEvidence)
@@ -35,15 +35,27 @@ export class CalcitStructValue {
   values: Array<CalcitValue>;
   structRef: CalcitStructDef;
   cachedHash: Hash;
-  constructor(name: CalcitTag, fields: Array<CalcitTag>, values?: Array<CalcitValue>, structRef?: CalcitStructDef) {
+  constructor(
+    name: CalcitTag,
+    fields: Array<CalcitTag>,
+    values?: Array<CalcitValue>,
+    structRef?: CalcitStructDef,
+    canonical: boolean = false
+  ) {
     this.name = name;
-    const fieldNames = fields.map(castTag);
-    const sourceValues = values ?? new Array(fieldNames.length);
-    const [canonicalFields, canonicalValues] = canonicalizeTagPairs(fieldNames, sourceValues, "CalcitStructValue");
-    this.fields = canonicalFields;
-    this.values = canonicalValues;
+    if (canonical && structRef != null) {
+      this.fields = fields;
+      this.values = values ?? new Array(fields.length);
+      this.structRef = structRef;
+    } else {
+      const fieldNames = fields.map(castTag);
+      const sourceValues = values ?? new Array(fieldNames.length);
+      const [canonicalFields, canonicalValues] = canonicalizeTagPairs(fieldNames, sourceValues, "CalcitStructValue");
+      this.fields = canonicalFields;
+      this.values = canonicalValues;
+      this.structRef = structRef ?? new CalcitStructDef(name, canonicalFields, new Array(canonicalFields.length).fill(null));
+    }
     this.cachedHash = null;
-    this.structRef = structRef ?? new CalcitStructDef(name, canonicalFields, new Array(canonicalFields.length).fill(null));
   }
   get(k: CalcitValue) {
     let field = castTag(k);
@@ -77,7 +89,7 @@ export class CalcitStructValue {
     assertFieldValue(this.structRef, idx, v, "&struct:assoc", true);
     const values = this.values.slice();
     values[idx] = v;
-    return new CalcitStructValue(this.name, this.fields, values, this.structRef);
+    return new CalcitStructValue(this.name, this.fields, values, this.structRef, true);
   }
   nthAt(index: CalcitValue, field: CalcitValue): CalcitValue {
     const idx = checkedStructIndex(index, "&struct:nth");
@@ -90,7 +102,7 @@ export class CalcitStructValue {
     assertFieldValue(this.structRef, idx, value, "&struct:assoc-at");
     const values = this.values.slice();
     values[idx] = value;
-    return new CalcitStructValue(this.name, this.fields, values, this.structRef);
+    return new CalcitStructValue(this.name, this.fields, values, this.structRef, true);
   }
   withAt(...triples: CalcitValue[]): CalcitStructValue {
     if (triples.length % 3 !== 0) {
@@ -103,7 +115,7 @@ export class CalcitStructValue {
       assertFieldValue(this.structRef, idx, triples[base + 2], "&struct:with-at");
       values[idx] = triples[base + 2];
     }
-    return new CalcitStructValue(this.name, this.fields, values, this.structRef);
+    return new CalcitStructValue(this.name, this.fields, values, this.structRef, true);
   }
   private assertFieldAt(idx: number, field: CalcitValue, operation: string): void {
     if (idx >= this.fields.length) {
@@ -144,7 +156,7 @@ export class CalcitStructValue {
       throw new Error("Expected an impl or array of impls");
     }
     let nextStruct = this.structRef.withImpls(this.structRef.impls.concat(nextImpls));
-    return new CalcitStructValue(this.name, this.fields, this.values, nextStruct);
+    return new CalcitStructValue(this.name, this.fields, this.values, nextStruct, true);
   }
 }
 
@@ -244,7 +256,7 @@ const constructStruct = (proto: CalcitValue, xs: Array<CalcitValue>): CalcitValu
     assertFieldValue(proto, idx, xs[i + 1], "&%{}");
     values[idx] = xs[i + 1];
   }
-  return new CalcitStructValue(proto.name, proto.fields, values, proto);
+  return new CalcitStructValue(proto.name, proto.fields, values, proto, true);
 };
 
 export let _$n__PCT__$M_ = (proto: CalcitValue, ...xs: Array<CalcitValue>): CalcitValue => constructStruct(proto, xs);
@@ -266,7 +278,7 @@ export let _$n_struct_$o_with = (proto: CalcitValue, ...xs: Array<CalcitValue>):
       assertFieldValue(proto.structRef, idx, v, "&struct:with", true);
       values[idx] = v;
     }
-    return new CalcitStructValue(proto.name, proto.fields, values, proto.structRef);
+    return new CalcitStructValue(proto.name, proto.fields, values, proto.structRef, true);
   } else {
     throw new Error("Expected prototype to be a StructDef");
   }
@@ -349,20 +361,21 @@ export function _$n_struct_$o_extend_as(obj: CalcitValue, new_name: CalcitValue,
   let new_values: CalcitValue[] = [];
   let inserted = false;
 
-  for (let i = 0; i < new_fields.length; i++) {
-    let k = new_fields[i];
+  for (let i = 0; i < obj.fields.length; i++) {
+    let k = obj.fields[i];
     if (inserted) {
       new_fields.push(k);
       new_values.push(obj.values[i]);
     } else {
-      let ordering = field.cmp(k);
-      if (ordering === -1) {
+      let ordering = compareTagNames(field, k);
+      if (ordering < 0) {
         new_fields.push(field);
         new_values.push(new_value);
+        inserted = true;
 
         new_fields.push(k);
         new_values.push(obj.values[i]);
-      } else if (ordering === 1) {
+      } else if (ordering > 0) {
         new_fields.push(k);
         new_values.push(obj.values[i]);
       } else {

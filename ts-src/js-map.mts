@@ -36,6 +36,7 @@ export class CalcitMap {
   cachedHash: Hash;
   value: TernaryTreeMap<CalcitValue, CalcitValue>;
   constructor(value: TernaryTreeMap<CalcitValue, CalcitValue>) {
+    this.cachedHash = null;
     if (value == null) {
       this.value = initEmptyTernaryTreeMap();
     } else {
@@ -99,12 +100,7 @@ export class CalcitMap {
     return this.mergeSkip(ys, fakeUniqueSymbol);
   }
   mergeSkip(ys: CalcitMap | CalcitSliceMap, v: CalcitValue) {
-    if (ys == null) {
-      return this;
-    }
-
     if (!(ys instanceof CalcitMap || ys instanceof CalcitSliceMap)) {
-      console.error("value:", v);
       throw new Error("Expected map to merge");
     }
 
@@ -198,6 +194,7 @@ export class CalcitSliceMap {
   /** reference to generated HashMap in tree structure */
   cachedTreeMapRef?: CalcitMap;
   constructor(value: CalcitValue[]) {
+    this.cachedHash = null;
     if (value == null) {
       this.chunk = [];
     } else if (Array.isArray(value) && value.length <= 2) {
@@ -243,6 +240,7 @@ export class CalcitSliceMap {
     } else {
       throw new Error("unknown data for map");
     }
+    this.cachedTreeMapRef = null;
   }
   /** convert to tree map when needed, also cached in case converted over and over again  */
   turnMap(): CalcitMap {
@@ -370,12 +368,7 @@ export class CalcitSliceMap {
     return this.mergeSkip(ys, fakeUniqueSymbol);
   }
   mergeSkip(ys: CalcitMap | CalcitSliceMap, v: CalcitValue) {
-    if (ys == null) {
-      return this;
-    }
-
     if (!(ys instanceof CalcitMap || ys instanceof CalcitSliceMap)) {
-      console.error("value:", v);
       throw new Error("Expected map to merge");
     }
 

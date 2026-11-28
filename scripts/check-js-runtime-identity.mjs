@@ -832,6 +832,79 @@ try {
   assert.equal(clonedImpl.fields[0].value, "show");
   assert.deepEqual(clonedImpl.values, [method]);
 
+  // Strict runtime validation rejects nil/weak-type inputs instead of coercing in JS.
+  for (const [label, fn] of [
+    ["+", () => runtimeA._$n__ADD_(null, 1)],
+    ["-", () => runtimeA._$n__(1, "2")],
+    ["*", () => runtimeA._$n__$s_(true, 2)],
+    ["/", () => runtimeA._$n__SLSH_(1, null)],
+    ["<", () => runtimeA._$n__LT_(null, 1)],
+    [">", () => runtimeA._$n__GT_("a", "b")],
+    ["floor", () => runtimeA.floor(null)],
+    ["integer?", () => runtimeA.integer_$q_(null)],
+  ]) {
+    assert.throws(fn, /expected a number/, `${label} must reject non-number values`);
+  }
+  for (const [label, fn] of [
+    ["split", () => runtimeA.split(123, "|")],
+    ["ends-with?", () => runtimeA.ends_with_$q_(null, "a")],
+    ["&str:compare", () => runtimeA._$n_str_$o_compare("a", 2)],
+  ]) {
+    assert.throws(fn, /expected a string/, `${label} must reject non-string values`);
+  }
+  assert.throws(() => runtimeA.listToArray(null), /Expected list/);
+  assert.throws(() => new runtimeA.CalcitSliceList([1]).get(1), /Index 1 out of range/);
+  assert.throws(() => new runtimeA.CalcitList(null).get(0), /Index 0 out of range/);
+  assert.throws(() => new runtimeA.CalcitSliceList([]).first(), /Cannot get from empty list/);
+  assert.throws(() => new runtimeA.CalcitMap(null).mergeSkip(null, null), /Expected map to merge/);
+  assert.throws(() => new runtimeA.CalcitSliceMap([]).mergeSkip(null, null), /Expected map to merge/);
+
+  // &merge on structs preserves nominal structRef and validates field types.
+  const numberField = runtimeA.newTag("count");
+  const countStructDef = runtimeA.bind_struct_definition(
+    new runtimeA.CalcitStructDef(
+      runtimeA.newTag("Counter"),
+      [numberField],
+      [new runtimeA.CalcitSymbol("Number")],
+      [],
+      null,
+      [(v, req) => (typeof v === "number" ? true : req ? false : false)]
+    ),
+    "tests.runtime/Counter"
+  );
+  const countInstance = runtimeA._$n__PCT__$M_(countStructDef, numberField, 1);
+  const mergedInstance = runtimeA._$n_merge(countInstance, new runtimeA.CalcitSliceMap([numberField, 2]));
+  assert.equal(mergedInstance.structRef, countStructDef, "&merge must preserve nominal structRef");
+  assert.equal(mergedInstance.values[0], 2);
+  assert.throws(
+    () => runtimeA._$n_merge(countInstance, new runtimeA.CalcitSliceMap([numberField, "bad"])),
+    /expects type/,
+    "&merge must validate struct field writes"
+  );
+
+  // Monomorphic instance shapes stay identical before and after lazy caching/conversion.
+  const shapeStruct = new runtimeA.CalcitStructValue(runtimeA.newTag("Shape"), [numberField], [1]);
+  const shapeKeysBefore = Object.keys(shapeStruct);
+  runtimeA.hashFunction(shapeStruct);
+  assert.deepEqual(Object.keys(shapeStruct), shapeKeysBefore, "CalcitStructValue shape must stay monomorphic");
+
+  const shapeSliceList = new runtimeA.CalcitSliceList([1, 2]);
+  const sliceListKeysBefore = Object.keys(shapeSliceList);
+  runtimeA.hashFunction(shapeSliceList);
+  shapeSliceList.turnListMode();
+  assert.deepEqual(Object.keys(shapeSliceList), sliceListKeysBefore, "CalcitSliceList shape must stay monomorphic");
+
+  const shapeMap = new runtimeA.CalcitMap(null);
+  const mapKeysBefore = Object.keys(shapeMap);
+  runtimeA.hashFunction(shapeMap);
+  assert.deepEqual(Object.keys(shapeMap), mapKeysBefore, "CalcitMap shape must stay monomorphic");
+
+  const shapeSliceMap = new runtimeA.CalcitSliceMap([numberField, 1]);
+  const sliceMapKeysBefore = Object.keys(shapeSliceMap);
+  runtimeA.hashFunction(shapeSliceMap);
+  shapeSliceMap.turnMap();
+  assert.deepEqual(Object.keys(shapeSliceMap), sliceMapKeysBefore, "CalcitSliceMap shape must stay monomorphic");
+
   console.log("JS runtime identity check passed");
 } finally {
   delete globalThis.__calcit_injections__;

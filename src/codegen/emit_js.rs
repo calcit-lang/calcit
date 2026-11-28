@@ -28,15 +28,19 @@ use crate::builtins::is_proc_name;
 use crate::builtins::meta::{js_gensym, reset_js_gensym_index};
 use crate::builtins::syntax::get_raw_args_fn;
 use crate::calcit::data_shape::{DataShapeGraph, DataShapeNode};
-use crate::calcit::{self, CalcitArgLabel, CalcitFnArgs, CalcitImport, CalcitList, CalcitLocal, CalcitProc, MethodKind};
+use crate::calcit::{
+  self, CalcitArgLabel, CalcitCallKind, CalcitFnArgs, CalcitImport, CalcitList, CalcitLocal, CalcitNumberBinaryOp, CalcitProc,
+  MethodKind,
+};
 use crate::calcit::{Calcit, CalcitSyntax, CalcitTypeAnnotation, ImportInfo};
 use crate::call_stack::StackKind;
 use crate::codegen::skip_arity_check;
 use crate::ffi_boundary::is_js_syntax_procs;
 use crate::js_ffi_source::{JsFfiSource, validate_js_source};
 use crate::program;
+use crate::runner::preprocess::{infer_static_type_from_expr, resolve_runtime_method_callable, resolve_static_trait_callable};
 use crate::util::string::{has_ns_part, matches_js_var, wrap_js_str};
-use args::{gen_args_code, gen_call_args_with_temps};
+use args::{gen_args_code, gen_call_args_with_temps, gen_fixed_args_with_temps};
 use deps::{contains_symbol, sort_compiled_defs_by_deps};
 use helpers::{cirru_to_js, is_js_unavailable_procs, write_file_if_changed};
 use paths::{to_js_import_name, to_mjs_filename};
@@ -788,6 +792,113 @@ fn to_js_code_inline(
   })
 }
 
+fn has_spread_arg(body: &CalcitList) -> bool {
+  body.iter().any(|x| matches!(x, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+}
+
+fn is_concrete_static_dispatch_type(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(..) => ty.resolve_to_struct().is_some() || ty.resolve_to_enum().is_some(),
+    CalcitTypeAnnotation::Dynamic
+    | CalcitTypeAnnotation::TypeVar(_)
+    | CalcitTypeAnnotation::Trait(_)
+    | CalcitTypeAnnotation::TraitSet(_)
+    | CalcitTypeAnnotation::DynTrait(_)
+    | CalcitTypeAnnotation::Nullable(..)
+    | CalcitTypeAnnotation::AnonymousEnum
+    | CalcitTypeAnnotation::Custom(_)
+    | CalcitTypeAnnotation::Variadic(_)
+    | CalcitTypeAnnotation::DynFn
+    | CalcitTypeAnnotation::Method
+    | CalcitTypeAnnotation::Macro(_)
+    | CalcitTypeAnnotation::Syntax(_)
+    | CalcitTypeAnnotation::Never
+    | CalcitTypeAnnotation::Unit
+    | CalcitTypeAnnotation::Nil
+    | CalcitTypeAnnotation::Fn(_) => false,
+    _ => true,
+  }
+}
+
+fn is_js_emittable_direct_callable(callable: &Calcit, ns: &str, local_defs: &HashSet<Arc<str>>) -> bool {
+  match callable {
+    Calcit::Import(..) | Calcit::Proc(..) | Calcit::Registered(..) => true,
+    Calcit::Symbol { sym, info, .. } => is_proc_name(sym) || info.at_ns.as_ref() == ns || info.at_ns.as_ref() == calcit::CORE_NS,
+    Calcit::Fn { info, .. } => info.def_ref.as_ref().is_some_and(|def_ref| {
+      !def_ref.is_macro_gen
+        && !is_js_unavailable_procs(&def_ref.def_name)
+        && ((def_ref.def_ns.as_ref() == ns && local_defs.contains(&def_ref.def_name))
+          || program::has_def_code(def_ref.def_ns.as_ref(), def_ref.def_name.as_ref()))
+    }),
+    _ => false,
+  }
+}
+
+fn emit_direct_callable_head(
+  callable: &Calcit,
+  ns: &str,
+  local_defs: &HashSet<Arc<str>>,
+  file_imports: &RefCell<ImportsDict>,
+  tags: &RefCell<HashSet<EdnTag>>,
+) -> Result<String, String> {
+  if let Calcit::Fn { info, .. } = callable
+    && let Some(def_ref) = info.def_ref.as_ref()
+  {
+    let import_info = if def_ref.def_ns.as_ref() == calcit::CORE_NS {
+      ImportInfo::Core { at_ns: Arc::from(ns) }
+    } else if def_ref.def_ns.as_ref() == ns {
+      ImportInfo::SameFile {
+        at_def: def_ref.def_name.clone(),
+      }
+    } else {
+      ImportInfo::NsReferDef {
+        at_ns: Arc::from(ns),
+        at_def: def_ref.def_name.clone(),
+      }
+    };
+    let import = Calcit::Import(CalcitImport {
+      ns: def_ref.def_ns.clone(),
+      def: def_ref.def_name.clone(),
+      info: Arc::new(import_info),
+      def_id: None,
+    });
+    return to_js_code(&import, ns, local_defs, file_imports, tags, None);
+  }
+  to_js_code(callable, ns, local_defs, file_imports, tags, None)
+}
+
+struct DirectCallContext<'a> {
+  ns: &'a str,
+  local_defs: &'a HashSet<Arc<str>>,
+  file_imports: &'a RefCell<ImportsDict>,
+  tags: &'a RefCell<HashSet<EdnTag>>,
+  return_label: Option<&'a str>,
+  inline_all: bool,
+}
+
+fn try_emit_direct_callable_js(callable: &Calcit, args: &CalcitList, ctx: &DirectCallContext<'_>) -> Result<Option<String>, String> {
+  if !is_js_emittable_direct_callable(callable, ctx.ns, ctx.local_defs) {
+    return Ok(None);
+  }
+  let callee = emit_direct_callable_head(callable, ctx.ns, ctx.local_defs, ctx.file_imports, ctx.tags)?;
+  let (prelude, args_code) = gen_call_args_with_temps(
+    args,
+    ctx.ns,
+    ctx.local_defs,
+    ctx.file_imports,
+    ctx.tags,
+    ctx.return_label.is_some(),
+    ctx.inline_all,
+  )?;
+  let call_code = format!("{callee}({args_code})");
+  Ok(Some(wrap_call_with_prelude(
+    prelude,
+    call_code,
+    ctx.return_label,
+    detect_await(args),
+  )))
+}
+
 fn gen_call_code(
   ys: &CalcitList,
   ns: &str,
@@ -808,6 +919,29 @@ fn gen_call_code(
 
   let head = ys[0].to_owned();
   let body = ys.drop_left();
+
+  if let CalcitList::Call(_, CalcitCallKind::NumberBinary(op)) = ys
+    && body.len() == 2
+    && !has_spread_arg(&body)
+  {
+    let js_op = match op {
+      CalcitNumberBinaryOp::Add => Some("+"),
+      CalcitNumberBinaryOp::Subtract => Some("-"),
+      CalcitNumberBinaryOp::Multiply => Some("*"),
+      CalcitNumberBinaryOp::Divide => Some("/"),
+      CalcitNumberBinaryOp::LessThan => Some("<"),
+      CalcitNumberBinaryOp::GreaterThan => Some(">"),
+      CalcitNumberBinaryOp::Remainder => None,
+    };
+    if let Some(js_op) = js_op {
+      let args_slice = [body[0].clone(), body[1].clone()];
+      let (prelude, arg_codes) =
+        gen_fixed_args_with_temps(&args_slice, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
+      let expr = format!("({} {js_op} {})", arg_codes[0], arg_codes[1]);
+      return Ok(wrap_call_with_prelude(prelude, expr, return_label, detect_await(&body)));
+    }
+  }
+
   match &head {
     Calcit::Syntax(s, ..) => {
       match &s {
@@ -1192,6 +1326,48 @@ fn gen_call_code(
         ))
       }
     }
+    Calcit::Proc(CalcitProc::Identical) if body.len() == 2 && !has_spread_arg(&body) => {
+      let args_slice = [body[0].clone(), body[1].clone()];
+      let (prelude, arg_codes) =
+        gen_fixed_args_with_temps(&args_slice, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
+      let expr = format!("({} === {})", arg_codes[0], arg_codes[1]);
+      Ok(wrap_call_with_prelude(prelude, expr, return_label, detect_await(&body)))
+    }
+    Calcit::Proc(CalcitProc::Not) if body.len() == 1 && !has_spread_arg(&body) && is_guaranteed_js_bool_expr(&body[0]) => {
+      let args_slice = [body[0].clone()];
+      let (prelude, arg_codes) =
+        gen_fixed_args_with_temps(&args_slice, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
+      let expr = format!("(!{})", arg_codes[0]);
+      Ok(wrap_call_with_prelude(prelude, expr, return_label, detect_await(&body)))
+    }
+    Calcit::Proc(CalcitProc::NativeTraitCall) => {
+      if body.len() >= 3
+        && !has_spread_arg(&body)
+        && let Calcit::Tag(method_tag) = &body[1]
+        && let Some(receiver_type) = infer_static_type_from_expr(&body[2])
+        && is_concrete_static_dispatch_type(receiver_type.as_ref())
+        && let Ok(callable) = resolve_static_trait_callable(&body[0], method_tag.ref_str(), receiver_type.as_ref(), ns)
+        && let Some(emitted) = try_emit_direct_callable_js(
+          &callable,
+          &body.skip(2).expect("trait call receiver args"),
+          &DirectCallContext {
+            ns,
+            local_defs,
+            file_imports,
+            tags,
+            return_label,
+            inline_all,
+          },
+        )?
+      {
+        return Ok(emitted);
+      }
+      let (prelude, args_code) =
+        gen_call_args_with_temps(&body, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
+      let callee = to_js_code(&head, ns, local_defs, file_imports, tags, None)?;
+      let call_code = format!("{callee}({args_code})");
+      Ok(wrap_call_with_prelude(prelude, call_code, return_label, detect_await(&body)))
+    }
     Calcit::Proc(_) => {
       let (prelude, args_code) =
         gen_call_args_with_temps(&body, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
@@ -1356,9 +1532,33 @@ fn gen_call_code(
           Err(format!("invoke-native-optional expected at least 1 object, got: {xs}"))
         }
       }
-      MethodKind::Invoke(_) => {
+      MethodKind::Invoke(type_hint) => {
         let proc_prefix = get_proc_prefix(ns);
         if !body.is_empty() {
+          if !has_spread_arg(&body) {
+            let receiver_type = if matches!(type_hint.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              infer_static_type_from_expr(&body[0])
+            } else {
+              Some(type_hint.clone())
+            };
+            if let Some(receiver_type) = receiver_type.filter(|ty| is_concrete_static_dispatch_type(ty.as_ref()))
+              && let Ok(Some(callable)) = resolve_runtime_method_callable(receiver_type.as_ref(), true, name.as_ref(), ns)
+              && let Some(emitted) = try_emit_direct_callable_js(
+                &callable,
+                &body,
+                &DirectCallContext {
+                  ns,
+                  local_defs,
+                  file_imports,
+                  tags,
+                  return_label,
+                  inline_all,
+                },
+              )?
+            {
+              return Ok(emitted);
+            }
+          }
           let obj = to_js_code(&body[0], ns, local_defs, file_imports, tags, None)?;
           let (prelude, args_code) = gen_call_args_with_temps(
             &body.skip(1).expect("get args"),
@@ -2083,7 +2283,12 @@ fn gen_indexed_match_code(
   let tag_var = js_gensym("match_t");
   let mut chunk = String::new();
   writeln!(chunk, "let {val_var} = {value_code};").expect("write");
-  writeln!(chunk, "let {tag_var} = {proc_prefix}_$n_enum_$o_nth({val_var}, 0);").expect("write");
+  writeln!(
+    chunk,
+    "if (!({val_var} instanceof {proc_prefix}CalcitEnumValue)) {{ throw new Error(\"match expected an enum value\"); }}"
+  )
+  .expect("write");
+  writeln!(chunk, "let {tag_var} = {val_var}.tag;").expect("write");
   writeln!(chunk, "switch ({tag_var}.idx) {{").expect("write");
 
   for branch in table.iter().take(wildcard_idx) {
@@ -2104,9 +2309,9 @@ fn gen_indexed_match_code(
     };
     tags.borrow_mut().insert(tag.to_owned());
     let tag_code = tags::tag_access(tag.ref_str());
-    let arity = pattern.len();
+    let payload_arity = pattern.len() - 1;
     writeln!(chunk, "case {tag_code}.idx:").expect("write");
-    writeln!(chunk, "if ({proc_prefix}_$n_enum_$o_count({val_var}) === {arity}) {{").expect("write");
+    writeln!(chunk, "if ({val_var}.extra.length === {payload_arity}) {{").expect("write");
 
     let mut scoped_defs = local_defs.to_owned();
     let binders = pattern.to_vec();
@@ -2124,7 +2329,7 @@ fn gen_indexed_match_code(
         }
         other => return Err(format!("match binding expected symbol, got: {other}")),
       };
-      writeln!(chunk, "let {bind_name} = {proc_prefix}_$n_enum_$o_nth({val_var}, {});", idx + 1).expect("write");
+      writeln!(chunk, "let {bind_name} = {val_var}.extra[{idx}];").expect("write");
     }
     let body_code = to_js_code(&pair[1], ns, &scoped_defs, file_imports, tags, Some(return_label))?;
     writeln!(chunk, "{body_code}").expect("write");
@@ -4046,5 +4251,141 @@ mod tests {
     assert_eq!(number_to_js(f64::NAN), "NaN");
     assert_eq!(number_to_js(-0.0), "-0");
     assert_eq!(number_to_js(1.5), "1.5");
+  }
+
+  #[test]
+  fn number_binary_calls_emit_direct_js_operators_except_remainder() {
+    let local_defs: HashSet<Arc<str>> = HashSet::from([Arc::from("a"), Arc::from("b")]);
+    let file_imports = RefCell::new(ImportsDict::new());
+    let tags = RefCell::new(HashSet::new());
+
+    for (proc, kind, expected) in [
+      (CalcitProc::NativeAdd, CalcitNumberBinaryOp::Add, "(a + b)"),
+      (CalcitProc::NativeMinus, CalcitNumberBinaryOp::Subtract, "(a - b)"),
+      (CalcitProc::NativeMultiply, CalcitNumberBinaryOp::Multiply, "(a * b)"),
+      (CalcitProc::NativeDivide, CalcitNumberBinaryOp::Divide, "(a / b)"),
+      (CalcitProc::NativeLessThan, CalcitNumberBinaryOp::LessThan, "(a < b)"),
+      (CalcitProc::NativeGreaterThan, CalcitNumberBinaryOp::GreaterThan, "(a > b)"),
+      (
+        CalcitProc::NativeNumberRem,
+        CalcitNumberBinaryOp::Remainder,
+        "$clt._$n_number_$o_rem(a, b)",
+      ),
+    ] {
+      let expr = Calcit::List(Arc::new(CalcitList::executable(
+        vec![Calcit::Proc(proc), symbol("a"), symbol("b")],
+        CalcitCallKind::NumberBinary(kind),
+      )));
+      let code = to_js_code(&expr, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("number binary");
+      assert_eq!(code, expected);
+    }
+  }
+
+  #[test]
+  fn identical_and_guaranteed_bool_not_emit_direct_js_operators() {
+    let local_defs: HashSet<Arc<str>> = HashSet::from([Arc::from("a"), Arc::from("b")]);
+    let file_imports = RefCell::new(ImportsDict::new());
+    let tags = RefCell::new(HashSet::new());
+
+    let identical = Calcit::from(vec![Calcit::Proc(CalcitProc::Identical), symbol("a"), symbol("b")]);
+    assert_eq!(
+      to_js_code(&identical, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("identical"),
+      "(a === b)"
+    );
+
+    let bool_expr = Calcit::from(vec![
+      Calcit::Proc(CalcitProc::Not),
+      Calcit::from(vec![Calcit::Proc(CalcitProc::NumberQuestion), symbol("a")]),
+    ]);
+    assert_eq!(
+      to_js_code(&bool_expr, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("not bool"),
+      "(!$clt.number_$q_(a))"
+    );
+
+    // Unchecked parameter keeps runtime `not` check rather than emitting `(!a)`.
+    let unchecked_not = Calcit::from(vec![Calcit::Proc(CalcitProc::Not), symbol("a")]);
+    assert_eq!(
+      to_js_code(&unchecked_not, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("unchecked not"),
+      "$clt.not(a)"
+    );
+  }
+
+  #[test]
+  fn static_trait_call_and_concrete_method_invoke_emit_direct_defimpl_targets() {
+    let mut trait_def = calcit::CalcitTrait::new(EdnTag::from("Show"), vec![EdnTag::from("show")], vec![calcit::DYNAMIC_TYPE.clone()]);
+    trait_def.definition_ref = Some(Arc::from("tests.emit-js/Show"));
+    let trait_show = Arc::new(trait_def);
+    let target_import = Calcit::Import(CalcitImport {
+      ns: Arc::from("tests.emit-js"),
+      def: Arc::from("render-point"),
+      info: Arc::new(ImportInfo::SameFile {
+        at_def: Arc::from("render-point"),
+      }),
+      def_id: None,
+    });
+    let show_impl = Arc::new(calcit::CalcitImpl {
+      name: EdnTag::from("PointShow"),
+      origin: Some(trait_show.clone()),
+      fields: Arc::new(vec![EdnTag::from("show")]),
+      values: Arc::new(vec![target_import]),
+    });
+    let mut point_def = calcit::CalcitStructDef::from_fields(EdnTag::from("Point"), vec![EdnTag::from("x")]);
+    point_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
+    point_def.impls = vec![show_impl];
+    point_def.definition_ref = Some(Arc::from("tests.emit-js/Point"));
+    let point_struct = Arc::new(point_def);
+    let receiver_sym: Arc<str> = Arc::from("pt");
+    let receiver = Calcit::Local(CalcitLocal {
+      idx: CalcitLocal::track_sym(&receiver_sym),
+      sym: receiver_sym,
+      info: Arc::new(calcit::CalcitSymbolInfo {
+        at_ns: Arc::from("tests.emit-js"),
+        at_def: Arc::from("demo"),
+      }),
+      location: None,
+      type_info: Arc::new(CalcitTypeAnnotation::Struct(point_struct.clone(), Arc::new(vec![]))),
+    });
+    let local_defs: HashSet<Arc<str>> = HashSet::from([Arc::from("pt"), Arc::from("render-point")]);
+    let file_imports = RefCell::new(ImportsDict::new());
+    let tags = RefCell::new(HashSet::new());
+
+    let trait_call = Calcit::from(vec![
+      Calcit::Proc(CalcitProc::NativeTraitCall),
+      Calcit::Trait(trait_show),
+      Calcit::Tag(EdnTag::from("show")),
+      receiver.clone(),
+    ]);
+    let trait_code = to_js_code(&trait_call, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("static trait call");
+    assert_eq!(trait_code, "render_point(pt)");
+
+    let method_call = Calcit::from(vec![
+      Calcit::Method(
+        Arc::from("show"),
+        MethodKind::Invoke(Arc::new(CalcitTypeAnnotation::Struct(point_struct, Arc::new(vec![])))),
+      ),
+      receiver,
+    ]);
+    let method_code = to_js_code(&method_call, "tests.emit-js", &local_defs, &file_imports, &tags, None).expect("static method invoke");
+    assert_eq!(method_code, "render_point(pt)");
+  }
+
+  #[test]
+  fn indexed_enum_match_uses_direct_tag_and_extra_slots() {
+    let pattern = Calcit::from(vec![Calcit::Tag(EdnTag::from("some")), symbol("val")]);
+    let branch = Calcit::from(vec![pattern, symbol("val")]);
+    let table = CalcitList::Vector(vec![branch, Calcit::Nil]);
+    let local_defs = HashSet::from([Arc::from("opt")]);
+    let file_imports = RefCell::new(ImportsDict::new());
+    let tags = RefCell::new(HashSet::new());
+
+    let code = gen_indexed_match_code(&symbol("opt"), &table, &local_defs, "tests.emit-js", &file_imports, &tags, None)
+      .expect("indexed enum match codegen");
+
+    assert!(code.contains("instanceof $clt.CalcitEnumValue"), "{code}");
+    assert!(code.contains(".tag;"), "{code}");
+    assert!(code.contains(".extra.length === 1"), "{code}");
+    assert!(code.contains(".extra[0];"), "{code}");
+    assert!(!code.contains("_$n_enum_$o_nth"), "{code}");
+    assert!(!code.contains("_$n_enum_$o_count"), "{code}");
   }
 }
