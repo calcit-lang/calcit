@@ -46,7 +46,7 @@
           :code $ quote $ defn bad-in-match ()
             loop
                 a 1
-              match (:: :some a)
+              match (Option :some a)
                 (:some x)
                   if (> x 3) x $ [] $ recur (inc x)
                 _ 0
@@ -83,9 +83,9 @@
           :code $ quote $ defn ok-in-match ()
             loop
                 a 1
-              match (:: :some a)
+              match (Option :some a)
                 (:some x)
-                  if (number? x)
+                  if (> x 0)
                     if (> x 3) x $ recur $ inc x
                     , 0
                 _ 0

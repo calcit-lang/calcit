@@ -623,7 +623,7 @@ fn boxed_json_scalar_edge_cases_preserve_distinction_alongside_compact_paths() {
                       , flag-v
                       = (:kind closed) :alpha
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :reflect)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () (if (verify-json-and-closed) 1 0)
           :examples $ []
@@ -1209,7 +1209,7 @@ fn boxed_json_parse_proc_and_bool_unboxing_paths() {
                 = (&list:nth mapped 1) 1
                 = matched 20
           :examples $ []
-          :schema $ quote $ Fn (-> Bool)
+          :schema $ quote $ Fn (-> Bool) (:open :reflect)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () (if (verify-json-proc) 1 0)
           :examples $ []

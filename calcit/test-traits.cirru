@@ -485,8 +485,8 @@
           :examples $ []
           :schema $ quote StructDef
         'ContainsBoxImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl ContainsBox CustomContains $ .contains?
-            fn (self field) (&= field :virtual)
+          :code $ quote $ defimpl ContainsBox CustomContains
+            .contains? $ fn (self field) (&= field :virtual)
           :examples $ []
           :schema $ quote Impl
         'ContainsProbe $ %{} 'CodeEntry (:doc |)
@@ -494,25 +494,25 @@
           :examples $ []
           :schema $ quote EnumDef
         'ContainsProbeImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl ContainsProbe ContainsProbeOps $ .contains?
-            fn (self key)
+          :code $ quote $ defimpl ContainsProbe ContainsProbeOps
+            .contains? $ fn (self key)
               hint-fn $ Fn AnyEnum Number $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
         'ContainsProbeOps $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait ContainsProbeOps $ .contains?
-            Fn AnyEnum Number $ -> Number
+          :code $ quote $ deftrait ContainsProbeOps
+            .contains? $ Fn AnyEnum Number $ -> Number
           :examples $ []
           :schema $ quote Trait
         'ContainsTraitA $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait ContainsTraitA $ .contains?
-            Fn Self Number $ -> Bool
+          :code $ quote $ deftrait ContainsTraitA
+            .contains? $ Fn Self Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'ContainsTraitB $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait ContainsTraitB $ .contains?
-            Fn Self Number $ -> Bool
+          :code $ quote $ deftrait ContainsTraitB
+            .contains? $ Fn Self Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'CoreShowImpl $ %{} 'CodeEntry (:doc |)
@@ -524,18 +524,18 @@
           :examples $ []
           :schema $ quote Impl
         'CountTraitA $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait CountTraitA $ .count
-            Fn Self $ -> Number
+          :code $ quote $ deftrait CountTraitA
+            .count $ Fn Self $ -> Number
           :examples $ []
           :schema $ quote Trait
         'CountTraitB $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait CountTraitB $ .count
-            Fn Self $ -> Number
+          :code $ quote $ deftrait CountTraitB
+            .count $ Fn Self $ -> Number
           :examples $ []
           :schema $ quote Trait
         'CustomContains $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait CustomContains $ .contains?
-            Fn Self Tag $ -> Bool
+          :code $ quote $ deftrait CustomContains
+            .contains? $ Fn Self Tag $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'Demo0 $ %{} 'CodeEntry (:doc "|Enum prototype for tuple trait tests")
@@ -613,15 +613,15 @@
           :examples $ []
           :schema $ quote EnumDef
         'EmptyProbeImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl EmptyProbe EmptyProbeOps $ .empty?
-            fn (self)
+          :code $ quote $ defimpl EmptyProbe EmptyProbeOps
+            .empty? $ fn (self)
               hint-fn $ Fn AnyEnum $ -> Number
               , 1
           :examples $ []
           :schema $ quote Impl
         'EmptyProbeOps $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait EmptyProbeOps $ .empty?
-            Fn AnyEnum $ -> Number
+          :code $ quote $ deftrait EmptyProbeOps
+            .empty? $ Fn AnyEnum $ -> Number
           :examples $ []
           :schema $ quote Trait
         'EmptyStructProbe $ %{} 'CodeEntry (:doc |)
@@ -652,10 +652,8 @@
         'GreetingImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Greeter Greeting
             .greeting $ fn (g)
-              if (struct? g)
-                if (&struct:matches? g Greeter)
-                  str "|hello " $ :name g
-                  raise "|GreetingImpl requires Greeter"
+              if (&struct:matches? g Greeter)
+                str "|hello " $ :name g
                 raise "|GreetingImpl requires Greeter"
           :examples $ []
           :schema $ quote Impl
@@ -667,9 +665,7 @@
         'LabeledImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl Greeter Labeled
             .label $ fn (g)
-              if (struct? g)
-                if (&struct:matches? g Greeter) (:name g) (raise "|LabeledImpl requires Greeter")
-                raise "|LabeledImpl requires Greeter"
+              if (&struct:matches? g Greeter) (:name g) (raise "|LabeledImpl requires Greeter")
           :examples $ []
           :schema $ quote Impl
         'MetadataGreeter $ %{} 'CodeEntry (:doc |)
@@ -701,10 +697,6 @@
           :code $ quote $ defimpl Person0 MyFoo (.foo myfoo:foo)
           :examples $ []
           :schema $ quote Impl
-        'PersonFoo2 $ %{} 'CodeEntry (:doc "|Struct with second MyFoo implementation")
-          :code $ quote $ defstruct PersonFoo2 (:name String) (:impls MyFoo)
-          :examples $ []
-          :schema $ quote StructDef
         'MyFooImpl2 $ %{} 'CodeEntry (:doc "|Trait impl for second MyFoo struct")
           :code $ quote $ defimpl PersonFoo2 MyFoo (.foo myfoo:foo2)
           :examples $ []
@@ -739,6 +731,10 @@
               assert= |Person:Alice $ .show foo-person
               assert= "|foo2 Alice" $ .foo foo2-person
             :tags $ #{} :nominal-impl :trait :unit
+        'PersonFoo2 $ %{} 'CodeEntry (:doc "|Struct with second MyFoo implementation")
+          :code $ quote $ defstruct PersonFoo2 (:name String) (:impls MyFoo)
+          :examples $ []
+          :schema $ quote StructDef
         'RestBox $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct RestBox (:value Number) (:impls RestBoxOps)
           :examples $ []
@@ -828,15 +824,15 @@
           :examples $ []
           :schema $ quote EnumDef
         'ReviewContainsImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl ReviewContains ReviewContainsOps $ .contains?
-            fn (self key)
+          :code $ quote $ defimpl ReviewContains ReviewContainsOps
+            .contains? $ fn (self key)
               hint-fn $ Fn AnyEnum Number $ -> Bool
               , false
           :examples $ []
           :schema $ quote Impl
         'ReviewContainsOps $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait ReviewContainsOps $ .contains?
-            Fn AnyEnum Number $ -> Bool
+          :code $ quote $ deftrait ReviewContainsOps
+            .contains? $ Fn AnyEnum Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
         'SelfInferredEnum $ %{} 'CodeEntry (:doc |)
@@ -846,12 +842,13 @@
         'SelfInferredEnumImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl SelfInferredEnum SelfInferredOps
             .sum-xy $ fn (self)
-              match self
-                (:num n) n
+              match self $
+                :num n
+                , n
             .shift-xy $ fn (self delta)
-              match self
-                (:num n)
-                  SelfInferredEnum :num $ + n delta
+              match self $
+                :num n
+                SelfInferredEnum :num $ + n delta
           :examples $ []
           :schema $ quote Impl
         'SelfInferredOps $ %{} 'CodeEntry (:doc |)
@@ -988,38 +985,50 @@
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
           :tests $ [] $ %{} 'TestEntry (:name |builtin-initialization-returns-unit)
-            :code $ quote $ let
-                initial-result $ &init-builtin-impls!
-                repeated-result $ &init-builtin-impls!
-                enum-empty? $ fn (value)
-                  hint-fn $ Fn AnyEnum $ -> Bool
-                  empty? value
-              assert= &unit initial-result
-              assert= &unit repeated-result
-              assert= :unit $ type-of initial-result
-              assert= :unit $ type-of repeated-result
-              assert= false $ enum-empty? None
-              assert= 3 $ count $ [] 1 2 3
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    initial-result $ &init-builtin-impls!
+                    repeated-result $ &init-builtin-impls!
+                    enum-empty? $ fn (value)
+                      hint-fn $ Fn AnyEnum $ -> Bool
+                      empty? value
+                  assert= &unit initial-result
+                  assert= &unit repeated-result
+                  assert= :unit $ type-of initial-result
+                  assert= :unit $ type-of repeated-result
+                  assert= false $ enum-empty? None
+                  assert= 3 $ count $ [] 1 2 3
+                , &unit
             :tags $ #{} :builtin-init-unit :unit
         'mybar:bar1 $ %{} 'CodeEntry (:doc "|method implementation for MyBarImpl/:bar")
           :code $ quote $ defn mybar:bar1 (_x) |bar1
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
-            :code $ quote $ let
-                actual $ mybar:bar1 nil
-              assert= |bar1 actual
-              assert= :string $ type-of actual
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    actual $ mybar:bar1 nil
+                  assert= |bar1 actual
+                  assert= :string $ type-of actual
+                , &unit
             :tags $ #{} :result-contract-2386 :trait
         'mybar:bar2 $ %{} 'CodeEntry (:doc "|method implementation for MyBarImpl2/:bar")
           :code $ quote $ defn mybar:bar2 (_x) |bar2
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
-            :code $ quote $ let
-                actual $ mybar:bar2 nil
-              assert= |bar2 actual
-              assert= :string $ type-of actual
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    actual $ mybar:bar2 nil
+                  assert= |bar2 actual
+                  assert= :string $ type-of actual
+                , &unit
             :tags $ #{} :result-contract-2386 :trait
         'myfoo:foo $ %{} 'CodeEntry (:doc "|method implementation for MyFoo/:foo")
           :code $ quote $ defn myfoo:foo (p)
@@ -1036,20 +1045,28 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
-            :code $ quote $ let
-                actual $ myzap:a nil
-              assert= |zapA actual
-              assert= :string $ type-of actual
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    actual $ myzap:a nil
+                  assert= |zapA actual
+                  assert= :string $ type-of actual
+                , &unit
             :tags $ #{} :result-contract-2386 :trait
         'myzap:b $ %{} 'CodeEntry (:doc "|method implementation for MyZapB/:zap")
           :code $ quote $ defn myzap:b (_x) |zapB
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> String)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
-            :code $ quote $ let
-                actual $ myzap:b nil
-              assert= |zapB actual
-              assert= :string $ type-of actual
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    actual $ myzap:b nil
+                  assert= |zapB actual
+                  assert= :string $ type-of actual
+                , &unit
             :tags $ #{} :result-contract-2386 :trait
         'retain-trait-metadata $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn retain-trait-metadata ()
@@ -1063,10 +1080,14 @@
           :examples $ []
           :schema $ quote $ Fn (-> Trait)
           :tests $ [] $ %{} 'TestEntry (:name |descriptor-storage)
-            :code $ quote $ let
-                descriptor $ retain-trait-metadata
-              assert= :trait $ type-of descriptor
-              assert= Greeting descriptor
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                let
+                    descriptor $ retain-trait-metadata
+                  assert= :trait $ type-of descriptor
+                  assert= Greeting descriptor
+                , &unit
             :tags $ #{} :trait-metadata :unit
         'test-add-trait $ %{} 'CodeEntry (:doc "|Test Add trait")
           :code $ quote $ defn test-add-trait () (println "|Testing Add trait...") (; Number addition)
@@ -1393,19 +1414,23 @@
               assert= "|foo Alice" $ p .foo
               println "|  deftrait: ✓"
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
           :tests $ []
             %{} 'TestEntry (:name |computed-method-metadata-evaluates-once)
-              :code $ quote $ let
-                  calls $ ref 0
-                  signature $ fn () (swap! calls inc)
-                    quote $ :: 'Fn $ {}
-                      :args $ [] 'Number
-                      :return 'Number
-                  built $ &trait::new :ComputedSignature $ []
-                    [] :value $ signature
-                assert= :trait $ type-of built
-                assert= 1 @calls
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      calls $ ref 0
+                      signature $ fn () (swap! calls inc)
+                        quote $ :: 'Fn $ {}
+                          :args $ [] 'Number
+                          :return 'Number
+                      built $ &trait::new :ComputedSignature $ []
+                        [] :value $ signature
+                    assert= :trait $ type-of built
+                    assert= 1 @calls
+                  , &unit
               :tags $ #{} :trait :unit
             %{} 'TestEntry (:name |accepts-external-field-pair)
               :code $ quote $ assert= false
@@ -1484,10 +1509,14 @@
                 assert= 2 $ count-items $ [] 1 2
               :tags $ #{} :trait :unit
             %{} 'TestEntry (:name |preserves-concrete-result)
-              :code $ quote $ let
-                  actual $ test-explicit-trait-call
-                assert= &unit actual
-                assert= :unit $ type-of actual
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      actual $ test-explicit-trait-call
+                    assert= &unit actual
+                    assert= :unit $ type-of actual
+                  , &unit
               :tags $ #{} :result-contract-2386 :trait
             %{} 'TestEntry (:name |nominal-enum-constructor-retains-impl)
               :code $ quote $ assert= |bar2
@@ -1563,7 +1592,7 @@
               assert= true $ includes? ms5 .foo
             println "|  method introspection: ✓"
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'test-option-result-map $ %{} 'CodeEntry (:doc "|Test Mappable trait for Option/Result")
           :code $ quote $ defn test-option-result-map () (println "|Testing Option/Result Mappable...")
             let
@@ -1694,8 +1723,12 @@
             -> $ Fn Greeter $ -> Unit
             :features :js-ffi
           :tests $ [] $ %{} 'TestEntry (:name |nominal-trait-callback)
-            :code $ quote $ assert= :fn
-              type-of $ trait-listener-host $ fn (value) &unit
+            :code $ quote $
+              fn ()
+                hint-fn $ Fn (-> Unit) (:open :reflect)
+                assert= :fn $ type-of $ trait-listener-host
+                  fn (value) &unit
+                , &unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns test-traits.main
           :require
@@ -1830,15 +1863,19 @@
                 assert= false $ = 0 $ &compare left right
               :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry (:name |distinguishes-old-edn-definitions)
-              :code $ quote $ let
-                  Point $ defstruct Point $ :x Number
-                  live $ Point :x 1
-                  parsed $ parse-cirru-edn $ format-cirru-edn live
-                if (struct? parsed)
-                  assert= false $ =
-                    .unwrap $ struct-definition live
-                    .unwrap $ struct-definition parsed
-                  raise |expected-struct
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      Point $ defstruct Point $ :x Number
+                      live $ Point :x 1
+                      parsed $ parse-cirru-edn $ format-cirru-edn live
+                    if (struct? parsed)
+                      assert= false $ =
+                        .unwrap $ struct-definition live
+                        .unwrap $ struct-definition parsed
+                      raise |expected-struct
+                  , &unit
               :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry (:name |preserves-equivalent-trait-bound-forms)
               :code $ quote $ let
@@ -1946,15 +1983,19 @@
                 assert= 1 $ count $ #{} left right
               :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry (:name |preserves-serialized-open-field-contracts)
-              :code $ quote $ let
-                  Open $ defstruct Open $ :value Dynamic
-                  live $ Open :value 1
-                  parsed $ parse-cirru-edn $ format-cirru-edn live
-                if (struct? parsed)
-                  assert= true $ =
-                    .unwrap $ struct-definition live
-                    .unwrap $ struct-definition parsed
-                  raise |expected-struct
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      Open $ defstruct Open $ :value Dynamic
+                      live $ Open :value 1
+                      parsed $ parse-cirru-edn $ format-cirru-edn live
+                    if (struct? parsed)
+                      assert= true $ =
+                        .unwrap $ struct-definition live
+                        .unwrap $ struct-definition parsed
+                      raise |expected-struct
+                  , &unit
               :tags $ #{} :struct-definition-equality :unit
             %{} 'TestEntry (:name |preserves-deduplicated-generic-parameters)
               :code $ quote $ let
@@ -2119,11 +2160,15 @@
                 assert= 5 $ test-traits.struct-left/read-origin-point $ .assoc point :x 4
               :tags $ #{} :struct-origin :unit
             %{} 'TestEntry (:name |does-not-recover-owner-from-edn-roundtrip)
-              :code $ quote $ let
-                  restored $ parse-cirru-edn $ format-cirru-edn (test-traits.struct-left/Point :x 2)
-                if (struct? restored)
-                  assert= false $ &struct:matches? restored test-traits.struct-left/Point
-                  raise "|expected restored Struct"
+              :code $ quote $
+                fn ()
+                  hint-fn $ Fn (-> Unit) (:open :reflect)
+                  let
+                      restored $ parse-cirru-edn $ format-cirru-edn (test-traits.struct-left/Point :x 2)
+                    if (struct? restored)
+                      assert= false $ &struct:matches? restored test-traits.struct-left/Point
+                      raise "|expected restored Struct"
+                  , &unit
               :tags $ #{} :struct-origin :unit
             %{} 'TestEntry (:name |preserves-ownerless-local-pattern-semantics)
               :code $ quote $ let

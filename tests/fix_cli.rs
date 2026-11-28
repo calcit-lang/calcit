@@ -4826,7 +4826,7 @@ fn strict_workflow_accepts_open_map_callbacks_through_generic_contracts() {
     "--input-format",
     "cirru",
     "--code",
-    "quote $ Fn Dynamic (-> Dynamic)",
+    "quote $ Fn Dynamic (-> Dynamic) (:open :reflect)",
   ]);
   edit(&[
     "edit",

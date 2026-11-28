@@ -29,7 +29,7 @@
             :tags $ #{} :trait-method-in-get :unit
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            println $ fn? find-item
+            println $ find-item ({} $ |a |b.txt) (:: :item |a)
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
       :ns $ %{} 'NsEntry (:doc |)

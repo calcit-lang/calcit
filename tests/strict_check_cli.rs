@@ -3422,7 +3422,14 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
 
   for (name, code) in exports {
     edit_definition(&snapshot, name, code, false);
-    edit_schema(&snapshot, name, "Number");
+    if matches!(
+      *name,
+      "check-dynamic-decode" | "check-boxed-json-numbers" | "check-not-zero-and-boxed"
+    ) {
+      set_schema(&snapshot, name, "quote $ Fn (-> Number) (:open :reflect)");
+    } else {
+      edit_schema(&snapshot, name, "Number");
+    }
   }
 
   let out_dir = directory.0.join("wasm-out");
@@ -3842,10 +3849,14 @@ fn deny_migration_warnings_promotes_runtime_type_predicates_and_invalidates_incr
     |demo.main $ %{} :FileEntry
       :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
       :defs $ {}
-        |is-tag? $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Dynamic (-> Bool)))
+        |is-tag? $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Dynamic (-> Bool) (:open :reflect)))
           :code $ quote
             defn is-tag? (x)
               tag? x
+        |plain-callee $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Dynamic (-> Bool)))
+          :code $ quote
+            defn plain-callee (x)
+              bool? x
         |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
           :code $ quote
             defn main! ()
@@ -3855,7 +3866,24 @@ fn deny_migration_warnings_promotes_runtime_type_predicates_and_invalidates_incr
   )
   .expect("write snapshot");
 
-  // Default check-only passes with a non-blocking W_RUNTIME_TYPE_PREDICATE note.
+  // Unannotated runtime predicate on `plain-callee` must fail by default with E_RUNTIME_TYPE_PREDICATE.
+  let unannotated = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  assert!(!unannotated.status.success(), "unannotated predicate must fail default check-only");
+  let unannotated_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&unannotated.stdout),
+    String::from_utf8_lossy(&unannotated.stderr)
+  );
+  assert!(unannotated_output.contains("E_RUNTIME_TYPE_PREDICATE"), "{unannotated_output}");
+  assert!(unannotated_output.contains("plain-callee"), "{unannotated_output}");
+
+  // Remove `plain-callee` so only the explicit `(:open :reflect)` boundary remains.
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "rm-def", "demo.main/plain-callee"]),
+    "remove unannotated plain-callee",
+  );
+
+  // Default check-only passes with a downgraded W_RUNTIME_TYPE_PREDICATE note on `(:open :reflect)`.
   let default_check = run_calcit(&snapshot, &["--check-only"]);
   assert_success(&default_check, "default check-only allows W_RUNTIME_TYPE_PREDICATE note");
   let default_stderr = String::from_utf8_lossy(&default_check.stderr);

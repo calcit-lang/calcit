@@ -22,7 +22,7 @@
           :code $ quote $ defn checked-core-alias-count (value)
             if (core/string? value) (core/count value) 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry
             :name |namespace-alias-retains-primitive-and-function-identity
             :code $ quote $ do
@@ -34,7 +34,7 @@
           :code $ quote $ defn checked-open-count (value)
             if (list? value) (count value) (raise |expected-countable-list)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |narrowed-list-counts)
             :code $ quote $ do
               assert= 0 $ checked-open-count $ []
@@ -44,7 +44,7 @@
           :code $ quote $ defn checked-string-count (value)
             if (calcit.core/string? value) (count value) 0
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |builtin-origin-narrows-only-strings)
             :code $ quote $ do
               assert= 3 $ checked-string-count "|A😀𠮷"

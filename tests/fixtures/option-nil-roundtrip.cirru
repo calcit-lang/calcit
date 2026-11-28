@@ -87,7 +87,7 @@
                 v $ .unwrap-or (get data :name) nil
               if (nil? v) |fallback v
           :examples $ []
-          :schema $ quote $ Fn (Map Tag Dynamic) (-> Dynamic)
+          :schema $ quote $ Fn (Map Tag Dynamic) (-> Dynamic) (:open :decode)
           :tests $ []
             %{} 'TestEntry (:name |missing-fallback)
               :code $ quote $ assert= |fallback

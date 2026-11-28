@@ -83,7 +83,7 @@ try {
   run(snapshot, "edit", "def", "calcit.nil-helper/generic", "--input-format", "cirru", "--code",
     "quote $ defn generic (x)\n  non-nil? x");
   run(snapshot, "edit", "schema", "calcit.nil-helper/generic", "--input-format", "cirru", "--code",
-    "quote $ Fn T (-> Bool) (:generics T)");
+    "quote $ Fn T (-> Bool) (:generics T) (:open :reflect)");
   run(snapshot, "edit", "def", "calcit.nil-helper/generic-forward", "--input-format", "cirru", "--code",
     "quote $ defn generic-forward (x)\n  calcit.nil-helper/generic x");
   run(snapshot, "edit", "schema", "calcit.nil-helper/generic-forward", "--input-format", "cirru", "--code",
@@ -104,13 +104,13 @@ try {
   run(snapshot, "edit", "def", "calcit.nil-predicate/run-tests", "--input-format", "json-ast", "--code",
     JSON.stringify(["defwasm-export", "run-tests", [], ...tests.map(test => test.code.__edn_quote), ...extraAssertions, "&unit"]));
   run(snapshot, "edit", "schema", "calcit.nil-predicate/run-tests", "--input-format", "cirru", "--code",
-    "quote $ Fn (-> Unit)");
+    "quote $ Fn (-> Unit) (:open :reflect)");
   // #2351: a known Bool result cannot erase the producer's failure. Keep
   // the shared Calcit assertion on its definition; this probes host traps.
   run(snapshot, "edit", "def", "calcit.nil-predicate/fail-predicate", "--input-format", "cirru", "--code",
     "quote $ defwasm-export fail-predicate () $ let\n    produce $ fn ()\n      hint-fn $ Fn (-> Bool)\n      raise |predicate-must-run\n  bool? $ produce");
   run(snapshot, "edit", "schema", "calcit.nil-predicate/fail-predicate", "--input-format", "cirru", "--code",
-    "quote $ Fn (-> Bool)");
+    "quote $ Fn (-> Bool) (:open :reflect)");
   const entry = [snapshot, "--init-fn", "calcit.nil-predicate/run-tests", "--reload-fn", "calcit.nil-predicate/run-tests"];
   run(...entry);
   const failingEntry = [snapshot, "--init-fn", "calcit.nil-predicate/fail-predicate", "--reload-fn", "calcit.nil-predicate/fail-predicate"];
@@ -172,7 +172,7 @@ try {
   run(openSnapshot, "edit", "def", "calcit.nil-predicate/open-nil", "--input-format", "cirru", "--code",
     "quote $ defwasm-export open-nil (x)\n  non-nil? x");
   run(openSnapshot, "edit", "schema", "calcit.nil-predicate/open-nil", "--input-format", "cirru", "--code",
-    "quote $ Fn T (-> Bool) (:generics T)");
+    "quote $ Fn T (-> Bool) (:generics T) (:open :reflect)");
   const rejected = spawnSync(binary, ["wasm", openSnapshot, ...entry.slice(1), "--emit-path", join(fixture, "open-output")], {
     encoding: "utf8", timeout: 60000,
   });
@@ -186,7 +186,7 @@ try {
   run(spreadSnapshot, "edit", "def", "calcit.nil-predicate/generic-rest", "--input-format", "cirru", "--code",
     "quote $ defn generic-rest (x & xs)\n  non-nil? x");
   run(spreadSnapshot, "edit", "schema", "calcit.nil-predicate/generic-rest", "--input-format", "cirru", "--code",
-    "quote $ Fn T & T (-> Bool) (:generics T)");
+    "quote $ Fn T & T (-> Bool) (:generics T) (:open :reflect)");
   run(spreadSnapshot, "edit", "def", "calcit.nil-predicate/spread-nil", "--input-format", "cirru", "--code",
     "quote $ defwasm-export spread-nil ()\n  generic-rest 0 & $ []");
   run(spreadSnapshot, "edit", "schema", "calcit.nil-predicate/spread-nil", "--input-format", "cirru", "--code",
@@ -210,7 +210,7 @@ try {
       ["f", ["fn", ["x"], ["non-nil?", "x"]]],
     ], ["f", ["dynamic-number"]]]]));
   run(shadowSnapshot, "edit", "schema", "calcit.nil-predicate/shadow-value", "--input-format", "cirru", "--code",
-    "quote $ Fn String (-> Bool)");
+    "quote $ Fn String (-> Bool) (:open :reflect)");
   const shadowOutput = join(fixture, "shadow-output");
   run("wasm", shadowSnapshot, ...entry.slice(1), "--emit-path", shadowOutput);
   const shadowModule = new WebAssembly.Module(await readFile(join(shadowOutput, "program.wasm")));

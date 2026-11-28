@@ -7236,12 +7236,25 @@ fn stage1_open_dynamic_return_requires_proof_under_no_proof_audit() {
       ("if decoded concrete result", "&+ (if true (decode-map-as (make-open) 'Number) 1) 1"),
       ("do discarded open before concrete", "&+ (do (make-open) 1) 1"),
       ("do discarded open before intrinsic", "&+ (do (make-open) (make-intrinsic)) 1"),
-      ("narrowed number?", "let ((v (make-open))) (if (number? v) (&+ v 1) 0)"),
-      ("narrowed bool?", "let ((v (make-open))) (if (bool? v) (not v) false)"),
     ] {
       let entries = build_entries(body);
       run_check_only_with_output(&entries, false)
         .unwrap_or_else(|err| panic!("{label} should pass when proof audit is disabled: {err}"));
+    }
+
+    for (label, body) in [
+      ("narrowed number?", "let ((v (make-open))) (if (number? v) (&+ v 1) 0)"),
+      ("narrowed bool?", "let ((v (make-open))) (if (bool? v) (not v) false)"),
+    ] {
+      let unannotated = build_entries(body);
+      let err = run_check_only_with_output(&unannotated, false)
+        .expect_err(&format!("{label} must fail E_RUNTIME_TYPE_PREDICATE outside (:open :reflect)"));
+      assert!(err.contains("E_RUNTIME_TYPE_PREDICATE"), "{label}: {err}");
+
+      let open_body = format!("hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  {body}");
+      let open_entries = build_entries(&open_body);
+      run_check_only_with_output(&open_entries, false)
+        .unwrap_or_else(|err| panic!("{label} inside (:open :reflect) should pass when proof audit is disabled: {err}"));
     }
   });
 }
@@ -8879,10 +8892,13 @@ defmacro wrap-comp (body)
       if (list? res) (&list:first res)
         if (map? res) (&map:contains? res :a) false
 defn check-map ()
+  hint-fn $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ {} (:a 1)
 defn check-list ()
+  hint-fn $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ [] 1 2
 defn check-struct ()
+  hint-fn $ Fn (-> Dynamic) (:open :reflect)
   wrap-comp $ Shape :name |ok
 defn main! ()
   hint-fn $ Fn (-> Unit)
@@ -8900,7 +8916,7 @@ defn main! ()
 ns app.main
 defstruct Shape (:name String)
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  hint-fn $ Fn (-> Unit) (:open :reflect)
   let
       m $ {} (:a 1)
     if (struct? m) (&struct:matches? m Shape) (&map:contains? m :a)
@@ -8930,7 +8946,7 @@ defn main! ()
     let reachable_error_app = r#"
 ns app.main
 defn main! ()
-  hint-fn $ Fn (-> Unit)
+  hint-fn $ Fn (-> Unit) (:open :reflect)
   let
       res $ {} (:a 1)
     if (map? res) (&list:first res) false
@@ -8946,10 +8962,10 @@ defn main! ()
 }
 
 #[test]
-fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
+fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgrade() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      viewed $ match (data-view raw)\n        (:number n) n\n        _ 0\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind viewed anon\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (modern-case (Option :some 3))",
+      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      viewed $ match (data-view raw)\n        (:number n) n\n        _ 0\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind viewed anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      viewed $ match (data-view raw)\n        (:number n) n\n        _ 0\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind viewed\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
     );
 
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -8961,12 +8977,16 @@ fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
     assert!(
       warnings.borrow().iter().all(|warning| !matches!(
         warning.code(),
-        Some("E_LEGACY_NIL_USAGE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_DYNAMIC_STYLE")
+        Some("E_LEGACY_NIL_USAGE" | "E_RUNTIME_TYPE_PREDICATE" | "W_RUNTIME_TYPE_PREDICATE" | "E_LEGACY_DYNAMIC_STYLE")
       )),
       "migration advisories are reported through advisory channel, got {:?}",
       warnings.borrow()
     );
     let (blocking, notes) = runner::preprocess::split_blocking_advisories(legacy_advisories);
+    assert!(
+      notes.is_empty(),
+      "unannotated legacy-case must not emit downgraded notes: {notes:?}"
+    );
 
     let nil_errors: Vec<_> = blocking
       .iter()
@@ -9004,16 +9024,20 @@ fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
       "expected E_LEGACY_DYNAMIC_STYLE for `%{{}} _`, got {dyn_errors:?}"
     );
 
-    let pred_notes: Vec<(Vec<u16>, String)> = notes
+    let pred_errors: Vec<(Vec<u16>, String)> = blocking
       .iter()
-      .filter(|a| a.code() == Some("W_RUNTIME_TYPE_PREDICATE"))
+      .filter(|a| a.code() == Some("E_RUNTIME_TYPE_PREDICATE"))
       .map(|a| {
         assert_eq!(a.location().def.as_ref(), "legacy-case");
         (a.location().coord.as_ref().to_vec(), a.message().to_owned())
       })
       .collect();
-    // list?, nil? raw, nil? nil, non-nil? raw, type-of raw, type-of 1, data-view -> 7 notes
-    assert_eq!(pred_notes.len(), 7, "expected 7 W_RUNTIME_TYPE_PREDICATE notes, got {pred_notes:?}");
+    // list?, nil? raw, nil? nil, non-nil? raw, type-of raw, type-of 1, data-view -> 7 blocking errors
+    assert_eq!(
+      pred_errors.len(),
+      7,
+      "expected 7 E_RUNTIME_TYPE_PREDICATE errors, got {pred_errors:?}"
+    );
     let expected_pred_sites: [(&[u16], &str); 7] = [
       (&[4, 1, 2, 1], "`list?`"),
       (&[4, 1, 3, 1], "`nil?`"),
@@ -9025,12 +9049,36 @@ fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
     ];
     for (expected_coord, expected_name) in expected_pred_sites {
       assert!(
-        pred_notes
+        pred_errors
           .iter()
           .any(|(coord, msg)| coord.as_slice() == expected_coord && msg.contains(expected_name)),
-        "expected W_RUNTIME_TYPE_PREDICATE for {expected_name} at {expected_coord:?}, got {pred_notes:?}"
+        "expected E_RUNTIME_TYPE_PREDICATE for {expected_name} at {expected_coord:?}, got {pred_errors:?}"
       );
     }
+
+    // Explicit `(:open :reflect)` boundary downgrades the 7 predicates inside its body to
+    // `W_RUNTIME_TYPE_PREDICATE` notes, while a separate unannotated callee (`plain-helper`) still blocks.
+    let open_warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    let _ = runner::preprocess::take_advisories();
+    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "open-legacy-case", &open_warnings, &CallStackList::default())
+      .expect("open boundary with callee should preprocess into advisories");
+    let open_advisories = runner::preprocess::take_advisories();
+    let (open_blocking, open_notes) = runner::preprocess::split_blocking_advisories(open_advisories);
+    assert_eq!(
+      open_blocking.len(),
+      1,
+      "only unannotated callee `plain-helper` should block: {open_blocking:?}"
+    );
+    assert_eq!(open_blocking[0].code(), Some("E_RUNTIME_TYPE_PREDICATE"));
+    assert_eq!(open_blocking[0].location().def.as_ref(), "plain-helper");
+    assert_eq!(
+      open_notes
+        .iter()
+        .filter(|a| a.code() == Some("W_RUNTIME_TYPE_PREDICATE") && a.location().def.as_ref() == "open-legacy-case")
+        .count(),
+      7,
+      "expected 7 downgraded W_RUNTIME_TYPE_PREDICATE notes on open-legacy-case: {open_notes:?}"
+    );
 
     let modern_warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     let _ = runner::preprocess::take_advisories();
@@ -9064,7 +9112,9 @@ fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
 
     // Diagnostic rechecks of a polymorphic let-bound lambda (`f` called with both `nil` and `1`)
     // must keep body-level W_RUNTIME_TYPE_PREDICATE without publishing E_LEGACY_NIL_USAGE.
-    let poly_lambda_entries = load_snippet_entries("defn main! ()\n  let ((f (fn (x) (non-nil? x))))\n    [] (f nil) (f 1)");
+    let poly_lambda_entries = load_snippet_entries(
+      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((f (fn (x) (non-nil? x))))\n    [] (f nil) (f 1)",
+    );
     run_check_only(&poly_lambda_entries).expect("polymorphic let lambda with non-nil? must pass check-only");
     let poly_advisories = runner::preprocess::take_advisories();
     assert!(
@@ -9073,19 +9123,20 @@ fn legacy_nil_and_prototype_style_block_while_dynamic_predicates_stay_notes() {
     );
 
     // Literal spreads that expand to a single concrete argument must be rejected like fixed-arity calls,
-    // while unknown runtime spreads retain non-blocking W_RUNTIME_TYPE_PREDICATE.
+    // while unknown runtime spreads retain non-blocking W_RUNTIME_TYPE_PREDICATE inside (:open :reflect).
     let literal_spread_entries = load_snippet_entries("defn main! ()\n  [] (nil? & ([] 1)) (non-nil? & ([] |a))");
     let err = run_check_only(&literal_spread_entries).expect_err("literal spread on concrete type must fail with E_LEGACY_NIL_USAGE");
     assert!(err.contains("Found 2 legacy nil usage(s)"), "{err}");
 
-    let runtime_spread_entries =
-      load_snippet_entries("defn main! ()\n  let ((xs (assert-type ([] 1) (List Number))))\n    non-nil? & xs");
+    let runtime_spread_entries = load_snippet_entries(
+      "defn main! ()\n  hint-fn $ Fn (-> Dynamic) (:open :reflect)\n  let ((xs (assert-type ([] 1) (List Number))))\n    non-nil? & xs",
+    );
     run_check_only(&runtime_spread_entries).expect("runtime spread of unknown length keeps non-blocking advisory");
 
     // Capture replay when `recur` invalidates an entry-only refinement must roll back
-    // first-pass body advisories so a mutable Dynamic capture passes with a note.
+    // first-pass body advisories so a mutable Dynamic capture passes with a note inside (:open :reflect).
     let capture_replay_entries = load_snippet_entries(
-      "defn main! ()\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
+      "defn main! ()\n  hint-fn $ Fn (-> Unit) (:open :reflect)\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
     );
     run_check_only(&capture_replay_entries).expect("capture replay must roll back invalidated E_LEGACY_NIL_USAGE");
     let replay_advisories = runner::preprocess::take_advisories();

@@ -24,6 +24,19 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.49.0 运行时类型谓词默认阻断与开放边界收紧（#2976, #2984, #2935, #2936, #2996）
+
+- **运行时类型与空值谓词默认升格为阻断错误 `E_RUNTIME_TYPE_PREDICATE`（#2996）**：
+  - 在未显式声明 `(:open :reflect)` 或 `(:open :decode)` 的普通函数与 `defimpl` 中，调用 `nil?` / `non-nil?`（包括 `Dynamic` / `Nullable` 上）以及 `type-of`、`data-view`、`bool?`、`number?`、`string?`、`tag?`、`symbol?`、`list?`、`map?`、`set?`、`fn?`、`struct?`、`enum?`、`tuple?`、`buffer?`、`buf-list?`、`ref?`、`struct-def?`、`enum-def?` 会直接阻断报错 `E_RUNTIME_TYPE_PREDICATE`（`nil?` / `non-nil?` 作用于确定非空具体类型时仍报 `E_LEGACY_NIL_USAGE`）。
+  - 优先迁移路径：使用封闭名义 `defenum` / `defstruct` / `EdnValue` / `JsonValue` 配合 `match`、`Option<T>`（`match` / `if-let` / `.some?` / `.none?`）、`Any`（`any:box` / `any:downcast`）、`(Dyn Trait)`（`dyn:box`），或在 JS FFI 边界使用 `js-nullish?`。
+  - 确属有意反射/解码的开放边界（如泛型检视、底层编码/迁移解码器）需在签名声明 `(:open :reflect)` 或 `(:open :decode)`；边界内部会将上述谓词降级为非阻断提示 `W_RUNTIME_TYPE_PREDICATE`（仍可通过 `--deny-migration-warnings` 或 `CALCIT_DENY_MIGRATION_WARNINGS=1` 升格阻断）。该权限只作用于声明函数自身及其内联匿名回调，不会透传给独立命名的被调用函数。
+- **`analyze weak-types` 纳入 `schema-open` 家族类型清点（#2976）**：
+  - `calcit analyze weak-types` 新增 `schema-open` 类别，集中报告签名或数据结构中保留的 `AnyFn` / `AnyStruct` / `AnyEnum` 及精确定义路径与 `:open=<reason>` 说明；支持 `--only schema-open` 单独过滤。
+- **支持 `assert-type` 局部显式动态扩宽（#2984）**：
+  - 对已有窄类型推导的局部变量在值位置书写 `assert-type xs (List Dynamic)`（含 `Dynamic` 或带 `Dynamic` 参数的集合类型）时，允许在该值位置或 `loop` 累加器初始绑定上显式扩宽，同时保持原变量 `xs` 在剩余作用域内的窄类型推导不被抹除。
+- **新增 `edn:from-dynamic` 提升遗留动态值（#2935, #2936）**：
+  - 新增 `calcit.core/edn:from-dynamic`（签名 `Fn Dynamic (-> (Result EdnValue String)) (:open :decode)`，支持 Native 与 JS 后端），可将内存中的遗留动态值（含 `nil`、`[] nil` 键与嵌套动态 map）安全验证并转换为封闭名义 `EdnValue`，拒绝非有限浮点数、函数与引用等非 EDN 值；`defunion` 保持封闭语义继续排除 `Nil`。
+
 ## 0.48.0 物理移除旧 `nil` / `?` 语法与动态 `impl-traits` / `%::` 构造（#2994, #2995）
 
 - **移除 `?` 可选参数语法（`E_LEGACY_OPTIONAL_PARAM` / `E_DEF_PARAM_SHAPE`）**：函数与宏参数列表不再支持 `?`；请改为显式 `Option<T>` 尾参并利用尾部 `Option` 省略语法，或显式传入 `Option :some value` / `Option :none`。review-only 规则 `calcit fix --rule optional-parameters-v1` 已同步退役。

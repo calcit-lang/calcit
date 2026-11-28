@@ -418,6 +418,16 @@ fn prepare_function(
     previous
   });
   let _features = FunctionFeaturesScope { previous };
+  let previous_open_reason = CURRENT_FN_OPEN_REASON.with(|cell| {
+    let mut cell = cell.borrow_mut();
+    let previous = *cell;
+    let own = signature.as_ref().and_then(|signature| signature.open_reason.0);
+    *cell = own.or_else(|| previous.filter(|_| call_stack_contains_macro(ctx.call_stack)));
+    previous
+  });
+  let _open_reason = FunctionOpenReasonScope {
+    previous: previous_open_reason,
+  };
   let _frame = source_replay::Scope::enter_function(parameters, false);
   let mut forms = vec![head.clone(), name.clone(), Calcit::from(prepared_parameters)];
   for form in args.iter().skip(2) {

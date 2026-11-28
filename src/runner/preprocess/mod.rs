@@ -137,6 +137,7 @@ struct DefinitionContextScope {
   _generated: OutsideGeneratedSpecialization,
   _tail: tail_context::TailScope,
   _features: FunctionFeaturesScope,
+  _open_reason: FunctionOpenReasonScope,
   _host_nullish: HostNullishReturnScope,
 }
 
@@ -172,6 +173,9 @@ impl DefinitionContextScope {
       _tail: offer_callback(context),
       _features: FunctionFeaturesScope {
         previous: CURRENT_FN_FEATURES.with(|cell| cell.replace(None)),
+      },
+      _open_reason: FunctionOpenReasonScope {
+        previous: CURRENT_FN_OPEN_REASON.with(|cell| cell.replace(None)),
       },
       _host_nullish: HostNullishReturnScope::enter(HashSet::new()),
     }
@@ -1070,6 +1074,7 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::OPEN_WITHOUT_REASON_ERROR
         | crate::snapshot::LEGACY_NIL_USAGE_ERROR
         | crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR
+        | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)
@@ -1098,6 +1103,8 @@ thread_local! {
   /// Lexical capability permissions of the current function being preprocessed.
   /// Invocation metadata such as async stays on the owning callable.
   static CURRENT_FN_FEATURES: RefCell<Option<Arc<HashSet<EdnTag>>>> = const { RefCell::new(None) };
+  /// Lexical `(:open ...)` boundary reason of the current function being preprocessed.
+  static CURRENT_FN_OPEN_REASON: RefCell<Option<calcit::FnOpenReason>> = const { RefCell::new(None) };
   static PREPROCESS_DEPTH: Cell<usize> = const { Cell::new(0) };
   /// Source expressions in tail position of a function whose declared result is
   /// `JsNullish`. Other expressions in that function remain business code.
@@ -1556,6 +1563,21 @@ impl Drop for FunctionFeaturesScope {
   fn drop(&mut self) {
     CURRENT_FN_FEATURES.with(|cell| *cell.borrow_mut() = self.previous.take());
   }
+}
+
+/// Restore lexical `(:open ...)` boundary reason on every exit, including errors and unwinding.
+struct FunctionOpenReasonScope {
+  previous: Option<calcit::FnOpenReason>,
+}
+
+impl Drop for FunctionOpenReasonScope {
+  fn drop(&mut self) {
+    CURRENT_FN_OPEN_REASON.with(|cell| *cell.borrow_mut() = self.previous.take());
+  }
+}
+
+fn current_function_allows_runtime_type_predicates() -> bool {
+  CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)))
 }
 
 pub fn set_verbose_preprocess(enabled: bool) {
@@ -11140,21 +11162,43 @@ fn note_percent_struct_literal(info: &CalcitMacro, head: &Calcit, args: &CalcitL
   ));
 }
 
-fn legacy_migration_advisory_for_core_name(name: &str) -> Option<(&'static str, String)> {
+fn legacy_migration_advisory_for_core_name(name: &str, allow_runtime_predicate_warning: bool) -> Option<(&'static str, String)> {
   match name {
-    "nil?" | "non-nil?" => Some((
-      crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
-      format!(
-        "[Warn] runtime nil check `{name}` is a legacy dynamic pattern; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`) or `js-nullish?` at JS FFI boundaries"
-      ),
-    )),
+    "nil?" | "non-nil?" => {
+      if allow_runtime_predicate_warning {
+        Some((
+          crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
+          format!(
+            "[Warn] runtime nil check `{name}` is a legacy dynamic pattern kept on an `(:open ...)` boundary; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`) or `js-nullish?` at JS FFI boundaries"
+          ),
+        ))
+      } else {
+        Some((
+          crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
+          format!(
+            "[Error] runtime nil check `{name}` is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; migrate to `Option<T>` (`match`, `if-let`, `.some?`/`.none?`), use `js-nullish?` at JS FFI boundaries, or annotate the open boundary with `(:open :reflect)`/`(:open :decode)`"
+          ),
+        ))
+      }
+    }
     "type-of" | "data-view" | "bool?" | "number?" | "string?" | "tag?" | "symbol?" | "list?" | "map?" | "set?" | "fn?" | "struct?" | "enum?"
-    | "tuple?" | "buffer?" | "buf-list?" | "ref?" | "struct-def?" | "enum-def?" => Some((
-      crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
-      format!(
-        "[Warn] runtime type check `{name}` relies on dynamic inspection; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`"
-      ),
-    )),
+    | "tuple?" | "buffer?" | "buf-list?" | "ref?" | "struct-def?" | "enum-def?" => {
+      if allow_runtime_predicate_warning {
+        Some((
+          crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
+          format!(
+            "[Warn] runtime type check `{name}` relies on dynamic inspection on an `(:open ...)` boundary; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`"
+          ),
+        ))
+      } else {
+        Some((
+          crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
+          format!(
+            "[Error] runtime type check `{name}` relies on dynamic inspection and is banned outside explicit `(:open :reflect)`/`(:open :decode)` boundaries; prefer closed nominal `defenum`/`defstruct`/`EdnValue`/`JsonValue` with `match`, or `Any` (`any:downcast`) / `(Dyn Trait)`, or declare `(:open :reflect)`/`(:open :decode)` on an intentional open boundary"
+          ),
+        ))
+      }
+    }
     "%{} _" => Some((
       crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
       "[Error] `%{} _` constructs an anonymous struct prototype; prefer a closed nominal `defstruct` with direct constructors (`Struct :field value`)"
@@ -11349,7 +11393,8 @@ fn note_legacy_migration_core_call(def_ns: &str, name: &str, location: Option<No
   if location.ns.as_ref() != file_ns || location.def.as_ref() == GENERATED_DEF {
     return;
   }
-  let Some((code, message)) = legacy_migration_advisory_for_core_name(name) else {
+  let allow_runtime_predicate_warning = current_function_allows_runtime_type_predicates();
+  let Some((code, message)) = legacy_migration_advisory_for_core_name(name, allow_runtime_predicate_warning) else {
     return;
   };
   push_advisory(LocatedWarning::new_with_detail(message, location, Some(code.to_owned()), None));
@@ -11465,7 +11510,7 @@ fn note_legacy_proc_migration(
   } = site;
   if is_core_or_replay_ns(file_ns)
     || !should_emit_project_source_lint(file_ns)
-    || legacy_migration_advisory_for_core_name(proc.as_ref()).is_none()
+    || legacy_migration_advisory_for_core_name(proc.as_ref(), current_function_allows_runtime_type_predicates()).is_none()
   {
     return;
   }
@@ -18176,6 +18221,20 @@ pub fn preprocess_defn(
       let feature_scope = FunctionFeaturesScope {
         previous: prev_features.clone(),
       };
+      let prev_open_reason = CURRENT_FN_OPEN_REASON.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let old = guard.take();
+        let own = effective_fn_schema.as_ref().and_then(|fn_annot| fn_annot.open_reason.0);
+        *guard = if !source_top_level_definition || generated_by_macro {
+          own.or(old)
+        } else {
+          own
+        };
+        old
+      });
+      let _open_reason_scope = FunctionOpenReasonScope {
+        previous: prev_open_reason,
+      };
       let _host_nullish_scope = HostNullishReturnScope::enter(host_nullish_return_forms(
         args,
         effective_fn_schema.as_ref().is_some_and(|signature| {
@@ -19077,6 +19136,8 @@ struct DeferredLetLambda {
   lambda: Arc<explicit_open::LetLambda>,
   /// Lexical permissions where the literal is written, not where it is used.
   features: Option<Arc<HashSet<EdnTag>>>,
+  /// Lexical `(:open ...)` boundary reason where the literal is written.
+  open_reason: Option<calcit::FnOpenReason>,
   resolved: Option<(Calcit, Arc<CalcitTypeAnnotation>)>,
 }
 
@@ -19098,6 +19159,7 @@ impl DeferredLetLambdaGuard {
         placeholder,
         lambda,
         features: CURRENT_FN_FEATURES.with(|cell| cell.borrow().clone()),
+        open_reason: CURRENT_FN_OPEN_REASON.with(|cell| *cell.borrow()),
         resolved: None,
       });
       stack.len() - 1
@@ -19113,15 +19175,20 @@ impl DeferredLetLambdaGuard {
     check_warnings: &RefCell<Vec<LocatedWarning>>,
     call_stack: &CallStackList,
   ) -> Result<(Calcit, Arc<CalcitTypeAnnotation>), CalcitErr> {
-    let (lambda, features, resolved) = DEFERRED_LET_LAMBDAS.with(|stack| {
+    let (lambda, features, open_reason, resolved) = DEFERRED_LET_LAMBDAS.with(|stack| {
       let mut stack = stack.borrow_mut();
       let entry = &mut stack[self.index];
-      (entry.lambda.clone(), entry.features.clone(), entry.resolved.take())
+      (
+        entry.lambda.clone(),
+        entry.features.clone(),
+        entry.open_reason,
+        entry.resolved.take(),
+      )
     });
     drop(self);
     match resolved {
       Some(resolved) => Ok(resolved),
-      None => compile_let_lambda(&lambda, features, None, file_ns, check_warnings, call_stack),
+      None => compile_let_lambda(&lambda, features, open_reason, None, file_ns, check_warnings, call_stack),
     }
   }
 }
@@ -19162,11 +19229,12 @@ fn resolve_deferred_let_lambda(
   let Some(index) = deferred_let_lambda_index(sym, scope_types) else {
     return Ok(());
   };
-  let (lambda, features, compiled) = DEFERRED_LET_LAMBDAS.with(|stack| {
+  let (lambda, features, open_reason, compiled) = DEFERRED_LET_LAMBDAS.with(|stack| {
     let entry = &stack.borrow()[index];
     (
       entry.lambda.clone(),
       entry.features.clone(),
+      entry.open_reason,
       entry.resolved.as_ref().map(|(_, annotation)| annotation.clone()),
     )
   });
@@ -19174,7 +19242,7 @@ fn resolve_deferred_let_lambda(
     scope_types.insert(Arc::from(sym), annotation);
     return Ok(());
   }
-  let (form, annotation) = compile_let_lambda(&lambda, features, context, file_ns, check_warnings, call_stack)?;
+  let (form, annotation) = compile_let_lambda(&lambda, features, open_reason, context, file_ns, check_warnings, call_stack)?;
   DEFERRED_LET_LAMBDAS.with(|stack| {
     if let Some(entry) = stack.borrow_mut().get_mut(index) {
       entry.resolved = Some((form, annotation.clone()));
@@ -19187,6 +19255,7 @@ fn resolve_deferred_let_lambda(
 fn compile_let_lambda(
   lambda: &explicit_open::LetLambda,
   features: Option<Arc<HashSet<EdnTag>>>,
+  open_reason: Option<calcit::FnOpenReason>,
   context: Option<ExpectedFunctionContext>,
   file_ns: &str,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
@@ -19195,6 +19264,9 @@ fn compile_let_lambda(
   let _context = offer_callback(context);
   let _features = FunctionFeaturesScope {
     previous: CURRENT_FN_FEATURES.with(|cell| cell.replace(features)),
+  };
+  let _open_reason = FunctionOpenReasonScope {
+    previous: CURRENT_FN_OPEN_REASON.with(|cell| cell.replace(open_reason)),
   };
   let mut types = lambda.scope_types.clone();
   let form = explicit_open::with_scope_locals(&lambda.scope_locals, || {
@@ -24956,21 +25028,34 @@ mod tests {
   }
 
   #[test]
-  fn deny_migration_warnings_promotes_runtime_type_predicates_to_blocking() {
-    let predicate = LocatedWarning::new_with_detail(
-      "[Warn] runtime type check `type-of` relies on dynamic inspection".to_owned(),
+  fn runtime_type_predicates_block_by_default_and_downgrade_with_open_reason() {
+    let predicate_error = LocatedWarning::new_with_detail(
+      "[Error] runtime type check `type-of` relies on dynamic inspection".to_owned(),
+      NodeLocation::new("app.main".into(), "inspect".into(), Arc::from(vec![3])),
+      Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR.to_owned()),
+      None,
+    );
+    let _guard = DenyMigrationWarningsGuard::new(false);
+    let (blocking, notes) = split_blocking_advisories(vec![predicate_error]);
+    assert_eq!(blocking.len(), 1, "E_RUNTIME_TYPE_PREDICATE must always block");
+    assert!(notes.is_empty());
+
+    let predicate_warning = LocatedWarning::new_with_detail(
+      "[Warn] runtime type check `type-of` relies on dynamic inspection on an `(:open ...)` boundary".to_owned(),
       NodeLocation::new("app.main".into(), "inspect".into(), Arc::from(vec![3])),
       Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING.to_owned()),
       None,
     );
-    let _guard = DenyMigrationWarningsGuard::new(false);
-    let (blocking, notes) = split_blocking_advisories(vec![predicate.clone()]);
-    assert!(blocking.is_empty(), "runtime type predicate should stay a note by default");
+    let (blocking, notes) = split_blocking_advisories(vec![predicate_warning.clone()]);
+    assert!(
+      blocking.is_empty(),
+      "downgraded W_RUNTIME_TYPE_PREDICATE on (:open :reflect|:decode) should stay a note by default"
+    );
     assert_eq!(notes.len(), 1);
 
     set_deny_migration_warnings(true);
-    let (blocking, notes) = split_blocking_advisories(vec![predicate]);
-    assert_eq!(blocking.len(), 1, "runtime type predicate should block when denied");
+    let (blocking, notes) = split_blocking_advisories(vec![predicate_warning]);
+    assert_eq!(blocking.len(), 1, "downgraded W_RUNTIME_TYPE_PREDICATE must block when denied");
     assert!(notes.is_empty());
   }
 

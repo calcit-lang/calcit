@@ -224,7 +224,7 @@
               let
                   valid-err $ Result0 :err |error-msg
                 assert= :err $ &enum:nth valid-err 0
-                assert= true $ enum? valid-err
+                assert= |error-msg $ &enum:nth valid-err 1
               ; Test invalid tag $ should fail - uncomment to see error
               ; let
                 (invalid (%:: Result0 :invalid))

@@ -19,7 +19,7 @@ try {
   await cp(resolve(repository, "calcit/js-ffi-consumer.cirru"), input);
   await cp(resolve(repository, "calcit/js-ffi-module"), join(fixture, "js-ffi-module"), { recursive: true });
   const moduleSnapshot = join(fixture, "js-ffi-module/calcit.cirru");
-  const binary = resolve(repository, "target/debug/calcit");
+  const binary = resolve(process.env.CALCIT_BIN ?? join(repository, "target/debug/calcit"));
   const run = (snapshot, ...args) => execFileSync(binary, [snapshot, ...args], { cwd: fixture, encoding: "utf8", stdio: "pipe" });
   run(moduleSnapshot, "docs", "agents", "--contract");
   // Exercise real default imports: eval-only imports do not reproduce this boundary.
@@ -33,9 +33,9 @@ try {
   mutateFunction([
     ["edit", "add-import", "app.main", "--input-format", "json-ast", "--code", JSON.stringify(["|node:assert", ":default", "host-assert"])],
     ["edit", "def", "app.main/accept", "--input-format", "cirru", "--code", "quote $ defn accept (callback) (assert= true $ fn? callback) &unit"],
-    ["edit", "schema", "app.main/accept", "--input-format", "cirru", "--code", "quote $ Fn AnyFn (-> Unit) (:open :host)"],
+    ["edit", "schema", "app.main/accept", "--input-format", "cirru", "--code", "quote $ Fn AnyFn (-> Unit) (:open :reflect)"],
     ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn main! () &unit"],
-    ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit) (:features :js-ffi)"],
+    ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit) (:features :js-ffi) (:open :reflect)"],
     ["config", "set", "init-fn", "app.main/main!"],
     ["config", "set", "reload-fn", "app.main/main!"],
   ]);
@@ -117,21 +117,21 @@ try {
     ["edit", "schema", "app.main/browser-available?", "--code", "quote $ Fn (-> Bool) (:features :js-ffi)"],
     ["edit", "ffi", "app.main/browser-available?", "--code", "{} (:target :browser) (:js $ {} $ :file |js-ffi-assets/browser-available.js)"],
   ]) {
-    execFileSync(resolve(repository, "target/debug/calcit"), [moduleSnapshot, ...args], { cwd: fixture, stdio: "pipe" });
+    execFileSync(binary, [moduleSnapshot, ...args], { cwd: fixture, stdio: "pipe" });
   }
-  const native = spawnSync(resolve(repository, "target/debug/calcit"), [input], {
+  const native = spawnSync(binary, [input], {
     cwd: fixture,
     encoding: "utf8",
   });
   assert.notEqual(native.status, 0, "native execution must reject JS-only definitions");
   assert.match(native.stderr, /unavailable in the native runtime/);
-  const wasm = spawnSync(resolve(repository, "target/debug/calcit"), ["wasm", input, "--check-only"], {
+  const wasm = spawnSync(binary, ["wasm", input, "--check-only"], {
     cwd: fixture,
     encoding: "utf8",
   });
   assert.notEqual(wasm.status, 0, "WASM checking must reject JS-only definitions");
   assert.match(wasm.stderr, /E_WASM_UNSUPPORTED_JS_FFI/);
-  execFileSync(resolve(repository, "target/debug/calcit"), [input, "--emit-path", output, "js"], {
+  execFileSync(binary, [input, "--emit-path", output, "js"], {
     cwd: fixture,
     stdio: "inherit",
   });
@@ -176,11 +176,11 @@ try {
   const browserInput = join(fixture, "browser-consumer.cirru");
   const browserOutput = join(fixture, "browser-generated");
   await cp(input, browserInput);
-  execFileSync(resolve(repository, "target/debug/calcit"), [browserInput, "config", "set", "target", "browser"], {
+  execFileSync(binary, [browserInput, "config", "set", "target", "browser"], {
     cwd: fixture,
     stdio: "pipe",
   });
-  execFileSync(resolve(repository, "target/debug/calcit"), [browserInput, "--init-fn", "test-nil.main/reload!", "--emit-path", browserOutput, "js"], {
+  execFileSync(binary, [browserInput, "--init-fn", "test-nil.main/reload!", "--emit-path", browserOutput, "js"], {
     cwd: fixture,
     stdio: "pipe",
   });
@@ -192,7 +192,7 @@ try {
   const browserModule = await readFile(join(browserOutput, "app.main.mjs"), "utf8");
   assert.match(browserModule, /JS FFI: app\.main\/browser-available\?/);
   assert.doesNotMatch(browserModule, /JS FFI: app\.main\/(?:plus-one|plus-two|base-name)/);
-  const crossTarget = spawnSync(resolve(repository, "target/debug/calcit"), [browserInput, "--init-fn", "test-nil.main/main!", "--check-only"], {
+  const crossTarget = spawnSync(binary, [browserInput, "--init-fn", "test-nil.main/main!", "--check-only"], {
     cwd: fixture,
     encoding: "utf8",
   });
@@ -202,9 +202,9 @@ try {
     ["edit", "def", "test-nil.main/reference-only", "--code", "quote $ defn reference-only () (println app.main/base-name)"],
     ["edit", "schema", "test-nil.main/reference-only", "--code", "quote $ Fn (-> Unit)"],
   ]) {
-    execFileSync(resolve(repository, "target/debug/calcit"), [browserInput, ...args], { cwd: fixture, stdio: "pipe" });
+    execFileSync(binary, [browserInput, ...args], { cwd: fixture, stdio: "pipe" });
   }
-  const crossTargetValue = spawnSync(resolve(repository, "target/debug/calcit"), [browserInput, "--init-fn", "test-nil.main/reference-only", "--check-only"], {
+  const crossTargetValue = spawnSync(binary, [browserInput, "--init-fn", "test-nil.main/reference-only", "--check-only"], {
     cwd: fixture,
     encoding: "utf8",
   });
@@ -248,7 +248,7 @@ try {
   // Keep the original attached assertions discoverable, without granting the
   // synthetic runner the owning definition's host permissions.
   for (const [target, count] of [["app.main/checked-counter-host", 6], ["app.main/counter-add", 2], ["app.main/rest-host-output", 8]]) {
-    const hostContext = JSON.parse(execFileSync(resolve(repository, "target/debug/calcit"),
+    const hostContext = JSON.parse(execFileSync(binary,
       [input, "query", "context", target, "--test-limit", "8", "--budget", "20000", "--format", "json"], { cwd: fixture, encoding: "utf8" }));
     assert.equal(hostContext.data.tests.truncated, false);
     assert.equal(hostContext.data.tests.items.length, count);
@@ -395,21 +395,21 @@ try {
 
   const checkedSchema = "quote $ Fn JsObject (-> app.main/CounterHost) (:features :js-ffi)";
   const checkedBody = "quote $ defn checked-counter-host (value) (js-cast value 'CounterHost)";
-  const mutateCast = (command, code) => execFileSync(resolve(repository, "target/debug/calcit"),
+  const mutateCast = (command, code) => execFileSync(binary,
     [moduleSnapshot, "edit", command, "app.main/checked-counter-host", ...(command === "def" ? ["--overwrite"] : []),
       "--input-format", "cirru", "--code", code], { cwd: fixture, stdio: "pipe" });
   const rejectCast = (pattern, entry = "app.main/host-fixture-roots!") => {
-    const checked = spawnSync(resolve(repository, "target/debug/calcit"),
+    const checked = spawnSync(binary,
       [input, "--init-fn", entry, "--emit-path", hostOutput, "js"], { cwd: fixture, encoding: "utf8" });
     assert.notEqual(checked.status, 0, "invalid cast contracts must fail before JS execution");
     assert.match(`${checked.stdout}\n${checked.stderr}`, pattern);
   };
   mutateCast("schema", "quote $ Fn JsObject (-> app.main/CounterHost)");
   rejectCast(/E_JS_FFI_FEATURE_REQUIRED/);
-  execFileSync(resolve(repository, "target/debug/calcit"), [input, "config", "set", "feature-policy.js-ffi", "allow"],
+  execFileSync(binary, [input, "config", "set", "feature-policy.js-ffi", "allow"],
     { cwd: fixture, stdio: "pipe" });
   rejectCast(/E_JS_FFI_FEATURE_REQUIRED/);
-  execFileSync(resolve(repository, "target/debug/calcit"), [input, "config", "set", "feature-policy.js-ffi", "error"],
+  execFileSync(binary, [input, "config", "set", "feature-policy.js-ffi", "error"],
     { cwd: fixture, stdio: "pipe" });
   mutateCast("schema", checkedSchema);
   for (const target of ["Number", "calcit.core/Len", "MissingHost"]) {
@@ -420,7 +420,7 @@ try {
   rejectCast(/expects a value and an external-object trait/);
   mutateCast("def", checkedBody);
   // Host handles have no value equality, even with an explicit host capability.
-  execFileSync(resolve(repository, "target/debug/calcit"), [moduleSnapshot, "edit", "def", "app.main/reject-host-equality!",
+  execFileSync(binary, [moduleSnapshot, "edit", "def", "app.main/reject-host-equality!",
     "--input-format", "cirru", "--code",
     "quote $ defn reject-host-equality! () $ let ((host $ checked-counter-host $ make-counter-host 3)) (assert= true $ = host host) &unit"],
     { cwd: fixture, stdio: "pipe" });
@@ -432,7 +432,7 @@ try {
   const originalExpression = await readFile(fileExpression, "utf8");
   const buildContractCase = (name) => {
     const caseOutput = join(fixture, `contract-${name}`);
-    execFileSync(resolve(repository, "target/debug/calcit"), [input, "--emit-path", caseOutput, "js"], {
+    execFileSync(binary, [input, "--emit-path", caseOutput, "js"], {
       cwd: fixture,
       stdio: "pipe",
     });
@@ -463,7 +463,7 @@ try {
   }
   await writeFile(fileExpression, originalExpression);
   const rebuilt = join(fixture, "rebuilt");
-  const rebuild = () => execFileSync(resolve(repository, "target/debug/calcit"), [input, "--emit-path", rebuilt, "js"], {
+  const rebuild = () => execFileSync(binary, [input, "--emit-path", rebuilt, "js"], {
     cwd: fixture,
     stdio: "inherit",
   });
@@ -491,7 +491,7 @@ try {
   const moduleSnapshotSource = await readFile(moduleSnapshot, "utf8");
   await writeFile(moduleSnapshot, moduleSnapshotSource.replace("|node:path", "|missing-ffi-package-1362"));
   const missingOutput = join(fixture, "missing-generated");
-  execFileSync(resolve(repository, "target/debug/calcit"), [input, "--emit-path", missingOutput, "js"], {
+  execFileSync(binary, [input, "--emit-path", missingOutput, "js"], {
     cwd: fixture,
     stdio: "inherit",
   });
@@ -516,7 +516,7 @@ try {
   await writeFile(fileExpression, "(value) => value + 2\n");
   const renamedExpression = join(fixture, "js-ffi-module/js-ffi-assets/add-two-renamed.js");
   await rename(fileExpression, renamedExpression);
-  execFileSync(resolve(repository, "target/debug/calcit"), [
+  execFileSync(binary, [
     moduleSnapshot,
     "edit", "ffi", "app.main/plus-two",
     "--code", "{} (:target :node) (:js $ {} $ :file |js-ffi-assets/add-two-renamed.js)",

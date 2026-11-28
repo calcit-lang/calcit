@@ -28,14 +28,13 @@ impl MigrationCategory {
     match self {
       Self::LegacyNil => snapshot::LEGACY_NIL_USAGE_ERROR,
       Self::LegacyDynamicStyle => snapshot::LEGACY_DYNAMIC_STYLE_ERROR,
-      Self::RuntimeTypePredicate => snapshot::RUNTIME_TYPE_PREDICATE_WARNING,
+      Self::RuntimeTypePredicate => snapshot::RUNTIME_TYPE_PREDICATE_ERROR,
     }
   }
 
   fn default_severity(self) -> &'static str {
     match self {
-      Self::LegacyNil | Self::LegacyDynamicStyle => "error",
-      Self::RuntimeTypePredicate => "warning",
+      Self::LegacyNil | Self::LegacyDynamicStyle | Self::RuntimeTypePredicate => "error",
     }
   }
 }

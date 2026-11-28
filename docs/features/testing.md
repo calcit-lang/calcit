@@ -359,7 +359,22 @@ cargo test
 CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 yarn check-all
 ```
 
-第二条命令使用与现有 CI 相同的通用语言 fixture 模式。CI 的入口是
+在多核开发机上，为了充分利用本地硬件并发并避免数百次 CLI 子进程反复运行未优化的 debug 构建，推荐使用 `--profile ci`（开启优化的同时保留 `debug-assertions` 与 `overflow-checks`）配合并发入口：
+
+```bash
+cargo test --profile ci
+# 若已安装 cargo-nextest，可改为：
+# cargo nextest run --profile ci
+
+yarn compile && cargo build --profile ci --bin calcit
+CALCIT_BIN="$(pwd)/target/ci/calcit" CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 \
+  node scripts/ci-check-all.mjs --shard 0/1
+CALCIT_BIN=target/ci/calcit bash scripts/check-docs-md.sh
+```
+
+`scripts/ci-check-all.mjs --shard 0/1` 与 CI 使用同一个入口：它会跳过各步骤里重复的 `cargo build --bin calcit` / `tsc`，复用预编译好的 `CALCIT_BIN`，并在 >4 核本地机器上自动将 `check-known-assertion.mjs`、可并行的顶层步骤及拆分后的 `check-core-tests` 调度到更多本地 CPU 并发执行（仅对共享 `./js-out/` 的 `try-js` 与 `try-wasm` 串行隔离；需要时可通过 `CALCIT_CHECK_JOBS=<n>` 手动指定并发 worker 数）。
+
+上面基线命令中的第二条使用与现有 CI 相同的通用语言 fixture 模式。CI 的入口是
 [`scripts/ci-check-all.mjs`](../../scripts/ci-check-all.mjs)，它将同一套
 `package.json` 中的 `check-all` 步骤分配到多个 runner。
 

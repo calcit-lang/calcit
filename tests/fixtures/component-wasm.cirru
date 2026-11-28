@@ -351,7 +351,7 @@
         'is-buffer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export is-buffer (value) (buffer? value)
           :examples $ []
-          :schema $ quote $ Fn Buffer (-> Bool)
+          :schema $ quote $ Fn Buffer (-> Bool) (:open :reflect)
           :tests $ [] $ %{} 'TestEntry (:name |keeps-buffer-tag)
             :code $ quote $ assert= true
               is-buffer $ &buffer 0 255 17
