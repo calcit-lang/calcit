@@ -24,6 +24,31 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.50.0 静态类型驱动的 Native / JS 严格执行、直调优化与紧凑名义布局（#1938, #1939, #2997, #2998）
+
+### 本版本的用户可见变化
+
+- **编译期已定型路径收紧与严格边界（#1938, #1939）**：算术与数值原语、静态成员与字段访问路径在预处理/分析期收紧类型检查与分发，提前暴露隐式动态类型泄漏。
+- **JS 后端类型特化直调与 `@calcit/procs` 严格化（#2997）**：当方法调用或核心原语的接收者类型已在编译期确定时，JS codegen 直接发出对应具体类型的运行时调用；`@calcit/procs` 移除跨类型隐式转换与宽松兜底，对非法输入直接报错。
+- **Native 解释器静态 trait 直调、名义方法表对称解析与紧凑布局（#2998）**：
+  - 预处理期为已知具体类型的 `(&trait-call ...)` 解析并直调唯一匹配的 trait 实现或默认方法，无需经过运行时动态查表。
+  - `TypeRef` 形式的枚举接收者与结构体接收者对称加载 `&core-enum-impls` 与用户 trait 实现，并补齐 Buffer、BufList、TextScalar、AnyBox、Def 等核心内建方法表的静态命中覆盖。
+  - `with-type-slot` 仅允许存在于预处理期泛型特化中；若未展开即进入运行时执行将直接抛出内部错误，不再静默返回 `nil`。
+  - 对 `struct` 值调用 `&map:merge` 时校验写入字段的静态类型标注，保持名义结构不变量。
+  - `CalcitStructValue` 字段值与 `CalcitEnumValue` payload 改用 `Arc<[Calcit]>` 紧凑切片布局，零字段值与无载荷枚举变体共享静态空切片。
+
+### 升级与验证步骤
+
+```bash
+calcit check --entry <your-entry>
+calcit analyze --entry <your-entry>
+calcit js --entry <your-entry>
+calcit test --entry <your-entry>
+```
+
+1. 若旧代码依赖 `struct` 上通过 `merge` / `&map:merge` 写入与字段类型不符的值，请按字段声明修正写入值类型，或显式构造新结构体。
+2. 若 JS 目标代码在 `@calcit/procs` 中触发类型错误（此前被隐式转换掩盖），请先运行 `calcit check` 修复静态类型告警后再验证 `calcit js`。
+
 ## 0.49.0 运行时类型谓词默认阻断与开放边界收紧（#2976, #2984, #2935, #2936, #2996）
 
 - **运行时类型与空值谓词默认升格为阻断错误 `E_RUNTIME_TYPE_PREDICATE`（#2996）**：

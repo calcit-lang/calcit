@@ -5277,10 +5277,8 @@ fn resolve_struct_value_inner(
     // compiling. Retain only the declaration's data shape and identity, as
     // enum constructor resolution does; do not execute the unfinished impl.
     let definition = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![])).resolve_to_struct()?;
-    Some(CalcitStructValue {
-      values: Arc::new(vec![Calcit::Nil; definition.fields.len()]),
-      struct_ref: Arc::new(definition),
-    })
+    let values = vec![Calcit::Nil; definition.fields.len()];
+    Some(CalcitStructValue::from_values(Arc::new(definition), values))
   }
   fn resolve_named_struct(ns: &str, def: &str, def_id: Option<u32>) -> (Option<CalcitStructValue>, bool) {
     if !definition_has_pending_impl_compilation(ns, def) {
@@ -5289,13 +5287,7 @@ fn resolve_struct_value_inner(
         Some(Calcit::EnumDef(enum_def)) => return (Some(enum_def.to_struct_prototype()), true),
         Some(Calcit::StructDef(struct_def)) => {
           let values = vec![Calcit::Nil; struct_def.fields.len()];
-          return (
-            Some(CalcitStructValue {
-              struct_ref: struct_def,
-              values: Arc::new(values),
-            }),
-            true,
-          );
+          return (Some(CalcitStructValue::from_values(struct_def, values)), true);
         }
         _ => {}
       }
@@ -5307,13 +5299,7 @@ fn resolve_struct_value_inner(
     Calcit::EnumDef(enum_def) => (Some(enum_def.to_struct_prototype()), true),
     Calcit::StructDef(struct_def) => {
       let values = vec![Calcit::Nil; struct_def.fields.len()];
-      (
-        Some(CalcitStructValue {
-          struct_ref: struct_def.to_owned(),
-          values: Arc::new(values),
-        }),
-        true,
-      )
+      (Some(CalcitStructValue::from_values(struct_def.to_owned(), values)), true)
     }
     Calcit::Symbol { sym, info, .. } if !scope_types.contains_key(sym) => resolve_named_struct(&info.at_ns, sym, None),
     Calcit::Import(CalcitImport { ns, def, def_id, .. }) => resolve_named_struct(ns, def, *def_id),
@@ -5333,16 +5319,15 @@ fn resolve_struct_value_inner(
         // Share the bound definition object: a definition created inside a
         // function has no source `definition_ref`, so this lexical binding
         // is the only identity a same-scope annotation can be proven against.
-        CalcitTypeAnnotation::StructDef(struct_def) => CalcitStructValue {
-          values: Arc::new(vec![Calcit::Nil; struct_def.fields.len()]),
-          struct_ref: struct_def.clone(),
-        },
+        CalcitTypeAnnotation::StructDef(struct_def) => {
+          CalcitStructValue::from_values(struct_def.clone(), vec![Calcit::Nil; struct_def.fields.len()])
+        }
         CalcitTypeAnnotation::EnumDef(enum_def) => enum_def.to_struct_prototype(),
         _ => match t.resolve_to_struct() {
-          Some(def) => CalcitStructValue {
-            values: Arc::new(vec![Calcit::Nil; def.fields.len()]),
-            struct_ref: Arc::new(def),
-          },
+          Some(def) => {
+            let values = vec![Calcit::Nil; def.fields.len()];
+            CalcitStructValue::from_values(Arc::new(def), values)
+          }
           None => return (None, false),
         },
       };
@@ -5405,7 +5390,7 @@ mod tests {
     let result_def = Arc::new(
       CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(result_schema),
-        values: Arc::new(vec![Calcit::from(vec![t.to_calcit()]), Calcit::from(vec![e.to_calcit()])]),
+        values: Arc::from([Calcit::from(vec![t.to_calcit()]), Calcit::from(vec![e.to_calcit()])]),
       })
       .expect("valid Result enum fixture"),
     );
@@ -5983,7 +5968,7 @@ mod tests {
     schema.generics = Arc::new(vec![Arc::from("T"), Arc::from("E")]);
     let definition = CalcitEnumDef::from_struct(CalcitStructValue {
       struct_ref: Arc::new(schema),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(vec![t.to_calcit()]),
         Calcit::from(vec![e.to_calcit()]),
         Calcit::from(Vec::<Calcit>::new()),
@@ -7066,7 +7051,7 @@ mod tests {
         EdnTag::from("Status"),
         vec![EdnTag::from("ok"), EdnTag::from("err")],
       )),
-      values: Arc::new(vec![Calcit::from(vec![]), Calcit::from(vec![])]),
+      values: Arc::from([Calcit::from(vec![]), Calcit::from(vec![])]),
     })
     .expect("valid enum");
     let option_number = core_type_ref("Option", vec![Arc::new(CalcitTypeAnnotation::Number)]);
@@ -7194,7 +7179,7 @@ mod tests {
     };
     let enum_def = CalcitEnumDef::from_struct(CalcitStructValue {
       struct_ref: Arc::new(struct_def),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(CalcitList::default()),
         Calcit::from(vec![CalcitTypeAnnotation::TypeVar(generic).to_calcit()]),
       ]),
@@ -7351,7 +7336,7 @@ mod tests {
     };
     let enum_def = CalcitEnumDef::from_struct(CalcitStructValue {
       struct_ref: Arc::new(enum_struct),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::from(CalcitList::default()),
         Calcit::from(vec![
           CalcitTypeAnnotation::TypeRef(Arc::from("Box"), Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(generic))])).to_calcit(),
@@ -7450,7 +7435,7 @@ mod tests {
         cirru_edn::EdnTag::from("Outcome"),
         vec![cirru_edn::EdnTag::from("ok")],
       )),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+      values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
     };
     let enum_def = Arc::new(CalcitEnumDef::from_struct(enum_struct).expect("valid enum fixture"));
     let enum_call = proc_call(
@@ -7478,7 +7463,7 @@ mod tests {
     attached_struct.impls = vec![method_impl];
     let constructed = Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(attached_struct),
-      values: Arc::new(vec![Calcit::Number(0.0)]),
+      values: Arc::from([Calcit::Number(0.0)]),
     });
     let compiled_defn = Calcit::from(vec![
       Calcit::Syntax(CalcitSyntax::Defn, Arc::from("tests.date")),
@@ -7528,7 +7513,7 @@ mod tests {
     })];
     let incompatible = Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(incompatible_struct),
-      values: Arc::new(vec![Calcit::Number(0.0)]),
+      values: Arc::from([Calcit::Number(0.0)]),
     });
     let ambiguous_match = Calcit::from(vec![
       Calcit::Syntax(CalcitSyntax::Match, Arc::from("tests.date")),
@@ -7576,7 +7561,7 @@ mod tests {
     let widget_def = Arc::new(CalcitStructDef::from_fields(EdnTag::from("Widget"), vec![EdnTag::from("n")]));
     let widget = Calcit::Struct(CalcitStructValue {
       struct_ref: widget_def.clone(),
-      values: Arc::new(vec![Calcit::Number(1.0)]),
+      values: Arc::from([Calcit::Number(1.0)]),
     });
     let struct_chain = build_chain(30, widget.clone());
     let (struct_ty, struct_complete) = resolve_type_and_impl_completeness(&struct_chain, &ScopeTypes::new());
@@ -7758,7 +7743,7 @@ mod tests {
     let scoped_enum = Arc::new(
       CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(choice_schema),
-        values: Arc::new(vec![Calcit::from(vec![CalcitTypeAnnotation::Number.to_calcit()])]),
+        values: Arc::from([Calcit::from(vec![CalcitTypeAnnotation::Number.to_calcit()])]),
       })
       .expect("valid EnumDef fixture"),
     );

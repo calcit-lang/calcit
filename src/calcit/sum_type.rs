@@ -142,10 +142,7 @@ impl CalcitEnumDef {
       where_bounds: Arc::new(self.where_bounds.to_vec()),
       impls: self.impls.clone(),
     };
-    CalcitStructValue {
-      struct_ref: Arc::new(struct_def),
-      values: Arc::new(values),
-    }
+    CalcitStructValue::from_values(Arc::new(struct_def), values)
   }
 
   pub fn impls(&self) -> &[Arc<CalcitImpl>] {
@@ -256,13 +253,13 @@ mod tests {
   }
 
   fn sample_enum_struct() -> CalcitStructValue {
-    CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("Result"),
         vec![EdnTag::new("err"), EdnTag::new("ok")],
       )),
-      values: Arc::new(vec![list_from(vec![Calcit::tag("string")]), empty_list()]),
-    }
+      vec![list_from(vec![Calcit::tag("string")]), empty_list()],
+    )
   }
 
   #[test]
@@ -282,8 +279,8 @@ mod tests {
 
   #[test]
   fn parses_generic_enum_prototype() {
-    let struct_value = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef {
+    let struct_value = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef {
         field_defaults: Default::default(),
         definition_ref: None,
         name: EdnTag::new("Result"),
@@ -293,8 +290,8 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![],
       }),
-      values: Arc::new(vec![list_from(vec![symbol("E")]), list_from(vec![symbol("T")])]),
-    };
+      vec![list_from(vec![symbol("E")]), list_from(vec![symbol("T")])],
+    );
 
     let enum_proto = CalcitEnumDef::from_struct(struct_value).expect("valid generic enum");
     assert_eq!(enum_proto.generics(), &[Arc::from("T"), Arc::from("E")]);
@@ -316,10 +313,10 @@ mod tests {
       extra: vec![Calcit::tag("number"), Calcit::tag("string")].into(),
       sum_type: None,
     });
-    let struct_value = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("Wrapped"), vec![EdnTag::new("pair")])),
-      values: Arc::new(vec![list_from(vec![applied_pair])]),
-    };
+    let struct_value = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(EdnTag::new("Wrapped"), vec![EdnTag::new("pair")])),
+      vec![list_from(vec![applied_pair])],
+    );
 
     let err = CalcitEnumDef::from_struct(struct_value).expect_err("non-generic struct should reject type args in enum payloads");
     assert!(

@@ -2089,11 +2089,7 @@ pub fn assoc(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
         } else if idx - 1 < extra.len() {
           let mut new_extra = extra.as_ref().to_owned();
           xs[2].clone_into(&mut new_extra[idx - 1]);
-          Ok(Calcit::Enum(CalcitEnumValue {
-            tag: tag.to_owned(),
-            extra: Arc::new(new_extra),
-            sum_type: sum_type.to_owned(),
-          }))
+          Ok(Calcit::Enum(CalcitEnumValue::new(tag.to_owned(), new_extra, sum_type.to_owned())))
         } else {
           CalcitErr::err_str(
             CalcitErrKind::Arity,
@@ -2939,10 +2935,12 @@ pub fn deftype_slot(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
 }
 
 /// `with-type-slot` runtime stub: type binding is handled entirely at preprocess time.
-/// At runtime the body has already been evaluated by the interpreter; this proc is a no-op.
-pub fn with_type_slot_runtime(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  // Return the last body value, or nil if the call somehow reaches here with no args.
-  Ok(xs.last().cloned().unwrap_or(Calcit::Nil))
+/// Reaching it at runtime indicates a compiler preprocessing bug.
+pub fn with_type_slot_runtime(_xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  CalcitErr::err_str(
+    CalcitErrKind::Unexpected,
+    "internal compiler error: with-type-slot escaped preprocessing",
+  )
 }
 
 #[cfg(test)]
@@ -3117,7 +3115,7 @@ mod tests {
         }]),
         impls: vec![],
       }),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![symbol("T")]))),
       ]),
@@ -3135,7 +3133,7 @@ mod tests {
     }));
     Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(struct_def),
-      values: Arc::new(vec![]),
+      values: crate::calcit::empty_struct_values(),
     })
   }
 
@@ -3197,7 +3195,7 @@ mod tests {
     ];
     let receiver = Calcit::Struct(CalcitStructValue {
       struct_ref: Arc::new(receiver_def),
-      values: Arc::new(vec![]),
+      values: crate::calcit::empty_struct_values(),
     });
 
     let left_result = trait_call(
@@ -3270,18 +3268,18 @@ mod tests {
         prototype.field_types = Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone()]);
         let definition = CalcitEnumDef::from_struct(CalcitStructValue {
           struct_ref: Arc::new(prototype),
-          values: Arc::new(vec![list(vec![])]),
+          values: Arc::from([list(vec![])]),
         })
         .expect("host enum definition");
-        Calcit::Enum(CalcitEnumValue {
-          tag: Arc::new(Calcit::tag("card")),
-          extra: vec![].into(),
-          sum_type: Some(Arc::new(definition)),
-        })
+        Calcit::Enum(CalcitEnumValue::new(
+          Arc::new(Calcit::tag("card")),
+          vec![],
+          Some(Arc::new(definition)),
+        ))
       } else {
         Calcit::Struct(CalcitStructValue {
           struct_ref: Arc::new(definition),
-          values: Arc::new(vec![]),
+          values: crate::calcit::empty_struct_values(),
         })
       }
     };
@@ -3472,7 +3470,7 @@ mod tests {
     proto.field_types = Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone()]);
     let enum_def = CalcitEnumDef::from_struct(CalcitStructValue {
       struct_ref: Arc::new(proto),
-      values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+      values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
     })
     .expect("enum def");
 
@@ -3537,7 +3535,7 @@ mod tests {
       def.impls = impls;
       Calcit::Struct(CalcitStructValue {
         struct_ref: Arc::new(def),
-        values: Arc::new(vec![]),
+        values: crate::calcit::empty_struct_values(),
       })
     };
     let make_enum = |impls: Vec<Arc<CalcitImpl>>| {
@@ -3546,7 +3544,7 @@ mod tests {
       proto.impls = impls;
       let def = CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(proto),
-        values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+        values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
       })
       .expect("enum def");
       Calcit::Enum(CalcitEnumValue {
@@ -3674,7 +3672,7 @@ mod tests {
     let struct_def_val = Calcit::StructDef(struct_def.clone());
     let struct_val = Calcit::Struct(CalcitStructValue {
       struct_ref: struct_def,
-      values: Arc::new(vec![]),
+      values: crate::calcit::empty_struct_values(),
     });
 
     let mut enum_proto = CalcitStructDef::from_fields(EdnTag::new("ChoiceDef"), vec![EdnTag::new("a")]);
@@ -3683,7 +3681,7 @@ mod tests {
     let enum_def = Arc::new(
       CalcitEnumDef::from_struct(CalcitStructValue {
         struct_ref: Arc::new(enum_proto),
-        values: Arc::new(vec![Calcit::List(Arc::new(CalcitList::default()))]),
+        values: Arc::from([Calcit::List(Arc::new(CalcitList::default()))]),
       })
       .expect("enum def"),
     );
@@ -3719,5 +3717,12 @@ mod tests {
       );
       assert_eq!(assert_traits(&[inst_val.clone(), trait_val.clone()], &stack).unwrap(), *inst_val);
     }
+  }
+
+  #[test]
+  fn with_type_slot_runtime_rejects_unescaped_calls() {
+    let err = with_type_slot_runtime(&[Calcit::Number(1.0)]).expect_err("with-type-slot should not execute at runtime");
+    assert_eq!(err.kind, CalcitErrKind::Unexpected);
+    assert!(err.msg.contains("with-type-slot escaped preprocessing"), "{}", err.msg);
   }
 }

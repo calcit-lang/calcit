@@ -2501,10 +2501,7 @@ fn assert_type_expands_qualified_function_alias_at_runtime() {
     );
     let mut other = calcit::calcit::CalcitStructDef::from_fields(cirru_edn::EdnTag::new("Identity"), vec![]);
     other.definition_ref = Some(Arc::from("app.other/Identity"));
-    let same_name = Calcit::Struct(calcit::calcit::CalcitStructValue {
-      struct_ref: Arc::new(other),
-      values: Arc::new(vec![]),
-    });
+    let same_name = Calcit::Struct(calcit::calcit::CalcitStructValue::from_values(Arc::new(other), vec![]));
     assert!(
       !calcit::calcit::value_matches_type_annotation(&same_name, &alias),
       "an unrelated same-named struct must not pass the function alias"

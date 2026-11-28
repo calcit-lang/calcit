@@ -556,10 +556,7 @@ pub fn new_enum(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   struct_ref.where_bounds = Arc::new(where_bounds);
   struct_ref.impls = vec![Arc::new(enum_prototype_marker())];
 
-  let struct_value = CalcitStructValue {
-    struct_ref: Arc::new(struct_ref),
-    values: Arc::new(values),
-  };
+  let struct_value = CalcitStructValue::from_values(Arc::new(struct_ref), values);
 
   match CalcitEnumDef::from_struct(struct_value) {
     Ok(enum_def) => Ok(Calcit::EnumDef(Arc::new(enum_def))),
@@ -732,12 +729,9 @@ pub fn struct_assoc_at(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
           );
         }
         check_struct_field_write(struct_ref, idx, &xs[3], "&struct:assoc-at")?;
-        let mut new_values = (**values).to_owned();
+        let mut new_values = values.to_vec();
         xs[3].clone_into(&mut new_values[idx]);
-        Ok(Calcit::Struct(CalcitStructValue {
-          struct_ref: struct_ref.to_owned(),
-          values: Arc::new(new_values),
-        }))
+        Ok(Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), new_values)))
       } else {
         CalcitErr::err_str(
           CalcitErrKind::Arity,
@@ -775,7 +769,7 @@ pub fn struct_with_at(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
   match &xs[0] {
     Calcit::Struct(CalcitStructValue { struct_ref, values }) => {
-      let mut new_values = (**values).to_owned();
+      let mut new_values = values.to_vec();
       let triple_count = (xs.len() - 1) / 3;
       for i in 0..triple_count {
         let base = 1 + i * 3;
@@ -824,10 +818,7 @@ pub fn struct_with_at(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
           }
         }
       }
-      Ok(Calcit::Struct(CalcitStructValue {
-        struct_ref: struct_ref.to_owned(),
-        values: Arc::new(new_values),
-      }))
+      Ok(Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), new_values)))
     }
     a => CalcitErr::err_str(
       CalcitErrKind::Type,
@@ -851,13 +842,7 @@ pub fn call_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&%{{}} expected a StructDef, but received:", xs);
   }
   match &xs[0] {
-    Calcit::StructDef(struct_def) => {
-      let struct_value = CalcitStructValue {
-        struct_ref: struct_def.to_owned(),
-        values: Arc::new(vec![Calcit::Nil; struct_def.fields.len()]),
-      };
-      call_struct_with_prototype(&struct_value, xs)
-    }
+    Calcit::StructDef(struct_def) => construct_struct_values(struct_def, &xs[1..]),
     Calcit::Struct(_) => CalcitErr::err_str(
       CalcitErrKind::Type,
       "&%{} requires a struct (from defstruct) as prototype, not a struct instance; use defstruct to define the type",
@@ -873,13 +858,11 @@ pub fn call_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
-fn call_struct_with_prototype(struct_value: &CalcitStructValue, xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  let args_size = xs.len();
-  let CalcitStructValue { struct_ref, values: v0 } = struct_value;
-  if (args_size - 1).rem(2) != 0 {
-    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&%{{}} expected pairs, but received:", xs);
+fn construct_struct_values(struct_ref: &Arc<CalcitStructDef>, pairs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if !pairs.len().is_multiple_of(2) {
+    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&%{{}} expected pairs, but received:", pairs);
   }
-  let size = (args_size - 1) / 2;
+  let size = pairs.len() / 2;
   if size != struct_ref.fields.len() {
     return CalcitErr::err_str(
       CalcitErrKind::Arity,
@@ -890,25 +873,25 @@ fn call_struct_with_prototype(struct_value: &CalcitStructValue, xs: &[Calcit]) -
       ),
     );
   }
-  let mut values: Vec<Calcit> = (**v0).to_owned();
+  let mut values: Vec<Option<Calcit>> = vec![None; struct_ref.fields.len()];
   let mut seen_positions: Vec<bool> = vec![false; struct_ref.fields.len()];
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
 
   for idx in 0..size {
-    let k_idx = idx * 2 + 1;
+    let k_idx = idx * 2;
     let v_idx = k_idx + 1;
-    match &xs[k_idx] {
-      Calcit::Tag(s) => match struct_value.index_of(s.ref_str()) {
+    match &pairs[k_idx] {
+      Calcit::Tag(s) => match struct_ref.index_of(s.ref_str()) {
         Some(pos) => {
           if seen_positions[pos] {
             return CalcitErr::err_str(CalcitErrKind::Type, format!("&%{{{{}}}} duplicate field: :{}", s.ref_str()));
           }
           seen_positions[pos] = true;
-          check_struct_field_write(struct_ref, pos, &xs[v_idx], "&%{}")?;
+          check_struct_field_write(struct_ref, pos, &pairs[v_idx], "&%{}")?;
           if let Some(expected_type) = struct_ref.field_types.get(pos) {
-            collect_runtime_type_bindings(&xs[v_idx], expected_type.as_ref(), &mut bindings);
+            collect_runtime_type_bindings(&pairs[v_idx], expected_type.as_ref(), &mut bindings);
           }
-          xs[v_idx].clone_into(&mut values[pos]);
+          values[pos] = Some(pairs[v_idx].clone());
         }
         None => {
           return CalcitErr::err_str(
@@ -917,17 +900,17 @@ fn call_struct_with_prototype(struct_value: &CalcitStructValue, xs: &[Calcit]) -
           );
         }
       },
-      Calcit::Symbol { sym: s, .. } | Calcit::Str(s) => match struct_value.index_of(s) {
+      Calcit::Symbol { sym: s, .. } | Calcit::Str(s) => match struct_ref.index_of(s) {
         Some(pos) => {
           if seen_positions[pos] {
             return CalcitErr::err_str(CalcitErrKind::Type, format!("&%{{{{}}}} duplicate field: :{s}"));
           }
           seen_positions[pos] = true;
-          check_struct_field_write(struct_ref, pos, &xs[v_idx], "&%{}")?;
+          check_struct_field_write(struct_ref, pos, &pairs[v_idx], "&%{}")?;
           if let Some(expected_type) = struct_ref.field_types.get(pos) {
-            collect_runtime_type_bindings(&xs[v_idx], expected_type.as_ref(), &mut bindings);
+            collect_runtime_type_bindings(&pairs[v_idx], expected_type.as_ref(), &mut bindings);
           }
-          xs[v_idx].clone_into(&mut values[pos]);
+          values[pos] = Some(pairs[v_idx].clone());
         }
         None => {
           return CalcitErr::err_str(
@@ -954,10 +937,14 @@ fn call_struct_with_prototype(struct_value: &CalcitStructValue, xs: &[Calcit]) -
     );
   }
 
-  Ok(Calcit::Struct(CalcitStructValue {
-    struct_ref: struct_ref.to_owned(),
-    values: Arc::new(values),
-  }))
+  let concrete_values = values
+    .into_iter()
+    .map(|slot| slot.expect("every struct field position was populated"))
+    .collect::<Vec<_>>();
+  Ok(Calcit::Struct(CalcitStructValue::from_values(
+    struct_ref.to_owned(),
+    concrete_values,
+  )))
 }
 
 /// Takes a struct value and flattened key-value pairs, updates the struct, and raises an error when a key does not exist.
@@ -974,7 +961,7 @@ pub fn struct_with(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     Calcit::Struct(struct_value @ CalcitStructValue { struct_ref, values: v0 }) => {
       if (args_size - 1).rem(2) == 0 {
         let size = (args_size - 1) / 2;
-        let mut values: Vec<Calcit> = (**v0).to_owned();
+        let mut values: Vec<Calcit> = v0.to_vec();
 
         for idx in 0..size {
           let k_idx = idx * 2 + 1;
@@ -1015,10 +1002,7 @@ pub fn struct_with(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
           }
         }
 
-        Ok(Calcit::Struct(CalcitStructValue {
-          struct_ref: struct_ref.to_owned(),
-          values: Arc::new(values),
-        }))
+        Ok(Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), values)))
       } else {
         CalcitErr::err_nodes(CalcitErrKind::Arity, "&struct:with expected pairs, but received:", xs)
       }
@@ -1068,8 +1052,8 @@ pub fn struct_from_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&struct:from-map expected 2 arguments, but received:", xs);
   }
   // first argument must be a Struct prototype
-  let (struct_ref, base_values): (Arc<CalcitStructDef>, Vec<Calcit>) = match &xs[0] {
-    Calcit::StructDef(s) => (s.to_owned(), vec![Calcit::Nil; s.fields.len()]),
+  let struct_ref: Arc<CalcitStructDef> = match &xs[0] {
+    Calcit::StructDef(s) => s.to_owned(),
     a => {
       let msg = format!(
         "&struct:from-map requires a struct as prototype, but received: {}",
@@ -1083,8 +1067,7 @@ pub fn struct_from_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     Calcit::Map(ys) => {
       // Reuse complete construction, including duplicate normalized keys,
       // deep field validation and existing generic where-bound checks.
-      let mut args = Vec::with_capacity(ys.size() * 2 + 1);
-      args.push(xs[0].clone());
+      let mut args = Vec::with_capacity(ys.size() * 2);
       for (k, v) in ys {
         match k {
           Calcit::Str(_) | Calcit::Tag(_) => {
@@ -1101,13 +1084,7 @@ pub fn struct_from_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
           }
         }
       }
-      call_struct_with_prototype(
-        &CalcitStructValue {
-          struct_ref,
-          values: Arc::new(base_values),
-        },
-        &args,
-      )
+      construct_struct_values(&struct_ref, &args)
     }
     b => {
       let msg = format!(
@@ -1372,7 +1349,7 @@ fn scalar_field_write_evidence(value: &Calcit, expected: &CalcitTypeAnnotation) 
   }
 }
 
-fn validate_struct_field_write(
+pub(crate) fn validate_struct_field_write(
   struct_ref: &CalcitStructDef,
   pos: usize,
   value: &Calcit,
@@ -1441,12 +1418,9 @@ pub fn assoc(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
       Calcit::Str(s) | Calcit::Symbol { sym: s, .. } => match struct_value.index_of(s) {
         Some(pos) => {
           check_dynamic_struct_field_write(struct_ref, pos, b, "&struct:assoc")?;
-          let mut new_values = (**values).to_owned();
+          let mut new_values = values.to_vec();
           b.clone_into(&mut new_values[pos]);
-          Ok(Calcit::Struct(CalcitStructValue {
-            struct_ref: struct_ref.to_owned(),
-            values: Arc::new(new_values),
-          }))
+          Ok(Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), new_values)))
         }
         None => CalcitErr::err_str(
           CalcitErrKind::Type,
@@ -1456,12 +1430,9 @@ pub fn assoc(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
       Calcit::Tag(s) => match struct_value.index_of(s.ref_str()) {
         Some(pos) => {
           check_dynamic_struct_field_write(struct_ref, pos, b, "&struct:assoc")?;
-          let mut new_values = (**values).to_owned();
+          let mut new_values = values.to_vec();
           b.clone_into(&mut new_values[pos]);
-          Ok(Calcit::Struct(CalcitStructValue {
-            struct_ref: struct_ref.to_owned(),
-            values: Arc::new(new_values),
-          }))
+          Ok(Calcit::Struct(CalcitStructValue::from_values(struct_ref.to_owned(), new_values)))
         }
         None => CalcitErr::err_str(
           CalcitErrKind::Type,
@@ -1611,13 +1582,13 @@ mod tests {
   }
 
   fn indexed_struct_fixture() -> Calcit {
-    Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("Point"),
         vec![EdnTag::new("x"), EdnTag::new("y")],
       )),
-      values: Arc::new(vec![Calcit::Number(1.0), Calcit::Number(2.0)]),
-    })
+      vec![Calcit::Number(1.0), Calcit::Number(2.0)],
+    ))
   }
 
   #[test]
@@ -1627,10 +1598,10 @@ mod tests {
     let mut definition =
       CalcitStructDef::from_fields(EdnTag::new("Point"), vec![EdnTag::new("x")]).with_definition_ref("tests.struct-origin", "Point");
     definition.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
-    let value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(definition.clone()),
-      values: Arc::new(vec![Calcit::Number(1.0)]),
-    });
+    let value = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(definition.clone()),
+      vec![Calcit::Number(1.0)],
+    ));
     assert_eq!(
       matches(&[value.clone(), Calcit::StructDef(Arc::new(definition.clone()))]).unwrap(),
       Calcit::Bool(true)
@@ -1658,10 +1629,10 @@ mod tests {
     );
     let mut ownerless = definition.clone();
     ownerless.definition_ref = None;
-    let unbound_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(ownerless.clone()),
-      values: Arc::new(vec![Calcit::Number(1.0)]),
-    });
+    let unbound_value = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(ownerless.clone()),
+      vec![Calcit::Number(1.0)],
+    ));
     assert_eq!(
       matches(&[unbound_value, Calcit::StructDef(Arc::new(definition))]).unwrap(),
       Calcit::Bool(false)
@@ -1873,10 +1844,7 @@ mod tests {
       fields: Arc::new(vec![]),
       values: Arc::new(vec![]),
     }));
-    Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(struct_def),
-      values: Arc::new(vec![]),
-    })
+    Calcit::Struct(CalcitStructValue::from_values(Arc::new(struct_def), vec![]))
   }
 
   #[test]

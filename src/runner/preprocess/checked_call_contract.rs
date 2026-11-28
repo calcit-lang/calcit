@@ -982,8 +982,8 @@ mod tests {
 
   fn result_enum(namespace: &str) -> Arc<CalcitEnumDef> {
     Arc::new(
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(CalcitStructDef {
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef {
           field_defaults: Default::default(),
           definition_ref: None,
           name: EdnTag::new("Result"),
@@ -993,11 +993,11 @@ mod tests {
           where_bounds: Arc::new(vec![]),
           impls: vec![],
         }),
-        values: Arc::new(vec![
+        vec![
           Calcit::List(Arc::new(CalcitList::Vector(vec![symbol("E")]))),
           Calcit::List(Arc::new(CalcitList::Vector(vec![symbol("T")]))),
-        ]),
-      })
+        ],
+      ))
       .expect("valid Result enum")
       .with_definition_ref(namespace, "Result"),
     )

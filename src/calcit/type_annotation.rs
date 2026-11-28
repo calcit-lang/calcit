@@ -8404,10 +8404,7 @@ fn parse_defenum_code(items: &CalcitList) -> Option<CalcitEnumDef> {
   struct_ref.definition_ref = definition_ref;
   struct_ref.generics = Arc::new(generics);
   struct_ref.where_bounds = Arc::new(where_bounds);
-  let struct_value = CalcitStructValue {
-    struct_ref: Arc::new(struct_ref),
-    values: Arc::new(values),
-  };
+  let struct_value = CalcitStructValue::from_values(Arc::new(struct_ref), values);
   CalcitEnumDef::from_struct(struct_value).ok()
 }
 
@@ -9118,10 +9115,7 @@ mod tests {
         values: Arc::new(vec![]),
       })],
     };
-    let widget_value = Calcit::Struct(CalcitStructValue {
-      struct_ref: Arc::new(widget),
-      values: Arc::new(vec![]),
-    });
+    let widget_value = Calcit::Struct(CalcitStructValue::from_values(Arc::new(widget), vec![]));
     assert!(value_matches_type_annotation(&widget_value, alias_ref("Displayable").as_ref()));
     assert!(!value_matches_type_annotation(&Calcit::Number(1.0), alias_ref("A").as_ref()));
   }
@@ -9910,8 +9904,8 @@ mod tests {
 
   fn generic_result_enum() -> Arc<CalcitEnumDef> {
     Arc::new(
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(CalcitStructDef {
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef {
           field_defaults: Default::default(),
           definition_ref: None,
           name: EdnTag::new("Result"),
@@ -9921,11 +9915,11 @@ mod tests {
           where_bounds: Arc::new(vec![]),
           impls: vec![],
         }),
-        values: Arc::new(vec![
+        vec![
           Calcit::List(Arc::new(CalcitList::Vector(vec![symbol("E")]))),
           Calcit::List(Arc::new(CalcitList::Vector(vec![symbol("T")]))),
-        ]),
-      })
+        ],
+      ))
       .expect("valid generic enum"),
     )
   }
@@ -9962,8 +9956,8 @@ mod tests {
     assert!(core_qualified.is_option_type());
     assert!(!user_qualified.is_option_type());
 
-    let user_option = CalcitEnumDef::from_struct(CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef {
+    let user_option = CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef {
         field_defaults: Default::default(),
         definition_ref: None,
         name: EdnTag::new("Option"),
@@ -9973,8 +9967,8 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![],
       }),
-      values: Arc::new(vec![Calcit::from(vec![symbol("T")]), Calcit::Nil]),
-    })
+      vec![Calcit::from(vec![symbol("T")]), Calcit::Nil],
+    ))
     .expect("valid user Option enum");
     let resolved_user_option = CalcitTypeAnnotation::Enum(Arc::new(user_option), Arc::new(vec![number]));
     assert!(!resolved_user_option.is_option_type());
@@ -10016,10 +10010,7 @@ mod tests {
     assert_eq!(result_def.to_brief_string(), "enum-def Result");
 
     let person_definition = Calcit::StructDef(person.clone());
-    let person_instance = Calcit::Struct(CalcitStructValue {
-      struct_ref: person,
-      values: Arc::new(vec![Calcit::Str(Arc::from("Ada"))]),
-    });
+    let person_instance = Calcit::Struct(CalcitStructValue::from_values(person, vec![Calcit::Str(Arc::from("Ada"))]));
     assert!(value_matches_type_annotation(&person_definition, &person_def));
     assert!(!value_matches_type_annotation(&person_definition, &person_value));
     assert!(value_matches_type_annotation(&person_instance, &person_value));
@@ -10469,9 +10460,9 @@ mod tests {
     ))));
     let make_enum = |name: &str, variant: &str| {
       let struct_ref = Arc::new(CalcitStructDef::from_fields(EdnTag::new(name), vec![EdnTag::new(variant)]));
-      let values = Arc::new(vec![Calcit::from(CalcitList::default())]);
+      let values = vec![Calcit::from(CalcitList::default())];
       Arc::new(CalcitTypeAnnotation::EnumDef(Arc::new(
-        CalcitEnumDef::from_struct(CalcitStructValue { struct_ref, values }).expect("enum def"),
+        CalcitEnumDef::from_struct(CalcitStructValue::from_values(struct_ref, values)).expect("enum def"),
       )))
     };
     let left_enum = make_enum("LeftEnum", "a");

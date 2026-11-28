@@ -167,7 +167,7 @@ impl MapDecoder<'_> {
             .as_ref()
             .is_some_and(|actual| Arc::ptr_eq(actual, nominal) || actual.name() == nominal.name())
         {
-          return match (enum_value.tag.as_ref(), enum_value.extra.as_slice()) {
+          return match (enum_value.tag.as_ref(), enum_value.extra.as_ref()) {
             (Calcit::Tag(tag), []) if tag.ref_str() == "none" => Ok(input.to_owned()),
             (Calcit::Tag(tag), [item]) if tag.ref_str() == "some" => {
               let decoded = self.decode_node(*inner, item, path, depth + 1)?;
@@ -287,13 +287,10 @@ impl MapDecoder<'_> {
             }
             values.push(self.decode_node(*child, &actual.values[idx], &format!("{path}.{}", field.ref_str()), depth + 1)?);
           }
-          if values.as_slice() == actual.values.as_slice() {
+          if values.as_slice() == actual.values.as_ref() {
             return Ok(input.to_owned());
           }
-          return Ok(Calcit::Struct(CalcitStructValue {
-            struct_ref: nominal.clone(),
-            values: Arc::new(values),
-          }));
+          return Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)));
         }
         let Calcit::Map(items) = input else {
           return Err(map_kind_mismatch(path, &format!("map for struct :{}", nominal.name), input));
@@ -338,10 +335,7 @@ impl MapDecoder<'_> {
             }
           }
         }
-        Ok(Calcit::Struct(CalcitStructValue {
-          struct_ref: nominal.clone(),
-          values: Arc::new(values),
-        }))
+        Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
       }
       DataShapeNode::Enum { nominal, variants, .. } => {
         let Calcit::Enum(enum_value) = input else {
@@ -378,7 +372,7 @@ impl MapDecoder<'_> {
           values.push(self.decode_node(*payload_node, item, &format!("{path}.payload[{idx}]"), depth + 1)?);
         }
         // Keep the validated value itself when decoding changed nothing, so `identical?` holds.
-        if values.as_slice() == enum_value.extra.as_slice() {
+        if values.as_slice() == enum_value.extra.as_ref() {
           return Ok(input.to_owned());
         }
         Ok(Calcit::Enum(CalcitEnumValue {
@@ -609,10 +603,7 @@ impl Decoder<'_> {
               .expect("struct field sets were checked");
             values.push(self.decode_node(*field_node, raw_value, &format!("{path}.{}", field.ref_str()), depth + 1)?);
           }
-          Ok(Calcit::Struct(CalcitStructValue {
-            struct_ref: nominal.clone(),
-            values: Arc::new(values),
-          }))
+          Ok(Calcit::Struct(CalcitStructValue::from_values(nominal.clone(), values)))
         }
         _ => Err(kind_mismatch(path, &format!("struct :{}", nominal.name), input)),
       },
@@ -803,7 +794,7 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![],
       }),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
       ]),
@@ -840,10 +831,10 @@ mod tests {
       ],
     )
     .expect("person shape");
-    let input = Calcit::Struct(CalcitStructValue {
-      struct_ref: person.clone(),
-      values: Arc::new(vec![Calcit::Number(30.0), Calcit::Str(Arc::from("Ada"))]),
-    });
+    let input = Calcit::Struct(CalcitStructValue::from_values(
+      person.clone(),
+      vec![Calcit::Number(30.0), Calcit::Str(Arc::from("Ada"))],
+    ));
 
     let decoded = decode_map(&shape, &input).expect("matching nominal struct should decode");
     let Calcit::Struct(decoded) = decoded else {
@@ -856,18 +847,18 @@ mod tests {
     );
     assert!(Arc::ptr_eq(&person, &decoded.struct_ref));
 
-    let wrong_payload = Calcit::Struct(CalcitStructValue {
-      struct_ref: person.clone(),
-      values: Arc::new(vec![Calcit::Str(Arc::from("thirty")), Calcit::Str(Arc::from("Ada"))]),
-    });
+    let wrong_payload = Calcit::Struct(CalcitStructValue::from_values(
+      person.clone(),
+      vec![Calcit::Str(Arc::from("thirty")), Calcit::Str(Arc::from("Ada"))],
+    ));
     let error = decode_map(&shape, &wrong_payload).expect_err("wrong field payload must be rejected");
     assert_eq!(error.path, "$.age");
 
     let other_definition = Arc::new(person.as_ref().clone());
-    let incompatible = Calcit::Struct(CalcitStructValue {
-      struct_ref: other_definition,
-      values: Arc::new(vec![Calcit::Number(30.0), Calcit::Str(Arc::from("Ada"))]),
-    });
+    let incompatible = Calcit::Struct(CalcitStructValue::from_values(
+      other_definition,
+      vec![Calcit::Number(30.0), Calcit::Str(Arc::from("Ada"))],
+    ));
     let error = decode_map(&shape, &incompatible).expect_err("same-named but unrelated struct must be rejected");
     assert!(error.message.contains("expected nominal struct"));
   }
@@ -1069,7 +1060,7 @@ mod tests {
         where_bounds: Arc::new(vec![]),
         impls: vec![],
       }),
-      values: Arc::new(vec![
+      values: Arc::from([
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("string")]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
       ]),
@@ -1111,7 +1102,7 @@ mod tests {
     assert!(decode_map(&shape, &Calcit::Enum(value.clone())).is_err());
 
     let mut changed = nominal.to_struct_prototype();
-    changed.values = Arc::new(vec![
+    changed.values = Arc::from([
       Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("string")]))),
       Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("number")]))),
     ]);

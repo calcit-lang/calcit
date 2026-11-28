@@ -1021,10 +1021,10 @@ mod tests {
       vec![EdnTag::new("value")],
     )));
     let enum_schema = CalcitTypeAnnotation::EnumDef(Arc::new(
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(CalcitStructDef::from_fields(EdnTag::new("Choice0"), vec![EdnTag::new("none")])),
-        values: Arc::new(vec![Calcit::Nil]),
-      })
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef::from_fields(EdnTag::new("Choice0"), vec![EdnTag::new("none")])),
+        vec![Calcit::Nil],
+      ))
       .expect("enum definition should be valid"),
     ));
 

@@ -125,11 +125,14 @@ pub fn call_merge(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
         Ok(Calcit::Map(zs))
       }
       (Calcit::Struct(struct_value @ CalcitStructValue { struct_ref, values }), Calcit::Map(ys)) => {
-        let mut new_values = (**values).to_owned();
+        let mut new_values = values.to_vec();
         for (k, v) in ys {
           match k {
             Calcit::Str(s) | Calcit::Symbol { sym: s, .. } => match struct_value.index_of(s) {
-              Some(pos) => v.clone_into(&mut new_values[pos]),
+              Some(pos) => {
+                crate::builtins::structs::validate_struct_field_write(struct_ref, pos, v, "&map:merge", true)?;
+                v.clone_into(&mut new_values[pos]);
+              }
               None => {
                 return CalcitErr::err_str(
                   CalcitErrKind::Type,
@@ -138,7 +141,10 @@ pub fn call_merge(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
               }
             },
             Calcit::Tag(s) => match struct_value.index_of(s.ref_str()) {
-              Some(pos) => v.clone_into(&mut new_values[pos]),
+              Some(pos) => {
+                crate::builtins::structs::validate_struct_field_write(struct_ref, pos, v, "&map:merge", true)?;
+                v.clone_into(&mut new_values[pos]);
+              }
               None => {
                 return CalcitErr::err_str(
                   CalcitErrKind::Type,
@@ -149,10 +155,10 @@ pub fn call_merge(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
             a => return CalcitErr::err_str(CalcitErrKind::Type, format!("&map:merge invalid field key, but received: {a}")),
           }
         }
-        Ok(Calcit::Struct(CalcitStructValue {
-          struct_ref: struct_value.struct_ref.to_owned(),
-          values: Arc::new(new_values),
-        }))
+        Ok(Calcit::Struct(CalcitStructValue::from_values(
+          struct_value.struct_ref.to_owned(),
+          new_values,
+        )))
       }
       (a, b) => CalcitErr::err_str(CalcitErrKind::Type, format!("&map:merge expected 2 maps, but received: {a} {b}")),
     }
@@ -497,5 +503,30 @@ mod tests {
 
     let left_err = call_merge(&[Calcit::Nil, empty_map]).expect_err("&merge should reject nil left operand");
     assert_eq!(left_err.kind, CalcitErrKind::Type);
+  }
+
+  #[test]
+  fn merge_on_struct_validates_field_types_and_preserves_definition() {
+    use crate::calcit::{CalcitStructDef, CalcitStructValue, CalcitTypeAnnotation};
+    use cirru_edn::EdnTag;
+    use std::sync::Arc;
+
+    let mut def = CalcitStructDef::from_fields(EdnTag::new("Counter"), vec![EdnTag::new("count")]);
+    def.definition_ref = Some(Arc::from("tests.map-merge/Counter"));
+    def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
+    let struct_def = Arc::new(def);
+    let instance = Calcit::Struct(CalcitStructValue::from_values(struct_def.clone(), vec![Calcit::Number(1.0)]));
+
+    let bad_map = Calcit::Map(HashTrieMap::new_sync().insert(Calcit::tag("count"), Calcit::new_str("bad")));
+    let err = call_merge(&[instance.clone(), bad_map]).expect_err("&merge must reject mismatched field types on structs");
+    assert_eq!(err.kind, CalcitErrKind::Type);
+
+    let good_map = Calcit::Map(HashTrieMap::new_sync().insert(Calcit::tag("count"), Calcit::Number(2.0)));
+    let merged = call_merge(&[instance, good_map]).expect("&merge accepts matching field types on structs");
+    let Calcit::Struct(merged_struct) = merged else {
+      panic!("expected merged struct");
+    };
+    assert!(Arc::ptr_eq(&merged_struct.struct_ref, &struct_def));
+    assert_eq!(merged_struct.values.as_ref(), &[Calcit::Number(2.0)]);
   }
 }

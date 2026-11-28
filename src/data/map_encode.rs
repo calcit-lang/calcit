@@ -98,7 +98,7 @@ impl MapEncoder<'_> {
         for (idx, (payload, item)) in payload_nodes.iter().zip(enum_value.extra.iter()).enumerate() {
           values.push(self.encode_node(*payload, item, &format!("{path}.payload[{idx}]"), depth + 1)?);
         }
-        if values.as_slice() == enum_value.extra.as_slice() {
+        if values.as_slice() == enum_value.extra.as_ref() {
           return Ok(input.to_owned());
         }
         Ok(Calcit::Enum(CalcitEnumValue {
@@ -167,7 +167,7 @@ impl MapEncoder<'_> {
     let Some(DataShapeNode::MapOption { nominal, inner, .. }) = self.shape.nodes.get(node_id) else {
       return Err(DataShapeValueError::at(path, format!("invalid Option shape node #{node_id}")));
     };
-    let [item] = option.extra.as_slice() else {
+    let [item] = option.extra.as_ref() else {
       return Ok(Calcit::Enum(option.to_owned()));
     };
     let encoded = self.encode_node(*inner, item, path, depth + 1)?;

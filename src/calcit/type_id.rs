@@ -498,10 +498,10 @@ mod tests {
       CalcitStructDef::from_fields(EdnTag::new("Opt"), vec![EdnTag::new("none")]).with_definition_ref("app.main", "Opt");
     base_struct.generics = Arc::new(vec![Arc::from("T")]);
     let generic_def = Arc::new(
-      CalcitEnumDef::from_struct(CalcitStructValue {
-        struct_ref: Arc::new(base_struct),
-        values: Arc::new(vec![Calcit::from(CalcitList::default())]),
-      })
+      CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+        Arc::new(base_struct),
+        vec![Calcit::from(CalcitList::default())],
+      ))
       .expect("enum prototype"),
     );
     let err = canonical_type_key(&CalcitTypeAnnotation::EnumValue(generic_def.clone()), None).unwrap_err();

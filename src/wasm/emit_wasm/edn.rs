@@ -2264,10 +2264,10 @@ mod tests {
       location: None,
     };
     let option_enum = Arc::new(
-      CalcitEnumDef::from_struct(crate::wasm::host::calcit::CalcitStructValue {
-        struct_ref: Arc::new(struct_def),
-        values: Arc::new(vec![Calcit::from(vec![]), Calcit::from(vec![t_sym])]),
-      })
+      CalcitEnumDef::from_struct(crate::wasm::host::calcit::CalcitStructValue::from_values(
+        Arc::new(struct_def),
+        vec![Calcit::from(vec![]), Calcit::from(vec![t_sym])],
+      ))
       .expect("valid Option enum def"),
     );
 

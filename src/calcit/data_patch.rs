@@ -233,7 +233,7 @@ fn apply_patch_node(
       let Calcit::Struct(struct_value) = base else {
         return Err(DataPatchError::at(path, "StructFields base is not a struct"));
       };
-      let mut values = struct_value.values.as_ref().clone();
+      let mut values = struct_value.values.to_vec();
       for (field_index, field_tag, child_patch) in updates {
         let (_, child_node) = fields
           .get(*field_index)
@@ -254,10 +254,10 @@ fn apply_patch_node(
           .map_err(|error| DataPatchError::at(error.path, error.message))?;
         values[*field_index] = next;
       }
-      Ok(Calcit::Struct(CalcitStructValue {
-        struct_ref: struct_value.struct_ref.clone(),
-        values: Arc::new(values),
-      }))
+      Ok(Calcit::Struct(CalcitStructValue::from_values(
+        struct_value.struct_ref.clone(),
+        values,
+      )))
     }
     DataPatchNode::EnumPayload {
       node,
@@ -279,7 +279,7 @@ fn apply_patch_node(
           format!("base enum variant does not match :{expected_tag}; use Replace for variant changes"),
         ));
       }
-      let mut payloads = enum_value.extra.as_ref().clone();
+      let mut payloads = enum_value.extra.to_vec();
       for (payload_index, child_patch) in updates {
         let child_node = payload_nodes
           .get(*payload_index)
@@ -294,11 +294,11 @@ fn apply_patch_node(
           .map_err(|error| DataPatchError::at(error.path, error.message))?;
         payloads[*payload_index] = next;
       }
-      Ok(Calcit::Enum(CalcitEnumValue {
-        tag: enum_value.tag.clone(),
-        extra: Arc::new(payloads),
-        sum_type: enum_value.sum_type.clone(),
-      }))
+      Ok(Calcit::Enum(CalcitEnumValue::new(
+        enum_value.tag.clone(),
+        payloads,
+        enum_value.sum_type.clone(),
+      )))
     }
   }
 }
@@ -314,10 +314,10 @@ mod tests {
     let nominal = Arc::new(nominal);
     let shape =
       DataShapeGraph::build(&CalcitTypeAnnotation::Struct(nominal.clone(), Arc::new(vec![])), "tests.patch").expect("point data shape");
-    let value = Calcit::Struct(CalcitStructValue {
-      struct_ref: nominal.clone(),
-      values: Arc::new(vec![Calcit::Number(1.0), Calcit::Str(Arc::from("old"))]),
-    });
+    let value = Calcit::Struct(CalcitStructValue::from_values(
+      nominal.clone(),
+      vec![Calcit::Number(1.0), Calcit::Str(Arc::from("old"))],
+    ));
     (shape, nominal, value)
   }
 
@@ -401,16 +401,16 @@ mod tests {
 
   #[test]
   fn applies_payload_patch_only_to_the_declared_enum_variant() {
-    let enum_struct = CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    let enum_struct = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("Outcome"),
         vec![EdnTag::new("none"), EdnTag::new("score")],
       )),
-      values: Arc::new(vec![
+      vec![
         Calcit::List(Arc::new(CalcitList::default())),
         Calcit::List(Arc::new(CalcitList::from([CalcitTypeAnnotation::Number.to_calcit()].as_slice()))),
-      ]),
-    };
+      ],
+    );
     let nominal = Arc::new(CalcitEnumDef::from_struct(enum_struct).expect("outcome enum"));
     let shape =
       DataShapeGraph::build(&CalcitTypeAnnotation::Enum(nominal.clone(), Arc::new(vec![])), "tests.patch").expect("outcome shape");

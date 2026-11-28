@@ -1346,13 +1346,13 @@ mod tests {
   }
 
   fn user_option_type() -> Arc<CalcitTypeAnnotation> {
-    let option_def = crate::calcit::CalcitEnumDef::from_struct(CalcitStructValue {
-      struct_ref: Arc::new(CalcitStructDef::from_fields(
+    let option_def = crate::calcit::CalcitEnumDef::from_struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("Option"),
         vec![EdnTag::new("some"), EdnTag::new("none")],
       )),
-      values: Arc::new(vec![Calcit::from(vec![Calcit::tag("dynamic")]), Calcit::Nil]),
-    })
+      vec![Calcit::from(vec![Calcit::tag("dynamic")]), Calcit::Nil],
+    ))
     .expect("valid Option enum");
     Arc::new(CalcitTypeAnnotation::Enum(
       Arc::new(option_def),
