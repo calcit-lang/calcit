@@ -172,7 +172,7 @@ export let _$n_compare = (a: CalcitValue, b: CalcitValue): number => {
       case PseudoTypeIndex.string:
         return compareUnicodeStrings(a as string, b as string);
       case PseudoTypeIndex.ref:
-        return rawCompare((a as CalcitRef).path, (b as CalcitRef).path);
+        return compareUnicodeStrings((a as CalcitRef).path, (b as CalcitRef).path);
       case PseudoTypeIndex.trait:
         return rawCompare(traitIdentity(a as CalcitTrait), traitIdentity(b as CalcitTrait));
       case PseudoTypeIndex.dyn_trait: {
