@@ -1,6 +1,31 @@
 
 {}
   :migrations $ []
+    {} (:family |definitions) (:issue |#3016)
+      :reason "|nominal_enum_definitions_declare_explicit_EnumDef_schema_instead_of_implicit_Dynamic"
+      :version |0.51.0
+      :before $ {} (:name 'calcit.core/ControlFlow) (:runtime-arity nil) (:schema nil)
+        :declaration $ quote $ defenum ControlFlow ([] 'A) (:continue 'A) (:break 'A)
+      :after $ {} (:name 'calcit.core/ControlFlow) (:runtime-arity nil) (:schema $ quote 'EnumDef)
+        :declaration $ quote $ defenum ControlFlow (:generics 'A) (:continue 'A) (:break 'A)
+    {} (:family |definitions) (:issue |#3016)
+      :reason "|nominal_enum_definitions_declare_explicit_EnumDef_schema_instead_of_implicit_Dynamic"
+      :version |0.51.0
+      :before $ {} (:name 'calcit.core/Option) (:runtime-arity nil) (:schema nil)
+        :failure "|名义_enum，some_携带_T，none_无负载"
+        :declaration $ quote $ defenum Option ([] 'T) (:some 'T) (:none)
+      :after $ {} (:name 'calcit.core/Option) (:runtime-arity nil) (:schema $ quote 'EnumDef)
+        :failure "|名义_enum，some_携带_T，none_无负载"
+        :declaration $ quote $ defenum Option (:generics 'T) (:some 'T) (:none)
+    {} (:family |definitions) (:issue |#3016)
+      :reason "|nominal_enum_definitions_declare_explicit_EnumDef_schema_instead_of_implicit_Dynamic"
+      :version |0.51.0
+      :before $ {} (:name 'calcit.core/Result) (:runtime-arity nil) (:schema nil)
+        :failure "|名义_enum，ok_携带_T，err_携带_E"
+        :declaration $ quote $ defenum Result ([] 'T 'E) (:ok 'T) (:err 'E)
+      :after $ {} (:name 'calcit.core/Result) (:runtime-arity nil) (:schema $ quote 'EnumDef)
+        :failure "|名义_enum，ok_携带_T，err_携带_E"
+        :declaration $ quote $ defenum Result (:generics 'T 'E) (:ok 'T) (:err 'E)
     {} (:family |methods) (:issue |#2950)
       :reason "|&list:includes?_compares_elements_with_=,_so_element_type_T_must_satisfy_Eq"
       :version |0.46.0

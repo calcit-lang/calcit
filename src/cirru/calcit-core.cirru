@@ -589,14 +589,14 @@
           :code $ quote $ def &core-cirru-quote-impls
             [] &core-cirru-quote-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-cirru-quote-methods $ %{} 'CodeEntry
           :doc "|CirruQuote 公开方法：.list?、.leaf?、.to-list、.leaf-text；形状不匹配时返回 :none，不抛错。"
           :code $ quote $ def &core-cirru-quote-methods
             &impl::new :&core-cirru-quote-methods (:: :list? cirru-quote:list?) (:: :leaf? cirru-quote:leaf?) (:: :to-list cirru-quote:to-list) (:: :leaf-text cirru-quote:leaf-text)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |exposes-cirru-quote-methods)
@@ -739,7 +739,7 @@
           :code $ quote $ def &core-enum-impls
             [] &core-enum-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Countable internal/&core-countable-enum-impl) (&impl::new Contains internal/&core-contains-enum-impl) (&impl::new ContainsIndex internal/&core-contains-index-enum-impl)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |count-has-one-dispatch-origin)
@@ -801,7 +801,7 @@
                 hint-fn $ Fn Enum $ -> Bool
                 &= 0 $ &enum:count x
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |enum-empty-option-tag-count)
@@ -826,7 +826,7 @@
           :code $ quote $ def &core-fn-impls
             [] &core-fn-methods $ &impl::new Debug internal/&core-debug-impl
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-fn-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-fn-methods
@@ -838,7 +838,7 @@
               :: :mappend &fn:mappend
               :: :apply &fn:apply
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-list-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for list\nNOTE: ordering matters; &core-list-methods must come before internal/&core-add-list-impl, otherwise list .add may be shadowed by Add trait :add."
@@ -847,26 +847,26 @@
               &impl::new Sliceable $ :: :slice internal/&slice-list
               &impl::new Emptyable $ :: :empty &list:empty
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-list-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-list-methods
             &impl::new :&core-list-methods (:: :any? any?) (:: :append append) (:: :assoc &list:assoc) (:: :assoc-after &list:assoc-after) (:: :assoc-before &list:assoc-before) (:: :butlast butlast) (:: :concat &list:concat) (:: :contains-index? &list:contains?) (:: :includes? &list:includes?) (:: :drop drop) (:: :each each) (:: :empty &list:empty) (:: :empty? &list:empty?) (:: :filter &list:filter) (:: :filter-not filter-not) (:: :find find) (:: :find-index find-index) (:: :find-last &list:find-last) (:: :find-last-index &list:find-last-index) (:: :flat-map mapcat) (:: :fold fold) (:: :foldl foldl) (:: :get get) (:: :get-in get-in) (:: :group-by group-by) (:: :index-of index-of) (:: :intersperse intersperse) (:: :join-string join-string) (:: :last-index-of &list:last-index-of) (:: :map &list:map) (:: :map-indexed map-indexed) (:: :mappend &list:mappend) (:: :max &list:max) (:: :min &list:min) (:: :pairs-map pairs-map) (:: :prepend prepend) (:: :reverse &list:reverse) (:: :slice internal/&slice-list) (:: :sort sort) (:: :sort-by &list:sort-by) (:: :take take) (:: :take-last take-last) (:: :to-set &list:to-set) (:: :first first) (:: :last last) (:: :rest &list:rest) (:: :dissoc &list:dissoc) (:: :to-list identity) (:: :map-pair &list:map-pair) (:: :filter-pair &list:filter-pair) (:: :apply &list:apply) (:: :flatten &list:flatten)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-map-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for map")
           :code $ quote $ def &core-map-impls
             [] &core-map-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-map-impl) (&impl::new Mappable internal/&core-mappable-map-impl) (&impl::new Countable internal/&core-countable-map-impl)
               &impl::new Emptyable $ :: :empty &map:empty
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-map-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-map-methods
             &impl::new :&core-map-methods (:: :assoc &map:assoc) (:: :common-keys &map:common-keys) (:: :contains-key? &map:contains?) (:: :contains-value? &map:includes?) (:: :destruct destruct-map) (:: :diff-keys &map:diff-keys) (:: :diff-new &map:diff-new) (:: :diff-triple &map:diff-triple) (:: :dissoc &map:dissoc) (:: :empty &map:empty) (:: :empty? &map:empty?) (:: :filter &map:filter) (:: :filter-kv &map:filter-kv) (:: :filter-map-kv filter-map-kv) (:: :get get) (:: :get-in get-in) (:: :keys &map:keys) (:: :map &map:map) (:: :map-list &map:map-list) (:: :merge merge) (:: :to-list &map:to-list) (:: :to-map identity) (:: :to-pairs to-pairs) (:: :distinct-values distinct-values)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-number-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for number")
           :code $ quote $ def &core-number-impls
@@ -874,13 +874,13 @@
               &impl::new ToString $ :: :to-string &turn-string
               &impl::new Emptyable $ :: :empty &number:empty
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-number-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-number-methods
             &impl::new :&core-number-methods (:: :ceil ceil) (:: :empty &number:empty) (:: :floor floor) (:: :format &number:format) (:: :display-by &number:display-by) (:: :inc inc) (:: :pow pow) (:: :round round) (:: :integer? integer?) (:: :fract &number:fract) (:: :sqrt sqrt) (:: :negate negate) (:: :rem &number:rem) (:: :compare &compare)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-ref-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for Ref: public methods plus Debug."
@@ -910,7 +910,7 @@
           :code $ quote $ def &core-scalar-impls
             [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Compare internal/&core-compare-impl)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |implements-unit-eq-hash-compare)
@@ -929,13 +929,13 @@
             [] &core-set-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-set-impl) (&impl::new Mappable internal/&core-mappable-set-impl) (&impl::new Countable internal/&core-countable-set-impl)
               &impl::new Emptyable $ :: :empty &set:empty
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-set-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-set-methods
             &impl::new :&core-set-methods (:: :destruct destruct-set) (:: :difference difference) (:: :empty &set:empty) (:: :empty? &set:empty?) (:: :exclude exclude) (:: :filter &set:filter) (:: :include include) (:: :includes? &set:includes?) (:: :intersection intersection) (:: :map &set:map) (:: :max &set:max) (:: :min &set:min) (:: :to-list &set:to-list) (:: :to-set identity) (:: :union union)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-string-impls $ %{} 'CodeEntry (:doc "|Built-in implementation list for string")
           :code $ quote $ def &core-string-impls
@@ -944,13 +944,13 @@
               &impl::new ToString $ :: :to-string &turn-string
               &impl::new Emptyable $ :: :empty &str:empty
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-string-methods
             &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :parse-cirru-edn try-parse-cirru-edn) (:: :parse-json try-parse-json)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
           :tests $ [] $ %{} 'TestEntry (:name |excludes-file-effects)
             :code $ quote $ let
@@ -963,7 +963,7 @@
           :code $ quote $ def &core-struct-impls
             [] &core-struct-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Countable internal/&core-countable-struct-impl) (&impl::new Contains internal/&core-contains-struct-impl) (&impl::new ContainsField internal/&core-contains-field-struct-impl)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
         '&core-struct-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-struct-methods
@@ -972,7 +972,7 @@
                 hint-fn $ Fn Struct $ -> Bool
                 &= 0 $ &struct:count x
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Impl
           :tags $ #{} :internal
         '&core-text-scalar-impls $ %{} 'CodeEntry
           :doc "|Bool、Tag 与 Symbol 的内建实现；Nil 与 Unit 使用不包含 ToString 的 &core-scalar-impls。"
@@ -980,7 +980,7 @@
             [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Compare internal/&core-compare-impl)
               &impl::new ToString $ :: :to-string &turn-string
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ List Impl
           :tags $ #{} :internal
           :tests $ []
             %{} 'TestEntry (:name |implements-eq-hash-compare-for-tag-bool-nil)
@@ -4889,7 +4889,9 @@
         '' $ %{} 'CodeEntry (:doc "|alias for []")
           :code $ quote $ def ' []
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (& T)
+            -> $ List T
+            :generics T
           :tags $ #{} :alias :internal
           :tests $ [] $ %{} 'TestEntry (:name |constructs-list-from-arguments)
             :code $ quote $ assert= ([] 1 2 3) (' 1 2 3)
@@ -5273,7 +5275,7 @@
           :code $ quote $ def ControlFlow
             defenum ControlFlow (:generics A) (:continue A) (:break A)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'Countable $ %{} 'CodeEntry (:doc "|Core trait: Countable")
           :code $ quote $ deftrait Countable
@@ -5869,7 +5871,7 @@
           :code $ quote $ def MapEntryDecision
             defenum MapEntryDecision (:generics K V) (:keep K V) (:drop)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote EnumDef
           :tags $ #{} :data
         'Mappable $ %{} 'CodeEntry (:doc "|Core trait: Mappable")
           :code $ quote $ deftrait Mappable
@@ -5908,7 +5910,7 @@
           :code $ quote $ def Option
             defenum Option (:generics T) (:some T) (:none) (:impls Mappable OptionOps)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
             %{} 'TestEntry (:name |matches-payloads-and-rejects-arity-mismatch)
@@ -5983,7 +5985,7 @@
           :code $ quote $ def PathError
             defenum PathError (:missing) (:shape String)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ [] $ %{} 'TestEntry (:name |distinguishes-missing-from-shape)
             :code $ quote $ do
@@ -6001,7 +6003,7 @@
           :code $ quote $ def Result
             defenum Result (:generics T E) (:ok T) (:err E) (:impls Mappable ResultOps)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote EnumDef
           :tags $ #{} :data
           :tests $ []
             %{} 'TestEntry (:name |direct-construction-preserves-value-and-failure)
@@ -14342,7 +14344,7 @@
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote Dynamic
-          :tags $ #{} :builtin :internal
+          :tags $ #{} :builtin :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |recurs-from-try-and-match-tail-positions)
               :code $ quote $ do
