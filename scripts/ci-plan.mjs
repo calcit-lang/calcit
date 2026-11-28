@@ -157,16 +157,21 @@ function main() {
   console.log(JSON.stringify({ ...plan, tree, changed: changed?.length ?? "n/a" }, null, 2));
   mkdirSync("target/ci-plan", { recursive: true });
   writeFileSync("target/ci-plan/changed.txt", (changed ?? []).join("\n") + "\n");
+  // ci-check-all compares package.json with the base branch to find redefined steps.
+  if (changed?.includes("package.json")) sh("git", ["fetch", "--depth=1", "origin", pr.base.ref]);
+  const smokeShards = plan.mode === "full" ? 1 : Number(sh("node", ["scripts/ci-check-all.mjs", "--smoke", "--suggest-shards", "--changed", "target/ci-plan/changed.txt"]));
+  console.log(`check-all smoke shards: ${smokeShards}`);
   const out = {
     mode: plan.mode, full: String(plan.mode === "full"), rust: String(plan.rust),
     rust_integration: String(needsRustIntegration(plan)), wasi: String(plan.wasi),
     platform: String(plan.platform), rust_tests: plan.rustTests.map((name) => `--test ${name}`).join(" "), tree,
+    smoke_shard_count: String(smokeShards), smoke_shards: JSON.stringify([...Array(smokeShards).keys()]),
   };
   appendFileSync(env.GITHUB_OUTPUT, Object.entries(out).map(([key, value]) => `${key}=${value}\n`).join(""));
   appendFileSync(env.GITHUB_STEP_SUMMARY ?? "/dev/null",
     `### Test plan: ${plan.mode}\n\n${plan.reason}\n\n| job group | runs |\n|---|---|\n`
     + `| Rust tests | ${plan.rust ? (plan.mode === "full" ? "all" : `unit + ${plan.rustTests.length ? plan.rustTests.join(", ") : "no integration tests"}`) : "skipped"} |\n`
-    + `| check-all | ${plan.mode === "full" ? "5 shards" : "smoke + touched steps"} |\n`
+    + `| check-all | ${plan.mode === "full" ? "5 shards" : `smoke + touched steps in ${smokeShards} shard(s)`} |\n`
     + `| WASI jobs | ${plan.wasi ? "yes" : "skipped"} |\n| macOS / no-WASM binaries | ${plan.platform ? "yes" : "skipped"} |\n`);
 }
 
