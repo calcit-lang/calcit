@@ -3405,3 +3405,236 @@ fn compact_struct_dyn_trait_fn_and_buf_list_fields_promote_and_compact() {
     1.0
   );
 }
+
+#[test]
+fn non_colliding_union_equality_works_and_check_only_catches_colliding_unions() {
+  let positive_snapshot = r#"
+{} (:about "|Union equality WASM test (#3025)") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |app.main/main!) (:reload-fn |app.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {}
+        |Shape $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :code $ quote
+            defunion Shape (Map Tag Number) (List Number) (Set Tag)
+        |TagOrStr $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :code $ quote
+            defunion TagOrStr Tag String
+        |Tree $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :code $ quote
+            defunion Tree (Map Tag Tree) (List Tree) (Set Tag) String
+        |same $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn A B (-> Bool) (:generics A B)
+          :code $ quote
+            defn same (a b)
+              &= a b
+        |test-map-diff! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-map-diff! ()
+              if
+                same
+                  assert-type ({} (:x 1)) Shape
+                  assert-type ({} (:x 2)) Shape
+                , 1 0
+        |test-map-same! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-map-same! ()
+              if
+                same
+                  assert-type ({} (:x 1)) Shape
+                  assert-type ({} (:x 1)) Shape
+                , 1 0
+        |test-list-and-set! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-list-and-set! ()
+              let
+                  l1 $ assert-type ([] 1 2) Shape
+                  l2 $ assert-type ([] 1 2) Shape
+                  l3 $ assert-type ([] 1 3) Shape
+                  s1 $ assert-type (#{} :a :b) Shape
+                  s2 $ assert-type (#{} :b :a) Shape
+                  m1 $ assert-type ({} (:k 1)) Shape
+                if
+                  and (same l1 l2) (not (same l1 l3)) (same s1 s2) (not (same m1 l1))
+                  , 1 0
+        |test-nested-containers! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-nested-containers! ()
+              let
+                  xs1 $ assert-type ([] (assert-type ({} (:a 1)) Shape) (assert-type ([] 2) Shape)) (List Shape)
+                  xs2 $ assert-type ([] (assert-type ({} (:a 1)) Shape) (assert-type ([] 2) Shape)) (List Shape)
+                  xs3 $ assert-type ([] (assert-type ({} (:a 1)) Shape) (assert-type (#{} :z) Shape)) (List Shape)
+                  o1 $ assert-type (Option :some (assert-type ([] 3) Shape)) (Option Shape)
+                  o2 $ assert-type (Option :some (assert-type ([] 3) Shape)) (Option Shape)
+                  o3 $ assert-type (Option :none) (Option Shape)
+                if
+                  and (&= xs1 xs2) (not (&= xs1 xs3)) (&= o1 o2) (not (&= o1 o3))
+                  , 1 0
+        |test-recursive-tree! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-recursive-tree! ()
+              let
+                  t1 $ assert-type ({} (:k (assert-type ([] (assert-type |leaf Tree)) Tree))) Tree
+                  t2 $ assert-type ({} (:k (assert-type ([] (assert-type |leaf Tree)) Tree))) Tree
+                  t3 $ assert-type ({} (:k (assert-type (#{} :other) Tree))) Tree
+                if (and (&= t1 t2) (not (&= t1 t3))) 1 0
+        |test-tag-or-str-and-disjoint! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn test-tag-or-str-and-disjoint! ()
+              let
+                  a $ assert-type :alpha TagOrStr
+                  b $ assert-type :alpha TagOrStr
+                  c $ assert-type |alpha TagOrStr
+                  d $ assert-type |alpha TagOrStr
+                  s $ assert-type ([] 1) Shape
+                if (and (&= a b) (not (&= a c)) (&= c d) (not (same s |alpha))) 1 0
+        |run-union-eq $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defwasm-export run-union-eq ()
+              +
+                + (test-map-diff!) (* 2 (test-map-same!))
+                + (* 4 (test-list-and-set!)) (* 8 (test-nested-containers!))
+                + (* 16 (test-recursive-tree!)) (* 32 (test-tag-or-str-and-disjoint!))
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn main! ()
+              run-union-eq
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn reload! () , &unit
+"#;
+
+  let dir = TestDirectory::create("wasm-union-eq");
+  let snapshot_path = dir.0.join("calcit.cirru");
+  fs::write(&snapshot_path, positive_snapshot).expect("write positive union snapshot");
+
+  // Both native execution and `wasm --check-only` must pass; `--check-only` must not write program.wasm.
+  let native_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .output()
+    .expect("native run should succeed");
+  assert!(
+    native_run.status.success(),
+    "native run failed: {}",
+    String::from_utf8_lossy(&native_run.stderr)
+  );
+
+  let check_out_dir = dir.0.join("check-out");
+  fs::create_dir(&check_out_dir).expect("create check-out");
+  let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["wasm", "--check-only", "--emit-path"])
+    .arg(&check_out_dir)
+    .output()
+    .expect("wasm --check-only should run");
+  assert!(
+    check_only.status.success(),
+    "wasm --check-only failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_only.stdout),
+    String::from_utf8_lossy(&check_only.stderr)
+  );
+  assert!(
+    !check_out_dir.join("program.wasm").exists(),
+    "wasm --check-only must not write program.wasm"
+  );
+
+  let wasm_path = compile_wasm_with_boundary(&dir, positive_snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "run-union-eq")
+      .expect("run-union-eq")
+      .call(&mut store, ())
+      .expect("run-union-eq runs"),
+    62.0
+  );
+
+  // Colliding union comparisons must fail BOTH `wasm --check-only` and `wasm --emit-path`.
+  for (label, union_decl, cmp_expr) in [
+    (
+      "num-or-map",
+      "defunion Bad Number (Map Tag Number)",
+      "(&= (assert-type 16392 Bad) (assert-type ({} (:x 1)) Bad))",
+    ),
+    (
+      "bool-or-num",
+      "defunion Bad Bool Number",
+      "(&= (assert-type true Bad) (assert-type 1 Bad))",
+    ),
+    (
+      "bool-or-tag",
+      "defunion Bad Bool Tag",
+      "(&= (assert-type true Bad) (assert-type :a Bad))",
+    ),
+    (
+      "list-bad",
+      "defunion Bad Number (Map Tag Number)",
+      "(&= (assert-type ([] (assert-type 16392 Bad)) (List Bad)) (assert-type ([] (assert-type ({} (:x 1)) Bad)) (List Bad)))",
+    ),
+  ] {
+    let bad_dir = TestDirectory::create(&format!("wasm-bad-union-{label}"));
+    let bad_snapshot_path = bad_dir.0.join("calcit.cirru");
+    let bad_source = format!(
+      r#"
+{{}} (:about "|Colliding union WASM test") (:package |demo)
+  :entries $ {{}}
+    :default $ {{}} (:init-fn |app.main/main!) (:reload-fn |app.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {{}}
+        |Bad $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{{}} :unit) (:tests $ [])
+          :code $ quote
+            {union_decl}
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{{}} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Number)
+          :code $ quote
+            defn main! ()
+              if {cmp_expr} 1 0
+        |reload! $ %{{}} :CodeEntry (:doc |) (:examples $ []) (:tags $ #{{}} :unit) (:tests $ [])
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn reload! () , &unit
+"#
+    );
+    fs::write(&bad_snapshot_path, bad_source).expect("write negative union snapshot");
+    let out_dir = bad_dir.0.join("out");
+    fs::create_dir(&out_dir).expect("create out");
+
+    for extra_args in [
+      &["wasm", "--check-only"][..],
+      &["wasm", "--emit-path", out_dir.to_str().unwrap()][..],
+    ] {
+      let out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+        .env("NO_COLOR", "1")
+        .args(["--tips-level", "none"])
+        .arg(&bad_snapshot_path)
+        .args(extra_args)
+        .output()
+        .expect("run colliding union command");
+      assert!(!out.status.success(), "{label} ({extra_args:?}) unexpectedly succeeded");
+      let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+      assert!(
+        combined.contains("E_WASM_NIL_TYPE_EVIDENCE"),
+        "{label} ({extra_args:?}) expected E_WASM_NIL_TYPE_EVIDENCE, got:\n{combined}"
+      );
+    }
+  }
+}
