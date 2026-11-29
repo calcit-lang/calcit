@@ -50,6 +50,7 @@ test("light pull requests pick jobs by path", () => {
 
 test("integration tests follow the changed files", () => {
   assert.deepEqual(selectIntegrationTests(["tests/edit_cli.rs"], sources), ["edit_cli"]);
+  assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["calcit/test-edit-defmacro.cirru"], sources), ["edit_cli"]);
   assert.deepEqual(selectIntegrationTests(["src/bin/cli_handlers/query.rs"], sources), ["query_entry_cli", "query_usages_cli"]);
