@@ -17,7 +17,7 @@
         'A-typed-person $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def A-typed-person (parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Top)" Person)
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote Person
         'BooleanFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftype BooleanFields (MapOf Bool)
           :examples $ []
