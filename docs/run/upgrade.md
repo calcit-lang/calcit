@@ -24,11 +24,31 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.51.0 删除旧 fix 规则的退役提示
+## 0.52.0 删除旧 fix 规则的退役提示
 
 `calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。规则本身早已不在当前 CLI 中，项目源码与编译行为不变。
 
 仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）仍保留专门提示。
+
+## 0.51.0 核心零未解决弱类型基线与 WASM/WASI 早期目标校验（#3016, #3017, #3018）
+
+### 本版本的用户可见变化
+
+- **修正 `weak-types` 非函数与语法原语口径并补齐核心表签名（#3016）**：`analyze weak-types` 现已解包 `(def <name> (defenum/defstruct/...))` 包装定义，并把 `calcit.core` 中 `:syntax` 语法原语准确归类为 `intentional-macro-syntax`；同时为 `&core-*-impls` / `&core-*-methods` 与 `Option` / `Result` / `ControlFlow` / `PathError` / `MapEntryDecision` 补全显式 schema。
+- **核心未解决弱类型清零与泛型收紧（#3017）**：`calcit.core` 与 `calcit.internal` 的 `intents.unresolved` 从 `216` 降至 **`0`**；`&hash`、`&=`、`&compare` 改为泛型参数签名，全量核心内建 impl 表补全 `Impl` schema，开放解码/反射/内建规则原语均显式标明 `(:open :decode|:reflect|:intrinsic)` 及规则摘要。
+- **WASM/WASI 早期目标校验与跨后端 Unicode 序对齐（#3018）**：
+  - `validate_wasm_target` / `calcit wasm` / `calcit wasi` 在进入后端 codegen 之前即检查所有可达定义，提前拒绝 `try`（`E_WASM_UNSUPPORTED_TRY`）、`js-cast`（`E_WASM_UNSUPPORTED_JS_FFI`）、`eval`/`macroexpand*`、运行期 `quote`/`quasiquote` 以及 native-only 反射/格式化原语。
+  - 修复 JS 后端中 `Ref` 路径的排序比较实现，统一采用 Unicode 标量序，与 Native 和 WASM/WASI 保持一致。
+
+### 迁移与验证命令
+
+```bash
+calcit wasm --entry <your-entry>
+calcit wasi --entry <your-entry>
+calcit <entry.cirru> analyze weak-types --summary-only
+```
+
+1. 若 WASM/WASI 可达函数中存在死代码或工具分支引用了 `try`、`js-cast`、运行期 `quote` 或 native 反射原语，现会在更早的 target validation 阶段直接阻断；请改用 `Result` / `EdnValue` / `JsonValue` 或从 WASM/WASI 可达路径移除仅限 native 的辅助逻辑。
 
 ## 0.50.0 静态类型驱动的 Native / JS 严格执行、直调优化与紧凑名义布局（#1938, #1939, #2997, #2998）
 

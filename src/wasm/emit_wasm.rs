@@ -2208,6 +2208,253 @@ fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation, visited: 
   }
 }
 
+fn validate_reachable_wasm_runtime_constructs(
+  program_data: &program::CompiledProgram,
+  init_ns: &str,
+  init_def: &str,
+  target: WasmTarget,
+) -> Result<(), String> {
+  let definitions = program_data
+    .iter()
+    .flat_map(|(namespace, file)| {
+      file
+        .defs
+        .iter()
+        .map(move |(def_name, definition)| (definition.def_id, (namespace.as_ref(), def_name.as_ref(), definition)))
+    })
+    .collect::<HashMap<_, _>>();
+
+  let mut pending = Vec::new();
+  if let Some(entry) = program_data.get(init_ns).and_then(|file| file.defs.get(init_def)) {
+    pending.push(entry.def_id);
+  }
+  for namespace in deterministic_namespace_order(program_data, None) {
+    let Some(file) = program_data.get(namespace.as_str()) else {
+      continue;
+    };
+    for (_, compiled) in deterministic_definition_order(file) {
+      if is_wasm_export_def(&compiled.preprocessed_code) {
+        pending.push(compiled.def_id);
+      }
+    }
+  }
+
+  let mut visited = HashSet::new();
+  let mut reachable = Vec::new();
+  while let Some(def_id) = pending.pop() {
+    if !visited.insert(def_id) {
+      continue;
+    }
+    let Some(&(ns, def_name, compiled)) = definitions.get(&def_id) else {
+      continue;
+    };
+    reachable.push((ns, def_name, compiled));
+    pending.extend(compiled.deps.iter().copied());
+  }
+  reachable.sort_by(|(ns_a, def_a, _), (ns_b, def_b, _)| (ns_a, def_a).cmp(&(ns_b, def_b)));
+
+  for (ns, def_name, compiled) in reachable {
+    let in_core_ns = matches!(ns, "calcit.core" | "calcit.internal");
+    if in_core_ns && !def_name.starts_with("&calcit:test:") {
+      continue;
+    }
+    if compiled.kind == program::CompiledDefKind::Macro
+      || matches!(
+        &compiled.preprocessed_code,
+        Calcit::StructDef(_) | Calcit::EnumDef(_) | Calcit::UnionDef(_) | Calcit::Trait(_) | Calcit::Impl(_)
+      )
+    {
+      continue;
+    }
+    let is_entry = ns == init_ns && def_name == init_def;
+    let label = format!("`{ns}/{def_name}`");
+    if let Some(err) = find_unsupported_wasm_runtime_construct(&compiled.preprocessed_code, &label) {
+      if is_entry {
+        return Err(err);
+      }
+      if matches!(compiled.kind, program::CompiledDefKind::Value | program::CompiledDefKind::LazyValue) {
+        return Err(format!("E_WASM_TARGET: imported value `{ns}/{def_name}` cannot compile: {err}"));
+      }
+      let code = if target == WasmTarget::Wasi {
+        "E_WASI_COMMAND_DEPENDENCY"
+      } else {
+        "E_WASM_TARGET"
+      };
+      return Err(format!("{code}: reachable `{ns}/{def_name}` cannot compile: {err}"));
+    }
+  }
+  Ok(())
+}
+
+fn find_unsupported_wasm_runtime_construct_in_body(exprs: &[Calcit], label: &str) -> Option<String> {
+  let executable = exprs
+    .iter()
+    .filter(|expr| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(expr))
+    .collect::<Vec<_>>();
+  for (idx, expr) in executable.iter().enumerate() {
+    let is_last = idx + 1 == executable.len();
+    if !is_last && is_quoted_leaf(expr) {
+      continue;
+    }
+    if let Some(err) = find_unsupported_wasm_runtime_construct(expr, label) {
+      return Some(err);
+    }
+  }
+  None
+}
+
+fn find_unsupported_wasm_runtime_construct(expr: &Calcit, label: &str) -> Option<String> {
+  match expr {
+    Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast), _) => {
+      if *syn == CalcitSyntax::Try {
+        Some(format!(
+          "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) for recoverable errors and reserve `raise` for unrecoverable traps"
+        ))
+      } else {
+        Some(format!(
+          "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `js-cast`, which is not supported on WASM/WASI"
+        ))
+      }
+    }
+    Calcit::Syntax(
+      syn @ (CalcitSyntax::Eval | CalcitSyntax::Macroexpand | CalcitSyntax::Macroexpand1 | CalcitSyntax::MacroexpandAll),
+      _,
+    ) => Some(format!(
+      "E_WASM_TARGET: {label} uses native-only syntax `{syn}`, which is not supported on WASM/WASI"
+    )),
+    Calcit::Syntax(syn @ (CalcitSyntax::Quote | CalcitSyntax::Quasiquote), _) => {
+      Some(format!("E_WASM_TARGET: {label}: unsupported runtime {syn} value in WASM"))
+    }
+    Calcit::Proc(CalcitProc::RegisterCalcitBuiltinImpls) => Some(format!(
+      "E_WASM_TARGET: {label}: runtime builtin impl registration must be eliminated before WASM codegen"
+    )),
+    Calcit::Proc(CalcitProc::NativeEnumValidate) => {
+      Some(format!("E_WASM_TARGET: {label}: runtime enum validation is not supported in WASM"))
+    }
+    Calcit::Proc(
+      proc @ (CalcitProc::NativeGetDefDoc
+      | CalcitProc::NativeGetDefSchema
+      | CalcitProc::FormatCirru
+      | CalcitProc::FormatCirruOneLiner
+      | CalcitProc::NativeGetOs
+      | CalcitProc::NativeGetCalcitBackend),
+    ) => Some(format!("E_WASM_TARGET: {label}: unsupported proc in WASM: {proc}")),
+    Calcit::Fn { info, .. } => find_unsupported_wasm_runtime_construct_in_body(&info.body, label),
+    Calcit::Thunk(thunk) => find_unsupported_wasm_runtime_construct(thunk.get_code(), label),
+    Calcit::Recur(items) => items.iter().find_map(|item| find_unsupported_wasm_runtime_construct(item, label)),
+    Calcit::List(list) => {
+      let items: Vec<&Calcit> = list.iter().collect();
+      match items.first().copied() {
+        Some(Calcit::Syntax(CalcitSyntax::HintFn | CalcitSyntax::Defmacro, _)) => None,
+        Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::DefWasmExport, _)) if items.len() >= 4 => {
+          let body: Vec<Calcit> = items[3..].iter().map(|it| (*it).clone()).collect();
+          find_unsupported_wasm_runtime_construct_in_body(&body, label)
+        }
+        Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) if items.len() >= 3 => {
+          if let Calcit::List(binding) = items[1]
+            && binding.len() == 2
+            && let Some(rhs) = binding.get(1)
+            && let Some(err) = find_unsupported_wasm_runtime_construct(rhs, label)
+          {
+            return Some(err);
+          }
+          let body: Vec<Calcit> = items[2..].iter().map(|it| (*it).clone()).collect();
+          find_unsupported_wasm_runtime_construct_in_body(&body, label)
+        }
+        Some(Calcit::Syntax(
+          CalcitSyntax::AssertType
+          | CalcitSyntax::AssertTraits
+          | CalcitSyntax::UnsafeCoerce
+          | CalcitSyntax::ParseCirruEdnAs
+          | CalcitSyntax::TryParseCirruEdnAs
+          | CalcitSyntax::DecodeMapAs
+          | CalcitSyntax::TryDecodeMapAs
+          | CalcitSyntax::EncodeMapAs
+          | CalcitSyntax::DynBox
+          | CalcitSyntax::AnyDowncast
+          | CalcitSyntax::AnyBox,
+          _,
+        )) => items.get(1).and_then(|value| find_unsupported_wasm_runtime_construct(value, label)),
+        Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+          if let Some(scrutinee) = items.get(1)
+            && let Some(err) = find_unsupported_wasm_runtime_construct(scrutinee, label)
+          {
+            return Some(err);
+          }
+          if items.len() == 4
+            && matches!(items.get(2), Some(Calcit::EnumDef(_)))
+            && let Some(Calcit::List(branches)) = items.get(3)
+          {
+            for branch in branches.iter() {
+              if let Calcit::List(parts) = branch
+                && parts.len() >= 2
+              {
+                let body: Vec<Calcit> = parts.iter().skip(1).cloned().collect();
+                if let Some(err) = find_unsupported_wasm_runtime_construct_in_body(&body, label) {
+                  return Some(err);
+                }
+              } else if let Some(err) = find_unsupported_wasm_runtime_construct(branch, label) {
+                return Some(err);
+              }
+            }
+            return None;
+          }
+          for branch in items.iter().skip(2) {
+            if let Calcit::List(parts) = branch
+              && parts.len() >= 2
+            {
+              let body: Vec<Calcit> = parts.iter().skip(1).cloned().collect();
+              if let Some(err) = find_unsupported_wasm_runtime_construct_in_body(&body, label) {
+                return Some(err);
+              }
+            } else if let Some(err) = find_unsupported_wasm_runtime_construct(branch, label) {
+              return Some(err);
+            }
+          }
+          None
+        }
+        Some(Calcit::Proc(CalcitProc::FormatToLisp)) => {
+          if items.len() == 2
+            && let Calcit::List(quoted) = items[1]
+            && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+          {
+            return None;
+          }
+          Some(format!(
+            "E_WASM_TARGET: {label}: unsupported runtime format-to-lisp in WASM: requires a statically quoted expression"
+          ))
+        }
+        Some(Calcit::Import(import)) if import.ns.as_ref() == "calcit.core" && import.def.as_ref() == "format-to-lisp" => {
+          if items.len() == 2
+            && let Calcit::List(quoted) = items[1]
+            && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+          {
+            return None;
+          }
+          Some(format!(
+            "E_WASM_TARGET: {label}: unsupported runtime format-to-lisp in WASM: requires a statically quoted expression"
+          ))
+        }
+        Some(Calcit::Proc(
+          CalcitProc::NativeStructNew
+          | CalcitProc::NativeEnumNew
+          | CalcitProc::NativeUnionNew
+          | CalcitProc::NativeTraitNew
+          | CalcitProc::NativeImplNew,
+        )) => None,
+        _ => items
+          .into_iter()
+          .find_map(|item| find_unsupported_wasm_runtime_construct(item, label)),
+      }
+    }
+    Calcit::Map(map) => map.iter().find_map(|(k, v)| {
+      find_unsupported_wasm_runtime_construct(k, label).or_else(|| find_unsupported_wasm_runtime_construct(v, label))
+    }),
+    Calcit::Set(set) => set.iter().find_map(|item| find_unsupported_wasm_runtime_construct(item, label)),
+    _ => None,
+  }
+}
+
 fn def_uses_ffi_resource(compiled: &program::CompiledDef) -> bool {
   let mut visited = HashSet::new();
   if annotation_contains_ffi_resource(compiled.schema.as_ref(), &mut visited) {
@@ -2278,6 +2525,7 @@ fn validate_wasm_target_in_program(
       }
     }
   }
+  validate_reachable_wasm_runtime_constructs(program_data, init_ns, init_def, target)?;
   if target == WasmTarget::Core {
     return Ok(());
   }
@@ -22530,5 +22778,146 @@ mod tests {
       2,
       "both ImplSelector branches must register distinct vtable entries"
     );
+  }
+
+  #[test]
+  fn validate_wasm_target_rejects_reachable_native_only_constructs_and_allows_static_forms() {
+    use super::{WasiWorld, WasmTarget, program, validate_wasm_target_in_program};
+
+    let make_fn_entry = |ns: &str, name: &str, body: Vec<Calcit>, deps: Vec<program::DefId>, def_id: u32| -> program::CompiledDef {
+      let fn_form = {
+        let mut nodes = vec![
+          Calcit::Syntax(CalcitSyntax::Defn, Arc::from(ns)),
+          Calcit::Symbol {
+            sym: Arc::from(name),
+            info: Arc::new(CalcitSymbolInfo {
+              at_ns: Arc::from(ns),
+              at_def: Arc::from(name),
+            }),
+            location: None,
+          },
+          Calcit::from(CalcitList::default()),
+        ];
+        nodes.extend(body);
+        Calcit::from(nodes)
+      };
+      program::CompiledDef {
+        def_id: program::DefId(def_id),
+        version_id: 1,
+        kind: program::CompiledDefKind::Fn,
+        preprocessed_code: fn_form.clone(),
+        codegen_form: fn_form,
+        deps,
+        type_summary: None,
+        source_code: None,
+        schema: super::DYNAMIC_TYPE.clone(),
+        proven_guard: None,
+        doc: Arc::from(""),
+        examples: vec![],
+      }
+    };
+
+    let build_program = |entry_body: Vec<Calcit>, helper_body: Option<(Vec<Calcit>, bool)>| -> program::CompiledProgram {
+      let mut defs = HashMap::new();
+      let mut entry_deps = Vec::new();
+      if let Some((body, reachable)) = helper_body {
+        defs.insert(
+          Arc::from("helper"),
+          make_fn_entry("tests.wasm_target", "helper", body, Vec::new(), 2),
+        );
+        if reachable {
+          entry_deps.push(program::DefId(2));
+        }
+      }
+      defs.insert(
+        Arc::from("main!"),
+        make_fn_entry("tests.wasm_target", "main!", entry_body, entry_deps, 1),
+      );
+      HashMap::from([(Arc::from("tests.wasm_target"), program::CompiledFileData { defs })])
+    };
+
+    let try_prog = build_program(
+      vec![Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::Try, Arc::from("tests.wasm_target")),
+        Calcit::Number(1.0),
+        Calcit::Nil,
+      ])],
+      None,
+    );
+    let err = validate_wasm_target_in_program(&try_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
+      .expect_err("reachable try must fail target validation");
+    assert!(err.contains("E_WASM_UNSUPPORTED_TRY"), "got: {err}");
+
+    let eval_prog = build_program(
+      vec![Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::Eval, Arc::from("tests.wasm_target")),
+        Calcit::Nil,
+      ])],
+      None,
+    );
+    let err = validate_wasm_target_in_program(&eval_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
+      .expect_err("reachable eval must fail target validation");
+    assert!(err.contains("E_WASM_TARGET"), "got: {err}");
+
+    let quote_prog = build_program(
+      vec![Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.wasm_target")),
+        Calcit::Number(1.0),
+      ])],
+      None,
+    );
+    let err = validate_wasm_target_in_program(&quote_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
+      .expect_err("reachable runtime quote must fail target validation");
+    assert!(err.contains("unsupported runtime quote value in WASM"), "got: {err}");
+
+    let helper_prog = build_program(vec![Calcit::Number(1.0)], Some((vec![Calcit::Proc(CalcitProc::FormatCirru)], true)));
+    let err = validate_wasm_target_in_program(&helper_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
+      .expect_err("reachable native-only proc in helper must fail target validation");
+    assert!(
+      err.contains("reachable `tests.wasm_target/helper` cannot compile") && err.contains("unsupported proc in WASM: format-cirru"),
+      "got: {err}"
+    );
+
+    // Static quoted format-to-lisp, compile-time AnyDowncast type quote, non-tail quoted metadata leaf, and unreachable native helper pass target validation.
+    let ok_prog = build_program(
+      vec![
+        Calcit::from(vec![
+          Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.wasm_target")),
+          Calcit::Symbol {
+            sym: Arc::from("Number"),
+            info: Arc::new(CalcitSymbolInfo {
+              at_ns: Arc::from("tests.wasm_target"),
+              at_def: Arc::from("main!"),
+            }),
+            location: None,
+          },
+        ]),
+        Calcit::from(vec![
+          Calcit::Syntax(CalcitSyntax::AnyDowncast, Arc::from("tests.wasm_target")),
+          Calcit::Number(1.0),
+          Calcit::from(vec![
+            Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.wasm_target")),
+            Calcit::Symbol {
+              sym: Arc::from("Number"),
+              info: Arc::new(CalcitSymbolInfo {
+                at_ns: Arc::from("tests.wasm_target"),
+                at_def: Arc::from("main!"),
+              }),
+              location: None,
+            },
+          ]),
+        ]),
+        Calcit::from(vec![
+          Calcit::Proc(CalcitProc::FormatToLisp),
+          Calcit::from(vec![
+            Calcit::Syntax(CalcitSyntax::Quote, Arc::from("tests.wasm_target")),
+            Calcit::Number(42.0),
+          ]),
+        ]),
+      ],
+      Some((vec![Calcit::Proc(CalcitProc::NativeGetDefDoc)], false)),
+    );
+    validate_wasm_target_in_program(&ok_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
+      .expect("static format-to-lisp, AnyDowncast type quote, non-tail quote metadata leaf, and unreachable helpers must pass");
   }
 }

@@ -7,7 +7,7 @@
 - **构建验证**：执行 `yarn compile` 确保前端 TS 与 Rust 核心构建正常。
 - **运行测试**：执行 `cargo test` 验证单元测试；本仓库全量集成回归沿用 CI 的 `CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 yarn check-all`。fixture 模式与默认审计门禁的关系见[主仓库开发回归](docs/features/testing.md#主仓库开发回归)，普通业务项目继续使用默认证明审计。
 - **本地并发与高速回归**：优先利用本机硬件并发与 `--profile ci`（`Cargo.toml` 定义：在关闭 LTO 的同时开启优化，并保留 `debug-assertions` 与 `overflow-checks`）压缩测试执行时间：
-  - Rust 单元测试与集成测试优先使用 `cargo test --profile ci`；若本机已安装 `cargo-nextest`，优先使用 `cargo nextest run --profile ci` 跨测试二进制并行调度。
+  - Rust 单元测试与集成测试优先使用 `cargo test --profile ci`；若本机已安装 `cargo-nextest`，优先使用 `cargo nextest run --cargo-profile ci` 跨测试二进制并行调度（nextest 的 `--profile` 指它自己的配置档）。
   - 全量 `check-all` 回归先构建一次共享产物 `yarn compile && cargo build --profile ci --bin calcit`，再执行 `CALCIT_BIN="$(pwd)/target/ci/calcit" CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 node scripts/ci-check-all.mjs --shard 0/1`：复用预编译的优化二进制、跳过重复 `cargo build`/`tsc`，并在 >4 核开发机上自动放开 `check-known-assertion.mjs`、独立顶层检查与 `check-core-tests` 的并发上限（仅对共享 `./js-out/` 的 `try-js`/`try-wasm` 串行隔离；可用 `CALCIT_CHECK_JOBS=<n>` 微调并发数）。不要在运行完整门禁前重复串行前置 `check-known-assertion.mjs` 等已包含在 `check-all` 中的重型脚本。
   - Markdown 文档检查同样复用预编译产物：`CALCIT_BIN=target/ci/calcit bash scripts/check-docs-md.sh`。
 - **Agent CLI 协议检查**：在本仓库执行 `yarn check-agent-interface`，验证显式选择 `--format json` 的兼容路径 stdout 可解析为单个 JSON，并记录语义查询耗时与输出字节数。该命令属于 Calcit 仓库开发流程，不适用于普通业务项目；它不改变 Cirru EDN 的原生格式地位。
@@ -145,69 +145,13 @@ calcit docs agents --contract
 
 ## 发布流程规范
 
-### 版本升级
+完整步骤、命令示例与成果 Discussion 写法见 [发布流程](docs/installation/release-process.md)，部分上传失败见 [发布恢复](docs/installation/release-recovery.md)。硬性规则：
 
-升级版本时需同步更新两处，缺一会导致 crates.io 或 npm 发布不一致：
-
-- 修改 `Cargo.toml` 中的 `version` 字段
-- 修改 `package.json` 中的 `version` 字段（保持一致）
-- 执行 `cargo update --workspace` 更新 `Cargo.lock`
-
-### PR 与发布流程
-
-**0.30.1 维护分支例外（维护者于 2026-10-16 明确批准）**：该版及新的配对预发布从 `release/0.30.1` 开发、验收和发布，以已发布的 `0.30.1-alpha.4` 为基线，仅回移 milestone #62 的修复及必要文档/验收。不要带入 main 上后续版本的变更，特别是 #2136 的 `get-in → Result`。下列流程中针对本版的 `main` 替换为此维护分支：普通源码、测试、CI 和文档仍通过 PR；仅纯版本提交可直接提交；必须先验证精确维护分支 SHA 的 Test 和默认 CodeQL「Push on release/0.30.1」，再从同一 SHA 打 annotated tag、发布配对 CLI / @calcit/procs 并完成消费者验收与成果 Discussion。维护线保留分支保护，不跳过 review、检查或 provenance；其他版本仍遵循 main 流程。既有 tag 不移动，其恢复使用 tag 内原有 workflow。
-
-1. **先合并功能改动到 main**：功能分支完成后推送并等待 GitHub Actions 全绿；确认稳定后通过 PR 合并到 `main`。
-2. **升级版本**：版本号更新允许直接在已验证的 `main` 上进行，不需要为版本号本身创建 PR。该例外只允许修改 `Cargo.toml`、`package.json` 的版本字段，以及仅由该版本变化产生的 lockfile metadata。执行 `cargo update --workspace` 后必须检查 diff；若依赖集合、依赖版本或其他字段发生变化，改用普通分支和 PR。提交 `chore: release <version>` 并推送 `main`。
-   普通 PR 与 main push 的 Test 只跑轻量检查；发版 PR 用 `release/<version>` 分支名（或 `chore: release <version>` 标题）触发全量检查。直接推送到 main 的版本提交在 main 上自动跑全量；release PR 合并后 tree 不变时 main 上保持轻量（见 `scripts/ci-plan.mjs`）。
-3. **等待 main 验证**：release PR 合并或版本提交推送后拉取最新 `main`，把当前 commit 记录为 `VERIFIED_SHA`，确认目标 tag 尚不存在，并按该 SHA 查询每个 required workflow。所有 required runs 都必须为 `completed/success`；失败、缺失或仍在运行时不得打 tag。
-4. **从 main 打 tag 并发布**：只在上述验证成功后，在已同步的 `main` 上创建并推送不带 `v` 前缀的 annotated tag。推送前必须确认 tag peel 后的 commit 恰好等于 `VERIFIED_SHA`，随后创建 GitHub release；这一步不需要发布分支。它会触发 `publish.yaml` 自动发布到 crates.io 和 npm，之后继续轮询并确认发布 workflow 成功。
-5. **最终确认发布成功**：轮询 GitHub Actions 直到 publish workflow 成功，并在 crates.io / npm 上确认新版本可见（版本号一致）。
-   部分上传后失败时，先修复具体故障，再按 [发布恢复](docs/installation/release-recovery.md) 从同一 workflow 恢复原 tag；不要移动 tag 或用重跑代替诊断。
-6. **发布 milestone 成果长文**：从当前 milestone 起，每个 milestone 收尾时，除完成发版外，还必须在本仓库 GitHub Discussions 发布一篇中文长篇成果文章，再标记阶段交付完成。不能用 Release notes、commit/issue 清单或聊天摘要代替。
-
-```bash
-# 版本号更新（允许直接在已验证的 main 操作；不要求创建 release PR）
-git switch main
-git pull --ff-only origin main
-# 修改 Cargo.toml、package.json，随后：
-cargo update --workspace
-git add Cargo.toml package.json Cargo.lock
-git commit -m "chore: release 0.13.8"
-git push origin main
-
-# release PR 合并后回到 main，再打 tag 并推送（不带 v 前缀；不再创建 tag 分支）
-git switch main
-git pull --ff-only origin main
-VERIFIED_SHA="$(git rev-parse HEAD)"
-gh run list --commit "$VERIFIED_SHA" --limit 100 \
-  --json name,status,conclusion,headSha,url
-# 人工确认每个 required workflow 的 headSha 都是 VERIFIED_SHA，且为 completed/success。
-test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
-git tag 0.12.28 -m "Release 0.12.28"
-test "$(git rev-parse '0.12.28^{}')" = "$VERIFIED_SHA"
-git push origin 0.12.28
-
-# 创建 GitHub release（触发 publish.yaml）
-gh release create 0.12.28 --title "0.12.28" --notes "..."
-
-# 验证 publish workflow 状态（用轮询，不要用 gh run watch——它是交互式 TUI，会卡住脚本）
-gh run list --limit 5
-
-# 发布后抽样确认远端版本（示例）
-cargo search calcit --limit 1
-npm view @calcit/procs version
-```
-
-> ⚠️ **`gh run watch` 是交互式 pager（类似 less），在脚本或 Agent 场景下会卡住**，按 `q` 退出后续命令也不会被执行。验证时统一用 `gh pr checks <pr-number>` 和 `gh run list --limit 5` 轮询。
-
-### Milestone 成果 Discussion
-
-- **面向维护者理解成果**：先概括本阶段解决了什么实际问题、用户现在可以做什么，以及对 AI Agents 开发效率的具体改善；再解释关键设计取舍。围绕成果组织长文，不按提交顺序堆砌，也不为篇幅填充内容。
-- **用实例展示变化**：提供代表性的改进前后代码、可执行命令、预期输出或真实项目案例。按需使用小表格或示意图帮助理解；明确 native、JS、WASM/WASI 各自实际支持与验证到的范围。
-- **交代证据与边界**：链接 milestone、正式 Release、关键 issues/PR 和验证记录；说明升级步骤、兼容性变化、已知限制、延期事项及下一阶段方向。未验证的能力与未来计划不得写成已交付成果。
-- **便于发现且不重复维护**：发布前检查同一 milestone 是否已有成果 Discussion，已有则更新而不重复发帖。发布后在 milestone 描述和 Release notes 中回链该文章，并向用户提供链接；正文留在 Discussions，不在仓库另存一份长期镜像。
-- **受阻时如实收尾**：如果 Discussions 不可用或权限不足，保留草稿并说明待发布，不宣称成果文章已完成。未完成的 milestone 不提前发布完成总结；不自动补写所有历史 milestone，除非用户另有要求。
+- `Cargo.toml` 与 `package.json` 版本保持一致，执行 `cargo update --workspace` 后检查 lockfile diff。
+- 功能改动先经 PR 合并到 `main`；纯版本号提交 `chore: release <version>` 可直接推送已验证的 `main`。
+- 打 tag 前把 `main` HEAD 记为 `VERIFIED_SHA`，该 SHA 的所有 required workflow 必须 `completed/success`；annotated tag 不带 `v` 前缀且 peel 后等于 `VERIFIED_SHA`，再创建 GitHub Release 触发 `publish.yaml`。
+- 轮询 publish 直到成功，并确认 crates.io 与 npm 上版本可见；不移动已发布的 tag。轮询用 `gh run list`，不要用会卡住的 `gh run watch`。
+- milestone 收尾时在 GitHub Discussions 发布中文成果长文，不能用 Release notes 或清单代替。
 
 ## 性能与资源验证
 
@@ -238,6 +182,7 @@ npm view @calcit/procs version
 `editing-history/` 是可检索的历史档案；不要为了统一格式批量改写已有记录。对当前版本已无价值的记录（琐碎改动、已删除功能或已退役行为的记录）可以删除，Git 历史保留全文；仍解释现行设计决策、兼容边界或跨模块契约的记录要保留，删除前检查并修正引用。
 语义设计、复杂故障修复、跨模块契约变化在提交前新增一个以年月日时分开头的文件，记录决策依据、兼容边界和验证方式。
 机械格式化、纯版本号更新、简单测试调整等日常提交不强制新增文件，由 commit 与 PR 保留过程；只补测试、修正文档或回放已有契约的 PR 不新增文件。
+同一主题已有记录时更新原记录，不为 review 跟进、rebase 或小修再新建文件。milestone 收尾时检查本阶段新增的记录，删除已被成果 Discussion、RFC、用户文档或测试完整覆盖的条目。
 不能用 editing-history 代替当前 RFC、用户文档和可执行测试；历史记录中的旧方案不自动成为当前规范。
 
 ## Issue、分支与 PR
@@ -250,4 +195,4 @@ npm view @calcit/procs version
 - Issue 进度评论保持简短：结论、相关 PR 链接、剩余事项。验证命令、CI 记录和 SHA 写在 PR 描述中，评论里不重复。
 - PR 必须等待最新 head 的 bot 或用户 review 完成，处理所有有效意见并清零 review threads；required Actions 全绿且 mergeability 为 CLEAN 后才能合并。Actions 失败时查明并修复原因，不能用重跑代替处理。
 - PR 合并后等待精确 main HEAD 的 required Actions 成功，再进行依赖发布或关闭发布门槛。Wiki 内容只维护在外部 Wiki，不在仓库重复保存。
-- 纯版本号 release commit 可直接在已验证的 `main` 完成（0.30.1 使用上文批准的维护分支例外）；只允许版本字段及由此产生的 lockfile metadata，不得改变依赖集合或夹带源码、测试、CI、文档。必须在精确发布分支 SHA 的 required Actions 成功后才创建指向同一 SHA 的 annotated tag 与 GitHub Release。
+- 纯版本号 release commit 可直接在已验证的 `main` 完成；只允许版本字段及由此产生的 lockfile metadata，不得改变依赖集合或夹带源码、测试、CI、文档。必须在精确发布分支 SHA 的 required Actions 成功后才创建指向同一 SHA 的 annotated tag 与 GitHub Release。

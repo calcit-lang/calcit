@@ -1339,7 +1339,11 @@ fn child_is_return_position(
 }
 
 fn code_declares_embedded_type_schema(code: &Cirru) -> bool {
-  if let Cirru::List(items) = code
+  let inner = match code {
+    Cirru::List(items) if items.len() == 3 && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "def") => &items[2],
+    other => other,
+  };
+  if let Cirru::List(items) = inner
     && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defunion")
   {
     let mut dynamic_leaves = vec![];
@@ -1349,7 +1353,7 @@ fn code_declares_embedded_type_schema(code: &Cirru) -> bool {
     return dynamic_leaves.is_empty();
   }
   matches!(
-    code,
+    inner,
     Cirru::List(items)
       if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "deftrait" | "defimpl"))
   )
@@ -1815,12 +1819,18 @@ pub fn analyze_weak_types_entry(
     || selected.contains(&WeakTypeKind::UnresolvedTypeSlot);
   if matches!(entry.schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
     if selected.contains(&WeakTypeKind::SchemaDynamic) && !code_declares_embedded_type_schema(&entry.code) {
-      push_weak_type_occurrence(
-        &mut occurrences,
-        WeakTypeKind::SchemaDynamic,
-        weak_type_detail(WeakTypeKind::SchemaDynamic, "root"),
-        "schema".to_owned(),
-      );
+      let intent = if ns == calcit::calcit::CORE_NS && entry.tags.iter().any(|tag| tag.ref_str() == "syntax") {
+        WeakTypeIntent::IntentionalMacroSyntax
+      } else {
+        WeakTypeIntent::Unresolved
+      };
+      occurrences.push(WeakTypeOccurrence {
+        kind: WeakTypeKind::SchemaDynamic,
+        intent,
+        detail: weak_type_detail(WeakTypeKind::SchemaDynamic, "root"),
+        path: "schema".to_owned(),
+        unsafe_evidence: None,
+      });
     }
   } else if let CalcitTypeAnnotation::Fn(fn_annot) = entry.schema.as_ref() {
     if selected_schema_annotations {
@@ -4629,5 +4639,33 @@ mod tests {
     assert!(is_raw_adapter_namespace("js-ffi.raw.node"));
     assert!(is_raw_adapter_namespace("app.js-ffi.raw.browser"));
     assert!(!is_raw_adapter_namespace("app.js-ffi.host.browser"));
+  }
+
+  #[test]
+  fn wrapped_def_nominal_types_and_core_syntax_forms_are_not_counted_as_unresolved() {
+    let mut enum_entry = calcit::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("def Wrapped\n  defenum Wrapped (:a) (:b Number)")
+        .expect("parse wrapped defenum")
+        .remove(0),
+    );
+    enum_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    assert!(
+      super::analyze_weak_types_entry("calcit.core", "Wrapped", &enum_entry, &WeakTypeKind::all()).is_none(),
+      "wrapped (def Name (defenum ...)) without internal Dynamic must not report schema-dynamic"
+    );
+
+    let mut syntax_entry = calcit::snapshot::CodeEntry::from_code(Cirru::leaf("&runtime-implementation"));
+    syntax_entry.tags.insert(cirru_edn::EdnTag::from("syntax"));
+    syntax_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    let syntax_row = super::analyze_weak_types_entry("calcit.core", "recur", &syntax_entry, &WeakTypeKind::all())
+      .expect("syntax-tagged core form retains SchemaDynamic record");
+    assert_eq!(syntax_row.occurrences.len(), 1);
+    assert_eq!(syntax_row.occurrences[0].intent, WeakTypeIntent::IntentionalMacroSyntax);
+
+    let mut plain_core_entry = calcit::snapshot::CodeEntry::from_code(Cirru::leaf("&runtime-implementation"));
+    plain_core_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    let plain_row = super::analyze_weak_types_entry("calcit.core", "untyped-core-op", &plain_core_entry, &WeakTypeKind::all())
+      .expect("untagged Dynamic core entry should still report");
+    assert_eq!(plain_row.occurrences[0].intent, WeakTypeIntent::Unresolved);
   }
 }

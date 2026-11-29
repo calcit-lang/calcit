@@ -77,14 +77,21 @@ const expand = (command) => command.split(" && ").flatMap((part) => {
   return yarn && scripts[yarn[1]] ? expand(scripts[yarn[1]]) : [part];
 });
 // The CLI is prebuilt and the JS runtime is compiled before any shard starts.
+// A core-test run list is inlined, so its runs can be split over workers and matched to changes.
+const RUN_LIST = /^node scripts\/run-core-tests\.mjs --list (\S+)$/;
 const rewrite = (part) => {
   if (part === "cargo build --bin calcit" || part === "rm -rf lib" || part === "tsc") return [];
   if (part === KNOWN_ASSERTION) return [];
+  const list = RUN_LIST.exec(part);
+  if (list) {
+    return readFileSync(list[1], "utf8").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  }
   return [part.replace(/^cargo run --bin calcit -- /, '"$CALCIT_BIN" ')];
 };
 
 const steps = scripts["check-all"].split(" && ").map((step) => ({
   step,
+  sources: expand(step),
   commands: expand(step).flatMap(rewrite),
   weight: WEIGHTS[step] ?? DEFAULT_WEIGHT,
 })).filter(({ commands }) => commands.length > 0);
@@ -126,7 +133,7 @@ const redefined = (step) => {
   return expandWith(baseScripts, step.step).join(" && ") !== expandWith(scripts, step.step).join(" && ");
 };
 const touched = (step) => redefined(step) || changed.some((path) => step.commands.some((command) => touches(command, path))
-  || touches(step.step, path));
+  || step.sources.some((command) => touches(command, path)) || touches(step.step, path));
 const selected = smoke ? steps.filter((step) => SMOKE_STEPS.includes(step.step) || touched(step)) : steps;
 if (smoke && SMOKE_STEPS.some((name) => !steps.some((step) => step.step === name))) {
   throw new Error(`check-all no longer runs all of ${SMOKE_STEPS.join(", ")}; update SMOKE_STEPS`);

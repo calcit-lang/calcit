@@ -66,6 +66,106 @@ async function assertRejectedArtifacts(output, label, diagnostic, requireDiagnos
 }
 
 try {
+  // The calcit.assert-evidence checks extend one copy of calcit.core step by step and run as
+  // several parts. Each later part first replays the persistent edits of the earlier ones
+  // (replayEvidence), so it starts from the snapshot state that one sequential run reaches.
+  const setBody = trees => run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite",
+    "--input-format", "json-ast", "--code", JSON.stringify(["defwasm-export", "run-tests", [], ...trees, "1"]));
+  const runEdits = edits => { for (const edit of edits) run(...edit); };
+  // Only replay the already-supported scalar subset in core WASM; its imports reject host calls.
+  const evidenceScalarImports = async (scalar) => {
+    setBody(scalar.map(test => test.code));
+    run("wasm", "--emit-path", project);
+    const module = new WebAssembly.Module(await readFile(join(project, "program.wasm")));
+    const imports = {};
+    for (const item of WebAssembly.Module.imports(module)) {
+      assert.equal(item.kind, "function");
+      (imports[item.module] ??= {})[item.name] = () => { throw new Error(`Unexpected host call: ${item.name}`); };
+    }
+    const wasm = new WebAssembly.Instance(module, imports);
+    assert.equal(wasm.exports["run-tests"](), 1);
+    return imports;
+  };
+  const placeholderFormatEdits = [
+    ["edit", "add-ns", "calcit.placeholder-helper"],
+    ["edit", "def", "calcit.placeholder-helper/format-value", "--input-format", "cirru", "--code",
+      "quote $ defn format-value () $ format-to-lisp 42"],
+    ["edit", "schema", "calcit.placeholder-helper/format-value", "--input-format", "cirru", "--code",
+      "quote $ Fn (-> String)"],
+    ["edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
+      "quote $ calcit.placeholder-helper :refer $ format-value"],
+  ];
+  const placeholderDoEdits = [
+    ["edit", "def", "calcit.placeholder-helper/do", "--input-format", "cirru", "--code",
+      "quote $ defn do () 42"],
+    ["edit", "schema", "calcit.placeholder-helper/do", "--input-format", "cirru", "--code",
+      "quote $ Fn (-> Number)"],
+    ["edit", "add-import", "calcit.assert-evidence", "--overwrite", "--input-format", "cirru", "--code",
+      "quote $ calcit.placeholder-helper :as helper"],
+    ["edit", "add-test", "calcit.assert-evidence/run-tests", "keeps-imported-named-function-value", "--tags", "unit",
+      "--input-format", "cirru", "--code", "quote $ assert= 42 $ let ((callback helper/do)) (callback)"],
+  ];
+  const storedQuoteEdits = [
+    ["edit", "def", "calcit.placeholder-helper/stored-quote", "--input-format", "cirru", "--code",
+      "quote $ def stored-quote $ quote $ + 1 2"],
+  ];
+  const callValueEdits = [
+    ["edit", "add-ns", "calcit.call-values"],
+    ["edit", "def", "calcit.call-values/site", "--input-format", "cirru", "--code",
+      "quote $ def site $ {} (:storage-key |proto-shuangpin)"],
+    ["edit", "schema", "calcit.call-values/site", "--input-format", "cirru", "--code",
+      "quote $ Map Tag String"],
+    ["edit", "def", "calcit.call-values/consume-callback", "--input-format", "cirru", "--code",
+      "quote $ defn consume-callback (callback) (callback 1)"],
+    ["edit", "schema", "calcit.call-values/consume-callback", "--input-format", "cirru", "--code",
+      "quote $ Fn (Fn Number (-> Number)) (-> Number)"],
+    ["edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
+      "quote $ calcit.call-values :as config"],
+    ["edit", "add-test", "calcit.assert-evidence/run-tests", "reads-imported-map", "--tags", "unit",
+      "--input-format", "cirru", "--code", "quote $ assert= |proto-shuangpin $ (get config/site :storage-key) .unwrap"],
+  ];
+  const nominalWriteEdits = [
+    ["edit", "def", "calcit.assert-evidence/WriteState", "--input-format", "cirru", "--code",
+      "quote $ defstruct WriteState (:count Number) (:label String)"],
+    ["edit", "def", "calcit.assert-evidence/write-count", "--input-format", "cirru", "--code",
+      "quote $ defn write-count (state incoming) (state .assoc :count incoming)"],
+    ["edit", "schema", "calcit.assert-evidence/write-count", "--input-format", "cirru", "--code",
+      "quote $ Fn WriteState Number (-> WriteState)"],
+    ["edit", "add-test", "calcit.assert-evidence/write-count", "nominal-method-write", "--tags", "nominal-write",
+      "--input-format", "cirru", "--code",
+      "quote $ let ((original $ WriteState :count 1 :label |kept) (updated $ write-count original 2)) (assert= 1 $ :count original) (assert= 2 $ :count updated) (assert= |kept $ :label updated) (assert= (Option :some WriteState) $ &struct:definition updated)"],
+  ];
+  // Rebuilds the snapshot state after the scalar WASM replay ("scalar") or after the
+  // nominal write checks ("nominal"), returning the values later checks reuse.
+  const replayEvidence = async (stage) => {
+    await copyFile("src/cirru/calcit-core.cirru", snapshot);
+    const definitionTests = (target, tag) => JSON.parse(run("query", "def", target, "--format", "json"))
+      .data.tests.filter(test => test.tags.includes(tag));
+    const scalar = definitionTests("calcit.core/assert-type", "assert-boundary")
+      .filter(test => test.tags.includes("assert-scalar-wasm"));
+    const stepCode = definitionTests("calcit.core/foldl-compare", "tail-return-proof")
+      .filter(test => test.name === "typed-number-exits")[0].code[1][0][1];
+    run("edit", "add-ns", "calcit.assert-evidence");
+    setBody(scalar.map(test => test.code));
+    run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
+      "quote $ Fn (-> Number) (:open :reflect)");
+    run("config", "set", "init-fn", "calcit.assert-evidence/run-tests");
+    run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
+    run("edit", "def", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
+      JSON.stringify(["defn", "tail-step", ...stepCode.slice(1)]));
+    run("edit", "schema", "calcit.assert-evidence/tail-step", "--input-format", "json-ast", "--code",
+      JSON.stringify(stepCode[2][1][0] === "quote" ? stepCode[2][1][1] : stepCode[2][1]));
+    const imports = await evidenceScalarImports(scalar);
+    if (stage === "scalar") return { scalar, imports };
+    assert.equal(stage, "nominal");
+    for (const edits of [placeholderFormatEdits, placeholderDoEdits, storedQuoteEdits, callValueEdits, nominalWriteEdits]) {
+      runEdits(edits);
+    }
+    const nominalTests = definitionTests("calcit.assert-evidence/write-count", "nominal-write");
+    setBody(nominalTests.map(test => test.code));
+    return { scalar, imports, nominalTests };
+  };
+
   // Independent groups of checks. Each group runs in its own process with its own temporary
   // project, so the whole script takes about as long as its slowest group instead of the sum.
   const parts = [
@@ -3044,8 +3144,6 @@ try {
       const refTests = refResponse.data.tests.filter(test => test.tags.includes("ref-alias-boundary"));
       assert.equal(refTests.length, 2);
       run("edit", "add-ns", "calcit.assert-evidence");
-      const setBody = trees => run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite",
-        "--input-format", "json-ast", "--code", JSON.stringify(["defwasm-export", "run-tests", [], ...trees, "1"]));
       run("test", "calcit.core/foldl-compare", "--tag", "tail-return-proof", "--require-match");
       const tailResponse = JSON.parse(run("query", "def", "calcit.core/foldl-compare", "--format", "json"));
       const tailTests = tailResponse.data.tests.filter(test => test.tags.includes("tail-return-proof"));
@@ -3384,19 +3482,9 @@ try {
       assert.equal(await pending, 3);
       run("edit", "rm-def", "calcit.assert-evidence/make-async-tail");
 
-      // Only replay the already-supported scalar subset in core WASM.
       const scalar = tests.filter(test => test.tags.includes("assert-scalar-wasm"));
       assert.equal(scalar.length, 4);
-      setBody(scalar.map(test => test.code));
-      run("wasm", "--emit-path", project);
-      const module = new WebAssembly.Module(await readFile(join(project, "program.wasm")));
-      const imports = {};
-      for (const item of WebAssembly.Module.imports(module)) {
-        assert.equal(item.kind, "function");
-        (imports[item.module] ??= {})[item.name] = () => { throw new Error(`Unexpected host call: ${item.name}`); };
-      }
-      const wasm = new WebAssembly.Instance(module, imports);
-      assert.equal(wasm.exports["run-tests"](), 1);
+      const imports = await evidenceScalarImports(scalar);
 
       // The scalar ABI aliases nil/false/zero. Check rejection at the host
       // boundary because WASM cannot run the Calcit `try` assertion itself.
@@ -3453,7 +3541,9 @@ try {
         .map(target => ["edit", "rm-def", target]));
       const enumKeyCleanupPreview = JSON.parse(run("edit", "transaction", "--code", enumKeyCleanup, "--dry-run", "--format", "json"));
       run("edit", "transaction", "--code", enumKeyCleanup, "--expect-revision", enumKeyCleanupPreview.scoped_revision, "--format", "edn");
-
+    },
+    async () => {
+      const { scalar, imports } = await replayEvidence("scalar");
       // Unsupported runtime data must fail codegen, not become a zero result.
       // Native execution still verifies that each source expression is valid.
       for (const [name, expression, diagnostic] of [
@@ -3481,13 +3571,7 @@ try {
         await assert.rejects(readFile(join(rejectedOutput, "program.wasm")), { code: "ENOENT" });
       }
 
-      run("edit", "add-ns", "calcit.placeholder-helper");
-      run("edit", "def", "calcit.placeholder-helper/format-value", "--input-format", "cirru", "--code",
-        "quote $ defn format-value () $ format-to-lisp 42");
-      run("edit", "schema", "calcit.placeholder-helper/format-value", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> String)");
-      run("edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
-        "quote $ calcit.placeholder-helper :refer $ format-value");
+      runEdits(placeholderFormatEdits);
       for (const [name, expression] of [
         ["helper-format", ["format-value"]],
         ["indirect-helper-format", ["let", [["callback", "format-value"]], ["callback"]]],
@@ -3510,14 +3594,7 @@ try {
       const supportedModule = new WebAssembly.Module(await readFile(join(supportedOutput, "program.wasm")));
       assert.equal(new WebAssembly.Instance(supportedModule, imports).exports["run-tests"](), 1);
 
-      run("edit", "def", "calcit.placeholder-helper/do", "--input-format", "cirru", "--code",
-        "quote $ defn do () 42");
-      run("edit", "schema", "calcit.placeholder-helper/do", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Number)");
-      run("edit", "add-import", "calcit.assert-evidence", "--overwrite", "--input-format", "cirru", "--code",
-        "quote $ calcit.placeholder-helper :as helper");
-      run("edit", "add-test", "calcit.assert-evidence/run-tests", "keeps-imported-named-function-value", "--tags", "unit",
-        "--input-format", "cirru", "--code", "quote $ assert= 42 $ let ((callback helper/do)) (callback)");
+      runEdits(placeholderDoEdits);
       run("test", "calcit.assert-evidence/run-tests", "--require-match");
       setBody([["assert=", "42", ["let", [["callback", "helper/do"]], ["callback"]]]]);
       run();
@@ -3526,8 +3603,7 @@ try {
       const namedDoModule = new WebAssembly.Module(await readFile(join(namedDoOutput, "program.wasm")));
       assert.equal(new WebAssembly.Instance(namedDoModule, imports).exports["run-tests"](), 1);
 
-      run("edit", "def", "calcit.placeholder-helper/stored-quote", "--input-format", "cirru", "--code",
-        "quote $ def stored-quote $ quote $ + 1 2");
+      runEdits(storedQuoteEdits);
       // Keep the alias used by the attached callback regression in later replays.
       setBody(["helper/stored-quote"]);
       run();
@@ -3575,19 +3651,7 @@ try {
       run("edit", "schema", "calcit.assert-evidence/run-tests", "--input-format", "cirru", "--code",
         "quote $ Fn (-> Number) (:open :reflect)");
       // Source imports are values, not automatically callable namespace bindings.
-      run("edit", "add-ns", "calcit.call-values");
-      run("edit", "def", "calcit.call-values/site", "--input-format", "cirru", "--code",
-        "quote $ def site $ {} (:storage-key |proto-shuangpin)");
-      run("edit", "schema", "calcit.call-values/site", "--input-format", "cirru", "--code",
-        "quote $ Map Tag String");
-      run("edit", "def", "calcit.call-values/consume-callback", "--input-format", "cirru", "--code",
-        "quote $ defn consume-callback (callback) (callback 1)");
-      run("edit", "schema", "calcit.call-values/consume-callback", "--input-format", "cirru", "--code",
-        "quote $ Fn (Fn Number (-> Number)) (-> Number)");
-      run("edit", "add-import", "calcit.assert-evidence", "--input-format", "cirru", "--code",
-        "quote $ calcit.call-values :as config");
-      run("edit", "add-test", "calcit.assert-evidence/run-tests", "reads-imported-map", "--tags", "unit",
-        "--input-format", "cirru", "--code", "quote $ assert= |proto-shuangpin $ (get config/site :storage-key) .unwrap");
+      runEdits(callValueEdits);
       run("test", "calcit.assert-evidence/run-tests", "--require-match");
       for (const expression of ["config/site :storage-key", "let ((value config/site)) (value :storage-key)"]) {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
@@ -3605,6 +3669,7 @@ try {
       setBody(scalar.map(test => test.code));
 
       // The shared preprocessor must reject before execution or either codegen.
+      const output = join(project, "js-out");
       const bad = [
         "let ((x |hello)) (assert-type x 'Number)",
         "let ((x 3)) (assert-type x 'String)",
@@ -3715,15 +3780,7 @@ try {
           }
         }
       }
-      run("edit", "def", "calcit.assert-evidence/WriteState", "--input-format", "cirru", "--code",
-        "quote $ defstruct WriteState (:count Number) (:label String)");
-      run("edit", "def", "calcit.assert-evidence/write-count", "--input-format", "cirru", "--code",
-        "quote $ defn write-count (state incoming) (state .assoc :count incoming)");
-      run("edit", "schema", "calcit.assert-evidence/write-count", "--input-format", "cirru", "--code",
-        "quote $ Fn WriteState Number (-> WriteState)");
-      run("edit", "add-test", "calcit.assert-evidence/write-count", "nominal-method-write", "--tags", "nominal-write",
-        "--input-format", "cirru", "--code",
-        "quote $ let ((original $ WriteState :count 1 :label |kept) (updated $ write-count original 2)) (assert= 1 $ :count original) (assert= 2 $ :count updated) (assert= |kept $ :label updated) (assert= (Option :some WriteState) $ &struct:definition updated)");
+      runEdits(nominalWriteEdits);
       run("test", "calcit.assert-evidence/write-count", "--tag", "nominal-write", "--require-match");
       const nominalTests = JSON.parse(run("query", "def", "calcit.assert-evidence/write-count", "--format", "json"))
         .data.tests.filter(test => test.tags.includes("nominal-write"));
@@ -3739,7 +3796,11 @@ try {
       run("wasm", "--emit-path", nominalWasmOutput);
       const nominalModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
       assert.equal(new WebAssembly.Instance(nominalModule, imports).exports["run-tests"](), 1);
-
+    },
+    // Two parts share the recursive fixture and split its rejected expressions by `half`.
+    ...[0, 1].map(half => async () => {
+      const { imports, nominalTests } = await replayEvidence("nominal");
+      const nominalWasmOutput = join(project, "nominal-write-wasm");
       // Recursive nominal fields must be checked after nested constructors lower.
       // This is the shared Respo #194 boundary, not a consumer-specific rule (#1553).
       run("edit", "add-ns", "calcit.constructor-wrappers");
@@ -3948,26 +4009,28 @@ try {
         run("edit", "add-test", "calcit.assert-evidence/recursive-count", name, "--tags", "recursive-fields,recursive-method-phase",
           "--input-format", "cirru", "--code", `quote $ assert= |7 $ ${name}`);
       }
-      run("test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-fields", "--require-match");
-      const recursiveTests = JSON.parse(run("query", "def", "calcit.assert-evidence/recursive-count", "--format", "json"))
-        .data.tests.filter(test => test.tags.includes("recursive-fields"));
-      assert.equal(recursiveTests.length, 13);
-      setBody(recursiveTests.map(test => test.code));
-      const loggedLoop = spawnSync(binary, [snapshot, "--check-only"], options);
-      if (loggedLoop.error) throw loggedLoop.error;
-      assert.equal(loggedLoop.status, 0, `${loggedLoop.stdout}\n${loggedLoop.stderr}`);
-      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-expansion-token/g) ?? []).length, 1,
-        "solving loop input constraints must not repeat an effectful macro expansion");
-      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-occurrence-token/g) ?? []).length, 5,
-        "two interpolated occurrences, two nested function occurrences and a pre-dispatch transfer must each expand exactly once");
-      assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-assertion-token/g) ?? []).length, 2,
-        "direct and captured assertion inputs must keep their source identity during retries");
-      run();
-      const recursiveOutput = join(project, "recursive-fields-js");
-      run("--emit-path", recursiveOutput, "js");
-      const recursiveJs = await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href);
-      assert.equal(recursiveJs.run_tests(), 1);
-      for (const [name, expression] of [
+      if (half === 0) {
+        run("test", "calcit.assert-evidence/recursive-count", "--tag", "recursive-fields", "--require-match");
+        const recursiveTests = JSON.parse(run("query", "def", "calcit.assert-evidence/recursive-count", "--format", "json"))
+          .data.tests.filter(test => test.tags.includes("recursive-fields"));
+        assert.equal(recursiveTests.length, 13);
+        setBody(recursiveTests.map(test => test.code));
+        const loggedLoop = spawnSync(binary, [snapshot, "--check-only"], options);
+        if (loggedLoop.error) throw loggedLoop.error;
+        assert.equal(loggedLoop.status, 0, `${loggedLoop.stdout}\n${loggedLoop.stderr}`);
+        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-expansion-token/g) ?? []).length, 1,
+          "solving loop input constraints must not repeat an effectful macro expansion");
+        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-occurrence-token/g) ?? []).length, 5,
+          "two interpolated occurrences, two nested function occurrences and a pre-dispatch transfer must each expand exactly once");
+        assert.equal((`${loggedLoop.stdout}\n${loggedLoop.stderr}`.match(/loop-assertion-token/g) ?? []).length, 2,
+          "direct and captured assertion inputs must keep their source identity during retries");
+        run();
+        const recursiveOutput = join(project, "recursive-fields-js");
+        run("--emit-path", recursiveOutput, "js");
+        const recursiveJs = await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href);
+        assert.equal(recursiveJs.run_tests(), 1);
+      }
+      const recursiveRejections = [
         ["wrong-scalar-literal", "%{} WriteState (:count |wrong) (:label |kept)"],
         ["wrong-scalar-head", "WriteState :count |wrong :label |kept"],
         ["broad-enum-payload", "SpecificNodeHolder :cell (RecursiveCell :value (RecursiveElement :children ([]))) :tree $ Option :some $ make-broad-element"],
@@ -4042,7 +4105,8 @@ try {
         ["raw-shape-imported", "%{} wrappers/ImportedShape (:left 1)"],
         ["raw-shape-imported-alias", "let ((Shape wrappers/ImportedShape)) (%{} Shape (:left 1))"],
         ["raw-shape-payload", "%{} WriteState (:count |wrong) (:label |kept)"],
-      ]) {
+      ];
+      for (const [name, expression] of recursiveRejections.filter((_, index) => index % 2 === half)) {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",
           `quote $ defwasm-export run-tests () (${expression}) 1`);
         const original = await readFile(snapshot);
@@ -4120,6 +4184,8 @@ try {
           assert.deepEqual(await readFile(snapshot), original);
         }
       }
+      // The raw WASM export checks run once, in the second half.
+      if (half === 0) return;
       setBody(nominalTests.map(test => test.code));
 
       // Raw WASM exports let the host supply malformed pointers despite source
@@ -4222,7 +4288,7 @@ try {
       run("wasm", "--emit-path", nominalWasmOutput);
       const staleModule = new WebAssembly.Module(await readFile(join(nominalWasmOutput, "program.wasm")));
       assert.throws(() => new WebAssembly.Instance(staleModule, imports).exports["run-tests"](), WebAssembly.RuntimeError);
-    },
+    }),
     async () => {
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
       run("test", "--tag", "def-value-contract", "--require-match");

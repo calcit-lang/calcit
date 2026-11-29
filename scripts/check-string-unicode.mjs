@@ -4,7 +4,12 @@ import { copyFile, mkdtemp, readFile, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { char_from_code, get_char_code } from "../lib/calcit.procs.mjs";
+import { _$n_compare, char_from_code, get_char_code } from "../lib/calcit.procs.mjs";
+import { CalcitRef } from "../lib/js-ref.mjs";
+
+// Ensure JS Ref path comparison follows Unicode scalar order (U+E000 < U+1F600), not UTF-16 code units.
+assert.equal(_$n_compare(new CalcitRef(null, "\uE000"), new CalcitRef(null, "😀")), -1);
+assert.equal(_$n_compare(new CalcitRef(null, "😀"), new CalcitRef(null, "\uE000")), 1);
 
 assert.equal(char_from_code(0x1f600), "😀");
 assert.equal(get_char_code("😀"), 0x1f600);
