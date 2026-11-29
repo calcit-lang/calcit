@@ -46,6 +46,7 @@ defunion Label String Point
 - 具名 struct、具名 enum；
 - core 的 `Option U`，用来表示“这个位置的值可以缺失”，例如可选的子节点；
 - 具名 external-object 宿主 trait（`defexternal` 或带 `:ffi {:kind :external-object}` 的 `deftrait`），用于表达“Calcit 值或 JS 宿主对象”，例如 `defunion UploadFile String js-ffi.browser/BlobHost`；
+- `FfiResource`，用于表达“Calcit 值或原生受管理 FFI 资源租约”（如 `defunion PatternHandle String FfiResource`）；一个 union 里至多一个 `FfiResource` 成员，运行时仅匹配真正的 `FfiResource` 租约，普通非受管理 `AnyRef` 不会伪造匹配；
 - 另一个 union，会被展开成它的成员。
 
 Symbol 字面量 `'team-id` 推断为 `Symbol`，所以在 `defunion RouteSegment String Symbol Tag` 下，`[] |team 'team-id :id` 可以直接作为 `List RouteSegment` 传入，不需要运行时解码。
@@ -164,7 +165,7 @@ defn read-scale (props)
 
 `decode-map-as` 会把 map 解码成 struct：输入是 map 时，先试 union 里的 `Map` 成员，再依次试 struct 成员。`parse-cirru-edn-as` 的输入里 struct 写成 `%{} :Point …`，按名字选成员。
 
-受检解码要求每个成员都支持数据形状；含 `Fn` 或 external-object 宿主 trait 成员的 union 在构建解码器时即报错，不依输入选择跳过不支持的成员。宿主值应先在 `:js-ffi` 边界经 `js-cast` 转为对应的 external-object trait，再传入 union 位置（子 trait 通过 `requires` 继承父 trait 时也可直接传入）。WASM 后端目前不支持 union 目标的解码，和其他受检解码器一样只在 Native 与 JS 上可用。
+受检解码要求每个成员都支持数据形状；含 `Fn` 或 external-object 宿主 trait 成员的 union 在构建解码器时即报错，不依输入选择跳过不支持的成员。含 `FfiResource` 成员的 union（例如 `defunion PatternHandle String FfiResource`）属于不可序列化原生句柄边界：`parse-cirru-edn-as`、`encode-map-as` 与便携 `Any` 装箱都会明确拒绝；`decode-map-as` / `try-decode-map-as` 在 Native 上只放行真正受管理的 `FfiResource` 租约与其余成员类型，仍拒绝普通非受管理 `AnyRef`。宿主值应先在 `:js-ffi` 边界经 `js-cast` 转为对应的 external-object trait，再传入 union 位置（子 trait 通过 `requires` 继承父 trait 时也可直接传入）。WASM 后端目前不支持 union 目标的解码，和其他受检解码器一样只在 Native 与 JS 上可用。
 
 `Tuple` 成员按 list 种类选中，再检查长度和每个位置的类型，例如 `defunion TripleInput Number $ Tuple Number Number Number` 接受数字或恰好三个数字的 list，两项或四项的 list 返回解码错误。
 
@@ -183,9 +184,9 @@ union 值在 `match` 之前只能原样传递、放进容器或交给泛型函�
 
 ## 运行时表示
 
-`defunion` 求值得到一个 `UnionDef` 值，`type-of` 返回 `:union-def`。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 比较 `(= (type-of v) :js-object)`（匹配 JS 宿主对象，不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配）。
+`defunion` 求值得到一个 `UnionDef` 值，`type-of` 返回 `:union-def`。union 值本身就是成员的值，没有额外包装，Native 与 JS 后端表现一致。`match` 的类型模式会被预处理成按成员逐个判断的条件分支：内置类型用对应谓词，struct 用 `&struct:matches?` 判断定义，enum 比较 `&enum:definition`，external-object 宿主 trait 比较 `(= (type-of v) :js-object)`（匹配 JS 宿主对象，不含可调用 JS 函数；在 Native 上恒为 `false`，因此同 union 的值类型分支仍可正常匹配），`FfiResource` 通过受检资源租约判定（只匹配 Native 受管理的 `FfiResource`，保持原租约引用计数不释放；在 JS 上恒为 `false`，使同 union 的 `String` 等值分支仍可正常匹配）。
 
-含 external-object 宿主 trait 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`。WASM / WASI 目标无法表示 JavaScript 宿主句柄，遇到含 external-object 宿主 trait 成员的 union 会直接报 `E_WASM_UNSUPPORTED_JS_FFI`。
+含 external-object 宿主 trait 或 `FfiResource` 成员的 union 同样不具备值相等与哈希语义，在 `=`、`not=`、`&=`、`Set` 成员或 `Map` 键位置使用会报 `E_HOST_VALUE_EQUALITY`（或 `Eq`/`Hash` 约束错误）。WASM / WASI 目标无法表示 JavaScript 宿主句柄或原生 `FfiResource` 租约，遇到含 external-object 宿主 trait 成员的 union 会报 `E_WASM_UNSUPPORTED_JS_FFI`，遇到含 `FfiResource` 成员的 union 会报 `E_WASM_UNSUPPORTED_FFI_RESOURCE`。
 
 ## 相关文档
 

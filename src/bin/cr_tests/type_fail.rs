@@ -7548,6 +7548,98 @@ deftrait OrdinaryTrait
   });
 }
 
+#[test]
+fn union_ffi_resource_enforces_static_safety_boundaries() {
+  run_with_large_stack(|| {
+    injection::inject_platform_apis();
+    let _strict = StrictTypesReset::enabled();
+    let _no_audit = ProofAuditReset::disabled();
+
+    let prepare_app = |app_code: &str| {
+      builtins::effects::init_effects_states();
+      let mut snap = snapshot::Snapshot::default();
+      snap.files.insert(
+        "app.main".to_owned(),
+        snapshot::create_file_from_snippet(app_code).expect("app code should parse"),
+      );
+      prepare_snapshot_entries(snap)
+    };
+
+    let app_code = r#"
+ns app.main
+
+defunion PatternHandle String FfiResource
+
+defn handle-kind (p)
+  hint-fn $ Fn PatternHandle (-> String)
+  match p
+    (FfiResource _h) |ffi
+    (String s) (str |str: s)
+
+defn main! ()
+  hint-fn $ Fn (-> String)
+  handle-kind |abc
+"#;
+    let entries = prepare_app(app_code);
+    run_check_only(&entries).expect("PatternHandle with FfiResource and match narrowing must pass strict check-only");
+    let main_fn = runner::evaluate_symbol_from_program(&entries.init_def, &entries.init_ns, None, &CallStackList::default())
+      .expect("main! evaluates to fn");
+    let Calcit::Fn { info: main_info, .. } = main_fn else {
+      panic!("expected fn for main!, got {main_fn:?}");
+    };
+    let res = runner::run_fn(&[], &main_info, &CallStackList::default()).expect("pass-string runs cleanly");
+    assert_eq!(res, Calcit::Str(Arc::from("str:abc")));
+
+    // Duplicate FfiResource member (direct & nested) is rejected with E_UNION_MEMBER_INVALID.
+    for dup_code in [
+      "ns app.main\ndefunion BadDup FfiResource FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , BadDup\n  , &unit",
+      "ns app.main\ndefunion Inner String FfiResource\ndefunion Outer Inner FfiResource\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , Outer\n  , &unit",
+    ] {
+      let entries = prepare_app(dup_code);
+      let err = run_check_only(&entries).expect_err("duplicate FfiResource union member must fail check-only");
+      assert!(err.contains("E_UNION_MEMBER_INVALID"), "got: {err}");
+    }
+
+    // Value equality, Set hashing, and Any boxing on PatternHandle are rejected.
+    for (label, eq_code, expected) in [
+      (
+        "= rejects PatternHandle",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  = a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
+        "E_HOST_VALUE_EQUALITY",
+      ),
+      (
+        "&= rejects PatternHandle",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn same? (a b)\n  hint-fn $ Fn PatternHandle PatternHandle (-> Bool)\n  &= a b\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
+        "E_HOST_VALUE_EQUALITY",
+      ),
+      (
+        "Set rejects PatternHandle",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn mk (a)\n  hint-fn $ Fn PatternHandle (-> (Set PatternHandle))\n  #{} a\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , mk\n  , &unit",
+        "E_HOST_VALUE_EQUALITY",
+      ),
+      (
+        "any:box rejects PatternHandle",
+        "ns app.main\ndefunion PatternHandle String FfiResource\ndefn box-it (a)\n  hint-fn $ Fn PatternHandle (-> Any)\n  any:box a\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , box-it\n  , &unit",
+        "E_CANNOT_BOX_ANY",
+      ),
+    ] {
+      let entries = prepare_app(eq_code);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let preprocess_res =
+        runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default());
+      let warnings = warnings.borrow();
+      let matched = warnings.iter().any(|w| w.code() == Some(expected))
+        || preprocess_res
+          .as_ref()
+          .is_err_and(|e| e.code.as_deref() == Some(expected) || e.msg.contains("portable `Any`"));
+      assert!(
+        matched,
+        "{label}: expected {expected}, preprocess={preprocess_res:?}, warnings={warnings:?}"
+      );
+    }
+  });
+}
+
 #[cfg(feature = "wasm")]
 #[test]
 fn union_external_object_trait_rejected_on_wasm() {

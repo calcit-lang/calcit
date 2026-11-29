@@ -150,6 +150,24 @@ fn member_test(member: &UnionMember, value: &Calcit, file_ns: &str, def_name: &s
       generated_call(vec![Calcit::Proc(CalcitProc::TypeOf), value.to_owned()]),
       Calcit::tag("js-object"),
     ]),
+    UnionMemberKind::FfiResource => generated_call(vec![
+      core_import("result:ok?", file_ns),
+      generated_call(vec![
+        Calcit::Syntax(calcit::CalcitSyntax::TryDecodeMapAs, Arc::from(file_ns)),
+        value.to_owned(),
+        generated_call(vec![
+          Calcit::Syntax(calcit::CalcitSyntax::Quote, Arc::from(file_ns)),
+          Calcit::Symbol {
+            sym: Arc::from("FfiResource"),
+            info: Arc::new(calcit::CalcitSymbolInfo {
+              at_ns: Arc::from(file_ns),
+              at_def: Arc::from(def_name),
+            }),
+            location: None,
+          },
+        ]),
+      ]),
+    ]),
   }
 }
 
@@ -545,4 +563,128 @@ pub(super) fn reject_inline_union_schema(
     call_stack,
     location,
   ))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::super::LocatedWarning;
+  use crate::{Calcit, builtins, call_stack::CallStackList, program, runner, snapshot};
+  use std::{
+    cell::RefCell,
+    collections::HashSet,
+    sync::{
+      Arc,
+      atomic::{AtomicUsize, Ordering},
+    },
+  };
+
+  #[test]
+  fn union_ffi_resource_runtime_match_preserves_lease_and_rejects_plain_anyref() {
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn release_stub(_handle: u64, _generation: u64) -> i32 {
+      RELEASES.fetch_add(1, Ordering::SeqCst);
+      0
+    }
+
+    std::thread::Builder::new()
+      .stack_size(32 * 1024 * 1024)
+      .spawn(|| {
+        let _prog_lock = program::lock_program_test_state();
+        builtins::effects::init_effects_states();
+
+        let app_ns = "tests.union_ffi_runtime";
+        let app_code = r#"
+ns tests.union_ffi_runtime
+
+defunion PatternHandle String FfiResource
+
+defn handle-kind (p)
+  hint-fn $ Fn PatternHandle (-> String)
+  match p
+    (FfiResource _h) |ffi
+    (String s) (str |str: s)
+
+defn decode-it (raw)
+  hint-fn $ Fn Dynamic (-> (Result PatternHandle String))
+  try-decode-map-as raw PatternHandle
+
+defn pass-string ()
+  hint-fn $ Fn (-> String)
+  handle-kind |abc
+
+defn main! ()
+  hint-fn $ Fn (-> String)
+  pass-string
+"#;
+        let mut snap = crate::load_core_snapshot().expect("embedded core");
+        snap.files.insert(
+          app_ns.to_owned(),
+          snapshot::create_file_from_snippet(app_code).expect("app snippet parses"),
+        );
+        runner::preprocess::set_project_namespaces(&HashSet::from([app_ns.to_owned()]));
+        {
+          let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program lock");
+          *prgm = program::extract_program_data(&snap).expect("extract program");
+        }
+        program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear caches");
+
+        let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+        for def in ["main!", "handle-kind", "decode-it"] {
+          runner::preprocess::ensure_ns_def_compiled(app_ns, def, &warnings, &CallStackList::default())
+            .expect("compile PatternHandle definitions");
+        }
+        assert!(warnings.borrow().is_empty(), "unexpected warnings: {:?}", warnings.borrow());
+
+        let main_fn = runner::evaluate_symbol_from_program("main!", app_ns, None, &CallStackList::default()).expect("main! evaluates");
+        let Calcit::Fn { info: main_info, .. } = main_fn else {
+          panic!("expected fn for main!, got {main_fn:?}");
+        };
+        let str_res = runner::run_fn(&[], &main_info, &CallStackList::default()).expect("main! runs cleanly");
+        assert_eq!(str_res, Calcit::Str(Arc::from("str:abc")));
+
+        let handle_fn = runner::evaluate_symbol_from_program("handle-kind", app_ns, None, &CallStackList::default())
+          .expect("handle-kind symbol resolves");
+        let Calcit::Fn { info: handle_info, .. } = handle_fn else {
+          panic!("expected fn, got {handle_fn:?}");
+        };
+        let decode_fn = runner::evaluate_symbol_from_program("decode-it", app_ns, None, &CallStackList::default())
+          .expect("decode-it symbol resolves");
+        let Calcit::Fn { info: decode_info, .. } = decode_fn else {
+          panic!("expected fn, got {decode_fn:?}");
+        };
+
+        let before = RELEASES.load(Ordering::SeqCst);
+        {
+          let resource = Calcit::AnyRef(
+            crate::wasm::ffi_abi::new_test_resource_anyref("regex_runtime_lib", 41, 3, release_stub).expect("create test resource"),
+          );
+          let out = runner::run_fn(std::slice::from_ref(&resource), &handle_info, &CallStackList::default())
+            .expect("handle-kind accepts genuine FfiResource");
+          assert_eq!(out, Calcit::Str(Arc::from("ffi")));
+
+          let ok_res =
+            runner::run_fn(&[resource], &decode_info, &CallStackList::default()).expect("decode-it accepts genuine FfiResource");
+          assert!(
+            matches!(&ok_res, Calcit::Enum(e) if matches!(e.tag.as_ref(), Calcit::Tag(t) if t.ref_str() == "ok")),
+            "expected :ok for genuine resource, got {ok_res:?}"
+          );
+
+          let plain_anyref = Calcit::AnyRef(cirru_edn::EdnAnyRef::new(123usize));
+          let forged =
+            runner::run_fn(&[plain_anyref], &decode_info, &CallStackList::default()).expect("decode-it runs on plain AnyRef");
+          assert!(
+            matches!(&forged, Calcit::Enum(e) if matches!(e.tag.as_ref(), Calcit::Tag(t) if t.ref_str() == "err")),
+            "plain AnyRef must not decode as PatternHandle: {forged:?}"
+          );
+        }
+        assert_eq!(
+          RELEASES.load(Ordering::SeqCst),
+          before + 1,
+          "dropping final FfiResource lease must release once"
+        );
+      })
+      .expect("spawn union ffi test thread")
+      .join()
+      .expect("union ffi test thread panicked");
+  }
 }

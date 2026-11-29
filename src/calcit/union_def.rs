@@ -83,6 +83,8 @@ pub enum UnionMemberKind {
   /// A declared external-object host trait (`defexternal` or `deftrait` with `:ffi {:kind :external-object}`).
   /// All external-object traits share the single `:js-object` runtime kind, so at most one may appear per union.
   ExternalObject,
+  /// A managed native FFI resource lease (`FfiResource`), distinguished from arbitrary unmanaged `AnyRef` values.
+  FfiResource,
 }
 
 impl UnionMemberKind {
@@ -91,6 +93,7 @@ impl UnionMemberKind {
       Self::Struct(name) => format!("struct {name}"),
       Self::Enum(name) => format!("enum {name}"),
       Self::ExternalObject => "external-object".to_owned(),
+      Self::FfiResource => "ffi-resource".to_owned(),
       other => format!("{other:?}"),
     }
   }
@@ -232,6 +235,7 @@ impl CalcitUnionDef {
       T::Ref(_) => builtin(UnionMemberKind::Ref, "Ref"),
       T::Buffer => builtin(UnionMemberKind::Buffer, "Buffer"),
       T::CirruQuote => builtin(UnionMemberKind::CirruQuote, "CirruQuote"),
+      T::FfiResource => builtin(UnionMemberKind::FfiResource, "FfiResource"),
       T::Nil | T::Unit => reject("absence is written as `Option U` outside the union"),
       T::Never => reject("Never has no values"),
       T::TypeVar(_) | T::TypeSlot(_) => reject("unions take no type parameters"),
