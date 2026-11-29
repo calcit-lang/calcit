@@ -250,7 +250,7 @@
                 assert= (Some |b)
                   :label $ OptionFields :label |b
                 assert= (Some 4)
-                  :count $ %{} OptionFields (:count 4) (:label None)
+                  :count $ let ((Shape OptionFields)) (%{} Shape (:count 4) (:label None))
               :tags $ #{} :option-fields :unit
             %{} 'TestEntry (:name |some-none-shorthand-equals-long-form)
               :code $ quote $ let
@@ -962,7 +962,7 @@
           :code $ quote $ defn test-struct-complete-construction ()
             let
                 Shape Point2D
-                complete $ %{} Point2D (:y 2) (:x 1)
+                complete $ Point2D :y 2 :x 1
                 alias $ %{} Shape (:x 1) (:y 2)
                 dynamic $ fn (prototype)
                   hint-fn $ Fn StructDef $ -> Dynamic
@@ -977,26 +977,30 @@
               :code $ quote $ assert= 1 (test-struct-complete-construction)
               :tags $ #{} :struct-shape :unit
             %{} 'TestEntry (:name |string-field-names)
-              :code $ quote $ assert= (Point2D :x 1 :y 2)
-                %{} Point2D (|x 1) (|y 2)
+              :code $ quote $ let ((Shape Point2D))
+                assert= (Point2D :x 1 :y 2)
+                  %{} Shape (|x 1) (|y 2)
               :tags $ #{} :struct-field-names :unit
             %{} 'TestEntry (:name |symbol-field-names)
-              :code $ quote $ assert= (Point2D :x 1 :y 2)
-                %{} Point2D ('x 1) ('y 2)
+              :code $ quote $ let ((Shape Point2D))
+                assert= (Point2D :x 1 :y 2)
+                  %{} Shape ('x 1) ('y 2)
               :tags $ #{} :struct-field-names :unit
             %{} 'TestEntry (:name |runtime-field-names)
               :code $ quote $ let
+                  Shape Point2D
                   x-name |x
                   y-name |y
                 assert= (Point2D :x 1 :y 2)
-                  %{} Point2D (x-name 1) (y-name 2)
+                  %{} Shape (x-name 1) (y-name 2)
               :tags $ #{} :struct-field-names :unit
             %{} 'TestEntry (:name |runtime-duplicate-field-names)
               :code $ quote $ let
+                  Shape Point2D
                   field-name |x
                 assert= :rejected $ try
                   do
-                    %{} Point2D (field-name 1) (field-name 2)
+                    %{} Shape (field-name 1) (field-name 2)
                     , :accepted
                   fn (error) :rejected
               :tags $ #{} :struct-field-names :unit

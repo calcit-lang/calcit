@@ -1609,7 +1609,7 @@ try {
           const rejected = spawnSync(binary, [snapshot, ...args], options);
           if (rejected.error) throw rejected.error;
           assert.equal(rejected.status, 1, `${call}: opaque callable requires a proven signature\n${rejected.stdout}\n${rejected.stderr}`);
-          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_ERASED_GENERIC_RELATION/);
+          assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
         }
         assert.deepEqual(await readFile(snapshot), before);
         run("edit", "def", "app.sort-selector/opaque-selector", "--overwrite", "--input-format", "cirru", "--code",
@@ -1620,7 +1620,7 @@ try {
           "--reload-fn", "app.sort-selector/opaque-selector", "--check-only"], options);
         if (localCallback.error) throw localCallback.error;
         assert.equal(localCallback.status, 1, `${call}: a used unproven local input must not acquire a safe signature\n${localCallback.stdout}\n${localCallback.stderr}`);
-        assert.match(`${localCallback.stdout}\n${localCallback.stderr}`, /E_ERASED_GENERIC_RELATION/);
+        assert.match(`${localCallback.stdout}\n${localCallback.stderr}`, /E_CALL_ARGUMENT_UNPROVEN|E_ERASED_GENERIC_RELATION/);
       }
       await copyFile("tests/fixtures/def-value-schema.cirru", snapshot);
       for (const name of ["direct", "threaded", "method", "prefix-method", "named-selector", "alias", "alias-chain", "restored-alias", "mutable-tag-alias", "copied-alias-survives-write", "checked-open-selector", "constant-selector"]) {
@@ -3888,7 +3888,7 @@ try {
         "--input-format", "cirru", "--code", `quote $ let
     leaf $ RecursiveElement :children $ []
     wrapped $ RecursiveNode :element leaf
-    present $ %{} RecursiveComponent (:tree $ Option :some wrapped)
+    present $ RecursiveComponent :tree $ Option :some wrapped
     absent $ RecursiveComponent :tree $ Option :none
     absent-tree $ Option :none
     absent-alias absent-tree
@@ -3904,11 +3904,11 @@ try {
     from-import $ RecursiveComponent :tree $ wrappers/empty-tree
     broad $ BroadNodeHolder :cell (RecursiveCell :value leaf) :tree $ Option :some leaf
     callback $ CallbackHolder :handler $ fn (value) $ inc value
-    literal-callback $ %{} CallbackHolder $ :handler $ fn (value) $ inc value
+    literal-callback $ let ((Shape CallbackHolder)) (%{} Shape (:handler $ fn (value) $ inc value))
     nullish-callback $ NullishCallbackHolder :handler nil
-    parent $ %{} RecursiveElement $ :children
+    parent $ RecursiveElement :children
       []
-        %{} RecursivePair (:key |string-key) (:node $ RecursiveNode :component present)
+        RecursivePair :key |string-key :node $ RecursiveNode :component present
         RecursivePair :key :tag-key :node $ RecursiveNode :component absent
         RecursivePair :key 2 :node wrapped
   assert= 3 $ recursive-count $ RecursiveNode :element parent
@@ -4031,7 +4031,7 @@ try {
         assert.equal(recursiveJs.run_tests(), 1);
       }
       const recursiveRejections = [
-        ["wrong-scalar-literal", "%{} WriteState (:count |wrong) (:label |kept)"],
+        ["wrong-scalar-literal", "let ((Shape WriteState)) (%{} Shape (:count |wrong) (:label |kept))"],
         ["wrong-scalar-head", "WriteState :count |wrong :label |kept"],
         ["broad-enum-payload", "SpecificNodeHolder :cell (RecursiveCell :value (RecursiveElement :children ([]))) :tree $ Option :some $ make-broad-element"],
         ["broad-struct-payload", "SpecificNodeHolder :cell (RecursiveCell :value (make-broad-element)) :tree $ Option :none"],
@@ -4086,25 +4086,25 @@ try {
         ["wrong-callback-return", "CallbackHolder :handler $ fn (value) |wrong"],
         ["open-imported-branch", "(fn (flag) (RecursiveComponent :tree (if flag (wrappers/open-tree) (Option :some (RecursiveNode :element (RecursiveElement :children ([]))))))) false"],
         ["wrong-variant-payload", "RecursiveNode :element $ RecursiveComponent :tree $ Option :none"],
-        ["unwrapped-node-literal", "%{} RecursivePair (:key :a) (:node $ %{} RecursiveElement (:children $ []))"],
+        ["unwrapped-node-literal", "let ((PairShape RecursivePair) (ElemShape RecursiveElement)) (%{} PairShape (:key :a) (:node $ %{} ElemShape (:children $ [])))"],
         ["unwrapped-node-head", "RecursivePair :key :a :node $ RecursiveElement :children $ []"],
-        ["raw-pair-list-literal", "%{} RecursiveElement (:children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ [])"],
+        ["raw-pair-list-literal", "let ((ElemShape RecursiveElement)) (%{} ElemShape (:children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []))"],
         ["raw-pair-list-head", "RecursiveElement :children $ [] $ [] :a $ RecursiveNode :element $ RecursiveElement :children $ []"],
         ["wrong-matched-field", "let ((node (RecursiveNode :component (RecursiveComponent :tree (Option :none))))) (match node ((:element element) (:children element)) ((:component component) (:children component)))"],
-        ["raw-shape-missing", "%{} WriteState (:count 1)"],
-        ["raw-shape-duplicate", "%{} WriteState (:count 1) (:count 2)"],
-        ["raw-shape-unknown", "%{} WriteState (:count 1) (:other |wrong)"],
-        ["raw-shape-string-unknown", "%{} WriteState (:count 1) (|other |wrong)"],
-        ["raw-shape-string-duplicate", "%{} WriteState (|count 1) (|count 2)"],
-        ["raw-shape-symbol-unknown", "%{} WriteState (:count 1) ('other |wrong)"],
-        ["raw-shape-invalid-key", "%{} WriteState (:count 1) (42 |wrong)"],
-        ["raw-shape-invalid-quoted-key", "%{} WriteState (:count 1) ((quote true) |wrong)"],
-        ["raw-shape-string-payload", "%{} WriteState (|count |wrong) (|label |kept)"],
-        ["raw-shape-symbol-payload", "%{} WriteState ('count |wrong) ('label |kept)"],
+        ["raw-shape-missing", "let ((Shape WriteState)) (%{} Shape (:count 1))"],
+        ["raw-shape-duplicate", "let ((Shape WriteState)) (%{} Shape (:count 1) (:count 2))"],
+        ["raw-shape-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) (:other |wrong))"],
+        ["raw-shape-string-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) (|other |wrong))"],
+        ["raw-shape-string-duplicate", "let ((Shape WriteState)) (%{} Shape (|count 1) (|count 2))"],
+        ["raw-shape-symbol-unknown", "let ((Shape WriteState)) (%{} Shape (:count 1) ('other |wrong))"],
+        ["raw-shape-invalid-key", "let ((Shape WriteState)) (%{} Shape (:count 1) (42 |wrong))"],
+        ["raw-shape-invalid-quoted-key", "let ((Shape WriteState)) (%{} Shape (:count 1) ((quote true) |wrong))"],
+        ["raw-shape-string-payload", "let ((Shape WriteState)) (%{} Shape (|count |wrong) (|label |kept))"],
+        ["raw-shape-symbol-payload", "let ((Shape WriteState)) (%{} Shape ('count |wrong) ('label |kept))"],
         ["raw-shape-local-alias", "let ((Shape WriteState)) (%{} Shape (:count 1))"],
-        ["raw-shape-imported", "%{} wrappers/ImportedShape (:left 1)"],
+        ["raw-shape-imported", "let ((Shape wrappers/ImportedShape)) (%{} Shape (:left 1))"],
         ["raw-shape-imported-alias", "let ((Shape wrappers/ImportedShape)) (%{} Shape (:left 1))"],
-        ["raw-shape-payload", "%{} WriteState (:count |wrong) (:label |kept)"],
+        ["raw-shape-payload", "let ((Shape WriteState)) (%{} Shape (:count |wrong) (:label |kept))"],
       ];
       for (const [name, expression] of recursiveRejections.filter((_, index) => index % 2 === half)) {
         run("edit", "def", "calcit.assert-evidence/run-tests", "--overwrite", "--input-format", "cirru", "--code",

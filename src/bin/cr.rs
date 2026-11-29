@@ -461,7 +461,7 @@ fn run_public_check(
   let emit_preflight_output = options.format == "human" || options.format == "text";
   // Both entry preflight and selected definitions may expand logging macros.
   let _output_guard = ProgramOutputGuard::new(!emit_preflight_output, false);
-  public_api_check::run(options, snapshot, project_namespaces, None)
+  public_api_check::run(options, snapshot, project_namespaces)
 }
 
 fn run_cli() -> Result<(), String> {

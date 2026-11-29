@@ -1474,7 +1474,6 @@ fn public_check_reaches_unused_definitions_without_changing_entry_check_semantic
       },
       &snapshot,
       &project_namespaces,
-      None,
     )
     .expect_err("public check must preprocess an unused invalid definition");
     assert!(error.contains("2 passed"), "unexpected public-check outcome: {error}");
@@ -1542,7 +1541,6 @@ fn public_check_runs_default_proof_audit_after_ordinary_check() {
       },
       &snapshot,
       &project_namespaces,
-      None,
     )
     .expect_err("public check must run the default proof audit");
     assert!(error.contains("2 passed"), "unexpected public-check outcome: {error}");

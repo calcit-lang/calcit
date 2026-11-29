@@ -397,7 +397,7 @@ pub(super) fn reject_raw_primitive_in_strict_source(
     {
       Some((
         "`&%{}`",
-        "use the public `%{}` constructor so field names and declared field types are validated before lowering; persisted raw constructor IR is accepted only when it names one concrete Struct and provides every declared field exactly once",
+        "use the direct Struct constructor (`Struct :field value`) or `%{}` for dynamic prototypes so field names and declared field types are validated before lowering; persisted raw constructor IR is accepted only when it names one concrete Struct and provides every declared field exactly once",
       ))
     }
     Calcit::Proc(CalcitProc::NativeStructGet) if !inside_defimpl => Some((
