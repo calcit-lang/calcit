@@ -115,17 +115,19 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
         matches!(expr, Calcit::Nil)
           || resolve_type_value(expr, scope_types).is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Nil))
       };
-      // A 2-arg `if` without an else yields `&unit` (not `nil`), so even a
-      // `Nullable` taken branch produces a mixed `&unit`/payload result. A 3-arg
-      // explicit nil join excludes already-`Nullable` expressions so host boundary
-      // values joined with `nil` keep their declared nullable type.
-      let carries_value = |expr: &Calcit, include_nullable: bool| {
+      // A 2-arg `if` without an else yields `&unit` (not `nil`), so any
+      // non-diverging taken branch other than `Unit` / `Never` (including `Nil`
+      // and `Nullable`) mixes `&unit` with another value. A 3-arg explicit nil
+      // join continues excluding `Nil` and `Nullable` so `(if flag nil nil)` and
+      // host nullables joined with `nil` preserve their types.
+      let carries_value = |expr: &Calcit, include_nil_and_nullable: bool| {
         !type_inference::expression_definitely_diverges(expr)
-          && resolve_type_value(expr, scope_types).is_some_and(|annotation| match annotation.as_ref() {
-            CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Never => false,
-            CalcitTypeAnnotation::Nullable(_, _) => include_nullable,
-            _ => true,
-          })
+          && ((include_nil_and_nullable && is_nil(expr))
+            || resolve_type_value(expr, scope_types).is_some_and(|annotation| match annotation.as_ref() {
+              CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Never => false,
+              CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _) => include_nil_and_nullable,
+              _ => true,
+            }))
       };
       let Some(false_expr) = items.get(3) else {
         if let Some((kind, inner_location)) = find_implicit_nil_branch(true_expr, scope_types) {

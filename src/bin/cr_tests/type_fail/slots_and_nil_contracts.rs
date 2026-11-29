@@ -643,6 +643,10 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
         "nullable-arg-inside-missing-else",
         "let\n    probe $ fn (a nullable-val)\n      hint-fn $ Fn Bool (JsNullish Number) (-> (Option Number))\n      nil->option $ if a nullable-val\n  probe false nil",
       ),
+      (
+        "nil-inside-missing-else",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil\n  probe false",
+      ),
     ] {
       let entries = load_snippet_entries(snippet);
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -651,6 +655,22 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
       assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
       assert!(err.msg.contains("&unit") && err.msg.contains("nil->option"), "{label}: {err:?}");
     }
+
+    let both_nil_entries = load_snippet_entries(
+      "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil nil\n  [] (probe true) (probe false)",
+    );
+    let both_nil_warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    runner::preprocess::ensure_ns_def_compiled(
+      &both_nil_entries.init_ns,
+      &both_nil_entries.init_def,
+      &both_nil_warnings,
+      &CallStackList::default(),
+    )
+    .expect("explicit two-branch nil through nil->option should preprocess");
+    assert!(both_nil_warnings.borrow().is_empty(), "{:?}", both_nil_warnings.borrow());
+    let both_nil_value =
+      calcit::run_program(both_nil_entries.init_ns, both_nil_entries.init_def, &[]).expect("explicit two-branch nil should run");
+    assert_eq!(both_nil_value.to_string(), "([] (%:: 'Option :none) (%:: 'Option :none))");
 
     for (label, snippet) in [
       (
@@ -710,6 +730,10 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
       (
         "try-body-missing-else",
         "let\n    probe-try $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      try (if flag x) (fn (_e) &unit)\n  probe-try true 42",
+      ),
+      (
+        "nil-missing-else-unit-return",
+        "let\n    probe-nil $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag nil\n  probe-nil true",
       ),
     ] {
       let entries = load_snippet_entries(snippet);
