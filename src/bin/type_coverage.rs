@@ -1069,8 +1069,9 @@ fn collect_dynamic_leaves(node: &Cirru, path: &mut Vec<usize>, found: &mut Vec<V
   }
 }
 
-/// `Dynamic` written in the member types of a `defstruct`, `defenum` or
-/// `defunion` (#2553). Generic parameter lists such as `([] T)` are skipped.
+/// `Dynamic` written in the member types of a `defstruct`, `defenum`,
+/// `defunion` (#2553), or `deftype` alias. Generic parameter lists such as
+/// `([] T)` and leading clause pairs such as `(:generics T)` are skipped.
 fn scan_data_declaration_dynamic(code: &Cirru, occurrences: &mut Vec<WeakTypeOccurrence>) {
   let Cirru::List(items) = code else {
     return;
@@ -1079,17 +1080,23 @@ fn scan_data_declaration_dynamic(code: &Cirru, occurrences: &mut Vec<WeakTypeOcc
     return;
   };
   let head = head.as_ref();
-  if !matches!(head, "defstruct" | "defenum" | "defunion") {
+  if !matches!(head, "defstruct" | "defenum" | "defunion" | "deftype") {
     return;
   }
   let clauses = snapshot::data_definition_clause_count(&items[2.min(items.len())..]);
-  for (idx, item) in items.iter().enumerate().skip(2 + clauses) {
+  let body_start = 2 + clauses;
+  for (idx, item) in items.iter().enumerate().skip(body_start) {
     let mut found = vec![];
     let label = match (head, item) {
       ("defunion", _) => {
         let mut path = vec![idx];
         collect_dynamic_leaves(item, &mut path, &mut found);
-        format!("union-member:{}", idx - 2)
+        format!("union-member:{}", idx - body_start)
+      }
+      ("deftype", _) => {
+        let mut path = vec![idx];
+        collect_dynamic_leaves(item, &mut path, &mut found);
+        format!("type-alias:{}", idx - body_start)
       }
       (_, Cirru::List(parts)) => {
         let Some(Cirru::Leaf(name)) = parts.first() else {
@@ -1344,10 +1351,11 @@ fn code_declares_embedded_type_schema(code: &Cirru) -> bool {
     other => other,
   };
   if let Cirru::List(items) = inner
-    && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "defunion")
+    && matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defunion" | "deftype"))
   {
+    let clauses = snapshot::data_definition_clause_count(&items[2.min(items.len())..]);
     let mut dynamic_leaves = vec![];
-    for member in items.iter().skip(2) {
+    for member in items.iter().skip(2 + clauses) {
       collect_dynamic_leaves(member, &mut vec![], &mut dynamic_leaves);
     }
     return dynamic_leaves.is_empty();
@@ -1355,7 +1363,10 @@ fn code_declares_embedded_type_schema(code: &Cirru) -> bool {
   matches!(
     inner,
     Cirru::List(items)
-      if matches!(items.first(), Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "deftrait" | "defimpl"))
+      if matches!(
+        items.first(),
+        Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "deftrait" | "defimpl" | "defexternal")
+      )
   )
 }
 
@@ -3375,8 +3386,9 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
           }
         }
       }
-      "defunion" => {
-        for member in items.iter().skip(2) {
+      "defunion" | "deftype" => {
+        let clauses = snapshot::data_definition_clause_count(&items[2.min(items.len())..]);
+        for member in items.iter().skip(2 + clauses) {
           let mut dynamic_leaves = vec![];
           collect_dynamic_leaves(member, &mut vec![], &mut dynamic_leaves);
           if dynamic_leaves.is_empty() {
@@ -3392,6 +3404,19 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
             continue;
           }
           if type_form_contains_dynamic(method) {
+            dynamic_slots += 1;
+          } else {
+            typed_slots += 1;
+          }
+        }
+      }
+      "defexternal" => {
+        let clauses = snapshot::data_definition_clause_count(&items[2.min(items.len())..]);
+        for member in items.iter().skip(2 + clauses) {
+          if entry_parts(member, '.').is_none() && entry_parts(member, ':').is_none() {
+            continue;
+          }
+          if type_form_contains_dynamic(member) {
             dynamic_slots += 1;
           } else {
             typed_slots += 1;
@@ -3442,14 +3467,21 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
 
   let (kind, params, param_annotations, return_type_hints, data_type, level) = match &entry.code {
     Cirru::List(xs) => match xs.first() {
-      Some(Cirru::Leaf(head)) if matches!(head.as_ref(), "defstruct" | "defenum" | "defunion" | "deftrait" | "defimpl") => (
-        DefKind::Data,
-        Vec::new(),
-        BTreeMap::new(),
-        Vec::new(),
-        Some(head.trim_start_matches("def").to_owned()),
-        embedded_type_declaration_coverage(head, xs),
-      ),
+      Some(Cirru::Leaf(head))
+        if matches!(
+          head.as_ref(),
+          "defstruct" | "defenum" | "defunion" | "deftype" | "deftrait" | "defimpl" | "defexternal"
+        ) =>
+      {
+        (
+          DefKind::Data,
+          Vec::new(),
+          BTreeMap::new(),
+          Vec::new(),
+          Some(head.trim_start_matches("def").to_owned()),
+          embedded_type_declaration_coverage(head, xs),
+        )
+      }
       Some(Cirru::Leaf(head)) if &**head == "defn" => {
         if let CalcitTypeAnnotation::Fn(fn_annot) = entry.schema.as_ref()
           && let Ok(schema) = snapshot::schema_edn_to_cirru(&fn_annot.to_schema_edn())
@@ -4667,5 +4699,63 @@ mod tests {
     let plain_row = super::analyze_weak_types_entry("calcit.core", "untyped-core-op", &plain_core_entry, &WeakTypeKind::all())
       .expect("untagged Dynamic core entry should still report");
     assert_eq!(plain_row.occurrences[0].intent, WeakTypeIntent::Unresolved);
+
+    let mut deftype_entry = calcit::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("deftype Pair (:generics A B) (Tuple A B)")
+        .expect("parse deftype")
+        .remove(0),
+    );
+    deftype_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    assert!(
+      super::analyze_weak_types_entry("app.main", "Pair", &deftype_entry, &WeakTypeKind::all()).is_none(),
+      "clean deftype without internal Dynamic must not report unresolved schema-dynamic"
+    );
+    let deftype_cov = super::analyze_code_entry("app.main", "Pair", &deftype_entry);
+    assert_eq!(deftype_cov.level, super::CoverageLevel::Full);
+
+    let mut open_deftype_entry = calcit::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("deftype OpenMap (Map Tag Dynamic)")
+        .expect("parse open deftype")
+        .remove(0),
+    );
+    open_deftype_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    let open_deftype_row = super::analyze_weak_types_entry("app.main", "OpenMap", &open_deftype_entry, &WeakTypeKind::all())
+      .expect("deftype containing Dynamic must still report schema-dynamic");
+    assert!(
+      open_deftype_row
+        .occurrences
+        .iter()
+        .any(|occ| occ.kind == WeakTypeKind::SchemaDynamic && occ.path == "schema"),
+      "got: {:?}",
+      open_deftype_row.occurrences
+    );
+    let data_dynamic_row = super::analyze_weak_types_entry(
+      "app.main",
+      "OpenMap",
+      &open_deftype_entry,
+      &std::collections::BTreeSet::from([super::WeakTypeKind::DataDynamic]),
+    )
+    .expect("deftype containing Dynamic must report data-dynamic when selected");
+    assert!(
+      data_dynamic_row
+        .occurrences
+        .iter()
+        .any(|occ| occ.kind == super::WeakTypeKind::DataDynamic && occ.detail == "data-dynamic:type-alias:0"),
+      "got: {:?}",
+      data_dynamic_row.occurrences
+    );
+
+    let mut external_entry = calcit::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("defexternal DomHost (:target :browser) (:label String)")
+        .expect("parse defexternal")
+        .remove(0),
+    );
+    external_entry.schema = Arc::new(CalcitTypeAnnotation::Dynamic);
+    assert!(
+      super::analyze_weak_types_entry("app.main", "DomHost", &external_entry, &WeakTypeKind::all()).is_none(),
+      "clean defexternal without Dynamic must not report unresolved schema-dynamic"
+    );
+    let external_cov = super::analyze_code_entry("app.main", "DomHost", &external_entry);
+    assert_eq!(external_cov.level, super::CoverageLevel::Full);
   }
 }
