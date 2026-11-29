@@ -178,6 +178,12 @@ pub fn removed_command_error(args: &[String]) -> Option<String> {
         .to_owned(),
     );
   }
+  if top_level.iter().take_while(|arg| *arg != "--").any(|arg| arg == "--strict-types") {
+    return Some(
+      "`--strict-types` was removed in 0.52.0; strict diagnostics are always enabled (use `--check-only` to pre-check the entry). See docs/run/upgrade.md."
+        .to_owned(),
+    );
+  }
   let position = subcommand_position(args)?;
   let group = args[position].as_str();
   if !REMOVED_GROUPS.contains(&group) {
@@ -233,27 +239,6 @@ pub fn removed_transaction_operation_error(index: usize, group: &str, subcommand
     "Transaction operation {} uses `{group} {subcommand}`, which was removed in 0.31.0; use {replacement}. See docs/run/upgrade.md.",
     index + 1
   ))
-}
-
-fn format_hint(subject: &str, new: &str) -> String {
-  if new == NO_REPLACEMENT {
-    format!("[Deprecated] {subject} will be removed in the next non-patch release and has no replacement. See docs/run/upgrade.md.")
-  } else {
-    format!("[Deprecated] {subject} will be removed in the next non-patch release; use {new}. See docs/run/upgrade.md.")
-  }
-}
-
-/// Returns the one-line migration hint for the retired type-policy flags.
-///
-/// Strict diagnostics are the default, so `--strict-types` only restates the
-/// default (it still pre-checks the entry); it stays accepted with a hint.
-pub fn deprecated_type_policy_flag_hint(strict_types: bool) -> Option<String> {
-  strict_types.then(|| {
-    format_hint(
-      "`--strict-types`",
-      "the default strict diagnostics (pair them with `--check-only` to pre-check the entry)",
-    )
-  })
 }
 
 /// The analyzer selected by a merged `analyze` option that has no parsed entry of its own.
@@ -640,10 +625,11 @@ mod tests {
   }
 
   #[test]
-  fn type_policy_flags_report_deprecation_only_when_used() {
-    use super::deprecated_type_policy_flag_hint as hint;
-    assert!(hint(false).is_none());
-    assert!(hint(true).unwrap().contains("`--strict-types`"));
+  fn removed_strict_types_flag_reports_migration_guidance() {
+    let error = super::removed_command_error(&args(&["--strict-types", "--check-only"]))
+      .expect("--strict-types should report its 0.52.0 removal");
+    assert!(error.contains("was removed in 0.52.0"), "{error}");
+    assert!(error.contains("--check-only"), "{error}");
   }
 
   #[test]

@@ -90,7 +90,7 @@ const auditProject = ({ label, path }) => {
     run(calcitBin, [...baseArgs, "--deps"], path),
     `${label} dependency nil audit`,
   );
-  const strict = run(calcitBin, ["--check-only", "--strict-types", "calcit.cirru"], path);
+  const strict = run(calcitBin, ["--check-only", "calcit.cirru"], path);
   const strictOutput = `${strict.stdout}\n${strict.stderr}`;
   const strictCode = strictOutput.match(/\[(E_[A-Z0-9_]+)\]/)?.[1] ?? null;
 

@@ -242,7 +242,7 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 
 | 命令 | 检查的定义 | 未被入口引用的定义 |
 | --- | --- | --- |
-| `calcit <snapshot>` / `js`（运行与 codegen） | 从 `:init-fn` 起按调用实际预处理；`--strict-types` 预检查所选入口 | 不检查 |
+| `calcit <snapshot>` / `js`（运行与 codegen） | 从 `:init-fn` 起按调用实际预处理（执行前完成入口证明预检） | 不检查 |
 | `--check-only` | `:init-fn` 与 `:reload-fn` 的静态可达闭包，遇到第一个阻断错误即停止 | 不检查 |
 | `--check-only --keep-going` | 同一可达闭包，按依赖顺序逐 definition 收集 | 不检查 |
 | `--check-only --all-defs` | 可达闭包，加上项目命名空间中的全部 definition；依赖库仍只检查被项目 definition 引用到的部分 | 检查 |
@@ -291,13 +291,11 @@ calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 type slot 绑定照常报 `E_LEGACY_TYPE_SYNTAX`，`W_OPEN_FAMILY` 汇总在通过后打印，与不带 `--incremental` 的 `--check-only` 一致。
 `--keep-going` 仍用于收集完整结构化诊断，两者不可组合；CI 与发布门禁继续运行不带 `--incremental` 的冷检查。
 
-> **弃用 / 删除**：`--strict-types` 会在 stderr 打印一行弃用提示，行为不变，它只是重复默认的严格诊断。`--compat-types` 已在 0.41.0 删除，没有替代；旧命令行会报 "`--compat-types` was removed in 0.41.0"，应改为修复报告的类型诊断，见 [upgrade.md](upgrade.md#0410-删除---compat-types2655)。
-
-`--strict-types` 可显式确认严格策略，并在执行或代码生成前预检查所选入口；它不声明项目没有 Dynamic 或其他统计债务：
+> **已删除开关**：`--compat-types` 已在 0.41.0 删除，`--strict-types` 已在 0.52.0 删除，两者均无兼容替代（严格诊断始终默认开启；预检入口请使用 `--check-only`）。旧命令行会明确报 `"was removed in 0.41.0"` 或 `"was removed in 0.52.0"`，见 [upgrade.md](upgrade.md)。
 
 ```bash
-calcit --check-only --strict-types
-calcit --strict-types js
+calcit --check-only
+calcit js
 ```
 
 所选 entry 未设置 `:feature-policy :js-ffi` 时，默认严格诊断在内存中采用 `:error`，不改写 Snapshot。

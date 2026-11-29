@@ -1387,7 +1387,7 @@ fn named_constructor_fix_migrates_qualified_quasiquote_templates() {
   for (target, code, overwrite) in [
     (
       "app.main/main!",
-      "quote $ defn main! ()\n  assert= |Ada $ :name $ make-person |Ada\n  assert= |Bo $ :name $ make-local |Bo\n  assert= (Choice :none) (make-choice)\n  assert= |Cy $ :name $ make-dynamic Person |Cy\n  , &unit",
+      "quote $ defn main! ()\n  assert= |Ada $ :name $ make-person |Ada\n  assert= (Choice :none) (make-choice)\n  let ((proto Person))\n    assert= |Cy $ :name $ make-dynamic proto |Cy\n  , &unit",
       true,
     ),
     ("app.main/Person", "quote $ defstruct Person (:name 'String) (:age 'Number)", false),

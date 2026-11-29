@@ -1253,14 +1253,14 @@ pub(in crate::runner) fn desugar_decoder_type_form(
       })
   {
     let message = format!(
-      "[Warn] the `{head}` target type `{}` uses the retired `::`/tag type syntax; write `{}` instead, or run `calcit edit format` to migrate the Snapshot",
+      "[Error] the `{head}` target type `{}` uses the retired `::`/tag type syntax; write `{}` instead, or run `calcit edit format` to migrate the Snapshot",
       crate::snapshot::render_cirru_inline(&written),
       crate::snapshot::render_cirru_inline(&compact)
     );
     push_advisory(LocatedWarning::new_with_detail(
       message,
       location,
-      Some(crate::snapshot::LEGACY_TYPE_SYNTAX_WARNING.to_owned()),
+      Some(crate::snapshot::LEGACY_TYPE_SYNTAX_CODE.to_owned()),
       None,
     ));
   }

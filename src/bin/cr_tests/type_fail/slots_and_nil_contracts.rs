@@ -638,31 +638,36 @@ fn percent_struct_literal_on_a_named_defstruct_is_an_advisory() {
     let advisories = runner::preprocess::take_advisories();
     let notes = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("W_PERCENT_STRUCT_LITERAL"))
+      .filter(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
-    // Only the written `%{} Point`: the direct constructor (which lowers
-    // through `%{}`), a `let`-bound prototype and `%{} _` are not noted.
-    assert_eq!(notes.len(), 1, "{advisories:?}");
-    assert!(notes[0].contains("`Point :x … :y …`"), "{notes:?}");
-    assert!(notes[0].contains("named-struct-constructor-v1"), "{notes:?}");
+    // Both the written `%{} Point` and `%{} _` report `E_LEGACY_DYNAMIC_STYLE`,
+    // while the direct constructor (which lowers through `%{}`) and a `let`-bound prototype are not noted.
+    assert_eq!(notes.len(), 2, "{advisories:?}");
+    assert!(
+      notes
+        .iter()
+        .any(|note| note.contains("`Point :x … :y …`") && note.contains("named-struct-constructor-v1")),
+      "{notes:?}"
+    );
+    assert!(notes.iter().any(|note| note.contains("`%{} _`")), "{notes:?}");
     assert!(
       warnings
         .borrow()
         .iter()
-        .all(|warning| warning.code() != Some("W_PERCENT_STRUCT_LITERAL")),
-      "the note must not block the check"
+        .all(|warning| warning.code() != Some("E_LEGACY_DYNAMIC_STYLE")),
+      "the advisory belongs to the post-preprocess advisory partition"
     );
     let (blocking, _) = runner::preprocess::split_blocking_advisories(advisories);
     assert!(
-      blocking.iter().all(|advisory| advisory.code() != Some("W_PERCENT_STRUCT_LITERAL")),
-      "the note must stay in the non-blocking partition"
+      blocking.iter().any(|advisory| advisory.code() == Some("E_LEGACY_DYNAMIC_STYLE")),
+      "known-struct `%{{}}` must block strict checks: {blocking:?}"
     );
   });
 }
 
 #[test]
-fn legacy_decoder_target_type_is_an_advisory() {
+fn legacy_decoder_target_type_blocks_checks() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
       "let\n    xs $ decode-map-as ([] 1 2) $ :: 'List 'Number\n    n $ parse-cirru-edn-as |1 :number\n    ys $ decode-map-as ([] 1 2) $ quote $ List Number\n  [] xs n ys",
@@ -671,24 +676,26 @@ fn legacy_decoder_target_type_is_an_advisory() {
     let _ = runner::preprocess::take_advisories();
 
     runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("a legacy decoder target type should still preprocess");
+      .expect("a legacy decoder target type still preprocesses so diagnostics can report");
 
     let advisories = runner::preprocess::take_advisories();
     let legacy = advisories
       .iter()
-      .filter(|advisory| advisory.code() == Some("W_LEGACY_TYPE_SYNTAX"))
+      .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
       .map(|advisory| advisory.message().to_owned())
       .collect::<Vec<_>>();
     // The compact `quote $ List Number` target is already canonical.
     assert_eq!(legacy.len(), 2, "{advisories:?}");
     assert!(legacy[0].contains("quote $ List Number"), "{legacy:?}");
     assert!(legacy[1].contains("'Number"), "{legacy:?}");
-    assert!(
-      warnings
-        .borrow()
+    let (blocking, _) = runner::preprocess::split_blocking_advisories(advisories);
+    assert_eq!(
+      blocking
         .iter()
-        .all(|warning| warning.code() != Some("W_LEGACY_TYPE_SYNTAX")),
-      "the advisory must not block the check"
+        .filter(|advisory| advisory.code() == Some("E_LEGACY_TYPE_SYNTAX"))
+        .count(),
+      2,
+      "legacy decoder target types must block checks: {blocking:?}"
     );
   });
 }

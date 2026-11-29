@@ -1364,7 +1364,6 @@ fn assertion_proof_fix_does_not_borrow_a_producers_declared_return() {
     let cached = run_calcit(
       &snapshot,
       &[
-        "--strict-types",
         "fix",
         "--rule",
         "assert-type-proof-v1",

@@ -592,8 +592,12 @@ try {
   await rm(asyncFixture, { recursive: true, force: true });
 }
 
-const explicitStrict = run(["calcit/type-fail/unsafe-coerce-scoped-strict.cirru", "--strict-types", "--check-only", "--no-proof-audit"]);
-expectStatus(explicitStrict, 0, "explicit strict accepts a checked open boundary without a quality budget");
+const defaultScopedStrict = run(["calcit/type-fail/unsafe-coerce-scoped-strict.cirru", "--check-only", "--no-proof-audit"]);
+expectStatus(defaultScopedStrict, 0, "default strict accepts a checked open boundary without a quality budget");
+
+const removedStrict = run(["calcit/type-fail/unsafe-coerce-scoped-strict.cirru", "--strict-types", "--check-only", "--no-proof-audit"]);
+expectStatus(removedStrict, 1, "removed flag: --strict-types");
+assert.match(removedStrict.stderr, /`--strict-types` was removed in 0\.52\.0/);
 
 const unscoped = run(["calcit/type-fail/unsafe-coerce-unscoped-strict.cirru", "--check-only"]);
 expectStatus(unscoped, 1, "default strict invalid fixture");

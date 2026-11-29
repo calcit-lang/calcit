@@ -1,7 +1,7 @@
 # Strict nil migration / strict nil 迁移
 
-Calcit 的默认严格诊断把隐式缺失值视为编译错误；0.41.0 删除了 `--compat-types`，
-不再能暂时保留旧运行时语义。`--strict-types` 显式运行严格入口检查，但不会按 Dynamic 数量判断类型正确性。
+Calcit 的默认严格诊断把隐式缺失值视为编译错误；0.41.0 删除了 `--compat-types`，0.52.0 删除了多余的 `--strict-types`，
+不再提供切换诊断严格度的开关；使用 `--check-only` 即可运行默认的严格检查。
 
 ## Diagnostics / 诊断
 

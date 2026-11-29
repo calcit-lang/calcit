@@ -455,21 +455,13 @@ fn resolve_public_wasm_options(
 /// The public-definition check that `--check-only --ns` runs.
 fn run_public_check(
   options: &cli_args::CheckPublicCommand,
-  entries: &ProgramEntries,
   snapshot: &snapshot::Snapshot,
   project_namespaces: &HashSet<String>,
-  strict_types: bool,
 ) -> Result<(), String> {
   let emit_preflight_output = options.format == "human" || options.format == "text";
   // Both entry preflight and selected definitions may expand logging macros.
   let _output_guard = ProgramOutputGuard::new(!emit_preflight_output, false);
-  let strict_preflight = || run_check_only_without_proof(entries, emit_preflight_output);
-  public_api_check::run(
-    options,
-    snapshot,
-    project_namespaces,
-    strict_types.then_some(&strict_preflight as &dyn Fn() -> Result<(), String>),
-  )
+  public_api_check::run(options, snapshot, project_namespaces, None)
 }
 
 fn run_cli() -> Result<(), String> {
@@ -496,10 +488,6 @@ fn run_cli() -> Result<(), String> {
   if cli_args.version {
     println!("{}", cli_args::CALCIT_VERSION);
     return Ok(());
-  }
-
-  if let Some(hint) = cli_handlers::deprecated_type_policy_flag_hint(cli_args.strict_types) {
-    eprintln!("{hint}");
   }
 
   if let Some(level) = cli_args.tips_level.as_deref() {
@@ -1034,11 +1022,7 @@ fn run_cli() -> Result<(), String> {
 
   let use_configured_js_mode = should_emit_js(&cli_args.subcommand, configured_run_mode);
 
-  // Explicit strict mode can preflight the selected entry before execution or
-  // codegen, but type correctness must not depend on an analyzer budget.
-  if cli_args.strict_types && !check_only && !is_eval_mode {
-    runner::preprocess::with_restored_compiled_program(|| run_check_only(&entries))?;
-  } else if !check_only && !is_eval_mode && (cli_args.subcommand.is_none() || use_configured_js_mode) {
+  if !check_only && !is_eval_mode && (cli_args.subcommand.is_none() || use_configured_js_mode) {
     run_entry_proof_preflight(&entries, use_configured_js_mode.then_some(cli_args.emit_path.as_str()))?;
   }
 
@@ -1049,7 +1033,7 @@ fn run_cli() -> Result<(), String> {
       deps: cli_args.deps,
       summary_only: cli_args.summary_only,
     };
-    run_public_check(&options, &entries, &snapshot, &project_namespaces, cli_args.strict_types)
+    run_public_check(&options, &snapshot, &project_namespaces)
   } else if check_only {
     if cli_args.keep_going || cli_args.all_defs {
       let all_defs_scope = cli_args

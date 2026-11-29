@@ -2,8 +2,6 @@ use super::*;
 
 /// Error code for type syntax that `calcit edit format` rewrites into the compact quote form.
 pub const LEGACY_TYPE_SYNTAX_WARNING: &str = "W_LEGACY_TYPE_SYNTAX";
-/// `%{} Struct` where the direct constructor applies (#2654); a non-blocking note.
-pub const PERCENT_STRUCT_LITERAL_WARNING: &str = "W_PERCENT_STRUCT_LITERAL";
 /// Legacy `nil`-oriented helpers (`either`, `;nil`, `non-nil!`, `keys-non-nil`, `merge-non-nil`)
 /// and `nil?`/`non-nil?` checks on concrete non-nullable types.
 pub const LEGACY_NIL_USAGE_ERROR: &str = "E_LEGACY_NIL_USAGE";

@@ -1062,7 +1062,6 @@ const scenarios = [
   },
   {
     name: "strict public check failure stays structured",
-    strictTypes: true,
     args: [
       "calcit/type-fail/js-nullish-dereference-strict.cirru",
       "--check-only",
@@ -1164,11 +1163,7 @@ for (const [definition, method, legacy] of [
 const rows = [];
 for (const scenario of scenarios) {
   const started = process.hrtime.bigint();
-  const fixtureArgs = scenario.defaultStrict
-    ? scenario.args
-    : scenario.strictTypes
-      ? [scenario.args[0], "--strict-types", ...scenario.args.slice(1)]
-      : scenario.args;
+  const fixtureArgs = scenario.args;
   const child = spawnSync(binary, fixtureArgs, {
     cwd: process.cwd(),
     encoding: "utf8",

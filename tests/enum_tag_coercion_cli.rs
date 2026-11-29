@@ -81,7 +81,7 @@ fn unknown_tag_names_the_enum_and_its_variants() {
   assert!(text.contains("Filter has no `:actve` variant"), "{text}");
   assert!(text.contains(":active :all :done :tagged"), "{text}");
 
-  let (ok, text) = check(&replaced("(:filter :done)", "(:filter :don)"), "field-typo");
+  let (ok, text) = check(&replaced(":filter :done", ":filter :don"), "field-typo");
   assert!(!ok, "{text}");
   assert!(text.contains("E_ENUM_TAG_UNKNOWN"), "{text}");
 

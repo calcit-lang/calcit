@@ -83,9 +83,9 @@
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             println (show-filter :all) (show-filter (default-filter)) (show-filter (pick-filter true)) (show-choice :done) (show-choice 2) (show-tag :all) (show-either (Mode :all))
-            println $ render-view $ %{} View (:filter :done) (:title |direct)
+            println $ render-view $ View :filter :done :title |direct
             println $ render-view $ {} (:filter :active) (:title |map)
-            println $ str |tails (show-filter $ :filter $ with-filter $ %{} View (:filter :all) (:title |t)) (show-filter $ let-filter 1) (show-mode $ flip-mode $ Mode :light)
+            println $ str |tails (show-filter $ :filter $ with-filter $ View :filter :all :title |t) (show-filter $ let-filter 1) (show-mode $ flip-mode $ Mode :light)
             let
                 local $ fn (f)
                   hint-fn $ Fn Filter (-> String)

@@ -26,8 +26,8 @@ leads_to:
 本文是按需读取的完整 Agent 指南。每次进入项目默认只读取下方的紧凑契约（`calcit docs agents --contract`）；遇到复杂重构或目标专用能力时，再加载相关章节或 `--full`，不把整篇指南常驻上下文。
 
 Calcit 0.14 起，普通运行、检查和代码生成默认启用严格预处理诊断，没有关闭它的开关：`--compat-types`
-已在 0.41.0 删除。`--strict-types` 只是重申默认的严格诊断（已弃用），不额外运行 Dynamic 数量或 quality baseline 门槛。
-遇到类型诊断时应修复代码，而不是寻找兼容开关。
+已在 0.41.0 删除，`--strict-types` 已在 0.52.0 删除。
+遇到类型诊断时应修复代码，而不是寻找开关。
 
 业务迁移先区分静态契约矛盾和真正开放的输入：decode 后使用 `Result :ok` 的受检 payload，
 不要继续传原始 Map，也不要用 `assert-type` 冒充运行时校验。

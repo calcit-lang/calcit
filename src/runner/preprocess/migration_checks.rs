@@ -521,10 +521,10 @@ pub(super) fn note_percent_struct_literal(
   };
   push_advisory(LocatedWarning::new_with_detail(
     format!(
-      "[Warn] `%{{}} {sym}` builds a Struct whose definition is known; use the direct constructor `{suggestion}`, which also fills defaults and `Option :none`. `%{{}}` is for dynamic prototypes. `calcit fix --rule named-struct-constructor-v1` rewrites it when the Struct is defined in the project"
+      "[Error] `%{{}} {sym}` builds a Struct whose definition is known; use the direct constructor `{suggestion}`, which also fills defaults and `Option :none`. `%{{}}` is for dynamic prototypes. Run `calcit fix --rule named-struct-constructor-v1` to rewrite it when the Struct is defined in the project"
     ),
     location,
-    Some(crate::snapshot::PERCENT_STRUCT_LITERAL_WARNING.to_owned()),
+    Some(crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR.to_owned()),
     None,
   ));
 }
