@@ -627,6 +627,22 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
         "nested-missing-else-in-nil-join",
         "let\n    probe $ fn (flag1 flag2)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if flag1 (if flag2 1) nil\n  probe true false",
       ),
+      (
+        "true-nil-join-false-missing-else",
+        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2)\n  probe false false false",
+      ),
+      (
+        "outer-missing-else-wrapping-nil-join",
+        "let\n    probe $ fn (a b)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil)\n  probe false true",
+      ),
+      (
+        "match-nil-join-then-missing-else",
+        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2)\n  probe None false false",
+      ),
+      (
+        "nullable-arg-inside-missing-else",
+        "let\n    probe $ fn (a nullable-val)\n      hint-fn $ Fn Bool (JsNullish Number) (-> (Option Number))\n      nil->option $ if a nullable-val\n  probe false nil",
+      ),
     ] {
       let entries = load_snippet_entries(snippet);
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -636,18 +652,32 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
       assert!(err.msg.contains("&unit") && err.msg.contains("nil->option"), "{label}: {err:?}");
     }
 
-    let ok_entries = load_snippet_entries(
-      "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1 nil\n  [] (probe true) (probe false)",
-    );
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&ok_entries.init_ns, &ok_entries.init_def, &warnings, &CallStackList::default())
-      .expect("explicit nil join through nil->option should preprocess");
-    assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
-    let value = calcit::run_program(ok_entries.init_ns, ok_entries.init_def, &[]).expect("explicit nil join program should run");
-    assert!(
-      value.to_string().contains(":some 1") && value.to_string().contains(":none"),
-      "{value}"
-    );
+    for (label, snippet) in [
+      (
+        "direct-nil-join",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1 nil\n  [] (probe true) (probe false)",
+      ),
+      (
+        "nested-if-both-nil-joins",
+        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2 nil)\n  [] (probe true true false) (probe false false false)",
+      ),
+      (
+        "match-all-nil-joins",
+        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2 nil)\n  [] (probe (Some 1) true false) (probe None false false)",
+      ),
+    ] {
+      let ok_entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      runner::preprocess::ensure_ns_def_compiled(&ok_entries.init_ns, &ok_entries.init_def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|err| panic!("{label}: explicit nil join through nil->option should preprocess: {err:?}"));
+      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
+      let value = calcit::run_program(ok_entries.init_ns, ok_entries.init_def, &[])
+        .unwrap_or_else(|err| panic!("{label}: explicit nil join program should run: {err:?}"));
+      assert!(
+        value.to_string().contains(":some 1") && value.to_string().contains(":none"),
+        "{label}: {value}"
+      );
+    }
   });
 }
 
