@@ -282,7 +282,18 @@ pub fn check_wasm_command_component(init_ns: &str, init_def: &str) -> Result<(),
 }
 
 pub fn check_wasi_component(init_ns: &str, init_def: &str, world: WasiWorld) -> Result<(), String> {
-  emit_wasm_impl(init_ns, init_def, "", WasmTarget::Wasi, WasmBoundary::Component, world, false)
+  check_wasm_codegen(init_ns, init_def, WasmTarget::Wasi, WasmBoundary::Component, world)
+}
+
+/// Validate target capabilities and run dry-run WASM codegen without writing `program.wasm`.
+pub fn check_wasm_codegen(
+  init_ns: &str,
+  init_def: &str,
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+) -> Result<(), String> {
+  emit_wasm_impl(init_ns, init_def, "", target, boundary, world, false)
 }
 
 fn emit_wasm_impl(
@@ -15690,6 +15701,21 @@ fn emit_unbox_scalar_if_tag(ctx: &mut WasmGenCtx, local: u32, tag_name: &str, re
   ctx.emit(Instruction::End);
 }
 
+fn type_may_hold_bool(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let expanded = expand_wasm_value_type(ty);
+  if proven_scalar_kind(&expanded) == Some("bool") {
+    return true;
+  }
+  expanded
+    .resolve_to_union()
+    .and_then(|union_def| union_def.checked_members().ok())
+    .is_some_and(|members| {
+      members
+        .iter()
+        .any(|member| member.kind == crate::wasm::host::calcit::UnionMemberKind::Bool)
+    })
+}
+
 fn emit_normalize_proven_scalar_pair(ctx: &mut WasmGenCtx, left_expr: &Calcit, right_expr: &Calcit, a: u32, b: u32) {
   let left_ev = infer_wasm_evidence(ctx, left_expr);
   let right_ev = infer_wasm_evidence(ctx, right_expr);
@@ -15710,6 +15736,14 @@ fn emit_normalize_proven_scalar_pair(ctx: &mut WasmGenCtx, left_expr: &Calcit, r
       }
       if !expr_is_guaranteed_unboxed_scalar(ctx, right_expr) {
         emit_unbox_scalar_if_tag(ctx, b, "nil", true);
+      }
+    }
+    _ if type_may_hold_bool(&left_type) && type_may_hold_bool(&right_type) => {
+      if !expr_is_guaranteed_unboxed_scalar(ctx, left_expr) {
+        emit_unbox_scalar_if_tag(ctx, a, "bool", false);
+      }
+      if !expr_is_guaranteed_unboxed_scalar(ctx, right_expr) {
+        emit_unbox_scalar_if_tag(ctx, b, "bool", false);
       }
     }
     _ => {}
@@ -15878,6 +15912,15 @@ fn fixed_list_slots_are_statically_disjoint(
 }
 
 fn is_safe_heap_type_against_open_dynamic(annotation: &Arc<CalcitTypeAnnotation>, depth: usize) -> bool {
+  let mut visited = HashSet::new();
+  is_safe_heap_type_against_open_dynamic_inner(annotation, depth, &mut visited)
+}
+
+fn is_safe_heap_type_against_open_dynamic_inner(
+  annotation: &Arc<CalcitTypeAnnotation>,
+  depth: usize,
+  visited: &mut HashSet<String>,
+) -> bool {
   if depth >= 32 {
     return false;
   }
@@ -15896,8 +15939,11 @@ fn is_safe_heap_type_against_open_dynamic(annotation: &Arc<CalcitTypeAnnotation>
             .iter()
             .all(|field| !sets::set_comparison_can_erase_kind(field, field, depth + 1))
         } else {
-          resolved_struct_fields_for_annotation(&expanded)
-            .is_some_and(|fields| fields.iter().all(|(_, ty)| is_safe_heap_type_against_open_dynamic(ty, depth + 1)))
+          resolved_struct_fields_for_annotation(&expanded).is_some_and(|fields| {
+            fields
+              .iter()
+              .all(|(_, ty)| is_safe_heap_type_against_open_dynamic_inner(ty, depth + 1, visited))
+          })
         }
       } else if let Some(def) = expanded.resolve_to_enum() {
         if def.generics().is_empty() {
@@ -15919,18 +15965,38 @@ fn is_safe_heap_type_against_open_dynamic(annotation: &Arc<CalcitTypeAnnotation>
           def.variants().iter().all(|variant| {
             variant.payload_types().iter().all(|payload| {
               let substituted = expand_wasm_value_type(&payload.substitute_type_vars(&bindings));
-              is_safe_heap_type_against_open_dynamic(&substituted, depth + 1)
+              is_safe_heap_type_against_open_dynamic_inner(&substituted, depth + 1, visited)
             })
           })
         }
+      } else if let Some(union_def) = expanded.resolve_to_union() {
+        let key = union_def
+          .definition_ref()
+          .map(|r| r.to_string())
+          .unwrap_or_else(|| union_def.name.ref_str().to_owned());
+        if !visited.insert(key.clone()) {
+          return true;
+        }
+        let ok = union_def.checked_members().is_ok_and(|members| {
+          members
+            .iter()
+            .all(|member| is_safe_heap_type_against_open_dynamic_inner(&member.annotation, depth + 1, visited))
+        });
+        visited.remove(&key);
+        ok
       } else {
         false
       }
     }
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) => is_safe_heap_type_against_open_dynamic(inner, depth + 1),
-    CalcitTypeAnnotation::Tuple(slots) => slots.iter().all(|slot| is_safe_heap_type_against_open_dynamic(slot, depth + 1)),
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) => {
+      is_safe_heap_type_against_open_dynamic_inner(inner, depth + 1, visited)
+    }
+    CalcitTypeAnnotation::Tuple(slots) => slots
+      .iter()
+      .all(|slot| is_safe_heap_type_against_open_dynamic_inner(slot, depth + 1, visited)),
     CalcitTypeAnnotation::Map(key, value) => {
-      is_safe_heap_type_against_open_dynamic(key, depth + 1) && is_safe_heap_type_against_open_dynamic(value, depth + 1)
+      is_safe_heap_type_against_open_dynamic_inner(key, depth + 1, visited)
+        && is_safe_heap_type_against_open_dynamic_inner(value, depth + 1, visited)
     }
     _ => false,
   }
@@ -15959,6 +16025,12 @@ fn list_element_types_have_scalar_collision(left: &Arc<CalcitTypeAnnotation>, ri
   match (left.as_ref(), right.as_ref()) {
     (T::Nullable(inner, NullableOrigin::Inferred), _) => cmp(inner, &right) || cmp(&Arc::new(T::Nil), &right),
     (_, T::Nullable(inner, NullableOrigin::Inferred)) => cmp(&left, inner) || cmp(&left, &Arc::new(T::Nil)),
+    _ if (left.resolve_to_union().is_some() || right.resolve_to_union().is_some())
+      && !nil_type_evidence_is_open(&left)
+      && !nil_type_evidence_is_open(&right) =>
+    {
+      sets::set_comparison_can_erase_kind(&left, &right, depth)
+    }
     (T::List(l), T::List(r)) | (T::Set(l), T::Set(r)) => cmp(l, r),
     (T::Tuple(ls), T::Tuple(rs)) => ls.len() == rs.len() && ls.iter().zip(rs.iter()).any(|(l, r)| cmp(l, r)),
     (T::List(m), T::Tuple(slots)) | (T::Tuple(slots), T::List(m)) => slots.iter().any(|slot| cmp(m, slot)),
@@ -15990,6 +16062,9 @@ fn concrete_types_have_scalar_collision_inner(
   }
   if let (Some(l), Some(r)) = (proven_scalar_kind(&left), proven_scalar_kind(&right)) {
     return l != r && !matches!((l, r), ("tag", "nil" | "unit") | ("nil" | "unit", "tag"));
+  }
+  if left.resolve_to_union().is_some() || right.resolve_to_union().is_some() {
+    return sets::set_comparison_can_erase_kind(&left, &right, depth);
   }
   if let (Some(ld), Some(rd)) = (left.resolve_to_enum(), right.resolve_to_enum()) {
     if enum_identity_tag(&ld) != enum_identity_tag(&rd) {
@@ -16182,6 +16257,33 @@ fn list_evidence_has_scalar_collision(
     .any(|l| right_elems.iter().any(|r| list_element_types_have_scalar_collision(l, r, 0)))
 }
 
+fn type_contains_union(ty: &CalcitTypeAnnotation) -> bool {
+  if ty.resolve_to_union().is_some() {
+    return true;
+  }
+  matches!(
+    ty,
+    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
+      if expand_wasm_value_type(inner).resolve_to_union().is_some()
+  )
+}
+
+fn expand_closed_union_members(ty: &Arc<CalcitTypeAnnotation>) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  let expanded = expand_wasm_value_type(ty);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => {
+      let mut members = expand_closed_union_members(inner)?;
+      members.push(Arc::new(CalcitTypeAnnotation::Nil));
+      Some(members)
+    }
+    _ if let Some(union_def) = expanded.resolve_to_union() => union_def
+      .checked_members()
+      .ok()
+      .map(|members| members.into_iter().map(|m| expand_wasm_value_type(&m.annotation)).collect()),
+    _ => Some(vec![expanded]),
+  }
+}
+
 fn validate_wasm_equality_operands(
   ctx: &mut WasmGenCtx,
   left_expr: &Calcit,
@@ -16234,6 +16336,28 @@ fn validate_wasm_equality_operands(
       ));
     }
     return Ok(None);
+  }
+
+  if (type_contains_union(&left_type) || type_contains_union(&right_type))
+    && !nil_type_evidence_is_open(&left_type)
+    && !nil_type_evidence_is_open(&right_type)
+  {
+    if let (Some(left_members), Some(right_members)) =
+      (expand_closed_union_members(&left_type), expand_closed_union_members(&right_type))
+      && left_members.iter().all(|lm| {
+        right_members.iter().all(|rm| {
+          matches!(
+            (proven_disjoint_value_kind(lm), proven_disjoint_value_kind(rm)),
+            (Some(lk), Some(rk)) if lk != rk
+          )
+        })
+      })
+    {
+      return Ok(Some(false));
+    }
+    if !sets::set_comparison_can_erase_kind(&left_type, &right_type, 0) {
+      return Ok(None);
+    }
   }
 
   if is_nullable_nonzero_equality_pair(&left_type, &right_type) {
@@ -22919,5 +23043,234 @@ mod tests {
     );
     validate_wasm_target_in_program(&ok_prog, "tests.wasm_target", "main!", WasmTarget::Core, WasiWorld::Command)
       .expect("static format-to-lisp, AnyDowncast type quote, non-tail quote metadata leaf, and unreachable helpers must pass");
+  }
+
+  #[test]
+  fn union_equality_checks_non_colliding_members_and_cycles() {
+    use crate::wasm::host::calcit::CalcitUnionDef;
+    use cirru_edn::EdnTag;
+
+    std::thread::Builder::new()
+      .stack_size(64 * 1024 * 1024)
+      .spawn(|| {
+        let _guard = crate::wasm::host::program::lock_program_test_state();
+        let ns = "tests.wasm_union_eq";
+        let info = Arc::new(CalcitSymbolInfo {
+          at_ns: Arc::from(ns),
+          at_def: Arc::from("eq-check"),
+        });
+        let sym = |name: &str| Calcit::Symbol {
+          sym: Arc::from(name),
+          info: info.clone(),
+          location: None,
+        };
+        let list = |items: Vec<Calcit>| Calcit::from(items);
+        let mk_union = |name: &str, member_forms: Vec<Calcit>| {
+          let union_def = CalcitUnionDef::new(EdnTag::new(name), member_forms).with_definition_ref(ns, name);
+          crate::wasm::host::program::ProgramDefEntry {
+            code: Calcit::UnionDef(Arc::new(union_def)),
+            schema: super::DYNAMIC_TYPE.clone(),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+            tags: Default::default(),
+          }
+        };
+
+        let mut defs = HashMap::new();
+        defs.insert(
+          Arc::from("Shape"),
+          mk_union(
+            "Shape",
+            vec![
+              list(vec![sym("Map"), sym("Tag"), sym("Number")]),
+              list(vec![sym("List"), sym("Number")]),
+              list(vec![sym("Set"), sym("Tag")]),
+            ],
+          ),
+        );
+        defs.insert(Arc::from("TagOrStr"), mk_union("TagOrStr", vec![sym("Tag"), sym("String")]));
+        defs.insert(
+          Arc::from("StrOrList"),
+          mk_union("StrOrList", vec![sym("String"), list(vec![sym("List"), sym("String")])]),
+        );
+        defs.insert(
+          Arc::from("Tree"),
+          mk_union(
+            "Tree",
+            vec![
+              list(vec![sym("Map"), sym("Tag"), sym("Tree")]),
+              list(vec![sym("List"), sym("Tree")]),
+              list(vec![sym("Set"), sym("Tag")]),
+              sym("String"),
+            ],
+          ),
+        );
+        defs.insert(
+          Arc::from("NumOrMap"),
+          mk_union("NumOrMap", vec![sym("Number"), list(vec![sym("Map"), sym("Tag"), sym("Number")])]),
+        );
+        defs.insert(Arc::from("BoolOrNum"), mk_union("BoolOrNum", vec![sym("Bool"), sym("Number")]));
+        defs.insert(Arc::from("BoolOrTag"), mk_union("BoolOrTag", vec![sym("Bool"), sym("Tag")]));
+        defs.insert(
+          Arc::from("BadTree"),
+          mk_union("BadTree", vec![list(vec![sym("Map"), sym("Tag"), sym("BadTree")]), sym("Number")]),
+        );
+
+        let core = crate::wasm::host::load_core_snapshot().expect("embedded core");
+        {
+          let mut program_data = crate::wasm::host::program::PROGRAM_CODE_DATA.write().unwrap();
+          program_data.extend(crate::wasm::host::program::extract_program_data(&core).expect("core source"));
+          program_data.insert(
+            Arc::from(ns),
+            crate::wasm::host::program::ProgramFileData {
+              import_map: HashMap::new(),
+              defs,
+            },
+          );
+        }
+
+        let tref = |name: &str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])));
+        let shape_ty = tref("Shape");
+        let tag_or_str_ty = tref("TagOrStr");
+        let str_or_list_ty = tref("StrOrList");
+        let tree_ty = tref("Tree");
+        let num_or_map_ty = tref("NumOrMap");
+        let bool_or_num_ty = tref("BoolOrNum");
+        let bool_or_tag_ty = tref("BoolOrTag");
+        let bad_tree_ty = tref("BadTree");
+
+        let tag_ty = Arc::new(CalcitTypeAnnotation::Tag);
+        let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+        let str_ty = Arc::new(CalcitTypeAnnotation::String);
+        let map_tag_num_ty = Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), num_ty.clone()));
+        let list_shape_ty = Arc::new(CalcitTypeAnnotation::List(shape_ty.clone()));
+        let map_shape_ty = Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), shape_ty.clone()));
+        let option_enum = super::tests_option_enum_def_for_codec();
+        let opt_shape_ty = Arc::new(CalcitTypeAnnotation::Enum(option_enum.clone(), Arc::new(vec![shape_ty.clone()])));
+        let list_bad_ty = Arc::new(CalcitTypeAnnotation::List(num_or_map_ty.clone()));
+        let map_bad_ty = Arc::new(CalcitTypeAnnotation::Map(tag_ty, num_or_map_ty.clone()));
+        let opt_bad_ty = Arc::new(CalcitTypeAnnotation::Enum(option_enum, Arc::new(vec![num_or_map_ty.clone()])));
+
+        let env = WasmCompileEnv {
+          function_value_dependencies: Default::default(),
+          dyn_traits: Default::default(),
+          fn_index: HashMap::new(),
+          fn_arity: HashMap::new(),
+          fn_has_rest: HashMap::new(),
+          fn_signatures: HashMap::new(),
+          has_boxed_json_scalars: true,
+          runtime_fn_index: HashMap::new(),
+          tag_index: HashMap::new(),
+          struct_layouts: Default::default(),
+          enum_layouts: Default::default(),
+          string_pool: HashMap::new(),
+          atom_globals: HashMap::new(),
+          atom_is_scalar: HashMap::new(),
+          value_imports: HashMap::new(),
+          static_fn_defs: HashMap::new(),
+          closures: Default::default(),
+          host_imports: HashMap::new(),
+          target: WasmTarget::Core,
+          boundary: WasmBoundary::Native,
+          world: WasiWorld::Command,
+          any_type_table: Default::default(),
+        };
+        let mut ctx = WasmGenCtx::new(20, env);
+        let mk_local = |idx, name, ty| {
+          Calcit::Local(CalcitLocal {
+            idx,
+            sym: Arc::from(name),
+            info: info.clone(),
+            location: None,
+            type_info: ty,
+          })
+        };
+
+        let shape_v = mk_local(0, "shape-v", shape_ty);
+        let tag_or_str_v = mk_local(1, "tag-or-str-v", tag_or_str_ty);
+        let str_or_list_v = mk_local(2, "str-or-list-v", str_or_list_ty);
+        let tree_v = mk_local(3, "tree-v", tree_ty);
+        let num_or_map_v = mk_local(4, "num-or-map-v", num_or_map_ty);
+        let bool_or_num_v = mk_local(5, "bool-or-num-v", bool_or_num_ty);
+        let bool_or_tag_v = mk_local(6, "bool-or-tag-v", bool_or_tag_ty);
+        let bad_tree_v = mk_local(7, "bad-tree-v", bad_tree_ty);
+        let map_tag_num_v = mk_local(8, "map-tag-num-v", map_tag_num_ty);
+        let str_v = mk_local(9, "str-v", str_ty);
+        let num_v = mk_local(10, "num-v", num_ty);
+        let dyn_v = mk_local(11, "dyn-v", super::DYNAMIC_TYPE.clone());
+        let list_shape_v = mk_local(12, "list-shape-v", list_shape_ty);
+        let map_shape_v = mk_local(13, "map-shape-v", map_shape_ty);
+        let opt_shape_v = mk_local(14, "opt-shape-v", opt_shape_ty);
+        let list_bad_v = mk_local(15, "list-bad-v", list_bad_ty);
+        let map_bad_v = mk_local(16, "map-bad-v", map_bad_ty);
+        let opt_bad_v = mk_local(17, "opt-bad-v", opt_bad_ty);
+
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &shape_v, &shape_v, "=").expect("Shape vs Shape is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &shape_v, &map_tag_num_v, "=")
+            .expect("Shape vs Map Tag Number is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &shape_v, &str_v, "=").expect("Shape vs String is statically disjoint"),
+          Some(false)
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &shape_v, &num_v, "=").expect("Shape vs Number is statically disjoint"),
+          Some(false)
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &tag_or_str_v, &tag_or_str_v, "=")
+            .expect("TagOrStr vs TagOrStr is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &list_shape_v, &list_shape_v, "=")
+            .expect("List<Shape> vs List<Shape> is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &map_shape_v, &map_shape_v, "=")
+            .expect("Map<Tag, Shape> vs Map<Tag, Shape> is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &opt_shape_v, &opt_shape_v, "=")
+            .expect("Option<Shape> vs Option<Shape> is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &tree_v, &tree_v, "=").expect("recursive Tree vs Tree is non-colliding"),
+          None
+        );
+        assert_eq!(
+          super::validate_wasm_equality_operands(&mut ctx, &str_or_list_v, &dyn_v, "=").expect("heap-only union vs Dynamic is safe"),
+          None
+        );
+
+        for (label, lhs, rhs) in [
+          ("NumOrMap", &num_or_map_v, &num_or_map_v),
+          ("BoolOrNum", &bool_or_num_v, &bool_or_num_v),
+          ("BoolOrTag", &bool_or_tag_v, &bool_or_tag_v),
+          ("List<NumOrMap>", &list_bad_v, &list_bad_v),
+          ("Map<Tag, NumOrMap>", &map_bad_v, &map_bad_v),
+          ("Option<NumOrMap>", &opt_bad_v, &opt_bad_v),
+          ("BadTree", &bad_tree_v, &bad_tree_v),
+          ("Shape vs Dynamic", &shape_v, &dyn_v),
+        ] {
+          let err = super::validate_wasm_equality_operands(&mut ctx, lhs, rhs, "=")
+            .expect_err(&format!("{label} must be rejected in scalar ABI"));
+          assert!(err.contains("E_WASM_NIL_TYPE_EVIDENCE"), "{label}: {err}");
+        }
+
+        crate::wasm::host::program::PROGRAM_CODE_DATA.write().unwrap().remove(ns);
+      })
+      .expect("spawn union equality test thread")
+      .join()
+      .expect("union equality test thread panicked");
   }
 }

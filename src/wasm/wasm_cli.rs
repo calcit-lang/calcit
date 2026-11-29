@@ -135,9 +135,7 @@ fn run_check_only(entries: &ProgramEntries, target: WasmTarget, boundary: WasmBo
     codegen::emit_wasm::validate_wasm_boundary_with_world(target, boundary, world, &entries.init_ns, &entries.init_def)?;
   }
 
-  if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
-    codegen::emit_wasm::check_wasi_component(&entries.init_ns, &entries.init_def, world)?;
-  }
+  codegen::emit_wasm::check_wasm_codegen(&entries.init_ns, &entries.init_def, target, boundary, world)?;
   reject_preprocess_warnings(&check_warnings)?;
 
   let duration = Instant::now().duration_since(started_time);

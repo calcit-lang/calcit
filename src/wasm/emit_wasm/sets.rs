@@ -130,7 +130,11 @@ pub(super) enum SetOpKind {
 
 pub(super) fn is_proven_non_scalar_heap_type(annotation: &Arc<CalcitTypeAnnotation>) -> bool {
   let expanded = expand_wasm_value_type(annotation);
-  match expanded.as_ref() {
+  is_proven_non_scalar_heap_type_expanded(expanded.as_ref())
+}
+
+fn is_proven_non_scalar_heap_type_expanded(expanded: &CalcitTypeAnnotation) -> bool {
+  match expanded {
     CalcitTypeAnnotation::String
     | CalcitTypeAnnotation::Buffer
     | CalcitTypeAnnotation::List(_)
@@ -141,6 +145,7 @@ pub(super) fn is_proven_non_scalar_heap_type(annotation: &Arc<CalcitTypeAnnotati
     | CalcitTypeAnnotation::StructValue(_)
     | CalcitTypeAnnotation::Enum(_, _)
     | CalcitTypeAnnotation::EnumValue(_)
+    | CalcitTypeAnnotation::AnonymousEnum
     | CalcitTypeAnnotation::Any
     | CalcitTypeAnnotation::DynTrait(_) => true,
     CalcitTypeAnnotation::TypeRef(_, _) => expanded.resolve_to_struct().is_some() || expanded.resolve_to_enum().is_some(),
@@ -292,6 +297,22 @@ pub(super) fn nominal_cycle_key(annotation: &CalcitTypeAnnotation, definition_re
   }
 }
 
+fn expand_union_with_key(ty: &Arc<CalcitTypeAnnotation>) -> Option<(String, Vec<Arc<CalcitTypeAnnotation>>)> {
+  let union_def = ty.resolve_to_union()?;
+  let members = union_def.checked_members().ok()?;
+  let key = union_def
+    .definition_ref()
+    .map(|r| r.as_ref())
+    .unwrap_or_else(|| union_def.name.ref_str());
+  Some((
+    format!("union:{key}"),
+    members
+      .into_iter()
+      .map(|member| expand_wasm_value_type(&member.annotation))
+      .collect(),
+  ))
+}
+
 fn set_comparison_can_erase_kind_inner(
   left: &Arc<CalcitTypeAnnotation>,
   right: &Arc<CalcitTypeAnnotation>,
@@ -308,6 +329,42 @@ fn set_comparison_can_erase_kind_inner(
   // Unresolved or non-cyclic overly deep shapes cannot serve as evidence.
   if depth >= 32 {
     return true;
+  }
+  match (expand_union_with_key(&left), expand_union_with_key(&right)) {
+    (Some((lk, lms)), Some((rk, rms))) => {
+      let key = (lk, rk);
+      if !visited.insert(key.clone()) {
+        return false;
+      }
+      let can_erase = lms
+        .iter()
+        .any(|lm| rms.iter().any(|rm| set_comparison_can_erase_kind_inner(lm, rm, depth + 1, visited)));
+      visited.remove(&key);
+      return can_erase;
+    }
+    (Some((lk, lms)), None) => {
+      let key = (lk, right.to_brief_string());
+      if !visited.insert(key.clone()) {
+        return false;
+      }
+      let can_erase = lms
+        .iter()
+        .any(|lm| set_comparison_can_erase_kind_inner(lm, &right, depth + 1, visited));
+      visited.remove(&key);
+      return can_erase;
+    }
+    (None, Some((rk, rms))) => {
+      let key = (left.to_brief_string(), rk);
+      if !visited.insert(key.clone()) {
+        return false;
+      }
+      let can_erase = rms
+        .iter()
+        .any(|rm| set_comparison_can_erase_kind_inner(&left, rm, depth + 1, visited));
+      visited.remove(&key);
+      return can_erase;
+    }
+    (None, None) => {}
   }
   let scalar_kind = proven_scalar_kind;
   if let (Some(left), Some(right)) = (scalar_kind(&left), scalar_kind(&right)) {
@@ -353,7 +410,11 @@ fn set_comparison_can_erase_kind_inner(
     (T::Struct(..) | T::StructValue(_) | T::TypeRef(..), T::Struct(..) | T::StructValue(_) | T::TypeRef(..))
       if let (Some(left_def), Some(right_def)) = (left.resolve_to_struct(), right.resolve_to_struct()) =>
     {
-      if left_def.fields != right_def.fields {
+      let same_struct = match (left_def.definition_ref.as_deref(), right_def.definition_ref.as_deref()) {
+        (Some(a), Some(b)) => a == b,
+        _ => left_def.name == right_def.name,
+      };
+      if !same_struct || left_def.fields != right_def.fields {
         return false;
       }
       let key = (
@@ -382,6 +443,9 @@ fn set_comparison_can_erase_kind_inner(
     (T::Enum(..) | T::EnumValue(_) | T::TypeRef(..), T::Enum(..) | T::EnumValue(_) | T::TypeRef(..))
       if let (Some(left_def), Some(right_def)) = (left.resolve_to_enum(), right.resolve_to_enum()) =>
     {
+      if enum_identity_tag(&left_def) != enum_identity_tag(&right_def) {
+        return false;
+      }
       let key = (
         nominal_cycle_key(&left, left_def.definition_ref().map(AsRef::as_ref), left_def.name().ref_str()),
         nominal_cycle_key(&right, right_def.definition_ref().map(AsRef::as_ref), right_def.name().ref_str()),
@@ -425,20 +489,11 @@ fn set_comparison_can_erase_kind_inner(
     }
     (T::String, T::String) | (T::Buffer, T::Buffer) | (T::Any, T::Any) | (T::DynTrait(_), T::DynTrait(_)) => false,
     // Different known heap layouts do not share an address or recurse.
-    (
-      T::String | T::Buffer | T::List(_) | T::Tuple(_) | T::Set(_) | T::Map(_, _) | T::Any | T::DynTrait(_),
-      T::String | T::Buffer | T::List(_) | T::Tuple(_) | T::Set(_) | T::Map(_, _) | T::Any | T::DynTrait(_),
-    ) => false,
+    (l, r) if is_proven_non_scalar_heap_type_expanded(l) && is_proven_non_scalar_heap_type_expanded(r) => false,
     // Number may equal a heap pointer; the other scalar/heap comparisons
     // have the same representation constraints as elsewhere in codegen.
-    (
-      T::String | T::Buffer | T::List(_) | T::Tuple(_) | T::Set(_) | T::Map(_, _) | T::Any | T::DynTrait(_),
-      T::Bool | T::Nil | T::Unit | T::Tag,
-    )
-    | (
-      T::Bool | T::Nil | T::Unit | T::Tag,
-      T::String | T::Buffer | T::List(_) | T::Tuple(_) | T::Set(_) | T::Map(_, _) | T::Any | T::DynTrait(_),
-    ) => false,
+    (l, T::Bool | T::Nil | T::Unit | T::Tag) if is_proven_non_scalar_heap_type_expanded(l) => false,
+    (T::Bool | T::Nil | T::Unit | T::Tag, r) if is_proven_non_scalar_heap_type_expanded(r) => false,
     _ => true,
   }
 }

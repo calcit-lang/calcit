@@ -126,8 +126,7 @@ wasmtime run --env CALCIT_WASI_TEST_ENV=release target/wasi-doc-native/program.w
 `E_WASI_COMMAND_ENTRY`，要求入口返回 Unit。业务入口以现有
 `examples/wasi-command/calcit.cirru` 与相应回归脚本为准，不额外创造一个示例程序。
 
-两个命令都支持 `--check-only`。WASI 0.3 Component 还执行 codegen 与封装验证，但不写出
-`program.wasm`；它不是“只有预处理”。`--help` 会分别说明输出类型和 command entry 约束。
+两个命令都支持 `--check-only`。两者都会完成目标验证与完整 codegen 干跑但不写出 `program.wasm`（WASI 0.3 Component 还包含封装验证）；它们不是“只有预处理”。`--help` 会分别说明输出类型和 command entry 约束。
 
 仓库全量验证：
 
