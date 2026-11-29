@@ -543,8 +543,14 @@ fn run_cli() -> Result<(), String> {
   if public_check_scope && (!cli_args.check_only || cli_args.subcommand.is_some()) {
     return Err("Top-level `--ns` is only available with direct `--check-only`.".to_owned());
   }
-  if (cli_args.deps || cli_args.summary_only) && !public_check_scope {
-    return Err("Top-level `--deps` and `--summary-only` require `--check-only --ns <ns>`.".to_owned());
+  if cli_args.deps && !public_check_scope {
+    return Err("Top-level `--deps` requires `--check-only --ns <ns>`.".to_owned());
+  }
+  if cli_args.summary_only && !public_check_scope && !keep_going {
+    return Err(
+      "Top-level `--summary-only` requires `--check-only --ns <ns>`, `--check-only --keep-going`, or `--check-only --all-defs`."
+        .to_owned(),
+    );
   }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
@@ -1050,7 +1056,7 @@ fn run_cli() -> Result<(), String> {
         .all_defs
         .then(|| strict_check::AllDefsScope::from_snapshot(&snapshot, &project_namespaces, &entries))
         .transpose()?;
-      strict_check::run(&entries, &cli_args.format, all_defs_scope.as_ref())
+      strict_check::run(&entries, &cli_args.format, all_defs_scope.as_ref(), cli_args.summary_only)
     } else {
       // Only the plain check-only report carries the open-type summary.
       run_check_only(&entries).inspect(|_| print_open_family_summary())

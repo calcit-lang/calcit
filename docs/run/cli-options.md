@@ -261,7 +261,10 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 ```bash
 calcit calcit.cirru --check-only --all-defs
 calcit calcit.cirru --check-only --all-defs --format edn
+calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 ```
+
+大型项目在迁移排错或重跑全量检查时，可在 `--check-only --keep-going` 或 `--check-only --all-defs` 后附加 `--summary-only`（支持 `human`、`edn`、`json`）：它保持相同的退出码与 `summary` 计数（`total`、`passed`、`failed`、`blocked`、`cascaded`），省略已通过的 definition 行，只输出未通过的定义及其诊断码（`code`）、位置路径（`path`）与 `blocked_by` 依赖链，从而大幅压缩输出体积；需要查看完整诊断文案、`expected`/`actual` 或修复提示时，去掉 `--summary-only` 重跑，或对目标命名空间单独运行 `--check-only --ns <ns>`。
 
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition

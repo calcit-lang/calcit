@@ -28,7 +28,7 @@ pub struct ToplevelCalcit {
   /// with --check-only --ns, admit selected namespaces loaded from dependencies or calcit.core
   #[argh(switch)]
   pub deps: bool,
-  /// with --check-only --ns, emit aggregate counts without per-definition rows
+  /// with --check-only (--ns, --keep-going, or --all-defs), emit compact summary output without passed definition rows
   #[argh(switch, long = "summary-only")]
   pub summary_only: bool,
   /// check-only report format: human, edn, or json
@@ -2693,6 +2693,20 @@ mod wasm_command_tests {
       .expect("parse all-definitions strict check");
     assert!(command.check_only);
     assert!(command.all_defs);
+    assert!(!command.summary_only);
+    assert_eq!(command.format, "edn");
+  }
+
+  #[test]
+  fn parses_all_defs_summary_only_check_only_option() {
+    let command = ToplevelCalcit::from_args(
+      &["calcit"],
+      &["app.cirru", "--check-only", "--all-defs", "--summary-only", "--format", "edn"],
+    )
+    .expect("parse all-definitions summary-only strict check");
+    assert!(command.check_only);
+    assert!(command.all_defs);
+    assert!(command.summary_only);
     assert_eq!(command.format, "edn");
   }
 }
