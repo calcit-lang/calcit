@@ -1371,7 +1371,7 @@
             if (&> depth 256)
               Result :err "|edn:from-dynamic value nesting exceeds depth limit"
               cond
-                (nil? value)
+                  nil? value
                   Result :ok $ EdnValue :nil
                 (bool? value)
                   Result :ok $ EdnValue :bool value
@@ -1396,8 +1396,7 @@
                   let
                       entries $ &map:to-list value
                     &edn:from-dynamic-map entries 0 (&list:count entries) ({}) (&+ depth 1)
-                true
-                  Result :err $ str "|edn:from-dynamic unsupported runtime value type: " (type-of value)
+                true $ Result :err $ str "|edn:from-dynamic unsupported runtime value type: " (type-of value)
           :examples $ []
           :schema $ quote $ Fn Dynamic Number
             -> $ Result EdnValue String
@@ -1408,7 +1407,8 @@
           :code $ quote $ defn &edn:from-dynamic-list (xs idx total acc depth)
             if (&>= idx total)
               Result :ok $ EdnValue :list acc
-              match (&edn:from-dynamic-at (&list:nth xs idx) depth)
+              match
+                &edn:from-dynamic-at (&list:nth xs idx) depth
                 (:ok item)
                   recur xs (&+ idx 1) total (&list:append acc item) depth
                 (:err msg) (Result :err msg)
@@ -1431,16 +1431,19 @@
                       (:ok ev)
                         recur entries (&+ idx 1) total (&map:assoc acc ek ev) depth
           :examples $ []
-          :schema $ quote $ Fn (List (Tuple Dynamic Dynamic)) Number Number (Map EdnValue EdnValue) Number
-            -> $ Result EdnValue String
-            :open :decode
+          :schema $ quote $ Fn
+            List $ Tuple Dynamic Dynamic
+            , Number Number (Map EdnValue EdnValue) Number
+              -> $ Result EdnValue String
+              :open :decode
           :tags $ #{} :internal
         '&edn:from-dynamic-set $ %{} 'CodeEntry
           :doc "|Internal helper: convert dynamic Set items into EdnValue :set."
           :code $ quote $ defn &edn:from-dynamic-set (items idx total acc depth)
             if (&>= idx total)
               Result :ok $ EdnValue :set acc
-              match (&edn:from-dynamic-at (&list:nth items idx) depth)
+              match
+                &edn:from-dynamic-at (&list:nth items idx) depth
                 (:ok item)
                   recur items (&+ idx 1) total (&include acc item) depth
                 (:err msg) (Result :err msg)
@@ -2382,8 +2385,8 @@
               assert= (Some 0)
                 &get-in ([] false 0) ([] 1)
               assert= (Some |b)
-                &get-in |abc ([] 1)
-              assert= None $ &get-in |abc ([] 9)
+                &get-in |abc $ [] 1
+              assert= None $ &get-in |abc $ [] 9
             :tags $ #{} :core :unit
         '&get-os $ %{} 'CodeEntry
           :doc "|internal function for getting OS information\nSyntax: (&get-os)\nParams: none\nReturns: keyword indicating OS\nReturns current operating system like :linux, :macos, :windows"
@@ -3312,9 +3315,13 @@
             %{} 'TestEntry (:name |rejects-nil-input)
               :code $ quote $ let
                   as-dynamic $ fn ()
-                    hint-fn $ Fn (-> Dynamic)
+                    hint-fn $ Fn $ -> Dynamic
                     , nil
-                assert= :failed $ try (do (&list:reverse (as-dynamic)) :ok) (fn (_err) :failed)
+                assert= :failed $ try
+                  do
+                    &list:reverse $ as-dynamic
+                    , :ok
+                  fn (_err) :failed
               :tags $ #{} :core :unit
         '&list:slice $ %{} 'CodeEntry
           :doc "|internal function for slicing lists\nSyntax: (&list:slice list start end)\nParams: list (list), start (number), end (number)\nReturns: list\nReturns sublist from start to end index"
@@ -3890,10 +3897,18 @@
           :tests $ [] $ %{} 'TestEntry (:name |rejects-nil-operand)
             :code $ quote $ let
                 as-dynamic $ fn ()
-                  hint-fn $ Fn (-> Dynamic)
+                  hint-fn $ Fn $ -> Dynamic
                   , nil
-              assert= :failed $ try (do (&merge (as-dynamic) (&{} :a 1)) :ok) (fn (_err) :failed)
-              assert= :failed $ try (do (&merge (&{} :a 1) (as-dynamic)) :ok) (fn (_err) :failed)
+              assert= :failed $ try
+                do
+                  &merge (as-dynamic) (&{} :a 1)
+                  , :ok
+                fn (_err) :failed
+              assert= :failed $ try
+                do
+                  &merge (&{} :a 1) (as-dynamic)
+                  , :ok
+                fn (_err) :failed
             :tags $ #{} :core :unit
         '&methods-of $ %{} 'CodeEntry (:doc "|返回值上可用的方法选择器。传入 trait 描述符时列出其声明的方法。")
           :code $ quote &runtime-implementation
@@ -4293,6 +4308,21 @@
             :code $ quote $ assert= 3
               count $ &set:to-list $ #{} 1 2 3
             :tags $ #{} :core :unit
+        '&short-fn-has-placeholder? $ %{} 'CodeEntry
+          :doc "|Internal helper for `\\` to scan a form for `%` or `%2` without crossing into nested `\\` or `quote` forms."
+          :code $ quote $ defn &short-fn-has-placeholder? (node target)
+            if (list? node)
+              &list-match-internal node false (head _tail)
+                if
+                  or (&= head '\) (&= head 'calcit.core/\) (&= head 'quote) (&= head 'calcit.core/quote)
+                  , false $ loop
+                      body node
+                    &list-match-internal body false (b0 bs)
+                      if (&short-fn-has-placeholder? b0 target) true $ recur bs
+              &= node target
+          :examples $ []
+          :schema $ quote $ Fn T Symbol (-> Bool) (:generics T)
+          :tags $ #{} :internal
         '&str $ %{} 'CodeEntry (:doc "|将首个实参格式化为字符串。额外实参仍按顺序求值，但不参与格式化。")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -4312,23 +4342,6 @@
                   do (println |str-trailing-two) 9
                 assert= |7 $ .debug 7
               :tags $ #{} :core :str-arity :unit
-        '&short-fn-has-placeholder? $ %{} 'CodeEntry (:doc "|Internal helper for `\\` to scan a form for `%` or `%2` without crossing into nested `\\` or `quote` forms.")
-          :code $ quote $ defn &short-fn-has-placeholder? (node target)
-            if (list? node)
-              &list-match-internal node false (head _tail)
-                if
-                  or (&= head '\) (&= head 'calcit.core/\)
-                    &= head 'quote
-                    &= head 'calcit.core/quote
-                  , false
-                  loop
-                      body node
-                    &list-match-internal body false (b0 bs)
-                      if (&short-fn-has-placeholder? b0 target) true $ recur bs
-              &= node target
-          :examples $ []
-          :schema $ quote $ Fn T Symbol (-> Bool) (:generics T)
-          :tags $ #{} :internal
         '&str-spaced $ %{} 'CodeEntry
           :doc "|内部 String 拼接函数；仅供 str-spaced 在过滤 nil、完成文本转换后调用。head? 表示首项是否免于前置空格。"
           :code $ quote $ defn &str-spaced (head? x0 & xs)
@@ -4372,8 +4385,12 @@
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-nil-operand)
               :code $ quote $ do
-                assert= :failed $ try (do (&str:concat |a nil) :ok) (fn (_err) :failed)
-                assert= :failed $ try (do (&str:concat nil |b) :ok) (fn (_err) :failed)
+                assert= :failed $ try
+                  do (&str:concat |a nil) :ok
+                  fn (_err) :failed
+                assert= :failed $ try
+                  do (&str:concat nil |b) :ok
+                  fn (_err) :failed
               :tags $ #{} :core :unit
         '&str:contains? $ %{} 'CodeEntry
           :doc "|String 索引谓词的内部实现，检查 Unicode 标量索引是否有效；应用代码首选 text .contains-index? index。检查子串请用 text .includes? fragment。"
@@ -6181,7 +6198,8 @@
             -> $ List T
             :generics T
           :tags $ #{} :builtin :internal
-        '\ $ %{} 'CodeEntry (:doc "|Short anonymous function macro supporting `%` and `%2` placeholders without legacy `?` nil-injecting parameters.")
+        '\ $ %{} 'CodeEntry
+          :doc "|Short anonymous function macro supporting `%` and `%2` placeholders without legacy `?` nil-injecting parameters."
           :code $ quote $ defmacro \ (& xs)
             if (&list:empty? xs) (raise "|\\ expects function body")
             if (&short-fn-has-placeholder? xs '%2)
@@ -6190,17 +6208,30 @@
                 quasiquote $ defn %\ (%) ~xs
                 quasiquote $ defn %\ () ~xs
           :examples $ []
-            quote $ assert= 3 $ (\ + 1 %) 2
-            quote $ assert= 5 $ (\ + % %2) 2 3
+            quote $ assert= 3 $
+              \ + 1 %
+              , 2
+            quote $ assert= 5 $
+              \ + % %2
+              , 2 3
           :schema $ quote $ Macro (& Syntax)
             -> $ Expr Fn
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |emits-exact-arity-without-optional-params)
             :code $ quote $ do
-              assert= 7 $ (\ + 3 4)
-              assert= 5 $ (\ + 2 %) 3
-              assert= 9 $ (\ + % %2) 4 5
-              assert= ([] ([] 1 2)) $ map ([] ([] 2 1)) $ \ sort % $ \ - % %2
+              assert= 7 $
+                \ + 3 4
+              assert= 5 $
+                \ + 2 %
+                , 3
+              assert= 9 $
+                \ + % %2
+                , 4 5
+              assert=
+                [] $ [] 1 2
+                map
+                  [] $ [] 2 1
+                  \ sort % $ \ - % %2
             :tags $ #{} :core :unit
         'abs $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn abs (x)
@@ -7063,9 +7094,13 @@
             %{} 'TestEntry (:name |rejects-nil-input)
               :code $ quote $ let
                   as-dynamic $ fn ()
-                    hint-fn $ Fn (-> Dynamic)
+                    hint-fn $ Fn $ -> Dynamic
                     , nil
-                assert= :failed $ try (do (butlast (as-dynamic)) :ok) (fn (_err) :failed)
+                assert= :failed $ try
+                  do
+                    butlast $ as-dynamic
+                    , :ok
+                  fn (_err) :failed
               :tags $ #{} :core :unit
         'case $ %{} 'CodeEntry
           :doc "|Match a value against pattern/result pairs. Raises when no pattern matches instead of returning nil."
@@ -8535,6 +8570,23 @@
                     decoded-result $ decode-map-as original-result $ Result RuntimeMapMeta String
                   assert= true $ identical? original-meta $ result:unwrap-or decoded-result (RuntimeMapMeta :kind :fallback)
               :tags $ #{} :core :types :unit
+            %{} 'TestEntry (:name |preserves-validated-container-identity)
+              :code $ quote $ let
+                  original-map $ {}
+                    :a $ [] 1
+                    :b $ [] 2 3
+                  decoded-map $ decode-map-as original-map $ Map Tag (List Number)
+                  original-tuple $ [] 1 |ok
+                  decoded-tuple $ decode-map-as original-tuple $ Tuple Number String
+                  original-set $ #{} :a :b
+                  decoded-set $ decode-map-as original-set $ Set Tag
+                assert-type decoded-map $ Map Tag $ List Number
+                assert= true $ identical? original-map decoded-map
+                assert-type decoded-tuple $ Tuple Number String
+                assert= true $ identical? original-tuple decoded-tuple
+                assert-type decoded-set $ Set Tag
+                assert= true $ identical? original-set decoded-set
+              :tags $ #{} :core :types :unit
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
           :examples $ []
@@ -9615,16 +9667,18 @@
                   Result :ok $ EdnValue :symbol |sym
                   edn:from-dynamic 'sym
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |preserves-list-keys-with-raw-nil-and-nested-legacy-maps)
+            %{} 'TestEntry
+              :name |preserves-list-keys-with-raw-nil-and-nested-legacy-maps
               :code $ quote $ let
-                  raw $ {}
-                    ([] nil :grid)
-                      {} (:legacy nil) (:ok true)
+                  raw $ {} $
+                    [] nil :grid
+                    {} (:legacy nil) (:ok true)
                   converted $ edn:from-dynamic raw
                   expected $ EdnValue :map $ {}
-                    (EdnValue :list $ [] (EdnValue :nil) (EdnValue :tag |grid))
+                      EdnValue :list $ [] (EdnValue :nil) (EdnValue :tag |grid)
                       EdnValue :map $ {}
-                        (EdnValue :tag |legacy) (EdnValue :nil)
+                          EdnValue :tag |legacy
+                          EdnValue :nil
                         (EdnValue :tag |ok) (EdnValue :bool true)
                 assert= (Result :ok expected) converted
                 match converted
@@ -9635,7 +9689,8 @@
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-non-edn-and-non-finite-values)
               :code $ quote $ do
-                assert= true $ .err? $ edn:from-dynamic (fn (x) x)
+                assert= true $ .err? $ edn:from-dynamic
+                  fn (x) x
                 assert= true $ .err? $ edn:from-dynamic (ref 1)
                 assert= true $ .err? $ edn:from-dynamic &unit
                 assert= true $ .err? $ edn:from-dynamic (&/ 1 0)
@@ -11947,8 +12002,14 @@
             %{} 'TestEntry (:name |two-arg-returns-unit-without-nil)
               :code $ quote $ do
                 assert= &unit $ if-let (value None) (raise |unselected)
-                assert= &unit $ if-let (value $ Some 1) value
-                assert-type (if-let (value $ Some 1) value) Unit
+                assert= &unit $ if-let
+                  value $ Some 1
+                  , value
+                assert-type
+                  if-let
+                    value $ Some 1
+                    , value
+                  , Unit
               :tags $ #{} :core :unit
         'if-not $ %{} 'CodeEntry
           :doc "|Negated conditional macro: requires a Bool condition. With 3 arguments, evaluates else when true and then when false; with 2 arguments, evaluates then when false and returns &unit (Unit)."
@@ -14988,8 +15049,9 @@
         'str $ %{} 'CodeEntry (:doc "|converts values to string and concatenates them")
           :code $ quote $ defn str (x0 & xs)
             if (&list:empty? xs) (&str x0)
-              if (&= 1 (&list:count xs))
-                &str:concat x0 (&list:nth xs 0)
+              if
+                &= 1 $ &list:count xs
+                &str:concat x0 $ &list:nth xs 0
                 &str:concat x0 $ str (&list:nth xs 0) & $ &list:rest xs
           :examples $ []
             quote $ assert= |hello $ str |hello
@@ -15010,10 +15072,18 @@
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-nil-in-multi-arg-str)
               :code $ quote $ do
-                assert= :failed $ try (do (str |a nil) :ok) (fn (_err) :failed)
-                assert= :failed $ try (do (str nil |a) :ok) (fn (_err) :failed)
-                assert= :failed $ try (do (str |a nil |c) :ok) (fn (_err) :failed)
-                assert= :failed $ try (do (str |a |b nil) :ok) (fn (_err) :failed)
+                assert= :failed $ try
+                  do (str |a nil) :ok
+                  fn (_err) :failed
+                assert= :failed $ try
+                  do (str nil |a) :ok
+                  fn (_err) :failed
+                assert= :failed $ try
+                  do (str |a nil |c) :ok
+                  fn (_err) :failed
+                assert= :failed $ try
+                  do (str |a |b nil) :ok
+                  fn (_err) :failed
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |formats-numbers-like-to-string)
               :code $ quote $ do
@@ -15706,6 +15776,17 @@
                         , converted
                   (:err message) (raise message)
               :tags $ #{} :list-identity :unit
+            %{} 'TestEntry (:name |preserves-unchanged-open-map-identity)
+              :code $ quote $ let
+                  original $ {} $ :key 1
+                match
+                  try-decode-map-as original $ Map Dynamic Dynamic
+                  (:ok decoded)
+                    do
+                      assert= true $ = original decoded
+                      assert= true $ identical? original decoded
+                  (:err msg) (raise msg)
+              :tags $ #{} :core :types :unit
         'try-parse-cirru $ %{} 'CodeEntry
           :doc "|Parse Cirru as Result<CirruQuote,String>; errors are returned instead of raised. Prefer the .parse-cirru String method in user code."
           :code $ quote $ defn try-parse-cirru (source) (&try-parse-cirru Result source)

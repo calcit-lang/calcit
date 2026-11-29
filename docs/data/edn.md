@@ -152,7 +152,7 @@ defstruct Response (:code Number)
 ; omitting :message produces (Option :none)
 ```
 
-Unlike the closed text decoder, `decode-map-as` permits an explicitly declared `Dynamic` leaf for an open payload such as an HTTP response body. Keep it at the boundary and decode it again into a closed Struct/Enum before application logic depends on it. It never treats `nil` as an empty map or silently supplies required fields. Native and JavaScript support this syntax; the WASM backend does not currently support typed decoder syntaxes.
+Unlike the closed text decoder, `decode-map-as` permits an explicitly declared `Dynamic` leaf for an open payload such as an HTTP response body. Keep it at the boundary and decode it again into a closed Struct/Enum before application logic depends on it. It never treats `nil` as an empty map or silently supplies required fields. When all entries, elements, or fields validate without structural transformation (for example, `Map Dynamic Dynamic`, `List`, `Tuple`, `Set`, matching Structs, or nominal Enums), `decode-map-as` / `try-decode-map-as` returns the original container value untouched so `identical?` continues to hold. Native and JavaScript support this syntax; the WASM backend does not currently support typed decoder syntaxes.
 
 Use `try-decode-map-as value TypeExpr` when a host value may legitimately fail validation. It returns `Result<T,String>` and preserves paths such as `$.friends[2].age` in the error payload. `decode-map-as` remains available for compatibility and for boundaries where invalid input should abort immediately.
 

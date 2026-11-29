@@ -63,6 +63,13 @@ pub(crate) fn decode_map_node(shape: &DataShapeGraph, node_id: usize, input: &Ca
   MapDecoder { shape }.decode_node(node_id, input, "$", depth)
 }
 
+fn decoded_value_unchanged(raw: &Calcit, decoded: &Calcit) -> bool {
+  match (raw, decoded) {
+    (Calcit::Number(a), Calcit::Number(b)) => a.to_bits() == b.to_bits(),
+    _ => crate::builtins::is_identical(raw, decoded),
+  }
+}
+
 struct MapDecoder<'a> {
   shape: &'a DataShapeGraph,
 }
@@ -204,10 +211,7 @@ impl MapDecoder<'_> {
         let mut unchanged = true;
         for (idx, item) in items.iter().enumerate() {
           let decoded = self.decode_node(*inner, item, &format!("{path}[{idx}]"), depth + 1)?;
-          unchanged &= match (item, &decoded) {
-            (Calcit::Number(a), Calcit::Number(b)) => a.to_bits() == b.to_bits(),
-            _ => crate::builtins::is_identical(item, &decoded),
-          };
+          unchanged &= decoded_value_unchanged(item, &decoded);
           values.push(decoded);
         }
         if unchanged {
@@ -224,39 +228,50 @@ impl MapDecoder<'_> {
           return Err(tuple_length_error(path, slots.len(), items.len()));
         }
         let mut values = Vec::with_capacity(items.len());
+        let mut unchanged = true;
         for (idx, (slot, item)) in slots.iter().zip(items.iter()).enumerate() {
-          values.push(self.decode_node(*slot, item, &format!("{path}[{idx}]"), depth + 1)?);
+          let decoded = self.decode_node(*slot, item, &format!("{path}[{idx}]"), depth + 1)?;
+          unchanged &= decoded_value_unchanged(item, &decoded);
+          values.push(decoded);
         }
-        Ok(Calcit::List(Arc::new(CalcitList::Vector(values))))
+        if unchanged {
+          Ok(input.to_owned())
+        } else {
+          Ok(Calcit::List(Arc::new(CalcitList::Vector(values))))
+        }
       }
       DataShapeNode::Set(inner) => {
         let Calcit::Set(items) = input else {
           return Err(map_kind_mismatch(path, "set", input));
         };
         let mut values = rpds::HashTrieSet::new_sync();
+        let mut unchanged = true;
         for item in items {
           let decoded = self.decode_node(*inner, item, &format!("{path}.item"), depth + 1)?;
           if values.contains(&decoded) {
             return Err(EdnDecodeError::at(path, "duplicate decoded set value"));
           }
+          unchanged &= decoded_value_unchanged(item, &decoded);
           values.insert_mut(decoded);
         }
-        Ok(Calcit::Set(values))
+        if unchanged { Ok(input.to_owned()) } else { Ok(Calcit::Set(values)) }
       }
       DataShapeNode::Map { key, value } => {
         let Calcit::Map(items) = input else {
           return Err(map_kind_mismatch(path, "map", input));
         };
         let mut values = rpds::HashTrieMap::new_sync();
+        let mut unchanged = true;
         for (raw_key, raw_value) in items {
           let decoded_key = self.decode_node(*key, raw_key, &format!("{path}.key"), depth + 1)?;
           let decoded_value = self.decode_node(*value, raw_value, &format!("{path}.value"), depth + 1)?;
           if values.contains_key(&decoded_key) {
             return Err(EdnDecodeError::at(path, "duplicate decoded map key"));
           }
+          unchanged &= decoded_value_unchanged(raw_key, &decoded_key) && decoded_value_unchanged(raw_value, &decoded_value);
           values.insert_mut(decoded_key, decoded_value);
         }
-        Ok(Calcit::Map(values))
+        if unchanged { Ok(input.to_owned()) } else { Ok(Calcit::Map(values)) }
       }
       DataShapeNode::Struct { nominal, fields, .. } => {
         if let Calcit::Struct(actual) = input {
@@ -1136,6 +1151,76 @@ mod tests {
     assert!(
       string_err.message.contains("expected ffi-resource, got string"),
       "err: {string_err}"
+    );
+  }
+
+  #[test]
+  fn decode_map_preserves_identity_for_unchanged_map_set_and_tuple() {
+    use rpds::{HashTrieMap, HashTrieSet};
+
+    let dynamic_map_shape = DataShapeGraph::build_open(
+      &CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Dynamic), Arc::new(CalcitTypeAnnotation::Dynamic)),
+      "tests.edn",
+    )
+    .expect("derive Map Dynamic Dynamic shape");
+    let mut map_entries = HashTrieMap::new_sync();
+    map_entries.insert_mut(Calcit::tag("key"), Calcit::Number(1.0));
+    map_entries.insert_mut(Calcit::tag("nan"), Calcit::Number(f64::NAN));
+    let raw_map = Calcit::Map(map_entries);
+    let decoded_map = decode_map(&dynamic_map_shape, &raw_map).expect("decode unchanged Map Dynamic Dynamic");
+    assert!(
+      crate::builtins::is_identical(&raw_map, &decoded_map),
+      "unchanged validated map must keep original identity"
+    );
+
+    let set_shape = DataShapeGraph::build_open(&CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::Number)), "tests.edn")
+      .expect("derive Set Number shape");
+    let mut set_items = HashTrieSet::new_sync();
+    set_items.insert_mut(Calcit::Number(1.0));
+    set_items.insert_mut(Calcit::Number(2.0));
+    let raw_set = Calcit::Set(set_items);
+    let decoded_set = decode_map(&set_shape, &raw_set).expect("decode unchanged Set Number");
+    assert!(
+      crate::builtins::is_identical(&raw_set, &decoded_set),
+      "unchanged validated set must keep original identity"
+    );
+
+    let tuple_shape = DataShapeGraph::build_open(
+      &CalcitTypeAnnotation::Tuple(Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::Number),
+      ])),
+      "tests.edn",
+    )
+    .expect("derive Tuple shape");
+    let raw_tuple = Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("k"), Calcit::Number(2.0)])));
+    let decoded_tuple = decode_map(&tuple_shape, &raw_tuple).expect("decode unchanged Tuple");
+    assert!(
+      crate::builtins::is_identical(&raw_tuple, &decoded_tuple),
+      "unchanged validated tuple must keep original identity"
+    );
+
+    let option_map_shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::Map { key: 1, value: 2 },
+        DataShapeNode::Tag,
+        DataShapeNode::MapOption {
+          nominal: option_enum(),
+          nominal_path: None,
+          inner: 3,
+        },
+        DataShapeNode::Number,
+      ],
+    )
+    .expect("derive Map Tag (Option Number) shape");
+    let mut transform_entries = HashTrieMap::new_sync();
+    transform_entries.insert_mut(Calcit::tag("key"), Calcit::Number(1.0));
+    let raw_transform_map = Calcit::Map(transform_entries);
+    let decoded_transform_map = decode_map(&option_map_shape, &raw_transform_map).expect("wrap raw value into Option");
+    assert!(
+      !crate::builtins::is_identical(&raw_transform_map, &decoded_transform_map),
+      "transformed map value must allocate a new Map"
     );
   }
 }

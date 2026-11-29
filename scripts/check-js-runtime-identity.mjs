@@ -614,13 +614,47 @@ try {
   const cursor = runtimeA._$L_(runtimeA.newTag("root"), "panel", 7);
   assert.equal(runtimeA.decode_map_as(cursor, cursorShape), cursor, "mixed cursor retains its identity");
   assert.throws(() => runtimeA.decode_map_as(runtimeA._$L_(runtimeA.newTag("root"), false), cursorShape), /\$\[1\]/);
-  const nestedMapShape = { version: 3, root: 0, fingerprint: "list-map-conversion", nodes: [
+  const nestedMapShape = { version: 3, root: 0, fingerprint: "list-map-identity", nodes: [
     { kind: "list", inner: 1 }, { kind: "map", key: 2, value: 3 }, { kind: "tag" }, { kind: "number" },
   ] };
-  const maps = runtimeA._$L_(runtimeA._$n__$M_(runtimeA.newTag("x"), 1));
-  const decodedMaps = runtimeA.decode_map_as(maps, nestedMapShape);
+  const innerMap = runtimeA._$n__$M_(runtimeA.newTag("x"), 1);
+  assert.equal(runtimeA.decode_map_as(innerMap, { version: 3, root: 0, fingerprint: "map-identity", nodes: [
+    { kind: "map", key: 1, value: 2 }, { kind: "dynamic" }, { kind: "dynamic" },
+  ] }), innerMap, "validated unchanged Map<Dynamic, Dynamic> retains its identity");
+  const maps = runtimeA._$L_(innerMap);
+  assert.equal(runtimeA.decode_map_as(maps, nestedMapShape), maps, "validated unchanged nested maps retain list identity");
+  const numberSet = new runtimeA.CalcitSet([1, 2]);
+  assert.equal(runtimeA.decode_map_as(numberSet, { version: 3, root: 0, fingerprint: "set-identity", nodes: [
+    { kind: "set", inner: 1 }, { kind: "number" },
+  ] }), numberSet, "validated unchanged Set retains its identity");
+  const pairTuple = runtimeA._$L_(runtimeA.newTag("x"), 1);
+  assert.equal(runtimeA.decode_map_as(pairTuple, { version: 3, root: 0, fingerprint: "tuple-identity", nodes: [
+    { kind: "tuple", items: [1, 2] }, { kind: "tag" }, { kind: "number" },
+  ] }), pairTuple, "validated unchanged Tuple retains its identity");
+  const optionName = runtimeA.newTag("Option");
+  const optionNone = runtimeA.newTag("none");
+  const optionSome = runtimeA.newTag("some");
+  const optionDef = new runtimeA.CalcitStructDef(optionName, [optionNone, optionSome], [null, null], [], "calcit.core/Option");
+  const optionProto = new runtimeA.CalcitEnumDef(new runtimeA.CalcitStructValue(
+    optionName,
+    [optionNone, optionSome],
+    [new runtimeA.CalcitSliceList([]), new runtimeA.CalcitSliceList([new runtimeA.CalcitSymbol("Number")])],
+    optionDef,
+  ));
+  const nestedOptionMapShape = { version: 3, root: 0, fingerprint: "list-map-conversion", nodes: [
+    { kind: "list", inner: 1 }, { kind: "map", key: 2, value: 3 }, { kind: "tag" },
+    { kind: "map-option", nominal: optionProto, inner: 4 }, { kind: "number" },
+  ] };
+  const decodedMaps = runtimeA.decode_map_as(maps, nestedOptionMapShape);
   assert.notEqual(decodedMaps, maps, "a converted child requires a new list");
-  assert.equal(runtimeA._$n__$e_(decodedMaps, maps), true, "conversion retains values");
+  assert.equal(
+    runtimeA._$n__$e_(
+      decodedMaps,
+      runtimeA._$L_(runtimeA._$n__$M_(runtimeA.newTag("x"), new runtimeA.CalcitEnumValue(runtimeA.newTag("some"), [1], optionProto)))
+    ),
+    true,
+    "conversion wraps raw inner values while outer identity tracks child changes"
+  );
   assert.equal(runtimeA._$n__$e_(null, undefined), false, "nil and &unit must not compare equal");
   assert.notEqual(runtimeA.hashFunction(null), runtimeA.hashFunction(undefined), "nil and &unit need distinct hashes");
   assert.equal(runtimeA.toString(null, true), "nil");

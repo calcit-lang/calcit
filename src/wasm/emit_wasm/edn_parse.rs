@@ -1338,6 +1338,32 @@ fn encoded_slot_kind(
   }
 }
 
+/// Clears `all_identical` if `decoded` does not share the exact f64 bit pattern of `raw`.
+fn clear_if_f64_bits_differ(ctx: &mut WasmGenCtx, decoded: u32, raw: u32, all_identical: u32) {
+  ctx.emit(Instruction::LocalGet(decoded));
+  ctx.emit(Instruction::I64ReinterpretF64);
+  ctx.emit(Instruction::LocalGet(raw));
+  ctx.emit(Instruction::I64ReinterpretF64);
+  ctx.emit(Instruction::I64Ne);
+  ctx.begin_block_if();
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(all_identical));
+  ctx.emit(Instruction::End);
+}
+
+/// Writes `input` into `decoded` when `all_identical` holds; otherwise converts `dst_ptr` to `f64`.
+fn emit_select_unchanged_or_allocated(ctx: &mut WasmGenCtx, input: u32, dst_ptr: u32, all_identical: u32, decoded: u32) {
+  ctx.emit(Instruction::LocalGet(all_identical));
+  ctx.begin_block_if();
+  ctx.emit(Instruction::LocalGet(input));
+  ctx.emit(Instruction::LocalSet(decoded));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(dst_ptr));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::LocalSet(decoded));
+  ctx.emit(Instruction::End);
+}
+
 fn emit_decode_map_list(
   ctx: &mut WasmGenCtx,
   graph: &DataShapeGraph,
@@ -1391,15 +1417,7 @@ fn emit_decode_map_list(
   ctx.emit(Instruction::LocalGet(item_ok));
   ctx.begin_block_if();
   emit_list_store_elem(ctx, dst_ptr, i, item_val);
-  ctx.emit(Instruction::LocalGet(item_val));
-  ctx.emit(Instruction::I64ReinterpretF64);
-  ctx.emit(Instruction::LocalGet(elem));
-  ctx.emit(Instruction::I64ReinterpretF64);
-  ctx.emit(Instruction::I64Ne);
-  ctx.begin_block_if();
-  ctx.emit(Instruction::I32Const(0));
-  ctx.emit(Instruction::LocalSet(all_identical));
-  ctx.emit(Instruction::End);
+  clear_if_f64_bits_differ(ctx, item_val, elem, all_identical);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::I32Const(0));
   ctx.emit(Instruction::LocalSet(valid));
@@ -1423,15 +1441,7 @@ fn emit_decode_map_list(
   ctx.end_block_loop();
   ctx.emit(Instruction::LocalGet(valid));
   ctx.begin_block_if();
-  ctx.emit(Instruction::LocalGet(all_identical));
-  ctx.begin_block_if();
-  ctx.emit(Instruction::LocalGet(input));
-  ctx.emit(Instruction::LocalSet(decoded));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(dst_ptr));
-  ctx.emit(Instruction::F64ConvertI32U);
-  ctx.emit(Instruction::LocalSet(decoded));
-  ctx.emit(Instruction::End);
+  emit_select_unchanged_or_allocated(ctx, input, dst_ptr, all_identical, decoded);
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(ok));
   ctx.emit(Instruction::End);
@@ -1470,6 +1480,7 @@ fn emit_decode_map_tuple(
     });
   let dst_ptr = emit_alloc_typed_list(ctx, count, tuple_elem_kind);
   let valid = ctx.alloc_i32(1);
+  let all_identical = ctx.alloc_i32(1);
   for (idx, slot_id) in slots.iter().enumerate() {
     ctx.emit(Instruction::LocalGet(valid));
     ctx.begin_block_if();
@@ -1496,6 +1507,7 @@ fn emit_decode_map_tuple(
     ctx.emit(Instruction::LocalGet(dst_ptr));
     ctx.emit(Instruction::LocalGet(item_val));
     ctx.emit(Instruction::F64Store(mem_arg_f64(((1 + idx) * 8) as u64)));
+    clear_if_f64_bits_differ(ctx, item_val, elem, all_identical);
     ctx.emit(Instruction::Else);
     ctx.emit(Instruction::I32Const(0));
     ctx.emit(Instruction::LocalSet(valid));
@@ -1509,9 +1521,7 @@ fn emit_decode_map_tuple(
   }
   ctx.emit(Instruction::LocalGet(valid));
   ctx.begin_block_if();
-  ctx.emit(Instruction::LocalGet(dst_ptr));
-  ctx.emit(Instruction::F64ConvertI32U);
-  ctx.emit(Instruction::LocalSet(decoded));
+  emit_select_unchanged_or_allocated(ctx, input, dst_ptr, all_identical, decoded);
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(ok));
   ctx.emit(Instruction::End);
@@ -1543,6 +1553,7 @@ fn emit_decode_map_set(
   let dst_ptr = emit_alloc_typed_container(ctx, count, ts, "set", set_elem_kind as u32);
   let hashes_ptr = emit_alloc_typed_list(ctx, count, ContainerSlotKind::PureScalar);
   let valid = ctx.alloc_i32(1);
+  let all_identical = ctx.alloc_i32(1);
   let i = ctx.alloc_i32(0);
   ctx.begin_block();
   ctx.begin_loop();
@@ -1615,6 +1626,7 @@ fn emit_decode_map_set(
   ctx.emit(Instruction::Else);
   emit_list_store_elem(ctx, dst_ptr, i, item_val);
   emit_list_store_elem(ctx, hashes_ptr, i, item_hash);
+  clear_if_f64_bits_differ(ctx, item_val, elem, all_identical);
   ctx.emit(Instruction::End);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::I32Const(0));
@@ -1630,9 +1642,7 @@ fn emit_decode_map_set(
   ctx.end_block_loop();
   ctx.emit(Instruction::LocalGet(valid));
   ctx.begin_block_if();
-  ctx.emit(Instruction::LocalGet(dst_ptr));
-  ctx.emit(Instruction::F64ConvertI32U);
-  ctx.emit(Instruction::LocalSet(decoded));
+  emit_select_unchanged_or_allocated(ctx, input, dst_ptr, all_identical, decoded);
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(ok));
   ctx.emit(Instruction::End);
@@ -1673,6 +1683,7 @@ fn emit_decode_map_table(
   let kv_kind = ContainerSlotKind::pack_kv(k_kind, v_kind);
   let dst_flat = emit_alloc_typed_container(ctx, count, total_slots, "map", kv_kind);
   let valid = ctx.alloc_i32(1);
+  let all_identical = ctx.alloc_i32(1);
   let i = ctx.alloc_i32(0);
   ctx.begin_block();
   ctx.begin_loop();
@@ -1727,6 +1738,8 @@ fn emit_decode_map_table(
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalGet(v_val));
   ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
+  clear_if_f64_bits_differ(ctx, k_val, raw_k, all_identical);
+  clear_if_f64_bits_differ(ctx, v_val, raw_v, all_identical);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::I32Const(0));
   ctx.emit(Instruction::LocalSet(valid));
@@ -1762,9 +1775,7 @@ fn emit_decode_map_table(
   ctx.emit(Instruction::I32Eq);
   ctx.begin_block_if();
   let out_map = emit_alloc_map_with_root_kind(ctx, actual_count, hashed_root, kv_kind);
-  ctx.emit(Instruction::LocalGet(out_map));
-  ctx.emit(Instruction::F64ConvertI32U);
-  ctx.emit(Instruction::LocalSet(decoded));
+  emit_select_unchanged_or_allocated(ctx, input, out_map, all_identical, decoded);
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(ok));
   ctx.emit(Instruction::End);
