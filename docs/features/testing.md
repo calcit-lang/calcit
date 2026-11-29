@@ -222,6 +222,8 @@ Test workflow 分两档，由 `plan` 任务（[`scripts/ci-plan.mjs`](../../scri
   `check-strict-default` 而需要跑 `check-known-assertion.mjs`）时，`plan` 用
   `ci-check-all.mjs --smoke --suggest-shards` 估算分片数，冒烟最多拆成 5 个并行任务。
 
+`yarn check-core-tests` 的各条回放命令列在 [`scripts/core-test-runs.txt`](../../scripts/core-test-runs.txt)，每行一条，由 `run-core-tests.mjs --list` 依次执行；新增回放只需加一行，CI 会把各行拆开并行运行，并在行中引用的 fixture 被改动时选中该步骤。
+
 集成测试任务只运行 `tests/*.rs`（`cargo test --profile ci --test '*'`），lib 与 CLI 的单元
 测试只在 Rust unit tests 任务中运行一次。Rust 编译缓存只由 main 上的运行写入，PR 只读取，
 避免 PR 缓存挤占仓库缓存配额后把 main 的缓存淘汰。
@@ -370,7 +372,7 @@ CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 yarn check-all
 ```bash
 cargo test --profile ci
 # 若已安装 cargo-nextest，可改为：
-# cargo nextest run --profile ci
+# cargo nextest run --cargo-profile ci
 
 yarn compile && cargo build --profile ci --bin calcit
 CALCIT_BIN="$(pwd)/target/ci/calcit" CALCIT_PROOF_AUDIT=0 CALCIT_LINT_CORE=1 \

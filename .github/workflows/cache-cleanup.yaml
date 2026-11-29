@@ -1,0 +1,44 @@
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch: {}
+
+name: Cache cleanup
+
+# The repository has a 10 GB Actions cache quota. CodeQL saves a trap cache for every main
+# commit and closed pull requests keep theirs until eviction, which pushes out the Rust
+# caches that main runs restore. Delete both kinds here instead of waiting for eviction.
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  cleanup:
+    name: Delete stale caches
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Delete CodeQL trap caches older than three days
+        run: |
+          cutoff=$(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/actions/caches?key=codeql-trap-&per_page=100" \
+            --jq ".actions_caches[] | select(.last_accessed_at < \"$cutoff\") | .id" |
+            while read -r id; do
+              gh api -X DELETE "repos/$REPO/actions/caches/$id" --silent && echo "deleted cache $id"
+            done
+
+      - name: Delete caches of closed pull requests
+        run: |
+          gh api --paginate "repos/$REPO/actions/caches?per_page=100" \
+            --jq '.actions_caches[] | select(.ref | startswith("refs/pull/")) | "\(.id) \(.ref)"' |
+            while read -r id ref; do
+              number=$(cut -d/ -f3 <<<"$ref")
+              state=$(gh api "repos/$REPO/pulls/$number" --jq .state)
+              if [[ "$state" == "closed" ]]; then
+                gh api -X DELETE "repos/$REPO/actions/caches/$id" --silent && echo "deleted cache $id ($ref)"
+              fi
+            done
+          gh api "repos/$REPO/actions/cache/usage" --jq '"cache usage: \(.active_caches_size_in_bytes / 1048576 | floor) MB in \(.active_caches_count) caches"'

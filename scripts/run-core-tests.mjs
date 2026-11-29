@@ -10,6 +10,10 @@
 //     [--exclude-tag t]... [--name test-name] [--target ns|ns/def|test-id]...
 //     [--exclusions file] [--snapshot file] [--entry name] [--report-unexpected-pass] [--support-matrix file]
 //     [--results-json file]
+//   node scripts/run-core-tests.mjs --list file
+//
+// `--list` runs each non-comment line of the file as a shell command, in order, and
+// stops at the first failure (see scripts/core-test-runs.txt).
 //
 // Native is the reference: the println trace of each test on the other
 // backends must match its native trace. A run that selects zero tests fails.
@@ -67,6 +71,17 @@ const parseArgs = (argv) => {
   return options;
 };
 
+const readRunList = (file) => readFileSync(file, "utf8").split("\n")
+  .map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+if (process.argv[2] === "--list") {
+  if (process.argv.length !== 4) throw new Error("--list expects exactly one file and no other arguments");
+  for (const command of readRunList(process.argv[3])) {
+    console.log(`$ ${command}`);
+    const result = spawnSync("bash", ["-c", command], { stdio: "inherit" });
+    if (result.status !== 0) process.exit(result.status ?? 1);
+  }
+  process.exit(0);
+}
 const options = parseArgs(process.argv.slice(2));
 const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
 // Replayed tests are fixture programs, including core tests the project-only
