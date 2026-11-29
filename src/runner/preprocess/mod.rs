@@ -582,10 +582,14 @@ fn preprocess_literal_member(
   )?;
   // A member is still an argument of the literal's constructor call, so a
   // branch that silently yields nil is rejected as on the plain call path.
-  // A slot that declares nullability already admits the nil exit.
-  if !context.is_some_and(|(slot, _, _)| matches!(slot.as_ref(), CalcitTypeAnnotation::Nullable(_, _))) {
-    check_value_position_nil_branch(&form, "call argument", true, scope_types, file_ns, call_stack, None)?;
-  }
+  // A slot that declares nullability admits an explicit nil join (`if cond val nil`),
+  // never an else-less `if`/`when` that yields `&unit`.
+  let nil_policy = if context.is_some_and(|(slot, _, _)| matches!(slot.as_ref(), CalcitTypeAnnotation::Nullable(_, _))) {
+    NilBranchPolicy::AllowNilJoinOnly
+  } else {
+    NilBranchPolicy::RejectAll
+  };
+  check_value_position_nil_branch(&form, "call argument", nil_policy, scope_types, file_ns, call_stack, None)?;
   Ok(form)
 }
 

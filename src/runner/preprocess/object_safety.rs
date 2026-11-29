@@ -720,7 +720,7 @@ pub(super) fn preprocess_dyn_box(
   super::check_value_position_nil_branch(
     &expr_form,
     "dyn:box value",
-    true,
+    super::NilBranchPolicy::RejectAll,
     ctx.scope_types,
     ctx.file_ns,
     ctx.call_stack,

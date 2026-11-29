@@ -133,8 +133,17 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
     Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items.get(items.len().checked_sub(1)?).and_then(|returned| {
       // The binding pair is `items[1]`; only a body form can be the result.
       (items.len() > 2).then_some(returned)?;
-      find_implicit_nil_branch(returned, scope_types)
+      let inner_scope = type_inference::core_let_scope(items, scope_types);
+      find_implicit_nil_branch(returned, &inner_scope)
     }),
+    Some(Calcit::Syntax(CalcitSyntax::Match, _)) => type_inference::preprocessed_match_branches(items).and_then(|branches| {
+      branches.into_iter().find_map(|(pattern, branch)| {
+        let mut branch_scope = scope_types.clone();
+        type_inference::bind_pattern_scope(pattern, &mut branch_scope);
+        find_implicit_nil_branch(branch, &branch_scope)
+      })
+    }),
+    Some(Calcit::Syntax(CalcitSyntax::Try, _)) => items.get(1).and_then(|body| find_implicit_nil_branch(body, scope_types)),
     _ => None,
   }
 }
@@ -174,14 +183,22 @@ pub(super) fn reported_implicit_nil_branch(
 /// The migration is an explicit `Option :some` / `Option :none`, an explicit else
 /// value, or `nil->option` around an existing nil. Statement-position branches,
 /// `nil->option` arguments and declared nullable slots are never passed here.
-/// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; compatibility mode, and a
-/// site passed with `strict_site == false`, only note `W_IMPLICIT_NIL_BRANCH`.
-/// The branch itself infers an open Dynamic value, so compatibility mode keeps
-/// no nullable evidence for it.
+/// Controls which implicit absence branches are rejected at a value position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NilBranchPolicy {
+  /// Reject both else-less `if`/`when` (`Unit`) and `nil`-joined branches.
+  RejectAll,
+  /// Allow `if cond val nil` (whose absent exit is `nil`), while still rejecting
+  /// else-less `if`/`when` (whose absent exit is `&unit`, not `nil`).
+  AllowNilJoinOnly,
+}
+
+/// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; internal compatibility/analysis
+/// modes (`strict_types_enabled() == false`) only note `W_IMPLICIT_NIL_BRANCH`.
 pub(super) fn check_value_position_nil_branch(
   value: &Calcit,
   context: &str,
-  strict_site: bool,
+  policy: NilBranchPolicy,
   scope_types: &ScopeTypes,
   file_ns: &str,
   call_stack: &CallStackList,
@@ -190,14 +207,26 @@ pub(super) fn check_value_position_nil_branch(
   let Some((kind, location)) = reported_implicit_nil_branch(value, scope_types, file_ns, fallback_location) else {
     return Ok(());
   };
+  if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) && matches!(kind, ImplicitNilBranch::NilJoin) {
+    return Ok(());
+  }
   let reason = match kind {
-    ImplicitNilBranch::MissingElse => "an `if` / `when` without an else yields Unit when its condition is false",
+    ImplicitNilBranch::MissingElse => {
+      if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
+        "an `if` / `when` without an else yields `&unit` (not `nil`) when its condition is false"
+      } else {
+        "an `if` / `when` without an else yields Unit when its condition is false"
+      }
+    }
     ImplicitNilBranch::NilJoin => "one branch is `nil` while another carries a value",
   };
-  let message = format!(
-    "{reason}, and it is used as a value ({context}) in {file_ns}. Return `Option :some value` / `Option :none` (wrap an existing nil with `nil->option`), or add an explicit else value; keep the form in statement position if its result is unused"
-  );
-  if strict_site && strict_types_enabled() {
+  let guidance = if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
+    "Use `if cond val nil` before `nil->option` or a `JsNullish` boundary, return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
+  } else {
+    "Return `Option :some value` / `Option :none` (wrap an existing nil with `nil->option`), or add an explicit else value; keep the form in statement position if its result is unused"
+  };
+  let message = format!("{reason}, and it is used as a value ({context}) in {file_ns}. {guidance}");
+  if strict_types_enabled() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       message,
@@ -908,7 +937,7 @@ pub(super) fn verify_defn_cases(
       }
       if !matches!(
         case_return_type.as_ref(),
-        CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
+        CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
       ) && let Some(returned_expr) = case_processed_body
         .iter()
         .rev()
@@ -917,7 +946,7 @@ pub(super) fn verify_defn_cases(
         check_value_position_nil_branch(
           returned_expr,
           "function return",
-          true,
+          NilBranchPolicy::RejectAll,
           &case_body_types,
           ctx.file_ns,
           ctx.call_stack,
@@ -2214,7 +2243,7 @@ pub fn preprocess_defn(
           && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
         if !matches!(
           return_type_hint.as_ref(),
-          CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+          CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
         ) && !explicit_dynamic_return
           && let Some(returned_expr) = processed_body
             .iter()
@@ -2224,7 +2253,7 @@ pub fn preprocess_defn(
           check_value_position_nil_branch(
             returned_expr,
             "function return",
-            true,
+            NilBranchPolicy::RejectAll,
             &body_types,
             ctx.file_ns,
             ctx.call_stack,
