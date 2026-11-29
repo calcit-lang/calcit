@@ -656,6 +656,22 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
       assert!(err.msg.contains("&unit") && err.msg.contains("nil->option"), "{label}: {err:?}");
     }
 
+    {
+      let _no_audit = ProofAuditReset::disabled();
+      let unresolved_entries = load_snippet_entries(
+        "let\n    probe $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> (Option Dynamic))\n      nil->option $ if outer (if inner 1 :other)\n  probe false true",
+      );
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(
+        &unresolved_entries.init_ns,
+        &unresolved_entries.init_def,
+        &warnings,
+        &CallStackList::default(),
+      )
+      .expect_err("unresolved taken branch in 2-arg `if` under nil->option must fail even with proof audit disabled");
+      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
+    }
+
     let both_nil_entries = load_snippet_entries(
       "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil nil\n  [] (probe true) (probe false)",
     );
@@ -735,6 +751,10 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
         "nil-missing-else-unit-return",
         "let\n    probe-nil $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag nil\n  probe-nil true",
       ),
+      (
+        "unresolved-branch-missing-else-unit-return",
+        "let\n    probe-unresolved $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> Unit)\n      if outer (if inner 1 :other)\n  probe-unresolved true true",
+      ),
     ] {
       let entries = load_snippet_entries(snippet);
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -767,6 +787,10 @@ fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
       (
         "statement-before-unit",
         "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      do (if flag 42) &unit\n  probe true",
+      ),
+      (
+        "tail-recur-unit",
+        "let\n    emit! $ fn (n) (hint-fn $ Fn Number (-> Unit)) &unit\n    loop! $ fn (i)\n      hint-fn $ Fn Number (-> Unit)\n      if (< i 3) $ do (emit! i) (recur (+ i 1))\n  loop! 0",
       ),
     ] {
       let entries = load_snippet_entries(snippet);

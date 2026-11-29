@@ -94,6 +94,46 @@ fn prefer_implicit_nil_branch(
   }
 }
 
+fn branch_definitely_unit_or_control(expr: &Calcit, scope_types: &ScopeTypes) -> bool {
+  if type_inference::expression_definitely_diverges(expr) || matches!(expr, Calcit::Recur(_)) {
+    return true;
+  }
+  if let Calcit::List(items) = expr {
+    match items.first() {
+      Some(Calcit::Proc(CalcitProc::Recur)) => return true,
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
+        if items.len() > 2
+          && let Some(returned) = items.get(items.len() - 1)
+        {
+          let inner_scope = type_inference::core_let_scope(items, scope_types);
+          return branch_definitely_unit_or_control(returned, &inner_scope);
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+        if let Some(true_expr) = items.get(2) {
+          return branch_definitely_unit_or_control(true_expr, scope_types)
+            && items
+              .get(3)
+              .is_none_or(|false_expr| branch_definitely_unit_or_control(false_expr, scope_types));
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+        if let Some(branches) = type_inference::preprocessed_match_branches(items) {
+          return !branches.is_empty()
+            && branches.into_iter().all(|(pattern, branch)| {
+              let mut branch_scope = scope_types.clone();
+              type_inference::bind_pattern_scope(pattern, &mut branch_scope);
+              branch_definitely_unit_or_control(branch, &branch_scope)
+            });
+        }
+      }
+      _ => {}
+    }
+  }
+  resolve_type_value(expr, scope_types)
+    .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Never))
+}
+
 /// Find the inner-most or enclosing implicit absence branch inside `let`, `if`,
 /// `match`, or `try`. A nested expression that merely mentions nil is ordinary data.
 pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes) -> Option<(ImplicitNilBranch, Option<NodeLocation>)> {
@@ -115,20 +155,6 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
         matches!(expr, Calcit::Nil)
           || resolve_type_value(expr, scope_types).is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Nil))
       };
-      // A 2-arg `if` without an else yields `&unit` (not `nil`), so any
-      // non-diverging taken branch other than `Unit` / `Never` (including `Nil`
-      // and `Nullable`) mixes `&unit` with another value. A 3-arg explicit nil
-      // join continues excluding `Nil` and `Nullable` so `(if flag nil nil)` and
-      // host nullables joined with `nil` preserve their types.
-      let carries_value = |expr: &Calcit, include_nil_and_nullable: bool| {
-        !type_inference::expression_definitely_diverges(expr)
-          && ((include_nil_and_nullable && is_nil(expr))
-            || resolve_type_value(expr, scope_types).is_some_and(|annotation| match annotation.as_ref() {
-              CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Never => false,
-              CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _) => include_nil_and_nullable,
-              _ => true,
-            }))
-      };
       let Some(false_expr) = items.get(3) else {
         if let Some((kind, inner_location)) = find_implicit_nil_branch(true_expr, scope_types) {
           return match kind {
@@ -138,7 +164,10 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
             ImplicitNilBranch::NilJoin => Some((ImplicitNilBranch::MissingElse, location())),
           };
         }
-        return carries_value(true_expr, true).then(|| (ImplicitNilBranch::MissingElse, location()));
+        // Any 2-arg `if` whose taken branch is not proven `Unit` / `Never` /
+        // diverging / tail `recur` can mix `&unit` with another value (even
+        // when the taken branch type is unresolved, e.g. `(if inner 1 :other)`).
+        return (!branch_definitely_unit_or_control(true_expr, scope_types)).then(|| (ImplicitNilBranch::MissingElse, location()));
       };
       if let Some(inner) = prefer_implicit_nil_branch(
         find_implicit_nil_branch(true_expr, scope_types),
@@ -146,8 +175,20 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
       ) {
         return Some(inner);
       }
-      let nil_join = (is_nil(true_expr) && carries_value(false_expr, false) && !is_dynamic_branch(false_expr, scope_types))
-        || (is_nil(false_expr) && carries_value(true_expr, false) && !is_dynamic_branch(true_expr, scope_types));
+      let carries_value = |expr: &Calcit| {
+        !type_inference::expression_definitely_diverges(expr)
+          && resolve_type_value(expr, scope_types).is_some_and(|annotation| {
+            !matches!(
+              annotation.as_ref(),
+              CalcitTypeAnnotation::Nil
+                | CalcitTypeAnnotation::Unit
+                | CalcitTypeAnnotation::Never
+                | CalcitTypeAnnotation::Nullable(_, _)
+                | CalcitTypeAnnotation::Dynamic
+            )
+          })
+      };
+      let nil_join = (is_nil(true_expr) && carries_value(false_expr)) || (is_nil(false_expr) && carries_value(true_expr));
       nil_join.then(|| (ImplicitNilBranch::NilJoin, location()))
     }
     Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items.get(items.len().checked_sub(1)?).and_then(|returned| {
@@ -172,10 +213,6 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
 /// a nil-able branch is its intended argument.
 pub(in crate::runner) fn is_nil_bridge_head(head: &Calcit) -> bool {
   matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "nil->option")
-}
-
-pub(super) fn is_dynamic_branch(expr: &Calcit, scope_types: &ScopeTypes) -> bool {
-  resolve_type_value(expr, scope_types).is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
 }
 
 /// A nil branch in project source that the caller can edit, as reported by
