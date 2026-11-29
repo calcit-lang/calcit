@@ -2818,9 +2818,9 @@
                   &= 2 $ &list:count pair
                   &let
                     kept $ f (&list:nth pair 0) (&list:nth pair 1)
-                    if (bool? kept) kept $ raise $ &str:concat "|filter-pair expected a Bool from the callback, got: " (to-lispy-string kept)
-                  raise $ &str:concat "|filter-pair expected a pair, got: " $ to-lispy-string pair
-                raise $ &str:concat "|filter-pair expected a pair, got: " $ to-lispy-string pair
+                    if (bool? kept) kept $ raise "|filter-pair expected a Bool from the callback"
+                  raise "|filter-pair expected a 2-element list pair"
+                raise "|filter-pair expected a 2-element list pair"
           :examples $ []
           :schema $ quote $ Fn (List P) Fn
             -> $ List P
@@ -3153,8 +3153,8 @@
                 if
                   &= 2 $ &list:count pair
                   f (&list:nth pair 0) (&list:nth pair 1)
-                  raise $ &str:concat "|map-pair expected a pair, got: " $ to-lispy-string pair
-                raise $ &str:concat "|map-pair expected a pair, got: " $ to-lispy-string pair
+                  raise "|map-pair expected a 2-element list pair"
+                raise "|map-pair expected a 2-element list pair"
           :examples $ []
           :schema $ quote $ Fn (List P)
             Fn Dynamic Dynamic (-> R) (:features :pass)

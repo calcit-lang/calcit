@@ -510,6 +510,14 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       emit_expr(ctx, &args[0])?;
       return Ok(());
     }
+    Some(CalcitTypeAnnotation::BufList) => {
+      emit_expr(ctx, &args[0])?;
+      let buf_local = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(buf_local));
+      let out_ptr = emit_buf_list_debug_string_from_local(ctx, buf_local)?;
+      ctx.ptr_to_f64(out_ptr);
+      return Ok(());
+    }
     Some(CalcitTypeAnnotation::Any) => {
       emit_expr(ctx, &args[0])?;
       ctx.emit(Instruction::Drop);
@@ -817,6 +825,46 @@ fn concat_two_i32_ptrs(ctx: &mut WasmGenCtx, ptr_a: u32, ptr_b: u32) {
 }
 
 /// Convert a pre-evaluated f64 value local to a string i32 pointer local.
+/// Format a `BufList` local (`[cap:u32 @ 0][elem_kind:u32 @ 4][count:u32 @ 8]...`)
+/// as `(&buf-list count=N)` matching native and JS Display output.
+fn emit_buf_list_debug_string_from_local(ctx: &mut WasmGenCtx, buf_f64: u32) -> Result<u32, String> {
+  let f64_to_str_idx = *ctx
+    .runtime_fn_index
+    .get("__rt_f64_to_str")
+    .ok_or("missing WASM number-to-string helper")?;
+  let prefix_addr = *ctx
+    .string_pool
+    .get("(&buf-list count=")
+    .ok_or("missing WASM (&buf-list count= string literal")?;
+  let suffix_addr = *ctx.string_pool.get(")").ok_or("missing WASM ) string literal")?;
+
+  let buf_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(buf_f64));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(buf_ptr));
+
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::Call(f64_to_str_idx));
+  let count_str_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(count_str_ptr));
+
+  let prefix_ptr = ctx.alloc_i32(prefix_addr as i32);
+  concat_two_i32_ptrs(ctx, prefix_ptr, count_str_ptr);
+  let mid_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(mid_ptr));
+
+  let suffix_ptr = ctx.alloc_i32(suffix_addr as i32);
+  concat_two_i32_ptrs(ctx, mid_ptr, suffix_ptr);
+  let out_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(out_ptr));
+  Ok(out_ptr)
+}
+
 pub(super) fn emit_turn_string_from_local_with_type(
   ctx: &mut WasmGenCtx,
   v_local: u32,
