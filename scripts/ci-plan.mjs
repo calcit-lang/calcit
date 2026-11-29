@@ -90,7 +90,7 @@ export function selectIntegrationTests(changed, testSources) {
   const names = Object.keys(testSources);
   const picked = new Set();
   for (const path of changed) {
-    const own = /^tests\/([\w-]+)\.rs$/.exec(path);
+    const own = /^tests\/([\w-]+)(?:\.rs|\/.*\.rs)$/.exec(path);
     if (own && names.includes(own[1])) picked.add(own[1]);
     // The file itself, and each fixture directory holding it (tests often name only the directory).
     const ancestors = path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))
@@ -151,7 +151,19 @@ function main() {
     ? hasFullEvidence(repo, tree)
     : false;
   const testSources = Object.fromEntries(readdirSync("tests").filter((file) => file.endsWith(".rs"))
-    .map((file) => [basename(file, ".rs"), readFileSync(join("tests", file), "utf8")]));
+    .map((file) => {
+      const name = basename(file, ".rs");
+      let source = readFileSync(join("tests", file), "utf8");
+      const subDir = join("tests", name);
+      try {
+        for (const entry of readdirSync(subDir)) {
+          if (entry.endsWith(".rs")) source += `\n${readFileSync(join(subDir, entry), "utf8")}`;
+        }
+      } catch {
+        // Most integration tests are single-file suites without a `tests/<name>/` folder.
+      }
+      return [name, source];
+    }));
 
   const plan = planRun({ event, ref: env.GITHUB_REF, headRef: pr?.head?.ref, title: pr?.title, headMessage, versionBump, fullEvidence, changed, testSources });
   console.log(JSON.stringify({ ...plan, tree, changed: changed?.length ?? "n/a" }, null, 2));
