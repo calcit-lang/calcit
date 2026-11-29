@@ -24,6 +24,12 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.52.0 删除旧 fix 规则的退役提示
+
+`calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。规则本身早已不在当前 CLI 中，项目源码与编译行为不变。
+
+仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）仍保留专门提示。
+
 ## 0.51.0 核心零未解决弱类型基线与 WASM/WASI 早期目标校验（#3016, #3017, #3018）
 
 ### 本版本的用户可见变化

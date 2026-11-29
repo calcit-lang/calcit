@@ -8351,70 +8351,24 @@ fn staged_fix_rejects_a_new_compiler_warning_without_writing() {
 }
 
 #[test]
-fn retired_surface_rules_point_to_the_published_migration_bridge() {
+fn rules_retired_in_earlier_releases_are_unknown_and_point_to_upgrade_docs() {
   let directory = TestDirectory::create();
   let snapshot = directory.path().join("calcit.cirru");
   fs::copy("tests/fixtures/fix-command.cirru", &snapshot).expect("fixture should copy");
   let before = fs::read(&snapshot).expect("fixture should read");
-
-  for rule in ["tag-match-to-match-v1", "required-struct-field-v1"] {
-    let output = run_fix(&snapshot, &["--rule", rule, "--format", "json"]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Calcit 0.14.15"), "stderr: {stderr}");
-    assert!(stderr.contains("before upgrading"), "stderr: {stderr}");
-    assert!(stderr.contains("docs/run/upgrade.md"), "stderr: {stderr}");
-    assert!(!stderr.contains("0.15"), "current surface must not be hardcoded to 0.15: {stderr}");
-    assert_eq!(fs::read(&snapshot).expect("fixture should remain readable"), before);
-  }
-}
-
-#[test]
-fn retired_core_alias_rules_point_to_the_0_28_cli() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/fix-command.cirru", &snapshot).expect("fixture should copy");
-
-  for rule in [
-    "core-list-intersperse-v1",
-    "core-map-distinct-values-v1",
-    "core-predicate-method-v1",
-    "core-set-include-v1",
-    "core-list-fold-v1",
-    "core-list-flat-map-v1",
-    "core-list-join-string-v1",
-    "core-list-get-v1",
-    "core-collection-combine-v1",
-    "core-non-nil-predicate-v1",
-  ] {
-    let output = run_fix(&snapshot, &["--rule", rule, "--format", "json"]);
-    assert!(!output.status.success(), "{rule} must be rejected");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("retired in 0.29.0"), "{rule} stderr: {stderr}");
-    assert!(stderr.contains("0.28.x Calcit CLI"), "{rule} stderr: {stderr}");
-    assert!(stderr.contains("E_RETIRED_METHOD"), "{rule} stderr: {stderr}");
-  }
-}
-
-#[test]
-fn rules_retired_in_0_31_report_the_older_cli() {
-  let directory = TestDirectory::create();
-  let snapshot = directory.path().join("calcit.cirru");
-  fs::copy("tests/fixtures/fix-command.cirru", &snapshot).expect("fixture should copy");
-  for rule in [
-    "case-default-to-match-v1",
-    "core-function-alias-v1",
-    "core-nominal-constructor-v1",
-    "core-ref-constructor-v1",
-  ] {
+  for rule in ["tag-match-to-match-v1", "core-list-fold-v1", "case-default-to-match-v1"] {
     for extra in [&[][..], &["--include-attached"][..]] {
       let mut args = vec!["--rule", rule, "--format", "json"];
       args.extend_from_slice(extra);
       let output = run_fix(&snapshot, &args);
       assert!(!output.status.success(), "{rule} {extra:?} must be rejected");
       let stderr = String::from_utf8_lossy(&output.stderr);
-      assert!(stderr.contains("retired in 0.31.0"), "{rule} {extra:?} stderr: {stderr}");
-      assert!(stderr.contains("0.30.x Calcit CLI"), "{rule} {extra:?} stderr: {stderr}");
+      assert!(
+        stderr.contains(&format!("Unknown fix rule `{rule}`")),
+        "{rule} {extra:?} stderr: {stderr}"
+      );
+      assert!(stderr.contains("docs/run/upgrade-history.md"), "{rule} {extra:?} stderr: {stderr}");
+      assert_eq!(fs::read(&snapshot).expect("fixture should remain readable"), before);
     }
   }
 }

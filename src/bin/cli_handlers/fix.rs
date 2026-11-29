@@ -91,28 +91,6 @@ const CORE_API_028_V1_RULES: [&str; 1] = [CORE_IDENTITY_CONVERSION_RULE];
 // The 0.29 preset keeps every 0.28 rule this CLI still ships; its Ref constructor
 // rename was retired with `defatom` in 0.31.0.
 const CORE_API_029_V1_RULES: [&str; 1] = [CORE_IDENTITY_CONVERSION_RULE];
-// Alias rules whose old names were removed in 0.29.0; only 0.28.x CLIs ship them.
-const RETIRED_CORE_API_028_RULES: [&str; 10] = [
-  "core-list-intersperse-v1",
-  "core-map-distinct-values-v1",
-  "core-predicate-method-v1",
-  "core-set-include-v1",
-  "core-list-fold-v1",
-  "core-list-flat-map-v1",
-  "core-list-join-string-v1",
-  "core-list-get-v1",
-  "core-collection-combine-v1",
-  "core-non-nil-predicate-v1",
-];
-// Rules whose old names were removed in 0.31.0; only 0.30.x CLIs ship them.
-const RETIRED_CORE_API_030_RULES: [&str; 4] = [
-  "case-default-to-match-v1",
-  "core-function-alias-v1",
-  "core-nominal-constructor-v1",
-  "core-ref-constructor-v1",
-];
-const TAG_MATCH_RULE: &str = "tag-match-to-match-v1";
-const REQUIRED_STRUCT_FIELD_RULE: &str = "required-struct-field-v1";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FixOperation {
@@ -1278,25 +1256,46 @@ fn fix_scope_args(options: &FixCommand) -> Vec<String> {
 /// Reject ambiguous modes, incomplete scopes, and unknown stable rule IDs.
 fn validate_options(options: &FixCommand) -> Result<(), String> {
   StructuredOutputFormat::parse(&options.format, "fix")?;
-  // Retired rules answer first so flags such as `--include-attached` cannot hide the older-CLI guidance.
-  if let Some(rule) = options.rule.as_deref()
-    && RETIRED_CORE_API_028_RULES.contains(&rule)
-  {
-    return Err(format!(
-      "Fix rule `{rule}` was retired in 0.29.0 together with the core aliases it migrated. Run it with a 0.28.x Calcit CLI before upgrading; in this CLI, strict checks report `E_RETIRED_METHOD` for a remaining method call and an unknown-name warning with the preferred spelling for a remaining function call."
-    ));
-  }
-  if let Some(rule) = options.rule.as_deref()
-    && RETIRED_CORE_API_030_RULES.contains(&rule)
-  {
-    return Err(format!(
-      "Fix rule `{rule}` was retired in 0.31.0 together with the core names it migrated. Run it with a 0.30.x Calcit CLI before upgrading; in this CLI, a remaining call reports an unknown-name warning with the preferred spelling."
-    ));
-  }
+  // Rule names answer first so flags such as `--include-attached` cannot hide unknown or retired-rule guidance.
   if options.rule.as_deref() == Some(OPTIONAL_PARAMETERS_RULE) {
     return Err(format!(
       "Fix rule `{OPTIONAL_PARAMETERS_RULE}` was retired in 0.48.0 together with legacy `?` optional parameters. Run it with a 0.47.x Calcit CLI before upgrading, or migrate `?` parameters to trailing `Option<T>` omission; see docs/run/upgrade.md."
     ));
+  }
+  if let Some(rule) = options.rule.as_deref()
+    && !matches!(
+      rule,
+      REMOVED_DATA_API_RULE
+        | REDUNDANT_DO_RULE
+        | SINGLE_EXPRESSION_DO_RULE
+        | NAMED_ENUM_CONSTRUCTOR_RULE
+        | NAMED_STRUCT_CONSTRUCTOR_RULE
+        | CORE_OPTION_METHOD_RULE
+        | CORE_RESULT_METHOD_RULE
+        | CORE_IDENTITY_CONVERSION_RULE
+        | RENAME_DEFINITION_RULE
+        | RENAME_LOCAL_RULE
+        | VALUE_TO_ZERO_ARG_FN_RULE
+        | SYNTHESIZE_SCHEMA_RULE
+        | SPREAD_CALL_PROOF_RULE
+        | UNSAFE_COERCE_BOUNDARY_RULE
+        | ASSERT_TYPE_PROOF_RULE
+        | CONCRETE_RETURN_PROOF_RULE
+        | CALLABLE_CONTRACT_PROOF_RULE
+        | NOMINAL_WRITE_PROOF_RULE
+        | CORE_ABSENCE_RULE
+        | LEGACY_COMMENT_NIL_RULE
+        | REDUNDANT_HINT_FN_RULE
+        | EFFECT_FEATURES_RULE
+    )
+  {
+    return Err(
+      format!(
+        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_OPTION_METHOD_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{CORE_IDENTITY_CONVERSION_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{LEGACY_COMMENT_NIL_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
+      ) + &format!(
+        " Review-only compiler rules: `{UNSAFE_COERCE_BOUNDARY_RULE}`, `{ASSERT_TYPE_PROOF_RULE}`, `{CONCRETE_RETURN_PROOF_RULE}`, `{CALLABLE_CONTRACT_PROOF_RULE}`, `{NOMINAL_WRITE_PROOF_RULE}`."
+      ),
+    );
   }
   if options.include_attached {
     let selected = selected_rule_ids(options);
@@ -1403,48 +1402,6 @@ fn validate_options(options: &FixCommand) -> Result<(), String> {
   {
     return Err(format!(
       "Unknown fix preset `{preset}`. Available presets: `{SURFACE_LATEST_V1_PRESET}`, `{SURFACE_LATEST_V2_PRESET}`, `{CORE_API_028_V1_PRESET}`, `{CORE_API_029_V1_PRESET}`."
-    ));
-  }
-  if let Some(rule) = options.rule.as_deref()
-    && !matches!(
-      rule,
-      REMOVED_DATA_API_RULE
-        | REDUNDANT_DO_RULE
-        | SINGLE_EXPRESSION_DO_RULE
-        | NAMED_ENUM_CONSTRUCTOR_RULE
-        | NAMED_STRUCT_CONSTRUCTOR_RULE
-        | CORE_OPTION_METHOD_RULE
-        | CORE_RESULT_METHOD_RULE
-        | CORE_IDENTITY_CONVERSION_RULE
-        | RENAME_DEFINITION_RULE
-        | RENAME_LOCAL_RULE
-        | VALUE_TO_ZERO_ARG_FN_RULE
-        | SYNTHESIZE_SCHEMA_RULE
-        | SPREAD_CALL_PROOF_RULE
-        | UNSAFE_COERCE_BOUNDARY_RULE
-        | ASSERT_TYPE_PROOF_RULE
-        | CONCRETE_RETURN_PROOF_RULE
-        | CALLABLE_CONTRACT_PROOF_RULE
-        | NOMINAL_WRITE_PROOF_RULE
-        | CORE_ABSENCE_RULE
-        | LEGACY_COMMENT_NIL_RULE
-        | REDUNDANT_HINT_FN_RULE
-        | EFFECT_FEATURES_RULE
-        | TAG_MATCH_RULE
-        | REQUIRED_STRUCT_FIELD_RULE
-    )
-  {
-    return Err(
-      format!(
-        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_OPTION_METHOD_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{CORE_IDENTITY_CONVERSION_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{LEGACY_COMMENT_NIL_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. The retired 0.14.x migration bridge rules are `{TAG_MATCH_RULE}` and `{REQUIRED_STRUCT_FIELD_RULE}`."
-      ) + &format!(
-        " Review-only compiler rules: `{UNSAFE_COERCE_BOUNDARY_RULE}`, `{ASSERT_TYPE_PROOF_RULE}`, `{CONCRETE_RETURN_PROOF_RULE}`, `{CALLABLE_CONTRACT_PROOF_RULE}`, `{NOMINAL_WRITE_PROOF_RULE}`."
-      ),
-    );
-  }
-  if let Some(rule @ (TAG_MATCH_RULE | REQUIRED_STRUCT_FIELD_RULE)) = options.rule.as_deref() {
-    return Err(format!(
-      "Fix rule `{rule}` belongs to the published 0.14.x migration bridge and is retired from the current CLI. For a historical project that needs this bridge, run it with Calcit 0.14.15 before upgrading. For current source, follow the compiler diagnostic and use guarded query/tree/edit transactions; see docs/run/upgrade.md."
     ));
   }
   Ok(())
