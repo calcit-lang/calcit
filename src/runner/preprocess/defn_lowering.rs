@@ -82,7 +82,60 @@ pub(super) enum ImplicitNilBranch {
 /// Find a branch inside a value-producing expression whose result is `T|nil`.
 /// Only the control flow that directly yields the value is walked: `if` branches
 /// (which also cover the expansion of `when` / `cond` / `case`) and the body of
-/// `&let`. A nested expression that merely mentions nil is ordinary data.
+fn prefer_implicit_nil_branch(
+  current: Option<(ImplicitNilBranch, Option<NodeLocation>)>,
+  candidate: Option<(ImplicitNilBranch, Option<NodeLocation>)>,
+) -> Option<(ImplicitNilBranch, Option<NodeLocation>)> {
+  match (current, candidate) {
+    (Some(existing @ (ImplicitNilBranch::MissingElse, _)), _) => Some(existing),
+    (_, Some(next @ (ImplicitNilBranch::MissingElse, _))) => Some(next),
+    (Some(existing), _) => Some(existing),
+    (None, next) => next,
+  }
+}
+
+fn branch_definitely_unit_or_control(expr: &Calcit, scope_types: &ScopeTypes) -> bool {
+  if type_inference::expression_definitely_diverges(expr) || matches!(expr, Calcit::Recur(_)) {
+    return true;
+  }
+  if let Calcit::List(items) = expr {
+    match items.first() {
+      Some(Calcit::Proc(CalcitProc::Recur)) => return true,
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
+        if items.len() > 2
+          && let Some(returned) = items.get(items.len() - 1)
+        {
+          let inner_scope = type_inference::core_let_scope(items, scope_types);
+          return branch_definitely_unit_or_control(returned, &inner_scope);
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+        if let Some(true_expr) = items.get(2) {
+          return branch_definitely_unit_or_control(true_expr, scope_types)
+            && items
+              .get(3)
+              .is_none_or(|false_expr| branch_definitely_unit_or_control(false_expr, scope_types));
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+        if let Some(branches) = type_inference::preprocessed_match_branches(items) {
+          return !branches.is_empty()
+            && branches.into_iter().all(|(pattern, branch)| {
+              let mut branch_scope = scope_types.clone();
+              type_inference::bind_pattern_scope(pattern, &mut branch_scope);
+              branch_definitely_unit_or_control(branch, &branch_scope)
+            });
+        }
+      }
+      _ => {}
+    }
+  }
+  resolve_type_value(expr, scope_types)
+    .is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Never))
+}
+
+/// Find the inner-most or enclosing implicit absence branch inside `let`, `if`,
+/// `match`, or `try`. A nested expression that merely mentions nil is ordinary data.
 pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes) -> Option<(ImplicitNilBranch, Option<NodeLocation>)> {
   let Calcit::List(items) = value else {
     return None;
@@ -102,7 +155,26 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
         matches!(expr, Calcit::Nil)
           || resolve_type_value(expr, scope_types).is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Nil))
       };
-      // A value type that is not a live value: nil itself, Unit effects, or a diverging branch.
+      let Some(false_expr) = items.get(3) else {
+        if let Some((kind, inner_location)) = find_implicit_nil_branch(true_expr, scope_types) {
+          return match kind {
+            ImplicitNilBranch::MissingElse => Some((ImplicitNilBranch::MissingElse, inner_location)),
+            // An outer 2-arg `if` yields `&unit` when false even if its taken
+            // branch is a nil join, so report the outer missing-else branch.
+            ImplicitNilBranch::NilJoin => Some((ImplicitNilBranch::MissingElse, location())),
+          };
+        }
+        // Any 2-arg `if` whose taken branch is not proven `Unit` / `Never` /
+        // diverging / tail `recur` can mix `&unit` with another value (even
+        // when the taken branch type is unresolved, e.g. `(if inner 1 :other)`).
+        return (!branch_definitely_unit_or_control(true_expr, scope_types)).then(|| (ImplicitNilBranch::MissingElse, location()));
+      };
+      if let Some(inner) = prefer_implicit_nil_branch(
+        find_implicit_nil_branch(true_expr, scope_types),
+        find_implicit_nil_branch(false_expr, scope_types),
+      ) {
+        return Some(inner);
+      }
       let carries_value = |expr: &Calcit| {
         !type_inference::expression_definitely_diverges(expr)
           && resolve_type_value(expr, scope_types).is_some_and(|annotation| {
@@ -112,29 +184,27 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
                 | CalcitTypeAnnotation::Unit
                 | CalcitTypeAnnotation::Never
                 | CalcitTypeAnnotation::Nullable(_, _)
+                | CalcitTypeAnnotation::Dynamic
             )
           })
       };
-      let Some(false_expr) = items.get(3) else {
-        if let Some(inner) = find_implicit_nil_branch(true_expr, scope_types) {
-          return Some(inner);
-        }
-        return carries_value(true_expr).then(|| (ImplicitNilBranch::MissingElse, location()));
-      };
-      if let Some(inner) =
-        find_implicit_nil_branch(true_expr, scope_types).or_else(|| find_implicit_nil_branch(false_expr, scope_types))
-      {
-        return Some(inner);
-      }
-      let nil_join = (is_nil(true_expr) && carries_value(false_expr) && !is_dynamic_branch(false_expr, scope_types))
-        || (is_nil(false_expr) && carries_value(true_expr) && !is_dynamic_branch(true_expr, scope_types));
+      let nil_join = (is_nil(true_expr) && carries_value(false_expr)) || (is_nil(false_expr) && carries_value(true_expr));
       nil_join.then(|| (ImplicitNilBranch::NilJoin, location()))
     }
     Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items.get(items.len().checked_sub(1)?).and_then(|returned| {
       // The binding pair is `items[1]`; only a body form can be the result.
       (items.len() > 2).then_some(returned)?;
-      find_implicit_nil_branch(returned, scope_types)
+      let inner_scope = type_inference::core_let_scope(items, scope_types);
+      find_implicit_nil_branch(returned, &inner_scope)
     }),
+    Some(Calcit::Syntax(CalcitSyntax::Match, _)) => type_inference::preprocessed_match_branches(items).and_then(|branches| {
+      branches.into_iter().fold(None, |acc, (pattern, branch)| {
+        let mut branch_scope = scope_types.clone();
+        type_inference::bind_pattern_scope(pattern, &mut branch_scope);
+        prefer_implicit_nil_branch(acc, find_implicit_nil_branch(branch, &branch_scope))
+      })
+    }),
+    Some(Calcit::Syntax(CalcitSyntax::Try, _)) => items.get(1).and_then(|body| find_implicit_nil_branch(body, scope_types)),
     _ => None,
   }
 }
@@ -143,10 +213,6 @@ pub(super) fn find_implicit_nil_branch(value: &Calcit, scope_types: &ScopeTypes)
 /// a nil-able branch is its intended argument.
 pub(in crate::runner) fn is_nil_bridge_head(head: &Calcit) -> bool {
   matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "nil->option")
-}
-
-pub(super) fn is_dynamic_branch(expr: &Calcit, scope_types: &ScopeTypes) -> bool {
-  resolve_type_value(expr, scope_types).is_some_and(|annotation| matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
 }
 
 /// A nil branch in project source that the caller can edit, as reported by
@@ -169,19 +235,27 @@ pub(super) fn reported_implicit_nil_branch(
     .map(|location| (kind, location))
 }
 
-/// Reject a branch that silently yields nil where its value is consumed (#1554):
-/// a call or method argument, or a function return declared with a concrete type.
-/// The migration is an explicit `Option :some` / `Option :none`, an explicit else
-/// value, or `nil->option` around an existing nil. Statement-position branches,
-/// `nil->option` arguments and declared nullable slots are never passed here.
-/// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; compatibility mode, and a
-/// site passed with `strict_site == false`, only note `W_IMPLICIT_NIL_BRANCH`.
-/// The branch itself infers an open Dynamic value, so compatibility mode keeps
-/// no nullable evidence for it.
+/// Controls which implicit absence branches are rejected at a value position
+/// (#1554): `RejectAll` rejects both else-less `if`/`when` (`&unit`) and
+/// `nil`-joined branches (call/method arguments, `let` bindings, concrete and
+/// `-> Unit` function returns whose taken branch carries a value), while
+/// `AllowNilJoinOnly` lets `nil->option` and declared `Nullable` slots bridge
+/// an explicit `if cond val nil` while still rejecting else-less `if`/`when`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NilBranchPolicy {
+  /// Reject both else-less `if`/`when` (`Unit`) and `nil`-joined branches.
+  RejectAll,
+  /// Allow `if cond val nil` (whose absent exit is `nil`), while still rejecting
+  /// else-less `if`/`when` (whose absent exit is `&unit`, not `nil`).
+  AllowNilJoinOnly,
+}
+
+/// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; internal compatibility/analysis
+/// modes (`strict_types_enabled() == false`) only note `W_IMPLICIT_NIL_BRANCH`.
 pub(super) fn check_value_position_nil_branch(
   value: &Calcit,
   context: &str,
-  strict_site: bool,
+  policy: NilBranchPolicy,
   scope_types: &ScopeTypes,
   file_ns: &str,
   call_stack: &CallStackList,
@@ -190,14 +264,26 @@ pub(super) fn check_value_position_nil_branch(
   let Some((kind, location)) = reported_implicit_nil_branch(value, scope_types, file_ns, fallback_location) else {
     return Ok(());
   };
+  if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) && matches!(kind, ImplicitNilBranch::NilJoin) {
+    return Ok(());
+  }
   let reason = match kind {
-    ImplicitNilBranch::MissingElse => "an `if` / `when` without an else yields Unit when its condition is false",
+    ImplicitNilBranch::MissingElse => {
+      if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
+        "an `if` / `when` without an else yields `&unit` (not `nil`) when its condition is false"
+      } else {
+        "an `if` / `when` without an else yields Unit when its condition is false"
+      }
+    }
     ImplicitNilBranch::NilJoin => "one branch is `nil` while another carries a value",
   };
-  let message = format!(
-    "{reason}, and it is used as a value ({context}) in {file_ns}. Return `Option :some value` / `Option :none` (wrap an existing nil with `nil->option`), or add an explicit else value; keep the form in statement position if its result is unused"
-  );
-  if strict_site && strict_types_enabled() {
+  let guidance = if matches!(policy, NilBranchPolicy::AllowNilJoinOnly) {
+    "Use `if cond val nil` before `nil->option` or a `JsNullish` boundary, return `Option :some value` / `Option :none`, or add an explicit else value; keep the form in statement position if its result is unused"
+  } else {
+    "Return `Option :some value` / `Option :none` (wrap an existing nil with `nil->option`), or add an explicit else value; keep the form in statement position if its result is unused"
+  };
+  let message = format!("{reason}, and it is used as a value ({context}) in {file_ns}. {guidance}");
+  if strict_types_enabled() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       message,
@@ -908,7 +994,7 @@ pub(super) fn verify_defn_cases(
       }
       if !matches!(
         case_return_type.as_ref(),
-        CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
+        CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
       ) && let Some(returned_expr) = case_processed_body
         .iter()
         .rev()
@@ -917,7 +1003,7 @@ pub(super) fn verify_defn_cases(
         check_value_position_nil_branch(
           returned_expr,
           "function return",
-          true,
+          NilBranchPolicy::RejectAll,
           &case_body_types,
           ctx.file_ns,
           ctx.call_stack,
@@ -2214,7 +2300,7 @@ pub fn preprocess_defn(
           && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
         if !matches!(
           return_type_hint.as_ref(),
-          CalcitTypeAnnotation::Unit | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+          CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
         ) && !explicit_dynamic_return
           && let Some(returned_expr) = processed_body
             .iter()
@@ -2224,7 +2310,7 @@ pub fn preprocess_defn(
           check_value_position_nil_branch(
             returned_expr,
             "function return",
-            true,
+            NilBranchPolicy::RejectAll,
             &body_types,
             ctx.file_ns,
             ctx.call_stack,

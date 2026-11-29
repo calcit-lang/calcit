@@ -434,7 +434,7 @@ pub fn preprocess_core_let(
           check_value_position_nil_branch(
             &form,
             "let binding",
-            true,
+            NilBranchPolicy::RejectAll,
             &body_types,
             ctx.file_ns,
             ctx.call_stack,
@@ -977,7 +977,7 @@ pub(super) fn preprocess_assert_type_with_obligation(
     check_value_position_nil_branch(
       &asserted_target,
       "assert-type",
-      true,
+      NilBranchPolicy::RejectAll,
       ctx.scope_types,
       ctx.file_ns,
       ctx.call_stack,

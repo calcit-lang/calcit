@@ -303,6 +303,17 @@ fn value_position_nil_branch_is_a_strict_error() {
       ("call-arg", number_fn("(str (if (> x 0) x))", "String"), true),
       ("call-arg-nil-join", number_fn("(str (if (> x 0) x nil))", "String"), false),
       ("typed-return", number_fn("(if (> x 0) x)", "Number"), true),
+      ("unit-return-missing-else", number_fn("(if (> x 0) x)", "Unit"), true),
+      (
+        "nil-option-missing-else",
+        number_fn("(nil->option (if (> x 0) x))", "Dynamic"),
+        true,
+      ),
+      (
+        "nil-option-let-missing-else",
+        number_fn("(nil->option (let ((y x)) (if (> y 0) y)))", "Dynamic"),
+        true,
+      ),
     ] {
       let (result, _, _) = compile(function);
       let err = result.expect_err(&format!("{label}: a value-position nil branch is a strict error"));
@@ -353,7 +364,9 @@ fn value_position_nil_branch_is_a_strict_error() {
         "option-result",
         number_fn("(let ((y (if (> x 0) (Option :some x) (Option :none)))) y)", "Dynamic"),
       ),
-      ("nil-option-arg", number_fn("(nil->option (if (> x 0) x))", "Dynamic")),
+      ("nil-option-nil-join", number_fn("(nil->option (if (> x 0) x nil))", "Dynamic")),
+      ("unit-return-side-effect", number_fn("(if (> x 0) (println x))", "Unit")),
+      ("unit-return-diverge", number_fn("(if (> x 0) (raise |boom))", "Unit")),
     ] {
       let (result, warnings, advisories) = compile(function);
       assert!(result.is_ok(), "{label}: {result:?}");
@@ -535,7 +548,8 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("list-ret-ok", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("list-arg", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("tuple-arg", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("list-arg-nullable", false, false, None),
+  // 2-arg `if` yields `&unit` (not `nil`), so it cannot fill `List (JsNullish Number)`.
+  ("list-arg-nullable", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("map-callback-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("hof-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("qfield-nilq", false, false, None),
@@ -550,14 +564,15 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("m-slice-ok2", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("local-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("local-ret-typed-fn-literal", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  // 2-arg `if` false branch yields Unit (not nil), so it no longer satisfies JsNullish<Number>.
+  // 2-arg `if` false branch yields Unit (not nil), so it neither satisfies
+  // JsNullish<Number> nor can be bridged via `nil->option`.
   ("n3-jsnullish-ret", false, true, None),
   ("n3-jsnullish-ret-join", false, false, None),
-  ("n3-jsnullish-arg", false, false, None),
+  ("n3-jsnullish-arg", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("n3-dynamic-ret", false, false, None),
   ("n3-let-value", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("n3-statement", false, false, None),
-  ("n3-nil-option", false, false, None),
+  ("n3-nil-option", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
 ];
 
 #[test]
@@ -588,6 +603,202 @@ fn nil_branch_contracts_keep_every_main_rejection() {
       }
     }
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+  });
+}
+
+#[test]
+fn nil_option_rejects_missing_else_and_allows_nil_join() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+    for (label, snippet) in [
+      (
+        "direct-missing-else",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1\n  probe false",
+      ),
+      (
+        "do-missing-else",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ do (echo |a) (if flag 1)\n  probe false",
+      ),
+      (
+        "let-missing-else",
+        "let\n    probe $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> (Option Number))\n      nil->option $ let ((y x)) (if flag y)\n  probe false 42",
+      ),
+      (
+        "nested-missing-else-in-nil-join",
+        "let\n    probe $ fn (flag1 flag2)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if flag1 (if flag2 1) nil\n  probe true false",
+      ),
+      (
+        "true-nil-join-false-missing-else",
+        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2)\n  probe false false false",
+      ),
+      (
+        "outer-missing-else-wrapping-nil-join",
+        "let\n    probe $ fn (a b)\n      hint-fn $ Fn Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil)\n  probe false true",
+      ),
+      (
+        "match-nil-join-then-missing-else",
+        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2)\n  probe None false false",
+      ),
+      (
+        "nullable-arg-inside-missing-else",
+        "let\n    probe $ fn (a nullable-val)\n      hint-fn $ Fn Bool (JsNullish Number) (-> (Option Number))\n      nil->option $ if a nullable-val\n  probe false nil",
+      ),
+      (
+        "nil-inside-missing-else",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil\n  probe false",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+        .expect_err(&format!("{label}: missing-else `if` yields &unit and must not pass nil->option"));
+      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+      assert!(err.msg.contains("&unit") && err.msg.contains("nil->option"), "{label}: {err:?}");
+    }
+
+    {
+      let _no_audit = ProofAuditReset::disabled();
+      let unresolved_entries = load_snippet_entries(
+        "let\n    probe $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> (Option Dynamic))\n      nil->option $ if outer (if inner 1 :other)\n  probe false true",
+      );
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(
+        &unresolved_entries.init_ns,
+        &unresolved_entries.init_def,
+        &warnings,
+        &CallStackList::default(),
+      )
+      .expect_err("unresolved taken branch in 2-arg `if` under nil->option must fail even with proof audit disabled");
+      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
+    }
+
+    let both_nil_entries = load_snippet_entries(
+      "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag nil nil\n  [] (probe true) (probe false)",
+    );
+    let both_nil_warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    runner::preprocess::ensure_ns_def_compiled(
+      &both_nil_entries.init_ns,
+      &both_nil_entries.init_def,
+      &both_nil_warnings,
+      &CallStackList::default(),
+    )
+    .expect("explicit two-branch nil through nil->option should preprocess");
+    assert!(both_nil_warnings.borrow().is_empty(), "{:?}", both_nil_warnings.borrow());
+    let both_nil_value =
+      calcit::run_program(both_nil_entries.init_ns, both_nil_entries.init_def, &[]).expect("explicit two-branch nil should run");
+    assert_eq!(both_nil_value.to_string(), "([] (%:: 'Option :none) (%:: 'Option :none))");
+
+    for (label, snippet) in [
+      (
+        "direct-nil-join",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> (Option Number))\n      nil->option $ if flag 1 nil\n  [] (probe true) (probe false)",
+      ),
+      (
+        "nested-if-both-nil-joins",
+        "let\n    probe $ fn (a b c)\n      hint-fn $ Fn Bool Bool Bool (-> (Option Number))\n      nil->option $ if a (if b 1 nil) (if c 2 nil)\n  [] (probe true true false) (probe false false false)",
+      ),
+      (
+        "match-all-nil-joins",
+        "let\n    probe $ fn (opt b c)\n      hint-fn $ Fn (Option Number) Bool Bool (-> (Option Number))\n      nil->option\n        match opt\n          (:some v) (if b v nil)\n          (:none) (if c 2 nil)\n  [] (probe (Some 1) true false) (probe None false false)",
+      ),
+    ] {
+      let ok_entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      runner::preprocess::ensure_ns_def_compiled(&ok_entries.init_ns, &ok_entries.init_def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|err| panic!("{label}: explicit nil join through nil->option should preprocess: {err:?}"));
+      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
+      let value = calcit::run_program(ok_entries.init_ns, ok_entries.init_def, &[])
+        .unwrap_or_else(|err| panic!("{label}: explicit nil join program should run: {err:?}"));
+      assert!(
+        value.to_string().contains(":some 1") && value.to_string().contains(":none"),
+        "{label}: {value}"
+      );
+    }
+  });
+}
+
+#[test]
+fn unit_return_rejects_value_if_branches_even_without_proof_audit() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+    let _no_audit = ProofAuditReset::disabled();
+    for (label, snippet) in [
+      (
+        "dynamic-missing-else",
+        "let\n    probe-dyn $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      if flag x\n  probe-dyn true 42",
+      ),
+      (
+        "generic-missing-else",
+        "let\n    probe-generic $ fn (flag x)\n      hint-fn $ Fn Bool T (-> Unit) (:generics T)\n      if flag x\n  probe-generic true 42",
+      ),
+      (
+        "let-bound-dynamic-missing-else",
+        "let\n    probe-let $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      let ((y x)) (if flag y)\n  probe-let true 42",
+      ),
+      (
+        "do-tail-missing-else",
+        "let\n    probe-do $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      do (echo |ok) (if flag x)\n  probe-do true 42",
+      ),
+      (
+        "match-branch-missing-else",
+        "let\n    probe-match $ fn (opt x)\n      hint-fn $ Fn (Option Number) Dynamic (-> Unit)\n      match opt\n        (:some v) (if (> v 0) x)\n        (:none) &unit\n  probe-match (Some 1) 42",
+      ),
+      (
+        "try-body-missing-else",
+        "let\n    probe-try $ fn (flag x)\n      hint-fn $ Fn Bool Dynamic (-> Unit)\n      try (if flag x) (fn (_e) &unit)\n  probe-try true 42",
+      ),
+      (
+        "nil-missing-else-unit-return",
+        "let\n    probe-nil $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag nil\n  probe-nil true",
+      ),
+      (
+        "unresolved-branch-missing-else-unit-return",
+        "let\n    probe-unresolved $ fn (outer inner)\n      hint-fn $ Fn Bool Bool (-> Unit)\n      if outer (if inner 1 :other)\n  probe-unresolved true true",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+        .expect_err(&format!("{label}: value-producing if branch must not return from -> Unit"));
+      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+    }
+
+    for (label, snippet) in [
+      (
+        "if-unit-call",
+        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag (emit! |ok)\n  probe false",
+      ),
+      (
+        "when-unit-call",
+        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      when flag (emit! |ok)\n  probe false",
+      ),
+      (
+        "when-not-unit-call",
+        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      when-not flag (emit! |ok)\n  probe true",
+      ),
+      (
+        "if-not-unit-call",
+        "let\n    emit! $ fn (m) (hint-fn $ Fn String (-> Unit)) &unit\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if-not flag (emit! |ok)\n  probe true",
+      ),
+      (
+        "if-diverge",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      if flag (raise |boom)\n  probe false",
+      ),
+      (
+        "statement-before-unit",
+        "let\n    probe $ fn (flag)\n      hint-fn $ Fn Bool (-> Unit)\n      do (if flag 42) &unit\n  probe true",
+      ),
+      (
+        "tail-recur-unit",
+        "let\n    emit! $ fn (n) (hint-fn $ Fn Number (-> Unit)) &unit\n    loop! $ fn (i)\n      hint-fn $ Fn Number (-> Unit)\n      if (< i 3) $ do (emit! i) (recur (+ i 1))\n  loop! 0",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|err| panic!("{label}: valid statement-position / Unit if should pass: {err:?}"));
+      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
+    }
   });
 }
 

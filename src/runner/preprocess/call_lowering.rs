@@ -385,7 +385,15 @@ pub(super) fn preprocess_list_call(
             let processed_args = CalcitList::from(processed_args);
             reject_known_non_list_spreads(&processed_args, scope_types, call_stack, call_location.clone())?;
             for arg in processed_args.iter().skip(1) {
-              check_value_position_nil_branch(arg, "method argument", true, scope_types, file_ns, call_stack, None)?;
+              check_value_position_nil_branch(
+                arg,
+                "method argument",
+                NilBranchPolicy::RejectAll,
+                scope_types,
+                file_ns,
+                call_stack,
+                None,
+              )?;
             }
             reject_pending_async_arguments(&typed_method, &processed_args, scope_types, call_stack)?;
             // A let-bound lambda compiled at this use had only its placeholder
@@ -1350,10 +1358,13 @@ pub(super) fn preprocess_list_call(
             ys = ys.push(item.to_owned());
           }
         }
-        if !is_nil_bridge_head(&head_form) {
-          for arg in processed_args.iter() {
-            check_value_position_nil_branch(arg, "call argument", true, scope_types, file_ns, call_stack, None)?;
-          }
+        let nil_policy = if is_nil_bridge_head(&head_form) {
+          NilBranchPolicy::AllowNilJoinOnly
+        } else {
+          NilBranchPolicy::RejectAll
+        };
+        for arg in processed_args.iter() {
+          check_value_position_nil_branch(arg, "call argument", nil_policy, scope_types, file_ns, call_stack, None)?;
         }
         if has_spread {
           reject_known_non_list_spreads(&processed_args, scope_types, call_stack, call_location.clone())?;
@@ -2502,14 +2513,18 @@ pub(super) fn preprocess_known_function_call(
       }
       None => form,
     };
-    // A parameter that declares nullability already admits the nil exit.
-    if !is_nil_bridge_head(&head_form)
-      && !expected_type
+    // `nil->option` and parameters that declare nullability admit an explicit
+    // nil join (`if cond val nil`), never an else-less `if`/`when` (`&unit`).
+    let nil_policy = if is_nil_bridge_head(&head_form)
+      || expected_type
         .as_ref()
         .is_some_and(|expected| matches!(expected.as_ref(), CalcitTypeAnnotation::Nullable(_, _)))
     {
-      check_value_position_nil_branch(&form, "call argument", true, scope_types, file_ns, call_stack, None)?;
-    }
+      NilBranchPolicy::AllowNilJoinOnly
+    } else {
+      NilBranchPolicy::RejectAll
+    };
+    check_value_position_nil_branch(&form, "call argument", nil_policy, scope_types, file_ns, call_stack, None)?;
 
     if let Some(expected) = expected_type.as_ref() {
       reject_strict_bare_enum_constructor_value(&form, expected, scope_types, file_ns, def_name, call_stack, call_location.clone())?;
