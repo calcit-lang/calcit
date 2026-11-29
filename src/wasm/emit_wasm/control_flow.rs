@@ -1,0 +1,1018 @@
+use super::*;
+
+pub(super) fn static_predicate_condition_outcome(ctx: &WasmGenCtx, condition: &Calcit, allow_bool_leaf: bool) -> Option<bool> {
+  static_predicate_condition_outcome_in_scope(
+    ctx,
+    condition,
+    allow_bool_leaf,
+    &ctx.local_types,
+    &ctx.lambda_locals,
+    &HashMap::new(),
+  )
+}
+
+pub(super) fn static_predicate_condition_outcome_in_scope(
+  ctx: &WasmGenCtx,
+  condition: &Calcit,
+  allow_bool_leaf: bool,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  bound_bools: &HashMap<String, Option<bool>>,
+) -> Option<bool> {
+  if allow_bool_leaf {
+    match condition {
+      Calcit::Bool(b) => return Some(*b),
+      Calcit::Local(local) => return bound_bools.get(local.sym.as_ref()).copied().flatten(),
+      Calcit::Symbol { sym, .. } => return bound_bools.get(sym.as_ref()).copied().flatten(),
+      _ => {}
+    }
+  }
+  let Calcit::List(items) = condition else {
+    return None;
+  };
+  let head = items.first()?;
+  if matches!(head, Calcit::Syntax(CalcitSyntax::CoreLet, _))
+    && items.len() == 3
+    && let Some(Calcit::List(pair)) = items.get(1)
+  {
+    if pair.is_empty() {
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, local_types, closures, bound_bools);
+    }
+    if pair.len() == 2 {
+      let bound_sym = match &pair[0] {
+        Calcit::Local(local) => local.sym.as_ref(),
+        Calcit::Symbol { sym, .. } => sym.as_ref(),
+        _ => return None,
+      };
+      let rhs_evidence = infer_wasm_evidence_in_scope(ctx, &pair[1], local_types, closures, &mut HashSet::new())
+        .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()));
+      let rhs_bool = static_predicate_condition_outcome_in_scope(ctx, &pair[1], true, local_types, closures, bound_bools);
+      let mut body_types = local_types.clone();
+      body_types.insert(bound_sym.to_owned(), rhs_evidence);
+      let mut body_closures = closures.clone();
+      if let Some(closure) = resolve_inline_closure_in_scope(ctx, &pair[1], local_types, closures) {
+        body_closures.insert(bound_sym.to_owned(), closure);
+      } else {
+        body_closures.remove(bound_sym);
+      }
+      let mut body_bools = bound_bools.clone();
+      body_bools.insert(bound_sym.to_owned(), rhs_bool);
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, &body_types, &body_closures, &body_bools);
+    }
+    return None;
+  }
+  if matches!(head, Calcit::Syntax(CalcitSyntax::If, _)) && (3..=4).contains(&items.len()) {
+    let cond_val = static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools)?;
+    return if cond_val {
+      static_predicate_condition_outcome_in_scope(ctx, items.get(2)?, true, local_types, closures, bound_bools)
+    } else if let Some(alt) = items.get(3) {
+      static_predicate_condition_outcome_in_scope(ctx, alt, true, local_types, closures, bound_bools)
+    } else {
+      Some(false)
+    };
+  }
+  if items.len() == 3 {
+    let eq_kind = match head {
+      Calcit::Proc(CalcitProc::NativeEquals) => Some(true),
+      Calcit::Import(import) if import.ns.as_ref() == crate::wasm::host::calcit::CORE_NS => match import.def.as_ref() {
+        "=" | "&=" => Some(true),
+        "not=" => Some(false),
+        _ => None,
+      },
+      Calcit::Symbol { sym, info, .. }
+        if info.at_ns.as_ref() == crate::wasm::host::calcit::CORE_NS
+          && !local_types.contains_key(sym.as_ref())
+          && !ctx.locals.contains_key(sym.as_ref())
+          && !closures.contains_key(sym.as_ref()) =>
+      {
+        match sym.as_ref() {
+          "=" | "&=" => Some(true),
+          "not=" => Some(false),
+          _ => None,
+        }
+      }
+      _ => None,
+    }?;
+    let left_ev = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, &mut HashSet::new())?;
+    let right_ev = infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, &mut HashSet::new())?;
+    let left_ty = expand_wasm_value_type(left_ev.scalar_origin.as_ref().unwrap_or(&left_ev.annotation));
+    let right_ty = expand_wasm_value_type(right_ev.scalar_origin.as_ref().unwrap_or(&right_ev.annotation));
+    let left_kind = proven_disjoint_value_kind(&left_ty)?;
+    let right_kind = proven_disjoint_value_kind(&right_ty)?;
+    if left_kind != right_kind {
+      return Some(!eq_kind);
+    }
+    if matches!(left_kind, "nil" | "unit") {
+      return Some(eq_kind);
+    }
+    return None;
+  }
+  if items.len() != 2 {
+    return None;
+  }
+  let proc = match head {
+    Calcit::Proc(p) => Some(*p),
+    Calcit::Import(import) if import.ns.as_ref() == crate::wasm::host::calcit::CORE_NS => CalcitProc::parse_source_proc(&import.def),
+    Calcit::Symbol { sym, info, .. }
+      if info.at_ns.as_ref() == crate::wasm::host::calcit::CORE_NS
+        && !local_types.contains_key(sym.as_ref())
+        && !ctx.locals.contains_key(sym.as_ref())
+        && !closures.contains_key(sym.as_ref()) =>
+    {
+      CalcitProc::parse_source_proc(sym)
+    }
+    _ => None,
+  }?;
+  if proc == CalcitProc::Not {
+    return static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools).map(|b| !b);
+  }
+  let operand = items.get(1)?;
+  if matches!(proc, CalcitProc::FnQuestion)
+    && (resolve_inline_closure_in_scope(ctx, operand, local_types, closures).is_some()
+      || resolve_known_function_value(ctx, operand).is_some())
+  {
+    return Some(true);
+  }
+  let ty = infer_wasm_evidence_in_scope(ctx, operand, local_types, closures, &mut HashSet::new())
+    .map(|ev| expand_wasm_value_type(&ev.annotation))?;
+  if nil_type_evidence_is_open(&ty)
+    || matches!(ty.as_ref(), CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Custom(_))
+    || ty.resolve_to_union().is_some()
+  {
+    return None;
+  }
+  match proc {
+    CalcitProc::TagQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Tag)),
+    CalcitProc::NilQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Nil)),
+    CalcitProc::ListQuestion => Some(matches!(
+      ty.as_ref(),
+      CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
+    )),
+    CalcitProc::MapQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Map(_, _))),
+    CalcitProc::SetQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Set(_))),
+    CalcitProc::StringQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::String)),
+    CalcitProc::NumberQuestion => Some(matches!(
+      ty.as_ref(),
+      CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+    )),
+    CalcitProc::BoolQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Bool)),
+    CalcitProc::SymbolQuestion => Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Symbol)),
+    CalcitProc::FnQuestion => {
+      Some(matches!(ty.as_ref(), CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn) || ty.resolve_to_fn().is_some())
+    }
+    CalcitProc::StructQuestion => Some(
+      matches!(
+        ty.as_ref(),
+        CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_)
+      ) || ty.resolve_to_struct().is_some(),
+    ),
+    CalcitProc::EnumQuestion => Some(
+      matches!(
+        ty.as_ref(),
+        CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::AnonymousEnum
+      ) || ty.resolve_to_enum().is_some(),
+    ),
+    _ => None,
+  }
+}
+
+/// Emit WASM for `if` expression returning `F64`.
+pub(super) fn emit_if(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_if_as_repr(ctx, args, NativeValRepr::F64)
+}
+
+/// Emit WASM for `if` expression returning `dst_repr`.
+pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: NativeValRepr) -> Result<(), String> {
+  if args.len() < 2 || args.len() > 3 {
+    return Err(format!("if expects 2-3 args, got {}", args.len()));
+  }
+  if let Some(taken) = static_predicate_condition_outcome(ctx, &args[0], false) {
+    emit_if_condition(ctx, &args[0])?;
+    ctx.emit(Instruction::Drop);
+    if taken {
+      return emit_expr_as_repr(ctx, &args[1], dst_repr);
+    } else if args.len() == 3 {
+      return emit_expr_as_repr(ctx, &args[2], dst_repr);
+    } else {
+      emit_unit_const_repr(ctx, dst_repr);
+      return Ok(());
+    }
+  }
+  emit_if_condition(ctx, &args[0])?;
+  let after_cond_resets = ctx.reset_initialized_atoms.clone();
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(dst_repr.val_type())));
+  ctx.block_depth += 1;
+  emit_expr_as_repr(ctx, &args[1], dst_repr)?;
+  let then_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
+  ctx.emit(Instruction::Else);
+  if args.len() == 3 {
+    emit_expr_as_repr(ctx, &args[2], dst_repr)?;
+  } else {
+    emit_unit_const_repr(ctx, dst_repr);
+  }
+  ctx.reset_initialized_atoms.retain(|k| then_resets.contains(k));
+  ctx.block_depth -= 1;
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
+/// Leave an `if` condition's truthiness on the stack as i32.
+pub(super) fn emit_if_condition(ctx: &mut WasmGenCtx, condition: &Calcit) -> Result<(), String> {
+  let annotation = infer_wasm_static_type(ctx, condition)
+    .ok_or_else(|| "E_NON_BOOL_CONDITION: if requires a proven Bool condition type in WASM".to_owned())?;
+  let expanded = expand_wasm_value_type(&annotation);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Never => {
+      emit_expr(ctx, condition)?;
+      ctx.emit(Instruction::Drop);
+      ctx.emit(Instruction::I32Const(0));
+      Ok(())
+    }
+    CalcitTypeAnnotation::Bool => emit_expr_as_repr(ctx, condition, NativeValRepr::BoolI32),
+    other => Err(format!(
+      "E_NON_BOOL_CONDITION: if condition expects Bool in WASM, got `{}`",
+      other.to_brief_string()
+    )),
+  }
+}
+
+/// A local argument whose attached impls are chosen at runtime.
+pub(super) fn selected_local<'a>(ctx: &WasmGenCtx, arg: &'a Calcit) -> Option<(&'a str, u32)> {
+  let name = match arg {
+    Calcit::Local(local) => local.sym.as_ref(),
+    Calcit::Symbol { sym, .. } => sym.as_ref(),
+    _ => return None,
+  };
+  let index = *ctx.locals.get(name)?;
+  ctx.impl_selectors.contains_key(&index).then_some((name, index))
+}
+
+/// Evidence that construction or transport fixed a nominal value's impls.
+pub(super) fn exact_nominal_evidence(ctx: &WasmGenCtx, expr: &Calcit) -> Option<WasmTypeEvidence> {
+  infer_wasm_value_evidence(ctx, expr).filter(|evidence| evidence.exact_impls && is_nominal_value_annotation(&evidence.annotation))
+}
+
+/// The finite actual impl identities of a value whose `if` branches disagree.
+/// A data-shape join would discard them; `None` keeps ordinary lowering.
+pub(super) fn impl_alternatives(ctx: &WasmGenCtx, expr: &Calcit) -> Option<Vec<WasmTypeEvidence>> {
+  if let Some((_, index)) = selected_local(ctx, expr) {
+    return Some(ctx.impl_selectors[&index].alternatives.clone());
+  }
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  if items.len() != 4 || !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) {
+    return None;
+  }
+  let mut alternatives: Vec<WasmTypeEvidence> = vec![];
+  for branch in [&items[2], &items[3]] {
+    if expression_definitely_diverges(branch) {
+      continue;
+    }
+    let identities = impl_alternatives(ctx, branch).or_else(|| exact_nominal_evidence(ctx, branch).map(|evidence| vec![evidence]))?;
+    for identity in identities {
+      if !alternatives.contains(&identity) {
+        alternatives.push(identity);
+      }
+    }
+  }
+  if alternatives.len() > 1
+    && let Some(first_ref) = alternatives.first().and_then(|first| nominal_type_def_ref(&first.annotation))
+    && alternatives
+      .iter()
+      .all(|alt| nominal_type_def_ref(&alt.annotation).as_deref() == Some(first_ref.as_str()))
+  {
+    return None;
+  }
+  (alternatives.len() > 1 && alternatives.len() <= MAX_IMPL_ALTERNATIVES).then_some(alternatives)
+}
+
+/// Emit a value from `impl_alternatives`, recording its identity in `selector`.
+pub(super) fn emit_selecting_value(ctx: &mut WasmGenCtx, expr: &Calcit, selector: &ImplSelector) -> Result<(), String> {
+  if let Some((_, index)) = selected_local(ctx, expr) {
+    let source = ctx.impl_selectors[&index].clone();
+    ctx.emit(Instruction::LocalGet(index));
+    for (from, identity) in source.alternatives.iter().enumerate() {
+      let to = selector
+        .index_of(identity)
+        .ok_or("E_WASM_TRAIT_TYPE_EVIDENCE: selected implementation is missing from its join")?;
+      ctx.emit(Instruction::LocalGet(source.local));
+      ctx.emit(Instruction::I32Const(from as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+      ctx.emit(Instruction::I32Const(to as i32));
+      ctx.emit(Instruction::LocalSet(selector.local));
+      ctx.emit(Instruction::End);
+    }
+    return Ok(());
+  }
+  let Calcit::List(items) = expr else {
+    return Err("E_WASM_TRAIT_TYPE_EVIDENCE: selected implementation requires a branch join".into());
+  };
+  emit_if_condition(ctx, &items[1])?;
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  ctx.block_depth += 1;
+  let result = emit_selecting_branch(ctx, &items[2], selector).and_then(|()| {
+    ctx.emit(Instruction::Else);
+    emit_selecting_branch(ctx, &items[3], selector)
+  });
+  ctx.block_depth -= 1;
+  result?;
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
+pub(super) fn emit_selecting_branch(ctx: &mut WasmGenCtx, branch: &Calcit, selector: &ImplSelector) -> Result<(), String> {
+  if expression_definitely_diverges(branch) {
+    return emit_expr(ctx, branch);
+  }
+  if impl_alternatives(ctx, branch).is_some() {
+    return emit_selecting_value(ctx, branch, selector);
+  }
+  let position = exact_nominal_evidence(ctx, branch)
+    .and_then(|evidence| selector.index_of(&evidence))
+    .ok_or("E_WASM_TRAIT_TYPE_EVIDENCE: branch implementation identity changed while lowering its join")?;
+  emit_expr(ctx, branch)?;
+  ctx.emit(Instruction::I32Const(position as i32));
+  ctx.emit(Instruction::LocalSet(selector.local));
+  Ok(())
+}
+
+/// Lower a call reading a selected local once per actual identity, so method
+/// selection and call-site specialization see exact evidence in each branch.
+/// Only the matching branch runs, keeping evaluation order and effects.
+pub(super) fn emit_call_per_selected_impl(
+  ctx: &mut WasmGenCtx,
+  xs: &crate::wasm::host::calcit::CalcitList,
+  name: &str,
+  index: u32,
+) -> Result<(), String> {
+  let selector = ctx.impl_selectors.remove(&index).expect("selected local has a selector");
+  let old_type = ctx.local_types.get(name).cloned();
+  let old_depth = ctx.block_depth;
+  let last = selector.alternatives.len() - 1;
+  let result = (|| {
+    for (position, identity) in selector.alternatives.iter().enumerate() {
+      if position < last {
+        ctx.emit(Instruction::LocalGet(selector.local));
+        ctx.emit(Instruction::I32Const(position as i32));
+        ctx.emit(Instruction::I32Eq);
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+        ctx.block_depth += 1;
+      }
+      ctx.local_types.insert(name.to_owned(), identity.clone());
+      emit_call_expr(ctx, xs)?;
+      if position < last {
+        ctx.emit(Instruction::Else);
+      }
+    }
+    for _ in 0..last {
+      ctx.emit(Instruction::End);
+    }
+    Ok(())
+  })();
+  ctx.block_depth = old_depth;
+  match old_type {
+    Some(evidence) => ctx.local_types.insert(name.to_owned(), evidence),
+    None => ctx.local_types.remove(name),
+  };
+  ctx.impl_selectors.insert(index, selector);
+  result
+}
+
+/// Bind call arguments up to a branch join in order, so the join becomes a
+/// selected local without moving any argument's evaluation. Imported values
+/// can inline effectful initializers and must be bound too. Other atoms stay
+/// in place because some heads read constructor/trait metadata syntactically.
+pub(super) fn emit_call_binding_impl_join(
+  ctx: &mut WasmGenCtx,
+  xs: &crate::wasm::host::calcit::CalcitList,
+  join: usize,
+) -> Result<(), String> {
+  let ns: Arc<str> = Arc::from(ctx.source_ns.as_str());
+  let mut call = vec![xs[0].clone()];
+  let mut pairs = vec![];
+  for (position, arg) in xs.drop_left().iter().enumerate() {
+    let metadata = position == 0
+      && matches!(
+        xs[0],
+        Calcit::Proc(CalcitProc::NativeStruct | CalcitProc::NativeNamedEnumNew | CalcitProc::NativeTraitCall)
+      );
+    let runtime_value = !metadata
+      && matches!(arg, Calcit::Import(import) if {
+        let qualified = format!("{}/{}", import.ns, import.def);
+        ctx.value_imports.contains_key(&qualified) && !ctx.atom_globals.contains_key(&qualified)
+      });
+    if position > join || (position < join && !matches!(arg, Calcit::List(_)) && !runtime_value) {
+      call.push(arg.clone());
+      continue;
+    }
+    let name = Calcit::Local(CalcitLocal {
+      idx: 0,
+      sym: Arc::from(format!("&impl-join-arg:{}:{position}", ctx.next_local)),
+      info: Arc::new(crate::wasm::host::calcit::CalcitSymbolInfo {
+        at_ns: ns.clone(),
+        at_def: Arc::from(""),
+      }),
+      location: None,
+      type_info: DYNAMIC_TYPE.clone(),
+    });
+    pairs.push(Calcit::from(vec![name.clone(), arg.clone()]));
+    call.push(name);
+  }
+  emit_let_pairs(ctx, &pairs, &[Calcit::from(call)])
+}
+
+/// Write the impl identities a back edge carries into its loop selectors.
+pub(super) fn emit_recur_selections(ctx: &mut WasmGenCtx, selections: &[Option<(u32, usize)>]) {
+  for (local, position) in selections.iter().flatten() {
+    ctx.emit(Instruction::I32Const(*position as i32));
+    ctx.emit(Instruction::LocalSet(*local));
+  }
+}
+
+/// Handle `calcit.core/let` in call position: `(let ((name val)...) body...)`.
+/// First arg is a list of binding pairs; remaining args are the body expressions.
+pub(super) fn emit_let_multi(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  if args.is_empty() {
+    ctx.emit(f64_const(0.0));
+    return Ok(());
+  }
+  let Calcit::List(pairs_list) = &args[0] else {
+    return Err(format!("let expects a list of binding pairs, got: {}", args[0]));
+  };
+  let body = &args[1..];
+  emit_let_pairs(ctx, &pairs_list.to_vec(), body)
+}
+
+/// Keep let value, type and closure lookup metadata inside its lexical body.
+pub(super) fn emit_scoped_let(
+  ctx: &mut WasmGenCtx,
+  name: &str,
+  value: &Calcit,
+  may_escape: bool,
+  body: impl FnOnce(&mut WasmGenCtx) -> Result<(), String>,
+) -> Result<(), String> {
+  let old_local = ctx.locals.get(name).copied();
+  let old_type = ctx.local_types.get(name).cloned();
+  let old_closure = ctx.lambda_locals.get(name).cloned();
+  let result = (|| {
+    let binding_type = infer_wasm_value_evidence(ctx, value);
+    let function_value = resolve_known_function_value(ctx, value);
+    let number_literal = resolve_known_number_literal(ctx, value);
+    // Resolve/evaluate the RHS against the outer scope before binding its name.
+    if let Some(closure) = resolve_inline_closure(ctx, value) {
+      let self_recursive = closure::inline_closure_requires_materialization(&closure);
+      if may_escape || self_recursive {
+        let local = closure::emit_materialize_inline_closure(ctx, &closure, Some(value))?;
+        if self_recursive {
+          ctx.lambda_locals.remove(name);
+        } else {
+          let mut materialized = (*closure).clone();
+          materialized.materialized_local = Some(local);
+          ctx.lambda_locals.insert(name.to_owned(), Arc::new(materialized));
+        }
+        ctx.locals.insert(name.to_owned(), local);
+      } else {
+        ctx.lambda_locals.insert(name.to_owned(), closure);
+        ctx.locals.remove(name);
+      }
+    } else if let Some(alternatives) = impl_alternatives(ctx, value) {
+      let selector = ImplSelector {
+        local: ctx.alloc_local_typed(ValType::I32),
+        alternatives,
+      };
+      emit_selecting_value(ctx, value, &selector)?;
+      ctx.lambda_locals.remove(name);
+      let index = ctx.declare_local(name);
+      ctx.emit(Instruction::LocalSet(index));
+      ctx.impl_selectors.insert(index, selector);
+    } else {
+      let repr = binding_type
+        .as_ref()
+        .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
+      emit_expr_as_repr(ctx, value, repr)?;
+      ctx.lambda_locals.remove(name);
+      let index = ctx.declare_local_with_repr(name, repr);
+      ctx.emit(Instruction::LocalSet(index));
+      if let Some(definition) = function_value {
+        ctx.local_function_values.insert(index, definition);
+      }
+      if let Some(n) = number_literal {
+        ctx.local_number_literals.insert(index, n);
+      }
+    }
+    if let Some(annotation) = binding_type {
+      ctx.local_types.insert(name.to_owned(), annotation);
+    } else {
+      ctx.local_types.remove(name);
+    }
+    body(ctx)
+  })();
+  // Restore lookup metadata even on failure; emitted local slots stay allocated.
+  match old_local {
+    Some(index) => {
+      ctx.locals.insert(name.to_owned(), index);
+    }
+    None => {
+      ctx.locals.remove(name);
+    }
+  }
+  match old_type {
+    Some(annotation) => {
+      ctx.local_types.insert(name.to_owned(), annotation);
+    }
+    None => {
+      ctx.local_types.remove(name);
+    }
+  }
+  match old_closure {
+    Some(closure) => {
+      ctx.lambda_locals.insert(name.to_owned(), closure);
+    }
+    None => {
+      ctx.lambda_locals.remove(name);
+    }
+  }
+  result
+}
+
+pub(super) fn emit_let_pairs(ctx: &mut WasmGenCtx, pairs: &[Calcit], body: &[Calcit]) -> Result<(), String> {
+  if pairs.is_empty() {
+    return emit_body(ctx, body);
+  }
+  let pair = &pairs[0];
+  let Calcit::List(xs) = pair else {
+    return Err(format!("let binding expects a pair, got: {pair}"));
+  };
+  if xs.len() != 2 {
+    return Err(format!("let binding pair must have 2 elements, got {}", xs.len()));
+  }
+  let var_name = match &xs[0] {
+    Calcit::Local(CalcitLocal { sym, .. }) => sym.to_string(),
+    Calcit::Symbol { sym, .. } => sym.to_string(),
+    other => return Err(format!("let binding expected symbol, got: {other}")),
+  };
+  let may_escape = closure::let_pairs_may_escape(&var_name, &pairs[1..], body);
+  emit_scoped_let(ctx, &var_name, &xs[1], may_escape, |ctx| emit_let_pairs(ctx, &pairs[1..], body))
+}
+
+/// Emit WASM for `let` expression returning `F64`.
+pub(super) fn emit_let(ctx: &mut WasmGenCtx, body: &[Calcit]) -> Result<(), String> {
+  emit_let_as_repr(ctx, body, NativeValRepr::F64)
+}
+
+pub(super) fn emit_let_as_repr(ctx: &mut WasmGenCtx, body: &[Calcit], dst_repr: NativeValRepr) -> Result<(), String> {
+  if body.is_empty() {
+    emit_unit_const_repr(ctx, dst_repr);
+    return Ok(());
+  }
+
+  let pair = &body[0];
+  let rest = &body[1..];
+
+  match pair {
+    Calcit::Nil | Calcit::Unit => emit_body_as_repr(ctx, rest, dst_repr),
+    Calcit::List(xs) if xs.is_empty() => emit_body_as_repr(ctx, rest, dst_repr),
+    Calcit::List(xs) if xs.len() == 2 => {
+      let var_name = match &xs[0] {
+        Calcit::Local(CalcitLocal { sym, .. }) => sym.to_string(),
+        Calcit::Symbol { sym, .. } => sym.to_string(),
+        other => return Err(format!("let binding expected symbol, got: {other}")),
+      };
+      if rest.len() == 1
+        && is_direct_nil_to_option_call_on_var(&rest[0], &var_name)
+        && let Some(lowered) = lower_nil_to_option_target(ctx, &xs[1])?
+      {
+        return emit_expr_as_repr(ctx, &lowered, dst_repr);
+      }
+      let may_escape = closure::closure_name_may_escape(&var_name, rest);
+      emit_scoped_let(ctx, &var_name, &xs[1], may_escape, |ctx| {
+        // Flatten nested lets while retaining each binding's lexical scope.
+        if rest.len() == 1
+          && let Calcit::List(inner) = &rest[0]
+          && let Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) = inner.first()
+        {
+          let inner_body: Vec<Calcit> = inner.drop_left().to_vec();
+          return emit_let_as_repr(ctx, &inner_body, dst_repr);
+        }
+        emit_body_as_repr(ctx, rest, dst_repr)
+      })
+    }
+    _ => Err(format!("unsupported let binding form: {pair}")),
+  }
+}
+
+/// Emit WASM for `match` expression (pattern matching on enums).
+///
+/// Preprocessed form: [value_expr, (pattern body), (pattern body), ...]
+/// Each pattern is either `_` (wildcard) or `(:tag binding1 binding2 ...)`.
+/// The value must be an enum — we read its tag_id at offset 8 and compare.
+///
+/// Compilation strategy: nested if/else chain comparing the tag_id.
+///   evaluate value → store pointer in temp local
+///   load tag_id from pointer
+///   if tag == :variant1_id then { bind payloads; body1 }
+///   else if tag == :variant2_id then { bind payloads; body2 }
+///   else { wildcard_body or 0.0 }
+pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  if args.is_empty() {
+    return Err("match requires a value and branches".into());
+  }
+
+  if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(args) {
+    return emit_destruct_list_match(ctx, &shape);
+  }
+
+  // Collect branches: separate tag branches and wildcard
+  let branches: Vec<&Calcit> = if args.len() == 3
+    && matches!(&args[1], Calcit::EnumDef(_))
+    && let Calcit::List(table) = &args[2]
+  {
+    table.iter().filter(|branch| !matches!(branch, Calcit::Nil)).collect()
+  } else {
+    args[1..].iter().collect()
+  };
+  let mut tag_branches: Vec<(&Calcit, &Calcit)> = Vec::new(); // (pattern, body)
+  let mut wildcard_body: Option<&Calcit> = None;
+
+  for branch in branches {
+    let Calcit::List(pair) = branch else {
+      return Err(format!("match branch expected a pair, got: {branch}"));
+    };
+    if pair.len() != 2 {
+      return Err(format!("match branch expected 2 elements, got {}", pair.len()));
+    }
+    let pattern = &pair[0];
+    let body = &pair[1];
+
+    match pattern {
+      // Wildcard
+      Calcit::Symbol { sym, .. } | Calcit::Local(CalcitLocal { sym, .. }) if sym.as_ref() == "_" => {
+        wildcard_body = Some(body);
+      }
+      // Tag pattern: (:tag binding1 binding2 ...)
+      Calcit::List(_) => {
+        tag_branches.push((pattern, body));
+      }
+      other => return Err(format!("unsupported match pattern: {other}")),
+    }
+  }
+
+  // Direct consumer fast path: match directly on an OptionHeapPtrI32 field/payload
+  // using `i32.eqz` / raw ptr unwrapping without materializing a heap Option.
+  let is_option_match = tag_branches.iter().all(|(pattern, _)| {
+    let Calcit::List(pat_xs) = pattern else {
+      return false;
+    };
+    matches!(
+      (pat_xs.first(), pat_xs.len()),
+      (Some(Calcit::Tag(t)), 1) if t.ref_str() == "none"
+    ) || matches!(
+      (pat_xs.first(), pat_xs.len()),
+      (Some(Calcit::Tag(t)), 2) if t.ref_str() == "some"
+    )
+  });
+  if is_option_match && let Some((raw_opt, inner_ty)) = try_emit_direct_niche_option_i32(ctx, &args[0])? {
+    let num_tag_branches = tag_branches.len();
+    if num_tag_branches == 0 {
+      if let Some(body) = wildcard_body {
+        emit_expr(ctx, body)?;
+      } else {
+        ctx.emit(f64_const(0.0));
+      }
+      return Ok(());
+    }
+    let after_subject_resets = ctx.reset_initialized_atoms.clone();
+    let mut joined_resets: Option<HashSet<String>> = None;
+    for (i, (pattern, body)) in tag_branches.iter().enumerate() {
+      let Calcit::List(pat_xs) = pattern else { unreachable!() };
+      let Calcit::Tag(t) = &pat_xs[0] else { unreachable!() };
+      let is_none = t.ref_str() == "none";
+      ctx.emit(Instruction::LocalGet(raw_opt));
+      if is_none {
+        ctx.emit(Instruction::I32Eqz);
+      } else {
+        ctx.emit(Instruction::I32Const(0));
+        ctx.emit(Instruction::I32Ne);
+      }
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.block_depth += 1;
+
+      let mut saved_binding: Option<(String, Option<WasmTypeEvidence>)> = None;
+      if !is_none {
+        let binding = &pat_xs[1];
+        let bind_name = match binding {
+          Calcit::Local(CalcitLocal { sym, .. }) => sym.to_string(),
+          Calcit::Symbol { sym, .. } => sym.to_string(),
+          other => return Err(format!("match binding expected symbol, got: {other}")),
+        };
+        let bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+        let bind_repr = NativeValRepr::from_type_annotation(&bound_ev.annotation);
+        ctx.emit(Instruction::LocalGet(raw_opt));
+        emit_convert_repr(ctx, NativeValRepr::HeapPtrI32, bind_repr);
+        let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
+        saved_binding = Some((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));
+        ctx.local_types.insert(bind_name, bound_ev);
+        ctx.emit(Instruction::LocalSet(idx));
+      }
+
+      ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
+      emit_expr(ctx, body)?;
+      match &mut joined_resets {
+        Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
+        None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
+      }
+      if let Some((bind_name, prev_ev)) = saved_binding {
+        if let Some(ev) = prev_ev {
+          ctx.local_types.insert(bind_name, ev);
+        } else {
+          ctx.local_types.remove(&bind_name);
+        }
+      }
+
+      ctx.emit(Instruction::Else);
+      if i == num_tag_branches - 1 {
+        ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
+        if let Some(wb) = wildcard_body {
+          emit_expr(ctx, wb)?;
+        } else {
+          ctx.emit(f64_const(0.0));
+        }
+        match &mut joined_resets {
+          Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
+          None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
+        }
+      }
+    }
+    ctx.reset_initialized_atoms = joined_resets.unwrap_or(after_subject_resets);
+    for _ in 0..num_tag_branches {
+      ctx.block_depth -= 1;
+      ctx.emit(Instruction::End);
+    }
+    return Ok(());
+  }
+
+  // Evaluate the enum subject as an i32 pointer and read `[count:u16 @ 0][layout_id:u16 @ 2][tag_id:u32 @ 4]`.
+  let enum_ptr = emit_ptr_to_i32(ctx, &args[0])?;
+  let count_local = emit_load_enum_count_i32(ctx, enum_ptr);
+  let tag_local = emit_load_enum_tag_i32(ctx, enum_ptr);
+  let layout_local = (ctx.enum_layouts.max_layout_id > 0).then(|| emit_load_enum_layout_id_i32(ctx, enum_ptr));
+
+  // Generate nested if/else chain
+  let num_tag_branches = tag_branches.len();
+  if num_tag_branches == 0 {
+    // Only wildcard
+    if let Some(body) = wildcard_body {
+      emit_expr(ctx, body)?;
+    } else {
+      ctx.emit(f64_const(0.0));
+    }
+    return Ok(());
+  }
+
+  let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
+  let subject_ty = subject_ev
+    .as_ref()
+    .map(|ev| expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)));
+  let anon_enum = match &args[0] {
+    Calcit::List(xs)
+      if xs.len() >= 2 && matches!(xs.first(), Some(Calcit::Proc(CalcitProc::NativeEnum | CalcitProc::NativeEnumNew))) =>
+    {
+      if let Some(Calcit::Tag(t)) = xs.get(1) {
+        let payloads = xs.iter().skip(2).map(|p| infer_wasm_value_evidence(ctx, p)).collect::<Vec<_>>();
+        Some((t.ref_str().to_owned(), payloads))
+      } else {
+        None
+      }
+    }
+    _ => None,
+  };
+
+  // For each tag branch we emit:
+  //   if (tag_local == variant_tag_id) then { bind payloads; body }
+  //   else { next branch or wildcard }
+  let after_subject_resets = ctx.reset_initialized_atoms.clone();
+  let mut joined_resets: Option<HashSet<String>> = None;
+  for (i, (pattern, body)) in tag_branches.iter().enumerate() {
+    let Calcit::List(pat_xs) = pattern else {
+      return Err(format!("match pattern expected list, got: {pattern}"));
+    };
+    let tag_str = match &pat_xs[0] {
+      Calcit::Tag(t) => t.to_string(),
+      other => return Err(format!("match pattern expected tag, got: {other}")),
+    };
+    let tag_id = *ctx
+      .tag_index
+      .get(&tag_str)
+      .ok_or_else(|| format!("unknown tag in match pattern: {tag_str}"))?;
+
+    // Compare: tag_local == tag_id && count_local == binding_count
+    let binding_count = pat_xs.len() - 1;
+    ctx.emit(Instruction::LocalGet(tag_local));
+    ctx.emit(Instruction::I32Const(tag_id as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::LocalGet(count_local));
+    ctx.emit(Instruction::I32Const(binding_count as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::I32And);
+
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    ctx.block_depth += 1;
+
+    let known_enum_def = subject_ty.as_ref().and_then(|ty| ty.resolve_to_enum());
+    let compact_variant = known_enum_def
+      .as_ref()
+      .and_then(|def| ctx.enum_layouts.get_for_def(def, &tag_str, binding_count))
+      .map(|(id, l)| (id, l.clone()));
+
+    // Bind payload variables from enum fields
+    let mut saved_types: Vec<(String, Option<WasmTypeEvidence>)> = Vec::with_capacity(binding_count);
+    for bind_idx in 0..binding_count {
+      let binding = &pat_xs[1 + bind_idx];
+      let bind_name = match binding {
+        Calcit::Local(CalcitLocal { sym, .. }) => sym.to_string(),
+        Calcit::Symbol { sym, .. } => sym.to_string(),
+        other => return Err(format!("match binding expected symbol, got: {other}")),
+      };
+      let bound_ev = if let Some((anon_tag, anon_payloads)) = &anon_enum
+        && anon_tag == &tag_str
+      {
+        anon_payloads.get(bind_idx).cloned().flatten()
+      } else if let Some(ty) = &subject_ty
+        && let Some(enum_def) = known_enum_def.as_ref()
+        && let Some(variant) = enum_def.find_variant_by_name(&tag_str)
+      {
+        let type_args = match ty.as_ref() {
+          CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
+          _ => &[],
+        };
+        let bindings: TypeBindings = enum_def.generics().iter().cloned().zip(type_args.iter().cloned()).collect();
+        variant
+          .payload_types()
+          .get(bind_idx)
+          .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
+          .filter(|pt| !pt.contains_type_var())
+          .map(|sub_pt| WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt)))
+      } else {
+        None
+      };
+      let bind_repr = bound_ev
+        .as_ref()
+        .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
+      if let (Some(layout_id_local), Some((expected_layout_id, compact_layout))) = (layout_local, &compact_variant) {
+        ctx.emit(Instruction::LocalGet(layout_id_local));
+        ctx.emit(Instruction::I32Const(i32::from(*expected_layout_id)));
+        ctx.emit(Instruction::I32Eq);
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(bind_repr.val_type())));
+        emit_load_struct_field_as_repr(ctx, enum_ptr, compact_layout.fields[bind_idx], bind_repr);
+        ctx.emit(Instruction::Else);
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+        ctx.emit(Instruction::End);
+      } else {
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+      }
+      let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
+      saved_types.push((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));
+      if let Some(ev) = bound_ev {
+        ctx.local_types.insert(bind_name, ev);
+      } else {
+        ctx.local_types.remove(&bind_name);
+      }
+      ctx.emit(Instruction::LocalSet(idx));
+    }
+
+    // Emit body
+    ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
+    emit_expr(ctx, body)?;
+    match &mut joined_resets {
+      Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
+      None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
+    }
+
+    for (bind_name, prev_ev) in saved_types {
+      if let Some(ev) = prev_ev {
+        ctx.local_types.insert(bind_name, ev);
+      } else {
+        ctx.local_types.remove(&bind_name);
+      }
+    }
+
+    ctx.emit(Instruction::Else);
+    // If this is the last tag branch, emit wildcard or default
+    if i == num_tag_branches - 1 {
+      ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
+      if let Some(wb) = wildcard_body {
+        emit_expr(ctx, wb)?;
+      } else {
+        ctx.emit(f64_const(0.0));
+      }
+      match &mut joined_resets {
+        Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
+        None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
+      }
+    }
+    // Otherwise the next iteration will emit the next if/else inside this else block
+  }
+  ctx.reset_initialized_atoms = joined_resets.unwrap_or(after_subject_resets);
+
+  // Close all the if/else blocks (one End per branch)
+  for _ in 0..num_tag_branches {
+    ctx.block_depth -= 1;
+    ctx.emit(Instruction::End);
+  }
+
+  Ok(())
+}
+
+/// Lowers `match (destruct-list xs) ((:none) a) ((:some h t) b)` with the same
+/// list primitives `destruct-list` uses, without allocating the enum.
+pub(super) fn emit_destruct_list_match(
+  ctx: &mut WasmGenCtx,
+  shape: &crate::wasm::host::codegen::DestructListMatch<'_>,
+) -> Result<(), String> {
+  let subject_ev = infer_wasm_value_evidence(ctx, shape.subject);
+  let elem_ev = subject_ev.as_ref().and_then(|ev| {
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
+    match expanded.as_ref() {
+      CalcitTypeAnnotation::List(elem) => Some(WasmTypeEvidence {
+        set_member_types: ev.set_member_types.clone(),
+        ..WasmTypeEvidence::contract(elem.clone())
+      }),
+      _ => None,
+    }
+  });
+  emit_ds_empty(ctx, std::slice::from_ref(shape.subject))?;
+  ctx.emit(f64_const(0.0));
+  ctx.emit(Instruction::F64Ne);
+  let after_cond_resets = ctx.reset_initialized_atoms.clone();
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  ctx.block_depth += 1;
+  emit_expr(ctx, shape.none_body)?;
+  let none_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
+  ctx.emit(Instruction::Else);
+  let prev_head = shape.head.and_then(|h| ctx.local_types.get(h.as_ref()).cloned());
+  let prev_tail = shape.tail.and_then(|t| ctx.local_types.get(t.as_ref()).cloned());
+  if let Some(head) = shape.head {
+    emit_list_nth(ctx, &[shape.subject.to_owned(), Calcit::Number(0.0)])?;
+    let idx = ctx.declare_local(head);
+    if let Some(ev) = &elem_ev {
+      ctx.local_types.insert(head.to_string(), ev.clone());
+    } else {
+      ctx.local_types.remove(head.as_ref());
+    }
+    ctx.emit(Instruction::LocalSet(idx));
+  }
+  if let Some(tail) = shape.tail {
+    emit_list_rest(ctx, std::slice::from_ref(shape.subject))?;
+    let idx = ctx.declare_local(tail);
+    let tail_ev = subject_ev.as_ref().map(|ev| {
+      let rest_ty = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
+        match expand_wasm_value_type(ty).as_ref() {
+          CalcitTypeAnnotation::Tuple(slots) => {
+            if slots.len() > 1 {
+              Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots[1..].to_vec())))
+            } else {
+              Arc::new(CalcitTypeAnnotation::List(
+                crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone(),
+              ))
+            }
+          }
+          _ => ty.clone(),
+        }
+      };
+      WasmTypeEvidence {
+        annotation: rest_ty(&ev.annotation),
+        codec_hint: ev.codec_hint.as_ref().map(rest_ty),
+        ..ev.clone()
+      }
+    });
+    if let Some(ev) = &tail_ev {
+      ctx.local_types.insert(tail.to_string(), ev.clone());
+    } else {
+      ctx.local_types.remove(tail.as_ref());
+    }
+    ctx.emit(Instruction::LocalSet(idx));
+  }
+  emit_expr(ctx, shape.some_body)?;
+  ctx.reset_initialized_atoms.retain(|k| none_resets.contains(k));
+  if let Some(head) = shape.head {
+    if let Some(ev) = prev_head {
+      ctx.local_types.insert(head.to_string(), ev);
+    } else {
+      ctx.local_types.remove(head.as_ref());
+    }
+  }
+  if let Some(tail) = shape.tail {
+    if let Some(ev) = prev_tail {
+      ctx.local_types.insert(tail.to_string(), ev);
+    } else {
+      ctx.local_types.remove(tail.as_ref());
+    }
+  }
+  ctx.block_depth -= 1;
+  ctx.emit(Instruction::End);
+  Ok(())
+}
