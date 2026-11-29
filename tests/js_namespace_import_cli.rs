@@ -159,13 +159,7 @@ fn nominal_decoder_and_source_alias_share_one_js_namespace_binding() {
       "nominal struct",
     ),
     (
-      vec![
-        "edit",
-        "def",
-        "app.model/sample",
-        "--code",
-        "quote $ def sample $ %{} Thing (:name |Ada)",
-      ],
+      vec!["edit", "def", "app.model/sample", "--code", "quote $ def sample $ Thing :name |Ada"],
       "aliased value",
     ),
     (

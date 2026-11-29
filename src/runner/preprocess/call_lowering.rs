@@ -1,5 +1,23 @@
 use super::*;
 
+fn has_bound_generic_callback_input(
+  annotation: &CalcitTypeAnnotation,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> bool {
+  if bindings.is_empty() {
+    return false;
+  }
+  annotation.any_component(|part| {
+    part.resolve_to_nonoptional_fn().is_some_and(|signature| {
+      signature.arg_types.iter().chain(signature.rest_type.iter()).any(|input| {
+        crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(input))
+          .iter()
+          .any(|name| bindings.contains_key(name))
+      })
+    })
+  })
+}
+
 pub(super) fn preprocess_list_call(
   xs: &Arc<CalcitList>,
   scope_defs: &HashSet<Arc<str>>,
@@ -2360,9 +2378,15 @@ pub(super) fn preprocess_known_function_call(
 
     HostSinkFrame::set_current_arg_host_nullish(!has_spread && expected_type.as_ref().is_some_and(is_js_nullish_param));
     // A callback's declared input is evidence, including an explicit
-    // open payload. Do not relabel an inferred callable placeholder.
+    // open payload or a generic input fixed by an earlier argument.
+    // Do not relabel an inferred callable placeholder.
+    let bound_generic_callback_inputs = info
+      .arg_types
+      .get(arg_idx)
+      .is_some_and(|annotation| has_bound_generic_callback_input(annotation, &preprocessing_type_bindings));
     let member_inputs = refreshed_core_types.is_some()
       || refreshed_case.is_some()
+      || bound_generic_callback_inputs
       || (declared_callback_contract && info.arg_types.get(arg_idx).is_some_and(has_open_callback_input));
     let warnings_before = check_warnings.borrow().len();
     // A core parameter that the receiver fixes (the field type in `assoc` on
@@ -2495,14 +2519,32 @@ pub(super) fn preprocess_known_function_call(
       && (!info.generics.is_empty() || checked_contract.is_some() || refreshed_checked_contract.is_some())
       && let Some(expected) = active_expected_types.get(arg_idx)
       && let Some(binding_expected) = info.arg_types.get(arg_idx).or(info.rest_type.as_ref()).or(Some(expected))
-      && !empty_container_has_no_type_evidence(&form, binding_expected.as_ref())
+      && !(matches!(binding_expected.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+        && empty_container_has_no_type_evidence(&form, binding_expected.as_ref()))
       && let Some(actual) = resolve_type_value(&form, scope_types)
     {
-      let mut candidate = preprocessing_type_bindings.clone();
-      let direct_proof = actual
-        .as_ref()
-        .prove_with_bindings(binding_expected.as_ref(), &mut candidate)
-        .is_proven();
+      // Carry forward non-Never bindings so concrete peers refine an earlier Never slot.
+      let mut candidate = preprocessing_type_bindings
+        .iter()
+        .filter(|(_, ty)| !matches!(ty.as_ref(), CalcitTypeAnnotation::Never))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect::<HashMap<_, _>>();
+      let substituted_expected = binding_expected.substitute_type_vars(&candidate);
+      let mut proof = scope_types.call_type_proof(
+        &info.generics,
+        std::slice::from_ref(&substituted_expected),
+        std::slice::from_ref(&actual),
+      );
+      let direct_proof = if proof.prove(actual.as_ref(), substituted_expected.as_ref()).is_proven() {
+        for generic in info.generics.iter() {
+          if let Some(bound) = proof.result(&CalcitTypeAnnotation::TypeVar(generic.clone())) {
+            candidate.insert(generic.clone(), bound);
+          }
+        }
+        true
+      } else {
+        false
+      };
       // Infer the callee's variables from a concrete monomorphic callable,
       // then prove its specialized contract with the normal variance rules.
       // Compatibility alone must never grant input or return evidence.
@@ -2520,6 +2562,11 @@ pub(super) fn preprocess_known_function_call(
           .prove_with_bindings(binding_expected.substitute_type_vars(&candidate).as_ref(), &mut candidate.clone())
           .is_proven();
       if direct_proof || inferred_callable_proof {
+        for (k, v) in &preprocessing_type_bindings {
+          if matches!(v.as_ref(), CalcitTypeAnnotation::Never) {
+            candidate.entry(k.clone()).or_insert_with(|| v.clone());
+          }
+        }
         // Keep a proven open binding: dropping it leaves the callee's raw generic
         // names in callback context, where they read as rigid caller variables (#2086).
         preprocessing_type_bindings = candidate;

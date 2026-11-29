@@ -360,6 +360,35 @@
                   assert= 1 $ &compare text 7
                   assert= -1 $ &compare 1.5 text
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |orders-cirru-quotes-and-traits)
+              :code $ quote $ let
+                  t1 $ deftrait CompareTraitA $ .label
+                    Fn Self $ -> String
+                  t2 $ deftrait CompareTraitB $ .label
+                    Fn Self $ -> String
+                  ord12 $ &compare t1 t2
+                  ord21 $ &compare t2 t1
+                do
+                  assert= -1 $ &compare (quote a) (quote b)
+                  assert= 1 $ &compare (quote b) (quote a)
+                  assert= -1 $ &compare (quote a)
+                    quote $ a
+                  assert= 1 $ &compare
+                    quote $ a
+                    quote a
+                  assert= -1 $ &compare
+                    quote $ a
+                    quote $ a b
+                  assert= -1 $ &compare
+                    quote $ a b
+                    quote $ a c
+                  assert= 0 $ &compare
+                    quote $ a
+                    quote $ a
+                  assert= 0 $ &compare t1 t1
+                  assert "|distinct traits compare nonzero" $ not $ &= 0 ord12
+                  assert= ord12 $ negate ord21
+              :tags $ #{} :core :unit
         '&core-any-box-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for closed Any boxes: Debug only."
           :code $ quote $ def &core-any-box-impls
@@ -2789,9 +2818,9 @@
                   &= 2 $ &list:count pair
                   &let
                     kept $ f (&list:nth pair 0) (&list:nth pair 1)
-                    if (bool? kept) kept $ raise $ &str:concat "|filter-pair expected a Bool from the callback, got: " (to-lispy-string kept)
-                  raise $ &str:concat "|filter-pair expected a pair, got: " $ to-lispy-string pair
-                raise $ &str:concat "|filter-pair expected a pair, got: " $ to-lispy-string pair
+                    if (bool? kept) kept $ raise "|filter-pair expected a Bool from the callback"
+                  raise "|filter-pair expected a 2-element list pair"
+                raise "|filter-pair expected a 2-element list pair"
           :examples $ []
           :schema $ quote $ Fn (List P) Fn
             -> $ List P
@@ -3124,8 +3153,8 @@
                 if
                   &= 2 $ &list:count pair
                   f (&list:nth pair 0) (&list:nth pair 1)
-                  raise $ &str:concat "|map-pair expected a pair, got: " $ to-lispy-string pair
-                raise $ &str:concat "|map-pair expected a pair, got: " $ to-lispy-string pair
+                  raise "|map-pair expected a 2-element list pair"
+                raise "|map-pair expected a 2-element list pair"
           :examples $ []
           :schema $ quote $ Fn (List P)
             Fn Dynamic Dynamic (-> R) (:features :pass)
@@ -4391,6 +4420,17 @@
                 assert= :failed $ try
                   do (&str:concat nil |b) :ok
                   fn (_err) :failed
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |formats-scalar-tag-and-unit-consistently)
+              :code $ quote $ do
+                assert= |:footrue $ &str:concat :foo true
+                assert= |false:bar $ &str:concat false :bar
+                assert= |:a&unit $ &str:concat :a &unit
+                assert= |12.5 $ &str:concat 1 2.5
+                assert= |:tag $ str :tag
+                assert= |true:ok $ str true :ok
+                assert= |true,false $ join-string ([] true false) |,
+                assert= |:a,:b $ join-string ([] :a :b) |,
               :tags $ #{} :core :unit
         '&str:contains? $ %{} 'CodeEntry
           :doc "|String 索引谓词的内部实现，检查 Unicode 标量索引是否有效；应用代码首选 text .contains-index? index。检查子串请用 text .includes? fragment。"

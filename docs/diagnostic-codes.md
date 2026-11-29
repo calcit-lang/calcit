@@ -12,7 +12,7 @@
 
 同名的 `E_` / `W_` 成对编码表示同一检查在不同策略下的两种结果（例如 feature policy 为 `:error` 与 `:warn`）。消息正文在源码中，本表只列出编码及其所在文件，方便按编码搜索。
 
-## `E_`（328）
+## `E_`（329）
 
 | 编码 | 源文件 |
 | --- | --- |
@@ -217,7 +217,6 @@
 | `E_PUBLIC_CHECK_NAMESPACE_NOT_FOUND` | `src/bin/public_api_check.rs` |
 | `E_PUBLIC_CHECK_PREPROCESS` | `src/bin/public_api_check.rs` |
 | `E_PUBLIC_CHECK_SCOPE_REQUIRED` | `src/bin/public_api_check.rs` |
-| `E_PUBLIC_CHECK_STRICT_PREFLIGHT` | `src/bin/public_api_check.rs` |
 | `E_PUBLIC_CHECK_TARGET_REQUIRED` | `src/bin/public_api_check.rs` |
 | `E_QUERY_FAILED` | `src/bin/cli_handlers/query.rs` |
 | `E_QUERY_INVALID_PATH` | `src/bin/cli_handlers/query.rs` |
@@ -313,6 +312,7 @@
 | `E_WASM_CALL_SPECIALIZATION` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/tests.rs` |
 | `E_WASM_CAPABILITY` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/component_abi.rs`<br>`src/wasm/emit_wasm/http_proxy.rs`<br>`src/wasm/emit_wasm/static_data.rs`<br>`src/wasm/emit_wasm/validation.rs`<br>`src/wasm/emit_wasm/wasi_io.rs` |
 | `E_WASM_CLOSURE_SPECIALIZATION` | `src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/static_data.rs` |
+| `E_WASM_COMPARE_UNSUPPORTED` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/tests.rs` |
 | `E_WASM_EDN_DEPTH` | `src/wasm/emit_wasm/edn.rs`<br>`src/wasm/emit_wasm/edn_parse.rs` |
 | `E_WASM_EDN_ENUM` | `src/wasm/emit_wasm/edn_parse.rs`<br>`src/wasm/emit_wasm/static_data.rs` |
 | `E_WASM_EDN_ENUM_SHAPE` | `src/wasm/emit_wasm/edn.rs`<br>`src/wasm/emit_wasm/edn_parse.rs` |
@@ -335,6 +335,7 @@
 | `E_WASM_TRAIT_CALL` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_RESOLUTION` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_TYPE_EVIDENCE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/control_flow.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/type_evidence.rs` |
+| `E_WASM_UNSUPPORTED` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/methods.rs`<br>`src/wasm/emit_wasm/strings.rs` |
 | `E_WASM_UNSUPPORTED_FFI_RESOURCE` | `src/wasm/emit_wasm/validation.rs` |
 | `E_WASM_UNSUPPORTED_JS_FFI` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/validation.rs` |
 | `E_WASM_UNSUPPORTED_TRY` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/tests.rs`<br>`src/wasm/emit_wasm/validation.rs` |
@@ -345,7 +346,7 @@
 | `E_WITH_TYPE_SLOT_VALUE` | `src/runner/preprocess/mod.rs` |
 | `E_WORKFLOW_OUTPUT` | `src/bin/cli_handlers/fix.rs` |
 
-## `W_`（33）
+## `W_`（32）
 
 | 编码 | 源文件 |
 | --- | --- |
@@ -363,7 +364,6 @@
 | `W_MACRO_SCHEMA_DYNAMIC` | `src/bin/type_coverage.rs` |
 | `W_NIL_TYPE_DEBT` | `src/bin/type_coverage.rs` |
 | `W_OPEN_FAMILY` | `src/bin/type_coverage.rs`<br>`src/snapshot/diagnostics.rs` |
-| `W_PERCENT_STRUCT_LITERAL` | `src/snapshot/diagnostics.rs` |
 | `W_PREPROCESS` | `src/bin/cli_handlers/query.rs` |
 | `W_REDUNDANT_HINT_FN` | `src/bin/cli_handlers/fix.rs` |
 | `W_RUNTIME_TYPE_PREDICATE` | `src/snapshot/diagnostics.rs` |

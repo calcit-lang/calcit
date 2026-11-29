@@ -43,9 +43,6 @@ pub struct ToplevelCalcit {
   /// warn on dynamic method calls that cannot be monomorphized
   #[argh(switch)]
   pub warn_dyn_method: bool,
-  /// explicitly request strict diagnostics (already the default)
-  #[argh(switch)]
-  pub strict_types: bool,
   /// keep strict diagnostics but skip the default assertion-proof audit
   #[argh(switch)]
   pub no_proof_audit: bool,

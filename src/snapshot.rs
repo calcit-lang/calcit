@@ -39,10 +39,10 @@ pub use self::config_parsing::{
 pub use self::diagnostics::{
   BROAD_TYPE_ERROR, BroadTypeHit, LEGACY_DYNAMIC_STYLE_ERROR, LEGACY_NIL_USAGE_ERROR, LEGACY_OPTIONAL_TYPE_CODE,
   LEGACY_TYPE_SYNTAX_CODE, LEGACY_TYPE_SYNTAX_WARNING, OPEN_FAMILY_WARNING, OPEN_WITHOUT_REASON_ERROR, OPTION_ERASED_ERROR,
-  OPTION_NIL_CHECK_ERROR, OpenFamilyCount, OpenWithoutReasonHit, PERCENT_STRUCT_LITERAL_WARNING, RUNTIME_TYPE_PREDICATE_ERROR,
-  RUNTIME_TYPE_PREDICATE_WARNING, SchemaSlotStep, check_code_type_syntax, check_quoted_compound_types, check_removed_0_37_spellings,
-  collect_broad_type_hits, collect_fn_rest_spelling_hits, collect_open_family_count, collect_open_without_reason_hits,
-  render_cirru_inline, schema_uses_intrinsic_reason,
+  OPTION_NIL_CHECK_ERROR, OpenFamilyCount, OpenWithoutReasonHit, RUNTIME_TYPE_PREDICATE_ERROR, RUNTIME_TYPE_PREDICATE_WARNING,
+  SchemaSlotStep, check_code_type_syntax, check_quoted_compound_types, check_removed_0_37_spellings, collect_broad_type_hits,
+  collect_fn_rest_spelling_hits, collect_open_family_count, collect_open_without_reason_hits, render_cirru_inline,
+  schema_uses_intrinsic_reason,
 };
 pub use self::loader_and_changes::{
   ChangesDict, DefinitionChange, FileChangeInfo, UNBOUND_TYPE_SLOT_ERROR, code_declares_defexternal, collect_type_slot_spelling_hits,

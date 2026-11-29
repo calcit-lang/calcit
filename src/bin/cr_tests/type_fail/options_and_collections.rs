@@ -1185,7 +1185,7 @@ fn type_fail_collection_member_contract_fixture_reports_warning_codes() {
     assert!(
       list_apply_warnings[0]
         .message()
-        .contains("arg 2 expects type `list<fn(string) -> 'ListApplyOutput>`")
+        .contains("arg 2 expects type `list<fn(string) -> 'U>`")
         && list_apply_warnings[0].message().contains("got `list<fn(number) -> number>`"),
       "list apply should reject functions whose input disagrees with the List item type: {list_apply_warnings:?}"
     );

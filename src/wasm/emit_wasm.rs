@@ -1366,7 +1366,7 @@ fn emit_wasm_impl(
     let params_and_types = program_data
       .get(ns)
       .and_then(|file| file.defs.get(name))
-      .and_then(|compiled| qualified_fn_schema(&compiled.schema, ns))
+      .and_then(|compiled| qualified_fn_schema_for_def(compiled, ns))
       .map(|sig| sig.arg_types.clone());
     expr_uses_trait_call_for_def(expr, params_and_types.as_deref(), Some(args))
   });
@@ -1417,7 +1417,7 @@ fn emit_wasm_impl(
       && !is_custom_core
       && !is_wasi_init
       && !component_handlers.contains(&qualified)
-      && let Some(sig) = compiled_def.and_then(|compiled| qualified_fn_schema(&compiled.schema, ns))
+      && let Some(sig) = compiled_def.and_then(|compiled| qualified_fn_schema_for_def(compiled, ns))
       && sig.rest_type.is_none()
       && sig.arg_types.len() == arity as usize
     {
@@ -1436,7 +1436,7 @@ fn emit_wasm_impl(
     let Some(signature) = program_data
       .get(ns.as_str())
       .and_then(|file| file.defs.get(name.as_str()))
-      .and_then(|compiled| qualified_fn_schema(&compiled.schema, ns))
+      .and_then(|compiled| qualified_fn_schema_for_def(compiled, ns))
     else {
       continue;
     };
@@ -1487,7 +1487,7 @@ fn emit_wasm_impl(
     if let Some(sig) = program_data
       .get(ns.as_str())
       .and_then(|file| file.defs.get(name.as_str()))
-      .and_then(|compiled| qualified_fn_schema(&compiled.schema, ns))
+      .and_then(|compiled| qualified_fn_schema_for_def(compiled, ns))
     {
       fn_schemas.insert(format!("{ns}/{name}"), sig);
     }
@@ -1554,7 +1554,7 @@ fn emit_wasm_impl(
     let function_signature = program_data
       .get(ns.as_str())
       .and_then(|file| file.defs.get(def_name.as_str()))
-      .and_then(|compiled| qualified_fn_schema(&compiled.schema, ns));
+      .and_then(|compiled| qualified_fn_schema_for_def(compiled, ns));
     let explicit_export = program_data
       .get(ns.as_str())
       .and_then(|file| file.defs.get(def_name.as_str()))
@@ -2098,6 +2098,19 @@ impl InternalFnSig {
 /// signature for WASM lowering so same-namespace struct/enum names resolve cleanly.
 fn qualified_fn_schema(schema: &Arc<CalcitTypeAnnotation>, ns: &str) -> Option<Arc<CalcitFnTypeAnnotation>> {
   crate::wasm::host::calcit::type_refs::qualify_namespace_type_refs(schema.clone(), ns).resolve_to_fn()
+}
+
+/// Read the qualified function signature from the definition's schema, falling back to
+/// an explicit inline `hint-fn` form when the test or snippet leaves `CompiledDef.schema` open.
+fn qualified_fn_schema_for_def(compiled: &program::CompiledDef, ns: &str) -> Option<Arc<CalcitFnTypeAnnotation>> {
+  if let Some(sig) = qualified_fn_schema(&compiled.schema, ns) {
+    return Some(sig);
+  }
+  let (_, body) = extract_fn_parts(&compiled.preprocessed_code).ok()?;
+  let hint_ann = body
+    .iter()
+    .find_map(|form| CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form_in_scope(form, &[]))?;
+  qualified_fn_schema(&hint_ann, ns)
 }
 
 #[derive(Clone)]
@@ -2988,7 +3001,11 @@ fn try_custom_def_impl(
       export_name,
       env,
     )),
-    "join-string" => Some(build(|ctx| emit_join_string_from_locals(ctx, 0, 1), export_name, env)),
+    "join-string" => Some(build(
+      |ctx| emit_join_string_from_locals(ctx, 0, 1, crate::wasm::host::calcit::DYNAMIC_TYPE.clone()),
+      export_name,
+      env,
+    )),
     "try-parse-json" => Some((|| {
       let mut ctx = WasmGenCtx::new(1, env.clone());
       ctx.locals.insert("__p0__".into(), 0);
@@ -3729,6 +3746,16 @@ fn expr_uses_trait_call_inner(
             .iter()
             .any(|item| expr_uses_trait_call_inner(item, specialized_params, local_sensitivity))
       }
+      Some(Calcit::Proc(CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrConcat)) => {
+        items
+          .drop_left()
+          .iter()
+          .any(|operand| dyn_box_operand_needs_specialization(operand, specialized_params, local_sensitivity))
+          || items
+            .drop_left()
+            .iter()
+            .any(|item| expr_uses_trait_call_inner(item, specialized_params, local_sensitivity))
+      }
       Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
         let mut scoped = local_sensitivity.clone();
         if let Some(Calcit::List(binding)) = items.get(1) {
@@ -4168,7 +4195,7 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       } else if ctx.fn_index.contains_key(import.def.as_ref()) {
         closure::emit_static_closure_value(ctx, &qualified, import.def.as_ref())?;
       } else {
-        return Err(format!("unsupported value import in WASM: {qualified}"));
+        return Err(format!("E_WASM_UNSUPPORTED: unsupported value import in WASM: {qualified}"));
       }
     }
     Calcit::Str(s) => {
@@ -4725,7 +4752,9 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         let full_expr = Calcit::List(Arc::new(xs.clone()));
         closure::emit_defn_value(ctx, &xs.to_vec(), &full_expr)
       }
-      CalcitSyntax::Quote | CalcitSyntax::Quasiquote => Err(format!("unsupported runtime {syn} value in WASM")),
+      CalcitSyntax::Quote | CalcitSyntax::Quasiquote => {
+        Err(format!("E_WASM_UNSUPPORTED: unsupported runtime {syn} value in WASM"))
+      }
       CalcitSyntax::Reset => {
         // reset! atom new-value — set atom global and return new value
         if args_list.len() != 2 {
@@ -4763,25 +4792,31 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       CalcitSyntax::Try => Err(
         "E_WASM_UNSUPPORTED_TRY: `try` is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) for recoverable errors and reserve `raise` for unrecoverable traps".into(),
       ),
-      _ => Err(format!("unsupported syntax in WASM: {syn}")),
+      _ => Err(format!("E_WASM_UNSUPPORTED: unsupported syntax in WASM: {syn}")),
     },
     Calcit::Proc(proc) => emit_proc_call(ctx, proc, &args_list),
     Calcit::Method(name, kind) => match kind {
       MethodKind::Invoke(_) => {
-        if let Some(receiver) = args_list.first().and_then(|arg| infer_wasm_value_evidence(ctx, arg))
-          && let Some(callable) = resolve_runtime_method_callable(
+        if let Some(receiver) = args_list.first().and_then(|arg| infer_wasm_value_evidence(ctx, arg)) {
+          if let Some(callable) = resolve_runtime_method_callable(
             &receiver.annotation,
             has_effective_exact_impls(ctx, &receiver),
             name,
             &ctx.source_ns,
           )
           .map_err(|error| format!("E_WASM_TRAIT_RESOLUTION: {error}"))?
-        {
-          return emit_resolved_method_call(ctx, callable, &args_list);
+          {
+            return emit_resolved_method_call(ctx, callable, &args_list);
+          }
+          let expanded_receiver = expand_wasm_value_type(&receiver.annotation);
+          if let Some(union_def) = expanded_receiver.resolve_to_union() {
+            let source_ns = ctx.source_ns.clone();
+            return emit_closed_union_dispatch(ctx, &union_def, None, name.as_ref(), &args_list, &source_ns);
+          }
         }
         emit_method_invoke(ctx, name.as_ref(), &args_list)
       }
-      _ => Err(format!("unsupported method in WASM: .{name}")),
+      _ => Err(format!("E_WASM_UNSUPPORTED: unsupported method in WASM: .{name}")),
     },
     Calcit::Import(import) => {
       // `do` is a sequencing form in calcit.core — emit all args, return last
@@ -5051,7 +5086,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         }
         return emit_core_print(ctx, name, &args_list);
       }
-      Err(format!("unsupported registered proc in WASM: {name}"))
+      Err(format!("E_WASM_UNSUPPORTED: unsupported registered proc in WASM: {name}"))
     }
     Calcit::Fn { info, .. } => {
       let Some(def_ref) = info.def_ref.as_ref() else {
@@ -5178,7 +5213,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       Err(format!("undefined local used as function: {}", local.sym))
     }
     Calcit::List(_) => closure::emit_closure_call_expr(ctx, |ctx| emit_expr(ctx, head), &args_list),
-    _ => Err(format!("unsupported call head in WASM: {head}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported call head in WASM: {head}")),
   }
 }
 
@@ -5285,7 +5320,7 @@ fn emit_call_spread(ctx: &mut WasmGenCtx, args_list: &[Calcit]) -> Result<(), St
         if runtime_spreads.is_empty() {
           return closure::emit_closure_call_expr(ctx, |ctx| closure::emit_fn_value(ctx, info, head), &expanded);
         }
-        return Err("unsupported runtime spread call on anonymous function in WASM".into());
+        return Err("E_WASM_UNSUPPORTED: unsupported runtime spread call on anonymous function in WASM".into());
       };
       let qualified = format!("{}/{}", def_ref.def_ns, def_ref.def_name);
       reject_nil_specialized_spread_call(ctx, &qualified, def_ref.def_name.as_ref())?;
@@ -5349,7 +5384,7 @@ fn emit_call_spread(ctx: &mut WasmGenCtx, args_list: &[Calcit]) -> Result<(), St
       ctx.emit(Instruction::Unreachable);
       Ok(())
     }
-    _ => Err(format!("unsupported call head in WASM: {head}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported call head in WASM: {head}")),
   }
 }
 
@@ -5624,6 +5659,352 @@ fn emit_resolved_method_call(ctx: &mut WasmGenCtx, callable: Calcit, args: &[Cal
   emit_call_expr(ctx, &items)
 }
 
+/// Emit an `i32` (`1` or `0`) on the WASM stack testing whether `recv_local` matches `type_tag`.
+fn emit_union_heap_tag_match_i32(ctx: &mut WasmGenCtx, recv_local: u32, type_tag: &str) -> Result<(), String> {
+  let expected_tag_id = *ctx
+    .tag_index
+    .get(type_tag)
+    .ok_or_else(|| format!("missing WASM union member type tag `{type_tag}`"))? as i32;
+  let is_heap = equality::emit_is_heap_value(ctx, recv_local);
+  ctx.emit(Instruction::LocalGet(is_heap));
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::LocalGet(recv_local));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::I32Const(4));
+  ctx.emit(Instruction::I32Sub);
+  ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+  ctx.emit(Instruction::I32Const(expected_tag_id));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
+/// Emit an `i32` (`1` or `0`) testing whether `recv_local` matches a heap-allocated closed union member.
+fn emit_union_heap_member_check_i32(
+  ctx: &mut WasmGenCtx,
+  recv_local: u32,
+  member: &crate::wasm::host::calcit::union_def::UnionMember,
+) -> Result<(), String> {
+  use crate::wasm::host::calcit::union_def::UnionMemberKind;
+
+  match &member.kind {
+    UnionMemberKind::String => {
+      let is_str = emit_is_string(ctx, recv_local)?;
+      ctx.emit(Instruction::LocalGet(is_str));
+      Ok(())
+    }
+    UnionMemberKind::List => emit_union_heap_tag_match_i32(ctx, recv_local, "list"),
+    UnionMemberKind::Map => emit_union_heap_tag_match_i32(ctx, recv_local, "map"),
+    UnionMemberKind::Set => emit_union_heap_tag_match_i32(ctx, recv_local, "set"),
+    UnionMemberKind::Fn => emit_union_heap_tag_match_i32(ctx, recv_local, "closure"),
+    UnionMemberKind::Struct(_) => {
+      let struct_def = member
+        .annotation
+        .resolve_to_struct()
+        .ok_or_else(|| "E_WASM_TRAIT_TYPE_EVIDENCE: union Struct member lost its Struct definition".to_owned())?;
+      let layout_id = ctx.struct_layouts.id(&struct_def)? as i32;
+      let struct_tag_id = *ctx
+        .tag_index
+        .get("struct")
+        .ok_or_else(|| "missing WASM struct type tag".to_owned())? as i32;
+      let is_heap = equality::emit_is_heap_value(ctx, recv_local);
+      let ptr = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(recv_local));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::LocalTee(ptr));
+      ctx.emit(Instruction::I32Const(4));
+      ctx.emit(Instruction::I32Sub);
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(struct_tag_id));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+      ctx.emit(Instruction::I32Const(layout_id));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      Ok(())
+    }
+    UnionMemberKind::Enum(_) => {
+      let enum_def = member
+        .annotation
+        .resolve_to_enum()
+        .ok_or_else(|| "E_WASM_TRAIT_TYPE_EVIDENCE: union Enum member lost its Enum definition".to_owned())?;
+      let enum_tag_id = *ctx.tag_index.get("enum").ok_or_else(|| "missing WASM enum type tag".to_owned())? as i32;
+      let variant_ids = enum_def
+        .variants()
+        .iter()
+        .filter_map(|variant| ctx.tag_index.get(variant.tag.ref_str()).map(|&id| id as i32))
+        .collect::<Vec<_>>();
+      let is_heap = equality::emit_is_heap_value(ctx, recv_local);
+      let ptr = ctx.alloc_local_typed(ValType::I32);
+      let variant_tag = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(recv_local));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::LocalTee(ptr));
+      ctx.emit(Instruction::I32Const(4));
+      ctx.emit(Instruction::I32Sub);
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(enum_tag_id));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      if variant_ids.is_empty() {
+        ctx.emit(Instruction::I32Const(0));
+      } else {
+        ctx.emit(Instruction::LocalGet(ptr));
+        ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+        ctx.emit(Instruction::LocalSet(variant_tag));
+        for (idx, tid) in variant_ids.iter().enumerate() {
+          ctx.emit(Instruction::LocalGet(variant_tag));
+          ctx.emit(Instruction::I32Const(*tid));
+          ctx.emit(Instruction::I32Eq);
+          if idx > 0 {
+            ctx.emit(Instruction::I32Or);
+          }
+        }
+      }
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      Ok(())
+    }
+    other => Err(format!(
+      "E_WASM_TRAIT_TYPE_EVIDENCE: union member `{}` cannot be dispatched in WASM",
+      other.describe()
+    )),
+  }
+}
+
+/// Dispatch a static trait call or method invocation across a closed `defunion`.
+fn emit_closed_union_dispatch(
+  ctx: &mut WasmGenCtx,
+  union_def: &crate::wasm::host::calcit::CalcitUnionDef,
+  trait_expr_opt: Option<&Calcit>,
+  method_name: &str,
+  args: &[Calcit],
+  file_ns: &str,
+) -> Result<(), String> {
+  use crate::wasm::host::calcit::union_def::UnionMemberKind;
+
+  let Some(receiver_expr) = args.first() else {
+    return Err("E_WASM_TRAIT_TYPE_EVIDENCE: union dispatch requires a receiver argument".to_owned());
+  };
+  let members = union_def
+    .checked_members()
+    .map_err(|err| format!("E_WASM_TRAIT_TYPE_EVIDENCE: {err}"))?;
+  if members.is_empty() {
+    return Err("E_WASM_TRAIT_TYPE_EVIDENCE: closed-union dispatch requires non-empty union members".to_owned());
+  }
+
+  let mut scalar_kinds = HashSet::new();
+  let mut enum_variant_owners: HashMap<String, usize> = HashMap::new();
+  let mut heap_branches = Vec::new();
+  let mut scalar_branch = None;
+
+  for (idx, member) in members.into_iter().enumerate() {
+    let is_scalar = match &member.kind {
+      UnionMemberKind::Bool => {
+        scalar_kinds.insert("bool");
+        true
+      }
+      UnionMemberKind::Number => {
+        scalar_kinds.insert("number");
+        true
+      }
+      UnionMemberKind::Tag => {
+        scalar_kinds.insert("tag");
+        true
+      }
+      UnionMemberKind::Symbol
+      | UnionMemberKind::Ref
+      | UnionMemberKind::Buffer
+      | UnionMemberKind::CirruQuote
+      | UnionMemberKind::ExternalObject
+      | UnionMemberKind::FfiResource => {
+        return Err(format!(
+          "E_WASM_TRAIT_TYPE_EVIDENCE: closed-union `.{method_name}` dispatch includes unsupported WASM member `{}`",
+          member.kind.describe()
+        ));
+      }
+      UnionMemberKind::Enum(_) => {
+        if let Some(enum_def) = member.annotation.resolve_to_enum() {
+          for variant in enum_def.variants() {
+            if let Some(prev) = enum_variant_owners.insert(variant.tag.ref_str().to_owned(), idx)
+              && prev != idx
+            {
+              return Err(format!(
+                "E_WASM_TRAIT_TYPE_EVIDENCE: closed-union `.{method_name}` dispatch cannot distinguish multiple Enum members sharing variant `:{}` on WASM; narrow with `match` first",
+                variant.tag.ref_str()
+              ));
+            }
+          }
+        }
+        false
+      }
+      _ => false,
+    };
+
+    let callable = if let Some(trait_expr) = trait_expr_opt {
+      resolve_static_trait_callable(trait_expr, method_name, member.annotation.as_ref(), file_ns)
+        .map_err(|error| format!("E_WASM_TRAIT_RESOLUTION: {error}"))?
+    } else {
+      resolve_runtime_method_callable(member.annotation.as_ref(), true, method_name, file_ns)
+        .map_err(|error| format!("E_WASM_TRAIT_RESOLUTION: {error}"))?
+        .ok_or_else(|| {
+          format!(
+            "E_WASM_TRAIT_RESOLUTION: union member `{}` has no `.{method_name}` implementation",
+            member.annotation.to_brief_string()
+          )
+        })?
+    };
+
+    if is_scalar {
+      if scalar_kinds.len() >= 2 {
+        return Err(
+          "E_WASM_TRAIT_TYPE_EVIDENCE: closed-union trait dispatch cannot distinguish colliding unboxed scalar members on WASM; narrow with `match` first"
+            .into(),
+        );
+      }
+      scalar_branch = Some((member, callable));
+    } else {
+      heap_branches.push((member, callable));
+    }
+  }
+
+  emit_expr(ctx, receiver_expr)?;
+  let recv_local = ctx.alloc_local();
+  ctx.emit(Instruction::LocalSet(recv_local));
+
+  let mut trailing_locals = Vec::with_capacity(args.len().saturating_sub(1));
+  for arg in &args[1..] {
+    let ev = infer_wasm_value_evidence(ctx, arg);
+    emit_expr(ctx, arg)?;
+    let local = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(local));
+    trailing_locals.push((local, ev));
+  }
+
+  let mk_local = |sym: &str| {
+    Calcit::Local(CalcitLocal {
+      idx: 0,
+      sym: Arc::from(sym),
+      info: Arc::new(crate::wasm::host::calcit::CalcitSymbolInfo {
+        at_ns: Arc::from(ctx.source_ns.as_str()),
+        at_def: Arc::from("__union_dispatch"),
+      }),
+      location: None,
+      type_info: crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+    })
+  };
+
+  let recv_sym = "__union_recv__".to_owned();
+  let prev_recv_local = ctx.locals.insert(recv_sym.clone(), recv_local);
+  let prev_recv_type = ctx.local_types.remove(&recv_sym);
+
+  let mut saved_trailing = Vec::with_capacity(trailing_locals.len());
+  let mut branch_args = Vec::with_capacity(args.len());
+  branch_args.push(mk_local(&recv_sym));
+  for (idx, (local, ev)) in trailing_locals.into_iter().enumerate() {
+    let arg_sym = format!("__union_arg_{idx}__");
+    let prev_local = ctx.locals.insert(arg_sym.clone(), local);
+    let prev_type = match ev {
+      Some(evidence) => ctx.local_types.insert(arg_sym.clone(), evidence),
+      None => ctx.local_types.remove(&arg_sym),
+    };
+    saved_trailing.push((arg_sym.clone(), prev_local, prev_type));
+    branch_args.push(mk_local(&arg_sym));
+  }
+
+  let restore_locals = |ctx: &mut WasmGenCtx| {
+    match prev_recv_local {
+      Some(v) => {
+        ctx.locals.insert(recv_sym.clone(), v);
+      }
+      None => {
+        ctx.locals.remove(&recv_sym);
+      }
+    }
+    match &prev_recv_type {
+      Some(t) => {
+        ctx.local_types.insert(recv_sym.clone(), t.clone());
+      }
+      None => {
+        ctx.local_types.remove(&recv_sym);
+      }
+    }
+    for (arg_sym, prev_local, prev_type) in &saved_trailing {
+      match prev_local {
+        Some(v) => {
+          ctx.locals.insert(arg_sym.clone(), *v);
+        }
+        None => {
+          ctx.locals.remove(arg_sym);
+        }
+      }
+      match prev_type {
+        Some(t) => {
+          ctx.local_types.insert(arg_sym.clone(), t.clone());
+        }
+        None => {
+          ctx.local_types.remove(arg_sym);
+        }
+      }
+    }
+  };
+
+  let emit_branch = |ctx: &mut WasmGenCtx, member: crate::wasm::host::calcit::union_def::UnionMember, callable: Calcit| {
+    let mut ev = WasmTypeEvidence::contract(member.annotation);
+    ev.exact_impls = true;
+    ctx.local_types.insert(recv_sym.clone(), ev);
+    emit_resolved_method_call(ctx, callable, &branch_args)
+  };
+
+  let branch_count = heap_branches.len();
+  for (member, callable) in heap_branches {
+    if let Err(err) = emit_union_heap_member_check_i32(ctx, recv_local, &member) {
+      restore_locals(ctx);
+      return Err(err);
+    }
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    if let Err(err) = emit_branch(ctx, member, callable) {
+      restore_locals(ctx);
+      return Err(err);
+    }
+    ctx.emit(Instruction::Else);
+  }
+
+  if let Some((member, callable)) = scalar_branch {
+    if let Err(err) = emit_branch(ctx, member, callable) {
+      restore_locals(ctx);
+      return Err(err);
+    }
+  } else {
+    ctx.emit(Instruction::Unreachable);
+    ctx.emit(f64_const(0.0));
+  }
+
+  for _ in 0..branch_count {
+    ctx.emit(Instruction::End);
+  }
+
+  restore_locals(ctx);
+  Ok(())
+}
+
 /// Lower a trait-origin-preserving call through its proven receiver type.
 fn emit_static_trait_call(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   if args.len() < 3 {
@@ -5640,21 +6021,23 @@ fn emit_static_trait_call(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), S
   if let CalcitTypeAnnotation::DynTrait(boxed_trait) = expanded_receiver.as_ref() {
     return dyn_trait::emit_dyn_trait_dispatch(ctx, boxed_trait, &args[0], method_name.ref_str(), &args[2..]);
   }
+  let file_ns = ctx
+    .specialization_stack
+    .last()
+    .and_then(|qualified| qualified.rsplit_once('/').map(|(ns, _)| ns.to_owned()))
+    .unwrap_or_else(|| ctx.source_ns.clone());
+  if let Some(union_def) = expanded_receiver.resolve_to_union() {
+    return emit_closed_union_dispatch(ctx, &union_def, Some(&args[0]), method_name.ref_str(), &args[2..], &file_ns);
+  }
   let nominal = receiver_type.resolve_to_enum().is_some()
     || receiver_type.resolve_to_struct().is_some()
-    || matches!(receiver_type.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
     || matches!(receiver_type.as_ref(), CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct"));
   if nominal && !receiver.exact_impls && !is_statically_coherent_nominal(ctx, receiver_type.as_ref()) {
     return Err(
       "E_WASM_TRAIT_TYPE_EVIDENCE: &trait-call requires the receiver's actual implementation identity, not only a data contract".into(),
     );
   }
-  let file_ns = ctx
-    .specialization_stack
-    .last()
-    .and_then(|qualified| qualified.rsplit_once('/').map(|(ns, _)| ns))
-    .unwrap_or(&ctx.source_ns);
-  let callable = resolve_static_trait_callable(&args[0], method_name.ref_str(), receiver_type.as_ref(), file_ns)
+  let callable = resolve_static_trait_callable(&args[0], method_name.ref_str(), receiver_type.as_ref(), &file_ns)
     .map_err(|error| format!("E_WASM_TRAIT_RESOLUTION: {error}"))?;
   emit_resolved_method_call(ctx, callable, &args[2..])
 }
@@ -5744,14 +6127,57 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::NativeCompare => {
       // &compare a b → -1.0 if a<b, 0.0 if a==b, 1.0 if a>b
       expect_arity(2, args, "&compare")?;
+      let raw_a_ty = infer_wasm_static_type(ctx, &args[0]);
+      let raw_b_ty = infer_wasm_static_type(ctx, &args[1]);
+      let a_ty = raw_a_ty.as_ref().map(expand_wasm_value_type);
+      let b_ty = raw_b_ty.as_ref().map(expand_wasm_value_type);
+      let is_unsupported_wasm_compare_type = |ty: Option<&CalcitTypeAnnotation>| -> bool {
+        let Some(ty) = ty else {
+          return false;
+        };
+        match ty {
+          CalcitTypeAnnotation::List(_)
+          | CalcitTypeAnnotation::Tuple(_)
+          | CalcitTypeAnnotation::Map(_, _)
+          | CalcitTypeAnnotation::Set(_)
+          | CalcitTypeAnnotation::Struct(_, _)
+          | CalcitTypeAnnotation::StructValue(_)
+          | CalcitTypeAnnotation::Enum(_, _)
+          | CalcitTypeAnnotation::EnumValue(_)
+          | CalcitTypeAnnotation::AnonymousEnum
+          | CalcitTypeAnnotation::Fn(_)
+          | CalcitTypeAnnotation::DynFn
+          | CalcitTypeAnnotation::Method
+          | CalcitTypeAnnotation::DynTrait(_)
+          | CalcitTypeAnnotation::Any
+          | CalcitTypeAnnotation::Ref(_)
+          | CalcitTypeAnnotation::Buffer
+          | CalcitTypeAnnotation::BufList
+          | CalcitTypeAnnotation::CirruQuote
+          | CalcitTypeAnnotation::StructDef(_)
+          | CalcitTypeAnnotation::EnumDef(_)
+          | CalcitTypeAnnotation::Trait(_)
+          | CalcitTypeAnnotation::TraitSet(_)
+          | CalcitTypeAnnotation::JsObject
+          | CalcitTypeAnnotation::FfiResource => true,
+          CalcitTypeAnnotation::TypeRef(_, _) => {
+            ty.resolve_to_struct().is_some() || ty.resolve_to_enum().is_some() || ty.resolve_to_union().is_some()
+          }
+          _ => false,
+        }
+      };
+      if is_unsupported_wasm_compare_type(a_ty.as_deref()) || is_unsupported_wasm_compare_type(b_ty.as_deref()) {
+        return Err(
+          "E_WASM_COMPARE_UNSUPPORTED: &compare on WASM only supports scalar, Tag, and String operands; heap containers/records cannot be compared by address"
+            .into(),
+        );
+      }
       let a = ctx.alloc_local();
       let b = ctx.alloc_local();
       emit_expr(ctx, &args[0])?;
       ctx.emit(Instruction::LocalSet(a));
       emit_expr(ctx, &args[1])?;
       ctx.emit(Instruction::LocalSet(b));
-      let a_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
-      let b_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
       let scalar_compare_rank = |ty: Option<&CalcitTypeAnnotation>| -> Option<u8> {
         match ty {
           Some(CalcitTypeAnnotation::Nil) => Some(0),
@@ -5839,12 +6265,35 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       ctx.emit(Instruction::I32TruncF64U);
       ctx.call_rt("__rt_str_compare");
       ctx.emit(Instruction::Else);
+      // One operand is a string; trap if the non-string operand is another heap object
+      // instead of silently ordering it relative to strings.
+      let non_str = ctx.alloc_local();
+      ctx.emit(Instruction::LocalGet(b));
+      ctx.emit(Instruction::LocalGet(a));
+      ctx.emit(Instruction::LocalGet(a_is_string));
+      ctx.emit(Instruction::Select);
+      ctx.emit(Instruction::LocalSet(non_str));
+      let non_str_is_heap = equality::emit_is_heap_value(ctx, non_str);
+      ctx.emit(Instruction::LocalGet(non_str_is_heap));
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
       ctx.emit(f64_const(1.0));
       ctx.emit(f64_const(-1.0));
       ctx.emit(Instruction::LocalGet(a_is_string));
       ctx.emit(Instruction::Select);
       ctx.emit(Instruction::End);
       ctx.emit(Instruction::Else);
+      // Reject non-string heap values (containers, records, closures, etc.) at runtime
+      // instead of silently ordering them by allocation address.
+      let a_is_heap = equality::emit_is_heap_value(ctx, a);
+      let b_is_heap = equality::emit_is_heap_value(ctx, b);
+      ctx.emit(Instruction::LocalGet(a_is_heap));
+      ctx.emit(Instruction::LocalGet(b_is_heap));
+      ctx.emit(Instruction::I32Or);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
       // if a < b then -1 else (if a > b then 1 else isnan(a) - isnan(b))
       ctx.emit(Instruction::LocalGet(a));
       ctx.emit(Instruction::LocalGet(b));
@@ -6250,7 +6699,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       let Some((value, trailing)) = args.split_first() else {
         return Err("&str requires at least one argument".into());
       };
-      emit_turn_string(ctx, std::slice::from_ref(value))?;
+      emit_display_string(ctx, value)?;
       for arg in trailing {
         emit_expr(ctx, arg)?;
         ctx.emit(Instruction::Drop);
@@ -6471,7 +6920,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::Sort => emit_list_sort(ctx, args),
 
     // Not yet supported
-    _ => Err(format!("unsupported proc in WASM: {proc}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported proc in WASM: {proc}")),
   }
 }
 

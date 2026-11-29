@@ -134,17 +134,17 @@ pub(super) fn emit_str_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       return Err("&str:concat does not accept nil; convert Option with `.unwrap-or` or pass an explicit string".into());
     }
   }
-  // Evaluate each arg as f64, then convert to string (matching interpreter behavior:
-  // non-string args are turned to strings via turn_string).
-  emit_expr(ctx, &args[0])?;
-  let f_a = ctx.alloc_local_typed(ValType::F64);
-  ctx.emit(Instruction::LocalSet(f_a));
-  let ptr_a = emit_turn_string_from_local(ctx, f_a);
+  // Evaluate left-to-right and format each operand using display semantics
+  // (Tag keeps leading `:`, Unit formats as `&unit`, Bool as `true`/`false`).
+  emit_display_string(ctx, &args[0])?;
+  let ptr_a = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(ptr_a));
 
-  emit_expr(ctx, &args[1])?;
-  let f_b = ctx.alloc_local_typed(ValType::F64);
-  ctx.emit(Instruction::LocalSet(f_b));
-  let ptr_b = emit_turn_string_from_local(ctx, f_b);
+  emit_display_string(ctx, &args[1])?;
+  let ptr_b = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(ptr_b));
 
   emit_str_concat_from_ptrs(ctx, ptr_a, ptr_b);
   Ok(())
@@ -463,6 +463,9 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   if matches!(&args[0], Calcit::Nil) {
     return Err("turn-string cannot convert nil to string".into());
   }
+  if matches!(&args[0], Calcit::Unit) {
+    return Err("turn-string cannot convert unit to string".into());
+  }
 
   if let Calcit::Tag(tag) = &args[0] {
     let name = tag.to_string();
@@ -491,6 +494,9 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     Some(CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)) => {
       return Err("turn-string cannot convert nil to string".into());
     }
+    Some(CalcitTypeAnnotation::Unit) => {
+      return Err("turn-string cannot convert unit to string".into());
+    }
     Some(CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) => {
       let f64_to_str_idx = *ctx
         .runtime_fn_index
@@ -502,6 +508,14 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     }
     Some(CalcitTypeAnnotation::String) => {
       emit_expr(ctx, &args[0])?;
+      return Ok(());
+    }
+    Some(CalcitTypeAnnotation::BufList) => {
+      emit_expr(ctx, &args[0])?;
+      let buf_local = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(buf_local));
+      let out_ptr = emit_buf_list_debug_string_from_local(ctx, buf_local)?;
+      ctx.ptr_to_f64(out_ptr);
       return Ok(());
     }
     Some(CalcitTypeAnnotation::Any) => {
@@ -714,7 +728,7 @@ pub(super) fn emit_format_to_lisp(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
       return Ok(());
     }
   }
-  Err("unsupported runtime format-to-lisp in WASM: requires a statically quoted expression".into())
+  Err("E_WASM_UNSUPPORTED: unsupported runtime format-to-lisp in WASM: requires a statically quoted expression".into())
 }
 
 /// `&list:distinct xs` — return new list with duplicate elements removed (O(n²)).
@@ -811,16 +825,51 @@ fn concat_two_i32_ptrs(ctx: &mut WasmGenCtx, ptr_a: u32, ptr_b: u32) {
 }
 
 /// Convert a pre-evaluated f64 value local to a string i32 pointer local.
-/// Equivalent to `emit_turn_string` but takes a local instead of a Calcit expression.
-pub(super) fn emit_turn_string_from_local(ctx: &mut WasmGenCtx, v_local: u32) -> u32 {
-  emit_turn_string_from_local_with_type(ctx, v_local, crate::wasm::host::calcit::DYNAMIC_TYPE.clone())
+/// Format a `BufList` local (`[cap:u32 @ 0][elem_kind:u32 @ 4][count:u32 @ 8]...`)
+/// as `(&buf-list count=N)` matching native and JS Display output.
+fn emit_buf_list_debug_string_from_local(ctx: &mut WasmGenCtx, buf_f64: u32) -> Result<u32, String> {
+  let f64_to_str_idx = *ctx
+    .runtime_fn_index
+    .get("__rt_f64_to_str")
+    .ok_or("missing WASM number-to-string helper")?;
+  let prefix_addr = *ctx
+    .string_pool
+    .get("(&buf-list count=")
+    .ok_or("missing WASM (&buf-list count= string literal")?;
+  let suffix_addr = *ctx.string_pool.get(")").ok_or("missing WASM ) string literal")?;
+
+  let buf_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(buf_f64));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(buf_ptr));
+
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::Call(f64_to_str_idx));
+  let count_str_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(count_str_ptr));
+
+  let prefix_ptr = ctx.alloc_i32(prefix_addr as i32);
+  concat_two_i32_ptrs(ctx, prefix_ptr, count_str_ptr);
+  let mid_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(mid_ptr));
+
+  let suffix_ptr = ctx.alloc_i32(suffix_addr as i32);
+  concat_two_i32_ptrs(ctx, mid_ptr, suffix_ptr);
+  let out_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(out_ptr));
+  Ok(out_ptr)
 }
 
 pub(super) fn emit_turn_string_from_local_with_type(
   ctx: &mut WasmGenCtx,
   v_local: u32,
   type_info: Arc<crate::wasm::host::calcit::CalcitTypeAnnotation>,
-) -> u32 {
+) -> Result<u32, String> {
   use crate::wasm::host::calcit::{CalcitLocal, CalcitSymbolInfo};
   use std::sync::Arc;
   // Map a temporary name to the pre-evaluated local
@@ -840,10 +889,7 @@ pub(super) fn emit_turn_string_from_local_with_type(
     location: None,
     type_info,
   });
-  if emit_turn_string(ctx, std::slice::from_ref(&expr)).is_err() {
-    ctx.emit(Instruction::Unreachable);
-    ctx.emit(f64_const(0.0));
-  }
+  let emit_result = emit_turn_string(ctx, std::slice::from_ref(&expr));
   match prev {
     Some(v) => {
       ctx.locals.insert(sym.as_ref().to_owned(), v);
@@ -860,31 +906,38 @@ pub(super) fn emit_turn_string_from_local_with_type(
       ctx.local_types.remove(sym.as_ref());
     }
   }
+  emit_result?;
   // emit_turn_string leaves f64 on stack; convert to i32 local
   let str_i32 = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(str_i32));
-  str_i32
+  Ok(str_i32)
 }
 
-/// Convert a pre-evaluated value using print syntax, where Tags keep their `:` prefix.
+/// Convert a pre-evaluated value using display/print syntax, where Tags keep their `:` prefix
+/// and `Unit` renders as `&unit`.
 pub(super) fn emit_print_string_from_local_with_type(
   ctx: &mut WasmGenCtx,
   v_local: u32,
   type_info: Arc<crate::wasm::host::calcit::CalcitTypeAnnotation>,
-) -> u32 {
+) -> Result<u32, String> {
   use crate::wasm::host::calcit::CalcitTypeAnnotation;
 
-  if matches!(
-    CalcitTypeAnnotation::expand_schema_alias(&type_info).as_ref(),
-    CalcitTypeAnnotation::Nil
-  ) {
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&type_info);
+  if matches!(expanded.as_ref(), CalcitTypeAnnotation::Nil) {
     let zero_local = ctx.alloc_i32(0);
     let (ptr, _) = emit_str_alloc(ctx, zero_local);
-    return ptr;
+    return Ok(ptr);
+  }
+  if matches!(expanded.as_ref(), CalcitTypeAnnotation::Unit) {
+    let ptr = *ctx
+      .string_pool
+      .get("&unit")
+      .ok_or_else(|| "missing WASM &unit string literal".to_string())?;
+    return Ok(ctx.alloc_i32(ptr as i32));
   }
 
-  if !matches!(type_info.as_ref(), CalcitTypeAnnotation::Tag) {
+  if !matches!(expanded.as_ref(), CalcitTypeAnnotation::Tag) {
     return emit_turn_string_from_local_with_type(ctx, v_local, type_info);
   }
 
@@ -902,7 +955,7 @@ pub(super) fn emit_print_string_from_local_with_type(
     let ptr = *ctx
       .string_pool
       .get(&text)
-      .unwrap_or_else(|| panic!("missing WASM print tag string literal: {text}"));
+      .ok_or_else(|| format!("missing WASM print tag string literal: {text}"))?;
     ctx.emit(Instruction::LocalGet(tag));
     ctx.emit(f64_const(id as f64));
     ctx.emit(Instruction::F64Eq);
@@ -922,7 +975,68 @@ pub(super) fn emit_print_string_from_local_with_type(
   let str_i32 = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(str_i32));
-  str_i32
+  Ok(str_i32)
+}
+
+/// Emit a display string `f64` pointer for `expr`, matching Native `Calcit::turn_string`
+/// and JS `toString(x, false)`: `Tag` includes `:`, `Unit` renders as `&unit`, `Nil` as `""`.
+pub(super) fn emit_display_string(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
+  if matches!(expr, Calcit::Nil) {
+    let zero_local = ctx.alloc_i32(0);
+    let (ptr, _) = emit_str_alloc(ctx, zero_local);
+    ctx.ptr_to_f64(ptr);
+    return Ok(());
+  }
+  if matches!(expr, Calcit::Unit) {
+    let ptr = *ctx
+      .string_pool
+      .get("&unit")
+      .ok_or_else(|| "missing WASM &unit string literal".to_string())?;
+    ctx.emit(f64_const(ptr as f64));
+    return Ok(());
+  }
+  if let Calcit::Tag(tag) = expr {
+    let text = format!(":{tag}");
+    let ptr = *ctx
+      .string_pool
+      .get(&text)
+      .ok_or_else(|| format!("missing WASM print tag string literal: {text}"))?;
+    ctx.emit(f64_const(ptr as f64));
+    return Ok(());
+  }
+  if let Some(ty) = super::infer_wasm_static_type(ctx, expr) {
+    let expanded = crate::wasm::host::calcit::CalcitTypeAnnotation::expand_schema_alias(&ty);
+    match expanded.as_ref() {
+      CalcitTypeAnnotation::Nil => {
+        emit_expr(ctx, expr)?;
+        ctx.emit(Instruction::Drop);
+        let zero_local = ctx.alloc_i32(0);
+        let (ptr, _) = emit_str_alloc(ctx, zero_local);
+        ctx.ptr_to_f64(ptr);
+        return Ok(());
+      }
+      CalcitTypeAnnotation::Unit => {
+        emit_expr(ctx, expr)?;
+        ctx.emit(Instruction::Drop);
+        let ptr = *ctx
+          .string_pool
+          .get("&unit")
+          .ok_or_else(|| "missing WASM &unit string literal".to_string())?;
+        ctx.emit(f64_const(ptr as f64));
+        return Ok(());
+      }
+      CalcitTypeAnnotation::Tag => {
+        emit_expr(ctx, expr)?;
+        let val_local = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(val_local));
+        let ptr = emit_print_string_from_local_with_type(ctx, val_local, ty)?;
+        ctx.ptr_to_f64(ptr);
+        return Ok(());
+      }
+      _ => {}
+    }
+  }
+  emit_turn_string(ctx, std::slice::from_ref(expr))
 }
 
 /// `str args...` — convert args to string and concatenate. Single-arg `(str nil)` formats to `""`;
@@ -937,43 +1051,23 @@ pub(super) fn emit_str_variadic(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   }
 
   if args.len() == 1 {
-    if matches!(&args[0], Calcit::Nil) {
-      let zero_local = ctx.alloc_i32(0);
-      let (ptr, _) = emit_str_alloc(ctx, zero_local);
-      ctx.ptr_to_f64(ptr);
-      return Ok(());
-    }
-    if matches!(
-      super::infer_wasm_static_type(ctx, &args[0])
-        .map(|ty| crate::wasm::host::calcit::CalcitTypeAnnotation::expand_schema_alias(&ty))
-        .as_deref(),
-      Some(CalcitTypeAnnotation::Nil)
-    ) {
-      emit_expr(ctx, &args[0])?;
-      ctx.emit(Instruction::Drop);
-      let zero_local = ctx.alloc_i32(0);
-      let (ptr, _) = emit_str_alloc(ctx, zero_local);
-      ctx.ptr_to_f64(ptr);
-      return Ok(());
-    }
+    return emit_display_string(ctx, &args[0]);
   }
 
-  if args.len() > 1 {
-    for arg in args {
-      if expr_may_be_nil(ctx, arg) {
-        return Err("&str:concat does not accept nil; convert Option with `.unwrap-or` or pass an explicit string".into());
-      }
+  for arg in args {
+    if expr_may_be_nil(ctx, arg) {
+      return Err("&str:concat does not accept nil; convert Option with `.unwrap-or` or pass an explicit string".into());
     }
   }
 
   // Convert first arg to string, store as i32 ptr
-  emit_turn_string(ctx, std::slice::from_ref(&args[0]))?;
+  emit_display_string(ctx, &args[0])?;
   let acc_ptr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(acc_ptr));
 
   for arg in &args[1..] {
-    emit_turn_string(ctx, std::slice::from_ref(arg))?;
+    emit_display_string(ctx, arg)?;
     let next_ptr = ctx.alloc_local_typed(ValType::I32);
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(next_ptr));
@@ -1009,7 +1103,7 @@ pub(super) fn emit_str_spaced(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32Store8(super::mem_arg_byte(0)));
 
   // Convert first arg to string, store as i32 ptr
-  emit_turn_string(ctx, std::slice::from_ref(non_nil[0]))?;
+  emit_display_string(ctx, non_nil[0])?;
   let acc_ptr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(acc_ptr));
@@ -1021,7 +1115,7 @@ pub(super) fn emit_str_spaced(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
     ctx.emit(Instruction::LocalSet(acc_ptr));
 
     // Append next arg
-    emit_turn_string(ctx, std::slice::from_ref(arg))?;
+    emit_display_string(ctx, arg)?;
     let next_ptr = ctx.alloc_local_typed(ValType::I32);
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(next_ptr));
@@ -1038,11 +1132,11 @@ pub(super) fn emit_str_spaced(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 pub(super) fn emit_str_spaced_locals(
   ctx: &mut WasmGenCtx,
   values: &[(u32, Arc<crate::wasm::host::calcit::CalcitTypeAnnotation>)],
-) -> u32 {
+) -> Result<u32, String> {
   if values.is_empty() {
     let zero = ctx.alloc_i32(0);
     let (ptr, _) = emit_str_alloc(ctx, zero);
-    return ptr;
+    return Ok(ptr);
   }
 
   let one = ctx.alloc_i32(1);
@@ -1051,7 +1145,7 @@ pub(super) fn emit_str_spaced_locals(
   ctx.emit(Instruction::I32Const(0x20));
   ctx.emit(Instruction::I32Store8(super::mem_arg_byte(0)));
 
-  let first = emit_print_string_from_local_with_type(ctx, values[0].0, values[0].1.clone());
+  let first = emit_print_string_from_local_with_type(ctx, values[0].0, values[0].1.clone())?;
   let acc = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(first));
   ctx.emit(Instruction::LocalSet(acc));
@@ -1061,12 +1155,12 @@ pub(super) fn emit_str_spaced_locals(
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(acc));
 
-    let next = emit_print_string_from_local_with_type(ctx, value.0, value.1.clone());
+    let next = emit_print_string_from_local_with_type(ctx, value.0, value.1.clone())?;
     concat_two_i32_ptrs(ctx, acc, next);
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(acc));
   }
-  acc
+  Ok(acc)
 }
 
 // ===========================================================================
@@ -1481,7 +1575,20 @@ fn build_str_pad_fn(str_tag_id: i32, left: bool) -> CompiledFn {
 }
 
 /// Core body for `join-string xs sep` — local 0 = xs (f64), local 1 = sep (f64 str).
-pub(super) fn emit_join_string_from_locals(ctx: &mut WasmGenCtx, xs_f64: u32, sep_f64: u32) -> Result<(), String> {
+pub(super) fn emit_join_string_from_locals(
+  ctx: &mut WasmGenCtx,
+  xs_f64: u32,
+  sep_f64: u32,
+  elem_type: Arc<crate::wasm::host::calcit::CalcitTypeAnnotation>,
+) -> Result<(), String> {
+  let expanded_elem = crate::wasm::host::calcit::CalcitTypeAnnotation::expand_schema_alias(&elem_type);
+  if matches!(
+    expanded_elem.as_ref(),
+    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+  ) {
+    return Err("&str:concat does not accept nil; convert Option with `.unwrap-or` or pass an explicit string".into());
+  }
+
   let xs_ptr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(xs_f64));
   ctx.emit(Instruction::I32TruncF64U);
@@ -1523,7 +1630,7 @@ pub(super) fn emit_join_string_from_locals(ctx: &mut WasmGenCtx, xs_f64: u32, se
   ctx.emit(Instruction::LocalSet(result));
   ctx.emit(Instruction::End);
 
-  // elem = xs[i], turn to string
+  // elem = xs[i], turn to string preserving static container element type
   let elem = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(xs_ptr));
   ctx.emit(Instruction::LocalGet(i));
@@ -1535,11 +1642,7 @@ pub(super) fn emit_join_string_from_locals(ctx: &mut WasmGenCtx, xs_f64: u32, se
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(elem));
 
-  // elem_str = turn_string(elem)
-  let elem_arr = [crate::wasm::host::calcit::Calcit::Nil]; // dummy
-  let _ = elem_arr;
-  // Use emit_turn_string_from_f64_local instead (inline the conversion)
-  let elem_str_ptr = emit_turn_string_from_local(ctx, elem);
+  let elem_str_ptr = emit_print_string_from_local_with_type(ctx, elem, elem_type)?;
 
   // result = concat(result, elem_str)
   let result_ptr2 = ctx.alloc_local_typed(ValType::I32);
@@ -1564,13 +1667,20 @@ pub(super) fn emit_join_string_from_locals(ctx: &mut WasmGenCtx, xs_f64: u32, se
 /// `join-string xs sep` — call-site intercept.
 pub(super) fn emit_join_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "join-string")?;
+  let elem_type = match super::infer_wasm_static_type(ctx, &args[0])
+    .map(|ty| crate::wasm::host::calcit::CalcitTypeAnnotation::expand_schema_alias(&ty))
+    .as_deref()
+  {
+    Some(CalcitTypeAnnotation::List(inner)) => inner.clone(),
+    _ => crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+  };
   let xs = ctx.alloc_local();
   emit_expr(ctx, &args[0])?;
   ctx.emit(Instruction::LocalSet(xs));
   let sep = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(sep));
-  emit_join_string_from_locals(ctx, xs, sep)
+  emit_join_string_from_locals(ctx, xs, sep, elem_type)
 }
 
 /// `trim` — strips whitespace (1 arg) or a specific character (2 args) from both ends.

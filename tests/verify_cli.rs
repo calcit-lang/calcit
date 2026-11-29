@@ -211,7 +211,7 @@ fn logging_macro_preserves_profile_and_workflow_report_channels() {
       vec!["analyze", "verify", "--profile", "release", "--format", format],
       vec!["fix", "--workflow", "strict", "--verify", "--format", format],
       vec!["--check-only", "--ns", "verify-fixture.main", "--summary-only", "--format", format],
-      vec!["--strict-types", "--check-only", "--ns", "verify-fixture.main", "--format", format],
+      vec!["--check-only", "--ns", "verify-fixture.main", "--format", format],
     ] {
       let output = run_calcit(&snapshot, &args);
       assert!(

@@ -180,16 +180,6 @@ fn normalize_variadic_as_list(value: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTyp
 // If-branch type merging
 // ---------------------------------------------------------------------------
 
-fn wrap_option_like(template: &CalcitTypeAnnotation, inner: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  match template {
-    CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => {
-      Arc::new(CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred))
-    }
-    CalcitTypeAnnotation::TypeRef(name, _) => Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(vec![inner]))),
-    _ => inner,
-  }
-}
-
 fn same_impl_entry(left: &Arc<CalcitImpl>, right: &Arc<CalcitImpl>) -> bool {
   if let (Some(left_origin), Some(right_origin)) = (left.origin(), right.origin()) {
     return same_static_trait_origin(left_origin, right_origin);
@@ -334,12 +324,30 @@ fn compatible_if_join(
   Some(selected)
 }
 
-/// Payload of a schema-level `Option<T>` (`TypeRef`) only. The internal
-/// nil-join marker used for control-flow joins is not a schema `Option<T>`
-/// and keeps its own path so core bootstrap macros are unaffected.
-fn schema_option_payload(type_value: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
-  match type_value {
-    CalcitTypeAnnotation::TypeRef(_, _) => type_value.option_payload(),
+type NominalParts<D> = (Arc<D>, Arc<Vec<Arc<CalcitTypeAnnotation>>>);
+
+fn nominal_enum_parts(annotation: &CalcitTypeAnnotation) -> Option<NominalParts<CalcitEnumDef>> {
+  match annotation {
+    CalcitTypeAnnotation::Enum(definition, arguments) if definition.generics().len() == arguments.len() => {
+      Some((definition.clone(), arguments.clone()))
+    }
+    CalcitTypeAnnotation::TypeRef(_, arguments) => {
+      let definition = Arc::new(annotation.resolve_to_enum()?);
+      (definition.generics().len() == arguments.len()).then(|| (definition, arguments.clone()))
+    }
+    _ => None,
+  }
+}
+
+fn nominal_struct_parts(annotation: &CalcitTypeAnnotation) -> Option<NominalParts<crate::calcit::CalcitStructDef>> {
+  match annotation {
+    CalcitTypeAnnotation::Struct(definition, arguments) if definition.generics.len() == arguments.len() => {
+      Some((definition.clone(), arguments.clone()))
+    }
+    CalcitTypeAnnotation::TypeRef(_, arguments) => {
+      let definition = Arc::new(annotation.resolve_to_struct()?);
+      (definition.generics.len() == arguments.len()).then(|| (definition, arguments.clone()))
+    }
     _ => None,
   }
 }
@@ -381,6 +389,57 @@ fn merge_if_branch_types(
     }
     _ => {}
   }
+  // Parameterized nominal enums and structs join slot-wise via `merge_if_branch_types`
+  // so unpopulated `Never` slots refine uniformly from sibling branches (#2942).
+  if let (Some((left_def, left_args)), Some((right_def, right_args))) =
+    (nominal_enum_parts(true_type.as_ref()), nominal_enum_parts(false_type.as_ref()))
+    && !left_args.is_empty()
+    && (left_def == right_def || left_def.same_nominal_definition(&right_def))
+  {
+    let joined_args = left_args
+      .iter()
+      .zip(right_args.iter())
+      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
+      .collect::<Option<Vec<_>>>()?;
+    let joined_args = Arc::new(joined_args);
+    return Some(Arc::new(if let Some(reference) = left_def.definition_ref() {
+      CalcitTypeAnnotation::TypeRef(reference.clone(), joined_args)
+    } else {
+      CalcitTypeAnnotation::Enum(left_def, joined_args)
+    }));
+  }
+  if let (Some((left_def, left_args)), Some((right_def, right_args))) =
+    (nominal_struct_parts(true_type.as_ref()), nominal_struct_parts(false_type.as_ref()))
+    && !left_args.is_empty()
+    && (left_def == right_def || left_def.same_nominal_definition(&right_def))
+  {
+    let joined_args = left_args
+      .iter()
+      .zip(right_args.iter())
+      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
+      .collect::<Option<Vec<_>>>()?;
+    let joined_args = Arc::new(joined_args);
+    return Some(Arc::new(if let Some(reference) = left_def.definition_ref.as_ref() {
+      CalcitTypeAnnotation::TypeRef(reference.clone(), joined_args)
+    } else {
+      CalcitTypeAnnotation::Struct(left_def, joined_args)
+    }));
+  }
+  if let (CalcitTypeAnnotation::TypeRef(left_name, left_args), CalcitTypeAnnotation::TypeRef(right_name, right_args)) =
+    (true_type.as_ref(), false_type.as_ref())
+    && !left_args.is_empty()
+    && left_args.len() == right_args.len()
+    && left_name == right_name
+    && true_type.resolve_schema_alias().is_none()
+    && false_type.resolve_schema_alias().is_none()
+  {
+    let joined_args = left_args
+      .iter()
+      .zip(right_args.iter())
+      .map(|(left, right)| merge_if_branch_types(left.clone(), right.clone()))
+      .collect::<Option<Vec<_>>>()?;
+    return Some(Arc::new(CalcitTypeAnnotation::TypeRef(left_name.clone(), Arc::new(joined_args))));
+  }
   if let Some(joined) = compatible_if_join(&true_type, &false_type) {
     return Some(joined);
   }
@@ -395,126 +454,7 @@ fn merge_if_branch_types(
     return Some(Arc::new(CalcitTypeAnnotation::Nullable(true_type, NullableOrigin::Inferred)));
   }
 
-  // The branches share no compatible annotation. When one side is a schema
-  // `Option<T>`, widen the other branch back into the wrapper so the
-  // possibility of absence is not erased; otherwise an unchecked operation
-  // could observe `none` as `NaN`.
-  match (
-    schema_option_payload(true_type.as_ref()),
-    schema_option_payload(false_type.as_ref()),
-  ) {
-    (Some(true_inner), Some(false_inner)) => {
-      let merged = merge_if_branch_types(true_inner, false_inner)?;
-      Some(wrap_option_like(true_type.as_ref(), merged))
-    }
-    (Some(true_inner), None) => {
-      let merged = merge_if_branch_types(true_inner, false_type.clone())?;
-      Some(wrap_option_like(true_type.as_ref(), merged))
-    }
-    (None, Some(false_inner)) => {
-      let merged = merge_if_branch_types(true_type.clone(), false_inner)?;
-      Some(wrap_option_like(false_type.as_ref(), merged))
-    }
-    (None, None) => None,
-  }
-}
-
-/// Whether `expr` is the lowered `Option :none` construction (no payload).
-fn is_core_option_none_construction(items: &CalcitList) -> bool {
-  matches!(
-    (items.len(), items.first(), items.get(1), items.get(2)),
-    (3, Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)), Some(Calcit::Import(import)), Some(Calcit::Tag(variant)))
-      if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "Option" && variant.ref_str() == "none"
-  )
-}
-
-fn nominal_constructor_variant(expr: &Calcit) -> Option<&'static str> {
-  let Calcit::List(items) = expr else { return None };
-  if is_core_option_none_construction(items) {
-    return Some("none");
-  }
-  // The lowered `Result :ok value` / `Result :err error` construction.
-  match (items.len(), items.first(), items.get(1), items.get(2)) {
-    (4, Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)), Some(Calcit::Import(import)), Some(Calcit::Tag(variant)))
-      if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "Result" =>
-    {
-      match variant.ref_str() {
-        "ok" => Some("ok"),
-        "err" => Some("err"),
-        _ => None,
-      }
-    }
-    _ => None,
-  }
-}
-
-// An empty core Option carries no T value. Let a later concrete argument bind T,
-// but never grant this exception to an open Option that could contain a payload.
-fn core_option_none_without_payload(expr: &Calcit, actual_type: &CalcitTypeAnnotation, expected_type: &CalcitTypeAnnotation) -> bool {
-  let Calcit::List(items) = expr else { return false };
-  let is_core_none = is_core_option_none_construction(items);
-  is_core_none
-    && match actual_type {
-      CalcitTypeAnnotation::TypeRef(name, args) => {
-        name.as_ref() == "calcit.core/Option"
-          && matches!(args.as_slice(), [payload] if matches!(payload.as_ref(), CalcitTypeAnnotation::Dynamic))
-      }
-      CalcitTypeAnnotation::Enum(def, args) => {
-        def.definition_ref().is_some_and(|name| name.as_ref() == "calcit.core/Option")
-          && matches!(args.as_slice(), [payload] if matches!(payload.as_ref(), CalcitTypeAnnotation::Dynamic))
-      }
-      _ => false,
-    }
-    && matches!(expected_type, CalcitTypeAnnotation::TypeRef(name, args)
-      if matches!(name.as_ref(), "Option" | "calcit.core/Option") && matches!(args.as_slice(), [payload] if matches!(payload.as_ref(), CalcitTypeAnnotation::TypeVar(_))))
-}
-
-// A known error has no success payload. Bind E from the actual error while
-// leaving T for a later fallback; an open Result is not proof of an error.
-#[cfg(test)]
-fn bind_core_result_err_without_ok_payload(
-  expr: &Calcit,
-  actual_type: &CalcitTypeAnnotation,
-  expected_type: &CalcitTypeAnnotation,
-  bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
-) -> Option<bool> {
-  let (actual_error, expected_error) = core_result_err_payload_types(expr, actual_type, expected_type)?;
-  Some(!actual_error.prove_available_bindings(expected_error, bindings).is_mismatch())
-}
-
-fn core_result_err_payload_types<'a>(
-  expr: &Calcit,
-  actual_type: &'a CalcitTypeAnnotation,
-  expected_type: &'a CalcitTypeAnnotation,
-) -> Option<(&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation)> {
-  let Calcit::List(items) = expr else { return None };
-  let is_core_err = match (items.len(), items.first(), items.get(1), items.get(2)) {
-    (4, Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)), Some(Calcit::Import(import)), Some(Calcit::Tag(variant))) => {
-      import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "Result" && variant.ref_str() == "err"
-    }
-    _ => false,
-  };
-  if !is_core_err {
-    return None;
-  }
-  let actual_args = match actual_type {
-    CalcitTypeAnnotation::TypeRef(name, args) if name.as_ref() == "calcit.core/Result" => args,
-    CalcitTypeAnnotation::Enum(def, args) if def.definition_ref().is_some_and(|name| name.as_ref() == "calcit.core/Result") => args,
-    _ => return None,
-  };
-  let CalcitTypeAnnotation::TypeRef(expected_name, expected_args) = expected_type else {
-    return None;
-  };
-  if !matches!(expected_name.as_ref(), "Result" | "calcit.core/Result") {
-    return None;
-  }
-  let ([actual_ok, actual_error], [expected_ok, expected_error]) = (actual_args.as_slice(), expected_args.as_slice()) else {
-    return None;
-  };
-  if !matches!(actual_ok.as_ref(), CalcitTypeAnnotation::Dynamic) || !matches!(expected_ok.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
-    return None;
-  }
-  Some((actual_error.as_ref(), expected_error.as_ref()))
+  None
 }
 
 /// Check payload evidence without treating unused constructor slots as open values.
@@ -572,65 +512,12 @@ fn enum_constructor_type_participation(expr: &Calcit, definition: &CalcitEnumDef
   (items.len() == variant.arity() + 3).then(|| crate::calcit::type_annotation::free_type_variable_names(variant.payload_types()))
 }
 
-/// Join nominal enum slots from inferred types, independently of source shape.
-/// Never contributes no value; Dynamic remains real open payload evidence.
-fn merge_nominal_enum_branches<'a>(
-  branches: impl IntoIterator<Item = &'a Arc<CalcitTypeAnnotation>>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let mut prototype: Option<Arc<CalcitEnumDef>> = None;
-  let mut slots: Vec<Option<Arc<CalcitTypeAnnotation>>> = Vec::new();
-  let mut missing_evidence = false;
-  for annotation in branches {
-    let (definition, arguments) = match annotation.as_ref() {
-      CalcitTypeAnnotation::Enum(definition, arguments) => (definition.clone(), arguments.clone()),
-      CalcitTypeAnnotation::TypeRef(_, arguments) => (Arc::new(annotation.resolve_to_enum()?), arguments.clone()),
-      _ => return None,
-    };
-    if definition.generics().len() != arguments.len() {
-      return None;
-    }
-    if let Some(previous) = &prototype {
-      if previous != &definition && !previous.same_nominal_definition(&definition) {
-        return None;
-      }
-    } else {
-      prototype = Some(definition);
-      slots.resize(arguments.len(), None);
-    }
-    for (index, argument) in arguments.iter().enumerate() {
-      if matches!(argument.as_ref(), CalcitTypeAnnotation::Never) {
-        missing_evidence = true;
-        continue;
-      }
-      slots[index] = Some(match slots[index].take() {
-        Some(previous) => merge_if_branch_types(previous, argument.clone())?,
-        None => argument.clone(),
-      });
-    }
-  }
-  if !missing_evidence {
-    return None;
-  }
-  let prototype = prototype?;
-  let arguments = Arc::new(
-    slots
-      .into_iter()
-      .map(|slot| slot.unwrap_or_else(|| crate::calcit::type_annotation::NEVER_TYPE.clone()))
-      .collect(),
-  );
-  Some(Arc::new(if let Some(reference) = prototype.definition_ref() {
-    CalcitTypeAnnotation::TypeRef(reference.clone(), arguments)
-  } else {
-    CalcitTypeAnnotation::Enum(prototype, arguments)
-  }))
-}
-
 /// Reuse branch joining where several callbacks share one returned value contract.
 pub(crate) fn join_return_types(
   left: Arc<CalcitTypeAnnotation>,
   right: Arc<CalcitTypeAnnotation>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  merge_nominal_enum_branches([&left, &right]).or_else(|| merge_if_branch_types(left, right))
+  merge_if_branch_types(left, right)
 }
 
 /// Whether immutable members retain absence evidence that inference may refine.
@@ -702,60 +589,6 @@ pub(super) fn lexical_recur_inputs(
   transfers
 }
 
-fn merge_result_constructor_branches(
-  true_expr: &Calcit,
-  true_type: &CalcitTypeAnnotation,
-  false_expr: &Calcit,
-  false_type: &CalcitTypeAnnotation,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let (ok_type, err_type) = match (nominal_constructor_variant(true_expr), nominal_constructor_variant(false_expr)) {
-    (Some("ok"), Some("err")) => (true_type, false_type),
-    (Some("err"), Some("ok")) => (false_type, true_type),
-    _ => return None,
-  };
-  let (CalcitTypeAnnotation::TypeRef(ok_name, ok_args), CalcitTypeAnnotation::TypeRef(err_name, err_args)) = (ok_type, err_type) else {
-    return None;
-  };
-  if ok_name != err_name || !matches!(ok_name.as_ref(), "Result" | "calcit.core/Result") || ok_args.len() != 2 || err_args.len() != 2 {
-    return None;
-  }
-  if !matches!(ok_args[1].as_ref(), CalcitTypeAnnotation::Dynamic) || !matches!(err_args[0].as_ref(), CalcitTypeAnnotation::Dynamic) {
-    return None;
-  }
-  Some(Arc::new(CalcitTypeAnnotation::TypeRef(
-    ok_name.clone(),
-    Arc::new(vec![ok_args[0].clone(), err_args[1].clone()]),
-  )))
-}
-
-fn merge_option_absence_branch(
-  true_expr: &Calcit,
-  true_type: &Arc<CalcitTypeAnnotation>,
-  false_expr: &Calcit,
-  false_type: &Arc<CalcitTypeAnnotation>,
-) -> Option<Arc<CalcitTypeAnnotation>> {
-  let (absent_type, other_type) = if nominal_constructor_variant(true_expr) == Some("none") {
-    (true_type, false_type)
-  } else if nominal_constructor_variant(false_expr) == Some("none") {
-    (false_type, true_type)
-  } else {
-    return None;
-  };
-  let (CalcitTypeAnnotation::TypeRef(absent_name, absent_args), CalcitTypeAnnotation::TypeRef(other_name, other_args)) =
-    (absent_type.as_ref(), other_type.as_ref())
-  else {
-    return None;
-  };
-  // Only a known empty constructor has no payload evidence. An arbitrary
-  // Option<Dynamic> branch must still weaken the join, never narrow it.
-  (absent_name == other_name
-    && matches!(absent_name.as_ref(), "Option" | "calcit.core/Option")
-    && absent_args.len() == 1
-    && other_args.len() == 1
-    && matches!(absent_args[0].as_ref(), CalcitTypeAnnotation::Dynamic))
-  .then(|| other_type.clone())
-}
-
 fn infer_if_branches(xs: &CalcitList, scope_types: &ScopeTypes, track_completeness: bool) -> (Option<Arc<CalcitTypeAnnotation>>, bool) {
   if xs.len() < 3 {
     return (None, false);
@@ -808,17 +641,13 @@ fn infer_if_branches(xs: &CalcitList, scope_types: &ScopeTypes, track_completene
       _ => None,
     };
     let branch_impls_agree = common_branch_impls.as_ref().is_none_or(|(agrees, _)| *agrees);
-    let joined = merge_nominal_enum_branches([&true_type, &false_type])
-      .or_else(|| merge_result_constructor_branches(true_expr, true_type.as_ref(), false_expr, false_type.as_ref()))
-      .or_else(|| merge_option_absence_branch(true_expr, &true_type, false_expr, &false_type))
-      .or_else(|| merge_if_branch_types(true_type, false_type))
-      .map(|resolved| {
-        if let Some((_, Some(common))) = &common_branch_impls {
-          with_replaced_impls(&resolved, common.clone())
-        } else {
-          resolved
-        }
-      });
+    let joined = merge_if_branch_types(true_type, false_type).map(|resolved| {
+      if let Some((_, Some(common))) = &common_branch_impls {
+        with_replaced_impls(&resolved, common.clone())
+      } else {
+        resolved
+      }
+    });
     // A joined `TypeRef` or mismatched branch impl table may omit or overstate
     // runtime impls attached on only one branch.
     let complete = complete_arity
@@ -890,7 +719,7 @@ fn infer_try_return_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Ar
     return Some(caught);
   }
   let normal = resolve_type_value(body, scope_types)?;
-  merge_nominal_enum_branches([&normal, &caught]).or_else(|| merge_if_branch_types(normal, caught))
+  merge_if_branch_types(normal, caught)
 }
 
 /// Infer independent function exits without assigning a value type to tail recur.
@@ -952,11 +781,7 @@ pub(crate) fn infer_function_exit_type(
         };
         match (left_exit, right_exit) {
           (Exit::Transfer, other) | (other, Exit::Transfer) => Some(other),
-          (Exit::Value(left_type), Exit::Value(right_type)) => merge_nominal_enum_branches([&left_type, &right_type])
-            .or_else(|| merge_result_constructor_branches(left, &left_type, right, &right_type))
-            .or_else(|| merge_option_absence_branch(left, &left_type, right, &right_type))
-            .or_else(|| merge_if_branch_types(left_type, right_type))
-            .map(Exit::Value),
+          (Exit::Value(left_type), Exit::Value(right_type)) => merge_if_branch_types(left_type, right_type).map(Exit::Value),
         }
       }
       Calcit::Syntax(CalcitSyntax::Match, _) => {
@@ -972,9 +797,7 @@ pub(crate) fn infer_function_exit_type(
           if let Exit::Value(branch_type) = infer(body, &branch_scope, parameters)? {
             value = Some(match value {
               None => branch_type,
-              Some(current) => {
-                merge_nominal_enum_branches([&current, &branch_type]).or_else(|| merge_if_branch_types(current, branch_type))?
-              }
+              Some(current) => merge_if_branch_types(current, branch_type)?,
             });
           }
         }
@@ -1157,9 +980,6 @@ pub(super) fn match_branch_types(xs: &CalcitList, scope_types: &ScopeTypes) -> V
 /// Merge the body types of a preprocessed `match` expression.
 fn infer_match_return_type(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
   let branches = match_branch_types(xs, scope_types).into_iter().collect::<Option<Vec<_>>>()?;
-  if let Some(joined) = merge_nominal_enum_branches(branches.iter()) {
-    return Some(joined);
-  }
   let mut inferred: Option<Arc<CalcitTypeAnnotation>> = None;
   for branch_type in branches {
     inferred = Some(match inferred {
@@ -1235,13 +1055,9 @@ pub(super) fn prepare_generic_call_inputs<'a>(
   let mut deferred_inputs: Vec<(&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation)> = Vec::new();
 
   for (argument, actual, expected) in arguments {
-    if matches!(expected, CalcitTypeAnnotation::Dynamic)
-      || super::empty_container_has_no_type_evidence(argument, expected)
-      || core_option_none_without_payload(argument, actual, expected)
-    {
+    if matches!(expected, CalcitTypeAnnotation::Dynamic) || super::empty_container_has_no_type_evidence(argument, expected) {
       continue;
     }
-    let (actual, expected) = core_result_err_payload_types(argument, actual, expected).unwrap_or((actual, expected));
     if let Some(masked) = mask_deferred_callback_return(expected, &deferred) {
       primary.push((actual, std::borrow::Cow::Owned(masked)));
       deferred_inputs.push((actual, expected));
@@ -1300,9 +1116,6 @@ fn resolve_generic_return_type_parts<'a>(
       }
       _ => None,
     })?;
-    if core_option_none_without_payload(arg, &actual_type, expected_type) {
-      continue;
-    }
     if super::empty_container_has_no_type_evidence(arg, expected_type) {
       if actual_type.contains_never() {
         deferred_empty_args.push((actual_type, expected_type));
@@ -1320,10 +1133,8 @@ fn resolve_generic_return_type_parts<'a>(
       .iter()
       .map(|(arg, actual, expected)| (*arg, actual.as_ref(), expected.as_ref())),
   );
-  for (arg, actual, expected) in &resolved_args {
-    let (actual, expected) =
-      core_result_err_payload_types(arg, actual.as_ref(), expected.as_ref()).unwrap_or_else(|| (actual.as_ref(), expected.as_ref()));
-    if call_proof.prove(actual, expected).is_mismatch() {
+  for (_arg, actual, expected) in &resolved_args {
+    if call_proof.prove(actual.as_ref(), expected.as_ref()).is_mismatch() {
       return None;
     }
   }
@@ -4007,22 +3818,13 @@ fn infer_typed_method_result<'a>(
     let Some(expected) = signature.arg_types.get(index).or(signature.rest_type.as_ref()) else {
       return calcit::DYNAMIC_TYPE.clone();
     };
-    if core_option_none_without_payload(argument, actual.as_ref(), expected.as_ref()) {
-      continue;
-    }
     if super::empty_container_has_no_type_evidence(argument, expected.as_ref()) {
       if actual.contains_never() {
         deferred_empty_args.push((actual, expected));
       }
       continue;
     }
-    let proven =
-      if let Some((actual_error, expected_error)) = core_result_err_payload_types(argument, actual.as_ref(), expected.as_ref()) {
-        proof.prove(actual_error, expected_error)
-      } else {
-        proof.prove(actual.as_ref(), expected.as_ref())
-      };
-    if !proven.is_proven() {
+    if !proof.prove(actual.as_ref(), expected.as_ref()).is_proven() {
       return calcit::DYNAMIC_TYPE.clone();
     }
   }
@@ -5472,22 +5274,6 @@ mod tests {
     ])
   }
 
-  fn lowered_result_construction(ns: &str, variant: &str, payload: Calcit) -> Calcit {
-    Calcit::from(vec![
-      Calcit::Proc(CalcitProc::NativeNamedEnumNew),
-      Calcit::Import(CalcitImport {
-        ns: Arc::from(ns),
-        def: Arc::from("Result"),
-        info: Arc::new(ImportInfo::Core {
-          at_ns: Arc::from("tests.result"),
-        }),
-        def_id: None,
-      }),
-      Calcit::tag(variant),
-      payload,
-    ])
-  }
-
   fn proc_call(proc: CalcitProc, args: Vec<Calcit>) -> Calcit {
     let mut items = Vec::with_capacity(args.len() + 1);
     items.push(Calcit::Proc(proc));
@@ -5845,129 +5631,68 @@ mod tests {
   }
 
   #[test]
-  fn option_join_only_ignores_a_known_empty_constructor() {
+  fn generalized_nominal_branch_joins_refine_never_and_reject_unsound_option_coercion() {
+    let never = crate::calcit::type_annotation::NEVER_TYPE.clone();
+    let number = Arc::new(CalcitTypeAnnotation::Number);
+    let string = Arc::new(CalcitTypeAnnotation::String);
+    let dynamic = calcit::DYNAMIC_TYPE.clone();
+
     let option = |payload| {
       Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("calcit.core/Option"),
         Arc::new(vec![payload]),
       ))
     };
-    let concrete = option(Arc::new(CalcitTypeAnnotation::Number));
-    let open = option(calcit::DYNAMIC_TYPE.clone());
-    let value = Calcit::Registered(Arc::from("unknown-option"));
-    let none = option_none_construction("calcit.core");
-    assert_eq!(merge_option_absence_branch(&none, &open, &value, &concrete), Some(concrete.clone()));
-    assert_eq!(merge_option_absence_branch(&value, &concrete, &none, &open), Some(concrete.clone()));
-    assert!(merge_option_absence_branch(&value, &concrete, &value, &open).is_none());
-    assert_eq!(merge_if_branch_types(concrete, open.clone()), Some(open));
-  }
+    assert_eq!(
+      merge_if_branch_types(option(never.clone()), option(number.clone())),
+      Some(option(number.clone()))
+    );
+    assert_eq!(
+      merge_if_branch_types(option(number.clone()), option(never.clone())),
+      Some(option(number.clone()))
+    );
+    assert_eq!(
+      merge_if_branch_types(option(number.clone()), option(dynamic.clone())),
+      Some(option(dynamic.clone()))
+    );
+    assert!(merge_if_branch_types(option(number.clone()), option(string.clone())).is_none());
 
-  #[test]
-  fn empty_option_fallback_does_not_narrow_an_open_payload() {
-    let open = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![calcit::DYNAMIC_TYPE.clone()]));
-    let expected = CalcitTypeAnnotation::TypeRef(
-      Arc::from("calcit.core/Option"),
-      Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
-    );
-    let none = option_none_construction("calcit.core");
-    let some = Calcit::from(vec![
-      Calcit::Proc(CalcitProc::NativeNamedEnumNew),
-      option_import("calcit.core"),
-      Calcit::tag("some"),
-      Calcit::Number(1.0),
-    ]);
-    let shadowed = option_none_construction("app");
-    assert!(core_option_none_without_payload(&none, &open, &expected));
-    assert!(!core_option_none_without_payload(&some, &open, &expected));
-    assert!(!core_option_none_without_payload(&shadowed, &open, &expected));
-    assert!(!core_option_none_without_payload(&none, &CalcitTypeAnnotation::Dynamic, &expected));
-  }
-
-  #[test]
-  fn known_result_error_binds_only_error_payload() {
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let actual = CalcitTypeAnnotation::TypeRef(
-      Arc::from("calcit.core/Result"),
-      Arc::new(vec![calcit::DYNAMIC_TYPE.clone(), number.clone()]),
-    );
-    let expected = CalcitTypeAnnotation::TypeRef(
-      Arc::from("calcit.core/Result"),
-      Arc::new(vec![
-        Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
-        Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("E"))),
-      ]),
-    );
-    let err = lowered_result_construction(calcit::CORE_NS, "err", Calcit::Number(3.0));
-    let ok = lowered_result_construction(calcit::CORE_NS, "ok", Calcit::Number(3.0));
-    let shadowed = lowered_result_construction("app", "err", Calcit::Number(3.0));
-    let mut bindings = HashMap::new();
-    assert_eq!(
-      bind_core_result_err_without_ok_payload(&err, &actual, &expected, &mut bindings),
-      Some(true)
-    );
-    assert_eq!(bindings.get("E"), Some(&number));
-    assert!(!bindings.contains_key("T"));
-    assert_eq!(
-      bind_core_result_err_without_ok_payload(&ok, &actual, &expected, &mut HashMap::new()),
-      None
-    );
-    assert_eq!(
-      bind_core_result_err_without_ok_payload(&shadowed, &actual, &expected, &mut HashMap::new()),
-      None
-    );
-    assert_eq!(
-      bind_core_result_err_without_ok_payload(&err, &CalcitTypeAnnotation::Dynamic, &expected, &mut HashMap::new()),
-      None
-    );
-  }
-
-  #[test]
-  fn if_join_widens_payload_branches_back_into_the_option_wrapper() {
-    let option = |payload| {
+    let result = |ok: Arc<CalcitTypeAnnotation>, err: Arc<CalcitTypeAnnotation>| {
       Arc::new(CalcitTypeAnnotation::TypeRef(
-        Arc::from("calcit.core/Option"),
-        Arc::new(vec![payload]),
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![ok, err]),
       ))
     };
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let option_number = option(number.clone());
-
-    // A plain payload branch joined with its Option form keeps the Option so
-    // absence is not erased before arithmetic checks run.
     assert_eq!(
-      merge_if_branch_types(number.clone(), option_number.clone()),
-      Some(option_number.clone())
+      merge_if_branch_types(result(number.clone(), never.clone()), result(never.clone(), string.clone())),
+      Some(result(number.clone(), string.clone()))
     );
-    assert_eq!(merge_if_branch_types(option_number.clone(), number.clone()), Some(option_number));
+    assert!(
+      merge_if_branch_types(
+        result(number.clone(), string.clone()),
+        result(number.clone(), Arc::new(CalcitTypeAnnotation::Tag))
+      )
+      .is_none()
+    );
 
-    // An internal nil-join wrapper is kept by the corrected compatibility
-    // direction instead of being dropped for the plain payload.
+    // Raw payload joined with nominal Option<T> must be rejected (unlike internal Nullable(T, Inferred)).
+    assert!(merge_if_branch_types(number.clone(), option(number.clone())).is_none());
     let optional_number = Arc::new(CalcitTypeAnnotation::Nullable(number.clone(), NullableOrigin::Inferred));
     assert_eq!(
       merge_if_branch_types(number.clone(), optional_number.clone()),
       Some(optional_number)
     );
 
-    // Open payloads stay open instead of narrowing to one concrete branch.
-    let option_dynamic = option(calcit::DYNAMIC_TYPE.clone());
-    assert_eq!(merge_if_branch_types(number.clone(), option_dynamic.clone()), Some(option_dynamic));
-
-    // Unrelated payloads must not fabricate a shared Option.
-    let option_string = option(Arc::new(CalcitTypeAnnotation::String));
-    assert!(merge_if_branch_types(number, option_string).is_none());
-  }
-
-  #[test]
-  fn nominal_branch_participation_preserves_used_dynamic_and_open_values() {
+    // Custom generic enum (including nested List<Never> containers) joins uniformly.
     let t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
     let e = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("E")));
-    let mut schema = CalcitStructDef::from_fields(
+    let mut choice_schema = CalcitStructDef::from_fields(
       EdnTag::from("Choice"),
       vec![EdnTag::from("left"), EdnTag::from("right"), EdnTag::from("empty")],
     );
-    schema.generics = Arc::new(vec![Arc::from("T"), Arc::from("E")]);
-    let definition = CalcitEnumDef::from_struct(CalcitStructValue {
-      struct_ref: Arc::new(schema),
+    choice_schema.generics = Arc::new(vec![Arc::from("T"), Arc::from("E")]);
+    let choice_def = CalcitEnumDef::from_struct(CalcitStructValue {
+      struct_ref: Arc::new(choice_schema),
       values: Arc::from([
         Calcit::from(vec![t.to_calcit()]),
         Calcit::from(vec![e.to_calcit()]),
@@ -5975,55 +5700,40 @@ mod tests {
       ]),
     })
     .unwrap();
-    let number = Arc::new(CalcitTypeAnnotation::Number);
-    let string = Arc::new(CalcitTypeAnnotation::String);
-    let annotation = |left, right| {
+    let choice = |left, right| {
       Arc::new(CalcitTypeAnnotation::Enum(
-        Arc::new(definition.clone()),
+        Arc::new(choice_def.clone()),
         Arc::new(vec![left, right]),
       ))
     };
-    let left_type = annotation(number.clone(), crate::calcit::type_annotation::NEVER_TYPE.clone());
-    let right_type = annotation(crate::calcit::type_annotation::NEVER_TYPE.clone(), string.clone());
-    let empty_type = annotation(
-      crate::calcit::type_annotation::NEVER_TYPE.clone(),
-      crate::calcit::type_annotation::NEVER_TYPE.clone(),
+    let fold_join = join_return_types(
+      choice(never.clone(), never.clone()),
+      join_return_types(choice(number.clone(), never.clone()), choice(never.clone(), string.clone())).unwrap(),
     );
-    let open_type = annotation(calcit::DYNAMIC_TYPE.clone(), calcit::DYNAMIC_TYPE.clone());
+    assert_eq!(fold_join, Some(choice(number.clone(), string.clone())));
     assert_eq!(
-      merge_nominal_enum_branches([&empty_type, &left_type, &right_type]),
-      Some(annotation(number, string.clone()))
+      merge_if_branch_types(choice(dynamic.clone(), never.clone()), choice(never.clone(), string.clone())),
+      Some(choice(dynamic, string.clone()))
     );
-    assert_eq!(merge_nominal_enum_branches([&open_type, &right_type]), Some(open_type));
-    let dynamic_left_type = annotation(calcit::DYNAMIC_TYPE.clone(), crate::calcit::type_annotation::NEVER_TYPE.clone());
+    let list = |item| Arc::new(CalcitTypeAnnotation::List(item));
     assert_eq!(
-      merge_nominal_enum_branches([&dynamic_left_type, &right_type]),
-      Some(annotation(calcit::DYNAMIC_TYPE.clone(), string))
+      merge_if_branch_types(
+        choice(list(never.clone()), string.clone()),
+        choice(list(number.clone()), never.clone())
+      ),
+      Some(choice(list(number.clone()), string))
     );
-  }
 
-  #[test]
-  fn opposite_result_constructors_complete_only_their_missing_generic_slots() {
-    let result = |ok: Arc<CalcitTypeAnnotation>, err: Arc<CalcitTypeAnnotation>| {
-      Arc::new(CalcitTypeAnnotation::TypeRef(
-        Arc::from("calcit.core/Result"),
-        Arc::new(vec![ok, err]),
-      ))
-    };
-    let ok_expr = lowered_result_construction(calcit::CORE_NS, "ok", Calcit::Number(1.0));
-    let err_expr = lowered_result_construction(calcit::CORE_NS, "err", Calcit::Str(Arc::from("failed")));
-    let ok_type = result(Arc::new(CalcitTypeAnnotation::Number), calcit::DYNAMIC_TYPE.clone());
-    let err_type = result(calcit::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::String));
-    let expected = result(Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String));
+    // Generic struct slot joins refine nested Never too.
+    let mut box_schema = CalcitStructDef::from_fields(EdnTag::from("Box"), vec![EdnTag::from("items")]);
+    box_schema.generics = Arc::new(vec![Arc::from("T")]);
+    box_schema.field_types = Arc::new(vec![list(t)]);
+    let box_def = Arc::new(box_schema);
+    let box_of = |slot| Arc::new(CalcitTypeAnnotation::Struct(box_def.clone(), Arc::new(vec![slot])));
     assert_eq!(
-      merge_result_constructor_branches(&ok_expr, ok_type.as_ref(), &err_expr, err_type.as_ref()),
-      Some(expected.clone())
+      merge_if_branch_types(box_of(list(never)), box_of(list(number.clone()))),
+      Some(box_of(list(number)))
     );
-    assert_eq!(
-      merge_result_constructor_branches(&err_expr, err_type.as_ref(), &ok_expr, ok_type.as_ref()),
-      Some(expected)
-    );
-    assert!(merge_result_constructor_branches(&ok_expr, ok_type.as_ref(), &ok_expr, ok_type.as_ref()).is_none());
   }
 
   #[test]
@@ -6304,19 +6014,19 @@ mod tests {
     .expect("empty list ordinary arg should fall back to deferred callback return");
     assert_eq!(fallback, list_number);
 
-    // 4. Payloadless `Option :none` ordinary arg falls back to deferred callback return.
+    // 4. Payloadless `Option :none` (inferred as `Option Never`) falls back to deferred callback return.
     let option_t = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Option"),
       Arc::new(vec![t_var.clone()]),
     ));
-    let option_open = Arc::new(CalcitTypeAnnotation::TypeRef(
+    let option_never = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Option"),
-      Arc::new(vec![calcit::DYNAMIC_TYPE.clone()]),
+      Arc::new(vec![crate::calcit::type_annotation::NEVER_TYPE.clone()]),
     ));
     let good_num_cb_ty = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![], number.clone()));
     let none_expr = option_none_construction("calcit.core");
     let params = [deferred_cb.clone(), option_t.clone()];
-    let mut proof = ScopeTypes::new().call_type_proof(&[Arc::from("T")], &params, &[good_num_cb_ty.clone(), option_open.clone()]);
+    let mut proof = ScopeTypes::new().call_type_proof(&[Arc::from("T")], &params, &[good_num_cb_ty.clone(), option_never.clone()]);
     prepare_generic_call_inputs(
       &mut proof,
       &[Arc::from("T")],
@@ -6324,7 +6034,7 @@ mod tests {
       None,
       [
         (&build, good_num_cb_ty.as_ref(), deferred_cb.as_ref()),
-        (&none_expr, option_open.as_ref(), option_t.as_ref()),
+        (&none_expr, option_never.as_ref(), option_t.as_ref()),
       ],
     );
     assert_eq!(proof.result(&t_var), Some(number));

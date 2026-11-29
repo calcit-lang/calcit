@@ -117,12 +117,7 @@ fn check_definition(
   }
 }
 
-pub fn run(
-  options: &CheckPublicCommand,
-  snapshot: &snapshot::Snapshot,
-  project_namespaces: &HashSet<String>,
-  strict_preflight: Option<&dyn Fn() -> Result<(), String>>,
-) -> Result<(), String> {
+pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_namespaces: &HashSet<String>) -> Result<(), String> {
   if !matches!(options.format.as_str(), "human" | "text" | "edn" | "json") {
     return Err(format!(
       "Unknown public check output format `{}`. Expected `human`, `edn`, or `json`.",
@@ -269,19 +264,7 @@ pub fn run(
   // Validate the complete selected scope before any selected definition is
   // preprocessed. A partial run could otherwise make a target-invalid report
   // look as though some of its public surface had been checked successfully.
-  let mut preflight_ready = selection_complete && active_target.is_some() && prepared.iter().all(|row| !row.rejected);
-  if preflight_ready
-    && let Some(preflight) = strict_preflight
-    && let Err(message) = preflight()
-  {
-    diagnostics.push(json!({
-      "code": "E_PUBLIC_CHECK_STRICT_PREFLIGHT",
-      "phase": "preflight",
-      "severity": "error",
-      "message": message,
-    }));
-    preflight_ready = false;
-  }
+  let preflight_ready = selection_complete && active_target.is_some() && prepared.iter().all(|row| !row.rejected);
 
   for row in prepared {
     if preflight_ready {

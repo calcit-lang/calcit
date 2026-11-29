@@ -52,7 +52,7 @@
           :doc "|Named members fit and the result keeps the concrete type."
           :code $ quote $ defn accept-members ()
             needs-color $ same-enum $ Color :red
-            needs-point $ same-struct $ %{} Point (:x 1) (:y 2)
+            needs-point $ same-struct $ Point :x 1 :y 2
             count-both (Color :red) (Color :green)
             forward $ Color :green
             , &unit
@@ -102,7 +102,7 @@
           :schema $ quote $ Fn (-> Unit)
         'reject-struct-for-enum $ %{} 'CodeEntry (:doc "|A struct does not fit an enum family bound.")
           :code $ quote $ defn reject-struct-for-enum ()
-            same-enum $ %{} Point (:x 1) (:y 2)
+            same-enum $ Point :x 1 :y 2
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)

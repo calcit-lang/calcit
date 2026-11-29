@@ -280,11 +280,11 @@ macro expands to, such as the `option:fold` of `if-let`, are not reported.
 proven Option.
 
 `%{} Point (:x 1) (:y 2)` in project source, where `Point` names a top-level
-`defstruct`, gives a non-blocking `W_PERCENT_STRUCT_LITERAL` note (0.41.0,
-#2654): use the direct constructor `Point :x 1 :y 2`, which also fills defaults
-and `Option :none`, and keep `%{}` for dynamic prototypes. Local prototypes,
-`%{} _` and definitions wrapped by `impl-traits` are not noted.
-`calcit fix --rule named-struct-constructor-v1` rewrites the noted calls when
+`defstruct`, is rejected as `E_LEGACY_DYNAMIC_STYLE` (promoted from
+`W_PERCENT_STRUCT_LITERAL` in 0.52.0): use the direct constructor
+`Point :x 1 :y 2`, which also fills defaults and `Option :none`, and keep
+`%{}` for dynamic prototypes. Local prototypes and `%{} _` remain accepted.
+`calcit fix --rule named-struct-constructor-v1` rewrites the rejected calls when
 the Struct is defined in the project.
 
 An Option turned back into nil is an `E_OPTION_ERASED_TO_NIL` error (blocking
@@ -417,7 +417,7 @@ For namespace-level definitions, `:schema` is stored on the definition entry and
 
 The preprocessor propagates a named function's schema into its parameter bindings. This means field access, method dispatch, generic return inference, and return checks inside the body use the declared types instead of falling back to `:dynamic`. A `:rest` schema is preserved as a variadic element type both for calls and when the function is passed as a higher-order callback; every concrete rest argument is checked against that element type. Known collection receivers can also recover contracts hidden by a polymorphic compatibility facade: `filter`, `any?`, and `every?` require `T -> Bool` for List and Set, while `each` constrains the callback input to `T` and allows any return type. `map` requires `T -> U` for List and Set, and a Set receiver specializes to `&set:map`. A homogeneous tuple such as `Tuple Number Number Number` (or a named alias like `Vec3`) keeps its length through `map`, `.map` and `map-indexed`: the result is a tuple of the same size whose slots are the callback's `U`, so `map v $ fn (x) (&* x k)` returns `Tuple Number Number Number` rather than `List Number`. `zip-with xs ys f` requires `A, B -> U`; two homogeneous tuples of the same length give a tuple of that length (vector addition is `zip-with a b &+`), and any other pair of inputs gives `List U`. Length-changing operations (`filter`, `concat`, …) and heterogeneous tuples still return a List. `foldl` and `reduce` recover accumulator `U` from the initial value and require `U, T -> U`; a native `foldl` result preserves that initial accumulator type only when the reducer has a concrete compatible `Fn` signature, while `DynFn` leaves the result `Dynamic`. `apply` similarly recovers a concrete or generic callable return only when a non-Dynamic homogeneous `List<T>` member satisfies every fixed/rest callable input and the spread cardinality proves the callable arity; heterogeneous-position callables, unknown-length fixed calls, unknown functions, and trait-bounded generics deliberately keep the compatibility result `Dynamic`. Two-argument `sort` and `&list:sort` preserve `List<T>` and require a `T, T -> Number` comparator. The function form of `&list:sort-by` requires a `T -> K` selector, while its Tag field-selector compatibility path remains open. `interleave` requires both inputs and its result to share one `List<T>` member type; callers must normalize heterogeneous inputs or opt into `List<Dynamic>` explicitly at a reviewed boundary. One-argument natural sorting is unchanged. For Map, `map` and `filter` callbacks receive each entry as `Tuple K V`; a Map mapper returns a `Tuple K2 V2` (a two-element `[]` literal is enough evidence) and the result is `Map K2 V2` when both slot types are known, otherwise `Map Dynamic Dynamic` (#2561). Syntax-typed macro collections remain on their phase-aware open contracts, including sort specialization. Native proc typed-rest validation follows the runtime contract: `&map:dissoc` validates every key against the receiver's `K`, while `&list:concat` and `&merge` require every remaining collection to preserve the first collection's member types. By contrast, `[]` and `#{}` use `Variadic<T>` only as common-member inference evidence and intentionally fall back to `Dynamic` for heterogeneous literals.
 
-`if` 两个分支合流时会保留“可能缺失”的信息：当一个分支是具体类型、另一个是同一 payload 的 `Option<T>` 时，合流结果是 `Option<T>`，而不是退化为 `Dynamic` 或直接取具体分支。因此把 `(if c 0 (min xs))` 的结果直接用于算术会报告 `E_FN_ARG_TYPE_MISMATCH`，并提示先用 `.unwrap-or` 或 `match` 处理缺失分支；只有两侧本来就可互用时才沿用较宽的 Dynamic 形状，以免误报。
+`if` 分支合流不会把具体值 `T` 隐式提升为名义 `Option<T>`：当一侧分支返回具体值、另一侧返回 `Option<T>` 时，合流无共同类型并触发 `E_BRANCH_TYPE_MISMATCH`，须显式将具体分支写为 `Option :some value` 或统一返回同一 `Option<T>`。而无 `else` 或返回 `nil` 的分支推断为内部 `T?`（`Nil` 合流），用于算术、调用或返回时会报告 `E_IMPLICIT_NIL_BRANCH`；自定义泛型 `defenum` / `defstruct` 的不同变体分支（含未填槽位 `Never`）则会按槽位统一归并，无需对 `Option`/`Result` 特判。
 
 ### 展开参数的集合边界
 
@@ -603,7 +603,7 @@ let
 
 ### Dynamic 用量审计
 
-普通执行与编译只运行默认严格预处理，以确定的 warning/error 判断类型关系，不扫描、统计或打印 Dynamic 用量。`--strict-types` 只显式确认严格策略并预检查入口，不运行质量预算。只有迁移存量代码需要定位时，才显式运行：
+普通执行与编译只运行默认严格预处理，以确定的 warning/error 判断类型关系，不扫描、统计或打印 Dynamic 用量（旧 `--strict-types` 开关已在 0.52.0 删除，预检入口使用 `--check-only`）。只有迁移存量代码需要定位时，才显式运行：
 
 ```bash
 calcit analyze weak-types --only schema-dynamic,unresolved-type-slot,code-dynamic --intent unresolved --format edn

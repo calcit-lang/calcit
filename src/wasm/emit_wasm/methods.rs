@@ -370,7 +370,7 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       ctx.emit(Instruction::F64ConvertI32U);
       Ok(())
     }
-    _ => Err(format!("unsupported invoke method in WASM: .{name}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported invoke method in WASM: .{name}")),
   }
 }
 

@@ -2664,10 +2664,9 @@ fn option_niche_branch_keeps_defref_reset_state_branch_local() {
           :code $ quote $ defn main! ()
             let
                 flag false
-                h $ %{} OptHolder
-                  :slot $ if flag
-                    let ((_ (reset! *cb inc1))) (Some inc1)
-                    Some @*cb
+                h $ OptHolder :slot $ if flag
+                  let ((_ (reset! *cb inc1))) (Some inc1)
+                  Some @*cb
               , 0
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
@@ -2727,10 +2726,9 @@ fn option_niche_branch_keeps_defref_reset_state_branch_local() {
         'run! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export run! (flag)
             let
-                _h $ %{} OptHolder
-                  :slot $ if flag
-                    let ((_ (reset! *cb inc1))) (Some inc1)
-                    let ((_ (reset! *cb inc1))) None
+                _h $ OptHolder :slot $ if flag
+                  let ((_ (reset! *cb inc1))) (Some inc1)
+                  let ((_ (reset! *cb inc1))) None
                 f @*cb
               f 5
           :examples $ []

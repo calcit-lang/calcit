@@ -1808,15 +1808,23 @@ fn default_check_only_remains_fail_fast_and_format_requires_keep_going() {
     String::from_utf8_lossy(&invalid.stderr)
   );
 
-  let explicit_strict = run_calcit(&snapshot, &["--check-only", "--keep-going", "--strict-types", "--format", "json"]);
+  let removed_strict = run_calcit(&snapshot, &["--check-only", "--keep-going", "--strict-types", "--format", "json"]);
+  assert!(!removed_strict.status.success(), "--strict-types must fail once removed in 0.52.0");
+  let removed_stderr = String::from_utf8_lossy(&removed_strict.stderr);
   assert!(
-    !explicit_strict.status.success(),
-    "type errors must still fail explicit strict checking"
+    removed_stderr.contains("was removed in 0.52.0") && removed_stderr.contains("--check-only"),
+    "stderr:\n{removed_stderr}"
   );
-  let report: serde_json::Value = serde_json::from_slice(&explicit_strict.stdout).expect("strict check should emit one JSON envelope");
+
+  let default_strict = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
+  assert!(
+    !default_strict.status.success(),
+    "type errors must still fail strict checking by default"
+  );
+  let report: serde_json::Value = serde_json::from_slice(&default_strict.stdout).expect("strict check should emit one JSON envelope");
   assert_eq!(report["data"]["summary"]["failed"], 3);
   assert!(
-    !String::from_utf8_lossy(&explicit_strict.stderr).contains("quality gate"),
+    !String::from_utf8_lossy(&default_strict.stderr).contains("quality gate"),
     "strict preprocessing must not run a statistical quality gate"
   );
 }
@@ -2270,7 +2278,7 @@ fn each_method_keeps_the_element_callback_relation() {
           ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
           ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
         ),
-      "E_CALL_ARGUMENT_UNPROVEN",
+      "E_ERASED_GENERIC_RELATION",
     ),
   ] {
     assert_ne!(source, fixture, "{label}: fixture edit should apply");

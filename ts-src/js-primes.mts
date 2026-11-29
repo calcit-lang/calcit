@@ -139,6 +139,27 @@ let compareSequences = (xs: CalcitValue[], ys: CalcitValue[]): number => {
 
 let listToArray = (x: CalcitList | CalcitSliceList): CalcitValue[] => Array.from(x.items());
 
+/** lexicographic order matching Rust `enum Cirru { Leaf(..), List(..) }` */
+const compareCirruNodes = (a: unknown, b: unknown): number => {
+  const aIsLeaf = typeof a === "string";
+  const bIsLeaf = typeof b === "string";
+  if (aIsLeaf && bIsLeaf) {
+    return compareUnicodeStrings(a, b);
+  }
+  if (aIsLeaf !== bIsLeaf) {
+    return aIsLeaf ? -1 : 1;
+  }
+  if (!Array.isArray(a) || !Array.isArray(b)) {
+    throw new Error("CalcitCirruQuote contains invalid Cirru node");
+  }
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const order = compareCirruNodes(a[i], b[i]);
+    if (order !== 0) return order;
+  }
+  return rawCompare(a.length, b.length);
+};
+
 // Plain functions compare by identity. IDs are process-local, never serialized,
 // and kept weakly so ordering does not retain closures or mutate frozen hosts.
 const functionOrderIds = new WeakMap<CalcitFn, number>();
@@ -241,7 +262,9 @@ export let _$n_compare = (a: CalcitValue, b: CalcitValue): number => {
         return rawCompare(left.values.length, right.values.length);
       }
       case PseudoTypeIndex.cirru_quote:
-        return rawCompare(a, b); // TODO not stable
+        return compareCirruNodes((a as CalcitCirruQuote).value, (b as CalcitCirruQuote).value);
+      case PseudoTypeIndex.recur:
+        return compareSequences((a as CalcitRecur).args, (b as CalcitRecur).args);
       case PseudoTypeIndex.any_box: {
         const left = a as CalcitAnyBox;
         const right = b as CalcitAnyBox;
@@ -326,14 +349,7 @@ export let _$n_compare = (a: CalcitValue, b: CalcitValue): number => {
         return 0;
       }
       default:
-        // TODO, need more accurate solution
-        if (a < b) {
-          return -1;
-        } else if (a > b) {
-          return 1;
-        } else {
-          return 0;
-        }
+        throw new Error(`unsupported comparison for type index ${ta}`);
     }
   } else {
     return rawCompare(ta, tb);

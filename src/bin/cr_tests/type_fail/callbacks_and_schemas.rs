@@ -1323,21 +1323,16 @@ fn strict_mode_keeps_source_optional_parameter_validation_under_macro_ancestry()
 }
 
 #[test]
-fn if_join_preserves_option_payload_for_arithmetic_checks() {
+fn if_join_rejects_mismatched_number_and_option_branches() {
   run_with_large_stack(|| {
     let entries =
       load_snippet_entries("defn bad () :number\n  let\n      x $ if (> 1 2) 0 (min ([] 1 2))\n    * 10 x\n\ndefn main! ()\n  bad\n");
 
-    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad", &warnings, &CallStackList::default())
-      .expect("the Option-tainted arithmetic body should preprocess without a hard failure");
+    let _strict = StrictTypesReset::enabled();
+    let err = run_check_only(&entries).expect_err("T and Option<T> branches must not silently coerce");
     assert!(
-      warnings
-        .borrow()
-        .iter()
-        .any(|warning| warning.code() == Some("E_FN_ARG_TYPE_MISMATCH") && warning.message().contains("Option")),
-      "expected an Option payload mismatch diagnostic: {:?}",
-      warnings.borrow()
+      err.contains("E_BRANCH_TYPE_MISMATCH") || err.contains("E_CALL_ARGUMENT_UNPROVEN"),
+      "unexpected strict error for mismatched Number vs Option<Number> branch: {err}"
     );
   });
 }
@@ -1479,7 +1474,6 @@ fn public_check_reaches_unused_definitions_without_changing_entry_check_semantic
       },
       &snapshot,
       &project_namespaces,
-      None,
     )
     .expect_err("public check must preprocess an unused invalid definition");
     assert!(error.contains("2 passed"), "unexpected public-check outcome: {error}");
@@ -1547,7 +1541,6 @@ fn public_check_runs_default_proof_audit_after_ordinary_check() {
       },
       &snapshot,
       &project_namespaces,
-      None,
     )
     .expect_err("public check must run the default proof audit");
     assert!(error.contains("2 passed"), "unexpected public-check outcome: {error}");

@@ -1061,26 +1061,25 @@ const scenarios = [
     },
   },
   {
-    name: "strict public check failure stays structured",
-    strictTypes: true,
+    name: "public check preflight failure stays structured",
     args: [
       "calcit/type-fail/js-nullish-dereference-strict.cirru",
       "--check-only",
       "--ns",
-      "type-fail-js-nullish-dereference-strict.main",
+      "missing.ns",
       "--format",
       "json",
     ],
     expectedStatus: 1,
     check(result) {
       if (result.schema_version !== 1 || result.command !== "analyze.check-public") {
-        throw new Error("strict check-public lost its structured envelope");
+        throw new Error("preflight check-public lost its structured envelope");
       }
       if (result.data.summary.complete !== false || result.data.summary.definitions_checked !== 0) {
-        throw new Error("strict preflight failure reported partial public coverage");
+        throw new Error("preflight failure reported partial public coverage");
       }
-      if (result.diagnostics[0]?.code !== "E_PUBLIC_CHECK_STRICT_PREFLIGHT") {
-        throw new Error("strict preflight failure lost its structured diagnostic");
+      if (result.diagnostics[0]?.code !== "E_PUBLIC_CHECK_NAMESPACE_NOT_FOUND") {
+        throw new Error("preflight failure lost its structured diagnostic");
       }
     },
   },
@@ -1164,11 +1163,7 @@ for (const [definition, method, legacy] of [
 const rows = [];
 for (const scenario of scenarios) {
   const started = process.hrtime.bigint();
-  const fixtureArgs = scenario.defaultStrict
-    ? scenario.args
-    : scenario.strictTypes
-      ? [scenario.args[0], "--strict-types", ...scenario.args.slice(1)]
-      : scenario.args;
+  const fixtureArgs = scenario.args;
   const child = spawnSync(binary, fixtureArgs, {
     cwd: process.cwd(),
     encoding: "utf8",

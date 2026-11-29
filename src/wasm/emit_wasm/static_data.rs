@@ -952,8 +952,11 @@ pub(super) fn build_string_pool_with_extras(
   if options.needs_value_formatting || needs_edn_format || needs_edn_parse || needs_json_format {
     strings.push("true".into());
     strings.push("false".into());
+    strings.push("&unit".into());
     strings.push("(&any-box)".into());
     strings.push("(&fn)".into());
+    strings.push("(&buf-list count=".into());
+    strings.push(")".into());
     strings.extend(tag_index.keys().cloned());
   }
   if options.needs_value_formatting || needs_edn_format || needs_edn_parse {
@@ -1665,7 +1668,7 @@ fn expr_uses_value_formatting(expr: &Calcit) -> bool {
       ns.as_ref() == crate::wasm::host::calcit::CORE_NS && CORE_FMT_NAMES.contains(&def.as_ref())
     }
     Calcit::Symbol { sym, .. } => CORE_FMT_NAMES.contains(&sym.as_ref()),
-    Calcit::Method(name, _) => matches!(name.as_ref(), "to-string" | "join-string" | "mappend"),
+    Calcit::Method(name, _) => matches!(name.as_ref(), "to-string" | "join-string" | "mappend" | "debug"),
     Calcit::List(xs) => xs.iter().any(expr_uses_value_formatting),
     Calcit::Fn { info, .. } => {
       if let Some(def_ref) = &info.def_ref

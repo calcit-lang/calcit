@@ -546,7 +546,7 @@ pub(super) fn emit_core_print(ctx: &mut WasmGenCtx, name: &str, args: &[Calcit])
     .collect::<Vec<_>>();
   let values = emit_print_arguments(ctx, args)?;
   let visible_values = values.into_iter().zip(type_infos).collect::<Vec<_>>();
-  let line = emit_str_spaced_locals(ctx, &visible_values);
+  let line = emit_str_spaced_locals(ctx, &visible_values)?;
   ctx.emit(f64_const(if name == "eprintln" { 2.0 } else { 1.0 }));
   ctx.emit(Instruction::LocalGet(line));
   ctx.emit(Instruction::F64ConvertI32U);
@@ -567,7 +567,7 @@ pub(super) fn emit_wasi_print(ctx: &mut WasmGenCtx, name: &str, args: &[Calcit])
     if index > 0 {
       emit_wasi_write_literal(ctx, fd, " ")?;
     }
-    let ptr = emit_print_string_from_local_with_type(ctx, value, type_info);
+    let ptr = emit_print_string_from_local_with_type(ctx, value, type_info)?;
     emit_wasi_write_string(ctx, fd, ptr);
   }
   emit_wasi_write_literal(ctx, fd, "\n")?;
@@ -586,7 +586,7 @@ pub(super) fn emit_wasi_component_print(ctx: &mut WasmGenCtx, name: &str, args: 
     if index > 0 {
       emit_wasi_component_write_literal(ctx, interface, " ")?;
     }
-    let ptr = emit_print_string_from_local_with_type(ctx, value, type_info);
+    let ptr = emit_print_string_from_local_with_type(ctx, value, type_info)?;
     emit_wasi_component_write_string(ctx, interface, ptr)?;
   }
   emit_wasi_component_write_literal(ctx, interface, "\n")?;

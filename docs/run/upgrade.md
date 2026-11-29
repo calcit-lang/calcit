@@ -24,11 +24,33 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.52.0 删除旧 fix 规则的退役提示
+## 0.52.0 跨后端严格对齐、移除旧型桥接规则与 `--strict-types` 退役
 
-`calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。规则本身早已不在当前 CLI 中，项目源码与编译行为不变。
+### 本版本的用户可见变化
 
-仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）仍保留专门提示。
+- **跨后端字符串与比较语义严格对齐**：
+  - WASM/WASI：`&compare` 对容器、Record、`Ref`、`DynTrait`、`Fn` 与 `CirruQuote` 在编译期报 `E_WASM_COMPARE_UNSUPPORTED`，动态分支遇到非字符串堆对象时在运行期 trap，不再静默按线性内存地址比较；`&turn-string` / `str` / `&str:concat` / `join-string` 在局部与函数调用上统一传播错误，未编号的 WASM 不支持错误统一补齐 `E_WASM_UNSUPPORTED` 前缀（已登记于 [WASM 支持矩阵](../installation/wasm-support.md)）；补齐 `BufList` `.debug`、`internal/&core-debug-value` 特化及闭合 `defunion` 的 trait/method 分发（标量冲突并集仍报 `E_WASM_TRAIT_TYPE_EVIDENCE`）。
+  - JS 后端：`_$n_compare` 对齐 Rust `Cirru` 全序（`Leaf < List`、Unicode 序、长度规则）与 `Recur` tag 比较，并移除不安全的 `default` `<`/`>` 回退。
+- **泛型分支归并与回调推导泛化、移除裸 `T + Option<T>` 隐式分支提升**：
+  - `merge_if_branch_types` 统一支持任意参数化名义 `defenum` / `defstruct` 与同型 `TypeRef` 的槽位递归归并（含未填充的 `Never` 槽位），并在调用点左到右传播已绑定泛型给后续匿名回调；移除编译器内针对 `calcit.core/Option` 与 `Result` 的特判补丁及多余核心函数特化规则，`.each` 方法与直接 `(each ...)` 调用在开放接收者下统一通过 `:cases` 报告 `E_ERASED_GENERIC_RELATION`。
+  - **破坏性收紧**：不再把 `(if cond value (Option :some x))` 中的裸值 `T` 隐式提升为 `Option<T>`，改为在分支合流阶段直接报 `E_BRANCH_TYPE_MISMATCH`。请显式用 `Option :some value` 包装具体分支，或先解包/转换再合流；`&list:apply` 错误消息中的参数变量也从内部占位 `'ListApplyOutput` 收敛为签名原本的 `'U`。
+- **已知顶层 `defstruct` 上的 `%{} Struct` 升格为阻断错误 `E_LEGACY_DYNAMIC_STYLE`**：
+  - 原非阻断提示 `W_PERCENT_STRUCT_LITERAL` 移除，直接阻断检查；`%{}` 保留给动态 prototype（如局部 `let` 绑定的 prototype 或 `%{} _`）。迁移命令：`calcit <snapshot> fix --rule named-struct-constructor-v1 --apply`。
+- **解码与强转目标的旧 `::`/tag 写法升格为阻断错误 `E_LEGACY_TYPE_SYNTAX`**：
+  - `decode-map-as`、`encode-map-as`、`try-decode-map-as`、`parse-cirru-edn-as`、`try-parse-cirru-edn-as` 与 `js-cast` 第二个参数中使用 `::`/`tag` 旧写法的调用，检查时从原非阻断 `W_LEGACY_TYPE_SYNTAX` 升格为 `E_LEGACY_TYPE_SYNTAX` 阻断；`edit schema` CLI 输入仍兼容接受并输出 `W_LEGACY_TYPE_SYNTAX` 提示、同时以精简写法写回。迁移命令：`calcit <snapshot> edit format`。
+- **删除已弃用的 `--strict-types` CLI 参数**：
+  - 传入 `--strict-types` 将在参数解析前明确报错并退出（严格诊断早已默认开启，需要预检入口请改用 `--check-only`）。
+- **删除旧 fix 规则的退役提示**：
+  - `calcit fix --rule` 不再为 0.29.0、0.31.0 已退役的迁移规则（如 `core-list-fold-v1`、`core-non-nil-predicate-v1`、`case-default-to-match-v1`、`core-ref-constructor-v1`）和 0.14.x 桥接规则 `tag-match-to-match-v1`、`required-struct-field-v1` 单独给出提示，统一报 `Unknown fix rule`，报错末尾指向本手册与[历史迁移记录](upgrade-history.md)。仍需运行这些规则的项目，按原章节固定使用最后提供它的 CLI（0.14.15、0.28.x 或 0.30.x）迁移后再升级。`optional-parameters-v1`（0.48.0 退役）仍保留专门提示。
+
+### 迁移与验证命令
+
+```bash
+calcit <entry.cirru> edit format
+calcit <entry.cirru> fix --rule named-struct-constructor-v1
+calcit <entry.cirru> fix --rule named-struct-constructor-v1 --apply
+calcit <entry.cirru> --check-only --all-defs
+```
 
 ## 0.51.0 核心零未解决弱类型基线与 WASM/WASI 早期目标校验（#3016, #3017, #3018）
 

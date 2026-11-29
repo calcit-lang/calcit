@@ -1545,6 +1545,7 @@ defn main! ()
   });
 }
 
+#[cfg(feature = "wasm")]
 #[test]
 fn str_concat_and_multi_arg_str_reject_nil_in_wasm() {
   run_with_large_stack(|| {
@@ -1592,6 +1593,117 @@ defn main! ()
         "unexpected error for {call_expr}: {err}"
       );
     }
+  });
+}
+
+#[cfg(feature = "wasm")]
+#[test]
+fn closed_defunion_trait_dispatch_on_wasm_handles_structs_and_rejects_colliding_scalars() {
+  run_with_large_stack(|| {
+    injection::inject_platform_apis();
+    let _strict = StrictTypesReset::enabled();
+    let _no_audit = ProofAuditReset::disabled();
+
+    let load_entries = |snippet: &str| {
+      builtins::effects::init_effects_states();
+      let mut snapshot = snapshot::Snapshot::default();
+      let mut file = snapshot::create_file_from_snippet(snippet).expect("test snippet should parse");
+      annotate_snippet_macros(&mut file);
+      file.defs.get_mut("main!").expect("main! entry").schema = Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![],
+        Arc::new(CalcitTypeAnnotation::Unit),
+      ));
+      snapshot.files.insert("app.main".to_owned(), file);
+      prepare_snapshot_entries(snapshot)
+    };
+
+    let code = r#"
+defstruct Circle (:r Number)
+defstruct Rect (:w Number) (:h Number)
+
+defunion Shape Circle Rect String
+
+defn pick-shape (k)
+  hint-fn $ Fn Number (-> Shape)
+  if (&= k 0)
+    Circle :r 3
+    if (&= k 1) (Rect :w 4 :h 5) |hello
+
+defn hash-any (x)
+  hint-fn $ Fn T (-> Number) (:generics T) (:where (T Hash))
+  .hash x
+
+defwasm-export check-closed-union-dispatch ()
+  hint-fn $ Fn (-> Number)
+  let
+      s0 $ pick-shape 0
+      s1 $ pick-shape 1
+      s2 $ pick-shape 2
+      h0-ok $ &= (hash-any s0) (hash (Circle :r 3))
+      h1-raw $ assert-type (&trait-call Hash :hash s1) Number
+      h1-ok $ &= h1-raw (hash (Rect :w 4 :h 5))
+      h2-ok $ &= (hash-any s2) (hash |hello)
+    if (and h0-ok h1-ok h2-ok) 1 0
+
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  let ((_ok (check-closed-union-dispatch))) , &unit
+"#;
+    let entries = load_entries(code);
+    run_check_only(&entries).expect("closed union dispatch snippet should preprocess");
+
+    let out_dir = tempfile::tempdir().expect("temp dir");
+    let emit_str = out_dir.path().to_str().expect("utf8 path");
+    calcit::wasm::emit_wasm::emit_wasm_with_world(
+      &entries.init_ns,
+      &entries.init_def,
+      emit_str,
+      calcit::wasm::emit_wasm::WasmTarget::Core,
+      calcit::wasm::emit_wasm::WasmBoundary::Native,
+      calcit::wasm::emit_wasm::WasiWorld::Command,
+    )
+    .expect("Core WASM emit for closed defunion trait/method dispatch must succeed");
+
+    let wasm_bytes = fs::read(out_dir.path().join("program.wasm")).expect("program.wasm");
+    assert_eq!(call_core_wasm_f64(&wasm_bytes, "check-closed-union-dispatch"), 1.0);
+
+    let colliding_code = r#"
+defunion ScalarMix Bool Number
+
+defn pick-mix (flag)
+  hint-fn $ Fn Bool (-> ScalarMix)
+  if flag true 42
+
+defn hash-any (x)
+  hint-fn $ Fn T (-> Number) (:generics T) (:where (T Hash))
+  .hash x
+
+defwasm-export check-colliding-scalars ()
+  hint-fn $ Fn (-> Number)
+  hash-any (pick-mix true)
+
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  let ((_ok (check-colliding-scalars))) , &unit
+"#;
+    let colliding_entries = load_entries(colliding_code);
+    run_check_only(&colliding_entries).expect("colliding scalar union snippet should preprocess");
+
+    let colliding_out_dir = tempfile::tempdir().expect("temp dir");
+    let colliding_emit_str = colliding_out_dir.path().to_str().expect("utf8 path");
+    let err = calcit::wasm::emit_wasm::emit_wasm_with_world(
+      &colliding_entries.init_ns,
+      &colliding_entries.init_def,
+      colliding_emit_str,
+      calcit::wasm::emit_wasm::WasmTarget::Core,
+      calcit::wasm::emit_wasm::WasmBoundary::Native,
+      calcit::wasm::emit_wasm::WasiWorld::Command,
+    )
+    .expect_err("WASM codegen must reject closed union with colliding scalar representations");
+    assert!(
+      err.contains("E_WASM_TRAIT_TYPE_EVIDENCE"),
+      "unexpected error for colliding scalar union dispatch: {err}"
+    );
   });
 }
 
