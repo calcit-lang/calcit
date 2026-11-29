@@ -1697,20 +1697,30 @@ pub(super) fn expected_method_argument_types(
   scope_types: &ScopeTypes,
 ) -> Option<MethodArgumentContext> {
   let mut specialized_types = None;
+  let mut method_def_ns: Option<Arc<str>> = None;
   let signature = if let Some(traits) = trait_list_for_receiver(type_value, scope_types) {
     selected_trait_method(&traits, method_name).map(|candidate| candidate.method_type)?
   } else {
     let impl_values = get_impls_from_type(type_value)?;
     let method_entry = find_method_entry_for_type(type_value, &impl_values, method_name)?;
     let method_value = match method_entry {
-      Calcit::Import(import) => resolve_program_value_for_preprocess(&import.ns, &import.def, import.def_id),
+      Calcit::Import(import) => {
+        method_def_ns = Some(import.ns.clone());
+        resolve_program_value_for_preprocess(&import.ns, &import.def, import.def_id)
+      }
       value => Some(value.clone()),
     };
     match method_value {
       Some(Calcit::Fn { info, .. }) => {
+        if method_def_ns.is_none() {
+          method_def_ns = Some(info.def_ns.clone());
+        }
         specialized_types = type_checking::specialize_core_callback_expected_types(&info, args, scope_types, &info.arg_types);
       }
       Some(Calcit::Proc(proc)) => {
+        if method_def_ns.is_none() {
+          method_def_ns = Some(Arc::from(proc.get_ns_def().0));
+        }
         if let Some(signature) = proc.get_type_signature() {
           specialized_types = type_checking::specialize_proc_callback_expected_types(proc, args, scope_types, &signature.arg_types);
         }
@@ -1749,6 +1759,16 @@ pub(super) fn expected_method_argument_types(
     }
   };
   let fn_annotation = signature.as_function()?;
+  let mut selected_case: Option<Arc<calcit::CalcitFnTypeAnnotation>> = None;
+  if specialized_types.is_none()
+    && !fn_annotation.cases.is_empty()
+    && let Some(def_ns) = method_def_ns.as_deref()
+    && let Some(case) = super::checked_call_contract::select_fn_case(fn_annotation, def_ns, args, scope_types)
+    && let Some(instantiated) = super::checked_call_contract::instantiate_fn_case_expected_types(&case, def_ns, args, scope_types)
+  {
+    specialized_types = Some(type_checking::carry_callback_slot_features(&fn_annotation.arg_types, instantiated));
+    selected_case = Some(case);
+  }
   let bindings = method_receiver_bindings(type_value, fn_annotation, Some(scope_types))?;
   if specialized_types.is_none() {
     // A receiver starts the invocation; later input evidence can still keep
@@ -1802,11 +1822,14 @@ pub(super) fn expected_method_argument_types(
         .collect(),
     });
   }
+  let generics_source = selected_case.as_deref().map_or(&fn_annotation.generics, |case| &case.generics);
+  let return_template = selected_case
+    .as_deref()
+    .map_or(&fn_annotation.return_type, |case| &case.return_type);
   Some(MethodArgumentContext {
-    return_type: fn_annotation.return_type.substitute_type_vars(&bindings),
+    return_type: return_template.substitute_type_vars(&bindings),
     receiver_specialized: specialized_types.is_some(),
-    callee_owned_generics: fn_annotation
-      .generics
+    callee_owned_generics: generics_source
       .iter()
       .filter(|name| !bindings.contains_key(*name))
       .cloned()

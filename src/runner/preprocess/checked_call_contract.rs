@@ -400,15 +400,23 @@ pub(crate) fn instantiate_fn_case_expected_types(
     _ => expanded_receiver,
   };
   let expected_receiver = super::resolve_namespace_type_refs_for_body(case.arg_types.first()?.clone(), fn_ns);
-  let mut bindings = std::collections::HashMap::new();
-  if !effective_receiver
-    .as_ref()
-    .prove_with_bindings(expected_receiver.as_ref(), &mut bindings)
-    .is_proven()
-  {
+  let mut proof = scope_types.call_type_proof(
+    &case.generics,
+    std::slice::from_ref(&expected_receiver),
+    std::slice::from_ref(&effective_receiver),
+  );
+  if !proof.prove(effective_receiver.as_ref(), expected_receiver.as_ref()).is_proven() {
     return None;
   }
-  bindings.retain(|name, _| case.generics.contains(name));
+  let bindings = case
+    .generics
+    .iter()
+    .filter_map(|name| {
+      proof
+        .result(&CalcitTypeAnnotation::TypeVar(name.clone()))
+        .map(|bound| (name.clone(), bound))
+    })
+    .collect::<std::collections::HashMap<_, _>>();
   Some(
     case
       .arg_types

@@ -2270,7 +2270,7 @@ fn each_method_keeps_the_element_callback_relation() {
           ":schema $ quote $ Fn (List app.main/Res) (List app.main/Res) (-> Unit)",
           ":schema $ quote $ Fn (List Dynamic) (List Dynamic) (-> Unit)",
         ),
-      "E_CALL_ARGUMENT_UNPROVEN",
+      "E_ERASED_GENERIC_RELATION",
     ),
   ] {
     assert_ne!(source, fixture, "{label}: fixture edit should apply");

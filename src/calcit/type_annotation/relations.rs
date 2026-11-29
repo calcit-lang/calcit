@@ -421,7 +421,12 @@ impl CallTypeProof {
     }
     let mut constraints = self.collect_prepared_constraints(inputs);
     constraints.retain(|name, _| {
-      !self.prepared_input_names.contains(name) && !self.bindings.contains_key(name) && !self.unresolved_inputs.contains(name)
+      let only_never = self
+        .bindings
+        .get(name)
+        .is_some_and(|bound| matches!(bound.as_ref(), CalcitTypeAnnotation::Never));
+      ((!self.prepared_input_names.contains(name) && !self.bindings.contains_key(name)) || only_never)
+        && !self.unresolved_inputs.contains(name)
     });
     self.reconcile_prepared_constraints(constraints);
   }
