@@ -57,6 +57,37 @@ struct CheckData {
   advisories: Vec<CheckDiagnostic>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct CompactCheckDiagnostic {
+  severity: &'static str,
+  code: Option<String>,
+  /// Present only when the offending expression belongs to another definition (or an advisory).
+  #[serde(skip_serializing_if = "Option::is_none")]
+  definition: Option<String>,
+  path: Vec<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct CompactDefinitionResult {
+  definition: String,
+  status: &'static str,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  blocked_by: Vec<String>,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  diagnostics: Vec<CompactCheckDiagnostic>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CompactCheckData {
+  status: &'static str,
+  scope: &'static str,
+  summary_only: bool,
+  entries: Vec<String>,
+  summary: CheckSummary,
+  definitions: Vec<CompactDefinitionResult>,
+  advisories: Vec<CompactCheckDiagnostic>,
+}
+
 fn collect_graph(node: &CallTreeNode, graph: &mut DefinitionGraph) {
   let dependencies = graph.entry(node.fqn.clone()).or_default();
   for child in &node.calls {
@@ -759,6 +790,121 @@ fn print_human(data: &CheckData) {
   }
 }
 
+fn compact_check_data(data: &CheckData) -> CompactCheckData {
+  let definitions = data
+    .definitions
+    .iter()
+    .filter(|result| result.status != "passed")
+    .map(|result| CompactDefinitionResult {
+      definition: result.definition.clone(),
+      status: result.status,
+      blocked_by: result.blocked_by.clone(),
+      diagnostics: result
+        .diagnostics
+        .iter()
+        .map(|diag| CompactCheckDiagnostic {
+          severity: diag.severity,
+          code: diag.code.clone(),
+          definition: (diag.definition != result.definition).then(|| diag.definition.clone()),
+          path: diag.path.clone(),
+        })
+        .collect(),
+    })
+    .collect();
+
+  let advisories = data
+    .advisories
+    .iter()
+    .map(|advisory| CompactCheckDiagnostic {
+      severity: advisory.severity,
+      code: advisory.code.clone(),
+      definition: Some(advisory.definition.clone()),
+      path: advisory.path.clone(),
+    })
+    .collect();
+
+  CompactCheckData {
+    status: data.status,
+    scope: data.scope,
+    summary_only: true,
+    entries: data.entries.clone(),
+    summary: data.summary.clone(),
+    definitions,
+    advisories,
+  }
+}
+
+fn format_path(path: &[u16]) -> String {
+  path.iter().map(u16::to_string).collect::<Vec<_>>().join(".")
+}
+
+fn format_compact_diagnostic(diag: &CompactCheckDiagnostic) -> String {
+  let code = diag.code.as_deref().unwrap_or("unclassified");
+  let owner = diag.definition.as_ref().map(|name| format!(" in `{name}`")).unwrap_or_default();
+  let coord = if diag.path.is_empty() {
+    String::new()
+  } else {
+    format!(" @{}", format_path(&diag.path))
+  };
+  format!("{} `{code}`{owner}{coord}", diag.severity)
+}
+
+fn print_human_compact(data: &CompactCheckData) {
+  println!("# Strict check\n");
+  println!("- status: **{}**", data.status.to_uppercase());
+  println!("- scope: {}", data.scope);
+  println!("- summary-only: true");
+  println!(
+    "- entries: {}",
+    data.entries.iter().map(|entry| format!("`{entry}`")).collect::<Vec<_>>().join(", ")
+  );
+  println!("- definitions: {}", data.summary.total);
+  println!("- passed: {}", data.summary.passed);
+  println!("- failed: {}", data.summary.failed);
+  println!("- blocked: {}", data.summary.blocked);
+  println!("- cascaded: {}", data.summary.cascaded);
+
+  let failing: Vec<_> = data
+    .definitions
+    .iter()
+    .filter(|result| result.status == "failed" || result.status == "cascaded")
+    .collect();
+  if !failing.is_empty() {
+    println!("\n## Failed\n");
+    for result in failing {
+      if result.diagnostics.is_empty() {
+        println!("- `{}` (**{}**)", result.definition, result.status.to_uppercase());
+      } else {
+        let details = result
+          .diagnostics
+          .iter()
+          .map(format_compact_diagnostic)
+          .collect::<Vec<_>>()
+          .join("; ");
+        println!("- `{}` (**{}**): {details}", result.definition, result.status.to_uppercase());
+      }
+    }
+  }
+
+  let blocked: Vec<_> = data.definitions.iter().filter(|result| result.status == "blocked").collect();
+  if !blocked.is_empty() {
+    println!("\n## Blocked\n");
+    for result in blocked {
+      let blockers = result
+        .blocked_by
+        .iter()
+        .map(|item| format!("`{item}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+      println!("- `{}` — blocked by {blockers}", result.definition);
+    }
+  }
+
+  if !data.definitions.is_empty() {
+    println!("\n- next: rerun without `--summary-only` (or run `--check-only --ns <ns>`) for full diagnostic messages.");
+  }
+}
+
 fn apply_broad_type_errors(
   graph: &DefinitionGraph,
   definitions: &[Vec<String>],
@@ -1041,7 +1187,7 @@ fn run_multi_entry_all_defs(scope: &AllDefsScope) -> Result<MultiEntryCheckOutco
   })
 }
 
-pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefsScope>) -> Result<(), String> {
+pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefsScope>, summary_only: bool) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);
   let (checked_entries, results, advisories) = match all_defs {
@@ -1077,23 +1223,46 @@ pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefs
     advisories: advisories.iter().map(advisory_diagnostic).collect(),
   };
 
-  let envelope = serde_json::json!({
-    "schema_version": 1,
-    "command": "check-only",
-    "data": data,
-    "diagnostics": [],
-  });
-  match format {
-    StructuredOutputFormat::Human => {
-      print_human(&data);
-      // Advisories never fail the check; stderr matches the plain check-only Notes.
-      if !advisories.is_empty() {
-        eprintln!("\nNotes: ({} notes, the check still passes)", advisories.len());
-        LocatedWarning::print_list(&advisories);
+  if summary_only {
+    let compact = compact_check_data(&data);
+    let envelope = serde_json::json!({
+      "schema_version": 1,
+      "command": "check-only",
+      "data": compact,
+      "diagnostics": [],
+    });
+    match format {
+      StructuredOutputFormat::Human => {
+        print_human_compact(&compact);
+        if !advisories.is_empty() {
+          eprintln!(
+            "\nNotes: ({} notes, the check still passes; rerun without --summary-only for details)",
+            advisories.len()
+          );
+        }
       }
+      StructuredOutputFormat::Edn => println!("{}", format_json_value_as_edn(&envelope)?),
+      StructuredOutputFormat::Json => println!("{envelope}"),
     }
-    StructuredOutputFormat::Edn => println!("{}", format_json_value_as_edn(&envelope)?),
-    StructuredOutputFormat::Json => println!("{envelope}"),
+  } else {
+    let envelope = serde_json::json!({
+      "schema_version": 1,
+      "command": "check-only",
+      "data": data,
+      "diagnostics": [],
+    });
+    match format {
+      StructuredOutputFormat::Human => {
+        print_human(&data);
+        // Advisories never fail the check; stderr matches the plain check-only Notes.
+        if !advisories.is_empty() {
+          eprintln!("\nNotes: ({} notes, the check still passes)", advisories.len());
+          LocatedWarning::print_list(&advisories);
+        }
+      }
+      StructuredOutputFormat::Edn => println!("{}", format_json_value_as_edn(&envelope)?),
+      StructuredOutputFormat::Json => println!("{envelope}"),
+    }
   }
 
   if passed {
@@ -1108,7 +1277,9 @@ pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefs
 
 #[cfg(test)]
 mod tests {
-  use super::{CheckDiagnostic, DefinitionResult, merge_definition_result, take_definition_outcome};
+  use super::{
+    CheckData, CheckDiagnostic, CheckSummary, DefinitionResult, compact_check_data, merge_definition_result, take_definition_outcome,
+  };
   use std::collections::BTreeMap;
 
   fn diagnostic(message: &str, definition: &str) -> CheckDiagnostic {
@@ -1173,5 +1344,72 @@ mod tests {
     assert_eq!(shared.status, "failed");
     assert!(shared.blocked_by.is_empty());
     assert_eq!(shared.diagnostics.len(), 1);
+  }
+
+  #[test]
+  fn compact_check_data_omits_passed_and_keeps_failure_paths_and_blockers() {
+    let mut own_diag = diagnostic("type mismatch details", "app.main/failing");
+    own_diag.code = Some("E_TYPE_MISMATCH".to_owned());
+    own_diag.path = vec![1, 2];
+    let mut foreign_diag = diagnostic("dependency mismatch", "app.main/dependency");
+    foreign_diag.code = Some("E_FN_RETURN_UNPROVEN".to_owned());
+    foreign_diag.path = vec![0];
+    let mut advisory = diagnostic("open family note", "app.main/ok");
+    advisory.severity = "note";
+    advisory.code = Some("W_OPEN_FAMILY".to_owned());
+    advisory.path = vec![3];
+
+    let data = CheckData {
+      status: "failed",
+      scope: "all-defs",
+      entries: vec!["app.main/main!".to_owned()],
+      summary: CheckSummary {
+        total: 3,
+        passed: 1,
+        failed: 1,
+        blocked: 1,
+        cascaded: 0,
+      },
+      definitions: vec![
+        DefinitionResult {
+          definition: "app.main/ok".to_owned(),
+          status: "passed",
+          blocked_by: vec![],
+          diagnostics: vec![],
+        },
+        DefinitionResult {
+          definition: "app.main/failing".to_owned(),
+          status: "failed",
+          blocked_by: vec![],
+          diagnostics: vec![own_diag, foreign_diag],
+        },
+        DefinitionResult {
+          definition: "app.main/caller".to_owned(),
+          status: "blocked",
+          blocked_by: vec!["app.main/failing".to_owned()],
+          diagnostics: vec![],
+        },
+      ],
+      advisories: vec![advisory],
+    };
+
+    let compact = compact_check_data(&data);
+    assert!(compact.summary_only);
+    assert_eq!(compact.summary.total, 3);
+    assert_eq!(compact.summary.passed, 1);
+    assert_eq!(compact.definitions.len(), 2);
+    assert_eq!(compact.definitions[0].definition, "app.main/failing");
+    assert_eq!(compact.definitions[0].diagnostics.len(), 2);
+    assert_eq!(compact.definitions[0].diagnostics[0].code.as_deref(), Some("E_TYPE_MISMATCH"));
+    assert_eq!(compact.definitions[0].diagnostics[0].definition, None);
+    assert_eq!(compact.definitions[0].diagnostics[0].path, vec![1, 2]);
+    assert_eq!(
+      compact.definitions[0].diagnostics[1].definition.as_deref(),
+      Some("app.main/dependency")
+    );
+    assert_eq!(compact.definitions[1].definition, "app.main/caller");
+    assert_eq!(compact.definitions[1].blocked_by, vec!["app.main/failing".to_owned()]);
+    assert_eq!(compact.advisories.len(), 1);
+    assert_eq!(compact.advisories[0].definition.as_deref(), Some("app.main/ok"));
   }
 }

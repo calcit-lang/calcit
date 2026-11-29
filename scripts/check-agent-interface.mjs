@@ -1108,6 +1108,38 @@ const scenarios = [
       }
     },
   },
+  {
+    name: "summary-only keep-going strict check keeps failure codes and omits passed rows",
+    defaultStrict: true,
+    args: [
+      "calcit/type-fail/js-nullish-dereference-strict.cirru",
+      "--check-only",
+      "--keep-going",
+      "--summary-only",
+      "--format",
+      "json",
+    ],
+    expectedStatus: 1,
+    check(result) {
+      if (result.schema_version !== 1 || result.command !== "check-only") {
+        throw new Error("summary-only keep-going check lost its structured envelope");
+      }
+      if (result.data.summary_only !== true || result.data.summary.failed !== 1 || result.data.status !== "failed") {
+        throw new Error("summary-only keep-going check lost summary counts or flag");
+      }
+      if (result.data.definitions.some((definition) => definition.status === "passed")) {
+        throw new Error("summary-only keep-going check still emitted passed definition rows");
+      }
+      const failed = result.data.definitions.find((definition) => definition.status === "failed");
+      if (
+        failed?.diagnostics[0]?.code !== "E_JS_FFI_NULLABLE_DEREF" ||
+        !Array.isArray(failed.diagnostics[0].path) ||
+        failed.diagnostics[0].message !== undefined
+      ) {
+        throw new Error("summary-only keep-going check lost compact diagnostic shape");
+      }
+    },
+  },
 ];
 
 for (const [definition, method, legacy] of [

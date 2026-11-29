@@ -3932,3 +3932,176 @@ fn deny_migration_warnings_promotes_runtime_type_predicates_and_invalidates_incr
   let keep_going_stdout = String::from_utf8_lossy(&denied_env.stdout);
   assert!(keep_going_stdout.contains("W_RUNTIME_TYPE_PREDICATE"), "{keep_going_stdout}");
 }
+
+#[test]
+fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |clean-helper $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn clean-helper (x)
+              + x 1
+        |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
+          :code $ quote
+            defn main! ()
+              let ((_ (clean-helper 1)))
+                , &unit
+"#,
+  )
+  .expect("write clean snapshot");
+
+  // 1. Passing project with --all-defs --summary-only across human, edn, and json.
+  let full_clean_json = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert_success(&full_clean_json, "clean all-defs json should pass");
+  let summary_clean_json = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "json"]);
+  assert_success(&summary_clean_json, "clean all-defs summary-only json should pass");
+  assert!(
+    summary_clean_json.stdout.len() < full_clean_json.stdout.len(),
+    "compact passing JSON ({} bytes) must be smaller than full JSON ({} bytes)",
+    summary_clean_json.stdout.len(),
+    full_clean_json.stdout.len()
+  );
+  let clean_report: serde_json::Value = serde_json::from_slice(&summary_clean_json.stdout).expect("compact clean JSON should parse");
+  assert_eq!(clean_report["data"]["summary_only"], true);
+  assert_eq!(clean_report["data"]["scope"], "all-defs");
+  assert_eq!(clean_report["data"]["summary"]["total"], clean_report["data"]["summary"]["passed"]);
+  assert_eq!(clean_report["data"]["definitions"], serde_json::json!([]));
+
+  let summary_clean_edn = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "edn"]);
+  assert_success(&summary_clean_edn, "clean all-defs summary-only edn should pass");
+  let edn_text = String::from_utf8_lossy(&summary_clean_edn.stdout);
+  let parsed_edn = cirru_edn::parse(&edn_text).expect("compact EDN output should parse");
+  let cirru_edn::Edn::Map(root_edn) = parsed_edn else {
+    panic!("expected map EDN envelope: {edn_text}");
+  };
+  let Some(cirru_edn::Edn::Map(data_edn)) = root_edn.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("expected :data map in EDN envelope: {edn_text}");
+  };
+  assert_eq!(
+    data_edn.get(&cirru_edn::Edn::tag("summary-only")),
+    Some(&cirru_edn::Edn::Bool(true))
+  );
+
+  let full_clean_human = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  let summary_clean_human = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only"]);
+  assert_success(&summary_clean_human, "clean all-defs summary-only human should pass");
+  let clean_human_stdout = String::from_utf8_lossy(&summary_clean_human.stdout);
+  assert!(clean_human_stdout.contains("- summary-only: true"), "{clean_human_stdout}");
+  assert!(!clean_human_stdout.contains("clean-helper"), "{clean_human_stdout}");
+  assert!(
+    summary_clean_human.stdout.len() < full_clean_human.stdout.len(),
+    "compact passing human report must be smaller than full human report"
+  );
+
+  // 2. Failing + blocked project under --all-defs --summary-only and --keep-going --summary-only.
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :browser) (:modules $ []) (:type-slots $ {})
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |clean-helper $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn clean-helper (x)
+              + x 1
+        |broken-dep $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn broken-dep (x)
+              + x |oops
+        |blocked-caller $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn Number (-> Number)))
+          :code $ quote
+            defn blocked-caller (x)
+              broken-dep x
+        |main! $ %{} :CodeEntry (:doc |) (:schema $ quote (Fn (-> Unit)))
+          :code $ quote
+            defn main! ()
+              let ((_ (clean-helper 1)) (_2 (blocked-caller 2)))
+                , &unit
+"#,
+  )
+  .expect("write failing+blocked snapshot");
+
+  for extra in ["--all-defs", "--keep-going"] {
+    let full_fail_json = run_calcit(&snapshot, &["--check-only", extra, "--format", "json"]);
+    assert!(!full_fail_json.status.success(), "full {extra} with broken-dep must fail");
+    let full_fail_report: serde_json::Value = serde_json::from_slice(&full_fail_json.stdout).expect("full failing JSON");
+
+    let compact_fail_json = run_calcit(&snapshot, &["--check-only", extra, "--summary-only", "--format", "json"]);
+    assert!(
+      !compact_fail_json.status.success(),
+      "{extra} --summary-only must preserve non-zero exit"
+    );
+    assert!(
+      compact_fail_json.stdout.len() < full_fail_json.stdout.len(),
+      "{extra} compact JSON ({} bytes) must be smaller than full JSON ({} bytes)",
+      compact_fail_json.stdout.len(),
+      full_fail_json.stdout.len()
+    );
+    let compact_report: serde_json::Value = serde_json::from_slice(&compact_fail_json.stdout).expect("compact failing JSON");
+    assert_eq!(compact_report["data"]["summary_only"], true);
+    assert_eq!(compact_report["data"]["summary"], full_fail_report["data"]["summary"]);
+
+    let rows = compact_report["data"]["definitions"].as_array().expect("definitions array");
+    assert!(
+      rows.iter().all(|row| row["status"] != "passed"),
+      "passed definitions must be omitted: {rows:?}"
+    );
+    let failed_row = rows
+      .iter()
+      .find(|row| row["definition"] == "demo.main/broken-dep")
+      .expect("broken-dep row preserved");
+    assert_eq!(failed_row["status"], "failed");
+    assert!(failed_row["diagnostics"][0]["code"].is_string(), "{failed_row:?}");
+    assert!(failed_row["diagnostics"][0]["path"].is_array(), "{failed_row:?}");
+    assert!(failed_row["diagnostics"][0].get("message").is_none(), "{failed_row:?}");
+
+    let blocked_row = rows
+      .iter()
+      .find(|row| row["definition"] == "demo.main/blocked-caller")
+      .expect("blocked-caller row preserved");
+    assert_eq!(blocked_row["status"], "blocked");
+    assert_eq!(blocked_row["blocked_by"], serde_json::json!(["demo.main/broken-dep"]));
+  }
+
+  let full_fail_human = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  let compact_fail_human = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only"]);
+  assert!(!compact_fail_human.status.success(), "compact failing human must fail");
+  let fail_human_stdout = String::from_utf8_lossy(&compact_fail_human.stdout);
+  assert!(fail_human_stdout.contains("## Failed"), "{fail_human_stdout}");
+  assert!(fail_human_stdout.contains("`demo.main/broken-dep`"), "{fail_human_stdout}");
+  assert!(fail_human_stdout.contains("## Blocked"), "{fail_human_stdout}");
+  assert!(fail_human_stdout.contains("`demo.main/blocked-caller`"), "{fail_human_stdout}");
+  assert!(fail_human_stdout.contains("rerun without `--summary-only`"), "{fail_human_stdout}");
+  assert!(!fail_human_stdout.contains("clean-helper"), "{fail_human_stdout}");
+  assert!(
+    compact_fail_human.stdout.len() < full_fail_human.stdout.len(),
+    "compact failing human ({} bytes) must be smaller than full ({} bytes)",
+    compact_fail_human.stdout.len(),
+    full_fail_human.stdout.len()
+  );
+
+  // 3. Invalid --summary-only flag combinations keep clear error messages.
+  for bad_args in [vec!["--check-only", "--summary-only"], vec!["--summary-only"]] {
+    let rejected = run_calcit(&snapshot, &bad_args);
+    assert!(!rejected.status.success(), "{bad_args:?} must be rejected");
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+      stderr.contains("--summary-only") && stderr.contains("--all-defs") && stderr.contains("--keep-going"),
+      "{bad_args:?}: {stderr}"
+    );
+  }
+}
