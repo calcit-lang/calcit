@@ -319,7 +319,16 @@ fn canonical_type_key_inner(
           .definition_ref()
           .map(|r| r.trim_start_matches('\'').to_owned())
           .unwrap_or_else(|| union_def.name.ref_str().to_owned());
-        return Ok(format!("union:{name}"));
+        let visit_key = format!("union:{name}");
+        if visiting.insert(visit_key.clone()) {
+          let members = union_def.checked_members().map_err(CanonicalTypeIdError::open_type)?;
+          let check = members.iter().try_for_each(|member| {
+            canonical_type_key_inner(member.annotation.as_ref(), visiting, visited_aliases, depth + 1).map(|_| ())
+          });
+          visiting.remove(&visit_key);
+          check?;
+        }
+        return Ok(visit_key);
       }
       if let Some((_trait_def, (ns, def))) = ty.resolve_to_external_object_trait_with_ref() {
         return Ok(format!("external:{ns}/{def}"));
@@ -718,5 +727,54 @@ mod tests {
       let err = canonical_type_key(&unresolved_dyn, None).expect_err("unresolved Dyn trait must reject with E_ANY_OPEN_TYPE");
       assert_eq!(err.code, "E_ANY_OPEN_TYPE", "{missing}: {err}");
     }
+  }
+
+  #[test]
+  fn canonical_type_key_rejects_union_with_ffi_resource() {
+    use crate::calcit::{CalcitSymbolInfo, CalcitUnionDef};
+    use crate::program;
+    use std::collections::{HashMap, HashSet};
+
+    let _guard = program::lock_program_test_state();
+    let info = Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.type_id_union"),
+      at_def: Arc::from("PatternHandle"),
+    });
+    let sym = |name: &str| Calcit::Symbol {
+      sym: Arc::from(name),
+      info: info.clone(),
+      location: None,
+    };
+    let union_def = CalcitUnionDef::new(EdnTag::new("PatternHandle"), vec![sym("String"), sym("FfiResource")])
+      .with_definition_ref("tests.type_id_union", "PatternHandle");
+    program::PROGRAM_CODE_DATA.write().expect("write program").insert(
+      Arc::from("tests.type_id_union"),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::from([(
+          Arc::from("PatternHandle"),
+          program::ProgramDefEntry {
+            tags: HashSet::new(),
+            code: Calcit::UnionDef(Arc::new(union_def)),
+            schema: crate::calcit::DYNAMIC_TYPE.clone(),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        )]),
+      },
+    );
+
+    let union_ty = CalcitTypeAnnotation::TypeRef(Arc::from("tests.type_id_union/PatternHandle"), Arc::new(vec![]));
+    let err = canonical_type_key(&union_ty, None).expect_err("union with FfiResource must not box into portable Any");
+    assert!(
+      err.to_string().contains("cannot be boxed into portable `Any`"),
+      "unexpected error: {err}"
+    );
+
+    program::PROGRAM_CODE_DATA
+      .write()
+      .expect("cleanup program")
+      .remove("tests.type_id_union");
   }
 }

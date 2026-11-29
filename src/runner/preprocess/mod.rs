@@ -254,6 +254,35 @@ fn preprocess_argument_with_context(
   )
 }
 
+fn finish_contextual_literal(
+  processed: Vec<Calcit>,
+  expr: &Calcit,
+  constructor: CalcitProc,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+  call_stack: &CallStackList,
+) -> Result<Calcit, CalcitErr> {
+  let arg_list = CalcitList::from(&processed[1..]);
+  reject_pending_async_arguments(&processed[0], &arg_list, scope_types, call_stack)?;
+  let proc_call_location = preferred_source_call_location(expr.get_location(), call_stack);
+  let proc_call_def = proc_call_location
+    .as_ref()
+    .map(|loc| loc.def.clone())
+    .or_else(|| call_stack.0.first().map(|f| f.def.clone()))
+    .unwrap_or_else(|| Arc::from("??"));
+  check_proc_arg_types(
+    &constructor,
+    &arg_list,
+    scope_types,
+    file_ns,
+    &proc_call_def,
+    proc_call_location,
+    check_warnings,
+  );
+  Ok(Calcit::from(processed))
+}
+
 /// `preprocess_argument_with_context` for a callback argument whose result
 /// the caller's expected type already names (see `offered_return`).
 #[allow(clippy::too_many_arguments)]
@@ -290,8 +319,15 @@ fn preprocess_argument_with_offered_return(
           call_stack,
         )?);
       }
-      reject_pending_async_arguments(&processed[0], &CalcitList::from(&processed[1..]), scope_types, call_stack)?;
-      return Ok(Calcit::from(processed));
+      return finish_contextual_literal(
+        processed,
+        expr,
+        CalcitProc::NativeMap,
+        scope_types,
+        file_ns,
+        check_warnings,
+        call_stack,
+      );
     }
   }
   // A `[]` literal with one item per slot takes each Tuple slot type by position.
@@ -313,8 +349,7 @@ fn preprocess_argument_with_offered_return(
           call_stack,
         )?);
       }
-      reject_pending_async_arguments(&processed[0], &CalcitList::from(&processed[1..]), scope_types, call_stack)?;
-      return Ok(Calcit::from(processed));
+      return finish_contextual_literal(processed, expr, CalcitProc::List, scope_types, file_ns, check_warnings, call_stack);
     }
   }
   let member = match literal_type.as_deref() {
@@ -340,8 +375,7 @@ fn preprocess_argument_with_offered_return(
           call_stack,
         )?);
       }
-      reject_pending_async_arguments(&processed[0], &CalcitList::from(&processed[1..]), scope_types, call_stack)?;
-      return Ok(Calcit::from(processed));
+      return finish_contextual_literal(processed, expr, constructor, scope_types, file_ns, check_warnings, call_stack);
     }
   }
   if let Calcit::Symbol { sym, .. } = expr

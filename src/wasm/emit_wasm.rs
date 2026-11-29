@@ -2208,6 +2208,11 @@ fn annotation_contains_ffi_resource(annotation: &CalcitTypeAnnotation, visited: 
         });
       }
       if let Some(union_def) = annotation.resolve_to_union() {
+        if let Ok(members) = union_def.checked_members() {
+          return members
+            .iter()
+            .any(|member| annotation_contains_ffi_resource(&member.annotation, visited));
+        }
         return union_def
           .members()
           .iter()
@@ -2488,6 +2493,11 @@ fn def_uses_ffi_resource(compiled: &program::CompiledDef) -> bool {
         });
       }
       Calcit::UnionDef(union_def) => {
+        if let Ok(members) = union_def.checked_members() {
+          return members
+            .iter()
+            .any(|member| annotation_contains_ffi_resource(&member.annotation, &mut visited));
+        }
         return union_def
           .members()
           .iter()

@@ -422,3 +422,241 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
     "expected static type mismatch for Regex :handle, got:\n{bad_ctor_stderr}"
   );
 }
+
+#[test]
+fn ffi_resource_union_unblocks_regex_pattern_handle_across_backends() {
+  let snapshot_text = r#"
+{} (:about "|#2938 PatternHandle String | FfiResource union fixture") (:package |regex_union_probe)
+  :entries $ {}
+    :default $ {} (:init-fn 'regex.core/main!) (:reload-fn 'regex.core/main!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    'regex.core $ %{} 'FileEntry
+      :defs $ {}
+        'Regex $ %{} 'CodeEntry (:doc "|Compiled regex holding an opaque native resource handle") (:schema $ quote StructDef)
+          :code $ quote
+            defstruct Regex
+              :source String
+              :handle FfiResource
+          :examples $ []
+          :tests $ []
+        'Pattern $ %{} 'CodeEntry (:doc "|String or compiled Regex") (:schema $ quote UnionDef)
+          :code $ quote
+            defunion Pattern String Regex
+          :examples $ []
+          :tests $ []
+        'PatternHandle $ %{} 'CodeEntry (:doc "|String or managed FfiResource transport union") (:schema $ quote UnionDef)
+          :code $ quote
+            defunion PatternHandle String FfiResource
+          :examples $ []
+          :tests $ []
+        'pattern-handle $ %{} 'CodeEntry (:doc "|Project Pattern to String | FfiResource without unsafe-coerce or Dynamic")
+          :schema $ quote $ Fn Pattern (-> PatternHandle)
+          :code $ quote
+            defn pattern-handle (pattern)
+              match pattern
+                (String s) s
+                (Regex r) (:handle r)
+          :examples $ []
+          :tests $ []
+            %{} 'TestEntry (:name |projects-string-member)
+              :code $ quote
+                assert= |abc $ describe-handle $ pattern-handle |abc
+        'describe-handle $ %{} 'CodeEntry (:doc "|Dispatch PatternHandle with FfiResource branch first")
+          :schema $ quote $ Fn PatternHandle (-> String)
+          :code $ quote
+            defn describe-handle (h)
+              match h
+                (FfiResource _res) |native-resource
+                (String s) s
+          :examples $ []
+          :tests $ []
+            %{} 'TestEntry (:name |matches-string-after-ffi-branch)
+              :code $ quote
+                assert= |xyz $ describe-handle |xyz
+        'export-handle $ %{} 'CodeEntry (:doc "|FFI boundary using PatternHandle")
+          :ffi $ {} (:backend :native) (:symbol |export_handle) (:invoke :sync) (:transport :edn-buffer-v1)
+          :schema $ quote $ Fn PatternHandle (-> String)
+          :code $ quote
+            defn export-handle (h)
+              describe-handle h
+          :examples $ []
+          :tests $ []
+        'main! $ %{} 'CodeEntry (:doc "|Entry returning check value") (:schema $ quote $ Fn (-> String))
+          :code $ quote
+            defn main! ()
+              describe-handle $ pattern-handle |ok
+          :examples $ []
+          :tests $ []
+      :ns $ %{} 'NsEntry (:doc "|")
+        :code $ quote (ns regex.core)
+"#;
+
+  let dir = tempfile::tempdir().expect("tempdir");
+  let snapshot_path = dir.path().join("calcit.cirru");
+  std::fs::write(&snapshot_path, snapshot_text.trim_start()).expect("write fixture snapshot");
+  let snapshot_arg = snapshot_path.to_str().expect("utf8 path");
+
+  // 1. `--check-only --all-defs --deny-migration-warnings` passes with zero errors or reflection warnings.
+  let check = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args([
+      "--tips-level",
+      "none",
+      snapshot_arg,
+      "--check-only",
+      "--all-defs",
+      "--deny-migration-warnings",
+    ])
+    .output()
+    .expect("run calcit --check-only --all-defs --deny-migration-warnings");
+  assert!(
+    check.status.success(),
+    "check-only failed\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check.stdout),
+    String::from_utf8_lossy(&check.stderr)
+  );
+
+  // 2. Calcit definition `:tests` pass.
+  let test_run = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", snapshot_arg, "test", "--require-match"])
+    .output()
+    .expect("run calcit test");
+  assert!(
+    test_run.status.success(),
+    "calcit test failed\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&test_run.stdout),
+    String::from_utf8_lossy(&test_run.stderr)
+  );
+
+  // 3. JS codegen succeeds and runs cleanly under node (`FfiResource` test evaluates false, String branch runs).
+  let js_out = dir.path().join("js-out");
+  let js_emit = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", "--emit-path", js_out.to_str().unwrap(), snapshot_arg, "js"])
+    .output()
+    .expect("run calcit js");
+  assert!(
+    js_emit.status.success(),
+    "js emit failed\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&js_emit.stdout),
+    String::from_utf8_lossy(&js_emit.stderr)
+  );
+  #[cfg(unix)]
+  {
+    let manifest_node_modules = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("node_modules");
+    std::os::unix::fs::symlink(&manifest_node_modules, dir.path().join("node_modules")).expect("symlink node_modules");
+    let node_eval = Command::new("node")
+      .current_dir(dir.path())
+      .arg("--input-type=module")
+      .arg("-e")
+      .arg("import { main_$x_ } from './js-out/regex.core.mjs'; if (main_$x_() !== 'ok') { throw new Error('expected ok, got ' + main_$x_()); }")
+      .output()
+      .expect("run generated js module");
+    assert!(
+      node_eval.status.success(),
+      "node eval failed\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&node_eval.stdout),
+      String::from_utf8_lossy(&node_eval.stderr)
+    );
+  }
+
+  // 4. `calcit ffi export --json --ns regex.core` includes `PatternHandle` as union with `ffi-resource`.
+  let export = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args([
+      "--tips-level",
+      "none",
+      snapshot_arg,
+      "ffi",
+      "export",
+      "--json",
+      "--ns",
+      "regex.core",
+    ])
+    .output()
+    .expect("run calcit ffi export");
+  assert!(
+    export.status.success(),
+    "ffi export failed\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&export.stdout),
+    String::from_utf8_lossy(&export.stderr)
+  );
+  let json: serde_json::Value = serde_json::from_str(&stdout(&export)).expect("parse ffi export JSON");
+  let declarations = json["data"]["interface"]["declarations"].as_array().expect("declarations array");
+  assert!(
+    declarations.iter().any(|d| {
+      d["kind"] == "union"
+        && d["id"] == "regex.core/PatternHandle"
+        && d["members"]
+          .as_array()
+          .is_some_and(|ms| ms.iter().any(|m| m["kind"] == "string") && ms.iter().any(|m| m["kind"] == "ffi-resource"))
+    }),
+    "expected PatternHandle union in ffi export IR: {declarations:?}"
+  );
+
+  // 5. Standalone WASM check on a fixture using only `PatternHandle` fails with E_WASM_UNSUPPORTED_FFI_RESOURCE.
+  let wasm_only_snapshot = r#"
+{} (:about "|PatternHandle WASM rejection fixture") (:package |wasm_union_probe)
+  :entries $ {}
+    :default $ {} (:init-fn 'app.main/main!) (:reload-fn 'app.main/main!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'PatternHandle $ %{} 'CodeEntry (:doc "|") (:schema $ quote UnionDef)
+          :code $ quote
+            defunion PatternHandle String FfiResource
+          :examples $ []
+          :tests $ []
+        'main! $ %{} 'CodeEntry (:doc "|") (:schema $ quote $ Fn (-> String))
+          :code $ quote
+            defn main! ()
+              let
+                  h $ assert-type |abc PatternHandle
+                match h
+                  (FfiResource _r) |res
+                  (String s) s
+          :examples $ []
+          :tests $ []
+      :ns $ %{} 'NsEntry (:doc "|")
+        :code $ quote (ns app.main)
+"#;
+  let wasm_snapshot_path = dir.path().join("wasm_only.cirru");
+  std::fs::write(&wasm_snapshot_path, wasm_only_snapshot.trim_start()).expect("write wasm_only snapshot");
+  let wasm_check = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none", wasm_snapshot_path.to_str().unwrap(), "wasm", "--check-only"])
+    .output()
+    .expect("run calcit wasm --check-only");
+  assert!(
+    !wasm_check.status.success(),
+    "WASM check must fail for PatternHandle with FfiResource"
+  );
+  let wasm_stderr = String::from_utf8_lossy(&wasm_check.stderr);
+  assert!(
+    wasm_stderr.contains("E_WASM_UNSUPPORTED_FFI_RESOURCE"),
+    "expected E_WASM_UNSUPPORTED_FFI_RESOURCE, got:\n{wasm_stderr}"
+  );
+
+  // 6. `parse-cirru-edn-as`, `encode-map-as`, and `any:box` reject PatternHandle at compile time.
+  for (label, expr) in [
+    ("parse-cirru-edn-as", "parse-cirru-edn-as \"|a\" regex.core/PatternHandle"),
+    (
+      "encode-map-as",
+      "encode-map-as (assert-type |a regex.core/PatternHandle) regex.core/PatternHandle",
+    ),
+    ("any:box", "any:box (assert-type |a regex.core/PatternHandle)"),
+  ] {
+    let eval_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("NO_COLOR", "1")
+      .args(["--tips-level", "none", "eval", "--dep", snapshot_arg, expr])
+      .output()
+      .expect("run eval boundary rejection check");
+    assert!(
+      !eval_out.status.success(),
+      "{label} on PatternHandle must fail\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&eval_out.stdout),
+      String::from_utf8_lossy(&eval_out.stderr)
+    );
+  }
+}

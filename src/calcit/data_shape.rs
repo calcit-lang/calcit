@@ -1614,4 +1614,91 @@ mod tests {
 
     crate::calcit::clear_type_slots();
   }
+
+  #[test]
+  fn union_with_ffi_resource_enforces_open_decode_only_and_release() {
+    use crate::calcit::CalcitUnionDef;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static RELEASES: AtomicUsize = AtomicUsize::new(0);
+    extern "C" fn release_stub(_handle: u64, _generation: u64) -> i32 {
+      RELEASES.fetch_add(1, Ordering::SeqCst);
+      0
+    }
+
+    let _guard = program::lock_program_test_state();
+    let info = Arc::new(crate::calcit::CalcitSymbolInfo {
+      at_ns: Arc::from("regex.core"),
+      at_def: Arc::from("PatternHandle"),
+    });
+    let sym = |name: &str| Calcit::Symbol {
+      sym: Arc::from(name),
+      info: info.clone(),
+      location: None,
+    };
+    let union_def = CalcitUnionDef::new(EdnTag::new("PatternHandle"), vec![sym("String"), sym("FfiResource")])
+      .with_definition_ref("regex.core", "PatternHandle");
+    crate::program::PROGRAM_CODE_DATA.write().expect("write program").insert(
+      Arc::from("regex.core"),
+      crate::program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::from([(
+          Arc::from("PatternHandle"),
+          crate::program::ProgramDefEntry {
+            tags: HashSet::new(),
+            code: Calcit::UnionDef(Arc::new(union_def)),
+            schema: crate::calcit::DYNAMIC_TYPE.clone(),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        )]),
+      },
+    );
+
+    let union_ty = CalcitTypeAnnotation::TypeRef(Arc::from("regex.core/PatternHandle"), Arc::new(vec![]));
+    assert!(
+      DataShapeGraph::build(&union_ty, "regex.core")
+        .expect_err("closed EDN shape must reject PatternHandle with FfiResource")
+        .to_string()
+        .contains("non-serializable")
+    );
+    assert!(
+      DataShapeGraph::build_for_encode(&union_ty, "regex.core")
+        .expect_err("encode-map-as shape must reject PatternHandle with FfiResource")
+        .to_string()
+        .contains("non-serializable")
+    );
+
+    let open_shape = DataShapeGraph::build_open(&union_ty, "regex.core").expect("open shape must accept PatternHandle");
+    open_shape
+      .validate_value(&Calcit::new_str("abc"))
+      .expect("String member must validate");
+    assert!(open_shape.validate_value(&Calcit::Number(1.0)).is_err());
+    let plain_anyref = Calcit::AnyRef(cirru_edn::EdnAnyRef::new(99usize));
+    assert!(
+      open_shape.validate_value(&plain_anyref).is_err(),
+      "unmanaged AnyRef must not pass PatternHandle open decode"
+    );
+
+    let before = RELEASES.load(Ordering::SeqCst);
+    {
+      let resource = Calcit::AnyRef(
+        crate::wasm::ffi_abi::new_test_resource_anyref("regex_union_lib", 17, 1, release_stub).expect("create test resource"),
+      );
+      open_shape
+        .validate_value(&resource)
+        .expect("genuine FfiResource lease must validate in PatternHandle");
+    }
+    assert_eq!(
+      RELEASES.load(Ordering::SeqCst),
+      before + 1,
+      "dropping final FfiResource lease from PatternHandle decode must release once"
+    );
+
+    crate::program::PROGRAM_CODE_DATA
+      .write()
+      .expect("cleanup program")
+      .remove("regex.core");
+  }
 }

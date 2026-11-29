@@ -578,9 +578,12 @@ pub(crate) fn is_host_value_type(type_value: &CalcitTypeAnnotation) -> bool {
       trait_list_from_type(type_value).is_some_and(|traits| traits.iter().any(|trait_def| trait_is_external_object(trait_def)))
         || type_value.resolve_to_union().is_some_and(|union_def| {
           union_def.checked_members().is_ok_and(|members| {
-            members
-              .iter()
-              .any(|member| member.kind == calcit::union_def::UnionMemberKind::ExternalObject)
+            members.iter().any(|member| {
+              matches!(
+                member.kind,
+                calcit::union_def::UnionMemberKind::ExternalObject | calcit::union_def::UnionMemberKind::FfiResource
+              )
+            })
           })
         })
     }
