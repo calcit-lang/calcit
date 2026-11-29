@@ -5019,3 +5019,104 @@ fn union_equality_checks_non_colliding_members_and_cycles() {
     .join()
     .expect("union equality test thread panicked");
 }
+
+#[test]
+fn turn_string_from_local_propagates_errors_and_compare_rejects_compounds() {
+  let env = WasmCompileEnv {
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: false,
+    runtime_fn_index: HashMap::from([("__rt_str_compare".into(), 0)]),
+    tag_index: HashMap::from([("string".into(), 12)]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+
+  let mut turn_err_ctx = WasmGenCtx::new(1, env.clone());
+  turn_err_ctx.locals.insert("x".into(), 0);
+  let nil_err = super::strings::emit_turn_string_from_local_with_type(&mut turn_err_ctx, 0, Arc::new(CalcitTypeAnnotation::Nil))
+    .expect_err("emit_turn_string_from_local_with_type must return Err for Nil instead of emitting Unreachable");
+  assert!(nil_err.contains("turn-string cannot convert nil"), "got: {nil_err}");
+
+  let mut list_cmp_ctx = WasmGenCtx::new(2, env.clone());
+  list_cmp_ctx.locals.insert("xs".into(), 0);
+  list_cmp_ctx.locals.insert("ys".into(), 1);
+  let list_ty = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+  list_cmp_ctx
+    .local_types
+    .insert("xs".into(), WasmTypeEvidence::contract(list_ty.clone()));
+  list_cmp_ctx.local_types.insert("ys".into(), WasmTypeEvidence::contract(list_ty));
+  let mk_local = |idx: u16, sym: &str| {
+    Calcit::Local(CalcitLocal {
+      idx,
+      sym: Arc::from(sym),
+      info: Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from("tests.compare"),
+        at_def: Arc::from("cmp"),
+      }),
+      location: None,
+      type_info: crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+    })
+  };
+  let cmp_err = super::emit_proc_call(
+    &mut list_cmp_ctx,
+    &CalcitProc::NativeCompare,
+    &[mk_local(0, "xs"), mk_local(1, "ys")],
+  )
+  .expect_err("WASM &compare must statically reject List operands");
+  assert!(cmp_err.contains("E_WASM_COMPARE_UNSUPPORTED"), "got: {cmp_err}");
+
+  let struct_def = Arc::new(CalcitStructDef {
+    name: cirru_edn::EdnTag::from("Point"),
+    definition_ref: Some(Arc::from("tests.compare/Point")),
+    fields: Arc::new(vec![cirru_edn::EdnTag::from("x")]),
+    field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+    field_defaults: Arc::new(vec![None]),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    impls: vec![],
+  });
+  let struct_ty = Arc::new(CalcitTypeAnnotation::Struct(struct_def, Arc::new(vec![])));
+  let mut struct_cmp_ctx = WasmGenCtx::new(2, env.clone());
+  struct_cmp_ctx.locals.insert("a".into(), 0);
+  struct_cmp_ctx.locals.insert("b".into(), 1);
+  struct_cmp_ctx
+    .local_types
+    .insert("a".into(), WasmTypeEvidence::contract(struct_ty.clone()));
+  struct_cmp_ctx.local_types.insert("b".into(), WasmTypeEvidence::contract(struct_ty));
+  let struct_cmp_err = super::emit_proc_call(
+    &mut struct_cmp_ctx,
+    &CalcitProc::NativeCompare,
+    &[mk_local(0, "a"), mk_local(1, "b")],
+  )
+  .expect_err("WASM &compare must statically reject Struct operands");
+  assert!(struct_cmp_err.contains("E_WASM_COMPARE_UNSUPPORTED"), "got: {struct_cmp_err}");
+
+  let mut dyn_cmp_ctx = WasmGenCtx::new(2, env);
+  dyn_cmp_ctx.locals.insert("a".into(), 0);
+  dyn_cmp_ctx.locals.insert("b".into(), 1);
+  super::emit_proc_call(&mut dyn_cmp_ctx, &CalcitProc::NativeCompare, &[mk_local(0, "a"), mk_local(1, "b")])
+    .expect("Dynamic &compare emits runtime string/heap checks");
+  assert!(
+    dyn_cmp_ctx
+      .instructions
+      .iter()
+      .any(|instr| matches!(instr, Instruction::Unreachable)),
+    "Dynamic &compare must trap when encountering a non-string heap pointer at runtime"
+  );
+}

@@ -18,9 +18,9 @@ aliases:
 
 - **supported**：直接编译，结果与 native 一致，由 core `:tests` 在 WASM 上回放验证。
 - **supported-with-type-evidence**：只有预处理已经证明了闭合的具体类型时才能编译，缺少证据时报告对应的 `E_WASM_*` 诊断。补充证据的方式是给参数、返回值或局部绑定写出具体类型，或改用已证明的 nominal 构造，而不是把类型放宽为 Dynamic。
-- **unsupported**：当前 WASM 后端明确拒绝，诊断为 `unsupported ... in WASM` 或 `E_WASM_CAPABILITY` 等；这是目标后端的支持边界，不改变该构造在 native 与 JS 上的语义。
+- **unsupported**：当前 WASM 后端明确拒绝，诊断为 `E_WASM_UNSUPPORTED` / `E_WASM_COMPARE_UNSUPPORTED` / `E_WASM_CAPABILITY` 等；这是目标后端的支持边界，不改变该构造在 native 与 JS 上的语义。
 
-普通依赖里不受支持的定义会编译为 trap 桩，只有调用到时才 trap；显式导出与 command 入口在编译期报告。生成了产物不代表可用，应实际调用入口验证。
+入口与显式导出函数可达的依赖会在 WASM/WASI 编译期拒绝（unreachable 依赖不会执行）。生成了产物仍应实际调用入口验证行为。
 
 ## 表层构造
 
@@ -132,6 +132,8 @@ write-file
 | `E_WASM_UNSUPPORTED_FFI_RESOURCE` | 定义、结构体或联合类型引用了原生 `FfiResource`（`resource-v1` 动态库句柄），WASM / WASI 无法将其 lowering 为宿主资源 | 留在 native 目标，或在跨端边界改用可序列化值类型 |
 | `E_WASM_UNSUPPORTED_JS_FFI` | 定义只有 JavaScript 实现，或 `unsafe-coerce` 无法保持值身份 | 提供可 lowering 的实现 |
 | `E_WASM_UNSUPPORTED_TRY` | 使用了 `try` 语法；WASM 与 WASI server 目标已退役 `try` 异常恢复流 | 可恢复错误改用 `Result<T, E>`（`Result :ok` / `Result :err` 与 `match`）；不可恢复不变式失败使用 `raise` trap，并将必须验证 trap 的旧测试留在 native / JS |
+| `E_WASM_COMPARE_UNSUPPORTED` | `&compare` 在 WASM 上遇到了静态已知的非标量/容器/记录或引用操作数（`List`、`Map`、`Set`、`Struct`、`Enum`、函数、`DynTrait`、`Ref`、`CirruQuote` 等） | 改为比较可比较的标量、`Tag`、`String` 字段，或显式实现并调用名义 `.compare` 方法；动态异构值保留在 native / JS |
+| `E_WASM_UNSUPPORTED` | 当前 WASM 后端明确拒绝的未实现语法、方法、注册 proc、运行时 `quote` 或不可静态化展开调用 | 改用静态受支持的替代写法，或将该路径保留在 native / JS |
 | `E_WASM_EDN_TYPE` | `format-cirru-edn`、`json-stringify` 或 `json-pretty` 的输入类型不闭合 | 写出闭合类型 |
 | `E_WASM_EDN_SHAPE` | 解析缺少预处理生成的数据形状 | 使用 `try-parse-cirru-edn-as` 并给出目标类型 |
 | `E_WASM_EDN_FORMAT_MODE` | 容器格式化只支持省略或字面量 `true` 的 inline 参数 | 去掉运行时布局参数 |
@@ -203,10 +205,10 @@ WASM/WASI 运行时采用分层线性内存布局，将长期状态与单次请�
 
 - host facade 检查不覆盖 `super::super::`、`use crate as c;` 与 `::crate::` 形式的别名路径。
 - 边界检查忽略注释（含块注释）与字符串、字符字面量，并展开多行与嵌套的 `use` 分组，要求这五个模块名前面是 `calcit::wasm::`、`crate::wasm::`，或已用 `use calcit::wasm;` / `use calcit::wasm::{self, …}` 引入的 `wasm::`；它不解析 `as` 别名、`super::` 和宏生成的路径。
-- 不带编号的 `unsupported ... in WASM` 诊断尚未统一格式，不一定包含源位置与缺失的证据种类。
+- 其他 `E_WASM_UNSUPPORTED` 诊断在逐步补充源位置与缺失证据说明；`E_WASM_TARGET` 下的部分子消息尚未细分独立错误码。
 - `wasm-unsupported-procs` 列表只校验排除清单出现过的 Proc，没有 core 测试覆盖的 Proc 靠人工维护。
 - `update` 的接收者为 Struct 时，仅支持静态证明的具名 Struct 与字面量 tag key；开放类型或动态 key 的 Struct 接收者在 WASM 上仍会 trap，native 会改写对应字段。
 - 通过第一类函数值调用时，实参个数少于 `&` 之前必需参数个数（不含可缺省的 `?` 与尾部 `Option` 参数），或对非可变参数函数传入多于声明位置参数的实参时，都会在 trampoline 处 trap。
-- `&compare` 在 WASM 上对两个字符串按字典序比较，字符串与非字符串比较时字符串更大；tag、list 等其他堆类型之间仍按数值比较，与 native 的跨类型全序不同。
+- `&compare` 在 WASM 上支持标量（`Nil`、`Unit`、`Bool`、`Number`）、`Tag`（按 UTF-8 序）与 `String`（按字典序且大于非字符串类型）；对静态已知的非标量/容器/记录类型在编译期以 `E_WASM_COMPARE_UNSUPPORTED` 拒绝，动态分支遇到非字符串堆对象时 trap，不再静默按内存地址排序。
 - `=`、`&compare` 和缺少具体标量证据的 `type-of` 仅把落入活跃区间（静态池、当前活跃持久区半空间与 `[arena_base + 8, __heap_ptr)`）且 `ptr-8` 处为 `HEAP_MAGIC` 的整数视作堆值，开放或可空边界下同值标量与指针仍可能混淆，具名标量的静态证据不受影响。
 - 已证明为整型细化类型（`Int8`..`UInt64`）的 WASM 内部槽位与紧凑 `Struct` 字段使用原生整型表示，会将 `-0` 规范化为 `0`（数值相等与比较语义不变，需要保留 IEEE 754 负零符号时请使用通用 `Number` 或 `Float64`）。

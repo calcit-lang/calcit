@@ -1545,6 +1545,7 @@ defn main! ()
   });
 }
 
+#[cfg(feature = "wasm")]
 #[test]
 fn str_concat_and_multi_arg_str_reject_nil_in_wasm() {
   run_with_large_stack(|| {

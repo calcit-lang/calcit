@@ -2988,7 +2988,11 @@ fn try_custom_def_impl(
       export_name,
       env,
     )),
-    "join-string" => Some(build(|ctx| emit_join_string_from_locals(ctx, 0, 1), export_name, env)),
+    "join-string" => Some(build(
+      |ctx| emit_join_string_from_locals(ctx, 0, 1, crate::wasm::host::calcit::DYNAMIC_TYPE.clone()),
+      export_name,
+      env,
+    )),
     "try-parse-json" => Some((|| {
       let mut ctx = WasmGenCtx::new(1, env.clone());
       ctx.locals.insert("__p0__".into(), 0);
@@ -4168,7 +4172,7 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       } else if ctx.fn_index.contains_key(import.def.as_ref()) {
         closure::emit_static_closure_value(ctx, &qualified, import.def.as_ref())?;
       } else {
-        return Err(format!("unsupported value import in WASM: {qualified}"));
+        return Err(format!("E_WASM_UNSUPPORTED: unsupported value import in WASM: {qualified}"));
       }
     }
     Calcit::Str(s) => {
@@ -4725,7 +4729,9 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         let full_expr = Calcit::List(Arc::new(xs.clone()));
         closure::emit_defn_value(ctx, &xs.to_vec(), &full_expr)
       }
-      CalcitSyntax::Quote | CalcitSyntax::Quasiquote => Err(format!("unsupported runtime {syn} value in WASM")),
+      CalcitSyntax::Quote | CalcitSyntax::Quasiquote => {
+        Err(format!("E_WASM_UNSUPPORTED: unsupported runtime {syn} value in WASM"))
+      }
       CalcitSyntax::Reset => {
         // reset! atom new-value — set atom global and return new value
         if args_list.len() != 2 {
@@ -4763,7 +4769,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       CalcitSyntax::Try => Err(
         "E_WASM_UNSUPPORTED_TRY: `try` is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) for recoverable errors and reserve `raise` for unrecoverable traps".into(),
       ),
-      _ => Err(format!("unsupported syntax in WASM: {syn}")),
+      _ => Err(format!("E_WASM_UNSUPPORTED: unsupported syntax in WASM: {syn}")),
     },
     Calcit::Proc(proc) => emit_proc_call(ctx, proc, &args_list),
     Calcit::Method(name, kind) => match kind {
@@ -4781,7 +4787,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         }
         emit_method_invoke(ctx, name.as_ref(), &args_list)
       }
-      _ => Err(format!("unsupported method in WASM: .{name}")),
+      _ => Err(format!("E_WASM_UNSUPPORTED: unsupported method in WASM: .{name}")),
     },
     Calcit::Import(import) => {
       // `do` is a sequencing form in calcit.core — emit all args, return last
@@ -5051,7 +5057,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         }
         return emit_core_print(ctx, name, &args_list);
       }
-      Err(format!("unsupported registered proc in WASM: {name}"))
+      Err(format!("E_WASM_UNSUPPORTED: unsupported registered proc in WASM: {name}"))
     }
     Calcit::Fn { info, .. } => {
       let Some(def_ref) = info.def_ref.as_ref() else {
@@ -5178,7 +5184,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       Err(format!("undefined local used as function: {}", local.sym))
     }
     Calcit::List(_) => closure::emit_closure_call_expr(ctx, |ctx| emit_expr(ctx, head), &args_list),
-    _ => Err(format!("unsupported call head in WASM: {head}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported call head in WASM: {head}")),
   }
 }
 
@@ -5285,7 +5291,7 @@ fn emit_call_spread(ctx: &mut WasmGenCtx, args_list: &[Calcit]) -> Result<(), St
         if runtime_spreads.is_empty() {
           return closure::emit_closure_call_expr(ctx, |ctx| closure::emit_fn_value(ctx, info, head), &expanded);
         }
-        return Err("unsupported runtime spread call on anonymous function in WASM".into());
+        return Err("E_WASM_UNSUPPORTED: unsupported runtime spread call on anonymous function in WASM".into());
       };
       let qualified = format!("{}/{}", def_ref.def_ns, def_ref.def_name);
       reject_nil_specialized_spread_call(ctx, &qualified, def_ref.def_name.as_ref())?;
@@ -5349,7 +5355,7 @@ fn emit_call_spread(ctx: &mut WasmGenCtx, args_list: &[Calcit]) -> Result<(), St
       ctx.emit(Instruction::Unreachable);
       Ok(())
     }
-    _ => Err(format!("unsupported call head in WASM: {head}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported call head in WASM: {head}")),
   }
 }
 
@@ -5744,14 +5750,57 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::NativeCompare => {
       // &compare a b → -1.0 if a<b, 0.0 if a==b, 1.0 if a>b
       expect_arity(2, args, "&compare")?;
+      let raw_a_ty = infer_wasm_static_type(ctx, &args[0]);
+      let raw_b_ty = infer_wasm_static_type(ctx, &args[1]);
+      let a_ty = raw_a_ty.as_ref().map(expand_wasm_value_type);
+      let b_ty = raw_b_ty.as_ref().map(expand_wasm_value_type);
+      let is_unsupported_wasm_compare_type = |ty: Option<&CalcitTypeAnnotation>| -> bool {
+        let Some(ty) = ty else {
+          return false;
+        };
+        match ty {
+          CalcitTypeAnnotation::List(_)
+          | CalcitTypeAnnotation::Tuple(_)
+          | CalcitTypeAnnotation::Map(_, _)
+          | CalcitTypeAnnotation::Set(_)
+          | CalcitTypeAnnotation::Struct(_, _)
+          | CalcitTypeAnnotation::StructValue(_)
+          | CalcitTypeAnnotation::Enum(_, _)
+          | CalcitTypeAnnotation::EnumValue(_)
+          | CalcitTypeAnnotation::AnonymousEnum
+          | CalcitTypeAnnotation::Fn(_)
+          | CalcitTypeAnnotation::DynFn
+          | CalcitTypeAnnotation::Method
+          | CalcitTypeAnnotation::DynTrait(_)
+          | CalcitTypeAnnotation::Any
+          | CalcitTypeAnnotation::Ref(_)
+          | CalcitTypeAnnotation::Buffer
+          | CalcitTypeAnnotation::BufList
+          | CalcitTypeAnnotation::CirruQuote
+          | CalcitTypeAnnotation::StructDef(_)
+          | CalcitTypeAnnotation::EnumDef(_)
+          | CalcitTypeAnnotation::Trait(_)
+          | CalcitTypeAnnotation::TraitSet(_)
+          | CalcitTypeAnnotation::JsObject
+          | CalcitTypeAnnotation::FfiResource => true,
+          CalcitTypeAnnotation::TypeRef(_, _) => {
+            ty.resolve_to_struct().is_some() || ty.resolve_to_enum().is_some() || ty.resolve_to_union().is_some()
+          }
+          _ => false,
+        }
+      };
+      if is_unsupported_wasm_compare_type(a_ty.as_deref()) || is_unsupported_wasm_compare_type(b_ty.as_deref()) {
+        return Err(
+          "E_WASM_COMPARE_UNSUPPORTED: &compare on WASM only supports scalar, Tag, and String operands; heap containers/records cannot be compared by address"
+            .into(),
+        );
+      }
       let a = ctx.alloc_local();
       let b = ctx.alloc_local();
       emit_expr(ctx, &args[0])?;
       ctx.emit(Instruction::LocalSet(a));
       emit_expr(ctx, &args[1])?;
       ctx.emit(Instruction::LocalSet(b));
-      let a_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
-      let b_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
       let scalar_compare_rank = |ty: Option<&CalcitTypeAnnotation>| -> Option<u8> {
         match ty {
           Some(CalcitTypeAnnotation::Nil) => Some(0),
@@ -5839,12 +5888,35 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       ctx.emit(Instruction::I32TruncF64U);
       ctx.call_rt("__rt_str_compare");
       ctx.emit(Instruction::Else);
+      // One operand is a string; trap if the non-string operand is another heap object
+      // instead of silently ordering it relative to strings.
+      let non_str = ctx.alloc_local();
+      ctx.emit(Instruction::LocalGet(b));
+      ctx.emit(Instruction::LocalGet(a));
+      ctx.emit(Instruction::LocalGet(a_is_string));
+      ctx.emit(Instruction::Select);
+      ctx.emit(Instruction::LocalSet(non_str));
+      let non_str_is_heap = equality::emit_is_heap_value(ctx, non_str);
+      ctx.emit(Instruction::LocalGet(non_str_is_heap));
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
       ctx.emit(f64_const(1.0));
       ctx.emit(f64_const(-1.0));
       ctx.emit(Instruction::LocalGet(a_is_string));
       ctx.emit(Instruction::Select);
       ctx.emit(Instruction::End);
       ctx.emit(Instruction::Else);
+      // Reject non-string heap values (containers, records, closures, etc.) at runtime
+      // instead of silently ordering them by allocation address.
+      let a_is_heap = equality::emit_is_heap_value(ctx, a);
+      let b_is_heap = equality::emit_is_heap_value(ctx, b);
+      ctx.emit(Instruction::LocalGet(a_is_heap));
+      ctx.emit(Instruction::LocalGet(b_is_heap));
+      ctx.emit(Instruction::I32Or);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
       // if a < b then -1 else (if a > b then 1 else isnan(a) - isnan(b))
       ctx.emit(Instruction::LocalGet(a));
       ctx.emit(Instruction::LocalGet(b));
@@ -6250,7 +6322,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       let Some((value, trailing)) = args.split_first() else {
         return Err("&str requires at least one argument".into());
       };
-      emit_turn_string(ctx, std::slice::from_ref(value))?;
+      emit_display_string(ctx, value)?;
       for arg in trailing {
         emit_expr(ctx, arg)?;
         ctx.emit(Instruction::Drop);
@@ -6471,7 +6543,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::Sort => emit_list_sort(ctx, args),
 
     // Not yet supported
-    _ => Err(format!("unsupported proc in WASM: {proc}")),
+    _ => Err(format!("E_WASM_UNSUPPORTED: unsupported proc in WASM: {proc}")),
   }
 }
 

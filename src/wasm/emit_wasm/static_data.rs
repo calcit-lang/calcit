@@ -952,6 +952,7 @@ pub(super) fn build_string_pool_with_extras(
   if options.needs_value_formatting || needs_edn_format || needs_edn_parse || needs_json_format {
     strings.push("true".into());
     strings.push("false".into());
+    strings.push("&unit".into());
     strings.push("(&any-box)".into());
     strings.push("(&fn)".into());
     strings.extend(tag_index.keys().cloned());

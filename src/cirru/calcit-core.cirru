@@ -360,6 +360,35 @@
                   assert= 1 $ &compare text 7
                   assert= -1 $ &compare 1.5 text
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |orders-cirru-quotes-and-traits)
+              :code $ quote $ let
+                  t1 $ deftrait CompareTraitA $ .label
+                    Fn Self $ -> String
+                  t2 $ deftrait CompareTraitB $ .label
+                    Fn Self $ -> String
+                  ord12 $ &compare t1 t2
+                  ord21 $ &compare t2 t1
+                do
+                  assert= -1 $ &compare (quote a) (quote b)
+                  assert= 1 $ &compare (quote b) (quote a)
+                  assert= -1 $ &compare (quote a)
+                    quote $ a
+                  assert= 1 $ &compare
+                    quote $ a
+                    quote a
+                  assert= -1 $ &compare
+                    quote $ a
+                    quote $ a b
+                  assert= -1 $ &compare
+                    quote $ a b
+                    quote $ a c
+                  assert= 0 $ &compare
+                    quote $ a
+                    quote $ a
+                  assert= 0 $ &compare t1 t1
+                  assert "|distinct traits compare nonzero" $ not $ &= 0 ord12
+                  assert= ord12 $ negate ord21
+              :tags $ #{} :core :unit
         '&core-any-box-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for closed Any boxes: Debug only."
           :code $ quote $ def &core-any-box-impls
@@ -4391,6 +4420,17 @@
                 assert= :failed $ try
                   do (&str:concat nil |b) :ok
                   fn (_err) :failed
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |formats-scalar-tag-and-unit-consistently)
+              :code $ quote $ do
+                assert= |:footrue $ &str:concat :foo true
+                assert= |false:bar $ &str:concat false :bar
+                assert= |:a&unit $ &str:concat :a &unit
+                assert= |12.5 $ &str:concat 1 2.5
+                assert= |:tag $ str :tag
+                assert= |true:ok $ str true :ok
+                assert= |true,false $ join-string ([] true false) |,
+                assert= |:a,:b $ join-string ([] :a :b) |,
               :tags $ #{} :core :unit
         '&str:contains? $ %{} 'CodeEntry
           :doc "|String 索引谓词的内部实现，检查 Unicode 标量索引是否有效；应用代码首选 text .contains-index? index。检查子串请用 text .includes? fragment。"
