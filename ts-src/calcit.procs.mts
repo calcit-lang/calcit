@@ -2702,32 +2702,43 @@ const decode_runtime_map_node = (graph: DataShapeGraph, nodeId: number, input: a
       if (items.length !== node.items.length) {
         return map_decode_error(path, `expected tuple of ${node.items.length} items, got ${items.length}`);
       }
-      return new CalcitSliceList(node.items.map((child, idx) => decode_runtime_map_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1)));
+      let unchanged = true;
+      const values = node.items.map((child, idx) => {
+        const decoded = decode_runtime_map_node(graph, child, items[idx], `${path}[${idx}]`, depth + 1);
+        unchanged &&= Object.is(decoded, items[idx]);
+        return decoded;
+      });
+      return unchanged ? input : new CalcitSliceList(values);
     }
     case "set": {
       if (!(input instanceof CalcitSet || input instanceof TypedEdnSetView)) {
         return map_decode_error(path, `expected set, got ${typed_edn_kind(input)}`);
       }
+      let unchanged = input instanceof CalcitSet;
       const values: any[] = [];
       const source = input instanceof TypedEdnSetView ? input.items : input.values();
       source.forEach((value) => {
         const decoded = decode_runtime_map_node(graph, node.inner, value, `${path}.item`, depth + 1);
         if (values.some((item) => _$n__$e_(item, decoded))) map_decode_error(path, "duplicate decoded set value");
+        unchanged &&= Object.is(decoded, value);
         values.push(decoded);
       });
-      return new CalcitSet(values);
+      return unchanged ? input : new CalcitSet(values);
     }
     case "map": {
       if (!(input instanceof CalcitMap || input instanceof CalcitSliceMap)) {
         return map_decode_error(path, `expected map, got ${typed_edn_kind(input)}`);
       }
+      let unchanged = true;
       const entries: any[] = [];
       input.pairs().forEach(([key, value]) => {
         const decodedKey = decode_runtime_map_node(graph, node.key, key, `${path}.key`, depth + 1);
         if (entries.some(([existing]) => _$n__$e_(existing, decodedKey))) map_decode_error(path, "duplicate decoded map key");
-        entries.push([decodedKey, decode_runtime_map_node(graph, node.value, value, `${path}.value`, depth + 1)]);
+        const decodedValue = decode_runtime_map_node(graph, node.value, value, `${path}.value`, depth + 1);
+        unchanged &&= Object.is(decodedKey, key) && Object.is(decodedValue, value);
+        entries.push([decodedKey, decodedValue]);
       });
-      return new CalcitSliceMap(entries.flat());
+      return unchanged ? input : new CalcitSliceMap(entries.flat());
     }
     case "ref":
       if (!(input instanceof CalcitRef)) return map_decode_error(path, `expected atom, got ${typed_edn_kind(input)}`);
