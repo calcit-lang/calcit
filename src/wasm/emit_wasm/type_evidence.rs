@@ -2223,15 +2223,23 @@ pub(super) fn infer_wasm_callable_result(
   let scope = (|| {
     let mut bindings = TypeBindings::new();
     let mut scope = HashMap::with_capacity(params.len());
+    let has_recur = expected.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+      && body.iter().any(|form| find_first_recur_args(form).is_some());
     for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
-      if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
-        body_closures.insert(name.clone(), closure);
-      }
       let actual = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)?;
       if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
         return None;
       }
-      scope.insert(name.clone(), actual);
+      // A Dynamic loop parameter can receive a different type on the back edge.
+      let evidence = if has_recur && matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        WasmTypeEvidence::contract(expected.clone())
+      } else {
+        if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
+          body_closures.insert(name.clone(), closure);
+        }
+        actual
+      };
+      scope.insert(name.clone(), evidence);
     }
     Some(scope)
   })();
