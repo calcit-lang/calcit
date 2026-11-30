@@ -9,6 +9,21 @@ fn infer_map_key_slot_kind(ctx: &WasmGenCtx, expr: &Calcit) -> ContainerSlotKind
   ContainerSlotKind::infer_expr_slot_kind(ctx, expr)
 }
 
+// Typed boolean keys must hash identically whether they came from a literal
+// or from a checked, boxed value at an open boundary.
+fn emit_map_key(ctx: &mut WasmGenCtx, key: &Calcit) -> Result<(), String> {
+  if ctx.has_boxed_json_scalars
+    && !expr_is_guaranteed_unboxed_scalar(ctx, key)
+    && infer_wasm_static_type(ctx, key).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Bool))
+  {
+    emit_expr_as_repr(ctx, key, NativeValRepr::BoolI32)?;
+    ctx.emit(Instruction::F64ConvertI32U);
+    Ok(())
+  } else {
+    emit_expr(ctx, key)
+  }
+}
+
 fn emit_extract_kv_kinds(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> (u32, u32) {
   let k_kind = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(kv_kind_i32));
@@ -207,7 +222,7 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
   for i in 0..count {
     // key at offset 8 + i*16
     ctx.emit(Instruction::LocalGet(root));
-    emit_expr(ctx, &args[i * 2])?;
+    emit_map_key(ctx, &args[i * 2])?;
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
@@ -232,7 +247,7 @@ pub(super) fn emit_map_get_op(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   let statically_disjoint = check_map_key_lookup_types(ctx, &args[0], &args[1], "&map:get")?;
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let target = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  emit_map_key(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
   if statically_disjoint {
     emit_option_enum(ctx, None)?;
@@ -259,7 +274,7 @@ pub(super) fn emit_map_contains(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   let statically_disjoint = check_map_key_lookup_types(ctx, &args[0], &args[1], "&map:contains?")?;
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let target = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  emit_map_key(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
   if statically_disjoint {
     ctx.emit(f64_const(0.0));
@@ -321,7 +336,7 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     let add_k_kind = infer_map_key_slot_kind(ctx, key_expr);
     let add_v_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, value_expr);
     let add_kv_kind = ContainerSlotKind::pack_kv(add_k_kind, add_v_kind);
-    emit_expr(ctx, key_expr)?;
+    emit_map_key(ctx, key_expr)?;
     ctx.emit(Instruction::LocalSet(key));
     emit_expr(ctx, value_expr)?;
     ctx.emit(Instruction::LocalSet(val));
@@ -454,6 +469,13 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::I32Add);
       ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
       ctx.emit(Instruction::LocalSet(key));
+      if ctx.has_boxed_json_scalars
+        && matches!(spread_ty.as_deref(), Some(CalcitTypeAnnotation::List(elem)) if matches!(normalize_map_key_type(elem).as_ref(), CalcitTypeAnnotation::Bool))
+      {
+        emit_value_is_truthy_i32(ctx, key);
+        ctx.emit(Instruction::F64ConvertI32U);
+        ctx.emit(Instruction::LocalSet(key));
+      }
       emit_map_dissoc_key(ctx, accumulator, key);
       ctx.i32_inc(index);
       ctx.i32_inc(key_count);
@@ -467,7 +489,7 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
         false
       };
       let key = ctx.alloc_local();
-      emit_expr(ctx, argument)?;
+      emit_map_key(ctx, argument)?;
       ctx.emit(Instruction::LocalSet(key));
       if !statically_disjoint {
         emit_map_dissoc_key(ctx, accumulator, key);

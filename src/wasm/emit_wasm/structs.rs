@@ -223,7 +223,7 @@ impl StructFieldKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StructFieldLayout {
-  pub offset: u16,
+  pub offset: u32,
   pub kind: StructFieldKind,
 }
 
@@ -238,19 +238,23 @@ impl StructLayout {
   /// ordered by descending natural alignment (tie-breaking on logical index)
   /// and padded up to an 8-byte allocation multiple.
   pub(super) fn compute(kinds: &[StructFieldKind]) -> Result<Self, String> {
+    Self::compute_with_offset_limit(kinds, u32::from(u16::MAX))
+  }
+
+  fn compute_with_offset_limit(kinds: &[StructFieldKind], max_offset: u32) -> Result<Self, String> {
     let mut order: Vec<usize> = (0..kinds.len()).collect();
     order.sort_by(|&a, &b| kinds[b].align().cmp(&kinds[a].align()).then_with(|| a.cmp(&b)));
-    let mut offsets = vec![0u16; kinds.len()];
+    let mut offsets = vec![0u32; kinds.len()];
     let mut cursor = 8u32;
     for idx in order {
       let kind = kinds[idx];
       let align = kind.align();
       let size = kind.byte_size();
       cursor = (cursor + align - 1) & !(align - 1);
-      if size > 0 && cursor > u16::MAX as u32 {
-        return Err("Struct layout offset exceeds u16 metadata range".into());
+      if size > 0 && cursor > max_offset {
+        return Err("Struct layout offset exceeds metadata range".into());
       }
-      offsets[idx] = if size == 0 { 0 } else { cursor as u16 };
+      offsets[idx] = if size == 0 { 0 } else { cursor };
       cursor = cursor
         .checked_add(size)
         .ok_or_else(|| "Struct layout size overflowed u32".to_owned())?;
@@ -276,10 +280,12 @@ pub(super) struct StructLayouts {
   pub max_layout_id: u32,
 }
 
+// A four-byte descriptor can address the full u16-count enum payload.
+const OPEN_ENUM_FIELD_FLAG: u32 = 1 << 31;
 pub(super) const STRUCT_FIELD_META_STRIDE: i32 = 4;
-pub(super) const STRUCT_FIELD_OFFSET_MASK: i32 = 0xFFFF;
-pub(super) const STRUCT_FIELD_KIND_SHIFT: i32 = 16;
-pub(super) const STRUCT_FIELD_KIND_MASK: i32 = 0xFF;
+pub(super) const STRUCT_FIELD_OFFSET_MASK: i32 = 0x00FF_FFFF;
+pub(super) const STRUCT_FIELD_KIND_SHIFT: i32 = 24;
+pub(super) const STRUCT_FIELD_KIND_MASK: i32 = 0x7F;
 
 pub(super) fn push_load_struct_field_meta(out: &mut Vec<Instruction<'static>>, meta_ptr_local: u32, index_local: u32) {
   out.extend([
@@ -332,13 +338,14 @@ impl StructLayouts {
   pub fn serialize_descriptor_table(&mut self, data_segment: &mut Vec<u8>, heap_start: &mut i32) {
     let max_id = self.ids.values().copied().max().unwrap_or(0);
     self.max_layout_id = max_id;
-    self.desc_table_base = serialize_layout_descriptor_table(max_id, &self.layouts, data_segment, heap_start);
+    self.desc_table_base = serialize_layout_descriptor_table(max_id, &self.layouts, None, data_segment, heap_start);
   }
 }
 
 fn serialize_layout_descriptor_table(
   max_id: u32,
   layouts: &HashMap<u32, StructLayout>,
+  open_fields: Option<&HashSet<(u32, usize)>>,
   data_segment: &mut Vec<u8>,
   heap_start: &mut i32,
 ) -> i32 {
@@ -363,8 +370,9 @@ fn serialize_layout_descriptor_table(
         data_segment.push(0);
       }
       let meta_ptr = (HEAP_BASE + data_segment.len() as i32) as u32;
-      for field in &layout.fields {
-        let packed = u32::from(field.offset) | (u32::from(field.kind as u8) << STRUCT_FIELD_KIND_SHIFT);
+      for (index, field) in layout.fields.iter().enumerate() {
+        let open = open_fields.is_some_and(|fields| fields.contains(&(id, index)));
+        let packed = (u32::from(open) * OPEN_ENUM_FIELD_FLAG) | field.offset | (u32::from(field.kind as u8) << STRUCT_FIELD_KIND_SHIFT);
         data_segment.extend_from_slice(&packed.to_le_bytes());
       }
       entries.push((layout.payload_bytes, layout.fields.len() as u32, meta_ptr));
@@ -395,6 +403,7 @@ pub(super) struct EnumVariantIdentity {
 
 #[derive(Clone, Default)]
 pub(super) struct EnumLayouts {
+  open_fields: HashSet<(u32, usize)>,
   pub ids: BTreeMap<EnumVariantIdentity, u32>,
   pub layouts: HashMap<u32, StructLayout>,
   pub desc_table_base: i32,
@@ -418,7 +427,7 @@ impl EnumLayouts {
   pub fn serialize_descriptor_table(&mut self, data_segment: &mut Vec<u8>, heap_start: &mut i32) {
     let max_id = self.ids.values().copied().max().unwrap_or(0);
     self.max_layout_id = max_id;
-    self.desc_table_base = serialize_layout_descriptor_table(max_id, &self.layouts, data_segment, heap_start);
+    self.desc_table_base = serialize_layout_descriptor_table(max_id, &self.layouts, Some(&self.open_fields), data_segment, heap_start);
   }
 }
 
@@ -630,22 +639,29 @@ pub(super) fn collect_enum_layouts(
   extra_exprs: &[Calcit],
   reachable_defs: Option<&HashSet<(String, String)>>,
 ) -> Result<EnumLayouts, String> {
-  fn register_enum(enum_def: &CalcitEnumDef, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<StructFieldKind>>) {
-    if !enum_def.generics().is_empty() {
-      return;
-    }
+  fn register_enum(enum_def: &CalcitEnumDef, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>) {
     let enum_identity = enum_identity_tag(enum_def);
     let def_ref = enum_def.definition_ref().map(|r| r.as_ref());
     for variant in enum_def.variants() {
       let payloads = variant.payload_types();
-      if payloads.is_empty() || payloads.iter().any(|t| t.contains_type_var()) {
+      let has_bool_slot = payloads.iter().any(|ty| {
+        matches!(
+          expand_wasm_value_type(ty).as_ref(),
+          CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Bool
+        )
+      });
+      if payloads.is_empty() || (!has_bool_slot && (!enum_def.generics().is_empty() || payloads.iter().any(|t| t.contains_type_var())))
+      {
         continue;
       }
-      let kinds: Vec<StructFieldKind> = payloads
+      let kinds: Vec<(StructFieldKind, bool)> = payloads
         .iter()
         .map(|ty| {
           let qualified = qualify_for_definition_ref(ty, def_ref);
-          StructFieldKind::from_type_annotation(&qualified)
+          (
+            StructFieldKind::from_type_annotation(&qualified),
+            matches!(qualified.as_ref(), CalcitTypeAnnotation::Dynamic),
+          )
         })
         .collect();
       let identity = EnumVariantIdentity {
@@ -657,7 +673,7 @@ pub(super) fn collect_enum_layouts(
         Some(existing) if existing.len() == kinds.len() => {
           for (slot, candidate) in existing.iter_mut().zip(kinds) {
             if *slot != candidate {
-              *slot = StructFieldKind::BoxedF64;
+              *slot = (StructFieldKind::BoxedF64, slot.1 && candidate.1);
             }
           }
         }
@@ -669,7 +685,7 @@ pub(super) fn collect_enum_layouts(
     }
   }
 
-  fn visit(expression: &Calcit, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<StructFieldKind>>) {
+  fn visit(expression: &Calcit, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>) {
     if let Some(graph) = DataShapeGraph::from_calcit_handle(expression) {
       for node in &graph.nodes {
         if let DataShapeNode::Enum { nominal, .. } = node {
@@ -698,7 +714,7 @@ pub(super) fn collect_enum_layouts(
     }
   }
 
-  let mut variant_kinds: BTreeMap<EnumVariantIdentity, Vec<StructFieldKind>> = BTreeMap::new();
+  let mut variant_kinds: BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>> = BTreeMap::new();
   for (_, _, _, body) in fn_defs {
     for expression in body {
       visit(expression, &mut variant_kinds);
@@ -735,12 +751,25 @@ pub(super) fn collect_enum_layouts(
     if kinds.len() > usize::from(u16::MAX) {
       return Err("Compact Enum variant payload count exceeds u16::MAX".into());
     }
-    // Variants whose field offsets exceed u16 metadata remain unregistered and fall back to layout_id == 0.
-    let Ok(layout) = StructLayout::compute(&kinds) else {
+    // Wide scalar-carrying variants need a descriptor even after their nominal
+    // type is erased. Other wide variants retain their flat-layout fallback.
+    let storage: Vec<_> = kinds.iter().map(|&(kind, _)| kind).collect();
+    let needs_bool_identity = kinds.iter().any(|&(kind, open)| open || kind == StructFieldKind::BoolU8);
+    let max_offset = if needs_bool_identity {
+      STRUCT_FIELD_OFFSET_MASK as u32
+    } else {
+      u32::from(u16::MAX)
+    };
+    let Ok(layout) = StructLayout::compute_with_offset_limit(&storage, max_offset) else {
       continue;
     };
     if next_id > u32::from(u16::MAX) {
       return Err("Compact Enum variant layout count exceeds u16::MAX".into());
+    }
+    for (idx, &(_, open)) in kinds.iter().enumerate() {
+      if open {
+        layouts.open_fields.insert((next_id, idx));
+      }
     }
     layouts.layouts.insert(next_id, layout);
     layouts.ids.insert(identity, next_id);
@@ -1232,7 +1261,7 @@ pub(super) fn emit_struct_update_from_locals(
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
     ctx.emit(Instruction::I32Const(payload_i32));
     ctx.emit(Instruction::LocalSet(payload_bytes_local));
-    ctx.emit(Instruction::I32Const(i32::from(field_layout.offset)));
+    ctx.emit(Instruction::I32Const(field_layout.offset as i32));
     ctx.emit(Instruction::LocalSet(field_offset_local));
     ctx.emit(Instruction::I32Const(field_layout.kind as i32));
     ctx.emit(Instruction::LocalSet(field_kind_local));
@@ -1785,61 +1814,87 @@ pub(super) fn emit_enum_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   Ok(())
 }
 
+fn emit_open_bool(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
+  // A guard can prove Bool even when the incoming f64 still holds a box.
+  let value = ctx.alloc_local_typed(ValType::I32);
+  emit_expr_as_repr(ctx, expr, NativeValRepr::BoolI32)?;
+  ctx.emit(Instruction::LocalSet(value));
+  emit_box_bool_local(ctx, value);
+  Ok(())
+}
+
+fn emit_box_bool_local(ctx: &mut WasmGenCtx, value: u32) {
+  let boxed = ctx.alloc_local_typed(ValType::I32);
+  emit_bump_alloc(ctx, 8, boxed, "bool");
+  ctx.emit(Instruction::LocalGet(boxed));
+  ctx.emit(Instruction::LocalGet(value));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalGet(boxed));
+  ctx.emit(Instruction::F64ConvertI32U);
+}
+
 /// Emit `%:: enum_class tag payload...` — enum variant constructor.
 ///
 /// Closed nominal enum variants with non-empty payloads receive a compact `layout_id >= 1`
-/// from `EnumLayouts`; generic/empty-payload variants use `layout_id == 0`.
+/// from `EnumLayouts`. Generic variants with explicit Dynamic or Bool fields also need a descriptor
+/// so erased updates can preserve scalar identity.
 pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<u32, String> {
   if args.len() < 2 {
     return Err("%:: requires at least (enum_class tag) arguments".into());
   }
 
-  let (tag_str, tag_id) = match &args[1] {
-    Calcit::Tag(t) => {
-      let tag_str = t.to_string();
-      let tag_id = *ctx
-        .tag_index
-        .get(&tag_str)
-        .ok_or_else(|| format!("unknown tag in enum constructor: {tag_str}"))?;
-      (tag_str, tag_id)
-    }
-    other => return Err(format!("%:: expected tag as second arg, got: {other}")),
+  let Calcit::Tag(tag) = &args[1] else {
+    return Err(format!("%:: expected tag as second arg, got: {}", args[1]));
   };
-
+  let tag_id = *ctx
+    .tag_index
+    .get(tag.ref_str())
+    .ok_or_else(|| format!("unknown tag in enum constructor: {tag}"))?;
   let payload = &args[2..];
   let payload_u16 = u16::try_from(payload.len()).map_err(|_| "%:: enum payload count exceeds u16::MAX".to_owned())?;
-  let compact = resolve_enum_ref(&args[0]).ok().and_then(|enum_def| {
+  let definition = resolve_enum_ref(&args[0]).ok();
+  let variant = definition.as_ref().and_then(|def| def.find_variant(tag));
+  let compact = definition.as_ref().and_then(|def| {
     ctx
       .enum_layouts
-      .get_for_def(&enum_def, &tag_str, payload.len())
+      .get_for_def(def, tag.ref_str(), payload.len())
       .map(|(id, layout)| (id, layout.clone()))
   });
-
-  if let Some((layout_id, layout)) = compact {
-    let total_size = i32::try_from(layout.payload_bytes).map_err(|_| "Compact Enum layout exceeds i32 size".to_owned())?;
-    let ptr_local = ctx.alloc_local_typed(ValType::I32);
-    emit_bump_alloc(ctx, total_size, ptr_local, "enum");
-    emit_store_enum_header(ctx, ptr_local, payload_u16, layout_id, tag_id);
-    for (field, val) in layout.fields.iter().zip(payload) {
-      emit_store_struct_field_expr(ctx, ptr_local, *field, val)?;
-    }
-    return Ok(ptr_local);
-  }
-
-  let total_size = ((1 + payload.len()) * 8) as i32;
+  let (layout_id, total_size) = match compact.as_ref() {
+    Some((id, layout)) => (
+      *id,
+      i32::try_from(layout.payload_bytes).map_err(|_| "Compact Enum layout exceeds i32 size".to_owned())?,
+    ),
+    None => (0, (1 + i32::from(payload_u16)) * 8),
+  };
   let ptr_local = ctx.alloc_local_typed(ValType::I32);
   emit_bump_alloc(ctx, total_size, ptr_local, "enum");
-  emit_store_enum_header(ctx, ptr_local, payload_u16, 0, tag_id);
-
+  emit_store_enum_header(ctx, ptr_local, payload_u16, layout_id, tag_id);
   for (i, val) in payload.iter().enumerate() {
-    let val_tmp = ctx.alloc_local();
-    emit_expr(ctx, val)?;
-    ctx.emit(Instruction::LocalSet(val_tmp));
+    let field = compact.as_ref().map(|(_, layout)| layout.fields[i]);
+    let is_dynamic = variant
+      .and_then(|v| v.payload_types().get(i))
+      .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic));
+    let box_bool = is_dynamic && enum_value_is_bool(ctx, val);
+    if let Some(field) = field
+      && !box_bool
+    {
+      emit_store_struct_field_expr(ctx, ptr_local, field, val)?;
+      continue;
+    }
+    let value = ctx.alloc_local();
+    if box_bool {
+      emit_open_bool(ctx, val)?;
+    } else {
+      emit_expr(ctx, val)?;
+    }
+    ctx.emit(Instruction::LocalSet(value));
     ctx.emit(Instruction::LocalGet(ptr_local));
-    ctx.emit(Instruction::LocalGet(val_tmp));
-    ctx.emit(Instruction::F64Store(mem_arg_f64(((1 + i) * 8) as u64)));
+    ctx.emit(Instruction::LocalGet(value));
+    let offset = field.map_or(((1 + i) * 8) as u64, |f| u64::from(f.offset));
+    ctx.emit(Instruction::F64Store(mem_arg_f64(offset)));
   }
-
   Ok(ptr_local)
 }
 
@@ -1905,6 +1960,78 @@ pub(super) fn emit_alloc_nominal_enum_from_f64_locals(
   }
 }
 
+// Load the descriptor for a one-based field index. Layout zero, the tag,
+// and out-of-range indices have no field metadata.
+fn emit_enum_field_metadata(ctx: &mut WasmGenCtx, src: u32, idx: u32) {
+  let desc = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(src));
+  ctx.emit(Instruction::I32Load16U(mem_arg_i16(2)));
+  ctx.emit(Instruction::I32Const(12));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Const(ctx.enum_layouts.desc_table_base));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalSet(desc));
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Sub);
+  ctx.emit(Instruction::LocalGet(desc));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  ctx.emit(Instruction::I32LtU);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::LocalGet(desc));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Sub);
+  ctx.emit(Instruction::I32Const(STRUCT_FIELD_META_STRIDE));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::End);
+}
+
+fn emit_box_erased_bool_field(ctx: &mut WasmGenCtx, ptr: u32, index: u32) {
+  let raw = ctx.alloc_local();
+  ctx.emit(Instruction::LocalSet(raw));
+  emit_enum_field_metadata(ctx, ptr, index);
+  ctx.emit(Instruction::I32Const(STRUCT_FIELD_KIND_SHIFT));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(STRUCT_FIELD_KIND_MASK));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(StructFieldKind::BoolU8 as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  let value = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(raw));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(value));
+  emit_box_bool_local(ctx, value);
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(raw));
+  ctx.emit(Instruction::End);
+}
+
+fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, repr: NativeValRepr) {
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  if erased {
+    let head = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalTee(head));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32LeU);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    emit_box_bool_local(ctx, head);
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::LocalGet(head));
+    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::End);
+  } else {
+    emit_convert_repr(ctx, NativeValRepr::TagI32, repr);
+  }
+}
+
 /// Emit `&enum:nth enum_value idx` in the requested representation.
 ///
 /// Header layout: `[count:u16 @ 0][layout_id:u16 @ 2][tag:u32 @ 4]`.
@@ -1912,6 +2039,8 @@ pub(super) fn emit_alloc_nominal_enum_from_f64_locals(
 /// `payload[idx - 1]`, and out-of-range/invalid indices trap.
 pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: NativeValRepr) -> Result<(), String> {
   expect_arity(2, args, "&enum:nth requires 2 args (enum_value, index)")?;
+  let erased = dst_repr == NativeValRepr::F64
+    && infer_wasm_static_type(ctx, &args[0]).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum));
   if let Calcit::Number(n) = &args[1] {
     let ptr = emit_ptr_to_i32(ctx, &args[0])?;
     if n.is_finite()
@@ -1922,9 +2051,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     {
       let idx = *n as usize;
       if idx == 0 {
-        ctx.emit(Instruction::LocalGet(ptr));
-        ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
-        emit_convert_repr(ctx, NativeValRepr::TagI32, dst_repr);
+        emit_enum_head(ctx, ptr, erased, dst_repr);
       } else {
         ctx.emit(Instruction::LocalGet(ptr));
         ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
@@ -1940,6 +2067,10 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
         } else {
           ctx.emit(Instruction::LocalGet(ptr));
           ctx.emit(Instruction::F64Load(mem_arg_f64(byte_offset as u64)));
+        }
+        if erased && ctx.enum_layouts.max_layout_id > 0 {
+          let index = ctx.alloc_i32(idx as i32);
+          emit_box_erased_bool_field(ctx, ptr, index);
         }
         emit_unbox_f64_to_repr(ctx, dst_repr);
       }
@@ -1982,9 +2113,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
   ctx.emit(Instruction::LocalGet(idx_local));
   ctx.emit(Instruction::I32Eqz);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
-  ctx.emit(Instruction::F64ConvertI32U);
+  emit_enum_head(ctx, ptr, erased, NativeValRepr::F64);
   ctx.emit(Instruction::Else);
   if ctx.enum_layouts.max_layout_id > 0 {
     ctx.emit(Instruction::LocalGet(ptr));
@@ -2001,6 +2130,9 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   }
   ctx.emit(Instruction::End);
+  if erased && ctx.enum_layouts.max_layout_id > 0 {
+    emit_box_erased_bool_field(ctx, ptr, idx_local);
+  }
   emit_unbox_f64_to_repr(ctx, dst_repr);
   Ok(())
 }
@@ -2021,6 +2153,15 @@ pub(super) fn emit_enum_count(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   Ok(())
 }
 
+fn enum_value_is_bool(ctx: &WasmGenCtx, value: &Calcit) -> bool {
+  infer_wasm_value_evidence(ctx, value).is_some_and(|ev| {
+    matches!(
+      expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)).as_ref(),
+      CalcitTypeAnnotation::Bool
+    )
+  })
+}
+
 pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(3, args, "&enum:assoc expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
@@ -2029,53 +2170,28 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
-  emit_expr(ctx, &args[2])?;
+  if enum_value_is_bool(ctx, &args[2]) && !ctx.enum_layouts.open_fields.is_empty() {
+    let value = ctx.alloc_local_typed(ValType::I32);
+    emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
+    ctx.emit(Instruction::LocalSet(value));
+    emit_enum_field_metadata(ctx, src, idx);
+    ctx.emit(Instruction::I32Const(OPEN_ENUM_FIELD_FLAG as i32));
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    emit_box_bool_local(ctx, value);
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::LocalGet(value));
+    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::End);
+  } else {
+    emit_expr(ctx, &args[2])?;
+  }
   ctx.emit(Instruction::LocalSet(val));
 
-  if ctx.enum_layouts.max_layout_id > 0 {
-    ctx.emit(Instruction::LocalGet(src));
-    ctx.emit(Instruction::LocalGet(idx));
-    ctx.emit(Instruction::LocalGet(val));
-    ctx.call_rt("__rt_enum_assoc");
-    ctx.emit(Instruction::F64ConvertI32U);
-    return Ok(());
-  }
-
-  let count = emit_load_enum_count_i32(ctx, src);
-  let size = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(count));
-  ctx.emit(Instruction::I32Const(1));
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::LocalSet(size));
-
-  let dst = ctx.alloc_local_typed(ValType::I32);
-  emit_bump_alloc_dynamic(ctx, size, dst, "enum");
-
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(src));
-  ctx.emit(Instruction::LocalGet(size));
-  ctx.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-
   ctx.emit(Instruction::LocalGet(idx));
-  ctx.emit(Instruction::I32Eqz);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(val));
-  ctx.emit(Instruction::I32TruncF64U);
-  ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(dst));
-  ctx.emit(Instruction::LocalGet(idx));
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalGet(val));
-  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
-  ctx.emit(Instruction::End);
-
-  ctx.emit(Instruction::LocalGet(dst));
+  ctx.call_rt("__rt_enum_assoc");
   ctx.emit(Instruction::F64ConvertI32U);
   Ok(())
 }
@@ -2322,7 +2438,7 @@ mod tests {
 
     for (idx, field) in layout2.fields.iter().enumerate() {
       let packed = read_u32(meta_ptr + (idx as i32) * STRUCT_FIELD_META_STRIDE) as i32;
-      assert_eq!((packed & STRUCT_FIELD_OFFSET_MASK) as u16, field.offset);
+      assert_eq!((packed & STRUCT_FIELD_OFFSET_MASK) as u32, field.offset);
       assert_eq!(
         ((packed >> STRUCT_FIELD_KIND_SHIFT) & STRUCT_FIELD_KIND_MASK) as u8,
         field.kind as u8
@@ -2443,18 +2559,21 @@ mod tests {
   }
 
   #[test]
-  fn collect_enum_layouts_skips_variants_exceeding_u16_offset_while_registering_others() {
+  fn wide_enum_layout_preserves_open_field_metadata_and_flat_numeric_fallback() {
     use crate::wasm::host::calcit::{CalcitList, CalcitStructValue};
     use cirru_edn::EdnTag;
 
     let huge_proto = CalcitStructValue::from_values(
       Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("HugeEnum"),
-        vec![EdnTag::new("Small"), EdnTag::new("Wide")],
+        vec![EdnTag::new("Small"), EdnTag::new("Wide"), EdnTag::new("WideOpen")],
       )),
       vec![
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("bool")]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("number"); 8192]))),
+        Calcit::List(Arc::new(CalcitList::Vector(
+          [vec![Calcit::tag("number"); 8191], vec![Calcit::tag("dynamic")]].concat(),
+        ))),
       ],
     );
     let enum_rc = Arc::new(
@@ -2464,9 +2583,23 @@ mod tests {
     );
     let expr = Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::EnumDef(enum_rc.clone())])));
     let fn_defs = vec![("test.main".to_owned(), "make".to_owned(), CalcitFnArgs::Args(vec![]), vec![expr])];
-    let layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None).expect("wide variant skips gracefully");
+    let mut layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None).expect("wide variant skips gracefully");
     assert!(layouts.get_for_def(&enum_rc, "Small", 1).is_some());
     assert!(layouts.get_for_def(&enum_rc, "Wide", 8192).is_none());
+
+    let (id, wide) = layouts
+      .get_for_def(&enum_rc, "WideOpen", 8192)
+      .expect("wide open slot needs metadata");
+    assert_eq!(wide.fields[8191].offset, 65536);
+    let mut data = Vec::new();
+    let mut heap_start = HEAP_BASE;
+    layouts.serialize_descriptor_table(&mut data, &mut heap_start);
+    let read = |addr: usize| u32::from_le_bytes(data[addr..addr + 4].try_into().unwrap());
+    let descriptor = (layouts.desc_table_base - HEAP_BASE) as usize + usize::from(id) * 12;
+    let field_table = read(descriptor + 8) as usize - HEAP_BASE as usize;
+    let packed = read(field_table + 8191 * STRUCT_FIELD_META_STRIDE as usize);
+    assert_eq!(packed & STRUCT_FIELD_OFFSET_MASK as u32, 65536);
+    assert_ne!(packed & OPEN_ENUM_FIELD_FLAG, 0);
 
     let overflow_proto = CalcitStructValue::from_values(
       Arc::new(CalcitStructDef::from_fields(EdnTag::new("TooMany"), vec![EdnTag::new("Overflow")])),

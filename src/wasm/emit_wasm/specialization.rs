@@ -883,7 +883,7 @@ pub(super) fn try_emit_direct_niche_option_i32(
       && enum_def.generics().is_empty()
     {
       let def_ref = enum_def.definition_ref().map(|r| r.as_ref());
-      let mut common: Option<(u16, Arc<CalcitTypeAnnotation>)> = None;
+      let mut common: Option<(u32, Arc<CalcitTypeAnnotation>)> = None;
       let mut all_match = false;
       for variant in enum_def.variants() {
         if variant.payload_types().len() <= payload_idx {

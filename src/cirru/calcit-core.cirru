@@ -5421,6 +5421,61 @@
           :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
+              :code $ quote $ let
+                  replace $ fn (value flag)
+                    hint-fn $ Fn AnyEnum Bool (-> Dynamic) (:open :reflect)
+                    &enum:nth (&enum:assoc value 1 flag) 1
+                  open-key $ replace (Data :other 1) false
+                  closed-key $ replace (Data :bool false) true
+                if (bool? open-key)
+                  do (assert= false open-key)
+                    assert= true $ contains? (&{} open-key |found) false
+                    assert= true $ contains? (&{} false |found) open-key
+                  assert= |expected-bool $ type-of open-key
+                if (bool? closed-key) (assert= true closed-key)
+                  assert= |expected-bool $ type-of closed-key
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |retag-preserves-field-type)
+              :code $ quote $ let
+                  field $ fn (value i)
+                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    &enum:nth value i
+                  renamed? $ fn (value)
+                    hint-fn $ Fn AnyEnum (-> Bool) (:open :reflect)
+                    match value
+                      (:renamed _) true
+                      _ false
+                  original $ Data :bool false
+                  changed $ &enum:assoc original 0 :renamed
+                  payload $ field changed 1
+                assert= false $ renamed? original
+                assert= true $ renamed? changed
+                if (bool? payload) (assert= false payload)
+                  assert= :bool $ type-of payload
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |boxed-bool-enum-updates)
+              :code $ quote $ let
+                  field $ fn (v i)
+                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    &enum:nth v i
+                  verify $ fn (v)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    if (bool? v) (not v) false
+                  boxed $ field (Data :bool false) 1
+                  source $ Data :other 9
+                assert= true $ verify $ field
+                  &enum:assoc source 1 $ assert-type false Dynamic
+                  , 1
+                assert= true $ verify $ field (&enum:assoc source 0 boxed) 0
+                assert= true $ verify $ field
+                  &enum:assoc (:: :old) 0 boxed
+                  , 0
+                assert= true $ verify $ field
+                  &enum:assoc (Data :bool true) 1 boxed
+                  , 1
+              :tags $ #{} :core :unit
         'Debug $ %{} 'CodeEntry
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug
@@ -10056,18 +10111,29 @@
               {} $ :ok 1
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Enum)
           :tags $ #{} :builtin :internal
-          :tests $ [] $ %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
-            :code $ quote $ let
-                classify $ fn (data)
-                  hint-fn $ Fn T (-> Tag) (:generics T)
-                  let
-                      op $ if (enum? data) data data
-                    if (enum? op) :enum :other
-              assert= ([] :other :other :enum)
-                [] (classify 1)
-                  classify $ [] 1
-                  classify $ Some 1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
+              :code $ quote $ let
+                  classify $ fn (data)
+                    hint-fn $ Fn T (-> Tag) (:generics T)
+                    let
+                        op $ if (enum? data) data data
+                      if (enum? op) :enum :other
+                assert= ([] :other :other :enum)
+                  [] (classify 1)
+                    classify $ [] 1
+                    classify $ Some 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |anonymous-head-identity)
+              :code $ quote $ do
+                assert= false $ &= (:: true) (:: :AAA)
+                assert= true $ &= (:: true 3) (:: true 3)
+                assert= false $ &= (:: false) (:: true)
+                assert= true $ bool? $ &enum:nth (:: false) 0
+                assert= false $ tag? $ &enum:nth (:: false) 0
+                assert= true $ tag? $ &enum:nth (:: :AAA) 0
+                assert= false $ bool? $ &enum:nth (:: :AAA) 0
+              :tags $ #{} :enum-head-identity :unit
         'eval $ %{} 'CodeEntry
           :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
           :code $ quote &runtime-implementation

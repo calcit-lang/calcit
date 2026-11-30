@@ -1210,6 +1210,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
             });
           }
+          if matches!(proc, CalcitProc::NativeEnumNth)
+            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
+            && let Some(Calcit::List(constructor)) = items.get(1)
+            && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
+            && let Some(head) = constructor.get(1)
+          {
+            return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
+          }
           if matches!(proc, CalcitProc::NativeListNth)
             && items.len() == 3
             && let Some(list_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
