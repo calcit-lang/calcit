@@ -493,28 +493,25 @@ calcit tree search-replace 'app.main/main!' \
   --input-format cirru --code 'quote new-var'
 ```
 
-与 `calcit query path` 使用同一套选择器语法（裸叶子/`heading`/`nth`）。等效于先用 `calcit query path` 获取数字路径再传 `--path`，但一步完成。
+`--selector` 使用语义选择器语法（裸叶子 / `heading` / `nth`）：直接定位待替换子树，等效于先查找数字路径再传 `--path`，但一步完成。
 
-### 语义路径查询（`calcit query path`）
-
-**场景：** 用语义描述定位节点，获取数字路径用于后续编辑。
-
-```bash
-# 解析语义路径为数字坐标
-calcit query path app.main --selector 'path
-  heading def {} :name |add
-  nth 2
-  heading let
-  nth 0'
-
-# 输出: 0.2.3.0（可直接用于 -p）
-```
-
-选择器：
+选择器说明：
 
 - 裸叶子 `x`、`|hello`、`42`、`:name` — 当前节点必须是此叶子值
 - `heading ...` — 当前 list 的前 N 个子节点匹配（无多余子节点时等同精确匹配）
 - `nth N` — 进入当前 list 的第 N 个子节点
+
+### 定位节点坐标与查看子树（`query search` / `tree show`）
+
+**场景：** 先用搜索拿到数字坐标，再用 `tree show` 查看指定子树用于后续编辑。
+
+```bash
+# 1. 搜索目标节点，输出数字坐标（例如 @2.3.0）
+calcit query search old-var --filter 'app.main/add'
+
+# 2. 传入点分数字坐标查看子树（tree show --path 仅接受数字坐标）
+calcit tree show 'app.main/add' --path @2.3.0
+```
 
 ### 锚点标注与搜索（`calcit query search @anchor:`）
 

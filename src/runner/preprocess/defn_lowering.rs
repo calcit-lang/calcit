@@ -79,9 +79,7 @@ pub(super) enum ImplicitNilBranch {
   NilJoin,
 }
 
-/// Find a branch inside a value-producing expression whose result is `T|nil`.
-/// Only the control flow that directly yields the value is walked: `if` branches
-/// (which also cover the expansion of `when` / `cond` / `case`) and the body of
+/// Choose the stricter implicit-nil branch candidate, preferring `MissingElse` over `NilJoin`.
 fn prefer_implicit_nil_branch(
   current: Option<(ImplicitNilBranch, Option<NodeLocation>)>,
   candidate: Option<(ImplicitNilBranch, Option<NodeLocation>)>,

@@ -1,6 +1,6 @@
 ---
 title: "开发调试"
-summary: "增量开发流程：watcher 监听模式、calcit edit inc 增量更新、持久化错误栈与典型终端工作流"
+summary: "增量开发流程：watcher 监听模式、.compact-inc.cirru 增量重载、持久化错误栈与典型终端工作流"
 scope: "core"
 kind: "guide"
 category: "run"
@@ -8,10 +8,9 @@ aliases:
   - "debugging"
   - "incremental update"
   - "hot reload"
-  - "calcit edit inc"
+  - "compact-inc"
   - "watcher"
 entry_for:
-  - "calcit edit inc"
   - "calcit -w"
   - "calcit js -w"
   - "calcit query error"

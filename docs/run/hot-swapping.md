@@ -9,7 +9,8 @@ aliases:
   - "compact-inc"
   - "incremental compile"
 entry_for:
-  - "calcit edit inc"
+  - "calcit -w"
+  - ".compact-inc.cirru"
 ---
 # Hot Swapping
 
