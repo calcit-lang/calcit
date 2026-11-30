@@ -2235,12 +2235,20 @@ pub(super) fn emit_enum_params(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     // Nominal constructors may pack fields at sub-f64 offsets. Use the
     // runtime layout to load each proven slot, including after AnyEnum erasure.
     let mut fields = Vec::new();
-    for (index, ty) in receiver.enum_slots.as_deref().unwrap_or_default().iter().skip(1).enumerate() {
+    for (index, slot) in receiver.enum_slots.as_deref().unwrap_or_default().iter().skip(1).enumerate() {
       let value = ctx.alloc_local();
       emit_load_enum_payload_as_f64(ctx, src, index);
       ctx.emit(Instruction::LocalSet(value));
-      if proven_scalar_kind(&expand_wasm_value_type(ty)) == Some("bool") {
-        emit_unbox_scalar_if_tag(ctx, value, "bool", false);
+      if let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(&slot.ty)) {
+        if slot.boxed_by_constructor {
+          // The constructor proves this is a box. Never inspect an unboxed Number as an address.
+          ctx.emit(Instruction::LocalGet(value));
+          ctx.emit(Instruction::I32TruncF64U);
+          ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+          ctx.emit(Instruction::LocalSet(value));
+        } else if kind == "bool" {
+          emit_unbox_scalar_if_tag(ctx, value, "bool", false);
+        }
       }
       fields.push(value);
     }

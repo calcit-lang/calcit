@@ -2383,6 +2383,13 @@ impl OpenStorage {
   }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EnumSlotEvidence {
+  ty: Arc<CalcitTypeAnnotation>,
+  // A declared Dynamic payload is boxed by its named constructor.
+  boxed_by_constructor: bool,
+}
+
 #[derive(Clone, Eq)]
 struct WasmTypeEvidence {
   /// Scalar members of this open value use their tagged heap representation.
@@ -2395,7 +2402,7 @@ struct WasmTypeEvidence {
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Slot contracts for a known anonymous enum constructor, including its head.
-  enum_slots: Option<Vec<Arc<CalcitTypeAnnotation>>>,
+  enum_slots: Option<Vec<EnumSlotEvidence>>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
   scalar_origin: Option<Arc<CalcitTypeAnnotation>>,
   /// Retains a known non-inline callable target carried through a local or parameter.
@@ -2426,11 +2433,11 @@ impl WasmTypeEvidence {
     let Some(first) = payloads.first() else {
       return Some(crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone());
     };
-    let kind = ContainerSlotKind::from_type_annotation(first);
+    let kind = ContainerSlotKind::from_type_annotation(&first.ty);
     (matches!(kind, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr)
-      && !first.contains_type_var()
-      && payloads.iter().all(|item| item == first))
-    .then(|| first.clone())
+      && !first.ty.contains_type_var()
+      && payloads.iter().all(|item| item.ty == first.ty))
+    .then(|| first.ty.clone())
   }
 
   fn projected_enum_list(&self) -> Option<(Arc<CalcitTypeAnnotation>, ContainerSlotKind)> {
@@ -2441,13 +2448,18 @@ impl WasmTypeEvidence {
     let (_, fields) = self.enum_slots.as_ref()?.split_first()?;
     let mut kind = ContainerSlotKind::EmptyUntyped;
     for field in fields {
-      let next = ContainerSlotKind::from_type_annotation(field);
-      if field.contains_type_var() || !matches!(next, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr) {
+      let next = ContainerSlotKind::from_type_annotation(&field.ty);
+      if field.ty.contains_type_var() || !matches!(next, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr) {
         return None;
       }
       kind = kind.join(next);
     }
-    (kind == ContainerSlotKind::DynamicBoxed).then(|| (Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(fields.to_vec()))), kind))
+    (kind == ContainerSlotKind::DynamicBoxed).then(|| {
+      (
+        Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(fields.iter().map(|s| s.ty.clone()).collect()))),
+        kind,
+      )
+    })
   }
 
   fn contract(annotation: Arc<CalcitTypeAnnotation>) -> Self {

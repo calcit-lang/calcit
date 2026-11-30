@@ -1325,6 +1325,10 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 infer_wasm_evidence_in_scope(ctx, field, local_types, closures, visiting)
                   .map_or_else(|| DYNAMIC_TYPE.clone(), |ev| ev.annotation)
               })
+              .map(|ty| EnumSlotEvidence {
+                ty,
+                boxed_by_constructor: false,
+              })
               .collect();
             return Some(WasmTypeEvidence {
               enum_slots: Some(slots),
@@ -1345,7 +1349,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   .enum_slots
                   .as_ref()
                   .and_then(|slots| slots.first())
-                  .is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
+                  .is_some_and(|head| matches!(head.ty.as_ref(), CalcitTypeAnnotation::Tag)))
             {
               return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
             }
@@ -1737,6 +1741,15 @@ pub(super) fn infer_wasm_evidence_in_scope(
           }
           if matches!(proc, CalcitProc::NativeNamedEnumNew) {
             let definition = items.get(1).and_then(|item| resolve_enum_ref(item).ok());
+            let variant = match items.get(2) {
+              Some(Calcit::Tag(tag)) => definition.as_ref().and_then(|def| def.find_variant(tag)),
+              _ => None,
+            };
+            let declared_dynamic = |index: usize| {
+              variant
+                .and_then(|variant| variant.payload_types().get(index))
+                .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+            };
             let fields: Vec<_> = items
               .iter()
               .skip(2)
@@ -1754,11 +1767,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                       .enumerate()
                       .map(|(index, ev)| {
                         // The nominal field contract already determines Dynamic storage for every constructor.
-                        let declared = definition
-                          .as_ref()
-                          .and_then(|def| def.find_variant(tag))
-                          .and_then(|variant| variant.payload_types().get(index));
-                        if declared.is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic)) {
+                        if declared_dynamic(index) {
                           OpenStorage::Unspecified
                         } else {
                           ev.as_ref().map(|v| v.storage.clone()).unwrap_or_default()
@@ -1768,7 +1777,16 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   ),
                   _ => OpenStorage::Unspecified,
                 },
-                enum_slots: fields.iter().map(|ev| ev.as_ref().map(|v| v.annotation.clone())).collect(),
+                enum_slots: fields
+                  .iter()
+                  .enumerate()
+                  .map(|(i, ev)| {
+                    Some(EnumSlotEvidence {
+                      ty: ev.as_ref()?.annotation.clone(),
+                      boxed_by_constructor: i.checked_sub(1).is_some_and(declared_dynamic),
+                    })
+                  })
+                  .collect(),
                 exact_impls: annotation.resolve_to_enum().is_some(),
                 ..WasmTypeEvidence::contract(annotation)
               })

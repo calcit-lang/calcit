@@ -1847,7 +1847,15 @@ mod tests {
         name: "e".into(),
         is_heap: true,
         evidence: Some(WasmTypeEvidence {
-          enum_slots: Some(vec![Arc::new(CalcitTypeAnnotation::Tag), Arc::new(field)]),
+          enum_slots: Some(
+            [CalcitTypeAnnotation::Tag, field]
+              .into_iter()
+              .map(|ty| EnumSlotEvidence {
+                ty: Arc::new(ty),
+                boxed_by_constructor: false,
+              })
+              .collect(),
+          ),
           ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
         }),
       };

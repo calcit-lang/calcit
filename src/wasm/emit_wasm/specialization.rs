@@ -1050,7 +1050,7 @@ fn signature_strictly_decreases(outer: &[WasmTypeEvidence], inner: &[WasmTypeEvi
         && before
           .enum_slots
           .as_ref()
-          .is_some_and(|slots| slots.iter().skip(1).any(|field| field == &after.annotation));
+          .is_some_and(|slots| slots.iter().skip(1).any(|field| field.ty == after.annotation));
       if !terminal_field && !is_component_type(&before.annotation, &after.annotation) {
         return false;
       }

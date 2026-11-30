@@ -249,6 +249,27 @@
             %{} 'TestEntry (:name |projects-compact-booleans)
               :code $ quote $ assert= ([] true false)
                 parameters $ Pair :pair true false
+            %{} 'TestEntry (:name |open-nominal-slot-keeps-scalar-values)
+              :code $ quote $ do
+                assert= 13 $ +
+                  &list:nth
+                    parameters $ Change :replace 12
+                    , 0
+                  , 1
+                assert= :name $ &list:nth
+                  parameters $ Change :replace :name
+                  , 0
+                assert= false $ &list:nth
+                  parameters $ Change :replace false
+                  , 0
+                assert= 19137 $ +
+                  &list:nth
+                    parameters $ :: :raw 19136
+                    , 0
+                  , 1
+                assert= |ok $ &list:nth
+                  parameters $ Change :replace |ok
+                  , 0
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []
