@@ -706,7 +706,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   if let Some(slot) = subject_ev
                     .as_ref()
                     .and_then(|ev| ev.enum_slots.as_ref())
-                    .and_then(|shape| shape.known_open_payload(tag_name, bind_idx))
+                    .and_then(|shape| shape.known_payload(tag_name, bind_idx))
                   {
                     branch_types.insert(
                       bind_name.to_owned(),

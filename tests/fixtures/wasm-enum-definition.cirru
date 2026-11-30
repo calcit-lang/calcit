@@ -308,6 +308,35 @@
                     type-of x
                   &list:nth (&list:nth rows 1) 0
               assert= (#{} :nil :tag) (#{} a b)
+        'maybe-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn maybe-map (v)
+            if (map? v) (Some v) None
+          :examples $ []
+          :schema $ quote $ Fn T
+            -> $ Option $ Map Dynamic Dynamic
+            :generics T
+            :open :reflect
+          :tests $ []
+            %{} 'TestEntry (:name |generic-payload-retains-map-key)
+              :code $ quote $ match
+                maybe-map $ {} (:id 1) (:n 2)
+                (:some m)
+                  assert=
+                    {} $ :n 2
+                    &map:dissoc m :id
+                (:none) (assert |expected-map false)
+            %{} 'TestEntry (:name |distinct-call-sites-retain-their-own-payloads)
+              :code $ quote $ do
+                match
+                  maybe-map $ {} (1 |one) (2 |two)
+                  (:some m)
+                    assert=
+                      {} $ 2 |two
+                      &map:dissoc m 1
+                  (:none) (assert |expected-map false)
+                match (maybe-map false)
+                  (:some _) (assert |expected-none false)
+                  (:none) (assert |absent true)
         'missing-at? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn missing-at? (idx)
             nil? $ indexed-value idx

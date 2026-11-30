@@ -876,11 +876,11 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         Calcit::Symbol { sym, .. } => sym.to_string(),
         other => return Err(format!("match binding expected symbol, got: {other}")),
       };
-      let known_open = subject_ev
+      let known_payload = subject_ev
         .as_ref()
         .and_then(|ev| ev.enum_slots.as_ref())
-        .and_then(|shape| shape.known_open_payload(&tag_str, bind_idx));
-      let bound_ev = if let Some(slot) = known_open {
+        .and_then(|shape| shape.known_payload(&tag_str, bind_idx));
+      let bound_ev = if let Some(slot) = known_payload {
         Some(WasmTypeEvidence {
           storage: slot.aggregate_storage.clone(),
           ..WasmTypeEvidence::contract(slot.ty.clone())
@@ -920,7 +920,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
       let bind_repr = bound_ev
         .as_ref()
         .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
-      if let Some(slot) = known_open {
+      if let Some(slot) = known_payload.filter(|slot| slot.boxed_by_constructor) {
         emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
         if proven_scalar_kind(&expand_wasm_value_type(&slot.ty)).is_some() {
           ctx.emit(Instruction::I32TruncF64U);

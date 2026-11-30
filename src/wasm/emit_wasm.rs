@@ -2481,12 +2481,15 @@ impl EnumConstructorShape {
     }
   }
 
-  fn known_open_payload(&self, tag: &str, index: usize) -> Option<&EnumSlotEvidence> {
+  fn known_payload(&self, tag: &str, index: usize) -> Option<&EnumSlotEvidence> {
     let slot = self.slots.get(index + 1)?;
+    let ty = expand_wasm_value_type(&slot.ty);
+    // A concrete heap payload is already a pointer, including in a generic field.
+    // A scalar needs the named constructor's explicit boxing proof before decoding.
     (self.tag.as_deref()? == tag
-      && slot.boxed_by_constructor
-      && proven_disjoint_value_kind(&expand_wasm_value_type(&slot.ty)).is_some())
-    .then_some(slot)
+      && proven_disjoint_value_kind(&ty).is_some()
+      && (slot.boxed_by_constructor || ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr))
+      .then_some(slot)
   }
 }
 
