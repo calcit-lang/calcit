@@ -1289,6 +1289,15 @@ pub(super) fn build_runtime_fns(
     struct_layouts,
     enum_layouts,
   );
+  let mut pair_equal = RuntimeFnBuilder::new(4);
+  collections::rt_emit_eq_with_pair_kinds(
+    &mut pair_equal,
+    (0, 1),
+    (2, 3),
+    (f64_value_eq_idx, value_equal_idx, heap_value_equal_idx, is_heap_ptr_idx),
+  );
+  fn_index.insert(String::from("__rt_map_pair_key_equal"), base_index + fns.len() as u32);
+  fns.push(pair_equal.finish(vec![ValType::F64, ValType::F64, ValType::I32, ValType::I32], vec![ValType::I32]));
   fns[key_equal_slot] = build_rt_map_key_equal(value_equal_idx, heap_value_equal_idx, f64_value_eq_idx, is_heap_ptr_idx);
 
   Ok(RuntimeFns {
