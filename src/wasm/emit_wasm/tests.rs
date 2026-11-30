@@ -46,6 +46,7 @@ fn recur_lowering_preserves_tail_and_loop_evidence_boundaries() {
   assert!(error.contains("tail position"), "{error}");
 
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -231,6 +232,7 @@ fn recur_lowering_preserves_tail_and_loop_evidence_boundaries() {
 #[test]
 fn coherent_nominal_recur_bypasses_impl_selector_and_variant_cap() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -341,6 +343,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
     ("helper".to_string(), 5),
   ]);
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: fn_index.clone(),
@@ -368,6 +371,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
   ctx.static_fn_defs.insert(
     "helper".to_string(),
     Arc::new(StaticFnDef {
+      recursive_name: None,
       params: vec!["x".to_string()],
       body: vec![],
       arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
@@ -457,6 +461,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
   ctx.static_fn_defs.insert(
     "tests.beta/apply".into(),
     Arc::new(StaticFnDef {
+      recursive_name: None,
       params: vec!["callback".into()],
       body: vec![Calcit::from(vec![local("callback")])],
       arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
@@ -584,6 +589,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
 #[test]
 fn proc_spread_inlines_literals_and_rejects_runtime_lists() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -694,6 +700,7 @@ fn proc_spread_inlines_literals_and_rejects_runtime_lists() {
 #[test]
 fn anonymous_method_expansion_guard_is_scoped_to_the_body() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -783,6 +790,7 @@ fn local_spread_call_requires_inline_lambda() {
   let fixed_type = || fn_type(vec![dynamic_type(), dynamic_type()], false);
 
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -3106,6 +3114,7 @@ fn enum_identity_and_collection_helper_guards_preserve_type_evidence() {
   let mut ctx = WasmGenCtx::new(
     0,
     WasmCompileEnv {
+      instances: Default::default(),
       function_value_dependencies: Default::default(),
       dyn_traits: Default::default(),
       fn_index: HashMap::new(),
@@ -3124,6 +3133,7 @@ fn enum_identity_and_collection_helper_guards_preserve_type_evidence() {
       static_fn_defs: HashMap::from([(
         "tests.spec/check-list".into(),
         Arc::new(StaticFnDef {
+          recursive_name: None,
           params: vec!["xs".into(), "tag".into()],
           arg_types: vec![list_dyn, crate::wasm::host::calcit::DYNAMIC_TYPE.clone()],
           callback_arities: HashMap::new(),
@@ -3185,6 +3195,7 @@ fn closure_inference_and_static_predicate_respect_lexical_let_and_parameter_shad
   let mut ctx = WasmGenCtx::new(
     0,
     WasmCompileEnv {
+      instances: Default::default(),
       function_value_dependencies: Default::default(),
       dyn_traits: Default::default(),
       fn_index: HashMap::new(),
@@ -3642,6 +3653,7 @@ fn not_if_and_nil_handle_boxed_json_bool_and_nil_under_assert_type() {
   use crate::wasm::host::calcit::NullableOrigin;
 
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -3886,6 +3898,7 @@ fn nullable_number_equality_allows_safe_nonzero_literal_and_rejects_zero_or_heap
   use crate::wasm::host::calcit::NullableOrigin;
 
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -4010,6 +4023,7 @@ fn nullable_number_equality_allows_safe_nonzero_literal_and_rejects_zero_or_heap
 #[test]
 fn recur_back_edge_validates_and_invalidates_scalar_origin() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -4157,6 +4171,7 @@ fn recur_back_edge_validates_and_invalidates_scalar_origin() {
 #[test]
 fn map_equality_checks_value_scalar_collision() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -4288,6 +4303,7 @@ fn map_equality_checks_value_scalar_collision() {
 #[test]
 fn list_concat_equality_checks_closed_element_types() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -4384,6 +4400,7 @@ fn lower_nil_to_option_target_preserves_effects_and_nested_nullable_if() {
         .extend(crate::wasm::host::program::extract_program_data(&core).expect("core source"));
 
       let env = WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::new(),
@@ -4567,6 +4584,7 @@ fn dyn_box_respects_impl_selector_and_assigns_distinct_vtable_ids() {
   let right_ty = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(right_def)));
 
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),
@@ -4910,6 +4928,7 @@ fn union_equality_checks_non_colliding_members_and_cycles() {
       let opt_bad_ty = Arc::new(CalcitTypeAnnotation::Enum(option_enum, Arc::new(vec![num_or_map_ty.clone()])));
 
       let env = WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::new(),
@@ -5034,6 +5053,7 @@ fn union_equality_checks_non_colliding_members_and_cycles() {
 #[test]
 fn turn_string_from_local_propagates_errors_and_compare_rejects_compounds() {
   let env = WasmCompileEnv {
+    instances: Default::default(),
     function_value_dependencies: Default::default(),
     dyn_traits: Default::default(),
     fn_index: HashMap::new(),

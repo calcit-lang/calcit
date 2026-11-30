@@ -46,6 +46,7 @@ pub(super) struct StaticClosureSpec {
 pub(super) struct LiftedClosureSpec {
   pub(super) id: u32,
   pub(super) body_fn_idx: u32,
+  enclosing_instance: Option<u32>,
   pub(super) name: String,
   pub(super) shape: ClosureParamShape,
   pub(super) arg_types: Vec<Arc<CalcitTypeAnnotation>>,
@@ -81,7 +82,7 @@ pub(super) struct ClosureRegistry {
   pub(super) atom_initial_fn_targets: HashMap<String, String>,
   pub(super) atom_uninitialized_closures: HashMap<String, String>,
   static_fallbacks: HashMap<String, u32>,
-  lifted_by_key: HashMap<String, (u32, u32)>,
+  lifted_by_key: HashMap<(Option<u32>, String), (u32, u32)>,
   trampoline_fn_by_arity: HashMap<u32, u32>,
   trampoline_arities: Vec<(u32, u32)>,
 }
@@ -172,7 +173,7 @@ impl ClosureRegistry {
     id
   }
 
-  fn intern_lifted(&mut self, key: String, spec_builder: impl FnOnce(u32, u32) -> LiftedClosureSpec) -> (u32, u32) {
+  fn intern_lifted(&mut self, key: (Option<u32>, String), spec_builder: impl FnOnce(u32, u32) -> LiftedClosureSpec) -> (u32, u32) {
     if let Some(&(id, body_fn_idx)) = self.lifted_by_key.get(&key) {
       return (id, body_fn_idx);
     }
@@ -991,9 +992,10 @@ fn emit_lift_and_alloc_closure(
   let (closure_id, body_fn_idx) = ctx
     .closures
     .borrow_mut()
-    .intern_lifted(dedup_key, |id, body_fn_idx| LiftedClosureSpec {
+    .intern_lifted((ctx.enclosing_instance, dedup_key), |id, body_fn_idx| LiftedClosureSpec {
       id,
       body_fn_idx,
+      enclosing_instance: ctx.enclosing_instance,
       name: name.clone(),
       shape: shape.clone(),
       arg_types: arg_types.clone(),
@@ -1309,6 +1311,7 @@ fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Resul
   let mut ctx = WasmGenCtx::new(1 + arity as u32, env.clone());
   spec.source_ns.clone_into(&mut ctx.source_ns);
   ctx.source_fn_index = Some(spec.body_fn_idx);
+  ctx.enclosing_instance = spec.enclosing_instance;
 
   let mut params = Vec::with_capacity(1 + arity);
   params.push(ValType::I32); // env_ptr
@@ -1380,10 +1383,9 @@ fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Resul
 /// Computes all function indices that can transitively reach any function in
 /// `unsupported_dependencies` via direct `Instruction::Call` or recorded `function_values`
 /// without routing through `__closure_call_*` trampolines.
-fn compute_blocked_closure_targets(
+fn compute_blocked_closure_targets<'a>(
   env: &WasmCompileEnv,
-  compiled_fns: &[CompiledFn],
-  num_imports: u32,
+  compiled_fns: impl Iterator<Item = (u32, &'a CompiledFn)>,
   dyn_slots: &[super::dyn_trait::CompiledTrampolineSlot],
   compiled_bodies: &HashMap<u32, CompiledClosureBodySlot>,
   trampoline_arities: &[(u32, u32)],
@@ -1407,8 +1409,8 @@ fn compute_blocked_closure_targets(
     }
   };
 
-  for (offset, func) in compiled_fns.iter().enumerate() {
-    record_fn_edges(num_imports + offset as u32, &func.instructions);
+  for (caller, func) in compiled_fns {
+    record_fn_edges(caller, &func.instructions);
   }
   for (body_fn_idx, res) in compiled_bodies.values() {
     if let Ok(func) = res {
@@ -1594,10 +1596,9 @@ pub(super) type CompiledClosureTrampolineSlot = Option<(u32, u32, usize, usize, 
 
 /// Executes one step of lifted closure body and `BrTable` trampoline compilation inside
 /// the joint fixed-point loop. Returns `true` if any body or trampoline changed.
-pub(super) fn compile_closures_step(
+pub(super) fn compile_closures_step<'a>(
   env: &WasmCompileEnv,
-  compiled_fns: &[CompiledFn],
-  num_imports: u32,
+  compiled_fns: impl Iterator<Item = (u32, &'a CompiledFn)>,
   dyn_slots: &[super::dyn_trait::CompiledTrampolineSlot],
   compiled_bodies: &mut HashMap<u32, CompiledClosureBodySlot>,
   compiled_trampolines: &mut Vec<CompiledClosureTrampolineSlot>,
@@ -1647,7 +1648,6 @@ pub(super) fn compile_closures_step(
   let blocked_targets = compute_blocked_closure_targets(
     env,
     compiled_fns,
-    num_imports,
     dyn_slots,
     compiled_bodies,
     &trampoline_arities,

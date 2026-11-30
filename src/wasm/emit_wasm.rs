@@ -1373,8 +1373,9 @@ fn emit_wasm_impl(
   for (_, name, _, _) in &fn_defs {
     *export_name_counts.entry(name.clone()).or_insert(0) += 1;
   }
-  let nil_sensitive_defs = collect_sensitive_defs(&fn_defs, &export_name_counts, |_, _, _, expr| direct_scalar_type_test(expr));
-  let trait_sensitive_defs = collect_sensitive_defs(&fn_defs, &export_name_counts, |ns, name, args, expr| {
+  let calls = static_call_graph(&fn_defs, &export_name_counts);
+  let nil_sensitive_defs = collect_sensitive_defs(&fn_defs, &calls, |_, _, _, expr| direct_scalar_type_test(expr));
+  let trait_sensitive_defs = collect_sensitive_defs(&fn_defs, &calls, |ns, name, args, expr| {
     let params_and_types = program_data
       .get(ns)
       .and_then(|file| file.defs.get(name))
@@ -1382,7 +1383,7 @@ fn emit_wasm_impl(
       .map(|sig| sig.arg_types.clone());
     expr_uses_trait_call_for_def(expr, params_and_types.as_deref(), Some(args))
   });
-  let method_sensitive_defs = collect_sensitive_defs(&fn_defs, &export_name_counts, |_, _, _, expr| expr_uses_method_call(expr));
+  let method_sensitive_defs = collect_sensitive_defs(&fn_defs, &calls, |_, _, _, expr| expr_uses_method_call(expr));
   let mut fn_index: HashMap<String, u32> = HashMap::new();
   let mut fn_arity: HashMap<String, u32> = HashMap::new();
   // Track functions with rest args: value is the fixed-arity count (params before `&`).
@@ -1476,6 +1477,12 @@ fn emit_wasm_impl(
       .collect::<HashMap<_, _>>();
     let qualified = format!("{ns}/{name}");
     let definition = Arc::new(StaticFnDef {
+      // A method target is selected from the actual receiver during emission.
+      // Such an edge can close a cycle missing from the static call graph.
+      recursive_name: (method_sensitive_defs.contains(&qualified)
+        || trait_sensitive_defs.contains(&qualified)
+        || (nil_sensitive_defs.contains(&qualified) && calls_itself(&qualified, &calls)))
+      .then(|| qualified.clone()),
       params,
       body: body.clone(),
       arg_types: signature.arg_types.clone(),
@@ -1513,6 +1520,10 @@ fn emit_wasm_impl(
     &fn_schemas,
   );
   let env = WasmCompileEnv {
+    instances: Rc::new(RefCell::new(specialization::Instances {
+      next: next_dyn_fn_idx.clone(),
+      entries: vec![],
+    })),
     function_value_dependencies: Rc::default(),
     dyn_traits: Rc::new(RefCell::new(dyn_trait::DynTraitRegistry::new_shared(next_dyn_fn_idx.clone()))),
     closures: Rc::new(RefCell::new(closure_registry)),
@@ -1681,25 +1692,53 @@ fn emit_wasm_impl(
   {
     let mut dyn_slots = Vec::new();
     let mut dyn_counts = Vec::new();
+    let mut instance_bodies = Vec::new();
     let mut closure_bodies = HashMap::new();
     let mut closure_trampolines = Vec::new();
-    loop {
+    // Drain a whole generation so independent functions do not consume depth.
+    const MAX_GENERATIONS: usize = 512;
+    for generation in 0.. {
+      if generation == MAX_GENERATIONS {
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: generated functions did not converge within {MAX_GENERATIONS} generations"
+        ));
+      }
       let dyn_changed = dyn_trait::compile_dyn_trampolines_step(&env, &mut dyn_slots, &mut dyn_counts);
       let closure_changed = closure::compile_closures_step(
         &env,
-        &compiled_fns,
-        num_imports,
+        compiled_fns
+          .iter()
+          .enumerate()
+          .map(|(offset, body)| (num_imports + offset as u32, body))
+          .chain(instance_bodies.iter().map(|(index, body)| (*index, body))),
         &dyn_slots,
         &mut closure_bodies,
         &mut closure_trampolines,
         &mut unsupported_dependencies,
       );
-      if !dyn_changed && !closure_changed {
+      let instances = env.instances.borrow().entries[instance_bodies.len()..].to_vec();
+      if instances.is_empty() && !dyn_changed && !closure_changed {
         break;
+      }
+      for instance in instances {
+        let compiled = specialization::compile_instance(&instance, &env).unwrap_or_else(|error| {
+          unsupported_dependencies.insert(instance.index, (instance.qualified.clone(), error));
+          CompiledFn {
+            export_name: None,
+            params: vec![ValType::F64; instance.types.len()],
+            results: vec![ValType::F64],
+            locals: vec![],
+            instructions: vec![Instruction::Unreachable],
+          }
+        });
+        instance_bodies.push((instance.index, compiled));
       }
     }
     let dynamic_fn_count = (*next_dyn_fn_idx.borrow() - dyn_base_fn_idx) as usize;
     let mut dynamic_fns: Vec<Option<CompiledFn>> = vec![None; dynamic_fn_count];
+    for (index, body) in instance_bodies {
+      dynamic_fns[(index - dyn_base_fn_idx) as usize] = Some(body);
+    }
     dyn_trait::finalize_dyn_trampolines(&env, dyn_slots, dyn_base_fn_idx, &mut dynamic_fns, &mut unsupported_dependencies);
     closure::finalize_closures(
       closure_bodies,
@@ -2129,6 +2168,7 @@ fn qualified_fn_schema_for_def(compiled: &program::CompiledDef, ns: &str) -> Opt
 #[derive(Clone)]
 struct WasmCompileEnv {
   /// Function values actually emitted, keyed by their containing function index.
+  instances: Rc<RefCell<specialization::Instances>>,
   function_value_dependencies: FunctionValueDependencies,
   fn_index: HashMap<String, u32>,
   fn_arity: HashMap<String, u32>,
@@ -2314,6 +2354,7 @@ impl InlineClosure {
 
 #[derive(Clone)]
 struct StaticFnDef {
+  recursive_name: Option<String>,
   params: Vec<String>,
   body: Vec<Calcit>,
   arg_types: Vec<Arc<CalcitTypeAnnotation>>,
@@ -2334,6 +2375,8 @@ enum InlineArgument {
 /// Context for WASM code generation within a single function.
 struct WasmGenCtx {
   source_fn_index: Option<u32>,
+  enclosing_instance: Option<u32>,
+  instances: Rc<RefCell<specialization::Instances>>,
   function_value_dependencies: FunctionValueDependencies,
   /// Namespace of the definition currently being emitted.
   source_ns: String,
@@ -2482,6 +2525,8 @@ impl WasmGenCtx {
   fn new(num_params: u32, env: WasmCompileEnv) -> Self {
     WasmGenCtx {
       source_fn_index: None,
+      enclosing_instance: None,
+      instances: env.instances,
       function_value_dependencies: env.function_value_dependencies,
       source_ns: crate::wasm::host::calcit::CORE_NS.to_owned(),
       locals: HashMap::new(),
@@ -2909,33 +2954,20 @@ fn static_call_target(
   }
 }
 
-fn expression_calls_sensitive(
-  expr: &Calcit,
-  current_ns: &str,
-  sensitive: &HashSet<String>,
-  qualified_names: &HashSet<String>,
-  unique_names: &HashMap<String, String>,
-) -> bool {
-  let Calcit::List(items) = expr else {
-    return false;
-  };
-  if items
-    .first()
-    .and_then(|head| static_call_target(head, current_ns, qualified_names, unique_names))
-    .is_some_and(|target| sensitive.contains(&target))
-  {
-    return true;
-  }
-  items
-    .iter()
-    .any(|item| expression_calls_sensitive(item, current_ns, sensitive, qualified_names, unique_names))
-}
-
-fn collect_sensitive_defs(
+fn static_call_graph(
   fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
   export_name_counts: &HashMap<String, usize>,
-  direct_predicate: impl Fn(&str, &str, &CalcitFnArgs, &Calcit) -> bool,
-) -> HashSet<String> {
+) -> HashMap<String, HashSet<String>> {
+  fn visit(expr: &Calcit, ns: &str, names: &HashSet<String>, unique: &HashMap<String, String>, out: &mut HashSet<String>) {
+    if let Calcit::List(items) = expr {
+      if let Some(target) = items.first().and_then(|head| static_call_target(head, ns, names, unique)) {
+        out.insert(target);
+      }
+      for item in items.iter() {
+        visit(item, ns, names, unique, out);
+      }
+    }
+  }
   let qualified_names = fn_defs
     .iter()
     .map(|(ns, name, _, _)| format!("{ns}/{name}"))
@@ -2945,6 +2977,37 @@ fn collect_sensitive_defs(
     .filter(|(_, name, _, _)| export_name_counts.get(name.as_str()).copied() == Some(1))
     .map(|(ns, name, _, _)| (name.clone(), format!("{ns}/{name}")))
     .collect::<HashMap<_, _>>();
+  fn_defs
+    .iter()
+    .map(|(ns, name, _, body)| {
+      let mut targets = HashSet::new();
+      for expr in body {
+        visit(expr, ns, &qualified_names, &unique_names, &mut targets);
+      }
+      (format!("{ns}/{name}"), targets)
+    })
+    .collect()
+}
+
+fn calls_itself(name: &str, calls: &HashMap<String, HashSet<String>>) -> bool {
+  let mut pending: Vec<_> = calls.get(name).into_iter().flatten().collect();
+  let mut seen = HashSet::new();
+  while let Some(target) = pending.pop() {
+    if target == name {
+      return true;
+    }
+    if seen.insert(target) {
+      pending.extend(calls.get(target).into_iter().flatten());
+    }
+  }
+  false
+}
+
+fn collect_sensitive_defs(
+  fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
+  calls: &HashMap<String, HashSet<String>>,
+  direct_predicate: impl Fn(&str, &str, &CalcitFnArgs, &Calcit) -> bool,
+) -> HashSet<String> {
   let mut sensitive = fn_defs
     .iter()
     .filter(|(ns, name, args, body)| body.iter().any(|expr| direct_predicate(ns, name, args, expr)))
@@ -2953,16 +3016,9 @@ fn collect_sensitive_defs(
 
   loop {
     let mut changed = false;
-    for (ns, name, _, body) in fn_defs {
-      let qualified = format!("{ns}/{name}");
-      if sensitive.contains(&qualified) {
-        continue;
-      }
-      if body
-        .iter()
-        .any(|expr| expression_calls_sensitive(expr, ns, &sensitive, &qualified_names, &unique_names))
-      {
-        sensitive.insert(qualified);
+    for (qualified, targets) in calls {
+      if !sensitive.contains(qualified) && !targets.is_disjoint(&sensitive) {
+        sensitive.insert(qualified.clone());
         changed = true;
       }
     }

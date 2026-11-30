@@ -2109,6 +2109,7 @@ mod sort_tests {
     WasmGenCtx::new(
       0,
       WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::new(),

@@ -4087,6 +4087,7 @@ mod tests {
   #[test]
   fn nil_decode_guard_accepts_inferred_nonzero_nullable_raw_zero() {
     let env = WasmCompileEnv {
+      instances: Default::default(),
       function_value_dependencies: Default::default(),
       dyn_traits: Default::default(),
       fn_index: HashMap::new(),

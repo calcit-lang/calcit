@@ -820,6 +820,7 @@ mod tests {
 
   fn dummy_env(target: WasmTarget, boundary: WasmBoundary) -> WasmCompileEnv {
     WasmCompileEnv {
+      instances: Default::default(),
       function_value_dependencies: Rc::default(),
       dyn_traits: Rc::new(RefCell::new(DynTraitRegistry::new(10))),
       fn_index: HashMap::new(),
