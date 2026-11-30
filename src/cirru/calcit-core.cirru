@@ -8031,14 +8031,19 @@
                 assert= true $ has-index (Some 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
             %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
-              :code $ quote $ assert= ([] true false)
-                []
-                  assert-type
-                    contains? (&{} :a 1) :a
-                    , Bool
-                  assert-type
-                    contains? ([] :a) 1
-                    , Bool
+              :code $ quote $ let
+                  has-index $ fn (value index)
+                    hint-fn $ Fn AnyEnum Number $ -> Bool
+                    contains? value index
+                assert= ([] true false true)
+                  []
+                    assert-type
+                      contains? (&{} :a 1) :a
+                      , Bool
+                    assert-type
+                      contains? ([] :a) 1
+                      , Bool
+                    has-index (Some 42) 1
               :tags $ #{} :core :unit
         'cos $ %{} 'CodeEntry
           :doc "|公开的余弦函数。cos n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
