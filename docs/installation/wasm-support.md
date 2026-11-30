@@ -12,7 +12,7 @@ aliases:
 ---
 # WASM 支持矩阵
 
-本页说明一段 Calcit 代码能否由 `calcit wasm`（browser/embedded core module）与 `calcit wasi`（WASI `command` world，或通过 `--world http` 面向 `wasi:http/proxy@0.2.12`）编译。共享的纯语言降低与类型/能力校验在各目标间复用，下表中的 WASI 宿主能力行默认描述 `command` world（`wasi:cli/command@0.3.1`）；`--world http` 复用纯语言降低与 `println` / `eprintln` / `echo` 标准日志流，并拒绝仅限 `command` 的宿主能力（`get-args`、`get-env`、`read-stdin-text`、`FsPath`、时钟、`wait-ms`、`secure-random-bytes`、`quit!`），用法与限制见 [WASI HTTP proxy (`--world http`)](../run/cli-options.md#wasi-http-proxy---world-http)。WASI 宿主能力另见 [宿主能力边界](host-capability-boundary.md)，Component 类型见 [WASM Component 边界](wasm-component-boundary.md)。
+本页说明一段 Calcit 代码能否由 `calcit wasm`（browser/embedded core module）与 `calcit wasi`（WASI `command` world，或通过 `--world http` 面向 `wasi:http/proxy@0.2.12`）编译。共享的纯语言降低与类型/能力校验在各目标间复用，下表中的 WASI 宿主能力行默认描述 `command` world（`wasi:cli/command@0.3.1`）；`--world http` 复用纯语言降低、`println` / `eprintln` / `echo` 标准日志流，以及 WASI `0.2.12` 时钟与安全随机数（`unix-time-ms`、`monotonic-time-ms`、`secure-random-bytes`），并拒绝仅限 `command` 的宿主能力（`get-args`、`get-env`、`read-stdin-text`、`FsPath`、`wait-ms`、`quit!`），用法与限制见 [WASI HTTP proxy (`--world http`)](../run/cli-options.md#wasi-http-proxy---world-http)。WASI 宿主能力另见 [宿主能力边界](host-capability-boundary.md)，Component 类型见 [WASM Component 边界](wasm-component-boundary.md)。
 
 ## 状态
 
@@ -147,7 +147,7 @@ write-file
 | `E_WASI_HTTP_ENTRY` | HTTP 入口不是单参数函数，或缺少精确 `Fn HttpRequest (-> (Result HttpResponse String))` schema | 为 `:init-fn` 声明匹配的入参与返回值类型 |
 | `E_WASI_HTTP_EXPORT` | 在 `--world http` 下额外声明通用 `defwasm-export` | HTTP proxy world 只导出 `wasi:http/incoming-handler@0.2.12`，移除多余 `defwasm-export` |
 | `E_WASI_HTTP_DB_IMPORT` | `--world http` 下的 `calcit:db/sql@0.1.0` 或 `calcit:db/kv@0.1.0` 导入符号未知、使用异步调用模式、签名与固定 WIT 契约不匹配，或 `DbError`/`DbParam`/`DbExecResult`/`DbQueryResult` 结构不一致 | 对照固定 `calcit:db@0.1.0` 契约修正同步 `defwasm-import` 签名并共用按字母顺序定义的名义类型 |
-| `E_WASI_HTTP_CAPABILITY` | 在 `--world http` 可达闭包中调用仅限 `command` 的能力（如 CLI 参数、环境变量、filesystem、stdin、`quit!`、时钟、阻塞等待或安全随机数） | 保留在 `command` world 或改用纯 HTTP 请求/响应与 stdio 日志逻辑 |
+| `E_WASI_HTTP_CAPABILITY` | 在 `--world http` 可达闭包中调用仅限 `command` 的能力（如 CLI 参数、环境变量、filesystem、stdin、`quit!` 或阻塞等待 `wait-ms`） | 保留在 `command` world 或改用纯 HTTP 请求/响应、日志、时钟与安全随机数逻辑 |
 
 ## 维护
 
