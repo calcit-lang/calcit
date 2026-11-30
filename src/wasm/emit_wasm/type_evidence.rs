@@ -213,13 +213,54 @@ pub(super) fn option_some_payload_expr(expr: &Calcit) -> Option<&Calcit> {
   }
 }
 
-pub(super) fn infer_literal_tag_map_codec_hint(
+fn map_value_evidence(
   ctx: &WasmGenCtx,
   pairs: &[(Calcit, Calcit)],
-  annotation: &Arc<CalcitTypeAnnotation>,
   local_types: &HashMap<String, WasmTypeEvidence>,
   closures: &HashMap<String, Arc<InlineClosure>>,
   visiting: &mut HashSet<String>,
+) -> Vec<WasmTypeEvidence> {
+  pairs
+    .iter()
+    .map(|(_, value)| {
+      infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
+        .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()))
+    })
+    .collect()
+}
+
+// Only immutable Tag-keyed maps whose values are known heap objects supply
+// field evidence. A codec hint describes serialization, not the stored type.
+fn literal_fields(pairs: &[(Calcit, Calcit)], values: &[WasmTypeEvidence]) -> Option<Arc<BTreeMap<String, LiteralField>>> {
+  if pairs.is_empty() || pairs.len() > MAX_IMPL_ALTERNATIVES {
+    return None;
+  }
+  pairs
+    .iter()
+    .zip(values)
+    .map(|((key, _), value)| {
+      let Calcit::Tag(tag) = key else {
+        return None;
+      };
+      let ty = expand_wasm_value_type(&value.annotation);
+      (ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr).then(|| {
+        (
+          tag.ref_str().to_owned(),
+          LiteralField {
+            ty,
+            fields: value.literal_fields.clone(),
+          },
+        )
+      })
+    })
+    .collect::<Option<BTreeMap<_, _>>>()
+    .map(Arc::new)
+}
+
+fn literal_tag_map_codec_hint(
+  pairs: &[(Calcit, Calcit)],
+  values: &[WasmTypeEvidence],
+  annotation: &Arc<CalcitTypeAnnotation>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   if pairs.is_empty() || !pairs.iter().all(|(k, _)| matches!(k, Calcit::Tag(_))) {
     return None;
@@ -227,15 +268,10 @@ pub(super) fn infer_literal_tag_map_codec_hint(
   let mut fields: Vec<cirru_edn::EdnTag> = Vec::new();
   let mut field_types: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
   let mut any_val_hint = false;
-  for (k_expr, v_expr) in pairs {
+  for ((k_expr, _), value) in pairs.iter().zip(values) {
     let Calcit::Tag(tag) = k_expr else { continue };
-    let v_ev = infer_wasm_evidence_in_scope(ctx, v_expr, local_types, closures, visiting);
-    if v_ev.as_ref().is_some_and(|ev| ev.codec_hint.is_some()) {
-      any_val_hint = true;
-    }
-    let val_ty = v_ev
-      .map(|ev| expand_wasm_value_type(ev.codec_hint.as_ref().unwrap_or(&ev.annotation)))
-      .unwrap_or_else(|| DYNAMIC_TYPE.clone());
+    any_val_hint |= value.codec_hint.is_some();
+    let val_ty = expand_wasm_value_type(value.codec_hint.as_ref().unwrap_or(&value.annotation));
     if let Some(pos) = fields.iter().position(|f| f == tag) {
       field_types[pos] = val_ty;
     } else {
@@ -527,6 +563,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
           known_function,
           set_member_types,
           list_element_types,
+          literal_fields: consequent.literal_fields.filter(|f| Some(f) == alternative.literal_fields.as_ref()),
           enum_slots: consequent.enum_slots.filter(|slots| Some(slots) == alternative.enum_slots.as_ref()),
           ..consequent
         })
@@ -757,6 +794,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               match &mut joined {
                 None => joined = Some(body_ev),
                 Some(prev) if prev.annotation == body_ev.annotation && prev.scalar_origin == body_ev.scalar_origin => {
+                  if prev.literal_fields != body_ev.literal_fields {
+                    prev.literal_fields = None;
+                  }
                   if prev.codec_hint != body_ev.codec_hint {
                     prev.codec_hint = None;
                   }
@@ -868,6 +908,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               OpenStorage::Unspecified
             },
             annotation: target,
+            literal_fields: inner.as_ref().and_then(|ev| ev.literal_fields.clone()),
             codec_hint: inner.as_ref().and_then(|ev| ev.codec_hint.clone()),
             set_member_types,
             list_element_types: None,
@@ -1079,9 +1120,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
             {
               ev.annotation = Arc::new(CalcitTypeAnnotation::Map(first_k.clone(), val_ty.clone()));
             }
-            if let Some(hint) = infer_literal_tag_map_codec_hint(ctx, &kv_pairs, &ev.annotation, local_types, closures, visiting) {
+            let values = map_value_evidence(ctx, &kv_pairs, local_types, closures, visiting);
+            if let Some(hint) = literal_tag_map_codec_hint(&kv_pairs, &values, &ev.annotation) {
               ev.codec_hint = Some(hint);
             }
+            ev.literal_fields = literal_fields(&kv_pairs, &values);
             ev.set_member_types = Some(key_types);
           } else if matches!(def_name, Some("result:unwrap-or" | "option:unwrap-or"))
             && let Some(arg0) = items.get(1)
@@ -1367,8 +1410,16 @@ pub(super) fn infer_wasm_evidence_in_scope(
               OpenStorage::Unspecified
             };
             let row = OpenStorage::List(vec![key, values(&a), values(&b)].into());
-            let storage = OpenStorage::List(vec![OpenStorage::Unspecified, b.storage, OpenStorage::ListOf(Box::new(row))].into());
+            let storage =
+              OpenStorage::List(vec![OpenStorage::Unspecified, b.storage.clone(), OpenStorage::ListOf(Box::new(row))].into());
             let tuple = |slots| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots)));
+            let element_constructor = a.literal_fields.as_ref().zip(b.literal_fields.as_ref()).and_then(|(left, right)| {
+              let rows: std::collections::BTreeMap<_, _> = left
+                .iter()
+                .filter_map(|(key, field)| Some((key.clone(), [field.clone(), right.get(key)?.clone()])))
+                .collect();
+              (!rows.is_empty()).then(|| ListConstructors::AtIndex(2, Box::new(ListConstructors::RowsByTag(Arc::new(rows)))))
+            });
             let row_ty = tuple(vec![ak.clone(), av.clone(), bv.clone()]);
             let annotation = tuple(vec![
               Arc::new(CalcitTypeAnnotation::Set(ak.clone())),
@@ -1376,6 +1427,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               Arc::new(CalcitTypeAnnotation::List(row_ty)),
             ]);
             return Some(WasmTypeEvidence {
+              element_constructor,
               storage,
               ..WasmTypeEvidence::contract(annotation)
             });
@@ -1509,7 +1561,15 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 {
                   return Some(WasmTypeEvidence {
                     storage: list_ev.storage.item(&items[2]),
+                    literal_fields: match &list_ev.element_constructor {
+                      Some(ListConstructors::Row(fields)) if *idx == 1.0 || *idx == 2.0 => fields[*idx as usize - 1].fields.clone(),
+                      _ => None,
+                    },
                     annotation: slot_ty.clone(),
+                    element_constructor: match &list_ev.element_constructor {
+                      Some(ListConstructors::AtIndex(index, inner)) if *idx == *index as f64 => Some(*inner.clone()),
+                      _ => None,
+                    },
                     codec_hint: elem_codec_hint,
                     ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
                   });
@@ -1617,16 +1677,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
               .cloned()
               .zip(items.iter().skip(2).step_by(2).cloned())
               .collect();
+            let values = map_value_evidence(ctx, &kv_pairs, local_types, closures, visiting);
             let never = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
             let annotation = if items.len() == 1 {
               Arc::new(CalcitTypeAnnotation::Map(never.clone(), never))
             } else {
               let inferred_k = key_types.iter().fold(never.clone(), |acc, k| join_collection_slot_type(&acc, k));
-              let inferred_v = kv_pairs.iter().fold(never, |acc, (_, v_expr)| {
-                let val_ty = infer_wasm_evidence_in_scope(ctx, v_expr, local_types, closures, visiting)
-                  .map(|ev| CalcitTypeAnnotation::expand_schema_alias(&ev.annotation))
-                  .unwrap_or_else(|| DYNAMIC_TYPE.clone());
-                join_collection_slot_type(&acc, &val_ty)
+              let inferred_v = values.iter().fold(never, |acc, value| {
+                join_collection_slot_type(&acc, &expand_wasm_value_type(&value.annotation))
               });
               let refine_slot = |static_slot: &Arc<CalcitTypeAnnotation>, inferred: &Arc<CalcitTypeAnnotation>| {
                 if (nil_type_evidence_is_open(&expand_wasm_value_type(static_slot)) || static_slot.contains_type_var())
@@ -1649,16 +1707,10 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 None => Arc::new(CalcitTypeAnnotation::Map(inferred_k, inferred_v)),
               }
             };
-            let codec_hint = infer_literal_tag_map_codec_hint(ctx, &kv_pairs, &annotation, local_types, closures, visiting);
+            let codec_hint = literal_tag_map_codec_hint(&kv_pairs, &values, &annotation);
             return Some(WasmTypeEvidence {
+              literal_fields: literal_fields(&kv_pairs, &values),
               storage: {
-                let values = kv_pairs
-                  .iter()
-                  .map(|(_, value)| {
-                    infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
-                      .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()))
-                  })
-                  .collect::<Vec<_>>();
                 match OpenStorage::map_value_storage(
                   &values,
                   kv_pairs.iter().all(|(_, v)| OpenStorage::literal_scalar(v)),
@@ -2309,6 +2361,7 @@ pub(super) fn join_optional_recur_evidence(init_ev: WasmTypeEvidence, r_ev: Opti
       list_element_types,
       exact_impls: init_ev.exact_impls && r_ev.exact_impls,
       element_constructor: init_ev.element_constructor.filter(|c| Some(c) == r_ev.element_constructor.as_ref()),
+      literal_fields: init_ev.literal_fields.filter(|f| Some(f) == r_ev.literal_fields.as_ref()),
       enum_slots: init_ev.enum_slots.filter(|slots| Some(slots) == r_ev.enum_slots.as_ref()),
       ..init_ev
     };

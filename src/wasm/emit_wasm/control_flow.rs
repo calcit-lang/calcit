@@ -1065,6 +1065,75 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
   Ok(())
 }
 
+// Only rows produced by diff-triple on two immutable, literal Tag-keyed maps
+// carry this proof. Group keys by the layouts of both values to emit a body once per layout.
+fn emit_common_row_body(
+  ctx: &mut WasmGenCtx,
+  head: &str,
+  rows: &BTreeMap<String, [LiteralField; 2]>,
+  element: &WasmTypeEvidence,
+  body: &Calcit,
+) -> Result<(), String> {
+  let mut groups: Vec<(&[LiteralField; 2], Vec<u32>)> = Vec::new();
+  for (key, fields) in rows {
+    let tag = ctx
+      .tag_index
+      .get(key)
+      .copied()
+      .ok_or_else(|| format!("E_WASM_TARGET: missing literal row tag {key}"))?;
+    if let Some((_, keys)) = groups.iter_mut().find(|(layout, _)| *layout == fields) {
+      keys.push(tag);
+    } else {
+      groups.push((fields, vec![tag]));
+    }
+  }
+  let row = ctx.locals[head];
+  let before = ctx.reset_initialized_atoms.clone();
+  let mut common_resets: Option<HashSet<String>> = None;
+  let mut branches = 0;
+  for (index, (fields, keys)) in groups.iter().enumerate() {
+    if index + 1 < groups.len() {
+      for (k, tag) in keys.iter().enumerate() {
+        ctx.emit(Instruction::LocalGet(row));
+        ctx.emit(Instruction::I32TruncF64U);
+        ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
+        ctx.emit(f64_const(*tag as f64));
+        ctx.emit(Instruction::F64Eq);
+        if k > 0 {
+          ctx.emit(Instruction::I32Or);
+        }
+      }
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.block_depth += 1;
+      branches += 1;
+    }
+    let mut value = element.clone();
+    value.annotation = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Tag),
+      fields[0].ty.clone(),
+      fields[1].ty.clone(),
+    ])));
+    value.element_constructor = Some(ListConstructors::Row(Arc::new((*fields).clone())));
+    ctx.local_types.insert(head.to_owned(), value);
+    ctx.reset_initialized_atoms.clone_from(&before);
+    emit_expr(ctx, body)?;
+    if let Some(known) = &mut common_resets {
+      known.retain(|k| ctx.reset_initialized_atoms.contains(k));
+    } else {
+      common_resets = Some(ctx.reset_initialized_atoms.clone());
+    }
+    if index + 1 < groups.len() {
+      ctx.emit(Instruction::Else);
+    }
+  }
+  for _ in 0..branches {
+    ctx.block_depth -= 1;
+    ctx.emit(Instruction::End);
+  }
+  ctx.reset_initialized_atoms = common_resets.ok_or("E_WASM_TARGET: expected a nonempty common row layout")?;
+  Ok(())
+}
+
 /// Lowers `match (destruct-list xs) ((:none) a) ((:some h t) b)` with the same
 /// list primitives `destruct-list` uses, without allocating the enum.
 pub(super) fn emit_destruct_list_match(
@@ -1130,6 +1199,11 @@ pub(super) fn emit_destruct_list_match(
           OpenStorage::List(items) => OpenStorage::List(items.get(1..).unwrap_or_default().into()),
           other => other.clone(),
         },
+        element_constructor: match &ev.element_constructor {
+          Some(ListConstructors::AtIndex(i, inner)) => i.checked_sub(1).map(|n| ListConstructors::AtIndex(n, inner.clone())),
+          Some(ListConstructors::Row(_)) => None,
+          fact => fact.clone(),
+        },
         annotation: rest_ty(&ev.annotation),
         codec_hint: ev.codec_hint.as_ref().map(rest_ty),
         ..ev.clone()
@@ -1142,7 +1216,15 @@ pub(super) fn emit_destruct_list_match(
     }
     ctx.emit(Instruction::LocalSet(idx));
   }
-  emit_expr(ctx, shape.some_body)?;
+  if let (Some(head), Some(element), Some(ListConstructors::RowsByTag(rows))) = (
+    shape.head,
+    elem_ev.as_ref(),
+    subject_ev.as_ref().and_then(|ev| ev.element_constructor.as_ref()),
+  ) {
+    emit_common_row_body(ctx, head, rows, element, shape.some_body)?;
+  } else {
+    emit_expr(ctx, shape.some_body)?;
+  }
   ctx.reset_initialized_atoms.retain(|k| none_resets.contains(k));
   if let Some(head) = shape.head {
     if let Some(ev) = prev_head {

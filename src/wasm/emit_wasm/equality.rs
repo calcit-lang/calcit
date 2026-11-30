@@ -714,6 +714,13 @@ impl MapValueShape {
 }
 
 pub(super) fn map_value_types_have_scalar_collision(left_ev: &WasmTypeEvidence, right_ev: &WasmTypeEvidence) -> bool {
+  if let (Some(left), Some(right)) = (&left_ev.literal_fields, &right_ev.literal_fields) {
+    return left.iter().any(|(name, left)| {
+      right
+        .get(name)
+        .is_some_and(|right| list_element_types_have_scalar_collision(&left.ty, &right.ty, 0))
+    });
+  }
   let left = MapValueShape::from_evidence(left_ev);
   let right = MapValueShape::from_evidence(right_ev);
   match (left, right) {

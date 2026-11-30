@@ -1036,12 +1036,32 @@ fn is_component_type(outer: &CalcitTypeAnnotation, inner: &CalcitTypeAnnotation)
   }
 }
 
+fn contains_literal_field(parent: &BTreeMap<String, LiteralField>, child: &WasmTypeEvidence) -> bool {
+  parent.values().any(|field| {
+    (field.ty == child.annotation && field.fields == child.literal_fields)
+      || (child.literal_fields.is_none() && is_component_type(&field.ty, &child.annotation))
+      || field.fields.as_ref().is_some_and(|nested| contains_literal_field(nested, child))
+  })
+}
+
 fn signature_strictly_decreases(outer: &[WasmTypeEvidence], inner: &[WasmTypeEvidence]) -> bool {
   let mut decreased = false;
   if outer.len() != inner.len() {
     return false;
   }
   for (before, after) in outer.iter().zip(inner) {
+    // A nested map may have the same open Map annotation as its parent.
+    // Its literal field tree is finite and the specialised child is a proper subtree.
+    if let Some(parent) = &before.literal_fields
+      && before.literal_fields != after.literal_fields
+      && contains_literal_field(parent, after)
+    {
+      decreased = true;
+      continue;
+    }
+    if before.literal_fields != after.literal_fields && before.annotation == after.annotation {
+      return false;
+    }
     if before.annotation != after.annotation {
       // A known enum constructor also proves its terminal payload types, even
       // when the nominal declaration gives those fields a Dynamic contract.
@@ -1145,7 +1165,16 @@ fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
     && a.storage == b.storage
     && a.enum_slots == b.enum_slots
     && a.list_element_types == b.list_element_types
+    && a.literal_fields == b.literal_fields
     && a.element_constructor == b.element_constructor
+}
+
+fn is_closed_literal_field(field: &LiteralField) -> bool {
+  is_closed_instance_type(&field.ty)
+    || field
+      .fields
+      .as_ref()
+      .is_some_and(|fields| fields.values().all(is_closed_literal_field))
 }
 
 fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
@@ -1312,6 +1341,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     // their own proofs, and reserve checks each recursive instance transition.
     && types.iter().all(|value| {
       is_closed_instance_type(&value.annotation)
+        || value.literal_fields.as_ref().is_some_and(|fields| fields.values().all(is_closed_literal_field))
         || (value.storage == OpenStorage::Boxed && matches!(value.annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
     })
   {

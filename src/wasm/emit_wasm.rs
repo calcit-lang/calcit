@@ -2494,7 +2494,16 @@ impl EnumConstructorShape {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct LiteralField {
+  ty: Arc<CalcitTypeAnnotation>,
+  fields: Option<Arc<BTreeMap<String, LiteralField>>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum ListConstructors {
+  AtIndex(usize, Box<Self>),
+  RowsByTag(Arc<BTreeMap<String, [LiteralField; 2]>>),
+  Row(Arc<[LiteralField; 2]>),
   Empty,
   Uniform(Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>),
 }
@@ -2514,6 +2523,7 @@ impl ListConstructors {
 struct WasmTypeEvidence {
   /// Scalar members of this open value use their tagged heap representation.
   storage: OpenStorage,
+  literal_fields: Option<Arc<BTreeMap<String, LiteralField>>>,
   annotation: Arc<CalcitTypeAnnotation>,
   /// Retains encoded-struct or uninhabited-enum constructor hints for map codec passes.
   codec_hint: Option<Arc<CalcitTypeAnnotation>>,
@@ -2598,6 +2608,7 @@ impl WasmTypeEvidence {
   fn contract(annotation: Arc<CalcitTypeAnnotation>) -> Self {
     Self {
       annotation,
+      literal_fields: None,
       codec_hint: None,
       set_member_types: None,
       list_element_types: None,
@@ -3803,7 +3814,8 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
     };
     let lost_enum_slots = expected.enum_slots.is_some() && expected.enum_slots != actual.enum_slots;
     let lost_element = expected.element_constructor.is_some() && expected.element_constructor != actual.element_constructor;
-    if !same_scalar_origin || lost_enum_slots || lost_element {
+    let lost_fields = expected.literal_fields.is_some() && expected.literal_fields != actual.literal_fields;
+    if !same_scalar_origin || lost_enum_slots || lost_element || lost_fields {
       if !ctx.in_selected_recur_loop {
         let reason = if lost_element {
           "list element constructor"
