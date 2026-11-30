@@ -1300,7 +1300,12 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       .as_ref()
       .or(trait_argument_types.as_ref())
       .or(method_argument_types.as_ref())
-    && types.iter().all(|value| is_closed_instance_type(&value.annotation))
+    // A boxed open value has one physical ABI. Its operations still require
+    // their own proofs, and reserve checks each recursive instance transition.
+    && types.iter().all(|value| {
+      is_closed_instance_type(&value.annotation)
+        || (value.storage == OpenStorage::Boxed && matches!(value.annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
+    })
   {
     let index = ctx
       .instances

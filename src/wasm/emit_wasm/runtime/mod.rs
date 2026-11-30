@@ -904,7 +904,7 @@ pub(super) fn build_runtime_fns(
 
   let map_root_contains_value_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_map_root_contains_value"), map_root_contains_value_idx);
-  fns.push(build_rt_map_root_contains_value());
+  fns.push(build_rt_map_root_contains_value(map_key_equal_idx));
 
   let map_root_write_pairs_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_map_root_write_pairs"), map_root_write_pairs_idx);

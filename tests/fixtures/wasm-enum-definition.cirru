@@ -213,6 +213,31 @@
                 assert= true $ identical? (indexed-value 2) -0
                 assert= false $ identical? (indexed-value 3) 0
                 assert= false $ identical? nil $ indexed-value 2
+            %{} 'TestEntry (:name |open-map-update-preserves-values)
+              :code $ quote $ let
+                  old $ {} (nil nil) (:x 1)
+                  added $ &map:assoc old nil false
+                  zero $ &map:assoc added :x 0
+                  removed $ &map:dissoc zero :x
+                assert= true $ identical? false $ .unwrap (get removed nil)
+                assert= true $ identical? 0 $ .unwrap (get zero :x)
+                assert= false $ identical? false $ .unwrap (get zero :x)
+                assert= true $ &map:includes? old nil
+                assert= true $ &map:includes? added false
+                assert= false $ &map:includes? added 0
+            %{} 'TestEntry (:name |merge-open-map-values-in-both-orders)
+              :code $ quote $ let
+                  old $ {} (nil nil) (:x 1)
+                  other $ {} $ :x 0
+                  right $ &merge old other
+                  left $ &merge other old
+                  many $ merge other old $ {} (:tail 3)
+                assert= true $ identical? 0 $ .unwrap (get right :x)
+                assert= true $ identical? nil $ .unwrap (get right nil)
+                assert= true $ identical? 1 $ .unwrap (get left :x)
+                assert= true $ identical? nil $ .unwrap (get left nil)
+                assert= true $ identical? 3 $ .unwrap (get many :tail)
+                assert= true $ identical? nil $ .unwrap (get many nil)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)

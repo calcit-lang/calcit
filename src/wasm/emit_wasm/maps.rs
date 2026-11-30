@@ -193,6 +193,20 @@ pub(super) fn check_map_pair_key_types(
   Ok(())
 }
 
+fn emit_map_value(ctx: &mut WasmGenCtx, value: &Calcit, evidence: &WasmTypeEvidence, storage: &OpenStorage) -> Result<(), String> {
+  if *storage == OpenStorage::Boxed && evidence.storage != OpenStorage::Boxed {
+    let ty = expand_wasm_value_type(evidence.scalar_origin.as_ref().unwrap_or(&evidence.annotation));
+    if proven_scalar_kind(&ty) == Some("number")
+      && !expr_is_guaranteed_unboxed_scalar(ctx, value)
+      && evidence.storage != OpenStorage::RawScalar
+      && resolve_known_number_literal(ctx, value).is_none()
+    {
+      return Err("E_WASM_NIL_TYPE_EVIDENCE: open Map requires a proven numeric representation".into());
+    }
+  }
+  emit_storage_value(ctx, value, NativeValRepr::F64, storage)
+}
+
 /// `&{} key0 val0 key1 val1 ...` — create a map (key-value pairs).
 pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   if !args.len().is_multiple_of(2) {
@@ -209,8 +223,18 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
       )
     })
   };
-  let storage = OpenStorage::common(args.iter().skip(1).step_by(2).map(|value| infer_wasm_evidence(ctx, value).storage))
-    .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
+  let values = args
+    .iter()
+    .skip(1)
+    .step_by(2)
+    .map(|value| infer_wasm_evidence(ctx, value))
+    .collect::<Vec<_>>();
+  let storage = OpenStorage::map_value_storage(
+    &values,
+    args.iter().skip(1).step_by(2).all(OpenStorage::literal_scalar),
+    args.iter().step_by(2).all(|key| matches!(key, Calcit::Tag(_))),
+  )
+  .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
   let v_kind = if storage == OpenStorage::Boxed {
     ContainerSlotKind::ExactHeapPtr
   } else {
@@ -237,7 +261,7 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
-    emit_storage_value(ctx, &args[i * 2 + 1], NativeValRepr::F64, &storage)?;
+    emit_map_value(ctx, &args[i * 2 + 1], &values[i], &storage)?;
     ctx.emit(Instruction::F64Store(mem_arg_f64((16 + i * 16) as u64)));
   }
 
@@ -302,15 +326,21 @@ pub(super) fn emit_map_contains(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
 /// `&map:includes? map value` — scan values for match.
 pub(super) fn emit_map_includes(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&map:includes?")?;
+  let boxed = infer_wasm_evidence(ctx, &args[0]).storage.map_has_boxed_values();
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
-  let target = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
-  ctx.emit(Instruction::LocalSet(target));
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_value", ptr, target);
-  ctx.emit(f64_const(1.0));
-  ctx.emit(f64_const(0.0));
-  ctx.emit(Instruction::LocalGet(found_idx));
-  ctx.emit(Instruction::Select);
+  let value = &args[1];
+  let evidence = infer_wasm_evidence(ctx, value);
+  ctx.emit(Instruction::LocalGet(ptr));
+  let kind = if boxed {
+    emit_map_value(ctx, value, &evidence, &OpenStorage::Boxed)?;
+    ContainerSlotKind::ExactHeapPtr
+  } else {
+    emit_expr(ctx, value)?;
+    ContainerSlotKind::PureScalar
+  };
+  ctx.emit(Instruction::I32Const(kind as i32));
+  ctx.call_rt("__rt_map_contains_value");
+  ctx.emit(Instruction::F64ConvertI32U);
   Ok(())
 }
 
@@ -340,16 +370,26 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     }
     all_key_types.push(key_ty);
   }
+  let boxed_values = infer_wasm_evidence(ctx, &args[0]).storage.map_has_boxed_values();
   let accumulator = emit_ptr_to_i32(ctx, &args[0])?;
   let key = ctx.alloc_local();
   let val = ctx.alloc_local();
   for [key_expr, value_expr] in args[1..].as_chunks::<2>().0 {
     let add_k_kind = infer_map_key_slot_kind(ctx, key_expr);
-    let add_v_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, value_expr);
+    let add_v_kind = if boxed_values {
+      ContainerSlotKind::ExactHeapPtr
+    } else {
+      ContainerSlotKind::infer_expr_slot_kind(ctx, value_expr)
+    };
     let add_kv_kind = ContainerSlotKind::pack_kv(add_k_kind, add_v_kind);
     emit_map_key(ctx, key_expr)?;
     ctx.emit(Instruction::LocalSet(key));
-    emit_expr(ctx, value_expr)?;
+    if boxed_values {
+      let ev = infer_wasm_evidence(ctx, value_expr);
+      emit_map_value(ctx, value_expr, &ev, &OpenStorage::Boxed)?;
+    } else {
+      emit_expr(ctx, value_expr)?;
+    }
     ctx.emit(Instruction::LocalSet(val));
     ctx.emit(Instruction::LocalGet(accumulator));
     ctx.emit(Instruction::LocalGet(key));
@@ -717,14 +757,43 @@ pub(super) fn emit_map_merge(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     return Err("&merge expects 2 args".into());
   }
   check_map_pair_key_types(ctx, &args[0], &args[1], "&merge")?;
-  let a = emit_ptr_to_i32(ctx, &args[0])?;
-  let b = emit_ptr_to_i32(ctx, &args[1])?;
-  let dst = emit_map_merge_from_ptrs(ctx, a, b);
-  ctx.ptr_to_f64(dst);
+  emit_merged_maps(ctx, args)
+}
+
+fn merged_value_box_kind(value: &WasmTypeEvidence) -> Result<Option<&'static str>, String> {
+  if value.storage.map_has_boxed_values() {
+    return Ok(None);
+  }
+  if let CalcitTypeAnnotation::Map(_, item) = expand_wasm_value_type(&value.annotation).as_ref() {
+    let item = expand_wasm_value_type(item);
+    if matches!(*item, CalcitTypeAnnotation::Never) || is_proven_non_scalar_heap_type(&item) {
+      return Ok(None);
+    }
+    if matches!(&value.storage, OpenStorage::MapValues(s) if **s == OpenStorage::RawScalar)
+      && let Some(kind) = proven_scalar_kind(&item)
+    {
+      return Ok(Some(kind));
+    }
+  }
+  Err("E_WASM_NIL_TYPE_EVIDENCE: cannot merge open Map values without a proven input representation".into())
+}
+
+fn emit_merged_maps(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  let values = args.iter().map(|arg| infer_wasm_evidence(ctx, arg)).collect::<Vec<_>>();
+  let boxed = values.iter().any(|v| v.storage.map_has_boxed_values());
+  let box_kind = |value: &WasmTypeEvidence| if boxed { merged_value_box_kind(value) } else { Ok(None) };
+  let mut acc = emit_ptr_to_i32(ctx, &args[0])?;
+  let mut left = box_kind(&values[0])?;
+  for (arg, value) in args[1..].iter().zip(&values[1..]) {
+    let rhs = emit_ptr_to_i32(ctx, arg)?;
+    acc = emit_map_merge_from_ptrs(ctx, acc, rhs, boxed, left, box_kind(value)?);
+    left = None;
+  }
+  ctx.ptr_to_f64(acc);
   Ok(())
 }
 
-fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
+fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, left: Option<&str>, right: Option<&str>) -> u32 {
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
@@ -733,7 +802,11 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
   let (ak_kind, av_kind) = emit_extract_kv_kinds(ctx, a_kv);
   let (bk_kind, bv_kind) = emit_extract_kv_kinds(ctx, b_kv);
   let out_k = emit_join_slot_kind_i32(ctx, ak_kind, bk_kind);
-  let out_v = emit_join_slot_kind_i32(ctx, av_kind, bv_kind);
+  let out_v = if boxed {
+    ctx.alloc_i32(ContainerSlotKind::ExactHeapPtr as i32)
+  } else {
+    emit_join_slot_kind_i32(ctx, av_kind, bv_kind)
+  };
   let out_kv = emit_pack_kv_kinds(ctx, out_k, out_v);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
 
@@ -778,6 +851,10 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
   ctx.emit(Instruction::LocalGet(a_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(av));
+  if let Some(kind) = left {
+    lists::box_open_scalar(ctx, av, kind);
+    ctx.emit(Instruction::LocalSet(av));
+  }
 
   let out_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(dst_root));
@@ -824,6 +901,10 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
   ctx.emit(Instruction::LocalGet(b_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(bv));
+  if let Some(kind) = right {
+    lists::box_open_scalar(ctx, bv, kind);
+    ctx.emit(Instruction::LocalSet(bv));
+  }
 
   let found = ctx.alloc_i32(0);
   let di = ctx.alloc_i32(0);
@@ -922,13 +1003,7 @@ pub(super) fn emit_map_merge_variadic(ctx: &mut WasmGenCtx, args: &[Calcit]) -> 
     }
     all_keys.extend(right_keys);
   }
-  let mut acc = emit_ptr_to_i32(ctx, &args[0])?;
-  for arg in &args[1..] {
-    let rhs = emit_ptr_to_i32(ctx, arg)?;
-    acc = emit_map_merge_from_ptrs(ctx, acc, rhs);
-  }
-  ctx.ptr_to_f64(acc);
-  Ok(())
+  emit_merged_maps(ctx, args)
 }
 
 /// `&map:diff-new a b` — map of entries in `a` whose keys are NOT in `b`.

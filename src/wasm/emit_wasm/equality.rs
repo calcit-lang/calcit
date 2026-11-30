@@ -971,12 +971,13 @@ fn try_emit_boxed_scalar_comparison(ctx: &mut WasmGenCtx, args: &[Calcit], ident
   let operands = [infer_wasm_evidence(ctx, &args[0]), infer_wasm_evidence(ctx, &args[1])];
   for (boxed, raw) in [(0, 1), (1, 0)] {
     if operands[boxed].storage == OpenStorage::Boxed
-      && operands[raw].storage == OpenStorage::Unspecified
+      && matches!(operands[raw].storage, OpenStorage::Unspecified | OpenStorage::RawScalar)
       && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(
         operands[raw].scalar_origin.as_ref().unwrap_or(&operands[raw].annotation),
       ))
       && (!identity || matches!(kind, "nil" | "bool" | "unit" | "number" | "tag"))
-      && (expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+      && (operands[raw].storage == OpenStorage::RawScalar
+        || expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
         || (kind == "number" && resolve_known_number_literal(ctx, &args[raw]).is_some()))
     {
       let locals = [ctx.alloc_local(), ctx.alloc_local()];

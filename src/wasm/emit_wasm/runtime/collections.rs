@@ -703,8 +703,8 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_root_lookup(key_equal_idx: u32) -
   )
 }
 
-pub(in crate::wasm::emit_wasm) fn build_rt_map_root_contains_value() -> CompiledFn {
-  let mut b = RuntimeFnBuilder::new(2); // root, target
+pub(in crate::wasm::emit_wasm) fn build_rt_map_root_contains_value(slot_equal_idx: u32) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(3); // root, target, value slot kind
   let i0 = b.alloc_i32();
   let i1 = b.alloc_i32();
   let table1 = b.alloc_i32();
@@ -712,7 +712,6 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_root_contains_value() -> Compiled
   let count = b.alloc_i32();
   let bi = b.alloc_i32();
   let found = b.alloc_i32();
-  let entry_value = b.alloc_f64();
 
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::LocalSet(found));
@@ -766,18 +765,9 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_root_contains_value() -> Compiled
   b.emit(Instruction::I32Mul);
   b.emit(Instruction::I32Add);
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::LocalTee(entry_value));
   b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::F64Eq);
-  // NaN equals NaN as a value
-  b.emit(Instruction::LocalGet(entry_value));
-  b.emit(Instruction::LocalGet(entry_value));
-  b.emit(Instruction::F64Ne);
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::F64Ne);
-  b.emit(Instruction::I32And);
-  b.emit(Instruction::I32Or);
+  b.emit(Instruction::LocalGet(2));
+  b.emit(Instruction::Call(slot_equal_idx));
   b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
   b.emit(Instruction::I32Const(1));
   b.emit(Instruction::LocalSet(found));
@@ -808,7 +798,7 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_root_contains_value() -> Compiled
   b.emit(Instruction::End);
   b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(found));
-  b.finish(vec![ValType::I32, ValType::F64], vec![ValType::I32])
+  b.finish(vec![ValType::I32, ValType::F64, ValType::I32], vec![ValType::I32])
 }
 
 pub(in crate::wasm::emit_wasm) fn build_rt_map_root_write_pairs() -> CompiledFn {
@@ -1454,15 +1444,16 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_contains_key(
 }
 
 pub(in crate::wasm::emit_wasm) fn build_rt_map_contains_value(root_contains_value_idx: u32) -> CompiledFn {
-  let mut b = RuntimeFnBuilder::new(2);
+  let mut b = RuntimeFnBuilder::new(3);
   let root = b.alloc_i32();
   b.emit(Instruction::LocalGet(0));
   b.emit(Instruction::I32Load(mem_arg_i32(8)));
   b.emit(Instruction::LocalSet(root));
   b.emit(Instruction::LocalGet(root));
   b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::LocalGet(2));
   b.emit(Instruction::Call(root_contains_value_idx));
-  b.finish(vec![ValType::I32, ValType::F64], vec![ValType::I32])
+  b.finish(vec![ValType::I32, ValType::F64, ValType::I32], vec![ValType::I32])
 }
 
 pub(in crate::wasm::emit_wasm) fn build_rt_map_dissoc(

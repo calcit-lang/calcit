@@ -2323,6 +2323,7 @@ fn wasm_import_arity(args: &CalcitFnArgs) -> Result<u32, String> {
 enum OpenStorage {
   #[default]
   Unspecified,
+  RawScalar,
   Boxed,
   List(Arc<[Self]>),
   ListOf(Box<Self>),
@@ -2335,12 +2336,73 @@ impl OpenStorage {
     items.try_fold(Self::Unspecified, |acc, item| acc.join(&item))
   }
 
+  fn literal_scalar(value: &Calcit) -> bool {
+    matches!(
+      value,
+      Calcit::Nil | Calcit::Unit | Calcit::Number(_) | Calcit::Bool(_) | Calcit::Tag(_)
+    )
+  }
+
+  fn map_value_storage(values: &[WasmTypeEvidence], all_literals: bool, named_fields: bool) -> Option<Self> {
+    if !values.is_empty() && all_literals {
+      let first = proven_scalar_kind(&expand_wasm_value_type(&values[0].annotation));
+      if first.is_some()
+        && values
+          .iter()
+          .all(|v| proven_scalar_kind(&expand_wasm_value_type(&v.annotation)) == first)
+      {
+        return Some(Self::RawScalar);
+      }
+    }
+    // Literal Tag fields have a per-field codec and retain their declared representation.
+    if named_fields {
+      return Self::common(values.iter().map(|v| v.storage.clone()));
+    }
+    let mut kind = None;
+    let mut heterogeneous = false;
+    for value in values {
+      let ty = expand_wasm_value_type(value.scalar_origin.as_ref().unwrap_or(&value.annotation));
+      if let Some(proven) = proven_disjoint_value_kind(&ty) {
+        heterogeneous |= kind.is_some_and(|first| first != proven);
+        kind.get_or_insert(proven);
+      } else {
+        return Self::common(values.iter().map(|v| v.storage.clone()));
+      }
+    }
+    if heterogeneous
+      && values
+        .iter()
+        .any(|v| proven_scalar_kind(&expand_wasm_value_type(v.scalar_origin.as_ref().unwrap_or(&v.annotation))).is_some())
+    {
+      Some(Self::Boxed)
+    } else {
+      Self::common(values.iter().map(|v| v.storage.clone()))
+    }
+  }
+
+  fn map_has_boxed_values(&self) -> bool {
+    matches!(self, Self::MapValues(value) if **value == Self::Boxed)
+  }
+
+  fn has_boxed_slots(&self) -> bool {
+    match self {
+      Self::Boxed => true,
+      Self::List(slots) | Self::Variant(_, slots) => slots.iter().any(Self::has_boxed_slots),
+      Self::ListOf(item) | Self::MapValues(item) => item.has_boxed_slots(),
+      Self::RawScalar | Self::Unspecified => false,
+    }
+  }
+
   fn join(&self, other: &Self) -> Option<Self> {
     if self == other {
       return Some(self.clone());
     }
     match (self, other) {
-      (Self::Unspecified, known) | (known, Self::Unspecified) => Some(known.clone()),
+      (Self::Unspecified, known) | (known, Self::Unspecified) => Some(if known.has_boxed_slots() {
+        known.clone()
+      } else {
+        Self::Unspecified
+      }),
       (Self::Boxed, _) | (_, Self::Boxed) => Some(Self::Boxed),
       (Self::List(left), Self::List(right)) if left.len() == right.len() => {
         let slots = left.iter().zip(right.iter()).map(|(a, b)| a.join(b)).collect::<Option<Vec<_>>>()?;
@@ -4593,7 +4655,7 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
   }
   match expected {
     OpenStorage::Boxed => {
-      let ty = expand_wasm_value_type(&actual.annotation);
+      let ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
       emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
       if let Some(kind) = proven_scalar_kind(&ty) {
         let raw = ctx.alloc_local();
@@ -4624,7 +4686,9 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
         emit_storage_value(ctx, item, NativeValRepr::F64, slot)?;
         ctx.emit(Instruction::LocalSet(value));
         values.push(value);
-        kind = kind.join(if *slot == OpenStorage::Unspecified {
+        kind = kind.join(if *slot == OpenStorage::RawScalar {
+          ContainerSlotKind::PureScalar
+        } else if *slot == OpenStorage::Unspecified {
           ContainerSlotKind::infer_expr_slot_kind(ctx, item)
         } else {
           ContainerSlotKind::ExactHeapPtr
@@ -4638,6 +4702,8 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
     OpenStorage::ListOf(_) | OpenStorage::Variant(..) | OpenStorage::MapValues(_) => {
       Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
     }
+    OpenStorage::RawScalar if expr_is_guaranteed_unboxed_scalar(ctx, expr) => emit_expr_as_repr(ctx, expr, repr),
+    OpenStorage::RawScalar => Err("E_WASM_NIL_TYPE_EVIDENCE: unproven raw scalar storage".into()),
     OpenStorage::Unspecified => unreachable!(),
   }
 }

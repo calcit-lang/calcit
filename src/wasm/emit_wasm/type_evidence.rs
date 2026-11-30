@@ -1134,10 +1134,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let is_map_op = def_name == Some("merge");
             let mut joined_map: Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = None;
             let mut map_types_known = is_map_op;
+            let mut boxed_values = false;
             let mut combined = Vec::new();
             let mut all_known = true;
             for arg in items.iter().skip(1) {
               if let Some(arg_ev) = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting) {
+                boxed_values |= is_map_op && arg_ev.storage.map_has_boxed_values();
                 if map_types_known && !join_merge_map_operand(&mut joined_map, &arg_ev) {
                   map_types_known = false;
                 }
@@ -1160,6 +1162,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               all_known = false;
               map_types_known = false;
               break;
+            }
+            if boxed_values {
+              ev.storage = OpenStorage::MapValues(Box::new(OpenStorage::Boxed));
             }
             if all_known {
               if combined.is_empty() {
@@ -1575,12 +1580,18 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let codec_hint = infer_literal_tag_map_codec_hint(ctx, &kv_pairs, &annotation, local_types, closures, visiting);
             return Some(WasmTypeEvidence {
               storage: {
-                let values = kv_pairs.iter().map(|(_, value)| {
-                  infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
-                    .map(|v| v.storage)
-                    .unwrap_or_default()
-                });
-                match OpenStorage::common(values) {
+                let values = kv_pairs
+                  .iter()
+                  .map(|(_, value)| {
+                    infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
+                      .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()))
+                  })
+                  .collect::<Vec<_>>();
+                match OpenStorage::map_value_storage(
+                  &values,
+                  kv_pairs.iter().all(|(_, v)| OpenStorage::literal_scalar(v)),
+                  kv_pairs.iter().all(|(key, _)| matches!(key, Calcit::Tag(_))),
+                ) {
                   Some(OpenStorage::Unspecified) | None => OpenStorage::Unspecified,
                   Some(item) => OpenStorage::MapValues(Box::new(item)),
                 }
@@ -1673,8 +1684,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   }
                 })
             });
+            let storage = match proc {
+              CalcitProc::NativeMapDissoc => base_ev.storage,
+              CalcitProc::NativeMapAssoc if base_ev.storage.map_has_boxed_values() => base_ev.storage,
+              _ => OpenStorage::Unspecified,
+            };
             return Some(WasmTypeEvidence {
               annotation,
+              storage,
               set_member_types: Some(combined),
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
             });
@@ -1687,10 +1704,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let is_map_op = matches!(proc, CalcitProc::NativeMerge);
             let mut joined_map: Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = None;
             let mut map_types_known = is_map_op;
+            let mut boxed_values = false;
             let mut combined = Vec::new();
             let mut all_known = true;
             for arg in items.iter().skip(1) {
               if let Some(arg_ev) = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting) {
+                boxed_values |= is_map_op && arg_ev.storage.map_has_boxed_values();
                 if map_types_known && !join_merge_map_operand(&mut joined_map, &arg_ev) {
                   map_types_known = false;
                 }
@@ -1734,6 +1753,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
               };
               return Some(WasmTypeEvidence {
                 annotation,
+                storage: if boxed_values {
+                  OpenStorage::MapValues(Box::new(OpenStorage::Boxed))
+                } else {
+                  OpenStorage::Unspecified
+                },
                 set_member_types: Some(combined),
                 ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
               });

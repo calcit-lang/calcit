@@ -7,6 +7,9 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
 
   let static_kind = static_receiver_kind(ctx, &args[0]);
 
+  if name == "includes?" && static_kind == Some("map") {
+    return maps::emit_map_includes(ctx, args);
+  }
   if name == "assoc" && static_kind == Some("enum") {
     return structs::emit_enum_assoc(ctx, args);
   }
@@ -604,11 +607,11 @@ fn emit_map_contains_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_l
 
 fn emit_map_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32) {
   let ptr_local = emit_ptr_local_from_receiver(ctx, receiver_local);
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_value", ptr_local, target_local);
-  ctx.emit(f64_const(1.0));
-  ctx.emit(f64_const(0.0));
-  ctx.emit(Instruction::LocalGet(found_idx));
-  ctx.emit(Instruction::Select);
+  ctx.emit(Instruction::LocalGet(ptr_local));
+  ctx.emit(Instruction::LocalGet(target_local));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.call_rt("__rt_map_contains_value");
+  ctx.emit(Instruction::F64ConvertI32U);
 }
 
 fn emit_set_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32) {

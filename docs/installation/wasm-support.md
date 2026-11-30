@@ -208,6 +208,10 @@ WASM/WASI 运行时采用分层线性内存布局，将长期状态与单次请�
   - `Enum` 采用 `[count:u16 @ 0][layout_id:u16 @ 2][tag_id:u32 @ 4]` 紧凑头。`layout_id == 0` 保留给传统、匿名 `::`、没有显式 Bool 或 Dynamic 字段的泛型变体（如 `Option`/`Result`）、空载荷与 Component ABI lift 枚举，payload 从 `+8` 偏移连续以 8 字节 `f64` 槽存放（`0` 载荷变体负载为 8 字节）；对静态已知非空载荷的封闭名义 `defenum` 变体分配只读 `EnumLayouts` 描述符（`layout_id >= 1`），复用 `StructFieldKind` 按自然对齐紧凑排布，并保证 `layout_id >= 1` 与 `layout_id == 0` 在值相等（`=`）、哈希（`hash`）、`defref` 晋升压缩、EDN/JSON 编解码及 Component lowering 上保持规范一致。
   - 容器采用精确槽位分类头 `ContainerSlotKind`（`DynamicBoxed = 0`、`PureScalar = 1`、`ExactHeapPtr = 2`、`EmptyUntyped = 3`），彻底退出对已类型化容器槽位的保守 `HEAP_MAGIC` 扫描：`List` 与 `Set` 采用 `[count:u32 @ 0][elem_kind:u32 @ 4]`，`BufList` 采用 `[cap:u32 @ 0][elem_kind:u32 @ 4][count:u32 @ 8][reserved:u32 @ 12]`，`Map` 采用 `[count:u32 @ 0][kv_kind:u32 @ 4][root_ptr:i32 @ 8][reserved:i32 @ 12]`（其中 `kv_kind = (key_kind & 0x3) | ((val_kind & 0x3) << 2)`）。`defref` 晋升、半空间 Cheney BFS 扫描与 Scratch 重定位按头部分类跳过 `PureScalar`/`EmptyUntyped` 槽位、直接追踪 `ExactHeapPtr` 堆指针，仅对开放容器槽位保留 `DynamicBoxed` 值探测（`AnyBox` 通过 `flags`、`DynTrait` 通过 `DYN_TRAIT_HEAP_FLAG` 同样精确区分标量与堆载荷）。
 
+### 开放 Map 的值
+
+在 WASM 和 WASI 上，含 `nil` 键和 Tag 键的 Map 可以保留 `nil`、`false`、数字等异构值。对这样的 Map 使用 `get`、`&map:assoc`、`&map:dissoc` 或 `&map:includes?` 时，`false` 与 `0` 仍是不同的值。合并一个带类型标签的 Map 和一个值为已知数字字面量的 Map 时，两种顺序都保留值的类型，重复键取右侧值。若编译器无法证明传入值如何存储，合并会报告 `E_WASM_NIL_TYPE_EVIDENCE`。
+
 ## 限制
 
 - host facade 检查不覆盖 `super::super::`、`use crate as c;` 与 `::crate::` 形式的别名路径。
