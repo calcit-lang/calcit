@@ -3306,6 +3306,10 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
                   &= ({} (:ref cell)) ({} (:ref candidate))
                   not $ &= ([] cell) ([] $ ref 13)
                   &= (hash $ [] cell) (hash $ [] candidate)
+                  &= cell $ assert-type candidate Dynamic
+                  &= (assert-type cell Dynamic) candidate
+                  &= (assert-type cell Dynamic) (assert-type candidate Dynamic)
+                  not $ &= (assert-type cell Dynamic) (assert-type (ref 13) Dynamic)
                   identical? cell $ assert-type candidate Dynamic
                   identical? (assert-type candidate Dynamic) cell
                   not $ identical? cell (assert-type 262152 Dynamic)

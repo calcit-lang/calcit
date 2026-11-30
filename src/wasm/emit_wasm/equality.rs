@@ -978,19 +978,19 @@ fn emit_ref_identity(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String
   Ok(())
 }
 
+fn equality_operand_type(evidence: &WasmTypeEvidence) -> Arc<CalcitTypeAnnotation> {
+  let ty = expand_wasm_value_type(&evidence.annotation);
+  if matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    evidence.scalar_origin.as_ref().map(expand_wasm_value_type).unwrap_or(ty)
+  } else {
+    ty
+  }
+}
+
 pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "identical?")?;
-  let operand_type = |expr: &Calcit| {
-    let evidence = infer_wasm_value_evidence(ctx, expr)?;
-    let ty = expand_wasm_value_type(&evidence.annotation);
-    Some(if matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-      evidence.scalar_origin.as_ref().map(expand_wasm_value_type).unwrap_or(ty)
-    } else {
-      ty
-    })
-  };
-  let left_ty = operand_type(&args[0]);
-  let right_ty = operand_type(&args[1]);
+  let left_ty = infer_wasm_value_evidence(ctx, &args[0]).as_ref().map(equality_operand_type);
+  let right_ty = infer_wasm_value_evidence(ctx, &args[1]).as_ref().map(equality_operand_type);
   let left_kind = left_ty.as_deref().and_then(proven_disjoint_value_kind);
   let right_kind = right_ty.as_deref().and_then(proven_disjoint_value_kind);
   // A raw Dynamic number can have exactly the same bits as a Ref address.
@@ -1130,11 +1130,16 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     (None, None) => {}
   }
 
-  let left_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty));
-  let right_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| expand_wasm_value_type(&ty));
+  let operands = [&args[0], &args[1]].map(|arg| infer_wasm_value_evidence(ctx, arg));
+  if operands.iter().all(|ev| {
+    ev.as_ref()
+      .is_some_and(|ev| matches!(equality_operand_type(ev).as_ref(), CalcitTypeAnnotation::Ref(_)))
+  }) {
+    return emit_ref_identity(ctx, args);
+  }
+  let [left_ty, right_ty] = operands.map(|ev| ev.map(|ev| expand_wasm_value_type(&ev.annotation)));
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
     match (l.as_ref(), r.as_ref()) {
-      (CalcitTypeAnnotation::Ref(_), CalcitTypeAnnotation::Ref(_)) => return emit_ref_identity(ctx, args),
       (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String) | (CalcitTypeAnnotation::Buffer, CalcitTypeAnnotation::Buffer) => {
         let a_ptr = emit_ptr_to_i32(ctx, &args[0])?;
         let b_ptr = emit_ptr_to_i32(ctx, &args[1])?;
