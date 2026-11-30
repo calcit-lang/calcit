@@ -5384,21 +5384,40 @@
           :examples $ []
           :schema $ quote EnumDef
           :tags $ #{} :data
-          :tests $ [] $ %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
-            :code $ quote $ let
-                replace $ fn (value flag)
-                  hint-fn $ Fn AnyEnum Bool (-> Dynamic) (:open :reflect)
-                  &enum:nth (&enum:assoc value 1 flag) 1
-                open-key $ replace (Data :other 1) false
-                closed-key $ replace (Data :bool false) true
-              if (bool? open-key)
-                do (assert= false open-key)
-                  assert= true $ contains? (&{} open-key |found) false
-                  assert= true $ contains? (&{} false |found) open-key
-                assert= |expected-bool $ type-of open-key
-              if (bool? closed-key) (assert= true closed-key)
-                assert= |expected-bool $ type-of closed-key
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-bool-identity-after-erased-enum-update)
+              :code $ quote $ let
+                  replace $ fn (value flag)
+                    hint-fn $ Fn AnyEnum Bool (-> Dynamic) (:open :reflect)
+                    &enum:nth (&enum:assoc value 1 flag) 1
+                  open-key $ replace (Data :other 1) false
+                  closed-key $ replace (Data :bool false) true
+                if (bool? open-key)
+                  do (assert= false open-key)
+                    assert= true $ contains? (&{} open-key |found) false
+                    assert= true $ contains? (&{} false |found) open-key
+                  assert= |expected-bool $ type-of open-key
+                if (bool? closed-key) (assert= true closed-key)
+                  assert= |expected-bool $ type-of closed-key
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |retag-preserves-field-type)
+              :code $ quote $ let
+                  field $ fn (value i)
+                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    &enum:nth value i
+                  renamed? $ fn (value)
+                    hint-fn $ Fn AnyEnum (-> Bool) (:open :reflect)
+                    match value
+                      (:renamed _) true
+                      _ false
+                  original $ Data :bool false
+                  changed $ &enum:assoc original 0 :renamed
+                  payload $ field changed 1
+                assert= false $ renamed? original
+                assert= true $ renamed? changed
+                if (bool? payload) (assert= false payload)
+                  assert= :bool $ type-of payload
+              :tags $ #{} :core :unit
         'Debug $ %{} 'CodeEntry
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug

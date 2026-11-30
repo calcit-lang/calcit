@@ -2087,7 +2087,9 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::I32Add);
     b.emit(Instruction::LocalSet(desc_ptr));
 
-    b.emit(Instruction::I32Const(0));
+    // Index zero only replaces the head; its payload layout is unchanged.
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::I32Eqz);
     b.emit(Instruction::LocalSet(fits));
     b.emit(Instruction::LocalGet(1));
     b.emit(Instruction::If(BlockType::Empty));
@@ -2115,7 +2117,7 @@ pub(super) fn build_rt_enum_assoc(
 
     b.emit(Instruction::LocalGet(fits));
     b.emit(Instruction::If(BlockType::Empty));
-    // Replacement value fits the compact slot: preserve layout_id >= 1.
+    // Copy the original bytes before changing the head or a compatible slot.
     b.emit(Instruction::LocalGet(desc_ptr));
     b.emit(Instruction::I32Load(mem_arg_i32(0)));
     b.emit(Instruction::LocalSet(size));
@@ -2124,15 +2126,23 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::LocalGet(0));
     b.emit(Instruction::LocalGet(size));
     b.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::If(BlockType::Empty));
     b.emit(Instruction::LocalGet(dst));
     structs::push_extract_struct_field_offset(&mut b.instructions, packed);
     b.emit(Instruction::LocalGet(kind));
     b.emit(Instruction::LocalGet(2));
     b.emit(Instruction::Call(struct_store_field_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(dst));
+    b.emit(Instruction::LocalGet(2));
+    b.emit(Instruction::I32TruncF64U);
+    b.emit(Instruction::I32Store(mem_arg_i32(4)));
+    b.emit(Instruction::End);
     b.emit(Instruction::LocalGet(dst));
     b.emit(Instruction::Return);
     b.emit(Instruction::Else);
-    // Tag change or non-fitting payload unpacks to layout_id == 0 without narrowing.
+    // A non-fitting payload unpacks to layout zero without narrowing.
     b.emit(Instruction::LocalGet(count));
     b.emit(Instruction::I32Const(1));
     b.emit(Instruction::I32Add);
