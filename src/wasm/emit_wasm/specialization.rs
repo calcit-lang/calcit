@@ -1043,7 +1043,15 @@ fn signature_strictly_decreases(outer: &[WasmTypeEvidence], inner: &[WasmTypeEvi
   }
   for (before, after) in outer.iter().zip(inner) {
     if before.annotation != after.annotation {
-      if !is_component_type(&before.annotation, &after.annotation) {
+      // A known enum constructor also proves its terminal payload types, even
+      // when the nominal declaration gives those fields a Dynamic contract.
+      let terminal_field = (proven_scalar_kind(&after.annotation).is_some()
+        || matches!(after.annotation.as_ref(), CalcitTypeAnnotation::String))
+        && before
+          .enum_slots
+          .as_ref()
+          .is_some_and(|slots| slots.iter().skip(1).any(|field| field == &after.annotation));
+      if !terminal_field && !is_component_type(&before.annotation, &after.annotation) {
         return false;
       }
       decreased = true;

@@ -201,15 +201,24 @@ pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: N
   let then_ev = infer_wasm_evidence(ctx, &args[1]);
   let otherwise = args.get(2).unwrap_or(&Calcit::Unit);
   let else_ev = infer_wasm_evidence(ctx, otherwise);
-  let boxed = dst_repr == NativeValRepr::F64 && then_ev.joins_boxed_open(&else_ev);
+  let storage = if matches!(then_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
+    || matches!(else_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
+  {
+    OpenStorage::Unspecified
+  } else {
+    then_ev
+      .storage
+      .join(&else_ev.storage)
+      .ok_or("E_WASM_NIL_TYPE_EVIDENCE: branch list storage differs")?
+  };
   emit_if_condition(ctx, &args[0])?;
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(dst_repr.val_type())));
   ctx.block_depth += 1;
-  emit_expr_for_storage(ctx, &args[1], dst_repr, boxed.then_some(&then_ev))?;
+  emit_storage_value(ctx, &args[1], dst_repr, &storage)?;
   let then_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
-  emit_expr_for_storage(ctx, otherwise, dst_repr, boxed.then_some(&else_ev))?;
+  emit_storage_value(ctx, otherwise, dst_repr, &storage)?;
   ctx.reset_initialized_atoms.retain(|k| then_resets.contains(k));
   ctx.block_depth -= 1;
   ctx.emit(Instruction::End);

@@ -2328,6 +2328,18 @@ enum OpenStorage {
 }
 
 impl OpenStorage {
+  fn join(&self, other: &Self) -> Option<Self> {
+    match (self, other) {
+      (Self::Unspecified, known) | (known, Self::Unspecified) => Some(known.clone()),
+      (Self::Boxed, _) | (_, Self::Boxed) => Some(Self::Boxed),
+      (Self::List(left), Self::List(right)) if left.len() == right.len() => {
+        let slots = left.iter().zip(right.iter()).map(|(a, b)| a.join(b)).collect::<Option<Vec<_>>>()?;
+        Some(Self::List(slots.into()))
+      }
+      _ => None,
+    }
+  }
+
   fn item(&self, index: &Calcit) -> Self {
     let Self::List(items) = self else { return Self::Unspecified };
     if let Calcit::Number(n) = index {
@@ -2372,12 +2384,6 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
-  fn joins_boxed_open(&self, other: &Self) -> bool {
-    (self.storage == OpenStorage::Boxed
-      && (other.storage == OpenStorage::Boxed || proven_disjoint_value_kind(&other.annotation).is_some()))
-      || (other.storage == OpenStorage::Boxed && proven_disjoint_value_kind(&self.annotation).is_some())
-  }
-
   fn has_nominal_enum_type(&self) -> bool {
     let ty = expand_wasm_value_type(&self.annotation);
     match ty.as_ref() {
@@ -4459,32 +4465,61 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
   Ok(())
 }
 
-// At a controlled open boundary every scalar must use its tagged payload.
-fn emit_expr_for_storage(
-  ctx: &mut WasmGenCtx,
-  expr: &Calcit,
-  repr: NativeValRepr,
-  boxed: Option<&WasmTypeEvidence>,
-) -> Result<(), String> {
-  emit_expr_as_repr(ctx, expr, repr)?;
-  if let Some(ev) = boxed
-    && ev.storage != OpenStorage::Boxed
-  {
-    let ty = expand_wasm_value_type(&ev.annotation);
-    if let Some(kind) = proven_scalar_kind(&ty) {
-      let raw = ctx.alloc_local();
-      ctx.emit(Instruction::LocalSet(raw));
-      lists::box_open_scalar(ctx, raw, kind);
-    } else if ContainerSlotKind::from_type_annotation(&ty) != ContainerSlotKind::ExactHeapPtr
-      && !matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
-    {
-      return Err(format!(
-        "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
-        ty.to_brief_string()
-      ));
-    }
+// Branches and loop back edges must agree on the representation at their join.
+fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, expected: &OpenStorage) -> Result<(), String> {
+  if *expected == OpenStorage::Unspecified {
+    return emit_expr_as_repr(ctx, expr, repr);
   }
-  Ok(())
+  let actual = infer_wasm_evidence(ctx, expr);
+  if actual.storage == *expected {
+    return emit_expr_as_repr(ctx, expr, repr);
+  }
+  match expected {
+    OpenStorage::Boxed => {
+      let ty = expand_wasm_value_type(&actual.annotation);
+      emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+      if let Some(kind) = proven_scalar_kind(&ty) {
+        let raw = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(raw));
+        lists::box_open_scalar(ctx, raw, kind);
+      } else if ContainerSlotKind::from_type_annotation(&ty) != ContainerSlotKind::ExactHeapPtr
+        && !matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
+      {
+        return Err(format!(
+          "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
+          ty.to_brief_string()
+        ));
+      }
+      emit_unbox_f64_to_repr(ctx, repr);
+      Ok(())
+    }
+    OpenStorage::List(slots) => {
+      let Calcit::List(items) = expr else {
+        return Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching list storage across control flow".into());
+      };
+      if !matches!(items.first(), Some(Calcit::Proc(CalcitProc::List))) || items.len() != slots.len() + 1 {
+        return Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching list storage across control flow".into());
+      }
+      let mut values = Vec::with_capacity(slots.len());
+      let mut kind = ContainerSlotKind::EmptyUntyped;
+      for (item, slot) in items.iter().skip(1).zip(slots.iter()) {
+        let value = ctx.alloc_local();
+        emit_storage_value(ctx, item, NativeValRepr::F64, slot)?;
+        ctx.emit(Instruction::LocalSet(value));
+        values.push(value);
+        kind = kind.join(if *slot == OpenStorage::Unspecified {
+          ContainerSlotKind::infer_expr_slot_kind(ctx, item)
+        } else {
+          ContainerSlotKind::ExactHeapPtr
+        });
+      }
+      let list = emit_list_from_locals_typed(ctx, &values, kind);
+      ctx.emit(Instruction::LocalGet(list));
+      emit_unbox_f64_to_repr(ctx, repr);
+      Ok(())
+    }
+    OpenStorage::Unspecified => unreachable!(),
+  }
 }
 
 /// Evaluate an expression directly into `dst_repr`, avoiding redundant f64 boxing
@@ -6760,13 +6795,13 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
             NativeValRepr::F64
           };
           let tmp = ctx.alloc_local_typed(target_repr.val_type());
-          let boxed = ctx
+          let storage = ctx
             .recur_evidence
             .as_ref()
             .and_then(|types| types.get(i))
-            .is_some_and(|ev| ev.storage == OpenStorage::Boxed);
-          let actual = boxed.then(|| infer_wasm_evidence(ctx, arg));
-          emit_expr_for_storage(ctx, arg, target_repr, actual.as_ref())?;
+            .map(|ev| ev.storage.clone())
+            .unwrap_or_default();
+          emit_storage_value(ctx, arg, target_repr, &storage)?;
           ctx.emit(Instruction::LocalSet(tmp));
           temps.push(tmp);
         }
@@ -7377,7 +7412,12 @@ fn emit_type_predicate(ctx: &mut WasmGenCtx, type_name: &str, args: &[Calcit]) -
 /// the expression is still evaluated exactly once for effects.
 fn emit_nil_predicate(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "nil?")?;
-  let annotation = infer_wasm_static_type(ctx, &args[0])
+  let evidence = infer_wasm_value_evidence(ctx, &args[0]);
+  if evidence.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed) {
+    return emit_type_predicate(ctx, "nil", args);
+  }
+  let annotation = evidence
+    .map(|ev| ev.annotation)
     .ok_or_else(|| "E_WASM_NIL_TYPE_EVIDENCE: nil? requires a statically proven argument type in the current scalar ABI".to_owned())?;
   match annotation.as_ref() {
     CalcitTypeAnnotation::Nil => {

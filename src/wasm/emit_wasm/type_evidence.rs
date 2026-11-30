@@ -479,10 +479,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
         Some(consequent)
       } else if matches!(consequent.annotation.as_ref(), CalcitTypeAnnotation::Never) {
         Some(alternative)
-      } else if consequent.joins_boxed_open(&alternative) {
+      } else if let Some(storage) = consequent.storage.join(&alternative.storage)
+        && storage != OpenStorage::Unspecified
+      {
         Some(WasmTypeEvidence {
-          storage: OpenStorage::Boxed,
-          ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+          storage,
+          ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
         })
       } else if consequent == alternative {
         let codec_hint = if consequent.codec_hint == alternative.codec_hint {
@@ -1629,6 +1631,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
             return infer_static_type_from_expr(expr)
               .filter(|inferred| inferred.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum))
               .map(|annotation| WasmTypeEvidence {
+                enum_slots: items
+                  .iter()
+                  .skip(2)
+                  .map(|arg| infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting).map(|ev| ev.annotation))
+                  .collect(),
                 exact_impls: annotation.resolve_to_enum().is_some(),
                 ..WasmTypeEvidence::contract(annotation)
               })

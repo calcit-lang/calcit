@@ -2209,6 +2209,23 @@ pub(super) fn emit_enum_params(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     return Err("E_WASM_NIL_TYPE_EVIDENCE: &enum:params requires a known homogeneous enum payload".into());
   };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
+  if ctx.enum_layouts.max_layout_id > 0 || receiver.has_nominal_enum_type() {
+    // Nominal constructors may pack fields at sub-f64 offsets. Use the
+    // runtime layout to load each proven slot, including after AnyEnum erasure.
+    let mut fields = Vec::new();
+    for (index, ty) in receiver.enum_slots.as_deref().unwrap_or_default().iter().skip(1).enumerate() {
+      let value = ctx.alloc_local();
+      emit_load_enum_payload_as_f64(ctx, src, index);
+      ctx.emit(Instruction::LocalSet(value));
+      if proven_scalar_kind(&expand_wasm_value_type(ty)) == Some("bool") {
+        emit_unbox_scalar_if_tag(ctx, value, "bool", false);
+      }
+      fields.push(value);
+    }
+    let list = emit_list_from_locals_typed(ctx, &fields, slot_kind);
+    ctx.emit(Instruction::LocalGet(list));
+    return Ok(());
+  }
   let count = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(src));
   ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));

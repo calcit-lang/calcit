@@ -100,6 +100,11 @@
             %{} 'TestEntry (:name |recursive-value-can-change-kind)
               :code $ quote $ assert= -1
                 advance-number $ rebind-false (indexed-value 2) true
+            %{} 'TestEntry (:name |recursive-list-replaces-boxed-field)
+              :code $ quote $ assert= 43
+                advance-number $ replace-list-item
+                  [] $ indexed-value 2
+                  , true
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)
@@ -107,6 +112,14 @@
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+        'missing-at? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn missing-at? (idx)
+            nil? $ indexed-value idx
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |missing-is-distinct-from-zero-false-and-unit)
+            :code $ quote $ assert= ([] false false true false)
+              [] (missing-at? 2) (missing-at? 3) (missing-at? 4) (missing-at? 5)
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []
@@ -141,6 +154,9 @@
                       &= ([] 0) (&enum:params e)
                   :: :start 0
                   , true
+            %{} 'TestEntry (:name |projects-compact-booleans)
+              :code $ quote $ assert= ([] true false)
+                parameters $ Pair :pair true false
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []
@@ -164,6 +180,13 @@
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+        'replace-list-item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn replace-list-item (items go?)
+            if go?
+              recur ([] 42) false
+              &list:nth items 0
+          :examples $ []
+          :schema $ quote $ Fn (List Dynamic) Bool (-> Dynamic) (:open :reflect)
         'returns-tag-after-swap? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn returns-tag-after-swap? ()
             tag? $ &enum:nth
