@@ -36,7 +36,7 @@
 
 ## 效果声明边界
 
-命名空间级构造 `defref` 与局部构造 `ref` 分别纳入现有 query 导出；`defref` 的声明保留 `Symbol, T -> Ref<T>` 和同一泛型 T。它是 syntax，`runtime-arity` 为 nil，不把首参数当成运行时 String，也不从 schema 推测普通函数 arity。首次求值和热重载保留状态的约定见定义文档；构造后的 Ref 读写与兼容 `defatom` 共用实现的行为由原构造回归验证。WASM/WASI 可读写具有已知存储类型的局部 Ref，并可把局部或顶层 Ref 作为函数参数传递。
+命名空间级构造 `defref` 与局部构造 `ref` 分别纳入现有 query 导出；`defref` 的声明保留 `Symbol, T -> Ref<T>` 和同一泛型 T。它是 syntax，`runtime-arity` 为 nil，不把首参数当成运行时 String，也不从 schema 推测普通函数 arity。首次求值和热重载保留状态的约定见定义文档；构造后的 Ref 读写与兼容 `defatom` 共用实现的行为由原构造回归验证。WASM/WASI 可读写具有已知存储类型的局部 Ref，并可把局部或顶层 Ref 作为函数参数传递。用 `identical?` 比较 Ref 时，即使一侧声明为 Dynamic，只要仍能推断其原始类型，WASM/WASI 就能识别同一单元的别名。类型来源已丢失时，编译器报告 `E_WASM_REF_TYPE_EVIDENCE`。
 
 同一份 query 导出还记录 `reset!`、`get-args/get-env`、`unix-time-ms`、`wait-ms`、`read-stdin-text` 与 `quit!` 的既有声明。`reset!` 保持 `Ref<T>, T -> T`，环境读取保持 `List<String>` / `Option<String>` 及原 `:env/:io` feature，等待与 stdin 分别保持 `Result<Unit,String>` / `Result<String,String>`。时钟返回 Number 的声明不表示它是单调时钟；`quit!` 的 Unit 声明也不表示调用会正常返回。单位、输入范围、消费 stdin 与进程终止行为仍以各自定义和宿主测试为准，不在基线再复制一套失败描述。
 

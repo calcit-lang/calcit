@@ -980,10 +980,25 @@ fn emit_ref_identity(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String
 
 pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "identical?")?;
-  let left_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty));
-  let right_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| expand_wasm_value_type(&ty));
+  let operand_type = |expr: &Calcit| {
+    let evidence = infer_wasm_value_evidence(ctx, expr)?;
+    let ty = expand_wasm_value_type(&evidence.annotation);
+    Some(if matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      evidence.scalar_origin.as_ref().map(expand_wasm_value_type).unwrap_or(ty)
+    } else {
+      ty
+    })
+  };
+  let left_ty = operand_type(&args[0]);
+  let right_ty = operand_type(&args[1]);
+  let left_kind = left_ty.as_deref().and_then(proven_disjoint_value_kind);
+  let right_kind = right_ty.as_deref().and_then(proven_disjoint_value_kind);
+  // A raw Dynamic number can have exactly the same bits as a Ref address.
+  if matches!((left_kind, right_kind), (Some("ref"), None) | (None, Some("ref"))) {
+    return Err("E_WASM_REF_TYPE_EVIDENCE: identical? needs the other operand's kind to compare a Ref with an open value".into());
+  }
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
-    if let (Some(left), Some(right)) = (proven_disjoint_value_kind(l), proven_disjoint_value_kind(r))
+    if let (Some(left), Some(right)) = (left_kind, right_kind)
       && left != right
     {
       // Distinct Calcit kinds can share a machine value. Evaluate both operands for their effects.
@@ -1040,14 +1055,8 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
       return Ok(());
     }
   }
-  let left_non_string = left_ty
-    .as_deref()
-    .and_then(proven_disjoint_value_kind)
-    .is_some_and(|kind| kind != "string");
-  let right_non_string = right_ty
-    .as_deref()
-    .and_then(proven_disjoint_value_kind)
-    .is_some_and(|kind| kind != "string");
+  let left_non_string = left_kind.is_some_and(|kind| kind != "string");
+  let right_non_string = right_kind.is_some_and(|kind| kind != "string");
   if left_non_string || right_non_string {
     emit_expr(ctx, &args[0])?;
     emit_expr(ctx, &args[1])?;
