@@ -1698,6 +1698,7 @@ mod tests {
     let mut ctx = WasmGenCtx::new(
       0,
       WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::new(),
@@ -1808,6 +1809,7 @@ mod tests {
     let mut ctx = WasmGenCtx::new(
       0,
       WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::from([("calcit.core/nil?".into(), 1)]),
@@ -1914,6 +1916,7 @@ mod tests {
     let mut ctx = WasmGenCtx::new(
       1,
       WasmCompileEnv {
+        instances: Default::default(),
         function_value_dependencies: Default::default(),
         dyn_traits: Default::default(),
         fn_index: HashMap::new(),

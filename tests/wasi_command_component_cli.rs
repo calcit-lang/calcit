@@ -1932,3 +1932,50 @@ fn wasi_walk_dir_works_across_03_component_and_preview1_without_following_symlin
   );
   assert_eq!(String::from_utf8_lossy(&native_run.stdout).trim(), "walk-dir-both-ok");
 }
+
+#[test]
+fn recursive_instances_preserve_values_and_reject_growing_calls() {
+  let dir = tempfile::tempdir().unwrap();
+  let snapshot = dir.path().join("input.cirru");
+  fs::copy("tests/fixtures/wasm-recursive-instances.cirru", &snapshot).unwrap();
+  let path = snapshot.to_str().unwrap();
+  let compiled = calcit(&[path, "wasi"], dir.path());
+  assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+  if let Some(cli) = std::env::var_os("WASMTIME_CLI") {
+    let result = Command::new(cli)
+      .args([
+        "run",
+        "-S",
+        "p3",
+        "-W",
+        "component-model-more-async-builtins=y",
+        "-W",
+        "component-model-async-stackful=y",
+      ])
+      .arg(dir.path().join("program.wasm"))
+      .output()
+      .unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(result.stdout, b"20 20 10 20 20\n");
+  }
+  let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .args([
+      path,
+      "edit",
+      "def",
+      "app.main/hop",
+      "--overwrite",
+      "--code",
+      "quote $ defn hop (x n) (walk ([] x) n)",
+    ])
+    .output()
+    .unwrap();
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  let rejected = calcit(&[path, "wasi"], dir.path());
+  assert!(!rejected.status.success());
+  let error = String::from_utf8_lossy(&rejected.stderr);
+  assert!(
+    error.contains("recursive") && (error.contains("type arguments") || error.contains("growing specialization")),
+    "{error}"
+  );
+}

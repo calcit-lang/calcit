@@ -1007,6 +1007,99 @@ pub(super) fn try_emit_direct_niche_option_call(
   Ok(false)
 }
 
+#[derive(Clone)]
+pub(super) struct Instance {
+  pub(super) index: u32,
+  pub(super) qualified: String,
+  parent: Option<u32>,
+  pub(super) types: Vec<WasmTypeEvidence>,
+}
+
+#[derive(Default)]
+pub(super) struct Instances {
+  pub(super) next: Rc<RefCell<u32>>,
+  pub(super) entries: Vec<Instance>,
+}
+
+impl Instances {
+  fn reserve(&mut self, parent: Option<u32>, qualified: &str, types: Vec<WasmTypeEvidence>) -> Result<u32, String> {
+    if let Some(entry) = self.entries.iter().find(|e| {
+      e.qualified == qualified && e.types.len() == types.len() && e.types.iter().zip(&types).all(|(a, b)| same_instance_evidence(a, b))
+    }) {
+      return Ok(entry.index);
+    }
+    let mut ancestor = parent;
+    while let Some(entry) = ancestor.and_then(|index| self.entries.iter().find(|entry| entry.index == index)) {
+      if entry.qualified == qualified {
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: recursive instance of `{qualified}` changes its type arguments"
+        ));
+      }
+      ancestor = entry.parent;
+    }
+    let mut next = self.next.borrow_mut();
+    let index = *next;
+    *next += 1;
+    self.entries.push(Instance {
+      index,
+      qualified: qualified.to_owned(),
+      parent,
+      types,
+    });
+    Ok(index)
+  }
+}
+
+pub(super) fn compile_instance(instance: &Instance, env: &WasmCompileEnv) -> Result<CompiledFn, String> {
+  let def = &env.static_fn_defs[&instance.qualified];
+  let mut ctx = WasmGenCtx::new(def.params.len() as u32, env.clone());
+  ctx.source_fn_index = Some(instance.index);
+  let (namespace, _) = instance
+    .qualified
+    .rsplit_once('/')
+    .ok_or("recursive instance needs a qualified definition")?;
+  namespace.clone_into(&mut ctx.source_ns);
+  ctx.specialization_stack.push(instance.qualified.clone());
+  for (index, (name, ty)) in def.params.iter().zip(&instance.types).enumerate() {
+    ctx.locals.insert(name.clone(), index as u32);
+    ctx.local_types.insert(name.clone(), ty.clone());
+    ctx.arg_indices.push(index as u32);
+  }
+  emit_body(&mut ctx, &def.body)?;
+  Ok(CompiledFn {
+    export_name: None,
+    params: vec![ValType::F64; def.params.len()],
+    results: vec![ValType::F64],
+    locals: ctx.extra_locals,
+    instructions: ctx.instructions,
+  })
+}
+
+// Scalar origins, collection members, and codec hints can change the emitted body
+// even when the surface annotation is identical.
+fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
+  a == b
+    && a.scalar_origin == b.scalar_origin
+    && a.codec_hint == b.codec_hint
+    && a.known_function == b.known_function
+    && a.set_member_types == b.set_member_types
+    && a.list_element_types == b.list_element_types
+}
+
+fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  match ty {
+    T::Tuple(items) => items.iter().all(|item| is_closed_instance_type(item)),
+    T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
+      args.iter().all(|arg| is_closed_instance_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
+    }
+    T::List(inner) | T::Set(inner) => is_closed_instance_type(inner),
+    T::Map(key, value) => is_closed_instance_type(key) && is_closed_instance_type(value),
+    T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
+    _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
+  }
+}
+
 pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str, args: &[Calcit]) -> Result<bool, String> {
   if try_emit_direct_niche_option_call(ctx, qualified, args, NativeValRepr::F64)? {
     return Ok(true);
@@ -1128,7 +1221,29 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       "E_WASM_CALL_SPECIALIZATION: `{qualified}` requires a fixed known arity for call-site specialization"
     ));
   }
+  if let Some(instance_name) = &definition.recursive_name
+    && !uses_recur
+    && !known_callback
+    && closure_args.iter().all(Option::is_none)
+    && let Some(types) = nil_argument_types
+      .as_ref()
+      .or(trait_argument_types.as_ref())
+      .or(method_argument_types.as_ref())
+    && types.iter().all(|value| is_closed_instance_type(&value.annotation))
+  {
+    let index = ctx
+      .instances
+      .borrow_mut()
+      .reserve(ctx.source_fn_index, instance_name, types.clone())?;
+    emit_direct_fn_call(ctx, index, args.len() as u32, None, args, NativeValRepr::F64)?;
+    return Ok(true);
+  }
   if ctx.specialization_stack.iter().any(|active| active == qualified) {
+    if definition.recursive_name.is_some() && needs_nil_specialization {
+      return Err(format!(
+        "E_WASM_NIL_TYPE_EVIDENCE: recursive call to `{qualified}` requires closed type arguments; open or growing specialization is unsupported"
+      ));
+    }
     return Err(format!(
       "E_WASM_CALL_SPECIALIZATION: recursive specialization of `{qualified}` is not supported"
     ));
@@ -1223,4 +1338,27 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   ctx.lambda_locals = caller_closures;
   result.map_err(|error| format!("{error} (specializing `{qualified}`)"))?;
   Ok(true)
+}
+
+#[cfg(test)]
+mod instance_tests {
+  use super::*;
+
+  #[test]
+  fn recursive_slots_close_cycles_and_bound_new_signatures() {
+    let mut instances = Instances::default();
+    let number = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number));
+    let list = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(number.annotation.clone())));
+    let walk = instances.reserve(None, "app/walk", vec![number.clone()]).unwrap();
+    let step = instances.reserve(Some(walk), "app/step", vec![number.clone()]).unwrap();
+    assert_eq!(instances.reserve(Some(step), "app/walk", vec![number]).unwrap(), walk);
+    assert!(
+      instances
+        .reserve(Some(step), "app/walk", vec![list.clone()])
+        .unwrap_err()
+        .contains("changes its type arguments")
+    );
+    assert_ne!(instances.reserve(None, "app/walk", vec![list]).unwrap(), walk);
+    assert_eq!(instances.entries.len(), 3);
+  }
 }

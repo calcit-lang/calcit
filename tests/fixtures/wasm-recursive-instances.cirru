@@ -1,0 +1,77 @@
+
+{}
+  :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
+  :package |app
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Counter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Counter (:n Number) (:impls Score)
+          :examples $ []
+          :schema $ quote StructDef
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Score
+            .score $ Fn app.main/Counter $ -> Number
+          :examples $ []
+          :schema $ quote Trait
+        'ScoreImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Counter Score (.score counter-score)
+          :examples $ []
+          :schema $ quote Impl
+        'counter-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn counter-score (x) (:n x)
+          :examples $ []
+          :schema $ quote $ Fn Counter (-> Number)
+        'direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn direct (x n)
+            if (nil? x) 10 $ if (&<= n 0) 20 $ direct x (&- n 1)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar)
+            :code $ quote $ assert= ([] 20 20 10)
+              [] (direct 0 3) (direct false 3) (direct nil 3)
+        'hop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hop (x n) (walk x n)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println
+              walk (Counter :n 8) 4
+              direct false 3
+              walk nil 2
+              direct 0 2
+              walk false 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+        'recursive-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn recursive-score (x n)
+            if (&<= n 0) (.score x)
+              recursive-score x $ &- n 1
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T)
+            :where $ T Score
+          :tests $ [] $ %{} 'TestEntry (:name |recursive-trait)
+            :code $ quote $ assert= 7
+              recursive-score (Counter :n 7) 3
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'walk $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk (x n)
+            if (nil? x) 10 $ if (&<= n 0) 20 $ hop x (&- n 1)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-and-list)
+            :code $ quote $ assert= ([] 20 20)
+              []
+                walk (Counter :n 4) 3
+                walk ([] 1 2) 3
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main (:require)
