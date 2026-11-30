@@ -4283,13 +4283,13 @@ fn emit_canonical_ref_ptr(ctx: &mut WasmGenCtx, ptr: u32) {
 fn ref_value_is_heap(ctx: &WasmGenCtx, expr: &Calcit) -> Result<bool, String> {
   let ty = infer_wasm_static_type(ctx, expr).ok_or("E_WASM_REF_TYPE_EVIDENCE: unknown cell payload")?;
   let ty = expand_wasm_value_type(&ty);
-  if proven_scalar_kind(&ty).is_some() {
-    return Ok(false);
+  match proven_disjoint_value_kind(&ty) {
+    // Definition values are numeric layout/tag IDs, distinct from constructed objects.
+    Some("symbol" | "struct-def" | "enum-def") => Ok(false),
+    Some("fn") => Ok(true),
+    Some(_) => Ok(dyn_trait::dyn_payload_is_heap(&ty)),
+    None => Err(format!("E_WASM_REF_TYPE_EVIDENCE: unknown cell payload storage for {ty}")),
   }
-  if proven_disjoint_value_kind(&ty).is_some() {
-    return Ok(true);
-  }
-  Err(format!("E_WASM_REF_TYPE_EVIDENCE: unknown cell payload storage for {ty}"))
 }
 
 fn emit_is_global_cell(ctx: &mut WasmGenCtx, ptr: u32) {

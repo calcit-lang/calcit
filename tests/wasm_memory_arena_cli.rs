@@ -3290,6 +3290,12 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
           :code $ quote $ defn initially-false? (candidate) false
           :examples $ []
           :schema $ quote $ Fn (Ref Number) (-> Bool)
+        'read-def-cell $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export read-def-cell ()
+            let ((cell (ref Option)))
+              if (identical? (deref cell) Option) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
         'check-cell-identity $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export check-cell-identity ()
             let ((cell (ref 13)))
@@ -3423,6 +3429,14 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
   }
 
   let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  let base = get_i32_global(&mut store, &instance, "__heap_ptr") as usize;
+  let memory = instance.get_memory(&mut store, "memory").expect("linear memory");
+  let read_def = instance.get_typed_func::<(), f64>(&mut store, "read-def-cell").unwrap();
+  assert_eq!(read_def.call(&mut store, ()).unwrap(), 1.0);
+  // The first allocation is a Ref. Its payload is a numeric enum-definition ID.
+  let mut class = [0xff; 4];
+  memory.read(&store, base + 8 + 8, &mut class).expect("Ref payload storage class");
+  assert_eq!(u32::from_le_bytes(class), 0, "the GC must not trace a definition ID");
   let check_identity = instance.get_typed_func::<(), f64>(&mut store, "check-cell-identity").unwrap();
   assert_eq!(check_identity.call(&mut store, ()).unwrap(), 1.0);
   let step_global = instance.get_typed_func::<f64, f64>(&mut store, "step-global-cell").unwrap();
