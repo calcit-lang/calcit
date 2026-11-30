@@ -1401,6 +1401,21 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && items.len() == 3
             && let Some(list_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
+            // A literal index selects one constructor even when the other slots hold
+            // different variants. Only use direct list construction (no spreads).
+            if let Calcit::Number(index) = &items[2]
+              && index.fract() == 0.0
+              && *index >= 0.0
+              && let Calcit::List(literal) = &items[1]
+              && matches!(literal.first(), Some(Calcit::Proc(CalcitProc::List)))
+              && let Some(position) = (*index as usize).checked_add(1)
+              && let Some(value) = literal.get(position)
+              && let Some(selected) = infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
+              && selected.enum_slots.is_some()
+              && selected.has_nominal_enum_type()
+            {
+              return Some(selected);
+            }
             let elem_codec_hint = list_ev.codec_hint.as_ref().and_then(|hint| {
               let exp_hint = expand_wasm_value_type(hint);
               match exp_hint.as_ref() {

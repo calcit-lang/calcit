@@ -135,6 +135,13 @@
             %{} 'TestEntry (:name |returns-value-after-recur)
               :code $ quote $ assert= |done
                 finish-operation $ Change :assoc :x |done
+            %{} 'TestEntry (:name |indexed-constructor-keeps-payload)
+              :code $ quote $ assert=
+                {} $ :a 2
+                finish-operation $ &list:nth
+                  [] (Change :assoc :k false)
+                    Change :replace $ {} $ :a 2
+                  , 1
         'forward-list-item $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward-list-item (items) (&list:nth items 0)
           :examples $ []
