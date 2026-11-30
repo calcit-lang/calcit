@@ -35,6 +35,19 @@
           :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar)
             :code $ quote $ assert= ([] 20 20 10)
               [] (direct 0 3) (direct false 3) (direct nil 3)
+        'first-depth $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn first-depth (x)
+            if (list? x)
+              match (destruct-list x)
+                (:some head _)
+                  &+ 1 $ first-depth head
+                (:none) 0
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn T (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |finite-type-descent)
+            :code $ quote $ assert= 2
+              first-depth $ [] $ [] 7
         'hop $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn hop (x n) (walk x n)
           :examples $ []

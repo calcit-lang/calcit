@@ -1021,6 +1021,35 @@ pub(super) struct Instances {
   pub(super) entries: Vec<Instance>,
 }
 
+// A recursive descent from Map<K, V> to V (or from List<T> to T) consumes a
+// finite part of the static type. Unchanged siblings cannot offset the decrease.
+fn is_component_type(outer: &CalcitTypeAnnotation, inner: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  let contains = |child: &Arc<T>| child.as_ref() == inner || is_component_type(child, inner);
+  match outer {
+    T::List(item) | T::Set(item) => contains(item),
+    T::Map(key, value) => contains(key) || contains(value),
+    T::Tuple(items) | T::Struct(_, items) | T::Enum(_, items) | T::TypeRef(_, items) => items.iter().any(contains),
+    _ => false,
+  }
+}
+
+fn signature_strictly_decreases(outer: &[WasmTypeEvidence], inner: &[WasmTypeEvidence]) -> bool {
+  let mut decreased = false;
+  if outer.len() != inner.len() {
+    return false;
+  }
+  for (before, after) in outer.iter().zip(inner) {
+    if before.annotation != after.annotation {
+      if !is_component_type(&before.annotation, &after.annotation) {
+        return false;
+      }
+      decreased = true;
+    }
+  }
+  decreased
+}
+
 impl Instances {
   fn reserve(&mut self, parent: Option<u32>, qualified: &str, types: Vec<WasmTypeEvidence>) -> Result<u32, String> {
     if let Some(entry) = self.entries.iter().find(|e| {
@@ -1030,9 +1059,28 @@ impl Instances {
     }
     let mut ancestor = parent;
     while let Some(entry) = ancestor.and_then(|index| self.entries.iter().find(|entry| entry.index == index)) {
-      if entry.qualified == qualified {
+      if entry.qualified == qualified && !signature_strictly_decreases(&entry.types, &types) {
+        if entry
+          .types
+          .iter()
+          .zip(&types)
+          .all(|(before, after)| before.annotation == after.annotation)
+        {
+          return Err(format!(
+            "E_WASM_CALL_SPECIALIZATION: recursive instance of `{qualified}` changes its argument evidence for the same type signature"
+          ));
+        }
+        let signature = |args: &[WasmTypeEvidence]| {
+          args
+            .iter()
+            .map(|arg| arg.annotation.to_brief_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+        };
         return Err(format!(
-          "E_WASM_CALL_SPECIALIZATION: recursive instance of `{qualified}` changes its type arguments"
+          "E_WASM_CALL_SPECIALIZATION: recursive instance of `{qualified}` changes its type arguments from ({}) to ({})",
+          signature(&entry.types),
+          signature(&types)
         ));
       }
       ancestor = entry.parent;
@@ -1358,7 +1406,16 @@ mod instance_tests {
         .unwrap_err()
         .contains("changes its type arguments")
     );
-    assert_ne!(instances.reserve(None, "app/walk", vec![list]).unwrap(), walk);
-    assert_eq!(instances.entries.len(), 3);
+    assert_ne!(instances.reserve(None, "app/walk", vec![list.clone()]).unwrap(), walk);
+    let outer = instances.reserve(None, "app/descend", vec![list]).unwrap();
+    let inner = instances
+      .reserve(
+        Some(outer),
+        "app/descend",
+        vec![WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))],
+      )
+      .unwrap();
+    assert_ne!(outer, inner);
+    assert_eq!(instances.entries.len(), 5);
   }
 }
