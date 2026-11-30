@@ -697,10 +697,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
                     branch_types.insert(
                       bind_name.to_owned(),
                       WasmTypeEvidence {
-                        storage: subject_ev
-                          .as_ref()
-                          .map(|ev| ev.storage.field(tag_name, bind_idx))
-                          .unwrap_or_default(),
+                        storage: if matches!((pt).as_ref(), CalcitTypeAnnotation::Dynamic) {
+                          OpenStorage::Boxed
+                        } else {
+                          subject_ev
+                            .as_ref()
+                            .map(|ev| ev.storage.field(tag_name, bind_idx))
+                            .unwrap_or_default()
+                        },
                         ..WasmTypeEvidence::contract(chosen)
                       },
                     );
@@ -1318,6 +1322,33 @@ pub(super) fn infer_wasm_evidence_in_scope(
               && let Some(head) = constructor.get(1)
             {
               return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
+            }
+          }
+          if matches!(proc, CalcitProc::NativeEnumNth)
+            && let Some(Calcit::Number(index)) = items.get(2)
+            && index.fract() == 0.0
+            && *index >= 1.0
+            && *index <= f64::from(u16::MAX)
+            && let Some(ev) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+            && let Some(def) = expand_wasm_value_type(&ev.annotation).resolve_to_enum()
+          {
+            // Variants without this slot trap at the projection. For the rest,
+            // open fields and concrete heap fields share a pointer representation.
+            let mut slots = def
+              .variants()
+              .iter()
+              .filter_map(|v| v.payload_types().get(*index as usize - 1))
+              .peekable();
+            if slots.peek().is_some()
+              && slots.all(|ty| {
+                matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+                  || ContainerSlotKind::from_type_annotation(&expand_wasm_value_type(ty)) == ContainerSlotKind::ExactHeapPtr
+              })
+            {
+              return Some(WasmTypeEvidence {
+                storage: OpenStorage::Boxed,
+                ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
+              });
             }
           }
           if matches!(proc, CalcitProc::NativeListNth)

@@ -1959,7 +1959,7 @@ pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit])
       .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic));
     let box_bool = is_dynamic && enum_value_is_bool(ctx, val);
     if let Some(field) = field
-      && !box_bool
+      && !is_dynamic
     {
       emit_store_struct_field_expr(ctx, ptr_local, field, val)?;
       continue;
@@ -1967,6 +1967,8 @@ pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit])
     let value = ctx.alloc_local();
     if box_bool {
       emit_open_bool(ctx, val)?;
+    } else if is_dynamic {
+      emit_storage_value(ctx, val, NativeValRepr::F64, &OpenStorage::Boxed)?;
     } else {
       emit_expr(ctx, val)?;
     }
@@ -2288,18 +2290,27 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
-  if enum_value_is_bool(ctx, &args[2]) && !ctx.enum_layouts.open_fields.is_empty() {
-    let value = ctx.alloc_local_typed(ValType::I32);
-    emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
-    ctx.emit(Instruction::LocalSet(value));
+  let value_ev = infer_wasm_evidence(ctx, &args[2]);
+  let value_ty = expand_wasm_value_type(value_ev.scalar_origin.as_ref().unwrap_or(&value_ev.annotation));
+  if let Some(kind) = proven_scalar_kind(&value_ty)
+    && value_ev.storage != OpenStorage::Boxed
+    && !ctx.enum_layouts.open_fields.is_empty()
+  {
+    let raw = ctx.alloc_local();
+    if kind == "bool" {
+      emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
+      ctx.emit(Instruction::F64ConvertI32U);
+    } else {
+      emit_expr(ctx, &args[2])?;
+    }
+    ctx.emit(Instruction::LocalSet(raw));
     emit_enum_field_metadata(ctx, src, idx);
     ctx.emit(Instruction::I32Const(OPEN_ENUM_FIELD_FLAG as i32));
     ctx.emit(Instruction::I32And);
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-    emit_box_bool_local(ctx, value);
+    lists::box_open_scalar(ctx, raw, kind);
     ctx.emit(Instruction::Else);
-    ctx.emit(Instruction::LocalGet(value));
-    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::LocalGet(raw));
     ctx.emit(Instruction::End);
   } else {
     emit_expr(ctx, &args[2])?;

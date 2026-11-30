@@ -890,10 +890,14 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
           .filter(|pt| !pt.contains_type_var())
           .map(|sub_pt| WasmTypeEvidence {
-            storage: subject_ev
-              .as_ref()
-              .map(|ev| ev.storage.field(&tag_str, bind_idx))
-              .unwrap_or_default(),
+            storage: if matches!((&variant.payload_types()[bind_idx]).as_ref(), CalcitTypeAnnotation::Dynamic) {
+              OpenStorage::Boxed
+            } else {
+              subject_ev
+                .as_ref()
+                .map(|ev| ev.storage.field(&tag_str, bind_idx))
+                .unwrap_or_default()
+            },
             ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt))
           })
       } else {

@@ -3027,6 +3027,18 @@ fn direct_scalar_type_test(expr: &Calcit) -> bool {
     Calcit::List(items) => {
       let direct = match items.first() {
         Some(Calcit::Proc(CalcitProc::NilQuestion | CalcitProc::NativeEnumParams)) => true,
+        Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)) => {
+          if let (Some(def), Some(Calcit::Tag(tag))) = (items.get(1).and_then(|def| resolve_enum_ref(def).ok()), items.get(2))
+            && let Some(variant) = def.find_variant(tag)
+          {
+            variant.payload_types().iter().zip(items.iter().skip(3)).any(|(field, value)| {
+              matches!(field.as_ref(), CalcitTypeAnnotation::Dynamic)
+                && infer_static_type_from_expr(value).is_none_or(|ty| wasm_type_requires_scalar_specialization(&ty))
+            })
+          } else {
+            false
+          }
+        }
         Some(Calcit::Proc(CalcitProc::NativeLessThan | CalcitProc::NativeGreaterThan)) => items.iter().skip(1).any(|operand| {
           infer_static_type_from_expr(operand).is_none_or(|annotation| !annotation.is_proven_for(&CalcitTypeAnnotation::Number))
         }),

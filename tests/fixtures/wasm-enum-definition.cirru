@@ -10,6 +10,27 @@
   :files $ {} $ 'app.main
     %{} 'FileEntry
       :defs $ {}
+        'Change $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Change (:assoc Dynamic Dynamic) (:replace Dynamic)
+          :examples $ []
+          :schema $ quote EnumDef
+          :tests $ []
+            %{} 'TestEntry (:name |recover-open-number)
+              :code $ quote $ let
+                  c $ Change :assoc :age 11
+                assert= 12 $ advance-number $ &enum:nth c 2
+            %{} 'TestEntry (:name |compare-independent-constructions)
+              :code $ quote $ let
+                  a $ Change :assoc :age 11
+                  b $ Change :assoc :age 11
+                  other $ Change :assoc :age false
+                assert= true $ &= a b
+                assert= false $ &= a other
+            %{} 'TestEntry (:name |update-open-number)
+              :code $ quote $ let
+                  c $ Change :assoc :age 0
+                  updated $ &enum:assoc c 2 11
+                assert= (Change :assoc :age 11) updated
         'Measurement $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Measurement (:count Number) (:label String)
           :examples $ []

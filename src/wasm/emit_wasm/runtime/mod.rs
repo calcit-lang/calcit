@@ -1225,6 +1225,8 @@ pub(super) fn build_runtime_fns(
     nil: nil_tag,
     bool_tag,
     number: number_tag,
+    tag: require_tag("tag"),
+    unit: require_tag("unit"),
     any_box: *tag_index.get("any-box").expect("any-box tag must exist") as i32,
     closure: *tag_index.get("closure").expect("closure tag must exist") as i32,
     none_tag,
@@ -2314,6 +2316,8 @@ pub(super) struct ValueRuntimeTags {
   pub(super) nil: i32,
   pub(super) bool_tag: i32,
   pub(super) number: i32,
+  pub(super) tag: i32,
+  pub(super) unit: i32,
   pub(super) any_box: i32,
   pub(super) closure: i32,
   pub(super) none_tag: i32,
@@ -2417,6 +2421,8 @@ pub(super) fn build_rt_heap_value_hash(
     nil: nil_tag,
     bool_tag,
     number: number_tag,
+    tag: tag_tag,
+    unit: unit_tag,
     any_box: any_box_tag,
     closure: closure_tag,
     none_tag,
@@ -2471,35 +2477,28 @@ pub(super) fn build_rt_heap_value_hash(
   b.emit(Instruction::I32Sub);
   b.emit(Instruction::I32Load(mem_arg_i32(0)));
   b.emit(Instruction::LocalSet(tag));
-  b.emit(Instruction::LocalGet(tag));
-  b.emit(Instruction::I32Const(nil_tag));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::I32Const((nil_tag as u32).wrapping_mul(0x0100_0193) as i32));
-  b.emit(Instruction::Return);
-  b.emit(Instruction::End);
-  b.emit(Instruction::LocalGet(tag));
-  b.emit(Instruction::I32Const(bool_tag));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(ptr));
-  b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::Call(scalar_hash_idx));
-  b.emit(Instruction::I32Const((bool_tag as u32).wrapping_mul(0x0100_0193) as i32));
-  b.emit(Instruction::I32Xor);
-  b.emit(Instruction::Return);
-  b.emit(Instruction::End);
-  b.emit(Instruction::LocalGet(tag));
-  b.emit(Instruction::I32Const(number_tag));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(ptr));
-  b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::Call(scalar_hash_idx));
-  b.emit(Instruction::I32Const((number_tag as u32).wrapping_mul(0x0100_0193) as i32));
-  b.emit(Instruction::I32Xor);
-  b.emit(Instruction::Return);
-  b.emit(Instruction::End);
+  for singleton in [nil_tag, unit_tag] {
+    b.emit(Instruction::LocalGet(tag));
+    b.emit(Instruction::I32Const(singleton));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::I32Const((singleton as u32).wrapping_mul(0x0100_0193) as i32));
+    b.emit(Instruction::Return);
+    b.emit(Instruction::End);
+  }
+  for scalar in [bool_tag, number_tag, tag_tag] {
+    b.emit(Instruction::LocalGet(tag));
+    b.emit(Instruction::I32Const(scalar));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(ptr));
+    b.emit(Instruction::F64Load(mem_arg_f64(0)));
+    b.emit(Instruction::Call(scalar_hash_idx));
+    b.emit(Instruction::I32Const((scalar as u32).wrapping_mul(0x0100_0193) as i32));
+    b.emit(Instruction::I32Xor);
+    b.emit(Instruction::Return);
+    b.emit(Instruction::End);
+  }
   b.emit(Instruction::LocalGet(tag));
   b.emit(Instruction::I32Const(dyn_trait_tag));
   b.emit(Instruction::I32Eq);
@@ -2997,6 +2996,8 @@ fn build_rt_heap_value_equal(
     nil: nil_tag,
     bool_tag,
     number: number_tag,
+    tag: tag_tag,
+    unit: unit_tag,
     any_box: any_box_tag,
     closure: closure_tag,
     none_tag,
@@ -3596,6 +3597,10 @@ fn build_rt_heap_value_equal(
   b.emit(Instruction::LocalGet(tag_a));
   b.emit(Instruction::I32Const(nil_tag));
   b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(unit_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
   b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
   b.emit(Instruction::I32Const(1));
   b.emit(Instruction::Else);
@@ -3612,12 +3617,16 @@ fn build_rt_heap_value_equal(
   b.emit(Instruction::LocalGet(tag_a));
   b.emit(Instruction::I32Const(number_tag));
   b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(tag_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
   b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
   b.emit(Instruction::LocalGet(ptr_a));
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
   b.emit(Instruction::LocalGet(ptr_b));
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::F64Eq);
+  b.emit(Instruction::Call(f64_value_eq_idx));
   b.emit(Instruction::Else);
   b.emit(Instruction::LocalGet(tag_a));
   b.emit(Instruction::I32Const(any_box_tag));
@@ -3746,6 +3755,8 @@ mod tests {
       nil: 9,
       bool_tag: 10,
       number: 11,
+      tag: 16,
+      unit: 17,
       any_box: 12,
       closure: 13,
       none_tag: 14,
@@ -3923,6 +3934,8 @@ mod tests {
       nil: 9,
       bool_tag: 10,
       number: 11,
+      tag: 16,
+      unit: 17,
       any_box: 12,
       closure: 13,
       none_tag: 14,
@@ -4122,6 +4135,8 @@ mod tests {
       nil: 9,
       bool_tag: 10,
       number: 11,
+      tag: 16,
+      unit: 17,
       any_box: 12,
       closure: 13,
       none_tag: 14,
