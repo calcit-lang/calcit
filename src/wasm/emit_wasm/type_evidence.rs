@@ -642,6 +642,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             items.iter().skip(2).collect()
           };
           let mut joined: Option<WasmTypeEvidence> = None;
+          let mut storage = OpenStorage::Unspecified;
           for branch in branches {
             let Calcit::List(pair) = branch else { continue };
             if pair.len() != 2 {
@@ -683,7 +684,16 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   if let Some(pt) = variant.payload_types().get(bind_idx) {
                     let sub_pt = replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings));
                     let chosen = resolve_match_payload_type(binding, sub_pt);
-                    branch_types.insert(bind_name.to_owned(), WasmTypeEvidence::contract(chosen));
+                    branch_types.insert(
+                      bind_name.to_owned(),
+                      WasmTypeEvidence {
+                        storage: subject_ev
+                          .as_ref()
+                          .map(|ev| ev.storage.field(tag_name, bind_idx))
+                          .unwrap_or_default(),
+                        ..WasmTypeEvidence::contract(chosen)
+                      },
+                    );
                   }
                 }
               }
@@ -692,6 +702,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               if matches!(body_ev.annotation.as_ref(), CalcitTypeAnnotation::Never) {
                 continue;
               }
+              storage = storage.join(&body_ev.storage)?;
               match &mut joined {
                 None => joined = Some(body_ev),
                 Some(prev) if prev.annotation == body_ev.annotation && prev.scalar_origin == body_ev.scalar_origin => {
@@ -709,8 +720,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   if let Some(merged) = join_collection_branch_evidences(prev, &body_ev) {
                     *prev = merged;
                   } else {
-                    joined = infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract);
-                    break;
+                    joined = Some(WasmTypeEvidence::contract(
+                      infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+                    ));
                   }
                 }
               }
@@ -719,7 +731,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               break;
             }
           }
-          joined.or_else(|| infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract))
+          joined
+            .or_else(|| infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract))
+            .map(|ev| WasmTypeEvidence { storage, ..ev })
         }
         Calcit::Syntax(CalcitSyntax::CallSpread, _) if items.len() >= 2 => {
           let mut plain = vec![items[1].clone()];
@@ -791,7 +805,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
           });
           let known_function = inner.as_ref().and_then(|ev| ev.known_function.clone());
           Some(WasmTypeEvidence {
-            storage: OpenStorage::Unspecified,
+            storage: if matches!(expanded_target.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              inner.as_ref().map(|ev| ev.storage.clone()).unwrap_or_default()
+            } else {
+              OpenStorage::Unspecified
+            },
             annotation: target,
             codec_hint: inner.as_ref().and_then(|ev| ev.codec_hint.clone()),
             set_member_types,
@@ -1468,6 +1486,17 @@ pub(super) fn infer_wasm_evidence_in_scope(
             };
             let codec_hint = infer_literal_tag_map_codec_hint(ctx, &kv_pairs, &annotation, local_types, closures, visiting);
             return Some(WasmTypeEvidence {
+              storage: {
+                let values = kv_pairs.iter().map(|(_, value)| {
+                  infer_wasm_evidence_in_scope(ctx, value, local_types, closures, visiting)
+                    .map(|v| v.storage)
+                    .unwrap_or_default()
+                });
+                match OpenStorage::common(values) {
+                  Some(OpenStorage::Unspecified) | None => OpenStorage::Unspecified,
+                  Some(item) => OpenStorage::MapValues(Box::new(item)),
+                }
+              },
               annotation,
               codec_hint,
               set_member_types: Some(key_types),
@@ -1628,18 +1657,40 @@ pub(super) fn infer_wasm_evidence_in_scope(
             return Some(ev);
           }
           if matches!(proc, CalcitProc::NativeNamedEnumNew) {
+            let fields: Vec<_> = items
+              .iter()
+              .skip(2)
+              .map(|arg| infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting))
+              .collect();
             return infer_static_type_from_expr(expr)
               .filter(|inferred| inferred.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum))
               .map(|annotation| WasmTypeEvidence {
-                enum_slots: items
-                  .iter()
-                  .skip(2)
-                  .map(|arg| infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting).map(|ev| ev.annotation))
-                  .collect(),
+                storage: match items.get(2) {
+                  Some(Calcit::Tag(tag)) => OpenStorage::variant(
+                    tag.ref_str(),
+                    fields
+                      .iter()
+                      .skip(1)
+                      .map(|ev| ev.as_ref().map(|v| v.storage.clone()).unwrap_or_default())
+                      .collect(),
+                  ),
+                  _ => OpenStorage::Unspecified,
+                },
+                enum_slots: fields.iter().map(|ev| ev.as_ref().map(|v| v.annotation.clone())).collect(),
                 exact_impls: annotation.resolve_to_enum().is_some(),
                 ..WasmTypeEvidence::contract(annotation)
               })
               .or_else(|| Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))));
+          }
+          if matches!(proc, CalcitProc::NativeMapGet)
+            && let Some(map) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+            && let OpenStorage::MapValues(item) = map.storage
+            && let Some(annotation) = infer_static_type_from_expr(expr)
+          {
+            return Some(WasmTypeEvidence {
+              storage: OpenStorage::variant("some", vec![*item]),
+              ..WasmTypeEvidence::contract(annotation)
+            });
           }
           let (ns, def) = proc.get_ns_def();
           let signature = program::lookup_def_schema(ns, def).resolve_to_fn().or_else(|| {

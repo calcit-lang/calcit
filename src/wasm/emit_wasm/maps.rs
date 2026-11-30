@@ -205,6 +205,13 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
       )
     })
   };
+  let storage = OpenStorage::common(args.iter().skip(1).step_by(2).map(|value| infer_wasm_evidence(ctx, value).storage))
+    .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
+  let v_kind = if storage == OpenStorage::Boxed {
+    ContainerSlotKind::ExactHeapPtr
+  } else {
+    v_kind
+  };
   let kv_kind = ContainerSlotKind::pack_kv(k_kind, v_kind);
   let count_local = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32Const(count as i32));
@@ -226,7 +233,7 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
-    emit_expr(ctx, &args[i * 2 + 1])?;
+    emit_storage_value(ctx, &args[i * 2 + 1], NativeValRepr::F64, &storage)?;
     ctx.emit(Instruction::F64Store(mem_arg_f64((16 + i * 16) as u64)));
   }
 

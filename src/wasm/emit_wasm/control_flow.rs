@@ -649,7 +649,7 @@ pub(super) fn emit_let_as_repr(ctx: &mut WasmGenCtx, body: &[Calcit], dst_repr: 
 ///   if tag == :variant1_id then { bind payloads; body1 }
 ///   else if tag == :variant2_id then { bind payloads; body2 }
 ///   else { wildcard_body or 0.0 }
-pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -> Result<(), String> {
   if args.is_empty() {
     return Err("match requires a value and branches".into());
   }
@@ -657,6 +657,8 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(args) {
     return emit_destruct_list_match(ctx, &shape);
   }
+
+  let storage = infer_wasm_evidence(ctx, expr).storage;
 
   // Collect branches: separate tag branches and wildcard
   let branches: Vec<&Calcit> = if args.len() == 3
@@ -711,7 +713,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
     let num_tag_branches = tag_branches.len();
     if num_tag_branches == 0 {
       if let Some(body) = wildcard_body {
-        emit_expr(ctx, body)?;
+        emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
       } else {
         ctx.emit(f64_const(0.0));
       }
@@ -752,7 +754,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
       }
 
       ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
-      emit_expr(ctx, body)?;
+      emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
       match &mut joined_resets {
         Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
         None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
@@ -769,7 +771,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
       if i == num_tag_branches - 1 {
         ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
         if let Some(wb) = wildcard_body {
-          emit_expr(ctx, wb)?;
+          emit_storage_value(ctx, wb, NativeValRepr::F64, &storage)?;
         } else {
           ctx.emit(f64_const(0.0));
         }
@@ -798,7 +800,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   if num_tag_branches == 0 {
     // Only wildcard
     if let Some(body) = wildcard_body {
-      emit_expr(ctx, body)?;
+      emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
     } else {
       ctx.emit(f64_const(0.0));
     }
@@ -887,7 +889,13 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
           .get(bind_idx)
           .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
           .filter(|pt| !pt.contains_type_var())
-          .map(|sub_pt| WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt)))
+          .map(|sub_pt| WasmTypeEvidence {
+            storage: subject_ev
+              .as_ref()
+              .map(|ev| ev.storage.field(&tag_str, bind_idx))
+              .unwrap_or_default(),
+            ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt))
+          })
       } else {
         None
       };
@@ -920,7 +928,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
 
     // Emit body
     ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
-    emit_expr(ctx, body)?;
+    emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
     match &mut joined_resets {
       Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
       None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
@@ -939,7 +947,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
     if i == num_tag_branches - 1 {
       ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
       if let Some(wb) = wildcard_body {
-        emit_expr(ctx, wb)?;
+        emit_storage_value(ctx, wb, NativeValRepr::F64, &storage)?;
       } else {
         ctx.emit(f64_const(0.0));
       }

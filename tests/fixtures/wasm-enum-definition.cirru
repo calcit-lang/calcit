@@ -105,6 +105,32 @@
                 advance-number $ replace-list-item
                   [] $ indexed-value 2
                   , true
+            %{} 'TestEntry (:name |widening-preserves-returned-number)
+              :code $ quote $ assert= 1
+                advance-number $ assert-type (indexed-value 2) Dynamic
+            %{} 'TestEntry (:name |option-roundtrip)
+              :code $ quote $ assert= 1
+                advance-number $ .unwrap $ Option :some (indexed-value 2)
+            %{} 'TestEntry (:name |map-roundtrip)
+              :code $ quote $ assert= 1
+                advance-number $ .unwrap $ get
+                  {} $ :v $ indexed-value 2
+                  , :v
+            %{} 'TestEntry (:name |match-joins-boxed-and-raw)
+              :code $ quote $ assert= 1
+                advance-number $ match
+                  Option :some $ indexed-value 2
+                  (:some x) x
+                  (:none) -2
+            %{} 'TestEntry (:name |heterogeneous-map-roundtrip)
+              :code $ quote $ let
+                  m $ {}
+                    :v $ indexed-value 2
+                    :n 7
+                assert= ([] 1 8)
+                  []
+                    advance-number $ .unwrap $ get m :v
+                    advance-number $ .unwrap $ get m :n
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)

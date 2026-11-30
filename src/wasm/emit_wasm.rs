@@ -2325,10 +2325,19 @@ enum OpenStorage {
   Unspecified,
   Boxed,
   List(Arc<[Self]>),
+  Variant(Arc<str>, Arc<[Self]>),
+  MapValues(Box<Self>),
 }
 
 impl OpenStorage {
+  fn common(mut items: impl Iterator<Item = Self>) -> Option<Self> {
+    items.try_fold(Self::Unspecified, |acc, item| acc.join(&item))
+  }
+
   fn join(&self, other: &Self) -> Option<Self> {
+    if self == other {
+      return Some(self.clone());
+    }
     match (self, other) {
       (Self::Unspecified, known) | (known, Self::Unspecified) => Some(known.clone()),
       (Self::Boxed, _) | (_, Self::Boxed) => Some(Self::Boxed),
@@ -2337,6 +2346,21 @@ impl OpenStorage {
         Some(Self::List(slots.into()))
       }
       _ => None,
+    }
+  }
+
+  fn variant(tag: &str, fields: Vec<Self>) -> Self {
+    if fields.iter().all(|field| *field == Self::Unspecified) {
+      Self::Unspecified
+    } else {
+      Self::Variant(Arc::from(tag), fields.into())
+    }
+  }
+
+  fn field(&self, tag: &str, index: usize) -> Self {
+    match self {
+      Self::Variant(known, fields) if known.as_ref() == tag => fields.get(index).cloned().unwrap_or_default(),
+      _ => Self::Unspecified,
     }
   }
 
@@ -4518,6 +4542,9 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
       emit_unbox_f64_to_repr(ctx, repr);
       Ok(())
     }
+    OpenStorage::Variant(..) | OpenStorage::MapValues(_) => {
+      Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
+    }
     OpenStorage::Unspecified => unreachable!(),
   }
 }
@@ -4983,7 +5010,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       CalcitSyntax::CoreLet => emit_let(ctx, &args_list),
       CalcitSyntax::AnyBox => any_box::emit_any_box(ctx, &args_list),
       CalcitSyntax::AnyDowncast => any_box::emit_any_downcast(ctx, &args_list),
-      CalcitSyntax::Match => emit_match(ctx, &args_list),
+      CalcitSyntax::Match => emit_match(ctx, &args_list, &Calcit::from(xs.to_vec())),
       CalcitSyntax::HintFn => {
         // hint-fn is metadata-only; emit nothing (0.0 placeholder)
         ctx.emit(f64_const(0.0));
