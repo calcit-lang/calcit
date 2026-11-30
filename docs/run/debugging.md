@@ -97,7 +97,7 @@ calcit js              # 重新编译 JavaScript
 calcit                 # 重新执行程序
 
 # 或重启监听模式（Ctrl+C 停止后重启）
-calcit        # 或 calcit js
+calcit -w     # 或 calcit js -w
 ```
 
 **增量更新优势：** 快速反馈、精确控制变更范围、watcher 保持运行状态
