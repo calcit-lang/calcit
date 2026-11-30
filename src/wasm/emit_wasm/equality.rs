@@ -1080,8 +1080,11 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   for (boxed, raw) in [(0, 1), (1, 0)] {
     if operands[boxed].storage == OpenStorage::Boxed
       && operands[raw].storage == OpenStorage::Unspecified
-      && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(&operands[raw].annotation))
-      && expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+      && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(
+        operands[raw].scalar_origin.as_ref().unwrap_or(&operands[raw].annotation),
+      ))
+      && (expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+        || (kind == "number" && resolve_known_number_literal(ctx, &args[raw]).is_some()))
     {
       let locals = [ctx.alloc_local(), ctx.alloc_local()];
       for (expr, local) in args.iter().zip(locals) {
