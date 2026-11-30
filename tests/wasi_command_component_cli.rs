@@ -1934,6 +1934,26 @@ fn wasi_walk_dir_works_across_03_component_and_preview1_without_following_symlin
 }
 
 #[test]
+fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
+  let dir = tempfile::tempdir().unwrap();
+  let snapshot = dir.path().join("input.cirru");
+  fs::copy("tests/fixtures/wasm-enum-definition.cirru", &snapshot).unwrap();
+  let path = snapshot.to_str().unwrap();
+  let compiled = calcit(&[path, "wasi"], dir.path());
+  assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+  let mixed = "quote $ defn main! () (println (parameters (:: :mixed 0 false)))";
+  let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .args([path, "edit", "def", "app.main/main!", "--overwrite", "--code", mixed])
+    .output()
+    .unwrap();
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  let rejected = calcit(&[path, "wasi"], dir.path());
+  assert!(!rejected.status.success());
+  assert!(String::from_utf8_lossy(&rejected.stderr).contains("&enum:params requires a known homogeneous enum payload"));
+}
+
+#[test]
 fn recursive_instances_preserve_values_and_reject_growing_calls() {
   let dir = tempfile::tempdir().unwrap();
   let snapshot = dir.path().join("input.cirru");

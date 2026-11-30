@@ -2419,6 +2419,14 @@ pub(super) fn wasm_type_requires_scalar_specialization(annotation: &CalcitTypeAn
   }
 }
 
+/// Parameters whose anonymous enum slots can specialize a representation-sensitive body.
+pub(super) fn enum_shape_parameters(definition: &StaticFnDef) -> impl Iterator<Item = usize> + '_ {
+  definition.arg_types.iter().enumerate().filter_map(|(index, expected)| {
+    (definition.nil_sensitive && matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum))
+      .then_some(index)
+  })
+}
+
 pub(super) fn definition_requires_nil_specialization(definition: &StaticFnDef) -> bool {
   definition.nil_sensitive
     && definition

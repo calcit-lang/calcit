@@ -43,7 +43,10 @@
               assert= true $ same-definition? (choose true) None
               assert= false $ same-definition? (choose false) None
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () &unit
+          :code $ quote $ defn main! ()
+            assert= ([] 1 2)
+              parameters $ :: :pair 1 2
+            , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'parameters $ %{} 'CodeEntry (:doc |)

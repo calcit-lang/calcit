@@ -1183,11 +1183,12 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   }
   let args = completed_args.as_deref().unwrap_or(args);
 
-  let known_enum_shape = definition.nil_sensitive
-    && args.iter().zip(&definition.arg_types).any(|(arg, expected)| {
-      matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum)
-        && infer_wasm_value_evidence(ctx, arg).is_some_and(|value| value.enum_slots.is_some())
-    });
+  let known_enum_shape = enum_shape_parameters(&definition).any(|index| {
+    args
+      .get(index)
+      .and_then(|arg| infer_wasm_value_evidence(ctx, arg))
+      .is_some_and(|value| value.enum_slots.is_some())
+  });
   let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {

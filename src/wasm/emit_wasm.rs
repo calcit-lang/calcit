@@ -1701,10 +1701,9 @@ fn emit_wasm_impl(
         let deferred_nil_specialization =
           (e.contains("E_WASM_NIL_TYPE_EVIDENCE") || e.contains("E_WASM_SET_ELEMENT_KIND") || e.contains("E_WASM_EDN_TYPE"))
             && !explicit_export
-            && env
-              .static_fn_defs
-              .get(&qualified)
-              .is_some_and(|definition| definition_requires_nil_specialization(definition));
+            && env.static_fn_defs.get(&qualified).is_some_and(|definition| {
+              definition_requires_nil_specialization(definition) || enum_shape_parameters(definition).next().is_some()
+            });
         let deferred_trait_specialization = e.contains("E_WASM_TRAIT_TYPE_EVIDENCE")
           && !explicit_export
           && env
