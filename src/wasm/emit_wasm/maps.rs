@@ -24,12 +24,17 @@ fn emit_map_key(ctx: &mut WasmGenCtx, key: &Calcit) -> Result<(), String> {
   }
 }
 
-fn emit_extract_kv_kinds(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> (u32, u32) {
+fn emit_extract_key_kind(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> u32 {
   let k_kind = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(kv_kind_i32));
   ctx.emit(Instruction::I32Const(3));
   ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::LocalSet(k_kind));
+  k_kind
+}
+
+fn emit_extract_kv_kinds(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> (u32, u32) {
+  let k_kind = emit_extract_key_kind(ctx, kv_kind_i32);
   let v_kind = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(kv_kind_i32));
   ctx.emit(Instruction::I32Const(2));
@@ -55,12 +60,11 @@ fn emit_pack_kv_kinds(ctx: &mut WasmGenCtx, k_kind_i32: u32, v_kind_i32: u32) ->
   out
 }
 
-fn emit_join_kv_kinds_i32(ctx: &mut WasmGenCtx, a_kv: u32, b_kv: u32) -> u32 {
-  let (ak, av) = emit_extract_kv_kinds(ctx, a_kv);
-  let (bk, bv) = emit_extract_kv_kinds(ctx, b_kv);
-  let ok = emit_join_slot_kind_i32(ctx, ak, bk);
-  let ov = emit_join_slot_kind_i32(ctx, av, bv);
-  emit_pack_kv_kinds(ctx, ok, ov)
+// The two key operands are already on the stack, in the order of these kinds.
+fn emit_map_pair_key_equal(ctx: &mut WasmGenCtx, left_kind: u32, right_kind: u32) {
+  ctx.emit(Instruction::LocalGet(left_kind));
+  ctx.emit(Instruction::LocalGet(right_kind));
+  ctx.call_rt("__rt_map_pair_key_equal");
 }
 
 fn normalize_map_key_type(annotation: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
@@ -726,7 +730,11 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
   let b_count = emit_load_container_count_i32(ctx, b);
   let b_kv = emit_load_container_kind_i32(ctx, b);
-  let out_kv = emit_join_kv_kinds_i32(ctx, a_kv, b_kv);
+  let (ak_kind, av_kind) = emit_extract_kv_kinds(ctx, a_kv);
+  let (bk_kind, bv_kind) = emit_extract_kv_kinds(ctx, b_kv);
+  let out_k = emit_join_slot_kind_i32(ctx, ak_kind, bk_kind);
+  let out_v = emit_join_slot_kind_i32(ctx, av_kind, bv_kind);
+  let out_kv = emit_pack_kv_kinds(ctx, out_k, out_v);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
 
   // Over-allocate: at most a_count + b_count entries.
@@ -822,7 +830,8 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
 
   ctx.begin_block();
   ctx.begin_loop();
-  ctx.loop_exit_if_ge(di, write_idx);
+  // Each key occurs once in b. Only the original entries from a can match.
+  ctx.loop_exit_if_ge(di, a_count);
 
   let d_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(dst_root));
@@ -835,7 +844,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 {
   ctx.emit(Instruction::LocalTee(d_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(bk));
-  ctx.call_rt("__rt_value_equal");
+  emit_map_pair_key_equal(ctx, ak_kind, bk_kind);
   ctx.begin_block_if();
   // Override value for existing key.
   ctx.emit(Instruction::LocalGet(d_addr));
@@ -933,9 +942,12 @@ pub(super) fn emit_map_diff_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   let a = emit_ptr_to_i32(ctx, &args[0])?;
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
+  let a_key_kind = emit_extract_key_kind(ctx, a_kv);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
   let b = emit_ptr_to_i32(ctx, &args[1])?;
   let b_count = emit_load_container_count_i32(ctx, b);
+  let b_kv = emit_load_container_kind_i32(ctx, b);
+  let b_key_kind = emit_extract_key_kind(ctx, b_kv);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
 
   // Over-allocate: max is a_count entries (we iterate over a)
@@ -994,7 +1006,7 @@ pub(super) fn emit_map_diff_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   ctx.emit(Instruction::LocalTee(akv_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(bk));
-  ctx.call_rt("__rt_value_equal");
+  emit_map_pair_key_equal(ctx, b_key_kind, a_key_kind);
   ctx.begin_block_if();
 
   // a key found in b — mark and break inner loop
@@ -1057,10 +1069,12 @@ pub(super) fn emit_map_diff_keys(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   let a = emit_ptr_to_i32(ctx, &args[0])?;
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
-  let (a_key_kind, _) = emit_extract_kv_kinds(ctx, a_kv);
+  let a_key_kind = emit_extract_key_kind(ctx, a_kv);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
   let b = emit_ptr_to_i32(ctx, &args[1])?;
   let b_count = emit_load_container_count_i32(ctx, b);
+  let b_kv = emit_load_container_kind_i32(ctx, b);
+  let b_key_kind = emit_extract_key_kind(ctx, b_kv);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
 
   // Result is a set: over-allocate with a_count
@@ -1103,7 +1117,7 @@ pub(super) fn emit_map_diff_keys(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(ak));
-  ctx.call_rt("__rt_value_equal");
+  emit_map_pair_key_equal(ctx, b_key_kind, a_key_kind);
   ctx.begin_block_if();
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(found));
@@ -1154,10 +1168,12 @@ pub(super) fn emit_map_common_keys(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let a = emit_ptr_to_i32(ctx, &args[0])?;
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
-  let (a_key_kind, _) = emit_extract_kv_kinds(ctx, a_kv);
+  let a_key_kind = emit_extract_key_kind(ctx, a_kv);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
   let b = emit_ptr_to_i32(ctx, &args[1])?;
   let b_count = emit_load_container_count_i32(ctx, b);
+  let b_kv = emit_load_container_kind_i32(ctx, b);
+  let b_key_kind = emit_extract_key_kind(ctx, b_kv);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
 
   // Result is a set: over-allocate with a_count
@@ -1200,7 +1216,7 @@ pub(super) fn emit_map_common_keys(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(ak));
-  ctx.call_rt("__rt_value_equal");
+  emit_map_pair_key_equal(ctx, b_key_kind, a_key_kind);
   ctx.begin_block_if();
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(found));
@@ -1352,9 +1368,7 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   ctx.emit(Instruction::LocalTee(bkv_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(ak));
-  ctx.emit(Instruction::LocalGet(b_key_kind));
-  ctx.emit(Instruction::LocalGet(a_key_kind));
-  ctx.call_rt("__rt_map_pair_key_equal");
+  emit_map_pair_key_equal(ctx, b_key_kind, a_key_kind);
   ctx.begin_block_if();
   ctx.emit(Instruction::LocalGet(bkv_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
@@ -1496,9 +1510,7 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(bk));
-  ctx.emit(Instruction::LocalGet(a_key_kind));
-  ctx.emit(Instruction::LocalGet(b_key_kind));
-  ctx.call_rt("__rt_map_pair_key_equal");
+  emit_map_pair_key_equal(ctx, a_key_kind, b_key_kind);
   ctx.begin_block_if();
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::LocalSet(found_in_a));

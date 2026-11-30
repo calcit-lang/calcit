@@ -3519,10 +3519,16 @@ fn core_wasm_typed_containers_survive_heap_address_aliasing_and_compaction() {
         'check-number-key-diff $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export check-number-key-diff (a b common)
             let
-                delta $ &map:diff-triple (&{} a 1) (&{} b 2)
+                left $ &{} a 1
+                right $ &{} b 2
+                delta $ &map:diff-triple left right
                 exclusive $ - 1 common
               if
                 and
+                  = (- 2 common) (&map:count (&merge left right))
+                  = exclusive (&map:count (&map:diff-new left right))
+                  = exclusive (&set:count (&map:diff-keys left right))
+                  = common (&set:count (&map:common-keys left right))
                   = exclusive (&set:count (&list:nth delta 0))
                   = exclusive (&map:count (&list:nth delta 1))
                   = common (&list:count (&list:nth delta 2))
