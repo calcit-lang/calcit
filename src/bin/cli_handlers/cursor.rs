@@ -915,10 +915,16 @@ where
     anchor.path = transform(&anchor.path);
     refresh_cursor_state_from_snapshot(anchor, snapshot_file, snapshot)?;
   }
-  for mark in document.marks.values_mut() {
+  for (name, mark) in &mut document.marks {
     if mark.target == target {
-      mark.path = transform(&mark.path);
-      refresh_cursor_state_from_snapshot(mark, snapshot_file, snapshot)?;
+      let mut updated = mark.clone();
+      updated.path = transform(&updated.path);
+      match refresh_cursor_state_from_snapshot(&mut updated, snapshot_file, snapshot) {
+        Ok(()) => *mark = updated,
+        Err(error) => {
+          eprintln!("{} Retained stale cursor mark '{name}': {error}", "[Cursor]".yellow().bold());
+        }
+      }
     }
   }
   Ok(())
@@ -937,10 +943,16 @@ fn retarget_auxiliary_positions(
     anchor.target = target.to_string();
     refresh_cursor_state_from_snapshot(anchor, snapshot_file, snapshot)?;
   }
-  for mark in document.marks.values_mut() {
+  for (name, mark) in &mut document.marks {
     if mark.target == source {
-      mark.target = target.to_string();
-      refresh_cursor_state_from_snapshot(mark, snapshot_file, snapshot)?;
+      let mut updated = mark.clone();
+      updated.target = target.to_string();
+      match refresh_cursor_state_from_snapshot(&mut updated, snapshot_file, snapshot) {
+        Ok(()) => *mark = updated,
+        Err(error) => {
+          eprintln!("{} Retained stale cursor mark '{name}': {error}", "[Cursor]".yellow().bold());
+        }
+      }
     }
   }
   Ok(())
@@ -1672,7 +1684,7 @@ fn render_cursor_document(document: &CursorDocument) -> Result<String, String> {
   content.push('\n');
   if content.len() > CURSOR_FILE_MAX_BYTES {
     return Err(format!(
-      "Cursor state is {} bytes, exceeding the {} byte limit. Clear an oversized clipboard or remove unused marks before retrying.",
+      "Cursor state is {} bytes, exceeding the {} byte limit. Back up the cursor file, run `calcit cursor clear`, then select the target again with `calcit cursor set`.",
       content.len(),
       CURSOR_FILE_MAX_BYTES
     ));
@@ -1932,6 +1944,76 @@ mod tests {
   }
 
   #[test]
+  fn cursor_maintenance_isolates_stale_mark_and_saves_valid_updates() {
+    let fixture = TestCursorSnapshot::from_fixture();
+    let snapshot_file = fixture.snapshot_string();
+    let anchor_path = vec![fixture.main_tail, 1];
+    let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &anchor_path).expect("target should exist");
+    let valid_state = CursorState {
+      snapshot: snapshot_file.clone(),
+      target: "app.main/main!".to_string(),
+      path: anchor_path,
+      definition_revision: revision.clone(),
+      fingerprint: node_fingerprint(&node),
+    };
+    let stale_mark = CursorState {
+      snapshot: snapshot_file.clone(),
+      target: "app.main/main!".to_string(),
+      path: vec![fixture.main_tail, 99],
+      definition_revision: revision,
+      fingerprint: "stale".to_string(),
+    };
+    let document = CursorDocument {
+      active_name: DEFAULT_CURSOR.to_string(),
+      active: valid_state.clone(),
+      inactive_cursors: BTreeMap::new(),
+      history: vec![],
+      stack: vec![],
+      anchor: Some(valid_state.clone()),
+      marks: BTreeMap::from([("valid".to_string(), valid_state), ("stale".to_string(), stale_mark.clone())]),
+      last_query: None,
+      clipboard: None,
+    };
+    save_cursor_document(&snapshot_file, &document).expect("cursor document should save");
+
+    let mut snapshot = load_snapshot(&snapshot_file).expect("fixture should load");
+    let code_entry = snapshot
+      .files
+      .get_mut("app.main")
+      .and_then(|file| file.defs.get_mut("main!"))
+      .expect("main! should exist");
+    code_entry.code = apply_operation_at_path(
+      &code_entry.code,
+      &[fixture.main_tail, 1],
+      TreeOperation::InsertBefore,
+      Some(&cirru_parser::Cirru::leaf("false")),
+    )
+    .expect("fixture insertion should succeed");
+    save_snapshot(&snapshot, &snapshot_file).expect("mutated fixture should save");
+
+    maintain_cursor_after_tree_mutation(
+      &snapshot_file,
+      "app.main/main!",
+      &TreeCursorMutation::InsertBefore {
+        path: vec![fixture.main_tail, 1],
+      },
+    )
+    .expect("stale mark should not fail cursor maintenance");
+
+    let updated = load_cursor_document(&snapshot_file).expect("updated cursor document should save and load");
+    assert_eq!(updated.active.path, vec![fixture.main_tail, 2]);
+    assert_eq!(
+      updated.anchor.as_ref().map(|state| state.path.as_slice()),
+      Some([fixture.main_tail, 2].as_slice())
+    );
+    assert_eq!(
+      updated.marks.get("valid").map(|state| state.path.as_slice()),
+      Some([fixture.main_tail, 2].as_slice())
+    );
+    assert_eq!(updated.marks.get("stale"), Some(&stale_mark));
+  }
+
+  #[test]
   fn cursor_document_round_trips_named_cursors_history_stack_and_clipboard() {
     let fixture = TestCursorSnapshot::from_fixture();
     let snapshot_file = fixture.snapshot_string();
@@ -2025,6 +2107,11 @@ mod tests {
 
     let error = render_cursor_document(&document).expect_err("oversized clipboard should fail");
     assert!(error.contains("exceeding the 65536 byte limit"), "error: {error}");
+    assert!(
+      error.contains("calcit cursor clear") && error.contains("calcit cursor set"),
+      "error: {error}"
+    );
+    assert!(!error.contains("oversized clipboard"), "error: {error}");
   }
 
   #[test]

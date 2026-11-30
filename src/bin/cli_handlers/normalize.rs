@@ -105,8 +105,16 @@ const REMOVED_COMMANDS_0_41: &[(&str, &str, &str)] = &[
 /// `(group, leaf, replacement)` for CLI entries removed in 0.53.0 (#2096).
 const REMOVED_COMMANDS_0_53: &[(&str, &str, &str)] = &[
   ("docs", "graph", "`calcit docs search` or `calcit query context <ns/def>`"),
-  ("cursor", "push", "`calcit cursor move back [--count n]`"),
-  ("cursor", "pop", "`calcit cursor move back [--count n]`"),
+  (
+    "cursor",
+    "push",
+    "record target and path and restore with `calcit cursor set <ns/def> --path <path>` (`cursor move back` only rewinds navigation history, not saved checkpoints)",
+  ),
+  (
+    "cursor",
+    "pop",
+    "restore saved locations with `calcit cursor set <ns/def> --path <path>` (`cursor move back` only rewinds navigation history, not stack checkpoints); resolve pending stack entries on the previous CLI release before upgrading",
+  ),
   (
     "query",
     "next",
@@ -120,7 +128,7 @@ const REMOVED_COMMANDS_0_53: &[(&str, &str, &str)] = &[
   (
     "query",
     "path",
-    "`calcit tree show <ns/def> --path <selector>` or `calcit query search`",
+    "`calcit tree show <ns/def> --path <numeric-path>` (dot-separated numeric coordinates such as `@2.1.0`), after locating the node with `calcit query search`",
   ),
   ("query", "anchors", "`calcit query search @anchor:`"),
   ("edit", "doc", "`calcit edit meta <ns/def> --doc <text>`"),
@@ -830,11 +838,11 @@ mod tests {
     }
     for (cli_args, replacement) in [
       (&["docs", "graph", "build"][..], "docs search"),
-      (&["cursor", "push"][..], "cursor move back"),
-      (&["cursor", "pop"][..], "cursor move back"),
+      (&["cursor", "push"][..], "cursor set"),
+      (&["cursor", "pop"][..], "navigation history"),
       (&["query", "next"][..], "--set-cursor"),
       (&["query", "prev"][..], "--set-cursor"),
-      (&["query", "path", "app.main", "--selector", "path"][..], "tree show"),
+      (&["query", "path", "app.main", "--selector", "path"][..], "numeric coordinates"),
       (&["query", "anchors", "app.main"][..], "query search @anchor:"),
       (&["edit", "doc", "app.main/f", "hello"][..], "edit meta <ns/def> --doc"),
       (&["edit", "tags", "app.main/f", "public"][..], "edit meta <ns/def> --tags"),

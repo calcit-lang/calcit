@@ -228,6 +228,7 @@ pub fn print_decoded_syntax_input(input: &DecodedSyntaxInput) {
 }
 
 static VERBOSE_MUTATION_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STRUCTURED_MUTATION_OUTPUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Enable the decoded-input echo for mutation commands (top-level `--verbose`).
 pub fn set_verbose_mutation_output(enabled: bool) {
@@ -239,10 +240,31 @@ pub fn verbose_mutation_output() -> bool {
   VERBOSE_MUTATION_OUTPUT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Decode the syntax node of a mutation command; the decoded form is echoed only with `--verbose`.
+/// Suppresses decoded-input stdout echoes while a structured (`--format edn|json`) mutation runs.
+pub struct StructuredMutationOutputGuard {
+  previous: bool,
+}
+
+impl StructuredMutationOutputGuard {
+  pub fn new(structured: bool) -> Self {
+    let previous = STRUCTURED_MUTATION_OUTPUT.swap(structured, std::sync::atomic::Ordering::Relaxed);
+    Self { previous }
+  }
+}
+
+impl Drop for StructuredMutationOutputGuard {
+  fn drop(&mut self) {
+    STRUCTURED_MUTATION_OUTPUT.store(self.previous, std::sync::atomic::Ordering::Relaxed);
+  }
+}
+
+/// Decode the syntax node of a mutation command; the decoded form is echoed only with `--verbose` in human output.
 pub fn decode_mutation_syntax_input(raw: &str, requested_format: SyntaxInputFormat) -> Result<Cirru, String> {
   let decoded = decode_syntax_input(raw, requested_format)?;
-  if requested_format != SyntaxInputFormat::Auto && verbose_mutation_output() {
+  if requested_format != SyntaxInputFormat::Auto
+    && verbose_mutation_output()
+    && !STRUCTURED_MUTATION_OUTPUT.load(std::sync::atomic::Ordering::Relaxed)
+  {
     print_decoded_syntax_input(&decoded);
   }
   Ok(decoded.node)

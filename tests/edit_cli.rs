@@ -4055,3 +4055,78 @@ fn edit_meta_updates_doc_tags_examples_and_tests_with_guards_and_formats() {
   );
   assert!(!conflict.status.success(), "conflicting tag flags must fail");
 }
+
+#[test]
+fn edit_meta_rejects_uncovered_scoped_revision_and_keeps_verbose_structured_stdout_clean() {
+  let directory = TestDirectory::create();
+  let snapshot = prepare_minimal_snapshot(&directory);
+
+  let preview = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "transaction",
+      "--dry-run",
+      "--format",
+      "json",
+      "--code",
+      r#"[["edit","meta","app.main/main!","--doc","Previewed"]]"#,
+    ],
+  );
+  assert_success(&preview, "preview transaction for main!");
+  let preview_json: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview JSON");
+  let scoped = preview_json["scoped_revision"].as_str().expect("scoped_revision should be present");
+
+  let rejected = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "meta",
+      "app.main/reload!",
+      "--doc",
+      "Outside scope",
+      "--expect-revision",
+      scoped,
+    ],
+  );
+  assert!(!rejected.status.success(), "edit meta targeting uncovered unit must fail");
+  let stderr = String::from_utf8_lossy(&rejected.stderr);
+  assert!(
+    stderr.contains("def:app.main/reload!") && stderr.contains("scoped revision does not cover"),
+    "stderr:\n{stderr}"
+  );
+  let reload = query_definition(&snapshot, "app.main/reload!");
+  assert_ne!(
+    reload["data"]["doc"], "Outside scope",
+    "rejected edit meta must not mutate snapshot"
+  );
+
+  for format in ["json", "edn"] {
+    let verbose_structured = run_calcit(
+      &snapshot,
+      &[
+        "--verbose",
+        "edit",
+        "meta",
+        "app.main/main!",
+        "--add-example",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ inc 1",
+        "--format",
+        format,
+      ],
+    );
+    assert_success(&verbose_structured, "verbose structured edit meta");
+    let stdout = String::from_utf8_lossy(&verbose_structured.stdout);
+    assert!(!stdout.contains("Decoded syntax input"), "stdout:\n{stdout}");
+    if format == "json" {
+      let parsed: serde_json::Value = serde_json::from_str(&stdout).expect("stdout must be single JSON document");
+      assert_eq!(parsed["command"], "edit.meta");
+    } else {
+      cirru_edn::parse(&stdout).unwrap_or_else(|error| panic!("stdout must be single EDN document: {error}\n{stdout}"));
+      assert!(stdout.contains(":command |edit.meta"), "stdout:\n{stdout}");
+    }
+  }
+}

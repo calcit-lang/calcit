@@ -3799,9 +3799,21 @@ fn context_usages(
 
 fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> ContextCollection<ContextDocLink> {
   match super::docs::lookup_definition_docs(definition) {
-    Ok(links) => {
-      let total = links.len();
-      let items = links
+    Ok(lookup) => {
+      for (path, err) in lookup.unreadable_files {
+        diagnostics.push(ContextDiagnostic {
+          code: "I_DOC_INDEX_UNAVAILABLE".to_owned(),
+          phase: "documentation",
+          severity: "info",
+          message: format!("Failed to read documentation file '{path}': {err}"),
+          path: Some(path),
+          intent: None,
+          provenance: vec![],
+        });
+      }
+      let total = lookup.links.len();
+      let items = lookup
+        .links
         .into_iter()
         .take(6)
         .map(|link| ContextDocLink {

@@ -30,11 +30,11 @@ related:
 
 - **CLI 命令面大幅收敛（#2096）**：
   - `docs graph` 与文档 frontmatter 磁盘索引缓存移除：使用 `calcit docs search` 与 `calcit query context <ns/def>`；`docs read`/`sections`/`search` 直接按内存扫描当前文档。
-  - `cursor` 精简为 `set`、`show`、`clear`、`move`、`apply` 5 个子命令：删除 `cursor push`、`pop`（改用 `cursor move back`）、`anchor`、`marks` 与 `clipboard`（节点移动改用 `calcit tree` / `calcit cursor apply`）。
+  - `cursor` 精简为 `set`、`show`、`clear`、`move`、`apply` 5 个子命令：删除 `cursor push`、`pop`、`anchor`、`marks` 与 `clipboard`（节点移动改用 `calcit tree` / `calcit cursor apply`）。注意 `cursor move back` 回退的是导航历史，不会读取 `push`/`pop` 的栈检查点；需要保留显式位置时请先记录目标定义与路径并用 `calcit cursor set` 恢复，待处理栈条目或未完成剪切请在升级前用旧版本 CLI 完成（`cursor pop` / `cursor clipboard paste`）。若升级后 `.calcit/cursor.cirru`（或旧版 `.calcit-cursor.cirru`）的 `:clipboard` 字段中仍残留 `cut` 节点树，**切勿**先运行 `calcit cursor clear`（会删除状态文件），应先从该文件的 `:clipboard`（`:tree` / `:source-target` / `:source-path`）读取节点并用 `calcit tree` / `calcit edit def` 写回后再清理光标状态。
   - `query` 合并高频查看入口与移除游标重复命令：`query peek` 合并为 `calcit query def <ns/def> --summary`；`query examples` 与 `query tests` 合并为 `calcit query def <ns/def> --only examples|tests`；删除 `query next`、`prev`、`path`、`anchors`（改用 `query search --set-cursor`、`tree show` 或 `query search @anchor:`）。
   - `edit` 元数据写入统一收敛为 `calcit edit meta <ns/def>`：支持 `--doc`、`--tags`/`--add-tag`/`--rm-tag`/`--clear-tags`、`--examples`/`--add-example`/`--at`/`--clear-examples` 与 `--rm-test`，并支持 `--expect-revision`、`--dry-run` 与 `--format human|edn|json`（`edit transaction` 同步切换至 `["edit","meta",...]`）；删除 `edit doc`、`tags`、`examples`、`add-example`、`rm-test`、`cp`、`mv` 与 `inc`。
   - `analyze effects-graph` 合并为 `calcit analyze call-graph --effects`（保留 `--max-depth`、`--detail`、`--color` 与 `--format`）。
-  - `ffi export --json` 移除，统一使用 `calcit ffi export --format json`（默认仍为 `edn`）。
+  - `ffi export --json` 移除，统一使用 `calcit ffi export --format json`（`component` 边界默认 `edn`；未传 `--boundary` 时的默认 `native` 边界默认输出 `human` 报告，需要 EDN 时传 `--format edn`）。
 - **收紧 `nil -> Option` 与 `Unit` 返回中单分支 `if` 的隐式 `nil` 边界（#3044）**：
   - 不再把缺少 else 分支的单分支 `(if cond then)` 静默视为返回 `nil` 来满足 `Option` 或 `Unit` 契约；请显式写出 `(if cond then None)`、`(when cond ...)`（返回 `Unit`）或显式返回 `&unit`。
 

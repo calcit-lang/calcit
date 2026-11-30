@@ -219,25 +219,23 @@ pub(crate) struct DefinitionDocLink {
   pub summary: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DefinitionDocsLookup {
+  pub links: Vec<DefinitionDocLink>,
+  pub unreadable_files: Vec<(String, String)>,
+}
+
 /// Resolve documentation nodes for a definition by scanning markdown
 /// frontmatter (`id`, `title`, `summary`, `code_refs`) in memory.
-pub(crate) fn lookup_definition_docs(definition: &str) -> Result<Vec<DefinitionDocLink>, String> {
+pub(crate) fn lookup_definition_docs(definition: &str) -> Result<DefinitionDocsLookup, String> {
   let docs_dir = get_guidebook_dir()?;
   let mut links = Vec::new();
-  for entry in WalkDir::new(&docs_dir) {
+  let mut unreadable_files = Vec::new();
+  let mut seen_ids: HashMap<String, String> = HashMap::new();
+  for entry in WalkDir::new(&docs_dir).sort_by_file_name() {
     let entry = entry.map_err(|err| format!("Failed to walk documentation directory {docs_dir:?}: {err}"))?;
     let path = entry.path();
     if !entry.file_type().is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
-      continue;
-    }
-    let Ok(content) = fs::read_to_string(path) else {
-      continue;
-    };
-    let metadata = parse_doc_knowledge_metadata(&content);
-    let Some(id) = metadata.id else {
-      continue;
-    };
-    if id != definition && !metadata.code_refs.iter().any(|reference| reference == definition) {
       continue;
     }
     let relative_path = path
@@ -245,6 +243,25 @@ pub(crate) fn lookup_definition_docs(definition: &str) -> Result<Vec<DefinitionD
       .map_err(|_| format!("Unable to make documentation path relative: {path:?}"))?
       .to_string_lossy()
       .replace(std::path::MAIN_SEPARATOR, "/");
+    let content = match fs::read_to_string(path) {
+      Ok(content) => content,
+      Err(err) => {
+        unreadable_files.push((relative_path, err.to_string()));
+        continue;
+      }
+    };
+    let metadata = parse_doc_knowledge_metadata(&content);
+    let Some(id) = metadata.id else {
+      continue;
+    };
+    if let Some(previous_path) = seen_ids.insert(id.clone(), relative_path.clone()) {
+      return Err(format!(
+        "Duplicate documentation node id '{id}' in '{previous_path}' and '{relative_path}'"
+      ));
+    }
+    if id != definition && !metadata.code_refs.iter().any(|reference| reference == definition) {
+      continue;
+    }
     links.push(DefinitionDocLink {
       id,
       path: relative_path,
@@ -254,7 +271,7 @@ pub(crate) fn lookup_definition_docs(definition: &str) -> Result<Vec<DefinitionD
   }
   links.sort_by(|left, right| left.id.cmp(&right.id).then(left.path.cmp(&right.path)));
   links.dedup_by(|left, right| left.id == right.id && left.path == right.path);
-  Ok(links)
+  Ok(DefinitionDocsLookup { links, unreadable_files })
 }
 
 const AGENTS_DOC_URL: &str = "https://repo.calcit-lang.org/calcit/docs/CalcitAgent.md";

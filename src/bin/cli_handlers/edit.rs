@@ -26,7 +26,7 @@ use md5::{Digest, Md5};
 #[cfg(test)]
 use semver::Version;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -889,6 +889,7 @@ fn staged_warning_difference(allowed: &[String], current: &[String]) -> Vec<Stri
 
 fn handle_transaction(opts: &EditTransactionCommand, snapshot_file: &str) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&opts.format, "transaction")?;
+  let _structured_guard = super::common::StructuredMutationOutputGuard::new(output_format != StructuredOutputFormat::Human);
   let raw = read_code_input(&opts.file, &opts.code)?.ok_or(
     "Transaction input required: use --file, --code, or pipe a Cirru EDN list of argument lists via stdin (JSON is also accepted)",
   )?;
@@ -1821,6 +1822,7 @@ fn sorted_tag_strings(tags: &HashSet<EdnTag>) -> Vec<String> {
 /// Update definition metadata (`:doc`, `:tags`, `:examples`, or test removal) in one command.
 fn handle_meta(opts: &EditMetaCommand, snapshot_file: &str) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&opts.format, "edit meta")?;
+  let _structured_guard = super::common::StructuredMutationOutputGuard::new(output_format != StructuredOutputFormat::Human);
 
   let has_doc = opts.doc.is_some();
   let has_tags_replace = opts.tags.is_some();
@@ -1865,10 +1867,11 @@ fn handle_meta(opts: &EditMetaCommand, snapshot_file: &str) -> Result<(), String
   let before_revision = snapshot_content_revision(&original_content);
   let mut snapshot = load_snapshot(snapshot_file)?;
 
+  let mut guarded_units: Option<BTreeSet<String>> = None;
   if let Some(expected) = opts.expect_revision.as_deref() {
     if super::snapshot_scope::is_scoped_revision(expected) {
       let units = super::snapshot_scope::snapshot_units(&snapshot)?;
-      super::snapshot_scope::check_scoped_revision(expected, &units)?;
+      guarded_units = Some(super::snapshot_scope::check_scoped_revision(expected, &units)?);
     } else if expected != before_revision {
       return Err(format!(
         "Snapshot revision mismatch: expected '{expected}', current revision is '{before_revision}'. Re-run `query` and retry `edit meta`."
@@ -1884,6 +1887,14 @@ fn handle_meta(opts: &EditMetaCommand, snapshot_file: &str) -> Result<(), String
 
   let (resolved_definition, code_entry) = get_code_entry_mut(&mut snapshot, namespace, definition)?;
   let target_name = format!("{namespace}/{resolved_definition}");
+  if let Some(guarded) = &guarded_units {
+    let target_unit = format!("def:{target_name}");
+    if !guarded.contains(&target_unit) {
+      return Err(format!(
+        "Definition conflict: `edit meta` targets {target_unit}, which the scoped revision does not cover. Re-run the dry-run and review the new plan."
+      ));
+    }
+  }
 
   if let Some(doc) = &opts.doc {
     code_entry.doc.clone_from(doc);

@@ -402,8 +402,8 @@ calcit edit add-import app.main --input-format cirru --code 'quote $ app.core :r
 **场景：** 函数体内某个子表达式需要与兄弟节点调换或拆包/包裹。
 
 ```bash
-# 定位节点并选中 cursor
-calcit query search process --filter 'app.core/main-fn' --set-cursor 0
+# 定位列表表达式并选中 cursor（slurp-next 要求目标节点为 list）
+calcit query search-expr '(process a)' --filter 'app.core/main-fn' --set-cursor 0
 calcit cursor apply slurp-next
 calcit cursor show
 ```

@@ -77,7 +77,7 @@ calcit js          # 编译一次
 
 ## 增量触发更新与 `.compact-inc.cirru`
 
-0.53.0 起 CLI 已移除 `calcit edit inc`；监听模式（`calcit -w` / `calcit js -w`）中修改 Snapshot 后请依赖文件监听重新运行或重启执行。历史/外部工具直接生成 `.compact-inc.cirru` 时，仍需为 `--added` / `--changed` 写入完整 `CodeEntry` 条目（详见 [Hot Swapping](hot-swapping.md)）。
+0.53.0 起 CLI 已移除 `calcit edit inc`。原生监听模式（`calcit -w`）只监听 `.compact-inc.cirru`，不会因直接修改 `calcit.cirru` 而自动重载；修改 Snapshot 后请显式重启运行（`calcit` 或 `calcit -w`）。历史/外部工具直接生成 `.compact-inc.cirru` 时，仍需为 `--added` / `--changed` 写入完整 `CodeEntry` 条目（详见 [Hot Swapping](hot-swapping.md)）。
 
 **查看 watcher 持久化错误栈：**
 
