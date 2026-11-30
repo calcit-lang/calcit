@@ -2178,3 +2178,74 @@ const fs = require("fs");
     String::from_utf8_lossy(&runtime.stderr)
   );
 }
+
+#[test]
+fn component_boundary_uses_software_math_without_host_imports() {
+  let source = TestDirectory::create();
+  let snapshot = source.0.join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:package |comp-math)
+  :about "|Verify wasm --boundary component uses pure-WASM sin/cos/pow without math/* imports."
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'comp-math.main/main!) (:mode :native) (:reload-fn 'comp-math.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'comp-math.main
+    %{} 'FileEntry
+      :defs $ {}
+        'check-math $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-math ()
+            let
+                pi 3.141592653589793
+                half-pi 1.5707963267948966
+                nan-val $ / 0 0
+                inf-val $ / 1 0
+              and (= (sin 0) 0) (< (abs (- (sin half-pi) 1)) 1e-12) (< (abs (- (cos pi) -1)) 1e-12) (= (pow 2 10) 1024) (= (pow 1 nan-val) 1) (= (pow -1 inf-val) 1) (= (pow 0 0) 1) (< (abs (- (sin 1000000) -0.34999350217129294)) 1e-12)
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (check-math)
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns comp-math.main
+"#,
+  )
+  .expect("write component math snapshot");
+
+  let emit_dir = TestDirectory::create();
+  let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot)
+    .args(["wasm", "--boundary", "component", "--emit-path"])
+    .arg(&emit_dir.0)
+    .output()
+    .expect("compile Component core WASM math snapshot");
+  assert!(
+    compile.status.success(),
+    "Component math compile failed:\n{}",
+    String::from_utf8_lossy(&compile.stderr)
+  );
+
+  let bytes = fs::read(emit_dir.0.join("program.wasm")).expect("read Component core WASM");
+  let engine = Engine::default();
+  let module = wasmtime::Module::new(&engine, &bytes).expect("valid Component core WASM module");
+  assert!(
+    !module.imports().any(|imp| imp.module() == "math"),
+    "Component core WASM module must not import math/*"
+  );
+  let mut store = Store::new(&engine, ());
+  let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("zero-import math module should instantiate");
+  let check_math = instance
+    .get_typed_func::<(), i32>(&mut store, "check-math")
+    .expect("check-math export should exist");
+  let ok = check_math.call(&mut store, ()).expect("check-math call should succeed");
+  assert_eq!(ok, 1, "software sin/cos/pow checks must pass");
+}

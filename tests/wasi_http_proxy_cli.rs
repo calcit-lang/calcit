@@ -990,3 +990,67 @@ fn http_proxy_supports_clocks_and_secure_random_with_selective_imports_and_wasmt
   assert_eq!(r_rand_err.status, 400);
   assert_eq!(String::from_utf8_lossy(&r_rand_err.body), "invalid-size");
 }
+
+#[test]
+fn http_proxy_supports_software_math_without_host_imports() {
+  let dir = tempfile::tempdir().expect("http software math directory");
+  let snapshot = dir.path().join("http-math.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &snapshot).expect("copy HTTP proxy fixture");
+  edit_def(
+    &snapshot,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (_req)\n",
+      "  let\n",
+      "      pi 3.141592653589793\n",
+      "      half-pi 1.5707963267948966\n",
+      "      nan-val $ / 0 0\n",
+      "      inf-val $ / 1 0\n",
+      "      ok $ and (= (sin 0) 0) (< (abs (- (sin half-pi) 1)) 1e-12) (< (abs (- (cos pi) -1)) 1e-12) (= (pow 2 10) 1024) (= (pow 1 nan-val) 1) (= (pow -1 inf-val) 1) (= (pow 0 0) 1) (< (abs (- (sin 1000000) -0.34999350217129294)) 1e-12)\n",
+      "    if ok\n",
+      "      Result :ok $ plain-response 200 |math-ok\n",
+      "      Result :ok $ plain-response 500 |math-mismatch",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
+  );
+
+  let emit_dir = tempfile::tempdir().expect("http math emit dir");
+  let built = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
+  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+  let wasm_path = emit_dir.path().join("program.wasm");
+  let wasm_bytes = fs::read(&wasm_path).expect("read HTTP math Component");
+
+  let engine = Engine::new(&Config::new()).expect("Wasmtime engine");
+  let component = Component::new(&engine, &wasm_bytes).expect("valid HTTP math Component");
+  let component_type = component.component_type();
+  let imports = component_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    !imports.iter().any(|name| name.starts_with("math")),
+    "HTTP proxy Component must not import math/*: {imports:?}"
+  );
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let addr = free_loopback_addr();
+  let mut guard = ChildGuard(
+    Command::new(wasmtime_cli)
+      .args([
+        "serve",
+        "--addr",
+        &addr.to_string(),
+        "--max-instance-reuse-count",
+        "4",
+        "--idle-instance-timeout",
+        "60s",
+      ])
+      .arg(&wasm_path)
+      .stdout(Stdio::null())
+      .stderr(Stdio::piped())
+      .spawn()
+      .expect("spawn wasmtime serve for math proxy"),
+  );
+  let reply = send_http(&mut guard.0, addr, "GET", "/math", &[], b"");
+  assert_eq!(reply.status, 200);
+  assert_eq!(String::from_utf8_lossy(&reply.body), "math-ok");
+}

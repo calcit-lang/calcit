@@ -29,10 +29,12 @@ pub(super) struct RuntimeFns {
   pub(super) fns: Vec<CompiledFn>,
   pub(super) fn_index: HashMap<String, u32>,
   pub(super) number_format_fn_count: u32,
+  pub(super) math_ops_fn_count: u32,
 }
 
 pub(super) struct ModuleFunctionLayout {
   pub(super) number_format_fn_count: u32,
+  pub(super) math_ops_fn_count: u32,
   pub(super) memory_layout: WasmMemoryLayout,
   pub(super) global_layout: WasmGlobalLayout,
   pub(super) prune_unused_imports: bool,
@@ -408,7 +410,7 @@ pub(super) fn build_wasm_module(
       );
     }
   }
-  if linked.needs_number_format {
+  if linked.needs_number_stack {
     debug_assert_eq!(globals.len(), layout.global_layout.number_stack);
     globals.global(
       GlobalType {
@@ -469,9 +471,10 @@ pub(super) fn build_wasm_module(
   }
   module.section(&codes);
 
-  // The Number lookup table occupies reserved low memory, disjoint from the
-  // Calcit string pool and bump allocator; omit it when formatting is unused.
-  if linked.needs_number_format || !string_data.is_empty() {
+  // The Number and Math lookup tables occupy reserved low memory, disjoint
+  // from the Calcit string pool and bump allocator; omit each when unused.
+  let math_table = if linked.needs_math_ops { math_ops::math_table_data()? } else { &[] };
+  if linked.needs_number_format || !math_table.is_empty() || !string_data.is_empty() {
     let mut data = wasm_encoder::DataSection::new();
     if linked.needs_number_format {
       data.active(
@@ -479,6 +482,9 @@ pub(super) fn build_wasm_module(
         &ConstExpr::i32_const(number_format::NUMBER_TABLE_BASE),
         number_format::number_table_data()?.iter().copied(),
       );
+    }
+    if !math_table.is_empty() {
+      data.active(0, &ConstExpr::i32_const(math_ops::MATH_TABLE_BASE), math_table.iter().copied());
     }
     if !string_data.is_empty() {
       data.active(0, &ConstExpr::i32_const(HEAP_BASE), string_data.iter().copied());
@@ -516,6 +522,14 @@ pub(super) fn build_runtime_fns(
   let (mut fns, _) = number_format::load_number_functions(base_index, global_layout.number_stack)?;
   let number_format_fn_count = fns.len() as u32;
   fn_index.insert(String::from("__rt_ryu_format"), base_index);
+
+  let math_ops_base = base_index + number_format_fn_count;
+  let math_loaded = math_ops::load_math_functions(math_ops_base, global_layout.number_stack)?;
+  let math_ops_fn_count = math_loaded.fns.len() as u32;
+  fn_index.insert(String::from("__rt_math_sin"), math_loaded.sin_idx);
+  fn_index.insert(String::from("__rt_math_cos"), math_loaded.cos_idx);
+  fn_index.insert(String::from("__rt_math_pow"), math_loaded.pow_idx);
+  fns.extend(math_loaded.fns);
 
   let copy_name = String::from("__rt_copy_f64_slots");
   fn_index.insert(copy_name, base_index + fns.len() as u32);
@@ -1253,6 +1267,7 @@ pub(super) fn build_runtime_fns(
     fns,
     fn_index,
     number_format_fn_count,
+    math_ops_fn_count,
   })
 }
 
@@ -3712,6 +3727,7 @@ mod tests {
       tags.string,
       ModuleFunctionLayout {
         number_format_fn_count: 0,
+        math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
         prune_unused_imports: false,
@@ -3923,6 +3939,7 @@ mod tests {
       tags.string,
       ModuleFunctionLayout {
         number_format_fn_count: 0,
+        math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(patched_start, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
         prune_unused_imports: false,
@@ -4085,6 +4102,7 @@ mod tests {
       tags.string,
       ModuleFunctionLayout {
         number_format_fn_count: 0,
+        math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
         prune_unused_imports: false,

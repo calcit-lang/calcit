@@ -12,6 +12,8 @@ pub(super) struct LinkedModule {
   pub(super) kept_import_indices: Vec<usize>,
   pub(super) fns: Vec<CompiledFn>,
   pub(super) needs_number_format: bool,
+  pub(super) needs_math_ops: bool,
+  pub(super) needs_number_stack: bool,
 }
 
 fn touches_number_stack(fns: &[CompiledFn], number_stack_global: u32) -> bool {
@@ -42,11 +44,15 @@ pub(super) fn link_module(fns: &[CompiledFn], num_imports: u32, layout: &ModuleF
 
   // Synthetic unit-test modules with no exports keep all functions.
   if pending.is_empty() {
-    let needs_number_format = layout.number_format_fn_count > 0 || touches_number_stack(fns, layout.global_layout.number_stack);
+    let needs_number_format = layout.number_format_fn_count > 0;
+    let needs_math_ops = layout.math_ops_fn_count > 0;
+    let needs_number_stack = needs_number_format || needs_math_ops || touches_number_stack(fns, layout.global_layout.number_stack);
     return LinkedModule {
       kept_import_indices: (0..num_imports as usize).collect(),
       fns: fns.to_vec(),
       needs_number_format,
+      needs_math_ops,
+      needs_number_stack,
     };
   }
 
@@ -101,13 +107,17 @@ pub(super) fn link_module(fns: &[CompiledFn], num_imports: u32, layout: &ModuleF
     .collect();
 
   let ryu_end = num_imports.saturating_add(layout.number_format_fn_count);
-  let ryu_fn_reachable = (num_imports..ryu_end).any(|idx| reachable.contains(&idx));
-  let needs_number_format = ryu_fn_reachable || touches_number_stack(&kept_fns, layout.global_layout.number_stack);
+  let math_end = ryu_end.saturating_add(layout.math_ops_fn_count);
+  let needs_number_format = (num_imports..ryu_end).any(|idx| reachable.contains(&idx));
+  let needs_math_ops = (ryu_end..math_end).any(|idx| reachable.contains(&idx));
+  let needs_number_stack = needs_number_format || needs_math_ops || touches_number_stack(&kept_fns, layout.global_layout.number_stack);
 
   LinkedModule {
     kept_import_indices,
     fns: kept_fns,
     needs_number_format,
+    needs_math_ops,
+    needs_number_stack,
   }
 }
 
@@ -118,6 +128,7 @@ mod tests {
   fn empty_layout(number_format_fn_count: u32) -> ModuleFunctionLayout {
     ModuleFunctionLayout {
       number_format_fn_count,
+      math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(16384, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
       prune_unused_imports: false,
@@ -230,5 +241,40 @@ mod tests {
     assert_eq!(linked.kept_import_indices, vec![0, 1, 2]);
     assert_eq!(linked.fns.len(), 1);
     assert!(matches!(linked.fns[0].instructions[0], Instruction::Call(2)));
+  }
+
+  #[test]
+  fn math_ops_and_number_format_prune_independently_while_sharing_stack_flag() {
+    let mut layout = empty_layout(2);
+    layout.math_ops_fn_count = 2;
+    let num_stack = layout.global_layout.number_stack;
+    // Locals (no imports):
+    // 0: ryu_entry -> calls 1
+    // 1: ryu_helper (touches stack)
+    // 2: math_sin -> calls 3
+    // 3: math_helper (touches stack)
+    // 4: exported entry -> calls math_sin (2) only
+    let fns = vec![
+      fn_with(None, vec![Instruction::Call(1)]),
+      fn_with(None, vec![Instruction::GlobalGet(num_stack), Instruction::Drop]),
+      fn_with(None, vec![Instruction::Call(3)]),
+      fn_with(None, vec![Instruction::GlobalSet(num_stack)]),
+      fn_with(Some("trig"), vec![Instruction::Call(2)]),
+    ];
+
+    let linked_math_only = link_module(&fns, 0, &layout);
+    assert!(!linked_math_only.needs_number_format);
+    assert!(linked_math_only.needs_math_ops);
+    assert!(linked_math_only.needs_number_stack);
+    assert_eq!(linked_math_only.fns.len(), 3);
+
+    // Export calling neither elides both tables and the shared stack global.
+    let mut no_math_fns = fns;
+    no_math_fns[4] = fn_with(Some("pure"), vec![]);
+    let linked_none = link_module(&no_math_fns, 0, &layout);
+    assert!(!linked_none.needs_number_format);
+    assert!(!linked_none.needs_math_ops);
+    assert!(!linked_none.needs_number_stack);
+    assert_eq!(linked_none.fns.len(), 1);
   }
 }
