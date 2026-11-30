@@ -381,6 +381,50 @@
                 assert= :assoc $ match (&list:nth mixed 1)
                   (:assoc _ _) :assoc
                   (:replace _) :replace
+            %{} 'TestEntry (:name |reads-each-variant)
+              :code $ quote $ let
+                  read-change $ fn (replace?)
+                    hint-fn $ Fn Bool $ -> Number
+                    let
+                        changes $ if replace?
+                          [] $ Change :replace 5
+                          [] $ Change :assoc :score 7
+                      match (&list:nth changes 0)
+                        (:replace value) (&+ value 1)
+                        (:assoc key value)
+                          if (&= key :score) (&+ value 2) 0
+                assert= 6 $ read-change true
+                assert= 9 $ read-change false
+            %{} 'TestEntry (:name |matches-aggregate-payloads-by-variant)
+              :code $ quote $ let
+                  read-change $ fn (replace?)
+                    hint-fn $ Fn Bool $ -> Bool
+                    let
+                        changes $ if replace?
+                          [] $ Change :replace $ {} (:score 5)
+                          [] $ Change :assoc :score $ [] 7
+                      match (&list:nth changes 0)
+                        (:replace value)
+                          &=
+                            {} $ :score 5
+                            , value
+                        (:assoc key value)
+                          and (&= key :score)
+                            &= ([] 7) value
+                assert= true $ read-change true
+                assert= true $ read-change false
+            %{} 'TestEntry (:name |checked-arithmetic-on-lookup)
+              :code $ quote $ let
+                  values $ [] (Change :replace 8) (Change :assoc :item 2)
+                  op $ .unwrap $ .get values 1
+                match op
+                  (:assoc _ value)
+                    do
+                      assert= 10 $ &+ 8 value
+                      assert= 6 $ &- 8 value
+                      assert= 16 $ &* value 8
+                      assert= 4 $ &/ 8 value
+                  (:replace _) (assert |expected-assoc false)
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

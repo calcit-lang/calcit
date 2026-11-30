@@ -1848,7 +1848,7 @@ mod tests {
         name: "e".into(),
         is_heap: true,
         evidence: Some(WasmTypeEvidence {
-          enum_slots: Some(EnumConstructorShape {
+          enum_slots: Some(EnumConstructorShape::Fixed {
             tag: None,
             slots: [CalcitTypeAnnotation::Tag, field]
               .into_iter()

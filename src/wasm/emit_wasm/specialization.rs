@@ -1067,10 +1067,11 @@ fn signature_strictly_decreases(outer: &[WasmTypeEvidence], inner: &[WasmTypeEvi
       // when the nominal declaration gives those fields a Dynamic contract.
       let terminal_field = (proven_scalar_kind(&after.annotation).is_some()
         || matches!(after.annotation.as_ref(), CalcitTypeAnnotation::String))
-        && before
-          .enum_slots
-          .as_ref()
-          .is_some_and(|slots| slots.iter().skip(1).any(|field| field.ty == after.annotation));
+        && before.enum_slots.as_ref().is_some_and(|slots| {
+          slots
+            .fixed_slots()
+            .is_some_and(|fields| fields.iter().skip(1).any(|field| field.ty == after.annotation))
+        });
       if !terminal_field && !is_component_type(&before.annotation, &after.annotation) {
         return false;
       }
@@ -1233,12 +1234,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   let carries_open_storage = definition.fixed_arity
     && args.iter().any(|arg| {
       infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| {
-        ev.storage != OpenStorage::Unspecified
-          || ev.enum_slots.as_ref().is_some_and(|shape| {
-            shape
-              .iter()
-              .any(|field| field.boxed_by_constructor && proven_scalar_kind(&expand_wasm_value_type(&field.ty)).is_some())
-          })
+        ev.storage != OpenStorage::Unspecified || ev.enum_slots.as_ref().is_some_and(EnumConstructorShape::has_boxed_scalar)
       })
     });
   let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape || carries_open_storage;

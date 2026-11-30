@@ -2454,40 +2454,87 @@ struct EnumSlotEvidence {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct EnumConstructorShape {
-  tag: Option<Arc<str>>,
-  slots: Vec<EnumSlotEvidence>,
-}
-
-impl std::ops::Deref for EnumConstructorShape {
-  type Target = [EnumSlotEvidence];
-
-  fn deref(&self) -> &Self::Target {
-    &self.slots
-  }
+enum EnumConstructorShape {
+  Fixed {
+    tag: Option<Arc<str>>,
+    slots: Vec<EnumSlotEvidence>,
+  },
+  ByTag(BTreeMap<Arc<str>, Vec<EnumSlotEvidence>>),
 }
 
 impl EnumConstructorShape {
-  /// Keep the ordinary dispatch table unless the constructor proves both the tag and arity.
-  fn select_branches<'a, 'b>(&self, branches: &'a [&'b Calcit]) -> &'a [&'b Calcit] {
-    if let Some(tag) = &self.tag
-      && let Some(index) = branches.iter().position(|branch| matches!(branch,
-        Calcit::List(pair) if pair.len() == 2 && matches!(&pair[0],
-          Calcit::List(pat) if pat.len() == self.slots.len() && matches!(pat.first(), Some(Calcit::Tag(t)) if t.ref_str() == tag.as_ref()))))
-    {
-      &branches[index..=index]
-    } else {
-      branches
+  // Positional projections need one shared layout before the tag is matched.
+  fn fixed_slots(&self) -> Option<&[EnumSlotEvidence]> {
+    match self {
+      Self::Fixed { slots, .. } => Some(slots),
+      Self::ByTag(_) => None,
+    }
+  }
+
+  fn has_boxed_scalar(&self) -> bool {
+    let boxed = |slots: &[EnumSlotEvidence]| {
+      slots
+        .iter()
+        .any(|field| field.boxed_by_constructor && proven_scalar_kind(&expand_wasm_value_type(&field.ty)).is_some())
+    };
+    match self {
+      Self::Fixed { slots, .. } => boxed(slots),
+      Self::ByTag(variants) => variants.values().any(|slots| boxed(slots)),
+    }
+  }
+
+  fn merge_tagged(&self, other: &Self) -> Option<Self> {
+    let mut layouts = BTreeMap::new();
+    let mut insert = |tag: &Arc<str>, slots: &Vec<EnumSlotEvidence>| {
+      if let Some(existing) = layouts.get(tag) {
+        return existing == slots;
+      }
+      layouts.insert(tag.clone(), slots.clone());
+      true
+    };
+    for shape in [self, other] {
+      match shape {
+        Self::Fixed { tag: Some(tag), slots } if insert(tag, slots) => {}
+        Self::ByTag(variants) if variants.iter().all(|(tag, slots)| insert(tag, slots)) => {}
+        _ => return None,
+      }
+    }
+    Some(Self::ByTag(layouts))
+  }
+
+  /// Keep wildcard and arity handling intact unless every possible tag has an exact arm.
+  fn retain_branches(&self, branches: &mut Vec<&Calcit>) {
+    let exact_arm = |tag: &str, arity: usize| {
+      branches.iter().position(|branch| {
+        matches!(branch, Calcit::List(pair) if pair.len() == 2 && matches!(&pair[0],
+        Calcit::List(pattern) if pattern.len() == arity && matches!(pattern.first(), Some(Calcit::Tag(t)) if t.ref_str() == tag)))
+      })
+    };
+    let indices = match self {
+      Self::Fixed { tag: Some(tag), slots } => exact_arm(tag, slots.len()).map(|i| vec![i]),
+      Self::ByTag(layouts) => layouts
+        .iter()
+        .map(|(tag, slots)| exact_arm(tag, slots.len()))
+        .collect::<Option<Vec<_>>>(),
+      Self::Fixed { tag: None, .. } => None,
+    };
+    if let Some(mut indices) = indices {
+      indices.sort_unstable();
+      *branches = indices.into_iter().map(|i| branches[i]).collect();
     }
   }
 
   fn known_payload(&self, tag: &str, index: usize) -> Option<&EnumSlotEvidence> {
-    let slot = self.slots.get(index + 1)?;
+    let slots = match self {
+      Self::Fixed { tag: Some(known), slots } if known.as_ref() == tag => slots,
+      Self::ByTag(variants) => variants.get(tag)?,
+      _ => return None,
+    };
+    let slot = slots.get(index + 1)?;
     let ty = expand_wasm_value_type(&slot.ty);
     // A concrete heap payload is already a pointer, including in a generic field.
     // A scalar needs the named constructor's explicit boxing proof before decoding.
-    (self.tag.as_deref()? == tag
-      && proven_disjoint_value_kind(&ty).is_some()
+    (proven_disjoint_value_kind(&ty).is_some()
       && (slot.boxed_by_constructor || ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr))
       .then_some(slot)
   }
@@ -2505,7 +2552,7 @@ enum ListConstructors {
   RowsByTag(Arc<BTreeMap<String, [LiteralField; 2]>>),
   Row(Arc<[LiteralField; 2]>),
   Empty,
-  Uniform(Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>),
+  EnumElements(Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>),
 }
 
 impl ListConstructors {
@@ -2514,6 +2561,9 @@ impl ListConstructors {
     match (left, right) {
       (Some(Self::Empty), other) | (other, Some(Self::Empty)) => other.cloned(),
       (left, right) if left == right => left.cloned(),
+      (Some(Self::EnumElements(a)), Some(Self::EnumElements(b))) if a.0 == b.0 => {
+        Some(Self::EnumElements(Arc::new((a.0.clone(), a.1.merge_tagged(&b.1)?))))
+      }
       _ => None,
     }
   }
@@ -2531,7 +2581,7 @@ struct WasmTypeEvidence {
   set_member_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
-  /// Nominal constructor and payload layout shared by every element of a list.
+  /// Nominal constructors and their payload layouts across the elements of a list.
   element_constructor: Option<ListConstructors>,
   /// Slot contracts for a known anonymous enum constructor, including its head.
   enum_slots: Option<EnumConstructorShape>,
@@ -2561,7 +2611,7 @@ impl WasmTypeEvidence {
   }
 
   fn known_list_element(&self) -> Option<Self> {
-    let ListConstructors::Uniform(entry) = self.element_constructor.as_ref()? else {
+    let ListConstructors::EnumElements(entry) = self.element_constructor.as_ref()? else {
       return None;
     };
     let (annotation, shape) = entry.as_ref();
@@ -2572,7 +2622,7 @@ impl WasmTypeEvidence {
   }
 
   fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
-    let (_, payloads) = self.enum_slots.as_deref()?.split_first()?;
+    let (_, payloads) = self.enum_slots.as_ref()?.fixed_slots()?.split_first()?;
     let Some(first) = payloads.first() else {
       return Some(crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone());
     };
@@ -2588,7 +2638,7 @@ impl WasmTypeEvidence {
       let kind = ContainerSlotKind::from_type_annotation(&element);
       return Some((Arc::new(CalcitTypeAnnotation::List(element)), kind));
     }
-    let (_, fields) = self.enum_slots.as_ref()?.split_first()?;
+    let (_, fields) = self.enum_slots.as_ref()?.fixed_slots()?.split_first()?;
     let mut kind = ContainerSlotKind::EmptyUntyped;
     for field in fields {
       let next = ContainerSlotKind::from_type_annotation(&field.ty);
@@ -3520,6 +3570,15 @@ fn expr_is_guaranteed_unboxed_scalar(ctx: &WasmGenCtx, expr: &Calcit) -> bool {
       .get(sym.as_ref())
       .is_some_and(|&idx| ctx.local_repr(idx) != NativeValRepr::F64),
     Calcit::List(items) if !items.is_empty() => match &items[0] {
+      Calcit::Syntax(CalcitSyntax::UnsafeCoerce, _)
+        if items.len() == 3
+          && matches!(
+            CalcitTypeAnnotation::parse_type_annotation_form(&items[2]).as_ref(),
+            CalcitTypeAnnotation::Dynamic
+          ) =>
+      {
+        expr_is_guaranteed_unboxed_scalar(ctx, &items[1])
+      }
       Calcit::Syntax(CalcitSyntax::AssertType, _) if items.len() == 3 => {
         let target = expand_wasm_value_type(&CalcitTypeAnnotation::parse_type_annotation_form(&items[2]));
         matches!(

@@ -130,7 +130,7 @@ pub(super) fn infer_list_concat_evidence(
     let uniform = arg_ev
       .element_constructor
       .as_ref()
-      .filter(|c| matches!(c, ListConstructors::Empty | ListConstructors::Uniform(_)));
+      .filter(|c| matches!(c, ListConstructors::Empty | ListConstructors::EnumElements(_)));
     constructors = ListConstructors::join(constructors.as_ref(), uniform);
     if let Some(elems) = &arg_ev.list_element_types {
       for ty in elems {
@@ -695,14 +695,13 @@ pub(super) fn infer_wasm_evidence_in_scope(
             }
             _ => None,
           };
-          let branches = control_flow::match_branches(items.iter().skip(2));
-          let branches = subject_ev
-            .as_ref()
-            .and_then(|ev| ev.enum_slots.as_ref())
-            .map_or(branches.as_slice(), |shape| shape.select_branches(&branches));
+          let mut branches = control_flow::match_branches(items.iter().skip(2));
+          if let Some(shape) = subject_ev.as_ref().and_then(|ev| ev.enum_slots.as_ref()) {
+            shape.retain_branches(&mut branches);
+          }
           let mut joined: Option<WasmTypeEvidence> = None;
           let mut storage: Option<OpenStorage> = None;
-          for &branch in branches {
+          for branch in branches {
             let Calcit::List(pair) = branch else { continue };
             if pair.len() != 2 {
               continue;
@@ -1275,24 +1274,19 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let mut storage = Vec::with_capacity(items.len() - 1);
             let mut elem_types = Vec::with_capacity(items.len().saturating_sub(1));
             let mut elem_hints = Vec::with_capacity(items.len().saturating_sub(1));
-            let mut element_constructor = (items.len() == 1).then_some(ListConstructors::Empty);
+            let mut element_constructor = Some(ListConstructors::Empty);
             let mut any_elem_has_codec_hint = false;
             let mut all_elems_known = true;
             let mut combined_collection_members = Vec::new();
             let mut all_collection_members_known = items.len() > 1;
             for item in items.iter().skip(1) {
               if let Some(ev) = infer_wasm_evidence_in_scope(ctx, item, local_types, closures, visiting) {
-                if elem_types.is_empty() {
-                  if ev.has_nominal_enum_type()
-                    && let Some(shape) = &ev.enum_slots
-                  {
-                    element_constructor = Some(ListConstructors::Uniform(Arc::new((ev.annotation.clone(), shape.clone()))));
-                  }
-                } else if let Some(ListConstructors::Uniform(first)) = &element_constructor
-                  && (first.0 != ev.annotation || Some(&first.1) != ev.enum_slots.as_ref())
-                {
-                  element_constructor = None;
-                }
+                let next = ev
+                  .enum_slots
+                  .as_ref()
+                  .filter(|_| ev.has_nominal_enum_type())
+                  .map(|shape| ListConstructors::EnumElements(Arc::new((ev.annotation.clone(), shape.clone()))));
+                element_constructor = ListConstructors::join(element_constructor.as_ref(), next.as_ref());
                 storage.push(ev.storage.clone());
                 let expanded = expand_wasm_value_type(&ev.annotation);
                 if matches!(expanded.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -1451,7 +1445,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               })
               .collect();
             return Some(WasmTypeEvidence {
-              enum_slots: Some(EnumConstructorShape { slots, tag: None }),
+              enum_slots: Some(EnumConstructorShape::Fixed { slots, tag: None }),
               ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
             });
           }
@@ -1468,7 +1462,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 || ev
                   .enum_slots
                   .as_ref()
-                  .and_then(|slots| slots.first())
+                  .and_then(|shape| shape.fixed_slots()?.first())
                   .is_some_and(|head| matches!(head.ty.as_ref(), CalcitTypeAnnotation::Tag)))
             {
               return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
@@ -1511,9 +1505,6 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && items.len() == 3
             && let Some(list_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
-            if let Some(element) = list_ev.known_list_element() {
-              return Some(element);
-            }
             // A literal index selects one constructor even when the other slots hold
             // different variants. Only use direct list construction (no spreads).
             if let Calcit::Number(index) = &items[2]
@@ -1528,6 +1519,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               && selected.has_nominal_enum_type()
             {
               return Some(selected);
+            }
+            if let Some(element) = list_ev.known_list_element() {
+              return Some(element);
             }
             let elem_codec_hint = list_ev.codec_hint.as_ref().and_then(|hint| {
               let exp_hint = expand_wasm_value_type(hint);
@@ -1950,7 +1944,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                     })
                   })
                   .collect::<Option<Vec<_>>>()
-                  .map(|slots| EnumConstructorShape {
+                  .map(|slots| EnumConstructorShape::Fixed {
                     slots,
                     tag: items.get(2).and_then(|head| match head {
                       Calcit::Tag(tag) => Some(Arc::from(tag.ref_str())),
@@ -2415,11 +2409,9 @@ fn has_reachable_recur(body: &[Calcit], scope: &HashMap<String, WasmTypeEvidence
       && let Some(Calcit::Local(local)) = items.get(1)
       && let Some(shape) = scope.get(local.sym.as_ref()).and_then(|ev| ev.enum_slots.as_ref())
     {
-      let branches = control_flow::match_branches(items.iter().skip(2));
-      shape
-        .select_branches(&branches)
-        .iter()
-        .any(|branch| find_first_recur_args(branch).is_some())
+      let mut branches = control_flow::match_branches(items.iter().skip(2));
+      shape.retain_branches(&mut branches);
+      branches.iter().any(|branch| find_first_recur_args(branch).is_some())
     } else {
       find_first_recur_args(form).is_some()
     }

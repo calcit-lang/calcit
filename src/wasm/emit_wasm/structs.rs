@@ -2235,7 +2235,15 @@ pub(super) fn emit_enum_params(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     // Nominal constructors may pack fields at sub-f64 offsets. Use the
     // runtime layout to load each proven slot, including after AnyEnum erasure.
     let mut fields = Vec::new();
-    for (index, slot) in receiver.enum_slots.as_deref().unwrap_or_default().iter().skip(1).enumerate() {
+    for (index, slot) in receiver
+      .enum_slots
+      .as_ref()
+      .and_then(EnumConstructorShape::fixed_slots)
+      .unwrap_or_default()
+      .iter()
+      .skip(1)
+      .enumerate()
+    {
       let value = ctx.alloc_local();
       emit_load_enum_payload_as_f64(ctx, src, index);
       ctx.emit(Instruction::LocalSet(value));

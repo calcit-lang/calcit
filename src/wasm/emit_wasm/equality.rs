@@ -4,8 +4,33 @@ pub(super) fn emit_binary(ctx: &mut WasmGenCtx, instr: Instruction<'static>, arg
   if args.len() != 2 {
     return Err(format!("{instr:?} expects 2 args, got {}", args.len()));
   }
-  emit_expr(ctx, &args[0])?;
-  emit_expr(ctx, &args[1])?;
+  let boxed = [&args[0], &args[1]].map(|arg| infer_wasm_evidence(ctx, arg).storage == OpenStorage::Boxed);
+  if boxed.iter().any(|known| *known) {
+    // Native evaluates both operands before checking their kinds.
+    let values = [ctx.alloc_local(), ctx.alloc_local()];
+    for (expr, local) in args.iter().zip(values) {
+      emit_expr(ctx, expr)?;
+      ctx.emit(Instruction::LocalSet(local));
+    }
+    for (local, boxed) in values.into_iter().zip(boxed) {
+      if boxed {
+        let number = emit_has_heap_tag(ctx, local, "number");
+        ctx.emit(Instruction::LocalGet(number));
+        ctx.emit(Instruction::I32Eqz);
+        ctx.begin_block_if();
+        ctx.emit(Instruction::Unreachable);
+        ctx.emit(Instruction::End);
+        ctx.emit(Instruction::LocalGet(local));
+        ctx.emit(Instruction::I32TruncF64U);
+        ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      } else {
+        ctx.emit(Instruction::LocalGet(local));
+      }
+    }
+  } else {
+    emit_expr(ctx, &args[0])?;
+    emit_expr(ctx, &args[1])?;
+  }
   ctx.emit(instr);
   Ok(())
 }

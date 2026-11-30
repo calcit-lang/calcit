@@ -740,16 +740,15 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
   let storage = infer_wasm_evidence(ctx, expr).storage;
 
   // Collect branches: separate tag branches and wildcard
-  let branches = match_branches(args.iter().skip(1));
+  let mut branches = match_branches(args.iter().skip(1));
   let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
-  let branches = subject_ev
-    .as_ref()
-    .and_then(|ev| ev.enum_slots.as_ref())
-    .map_or(branches.as_slice(), |shape| shape.select_branches(&branches));
+  if let Some(shape) = subject_ev.as_ref().and_then(|ev| ev.enum_slots.as_ref()) {
+    shape.retain_branches(&mut branches);
+  }
   let mut tag_branches: Vec<(&Calcit, &Calcit)> = Vec::new(); // (pattern, body)
   let mut wildcard_body: Option<&Calcit> = None;
 
-  for &branch in branches {
+  for branch in branches {
     let Calcit::List(pair) = branch else {
       return Err(format!("match branch expected a pair, got: {branch}"));
     };
