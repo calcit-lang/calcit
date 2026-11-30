@@ -2534,8 +2534,8 @@ struct WasmGenCtx {
   recur_selectors: Vec<Option<ImplSelector>>,
   /// Back-edge identities missing from the current loop's alternatives.
   recur_missing: Vec<(usize, WasmTypeEvidence)>,
-  /// Parameters whose initial scalar origin was invalidated on a specialized back edge.
-  recur_drop_scalar_origin: Vec<usize>,
+  /// Initial scalar and enum-slot evidence invalidated on a specialized back edge.
+  recur_lost_evidence: Vec<RecurEvidenceLoss>,
   /// True while compiling a loop body inside `emit_selected_recur_loop`.
   in_selected_recur_loop: bool,
   /// Tracks expanded `DataShapeGraph` node visits during a single map codec emission.
@@ -2561,7 +2561,13 @@ impl ImplSelector {
 const RECUR_IMPL_RETRY: &str = "RETRY_RECUR_IMPL_SELECTION";
 /// Internal marker, never surfaced: the loop is retried with scalar origin cleared
 /// once a back edge changes the runtime origin of an open loop parameter.
-const RECUR_SCALAR_ORIGIN_RETRY: &str = "RETRY_RECUR_SCALAR_ORIGIN";
+struct RecurEvidenceLoss {
+  index: usize,
+  scalar_origin: bool,
+  enum_slots: bool,
+}
+
+const RECUR_EVIDENCE_RETRY: &str = "RETRY_RECUR_EVIDENCE";
 /// Ends the error for a loop parameter past `MAX_IMPL_ALTERNATIVES`.
 const IMPL_LIMIT: &str = "implementation identities";
 /// Bound the code duplicated per dispatch on a selected value.
@@ -2633,7 +2639,7 @@ impl WasmGenCtx {
       impl_selectors: HashMap::new(),
       recur_selectors: vec![],
       recur_missing: vec![],
-      recur_drop_scalar_origin: vec![],
+      recur_lost_evidence: vec![],
       in_selected_recur_loop: false,
       map_codec_expanded_nodes: 0,
     }
@@ -3523,7 +3529,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
   }
   let mut assignments = Vec::with_capacity(args.len());
   let mut changed = None;
-  let mut changed_origin = None;
+  let mut changed_evidence = None;
   for (index, (arg, expected)) in args.iter().zip(&expected).enumerate() {
     let actual = infer_wasm_value_evidence(ctx, arg).ok_or_else(|| {
       format!(
@@ -3542,6 +3548,22 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         act_ty == exp_ty || act_ty.is_proven_for(&exp_ty)
       }
     };
+    let lost_enum_slots = expected.enum_slots.is_some() && expected.enum_slots != actual.enum_slots;
+    if !same_scalar_origin || lost_enum_slots {
+      if !ctx.in_selected_recur_loop {
+        let reason = if lost_enum_slots { "enum field types" } else { "scalar origin" };
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried {reason}",
+          index + 1
+        ));
+      }
+      ctx.recur_lost_evidence.push(RecurEvidenceLoss {
+        index,
+        scalar_origin: !same_scalar_origin,
+        enum_slots: lost_enum_slots,
+      });
+      changed_evidence.get_or_insert(index);
+    }
     if let Some(selector) = ctx.recur_selectors.get(index).cloned().flatten()
       && proven
       && nominal_identity
@@ -3574,28 +3596,12 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       // a selector over every identity instead of guessing the first one.
       ctx.recur_missing.push((index, actual));
       changed.get_or_insert(index);
-      if !same_scalar_origin {
-        ctx.recur_drop_scalar_origin.push(index);
-        changed_origin.get_or_insert(index);
-      }
       assignments.push(None);
       continue;
     }
     if !proven || !same_impls {
       return Err(format!(
         "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried type and implementation identity",
-        index + 1
-      ));
-    }
-    if !same_scalar_origin {
-      if ctx.in_selected_recur_loop {
-        ctx.recur_drop_scalar_origin.push(index);
-        changed_origin.get_or_insert(index);
-        assignments.push(None);
-        continue;
-      }
-      return Err(format!(
-        "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried scalar origin",
         index + 1
       ));
     }
@@ -3607,9 +3613,9 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       index + 1
     ));
   }
-  if let Some(index) = changed_origin {
+  if let Some(index) = changed_evidence {
     return Err(format!(
-      "{RECUR_SCALAR_ORIGIN_RETRY}: recur argument {} changes the loop-carried scalar origin",
+      "{RECUR_EVIDENCE_RETRY}: recur argument {} changes the loop-carried type evidence",
       index + 1
     ));
   }
@@ -3702,12 +3708,12 @@ fn emit_selected_recur_loop(
     }
     let old_selectors = std::mem::replace(&mut ctx.recur_selectors, selectors.clone());
     let old_missing = std::mem::take(&mut ctx.recur_missing);
-    let old_drop_origin = std::mem::take(&mut ctx.recur_drop_scalar_origin);
+    let old_losses = std::mem::take(&mut ctx.recur_lost_evidence);
     let old_in_selected = std::mem::replace(&mut ctx.in_selected_recur_loop, true);
     let result = emit_recur_loop(ctx, parameter_locals.clone(), None, Some(effective_types.clone()), body);
     ctx.in_selected_recur_loop = old_in_selected;
     let missing = std::mem::replace(&mut ctx.recur_missing, old_missing);
-    let dropped_origins = std::mem::replace(&mut ctx.recur_drop_scalar_origin, old_drop_origin);
+    let losses = std::mem::replace(&mut ctx.recur_lost_evidence, old_losses);
     ctx.recur_selectors = old_selectors;
     for (selector, local) in selectors.iter().zip(&parameter_locals) {
       if selector.is_some() {
@@ -3733,28 +3739,25 @@ fn emit_selected_recur_loop(
             ));
           }
         }
-        for index in dropped_origins {
-          effective_types[index].scalar_origin = None;
-          for alt in &mut alternatives[index] {
-            alt.scalar_origin = None;
-          }
-        }
       }
-      Err(error) if error.starts_with(RECUR_SCALAR_ORIGIN_RETRY) && !dropped_origins.is_empty() => {
-        for index in dropped_origins {
-          effective_types[index].scalar_origin = None;
-          for alt in &mut alternatives[index] {
-            alt.scalar_origin = None;
-          }
-        }
-      }
+      Err(error) if error.starts_with(RECUR_EVIDENCE_RETRY) && !losses.is_empty() => {}
       Err(error) if error.starts_with(RECUR_IMPL_RETRY) => {
         return Err(error.replacen(RECUR_IMPL_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
       }
-      Err(error) if error.starts_with(RECUR_SCALAR_ORIGIN_RETRY) => {
-        return Err(error.replacen(RECUR_SCALAR_ORIGIN_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
+      Err(error) if error.starts_with(RECUR_EVIDENCE_RETRY) => {
+        return Err(error.replacen(RECUR_EVIDENCE_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
       }
       other => return other,
+    }
+    for loss in &losses {
+      for evidence in std::iter::once(&mut effective_types[loss.index]).chain(&mut alternatives[loss.index]) {
+        if loss.scalar_origin {
+          evidence.scalar_origin = None;
+        }
+        if loss.enum_slots {
+          evidence.enum_slots = None;
+        }
+      }
     }
   }
 }

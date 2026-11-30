@@ -116,5 +116,17 @@
                     assert= true $ same-definition? x $ JsonValue :null
                     assert= |false $ .to-json x
                 (:err e) (raise e)
+        'zero-after-step? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn zero-after-step? (e advance?)
+            if advance?
+              recur (:: :next 1) false
+              &= ([] 0) (&enum:params e)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |same-loop-payload)
+            :code $ quote $ assert= ([] true false)
+              []
+                zero-after-step? (:: :start 0) false
+                zero-after-step? (:: :start 0) true
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)

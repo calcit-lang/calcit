@@ -2025,6 +2025,23 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
   xs.iter().find_map(find_first_recur_args)
 }
 
+// A call argument describes the first iteration only. The loop emitter validates
+// back edges separately, so return inference cannot export that initial layout.
+fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<String, WasmTypeEvidence>) {
+  if closure
+    .params
+    .iter()
+    .any(|param| types.get(param).is_some_and(|ev| ev.enum_slots.is_some()))
+    && closure.body.iter().any(|expr| find_first_recur_args(expr).is_some())
+  {
+    for param in &closure.params {
+      if let Some(ev) = types.get_mut(param) {
+        ev.enum_slots = None;
+      }
+    }
+  }
+}
+
 pub(super) fn infer_inline_closure_result_with_evidences(
   ctx: &WasmGenCtx,
   closure: &Arc<InlineClosure>,
@@ -2062,6 +2079,7 @@ pub(super) fn infer_inline_closure_result_with_evidences(
       WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone()))),
     );
   }
+  forget_recurrent_enum_layouts(closure, &mut body_types);
   let executable = closure
     .body
     .iter()
@@ -2141,6 +2159,7 @@ pub(super) fn infer_inline_closure_result(
       body_types.insert(param, ev);
     }
   }
+  forget_recurrent_enum_layouts(closure, &mut body_types);
   let executable = closure
     .body
     .iter()
@@ -2288,15 +2307,19 @@ pub(super) fn infer_wasm_callable_result(
     let mut scope = HashMap::with_capacity(params.len());
     let mut has_recur = None;
     for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
-      let actual = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)?;
+      let mut actual = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)?;
       if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
         return None;
       }
       // A Dynamic loop parameter can receive a different type on the back edge.
       let parameter_type = expand_wasm_value_type(expected);
-      let evidence = if matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic)
-        && *has_recur.get_or_insert_with(|| body.iter().any(|form| find_first_recur_args(form).is_some()))
-      {
+      let dynamic = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic);
+      let recurrent = (dynamic || actual.enum_slots.is_some())
+        && *has_recur.get_or_insert_with(|| body.iter().any(|form| find_first_recur_args(form).is_some()));
+      if recurrent {
+        actual.enum_slots = None;
+      }
+      let evidence = if dynamic && recurrent {
         WasmTypeEvidence::contract(parameter_type)
       } else {
         if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {

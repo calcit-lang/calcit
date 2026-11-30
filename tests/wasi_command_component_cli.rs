@@ -1942,15 +1942,58 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
   let compiled = calcit(&[path, "wasi"], dir.path());
   assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
 
-  let mixed = "quote $ defn main! () (println (parameters (:: :mixed 0 false)))";
-  let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .args([path, "edit", "def", "app.main/main!", "--overwrite", "--code", mixed])
-    .output()
-    .unwrap();
-  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  let edit = |field: &str, target: &str, code: &str| {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    cmd.args([path, "edit", field, target]);
+    if field == "def" {
+      cmd.arg("--overwrite");
+    }
+    let result = cmd.args(["--code", code]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  };
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (println (parameters (:: :mixed 0 false)))",
+  );
   let rejected = calcit(&[path, "wasi"], dir.path());
   assert!(!rejected.status.success());
   assert!(String::from_utf8_lossy(&rejected.stderr).contains("&enum:params requires a known homogeneous enum payload"));
+
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (assert= false (zero-after-step? (:: :start 0) true))",
+  );
+  edit(
+    "def",
+    "app.main/zero-after-step?",
+    "quote $ defn zero-after-step? (e advance?) (if advance? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))",
+  );
+  let changed = calcit(&[path, "wasi"], dir.path());
+  assert!(
+    !changed.status.success(),
+    "the back edge changes the enum payload from Number to Bool"
+  );
+  assert!(String::from_utf8_lossy(&changed.stderr).contains("statically non-colliding list element types"));
+  edit(
+    "def",
+    "app.main/zero-after-step?",
+    "quote $ defn zero-after-step? (e advance?) (if advance? (recur (:: :next false) false) e)",
+  );
+  edit(
+    "schema",
+    "app.main/zero-after-step?",
+    "quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)",
+  );
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (assert= false (&= ([] 0) (&enum:params (zero-after-step? (:: :start 0) true))))",
+  );
+  let returned = calcit(&[path, "wasi"], dir.path());
+  assert!(!returned.status.success());
+  assert!(String::from_utf8_lossy(&returned.stderr).contains("statically non-colliding list element types"));
 }
 
 #[test]
