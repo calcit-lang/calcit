@@ -5418,6 +5418,27 @@
                 if (bool? payload) (assert= false payload)
                   assert= :bool $ type-of payload
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |boxed-bool-enum-updates)
+              :code $ quote $ let
+                  field $ fn (v i)
+                    hint-fn $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+                    &enum:nth v i
+                  verify $ fn (v)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    if (bool? v) (not v) false
+                  boxed $ field (Data :bool false) 1
+                  source $ Data :other 9
+                assert= true $ verify $ field
+                  &enum:assoc source 1 $ assert-type false Dynamic
+                  , 1
+                assert= true $ verify $ field (&enum:assoc source 0 boxed) 0
+                assert= true $ verify $ field
+                  &enum:assoc (:: :old) 0 boxed
+                  , 0
+                assert= true $ verify $ field
+                  &enum:assoc (Data :bool true) 1 boxed
+                  , 1
+              :tags $ #{} :core :unit
         'Debug $ %{} 'CodeEntry
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug

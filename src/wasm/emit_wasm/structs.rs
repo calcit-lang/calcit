@@ -1876,7 +1876,7 @@ pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit])
     let is_dynamic = variant
       .and_then(|v| v.payload_types().get(i))
       .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic));
-    let box_bool = is_dynamic && infer_wasm_static_type(ctx, val).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Bool));
+    let box_bool = is_dynamic && enum_value_is_bool(ctx, val);
     if let Some(field) = field
       && !box_bool
     {
@@ -2013,6 +2013,25 @@ fn emit_box_erased_bool_field(ctx: &mut WasmGenCtx, ptr: u32, index: u32) {
   ctx.emit(Instruction::End);
 }
 
+fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, repr: NativeValRepr) {
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  if erased {
+    let head = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalTee(head));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32LeU);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    emit_box_bool_local(ctx, head);
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::LocalGet(head));
+    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::End);
+  } else {
+    emit_convert_repr(ctx, NativeValRepr::TagI32, repr);
+  }
+}
+
 /// Emit `&enum:nth enum_value idx` in the requested representation.
 ///
 /// Header layout: `[count:u16 @ 0][layout_id:u16 @ 2][tag:u32 @ 4]`.
@@ -2021,7 +2040,6 @@ fn emit_box_erased_bool_field(ctx: &mut WasmGenCtx, ptr: u32, index: u32) {
 pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: NativeValRepr) -> Result<(), String> {
   expect_arity(2, args, "&enum:nth requires 2 args (enum_value, index)")?;
   let erased = dst_repr == NativeValRepr::F64
-    && ctx.enum_layouts.max_layout_id > 0
     && infer_wasm_static_type(ctx, &args[0]).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum));
   if let Calcit::Number(n) = &args[1] {
     let ptr = emit_ptr_to_i32(ctx, &args[0])?;
@@ -2033,9 +2051,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     {
       let idx = *n as usize;
       if idx == 0 {
-        ctx.emit(Instruction::LocalGet(ptr));
-        ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
-        emit_convert_repr(ctx, NativeValRepr::TagI32, dst_repr);
+        emit_enum_head(ctx, ptr, erased, dst_repr);
       } else {
         ctx.emit(Instruction::LocalGet(ptr));
         ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
@@ -2052,7 +2068,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
           ctx.emit(Instruction::LocalGet(ptr));
           ctx.emit(Instruction::F64Load(mem_arg_f64(byte_offset as u64)));
         }
-        if erased {
+        if erased && ctx.enum_layouts.max_layout_id > 0 {
           let index = ctx.alloc_i32(idx as i32);
           emit_box_erased_bool_field(ctx, ptr, index);
         }
@@ -2097,9 +2113,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
   ctx.emit(Instruction::LocalGet(idx_local));
   ctx.emit(Instruction::I32Eqz);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
-  ctx.emit(Instruction::F64ConvertI32U);
+  emit_enum_head(ctx, ptr, erased, NativeValRepr::F64);
   ctx.emit(Instruction::Else);
   if ctx.enum_layouts.max_layout_id > 0 {
     ctx.emit(Instruction::LocalGet(ptr));
@@ -2116,7 +2130,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   }
   ctx.emit(Instruction::End);
-  if erased {
+  if erased && ctx.enum_layouts.max_layout_id > 0 {
     emit_box_erased_bool_field(ctx, ptr, idx_local);
   }
   emit_unbox_f64_to_repr(ctx, dst_repr);
@@ -2139,6 +2153,15 @@ pub(super) fn emit_enum_count(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   Ok(())
 }
 
+fn enum_value_is_bool(ctx: &WasmGenCtx, value: &Calcit) -> bool {
+  infer_wasm_value_evidence(ctx, value).is_some_and(|ev| {
+    matches!(
+      expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)).as_ref(),
+      CalcitTypeAnnotation::Bool
+    )
+  })
+}
+
 pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(3, args, "&enum:assoc expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
@@ -2147,9 +2170,7 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
-  if infer_wasm_static_type(ctx, &args[2]).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Bool))
-    && !ctx.enum_layouts.open_fields.is_empty()
-  {
+  if enum_value_is_bool(ctx, &args[2]) && !ctx.enum_layouts.open_fields.is_empty() {
     let value = ctx.alloc_local_typed(ValType::I32);
     emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
     ctx.emit(Instruction::LocalSet(value));
@@ -2167,50 +2188,10 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   }
   ctx.emit(Instruction::LocalSet(val));
 
-  if ctx.enum_layouts.max_layout_id > 0 {
-    ctx.emit(Instruction::LocalGet(src));
-    ctx.emit(Instruction::LocalGet(idx));
-    ctx.emit(Instruction::LocalGet(val));
-    ctx.call_rt("__rt_enum_assoc");
-    ctx.emit(Instruction::F64ConvertI32U);
-    return Ok(());
-  }
-
-  let count = emit_load_enum_count_i32(ctx, src);
-  let size = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(count));
-  ctx.emit(Instruction::I32Const(1));
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::LocalSet(size));
-
-  let dst = ctx.alloc_local_typed(ValType::I32);
-  emit_bump_alloc_dynamic(ctx, size, dst, "enum");
-
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(src));
-  ctx.emit(Instruction::LocalGet(size));
-  ctx.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-
   ctx.emit(Instruction::LocalGet(idx));
-  ctx.emit(Instruction::I32Eqz);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(val));
-  ctx.emit(Instruction::I32TruncF64U);
-  ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(dst));
-  ctx.emit(Instruction::LocalGet(idx));
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalGet(val));
-  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
-  ctx.emit(Instruction::End);
-
-  ctx.emit(Instruction::LocalGet(dst));
+  ctx.call_rt("__rt_enum_assoc");
   ctx.emit(Instruction::F64ConvertI32U);
   Ok(())
 }

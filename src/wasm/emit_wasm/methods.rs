@@ -7,6 +7,10 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
 
   let static_kind = static_receiver_kind(ctx, &args[0]);
 
+  if name == "assoc" && static_kind == Some("enum") {
+    return structs::emit_enum_assoc(ctx, args);
+  }
+
   let receiver = ctx.alloc_local();
   emit_expr(ctx, &args[0])?;
   ctx.emit(Instruction::LocalSet(receiver));
@@ -1268,55 +1272,11 @@ fn emit_enum_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_l
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx_local));
 
-  if ctx.enum_layouts.max_layout_id > 0 {
-    ctx.emit(Instruction::LocalGet(ptr_local));
-    ctx.emit(Instruction::LocalGet(idx_local));
-    ctx.emit(Instruction::LocalGet(val_local));
-    ctx.call_rt("__rt_enum_assoc");
-    ctx.emit(Instruction::F64ConvertI32U);
-    return;
-  }
-
-  let count_local = super::emit_load_enum_count_i32(ctx, ptr_local);
-
-  let size = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(count_local));
-  ctx.emit(Instruction::I32Const(1));
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::LocalSet(size));
-
-  let dst = ctx.alloc_local_typed(ValType::I32);
-  super::emit_bump_alloc_dynamic(ctx, size, dst, "enum");
-
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(ptr_local));
-  ctx.emit(Instruction::I64Load(mem_arg_i64(0)));
-  ctx.emit(Instruction::I64Store(mem_arg_i64(0)));
-
-  let dst_base = super::emit_addr_offset(ctx, dst, 8);
-  let src_base = super::emit_addr_offset(ctx, ptr_local, 8);
-  super::emit_copy_f64_loop(ctx, dst_base, src_base, count_local);
-
   ctx.emit(Instruction::LocalGet(idx_local));
-  ctx.emit(Instruction::I32Eqz);
-  ctx.begin_block_if();
-  ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(val_local));
-  ctx.emit(Instruction::I32TruncF64U);
-  ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(dst));
-  ctx.emit(Instruction::LocalGet(idx_local));
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalGet(val_local));
-  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
-  ctx.emit(Instruction::End);
-
-  ctx.ptr_to_f64(dst);
+  ctx.call_rt("__rt_enum_assoc");
+  ctx.emit(Instruction::F64ConvertI32U);
 }
 
 pub(super) fn emit_method_assoc(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, val_local: u32) -> Result<(), String> {
