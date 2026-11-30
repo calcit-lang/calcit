@@ -1490,3 +1490,129 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
     "expected E_WASM_CLOSURE_SPECIALIZATION for call defref, got: {call_stderr}"
   );
 }
+
+#[test]
+fn wasi_software_math_runs_across_03_component_and_preview1_without_math_imports() {
+  let dir = tempfile::tempdir().expect("software math directory");
+  let snapshot = dir.path().join("math-smoke.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:package |wasi-math)
+  :about "|Verify pure-WASM sin, cos, and pow on WASI 0.3 Component and Preview 1."
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'wasi-math.main/main!) (:mode :native) (:reload-fn 'wasi-math.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'wasi-math.main
+    %{} 'FileEntry
+      :defs $ {}
+        'near? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn near? (a b) (< (abs (- a b)) 1e-12)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Bool)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                pi 3.141592653589793
+                half-pi 1.5707963267948966
+                nan-val $ / 0 0
+                inf-val $ / 1 0
+              assert= true $ = (sin 0) 0
+              assert= true $ near? (sin half-pi) 1
+              assert= true $ near? (cos pi) -1
+              assert= true $ = (pow 2 10) 1024
+              assert= true $ = (pow 1 nan-val) 1
+              assert= true $ = (pow -1 inf-val) 1
+              assert= true $ = (pow 0 0) 1
+              assert= true $ < (abs (- (sin 1000000) -0.34999350217129294)) 1e-12
+              println |math-ok
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns wasi-math.main
+"#,
+  )
+  .expect("write math snapshot");
+
+  let comp_out = dir.path().join("component-out");
+  let comp_build = calcit(&[snapshot.to_str().unwrap(), "wasi"], &comp_out);
+  assert!(comp_build.status.success(), "{}", String::from_utf8_lossy(&comp_build.stderr));
+  let comp_wasm = comp_out.join("program.wasm");
+  let comp_bytes = fs::read(&comp_wasm).expect("read WASI 0.3 math Component");
+
+  let mut config = Config::new();
+  config.wasm_component_model_async(true);
+  config.wasm_component_model_async_stackful(true);
+  config.wasm_component_model_more_async_builtins(true);
+  let engine = Engine::new(&config).expect("Wasmtime engine");
+  let component = Component::new(&engine, &comp_bytes).expect("valid WASI 0.3 math Component");
+  let comp_type = component.component_type();
+  let imports = comp_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    !imports.iter().any(|name| name.starts_with("math")),
+    "WASI 0.3 math Component must not import math/*: {imports:?}"
+  );
+
+  let native_out = dir.path().join("native-out");
+  let native_build = calcit(&[snapshot.to_str().unwrap(), "wasi", "--boundary", "native"], &native_out);
+  assert!(native_build.status.success(), "{}", String::from_utf8_lossy(&native_build.stderr));
+  let native_wasm = native_out.join("program.wasm");
+  let native_bytes = fs::read(&native_wasm).expect("read Preview 1 math module");
+  let native_module = wasmtime::Module::new(&engine, &native_bytes).expect("valid Preview 1 WASM module");
+  assert!(
+    !native_module.imports().any(|imp| imp.module() == "math"),
+    "Preview 1 WASI module must not import math/*"
+  );
+
+  let wasmtime_bin = std::env::var_os("WASMTIME_CLI").map(std::path::PathBuf::from).or_else(|| {
+    Command::new("which")
+      .arg("wasmtime")
+      .output()
+      .ok()
+      .filter(|o| o.status.success())
+      .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+  });
+  let Some(cli) = wasmtime_bin else {
+    return;
+  };
+
+  let comp_run = Command::new(&cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&comp_wasm)
+    .output()
+    .expect("run WASI 0.3 math Component");
+  assert!(
+    comp_run.status.success(),
+    "WASI 0.3 math Component failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&comp_run.stdout),
+    String::from_utf8_lossy(&comp_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&comp_run.stdout).trim(), "math-ok");
+
+  let native_run = Command::new(&cli)
+    .args(["run"])
+    .arg(&native_wasm)
+    .output()
+    .expect("run Preview 1 math module");
+  assert!(
+    native_run.status.success(),
+    "Preview 1 math module failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&native_run.stdout),
+    String::from_utf8_lossy(&native_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&native_run.stdout).trim(), "math-ok");
+}

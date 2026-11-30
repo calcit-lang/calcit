@@ -4344,6 +4344,7 @@ mod tests {
       1,
       ModuleFunctionLayout {
         number_format_fn_count: 0,
+        math_ops_fn_count: 0,
         memory_layout: memory_layout.clone(),
         global_layout: WasmGlobalLayout::compute(0, false),
         prune_unused_imports: false,
@@ -4585,6 +4586,7 @@ mod tests {
       1,
       ModuleFunctionLayout {
         number_format_fn_count: 0,
+        math_ops_fn_count: 0,
         memory_layout,
         global_layout: WasmGlobalLayout::compute(0, false),
         prune_unused_imports: false,

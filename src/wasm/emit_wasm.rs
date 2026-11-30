@@ -53,6 +53,7 @@ mod edn_parse;
 mod equality;
 mod http_proxy;
 mod link;
+mod math_ops;
 mod memory;
 mod methods;
 mod number_format;
@@ -833,6 +834,7 @@ fn emit_wasm_impl(
     fns: mut compiled_fns,
     fn_index: mut runtime_fn_index,
     number_format_fn_count,
+    math_ops_fn_count,
   } = build_runtime_fns(
     num_imports,
     &memory_layout,
@@ -1985,6 +1987,7 @@ fn emit_wasm_impl(
     str_tag_id,
     ModuleFunctionLayout {
       number_format_fn_count,
+      math_ops_fn_count,
       memory_layout,
       global_layout,
       prune_unused_imports: true,
@@ -6387,8 +6390,8 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       Ok(())
     }
     CalcitProc::NativeNumberFits => emit_number_fits(ctx, args),
-    CalcitProc::Sin => emit_host_call(ctx, "sin", args),
-    CalcitProc::Cos => emit_host_call(ctx, "cos", args),
+    CalcitProc::Sin => emit_software_or_host_trig(ctx, "sin", "__rt_math_sin", args),
+    CalcitProc::Cos => emit_software_or_host_trig(ctx, "cos", "__rt_math_cos", args),
     CalcitProc::Pow => emit_pow(ctx, args),
 
     // type-of: reads the heap type header or returns :number for non-pointers.
@@ -7169,8 +7172,19 @@ fn emit_nil_predicate(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Strin
   Ok(())
 }
 
-/// `pow` through the host import, except the IEEE 754 cases hosts like JS `Math.pow`
-/// get wrong: `pow 1 y` is 1 for any y, and `pow -1 ±inf` is 1.
+fn emit_software_or_host_trig(ctx: &mut WasmGenCtx, proc_name: &str, rt_fn: &str, args: &[Calcit]) -> Result<(), String> {
+  if ctx.target == WasmTarget::Wasi || ctx.boundary == WasmBoundary::Component {
+    expect_arity(1, args, proc_name)?;
+    emit_expr(ctx, &args[0])?;
+    ctx.call_rt(rt_fn);
+    return Ok(());
+  }
+  emit_host_call(ctx, proc_name, args)
+}
+
+/// `pow` through pure-WASM `libm` on WASI / Component targets or the host import on Core Native,
+/// keeping the IEEE 754 fast path hosts like JS `Math.pow` get wrong: `pow 1 y` is 1 for any y,
+/// and `pow -1 ±inf` is 1.
 fn emit_pow(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "pow")?;
   let x = ctx.alloc_local();
@@ -7197,7 +7211,11 @@ fn emit_pow(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(x));
   ctx.emit(Instruction::LocalGet(y));
-  ctx.emit(Instruction::Call(resolve_host_import(ctx, "math", "pow")?));
+  if ctx.target == WasmTarget::Wasi || ctx.boundary == WasmBoundary::Component {
+    ctx.call_rt("__rt_math_pow");
+  } else {
+    ctx.emit(Instruction::Call(resolve_host_import(ctx, "math", "pow")?));
+  }
   ctx.emit(Instruction::End);
   Ok(())
 }
