@@ -223,7 +223,7 @@ impl StructFieldKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StructFieldLayout {
-  pub offset: u16,
+  pub offset: u32,
   pub kind: StructFieldKind,
 }
 
@@ -238,19 +238,23 @@ impl StructLayout {
   /// ordered by descending natural alignment (tie-breaking on logical index)
   /// and padded up to an 8-byte allocation multiple.
   pub(super) fn compute(kinds: &[StructFieldKind]) -> Result<Self, String> {
+    Self::compute_with_offset_limit(kinds, u32::from(u16::MAX))
+  }
+
+  fn compute_with_offset_limit(kinds: &[StructFieldKind], max_offset: u32) -> Result<Self, String> {
     let mut order: Vec<usize> = (0..kinds.len()).collect();
     order.sort_by(|&a, &b| kinds[b].align().cmp(&kinds[a].align()).then_with(|| a.cmp(&b)));
-    let mut offsets = vec![0u16; kinds.len()];
+    let mut offsets = vec![0u32; kinds.len()];
     let mut cursor = 8u32;
     for idx in order {
       let kind = kinds[idx];
       let align = kind.align();
       let size = kind.byte_size();
       cursor = (cursor + align - 1) & !(align - 1);
-      if size > 0 && cursor > u16::MAX as u32 {
-        return Err("Struct layout offset exceeds u16 metadata range".into());
+      if size > 0 && cursor > max_offset {
+        return Err("Struct layout offset exceeds metadata range".into());
       }
-      offsets[idx] = if size == 0 { 0 } else { cursor as u16 };
+      offsets[idx] = if size == 0 { 0 } else { cursor };
       cursor = cursor
         .checked_add(size)
         .ok_or_else(|| "Struct layout size overflowed u32".to_owned())?;
@@ -276,11 +280,12 @@ pub(super) struct StructLayouts {
   pub max_layout_id: u32,
 }
 
-const OPEN_ENUM_FIELD_FLAG: u32 = 1 << 24;
+// A four-byte descriptor can address the full u16-count enum payload.
+const OPEN_ENUM_FIELD_FLAG: u32 = 1 << 31;
 pub(super) const STRUCT_FIELD_META_STRIDE: i32 = 4;
-pub(super) const STRUCT_FIELD_OFFSET_MASK: i32 = 0xFFFF;
-pub(super) const STRUCT_FIELD_KIND_SHIFT: i32 = 16;
-pub(super) const STRUCT_FIELD_KIND_MASK: i32 = 0xFF;
+pub(super) const STRUCT_FIELD_OFFSET_MASK: i32 = 0x00FF_FFFF;
+pub(super) const STRUCT_FIELD_KIND_SHIFT: i32 = 24;
+pub(super) const STRUCT_FIELD_KIND_MASK: i32 = 0x7F;
 
 pub(super) fn push_load_struct_field_meta(out: &mut Vec<Instruction<'static>>, meta_ptr_local: u32, index_local: u32) {
   out.extend([
@@ -367,8 +372,7 @@ fn serialize_layout_descriptor_table(
       let meta_ptr = (HEAP_BASE + data_segment.len() as i32) as u32;
       for (index, field) in layout.fields.iter().enumerate() {
         let open = open_fields.is_some_and(|fields| fields.contains(&(id, index)));
-        let packed =
-          (u32::from(open) * OPEN_ENUM_FIELD_FLAG) | u32::from(field.offset) | (u32::from(field.kind as u8) << STRUCT_FIELD_KIND_SHIFT);
+        let packed = (u32::from(open) * OPEN_ENUM_FIELD_FLAG) | field.offset | (u32::from(field.kind as u8) << STRUCT_FIELD_KIND_SHIFT);
         data_segment.extend_from_slice(&packed.to_le_bytes());
       }
       entries.push((layout.payload_bytes, layout.fields.len() as u32, meta_ptr));
@@ -640,8 +644,14 @@ pub(super) fn collect_enum_layouts(
     let def_ref = enum_def.definition_ref().map(|r| r.as_ref());
     for variant in enum_def.variants() {
       let payloads = variant.payload_types();
-      let open = payloads.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic));
-      if payloads.is_empty() || (!open && (!enum_def.generics().is_empty() || payloads.iter().any(|t| t.contains_type_var()))) {
+      let has_bool_slot = payloads.iter().any(|ty| {
+        matches!(
+          expand_wasm_value_type(ty).as_ref(),
+          CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Bool
+        )
+      });
+      if payloads.is_empty() || (!has_bool_slot && (!enum_def.generics().is_empty() || payloads.iter().any(|t| t.contains_type_var())))
+      {
         continue;
       }
       let kinds: Vec<(StructFieldKind, bool)> = payloads
@@ -741,9 +751,16 @@ pub(super) fn collect_enum_layouts(
     if kinds.len() > usize::from(u16::MAX) {
       return Err("Compact Enum variant payload count exceeds u16::MAX".into());
     }
-    // Variants whose field offsets exceed u16 metadata remain unregistered and fall back to layout_id == 0.
+    // Wide scalar-carrying variants need a descriptor even after their nominal
+    // type is erased. Other wide variants retain their flat-layout fallback.
     let storage: Vec<_> = kinds.iter().map(|&(kind, _)| kind).collect();
-    let Ok(layout) = StructLayout::compute(&storage) else {
+    let needs_bool_identity = kinds.iter().any(|&(kind, open)| open || kind == StructFieldKind::BoolU8);
+    let max_offset = if needs_bool_identity {
+      STRUCT_FIELD_OFFSET_MASK as u32
+    } else {
+      u32::from(u16::MAX)
+    };
+    let Ok(layout) = StructLayout::compute_with_offset_limit(&storage, max_offset) else {
       continue;
     };
     if next_id > u32::from(u16::MAX) {
@@ -1244,7 +1261,7 @@ pub(super) fn emit_struct_update_from_locals(
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
     ctx.emit(Instruction::I32Const(payload_i32));
     ctx.emit(Instruction::LocalSet(payload_bytes_local));
-    ctx.emit(Instruction::I32Const(i32::from(field_layout.offset)));
+    ctx.emit(Instruction::I32Const(field_layout.offset as i32));
     ctx.emit(Instruction::LocalSet(field_offset_local));
     ctx.emit(Instruction::I32Const(field_layout.kind as i32));
     ctx.emit(Instruction::LocalSet(field_kind_local));
@@ -1820,7 +1837,7 @@ fn emit_box_bool_local(ctx: &mut WasmGenCtx, value: u32) {
 /// Emit `%:: enum_class tag payload...` — enum variant constructor.
 ///
 /// Closed nominal enum variants with non-empty payloads receive a compact `layout_id >= 1`
-/// from `EnumLayouts`. Generic variants with explicit Dynamic fields also need a descriptor
+/// from `EnumLayouts`. Generic variants with explicit Dynamic or Bool fields also need a descriptor
 /// so erased updates can preserve scalar identity.
 pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<u32, String> {
   if args.len() < 2 {
@@ -2440,7 +2457,7 @@ mod tests {
 
     for (idx, field) in layout2.fields.iter().enumerate() {
       let packed = read_u32(meta_ptr + (idx as i32) * STRUCT_FIELD_META_STRIDE) as i32;
-      assert_eq!((packed & STRUCT_FIELD_OFFSET_MASK) as u16, field.offset);
+      assert_eq!((packed & STRUCT_FIELD_OFFSET_MASK) as u32, field.offset);
       assert_eq!(
         ((packed >> STRUCT_FIELD_KIND_SHIFT) & STRUCT_FIELD_KIND_MASK) as u8,
         field.kind as u8
@@ -2561,18 +2578,21 @@ mod tests {
   }
 
   #[test]
-  fn collect_enum_layouts_skips_variants_exceeding_u16_offset_while_registering_others() {
+  fn wide_enum_layout_preserves_open_field_metadata_and_flat_numeric_fallback() {
     use crate::wasm::host::calcit::{CalcitList, CalcitStructValue};
     use cirru_edn::EdnTag;
 
     let huge_proto = CalcitStructValue::from_values(
       Arc::new(CalcitStructDef::from_fields(
         EdnTag::new("HugeEnum"),
-        vec![EdnTag::new("Small"), EdnTag::new("Wide")],
+        vec![EdnTag::new("Small"), EdnTag::new("Wide"), EdnTag::new("WideOpen")],
       )),
       vec![
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("bool")]))),
         Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::tag("number"); 8192]))),
+        Calcit::List(Arc::new(CalcitList::Vector(
+          [vec![Calcit::tag("number"); 8191], vec![Calcit::tag("dynamic")]].concat(),
+        ))),
       ],
     );
     let enum_rc = Arc::new(
@@ -2582,9 +2602,23 @@ mod tests {
     );
     let expr = Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::EnumDef(enum_rc.clone())])));
     let fn_defs = vec![("test.main".to_owned(), "make".to_owned(), CalcitFnArgs::Args(vec![]), vec![expr])];
-    let layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None).expect("wide variant skips gracefully");
+    let mut layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None).expect("wide variant skips gracefully");
     assert!(layouts.get_for_def(&enum_rc, "Small", 1).is_some());
     assert!(layouts.get_for_def(&enum_rc, "Wide", 8192).is_none());
+
+    let (id, wide) = layouts
+      .get_for_def(&enum_rc, "WideOpen", 8192)
+      .expect("wide open slot needs metadata");
+    assert_eq!(wide.fields[8191].offset, 65536);
+    let mut data = Vec::new();
+    let mut heap_start = HEAP_BASE;
+    layouts.serialize_descriptor_table(&mut data, &mut heap_start);
+    let read = |addr: usize| u32::from_le_bytes(data[addr..addr + 4].try_into().unwrap());
+    let descriptor = (layouts.desc_table_base - HEAP_BASE) as usize + usize::from(id) * 12;
+    let field_table = read(descriptor + 8) as usize - HEAP_BASE as usize;
+    let packed = read(field_table + 8191 * STRUCT_FIELD_META_STRIDE as usize);
+    assert_eq!(packed & STRUCT_FIELD_OFFSET_MASK as u32, 65536);
+    assert_ne!(packed & OPEN_ENUM_FIELD_FLAG, 0);
 
     let overflow_proto = CalcitStructValue::from_values(
       Arc::new(CalcitStructDef::from_fields(EdnTag::new("TooMany"), vec![EdnTag::new("Overflow")])),
