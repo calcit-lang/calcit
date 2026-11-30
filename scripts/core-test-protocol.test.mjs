@@ -6,7 +6,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { hasNativeParity, markerProtocolError, parseBackendSelection, parseMarkers, parseWasmDiagnosticTable, prepareReplayProject, replayRevision } from "./core-test-protocol.mjs";
+import { hasNativeParity, markerProtocolError, parseBackendSelection, parseMarkers, parseWasmDiagnosticTable, prepareReplayProject, replayFailureCause, replayRevision } from "./core-test-protocol.mjs";
+
+test("batch attribution ignores trapping slots unrelated to the terminal compiler error", () => {
+  const trap = "[wasm] trapping unsupported dependency app/&calcit:test:0: missing scalar evidence";
+  const failure = "Error: E_WASI_COMMAND_DEPENDENCY: reachable app/&calcit:test:8 cannot compile";
+  assert.equal(replayFailureCause([trap, failure, ""].join("\r\n")), failure);
+  assert.equal(replayFailureCause(trap), "");
+});
 
 test("replay retains named-entry, parent and transitive files without sharing project state", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "calcit-replay-context-test-"));
