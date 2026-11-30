@@ -2503,6 +2503,8 @@ pub(super) fn proven_scalar_kind(annotation: &CalcitTypeAnnotation) -> Option<&'
     CalcitTypeAnnotation::Nil => Some("nil"),
     CalcitTypeAnnotation::Unit => Some("unit"),
     CalcitTypeAnnotation::Tag => Some("tag"),
+    CalcitTypeAnnotation::EnumDef(_) => Some("enum-def"),
+    CalcitTypeAnnotation::StructDef(_) => Some("struct-def"),
     _ => None,
   }
 }

@@ -1227,6 +1227,7 @@ pub(super) fn build_runtime_fns(
     number: number_tag,
     tag: require_tag("tag"),
     unit: require_tag("unit"),
+    definition_tags: [require_tag("enum-def"), require_tag("struct-def")],
     any_box: *tag_index.get("any-box").expect("any-box tag must exist") as i32,
     closure: *tag_index.get("closure").expect("closure tag must exist") as i32,
     none_tag,
@@ -2318,6 +2319,7 @@ pub(super) struct ValueRuntimeTags {
   pub(super) number: i32,
   pub(super) tag: i32,
   pub(super) unit: i32,
+  pub(super) definition_tags: [i32; 2],
   pub(super) any_box: i32,
   pub(super) closure: i32,
   pub(super) none_tag: i32,
@@ -2423,6 +2425,7 @@ pub(super) fn build_rt_heap_value_hash(
     number: number_tag,
     tag: tag_tag,
     unit: unit_tag,
+    definition_tags,
     any_box: any_box_tag,
     closure: closure_tag,
     none_tag,
@@ -2486,7 +2489,7 @@ pub(super) fn build_rt_heap_value_hash(
     b.emit(Instruction::Return);
     b.emit(Instruction::End);
   }
-  for scalar in [bool_tag, number_tag, tag_tag] {
+  for scalar in [bool_tag, number_tag, tag_tag].into_iter().chain(definition_tags) {
     b.emit(Instruction::LocalGet(tag));
     b.emit(Instruction::I32Const(scalar));
     b.emit(Instruction::I32Eq);
@@ -2998,6 +3001,7 @@ fn build_rt_heap_value_equal(
     number: number_tag,
     tag: tag_tag,
     unit: unit_tag,
+    definition_tags,
     any_box: any_box_tag,
     closure: closure_tag,
     none_tag,
@@ -3621,6 +3625,12 @@ fn build_rt_heap_value_equal(
   b.emit(Instruction::I32Const(tag_tag));
   b.emit(Instruction::I32Eq);
   b.emit(Instruction::I32Or);
+  for tag in definition_tags {
+    b.emit(Instruction::LocalGet(tag_a));
+    b.emit(Instruction::I32Const(tag));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::I32Or);
+  }
   b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
   b.emit(Instruction::LocalGet(ptr_a));
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
@@ -3757,6 +3767,7 @@ mod tests {
       number: 11,
       tag: 16,
       unit: 17,
+      definition_tags: [18, 19],
       any_box: 12,
       closure: 13,
       none_tag: 14,
@@ -3936,6 +3947,7 @@ mod tests {
       number: 11,
       tag: 16,
       unit: 17,
+      definition_tags: [18, 19],
       any_box: 12,
       closure: 13,
       none_tag: 14,
@@ -4137,6 +4149,7 @@ mod tests {
       number: 11,
       tag: 16,
       unit: 17,
+      definition_tags: [18, 19],
       any_box: 12,
       closure: 13,
       none_tag: 14,
