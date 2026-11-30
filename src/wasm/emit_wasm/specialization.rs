@@ -1189,7 +1189,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     args
       .get(index)
       .and_then(|arg| infer_wasm_value_evidence(ctx, arg))
-      .is_some_and(|value| value.enum_slots.is_some())
+      .is_some_and(|value| value.enum_slots.is_some() || value.has_nominal_enum_type())
   });
   let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);

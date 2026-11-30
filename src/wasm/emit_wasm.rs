@@ -2346,6 +2346,15 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
+  fn has_nominal_enum_type(&self) -> bool {
+    let ty = expand_wasm_value_type(&self.annotation);
+    match ty.as_ref() {
+      CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) => true,
+      CalcitTypeAnnotation::TypeRef(..) => ty.resolve_to_enum().is_some(),
+      _ => false,
+    }
+  }
+
   fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
     let (_, payloads) = self.enum_slots.as_deref()?.split_first()?;
     let Some(first) = payloads.first() else {

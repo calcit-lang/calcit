@@ -158,6 +158,16 @@
                     assert= true $ same-definition? x $ JsonValue :null
                     assert= |false $ .to-json x
                 (:err e) (raise e)
+        'same-head? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn same-head? (a b)
+            &= (&enum:nth a 0) (&enum:nth b 0)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum AnyEnum (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-arguments)
+            :code $ quote $ do
+              assert= true $ same-head? (Pair :pair true false) (Pair :pair false true)
+              assert= false $ same-head? (Pair :pair true true) (Some 1)
+              assert= false $ same-head? (Some 1) None
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?

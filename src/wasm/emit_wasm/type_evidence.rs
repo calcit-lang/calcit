@@ -1256,33 +1256,24 @@ pub(super) fn infer_wasm_evidence_in_scope(
           {
             return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item))));
           }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
-            && infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-              .and_then(|ev| ev.enum_slots)
-              .is_some_and(|slots| slots.first().is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
-          {
-            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
-          }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
-            && let Some(Calcit::List(constructor)) = items.get(1)
-            && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
-            && let Some(head) = constructor.get(1)
-          {
-            return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
-          }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
-            && let Some(receiver) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-            && let ty = expand_wasm_value_type(&receiver.annotation)
-            && matches!(
-              ty.as_ref(),
-              CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::TypeRef(..)
-            )
-            && ty.resolve_to_enum().is_some()
-          {
-            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+          if matches!(proc, CalcitProc::NativeEnumNth) && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0) {
+            let receiver = items.get(1)?;
+            if let Some(ev) = infer_wasm_evidence_in_scope(ctx, receiver, local_types, closures, visiting)
+              && (ev.has_nominal_enum_type()
+                || ev
+                  .enum_slots
+                  .as_ref()
+                  .and_then(|slots| slots.first())
+                  .is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
+            {
+              return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+            }
+            if let Calcit::List(constructor) = receiver
+              && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
+              && let Some(head) = constructor.get(1)
+            {
+              return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
+            }
           }
           if matches!(proc, CalcitProc::NativeListNth)
             && items.len() == 3
