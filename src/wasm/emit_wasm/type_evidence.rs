@@ -451,9 +451,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
     }
     Calcit::Symbol { sym, .. } if local_types.contains_key(sym.as_ref()) => local_types.get(sym.as_ref()).cloned(),
     Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) => {
-      if let Some(taken) =
-        static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, false, local_types, closures, &HashMap::new())
-      {
+      if let Some(taken) = static_predicate_condition_outcome_in_scope(
+        ctx,
+        items.get(1)?,
+        false,
+        local_types,
+        closures,
+        &control_flow::PredicateScope::default(),
+      ) {
         return if taken {
           infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, visiting)
         } else {

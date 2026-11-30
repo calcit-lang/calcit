@@ -518,6 +518,22 @@
               assert= true $ same-head? (Pair :pair true false) (Pair :pair false true)
               assert= false $ same-head? (Pair :pair true true) (Some 1)
               assert= false $ same-head? (Some 1) None
+        'scalar-change? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn scalar-change? (x)
+            let
+                kind $ type-of x
+              or (= kind :number) (= kind :bool)
+          :examples $ []
+          :schema $ quote $ Fn T (-> Bool) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry
+            :name |retains-live-operation-through-type-of-predicate
+            :code $ quote $ do
+              assert= 2 $ apply-changes 2 $ if (scalar-change? true)
+                [] $ Change :replace 2
+                [] $ Change :replace |text
+              assert= |text $ apply-changes |text $ if (scalar-change? |other)
+                [] $ Change :replace 2
+                [] $ Change :replace |text
         'swap-head $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn swap-head (e advance?)
             if advance?

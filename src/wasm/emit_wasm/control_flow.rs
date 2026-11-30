@@ -7,8 +7,35 @@ pub(super) fn static_predicate_condition_outcome(ctx: &WasmGenCtx, condition: &C
     allow_bool_leaf,
     &ctx.local_types,
     &ctx.lambda_locals,
-    &HashMap::new(),
+    &PredicateScope::default(),
   )
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PredicateScope {
+  bools: HashMap<String, bool>,
+  tags: HashMap<String, String>,
+  inside_helper: bool,
+}
+
+impl PredicateScope {
+  fn known_tag(
+    &self,
+    ctx: &WasmGenCtx,
+    expr: &Calcit,
+    locals: &HashMap<String, WasmTypeEvidence>,
+    closures: &HashMap<String, Arc<InlineClosure>>,
+  ) -> Option<String> {
+    match expr {
+      Calcit::Tag(tag) => Some(tag.ref_str().to_owned()),
+      Calcit::Local(local) => self.tags.get(local.sym.as_ref()).cloned(),
+      Calcit::List(items) if items.len() == 2 && matches!(items.first(), Some(Calcit::Proc(CalcitProc::TypeOf))) => {
+        let value = infer_wasm_evidence_in_scope(ctx, &items[1], locals, closures, &mut HashSet::new())?;
+        proven_disjoint_value_kind(&expand_wasm_value_type(&value.annotation)).map(str::to_owned)
+      }
+      _ => None,
+    }
+  }
 }
 
 pub(super) fn static_predicate_condition_outcome_in_scope(
@@ -17,13 +44,13 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
   allow_bool_leaf: bool,
   local_types: &HashMap<String, WasmTypeEvidence>,
   closures: &HashMap<String, Arc<InlineClosure>>,
-  bound_bools: &HashMap<String, Option<bool>>,
+  scope: &PredicateScope,
 ) -> Option<bool> {
   if allow_bool_leaf {
     match condition {
       Calcit::Bool(b) => return Some(*b),
-      Calcit::Local(local) => return bound_bools.get(local.sym.as_ref()).copied().flatten(),
-      Calcit::Symbol { sym, .. } => return bound_bools.get(sym.as_ref()).copied().flatten(),
+      Calcit::Local(local) => return scope.bools.get(local.sym.as_ref()).copied(),
+      Calcit::Symbol { sym, .. } => return scope.bools.get(sym.as_ref()).copied(),
       _ => {}
     }
   }
@@ -36,7 +63,7 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
     && let Some(Calcit::List(pair)) = items.get(1)
   {
     if pair.is_empty() {
-      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, local_types, closures, bound_bools);
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, local_types, closures, scope);
     }
     if pair.len() == 2 {
       let bound_sym = match &pair[0] {
@@ -46,7 +73,7 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       };
       let rhs_evidence = infer_wasm_evidence_in_scope(ctx, &pair[1], local_types, closures, &mut HashSet::new())
         .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()));
-      let rhs_bool = static_predicate_condition_outcome_in_scope(ctx, &pair[1], true, local_types, closures, bound_bools);
+      let rhs_bool = static_predicate_condition_outcome_in_scope(ctx, &pair[1], true, local_types, closures, scope);
       let mut body_types = local_types.clone();
       body_types.insert(bound_sym.to_owned(), rhs_evidence);
       let mut body_closures = closures.clone();
@@ -55,21 +82,59 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       } else {
         body_closures.remove(bound_sym);
       }
-      let mut body_bools = bound_bools.clone();
-      body_bools.insert(bound_sym.to_owned(), rhs_bool);
-      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, &body_types, &body_closures, &body_bools);
+      let mut body_scope = scope.clone();
+      body_scope.bools.remove(bound_sym);
+      body_scope.tags.remove(bound_sym);
+      if let Some(value) = rhs_bool {
+        body_scope.bools.insert(bound_sym.to_owned(), value);
+      } else if let Some(tag) = scope.known_tag(ctx, &pair[1], local_types, closures) {
+        body_scope.tags.insert(bound_sym.to_owned(), tag);
+      }
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, &body_types, &body_closures, &body_scope);
     }
     return None;
   }
   if matches!(head, Calcit::Syntax(CalcitSyntax::If, _)) && (3..=4).contains(&items.len()) {
-    let cond_val = static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools)?;
+    let cond_val = static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, scope)?;
     return if cond_val {
-      static_predicate_condition_outcome_in_scope(ctx, items.get(2)?, true, local_types, closures, bound_bools)
+      static_predicate_condition_outcome_in_scope(ctx, items.get(2)?, true, local_types, closures, scope)
     } else if let Some(alt) = items.get(3) {
-      static_predicate_condition_outcome_in_scope(ctx, alt, true, local_types, closures, bound_bools)
+      static_predicate_condition_outcome_in_scope(ctx, alt, true, local_types, closures, scope)
     } else {
       Some(false)
     };
+  }
+  // Inspect a fixed predicate helper at its call site. Leave nested calls and
+  // back edges unknown; its condition is still emitted to preserve effects.
+  if !scope.inside_helper
+    && !matches!(head, Calcit::Symbol { sym, .. } if local_types.contains_key(sym.as_ref()) || closures.contains_key(sym.as_ref()) || ctx.locals.contains_key(sym.as_ref()))
+    && let Some(key) = direct_definition_reference(head)
+    && let Some((ns, name)) = key.rsplit_once('/')
+    && ns != crate::wasm::host::calcit::CORE_NS
+    && let Some(def) = ctx.static_fn_defs.get(&key)
+    && let Some(signature) = program::lookup_def_schema(ns, name).resolve_to_fn()
+    && matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool)
+    && def.fixed_arity
+    && def.params.len() + 1 == items.len()
+    && items.iter().skip(1).all(|arg| !matches!(arg, Calcit::List(_)))
+    && !def.body.iter().any(check_uses_recur)
+  {
+    let mut actuals = HashMap::new();
+    for (name, arg) in def.params.iter().zip(items.iter().skip(1)) {
+      actuals.insert(
+        name.clone(),
+        infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, &mut HashSet::new())?,
+      );
+    }
+    let tail = def
+      .body
+      .iter()
+      .rfind(|expr| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(expr))?;
+    let helper_scope = PredicateScope {
+      inside_helper: true,
+      ..Default::default()
+    };
+    return static_predicate_condition_outcome_in_scope(ctx, tail, true, &actuals, &HashMap::new(), &helper_scope);
   }
   if items.len() == 3 {
     let eq_kind = match head {
@@ -93,6 +158,12 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       }
       _ => None,
     }?;
+    if let (Some(left), Some(right)) = (
+      scope.known_tag(ctx, &items[1], local_types, closures),
+      scope.known_tag(ctx, &items[2], local_types, closures),
+    ) {
+      return Some((left == right) == eq_kind);
+    }
     let left_ev = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, &mut HashSet::new())?;
     let right_ev = infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, &mut HashSet::new())?;
     let left_ty = expand_wasm_value_type(left_ev.scalar_origin.as_ref().unwrap_or(&left_ev.annotation));
@@ -124,12 +195,12 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
     _ => None,
   }?;
   if proc == CalcitProc::Not {
-    return static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools).map(|b| !b);
+    return static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, scope).map(|b| !b);
   }
   let operand = items.get(1)?;
   if matches!(proc, CalcitProc::FnQuestion)
     && (resolve_inline_closure_in_scope(ctx, operand, local_types, closures).is_some()
-      || resolve_known_function_value(ctx, operand).is_some())
+      || (!scope.inside_helper && resolve_known_function_value(ctx, operand).is_some()))
   {
     return Some(true);
   }

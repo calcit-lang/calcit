@@ -27,3 +27,5 @@ WASM 生成器区分语言类型和实际存储方式。固定形状列表按运
 真实 Recollect 的 as-map 把已知 Map 放入泛型 Some，返回契约写作 Option<Map<Dynamic,Dynamic>>。在匹配分支中沿用构造时已经证明的堆值类型，可以保留 Map 的键和值。泛型字段继续按原有布局读取。定义测试分别验证 Tag 键、Number 键和输入不是 Map 时的 None 分支；真实补丁用例验证经 as-map 删除键和执行 map-splice 后的完整结果。
 
 开放字段里的数字跨函数返回时，调用者需要使用与类型推断一致的专门化函数。在旧实现中取出 replace 的数值 2，实际可能拿到装箱地址。函数返回 List<名义枚举> 时，推断保留列表元素的构造信息；显式构造的空列表不引入其他变体。测试覆盖运行时有变更和无变更两条路径。使用真实 Recollect diff-twig 的返回值调用 patch-twig，Wasmtime 已验证数字变化、数字不变、字符串和布尔值的往返结果。
+
+Recollect 的 Set 差分经公共 diff-twig 入口分派时，会先调用 literal?。现在 WASM 能根据已知实参判断该函数中 type-of 标签的比较，同时保留条件的实际求值。两组 Set 经过差分、生成补丁和递归应用，在 Wasmtime 中能还原更新后的完整集合。Map 与 List 的补丁仍有待验证。
