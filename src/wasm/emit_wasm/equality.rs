@@ -965,8 +965,52 @@ pub(super) fn emit_numeric_cmp_as_i32(ctx: &mut WasmGenCtx, is_lt: bool, args: &
   Ok(())
 }
 
+fn try_emit_boxed_scalar_comparison(ctx: &mut WasmGenCtx, args: &[Calcit], identity: bool) -> Result<bool, String> {
+  // Only inspect the header of the operand whose transport guarantees a heap value.
+  // A raw Number may equal a live address and must never be probed as a pointer.
+  let operands = [infer_wasm_evidence(ctx, &args[0]), infer_wasm_evidence(ctx, &args[1])];
+  for (boxed, raw) in [(0, 1), (1, 0)] {
+    if operands[boxed].storage == OpenStorage::Boxed
+      && operands[raw].storage == OpenStorage::Unspecified
+      && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(
+        operands[raw].scalar_origin.as_ref().unwrap_or(&operands[raw].annotation),
+      ))
+      && (!identity || matches!(kind, "nil" | "bool" | "unit" | "number" | "tag"))
+      && (expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+        || (kind == "number" && resolve_known_number_literal(ctx, &args[raw]).is_some()))
+    {
+      let locals = [ctx.alloc_local(), ctx.alloc_local()];
+      for (expr, local) in args.iter().zip(locals) {
+        emit_expr(ctx, expr)?;
+        ctx.emit(Instruction::LocalSet(local));
+      }
+      let same_kind = emit_has_heap_tag(ctx, locals[boxed], kind);
+      ctx.emit(Instruction::LocalGet(same_kind));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(locals[boxed]));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalGet(locals[raw]));
+      if identity {
+        // Numeric identity follows IEEE equality, including NaN != NaN.
+        ctx.emit(Instruction::F64Eq);
+      } else {
+        emit_f64_value_eq(ctx);
+      }
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "identical?")?;
+  if try_emit_boxed_scalar_comparison(ctx, args, true)? {
+    return Ok(());
+  }
   let left_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty));
   let right_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| expand_wasm_value_type(&ty));
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
@@ -1074,36 +1118,8 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     return Err(format!("= expects 2 args, got {}", args.len()));
   }
 
-  // Only inspect the header of the operand whose transport guarantees a heap value.
-  // A raw Number may equal a live address and must never be probed as a pointer.
-  let operands = [infer_wasm_evidence(ctx, &args[0]), infer_wasm_evidence(ctx, &args[1])];
-  for (boxed, raw) in [(0, 1), (1, 0)] {
-    if operands[boxed].storage == OpenStorage::Boxed
-      && operands[raw].storage == OpenStorage::Unspecified
-      && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(
-        operands[raw].scalar_origin.as_ref().unwrap_or(&operands[raw].annotation),
-      ))
-      && (expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
-        || (kind == "number" && resolve_known_number_literal(ctx, &args[raw]).is_some()))
-    {
-      let locals = [ctx.alloc_local(), ctx.alloc_local()];
-      for (expr, local) in args.iter().zip(locals) {
-        emit_expr(ctx, expr)?;
-        ctx.emit(Instruction::LocalSet(local));
-      }
-      let same_kind = emit_has_heap_tag(ctx, locals[boxed], kind);
-      ctx.emit(Instruction::LocalGet(same_kind));
-      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-      ctx.emit(Instruction::LocalGet(locals[boxed]));
-      ctx.emit(Instruction::I32TruncF64U);
-      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
-      ctx.emit(Instruction::LocalGet(locals[raw]));
-      emit_f64_value_eq(ctx);
-      ctx.emit(Instruction::Else);
-      ctx.emit(Instruction::I32Const(0));
-      ctx.emit(Instruction::End);
-      return Ok(());
-    }
+  if try_emit_boxed_scalar_comparison(ctx, args, false)? {
+    return Ok(());
   }
 
   if let Some(false) = validate_wasm_equality_operands(ctx, &args[0], &args[1], "=")? {

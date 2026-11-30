@@ -206,6 +206,13 @@
                   &= false $ indexed-value 2
                   &= (indexed-value 3) 0
                   &= (indexed-value 3) false
+            %{} 'TestEntry (:name |identical-reads-open-scalar-by-kind)
+              :code $ quote $ do
+                assert= true $ identical? (indexed-value 4) nil
+                assert= true $ identical? false $ indexed-value 3
+                assert= true $ identical? (indexed-value 2) -0
+                assert= false $ identical? (indexed-value 3) 0
+                assert= false $ identical? nil $ indexed-value 2
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)
