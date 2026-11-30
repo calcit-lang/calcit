@@ -426,6 +426,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
         {
           Some(WasmTypeEvidence {
             annotation: local.type_info.clone(),
+            storage: OpenStorage::Unspecified,
             ..bound.clone()
           })
         } else {
@@ -478,6 +479,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
         Some(consequent)
       } else if matches!(consequent.annotation.as_ref(), CalcitTypeAnnotation::Never) {
         Some(alternative)
+      } else if consequent.joins_boxed_open(&alternative) {
+        Some(WasmTypeEvidence {
+          storage: OpenStorage::Boxed,
+          ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+        })
       } else if consequent == alternative {
         let codec_hint = if consequent.codec_hint == alternative.codec_hint {
           consequent.codec_hint.clone()
@@ -783,6 +789,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
           });
           let known_function = inner.as_ref().and_then(|ev| ev.known_function.clone());
           Some(WasmTypeEvidence {
+            storage: OpenStorage::Unspecified,
             annotation: target,
             codec_hint: inner.as_ref().and_then(|ev| ev.codec_hint.clone()),
             set_member_types,
@@ -1135,6 +1142,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
         }
         Calcit::Proc(proc) => {
           if matches!(proc, CalcitProc::List) {
+            let mut storage = Vec::with_capacity(items.len() - 1);
             let mut elem_types = Vec::with_capacity(items.len().saturating_sub(1));
             let mut elem_hints = Vec::with_capacity(items.len().saturating_sub(1));
             let mut any_elem_has_codec_hint = false;
@@ -1143,6 +1151,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let mut all_collection_members_known = items.len() > 1;
             for item in items.iter().skip(1) {
               if let Some(ev) = infer_wasm_evidence_in_scope(ctx, item, local_types, closures, visiting) {
+                storage.push(ev.storage.clone());
                 let expanded = expand_wasm_value_type(&ev.annotation);
                 if matches!(expanded.as_ref(), CalcitTypeAnnotation::Dynamic) {
                   all_elems_known = false;
@@ -1175,6 +1184,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               } else {
                 all_elems_known = false;
                 all_collection_members_known = false;
+                storage.push(OpenStorage::Unspecified);
                 elem_types.push(DYNAMIC_TYPE.clone());
                 elem_hints.push(DYNAMIC_TYPE.clone());
               }
@@ -1231,6 +1241,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
             };
             return Some(WasmTypeEvidence {
               annotation,
+              storage: if storage.iter().any(|item| *item != OpenStorage::Unspecified) {
+                OpenStorage::List(storage.into())
+              } else {
+                OpenStorage::Unspecified
+              },
               codec_hint: list_codec_hint,
               set_member_types: all_collection_members_known.then_some(combined_collection_members),
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
@@ -1299,12 +1314,22 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let expanded = CalcitTypeAnnotation::expand_schema_alias(&list_ev.annotation);
             match expanded.as_ref() {
               CalcitTypeAnnotation::Tuple(slots) => {
+                if !matches!(&items[2], Calcit::Number(_))
+                  && slots.windows(2).any(|pair| pair[0] != pair[1])
+                  && slots.iter().all(|slot| proven_disjoint_value_kind(slot).is_some())
+                {
+                  return Some(WasmTypeEvidence {
+                    storage: OpenStorage::Boxed,
+                    ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+                  });
+                }
                 if let Calcit::Number(idx) = &items[2]
                   && idx.fract() == 0.0
                   && *idx >= 0.0
                   && let Some(slot_ty) = slots.get(*idx as usize)
                 {
                   return Some(WasmTypeEvidence {
+                    storage: list_ev.storage.item(&items[2]),
                     annotation: slot_ty.clone(),
                     codec_hint: elem_codec_hint,
                     ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
@@ -1313,6 +1338,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               }
               CalcitTypeAnnotation::List(elem_ty) => {
                 return Some(WasmTypeEvidence {
+                  storage: list_ev.storage.item(&items[2]),
                   annotation: elem_ty.clone(),
                   codec_hint: elem_codec_hint,
                   set_member_types: list_ev.set_member_types,
@@ -2330,7 +2356,9 @@ pub(super) fn infer_wasm_callable_result(
         actual.enum_slots = None;
       }
       let evidence = if open && recurrent {
-        WasmTypeEvidence::contract(parameter_type)
+        let mut widened = WasmTypeEvidence::contract(parameter_type);
+        widened.storage = actual.storage;
+        widened
       } else {
         if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
           body_closures.insert(name.clone(), closure);

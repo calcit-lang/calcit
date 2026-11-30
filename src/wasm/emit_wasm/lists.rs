@@ -67,6 +67,16 @@ pub(super) fn emit_list_from_locals(ctx: &mut WasmGenCtx, items: &[u32]) -> u32 
   emit_list_from_locals_typed(ctx, items, ContainerSlotKind::DynamicBoxed)
 }
 
+/// Materialize a scalar only when a selected value leaves its typed context.
+pub(super) fn box_open_scalar(ctx: &mut WasmGenCtx, raw: u32, kind: &str) {
+  let ptr = ctx.alloc_local_typed(ValType::I32);
+  emit_bump_alloc(ctx, 8, ptr, kind);
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(raw));
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  ctx.ptr_to_f64(ptr);
+}
+
 /// `&list:nth list idx` — element at dynamic index.
 pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   emit_list_nth_selected(ctx, args, None)
@@ -78,6 +88,11 @@ pub(super) fn emit_list_nth_selected(
   selection: Option<(&ImplSelector, &[Arc<CalcitTypeAnnotation>])>,
 ) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
+  let positional = if selection.is_none() && !matches!(args[1], Calcit::Number(_)) {
+    infer_wasm_static_type(ctx, &args[0]).and_then(|ty| extract_fixed_list_slot_types(ctx, &args[0], &ty))
+  } else {
+    None
+  };
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let index_value = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
@@ -125,6 +140,23 @@ pub(super) fn emit_list_nth_selected(
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  if let Some(fields) = positional.filter(|fields| fields.windows(2).any(|pair| pair[0] != pair[1])) {
+    let raw = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(raw));
+    for (pos, field) in fields.iter().enumerate() {
+      let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(field)) else {
+        continue;
+      };
+      ctx.emit(Instruction::LocalGet(index));
+      ctx.emit(Instruction::I32Const(pos as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      box_open_scalar(ctx, raw, kind);
+      ctx.emit(Instruction::LocalSet(raw));
+      ctx.emit(Instruction::End);
+    }
+    ctx.emit(Instruction::LocalGet(raw));
+  }
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::Unreachable);
   ctx.emit(Instruction::End);

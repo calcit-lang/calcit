@@ -198,18 +198,18 @@ pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: N
       return Ok(());
     }
   }
+  let then_ev = infer_wasm_evidence(ctx, &args[1]);
+  let otherwise = args.get(2).unwrap_or(&Calcit::Unit);
+  let else_ev = infer_wasm_evidence(ctx, otherwise);
+  let boxed = dst_repr == NativeValRepr::F64 && then_ev.joins_boxed_open(&else_ev);
   emit_if_condition(ctx, &args[0])?;
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(dst_repr.val_type())));
   ctx.block_depth += 1;
-  emit_expr_as_repr(ctx, &args[1], dst_repr)?;
+  emit_expr_for_storage(ctx, &args[1], dst_repr, boxed.then_some(&then_ev))?;
   let then_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
-  if args.len() == 3 {
-    emit_expr_as_repr(ctx, &args[2], dst_repr)?;
-  } else {
-    emit_unit_const_repr(ctx, dst_repr);
-  }
+  emit_expr_for_storage(ctx, otherwise, dst_repr, boxed.then_some(&else_ev))?;
   ctx.reset_initialized_atoms.retain(|k| then_resets.contains(k));
   ctx.block_depth -= 1;
   ctx.emit(Instruction::End);

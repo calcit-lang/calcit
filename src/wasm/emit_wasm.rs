@@ -2319,8 +2319,34 @@ fn wasm_import_arity(args: &CalcitFnArgs) -> Result<u32, String> {
   }
 }
 
+#[derive(Clone, Default, PartialEq, Eq)]
+enum OpenStorage {
+  #[default]
+  Unspecified,
+  Boxed,
+  List(Arc<[Self]>),
+}
+
+impl OpenStorage {
+  fn item(&self, index: &Calcit) -> Self {
+    let Self::List(items) = self else { return Self::Unspecified };
+    if let Calcit::Number(n) = index {
+      if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 {
+        return items.get(*n as usize).cloned().unwrap_or_default();
+      }
+    } else if let Some(first) = items.first()
+      && items.iter().all(|slot| slot == first)
+    {
+      return first.clone();
+    }
+    Self::Unspecified
+  }
+}
+
 #[derive(Clone, Eq)]
 struct WasmTypeEvidence {
+  /// Scalar members of this open value use their tagged heap representation.
+  storage: OpenStorage,
   annotation: Arc<CalcitTypeAnnotation>,
   /// Retains encoded-struct or uninhabited-enum constructor hints for map codec passes.
   codec_hint: Option<Arc<CalcitTypeAnnotation>>,
@@ -2346,6 +2372,12 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
+  fn joins_boxed_open(&self, other: &Self) -> bool {
+    (self.storage == OpenStorage::Boxed
+      && (other.storage == OpenStorage::Boxed || proven_disjoint_value_kind(&other.annotation).is_some()))
+      || (other.storage == OpenStorage::Boxed && proven_disjoint_value_kind(&self.annotation).is_some())
+  }
+
   fn has_nominal_enum_type(&self) -> bool {
     let ty = expand_wasm_value_type(&self.annotation);
     match ty.as_ref() {
@@ -2393,6 +2425,7 @@ impl WasmTypeEvidence {
       enum_slots: None,
       scalar_origin: None,
       known_function: None,
+      storage: OpenStorage::Unspecified,
       exact_impls: false,
     }
   }
@@ -4286,7 +4319,36 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       if let Some(closure) = ctx.lambda_locals.get(name).cloned() {
         closure::emit_inline_closure_value(ctx, &closure, Some(expr))?;
       } else if let Some(&idx) = ctx.locals.get(name) {
-        ctx.emit_local_as_f64(idx);
+        if ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+          && let Some(selector) = ctx.impl_selectors.get(&idx).cloned()
+          && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_none()
+        {
+          for (position, ev) in selector.alternatives.iter().enumerate() {
+            if let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(&ev.annotation)) {
+              ctx.emit(Instruction::LocalGet(selector.local));
+              ctx.emit(Instruction::I32Const(position as i32));
+              ctx.emit(Instruction::I32Eq);
+              ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+              lists::box_open_scalar(ctx, idx, kind);
+              ctx.emit(Instruction::Else);
+            }
+          }
+          ctx.emit_local_as_f64(idx);
+          for ev in &selector.alternatives {
+            if proven_scalar_kind(&expand_wasm_value_type(&ev.annotation)).is_some() {
+              ctx.emit(Instruction::End);
+            }
+          }
+        } else {
+          ctx.emit_local_as_f64(idx);
+          if !ctx.impl_selectors.contains_key(&idx)
+            && ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+            && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_some()
+          {
+            ctx.emit(Instruction::I32TruncF64U);
+            ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+          }
+        }
       } else if let Some((ref self_name, _, _)) = ctx.self_closure
         && self_name == name
       {
@@ -4397,6 +4459,34 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
   Ok(())
 }
 
+// At a controlled open boundary every scalar must use its tagged payload.
+fn emit_expr_for_storage(
+  ctx: &mut WasmGenCtx,
+  expr: &Calcit,
+  repr: NativeValRepr,
+  boxed: Option<&WasmTypeEvidence>,
+) -> Result<(), String> {
+  emit_expr_as_repr(ctx, expr, repr)?;
+  if let Some(ev) = boxed
+    && ev.storage != OpenStorage::Boxed
+  {
+    let ty = expand_wasm_value_type(&ev.annotation);
+    if let Some(kind) = proven_scalar_kind(&ty) {
+      let raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(raw));
+      lists::box_open_scalar(ctx, raw, kind);
+    } else if ContainerSlotKind::from_type_annotation(&ty) != ContainerSlotKind::ExactHeapPtr
+      && !matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
+    {
+      return Err(format!(
+        "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
+        ty.to_brief_string()
+      ));
+    }
+  }
+  Ok(())
+}
+
 /// Evaluate an expression directly into `dst_repr`, avoiding redundant f64 boxing
 /// on locals, literals, calls with native signatures, and unboxed struct/enum ops.
 fn emit_expr_as_repr(ctx: &mut WasmGenCtx, expr: &Calcit, dst_repr: NativeValRepr) -> Result<(), String> {
@@ -4450,7 +4540,10 @@ fn emit_expr_as_repr(ctx: &mut WasmGenCtx, expr: &Calcit, dst_repr: NativeValRep
     }
     Calcit::Local(local) => {
       let name = &*local.sym;
-      if ctx.lambda_locals.contains_key(name) {
+      if ctx.lambda_locals.contains_key(name)
+        || (ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+          && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_some())
+      {
         emit_expr(ctx, expr)?;
         emit_unbox_f64_to_repr(ctx, dst_repr);
         return Ok(());
@@ -6667,7 +6760,13 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
             NativeValRepr::F64
           };
           let tmp = ctx.alloc_local_typed(target_repr.val_type());
-          emit_expr_as_repr(ctx, arg, target_repr)?;
+          let boxed = ctx
+            .recur_evidence
+            .as_ref()
+            .and_then(|types| types.get(i))
+            .is_some_and(|ev| ev.storage == OpenStorage::Boxed);
+          let actual = boxed.then(|| infer_wasm_evidence(ctx, arg));
+          emit_expr_for_storage(ctx, arg, target_repr, actual.as_ref())?;
           ctx.emit(Instruction::LocalSet(tmp));
           temps.push(tmp);
         }

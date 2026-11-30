@@ -36,6 +36,11 @@
             :code $ quote $ do
               foldl ([] 0 1) (:: :initial 0) advance
               , &unit
+        'advance-number $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance-number (v)
+            if (number? v) (&+ v 1) -1
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -62,6 +67,39 @@
             :code $ quote $ do
               assert= true $ same-definition? (choose true) None
               assert= false $ same-definition? (choose false) None
+        'forward-list-item $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn forward-list-item (items) (&list:nth items 0)
+          :examples $ []
+          :schema $ quote $ Fn (List Dynamic) (-> Dynamic) (:open :reflect)
+        'forward-recur $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn forward-recur (v go?)
+            if go? (recur v false) v
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :reflect)
+        'indexed-value $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn indexed-value (idx)
+            let
+                xs $ [] :name |Lily 0 false nil &unit ([] 1)
+                  {} $ :a 1
+              &list:nth xs idx
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Dynamic) (:open :reflect)
+          :tests $ []
+            %{} 'TestEntry (:name |caller-adds-payload)
+              :code $ quote $ assert= 1
+                advance-number $ indexed-value 2
+            %{} 'TestEntry (:name |caller-rejects-false)
+              :code $ quote $ assert= -1
+                advance-number $ indexed-value 3
+            %{} 'TestEntry (:name |list-roundtrip)
+              :code $ quote $ assert= 1
+                advance-number $ forward-list-item $ [] (indexed-value 2)
+            %{} 'TestEntry (:name |recursive-roundtrip)
+              :code $ quote $ assert= 1
+                advance-number $ forward-recur (indexed-value 2) true
+            %{} 'TestEntry (:name |recursive-value-can-change-kind)
+              :code $ quote $ assert= -1
+                advance-number $ rebind-false (indexed-value 2) true
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)
@@ -117,6 +155,11 @@
                 &enum:params $ :: :choices false true
               assert= ([] |first |next)
                 &enum:params $ :: :words |first |next
+        'rebind-false $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebind-false (v go?)
+            if go? (recur false false) v
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :reflect)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []

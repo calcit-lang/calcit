@@ -1134,6 +1134,7 @@ fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
     && a.codec_hint == b.codec_hint
     && a.known_function == b.known_function
     && a.set_member_types == b.set_member_types
+    && a.storage == b.storage
     && a.enum_slots == b.enum_slots
     && a.list_element_types == b.list_element_types
 }
@@ -1191,7 +1192,11 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       .and_then(|arg| infer_wasm_value_evidence(ctx, arg))
       .is_some_and(|value| value.enum_slots.is_some() || value.has_nominal_enum_type())
   });
-  let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape;
+  let carries_open_storage = definition.fixed_arity
+    && args
+      .iter()
+      .any(|arg| infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| ev.storage != OpenStorage::Unspecified));
+  let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape || carries_open_storage;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {
     Some(resolve_static_specialization_types(ctx, &definition, args).ok_or_else(|| {
