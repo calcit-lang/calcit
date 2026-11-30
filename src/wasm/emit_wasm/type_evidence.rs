@@ -2821,8 +2821,14 @@ pub(super) fn infer_wasm_callable_result(
         )
     })
     .map(|mut actual| {
-      // A fixed-size result still crosses the call boundary as its declared list type.
-      if list_of_enums {
+      // Keep positional payload types for heterogeneous results. A uniform
+      // constructor list can cross the call as a list for destructuring.
+      if list_of_enums
+        && matches!(
+          actual.element_constructor,
+          Some(ListConstructors::Empty | ListConstructors::Uniform(_))
+        )
+      {
         actual.annotation = declared.clone();
       }
       actual
