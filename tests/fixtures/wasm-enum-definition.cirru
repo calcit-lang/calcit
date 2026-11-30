@@ -448,6 +448,17 @@
                             &= ([] 7) value
                 assert= true $ read-change true
                 assert= true $ read-change false
+            %{} 'TestEntry (:name |collects-nominal-results)
+              :code $ quote $ let
+                  collect $ fn (acc n)
+                    hint-fn $ Fn (List Change) Number $ -> Number
+                    if (&= n 0) (.len acc)
+                      recur
+                        &list:concat acc $ number-changes n 0
+                        &- n 1
+                assert= 4 $ collect
+                  [] $ Change :assoc :score 5
+                  , 3
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

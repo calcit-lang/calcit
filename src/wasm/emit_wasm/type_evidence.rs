@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn push_unique_member_type(out: &mut Vec<Arc<CalcitTypeAnnotation>>, ty: &Arc<CalcitTypeAnnotation>) {
-  let exp = CalcitTypeAnnotation::expand_schema_alias(ty);
+  let exp = expand_wasm_value_type(ty);
   if !matches!(exp.as_ref(), CalcitTypeAnnotation::Never) && !out.contains(&exp) {
     out.push(exp);
   }
@@ -40,8 +40,8 @@ pub(super) fn join_collection_slot_type(
   current: &Arc<CalcitTypeAnnotation>,
   added: &Arc<CalcitTypeAnnotation>,
 ) -> Arc<CalcitTypeAnnotation> {
-  let c = CalcitTypeAnnotation::expand_schema_alias(current);
-  let a = CalcitTypeAnnotation::expand_schema_alias(added);
+  let c = expand_wasm_value_type(current);
+  let a = expand_wasm_value_type(added);
   if matches!(c.as_ref(), CalcitTypeAnnotation::Never) {
     a
   } else if matches!(a.as_ref(), CalcitTypeAnnotation::Never) || c == a {
