@@ -1202,9 +1202,16 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       .is_some_and(|value| value.enum_slots.is_some() || value.has_nominal_enum_type())
   });
   let carries_open_storage = definition.fixed_arity
-    && args
-      .iter()
-      .any(|arg| infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| ev.storage != OpenStorage::Unspecified));
+    && args.iter().any(|arg| {
+      infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| {
+        ev.storage != OpenStorage::Unspecified
+          || ev.enum_slots.as_ref().is_some_and(|shape| {
+            shape
+              .iter()
+              .any(|field| field.boxed_by_constructor && proven_scalar_kind(&expand_wasm_value_type(&field.ty)).is_some())
+          })
+      })
+    });
   let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape || carries_open_storage;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {

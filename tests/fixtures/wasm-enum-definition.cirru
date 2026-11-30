@@ -345,6 +345,17 @@
           :tests $ [] $ %{} 'TestEntry (:name |missing-is-distinct-from-zero-false-and-unit)
             :code $ quote $ assert= ([] false false true false)
               [] (missing-at? 2) (missing-at? 3) (missing-at? 4) (missing-at? 5)
+        'number-changes $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn number-changes (old updated)
+            if (&= old updated) ([])
+              [] $ Change :replace updated
+          :examples $ []
+          :schema $ quote $ Fn Number Number
+            -> $ List Change
+          :tests $ [] $ %{} 'TestEntry (:name |applies-computed-replacement-or-empty-list)
+            :code $ quote $ do
+              assert= 2 $ apply-changes 1 $ number-changes 1 2
+              assert= 1 $ apply-changes 1 $ number-changes 1 1
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

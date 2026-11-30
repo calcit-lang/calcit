@@ -2493,6 +2493,23 @@ impl EnumConstructorShape {
   }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ListConstructors {
+  Empty,
+  Uniform(Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>),
+}
+
+impl ListConstructors {
+  // A constructed empty list contributes no element to the result.
+  fn join(left: Option<&Self>, right: Option<&Self>) -> Option<Self> {
+    match (left, right) {
+      (Some(Self::Empty), other) | (other, Some(Self::Empty)) => other.cloned(),
+      (left, right) if left == right => left.cloned(),
+      _ => None,
+    }
+  }
+}
+
 #[derive(Clone, Eq)]
 struct WasmTypeEvidence {
   /// Scalar members of this open value use their tagged heap representation.
@@ -2505,7 +2522,7 @@ struct WasmTypeEvidence {
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Nominal constructor and payload layout shared by every element of a list.
-  element_constructor: Option<Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>>,
+  element_constructor: Option<ListConstructors>,
   /// Slot contracts for a known anonymous enum constructor, including its head.
   enum_slots: Option<EnumConstructorShape>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
@@ -2534,7 +2551,10 @@ impl WasmTypeEvidence {
   }
 
   fn known_list_element(&self) -> Option<Self> {
-    let (annotation, shape) = self.element_constructor.as_deref()?;
+    let ListConstructors::Uniform(entry) = self.element_constructor.as_ref()? else {
+      return None;
+    };
+    let (annotation, shape) = entry.as_ref();
     Some(Self {
       enum_slots: Some(shape.clone()),
       ..Self::contract(annotation.clone())
