@@ -310,7 +310,7 @@
 | `E_WASM_BOUNDARY` | `src/wasm/emit_wasm.rs` |
 | `E_WASM_BOUNDARY_DYNAMIC` | `src/runner/preprocess/schema_validation.rs` |
 | `E_WASM_CALL_SPECIALIZATION` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/tests.rs` |
-| `E_WASM_CAPABILITY` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/component_abi.rs`<br>`src/wasm/emit_wasm/http_proxy.rs`<br>`src/wasm/emit_wasm/static_data.rs`<br>`src/wasm/emit_wasm/validation.rs`<br>`src/wasm/emit_wasm/wasi_io.rs` |
+| `E_WASM_CAPABILITY` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/component_abi.rs`<br>`src/wasm/emit_wasm/http_proxy.rs`<br>`src/wasm/emit_wasm/validation.rs`<br>`src/wasm/emit_wasm/wasi_io.rs` |
 | `E_WASM_CLOSURE_SPECIALIZATION` | `src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/static_data.rs` |
 | `E_WASM_COMPARE_UNSUPPORTED` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/tests.rs` |
 | `E_WASM_EDN_DEPTH` | `src/wasm/emit_wasm/edn.rs`<br>`src/wasm/emit_wasm/edn_parse.rs` |
