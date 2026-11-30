@@ -170,11 +170,11 @@ calcit eval '-> (range 5) (map inc) (filter (fn (x) (> x 2)))'
 
 ### Query Examples
 
-Use `calcit query examples` to see usage examples:
+Use `calcit query def --only examples` to see usage examples:
 
 ```bash
-calcit calcit.cirru query examples calcit.core/let
-calcit calcit.cirru query examples calcit.core/defn
+calcit calcit.cirru query def calcit.core/let --only examples
+calcit calcit.cirru query def calcit.core/defn --only examples
 ```
 
 For markdown snippet validation (`docs check-md`), see [CLI Options](./cli-options.md#markdown-code-checking).

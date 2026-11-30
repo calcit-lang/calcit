@@ -2,13 +2,22 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Replays the `calcit/test-effects-graph.cirru` fixture through `analyze effects-graph`.
+/// Replays the `calcit/test-effects-graph.cirru` fixture through `analyze call-graph --effects`.
 #[test]
 fn effects_graph_reports_console_state_and_io_effects() {
   let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/calcit/test-effects-graph.cirru");
   let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("NO_COLOR", "1")
-    .args(["--tips-level", "none", fixture, "analyze", "effects-graph", "--format", "json"])
+    .args([
+      "--tips-level",
+      "none",
+      fixture,
+      "analyze",
+      "call-graph",
+      "--effects",
+      "--format",
+      "json",
+    ])
     .output()
     .expect("calcit command should run");
   assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));

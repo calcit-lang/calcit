@@ -331,7 +331,7 @@ calcit query type calcit.core/FsPath
 calcit query def 'calcit.core/Option' --format edn
 calcit query def 'calcit.core/Result' --format edn
 calcit query context 'calcit.core/option:unwrap' --format edn
-calcit query examples calcit.core/fold
+calcit query def calcit.core/fold --only examples
 calcit analyze check-examples --ns calcit.core --def fold
 ```
 

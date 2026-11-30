@@ -41,14 +41,14 @@ business methods 均已退役。
 同步、异步与 blocking callback 分别使用 `sync + edn-buffer-v1`、
 `async + async-task-v1`、`blocking-callback + blocking-host-v1`。`symbol` 使用
 不带 `_calcit_ffi_*_v1` 后缀的 C identifier；host 会根据 transport 解析版本化
-entry point。可先运行 `calcit calcit.cirru ffi export --json`，在构建 dylib 前
+entry point。可先运行 `calcit calcit.cirru ffi export --format json`，在构建 dylib 前
 发现缺失字段、非法 symbol 与协议错配。
 
 Every native raw binding must also declare a complete `:ffi` lowering
 contract. Sync, async, and blocking callbacks use `sync + edn-buffer-v1`,
 `async + async-task-v1`, and `blocking-callback + blocking-host-v1`
 respectively. The symbol is an unsuffixed portable C identifier; the host
-derives the versioned entry point. Run `calcit calcit.cirru ffi export --json`
+derives the versioned entry point. Run `calcit calcit.cirru ffi export --format json`
 to catch missing fields, invalid symbols, and protocol mismatches before
 building the dylib.
 

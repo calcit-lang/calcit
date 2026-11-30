@@ -123,7 +123,7 @@ Preset 是固定规则集合的便利别名，不是历史语义数据库。已�
 `--input-format` 选项，不增加新的转换命令：
 
 ```bash
-calcit edit add-example app.main/render! \
+calcit edit meta app.main/render! --add-example \
   --input-format cirru --code 'quote $ div ({} (:class-name |card))'
 
 calcit tree replace app.main/render! --path @2.1 \

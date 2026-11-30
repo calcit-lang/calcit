@@ -99,9 +99,7 @@ pub fn handle_cursor_command(cmd: &CursorCommand, snapshot_file: &str) -> Result
   let action = super::normalize::normalize_cursor_subcommand(&cmd.subcommand)?;
   let mutates_snapshot = matches!(
     &action,
-    CursorAction::Cut
-      | CursorAction::Paste(_)
-      | CursorAction::Apply(_)
+    CursorAction::Apply(_)
       | CursorAction::SlurpNext
       | CursorAction::SlurpPrev
       | CursorAction::BarfLast
@@ -160,18 +158,6 @@ pub fn handle_cursor_command(cmd: &CursorCommand, snapshot_file: &str) -> Result
     CursorAction::Next(count) => move_cursor_across_siblings(snapshot_file, *count, true),
     CursorAction::Prev(count) => move_cursor_across_siblings(snapshot_file, *count, false),
     CursorAction::Back(count) => restore_cursor(snapshot_file, RestoreSource::History, *count),
-    CursorAction::SetAnchor => set_cursor_anchor(snapshot_file),
-    CursorAction::ClearAnchor => clear_cursor_anchor(snapshot_file),
-    CursorAction::ShowRegion(format) => show_cursor_region(snapshot_file, format),
-    CursorAction::SetMark(name) => save_cursor_mark(snapshot_file, name),
-    CursorAction::GotoMark(name) => goto_cursor_mark(snapshot_file, name),
-    CursorAction::ListMarks(format) => show_cursor_marks(snapshot_file, format),
-    CursorAction::DropMark(name) => remove_cursor_mark(snapshot_file, name),
-    CursorAction::Copy => store_cursor_clipboard(snapshot_file, "copy", false),
-    CursorAction::Cut => store_cursor_clipboard(snapshot_file, "cut", true),
-    CursorAction::Paste(at) => paste_cursor_clipboard(snapshot_file, at),
-    CursorAction::ShowClipboard(format) => show_cursor_clipboard(snapshot_file, format),
-    CursorAction::ClearClipboard => clear_cursor_clipboard(snapshot_file),
     CursorAction::Apply(opts) => apply_at_cursor(snapshot_file, opts),
     CursorAction::SlurpNext => slurp_next(snapshot_file),
     CursorAction::SlurpPrev => slurp_prev(snapshot_file),
@@ -809,375 +795,6 @@ fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: usize) -> R
     format_path(&restored.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &restored, "cursor restored")
-}
-
-fn set_cursor_anchor(snapshot_file: &str) -> Result<(), String> {
-  let state = validate_cursor(snapshot_file, true)?;
-  if state.path.is_empty() {
-    return Err("A region anchor must select a child node, not the definition root.".to_string());
-  }
-  let mut document = load_cursor_document(snapshot_file)?;
-  document.anchor = Some(state.clone());
-  save_cursor_document(snapshot_file, &document)?;
-  println!("{} Region anchor set: {} {}", "✓".green(), state.target, format_path(&state.path));
-  Ok(())
-}
-
-fn clear_cursor_anchor(snapshot_file: &str) -> Result<(), String> {
-  let mut document = load_cursor_document(snapshot_file)?;
-  if document.anchor.take().is_some() {
-    save_cursor_document(snapshot_file, &document)?;
-    println!("{} Region anchor cleared", "✓".green());
-  } else {
-    println!("{} No region anchor is set", "•".dimmed());
-  }
-  Ok(())
-}
-
-fn cursor_region_bounds(anchor: &CursorState, active: &CursorState) -> Result<(Vec<usize>, usize, usize), String> {
-  if anchor.target != active.target {
-    return Err(format!(
-      "Region endpoints target different definitions: '{}' and '{}'.",
-      anchor.target, active.target
-    ));
-  }
-  let (Some(&anchor_index), Some(&active_index)) = (anchor.path.last(), active.path.last()) else {
-    return Err("A region cannot use the definition root as an endpoint.".to_string());
-  };
-  let anchor_parent = &anchor.path[..anchor.path.len() - 1];
-  let active_parent = &active.path[..active.path.len() - 1];
-  if anchor_parent != active_parent {
-    return Err(format!(
-      "Region endpoints must be contiguous siblings under one parent; anchor is {} and cursor is {}.",
-      format_path(&anchor.path),
-      format_path(&active.path)
-    ));
-  }
-  Ok((
-    anchor_parent.to_vec(),
-    anchor_index.min(active_index),
-    anchor_index.max(active_index),
-  ))
-}
-
-fn show_cursor_region(snapshot_file: &str, format: &str) -> Result<(), String> {
-  let format = StructuredOutputFormat::parse(format, "region")?;
-  let active = validate_cursor(snapshot_file, true)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  let saved_anchor = document
-    .anchor
-    .clone()
-    .ok_or("No region anchor is set. Run `calcit cursor anchor` first.")?;
-  let anchor = relocate_saved_state(snapshot_file, saved_anchor)?;
-  let (parent_path, start, end) = cursor_region_bounds(&anchor, &active)?;
-  let (parent, _) = read_cursor_target(snapshot_file, &active.target, &parent_path)?;
-  let Cirru::List(children) = parent else {
-    return Err("Region parent is no longer a list.".to_string());
-  };
-  if end >= children.len() {
-    return Err(format!(
-      "Region endpoint {end} is outside a parent with {} child(ren).",
-      children.len()
-    ));
-  }
-  let selected = children[start..=end].to_vec();
-  if document.anchor.as_ref() != Some(&anchor) {
-    document.anchor = Some(anchor.clone());
-    save_cursor_document(snapshot_file, &document)?;
-  }
-
-  if format != StructuredOutputFormat::Human {
-    format.print_value(&serde_json::json!({
-      "schema_version": 1,
-      "command": "cursor.region",
-      "target": active.target,
-      "parent_path": format_path(&parent_path),
-      "start": start,
-      "end": end,
-      "count": selected.len(),
-      "anchor_path": format_path(&anchor.path),
-      "cursor_path": format_path(&active.path),
-      "trees": selected.iter().map(cirru_to_json_value).collect::<Vec<_>>(),
-    }))?;
-  } else {
-    let preview = Cirru::List(std::iter::once(Cirru::leaf("REGION")).chain(selected).collect());
-    let rendered = cirru_parser::format(&[preview], cirru_parser::CirruWriterOptions { use_inline: false })
-      .map_err(|error| format!("Failed to render cursor region: {error}"))?;
-    println!(
-      "{}: {}\n{}: {}..{} ({} siblings)\n{}: {}\n{}: {}\n\n{}",
-      "Target".green().bold(),
-      active.target,
-      "Region".green().bold(),
-      start,
-      end,
-      end - start + 1,
-      "Anchor".green().bold(),
-      format_path(&anchor.path),
-      "Cursor".green().bold(),
-      format_path(&active.path),
-      rendered
-    );
-  }
-  Ok(())
-}
-
-fn validate_mark_name(name: &str) -> Result<(), String> {
-  if name.is_empty()
-    || name.len() > 32
-    || !name
-      .chars()
-      .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
-  {
-    return Err("Mark name must contain 1..32 ASCII letters, digits, underscores, or hyphens.".to_string());
-  }
-  Ok(())
-}
-
-fn save_cursor_mark(snapshot_file: &str, name: &str) -> Result<(), String> {
-  validate_mark_name(name)?;
-  let state = validate_cursor(snapshot_file, true)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  if !document.marks.contains_key(name) && document.marks.len() == CURSOR_MARK_LIMIT {
-    return Err(format!(
-      "Cursor mark limit ({CURSOR_MARK_LIMIT}) reached. Remove an unused mark with `calcit cursor marks drop <name>`."
-    ));
-  }
-  document.marks.insert(name.to_string(), state.clone());
-  save_cursor_document(snapshot_file, &document)?;
-  println!(
-    "{} Mark '{}' saved at {} {}",
-    "✓".green(),
-    name,
-    state.target,
-    format_path(&state.path)
-  );
-  Ok(())
-}
-
-fn goto_cursor_mark(snapshot_file: &str, name: &str) -> Result<(), String> {
-  validate_mark_name(name)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  let saved = document
-    .marks
-    .get(name)
-    .cloned()
-    .ok_or_else(|| format!("Cursor mark '{name}' does not exist."))?;
-  let restored = relocate_saved_state(snapshot_file, saved)?;
-  if document.active.target != restored.target || document.active.path != restored.path {
-    push_bounded(&mut document.history, document.active.clone(), CURSOR_HISTORY_LIMIT);
-  }
-  document.active = restored.clone();
-  document.marks.insert(name.to_string(), restored.clone());
-  save_cursor_document(snapshot_file, &document)?;
-  println!(
-    "{} Cursor moved to mark '{}': {} {}",
-    "✓".green(),
-    name,
-    restored.target,
-    format_path(&restored.path)
-  );
-  emit_focus_after_cursor_action(snapshot_file, &restored, "cursor restored from named mark")
-}
-
-fn show_cursor_marks(snapshot_file: &str, format: &str) -> Result<(), String> {
-  let format = StructuredOutputFormat::parse(format, "marks")?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  let snapshot = load_snapshot(snapshot_file)?;
-  let mut changed = false;
-  let mut rows = vec![];
-  for (name, saved) in document.marks.clone() {
-    match relocate_saved_state_from_snapshot(snapshot_file, saved, &snapshot) {
-      Ok(state) => {
-        if document.marks.get(&name) != Some(&state) {
-          document.marks.insert(name.clone(), state.clone());
-          changed = true;
-        }
-        rows.push((name, Some(state), None));
-      }
-      Err(error) => rows.push((name, None, Some(error))),
-    }
-  }
-  if changed {
-    save_cursor_document(snapshot_file, &document)?;
-  }
-
-  if format != StructuredOutputFormat::Human {
-    format.print_value(&serde_json::json!({
-      "schema_version": 1,
-      "command": "cursor.marks",
-      "limit": CURSOR_MARK_LIMIT,
-      "marks": rows.iter().map(|(name, state, error)| serde_json::json!({
-        "name": name,
-        "status": if state.is_some() { "ready" } else { "stale" },
-        "target": state.as_ref().map(|value| value.target.as_str()),
-        "path": state.as_ref().map(|value| format_path(&value.path)),
-        "error": error,
-      })).collect::<Vec<_>>(),
-    }))?;
-  } else if rows.is_empty() {
-    println!("{} No cursor marks are saved", "•".dimmed());
-  } else {
-    println!("{} ({}/{CURSOR_MARK_LIMIT})", "Cursor marks:".bold(), rows.len());
-    for (name, state, error) in rows {
-      if let Some(state) = state {
-        println!("  {}  {} {}", name.cyan(), state.target, format_path(&state.path));
-      } else {
-        println!("  {}  {}", name.cyan(), format!("stale: {}", error.unwrap_or_default()).yellow());
-      }
-    }
-  }
-  Ok(())
-}
-
-fn remove_cursor_mark(snapshot_file: &str, name: &str) -> Result<(), String> {
-  validate_mark_name(name)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  if document.marks.remove(name).is_none() {
-    return Err(format!("Cursor mark '{name}' does not exist."));
-  }
-  save_cursor_document(snapshot_file, &document)?;
-  println!("{} Mark '{}' removed", "✓".green(), name);
-  Ok(())
-}
-
-fn store_cursor_clipboard(snapshot_file: &str, mode: &str, cut: bool) -> Result<(), String> {
-  let state = validate_cursor(snapshot_file, true)?;
-  if cut && state.path.is_empty() {
-    return Err("Cannot cut the definition root. Use `calcit edit mv-def` or replace the definition explicitly.".to_string());
-  }
-  let (node, _) = read_cursor_target(snapshot_file, &state.target, &state.path)?;
-  let clipboard = CursorClipboard {
-    mode: mode.to_string(),
-    source_target: state.target.clone(),
-    source_path: state.path.clone(),
-    fingerprint: node_fingerprint(&node),
-    tree: node,
-  };
-  let mut document = load_cursor_document(snapshot_file)?;
-  document.clipboard = Some(clipboard);
-
-  if cut {
-    let (namespace, definition) = parse_target(&state.target)?;
-    let mut snapshot = load_snapshot(snapshot_file)?;
-    check_ns_editable(&snapshot, namespace)?;
-    let entry = snapshot
-      .files
-      .get_mut(namespace)
-      .and_then(|file| file.defs.get_mut(definition))
-      .ok_or_else(|| format!("Definition '{}' not found", state.target))?;
-    entry.code = apply_operation_at_path(&entry.code, &state.path, TreeOperation::Delete, None)?;
-    document.active.path = transform_delete(&state.path, &state.path).0;
-    refresh_cursor_state_from_snapshot(&mut document.active, snapshot_file, &snapshot)?;
-    transform_auxiliary_positions(&mut document, &state.target, snapshot_file, &snapshot, |path| {
-      transform_delete(path, &state.path).0
-    })?;
-
-    let staged_cursor = stage_cursor_document(snapshot_file, &document)?;
-    let staged_snapshot = stage_snapshot(snapshot_file, &snapshot)?;
-    commit_cut_staged_files(staged_cursor, staged_snapshot)?;
-  } else {
-    save_cursor_document(snapshot_file, &document)?;
-  }
-  println!(
-    "{} {} expression at {} {} into cursor clipboard",
-    "✓".green(),
-    if cut { "Cut" } else { "Copied" },
-    state.target,
-    format_path(&state.path)
-  );
-  if cut {
-    emit_cursor_after(snapshot_file, &document.active, "selected expression was cut; moved to parent")?;
-  }
-  Ok(())
-}
-
-fn paste_cursor_clipboard(snapshot_file: &str, at: &str) -> Result<(), String> {
-  let state = validate_cursor(snapshot_file, true)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  let clipboard = document
-    .clipboard
-    .clone()
-    .ok_or("Cursor clipboard is empty. Use `calcit cursor clipboard copy` or `calcit cursor clipboard cut` first.")?;
-  let operation = TreeOperation::from_insert_position(at)
-    .ok_or_else(|| format!("Unsupported paste position '{at}'. Use before, after, prepend-child, append-child, or replace."))?;
-
-  if state.path.is_empty() && matches!(at, "before" | "after") {
-    return Err("Cannot paste before or after the definition root; use --at prepend-child, append-child, or replace.".to_string());
-  }
-
-  let (namespace, definition) = parse_target(&state.target)?;
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  check_ns_editable(&snapshot, namespace)?;
-  let entry = snapshot
-    .files
-    .get_mut(namespace)
-    .and_then(|file| file.defs.get_mut(definition))
-    .ok_or_else(|| format!("Definition '{}' not found", state.target))?;
-  let selected = navigate_to_path(&entry.code, &state.path)?;
-  let append_index = match selected {
-    Cirru::List(children) => children.len(),
-    Cirru::Leaf(_) => 0,
-  };
-  entry.code = apply_operation_at_path(&entry.code, &state.path, operation, Some(&clipboard.tree))?;
-
-  let pasted_path = operation.inserted_path(&state.path, append_index)?;
-  push_bounded(&mut document.history, state.clone(), CURSOR_HISTORY_LIMIT);
-  document.active.path = pasted_path;
-  refresh_cursor_state_from_snapshot(&mut document.active, snapshot_file, &snapshot)?;
-  let mutation = operation.cursor_mutation(state.path.clone());
-  transform_auxiliary_positions(&mut document, &state.target, snapshot_file, &snapshot, |path| {
-    transform_cursor_path(path, &mutation).0
-  })?;
-
-  let staged_snapshot = stage_snapshot(snapshot_file, &snapshot)?;
-  let staged_cursor = stage_cursor_document(snapshot_file, &document)?;
-  commit_paste_staged_files(staged_snapshot, staged_cursor)?;
-  println!(
-    "{} Pasted cursor clipboard {} selection; cursor now at {}",
-    "✓".green(),
-    at,
-    format_path(&document.active.path)
-  );
-  emit_cursor_after(snapshot_file, &document.active, "cursor follows pasted expression")?;
-  Ok(())
-}
-
-fn show_cursor_clipboard(snapshot_file: &str, format: &str) -> Result<(), String> {
-  let format = StructuredOutputFormat::parse(format, "clipboard")?;
-  let document = load_cursor_document(snapshot_file)?;
-  let clipboard = document.clipboard.ok_or("Cursor clipboard is empty.")?;
-  if format != StructuredOutputFormat::Human {
-    format.print_value(&serde_json::json!({
-      "schema_version": 1,
-      "command": "cursor.clipboard",
-      "mode": clipboard.mode,
-      "source_target": clipboard.source_target,
-      "source_path": format_path(&clipboard.source_path),
-      "fingerprint": clipboard.fingerprint,
-      "tree": cirru_to_json_value(&clipboard.tree),
-    }))?;
-  } else {
-    let rendered = cirru_parser::format(
-      &[Cirru::List(vec![Cirru::leaf("CLIPBOARD"), clipboard.tree])],
-      cirru_parser::CirruWriterOptions { use_inline: false },
-    )
-    .map_err(|error| format!("Failed to render cursor clipboard: {error}"))?;
-    println!(
-      "Mode: {}\nSource: {} {}\n\n{rendered}",
-      clipboard.mode,
-      clipboard.source_target,
-      format_path(&clipboard.source_path)
-    );
-  }
-  Ok(())
-}
-
-fn clear_cursor_clipboard(snapshot_file: &str) -> Result<(), String> {
-  let mut document = load_cursor_document(snapshot_file)?;
-  document.clipboard = None;
-  save_cursor_document(snapshot_file, &document)?;
-  println!("{} Cursor clipboard cleared", "✓".green());
-  Ok(())
 }
 
 pub(crate) fn resolve_cursor_path_argument(snapshot_file: &str, target: &str, path: &str) -> Result<String, String> {
@@ -1836,6 +1453,18 @@ fn cursor_last_query_from_edn(value: &Edn) -> Result<CursorLastQuery, String> {
   })
 }
 
+fn validate_mark_name(name: &str) -> Result<(), String> {
+  if name.is_empty()
+    || name.len() > 32
+    || !name
+      .chars()
+      .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+  {
+    return Err("Mark name must contain 1..32 ASCII letters, digits, underscores, or hyphens.".to_string());
+  }
+  Ok(())
+}
+
 fn optional_marks(map: &cirru_edn::EdnMapView) -> Result<BTreeMap<String, CursorState>, String> {
   let Some(value) = map.tag_get("marks") else {
     return Ok(BTreeMap::new());
@@ -2062,21 +1691,6 @@ fn stage_snapshot(snapshot_file: &str, value: &snapshot::Snapshot) -> Result<Sta
   stage_atomic_file(Path::new(snapshot_file), content.as_bytes(), "snapshot")
 }
 
-fn commit_cut_staged_files(staged_cursor: StagedFile, staged_snapshot: StagedFile) -> Result<(), String> {
-  staged_cursor.commit().map_err(|error| {
-    format!("Cut was not applied because the clipboard could not be persisted safely: {error}. The source expression is unchanged.")
-  })?;
-  staged_snapshot.commit().map_err(|error| {
-    format!(
-      "Cut was not applied because the staged snapshot could not be committed: {error}. The expression remains in source and is also recoverable from `calcit cursor clipboard`."
-    )
-  })
-}
-
-fn commit_paste_staged_files(staged_snapshot: StagedFile, staged_cursor: StagedFile) -> Result<(), String> {
-  commit_snapshot_then_cursor_staged_files(staged_snapshot, staged_cursor, "Paste", true)
-}
-
 fn commit_snapshot_then_cursor_staged_files(
   staged_snapshot: StagedFile,
   staged_cursor: StagedFile,
@@ -2127,12 +1741,11 @@ fn warn_cursor_gitignore(snapshot_file: &str) {
 mod tests {
   use super::{
     CursorClipboard, CursorDocument, CursorLastQuery, CursorState, DEFAULT_CURSOR, RestoreSource, TreeCursorMutation, TreeOperation,
-    apply_at_cursor, barf_first, barf_last, build_cursor_preview, commit_cut_staged_files, commit_paste_staged_files, cursor_file_path,
-    cursor_region_bounds, cursor_state_to_edn, duplicate_cursor, legacy_cursor_file_path, load_cursor_document, load_cursor_state,
+    apply_at_cursor, barf_first, barf_last, build_cursor_preview, commit_snapshot_then_cursor_staged_files, cursor_file_path,
+    cursor_state_to_edn, duplicate_cursor, legacy_cursor_file_path, load_cursor_document, load_cursor_state,
     maintain_cursor_after_node_move, maintain_cursor_after_tree_mutation, move_cursor_across_siblings, move_cursor_depth_first,
-    move_cursor_to_child, node_fingerprint, paste_cursor_clipboard, push_bounded, read_cursor_target, render_cursor_document,
-    restore_cursor, save_cursor_document, save_cursor_mark, save_cursor_state, set_cursor_anchor, set_cursor_selection, slurp_next,
-    slurp_prev, stage_atomic_file, store_cursor_clipboard, transform_cursor_path,
+    move_cursor_to_child, node_fingerprint, push_bounded, read_cursor_target, render_cursor_document, restore_cursor,
+    save_cursor_document, save_cursor_state, set_cursor_selection, slurp_next, slurp_prev, stage_atomic_file, transform_cursor_path,
   };
   use crate::cli_handlers::edit::{apply_operation_at_path, load_snapshot, save_snapshot};
   use crate::cli_handlers::test_support::TestProject;
@@ -2165,27 +1778,6 @@ mod tests {
 
     let selected = TreeCursorMutation::Delete { path: vec![3, 4] };
     assert_eq!(transform_cursor_path(&[3, 4, 1], &selected).0, vec![3]);
-  }
-
-  #[test]
-  fn region_requires_contiguous_siblings_and_normalizes_direction() {
-    let anchor = CursorState {
-      snapshot: "calcit.cirru".to_string(),
-      target: "app.main/view".to_string(),
-      path: vec![3, 5],
-      definition_revision: "revision".to_string(),
-      fingerprint: "fingerprint".to_string(),
-    };
-    let mut active = anchor.clone();
-    active.path = vec![3, 2];
-    assert_eq!(
-      cursor_region_bounds(&anchor, &active).expect("sibling region should resolve"),
-      (vec![3], 2, 5)
-    );
-
-    active.path = vec![4, 2];
-    let error = cursor_region_bounds(&anchor, &active).expect_err("different parents should fail");
-    assert!(error.contains("contiguous siblings"), "error: {error}");
   }
 
   #[test]
@@ -2246,26 +1838,7 @@ mod tests {
   }
 
   #[test]
-  fn staged_cut_keeps_clipboard_recoverable_when_snapshot_commit_fails() {
-    let fixture = TestCursorSnapshot::from_fixture();
-    let cursor_destination = fixture.directory.join("cut-cursor.cirru");
-    let snapshot_destination = fixture.directory.join("cut-snapshot.cirru");
-    fs::write(&snapshot_destination, "source").expect("cut snapshot destination should initialize");
-    let staged_cursor = stage_atomic_file(&cursor_destination, b"clipboard", "test cursor").expect("cursor should stage");
-    let staged_snapshot = stage_atomic_file(&snapshot_destination, b"cut", "test snapshot").expect("snapshot should stage");
-    fs::remove_file(&snapshot_destination).expect("snapshot destination should be replaced for failure injection");
-    fs::create_dir(&snapshot_destination).expect("snapshot failure directory should be created");
-
-    let error = commit_cut_staged_files(staged_cursor, staged_snapshot).expect_err("snapshot commit should fail");
-    assert!(error.contains("recoverable from `calcit cursor clipboard`"), "error: {error}");
-    assert_eq!(
-      fs::read_to_string(&cursor_destination).expect("clipboard checkpoint should persist"),
-      "clipboard"
-    );
-  }
-
-  #[test]
-  fn staged_paste_reports_snapshot_success_when_cursor_commit_fails() {
+  fn staged_cursor_commit_reports_snapshot_success_when_cursor_commit_fails() {
     let fixture = TestCursorSnapshot::from_fixture();
     let snapshot_destination = fixture.directory.join("paste-snapshot.cirru");
     let cursor_destination = fixture.directory.join("paste-cursor.cirru");
@@ -2276,8 +1849,9 @@ mod tests {
     fs::remove_file(&cursor_destination).expect("cursor destination should be replaced for failure injection");
     fs::create_dir(&cursor_destination).expect("cursor failure directory should be created");
 
-    let error = commit_paste_staged_files(staged_snapshot, staged_cursor).expect_err("cursor commit should fail");
-    assert!(error.contains("Paste succeeded in the snapshot"), "error: {error}");
+    let error = commit_snapshot_then_cursor_staged_files(staged_snapshot, staged_cursor, "Duplicate", false)
+      .expect_err("cursor commit should fail");
+    assert!(error.contains("Duplicate succeeded in the snapshot"), "error: {error}");
     assert!(error.contains("Do not retry blindly"), "error: {error}");
     assert_eq!(
       fs::read_to_string(&snapshot_destination).expect("pasted snapshot should persist"),
@@ -2292,19 +1866,28 @@ mod tests {
     let cursor_path = vec![fixture.main_tail, 1];
     let (node, revision) =
       read_cursor_target(&snapshot_file, "app.main/main!", &cursor_path).expect("fixture cursor target should exist");
-    save_cursor_state(
+    let state = CursorState {
+      snapshot: snapshot_file.clone(),
+      target: "app.main/main!".to_string(),
+      path: cursor_path,
+      definition_revision: revision,
+      fingerprint: node_fingerprint(&node),
+    };
+    save_cursor_document(
       &snapshot_file,
-      &CursorState {
-        snapshot: snapshot_file.clone(),
-        target: "app.main/main!".to_string(),
-        path: cursor_path,
-        definition_revision: revision,
-        fingerprint: node_fingerprint(&node),
+      &CursorDocument {
+        active_name: DEFAULT_CURSOR.to_string(),
+        active: state.clone(),
+        inactive_cursors: BTreeMap::new(),
+        history: vec![],
+        stack: vec![],
+        anchor: Some(state.clone()),
+        marks: BTreeMap::from([("insertion".to_string(), state)]),
+        last_query: None,
+        clipboard: None,
       },
     )
-    .expect("cursor state should save");
-    set_cursor_anchor(&snapshot_file).expect("cursor anchor should save");
-    save_cursor_mark(&snapshot_file, "insertion").expect("cursor mark should save");
+    .expect("cursor document should save");
 
     let mut snapshot = load_snapshot(&snapshot_file).expect("fixture snapshot should load");
     let entry = snapshot
@@ -2505,40 +2088,6 @@ mod tests {
     let rendered = cirru_parser::format(&[Cirru::List(items)], false.into()).expect("focused preview should render");
     assert!(rendered.contains("CURSOR"));
     assert!(!rendered.contains("FOCUSED"));
-  }
-
-  #[test]
-  fn cut_and_paste_round_trip_tree_and_cursor_clipboard() {
-    let fixture = TestCursorSnapshot::from_fixture();
-    let snapshot_file = fixture.snapshot_string();
-    let path = vec![fixture.main_tail, 1];
-    let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("fixture cursor target should exist");
-    save_cursor_state(
-      &snapshot_file,
-      &CursorState {
-        snapshot: snapshot_file.clone(),
-        target: "app.main/main!".to_string(),
-        path: path.clone(),
-        definition_revision: revision,
-        fingerprint: node_fingerprint(&node),
-      },
-    )
-    .expect("cursor state should save");
-
-    store_cursor_clipboard(&snapshot_file, "cut", true).expect("cursor cut should succeed");
-    let cut = load_cursor_document(&snapshot_file).expect("cut cursor document should load");
-    assert_eq!(cut.active.path, vec![fixture.main_tail]);
-    assert_eq!(cut.clipboard.as_ref().map(|value| &value.tree), Some(&node));
-
-    paste_cursor_clipboard(&snapshot_file, "append-child").expect("cursor paste should succeed");
-    let pasted = load_cursor_document(&snapshot_file).expect("pasted cursor document should load");
-    assert_eq!(pasted.active.path, path);
-    assert_eq!(
-      read_cursor_target(&snapshot_file, "app.main/main!", &path)
-        .expect("pasted node should exist")
-        .0,
-      node
-    );
   }
 
   #[test]

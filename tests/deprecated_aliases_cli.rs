@@ -43,7 +43,7 @@ fn assert_removed(snapshot: &Path, old: &[&str], replacement: &str) {
   );
   assert!(output.stdout.is_empty(), "{old:?} should not report on stdout");
   assert!(
-    stderr.contains("was removed in 0.31.0") || stderr.contains("was removed in 0.41.0"),
+    stderr.contains("was removed in 0.31.0") || stderr.contains("was removed in 0.41.0") || stderr.contains("was removed in 0.53.0"),
     "{old:?} should say it was removed: {stderr}"
   );
   assert!(stderr.contains(replacement), "{old:?} should name `{replacement}`: {stderr}");
@@ -1288,87 +1288,19 @@ fn cursor_move_replaces_the_removed_navigation_leaves() {
 }
 
 #[test]
-fn cursor_anchor_replaces_clear_anchor_and_region() {
-  assert_cursor_steps_match(
-    "anchor",
-    &["cursor", "set", "app.main/items", "--path", "@2.1"],
-    &[
-      (&["cursor", "anchor"], &["cursor", "anchor", "set"], ""),
-      (
-        &["cursor", "next", "--count", "2"],
-        &["cursor", "move", "next", "--count", "2"],
-        "cursor move next",
-      ),
-      (&["cursor", "region"], &["cursor", "anchor", "show"], "cursor anchor show"),
-      (
-        &["cursor", "region", "--format", "json"],
-        &["cursor", "anchor", "show", "--format", "json"],
-        "cursor anchor show",
-      ),
-      (&["cursor", "clear-anchor"], &["cursor", "anchor", "clear"], "cursor anchor clear"),
-    ],
-  );
-}
-
-#[test]
-fn cursor_marks_replace_mark_goto_and_rm_mark() {
-  assert_cursor_steps_match(
-    "marks",
-    &["cursor", "set", "app.main/items", "--path", "@2.1"],
-    &[
-      (
-        &["cursor", "mark", "first"],
-        &["cursor", "marks", "set", "first"],
-        "cursor marks set",
-      ),
-      (
-        &["cursor", "next", "--count", "2"],
-        &["cursor", "move", "next", "--count", "2"],
-        "cursor move next",
-      ),
-      (
-        &["cursor", "mark", "later"],
-        &["cursor", "marks", "set", "later"],
-        "cursor marks set",
-      ),
-      (&["cursor", "goto", "first"], &["cursor", "marks", "go", "first"], "cursor marks go"),
-      (&["cursor", "marks"], &["cursor", "marks", "list"], ""),
-      (
-        &["cursor", "rm-mark", "later"],
-        &["cursor", "marks", "drop", "later"],
-        "cursor marks drop",
-      ),
-    ],
-  );
-}
-
-#[test]
-fn cursor_clipboard_replaces_copy_cut_paste_and_clear() {
-  assert_cursor_steps_match(
-    "clipboard",
-    &["cursor", "set", "app.main/items", "--path", "@2.1"],
-    &[
-      (&["cursor", "copy"], &["cursor", "clipboard", "copy"], "cursor clipboard copy"),
-      (
-        &["cursor", "next", "--count", "2"],
-        &["cursor", "move", "next", "--count", "2"],
-        "cursor move next",
-      ),
-      (&["cursor", "paste"], &["cursor", "clipboard", "paste"], "cursor clipboard paste"),
-      (
-        &["cursor", "paste", "--at", "before"],
-        &["cursor", "clipboard", "paste", "--at", "before"],
-        "cursor clipboard paste",
-      ),
-      (&["cursor", "cut"], &["cursor", "clipboard", "cut"], "cursor clipboard cut"),
-      (&["cursor", "clipboard"], &["cursor", "clipboard", "show"], ""),
-      (
-        &["cursor", "clear-clipboard"],
-        &["cursor", "clipboard", "clear"],
-        "cursor clipboard clear",
-      ),
-    ],
-  );
+fn cursor_removed_subcommands_are_reported_and_apply_stays_intact() {
+  let project = cursor_project("cursor-removed-053");
+  edit_ok(&project, &["cursor", "set", "app.main/items", "--path", "@2.1"]);
+  for args in [
+    &["cursor", "anchor"][..],
+    &["cursor", "anchor", "show"][..],
+    &["cursor", "marks"][..],
+    &["cursor", "marks", "set", "first"][..],
+    &["cursor", "clipboard"][..],
+    &["cursor", "clipboard", "copy"][..],
+  ] {
+    assert_removed(&project.snapshot(), args, "was removed in 0.53.0");
+  }
 }
 
 #[test]
@@ -1416,22 +1348,13 @@ fn cursor_apply_replaces_slurp_barf_and_duplicate_leaves() {
 fn cursor_merged_forms_reject_invalid_values_without_writing() {
   let project = cursor_project("cursor-invalid");
   edit_ok(&project, &["cursor", "set", "app.main/nested", "--path", "@2.2"]);
-  edit_ok(&project, &["cursor", "clipboard", "copy"]);
   let snapshot_before = snapshot_text(&project);
   let cursor_before = cursor_json(&project);
-  let cases: [(&[&str], &str); 24] = [
+  let cases: [(&[&str], &str); 11] = [
     (&["cursor", "move", "sideways"], "Unsupported `cursor move sideways`"),
     (&["cursor", "move", "parent", "--count", "2"], "does not accept --count"),
     (&["cursor", "move", "next", "--last"], "does not accept an index"),
     (&["cursor", "move", "next", "3"], "does not accept an index"),
-    (&["cursor", "anchor", "drop"], "Unsupported `cursor anchor drop`"),
-    (&["cursor", "anchor", "clear", "--format", "json"], "do not accept --format"),
-    (&["cursor", "marks", "teleport"], "Unsupported `cursor marks teleport`"),
-    (&["cursor", "marks", "set"], "requires a mark name"),
-    (&["cursor", "marks", "list", "extra"], "does not accept a mark name"),
-    (&["cursor", "clipboard", "yank"], "Unsupported `cursor clipboard yank`"),
-    (&["cursor", "clipboard", "copy", "--at", "before"], "does not accept --at"),
-    (&["cursor", "clipboard", "paste", "--at", "around"], "around"),
     (
       &["cursor", "apply", "duplicate", "--at", "around"],
       "Unsupported duplicate position",
@@ -1443,13 +1366,8 @@ fn cursor_merged_forms_reject_invalid_values_without_writing() {
     (&["cursor", "apply", "barf-last", "--at", "before"], "does not accept --at"),
     (&["cursor", "apply", "delete", "--at", "before"], "does not accept --at"),
     (&["cursor", "apply", "tidy"], "Unsupported cursor operation"),
-    (&["cursor", "marks", "set", "a", "b"], "at most one mark name"),
-    (&["cursor", "marks", "set", "a", "b", "c"], "at most one mark name"),
-    (&["cursor", "marks", "drop"], "requires a mark name"),
     (&["cursor", "move", "prev", "2"], "does not accept an index"),
-    (&["cursor", "marks", "set", "a", "--format", "json"], "does not accept --format"),
-    (&["cursor", "marks", "go", "a", "--format", "json"], "does not accept --format"),
-    (&["cursor", "clipboard", "paste", "--format", "json"], "does not accept --format"),
+    (&["cursor", "move", "back", "1"], "does not accept an index"),
   ];
   for (args, expected) in cases {
     let output = run_calcit(&project.snapshot(), args);
@@ -1466,44 +1384,13 @@ fn cursor_merged_forms_reject_invalid_values_without_writing() {
 }
 
 #[test]
-fn cursor_clipboard_actions_reject_format_but_bare_forms_keep_it() {
-  let project = cursor_project("cursor-format");
-  edit_ok(&project, &["cursor", "set", "app.main/items", "--path", "@2.1"]);
-  for action in ["copy", "cut", "clear"] {
-    let output = run_calcit(&project.snapshot(), &["cursor", "clipboard", action, "--format", "edn"]);
-    assert!(!output.status.success(), "clipboard {action} --format should fail");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("does not accept --format"));
-  }
-  edit_ok(&project, &["cursor", "clipboard", "copy"]);
-  edit_ok(&project, &["cursor", "marks", "set", "here"]);
-  for args in [
-    &["cursor", "marks", "--format", "json"][..],
-    &["cursor", "marks", "list", "--format", "json"][..],
-    &["cursor", "clipboard", "--format", "json"][..],
-    &["cursor", "clipboard", "show", "--format", "json"][..],
-  ] {
-    let output = edit_ok(&project, args);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-      stdout.trim_start().starts_with('{'),
-      "{args:?} should print one JSON document: {stdout}"
-    );
-    assert!(hint_lines(&output).is_empty(), "{args:?} must not print a hint");
-  }
-}
-
-#[test]
 fn cursor_after_focus_works_with_the_merged_forms() {
   let project = cursor_project("cursor-focus");
   edit_ok(&project, &["cursor", "set", "app.main/nested", "--path", "@2.2"]);
   for args in [
     &["cursor", "move", "next"][..],
-    &["cursor", "marks", "set", "m"][..],
     &["cursor", "move", "prev"][..],
-    &["cursor", "marks", "go", "m"][..],
     &["cursor", "apply", "duplicate"][..],
-    &["cursor", "clipboard", "copy"][..],
-    &["cursor", "clipboard", "paste", "--at", "before"][..],
   ] {
     let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
       .env("NO_COLOR", "1")

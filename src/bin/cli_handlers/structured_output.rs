@@ -18,7 +18,7 @@ impl StructuredOutputFormat {
     }
   }
 
-  /// Parser for the graph analyzers (`call-graph`, `effects-graph` and `call-graph --counts`).
+  /// Parser for the graph analyzers (`call-graph`, `call-graph --effects` and `call-graph --counts`).
   /// Besides `human|edn|json` it accepts the `text` and `tree` spellings of `human`;
   /// any other value is an error.
   pub(crate) fn parse_graph(raw: &str, command: &str) -> Result<Self, String> {
@@ -158,7 +158,7 @@ mod tests {
       Ok(StructuredOutputFormat::Edn)
     );
     assert_eq!(
-      StructuredOutputFormat::parse_graph("json", "effects-graph"),
+      StructuredOutputFormat::parse_graph("json", "call-graph --effects"),
       Ok(StructuredOutputFormat::Json)
     );
     let error = StructuredOutputFormat::parse_graph("yaml", "call-graph").expect_err("unknown format should fail");

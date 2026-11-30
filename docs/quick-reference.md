@@ -71,9 +71,6 @@ calcit eval "echo |done"
 - `calcit docs search <keyword> --module <name>` - search installed module docs directly
 - `calcit docs remote-libs search <keyword>` - search remote library registry
 - `calcit docs remote-libs readme <package>` - read a remote or installed package README
-- `calcit docs graph build` - build the structured documentation relationship cache
-- `calcit docs graph path <from> <to>` - find a short path between knowledge nodes
-- `calcit docs graph explain <namespace/definition> --full` - show definition details and linked docs
 
 ## Data Types
 

@@ -159,5 +159,5 @@ calcit app.cirru docs search my-function
 or query the examples for a specific definition:
 
 ```bash
-calcit app.cirru query examples calcit.core/map
+calcit app.cirru query def calcit.core/map --only examples
 ```

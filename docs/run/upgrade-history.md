@@ -166,3 +166,11 @@ calcit calcit.cirru fix --preset surface-latest-v2 --format edn
 若 preview 返回建议，确认 `:data :validation :status` 为 `passed` 后，再复制报告中的 `:revision` 执行带保护的 apply；
 若建议为空，则接受 `not-needed` 并跳过 apply。完整示例见
 [检测并修复冗余 `do`](fix.md#检测并修复冗余-do)。这是一项显式源码整理，不会增加普通编译 warning。
+
+## 0.28–0.31 历史核心方法与工具链迁移桥接
+
+旧版 `0.28.x` / `0.30.x` CLI 曾提供以下一次性迁移桥梁（当前版本已退役，须先使用对应版本 CLI 完成再升级）：
+
+- **0.28.x**：`core-predicate-method-v1`（List/String/Map/Set 的旧 `.contains?` 迁至 `.includes?`/`.contains-key?`/`.contains-value?`/`.contains-index?`，Map `.includes?` 迁至 `.contains-key?`）、`core-set-include-v1`（Set `.add` → `.include`）、`core-list-fold-v1`（`.reduce`/`.bind`/`.join-str`/`.nth` → `.fold`/`.flat-map`/`.join-string`/`.get`）、`core-list-intersperse-v1`（`.join` → `.intersperse`）、`core-map-distinct-values-v1`（`.values` → `.distinct-values`）；这些版本仅检查定义 `:code`，附带 `:tests`/`:examples` 须升级后按 `E_RETIRED_METHOD` 核对。
+- **0.29.0 / 0.30.x / 0.31.0**：`core-api-0.28-v1` 与 `core-api-0.29-v1` 覆盖标量转换及 `core-ref-constructor-v1`（`atom`/`defatom` → `ref`/`defref`）；`core-function-alias-v1` 负责前缀函数别名（如 `vals` → `distinct-values`、`join`）。`0.30.1` 起 13 个缺失值原语切换为 `Option` 返回。
+- **常见已删除旧名对照**：`some?` → `non-nil?`，`round?` / `.round?` → `integer?`，`turn-string` → `to-string`，`foldl'` → `fold`，`.add`（List）→ `.append`，`add-watch` → `add-watch!`，`.write-text` → `.write-text!`，`.cancel` / `.cancel-with` → `.cancel!` / `.cancel-with!`，`cpu-time` → `monotonic-time-ms`（或 `unix-time-ms`）。

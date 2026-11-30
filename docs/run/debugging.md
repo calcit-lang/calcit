@@ -62,71 +62,22 @@ Calcit snapshot 文件中 config 有 `init-fn` 和 `reload-fn` 配置：
 - 初次启动调用 `init-fn`
 - 每次修改代码后调用 `reload-fn`
 
-**典型开发流程：**
-
 ```bash
 # 1. 启动监听模式（用户自行使用）
 calcit -w        # 解释执行监听模式
 calcit js -w     # JS 编译监听模式
 
-# 2. 修改代码后触发增量更新（详见"增量触发更新"章节）
-calcit edit inc --changed ns/def
+# 2. 修改代码后查看 watcher 错误栈
+calcit query error
 
 # 3. 一次性执行/编译（用于简单脚本）
 calcit             # 执行一次
 calcit js          # 编译一次
 ```
 
-## 增量触发更新（推荐）⭐⭐⭐
+## 增量触发更新与 `.compact-inc.cirru`
 
-当使用监听模式（`calcit -w` / `calcit js -w`）开发时，推荐使用 `calcit edit inc` 命令触发增量更新，而非全量重新编译/执行。
-
-**工作流程：**
-
-```bash
-# 【终端 1】启动 watcher（监听模式）
-calcit -w        # 或 calcit js -w
-
-# 【终端 2】修改代码后触发增量更新
-# 修改定义
-calcit edit def app.core/my-fn --code 'quote (defn my-fn (x) (+ x 1))'
-
-# 触发增量更新
-calcit edit inc --changed app.core/my-fn
-
-# 等待 ~300ms 后读取 watcher 持久化的错误栈
-calcit query error
-```
-
-**增量更新命令参数：**
-
-```bash
-# 新增定义
-calcit edit inc --added namespace/definition
-
-# 修改定义
-calcit edit inc --changed namespace/definition
-
-# 删除定义
-calcit edit inc --removed namespace/definition
-
-# 新增命名空间
-calcit edit inc --added-ns namespace
-
-# 删除命名空间
-calcit edit inc --removed-ns namespace
-
-# 更新命名空间导入
-calcit edit inc --ns-updated namespace
-
-# 组合使用（批量更新）
-calcit edit inc \
-  --changed app.core/add \
-  --changed app.core/multiply \
-  --removed app.core/old-fn
-```
-
-`--added` / `--changed` 会把 Snapshot 中保存的完整定义条目（代码以及 schema、doc、examples、ffi、tags）写入 `.compact-inc.cirru`，watcher 应用后与冷启动一致。只用 `calcit edit schema`、`edit ffi`、`edit doc` 等修改元数据时，同样用 `--changed` 触发更新。格式与旧版纯代码条目的兼容行为见 [Hot Swapping](hot-swapping.md)。
+0.53.0 起 CLI 已移除 `calcit edit inc`；监听模式（`calcit -w` / `calcit js -w`）中修改 Snapshot 后请依赖文件监听重新运行或重启执行。历史/外部工具直接生成 `.compact-inc.cirru` 时，仍需为 `--added` / `--changed` 写入完整 `CodeEntry` 条目（详见 [Hot Swapping](hot-swapping.md)）。
 
 **查看 watcher 持久化错误栈：**
 

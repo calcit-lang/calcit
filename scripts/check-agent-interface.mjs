@@ -713,7 +713,7 @@ const scenarios = [
       "transaction",
       "--code",
       `[]
-  [] |edit |doc |app.main/main! "|Updated by transaction"
+  [] |edit |meta |app.main/main! |--doc "|Updated by transaction"
   []
     , |tree
     , |replace
@@ -1781,7 +1781,7 @@ const viewTasks = [
   {
     task: "JS text conversion: executable string-preserving example",
     snapshot: "src/cirru/calcit-core.cirru",
-    args: ["query", "examples", "calcit.core/to-calcit-data"],
+    args: ["query", "def", "calcit.core/to-calcit-data", "--only", "examples"],
     answer: /assert= \(\[\] \|:keyword\)\n  to-calcit-data \(js-array \|:keyword\) true/,
   },
   {
@@ -1799,7 +1799,7 @@ const viewTasks = [
   {
     task: "one definition: option:some? usage example",
     snapshot: "src/cirru/calcit-core.cirru",
-    args: ["query", "examples", "calcit.core/option:some?"],
+    args: ["query", "def", "calcit.core/option:some?", "--only", "examples"],
     answer: /Some 1\n\s+, \.some\?/,
   },
   {

@@ -92,18 +92,14 @@ calcit cursor show
 
 - `cursor move parent`、`cursor move child [index]` / `move child --last`：进入父子层级。
 - `cursor move next|prev --count N`：跨多个 sibling；跨 list 边界使用 `move forward|backward --count N`。
-- `cursor apply duplicate --at before|after`：复制选中表达式并选中新副本，不覆盖 clipboard。
-- `cursor clipboard cut` 后选中 parent；`cursor clipboard paste` 后选中新节点，`--at` 支持 `before|after|prepend-child|append-child|replace`。
+- `cursor apply duplicate --at before|after`：复制选中表达式并选中新副本。
 - `query search ... --source project --start-path @cursor --set-cursor N`：只在当前 subtree 中继续搜索。
-- `query next/prev`：重新计算上次通过 `--set-cursor` 保存的搜索并跳到相邻结果，不保存完整结果列表；Snapshot 已变化时先重跑原查询显式选中。
-- `cursor anchor` → 移动 → `cursor anchor show`：确认同一 parent 下的连续 sibling 范围；结束后 `cursor anchor clear`。
-- `cursor marks set <name>` / `marks go <name>`：保存和恢复最多 16 个高频位置；短期绕行仍优先使用 `push/pop`。
 - `query context @cursor`、`tree show @cursor --path @cursor`：后续命令不再重复 target/path。
 - `cursor move back` 只回退 cursor 位置，**不会撤销源码修改**。
 
 cursor 密集操作可把顶层选项写在命令前，如 `calcit --cursor-after focus cursor move forward --count 4`，让每次移动立即展示上下文。需要机器确认真实选中节点时，使用 `calcit cursor show --format json --view node`。
 
-`.calcit/` 是项目本地状态目录，应整体加入 `.gitignore`。其中 `cursor.cirru` 保存 active cursor、单一 anchor、最多 16 个 marks、last query、有限 history/stack 与 clipboard，硬上限 64 KiB；`error.cirru` 保存最近一次持久化 runtime/watcher stack，多行输入临时片段可放 `snippets/`。进入复制项目或已有 worktree 时先 `cursor show`；若选择与当前任务无关，执行 `cursor clear`。目前只有一个 active cursor，不负责多个进程的并发写入；并行 Agent 使用独立 worktree/Snapshot。
+`.calcit/` 是项目本地状态目录，应整体加入 `.gitignore`。其中 `cursor.cirru` 保存 active cursor、last query 与有限 history，硬上限 64 KiB；`error.cirru` 保存最近一次持久化 runtime/watcher stack，多行输入临时片段可放 `snippets/`。进入复制项目或已有 worktree 时先 `cursor show`；若选择与当前任务无关，执行 `cursor clear`。目前只有一个 active cursor，不负责多个进程的并发写入；并行 Agent 使用独立 worktree/Snapshot。
 
 非法 cursor navigation 会保持 Snapshot 和 cursor 不变，失败后用 `cursor show` 确认。`unwrap` 会把所选 list 的所有 children splice 到 parent；对含额外语法的 wrapper，它不是 `wrap` 的撤销操作。
 
@@ -123,17 +119,7 @@ calcit calcit.cirru cursor move prev --count 2
 calcit calcit.cirru cursor move forward --count 8
 calcit calcit.cirru cursor move backward --count 5
 calcit calcit.cirru cursor move back --count 4
-calcit calcit.cirru cursor push
-calcit calcit.cirru cursor pop
-calcit calcit.cirru cursor anchor
-calcit calcit.cirru cursor anchor show
-calcit calcit.cirru cursor anchor clear
-calcit calcit.cirru cursor marks set render-start
-calcit calcit.cirru cursor marks go render-start
-calcit calcit.cirru cursor marks list
-calcit calcit.cirru cursor marks drop render-start
-calcit calcit.cirru cursor clipboard copy
-calcit calcit.cirru cursor clipboard paste --at after
+calcit calcit.cirru cursor clear
 ```
 
 Definition-oriented `query`, `tree`, and `edit` commands accept `@cursor` as their target. Path-based commands also accept it as the path, so the current definition and selection do not need to be repeated:
@@ -160,7 +146,7 @@ calcit calcit.cirru cursor apply insert-after --input-format cirru --file .calci
 
 `cursor apply unwrap` splices every child of the selected list into its parent. It is not necessarily the inverse of a wrapper template containing extra syntax such as `quote $ do self`; use `raise` when the intent is to replace a parent with one selected child.
 
-`edit cp`, `edit mv`, and `edit split-def` also accept `@cursor` in their path options. Definition overwrite, rename, move, split, and delete operations update the cursor target/path when the result is provable; ambiguous external or move changes still require a unique fingerprint match.
+`edit split-def` also accepts `@cursor` in its target/path options. Definition overwrite, rename, move, split, and delete operations update the cursor target/path when the result is provable; ambiguous external or move changes still require a unique fingerprint match.
 
 Once a cursor is set, successful tree mutations in that definition maintain it even when the command uses a concrete path. Inserting or deleting a sibling before the selected subtree shifts the saved coordinate; swaps follow the selected subtree; deleting the selected subtree moves the cursor to its parent. Cursor feedback is written to stderr and controlled by the top-level `--cursor-after none|summary|focus` option (`summary` is the default):
 
@@ -175,28 +161,15 @@ calcit --cursor-after focus calcit.cirru tree replace app.main/render! \
 
 `cursor show` reparses the snapshot and verifies the saved subtree fingerprint. If an external change invalidated the numeric path, a unique fingerprint match may relocate it; zero or multiple matches are rejected rather than guessed. The default `--view focus` uses Cirru's structural focus formatter on the surrounding definition and preserves its signature; `--view node` shows only the selection, while `--view full` shows the whole definition. Human display wraps only the presentation copy in `CURSOR`; `cursor show --format json` returns the real subtree as `tree` and the presentation tree as `preview_tree`, so the wrapper never changes source paths.
 
-The cursor state has independent navigation history and an explicit stack:
+The cursor state keeps bounded navigation history:
 
 ```bash
 calcit calcit.cirru cursor move back  # restore the previous cursor location; source is unchanged
-calcit calcit.cirru cursor push       # remember a location before a detour
-calcit calcit.cirru cursor pop        # restore that explicit location
 ```
 
 `cursor move child` defaults to child 0, while `cursor move child --last` resolves the final child from the current tree. `move next` and `move prev` move only among siblings. `move forward` and `move backward` walk the whole definition in depth-first structural order, entering and leaving nested lists without requiring a separate `parent` or `child` move. All four accept `--count N`; `move back` accepts the same option for history. A multi-step move is recorded as one history transition. Invalid zero counts and out-of-range moves leave the cursor unchanged. With top-level `--cursor-after focus`, selection and navigation commands immediately print the focused structural context.
 
 `cursor move back` rewinds only navigation state; it is not source undo. Parallel agents should use separate worktrees or Snapshots because the sidecar has one active cursor and does not coordinate concurrent source writes.
-
-For a temporary contiguous sibling range, set one anchor and move the active cursor to the other endpoint. `cursor anchor show` reparses both saved positions, requires the same definition and parent, normalizes either direction, and displays the selected trees without changing their real paths. The first version deliberately does not make single-expression `copy` or `cut` operate on the region implicitly:
-
-```bash
-calcit calcit.cirru cursor anchor
-calcit calcit.cirru cursor move next --count 3
-calcit calcit.cirru cursor anchor show --format json
-calcit calcit.cirru cursor anchor clear
-```
-
-Named marks are bounded location bookmarks, not additional active cursors. At most 16 are stored, and each contains only target/path/revision/fingerprint. `cursor marks` takes an action: `list` (default), `set <name>`, `go <name>` or `drop <name>`. Use marks for repeated cross-definition movement; use `push/pop` for a short detour.
 
 The first Paredit-style moves are `cursor apply` operations that act directly on the active selection:
 
@@ -208,7 +181,7 @@ calcit calcit.cirru cursor apply barf-first  # selected list ejects its first ch
 calcit calcit.cirru cursor apply duplicate --at after
 ```
 
-The four slurp/barf operations keep the cursor attached to the selected list and cover both structural directions. `duplicate` selects the new copy without replacing the cursor clipboard. Composite changes stage the Snapshot and cursor sidecar before committing, and reject roots, leaves, empty lists, missing siblings, and unsupported positions before changing the Snapshot.
+The four slurp/barf operations keep the cursor attached to the selected list and cover both structural directions. `duplicate` selects the new copy. Composite changes stage the Snapshot and cursor sidecar before committing, and reject roots, leaves, empty lists, missing siblings, and unsupported positions before changing the Snapshot.
 
 Search results expose a zero-based global cursor index as `[#N]` in human output and `cursor_index` in JSON. Use `--set-cursor N` to select a result in the same invocation:
 
@@ -219,25 +192,11 @@ calcit calcit.cirru query search-expr 'map items' \
   --filter app.main/render! --set-cursor 1 --format json
 calcit calcit.cirru query search state --start-path @cursor --set-cursor 0
 calcit calcit.cirru query search-expr 'div $ {}' --start-path @cursor
-calcit calcit.cirru query next
-calcit calcit.cirru query prev
 ```
 
-`--filter @cursor` searches the active definition. `--start-path @cursor` further restricts either leaf or expression search to the selected subtree and automatically infers the definition filter; a conflicting explicit filter is rejected. For editable searches, add `--source project`; the backward-compatible default is `all`. The cursor confirmation is written to stderr, so JSON stdout remains one parseable object. Search results from configured dependencies remain readable, but cannot become the editable project cursor unless that definition also belongs to the current snapshot. A successful `--set-cursor` saves the source scope with the other query arguments, selected index, and snapshot revision. `query next/prev` reruns that same scoped query and moves to the adjacent result; it never persists the full result list. If the snapshot changed, it rejects the stale index and asks for an explicit search selection instead of risking a reordered match.
+`--filter @cursor` searches the active definition. `--start-path @cursor` further restricts either leaf or expression search to the selected subtree and automatically infers the definition filter; a conflicting explicit filter is rejected. For editable searches, add `--source project`; the backward-compatible default is `all`. The cursor confirmation is written to stderr, so JSON stdout remains one parseable object. Search results from configured dependencies remain readable, but cannot become the editable project cursor unless that definition also belongs to the current snapshot. A successful `--set-cursor` saves the source scope with the other query arguments, selected index, and snapshot revision.
 
-Its clipboard stores a quoted Cirru tree directly in `.calcit/cursor.cirru`, so code never round-trips through JSON or escaped text:
-
-```bash
-calcit calcit.cirru cursor clipboard copy
-calcit calcit.cirru cursor clipboard cut
-calcit calcit.cirru cursor clipboard show --format json
-calcit calcit.cirru cursor clipboard paste --at before
-calcit calcit.cirru cursor clipboard clear
-```
-
-`cursor clipboard` takes an action: `show` (default), `copy`, `cut`, `paste [--at <position>]` or `clear`. `cut` moves the selection to its parent; `paste` selects the inserted expression and keeps the clipboard available for repeated paste. Both commands stage Snapshot and sidecar output before committing: cut persists the recoverable clipboard first, while paste reports explicitly if the Snapshot succeeded but cursor state did not, so callers must not retry that partial-success case blindly. Cursor schema v4 keeps full Cirru only in the clipboard, not in history, stack, anchor, marks, or last-query. History, stack, and marks are bounded, and the whole file has a 64 KiB hard limit. Add `.calcit/` to the project `.gitignore`; `cursor set` prints a warning when it cannot find a matching rule. Existing `.calcit-cursor.cirru` is moved to the new path on first read, without dual writes.
-
-Use `calcit calcit.cirru cursor clear` to remove the local selection and clipboard together. Transaction child operations deliberately do not mutate the real cursor file; after a committed transaction, the parent command revalidates or uniquely relocates the cursor against the final snapshot and warns if manual recovery is required.
+Use `calcit calcit.cirru cursor clear` to remove the local selection. Transaction child operations deliberately do not mutate the real cursor file; after a committed transaction, the parent command revalidates or uniquely relocates the cursor against the final snapshot and warns if manual recovery is required.
 
 ### Architecture Scaffold
 
@@ -476,7 +435,7 @@ calcit edit schema 'app.main/*enabled?' --input-format cirru --code "quote $ :: 
 calcit edit schema app.schema/store --input-format cirru --code "quote Store"
 
 # Each top-level quote becomes one example; leaves remain representable.
-calcit edit examples app.main/add << 'END'
+calcit edit meta app.main/add --examples << 'END'
 quote $ add 1 2
 quote $ add 3 4
 quote |literal
@@ -534,17 +493,9 @@ anchor) no longer has the expected shape. This catches both stale indices and a
 path copied from an adjacent sibling. Use quoted Cirru or a JSON AST, following
 the same input rules as `--code`.
 
-### Copying and Moving Nodes
+### Moving Subtrees (`cursor apply`)
 
-Current CLI exposes node copy/move under `calcit edit cp` and `calcit edit mv`:
-
-```bash
-# Copy a node within a definition
-calcit edit cp app.main/target-def --from '@1.0' --path '@2.0' --at append-child
-
-# Move a node within a definition
-calcit edit mv app.main/target-def --from '@1.0' --path '@2.0' --at after
-```
+For structural moves within a definition, use `calcit cursor apply` (`slurp-next`, `slurp-prev`, `barf-last`, `barf-first`, `duplicate`) or `calcit tree` (`replace`, `insert`, `delete`, `swap`). (`calcit edit cp` and `calcit edit mv` were removed in 0.53.0.)
 
 ## 输入格式
 
@@ -568,8 +519,8 @@ calcit tree replace app.main/main! --path @2 \
 `quote` 的语言语义：`quote $ []` 解码为包含 `[]` operator 的表达式，不等于空 syntax list。
 
 显式格式会在 mutation 前输出格式、节点类型、canonical JSON AST 与结构化摘要。`calcit edit schema`、
-`edit def`、`edit add-example`、`edit add-test`、`edit add-ns`、`edit add-import`，以及接受新节点的
-`tree` / `cursor apply` 操作共用这个契约。`edit examples` 等批量数据格式继续保留各自的集合协议，不把集合与单节点
+`edit def`、`edit meta --add-example`、`edit add-test`、`edit add-ns`、`edit add-import`，以及接受新节点的
+`tree` / `cursor apply` 操作共用这个契约。`edit meta --examples` 等批量数据格式继续保留各自的集合协议，不把集合与单节点
 混为一谈。
 
 多行内容优先使用 `--file` 或 stdin，避免 shell 转义；选择 `cirru` 时内容依然必须包含 `quote`。`--expect` 始终使用

@@ -122,8 +122,8 @@ calcit docs agents --contract
 - **assert-type 仅做检查**：`assert-type` 在预处理阶段生效，不会改变运行值。
   - 例：`cargo run --bin calcit -- calcit/test.cirru eval 'let ((x 1)) (assert-type x :list) x'` 依然返回 `1`，并在检查阶段报告类型不匹配。
 - **常用排错方式**：遇到报错先看 `.calcit/error.cirru`，它会提供更完整的栈信息。
-- **查示例用法**：可用 `calcit query examples <namespace/definition>` 查目标定义的示例。
-  - 例：`cargo run --bin calcit -- calcit/test.cirru query examples calcit.core/let`
+- **查示例用法**：可用 `calcit query def <namespace/definition> --only examples` 查目标定义的示例。
+  - 例：`cargo run --bin calcit -- calcit/test.cirru query def calcit.core/let --only examples`
 
 ### CLI 修改指南与约束
 
@@ -136,7 +136,7 @@ calcit docs agents --contract
 - **结构引用替换 (`tree rewrite`)**：`tree replace` 仅支持简单替换。涉及引用原始节点及其内容的复杂替换（使用 `--with name=path`）已统一移动至 `calcit tree rewrite` 命令。
 - **常用的编辑操作**：
   - `edit mv-def <source> <target>`：移动定义到另一命名空间；同命名空间重命名用 `edit rename <source> <new-name>`。
-  - `edit cp <target> --from <path> --path <path> [--at <pos>]`：在 AST 节点间复制内容，支持 `before`, `after` (默认), `prepend-child`, `append-child`, `replace`。
+  - `edit meta <target> [--doc ...] [--tags ...] [--add-tag ...] [--rm-tag ...] [--clear-tags] [--examples|--add-example|--clear-examples] [--rm-test ...]`：统一更新定义的 doc、tags、examples 与删除测试。
 - **`calcit edit` 命名空间 import 操作格式**（三个命令的 `--code` 输入格式不同，混淆会导致静默损坏）：
   - `edit add-ns <ns>`：推荐不传 `--code`，创建空 ns 再逐条 `add-import`。若传 `--code`，必须是完整 `ns` 表达式且内部名称与位置参数完全一致。
   - `edit imports <ns> --code 'src-ns :refer $ sym'`：**不含 `:require` 前缀**，直接是规则体；多条规则用 `--file file`（每行一条）或 stdin 传入 JSON 数组 `[["src",":refer",["sym"]],...]`。

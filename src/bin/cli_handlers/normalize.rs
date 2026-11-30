@@ -3,8 +3,8 @@
 
 use calcit::cli_args::{
   AnalyzeCommand, AnalyzeSubcommand, CalcitCommand, CallGraphCommand, CallGraphDiffCommand, CheckTypesCommand, CountCallsCommand,
-  CursorApplyCommand, CursorSetCommand, CursorShowCommand, CursorSubcommand, DeprecatedCommand, DynamicMethodsCommand, ToplevelCalcit,
-  WeakTypesCommand,
+  CursorApplyCommand, CursorSetCommand, CursorShowCommand, CursorSubcommand, DeprecatedCommand, DynamicMethodsCommand,
+  EffectsGraphCommand, ToplevelCalcit, WeakTypesCommand,
 };
 
 /// View kinds accepted by `analyze weak-types --only` in place of the retired
@@ -19,7 +19,7 @@ pub(crate) const VIEW_LEGACY_MIGRATION: &str = "legacy-migration";
 /// Removed entries without a replacement name this instead of a command.
 const NO_REPLACEMENT: &str = "";
 
-const REPLACE_RM_EXAMPLE: &str = "`calcit edit meta <ns/def> --examples` with the remaining examples (from `query examples`), or `calcit edit ns` with the changed `:examples`";
+const REPLACE_RM_EXAMPLE: &str = "`calcit edit meta <ns/def> --examples` with the remaining examples (from `query def --only examples`), or `calcit edit ns` with the changed `:examples`";
 const REPLACE_NS_DOC: &str = "`calcit edit ns <ns>` with the changed `:doc` of the `:ns` entry (from `query ns <ns> --format cirru`)";
 
 /// Command groups whose leaves were removed in 0.31.0, 0.41.0, or 0.53.0.
@@ -58,15 +58,15 @@ const REMOVED_COMMANDS: &[(&str, &str, &str)] = &[
   ("cursor", "back", "`calcit cursor move back [--count n]`"),
   ("cursor", "forward", "`calcit cursor move forward [--count n]`"),
   ("cursor", "backward", "`calcit cursor move backward [--count n]`"),
-  ("cursor", "clear-anchor", "`calcit cursor anchor clear`"),
-  ("cursor", "region", "`calcit cursor anchor show`"),
-  ("cursor", "mark", "`calcit cursor marks set <name>`"),
-  ("cursor", "goto", "`calcit cursor marks go <name>`"),
-  ("cursor", "rm-mark", "`calcit cursor marks drop <name>`"),
-  ("cursor", "copy", "`calcit cursor clipboard copy`"),
-  ("cursor", "cut", "`calcit cursor clipboard cut`"),
-  ("cursor", "paste", "`calcit cursor clipboard paste [--at <position>]`"),
-  ("cursor", "clear-clipboard", "`calcit cursor clipboard clear`"),
+  ("cursor", "clear-anchor", NO_REPLACEMENT),
+  ("cursor", "region", NO_REPLACEMENT),
+  ("cursor", "mark", NO_REPLACEMENT),
+  ("cursor", "goto", NO_REPLACEMENT),
+  ("cursor", "rm-mark", NO_REPLACEMENT),
+  ("cursor", "copy", NO_REPLACEMENT),
+  ("cursor", "cut", NO_REPLACEMENT),
+  ("cursor", "paste", NO_REPLACEMENT),
+  ("cursor", "clear-clipboard", NO_REPLACEMENT),
   ("cursor", "slurp-next", "`calcit cursor apply slurp-next`"),
   ("cursor", "slurp-prev", "`calcit cursor apply slurp-prev`"),
   ("cursor", "barf-last", "`calcit cursor apply barf-last`"),
@@ -135,6 +135,13 @@ const REMOVED_COMMANDS_0_53: &[(&str, &str, &str)] = &[
   ("edit", "cp", "`calcit tree` / `calcit cursor apply`"),
   ("edit", "mv", "`calcit tree` / `calcit cursor apply`"),
   ("edit", "inc", NO_REPLACEMENT),
+  ("analyze", "effects-graph", "`calcit analyze call-graph --effects`"),
+  ("query", "peek", "`calcit query def <ns/def> --summary`"),
+  ("query", "examples", "`calcit query def <ns/def> --only examples`"),
+  ("query", "tests", "`calcit query def <ns/def> --only tests`"),
+  ("cursor", "anchor", NO_REPLACEMENT),
+  ("cursor", "marks", NO_REPLACEMENT),
+  ("cursor", "clipboard", NO_REPLACEMENT),
 ];
 
 /// Commands whose `--json` switch was removed (`(group, leaf, version)`).
@@ -312,6 +319,8 @@ pub enum AnalyzeView {
   CountCalls(CountCallsCommand),
   /// `analyze call-graph --diff <ref>`
   CallGraphDiff(CallGraphDiffCommand),
+  /// `analyze call-graph --effects`
+  EffectsGraph(EffectsGraphCommand),
 }
 
 /// The action a `cursor` command performs once its merged form is resolved.
@@ -327,18 +336,6 @@ pub enum CursorAction {
   Back(usize),
   Forward(usize),
   Backward(usize),
-  SetAnchor,
-  ClearAnchor,
-  ShowRegion(String),
-  ListMarks(String),
-  SetMark(String),
-  GotoMark(String),
-  DropMark(String),
-  ShowClipboard(String),
-  Copy,
-  Cut,
-  Paste(String),
-  ClearClipboard,
   Apply(CursorApplyCommand),
   SlurpNext,
   SlurpPrev,
@@ -347,8 +344,8 @@ pub enum CursorAction {
   Duplicate(String),
 }
 
-/// Resolves the `cursor move`, `anchor`, `marks`, `clipboard` and `apply` forms to the
-/// action each one performs. Every invalid value is rejected here, before any file is touched.
+/// Resolves the `cursor move` and `apply` forms to the action each one performs.
+/// Every invalid value is rejected here, before any file is touched.
 pub fn normalize_cursor_subcommand(subcommand: &CursorSubcommand) -> Result<CursorAction, String> {
   match subcommand {
     CursorSubcommand::Move(o) => {
@@ -379,55 +376,6 @@ pub fn normalize_cursor_subcommand(subcommand: &CursorSubcommand) -> Result<Curs
         "backward" => CursorAction::Backward(count),
         _ => CursorAction::Back(count),
       })
-    }
-    CursorSubcommand::Anchor(o) => match o.action.as_deref().unwrap_or("set") {
-      "set" if o.format.is_none() => Ok(CursorAction::SetAnchor),
-      "clear" if o.format.is_none() => Ok(CursorAction::ClearAnchor),
-      "show" => Ok(CursorAction::ShowRegion(o.format.clone().unwrap_or_else(|| "human".to_owned()))),
-      "set" | "clear" => Err("`cursor anchor set` and `cursor anchor clear` do not accept --format; it belongs to `show`.".to_owned()),
-      other => Err(format!("Unsupported `cursor anchor {other}`. Use: set, clear, show.")),
-    },
-    CursorSubcommand::Marks(o) => {
-      if o.args.len() > 2 {
-        return Err(format!(
-          "`cursor marks` takes an action and at most one mark name, got {} arguments.",
-          o.args.len()
-        ));
-      }
-      let action = o.args.first().map_or("list", String::as_str);
-      if o.format.is_some() && action != "list" {
-        return Err(format!("`cursor marks {action}` does not accept --format; it belongs to `list`."));
-      }
-      match (action, o.args.get(1)) {
-        ("list", None) => Ok(CursorAction::ListMarks(o.format.clone().unwrap_or_else(|| "human".to_owned()))),
-        ("list", Some(_)) => Err("`cursor marks list` does not accept a mark name.".to_owned()),
-        ("set" | "go" | "drop", None) => Err(format!("`cursor marks {action}` requires a mark name.")),
-        ("set", Some(name)) => Ok(CursorAction::SetMark(name.clone())),
-        ("go", Some(name)) => Ok(CursorAction::GotoMark(name.clone())),
-        ("drop", Some(name)) => Ok(CursorAction::DropMark(name.clone())),
-        (other, _) => Err(format!("Unsupported `cursor marks {other}`. Use: list, set, go, drop.")),
-      }
-    }
-    CursorSubcommand::Clipboard(o) => {
-      let action = o.action.as_deref().unwrap_or("show");
-      if o.format.is_some() && action != "show" {
-        return Err(format!(
-          "`cursor clipboard {action}` does not accept --format; it belongs to `show`."
-        ));
-      }
-      if o.at.is_some() && action != "paste" {
-        return Err(format!("`cursor clipboard {action}` does not accept --at; it belongs to `paste`."));
-      }
-      match action {
-        "show" => Ok(CursorAction::ShowClipboard(o.format.clone().unwrap_or_else(|| "human".to_owned()))),
-        "copy" => Ok(CursorAction::Copy),
-        "cut" => Ok(CursorAction::Cut),
-        "clear" => Ok(CursorAction::ClearClipboard),
-        "paste" => Ok(CursorAction::Paste(o.at.clone().unwrap_or_else(|| "after".to_owned()))),
-        other => Err(format!(
-          "Unsupported `cursor clipboard {other}`. Use: show, copy, cut, paste, clear."
-        )),
-      }
     }
     CursorSubcommand::Apply(o) => {
       let operation = o.operation.as_str();
@@ -474,8 +422,7 @@ pub fn normalize_consolidated_views(cli_args: ToplevelCalcit) -> Result<(Topleve
   Ok((cli_args, view))
 }
 
-/// Routes `analyze call-graph --counts` and `--diff <ref>` to the call-count
-/// and call-graph comparison analyzers.
+/// Routes `analyze call-graph --counts`, `--diff <ref>`, and `--effects` to their analyzers.
 fn call_graph_view(cli_args: &ToplevelCalcit) -> Result<Option<AnalyzeView>, String> {
   let Some(CalcitCommand::Analyze(AnalyzeCommand {
     subcommand: AnalyzeSubcommand::CallGraph(options),
@@ -484,18 +431,31 @@ fn call_graph_view(cli_args: &ToplevelCalcit) -> Result<Option<AnalyzeView>, Str
     return Ok(None);
   };
   let options: &CallGraphCommand = options;
-  let view = match (options.counts, &options.diff) {
-    (true, Some(_)) => return Err("`analyze call-graph` accepts `--counts` or `--diff <ref>`, not both.".to_owned()),
-    (false, None) => {
-      if options.sort.is_some() {
-        return Err("`--sort` requires `analyze call-graph --counts`.".to_owned());
-      }
+  let mode_count = (options.counts as u8) + (options.diff.is_some() as u8) + (options.effects as u8);
+  if mode_count > 1 {
+    return Err("`analyze call-graph` accepts at most one of `--counts`, `--diff <ref>`, or `--effects`.".to_owned());
+  }
+  let view = match (options.counts, &options.diff, options.effects) {
+    (false, None, false) => {
+      reject_flags(
+        "analyze call-graph",
+        &[
+          ("--sort", options.sort.is_some()),
+          ("--detail", options.detail.is_some()),
+          ("--color", options.color.is_some()),
+        ],
+      )?;
       return Ok(None);
     }
-    (true, None) => {
+    (true, None, false) => {
       reject_flags(
         "analyze call-graph --counts",
-        &[("--max-depth", options.max_depth != 0), ("--show-unused", options.show_unused)],
+        &[
+          ("--max-depth", options.max_depth.is_some()),
+          ("--show-unused", options.show_unused),
+          ("--detail", options.detail.is_some()),
+          ("--color", options.color.is_some()),
+        ],
       )?;
       AnalyzeView::CountCalls(CountCallsCommand {
         root: options.root.clone(),
@@ -505,13 +465,15 @@ fn call_graph_view(cli_args: &ToplevelCalcit) -> Result<Option<AnalyzeView>, Str
         sort: options.sort.clone().unwrap_or_else(|| "count".to_owned()),
       })
     }
-    (false, Some(git_ref)) => {
+    (false, Some(git_ref), false) => {
       reject_flags(
         "analyze call-graph --diff",
         &[
           ("--show-unused", options.show_unused),
           ("--format", !matches!(options.format.as_str(), "text" | "tree" | "human")),
           ("--sort", options.sort.is_some()),
+          ("--detail", options.detail.is_some()),
+          ("--color", options.color.is_some()),
         ],
       )?;
       AnalyzeView::CallGraphDiff(CallGraphDiffCommand {
@@ -519,9 +481,25 @@ fn call_graph_view(cli_args: &ToplevelCalcit) -> Result<Option<AnalyzeView>, Str
         root: options.root.clone(),
         ns_prefix: options.ns_prefix.clone(),
         include_core: options.include_core,
-        max_depth: options.max_depth,
+        max_depth: options.max_depth.unwrap_or(0),
       })
     }
+    (false, None, true) => {
+      reject_flags(
+        "analyze call-graph --effects",
+        &[("--show-unused", options.show_unused), ("--sort", options.sort.is_some())],
+      )?;
+      AnalyzeView::EffectsGraph(EffectsGraphCommand {
+        root: options.root.clone(),
+        ns_prefix: options.ns_prefix.clone(),
+        include_core: options.include_core,
+        max_depth: options.max_depth.unwrap_or(2),
+        format: options.format.clone(),
+        detail: options.detail.clone().unwrap_or_else(|| "summary".to_owned()),
+        color: options.color.unwrap_or(true),
+      })
+    }
+    _ => unreachable!("mode_count > 1 checked above"),
   };
   Ok(Some(view))
 }
@@ -869,6 +847,13 @@ mod tests {
       (&["edit", "cp", "app.main/f", "--from", "0", "--path", "1"][..], "calcit tree"),
       (&["edit", "mv", "app.main/f", "--from", "0", "--path", "1"][..], "calcit tree"),
       (&["edit", "inc", "--changed", "app.main/f"][..], "has no replacement"),
+      (&["analyze", "effects-graph"][..], "analyze call-graph --effects"),
+      (&["query", "peek", "app.main/f"][..], "query def <ns/def> --summary"),
+      (&["query", "examples", "app.main/f"][..], "query def <ns/def> --only examples"),
+      (&["query", "tests", "app.main/f"][..], "query def <ns/def> --only tests"),
+      (&["cursor", "anchor"][..], "has no replacement"),
+      (&["cursor", "marks"][..], "has no replacement"),
+      (&["cursor", "clipboard"][..], "has no replacement"),
       (&["ffi", "export", "--json"][..], "`--format json`"),
     ] {
       let error = removed_command_error(&args(cli_args)).expect("0.53.0 removed entry should be explained");
@@ -939,6 +924,30 @@ mod tests {
         max_depth: 3,
       }))
     );
+    assert_eq!(
+      view(&[
+        "analyze",
+        "call-graph",
+        "--effects",
+        "--max-depth",
+        "4",
+        "--detail",
+        "full",
+        "--color",
+        "false",
+        "--format",
+        "json",
+      ]),
+      Some(AnalyzeView::EffectsGraph(EffectsGraphCommand {
+        root: None,
+        ns_prefix: None,
+        include_core: false,
+        max_depth: 4,
+        format: "json".to_owned(),
+        detail: "full".to_owned(),
+        color: false,
+      }))
+    );
     let plain = parse(&["analyze", "call-graph", "--show-unused"]);
     assert_eq!(
       normalize_consolidated_views(plain.clone()).expect("plain call-graph"),
@@ -946,7 +955,12 @@ mod tests {
     );
     for cli_args in [
       &["analyze", "call-graph", "--counts", "--diff", "HEAD"][..],
+      &["analyze", "call-graph", "--counts", "--effects"][..],
+      &["analyze", "call-graph", "--diff", "HEAD", "--effects"][..],
       &["analyze", "call-graph", "--sort", "name"][..],
+      &["analyze", "call-graph", "--detail", "full"][..],
+      &["analyze", "call-graph", "--color", "false"][..],
+      &["analyze", "call-graph", "--effects", "--show-unused"][..],
       &["analyze", "call-graph", "--counts", "--max-depth", "2"][..],
       &["analyze", "call-graph", "--counts", "--show-unused"][..],
       &["analyze", "call-graph", "--diff", "HEAD", "--format", "json"][..],
@@ -1052,25 +1066,11 @@ mod tests {
       })
     );
     assert_eq!(cursor(&["cursor", "move", "next", "--count", "3"]), Ok(CursorAction::Next(3)));
-    assert_eq!(cursor(&["cursor", "anchor"]), Ok(CursorAction::SetAnchor));
-    assert_eq!(
-      cursor(&["cursor", "anchor", "show"]),
-      Ok(CursorAction::ShowRegion("human".to_owned()))
-    );
-    assert_eq!(
-      cursor(&["cursor", "marks", "go", "start"]),
-      Ok(CursorAction::GotoMark("start".to_owned()))
-    );
-    assert_eq!(
-      cursor(&["cursor", "clipboard", "paste"]),
-      Ok(CursorAction::Paste("after".to_owned()))
-    );
     assert_eq!(
       cursor(&["cursor", "apply", "duplicate", "--at", "before"]),
       Ok(CursorAction::Duplicate("before".to_owned()))
     );
     assert!(cursor(&["cursor", "move", "sideways"]).is_err());
-    assert!(cursor(&["cursor", "marks", "set"]).is_err());
-    assert!(cursor(&["cursor", "clipboard", "copy", "--at", "before"]).is_err());
+    assert!(cursor(&["cursor", "apply", "slurp-next", "--at", "before"]).is_err());
   }
 }

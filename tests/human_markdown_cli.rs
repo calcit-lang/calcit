@@ -75,7 +75,7 @@ fn code_bearing_read_commands_use_markdown_fences() {
   assert!(tree.starts_with("# Tree node `app.main/main!`\n"));
   assert!(tree.contains("## Cirru preview\n\n```cirru\n"));
 
-  let examples = stdout(&run_calcit(&["query", "examples", "calcit.core/let"]));
+  let examples = stdout(&run_calcit(&["query", "def", "calcit.core/let", "--only", "examples"]));
   assert!(examples.starts_with("# Examples for `calcit.core/let`\n"));
   assert!(examples.contains("```cirru\n"));
   assert!(examples.contains("### JSON AST\n\n```json\n"));

@@ -156,12 +156,12 @@ fn user_cases_schema_dispatches_checks_infers_and_runs_across_backends() {
   let cases_arr = parsed_json["data"]["cases"].as_array().expect("data.cases array");
   assert_eq!(cases_arr.len(), 2, "expected 2 cases in JSON output: {parsed_json}");
 
-  let user_peek = run_calcit(&dir, &["calcit.cirru", "query", "peek", "demo.main/pick-head"]);
+  let user_peek = run_calcit(&dir, &["calcit.cirru", "query", "def", "demo.main/pick-head", "--summary"]);
   assert!(user_peek.status.success(), "{}", format_output(&user_peek));
   let user_peek_stdout = String::from_utf8_lossy(&user_peek.stdout);
   assert!(
     user_peek_stdout.contains("## Cases") && user_peek_stdout.contains("Fn String"),
-    "query peek should render ## Cases:\n{user_peek_stdout}"
+    "query def --summary should render ## Cases:\n{user_peek_stdout}"
   );
 
   let core_schema = run_calcit(&dir, &["calcit.cirru", "query", "schema", "calcit.core/filter"]);

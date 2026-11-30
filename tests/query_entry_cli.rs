@@ -54,8 +54,10 @@ fn selected_entry_resolves_page_only_dependency_for_def_and_schema() {
   assert!(def.contains("defn comp-icon"), "definition should be shown:\n{def}");
 
   for args in [
-    ["peek", PAGE_ONLY_TARGET].as_slice(),
-    ["examples", PAGE_ONLY_TARGET].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--summary"].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--summary", "--format", "json"].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--only", "examples"].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--only", "tests", "--format", "edn"].as_slice(),
     ["defs", "page-icons.core"].as_slice(),
   ] {
     assert_success(&run_query(Some("page"), args));

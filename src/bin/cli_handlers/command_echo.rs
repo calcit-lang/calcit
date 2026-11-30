@@ -258,14 +258,16 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::Def(opts) => {
       let mut desc = format!("displays definition `{}` (namespace/definition format)", opts.target);
+      if opts.summary {
+        desc.push_str(" (summary preview)");
+      } else if let Some(only) = &opts.only {
+        desc.push_str(&format!(" ({only} only)"));
+      }
       if opts.raw {
         desc.push_str(" (raw, no chunking)");
       }
       desc
     }
-    QuerySubcommand::Peek(opts) => format!("previews definition `{}`", opts.target),
-    QuerySubcommand::Examples(opts) => format!("shows usage examples for `{}`", opts.target),
-    QuerySubcommand::Tests(opts) => format!("shows definition-attached tests for `{}`", opts.target),
     QuerySubcommand::Schema(opts) => format!("shows type schema for `{}`", opts.target),
     QuerySubcommand::Type(opts) => format!("lists statically available methods for type `{}`", opts.target),
     QuerySubcommand::TypeAt(opts) => format!("inspects static type evidence for `{}` at `{}`", opts.target, opts.path),
@@ -459,30 +461,6 @@ fn render_cursor_explanation(cmd: &CursorCommand) -> Option<String> {
     CursorSubcommand::Show(_) => "validates and displays the virtual tree cursor".to_string(),
     CursorSubcommand::Clear(_) => "removes the project-local virtual tree cursor".to_string(),
     CursorSubcommand::Move(opts) => format!("moves the virtual tree cursor ({})", opts.direction),
-    CursorSubcommand::Anchor(opts) => match opts.action.as_deref().unwrap_or("set") {
-      "set" => "sets the region anchor to the current cursor location".to_string(),
-      "clear" => "clears the cursor region anchor".to_string(),
-      "show" => "displays the sibling region between the anchor and cursor".to_string(),
-      other => format!("manages the cursor region anchor (`{other}`)"),
-    },
-    CursorSubcommand::Marks(opts) => match (opts.args.first().map_or("list", String::as_str), opts.args.get(1)) {
-      ("set", Some(name)) => format!("saves the current cursor location as mark `{name}`"),
-      ("go", Some(name)) => format!("moves the cursor to mark `{name}`"),
-      ("drop", Some(name)) => format!("removes cursor mark `{name}`"),
-      ("list", _) => "lists saved cursor marks".to_string(),
-      (other, _) => format!("manages cursor marks (`{other}`)"),
-    },
-    CursorSubcommand::Clipboard(opts) => match opts.action.as_deref().unwrap_or("show") {
-      "copy" => "copies the selected expression into the cursor clipboard".to_string(),
-      "cut" => "cuts the selected expression into the cursor clipboard".to_string(),
-      "paste" => format!(
-        "pastes the cursor clipboard {} the selected expression",
-        opts.at.as_deref().unwrap_or("after")
-      ),
-      "clear" => "clears the cursor clipboard".to_string(),
-      "show" => "displays the cursor clipboard".to_string(),
-      other => format!("manages the cursor clipboard (`{other}`)"),
-    },
     CursorSubcommand::Apply(opts) => format!("applies `{}` to the active cursor", opts.operation),
   })
 }
@@ -510,10 +488,14 @@ fn render_docs_explanation(cmd: &DocsCommand) -> Option<String> {
 fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
   Some(match &cmd.subcommand {
     AnalyzeSubcommand::CallGraph(opts) => {
-      let mut desc = match (&opts.diff, opts.counts) {
-        (Some(git_ref), _) => format!("compares call graph changes since `{git_ref}`"),
-        (None, true) => "counts function call frequencies".to_string(),
-        (None, false) => "analyzes function call graph".to_string(),
+      let mut desc = if opts.effects {
+        "builds effects dependency graph".to_string()
+      } else {
+        match (&opts.diff, opts.counts) {
+          (Some(git_ref), _) => format!("compares call graph changes since `{git_ref}`"),
+          (None, true) => "counts function call frequencies".to_string(),
+          (None, false) => "analyzes function call graph".to_string(),
+        }
       };
       if let Some(root) = &opts.root {
         desc.push_str(&format!(" from root `{root}`"));
@@ -551,13 +533,6 @@ fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
       desc
     }
     AnalyzeSubcommand::Verify(opts) => format!("runs declarative verification profile `{}`", opts.profile),
-    AnalyzeSubcommand::EffectsGraph(opts) => {
-      let mut desc = "builds effects dependency graph".to_string();
-      if let Some(root) = &opts.root {
-        desc.push_str(&format!(" from root `{root}`"));
-      }
-      desc
-    }
   })
 }
 
@@ -606,14 +581,13 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       tokens,
       pos "target" => &opts.target,
       value "format" => &opts.format; default "human",
+      switch "summary" => opts.summary,
+      opt "only" => opts.only.as_deref(); default "none",
       value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
       value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
       value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
       switch "raw" => opts.raw
     ),
-    QuerySubcommand::Peek(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    QuerySubcommand::Examples(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    QuerySubcommand::Tests(opts) => echo_items!(tokens, pos "target" => &opts.target),
     QuerySubcommand::Find(opts) => echo_items!(
       tokens,
       pos "symbol" => &opts.symbol,
@@ -748,18 +722,25 @@ fn push_cirru(tokens: &mut Vec<String>, cmd: &CirruCommand) {
 
 fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
   match &cmd.subcommand {
-    AnalyzeSubcommand::CallGraph(opts) => echo_items!(
-      tokens,
-      opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
-      opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
-      switch "include-core" => opts.include_core,
-      value "max-depth" => opts.max_depth; default "0",
-      switch "show-unused" => opts.show_unused,
-      value "format" => &opts.format; default "text",
-      switch "counts" => opts.counts,
-      opt "sort" => opts.sort.as_deref(); default "count",
-      opt "diff" => opts.diff.as_deref(); default "none"
-    ),
+    AnalyzeSubcommand::CallGraph(opts) => {
+      let depth_default = if opts.effects { "2" } else { "0" };
+      let format_default = if opts.effects { "tree" } else { "text" };
+      echo_items!(
+        tokens,
+        opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
+        opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
+        switch "include-core" => opts.include_core,
+        opt_owned "max-depth" => opts.max_depth.map(|v| v.to_string()); default depth_default,
+        switch "show-unused" => opts.show_unused,
+        value "format" => &opts.format; default format_default,
+        switch "counts" => opts.counts,
+        opt "sort" => opts.sort.as_deref(); default "count",
+        opt "diff" => opts.diff.as_deref(); default "none",
+        switch "effects" => opts.effects,
+        opt "detail" => opts.detail.as_deref(); default "summary",
+        opt_owned "color" => opts.color.map(|v| v.to_string()); default "true"
+      )
+    }
     AnalyzeSubcommand::ProgramDiff(opts) => echo_items!(
       tokens,
       pos "git-ref" => &opts.git_ref,
@@ -789,16 +770,6 @@ fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
       tokens,
       value "profile" => &opts.profile,
       value "format" => &opts.format; default "human"
-    ),
-    AnalyzeSubcommand::EffectsGraph(opts) => echo_items!(
-      tokens,
-      opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
-      opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
-      switch "include-core" => opts.include_core,
-      value "max-depth" => opts.max_depth; default "2",
-      value "format" => &opts.format; default "tree",
-      value "detail" => &opts.detail; default "summary",
-      value "color" => opts.color; default "true"
     ),
   }
 }
@@ -952,22 +923,6 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
       echo_items!(tokens, value "format" => &opts.format; default "human", value "view" => &opts.view; default "focus")
     }
     CursorSubcommand::Clear(_) => {}
-    CursorSubcommand::Anchor(opts) => {
-      if let Some(action) = &opts.action {
-        push_positional(tokens, "action", action);
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
-      }
-    }
-    CursorSubcommand::Marks(opts) => {
-      for arg in &opts.args {
-        push_positional(tokens, "arg", arg);
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
-      }
-    }
     CursorSubcommand::Move(opts) => {
       push_positional(tokens, "direction", &opts.direction);
       if let Some(index) = opts.index {
@@ -976,17 +931,6 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
       push_switch(tokens, "last", opts.last);
       if let Some(count) = opts.count {
         push_value(tokens, "count", &count.to_string(), Some("1"));
-      }
-    }
-    CursorSubcommand::Clipboard(opts) => {
-      if let Some(action) = &opts.action {
-        push_positional(tokens, "action", action);
-      }
-      if let Some(at) = &opts.at {
-        push_value(tokens, "at", at, Some("after"));
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
       }
     }
     CursorSubcommand::Apply(opts) => {
@@ -1101,9 +1045,6 @@ fn query_name(subcommand: &QuerySubcommand) -> &'static str {
     QuerySubcommand::Config(_) => "config",
     QuerySubcommand::Error(_) => "error",
     QuerySubcommand::Def(_) => "def",
-    QuerySubcommand::Peek(_) => "peek",
-    QuerySubcommand::Examples(_) => "examples",
-    QuerySubcommand::Tests(_) => "tests",
     QuerySubcommand::Find(_) => "find",
     QuerySubcommand::Usages(_) => "usages",
     QuerySubcommand::Search(_) => "search",
@@ -1152,7 +1093,6 @@ fn analyze_name(subcommand: &AnalyzeSubcommand) -> &'static str {
     AnalyzeSubcommand::CheckExamples(_) => "check-examples",
     AnalyzeSubcommand::WeakTypes(_) => "weak-types",
     AnalyzeSubcommand::Verify(_) => "verify",
-    AnalyzeSubcommand::EffectsGraph(_) => "effects-graph",
   }
 }
 
@@ -1202,9 +1142,6 @@ fn cursor_name(subcommand: &CursorSubcommand) -> &'static str {
     CursorSubcommand::Show(_) => "show",
     CursorSubcommand::Clear(_) => "clear",
     CursorSubcommand::Move(_) => "move",
-    CursorSubcommand::Anchor(_) => "anchor",
-    CursorSubcommand::Marks(_) => "marks",
-    CursorSubcommand::Clipboard(_) => "clipboard",
     CursorSubcommand::Apply(_) => "apply",
   }
 }

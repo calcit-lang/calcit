@@ -116,7 +116,7 @@ pub enum CalcitCommand {
   Test(TestCommand),
   /// preview or apply compiler-guided source migrations
   Fix(FixCommand),
-  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, effects-graph)
+  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
   Analyze(AnalyzeCommand),
   /// query project information (namespaces, definitions, configs)
   Query(QueryCommand),
@@ -368,7 +368,7 @@ pub struct EvalCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "analyze")]
-/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, effects-graph)
+/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
 pub struct AnalyzeCommand {
   #[argh(subcommand)]
   pub subcommand: AnalyzeSubcommand,
@@ -377,7 +377,7 @@ pub struct AnalyzeCommand {
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand)]
 pub enum AnalyzeSubcommand {
-  /// analyze call graph structure from entry point; `--counts` counts calls, `--diff <ref>` compares against a Git ref
+  /// analyze call graph structure from entry point; `--counts` counts calls, `--diff <ref>` compares against a Git ref, `--effects` builds the State/Transform/Effect graph
   CallGraph(CallGraphCommand),
   /// compare current snapshot (or one definition) against a Git ref with structured tree diff
   ProgramDiff(ProgramDiffCommand),
@@ -387,8 +387,6 @@ pub enum AnalyzeSubcommand {
   WeakTypes(WeakTypesCommand),
   /// run a declarative project verification profile
   Verify(VerifyCommand),
-  /// decompose entry into State / Transform / Effect graph
-  EffectsGraph(EffectsGraphCommand),
 }
 
 /// run a declarative project verification profile
@@ -517,7 +515,7 @@ pub struct CheckExamplesCommand {
   pub js: bool,
 }
 
-/// analyze call tree structure from entry point; `--counts` counts call occurrences, `--diff <ref>` compares against a Git ref
+/// analyze call tree structure from entry point; `--counts` counts call occurrences, `--diff <ref>` compares against a Git ref, `--effects` builds the State/Transform/Effect graph
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "call-graph")]
 pub struct CallGraphCommand {
@@ -530,13 +528,13 @@ pub struct CallGraphCommand {
   /// include core/library calls in the output
   #[argh(switch)]
   pub include_core: bool,
-  /// maximum depth to traverse (0 = unlimited)
-  #[argh(option, default = "0")]
-  pub max_depth: usize,
+  /// maximum depth to traverse (default: 0 = unlimited, or 2 with --effects)
+  #[argh(option)]
+  pub max_depth: Option<usize>,
   /// show definitions unreachable from the selected entry (may include external entry points)
   #[argh(switch)]
   pub show_unused: bool,
-  /// output format: human (default, LLM-friendly; legacy alias text), edn, or json; `--diff` supports human only
+  /// output format: human (default, LLM-friendly; legacy aliases text, tree), edn, or json; `--diff` supports human only
   #[argh(option, default = "String::from(\"text\")")]
   pub format: String,
   /// count call occurrences per definition instead of printing the tree
@@ -548,32 +546,33 @@ pub struct CallGraphCommand {
   /// compare the call graph against a Git ref (e.g. HEAD~1, main, or a commit SHA) and annotate code changes
   #[argh(option)]
   pub diff: Option<String>,
+  /// decompose entry into a State / Transform / Effect dependency graph instead of a plain call tree
+  #[argh(switch)]
+  pub effects: bool,
+  /// with --effects, transform compression level: summary (default), full, or minimal
+  #[argh(option)]
+  pub detail: Option<String>,
+  /// with --effects, enable ANSI colors in tree output (default: true; pass false to disable)
+  #[argh(option)]
+  pub color: Option<bool>,
 }
 
-/// decompose program into State / Transform / Effect graph from entry point
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "effects-graph")]
+/// options of `analyze call-graph --effects`, normalized from `CallGraphCommand`
+#[derive(PartialEq, Debug, Clone)]
 pub struct EffectsGraphCommand {
   /// directly specify root definition to analyze (format: ns/def). If omitted, uses init-fn from config
-  #[argh(option)]
   pub root: Option<String>,
   /// only show definitions whose namespace starts with this prefix
-  #[argh(option)]
   pub ns_prefix: Option<String>,
   /// include core/library calls in the output
-  #[argh(switch)]
   pub include_core: bool,
   /// maximum depth to traverse (0 = unlimited, 2 = default)
-  #[argh(option, default = "2")]
   pub max_depth: usize,
   /// output format: human (default, State / Transform / Effect tree; legacy alias tree), edn, or json
-  #[argh(option, default = "String::from(\"tree\")")]
   pub format: String,
   /// transform compression level: summary, full, or minimal
-  #[argh(option, default = "String::from(\"summary\")")]
   pub detail: String,
   /// enable ANSI colors in tree output (default: true; pass false to disable)
-  #[argh(option, default = "true")]
   pub color: bool,
 }
 
@@ -653,14 +652,8 @@ pub enum QuerySubcommand {
   Config(QueryConfigCommand),
   /// read .calcit/error.cirru file
   Error(QueryErrorCommand),
-  /// read a definition's full code
+  /// read a definition's full code, summary (`--summary`), or examples/tests (`--only`)
   Def(QueryDefCommand),
-  /// peek definition signature without full body
-  Peek(QueryPeekCommand),
-  /// read examples of a definition
-  Examples(QueryExamplesCommand),
-  /// read definition-attached tests
-  Tests(QueryTestsCommand),
   /// find symbol across namespaces
   Find(QueryFindCommand),
   /// find usages of a definition
@@ -802,7 +795,7 @@ pub struct QueryErrorCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "def")]
-/// read a definition's full code, or builtin metadata when source is unavailable
+/// read a definition's full code, summary (`--summary`), examples/tests (`--only`), or builtin metadata
 pub struct QueryDefCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
@@ -810,6 +803,12 @@ pub struct QueryDefCommand {
   /// output format: Markdown-compatible human (default), edn, json, or cirru (only `quote $ <definition>`, accepted by `edit def --overwrite --input-format cirru`)
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
+  /// show compact signature/doc/schema/cases/counts preview without full body
+  #[argh(switch)]
+  pub summary: bool,
+  /// show only one section of the definition: examples or tests
+  #[argh(option)]
+  pub only: Option<String>,
   /// preferred nodes per display fragment when large expressions are chunked
   #[argh(option, default = "56")]
   pub chunk_target_nodes: usize,
@@ -825,33 +824,6 @@ pub struct QueryDefCommand {
   /// non-chunked Markdown output; use --format cirru for source that can be written back
   #[argh(switch)]
   pub raw: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "peek")]
-/// peek definition signature or builtin metadata without full body
-pub struct QueryPeekCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "examples")]
-/// read examples of a definition or builtin helper
-pub struct QueryExamplesCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "tests")]
-/// read definition-attached tests
-pub struct QueryTestsCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -2053,9 +2025,6 @@ pub enum CursorSubcommand {
   Show(CursorShowCommand),
   Clear(CursorClearCommand),
   Move(CursorMoveCommand),
-  Anchor(CursorAnchorCommand),
-  Marks(CursorMarksCommand),
-  Clipboard(CursorClipboardCommand),
   Apply(CursorApplyCommand),
 }
 
@@ -2104,45 +2073,6 @@ pub struct CursorMoveCommand {
   /// steps for next, prev, forward, backward, or back (default 1)
   #[argh(option)]
   pub count: Option<usize>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "anchor")]
-/// manage the region anchor: `anchor [set]`, `anchor clear`, or `anchor show` (the sibling region between anchor and cursor)
-pub struct CursorAnchorCommand {
-  /// action: set (default), clear, or show
-  #[argh(positional)]
-  pub action: Option<String>,
-  /// output format for `show`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "marks")]
-/// manage bounded named marks: `marks [list]`, `marks set <name>`, `marks go <name>`, `marks drop <name>`
-pub struct CursorMarksCommand {
-  /// action (list by default, or set, go, drop) followed by a mark name for set, go, and drop
-  #[argh(positional)]
-  pub args: Vec<String>,
-  /// output format for `list`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "clipboard")]
-/// manage the cursor clipboard: `clipboard [show]`, `copy`, `cut`, `paste [--at <position>]`, `clear`
-pub struct CursorClipboardCommand {
-  /// action: show (default), copy, cut, paste, or clear
-  #[argh(positional)]
-  pub action: Option<String>,
-  /// paste position relative to the cursor: before, after (default), prepend-child, append-child, replace
-  #[argh(option)]
-  pub at: Option<String>,
-  /// output format for `show`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

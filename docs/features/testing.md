@@ -86,10 +86,10 @@ feature 声明不会增加 backend 能力：JS-only 的测试仍需选择 JS 后
 ## Inspect and Maintain Tests
 
 ```bash
-calcit query tests app.main/add
+calcit query def app.main/add --only tests
 calcit query context app.main/add --format json
 calcit edit add-test app.main/add adds-two-numbers --overwrite --code 'quote $ is= 5 (add 2 3)'
-calcit edit rm-test app.main/add adds-two-numbers
+calcit edit meta app.main/add --rm-test adds-two-numbers
 ```
 
 Test names must be non-empty, have no surrounding whitespace, and be unique within one definition. Replacing one requires explicit `--overwrite`; removal uses the stable name rather than an array index.

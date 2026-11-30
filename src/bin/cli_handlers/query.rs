@@ -966,9 +966,6 @@ fn resolve_search_cursor_references(
 fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> Result<(), String> {
   match &mut cmd.subcommand {
     QuerySubcommand::Def(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Peek(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Examples(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Tests(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Usages(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Search(opts) => {
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
@@ -1083,18 +1080,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Def(opts) => {
       let (ns, def) = parse_target(&opts.target)?;
       handle_def(input_path, ns, def, opts, entry)
-    }
-    QuerySubcommand::Peek(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_peek(input_path, ns, def, entry)
-    }
-    QuerySubcommand::Examples(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_examples(input_path, ns, def, entry)
-    }
-    QuerySubcommand::Tests(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_tests(input_path, ns, def, entry)
     }
     QuerySubcommand::Find(opts) => {
       if opts.exact {
@@ -4105,10 +4090,10 @@ fn build_regular_context(
     next.push(format!("calcit query def {namespace}/{definition}"));
   }
   if data.examples.truncated {
-    next.push(format!("calcit query examples {namespace}/{definition}"));
+    next.push(format!("calcit query def {namespace}/{definition} --only examples"));
   }
   if data.tests.truncated {
-    next.push(format!("calcit query tests {namespace}/{definition}"));
+    next.push(format!("calcit query def {namespace}/{definition} --only tests"));
   }
   if data.usages.truncated {
     next.push(format!("calcit query usages {namespace}/{definition}"));
@@ -4207,7 +4192,7 @@ fn build_special_builtin_context(
     diagnostics,
     next: vec![
       format!("calcit query def {namespace}/{definition}"),
-      format!("calcit query examples {namespace}/{definition}"),
+      format!("calcit query def {namespace}/{definition} --only examples"),
     ],
   })
 }
@@ -5145,13 +5130,37 @@ fn handle_def_cirru_view(input_path: &str, namespace: &str, definition: &str, en
   Ok(())
 }
 
-/// Show one definition as Markdown (chunked only when large), a structured envelope
-/// (`--format edn|json`), or writable source (`--format cirru`).
+/// Show one definition as Markdown (chunked only when large), a summary preview
+/// (`--summary`), an isolated section (`--only examples|tests`), a structured
+/// envelope (`--format edn|json`), or writable source (`--format cirru`).
 fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryDefCommand, entry: Option<&str>) -> Result<(), String> {
+  if opts.summary && opts.only.is_some() {
+    return Err("`query def` accepts either `--summary` or `--only`, not both.".to_owned());
+  }
+  if let Some(only) = opts.only.as_deref()
+    && !matches!(only, "examples" | "tests")
+  {
+    return Err(format!(
+      "Unsupported `query def --only` value '{only}'. Expected `examples` or `tests`."
+    ));
+  }
+  if (opts.summary || opts.only.is_some()) && (opts.format == "cirru" || opts.raw) {
+    return Err("`query def --summary` and `--only` cannot be combined with `--format cirru` or `--raw`.".to_owned());
+  }
+
   if opts.format == "cirru" {
     return handle_def_cirru_view(input_path, namespace, definition, entry);
   }
   let format = parse_query_render_format(&opts.format)?;
+  if opts.summary && format == QueryRenderFormat::Human {
+    return handle_peek(input_path, namespace, definition, entry);
+  }
+  match opts.only.as_deref() {
+    Some("examples") if format == QueryRenderFormat::Human => return handle_examples(input_path, namespace, definition, entry),
+    Some("tests") if format == QueryRenderFormat::Human => return handle_tests(input_path, namespace, definition, entry),
+    _ => {}
+  }
+
   let structured = format != QueryRenderFormat::Human;
   let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
 
@@ -5169,19 +5178,45 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .as_function()
         .map(|annot| annot.to_schema_edn())
         .unwrap_or(cirru_edn::Edn::Nil);
-      let mut data = serde_json::json!({
-        "id": format!("{namespace}/{definition}"),
-        "doc": meta.doc,
-        "tags": meta.semantic_tags,
-        "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-        "tests": [],
-        "code": null,
-        "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
-        "ffi": null,
-        "ffi_edn": null,
-        "builtin": true,
-        "kind": "special-proc"
-      });
+      let mut data = match opts.only.as_deref() {
+        Some("examples") => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        Some("tests") => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "tests": [],
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        _ if opts.summary => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "doc": meta.doc,
+          "tags": meta.semantic_tags,
+          "examples_count": meta.examples.len(),
+          "tests_count": 0,
+          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+          "cases": schema_cases_lines(meta.schema.as_ref())?,
+          "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        _ => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "doc": meta.doc,
+          "tags": meta.semantic_tags,
+          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+          "tests": [],
+          "code": null,
+          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+          "ffi": null,
+          "ffi_edn": null,
+          "builtin": true,
+          "kind": "special-proc"
+        }),
+      };
       if let Some(arity) = meta.runtime_arity {
         data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
       }
@@ -5217,6 +5252,46 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     .expect("resolved definition exists");
 
   if structured {
+    let revision = Some(snapshot::definition_revision(code_entry)?);
+    if opts.only.as_deref() == Some("examples") {
+      let data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "examples": code_entry.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+      });
+      return emit_def_query(data, revision, format, None);
+    }
+    if opts.only.as_deref() == Some("tests") {
+      let data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "tests": code_entry.tests.iter().map(|test| {
+          let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
+          tags.sort();
+          serde_json::json!({"name": test.name, "tags": tags, "code": cirru_to_json(&test.code)})
+        }).collect::<Vec<_>>(),
+      });
+      return emit_def_query(data, revision, format, None);
+    }
+    if opts.summary {
+      let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
+      tags.sort();
+      let mut data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "doc": code_entry.doc,
+        "tags": tags,
+        "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
+        "cases": schema_cases_lines(code_entry.schema.as_ref())?,
+        "checker_rules": intrinsic_checker_rules(namespace, resolved_definition.as_str(), code_entry.schema.as_ref()),
+        "examples_count": code_entry.examples.len(),
+        "tests_count": code_entry.tests.len(),
+      });
+      if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
+        data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
+      }
+      if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
+        data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
+      }
+      return emit_def_query(data, revision, format, None);
+    }
     let mut data = code_entry_to_json(code_entry)?;
     data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
     if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
@@ -5234,12 +5309,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .and_then(|ffi| js_ffi_query_info(input_path, &snapshot, namespace, ffi)),
     )
     .map_err(|error| format!("Failed to serialize JavaScript FFI provenance: {error}"))?;
-    return emit_def_query(
-      data,
-      Some(snapshot::definition_revision(code_entry)?),
-      format,
-      code_entry.ffi.as_ref(),
-    );
+    return emit_def_query(data, revision, format, code_entry.ffi.as_ref());
   }
 
   let mut out = String::new();
