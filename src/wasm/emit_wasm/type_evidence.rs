@@ -1736,6 +1736,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             return Some(ev);
           }
           if matches!(proc, CalcitProc::NativeNamedEnumNew) {
+            let definition = items.get(1).and_then(|item| resolve_enum_ref(item).ok());
             let fields: Vec<_> = items
               .iter()
               .skip(2)
@@ -1750,7 +1751,19 @@ pub(super) fn infer_wasm_evidence_in_scope(
                     fields
                       .iter()
                       .skip(1)
-                      .map(|ev| ev.as_ref().map(|v| v.storage.clone()).unwrap_or_default())
+                      .enumerate()
+                      .map(|(index, ev)| {
+                        // The nominal field contract already determines Dynamic storage for every constructor.
+                        let declared = definition
+                          .as_ref()
+                          .and_then(|def| def.find_variant(tag))
+                          .and_then(|variant| variant.payload_types().get(index));
+                        if declared.is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic)) {
+                          OpenStorage::Unspecified
+                        } else {
+                          ev.as_ref().map(|v| v.storage.clone()).unwrap_or_default()
+                        }
+                      })
                       .collect(),
                   ),
                   _ => OpenStorage::Unspecified,

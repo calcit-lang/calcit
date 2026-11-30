@@ -31,6 +31,17 @@
                   c $ Change :assoc :age 0
                   updated $ &enum:assoc c 2 11
                 assert= (Change :assoc :age 11) updated
+            %{} 'TestEntry (:name |nominal-and-empty-branches)
+              :code $ quote $ let
+                  changes $ fn (idx)
+                    hint-fn $ Fn Number $ -> (List Change)
+                    if (&= idx 0)
+                      [] $ Change :replace $ indexed-value idx
+                      []
+                assert=
+                  [] $ Change :replace :name
+                  changes 0
+                assert= ([]) (changes 1)
         'Measurement $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Measurement (:count Number) (:label String)
           :examples $ []
