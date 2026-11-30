@@ -912,8 +912,12 @@ where
   if let Some(anchor) = document.anchor.as_mut()
     && anchor.target == target
   {
-    anchor.path = transform(&anchor.path);
-    refresh_cursor_state_from_snapshot(anchor, snapshot_file, snapshot)?;
+    let mut updated = anchor.clone();
+    updated.path = transform(&updated.path);
+    match refresh_cursor_state_from_snapshot(&mut updated, snapshot_file, snapshot) {
+      Ok(()) => *anchor = updated,
+      Err(error) => eprintln!("{} Retained stale cursor anchor: {error}", "[Cursor]".yellow().bold()),
+    }
   }
   for (name, mark) in &mut document.marks {
     if mark.target == target {
@@ -940,8 +944,12 @@ fn retarget_auxiliary_positions(
   if let Some(anchor) = document.anchor.as_mut()
     && anchor.target == source
   {
-    anchor.target = target.to_string();
-    refresh_cursor_state_from_snapshot(anchor, snapshot_file, snapshot)?;
+    let mut updated = anchor.clone();
+    updated.target = target.to_string();
+    match refresh_cursor_state_from_snapshot(&mut updated, snapshot_file, snapshot) {
+      Ok(()) => *anchor = updated,
+      Err(error) => eprintln!("{} Retained stale cursor anchor: {error}", "[Cursor]".yellow().bold()),
+    }
   }
   for (name, mark) in &mut document.marks {
     if mark.target == source {
@@ -1768,6 +1776,44 @@ mod tests {
   use std::fs;
 
   type TestCursorSnapshot = TestProject;
+
+  #[test]
+  fn stale_anchor_does_not_block_other_cursor_positions() {
+    let fixture = TestCursorSnapshot::from_fixture();
+    let snapshot_file = fixture.snapshot_string();
+    let path = vec![fixture.main_tail, 1];
+    let (node, revision) = read_cursor_target(&snapshot_file, "app.main/main!", &path).expect("target exists");
+    let valid = CursorState {
+      snapshot: snapshot_file.clone(),
+      target: "app.main/main!".to_string(),
+      path,
+      definition_revision: revision,
+      fingerprint: node_fingerprint(&node),
+    };
+    let stale = CursorState {
+      path: vec![9999],
+      ..valid.clone()
+    };
+    let mut document = CursorDocument {
+      active_name: DEFAULT_CURSOR.to_string(),
+      active: valid.clone(),
+      inactive_cursors: BTreeMap::new(),
+      history: vec![],
+      stack: vec![],
+      anchor: Some(stale.clone()),
+      marks: BTreeMap::from([("valid".to_string(), valid.clone())]),
+      last_query: None,
+      clipboard: None,
+    };
+    let snapshot = load_snapshot(&snapshot_file).expect("fixture snapshot");
+    super::transform_auxiliary_positions(&mut document, "app.main/main!", &snapshot_file, &snapshot, |path| path.to_vec())
+      .expect("stale anchor must not prevent maintenance");
+    assert_eq!(document.anchor, Some(stale.clone()));
+    assert_eq!(document.marks.get("valid"), Some(&valid));
+    super::retarget_auxiliary_positions(&mut document, "app.main/main!", "app.main/test-fn", &snapshot_file, &snapshot)
+      .expect("stale anchor must not prevent retargeting");
+    assert_eq!(document.anchor, Some(stale));
+  }
 
   #[test]
   fn bounded_push_trims_oversized_persisted_state() {
