@@ -3301,9 +3301,9 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
             let ((cell (ref 13)))
               reset! *same-cell? $ fn (candidate)
                 hint-fn $ Fn (Ref Number) (-> Bool)
-                identical? cell candidate
+                and (identical? cell candidate) (&= cell candidate)
               let ((same? @*same-cell?))
-                if (and (same? cell) (not (same? (ref 13)))) 1 0
+                if (and (same? cell) (not (same? (ref 13))) (not (&= cell (ref 13)))) 1 0
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
         'step-global-cell $ %{} 'CodeEntry (:doc |)

@@ -966,6 +966,18 @@ pub(super) fn emit_numeric_cmp_as_i32(ctx: &mut WasmGenCtx, is_lt: bool, args: &
   Ok(())
 }
 
+fn emit_ref_identity(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  let left = emit_ptr_to_i32(ctx, &args[0])?;
+  let right = emit_ptr_to_i32(ctx, &args[1])?;
+  // Evaluating the second operand can promote the first cell.
+  emit_canonical_ref_ptr(ctx, left);
+  emit_canonical_ref_ptr(ctx, right);
+  ctx.emit(Instruction::LocalGet(left));
+  ctx.emit(Instruction::LocalGet(right));
+  ctx.emit(Instruction::I32Eq);
+  Ok(())
+}
+
 pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "identical?")?;
   let left_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty));
@@ -986,14 +998,7 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
       (l.as_ref(), r.as_ref()),
       (CalcitTypeAnnotation::Ref(_), CalcitTypeAnnotation::Ref(_))
     ) {
-      let left = emit_ptr_to_i32(ctx, &args[0])?;
-      let right = emit_ptr_to_i32(ctx, &args[1])?;
-      // Evaluating the second operand can promote the first cell.
-      emit_canonical_ref_ptr(ctx, left);
-      emit_canonical_ref_ptr(ctx, right);
-      ctx.emit(Instruction::LocalGet(left));
-      ctx.emit(Instruction::LocalGet(right));
-      ctx.emit(Instruction::I32Eq);
+      emit_ref_identity(ctx, args)?;
       return Ok(());
     }
     if matches!(
@@ -1120,6 +1125,7 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   let right_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| expand_wasm_value_type(&ty));
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
     match (l.as_ref(), r.as_ref()) {
+      (CalcitTypeAnnotation::Ref(_), CalcitTypeAnnotation::Ref(_)) => return emit_ref_identity(ctx, args),
       (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String) | (CalcitTypeAnnotation::Buffer, CalcitTypeAnnotation::Buffer) => {
         let a_ptr = emit_ptr_to_i32(ctx, &args[0])?;
         let b_ptr = emit_ptr_to_i32(ctx, &args[1])?;
