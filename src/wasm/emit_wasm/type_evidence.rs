@@ -1213,7 +1213,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
           if matches!(proc, CalcitProc::NativeEnumNth)
             && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
             && let Some(Calcit::List(constructor)) = items.get(1)
-            && let Some(Calcit::Proc(CalcitProc::NativeEnum | CalcitProc::NativeEnumNew)) = constructor.first()
+            && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
             && let Some(head) = constructor.get(1)
           {
             return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
