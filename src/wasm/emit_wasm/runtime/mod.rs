@@ -1743,6 +1743,26 @@ pub(super) fn build_rt_option_to_niche_ptr(none_tag: i32, enum_load_payload_idx:
   b.finish(vec![ValType::I32], vec![ValType::I32])
 }
 
+fn unbox_bool_local(b: &mut RuntimeFnBuilder, val: u32, boxed_ptr: u32, is_heap_ptr_idx: u32, bool_tag: i32) {
+  b.emit(Instruction::LocalGet(val));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(val));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(boxed_ptr));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::I32Const(bool_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(boxed_ptr));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::LocalSet(val));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+}
+
 /// Runtime helper: store `val: f64` into a compact Struct field at `(ptr, offset, kind)`.
 pub(super) fn build_rt_struct_store_field(is_heap_ptr_idx: u32, bool_tag: i32, option_to_niche_ptr_idx: u32) -> CompiledFn {
   let mut b = RuntimeFnBuilder::new(4);
@@ -1792,23 +1812,7 @@ pub(super) fn build_rt_struct_store_field(is_heap_ptr_idx: u32, bool_tag: i32, o
   b.emit(Instruction::I32Const(StructFieldKind::BoolU8 as i32));
   b.emit(Instruction::I32Eq);
   b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(3));
-  b.emit(Instruction::Call(is_heap_ptr_idx));
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(3));
-  b.emit(Instruction::I32TruncF64U);
-  b.emit(Instruction::LocalTee(boxed_ptr));
-  b.emit(Instruction::I32Const(4));
-  b.emit(Instruction::I32Sub);
-  b.emit(Instruction::I32Load(mem_arg_i32(0)));
-  b.emit(Instruction::I32Const(bool_tag));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(boxed_ptr));
-  b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::LocalSet(3));
-  b.emit(Instruction::End);
-  b.emit(Instruction::End);
+  unbox_bool_local(&mut b, 3, boxed_ptr, is_heap_ptr_idx, bool_tag);
   b.emit(Instruction::LocalGet(addr));
   b.emit(Instruction::LocalGet(3));
   b.emit(f64_const(0.0));
@@ -2062,6 +2066,11 @@ pub(super) fn build_rt_enum_assoc(
   let fits = b.alloc_i32();
   let vptr = b.alloc_i32();
 
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  unbox_bool_local(&mut b, 2, vptr, is_heap_ptr_idx, bool_tag);
+  b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(0));
   b.emit(Instruction::I32Load16U(mem_arg_i16(0)));
   b.emit(Instruction::LocalSet(count));
@@ -2138,6 +2147,12 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::LocalSet(packed));
     structs::push_extract_struct_field_kind(&mut b.instructions, packed);
     b.emit(Instruction::LocalSet(kind));
+    b.emit(Instruction::LocalGet(kind));
+    b.emit(Instruction::I32Const(StructFieldKind::BoolU8 as i32));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Empty));
+    unbox_bool_local(&mut b, 2, vptr, is_heap_ptr_idx, bool_tag);
+    b.emit(Instruction::End);
     push_value_fits_struct_field_kind(
       &mut b,
       2,
