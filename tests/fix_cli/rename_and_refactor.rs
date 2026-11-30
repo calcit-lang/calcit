@@ -205,8 +205,9 @@ fn semantic_rename_updates_attached_tests_and_examples_atomically() {
     (
       vec![
         "edit",
-        "add-example",
+        "meta",
         "fix-command.main/caller",
+        "--add-example",
         "--code",
         "quote $ = (rename-old 2) 3",
       ],
@@ -582,8 +583,9 @@ fn value_to_zero_arg_fn_updates_resolved_reads_atomically() {
     (
       vec![
         "edit",
-        "examples",
+        "meta",
         "fix-command.main/read-deferred-number",
+        "--examples",
         "--code",
         "quote $ + deferred-number 2",
       ],

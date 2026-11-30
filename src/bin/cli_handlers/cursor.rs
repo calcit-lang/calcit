@@ -1,6 +1,6 @@
 use calcit::cli_args::{
-  CursorApplyCommand, CursorCommand, EditCommand, EditMvNodeCommand, EditSubcommand, TreeCommand, TreeDeleteCommand, TreeInsertCommand,
-  TreeRaiseCommand, TreeReplaceCommand, TreeSubcommand, TreeSwapCommand, TreeUnwrapCommand, TreeWrapCommand,
+  CursorApplyCommand, CursorCommand, TreeCommand, TreeDeleteCommand, TreeInsertCommand, TreeRaiseCommand, TreeReplaceCommand,
+  TreeSubcommand, TreeSwapCommand, TreeUnwrapCommand, TreeWrapCommand,
 };
 use calcit::project_state::{self, CURSOR_STATE_FILE};
 use calcit::snapshot;
@@ -352,15 +352,11 @@ fn apply_at_cursor(snapshot_file: &str, opts: &CursorApplyCommand) -> Result<(),
 }
 
 fn move_node_for_paredit(snapshot_file: &str, state: &CursorState, from_path: &[usize], at: &str) -> Result<(), String> {
-  super::edit::handle_edit_command(
-    &EditCommand {
-      subcommand: EditSubcommand::Mv(EditMvNodeCommand {
-        target: state.target.clone(),
-        from: concrete_cursor_path(from_path),
-        path: concrete_cursor_path(&state.path),
-        at: at.to_string(),
-      }),
-    },
+  super::edit::move_node(
+    &state.target,
+    &concrete_cursor_path(from_path),
+    &concrete_cursor_path(&state.path),
+    at,
     snapshot_file,
   )
 }

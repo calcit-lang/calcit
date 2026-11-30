@@ -710,8 +710,9 @@ fn project_with_examples(name: &str) -> TempProject {
     &project,
     &[
       "edit",
-      "examples",
+      "meta",
       "app.main/items",
+      "--examples",
       "--code",
       "quote $ count items\nquote $ first items\nquote $ last items",
     ],
@@ -720,14 +721,14 @@ fn project_with_examples(name: &str) -> TempProject {
 }
 
 #[test]
-fn rm_example_is_removed_and_edit_examples_replaces_it() {
+fn rm_example_is_removed_and_edit_meta_replaces_it() {
   let read = |project: &TempProject| fs::read_to_string(project.snapshot()).expect("snapshot should read");
 
   let legacy = project_with_examples("rm-example");
   assert_removed(
     &legacy.snapshot(),
     &["edit", "rm-example", "app.main/items", "1"],
-    "`calcit edit examples <ns/def>`",
+    "`calcit edit meta <ns/def> --examples`",
   );
 
   let replacement = project_with_examples("examples");
@@ -735,8 +736,9 @@ fn rm_example_is_removed_and_edit_examples_replaces_it() {
     &replacement,
     &[
       "edit",
-      "examples",
+      "meta",
       "app.main/items",
+      "--examples",
       "--code",
       "quote $ count items\nquote $ last items",
     ],

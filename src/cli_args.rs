@@ -1333,22 +1333,14 @@ pub enum EditSubcommand {
   MvDef(EditMvDefCommand),
   /// delete a definition
   RmDef(EditRmDefCommand),
-  /// update definition documentation
-  Doc(EditDocCommand),
+  /// update definition metadata (doc, tags, examples, test removals)
+  Meta(EditMetaCommand),
   /// update definition schema payload (inside quote)
   Schema(EditSchemaCommand),
   /// set or clear host FFI metadata on a definition
   Ffi(EditFfiCommand),
-  /// set definition examples
-  Examples(EditExamplesCommand),
-  /// add a single example to definition
-  AddExample(EditAddExampleCommand),
   /// add a named test to a definition
   AddTest(EditAddTestCommand),
-  /// remove a named test from a definition
-  RmTest(EditRmTestCommand),
-  /// view or update definition tags
-  Tags(EditTagsCommand),
   /// add a new namespace
   AddNs(EditAddNsCommand),
   /// delete a namespace
@@ -1361,12 +1353,6 @@ pub enum EditSubcommand {
   AddImport(EditAddImportCommand),
   /// remove an import rule from namespace
   RmImport(EditRmImportCommand),
-  /// describe incremental code changes and clear .calcit/error.cirru
-  Inc(EditIncCommand),
-  /// copy node from one path to another within a definition
-  Cp(EditCpCommand),
-  /// move node from one path to another within a definition (removes source)
-  Mv(EditMvNodeCommand),
   /// rename a definition within its namespace (no overwrite)
   Rename(EditRenameCommand),
   /// extract a sub-expression into a new definition and replace in-place with the new name
@@ -1486,15 +1472,60 @@ pub struct EditRmDefCommand {
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "doc")]
-/// update definition documentation
-pub struct EditDocCommand {
+#[argh(subcommand, name = "meta")]
+/// update definition metadata (`doc`, `tags`, `examples`, `tests` removals)
+pub struct EditMetaCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
-  /// documentation text
-  #[argh(positional)]
-  pub doc: String,
+  /// set definition documentation text verbatim
+  #[argh(option)]
+  pub doc: Option<String>,
+  /// replace tags with a comma-separated list (pass "" to clear)
+  #[argh(option)]
+  pub tags: Option<String>,
+  /// add a tag (repeatable)
+  #[argh(option, long = "add-tag")]
+  pub add_tags: Vec<String>,
+  /// remove a tag (repeatable)
+  #[argh(option, long = "rm-tag")]
+  pub rm_tags: Vec<String>,
+  /// clear all tags
+  #[argh(switch, long = "clear-tags")]
+  pub clear_tags: bool,
+  /// replace all examples from --file, --code, or stdin (one top-level quote per example)
+  #[argh(switch, long = "examples")]
+  pub examples: bool,
+  /// append or insert one example from --file, --code, or stdin
+  #[argh(switch, long = "add-example")]
+  pub add_example: bool,
+  /// insertion index for --add-example (default: append to end)
+  #[argh(option, long = "at")]
+  pub at: Option<usize>,
+  /// clear all examples
+  #[argh(switch, long = "clear-examples")]
+  pub clear_examples: bool,
+  /// read example payload from file (used with --examples or --add-example)
+  #[argh(option)]
+  pub file: Option<String>,
+  /// inline example payload (used with --examples or --add-example)
+  #[argh(option, long = "code")]
+  pub code: Option<String>,
+  /// syntax-node transport format for --add-example: cirru, json-ast, or compatibility mode auto
+  #[argh(option, long = "input-format", default = "SyntaxInputFormat::Auto")]
+  pub input_format: SyntaxInputFormat,
+  /// remove a named test from the definition (repeatable)
+  #[argh(option, long = "rm-test")]
+  pub rm_tests: Vec<String>,
+  /// require snapshot content to match this revision before writing
+  #[argh(option, long = "expect-revision")]
+  pub expect_revision: Option<String>,
+  /// preview metadata changes without writing the snapshot
+  #[argh(switch, long = "dry-run")]
+  pub dry_run: bool,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -1540,45 +1571,6 @@ pub struct EditFfiCommand {
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "examples")]
-/// set definition examples — replaces all (input via --file, --code, or pipe via stdin)
-pub struct EditExamplesCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// read quoted Cirru nodes from file, one top-level quote per example
-  #[argh(option)]
-  pub file: Option<String>,
-  /// quoted Cirru nodes, one top-level quote per example
-  #[argh(option, long = "code")]
-  pub code: Option<String>,
-  /// clear all examples
-  #[argh(switch, long = "clear")]
-  pub clear: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "add-example")]
-/// add a single example to definition (input via --file, --code, or pipe via stdin)
-pub struct EditAddExampleCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// position to insert at (default: append to end)
-  #[argh(option, long = "at")]
-  pub at: Option<usize>,
-  /// read one example node from file; select its transport with --input-format
-  #[argh(option)]
-  pub file: Option<String>,
-  /// one example node as inline text; select its transport with --input-format
-  #[argh(option, long = "code")]
-  pub code: Option<String>,
-  /// syntax-node transport format: cirru, json-ast, or compatibility mode auto
-  #[argh(option, long = "input-format", default = "SyntaxInputFormat::Auto")]
-  pub input_format: SyntaxInputFormat,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "add-test")]
 /// add a named test to a definition (input via --file, --code, or pipe via stdin)
 pub struct EditAddTestCommand {
@@ -1603,30 +1595,6 @@ pub struct EditAddTestCommand {
   /// replace an existing test with the same name
   #[argh(switch, long = "overwrite")]
   pub overwrite: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "rm-test")]
-/// remove a named test from a definition
-pub struct EditRmTestCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// exact test name to remove
-  #[argh(positional)]
-  pub name: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "tags")]
-/// view or update definition tags
-pub struct EditTagsCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// comma-separated tags; omit to view, pass empty string to clear
-  #[argh(positional)]
-  pub tags: Option<String>,
 }
 
 // --- Namespace operations ---
@@ -1740,30 +1708,6 @@ pub struct EditRmImportCommand {
   pub source_ns: String,
 }
 
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "inc")]
-/// apply incremental changes (defs and namespaces) for downstream tooling
-pub struct EditIncCommand {
-  /// namespaces whose entire file should be treated as newly added (e.g. "app.new")
-  #[argh(option, long = "added-ns")]
-  pub added_ns: Vec<String>,
-  /// namespaces that should be treated as removed from the project
-  #[argh(option, long = "removed-ns")]
-  pub removed_ns: Vec<String>,
-  /// namespaces whose ns form/imports changed (stores latest ns block)
-  #[argh(option, long = "ns-updated")]
-  pub ns_updated: Vec<String>,
-  /// definitions that were newly added (format: namespace/definition)
-  #[argh(option, long = "added")]
-  pub added: Vec<String>,
-  /// definitions that were deleted (format: namespace/definition)
-  #[argh(option, long = "removed")]
-  pub removed: Vec<String>,
-  /// definitions that were modified (format: namespace/definition)
-  #[argh(option, long = "changed")]
-  pub changed: Vec<String>,
-}
-
 // ========================================================================
 // Code command - fine-grained code tree operations
 // ========================================================================
@@ -1826,42 +1770,6 @@ pub struct TreeShowCommand {
   /// annotate each nested list with its path index
   #[argh(switch)]
   pub path_annotations: bool,
-}
-
-/// copy node from one path to another within a definition
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "cp")]
-pub struct EditCpCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// path to the source node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "from")]
-  pub from: String,
-  /// path to the destination node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "path")]
-  pub path: String,
-  /// position relative to the destination node (before, after, append-child, prepend-child, replace)
-  #[argh(option, long = "at", default = "String::from(\"after\")")]
-  pub at: String,
-}
-
-/// move node from one path to another within a definition (removes source)
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "mv")]
-pub struct EditMvNodeCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// path to the source node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "from")]
-  pub from: String,
-  /// path to the destination node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "path")]
-  pub path: String,
-  /// position relative to the destination node (before, after, append-child, prepend-child, replace)
-  #[argh(option, long = "at", default = "String::from(\"after\")")]
-  pub at: String,
 }
 
 /// rename a definition within its namespace (no overwrite)

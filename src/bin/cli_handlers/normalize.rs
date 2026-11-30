@@ -19,7 +19,7 @@ pub(crate) const VIEW_LEGACY_MIGRATION: &str = "legacy-migration";
 /// Removed entries without a replacement name this instead of a command.
 const NO_REPLACEMENT: &str = "";
 
-const REPLACE_RM_EXAMPLE: &str = "`calcit edit examples <ns/def>` with the remaining examples (from `query examples`), or `calcit edit ns` with the changed `:examples`";
+const REPLACE_RM_EXAMPLE: &str = "`calcit edit meta <ns/def> --examples` with the remaining examples (from `query examples`), or `calcit edit ns` with the changed `:examples`";
 const REPLACE_NS_DOC: &str = "`calcit edit ns <ns>` with the changed `:doc` of the `:ns` entry (from `query ns <ns> --format cirru`)";
 
 /// Command groups whose leaves were removed in 0.31.0, 0.41.0, or 0.53.0.
@@ -123,6 +123,18 @@ const REMOVED_COMMANDS_0_53: &[(&str, &str, &str)] = &[
     "`calcit tree show <ns/def> --path <selector>` or `calcit query search`",
   ),
   ("query", "anchors", "`calcit query search @anchor:`"),
+  ("edit", "doc", "`calcit edit meta <ns/def> --doc <text>`"),
+  (
+    "edit",
+    "tags",
+    "`calcit edit meta <ns/def> --tags <csv>` / `--add-tag` / `--rm-tag` / `--clear-tags` (or `calcit query def <ns/def>` to read)",
+  ),
+  ("edit", "examples", "`calcit edit meta <ns/def> --examples` / `--clear-examples`"),
+  ("edit", "add-example", "`calcit edit meta <ns/def> --add-example [--at <index>]`"),
+  ("edit", "rm-test", "`calcit edit meta <ns/def> --rm-test <name>`"),
+  ("edit", "cp", "`calcit tree` / `calcit cursor apply`"),
+  ("edit", "mv", "`calcit tree` / `calcit cursor apply`"),
+  ("edit", "inc", NO_REPLACEMENT),
 ];
 
 /// Commands whose `--json` switch was removed (`(group, leaf, version)`).
@@ -256,23 +268,35 @@ const REMOVED_TRANSACTION_OPERATIONS: &[(&str, &str)] = &[
   ("config", "version"),
 ];
 
-/// Explains an `edit transaction` operation that names an entry removed in 0.31.0.
+/// Explains an `edit transaction` operation that names a command removed in 0.31.0 or 0.53.0.
 pub fn removed_transaction_operation_error(index: usize, group: &str, subcommand: &str) -> Option<String> {
-  if !REMOVED_TRANSACTION_OPERATIONS.contains(&(group, subcommand)) {
-    return None;
+  if REMOVED_TRANSACTION_OPERATIONS.contains(&(group, subcommand))
+    && let Some(replacement) = removed_replacement(group, subcommand)
+  {
+    let replacement = match (group, subcommand) {
+      ("tree", "batch-delete") => "one `tree delete` operation per path, highest index first".to_owned(),
+      ("edit", "rm-example") => "an `edit meta <ns/def> --examples` operation with the remaining examples".to_owned(),
+      ("edit", "ns-doc") => "`calcit edit ns <ns>` with the changed `:ns` doc as its own guarded step".to_owned(),
+      ("tree", _) => replacement.replacen("`calcit ", "`", 1),
+      _ => replacement.to_owned(),
+    };
+    return Some(format!(
+      "Transaction operation {} uses `{group} {subcommand}`, which was removed in 0.31.0; use {replacement}. See docs/run/upgrade.md.",
+      index + 1
+    ));
   }
-  let replacement = removed_replacement(group, subcommand)?;
-  let replacement = match (group, subcommand) {
-    ("tree", "batch-delete") => "one `tree delete` operation per path, highest index first".to_owned(),
-    ("edit", "rm-example") => "an `edit examples` operation with the remaining examples".to_owned(),
-    ("edit", "ns-doc") => "`calcit edit ns <ns>` with the changed `:ns` doc as its own guarded step".to_owned(),
-    ("tree", _) => replacement.replacen("`calcit ", "`", 1),
-    _ => replacement.to_owned(),
-  };
-  Some(format!(
-    "Transaction operation {} uses `{group} {subcommand}`, which was removed in 0.31.0; use {replacement}. See docs/run/upgrade.md.",
-    index + 1
-  ))
+  if let Some(replacement) = find_removed(REMOVED_COMMANDS_0_53, group, subcommand) {
+    let advice = if replacement.is_empty() {
+      "which was removed in 0.53.0 and has no replacement".to_owned()
+    } else {
+      format!("which was removed in 0.53.0; use {replacement}")
+    };
+    return Some(format!(
+      "Transaction operation {} uses `{group} {subcommand}`, {advice}. See docs/run/upgrade.md.",
+      index + 1
+    ));
+  }
+  None
 }
 
 /// The analyzer selected by a merged `analyze` option that has no parsed entry of its own.
@@ -814,7 +838,7 @@ mod tests {
       (&["analyze", "dynamic-methods"][..], "weak-types --only dynamic-method"),
       (&["analyze", "deprecated"][..], "weak-types --only deprecated-call"),
       (&["analyze", "js-escape", "a?"][..], "has no replacement"),
-      (&["edit", "rm-example", "app.main/f", "0"][..], "edit examples"),
+      (&["edit", "rm-example", "app.main/f", "0"][..], "edit meta"),
       (&["edit", "ns-doc", "app.main", "doc"][..], "edit ns <ns>"),
       (&["docs", "read-lines", "a.md"][..], "docs read <file> --start"),
       (&["cirru", "show-guide"][..], "docs read cirru-syntax.md"),
@@ -834,6 +858,17 @@ mod tests {
       (&["query", "prev"][..], "--set-cursor"),
       (&["query", "path", "app.main", "--selector", "path"][..], "tree show"),
       (&["query", "anchors", "app.main"][..], "query search @anchor:"),
+      (&["edit", "doc", "app.main/f", "hello"][..], "edit meta <ns/def> --doc"),
+      (&["edit", "tags", "app.main/f", "public"][..], "edit meta <ns/def> --tags"),
+      (&["edit", "examples", "app.main/f", "--clear"][..], "edit meta <ns/def> --examples"),
+      (
+        &["edit", "add-example", "app.main/f", "--code", "quote 1"][..],
+        "edit meta <ns/def> --add-example",
+      ),
+      (&["edit", "rm-test", "app.main/f", "basic"][..], "edit meta <ns/def> --rm-test"),
+      (&["edit", "cp", "app.main/f", "--from", "0", "--path", "1"][..], "calcit tree"),
+      (&["edit", "mv", "app.main/f", "--from", "0", "--path", "1"][..], "calcit tree"),
+      (&["edit", "inc", "--changed", "app.main/f"][..], "has no replacement"),
       (&["ffi", "export", "--json"][..], "`--format json`"),
     ] {
       let error = removed_command_error(&args(cli_args)).expect("0.53.0 removed entry should be explained");
@@ -931,7 +966,7 @@ mod tests {
       ("tree", "insert-before", "`tree insert --at before`"),
       ("tree", "append-child", "`tree insert --at append-child`"),
       ("tree", "swap-next", "`tree swap --with next`"),
-      ("edit", "rm-example", "edit examples"),
+      ("edit", "rm-example", "edit meta"),
       ("edit", "ns-doc", "edit ns <ns>"),
       ("config", "version", "caps version"),
     ] {
@@ -941,7 +976,23 @@ mod tests {
         "{error}"
       );
     }
-    assert_eq!(removed_transaction_operation_error(0, "edit", "examples"), None);
+    for (group, subcommand, replacement) in [
+      ("edit", "doc", "edit meta"),
+      ("edit", "tags", "edit meta"),
+      ("edit", "examples", "edit meta"),
+      ("edit", "add-example", "edit meta"),
+      ("edit", "rm-test", "edit meta"),
+      ("edit", "cp", "calcit tree"),
+      ("edit", "mv", "calcit tree"),
+      ("edit", "inc", "has no replacement"),
+    ] {
+      let error = removed_transaction_operation_error(1, group, subcommand).expect("0.53.0 removed operation should be explained");
+      assert!(
+        error.starts_with("Transaction operation 2") && error.contains("removed in 0.53.0") && error.contains(replacement),
+        "{error}"
+      );
+    }
+    assert_eq!(removed_transaction_operation_error(0, "edit", "meta"), None);
     assert_eq!(removed_transaction_operation_error(0, "tree", "insert"), None);
     // Removed entries that were never staged operations keep the normal unsupported error.
     for (group, subcommand) in [

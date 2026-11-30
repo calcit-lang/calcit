@@ -5833,8 +5833,9 @@ fn suggestion_operations(suggestion: &FixSuggestion) -> Vec<Vec<String>> {
     ]],
     Some(FixOperation::ReplaceExamples { code }) => vec![vec![
       "edit".to_owned(),
-      "examples".to_owned(),
+      "meta".to_owned(),
       suggestion.definition.clone(),
+      "--examples".to_owned(),
       "--code".to_owned(),
       code.clone(),
     ]],

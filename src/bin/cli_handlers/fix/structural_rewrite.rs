@@ -115,8 +115,9 @@ pub(super) fn handle_pattern_rewrite(
       if examples != entry.examples {
         operations.push(vec![
           "edit".to_owned(),
-          "examples".to_owned(),
+          "meta".to_owned(),
           owner,
+          "--examples".to_owned(),
           "--code".to_owned(),
           format_quoted_nodes(&examples)?,
         ]);

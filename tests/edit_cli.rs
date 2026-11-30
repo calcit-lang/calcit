@@ -76,7 +76,7 @@ fn concurrent_snapshot_writes_keep_successful_edits_or_report_conflicts() {
           scope.spawn(move || {
             let doc = format!("writer-{writer}-round-{round}");
             start.wait();
-            let output = run_calcit(snapshot, &["edit", "doc", target, &doc]);
+            let output = run_calcit(snapshot, &["edit", "meta", target, "--doc", &doc]);
             (*target, doc, output)
           })
         })
@@ -119,14 +119,14 @@ fn snapshot_mutation_entrypoints_respect_a_live_old_writer_lock() {
   // Age must not override ownership. Only this isolated fixture is modified.
   fs::write(directory.0.join(".calcit/calcit.cirru.lock"), "pid=123 acquired-at=1\n").unwrap();
   let commands: Vec<Vec<&str>> = vec![
-    vec!["edit", "doc", "test-wasm.main/main!", "blocked"],
+    vec!["edit", "meta", "test-wasm.main/main!", "--doc", "blocked"],
     vec!["edit", "format"],
     vec!["edit", "schema", "test-wasm.main/main!", "--clear"],
     vec![
       "edit",
       "transaction",
       "--code",
-      "[[\"edit\",\"doc\",\"test-wasm.main/main!\",\"blocked\"]]",
+      "[[\"edit\",\"meta\",\"test-wasm.main/main!\",\"--doc\",\"blocked\"]]",
     ],
     vec!["config", "set", "init-fn", "test-wasm.main/main!"],
     vec!["config", "set", "package", "test-wasm"],
@@ -164,7 +164,7 @@ fn snapshot_mutation_entrypoints_respect_a_live_old_writer_lock() {
   assert_eq!(fs::read(&snapshot).unwrap(), original);
   drop(guard);
   assert_success(
-    &run_calcit(&snapshot, &["edit", "doc", "test-wasm.main/main!", "after release"]),
+    &run_calcit(&snapshot, &["edit", "meta", "test-wasm.main/main!", "--doc", "after release"]),
     "write after release",
   );
 }
@@ -196,7 +196,7 @@ fn interrupted_cli_writer_releases_ownership_and_reports_recovery() {
   child.kill().unwrap();
   child.wait().unwrap();
   assert_eq!(fs::read(&snapshot).unwrap(), original);
-  let retry = run_calcit(&snapshot, &["edit", "doc", "test-wasm.main/main!", "recovered"]);
+  let retry = run_calcit(&snapshot, &["edit", "meta", "test-wasm.main/main!", "--doc", "recovered"]);
   assert_success(&retry, "write after interrupted process");
   assert!(String::from_utf8_lossy(&retry.stderr).contains("Recovered writer lock"));
   assert_eq!(query_definition(&snapshot, "test-wasm.main/main!")["data"]["doc"], "recovered");
@@ -734,7 +734,7 @@ fn js_ffi_edits_validate_contracts_before_writing() {
   let valid_inline = r#"{} (:target :node) (:js $ {} $ :inline "|()=>42")"#;
   let operations = |ffi: &str| {
     serde_json::json!([
-      ["edit", "doc", "app.main/reload!", "staged documentation must roll back"],
+      ["edit", "meta", "app.main/reload!", "--doc", "staged documentation must roll back"],
       ["edit", "ffi", target, "--code", ffi]
     ])
     .to_string()
@@ -953,7 +953,16 @@ fn schema_metadata_validation_does_not_inspect_business_source_fields() {
       "--code",
       semantic_check
     ],
-    ["edit", "add-example", target, "--input-format", "cirru", "--code", semantic_check]
+    [
+      "edit",
+      "meta",
+      target,
+      "--add-example",
+      "--input-format",
+      "cirru",
+      "--code",
+      semantic_check
+    ]
   ])
   .to_string();
   let before = fs::read(&snapshot).unwrap();
@@ -995,7 +1004,7 @@ fn schema_metadata_validation_does_not_inspect_business_source_fields() {
   assert!(!direct.status.success(), "actual invalid schema metadata must still fail");
   assert_eq!(fs::read(&snapshot).unwrap(), before_invalid);
   let invalid_operations = serde_json::json!([
-    ["edit", "doc", target, "must roll back"],
+    ["edit", "meta", target, "--doc", "must roll back"],
     ["edit", "schema", target, "--input-format", "cirru", "--code", invalid_schema]
   ])
   .to_string();
@@ -1097,7 +1106,10 @@ fn intentional_creation_keeps_missing_lookup_hints_and_write_guards() {
   assert!(String::from_utf8_lossy(&query.stderr).contains("Auto-correcting"));
   assert_eq!(fs::read(&snapshot).unwrap(), original);
 
-  let update = run_calcit(&snapshot, &["edit", "doc", "app.main/example", "|must not change example!"]);
+  let update = run_calcit(
+    &snapshot,
+    &["edit", "meta", "app.main/example", "--doc", "|must not change example!"],
+  );
   assert!(!update.status.success());
   assert!(String::from_utf8_lossy(&update.stderr).contains("likely intended definition"));
   assert_eq!(fs::read(&snapshot).unwrap(), original);
@@ -1184,7 +1196,7 @@ fn guarded_transaction_renames_then_recreates_the_old_name() {
   assert_eq!(fs::read(&snapshot).unwrap(), original);
 
   assert_success(
-    &run_calcit(&snapshot, &["edit", "doc", "app.main/example", "|concurrent change"]),
+    &run_calcit(&snapshot, &["edit", "meta", "app.main/example", "--doc", "|concurrent change"]),
     "change the guarded source",
   );
   let concurrent = fs::read(&snapshot).unwrap();
@@ -1604,8 +1616,9 @@ fn explicit_syntax_input_formats_preserve_ambiguous_node_shapes() {
       &[
         "--verbose",
         "edit",
-        "add-example",
+        "meta",
         "app.main/main!",
+        "--add-example",
         "--input-format",
         input_format,
         "--code",
@@ -1634,8 +1647,9 @@ fn explicit_syntax_input_formats_preserve_ambiguous_node_shapes() {
     &snapshot,
     &[
       "edit",
-      "add-example",
+      "meta",
       "app.main/main!",
+      "--add-example",
       "--input-format",
       "cirru",
       "--code",
@@ -1650,8 +1664,9 @@ fn explicit_syntax_input_formats_preserve_ambiguous_node_shapes() {
     &snapshot,
     &[
       "edit",
-      "add-example",
+      "meta",
       "app.main/main!",
+      "--add-example",
       "--input-format",
       "json-ast",
       "--code",
@@ -1731,8 +1746,9 @@ fn structural_code_and_ffi_metadata_report_distinct_expected_inputs() {
     &snapshot,
     &[
       "edit",
-      "add-example",
+      "meta",
       "app.main/main!",
+      "--add-example",
       "--input-format",
       "cirru",
       "--code",
@@ -1808,7 +1824,10 @@ fn edit_defmacro_keeps_required_and_rest_macros_loadable() {
     assert_eq!(definition["data"]["schema"], expected_schema, "schema for {name}");
   }
 
-  let metadata = run_calcit(&snapshot, &["edit", "doc", "app.main/required-id", "|Created through edit def"]);
+  let metadata = run_calcit(
+    &snapshot,
+    &["edit", "meta", "app.main/required-id", "--doc", "|Created through edit def"],
+  );
   assert_success(&metadata, "edit macro metadata");
   let schema_edit = run_calcit(
     &snapshot,
@@ -2294,10 +2313,10 @@ fn agent_commands_print_compact_default_output() {
   assert!(!stdout.contains("Decoded syntax input"), "stdout:\n{stdout}");
 
   // Docs are stored verbatim, so a Cirru string prefix earns a warning.
-  let doc = run_calcit(&snapshot, &["edit", "doc", "app.main/compact-sample", "|Prints text"]);
-  assert_success(&doc, "edit doc");
+  let doc = run_calcit(&snapshot, &["edit", "meta", "app.main/compact-sample", "--doc", "|Prints text"]);
+  assert_success(&doc, "edit meta --doc");
   assert!(String::from_utf8_lossy(&doc.stderr).contains("stored verbatim"));
-  let plain_doc = run_calcit(&snapshot, &["edit", "doc", "app.main/compact-sample", "Prints text"]);
+  let plain_doc = run_calcit(&snapshot, &["edit", "meta", "app.main/compact-sample", "--doc", "Prints text"]);
   assert!(!String::from_utf8_lossy(&plain_doc.stderr).contains("stored verbatim"));
 
   // Short definitions are shown whole even above the node trigger.
@@ -2483,12 +2502,12 @@ fn edit_ns_transaction_preserves_metadata_and_commits_namespaces_atomically() {
   let reference = directory.0.join("reference.cirru");
   fs::copy(&snapshot, &reference).unwrap();
   for args in [
-    vec!["edit", "doc", "app.main/main!", "updated namespace metadata"],
+    vec!["edit", "meta", "app.main/main!", "--doc", "updated namespace metadata"],
     vec!["edit", "schema", "app.main/main!", "--add-feature", "js-ffi"],
     vec!["edit", "ffi", "app.main/main!", "--code", "{} (:backend :js) (:target :node)"],
-    vec!["edit", "tags", "app.main/main!", "public"],
+    vec!["edit", "meta", "app.main/main!", "--tags", "public"],
     vec!["edit", "add-test", "app.main/main!", "smoke", "--code", "quote $ assert= 2 2"],
-    vec!["edit", "add-example", "app.main/main!", "--code", "quote $ main!"],
+    vec!["edit", "meta", "app.main/main!", "--add-example", "--code", "quote $ main!"],
     vec!["edit", "def", "app.extra/value", "--overwrite", "--code", "quote $ def value 2"],
   ] {
     assert_success(
@@ -2511,7 +2530,7 @@ fn edit_ns_transaction_preserves_metadata_and_commits_namespaces_atomically() {
   );
 
   assert_success(
-    &run_calcit(&snapshot, &["edit", "doc", "app.main/main!", "external change"]),
+    &run_calcit(&snapshot, &["edit", "meta", "app.main/main!", "--doc", "external change"]),
     "change a previewed definition",
   );
   let external = fs::read(&snapshot).unwrap();
@@ -3278,7 +3297,7 @@ fn config_package_repairs_local_ownership_through_a_guarded_metadata_transaction
   );
   let original = fs::read(&snapshot).unwrap();
 
-  let blocked = run_calcit(&snapshot, &["edit", "doc", "app.main/main!", "local"]);
+  let blocked = run_calcit(&snapshot, &["edit", "meta", "app.main/main!", "--doc", "local"]);
   assert!(!blocked.status.success());
   assert!(String::from_utf8_lossy(&blocked.stderr).contains("only namespaces under package 'legacy'"));
   for args in [
@@ -3312,10 +3331,10 @@ fn config_package_repairs_local_ownership_through_a_guarded_metadata_transaction
   let repaired = query_definition(&snapshot, "app.main/main!");
   assert_eq!(repaired["data"], definition["data"], "metadata repair must not rewrite definitions");
   assert_success(
-    &run_calcit(&snapshot, &["edit", "doc", "app.main/main!", "local"]),
+    &run_calcit(&snapshot, &["edit", "meta", "app.main/main!", "--doc", "local"]),
     "edit recovered local source",
   );
-  let dependency = run_calcit(&snapshot, &["edit", "doc", "calcit.core/identity", "forbidden"]);
+  let dependency = run_calcit(&snapshot, &["edit", "meta", "calcit.core/identity", "--doc", "forbidden"]);
   assert!(!dependency.status.success(), "dependency ownership must remain protected");
   assert!(String::from_utf8_lossy(&dependency.stderr).contains("only namespaces under package 'app'"));
   let stale = run_calcit(
@@ -3913,47 +3932,126 @@ fn merge_driver_reports_namespace_deletion_conflicts() {
   }
 }
 
-/// `calcit edit inc` is the in-repo `.compact-inc.cirru` producer: it must send
-/// the full saved `CodeEntry`, so `cr watch` applies the same metadata a cold
-/// start would load (#2178).
 #[test]
-fn edit_inc_writes_full_code_entries_for_added_and_changed_definitions() {
+fn edit_meta_updates_doc_tags_examples_and_tests_with_guards_and_formats() {
   let directory = TestDirectory::create();
   let snapshot = prepare_minimal_snapshot(&directory);
-  assert_success(
-    &run_calcit(&snapshot, &["edit", "doc", "app.main/main!", "metadata-only doc"]),
-    "edit doc",
-  );
-  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .current_dir(&directory.0)
-    .arg("--tips-level")
-    .arg("none")
-    .arg(&snapshot)
-    .args(["edit", "inc", "--changed", "app.main/main!", "--added", "app.main/reload!"])
-    .output()
-    .expect("calcit edit inc should run");
-  assert_success(&output, "edit inc");
 
-  let text = fs::read_to_string(directory.0.join(".compact-inc.cirru")).expect("incremental file should be written");
-  let changes: calcit::snapshot::ChangesDict = cirru_edn::parse(&text)
-    .expect("incremental file should parse")
-    .try_into()
-    .expect("incremental file should load");
-  let saved = calcit::snapshot::load_snapshot_data(
-    &cirru_edn::parse(&fs::read_to_string(&snapshot).expect("snapshot should read")).expect("snapshot should parse"),
-    snapshot.to_str().unwrap(),
-  )
-  .expect("snapshot should load");
-  let file = &saved.files["app.main"];
-  let info = &changes.changed["app.main"];
-  assert_eq!(info.code_only_def_count(), 0, "{text}");
-  assert_eq!(
-    info.changed_defs["main!"],
-    calcit::snapshot::DefinitionChange::Entry(file.defs["main!"].clone())
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["edit", "add-test", "app.main/main!", "smoke", "--code", "quote $ assert= 1 1"],
+    ),
+    "seed test for edit meta",
   );
-  assert_eq!(
-    info.added_defs["reload!"],
-    calcit::snapshot::DefinitionChange::Entry(file.defs["reload!"].clone())
+  let before = fs::read(&snapshot).unwrap();
+
+  let preview = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "meta",
+      "app.main/main!",
+      "--doc",
+      "Preview doc",
+      "--tags",
+      "public,macro",
+      "--add-example",
+      "--code",
+      "quote $ main!",
+      "--dry-run",
+      "--format",
+      "json",
+    ],
   );
-  assert!(text.contains("metadata-only doc"), "{text}");
+  assert_success(&preview, "preview edit meta");
+  assert_eq!(fs::read(&snapshot).unwrap(), before, "dry-run must not write snapshot");
+  let preview_json: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview JSON");
+  assert_eq!(preview_json["command"], "edit.meta");
+  assert_eq!(preview_json["dry_run"], true);
+  let revision = preview_json["revision"].as_str().expect("pre-write revision");
+
+  let applied = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "meta",
+      "app.main/main!",
+      "--doc",
+      "Applied doc",
+      "--tags",
+      "public,macro",
+      "--add-example",
+      "--at",
+      "0",
+      "--code",
+      "quote $ main!",
+      "--rm-test",
+      "smoke",
+      "--expect-revision",
+      revision,
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&applied, "apply edit meta");
+  let applied_json: serde_json::Value = serde_json::from_slice(&applied.stdout).expect("applied JSON");
+  assert_eq!(applied_json["tags"], serde_json::json!([":macro", ":public"]));
+  assert_eq!(applied_json["examples_count"], 1);
+  assert_eq!(applied_json["tests_count"], 0);
+  assert_eq!(applied_json["removed_tests"], serde_json::json!(["smoke"]));
+
+  let stale = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "meta",
+      "app.main/main!",
+      "--add-tag",
+      ":unit",
+      "--expect-revision",
+      revision,
+    ],
+  );
+  assert!(!stale.status.success(), "stale revision must fail");
+  assert!(String::from_utf8_lossy(&stale.stderr).contains("revision mismatch"));
+
+  let delta_edn = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "meta",
+      "app.main/main!",
+      "--add-tag",
+      ":unit",
+      "--rm-tag",
+      "macro",
+      "--format",
+      "edn",
+    ],
+  );
+  assert_success(&delta_edn, "delta tag edit with EDN output");
+  let edn_text = String::from_utf8_lossy(&delta_edn.stdout);
+  assert!(edn_text.contains(":command |edit.meta"), "stdout:\n{edn_text}");
+  assert!(edn_text.contains(":unit") && edn_text.contains(":public"), "stdout:\n{edn_text}");
+
+  let def = query_definition(&snapshot, "app.main/main!");
+  assert_eq!(def["data"]["doc"], "Applied doc");
+  assert_eq!(def["data"]["tags"], serde_json::json!(["public", "unit"]));
+  assert_eq!(def["data"]["examples"], serde_json::json!([["main!"]]));
+  assert_eq!(def["data"]["tests"], serde_json::json!([]));
+
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "meta", "app.main/main!", "--clear-tags", "--clear-examples"]),
+    "clear tags and examples",
+  );
+  let cleared = query_definition(&snapshot, "app.main/main!");
+  assert_eq!(cleared["data"]["tags"], serde_json::json!([]));
+  assert_eq!(cleared["data"]["examples"], serde_json::json!([]));
+
+  let conflict = run_calcit(
+    &snapshot,
+    &["edit", "meta", "app.main/main!", "--tags", "public", "--add-tag", "unit"],
+  );
+  assert!(!conflict.status.success(), "conflicting tag flags must fail");
 }

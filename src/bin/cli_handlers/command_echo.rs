@@ -325,7 +325,7 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
     }
     EditSubcommand::MvDef(opts) => format!("moves/renames definition from `{}` to `{}`", opts.source, opts.target),
     EditSubcommand::RmDef(opts) => format!("deletes definition `{}`", opts.target),
-    EditSubcommand::Doc(opts) => format!("updates documentation for `{}`", opts.target),
+    EditSubcommand::Meta(opts) => format!("updates metadata for `{}`", opts.target),
     EditSubcommand::Schema(opts) => {
       let mut desc = format!("updates type schema for `{}`", opts.target);
       if opts.clear {
@@ -342,27 +342,7 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       }
       desc
     }
-    EditSubcommand::Examples(opts) => {
-      let mut desc = format!("sets usage examples for `{}`", opts.target);
-      if opts.clear {
-        desc.push_str(" (clears existing examples)");
-      }
-      desc
-    }
-    EditSubcommand::AddExample(opts) => format!(
-      "adds example to `{}`{}",
-      opts.target,
-      opts.at.as_ref().map_or(String::new(), |at| format!(" at position `{at}`"))
-    ),
     EditSubcommand::AddTest(opts) => format!("adds named test `{}` to `{}`", opts.name, opts.target),
-    EditSubcommand::RmTest(opts) => format!("removes named test `{}` from `{}`", opts.name, opts.target),
-    EditSubcommand::Tags(opts) => {
-      let mut desc = format!("views/updates tags for `{}`", opts.target);
-      if let Some(tags) = &opts.tags {
-        desc.push_str(&format!(" to `{tags}`"));
-      }
-      desc
-    }
     EditSubcommand::AddNs(opts) => {
       let desc = format!("adds namespace `{}`", opts.namespace);
       format!(
@@ -395,15 +375,6 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       )
     }
     EditSubcommand::RmImport(opts) => format!("removes import `{}` from namespace `{}`", opts.source_ns, opts.namespace),
-    EditSubcommand::Inc(_) => "describes incremental code changes (added/removed/changed defs)".to_string(),
-    EditSubcommand::Cp(opts) => format!(
-      "copies AST node from path `{}` to `{}` in `{}` (position: {})",
-      opts.from, opts.path, opts.target, opts.at
-    ),
-    EditSubcommand::Mv(opts) => format!(
-      "moves AST node from path `{}` to `{}` in `{}` (position: {})",
-      opts.from, opts.path, opts.target, opts.at
-    ),
     EditSubcommand::Rename(opts) => format!("renames `{}` to `{}` (same namespace)", opts.source, opts.new_name),
     EditSubcommand::SplitDef(opts) => format!(
       "extracts sub-expression at path `{}` from `{}` into new definition `{}`",
@@ -862,25 +833,33 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
     }
     EditSubcommand::MvDef(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "target" => &opts.target),
     EditSubcommand::RmDef(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    EditSubcommand::Doc(opts) => echo_items!(tokens, pos "target" => &opts.target, pos "doc" => &opts.doc),
+    EditSubcommand::Meta(opts) => {
+      echo_items!(
+        tokens,
+        pos "target" => &opts.target,
+        opt "doc" => opts.doc.as_deref(); default "none",
+        opt "tags" => opts.tags.as_deref(); default "none",
+        list "add-tag" => &opts.add_tags,
+        list "rm-tag" => &opts.rm_tags,
+        switch "clear-tags" => opts.clear_tags,
+        switch "examples" => opts.examples,
+        switch "add-example" => opts.add_example,
+        opt_owned "at" => opts.at.map(|v| v.to_string()); default "append",
+        switch "clear-examples" => opts.clear_examples,
+        code_input opts,
+        value "input-format" => &opts.input_format; default "auto",
+        list "rm-test" => &opts.rm_tests,
+        opt "expect-revision" => opts.expect_revision.as_deref(); default "none",
+        switch "dry-run" => opts.dry_run,
+        value "format" => &opts.format; default "human"
+      )
+    }
     EditSubcommand::Schema(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "clear" => opts.clear)
     }
     EditSubcommand::Ffi(opts) => echo_items!(tokens, pos "target" => &opts.target, code_input opts, switch "clear" => opts.clear),
-    EditSubcommand::Examples(opts) => echo_items!(tokens, pos "target" => &opts.target, code_input opts, switch "clear" => opts.clear),
-    EditSubcommand::AddExample(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, opt_owned "at" => opts.at.map(|v| v.to_string()); default "append", code_input opts, value "input-format" => &opts.input_format; default "auto")
-    }
     EditSubcommand::AddTest(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name, opt "tags" => opts.tags.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
-    }
-    EditSubcommand::RmTest(opts) => echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name),
-    EditSubcommand::Tags(opts) => {
-      echo_items!(
-        tokens,
-        pos "target" => &opts.target,
-        opt "tags" => opts.tags.as_deref(); default "none"
-      )
     }
     EditSubcommand::AddNs(opts) => {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto")
@@ -905,15 +884,6 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
     }
     EditSubcommand::RmImport(opts) => echo_items!(tokens, pos "namespace" => &opts.namespace, pos "source-ns" => &opts.source_ns),
-    EditSubcommand::Inc(opts) => {
-      echo_items!(tokens, list "added-ns" => &opts.added_ns, list "removed-ns" => &opts.removed_ns, list "ns-updated" => &opts.ns_updated, list "added" => &opts.added, list "removed" => &opts.removed, list "changed" => &opts.changed)
-    }
-    EditSubcommand::Cp(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "from" => &opts.from, value "path" => &opts.path, value "at" => &opts.at; default "after")
-    }
-    EditSubcommand::Mv(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "from" => &opts.from, value "path" => &opts.path, value "at" => &opts.at; default "after")
-    }
     EditSubcommand::Rename(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "new-name" => &opts.new_name),
     EditSubcommand::SplitDef(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, value "name" => &opts.new_name)
@@ -1195,23 +1165,16 @@ fn edit_name(subcommand: &EditSubcommand) -> &'static str {
     EditSubcommand::Def(_) => "def",
     EditSubcommand::MvDef(_) => "mv-def",
     EditSubcommand::RmDef(_) => "rm-def",
-    EditSubcommand::Doc(_) => "doc",
+    EditSubcommand::Meta(_) => "meta",
     EditSubcommand::Schema(_) => "schema",
     EditSubcommand::Ffi(_) => "ffi",
-    EditSubcommand::Examples(_) => "examples",
-    EditSubcommand::AddExample(_) => "add-example",
     EditSubcommand::AddTest(_) => "add-test",
-    EditSubcommand::RmTest(_) => "rm-test",
-    EditSubcommand::Tags(_) => "tags",
     EditSubcommand::AddNs(_) => "add-ns",
     EditSubcommand::RmNs(_) => "rm-ns",
     EditSubcommand::Ns(_) => "ns",
     EditSubcommand::Imports(_) => "imports",
     EditSubcommand::AddImport(_) => "add-import",
     EditSubcommand::RmImport(_) => "rm-import",
-    EditSubcommand::Inc(_) => "inc",
-    EditSubcommand::Cp(_) => "cp",
-    EditSubcommand::Mv(_) => "mv",
     EditSubcommand::Rename(_) => "rename",
     EditSubcommand::SplitDef(_) => "split-def",
   }

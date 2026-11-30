@@ -365,8 +365,8 @@ fn query_defs_enumerates_names_filters_and_signatures_without_snapshot_parsing()
       "--input-format",
       "cirru"
     ],
-    ["edit", "tags", "test-effects-graph.enumeration/λ-计数!", "macro,unit"],
-    ["edit", "tags", "test-effects-graph.enumeration/has-value?", "unit"],
+    ["edit", "meta", "test-effects-graph.enumeration/λ-计数!", "--tags", "macro,unit"],
+    ["edit", "meta", "test-effects-graph.enumeration/has-value?", "--tags", "unit"],
     [
       "edit",
       "add-test",
@@ -379,8 +379,9 @@ fn query_defs_enumerates_names_filters_and_signatures_without_snapshot_parsing()
     ],
     [
       "edit",
-      "add-example",
+      "meta",
       "test-effects-graph.enumeration/λ-计数!",
+      "--add-example",
       "--input-format",
       "cirru",
       "--code",
