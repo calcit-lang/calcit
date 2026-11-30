@@ -76,7 +76,7 @@ WASM 相关能力分属四个不同层级，排查或文档引用时不要把它
 
 WASM 的 Number、Bool、nil 和 tag id 当前共用 f64 value ABI，运行时反射无法可靠区分这些标量。因此 `format-cirru-edn` 不增加动态类型探测规则，而是读取预处理后保留的闭合类型并生成对应 formatter。
 
-当前支持 nil、Bool、String、tag、整数 numeric refinement、直接 Number 字面量，以及闭合的递归 `List<T>`、`Map<K,V>`、Struct 与 Enum；`Option<T>`、`Result<T,E>` 作为 core nominal Enum 复用同一路径。嵌套容器和 nominal payload 使用 Cirru EDN 的括号表达式布局，仍由编译期类型决定，而不是回退为 Dynamic。直接 Number 字面量在 codegen 时复用 native formatter，保留精确字节语义。Map key 仍限定为可按 native 规则稳定排序的标量，value 可以是闭合递归值。输出与 native compact formatter 一样带首尾换行，字符串遵循 Cirru leaf 的 `|text` / `"|quoted text"` 规则。WASM formatter 的单次输出分配上限为 64 KiB，超过上限会在分配前 trap；回归脚本还会把真实 Wasmtime 输出逐值交给 `cirru_edn` 重新解析。`Dynamic`、未解析类型变量与运行时普通 `Number` 仍以稳定诊断明确拒绝，不能静默猜测或输出占位数据。
+当前支持 nil、Bool、String、tag、`Number`、整数及浮点 numeric refinement（`Float32` / `Float64`），以及闭合的递归 `List<T>`、`Map<K,V>`、Struct 与 Enum；`Option<T>`、`Result<T,E>` 作为 core nominal Enum 复用同一路径。嵌套容器和 nominal payload 使用 Cirru EDN 的括号表达式布局，仍由编译期类型决定，而不是回退为 Dynamic。直接 Number 字面量在 codegen 时复用 native formatter，运行时 `Number` / `Float32` / `Float64` 通过 `__rt_f64_to_str` 的最短十进制 Ryū 展开并与 `cirru_edn` 对齐 `NaN` / `inf` / `-inf` / `-0` 拼写（有限浮点值与 `Number` 容器可经 `try-parse-cirru-edn-as` 往返）。Map key 仍限定为可按 native 规则稳定排序的标量，value 可以是闭合递归值。输出与 native compact formatter 一样带首尾换行，字符串遵循 Cirru leaf 的 `|text` / `"|quoted text"` 规则。WASM formatter 的单次输出分配上限为 64 KiB，超过上限会在分配前 trap；回归脚本还会把真实 Wasmtime 输出逐值交给 `cirru_edn` 重新解析。`Dynamic` 与未解析类型变量仍以 `E_WASM_EDN_TYPE` 明确拒绝，不能静默猜测或输出占位数据。
 
 容器布局支持省略 `inline?` 参数或显式字面量 `true`，传 `false` 或运行时 Bool 时以 `E_WASM_EDN_FORMAT_MODE` 在 codegen 阶段拒绝且不输出产物。该诊断表示闭合数据的布局能力暂未实现，不要求用户放宽数据类型。已支持的标量与直接 Number 字面量在两种布局下都使用 `do` 根节点，仍保持可选参数的求值顺序。现有 `check-parse-boundary.mjs` 从 definition `:tests` 回放支持子集到真实 WASM，并检查不支持模式的拒绝边界。
 
@@ -141,12 +141,12 @@ yarn try-wasm
 公开命令名称明确区分两种宿主契约：
 
 - `calcit wasm` 默认 core boundary，供浏览器或嵌入式宿主提供已有的 `math`、`io` imports。通用 `--boundary component` 是供工具包装的 core adapter，不是默认 WASI command。
-- `calcit wasi` 默认 WASI 0.3.1 command Component；init 必须零参数并显式返回 Unit。支持标准流、参数/环境、`quit!`、`read-stdin-text`、时钟（`unix-time-ms` / `monotonic-time-ms`）、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-dir`，不等同于所有宿主能力均可用。
+- `calcit wasi` 默认 WASI 0.3.1 command Component；init 必须零参数并显式返回 Unit。支持标准流、参数/环境、`quit!`、`read-stdin-text`、时钟（`unix-time-ms` / `monotonic-time-ms`）、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-dir` / `.walk-dir`（有界递归遍历，最大深度 64、不跟随目录符号链接），不等同于所有宿主能力均可用。
 - `calcit wasi --boundary native` 是带 `_start` 的 Preview 1 command 兼容边界；仅在 Component 实现的能力（如 `read-stdin-text`）在此边界按 `E_WASI_COMMAND_CAPABILITY` 明确拒绝，两个边界之间不会静默回退。
 
 command init definition 正常返回时状态为 `0`；`quit!` 接受 `0..255` 的整数，映射到所选协议的退出操作（Preview 1 为 `proc_exit`）。该限制与原生、JavaScript 后端一致，避免宿主各自执行隐式饱和或取模。
 
-WASI 目标不会接受 `defwasm-import` 声明的任意宿主函数，也不会继承 core 目标的 JS `io` imports。通用目标校验使用 `E_WASM_CAPABILITY` / `E_WASM_TARGET`；WASI 0.3 command 另明确拒绝边界不匹配或缺少对应 WASI 0.3 效应入口的能力（`E_WASI_COMMAND_CAPABILITY`）、可达但无法为当前目标编译的依赖定义如 `.walk-dir`（`E_WASI_COMMAND_DEPENDENCY`，内含底层 `E_WASM_CAPABILITY` 原因）及通用 export（`E_WASI_COMMAND_EXPORT`）。这些诊断是目标证据，不是增加一套表层语言规则；Preview 1 的 ABI 名称也不会成为 Calcit 源码 API。
+WASI 目标不会接受 `defwasm-import` 声明的任意宿主函数，也不会继承 core 目标的 JS `io` imports。通用目标校验使用 `E_WASM_CAPABILITY` / `E_WASM_TARGET`；WASI 0.3 command 另明确拒绝边界不匹配或缺少对应 WASI 0.3 效应入口的能力（`E_WASI_COMMAND_CAPABILITY`）、可达但无法为当前目标编译的依赖定义如 `try-parse-cirru-edn`（`E_WASI_COMMAND_DEPENDENCY`，内含底层失败原因）及通用 export（`E_WASI_COMMAND_EXPORT`）。这些诊断是目标证据，不是增加一套表层语言规则；Preview 1 的 ABI 名称也不会成为 Calcit 源码 API。
 
 ## 声明式 WASM FFI
 

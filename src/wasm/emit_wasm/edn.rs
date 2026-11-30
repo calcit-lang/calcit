@@ -142,7 +142,7 @@ fn emit_edn_value(
       Ok(result)
     }
     CalcitTypeAnnotation::Tag => emit_edn_tag(ctx, value),
-    CalcitTypeAnnotation::Numeric(kind) if !matches!(kind, CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64) => {
+    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => {
       let result = ctx.alloc_local();
       ctx.emit(Instruction::LocalGet(value));
       ctx.call_rt("__rt_f64_to_str");
@@ -153,10 +153,6 @@ fn emit_edn_value(
     CalcitTypeAnnotation::Map(key_type, value_type) => emit_edn_map(ctx, value, key_type.as_ref(), value_type.as_ref(), depth, nested),
     CalcitTypeAnnotation::Struct(nominal, args) => emit_edn_struct(ctx, value, nominal, args, depth, nested),
     CalcitTypeAnnotation::Enum(nominal, args) => emit_edn_enum(ctx, value, nominal, args, depth, nested),
-    CalcitTypeAnnotation::Number => Err(
-      "E_WASM_EDN_TYPE: generic Number formatting is not yet exact in WASM; use an integer numeric refinement or defer this path"
-        .into(),
-    ),
     CalcitTypeAnnotation::Dynamic => {
       Err("E_WASM_EDN_TYPE: Dynamic cannot be formatted safely in WASM; decode or narrow it to a closed type first".into())
     }
@@ -595,16 +591,8 @@ fn is_supported_edn_scalar(value_type: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Bool
       | CalcitTypeAnnotation::String
       | CalcitTypeAnnotation::Tag
-      | CalcitTypeAnnotation::Numeric(
-        CalcitNumericRefinement::Int8
-          | CalcitNumericRefinement::UInt8
-          | CalcitNumericRefinement::Int16
-          | CalcitNumericRefinement::UInt16
-          | CalcitNumericRefinement::Int32
-          | CalcitNumericRefinement::UInt32
-          | CalcitNumericRefinement::Int64
-          | CalcitNumericRefinement::UInt64
-      )
+      | CalcitTypeAnnotation::Number
+      | CalcitTypeAnnotation::Numeric(_)
   )
 }
 
@@ -987,9 +975,7 @@ fn validate_edn_type(value_type: &CalcitTypeAnnotation, depth: usize) -> Result<
       validate_edn_type(&CalcitTypeAnnotation::Enum(nominal.clone(), Arc::new(vec![])), depth)
     }
     CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Bool | CalcitTypeAnnotation::String | CalcitTypeAnnotation::Tag => Ok(()),
-    CalcitTypeAnnotation::Numeric(kind) if !matches!(kind, CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64) => {
-      Ok(())
-    }
+    CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => Ok(()),
     CalcitTypeAnnotation::List(item) => {
       if matches!(item.as_ref(), CalcitTypeAnnotation::Never) {
         return Ok(());
@@ -1031,10 +1017,6 @@ fn validate_edn_type(value_type: &CalcitTypeAnnotation, depth: usize) -> Result<
     CalcitTypeAnnotation::Dynamic => {
       Err("E_WASM_EDN_TYPE: Dynamic cannot be formatted safely in WASM; decode or narrow it to a closed type first".into())
     }
-    CalcitTypeAnnotation::Number => Err(
-      "E_WASM_EDN_TYPE: generic Number formatting is not yet exact in WASM; use an integer numeric refinement or defer this path"
-        .into(),
-    ),
     other => Err(format!(
       "E_WASM_EDN_TYPE: {other} is not yet supported by the WASM Cirru EDN formatter"
     )),
@@ -2213,13 +2195,29 @@ mod tests {
   }
 
   #[test]
-  fn rejects_open_or_inexact_wasm_edn_schemas() {
+  fn rejects_open_or_unresolved_wasm_edn_schemas() {
     let dynamic_error = validate_edn_type(&CalcitTypeAnnotation::Dynamic, 0).expect_err("Dynamic must fail closed");
     assert!(dynamic_error.starts_with("E_WASM_EDN_TYPE:"));
 
-    let number_error =
-      validate_edn_type(&CalcitTypeAnnotation::Number, 0).expect_err("generic Number must not serialize as a placeholder");
-    assert!(number_error.contains("not yet exact"));
+    let typevar_error = validate_edn_type(&CalcitTypeAnnotation::TypeVar(Arc::from("T")), 0).expect_err("TypeVar must fail closed");
+    assert!(typevar_error.starts_with("E_WASM_EDN_TYPE:"));
+  }
+
+  #[test]
+  fn accepts_number_and_float_refinement_edn_schemas() {
+    for schema in [
+      CalcitTypeAnnotation::Number,
+      CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Float32),
+      CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Float64),
+      CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)),
+      CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Float32))),
+      CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Number),
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Float64)),
+      ),
+    ] {
+      validate_edn_type(&schema, 0).expect("Number and Float32/Float64 Cirru EDN schemas should be supported");
+    }
   }
 
   #[test]

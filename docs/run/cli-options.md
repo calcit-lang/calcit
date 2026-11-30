@@ -621,7 +621,7 @@ schema 按持久化合同比较，包括 `Struct` / `StructDef` 等值类别、�
 
 WASM 支持范围不能与 Calcit 表层语义混淆：macro 在编译前展开，类型已证明的普通方法可经过静态 lowering 与泛型单态化编译，不需要为了目标后端把调用改成 native call。开放 Dynamic、运行时派发、未闭合的 ABI 或尚未实现的宿主能力则需要逐项检查；`query type --format edn` 的方法证据也不代替实际目标编译与运行。各构造的支持状态、所需类型证据与 `E_WASM_*` 诊断见 [WASM 支持矩阵](../installation/wasm-support.md)。内部字符串内存保存 UTF-8 字节长度，不改变 `.len` 使用 Unicode 标量数量的公开契约。
 
-`calcit wasm` 生成面向 browser/embedded host 的 core module；`calcit wasi` 默认生成 WASI 0.3.1 `wasi:cli/command` Component，支持零参数入口、`get-args`、`get-env`、`println` / `eprintln` / `echo`、`quit!` 整数退出码、`read-stdin-text`、`unix-time-ms` / `monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-dir`；正常返回时退出码为 0。显式传 `calcit wasi --boundary native` 仍生成可由 Wasmtime 等 WASI host 启动的 Preview 1 command core module。通用的 `calcit wasm --boundary component` 输出供 Component tooling 包装的 core module，不等价于 WASI 0.3.1 command。两个命令把 Snapshot 路径放在子命令之后，并分别通过 help 暴露输出契约：
+`calcit wasm` 生成面向 browser/embedded host 的 core module；`calcit wasi` 默认生成 WASI 0.3.1 `wasi:cli/command` Component，支持零参数入口、`get-args`、`get-env`、`println` / `eprintln` / `echo`、`quit!` 整数退出码、`read-stdin-text`、`unix-time-ms` / `monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-dir` / `.walk-dir`；正常返回时退出码为 0。显式传 `calcit wasi --boundary native` 仍生成可由 Wasmtime 等 WASI host 启动的 Preview 1 command core module。通用的 `calcit wasm --boundary component` 输出供 Component tooling 包装的 core module，不等价于 WASI 0.3.1 command。两个命令把 Snapshot 路径放在子命令之后，并分别通过 help 暴露输出契约：
 
 ```bash
 calcit wasm calcit.cirru --emit-path js-out
@@ -633,9 +633,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-a
 wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 128 target/wasi-http-proxy/program.wasm
 ```
 
-两个命令都支持 `--entry`、`--init-fn`、`--reload-fn` 和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!` 与 `.read-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_RETIRED_METHOD`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND_EXPORT` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
+两个命令都支持 `--entry`、`--init-fn`、`--reload-fn` 和 `--check-only`。两者的 `--check-only` 都会执行目标能力验证与完整的干跑 codegen（但不写出 `program.wasm`），其中 WASI 0.3 Component 还会完成封装验证，避免 check 通过而实际编译失败。WASI command 的 init definition 必须为零参数；Component 路径还要求显式 `Unit` 返回 schema，避免把 `Result` 等返回值悄然当成成功退出。`read-stdin-text`、`unix-time-ms`、`monotonic-time-ms`、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 已在 Component 路径支持，旧 `.write-text` 已在 0.29.0 退役，调用报告 `E_RETIRED_METHOD`，应改用 `.write-text!`。编译器还会沿入口的直接调用链与可达闭包依赖图检查失败的依赖，不会把核心包装函数变成运行时 trap。通用 `defwasm-export` 以 `E_WASI_COMMAND_EXPORT` 拒绝，不会悄然丢弃。使用标准流、文件系统或 `wait-ms` 的 Component 在 Wasmtime 49 中需要上述两个 `-W` 选项；未使用异步流的纯计算、参数、环境变量、时钟和随机数命令仍可只用 `-S p3`。
 
-WASI command 中的 `try-parse-cirru-edn-as` 与 `format-cirru-edn` 直接使用编译器已经推导出的闭合类型，不在运行时探测值类型。当前支持标量、递归 `List<T>`、标量 key 的 `Map<K,V>`，以及闭合 Struct field 和 Enum payload；core `Option<T>` / `Result<T,E>` 复用相同的 nominal Enum 路径。可完整往返的标量为 `Nil`、`Bool`、`String`、`Tag`、`Int8`、`UInt8`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64` 与 `UInt64`。typed parser 还可读取 `Number`、`Float32` 与 `Float64`，但 formatter 尚不能为这些运行时浮点类型生成与 native 一致的文本，因此它们不属于当前支持的往返字段类型。Struct 输入使用 `%{} 'TypeName (:field value)`，Enum 输入使用 `%:: 'TypeName 'variant payload...`；名称、字段或 variant、payload 数量与递归 shape 都必须与声明完全一致。重复、缺失、未知项和数值越界都会返回 `Result :err`。格式化按声明字段或 variant 顺序生成 canonical Cirru EDN；开放 `Dynamic`、anonymous Enum 和其他未支持类型在 codegen 阶段明确拒绝，不会生成近似数据。
+WASI command 中的 `try-parse-cirru-edn-as` 与 `format-cirru-edn` 直接使用编译器已经推导出的闭合类型，不在运行时探测值类型。当前支持标量、递归 `List<T>`、标量 key 的 `Map<K,V>`，以及闭合 Struct field 和 Enum payload；core `Option<T>` / `Result<T,E>` 复用相同的 nominal Enum 路径。支持格式化与往返的标量为 `Nil`、`Bool`、`String`、`Tag`、`Number`、`Float32`、`Float64` 与全部整型 refinement（`Int8`、`UInt8`、`Int16`、`UInt16`、`Int32`、`UInt32`、`Int64`、`UInt64`）；其中 `format-cirru-edn` 通过运行时最短十进制展开与原生 `cirru_edn` 对齐 `0`、`-0`、指数范围及 `NaN` / `inf` / `-inf` 拼写，`try-parse-cirru-edn-as` 可完整往返十进制有限数值（`NaN` / `inf` / `-inf` 非有限字面量暂未纳入 typed parser）。Struct 输入使用 `%{} 'TypeName (:field value)`，Enum 输入使用 `%:: 'TypeName 'variant payload...`；名称、字段或 variant、payload 数量与递归 shape 都必须与声明完全一致。重复、缺失、未知项和数值越界都会返回 `Result :err`。格式化按声明字段或 variant 顺序生成 canonical Cirru EDN；开放 `Dynamic`、anonymous Enum 和其他未支持类型在 codegen 阶段明确拒绝，不会生成近似数据。
 
 `calcit wasm --boundary component` 复用同一 WASM 入口，只输出供 Component tooling 包装的 core module，
 不新增 component/WIT 顶层命令；WIT 生成与 runnable Component packaging 由独立的 `calcit-bindgen` 负责。
@@ -658,7 +658,7 @@ WASI command 使用 `unix-time-ms` 与 `monotonic-time-ms`。前者读取系统�
 
 安全随机字节统一通过 `secure-random-bytes` 获取。参数必须是 `0..65536` 范围内的整数，返回值为 `Result<Buffer,String>`；WASI 0.3 Component 通过 `wasi:random/random@0.3.1#get-random-bytes` 循环填充完整请求字节并释放临时块，Preview 1 由 `random_get` 填充缓冲区，宿主错误保留为 `Result` 的错误分支。Native 与生成的 JavaScript 保持相同的公开值形状，分别使用系统 CSPRNG 与 Web Crypto。`calcit wasm` 的 core module 没有默认随机数宿主协议，会以 `E_WASM_CAPABILITY` 明确拒绝。
 
-WASI command 可通过 `FsPath .read-text`、`.write-text!` 与 `.read-dir` 访问 host 显式预开放的目录。Calcit 路径使用 guest 侧名称，例如 host 以 `--dir ./data::/workspace` 授权后，程序访问 `workspace/input.txt`；编译器会选择最长匹配的 preopen，并只把剩余相对路径交给宿主：
+WASI command 可通过 `FsPath .read-text`、`.write-text!`、`.read-dir` 与 `.walk-dir` 访问 host 显式预开放的目录。Calcit 路径使用 guest 侧名称，例如 host 以 `--dir ./data::/workspace` 授权后，程序访问 `workspace/input.txt`；编译器会选择最长匹配的 preopen，并只把剩余相对路径交给宿主：
 
 ```bash
 calcit wasi calcit.cirru --emit-path target/wasi-command
@@ -669,7 +669,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 
 仓库中的 [`examples/wasi-command/`](../../examples/wasi-command/) 提供了一个可直接运行的文本处理项目：它从命令行接收 guest 输入/输出路径，通过环境变量选择前缀，处理 Result 错误分支，并以稳定的非零状态码报告参数、读取或写入失败。新项目应先复用这个单一 `calcit wasi` 工作流，不需要增加包装命令。
 
-未提供 preopen、以 `/` 开头的绝对路径、包含完整 `..` 分段的越界路径、非法 UTF-8、I/O 错误和无法继续推进的 partial I/O 都返回 `Result :err`。当前 WASI 文本读取单文件上限为 4 MiB。`.read-dir` 枚举即时子项，沿 Preview 1 cookie 处理分页和截断记录，过滤 `.`、`..` 后按完整 guest path 排序；单次最多返回 4096 项，累计路径字节最多 4 MiB，单个 UTF-8 名称最多 4096 字节。超过限制同样返回错误，避免模块为不受控输入分配过量线性内存。Calcit 不接触 raw descriptor；`calcit wasm` 的 core module 也不会继承文件权限，而是在 codegen 阶段以 `E_WASM_CAPABILITY` 拒绝。递归 `.walk-dir` 尚未接入 WASI。
+未提供 preopen、以 `/` 开头的绝对路径、包含完整 `..` 分段的越界路径、非法 UTF-8、I/O 错误和无法继续推进的 partial I/O 都返回 `Result :err`。当前 WASI 文本读取单文件上限为 4 MiB。`.read-dir` 枚举即时子项，`.walk-dir` 通过有界迭代工作队列递归遍历子目录（最大深度 64），沿 Preview 1 cookie 或 WASI 0.3 流处理分页和截断记录，每次打开下一子目录前先关闭当前流与目录描述符，仅列出符号链接目录条目而不递归跟随，过滤 `.`、`..` 后按完整 guest path 排序；单次最多返回 4096 项，累计路径字节最多 4 MiB，单个 UTF-8 名称最多 4096 字节。超过限制同样返回 `Result :err`，避免模块为不受控输入分配过量线性内存。Calcit 不接触 raw descriptor；`calcit wasm` 的 core module 与 `calcit wasi --world http` 也不会继承文件权限，而是在 codegen 阶段以 `E_WASM_CAPABILITY` / `E_WASI_HTTP_CAPABILITY` 拒绝。
 
 ### WASI HTTP proxy (`--world http`)
 

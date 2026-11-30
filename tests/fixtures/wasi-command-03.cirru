@@ -112,7 +112,7 @@
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'main-unsupported! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main-unsupported! ()
-            assert= true $ result:ok? $ .walk-dir (fs:path |workspace)
+            assert= true $ result:ok? $ try-parse-cirru-edn "|do 1"
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)

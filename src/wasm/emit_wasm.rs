@@ -779,7 +779,6 @@ fn emit_wasm_impl(
     target,
     wasi_http_proxy,
     wasi_command_stdio || wasi_http_stdio,
-    wasi_command_read_dir,
   );
   let StaticDataAndAtoms {
     string_pool,

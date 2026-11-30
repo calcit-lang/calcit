@@ -460,6 +460,10 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
       "quote $ defn handle (_req) (let ((_r (.read-text (fs:path |workspace/a.txt)))) (Result :ok (plain-response 200 |ok)))",
     ),
     (
+      "fs-walk",
+      "quote $ defn handle (_req) (let ((_r (.walk-dir (fs:path |workspace)))) (Result :ok (plain-response 200 |ok)))",
+    ),
+    (
       "wait",
       "quote $ defn handle (_req) (let ((_w (wait-ms 1))) (Result :ok (plain-response 200 |ok)))",
     ),

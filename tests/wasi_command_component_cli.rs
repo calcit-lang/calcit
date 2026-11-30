@@ -553,7 +553,7 @@ fn component_file_capabilities_check_only_without_writing_an_artifact() {
 }
 
 #[test]
-fn directory_compatibility_reports_recursive_capability_on_wasi() {
+fn directory_compatibility_supports_recursive_walk_and_runtime_guards_on_wasi() {
   let directory = tempfile::tempdir().expect("temporary directory");
   let snapshot = directory.path().join("directory.cirru");
   fs::copy("calcit/add.cirru", &snapshot).expect("copy minimal snapshot");
@@ -578,7 +578,7 @@ fn directory_compatibility_reports_recursive_capability_on_wasi() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
   };
   edit(
-    "quote $ defn main! () (match (try-read-dir |tests/fixtures/read-dir (Some true)) ((:err message) (println message)) ((:ok _) (raise |unexpected-recursive-success)))",
+    "quote $ defn main! () (do (assert= (Result :ok ([] |tests/fixtures/read-dir/child.txt)) (try-read-dir |tests/fixtures/read-dir (Some true))) (println |try-read-dir-walk-ok))",
   );
   let schema = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .args([
@@ -622,7 +622,7 @@ fn directory_compatibility_reports_recursive_capability_on_wasi() {
     };
     let result = run();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    assert!(String::from_utf8_lossy(&result.stdout).contains("E_WASM_CAPABILITY"));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("try-read-dir-walk-ok"));
 
     for code in [
       "quote $ defn main! () (do (&fs-read-dir (do (raise |first-prototype) Result) FsPath |tests/fixtures/read-dir |error false) (println |unexpected-success))",
@@ -640,15 +640,20 @@ fn directory_compatibility_reports_recursive_capability_on_wasi() {
     let result = run();
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(String::from_utf8_lossy(&result.stdout).matches("type-evaluated").count(), 1);
+
+    edit(
+      "quote $ defn main! () (do (assert= (Result :ok ([] (fs:path |tests/fixtures/read-dir/child.txt))) (.walk-dir (fs:path |tests/fixtures/read-dir))) (println |walk-dir-ok))",
+    );
+    emit();
+    let result = run();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(String::from_utf8_lossy(&result.stdout).contains("walk-dir-ok"));
   }
 
   edit("quote $ defn main! () (do (.walk-dir (fs:path |tests/fixtures/read-dir)) &unit)");
-  let rejected = calcit(
-    &[snapshot_name, "wasi", "--boundary", "component", "--check-only"],
-    directory.path(),
-  );
-  assert!(!rejected.status.success(), "statically recursive walk-dir must be rejected");
-  assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_WASM_CAPABILITY"));
+  let core_rejected = calcit(&[snapshot_name, "wasm", "--check-only"], directory.path());
+  assert!(!core_rejected.status.success(), "core WASM target must still reject .walk-dir");
+  assert!(String::from_utf8_lossy(&core_rejected.stderr).contains("E_WASM_CAPABILITY"));
 }
 
 #[test]
@@ -1615,4 +1620,305 @@ fn wasi_software_math_runs_across_03_component_and_preview1_without_math_imports
     String::from_utf8_lossy(&native_run.stderr)
   );
   assert_eq!(String::from_utf8_lossy(&native_run.stdout).trim(), "math-ok");
+}
+
+#[test]
+fn wasi_float_cirru_edn_formats_and_roundtrips_numbers_and_containers() {
+  let dir = tempfile::tempdir().expect("float edn directory");
+  let snapshot = dir.path().join("float-edn-smoke.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:package |wasi-float-edn)
+  :about "|Verify Number, Float32, and Float64 Cirru EDN formatting and roundtrip on WASI."
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'wasi-float-edn.main/main!) (:mode :native) (:reload-fn 'wasi-float-edn.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'wasi-float-edn.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Sample $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Sample (:f32 Float32) (:f64 Float64) (:nums $ List Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'fmt-num $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fmt-num (x) (format-cirru-edn x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> String)
+        'fmt-f32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fmt-f32 (x) (format-cirru-edn x)
+          :examples $ []
+          :schema $ quote $ Fn Float32 (-> String)
+        'fmt-f64 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fmt-f64 (x) (format-cirru-edn x)
+          :examples $ []
+          :schema $ quote $ Fn Float64 (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                zero 0
+                neg-zero $ * -1 zero
+                half 1.5
+                neg-frac -0.125
+                pi 3.141592653589793
+                big 1e20
+                tiny 1e-7
+                nan-val $ / 0 0
+                inf-val $ / 1 0
+                neg-inf-val $ / -1 0
+                f32-val $ assert-type 1.5 Float32
+                f64-val $ assert-type 3.141592653589793 Float64
+                num-list $ [] zero half neg-frac pi big tiny
+                num-map $ &{} neg-frac |neg half |pos pi |pi
+                sample $ Sample :f32 f32-val :f64 f64-val :nums num-list
+              assert= "|do 0" $ trim (fmt-num zero)
+              assert= "|do -0" $ trim (fmt-num neg-zero)
+              assert= "|do 1.5" $ trim (fmt-num half)
+              assert= "|do -0.125" $ trim (fmt-num neg-frac)
+              assert= "|do 3.141592653589793" $ trim (fmt-num pi)
+              assert= "|do 100000000000000000000" $ trim (fmt-num big)
+              assert= "|do 0.0000001" $ trim (fmt-num tiny)
+              assert= "|do NaN" $ trim (fmt-num nan-val)
+              assert= "|do inf" $ trim (fmt-num inf-val)
+              assert= "|do -inf" $ trim (fmt-num neg-inf-val)
+              assert= "|do 1.5" $ trim (fmt-f32 f32-val)
+              assert= "|do 3.141592653589793" $ trim (fmt-f64 f64-val)
+              assert= (Result :ok zero) $ try-parse-cirru-edn-as (fmt-num zero) Number
+              assert= (Result :ok neg-zero) $ try-parse-cirru-edn-as (fmt-num neg-zero) Number
+              assert= (Result :ok half) $ try-parse-cirru-edn-as (fmt-num half) Number
+              assert= (Result :ok neg-frac) $ try-parse-cirru-edn-as (fmt-num neg-frac) Number
+              assert= (Result :ok pi) $ try-parse-cirru-edn-as (fmt-num pi) Number
+              assert= (Result :ok big) $ try-parse-cirru-edn-as (fmt-num big) Number
+              assert= (Result :ok tiny) $ try-parse-cirru-edn-as (fmt-num tiny) Number
+              assert= (Result :ok f32-val) $ try-parse-cirru-edn-as (fmt-f32 f32-val) Float32
+              assert= (Result :ok f64-val) $ try-parse-cirru-edn-as (fmt-f64 f64-val) Float64
+              assert= (Result :ok num-list) $ try-parse-cirru-edn-as (format-cirru-edn num-list) (List Number)
+              assert= (Result :ok num-map) $ try-parse-cirru-edn-as (format-cirru-edn num-map) (Map Number String)
+              assert= (Result :ok sample) $ try-parse-cirru-edn-as (format-cirru-edn sample) Sample
+              println |float-edn-ok
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns wasi-float-edn.main
+"#,
+  )
+  .expect("write float edn snapshot");
+
+  let comp_out = dir.path().join("component-out");
+  let comp_build = calcit(&[snapshot.to_str().unwrap(), "wasi"], &comp_out);
+  assert!(comp_build.status.success(), "{}", String::from_utf8_lossy(&comp_build.stderr));
+  let comp_wasm = comp_out.join("program.wasm");
+  let comp_bytes = fs::read(&comp_wasm).expect("read WASI 0.3 float EDN Component");
+
+  let mut config = Config::new();
+  config.wasm_component_model_async(true);
+  config.wasm_component_model_async_stackful(true);
+  config.wasm_component_model_more_async_builtins(true);
+  let engine = Engine::new(&config).expect("Wasmtime engine");
+  let _ = Component::new(&engine, &comp_bytes).expect("valid WASI 0.3 float EDN Component");
+
+  let wasmtime_bin = std::env::var_os("WASMTIME_CLI").map(std::path::PathBuf::from).or_else(|| {
+    Command::new("which")
+      .arg("wasmtime")
+      .output()
+      .ok()
+      .filter(|o| o.status.success())
+      .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+  });
+  let Some(cli) = wasmtime_bin else {
+    return;
+  };
+
+  let comp_run = Command::new(&cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&comp_wasm)
+    .output()
+    .expect("run WASI 0.3 float EDN Component");
+  assert!(
+    comp_run.status.success(),
+    "WASI 0.3 float EDN Component failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&comp_run.stdout),
+    String::from_utf8_lossy(&comp_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&comp_run.stdout).trim(), "float-edn-ok");
+}
+
+#[test]
+fn wasi_walk_dir_works_across_03_component_and_preview1_without_following_symlinks() {
+  let dir = tempfile::tempdir().expect("walk-dir directory");
+  let host = dir.path().join("host");
+  let workspace = host.join("workspace");
+  let alpha = workspace.join("alpha");
+  let deep = alpha.join("deep");
+  let zeta = workspace.join("zeta");
+  let empty_sub = workspace.join("empty-sub");
+  let outside = dir.path().join("outside");
+  fs::create_dir_all(&deep).expect("create alpha/deep");
+  fs::create_dir_all(&zeta).expect("create zeta");
+  fs::create_dir_all(&empty_sub).expect("create empty-sub");
+  fs::create_dir_all(&outside).expect("create outside");
+  fs::write(workspace.join("top.txt"), "top").expect("write top.txt");
+  fs::write(alpha.join("one.txt"), "one").expect("write one.txt");
+  fs::write(deep.join("two.txt"), "two").expect("write two.txt");
+  fs::write(zeta.join("three.txt"), "three").expect("write three.txt");
+  fs::write(outside.join("secret.txt"), "secret").expect("write secret.txt");
+
+  let mut at_limit = host.join("at-limit");
+  let mut too_deep = host.join("too-deep");
+  for idx in 1..=64 {
+    at_limit = at_limit.join(format!("d{idx:02}"));
+    too_deep = too_deep.join(format!("d{idx:02}"));
+  }
+  too_deep = too_deep.join("d65");
+  fs::create_dir_all(&at_limit).expect("create depth-64 dir");
+  fs::create_dir_all(&too_deep).expect("create depth-65 dir");
+  fs::write(at_limit.join("leaf.txt"), "ok").expect("write depth-64 leaf");
+  fs::write(too_deep.join("leaf.txt"), "too-deep").expect("write depth-65 leaf");
+
+  #[cfg(unix)]
+  {
+    std::os::unix::fs::symlink(&outside, workspace.join("link-dir")).expect("create directory symlink");
+  }
+
+  let snapshot = dir.path().join("walk-dir-smoke.cirru");
+  let expected_shallow = if cfg!(unix) {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/link-dir) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta))"
+  } else {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta))"
+  };
+  let expected_recursive = if cfg!(unix) {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/alpha/deep) (fs:path |host/workspace/alpha/deep/two.txt) (fs:path |host/workspace/alpha/one.txt) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/link-dir) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta) (fs:path |host/workspace/zeta/three.txt))"
+  } else {
+    "([] (fs:path |host/workspace/alpha) (fs:path |host/workspace/alpha/deep) (fs:path |host/workspace/alpha/deep/two.txt) (fs:path |host/workspace/alpha/one.txt) (fs:path |host/workspace/empty-sub) (fs:path |host/workspace/top.txt) (fs:path |host/workspace/zeta) (fs:path |host/workspace/zeta/three.txt))"
+  };
+
+  fs::write(
+    &snapshot,
+    format!(
+      r#"{{}} (:package |wasi-walk)
+  :about "|Verify bounded recursive .walk-dir across WASI 0.3 Component and Preview 1."
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'wasi-walk.main/main!) (:mode :native) (:reload-fn 'wasi-walk.main/reload!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'wasi-walk.main
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                expected-shallow {expected_shallow}
+                expected-recursive {expected_recursive}
+                dyn-true $ not (empty? (get-args))
+                dyn-false $ empty? (get-args)
+                shallow $ .read-dir (fs:path |host/workspace)
+                walked $ .walk-dir (fs:path |host/workspace)
+                dyn-shallow $ &fs-read-dir Result FsPath |host/workspace |walk-err dyn-false
+                dyn-walked $ &fs-read-dir Result FsPath |host/workspace |walk-err dyn-true
+              assert= (Result :ok expected-shallow) shallow
+              assert= (Result :ok expected-recursive) walked
+              assert= (Result :ok expected-shallow) dyn-shallow
+              assert= (Result :ok expected-recursive) dyn-walked
+              assert= true $ result:err? $ .walk-dir (fs:path |host/workspace/missing)
+              assert= true $ result:err? $ .walk-dir (fs:path |host/workspace/../../outside)
+              assert= true $ result:ok? $ .walk-dir (fs:path |host/at-limit)
+              assert= true $ result:err? $ .walk-dir (fs:path |host/too-deep)
+              println |walk-dir-both-ok
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns wasi-walk.main
+"#
+    ),
+  )
+  .expect("write walk-dir snapshot");
+
+  let comp_out = dir.path().join("component-out");
+  let comp_build = calcit(&[snapshot.to_str().unwrap(), "wasi"], &comp_out);
+  assert!(comp_build.status.success(), "{}", String::from_utf8_lossy(&comp_build.stderr));
+  let comp_wasm = comp_out.join("program.wasm");
+  let comp_bytes = fs::read(&comp_wasm).expect("read WASI 0.3 walk-dir Component");
+
+  let mut config = Config::new();
+  config.wasm_component_model_async(true);
+  config.wasm_component_model_async_stackful(true);
+  config.wasm_component_model_more_async_builtins(true);
+  let engine = Engine::new(&config).expect("Wasmtime engine");
+  let _ = Component::new(&engine, &comp_bytes).expect("valid WASI 0.3 walk-dir Component");
+
+  let native_out = dir.path().join("native-out");
+  let native_build = calcit(&[snapshot.to_str().unwrap(), "wasi", "--boundary", "native"], &native_out);
+  assert!(native_build.status.success(), "{}", String::from_utf8_lossy(&native_build.stderr));
+  let native_wasm = native_out.join("program.wasm");
+  let native_bytes = fs::read(&native_wasm).expect("read Preview 1 walk-dir module");
+  let _ = wasmtime::Module::new(&engine, &native_bytes).expect("valid Preview 1 walk-dir module");
+
+  let wasmtime_bin = std::env::var_os("WASMTIME_CLI").map(std::path::PathBuf::from).or_else(|| {
+    Command::new("which")
+      .arg("wasmtime")
+      .output()
+      .ok()
+      .filter(|o| o.status.success())
+      .map(|o| std::path::PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
+  });
+  let Some(cli) = wasmtime_bin else {
+    return;
+  };
+
+  let preopen_arg = format!("{}::/host", host.to_str().expect("UTF-8 host path"));
+  let comp_run = Command::new(&cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+      "--dir",
+      &preopen_arg,
+    ])
+    .arg(&comp_wasm)
+    .output()
+    .expect("run WASI 0.3 walk-dir Component");
+  assert!(
+    comp_run.status.success(),
+    "WASI 0.3 walk-dir Component failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&comp_run.stdout),
+    String::from_utf8_lossy(&comp_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&comp_run.stdout).trim(), "walk-dir-both-ok");
+
+  let native_run = Command::new(&cli)
+    .args(["run", "--dir", &preopen_arg])
+    .arg(&native_wasm)
+    .output()
+    .expect("run Preview 1 walk-dir module");
+  assert!(
+    native_run.status.success(),
+    "Preview 1 walk-dir module failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&native_run.stdout),
+    String::from_utf8_lossy(&native_run.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&native_run.stdout).trim(), "walk-dir-both-ok");
 }
