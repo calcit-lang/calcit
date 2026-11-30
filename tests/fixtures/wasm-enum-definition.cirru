@@ -119,6 +119,22 @@
             :code $ quote $ do
               assert= true $ same-definition? (choose true) None
               assert= false $ same-definition? (choose false) None
+        'finish-operation $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn finish-operation (op)
+            match op
+              (:replace v) v
+              (:assoc k v)
+                recur $ Change :replace v
+          :examples $ []
+          :schema $ quote $ Fn Change (-> Dynamic)
+          :tests $ []
+            %{} 'TestEntry (:name |returns-map-on-terminal-branch)
+              :code $ quote $ assert=
+                {} $ :x 2
+                finish-operation $ Change :replace $ {} (:x 2)
+            %{} 'TestEntry (:name |returns-value-after-recur)
+              :code $ quote $ assert= |done
+                finish-operation $ Change :assoc :x |done
         'forward-list-item $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward-list-item (items) (&list:nth items 0)
           :examples $ []

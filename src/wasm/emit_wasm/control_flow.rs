@@ -637,6 +637,14 @@ pub(super) fn emit_let_as_repr(ctx: &mut WasmGenCtx, body: &[Calcit], dst_repr: 
   }
 }
 
+pub(super) fn match_branches<'a>(branches: impl Iterator<Item = &'a Calcit>) -> Vec<&'a Calcit> {
+  let branches: Vec<_> = branches.collect();
+  match branches.as_slice() {
+    [Calcit::EnumDef(_), Calcit::List(table)] => table.iter().filter(|branch| !matches!(branch, Calcit::Nil)).collect(),
+    _ => branches,
+  }
+}
+
 /// Emit WASM for `match` expression (pattern matching on enums).
 ///
 /// Preprocessed form: [value_expr, (pattern body), (pattern body), ...]
@@ -661,14 +669,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
   let storage = infer_wasm_evidence(ctx, expr).storage;
 
   // Collect branches: separate tag branches and wildcard
-  let branches: Vec<&Calcit> = if args.len() == 3
-    && matches!(&args[1], Calcit::EnumDef(_))
-    && let Calcit::List(table) = &args[2]
-  {
-    table.iter().filter(|branch| !matches!(branch, Calcit::Nil)).collect()
-  } else {
-    args[1..].iter().collect()
-  };
+  let branches = match_branches(args.iter().skip(1));
   let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
   let branches = subject_ev
     .as_ref()

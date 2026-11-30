@@ -69,7 +69,9 @@ aliases:
 
 名义 Enum 的第 0 项是变体标签。例如，`&enum:nth (Some 1) 0` 返回 `:some`。两个名义值传给接收 `AnyEnum` 的函数后，仍可用 `&=` 比较它们的标签。匿名 Enum 的头也可以是布尔值；循环若从名义值换为匿名值，返回值的头按实际类型判断。
 
-匿名 Enum 的 `&enum:params` 可投影为空列表或元素类型一致的列表。例如，`&enum:params $ :: :args 0 2` 返回 `[] 0 2`。编译器可将构造处的类型信息带入接收 `AnyEnum` 的函数。如果参数来自未知构造、不同分支的字段类型不一致，或需要混合不同类型的字段，当前投影会在编译期报告 `E_WASM_NIL_TYPE_EVIDENCE`。名义 Enum 的通用投影仍待支持。
+对已知构造的枚举，`&enum:params` 可取回具体字段。例如，`&enum:params $ :: :args 0 2` 得到 `[] 0 2`。名义 Enum 将 Number 存入声明为 Dynamic 的字段后，经接收 AnyEnum 的函数投影，取出的 Number 仍可直接参加算术运算。投影支持空字段、同型字段，以及编译器能逐项确定表示的部分混合字段。若构造来源或字段表示无法确定，编译器会报告 `E_WASM_NIL_TYPE_EVIDENCE`。
+
+匹配已知的名义变体时，编译器可把构造时确定的字段类型带入对应分支。例如，同一个补丁函数可从 replace 分支返回 Map，也可用 assoc 分支携带的 Tag 更新 Map。如果函数体直接匹配实参，且已知变体所在的分支直接返回，其他分支的递归调用不会抹去这个返回值的类型。一般的开放 Map 仍要求编译器能区分键和值的类型，尤其是可能共享底层数值的 nil、false 和 0。相关的跨后端用例见 [枚举定义测试](../../tests/fixtures/wasm-enum-definition.cirru)。
 
 完整的逐测试清单是 `scripts/core-tests-exclusions.cirru` 的 `:wasm` 与 `:wasi` 部分，原因以 `unsupported`、`parity`、`host`、`replay` 开头；`node scripts/run-core-tests.mjs --backend wasm --report-unexpected-pass` 列出已经可以移出清单的测试。
 
