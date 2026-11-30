@@ -2812,6 +2812,7 @@ const RECUR_IMPL_RETRY: &str = "RETRY_RECUR_IMPL_SELECTION";
 /// Internal marker, never surfaced: the loop is retried with scalar origin cleared
 /// once a back edge changes the runtime origin of an open loop parameter.
 struct RecurEvidenceLoss {
+  literal_fields: bool,
   element_constructor: bool,
   index: usize,
   nominal_enum: bool,
@@ -3817,7 +3818,9 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
     let lost_fields = expected.literal_fields.is_some() && expected.literal_fields != actual.literal_fields;
     if !same_scalar_origin || lost_enum_slots || lost_element || lost_fields {
       if !ctx.in_selected_recur_loop {
-        let reason = if lost_element {
+        let reason = if lost_fields {
+          "literal Map fields"
+        } else if lost_element {
           "list element constructor"
         } else if lost_enum_slots {
           "enum field types"
@@ -3830,6 +3833,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         ));
       }
       ctx.recur_lost_evidence.push(RecurEvidenceLoss {
+        literal_fields: lost_fields,
         index,
         nominal_enum: false,
         scalar_origin: !same_scalar_origin,
@@ -3879,6 +3883,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         && actual.annotation.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
       {
         ctx.recur_lost_evidence.push(RecurEvidenceLoss {
+          literal_fields: false,
           index,
           nominal_enum: true,
           element_constructor: false,
@@ -4052,6 +4057,9 @@ fn emit_selected_recur_loop(
     }
     for loss in &losses {
       for evidence in std::iter::once(&mut effective_types[loss.index]).chain(&mut alternatives[loss.index]) {
+        if loss.literal_fields {
+          evidence.literal_fields = None;
+        }
         if loss.element_constructor {
           evidence.element_constructor = None;
         }
@@ -4473,6 +4481,7 @@ fn emit_inline_iife(
         ctx.local_types.remove(name);
       } else if let Some(evidence) = ctx.local_types.get_mut(name) {
         evidence.element_constructor = None;
+        evidence.literal_fields = None;
         evidence.exact_impls = false;
         evidence.scalar_origin = None;
         evidence.enum_slots = None;

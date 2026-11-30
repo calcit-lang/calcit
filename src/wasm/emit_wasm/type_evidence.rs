@@ -667,6 +667,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
           ))))
         }
         Calcit::Syntax(CalcitSyntax::Match, _) if items.len() >= 3 => {
+          let args = items.drop_left().to_vec();
+          if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(&args)
+            && shape.subject_is_known_empty(local_types)
+          {
+            return infer_wasm_evidence_in_scope(ctx, shape.none_body, local_types, closures, visiting);
+          }
           let subject_ev = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting);
           let subject_ty = subject_ev
             .as_ref()
@@ -2390,10 +2396,23 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
   xs.iter().find_map(find_first_recur_args)
 }
 
+impl crate::wasm::host::codegen::DestructListMatch<'_> {
+  pub(super) fn subject_is_known_empty(&self, scope: &HashMap<String, WasmTypeEvidence>) -> bool {
+    matches!(self.subject, Calcit::Local(local)
+      if matches!(scope.get(local.sym.as_ref()).and_then(|ev| ev.element_constructor.as_ref()), Some(ListConstructors::Empty)))
+  }
+}
+
 /// A match on an unchanged parameter can eliminate every back edge from this invocation.
 fn has_reachable_recur(body: &[Calcit], scope: &HashMap<String, WasmTypeEvidence>) -> bool {
   body.iter().any(|form| {
     if let Calcit::List(items) = form
+      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _)))
+      && let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(&items.drop_left().to_vec())
+      && shape.subject_is_known_empty(scope)
+    {
+      find_first_recur_args(shape.none_body).is_some()
+    } else if let Calcit::List(items) = form
       && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _)))
       && let Some(Calcit::Local(local)) = items.get(1)
       && let Some(shape) = scope.get(local.sym.as_ref()).and_then(|ev| ev.enum_slots.as_ref())
@@ -2413,14 +2432,15 @@ fn has_reachable_recur(body: &[Calcit], scope: &HashMap<String, WasmTypeEvidence
 // back edges separately, so return inference cannot export that initial layout.
 fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<String, WasmTypeEvidence>) {
   if closure.params.iter().any(|param| {
-    types
-      .get(param)
-      .is_some_and(|ev| ev.element_constructor.is_some() || ev.enum_slots.is_some() || ev.has_nominal_enum_type())
+    types.get(param).is_some_and(|ev| {
+      ev.element_constructor.is_some() || ev.literal_fields.is_some() || ev.enum_slots.is_some() || ev.has_nominal_enum_type()
+    })
   }) && has_reachable_recur(&closure.body, types)
   {
     for param in &closure.params {
       if let Some(ev) = types.get_mut(param) {
         ev.element_constructor = None;
+        ev.literal_fields = None;
         if ev.has_nominal_enum_type() {
           *ev = WasmTypeEvidence::contract(DYNAMIC_TYPE.clone());
         } else {
@@ -2780,6 +2800,7 @@ pub(super) fn infer_wasm_callable_result(
       );
       if has_recur {
         actual.element_constructor = None;
+        actual.literal_fields = None;
       }
       let recurrent = (open || actual.enum_slots.is_some()) && has_recur;
       if recurrent {
@@ -2821,14 +2842,11 @@ pub(super) fn infer_wasm_callable_result(
         )
     })
     .map(|mut actual| {
-      // Keep positional payload types for heterogeneous results. A uniform
-      // constructor list can cross the call as a list for destructuring.
-      if list_of_enums
-        && matches!(
-          actual.element_constructor,
-          Some(ListConstructors::Empty | ListConstructors::Uniform(_))
-        )
-      {
+      // A list of operations may grow or change constructor on a back edge.
+      // Only a heterogeneous fixed tuple needs position-specific payload types.
+      let heterogeneous = matches!(actual.annotation.as_ref(), CalcitTypeAnnotation::Tuple(slots)
+        if slots.windows(2).any(|pair| pair[0] != pair[1]));
+      if list_of_enums && !heterogeneous {
         actual.annotation = declared.clone();
       }
       actual

@@ -358,6 +358,7 @@ fn validate_loop_accumulator_evidence(
   {
     // A type-preserving callback can still append a different enum variant.
     initial.element_constructor = None;
+    initial.literal_fields = None;
   }
   match fn_call_kind {
     FoldlCallKind::Inline(_) => {}
@@ -418,6 +419,7 @@ fn validate_loop_accumulator_evidence(
     let next_scalar_origin = (candidate.scalar_origin == ret_ev.scalar_origin)
       .then(|| candidate.scalar_origin.clone())
       .flatten();
+    let lost_fields = candidate.literal_fields.is_some() && candidate.literal_fields != ret_ev.literal_fields;
     let lost_element = candidate.element_constructor.is_some() && candidate.element_constructor != ret_ev.element_constructor;
     let lost_enum_slots = candidate.enum_slots.is_some() && candidate.enum_slots != ret_ev.enum_slots;
     let next_set_member_types = super::join_branch_member_types(candidate.set_member_types.clone(), ret_ev.set_member_types);
@@ -425,11 +427,15 @@ fn validate_loop_accumulator_evidence(
       && next_exact_impls == candidate.exact_impls
       && next_codec_hint == candidate.codec_hint
       && next_scalar_origin == candidate.scalar_origin
+      && !lost_fields
       && !lost_element
       && !lost_enum_slots
       && next_set_member_types == candidate.set_member_types
     {
       return Some(candidate);
+    }
+    if lost_fields {
+      candidate.literal_fields = None;
     }
     if lost_element {
       candidate.element_constructor = None;

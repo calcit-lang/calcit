@@ -101,14 +101,28 @@
                 recur (finish-operation head) tail
           :examples $ []
           :schema $ quote $ Fn Dynamic (List Change) (-> Dynamic) (:open :reflect)
-          :tests $ [] $ %{} 'TestEntry (:name |tail-replaces-entire-map)
-            :code $ quote $ assert=
-              {} $ :a 3
-              apply-changes
-                {} $ :a 1
-                []
-                  Change :replace $ {} $ :a 2
-                  Change :replace $ {} $ :a 3
+          :tests $ []
+            %{} 'TestEntry (:name |tail-replaces-entire-map)
+              :code $ quote $ assert=
+                {} $ :a 3
+                apply-changes
+                  {} $ :a 1
+                  []
+                    Change :replace $ {} $ :a 2
+                    Change :replace $ {} $ :a 3
+            %{} 'TestEntry (:name |preserves-empty-and-replaced-map-fields)
+              :code $ quote $ do
+                assert=
+                  {} $ :old $ [] 1
+                  apply-changes
+                    {} $ :old $ [] 1
+                    []
+                assert=
+                  {} $ :new $ [] 2
+                  apply-changes
+                    {} $ :old $ [] 1
+                    [] $ Change :replace $ {}
+                      :new $ [] 2
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let

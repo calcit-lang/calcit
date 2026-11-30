@@ -1140,6 +1140,10 @@ pub(super) fn emit_destruct_list_match(
   ctx: &mut WasmGenCtx,
   shape: &crate::wasm::host::codegen::DestructListMatch<'_>,
 ) -> Result<(), String> {
+  if shape.subject_is_known_empty(&ctx.local_types) {
+    // The recognizer requires an already-evaluated local as the subject.
+    return emit_expr(ctx, shape.none_body);
+  }
   let subject_ev = infer_wasm_value_evidence(ctx, shape.subject);
   let elem_ev = subject_ev.as_ref().and_then(|ev| {
     if let Some(element) = ev.known_list_element() {
