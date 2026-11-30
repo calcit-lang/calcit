@@ -1958,24 +1958,21 @@ fn recursive_instances_preserve_values_and_reject_growing_calls() {
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert_eq!(result.stdout, b"20 20 10 20 20\n");
   }
-  let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
-    .args([
-      path,
-      "edit",
-      "def",
-      "app.main/hop",
-      "--overwrite",
-      "--code",
-      "quote $ defn hop (x n) (walk ([] x) n)",
-    ])
-    .output()
-    .unwrap();
-  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
-  let rejected = calcit(&[path, "wasi"], dir.path());
-  assert!(!rejected.status.success());
-  let error = String::from_utf8_lossy(&rejected.stderr);
-  assert!(
-    error.contains("recursive") && (error.contains("type arguments") || error.contains("growing specialization")),
-    "{error}"
-  );
+  for code in [
+    "quote $ defn hop (x n) (walk ([] x) n)",
+    "quote $ defn hop (x n)\n  let\n      cb $ fn (k)\n        hint-fn $ Fn Number (-> Number)\n        walk ([] x) k\n      callbacks $ [] cb\n    (&list:nth callbacks 0) n",
+  ] {
+    let edit = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .args([path, "edit", "def", "app.main/hop", "--overwrite", "--code", code])
+      .output()
+      .unwrap();
+    assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+    let rejected = calcit(&[path, "wasi"], dir.path());
+    assert!(!rejected.status.success());
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(
+      error.contains("recursive") && (error.contains("type arguments") || error.contains("growing specialization")),
+      "{error}"
+    );
+  }
 }

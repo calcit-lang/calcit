@@ -17,16 +17,23 @@
         'Score $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftrait Score
             .score $ Fn app.main/Counter $ -> Number
+            .step $ Fn app.main/Counter Number $ -> Number
           :examples $ []
           :schema $ quote Trait
         'ScoreImpl $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defimpl Counter Score (.score counter-score)
+          :code $ quote $ defimpl Counter Score (.score counter-score) (.step counter-step)
           :examples $ []
           :schema $ quote Impl
         'counter-score $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn counter-score (x) (:n x)
           :examples $ []
           :schema $ quote $ Fn Counter (-> Number)
+        'counter-step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn counter-step (x n)
+            if (&<= n 0) 41 $ score-next x $ &- n 1
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T)
+            :where $ T Score
         'direct $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn direct (x n)
             if (nil? x) 10 $ if (&<= n 0) 20 $ direct x (&- n 1)
@@ -76,6 +83,14 @@
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+        'score-next $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn score-next (x n) (.step x n)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T)
+            :where $ T Score
+          :tests $ [] $ %{} 'TestEntry (:name |recursive-method)
+            :code $ quote $ assert= 41
+              score-next (Counter :n 7) 3
         'walk $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn walk (x n)
             if (nil? x) 10 $ if (&<= n 0) 20 $ hop x (&- n 1)

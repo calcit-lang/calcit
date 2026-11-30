@@ -1477,10 +1477,11 @@ fn emit_wasm_impl(
       .collect::<HashMap<_, _>>();
     let qualified = format!("{ns}/{name}");
     let definition = Arc::new(StaticFnDef {
-      recursive_name: ((nil_sensitive_defs.contains(&qualified)
+      // A method target is selected from the actual receiver during emission.
+      // Such an edge can close a cycle missing from the static call graph.
+      recursive_name: (method_sensitive_defs.contains(&qualified)
         || trait_sensitive_defs.contains(&qualified)
-        || method_sensitive_defs.contains(&qualified))
-        && calls_itself(&qualified, &calls))
+        || (nil_sensitive_defs.contains(&qualified) && calls_itself(&qualified, &calls)))
       .then(|| qualified.clone()),
       params,
       body: body.clone(),
@@ -1694,7 +1695,14 @@ fn emit_wasm_impl(
     let mut instance_bodies = Vec::new();
     let mut closure_bodies = HashMap::new();
     let mut closure_trampolines = Vec::new();
-    loop {
+    // Drain a whole generation so independent functions do not consume depth.
+    const MAX_GENERATIONS: usize = 512;
+    for generation in 0.. {
+      if generation == MAX_GENERATIONS {
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: generated functions did not converge within {MAX_GENERATIONS} generations"
+        ));
+      }
       let dyn_changed = dyn_trait::compile_dyn_trampolines_step(&env, &mut dyn_slots, &mut dyn_counts);
       let closure_changed = closure::compile_closures_step(
         &env,
@@ -1705,8 +1713,11 @@ fn emit_wasm_impl(
         &mut closure_trampolines,
         &mut unsupported_dependencies,
       );
-      let instance = env.instances.borrow().entries.get(instance_bodies.len()).cloned();
-      if let Some(instance) = instance {
+      let instances = env.instances.borrow().entries[instance_bodies.len()..].to_vec();
+      if instances.is_empty() && !dyn_changed && !closure_changed {
+        break;
+      }
+      for instance in instances {
         let compiled = specialization::compile_instance(&instance, &env).unwrap_or_else(|error| {
           unsupported_dependencies.insert(instance.index, (instance.qualified.clone(), error));
           CompiledFn {
@@ -1718,8 +1729,6 @@ fn emit_wasm_impl(
           }
         });
         instance_bodies.push((instance.index, compiled));
-      } else if !dyn_changed && !closure_changed {
-        break;
       }
     }
     let dynamic_fn_count = (*next_dyn_fn_idx.borrow() - dyn_base_fn_idx) as usize;
@@ -2363,6 +2372,7 @@ enum InlineArgument {
 /// Context for WASM code generation within a single function.
 struct WasmGenCtx {
   source_fn_index: Option<u32>,
+  enclosing_instance: Option<u32>,
   instances: Rc<RefCell<specialization::Instances>>,
   function_value_dependencies: FunctionValueDependencies,
   /// Namespace of the definition currently being emitted.
@@ -2512,6 +2522,7 @@ impl WasmGenCtx {
   fn new(num_params: u32, env: WasmCompileEnv) -> Self {
     WasmGenCtx {
       source_fn_index: None,
+      enclosing_instance: None,
       instances: env.instances,
       function_value_dependencies: env.function_value_dependencies,
       source_ns: crate::wasm::host::calcit::CORE_NS.to_owned(),

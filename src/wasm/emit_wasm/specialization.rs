@@ -1102,6 +1102,7 @@ pub(super) fn compile_instance(instance: &Instance, env: &WasmCompileEnv) -> Res
   let def = &env.static_fn_defs[&instance.qualified];
   let mut ctx = WasmGenCtx::new(def.params.len() as u32, env.clone());
   ctx.source_fn_index = Some(instance.index);
+  ctx.enclosing_instance = Some(instance.index);
   let (namespace, _) = instance
     .qualified
     .rsplit_once('/')
@@ -1201,7 +1202,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   // Preserve the actual argument's identity only when needed.
   let method_argument_types = if (definition.method_sensitive || definition.trait_sensitive)
     && definition.fixed_arity
-    && !ctx.specialization_stack.iter().any(|active| active == qualified)
+    && (definition.recursive_name.is_some() || !ctx.specialization_stack.iter().any(|active| active == qualified))
     && nil_argument_types.is_none()
     && trait_argument_types.is_none()
   {
@@ -1282,7 +1283,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     let index = ctx
       .instances
       .borrow_mut()
-      .reserve(ctx.source_fn_index, instance_name, types.clone())?;
+      .reserve(ctx.enclosing_instance, instance_name, types.clone())?;
     emit_direct_fn_call(ctx, index, args.len() as u32, None, args, NativeValRepr::F64)?;
     return Ok(true);
   }
