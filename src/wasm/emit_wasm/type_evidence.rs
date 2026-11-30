@@ -449,8 +449,29 @@ pub(super) fn infer_wasm_evidence_in_scope(
           infer_wasm_evidence_in_scope(ctx, items.get(3).unwrap_or(&Calcit::Unit), local_types, closures, visiting)
         };
       }
-      let consequent = infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, visiting)?;
-      let alternative = infer_wasm_evidence_in_scope(ctx, items.get(3).unwrap_or(&Calcit::Unit), local_types, closures, visiting)?;
+      // The lowered list first constructs None or Some(item). Only the live
+      // payload contributes T; use its specialized scope rather than the generic AST.
+      let then_expr = items.get(2)?;
+      let else_expr = items.get(3).unwrap_or(&Calcit::Unit);
+      for (empty, present) in [(then_expr, else_expr), (else_expr, then_expr)] {
+        if let (Calcit::List(none), Calcit::List(some)) = (empty, present)
+          && none.len() == 3
+          && some.len() == 4
+          && is_option_none_expr(empty)
+          && let Some(payload) = option_some_payload_expr(present)
+          && let (Ok(left), Ok(right)) = (resolve_enum_ref(&none[1]), resolve_enum_ref(&some[1]))
+          && left.definition_ref().is_some_and(|name| name.as_ref() == "calcit.core/Option")
+          && right.definition_ref() == left.definition_ref()
+          && let Some(value) = infer_wasm_evidence_in_scope(ctx, payload, local_types, closures, visiting)
+        {
+          return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Enum(
+            Arc::new(left),
+            Arc::new(vec![value.annotation]),
+          ))));
+        }
+      }
+      let consequent = infer_wasm_evidence_in_scope(ctx, then_expr, local_types, closures, visiting)?;
+      let alternative = infer_wasm_evidence_in_scope(ctx, else_expr, local_types, closures, visiting)?;
       // A data-shape join may discard attached implementations. Preserve a
       // call-site identity only when both live branches carry identical evidence.
       if matches!(alternative.annotation.as_ref(), CalcitTypeAnnotation::Never) {

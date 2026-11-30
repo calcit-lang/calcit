@@ -55,6 +55,23 @@
           :tests $ [] $ %{} 'TestEntry (:name |finite-type-descent)
             :code $ quote $ assert= 2
               first-depth $ [] $ [] 7
+        'first-option-child $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn first-option-child (xs)
+            if (empty? xs) 0 $ &+ 1 $ first-option-depth
+              .unwrap $ first xs
+          :examples $ []
+          :schema $ quote $ Fn (List T) (-> Number) (:generics T)
+        'first-option-depth $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn first-option-depth (x)
+            if (nil? x) 9 $ if (list? x) (first-option-child x) 0
+          :examples $ []
+          :schema $ quote $ Fn T (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |closed-first-payload)
+            :code $ quote $ assert= ([] 2 1 10)
+              []
+                first-option-depth $ [] $ [] 7
+                first-option-depth $ [] false
+                first-option-depth $ [] nil
         'hop $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn hop (x n) (walk x n)
           :examples $ []
