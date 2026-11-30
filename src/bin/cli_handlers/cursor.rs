@@ -1692,7 +1692,7 @@ fn render_cursor_document(document: &CursorDocument) -> Result<String, String> {
   content.push('\n');
   if content.len() > CURSOR_FILE_MAX_BYTES {
     return Err(format!(
-      "Cursor state is {} bytes, exceeding the {} byte limit. Back up the cursor file, run `calcit cursor clear`, then select the target again with `calcit cursor set`.",
+      "Cursor state is {} bytes, exceeding the {} byte limit. Back up the cursor file. Before clearing, check whether a `:clipboard` cut was already pasted and recover any pending tree as described in docs/run/upgrade.md. Then run `calcit cursor clear` and select the target again with `calcit cursor set`.",
       content.len(),
       CURSOR_FILE_MAX_BYTES
     ));
@@ -2155,6 +2155,10 @@ mod tests {
     assert!(error.contains("exceeding the 65536 byte limit"), "error: {error}");
     assert!(
       error.contains("calcit cursor clear") && error.contains("calcit cursor set"),
+      "error: {error}"
+    );
+    assert!(
+      error.contains("recover any pending tree") && error.contains("docs/run/upgrade.md"),
       "error: {error}"
     );
     assert!(!error.contains("oversized clipboard"), "error: {error}");
