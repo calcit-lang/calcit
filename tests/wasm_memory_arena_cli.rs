@@ -3274,6 +3274,57 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
           :code $ quote $ defref *saved add-one
           :examples $ []
           :schema $ quote $ Ref $ Fn Number (-> Number)
+        '*counter-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *counter-op add-one
+          :examples $ []
+          :schema $ quote $ Ref $ Fn Number (-> Number)
+        '*count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *count 37
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*same-cell? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *same-cell? initially-false?
+          :examples $ []
+          :schema $ quote $ Ref $ Fn (Ref Number) (-> Bool)
+        'initially-false? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn initially-false? (candidate) false
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) (-> Bool)
+        'check-cell-identity $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-cell-identity ()
+            let ((cell (ref 13)))
+              reset! *same-cell? $ fn (candidate)
+                hint-fn $ Fn (Ref Number) (-> Bool)
+                identical? cell candidate
+              let ((same? @*same-cell?))
+                if (and (same? cell) (not (same? (ref 13)))) 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'step-global-cell $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export step-global-cell (delta)
+            let ((step (capture-counter *count)))
+              step delta
+              deref *count
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number) (:features :state)
+        'capture-counter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn capture-counter (cell)
+            fn (delta) (reset! cell $ &+ (deref cell) delta)
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) (-> (Fn Number (-> Number))) (:features :state)
+        'store-local-cell $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export store-local-cell (n)
+            let ((cell (ref 0)))
+              reset! *counter-op $ capture-counter cell
+              reset! cell n
+              let ((f @*counter-op)) (f 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number) (:features :state)
+        'step-local-cell $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export step-local-cell (delta)
+            let ((f @*counter-op)) (f delta)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number) (:features :state)
         '*churn $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *churn |init
           :examples $ []
@@ -3372,6 +3423,11 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
   }
 
   let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  let check_identity = instance.get_typed_func::<(), f64>(&mut store, "check-cell-identity").unwrap();
+  assert_eq!(check_identity.call(&mut store, ()).unwrap(), 1.0);
+  let step_global = instance.get_typed_func::<f64, f64>(&mut store, "step-global-cell").unwrap();
+  assert_eq!(step_global.call(&mut store, 5.0).unwrap(), 42.0);
+  assert_eq!(step_global.call(&mut store, -2.0).unwrap(), 40.0);
   let heap_ptr_start = get_i32_global(&mut store, &instance, "__heap_ptr");
   let store_static_defn = instance
     .get_typed_func::<(), f64>(&mut store, "store-static-defn")
@@ -3402,6 +3458,15 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
   );
   arena_reset.call(&mut store, ()).expect("__arena_reset after static-defn");
 
+  let store_cell = instance
+    .get_typed_func::<f64, f64>(&mut store, "store-local-cell")
+    .expect("cell constructor");
+  let step_cell = instance
+    .get_typed_func::<f64, f64>(&mut store, "step-local-cell")
+    .expect("captured cell");
+  assert_eq!(store_cell.call(&mut store, 11.0).expect("read alias after promotion"), 12.0);
+  arena_reset.call(&mut store, ()).expect("reset scratch after storing the cell");
+
   let label = "captured-str";
   let src = heap_ptr_start + 64;
   memory.write(&mut store, src as usize, label.as_bytes()).expect("write label");
@@ -3431,6 +3496,8 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
     invoke_saved.call(&mut store, 5.0).expect("invoke saved closure after compaction"),
     262_179.0
   );
+  assert_eq!(step_cell.call(&mut store, 3.0).expect("read cell after compaction"), 15.0);
+  assert_eq!(step_cell.call(&mut store, 2.0).expect("reuse the same cell"), 17.0);
   arena_reset.call(&mut store, ()).expect("__arena_reset final");
 }
 

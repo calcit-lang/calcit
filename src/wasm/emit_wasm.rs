@@ -2231,8 +2231,8 @@ struct WasmCompileEnv {
   enum_layouts: EnumLayouts,
   any_type_table: any_box::AnyTypeTable,
   string_pool: HashMap<String, u32>,
-  /// qualified atom name ("ns/def") → WASM global index
-  atom_globals: HashMap<String, u32>,
+  /// Qualified atom name → mutable global slot and static first-class Ref handle.
+  atom_globals: HashMap<String, static_data::GlobalRef>,
   /// qualified atom name ("ns/def") → whether its Ref inner type is a proven scalar
   atom_is_scalar: HashMap<String, bool>,
   /// qualified value name ("ns/def") → preprocessed expression for inlining.
@@ -2511,8 +2511,8 @@ struct WasmGenCtx {
   /// String literal pool: string content → logical pointer (f64).
   /// Strings are pre-allocated in a data segment before the heap.
   string_pool: HashMap<String, u32>,
-  /// qualified atom name ("ns/def") → WASM global index
-  atom_globals: HashMap<String, u32>,
+  /// Qualified atom name → mutable global slot and static first-class Ref handle.
+  atom_globals: HashMap<String, static_data::GlobalRef>,
   /// qualified atom name ("ns/def") → whether its Ref inner type is a proven scalar
   atom_is_scalar: HashMap<String, bool>,
   /// qualified value name ("ns/def") → preprocessed expression for inlining.
@@ -4257,6 +4257,110 @@ fn emit_atom_global_load(ctx: &mut WasmGenCtx, qualified: &str, global_idx: u32)
   Ok(())
 }
 
+fn emit_local_ref_ptr(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<u32, String> {
+  if !infer_wasm_static_type(ctx, target).is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Ref(_)))
+  {
+    return Err("E_WASM_REF_TYPE_EVIDENCE: local ref access needs a proven Ref".into());
+  }
+  emit_ptr_to_i32(ctx, target)
+}
+
+// Local cells store the value at 0, its GC classification at 8, a persistent
+// flag at 12 and a forwarding pointer at 16. Scratch allocation can reuse bytes.
+fn emit_canonical_ref_ptr(ctx: &mut WasmGenCtx, ptr: u32) {
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::F64Load(mem_arg_f64(16)));
+  ctx.emit(f64_const(0.0));
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::F64Load(mem_arg_f64(16)));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(ptr));
+  ctx.emit(Instruction::End);
+}
+
+fn ref_value_is_heap(ctx: &WasmGenCtx, expr: &Calcit) -> Result<bool, String> {
+  let ty = infer_wasm_static_type(ctx, expr).ok_or("E_WASM_REF_TYPE_EVIDENCE: unknown cell payload")?;
+  let ty = expand_wasm_value_type(&ty);
+  if proven_scalar_kind(&ty).is_some() {
+    return Ok(false);
+  }
+  if proven_disjoint_value_kind(&ty).is_some() {
+    return Ok(true);
+  }
+  Err(format!("E_WASM_REF_TYPE_EVIDENCE: unknown cell payload storage for {ty}"))
+}
+
+fn emit_is_global_cell(ctx: &mut WasmGenCtx, ptr: u32) {
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(12)));
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32Eq);
+}
+
+fn emit_ref_deref(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<(), String> {
+  if let Some((name, global)) =
+    direct_definition_reference(target).and_then(|name| ctx.atom_globals.get(&name).copied().map(|g| (name, g)))
+  {
+    return emit_atom_global_load(ctx, &name, global.index);
+  }
+  let ptr = emit_local_ref_ptr(ctx, target)?;
+  emit_canonical_ref_ptr(ctx, ptr);
+  if !ctx.atom_globals.is_empty() {
+    emit_is_global_cell(ctx, ptr);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    ctx.emit(Instruction::LocalGet(ptr));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+    ctx.call_rt("__rt_ref_global_read");
+    ctx.emit(Instruction::Else);
+  }
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  if !ctx.atom_globals.is_empty() {
+    ctx.emit(Instruction::End);
+  }
+  Ok(())
+}
+
+fn emit_ref_reset(ctx: &mut WasmGenCtx, target: &Calcit, replacement: &Calcit) -> Result<(), String> {
+  let ptr = emit_local_ref_ptr(ctx, target)?;
+  let is_heap = ref_value_is_heap(ctx, replacement)?;
+  let value = ctx.alloc_local();
+  emit_expr(ctx, replacement)?;
+  ctx.emit(Instruction::LocalSet(value));
+  emit_canonical_ref_ptr(ctx, ptr);
+  if is_heap && let Some(&commit) = ctx.runtime_fn_index.get("__rt_commit_defref") {
+    ctx.emit(Instruction::LocalGet(ptr));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(12)));
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+    ctx.emit(Instruction::LocalGet(value));
+    ctx.emit(Instruction::Call(commit));
+    ctx.emit(Instruction::LocalSet(value));
+    ctx.emit(Instruction::End);
+  }
+  if !ctx.atom_globals.is_empty() {
+    emit_is_global_cell(ctx, ptr);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+    ctx.emit(Instruction::LocalGet(ptr));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+    ctx.emit(Instruction::LocalGet(value));
+    ctx.call_rt("__rt_ref_global_write");
+    ctx.emit(Instruction::Else);
+  }
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::I32Const(i32::from(is_heap)));
+  ctx.emit(Instruction::I32Store(mem_arg_i32(8)));
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(value));
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  if !ctx.atom_globals.is_empty() {
+    ctx.emit(Instruction::End);
+  }
+  ctx.emit(Instruction::LocalGet(value));
+  Ok(())
+}
+
 /// Emit instructions for a single Calcit expression.
 fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
   match expr {
@@ -4322,7 +4426,9 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       } else if name == "do" && info.at_ns.as_ref() == crate::wasm::host::calcit::CORE_NS && !ctx.fn_index.contains_key(&qualified) {
         ctx.emit(f64_const(0.0));
       } else if let Some(&global_idx) = ctx.atom_globals.get(&qualified) {
-        emit_atom_global_load(ctx, &qualified, global_idx)?;
+        emit_atom_global_load(ctx, &qualified, global_idx.index)?;
+        ctx.emit(Instruction::Drop);
+        ctx.emit(f64_const(global_idx.handle as f64));
       } else if ctx.fn_index.contains_key(&qualified) {
         closure::emit_static_closure_value(ctx, &qualified, name)?;
       } else if let Some(value_expr) = ctx.value_imports.get(&qualified).cloned() {
@@ -4349,7 +4455,9 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       // Check if this is a reference to a known WASM global (defref)
       let qualified = format!("{}/{}", import.ns, import.def);
       if let Some(&global_idx) = ctx.atom_globals.get(&qualified) {
-        emit_atom_global_load(ctx, &qualified, global_idx)?;
+        emit_atom_global_load(ctx, &qualified, global_idx.index)?;
+        ctx.emit(Instruction::Drop);
+        ctx.emit(f64_const(global_idx.handle as f64));
       } else if import.def.as_ref() == "{}" {
         // `{}` used as a bare expression — evaluates to an empty map.
         emit_map_new(ctx, &[])?;
@@ -4935,18 +5043,15 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         Err(format!("E_WASM_UNSUPPORTED: unsupported runtime {syn} value in WASM"))
       }
       CalcitSyntax::Reset => {
-        // reset! atom new-value — set atom global and return new value
+        // Evaluate the receiver and replacement once and return the assigned value.
         if args_list.len() != 2 {
           return Err(format!("reset! expects 2 args, got {}", args_list.len()));
         }
-        let qualified = match &args_list[0] {
-          Calcit::Import(import) => format!("{}/{}", import.ns, import.def),
-          _ => return Err(format!("reset! first arg must be an atom import, got: {}", args_list[0])),
+        let Some((qualified, global_idx)) = direct_definition_reference(&args_list[0])
+          .and_then(|name| ctx.atom_globals.get(&name).map(|global| (name, global.index)))
+        else {
+          return emit_ref_reset(ctx, &args_list[0], &args_list[1]);
         };
-        let global_idx = *ctx
-          .atom_globals
-          .get(&qualified)
-          .ok_or_else(|| format!("unknown atom in reset!: {qualified}"))?;
         let scalar_reset = ctx.atom_is_scalar.get(&qualified) == Some(&true)
           || infer_wasm_static_type(ctx, &args_list[1])
             .is_some_and(|ty| proven_scalar_kind(&CalcitTypeAnnotation::expand_schema_alias(&ty)).is_some());
@@ -5037,8 +5142,8 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
           "find-index" if args_list.len() == 2 => return emit_find_index(ctx, &args_list),
           // `concat` takes variadic lists — intercept to emit variadic list concat.
           "concat" => return emit_list_concat(ctx, &args_list),
-          // `deref` — in WASM, all atoms are globals; just evaluate the atom expression.
-          "deref" if args_list.len() == 1 => return emit_expr(ctx, &args_list[0]),
+          // Direct global reads keep their fast path; other Ref values use their cell handle.
+          "deref" if args_list.len() == 1 => return emit_ref_deref(ctx, &args_list[0]),
           // `str` / `str-spaced` — variadic string concat; core defs use (&syntax &) which is unsupported.
           "str" if !args_list.is_empty() => return emit_str_variadic(ctx, &args_list),
           "str-spaced" if !args_list.is_empty() => return emit_str_spaced(ctx, &args_list),
@@ -7017,10 +7122,33 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::NativeFsReadDir => emit_wasi_fs_read_dir(ctx, args),
     CalcitProc::NativeFsWriteText => emit_wasi_fs_write_text(ctx, args),
 
-    // @atom deref: just emit the argument (which should already be a GlobalGet)
+    CalcitProc::Ref => {
+      expect_arity(1, args, "ref")?;
+      let value = ctx.alloc_local();
+      emit_expr(ctx, &args[0])?;
+      ctx.emit(Instruction::LocalSet(value));
+      let ptr = ctx.alloc_local_typed(ValType::I32);
+      let is_heap = ref_value_is_heap(ctx, &args[0])?;
+      emit_bump_alloc(ctx, 24, ptr, "ref");
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(Instruction::I32Const(i32::from(is_heap)));
+      ctx.emit(Instruction::I32Store(mem_arg_i32(8)));
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Store(mem_arg_i32(12)));
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Store(mem_arg_f64(16)));
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.emit(Instruction::F64ConvertI32U);
+      Ok(())
+    }
     CalcitProc::AtomDeref => {
       expect_arity(1, args, "&atom:deref")?;
-      emit_expr(ctx, &args[0])
+      emit_ref_deref(ctx, &args[0])
     }
 
     CalcitProc::Quit => {

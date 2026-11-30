@@ -580,8 +580,41 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_arena_alloc"), arena_alloc_idx);
   fns.push(build_rt_arena_alloc_fn());
 
+  if global_layout.atom_count > 0 {
+    for (name, write) in [("__rt_ref_global_read", false), ("__rt_ref_global_write", true)] {
+      fn_index.insert(name.to_owned(), base_index + fns.len() as u32);
+      let mut instructions = Vec::new();
+      for index in 1..=global_layout.atom_count {
+        instructions.extend([
+          Instruction::LocalGet(0),
+          Instruction::I32Const(index as i32),
+          Instruction::I32Eq,
+          Instruction::If(wasm_encoder::BlockType::Empty),
+        ]);
+        if write {
+          instructions.extend([Instruction::LocalGet(1), Instruction::GlobalSet(index)]);
+        } else {
+          instructions.push(Instruction::GlobalGet(index));
+        }
+        instructions.extend([Instruction::Return, Instruction::End]);
+      }
+      instructions.push(Instruction::Unreachable);
+      fns.push(CompiledFn {
+        export_name: None,
+        params: if write {
+          vec![ValType::I32, ValType::F64]
+        } else {
+          vec![ValType::I32]
+        },
+        results: if write { vec![] } else { vec![ValType::F64] },
+        locals: vec![],
+        instructions,
+      });
+    }
+  }
   let compact_persistent_idx = if let Some(pers) = &global_layout.persistent {
     let promote_tags = PromoteTypeTags {
+      ref_cell: tag_index["ref"] as i32,
       string: string_tag,
       buffer: *tag_index.get("buffer").expect("buffer tag must exist") as i32,
       list: list_tag,

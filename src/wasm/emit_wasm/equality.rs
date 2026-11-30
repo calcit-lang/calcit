@@ -273,6 +273,7 @@ pub(super) fn proven_disjoint_value_kind(annotation: &CalcitTypeAnnotation) -> O
     return Some(scalar);
   }
   match annotation {
+    CalcitTypeAnnotation::Ref(_) => Some("ref"),
     CalcitTypeAnnotation::String => Some("string"),
     CalcitTypeAnnotation::Buffer => Some("buffer"),
     CalcitTypeAnnotation::Any => Some("any-box"),
@@ -979,6 +980,20 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
         ctx.emit(Instruction::Drop);
       }
       ctx.emit(Instruction::I32Const(0));
+      return Ok(());
+    }
+    if matches!(
+      (l.as_ref(), r.as_ref()),
+      (CalcitTypeAnnotation::Ref(_), CalcitTypeAnnotation::Ref(_))
+    ) {
+      let left = emit_ptr_to_i32(ctx, &args[0])?;
+      let right = emit_ptr_to_i32(ctx, &args[1])?;
+      // Evaluating the second operand can promote the first cell.
+      emit_canonical_ref_ptr(ctx, left);
+      emit_canonical_ref_ptr(ctx, right);
+      ctx.emit(Instruction::LocalGet(left));
+      ctx.emit(Instruction::LocalGet(right));
+      ctx.emit(Instruction::I32Eq);
       return Ok(());
     }
     if matches!(
