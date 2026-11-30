@@ -12,10 +12,11 @@ const WASI_DIR_BUFFER_SIZE: i32 = 64 * 1024;
 const WASI_DIR_ENTRY_LIMIT: i32 = 4096;
 const WASI_DIR_NAME_LIMIT: i32 = 4096;
 const WASI_DIR_PATH_BYTES_LIMIT: i32 = 4 * 1024 * 1024;
-// Covers allocation headers, the list, read buffer, padded strings, FsPath
-// wrappers, and the successful Result value at the public boundary.
+const WASI_DIR_MAX_WALK_DEPTH: i32 = 64;
+// Covers allocation headers, the list, read/queue buffers, padded strings,
+// FsPath wrappers, and the successful Result value at the public boundary.
 const WASI_DIR_MANAGED_BYTES_LIMIT: i64 =
-  56 + WASI_DIR_BUFFER_SIZE as i64 + WASI_DIR_PATH_BYTES_LIMIT as i64 + 63 * WASI_DIR_ENTRY_LIMIT as i64;
+  72 + WASI_DIR_BUFFER_SIZE as i64 + WASI_DIR_PATH_BYTES_LIMIT as i64 + 71 * WASI_DIR_ENTRY_LIMIT as i64;
 
 #[derive(Clone, Copy)]
 pub(in crate::wasm::emit_wasm) enum WasiComponentReadSource {
@@ -1761,8 +1762,9 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_write_bytes_fn(
   b.finish(vec![ValType::I32; 2], vec![ValType::I32])
 }
 
-/// Read a bounded WASI 0.3 directory into a sorted list of Calcit String pointers.
-/// Returns zero on validation, authority, UTF-8, capacity, or host failures.
+/// Read a bounded WASI 0.3 directory (optionally recursive) into a sorted list
+/// of Calcit String pointers. Returns zero on validation, authority, UTF-8,
+/// depth, capacity, or host failures.
 pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   imports: WasiComponentReadDirImports,
   canonical: &ComponentAsyncCanonicalImports,
@@ -1784,7 +1786,9 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   } = imports;
   const BATCH_ENTRIES: i32 = 16;
   const BATCH_BYTES: i32 = BATCH_ENTRIES * 24;
-  let mut b = RuntimeFnBuilder::new(1);
+  let mut b = RuntimeFnBuilder::new(2);
+  let cur_path = b.alloc_i32();
+  let cur_depth = b.alloc_i32();
   let path_len = b.alloc_i32();
   let separator_len = b.alloc_i32();
   let opened = b.alloc_i32();
@@ -1793,6 +1797,10 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   let reserve_status = b.alloc_i32();
   let list_size = b.alloc_i32();
   let list = b.alloc_i32();
+  let queue_size = b.alloc_i32();
+  let queue = b.alloc_i32();
+  let q_head = b.alloc_i32();
+  let q_tail = b.alloc_i32();
   let pair = b.alloc_i32();
   let entries = b.alloc_i32();
   let future_result = b.alloc_i32();
@@ -1809,6 +1817,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   let progress = b.alloc_i32();
   let entry_idx = b.alloc_i32();
   let entry = b.alloc_i32();
+  let entry_type = b.alloc_i32();
   let name = b.alloc_i32();
   let name_len = b.alloc_i32();
   let entry_valid = b.alloc_i32();
@@ -1841,60 +1850,12 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
-  b.emit(Instruction::I32Const(1));
-  b.emit(Instruction::LocalSet(separator_len));
-  b.emit(Instruction::LocalGet(0));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalGet(path_len));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::I32Const(-1));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::I32Load8U(mem_arg_byte(0)));
-  b.emit(Instruction::I32Const(b'/' as i32));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::LocalSet(separator_len));
-  b.emit(Instruction::End);
-
-  for instruction in [
-    Instruction::I32Const(0),
-    Instruction::I32Const(0),
-    Instruction::I32Const(4),
-    Instruction::I32Const(12),
-    Instruction::Call(realloc_idx),
-    Instruction::LocalSet(opened),
-    Instruction::LocalGet(0),
-    Instruction::I32Const(2), // open-flags::directory
-    Instruction::I32Const(1), // descriptor-flags::read
-    Instruction::LocalGet(opened),
-    Instruction::Call(open_idx),
-    Instruction::I32Eqz,
-    Instruction::If(BlockType::Empty),
-    Instruction::LocalGet(opened),
-    Instruction::I32Const(12),
-    Instruction::Call(free_idx),
-    Instruction::I32Const(0),
-    Instruction::Return,
-    Instruction::End,
-    Instruction::LocalGet(opened),
-    Instruction::I32Load(mem_arg_i32(0)),
-    Instruction::LocalSet(fd),
-  ] {
-    b.emit(instruction);
-  }
 
   b.emit(Instruction::I64Const(WASI_DIR_MANAGED_BYTES_LIMIT));
   b.emit(Instruction::LocalSet(managed_size));
   rt_emit_try_reserve_managed(&mut b, managed_size, reserve_status);
   b.emit(Instruction::LocalGet(reserve_status));
   b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(fd));
-  b.emit(Instruction::Call(descriptor_drop_idx));
-  b.emit(Instruction::LocalGet(opened));
-  b.emit(Instruction::I32Const(12));
-  b.emit(Instruction::Call(free_idx));
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
@@ -1903,7 +1864,20 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   b.emit(Instruction::LocalSet(list_size));
   rt_emit_alloc_dynamic(&mut b, list_size, list, list_tag);
 
-  for (size, alignment, local) in [(8, 4, pair), (BATCH_BYTES, 4, entries), (32, 4, future_result), (8, 8, event)] {
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const((WASI_DIR_ENTRY_LIMIT + 1) * 8));
+  b.emit(Instruction::LocalSet(queue_size));
+  rt_emit_alloc_dynamic(&mut b, queue_size, queue, 0);
+  b.emit(Instruction::End);
+
+  for (size, alignment, local) in [
+    (12, 4, opened),
+    (8, 4, pair),
+    (BATCH_BYTES, 4, entries),
+    (32, 4, future_result),
+    (8, 8, event),
+  ] {
     for instruction in [
       Instruction::I32Const(0),
       Instruction::I32Const(0),
@@ -1917,6 +1891,85 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   }
 
   for instruction in [
+    Instruction::I32Const(0),
+    Instruction::LocalSet(count),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(total_path_bytes),
+    Instruction::I32Const(1),
+    Instruction::LocalSet(valid),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(q_head),
+    Instruction::I32Const(1),
+    Instruction::LocalSet(q_tail),
+    Instruction::Block(BlockType::Empty),
+    Instruction::Loop(BlockType::Empty),
+    Instruction::LocalGet(valid),
+    Instruction::I32Eqz,
+    Instruction::LocalGet(q_head),
+    Instruction::LocalGet(q_tail),
+    Instruction::I32GeU,
+    Instruction::I32Or,
+    Instruction::BrIf(1),
+    Instruction::LocalGet(q_head),
+    Instruction::I32Eqz,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(0),
+    Instruction::LocalSet(cur_path),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(cur_depth),
+    Instruction::Else,
+    Instruction::LocalGet(queue),
+    Instruction::LocalGet(q_head),
+    Instruction::I32Const(8),
+    Instruction::I32Mul,
+    Instruction::I32Add,
+    Instruction::I32Load(mem_arg_i32(0)),
+    Instruction::LocalSet(cur_path),
+    Instruction::LocalGet(queue),
+    Instruction::LocalGet(q_head),
+    Instruction::I32Const(8),
+    Instruction::I32Mul,
+    Instruction::I32Add,
+    Instruction::I32Load(mem_arg_i32(4)),
+    Instruction::LocalSet(cur_depth),
+    Instruction::End,
+    Instruction::LocalGet(q_head),
+    Instruction::I32Const(1),
+    Instruction::I32Add,
+    Instruction::LocalSet(q_head),
+    Instruction::LocalGet(cur_path),
+    Instruction::F64Load(mem_arg_f64(0)),
+    Instruction::I32TruncF64U,
+    Instruction::LocalSet(path_len),
+    Instruction::I32Const(1),
+    Instruction::LocalSet(separator_len),
+    Instruction::LocalGet(cur_path),
+    Instruction::I32Const(8),
+    Instruction::I32Add,
+    Instruction::LocalGet(path_len),
+    Instruction::I32Add,
+    Instruction::I32Const(-1),
+    Instruction::I32Add,
+    Instruction::I32Load8U(mem_arg_byte(0)),
+    Instruction::I32Const(b'/' as i32),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Empty),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(separator_len),
+    Instruction::End,
+    Instruction::LocalGet(cur_path),
+    Instruction::I32Const(2), // open-flags::directory
+    Instruction::I32Const(1), // descriptor-flags::read
+    Instruction::LocalGet(opened),
+    Instruction::Call(open_idx),
+    Instruction::I32Eqz,
+    Instruction::If(BlockType::Empty),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(valid),
+    Instruction::Else,
+    Instruction::LocalGet(opened),
+    Instruction::I32Load(mem_arg_i32(0)),
+    Instruction::LocalSet(fd),
     Instruction::LocalGet(fd),
     Instruction::LocalGet(pair),
     Instruction::Call(read_directory_idx),
@@ -1929,13 +1982,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
     Instruction::Call(canonical.waitable_set_new),
     Instruction::LocalSet(waitable_set),
     Instruction::I32Const(0),
-    Instruction::LocalSet(count),
-    Instruction::I32Const(0),
-    Instruction::LocalSet(total_path_bytes),
-    Instruction::I32Const(0),
     Instruction::LocalSet(done),
-    Instruction::I32Const(1),
-    Instruction::LocalSet(valid),
     Instruction::Block(BlockType::Empty),
     Instruction::Loop(BlockType::Empty),
     Instruction::LocalGet(done),
@@ -2005,9 +2052,10 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
     Instruction::I32Mul,
     Instruction::I32Add,
     Instruction::LocalSet(entry),
-    // Free descriptor-type::other optional string payload if present.
     Instruction::LocalGet(entry),
     Instruction::I32Load8U(mem_arg_byte(0)),
+    Instruction::LocalTee(entry_type),
+    // Free descriptor-type::other optional string payload if present.
     Instruction::I32Const(7),
     Instruction::I32Eq,
     Instruction::If(BlockType::Empty),
@@ -2175,7 +2223,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
     Instruction::I32Const(8),
     Instruction::I32Add,
     Instruction::LocalTee(string_data),
-    Instruction::LocalGet(0),
+    Instruction::LocalGet(cur_path),
     Instruction::I32Const(8),
     Instruction::I32Add,
     Instruction::LocalGet(path_len),
@@ -2248,6 +2296,47 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
     Instruction::I32Const(1),
     Instruction::I32Add,
     Instruction::LocalSet(count),
+    // Enqueue genuine subdirectories (descriptor-type::directory == 2) only;
+    // symbolic links (4) are listed as entries but never recursed into.
+    Instruction::LocalGet(1),
+    Instruction::LocalGet(entry_type),
+    Instruction::I32Const(2),
+    Instruction::I32Eq,
+    Instruction::I32And,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(cur_depth),
+    Instruction::I32Const(WASI_DIR_MAX_WALK_DEPTH),
+    Instruction::I32GeU,
+    Instruction::LocalGet(q_tail),
+    Instruction::I32Const(WASI_DIR_ENTRY_LIMIT),
+    Instruction::I32GtU,
+    Instruction::I32Or,
+    Instruction::If(BlockType::Empty),
+    Instruction::I32Const(0),
+    Instruction::LocalSet(valid),
+    Instruction::Else,
+    Instruction::LocalGet(queue),
+    Instruction::LocalGet(q_tail),
+    Instruction::I32Const(8),
+    Instruction::I32Mul,
+    Instruction::I32Add,
+    Instruction::LocalGet(string),
+    Instruction::I32Store(mem_arg_i32(0)),
+    Instruction::LocalGet(queue),
+    Instruction::LocalGet(q_tail),
+    Instruction::I32Const(8),
+    Instruction::I32Mul,
+    Instruction::I32Add,
+    Instruction::LocalGet(cur_depth),
+    Instruction::I32Const(1),
+    Instruction::I32Add,
+    Instruction::I32Store(mem_arg_i32(4)),
+    Instruction::LocalGet(q_tail),
+    Instruction::I32Const(1),
+    Instruction::I32Add,
+    Instruction::LocalSet(q_tail),
+    Instruction::End,
+    Instruction::End,
     Instruction::End,
     Instruction::End,
     Instruction::End,
@@ -2381,6 +2470,10 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
     Instruction::Call(canonical.waitable_set_drop),
     Instruction::LocalGet(fd),
     Instruction::Call(descriptor_drop_idx),
+    Instruction::End,
+    Instruction::Br(0),
+    Instruction::End,
+    Instruction::End,
     Instruction::LocalGet(opened),
     Instruction::I32Const(12),
     Instruction::Call(free_idx),
@@ -2425,7 +2518,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_component_read_dir_fn(
   b.emit(Instruction::End);
   b.emit(Instruction::End);
   b.emit(Instruction::I32Const(0));
-  b.finish(vec![ValType::I32], vec![ValType::I32])
+  b.finish(vec![ValType::I32; 2], vec![ValType::I32])
 }
 
 /// Suspend the current WASI 0.3 stackful command task for `nanos` nanoseconds.
@@ -3101,8 +3194,9 @@ pub(in crate::wasm::emit_wasm) fn emit_wasi_dir_failure(builder: &mut RuntimeFnB
   builder.emit(Instruction::Return);
 }
 
-/// Read a bounded Preview 1 directory into a sorted list of Calcit String pointers.
-/// Returns zero on validation, authority, UTF-8, capacity, or host failures.
+/// Read a bounded Preview 1 directory (optionally recursive) into a sorted list
+/// of Calcit String pointers. Returns zero on validation, authority, UTF-8,
+/// depth, capacity, or host failures.
 pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   open_path_idx: u32,
   fd_readdir_idx: u32,
@@ -3112,12 +3206,18 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   list_tag: i32,
   string_tag: i32,
 ) -> CompiledFn {
-  let mut b = RuntimeFnBuilder::new(1);
+  let mut b = RuntimeFnBuilder::new(2);
+  let cur_path = b.alloc_i32();
+  let cur_depth = b.alloc_i32();
   let path_len = b.alloc_i32();
   let separator_len = b.alloc_i32();
   let fd = b.alloc_i32();
   let list_size = b.alloc_i32();
   let list = b.alloc_i32();
+  let queue_size = b.alloc_i32();
+  let queue = b.alloc_i32();
+  let q_head = b.alloc_i32();
+  let q_tail = b.alloc_i32();
   let buffer_size = b.alloc_i32();
   let buffer = b.alloc_i32();
   let count = b.alloc_i32();
@@ -3128,6 +3228,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   let remaining = b.alloc_i32();
   let next_cookie = b.alloc_i64();
   let name_len = b.alloc_i32();
+  let entry_type = b.alloc_i32();
   let name = b.alloc_i32();
   let complete = b.alloc_i32();
   let truncated = b.alloc_i32();
@@ -3161,9 +3262,79 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
+
+  b.emit(Instruction::I64Const(WASI_DIR_MANAGED_BYTES_LIMIT));
+  b.emit(Instruction::LocalSet(managed_size));
+  rt_emit_try_reserve_managed(&mut b, managed_size, reserve_status);
+  b.emit(Instruction::LocalGet(reserve_status));
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::I32Const(8 + WASI_DIR_ENTRY_LIMIT * 8));
+  b.emit(Instruction::LocalSet(list_size));
+  rt_emit_alloc_dynamic(&mut b, list_size, list, list_tag);
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const((WASI_DIR_ENTRY_LIMIT + 1) * 8));
+  b.emit(Instruction::LocalSet(queue_size));
+  rt_emit_alloc_dynamic(&mut b, queue_size, queue, 0);
+  b.emit(Instruction::End);
+  b.emit(Instruction::I32Const(WASI_DIR_BUFFER_SIZE));
+  b.emit(Instruction::LocalSet(buffer_size));
+  rt_emit_alloc_dynamic(&mut b, buffer_size, buffer, 0);
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(count));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(total_path_bytes));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(q_head));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::LocalSet(q_tail));
+
+  b.emit(Instruction::Block(BlockType::Empty));
+  b.emit(Instruction::Loop(BlockType::Empty));
+  b.emit(Instruction::LocalGet(q_head));
+  b.emit(Instruction::LocalGet(q_tail));
+  b.emit(Instruction::I32GeU);
+  b.emit(Instruction::BrIf(1));
+
+  b.emit(Instruction::LocalGet(q_head));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalSet(cur_path));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(cur_depth));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(queue));
+  b.emit(Instruction::LocalGet(q_head));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::LocalSet(cur_path));
+  b.emit(Instruction::LocalGet(queue));
+  b.emit(Instruction::LocalGet(q_head));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Load(mem_arg_i32(4)));
+  b.emit(Instruction::LocalSet(cur_depth));
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(q_head));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(q_head));
+
+  b.emit(Instruction::LocalGet(cur_path));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalSet(path_len));
   b.emit(Instruction::I32Const(1));
   b.emit(Instruction::LocalSet(separator_len));
-  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(cur_path));
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalGet(path_len));
@@ -3178,7 +3349,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::LocalSet(separator_len));
   b.emit(Instruction::End);
 
-  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(cur_path));
   b.emit(Instruction::I32Const(2));
   b.emit(Instruction::I64Const(1_i64 << 14));
   b.emit(Instruction::Call(open_path_idx));
@@ -3190,24 +3361,6 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
 
-  b.emit(Instruction::I64Const(WASI_DIR_MANAGED_BYTES_LIMIT));
-  b.emit(Instruction::LocalSet(managed_size));
-  rt_emit_try_reserve_managed(&mut b, managed_size, reserve_status);
-  b.emit(Instruction::LocalGet(reserve_status));
-  b.emit(Instruction::If(BlockType::Empty));
-  emit_wasi_dir_failure(&mut b, fd, fd_close_idx);
-  b.emit(Instruction::End);
-
-  b.emit(Instruction::I32Const(8 + WASI_DIR_ENTRY_LIMIT * 8));
-  b.emit(Instruction::LocalSet(list_size));
-  rt_emit_alloc_dynamic(&mut b, list_size, list, list_tag);
-  b.emit(Instruction::I32Const(WASI_DIR_BUFFER_SIZE));
-  b.emit(Instruction::LocalSet(buffer_size));
-  rt_emit_alloc_dynamic(&mut b, buffer_size, buffer, 0);
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::LocalSet(count));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::LocalSet(total_path_bytes));
   b.emit(Instruction::I64Const(0));
   b.emit(Instruction::LocalSet(cookie));
 
@@ -3295,6 +3448,11 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::If(BlockType::Empty));
   emit_wasi_dir_failure(&mut b, fd, fd_close_idx);
   b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(buffer));
+  b.emit(Instruction::LocalGet(offset));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Load8U(mem_arg_byte(20)));
+  b.emit(Instruction::LocalSet(entry_type));
   b.emit(Instruction::LocalGet(buffer));
   b.emit(Instruction::LocalGet(offset));
   b.emit(Instruction::I32Add);
@@ -3407,7 +3565,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalTee(string_data));
-  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(cur_path));
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalGet(path_len));
@@ -3481,6 +3639,45 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::I32Const(1));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalSet(count));
+  // Enqueue genuine subdirectories (Preview 1 Filetype::Directory == 3) only;
+  // symbolic links (7) are listed as entries but never recursed into.
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::LocalGet(entry_type));
+  b.emit(Instruction::I32Const(3));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(cur_depth));
+  b.emit(Instruction::I32Const(WASI_DIR_MAX_WALK_DEPTH));
+  b.emit(Instruction::I32GeU);
+  b.emit(Instruction::LocalGet(q_tail));
+  b.emit(Instruction::I32Const(WASI_DIR_ENTRY_LIMIT));
+  b.emit(Instruction::I32GtU);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Empty));
+  emit_wasi_dir_failure(&mut b, fd, fd_close_idx);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(queue));
+  b.emit(Instruction::LocalGet(q_tail));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(string));
+  b.emit(Instruction::I32Store(mem_arg_i32(0)));
+  b.emit(Instruction::LocalGet(queue));
+  b.emit(Instruction::LocalGet(q_tail));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(cur_depth));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Store(mem_arg_i32(4)));
+  b.emit(Instruction::LocalGet(q_tail));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(q_tail));
+  b.emit(Instruction::End);
   b.emit(Instruction::End);
 
   b.emit(Instruction::LocalGet(next_cookie));
@@ -3530,6 +3727,9 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
+  b.emit(Instruction::Br(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(list));
   b.emit(Instruction::LocalGet(count));
   b.emit(Instruction::I32Store(mem_arg_i32(0)));
@@ -3537,7 +3737,7 @@ pub(in crate::wasm::emit_wasm) fn build_wasi_read_dir_fn(
   b.emit(Instruction::I32Const(ContainerSlotKind::ExactHeapPtr as i32));
   b.emit(Instruction::I32Store(mem_arg_i32(4)));
   b.emit(Instruction::LocalGet(list));
-  b.finish(vec![ValType::I32], vec![ValType::I32])
+  b.finish(vec![ValType::I32; 2], vec![ValType::I32])
 }
 
 /// Fallibly reserve a temporary region at the top of linear memory without
@@ -4491,9 +4691,9 @@ mod tests {
       // Initial single-page capacity (65,536 bytes) vs post-suspension growth.
       let _initial_pages = mem.size(&store);
       let read_dir_fn = instance
-        .get_typed_func::<i32, i32>(&mut store, "read_dir")
+        .get_typed_func::<(i32, i32), i32>(&mut store, "read_dir")
         .expect("read_dir export");
-      let list_ptr = read_dir_fn.call(&mut store, 1024).expect("read_dir executes without trapping");
+      let list_ptr = read_dir_fn.call(&mut store, (1024, 0)).expect("read_dir executes without trapping");
 
       assert!(store.data().stream_dropped);
       assert!(store.data().future_dropped);

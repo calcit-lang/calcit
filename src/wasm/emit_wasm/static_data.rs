@@ -77,7 +77,6 @@ pub(super) struct StaticPoolOptions {
   pub(super) target: WasmTarget,
   pub(super) wasi_stdio: bool,
   pub(super) wasi_http_proxy: bool,
-  pub(super) wasi_read_dir: bool,
   pub(super) needs_json_parse: bool,
   pub(super) needs_value_formatting: bool,
 }
@@ -870,7 +869,6 @@ pub(super) fn build_string_pool(
       target,
       wasi_stdio: target == WasmTarget::Wasi && fn_defs.iter().any(|(_, _, _, body)| body.iter().any(super::expr_uses_wasi_stdio)),
       wasi_http_proxy: false,
-      wasi_read_dir: target == WasmTarget::Wasi,
       needs_json_parse: true,
       needs_value_formatting: true,
     },
@@ -884,7 +882,6 @@ pub(super) fn detect_static_pool_options(
   target: WasmTarget,
   wasi_http_proxy: bool,
   wasi_stdio: bool,
-  wasi_read_dir: bool,
 ) -> StaticPoolOptions {
   let any_expr = |pred: fn(&Calcit) -> bool| -> bool {
     fn_defs.iter().any(|(_, _, _, body)| body.iter().any(pred)) || value_imports.values().any(pred) || extra_exprs.iter().any(pred)
@@ -901,7 +898,6 @@ pub(super) fn detect_static_pool_options(
     target,
     wasi_stdio: wasi_stdio || (target == WasmTarget::Wasi && any_expr(super::expr_uses_wasi_stdio)),
     wasi_http_proxy,
-    wasi_read_dir: wasi_read_dir || (target == WasmTarget::Wasi && any_expr(super::expr_uses_wasi_read_dir)),
     needs_json_parse,
     needs_value_formatting,
   }
@@ -935,9 +931,6 @@ pub(super) fn build_string_pool_with_extras(
   if options.target == WasmTarget::Wasi && options.wasi_stdio {
     strings.push(" ".into());
     strings.push("\n".into());
-  }
-  if options.target == WasmTarget::Wasi && options.wasi_read_dir {
-    strings.push("E_WASM_CAPABILITY: recursive directory reads are not supported on WASI".into());
   }
   if options.wasi_http_proxy {
     strings.push(http_proxy::HTTP_STATIC_CONTENT_TYPE_KEY.into());
@@ -1882,7 +1875,7 @@ mod tests {
     let tag_index = collect_all_tags_from(&fn_defs, Some(&program_data), Some(&reachable.defs), &reachable.extra_exprs);
     assert!(!tag_index.contains_key("unused-core-tag"));
 
-    let options = detect_static_pool_options(&fn_defs, &HashMap::new(), &[], WasmTarget::Core, false, false, false);
+    let options = detect_static_pool_options(&fn_defs, &HashMap::new(), &[], WasmTarget::Core, false, false);
     assert!(!options.needs_value_formatting);
     assert!(!options.needs_json_parse);
 
@@ -1893,7 +1886,7 @@ mod tests {
   }
 
   #[test]
-  fn formatting_edn_json_http_and_read_dir_flags_retain_required_literals() {
+  fn formatting_edn_json_and_http_flags_retain_required_literals() {
     let body = vec![Calcit::from(vec![
       fn_import("calcit.core", "str"),
       Calcit::Tag(EdnTag::new("status")),
@@ -1902,11 +1895,10 @@ mod tests {
     let fn_defs = vec![("app.main".to_owned(), "main!".to_owned(), CalcitFnArgs::Args(vec![]), body)];
     let tag_index = collect_all_tags_from(&fn_defs, None, None, &[]);
 
-    let options = detect_static_pool_options(&fn_defs, &HashMap::new(), &[], WasmTarget::Wasi, true, true, true);
+    let options = detect_static_pool_options(&fn_defs, &HashMap::new(), &[], WasmTarget::Wasi, true, true);
     assert!(options.needs_value_formatting);
     assert!(options.wasi_stdio);
     assert!(options.wasi_http_proxy);
-    assert!(options.wasi_read_dir);
 
     let (pool, data, _) = build_string_pool_with_extras(&fn_defs, &HashMap::new(), &[], &tag_index, options);
     assert!(pool.contains_key("true"));
@@ -1917,7 +1909,6 @@ mod tests {
     assert!(pool.contains_key(" "));
     assert!(pool.contains_key("\n"));
     assert!(pool.contains_key(http_proxy::HTTP_STATIC_CONTENT_TYPE_KEY));
-    assert!(pool.contains_key("E_WASM_CAPABILITY: recursive directory reads are not supported on WASI"));
     assert!(!pool.contains_key("E_WASM_EDN_SYNTAX: invalid JSON input"));
     assert!(!data.is_empty());
   }
@@ -2073,15 +2064,7 @@ mod tests {
       },
     );
     let tag_index = collect_all_tags_from(&fn_defs, Some(&program_data), Some(&reachable.defs), &reachable.extra_exprs);
-    let options = detect_static_pool_options(
-      &fn_defs,
-      &HashMap::new(),
-      &reachable.extra_exprs,
-      WasmTarget::Core,
-      false,
-      false,
-      false,
-    );
+    let options = detect_static_pool_options(&fn_defs, &HashMap::new(), &reachable.extra_exprs, WasmTarget::Core, false, false);
     let StaticDataAndAtoms { string_pool, .. } =
       build_static_data_and_atoms(&fn_defs, &HashMap::new(), &tag_index, options, &[], &reachable.extra_exprs);
 

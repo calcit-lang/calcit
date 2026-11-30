@@ -77,7 +77,7 @@ no-op or fabricated success value.
 | Construct and inspect a path value without I/O | yes | yes | yes | value-level support only | `fs:path`, `FsPath .to-string` |
 | `FsPath .read-text` / `.write-text!` | yes | host injection | browser `localStorage` adapter | WASI 0.3 Component 与 Preview 1 preopen；core WASM unavailable | `FsPath` Result-returning methods；旧 `.write-text` 暂留兼容 |
 | `FsPath .read-dir` | yes | host injection | unavailable | WASI 0.3 Component 与 Preview 1 preopen；core WASM unavailable | `FsPath` Result-returning methods |
-| `FsPath .walk-dir` | yes | host injection | unavailable | unavailable | `FsPath` Result-returning methods |
+| `FsPath .walk-dir` | yes | host injection | unavailable | WASI 0.3 Component 与 Preview 1 preopen（最大深度 64、4096 项 / 4 MiB 路径、不跟随符号链接）；core WASM unavailable | `FsPath` Result-returning methods |
 | Process and signal lifecycle | `calcit.std` native module | Node adapter | unavailable | unavailable | typed process/signal APIs in `calcit.std` |
 | Repeating timer and timezone/date | `calcit.std` native module | Node adapter | browser adapter | unavailable | typed timer/date APIs in `calcit.std` |
 | Glob | focused native module | Node adapter | unavailable | unavailable | focused glob module; do not infer browser support |
@@ -99,11 +99,13 @@ The matrix records what exists today, not an entitlement for every backend.
 - 文件系统路径：用 `fs:path` 构造 `FsPath`，再调用 `.read-text`、`.write-text!`、
   `.read-dir` 或 `.walk-dir`。旧 String-path `try-read-file` / `try-write-file` 已退役；
   `try-read-dir` 暂作兼容入口，raw raising procedures 只供底层边界使用。
-- 文件系统：WASI command 的 `.read-text` / `.write-text!` / `.read-dir` 只解析 host 显式授予的
+- 文件系统：WASI command 的 `.read-text` / `.write-text!` / `.read-dir` / `.walk-dir` 只解析 host 显式授予的
   preopen，选择最长 guest 路径前缀，并拒绝绝对路径、`..` 越界、非法 UTF-8 与
   无法推进的 partial I/O。WASI 0.3 Component 通过 `descriptor.read-directory` 流枚举子项，
-  Preview 1 通过 cookie 分页枚举即时子项，均过滤 `.` 与 `..` 并按完整 guest path 排序；
-  descriptor 生命周期完全留在 adapter 内部。递归 `.walk-dir` 仍保持 unavailable。
+  Preview 1 通过 cookie 分页枚举子项，均过滤 `.` 与 `..` 并按完整 guest path 排序；
+  descriptor 生命周期完全留在 adapter 内部。递归 `.walk-dir` 使用有界迭代队列
+  （最大深度 64、最多 4096 项、累计路径字节最多 4 MiB），在打开下一子目录前关闭并释放当前流/句柄，
+  且只列出符号链接目录条目本身而不递归进入。
 - 时钟：`unix-time-ms` 返回 Unix epoch 以来的系统时间；`monotonic-time-ms` 用于测量
   经过时间，其绝对起点没有跨宿主语义。WASI `command` 在默认 0.3 Component 边界使用
   `wasi:clocks/system-clock#now` 与 `wasi:clocks/monotonic-clock#now`，`--world http` 在

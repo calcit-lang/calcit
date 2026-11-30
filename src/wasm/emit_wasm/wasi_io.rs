@@ -394,9 +394,6 @@ pub(super) fn emit_wasi_fs_read_dir(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
         .into(),
     );
   }
-  if args.len() == 5 && matches!(args[4], Calcit::Bool(true)) {
-    return Err("E_WASM_CAPABILITY: recursive `&fs-read-dir` (`FsPath .walk-dir`) is not yet supported on WASI".into());
-  }
   if ctx.boundary == WasmBoundary::Component && !ctx.runtime_fn_index.contains_key("__rt_wasi_read_dir") {
     return Err("E_WASI_COMMAND_CAPABILITY: `&fs-read-dir` needs a reachable WASI 0.3 filesystem effect".into());
   }
@@ -409,21 +406,12 @@ pub(super) fn emit_wasi_fs_read_dir(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   let host_error = ctx.alloc_local();
   emit_expr(ctx, &args[3])?;
   ctx.emit(Instruction::LocalSet(host_error));
-  let dynamic_recursive = args.len() == 5 && !matches!(args[4], Calcit::Bool(false));
-  if dynamic_recursive {
-    emit_if_condition(ctx, &args[4])?;
-    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-    let message_ptr = *ctx
-      .string_pool
-      .get("E_WASM_CAPABILITY: recursive directory reads are not supported on WASI")
-      .ok_or_else(|| "missing recursive directory capability message in WASM string pool".to_owned())?;
-    let message = ctx.alloc_local();
-    ctx.emit(f64_const(message_ptr as f64));
-    ctx.emit(Instruction::LocalSet(message));
-    emit_result_enum(ctx, "err", message)?;
-    ctx.emit(Instruction::Else);
-  }
   ctx.emit(Instruction::LocalGet(path));
+  if let Some(recursive) = args.get(4) {
+    emit_if_condition(ctx, recursive)?;
+  } else {
+    ctx.emit(Instruction::I32Const(0));
+  }
   ctx.call_rt("__rt_wasi_read_dir");
   let list = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalTee(list));
@@ -495,9 +483,6 @@ pub(super) fn emit_wasi_fs_read_dir(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   ctx.emit(Instruction::LocalSet(list_value));
   emit_result_enum(ctx, "ok", list_value)?;
   ctx.emit(Instruction::End);
-  if dynamic_recursive {
-    ctx.emit(Instruction::End);
-  }
   Ok(())
 }
 

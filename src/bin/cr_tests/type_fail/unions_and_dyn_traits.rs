@@ -1406,8 +1406,33 @@ defn main! ()
       "expected E_WASI_COMMAND_CAPABILITY, got: {wasi_err}"
     );
 
-    // WASI 0.3 Component check must reject unsupported FsPath `.walk-dir` inside a reachable Dyn Trait arm.
-    let bad_component_wasi = bad_wasi_code.replace("(wait-ms 1)", "(.walk-dir (FsPath :value |.))");
+    // WASI 0.3 Component check must accept bounded `.walk-dir` on Command, reject it on HTTP/Core,
+    // and catch genuinely unsupported WASI Command dependencies inside a reachable Dyn Trait arm.
+    let walk_component_wasi = bad_wasi_code.replace("(wait-ms 1)", "(.walk-dir (FsPath :value |.))");
+    let walk_component_entries = load_wasi_entries(&walk_component_wasi);
+    run_check_only(&walk_component_entries).expect("walk-dir component snippet preprocesses");
+    calcit::wasm::emit_wasm::check_wasi_component(
+      &walk_component_entries.init_ns,
+      &walk_component_entries.init_def,
+      calcit::wasm::emit_wasm::WasiWorld::Command,
+    )
+    .expect("WASI 0.3 command component check should allow bounded .walk-dir inside reachable Dyn Trait impl");
+
+    let walk_core_err = calcit::wasm::emit_wasm::emit_wasm_with_world(
+      &walk_component_entries.init_ns,
+      &walk_component_entries.init_def,
+      emit_str,
+      calcit::wasm::emit_wasm::WasmTarget::Core,
+      calcit::wasm::emit_wasm::WasmBoundary::Native,
+      calcit::wasm::emit_wasm::WasiWorld::Command,
+    )
+    .expect_err("Core WASM must reject .walk-dir inside reachable Dyn Trait impl");
+    assert!(
+      walk_core_err.contains("E_WASM_CAPABILITY"),
+      "expected E_WASM_CAPABILITY, got: {walk_core_err}"
+    );
+
+    let bad_component_wasi = bad_wasi_code.replace("(wait-ms 1)", "(try-parse-cirru-edn \"|do 1\")");
     let bad_component_entries = load_wasi_entries(&bad_component_wasi);
     run_check_only(&bad_component_entries).expect("bad component snippet preprocesses");
     let comp_err = calcit::wasm::emit_wasm::check_wasi_component(
@@ -1419,9 +1444,8 @@ defn main! ()
     assert!(
       (comp_err.contains("E_WASI_COMMAND_CAPABILITY") || comp_err.contains("E_WASI_COMMAND_DEPENDENCY"))
         && !comp_err.contains("E_WASI_COMMAND_INDIRECT")
-        && comp_err.contains("E_WASM_CAPABILITY")
-        && (comp_err.contains("walk-dir") || comp_err.contains("fs-read-dir")),
-      "expected WASI component capability error for walk-dir / fs-read-dir, got: {comp_err}"
+        && comp_err.contains("try-parse-cirru-edn"),
+      "expected WASI component dependency error for try-parse-cirru-edn, got: {comp_err}"
     );
   });
 }
