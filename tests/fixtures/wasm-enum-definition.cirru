@@ -42,6 +42,17 @@
                   [] $ Change :replace :name
                   changes 0
                 assert= ([]) (changes 1)
+            %{} 'TestEntry (:name |match-known-map-operations)
+              :code $ quote $ let
+                  apply-op $ fn (base op)
+                    hint-fn $ Fn Dynamic Change $ -> Dynamic
+                    match op
+                      (:replace v) v
+                      (:assoc k v) (&map:assoc base k v)
+                  base $ {} $ :x 1
+                  changed $ {} $ :x 2
+                assert= changed $ apply-op base $ Change :replace changed
+                assert= changed $ apply-op base $ Change :assoc :x 2
         'Measurement $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Measurement (:count Number) (:label String)
           :examples $ []

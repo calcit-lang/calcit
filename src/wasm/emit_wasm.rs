@@ -2390,6 +2390,43 @@ struct EnumSlotEvidence {
   boxed_by_constructor: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EnumConstructorShape {
+  tag: Option<Arc<str>>,
+  slots: Vec<EnumSlotEvidence>,
+}
+
+impl std::ops::Deref for EnumConstructorShape {
+  type Target = [EnumSlotEvidence];
+
+  fn deref(&self) -> &Self::Target {
+    &self.slots
+  }
+}
+
+impl EnumConstructorShape {
+  /// Keep the ordinary dispatch table unless the constructor proves both the tag and arity.
+  fn select_branches<'a, 'b>(&self, branches: &'a [&'b Calcit]) -> &'a [&'b Calcit] {
+    if let Some(tag) = &self.tag
+      && let Some(index) = branches.iter().position(|branch| matches!(branch,
+        Calcit::List(pair) if pair.len() == 2 && matches!(&pair[0],
+          Calcit::List(pat) if pat.len() == self.slots.len() && matches!(pat.first(), Some(Calcit::Tag(t)) if t.ref_str() == tag.as_ref()))))
+    {
+      &branches[index..=index]
+    } else {
+      branches
+    }
+  }
+
+  fn known_open_payload(&self, tag: &str, index: usize) -> Option<&EnumSlotEvidence> {
+    let slot = self.slots.get(index + 1)?;
+    (self.tag.as_deref()? == tag
+      && slot.boxed_by_constructor
+      && proven_disjoint_value_kind(&expand_wasm_value_type(&slot.ty)).is_some())
+    .then_some(slot)
+  }
+}
+
 #[derive(Clone, Eq)]
 struct WasmTypeEvidence {
   /// Scalar members of this open value use their tagged heap representation.
@@ -2402,7 +2439,7 @@ struct WasmTypeEvidence {
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Slot contracts for a known anonymous enum constructor, including its head.
-  enum_slots: Option<Vec<EnumSlotEvidence>>,
+  enum_slots: Option<EnumConstructorShape>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
   scalar_origin: Option<Arc<CalcitTypeAnnotation>>,
   /// Retains a known non-inline callable target carried through a local or parameter.

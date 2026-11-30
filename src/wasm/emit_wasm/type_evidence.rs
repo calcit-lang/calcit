@@ -651,9 +651,13 @@ pub(super) fn infer_wasm_evidence_in_scope(
           } else {
             items.iter().skip(2).collect()
           };
+          let branches = subject_ev
+            .as_ref()
+            .and_then(|ev| ev.enum_slots.as_ref())
+            .map_or(branches.as_slice(), |shape| shape.select_branches(&branches));
           let mut joined: Option<WasmTypeEvidence> = None;
           let mut storage = OpenStorage::Unspecified;
-          for branch in branches {
+          for &branch in branches {
             let Calcit::List(pair) = branch else { continue };
             if pair.len() != 2 {
               continue;
@@ -691,6 +695,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
                     Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } => sym.as_ref(),
                     _ => continue,
                   };
+                  if let Some(slot) = subject_ev
+                    .as_ref()
+                    .and_then(|ev| ev.enum_slots.as_ref())
+                    .and_then(|shape| shape.known_open_payload(tag_name, bind_idx))
+                  {
+                    branch_types.insert(bind_name.to_owned(), WasmTypeEvidence::contract(slot.ty.clone()));
+                    continue;
+                  }
                   if let Some(pt) = variant.payload_types().get(bind_idx) {
                     let sub_pt = replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings));
                     let chosen = resolve_match_payload_type(binding, sub_pt);
@@ -1331,7 +1343,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               })
               .collect();
             return Some(WasmTypeEvidence {
-              enum_slots: Some(slots),
+              enum_slots: Some(EnumConstructorShape { slots, tag: None }),
               ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
             });
           }
@@ -1786,7 +1798,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
                       boxed_by_constructor: i.checked_sub(1).is_some_and(declared_dynamic),
                     })
                   })
-                  .collect(),
+                  .collect::<Option<Vec<_>>>()
+                  .map(|slots| EnumConstructorShape {
+                    slots,
+                    tag: items.get(2).and_then(|head| match head {
+                      Calcit::Tag(tag) => Some(Arc::from(tag.ref_str())),
+                      _ => None,
+                    }),
+                  }),
                 exact_impls: annotation.resolve_to_enum().is_some(),
                 ..WasmTypeEvidence::contract(annotation)
               })

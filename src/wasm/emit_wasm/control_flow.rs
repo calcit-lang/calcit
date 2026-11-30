@@ -669,10 +669,15 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
   } else {
     args[1..].iter().collect()
   };
+  let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
+  let branches = subject_ev
+    .as_ref()
+    .and_then(|ev| ev.enum_slots.as_ref())
+    .map_or(branches.as_slice(), |shape| shape.select_branches(&branches));
   let mut tag_branches: Vec<(&Calcit, &Calcit)> = Vec::new(); // (pattern, body)
   let mut wildcard_body: Option<&Calcit> = None;
 
-  for branch in branches {
+  for &branch in branches {
     let Calcit::List(pair) = branch else {
       return Err(format!("match branch expected a pair, got: {branch}"));
     };
@@ -807,7 +812,6 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
     return Ok(());
   }
 
-  let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
   let subject_ty = subject_ev
     .as_ref()
     .map(|ev| expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)));
@@ -871,7 +875,13 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         Calcit::Symbol { sym, .. } => sym.to_string(),
         other => return Err(format!("match binding expected symbol, got: {other}")),
       };
-      let bound_ev = if let Some((anon_tag, anon_payloads)) = &anon_enum
+      let known_open = subject_ev
+        .as_ref()
+        .and_then(|ev| ev.enum_slots.as_ref())
+        .and_then(|shape| shape.known_open_payload(&tag_str, bind_idx));
+      let bound_ev = if let Some(slot) = known_open {
+        Some(WasmTypeEvidence::contract(slot.ty.clone()))
+      } else if let Some((anon_tag, anon_payloads)) = &anon_enum
         && anon_tag == &tag_str
       {
         anon_payloads.get(bind_idx).cloned().flatten()
@@ -890,7 +900,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
           .filter(|pt| !pt.contains_type_var())
           .map(|sub_pt| WasmTypeEvidence {
-            storage: if matches!((&variant.payload_types()[bind_idx]).as_ref(), CalcitTypeAnnotation::Dynamic) {
+            storage: if matches!(variant.payload_types()[bind_idx].as_ref(), CalcitTypeAnnotation::Dynamic) {
               OpenStorage::Boxed
             } else {
               subject_ev
@@ -906,7 +916,14 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
       let bind_repr = bound_ev
         .as_ref()
         .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
-      if let (Some(layout_id_local), Some((expected_layout_id, compact_layout))) = (layout_local, &compact_variant) {
+      if let Some(slot) = known_open {
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        if proven_scalar_kind(&expand_wasm_value_type(&slot.ty)).is_some() {
+          ctx.emit(Instruction::I32TruncF64U);
+          ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+        }
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+      } else if let (Some(layout_id_local), Some((expected_layout_id, compact_layout))) = (layout_local, &compact_variant) {
         ctx.emit(Instruction::LocalGet(layout_id_local));
         ctx.emit(Instruction::I32Const(i32::from(*expected_layout_id)));
         ctx.emit(Instruction::I32Eq);
