@@ -182,8 +182,14 @@
               , e
           :examples $ []
           :schema $ quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)
-          :tests $ [] $ %{} 'TestEntry (:name |nominal-to-boolean-head)
-            :code $ quote $ assert= false (returns-tag-after-swap?)
+          :tests $ []
+            %{} 'TestEntry (:name |nominal-to-boolean-head)
+              :code $ quote $ assert= false (returns-tag-after-swap?)
+            %{} 'TestEntry (:name |reflects-rebound-head-inside-loop)
+              :code $ quote $ assert= :bool
+                (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (type-of (&enum:nth e 0))))
+                  Pair :pair true false
+                  , true
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?

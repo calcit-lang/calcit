@@ -4138,6 +4138,7 @@ fn emit_inline_iife(
             && !is_statically_coherent_nominal(ctx, &evidence.annotation))
             || evidence.scalar_origin.is_some()
             || evidence.enum_slots.is_some()
+            || evidence.has_nominal_enum_type()
         })
     });
   for (i, name) in params.iter().enumerate() {
@@ -4172,7 +4173,10 @@ fn emit_inline_iife(
   } else if uses_recur {
     // This path does not validate the back edges, including after a selected-loop retry.
     for name in params {
-      if let Some(evidence) = ctx.local_types.get_mut(name) {
+      if ctx.local_types.get(name).is_some_and(WasmTypeEvidence::has_nominal_enum_type) {
+        // Only the preprocessed local contract is valid after an unproven back edge.
+        ctx.local_types.remove(name);
+      } else if let Some(evidence) = ctx.local_types.get_mut(name) {
         evidence.exact_impls = false;
         evidence.scalar_origin = None;
         evidence.enum_slots = None;
