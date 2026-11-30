@@ -57,7 +57,7 @@ But also notice that if you have effects like events listening, you have to disp
 - **旧格式（裸 quote 代码）**：继续接受，只替换代码。`:changed-defs` 保留内存中已加载的元数据（同一消息里刚通过 `:added-defs` 加入的定义则沿用其元数据）；`:added-defs` 新定义以空元数据开始（`Dynamic` schema，没有 doc/examples/ffi/tags）。watcher 会打印 code-only 条目数量提醒。需要让元数据生效时，发送完整 `CodeEntry`，或重启 watcher。
 - watcher 只读取增量文件，不写回完整 Snapshot，两种形式都不会覆盖或丢弃 Snapshot 中保存的元数据。
 
-`calcit edit inc` 写出的 `--added` / `--changed` 条目始终是 Snapshot 中保存的完整 `CodeEntry`。
+生成 `.compact-inc.cirru` 时，`--added` / `--changed` 条目始终应为 Snapshot 中保存的完整 `CodeEntry`（`calcit edit inc` 已在 0.53.0 退役）。
 
 ### JavaScript runtime
 

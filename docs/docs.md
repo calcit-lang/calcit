@@ -6,7 +6,7 @@ kind: "hub"
 category: "docs"
 aliases:
   - "documentation system"
-  - "docs graph"
+  - "docs search"
 entry_for:
   - "calcit docs"
 id: core/docs

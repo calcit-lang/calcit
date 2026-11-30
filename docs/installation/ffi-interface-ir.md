@@ -27,8 +27,8 @@ normalization API，也不把尚未完成的 component packaging 描述为可运
 
 ```bash
 calcit calcit.cirru ffi export
-calcit calcit.cirru ffi export --json
-calcit calcit.cirru ffi export --json --ns app.ffi
+calcit calcit.cirru ffi export --format json
+calcit calcit.cirru ffi export --format json --ns app.ffi
 calcit calcit.cirru ffi export --boundary component
 ```
 
@@ -226,7 +226,7 @@ semantics, and conformance tests; it does not ship generator backends, manifests
 goldens, WIT tooling, or stale-artifact policy.
 
 ```bash
-calcit /path/to/calcit.std/calcit.cirru ffi export --json --ns calcit.std.hash > /tmp/calcit-std-ffi.json
+calcit /path/to/calcit.std/calcit.cirru ffi export --format json --ns calcit.std.hash > /tmp/calcit-std-ffi.json
 calcit-bindgen validate /tmp/calcit-std-ffi.json
 calcit-bindgen generate /tmp/calcit-std-ffi.json --out /tmp/calcit-std-bindings
 calcit-bindgen check /tmp/calcit-std-ffi.json --out /tmp/calcit-std-bindings

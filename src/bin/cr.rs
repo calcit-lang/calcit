@@ -739,7 +739,7 @@ fn run_cli() -> Result<(), String> {
         apply_strict_feature_policy_defaults(&mut snapshot)?;
         return run_deprecated(options, &snapshot);
       }
-      AnalyzeView::DynamicMethods(_) | AnalyzeView::CountCalls(_) => {}
+      AnalyzeView::DynamicMethods(_) | AnalyzeView::CountCalls(_) | AnalyzeView::EffectsGraph(_) => {}
     },
     Some(CalcitCommand::Analyze(analyze_cmd)) => match &analyze_cmd.subcommand {
       AnalyzeSubcommand::ProgramDiff(diff_cmd) => {
@@ -1083,6 +1083,7 @@ fn run_cli() -> Result<(), String> {
     eval_once = true;
     match view {
       AnalyzeView::CountCalls(count_call_options) => run_count_calls(&entries, count_call_options),
+      AnalyzeView::EffectsGraph(effects_graph_options) => run_effects_graph(&entries, effects_graph_options),
       AnalyzeView::DynamicMethods(options) => {
         run_dynamic_methods(options, &entries, &snapshot, &project_namespaces, &cli_args.input, None)
       }
@@ -1111,7 +1112,6 @@ fn run_cli() -> Result<(), String> {
           .then(|| analysis_cache::InputCacheStats::bypassed("schema-evidence-requires-preprocessing")),
       ),
       AnalyzeSubcommand::Verify(options) => verification::run(options, &cli_args.input),
-      AnalyzeSubcommand::EffectsGraph(effects_graph_options) => run_effects_graph(&entries, effects_graph_options),
     }
   } else {
     if !cli_args.watch {
@@ -2938,7 +2938,7 @@ fn run_call_graph(entries: &ProgramEntries, options: &CallGraphCommand, _snapsho
     &entry_ns,
     &entry_def,
     options.include_core,
-    options.max_depth,
+    options.max_depth.unwrap_or(0),
     options.show_unused,
     None, // TODO: could extract package name from snapshot
     options.ns_prefix.clone(),
@@ -2955,7 +2955,7 @@ fn run_call_graph(entries: &ProgramEntries, options: &CallGraphCommand, _snapsho
 }
 
 fn run_effects_graph(entries: &ProgramEntries, options: &EffectsGraphCommand) -> Result<(), String> {
-  let output_format = cli_handlers::StructuredOutputFormat::parse_graph(&options.format, "effects-graph")?;
+  let output_format = cli_handlers::StructuredOutputFormat::parse_graph(&options.format, "call-graph --effects")?;
   let (entry_ns, entry_def) = if let Some(ref def_path) = options.root {
     util::string::extract_ns_def(def_path)?
   } else {

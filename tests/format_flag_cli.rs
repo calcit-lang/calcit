@@ -68,7 +68,7 @@ fn graph_commands_accept_unified_format_values() {
   for base in [
     &["analyze", "call-graph"][..],
     &["analyze", "call-graph", "--counts"][..],
-    &["analyze", "effects-graph"][..],
+    &["analyze", "call-graph", "--effects"][..],
   ] {
     let with_format = |format: &'static str| {
       let mut args = base.to_vec();
@@ -108,7 +108,7 @@ fn graph_commands_keep_legacy_spellings_and_reject_unknown_values() {
   for base in [
     &["analyze", "call-graph"][..],
     &["analyze", "call-graph", "--counts"][..],
-    &["analyze", "effects-graph"][..],
+    &["analyze", "call-graph", "--effects"][..],
   ] {
     for legacy in ["text", "tree"] {
       let mut args = base.to_vec();
@@ -135,7 +135,7 @@ fn graph_commands_keep_legacy_spellings_and_reject_unknown_values() {
       stderr(&output)
     );
   }
-  let tree = run(&["analyze", "effects-graph", "--format", "tree"]);
+  let tree = run(&["analyze", "call-graph", "--effects", "--format", "tree"]);
   assert!(stdout(&tree).contains("Effects Graph"));
 }
 
@@ -185,28 +185,46 @@ fn query_ns_schema_and_tree_show_accept_unified_format_values() {
 }
 
 #[test]
-fn removed_json_switch_names_format_json_and_ffi_export_keeps_it_deprecated() {
-  for (args, subject) in [
-    (&["query", "schema", MAIN_DEF, "--json"][..], "`calcit query schema --json`"),
-    (&["query", "def", MAIN_DEF, "--json"][..], "`calcit query def --json`"),
+fn removed_json_switch_names_format_json_including_ffi_export() {
+  for (args, version, subject) in [
+    (
+      &["query", "schema", MAIN_DEF, "--json"][..],
+      "0.31.0",
+      "`calcit query schema --json`",
+    ),
+    (&["query", "def", MAIN_DEF, "--json"][..], "0.31.0", "`calcit query def --json`"),
     (
       &["tree", "show", MAIN_DEF, "--path", "0", "--json"][..],
+      "0.31.0",
       "`calcit tree show --json`",
     ),
     (
       &["query", "schema", MAIN_DEF, "--json", "--format", "edn"][..],
+      "0.31.0",
       "`calcit query schema --json`",
     ),
     (
       &["query", "def", MAIN_DEF, "--json", "--format", "edn"][..],
+      "0.31.0",
       "`calcit query def --json`",
+    ),
+    (&["ffi", "export", "--json"][..], "0.53.0", "`calcit ffi export --json`"),
+    (
+      &["ffi", "export", "--json", "--format", "edn"][..],
+      "0.53.0",
+      "`calcit ffi export --json`",
+    ),
+    (
+      &["ffi", "export", "--json", "--format", "human"][..],
+      "0.53.0",
+      "`calcit ffi export --json`",
     ),
   ] {
     let output = run(args);
     assert!(!output.status.success(), "{args:?} should be rejected");
     assert!(stdout(&output).is_empty(), "{args:?} should not report on stdout");
     assert!(
-      stderr(&output).contains(&format!("{subject} was removed in 0.31.0; use `--format json`")),
+      stderr(&output).contains(&format!("{subject} was removed in {version}; use `--format json`")),
       "{args:?}: {}",
       stderr(&output)
     );
@@ -216,18 +234,10 @@ fn removed_json_switch_names_format_json_and_ffi_export_keeps_it_deprecated() {
   let value = assert_json_document(&def, "query def --format json");
   assert_eq!(value["command"], "query.def");
 
-  // `ffi export --json` stays deprecated: the calcit.std FFI inventory workflow still uses it.
-  let ffi = run(&["ffi", "export", "--json"]);
-  assert_json_document(&ffi, "ffi export --json");
-  assert!(stderr(&ffi).contains("[Deprecated] `calcit ffi export --json`"), "{}", stderr(&ffi));
-  for args in [
-    &["ffi", "export", "--json", "--format", "edn"][..],
-    &["ffi", "export", "--json", "--format", "human"][..],
-  ] {
-    let output = run(args);
-    assert!(!output.status.success(), "{args:?} should reject the contradictory combination");
-    assert!(stderr(&output).contains("--json"), "{args:?}: {}", stderr(&output));
-  }
+  let ffi = run(&["ffi", "export", "--format", "json"]);
+  let ffi_value = assert_json_document(&ffi, "ffi export --format json");
+  assert_eq!(ffi_value["command"], "ffi.export");
+  assert!(!stderr(&ffi).contains("[Deprecated]"), "{}", stderr(&ffi));
 
   let quiet = run(&["query", "schema", MAIN_DEF, "--format", "json"]);
   assert!(!stderr(&quiet).contains("[Deprecated]"), "{}", stderr(&quiet));
@@ -262,29 +272,14 @@ fn cursor_views_accept_edn() {
   let snapshot = dir.join("app.cirru");
   let set = run_in(Some(&dir), &snapshot, &["cursor", "set", MAIN_DEF, "--path", "0"]);
   assert!(set.status.success(), "{}", stderr(&set));
-  let mark = run_in(Some(&dir), &snapshot, &["cursor", "marks", "set", "first"]);
-  assert!(mark.status.success(), "{}", stderr(&mark));
-
-  for view in [&["show"][..], &["marks"][..], &["marks", "list"][..]] {
-    let label = view.join(" ");
-    let edn = run_in(Some(&dir), &snapshot, &[&["cursor"][..], view, &["--format", "edn"]].concat());
-    assert_edn_document(&edn, &format!("cursor {label} --format edn"));
-    let json = run_in(Some(&dir), &snapshot, &[&["cursor"][..], view, &["--format", "json"]].concat());
-    assert_json_document(&json, &format!("cursor {label} --format json"));
-  }
-  let anchor = run_in(Some(&dir), &snapshot, &["cursor", "anchor"]);
-  assert!(anchor.status.success(), "{}", stderr(&anchor));
   let next = run_in(Some(&dir), &snapshot, &["cursor", "move", "next"]);
   assert!(next.status.success(), "{}", stderr(&next));
-  let copy = run_in(Some(&dir), &snapshot, &["cursor", "clipboard", "copy"]);
-  assert!(copy.status.success(), "{}", stderr(&copy));
-  for view in [&["anchor", "show"][..], &["clipboard"][..], &["clipboard", "show"][..]] {
-    let label = view.join(" ");
-    let edn = run_in(Some(&dir), &snapshot, &[&["cursor"][..], view, &["--format", "edn"]].concat());
-    assert_edn_document(&edn, &format!("cursor {label} --format edn"));
-    let json = run_in(Some(&dir), &snapshot, &[&["cursor"][..], view, &["--format", "json"]].concat());
-    assert_json_document(&json, &format!("cursor {label} --format json"));
-  }
+
+  let edn = run_in(Some(&dir), &snapshot, &["cursor", "show", "--format", "edn"]);
+  assert_edn_document(&edn, "cursor show --format edn");
+  let json = run_in(Some(&dir), &snapshot, &["cursor", "show", "--format", "json"]);
+  assert_json_document(&json, "cursor show --format json");
+
   let rejected = run_in(Some(&dir), &snapshot, &["cursor", "show", "--format", "yaml"]);
   assert!(!rejected.status.success());
   assert!(stderr(&rejected).contains("Expected human, edn, or json"), "{}", stderr(&rejected));
@@ -355,8 +350,8 @@ fn query_defs_enumerates_names_filters_and_signatures_without_snapshot_parsing()
       "--input-format",
       "cirru"
     ],
-    ["edit", "tags", "test-effects-graph.enumeration/λ-计数!", "macro,unit"],
-    ["edit", "tags", "test-effects-graph.enumeration/has-value?", "unit"],
+    ["edit", "meta", "test-effects-graph.enumeration/λ-计数!", "--tags", "macro,unit"],
+    ["edit", "meta", "test-effects-graph.enumeration/has-value?", "--tags", "unit"],
     [
       "edit",
       "add-test",
@@ -369,8 +364,9 @@ fn query_defs_enumerates_names_filters_and_signatures_without_snapshot_parsing()
     ],
     [
       "edit",
-      "add-example",
+      "meta",
       "test-effects-graph.enumeration/λ-计数!",
+      "--add-example",
       "--input-format",
       "cirru",
       "--code",

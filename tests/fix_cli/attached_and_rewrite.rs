@@ -377,7 +377,10 @@ fn structural_rewrite_fixture() -> (TestDirectory, PathBuf) {
     );
   }
   assert_success(
-    &run_calcit(&snapshot, &["edit", "examples", "app.main/main!", "--code", "quote $ legacy 2"]),
+    &run_calcit(
+      &snapshot,
+      &["edit", "meta", "app.main/main!", "--examples", "--code", "quote $ legacy 2"],
+    ),
     "attach example",
   );
   (directory, snapshot)
@@ -595,7 +598,7 @@ fn deprecation_report_keeps_declared_macro_logs_off_stdout() {
     "create deprecated definition",
   );
   assert_success(
-    &run_calcit(&snapshot, &["edit", "tags", "test-hygienic.main/old-count", "deprecated"]),
+    &run_calcit(&snapshot, &["edit", "meta", "test-hygienic.main/old-count", "--tags", "deprecated"]),
     "tag deprecated definition",
   );
   assert_success(
@@ -659,12 +662,8 @@ fn add_deprecated_compat_namespace(snapshot: &Path) {
       "create deprecated definition",
     );
     assert_success(
-      &run_calcit(snapshot, &["edit", "doc", target, doc]),
-      "document deprecated definition",
-    );
-    assert_success(
-      &run_calcit(snapshot, &["edit", "tags", target, "deprecated"]),
-      "tag deprecated definition",
+      &run_calcit(snapshot, &["edit", "meta", target, "--doc", doc, "--tags", "deprecated"]),
+      "document and tag deprecated definition",
     );
   }
   assert_success(
@@ -882,7 +881,16 @@ fn attached_surface_presets_compose_diagnostics_and_nested_constructors() {
     assert_success(
       &run_calcit(
         &snapshot,
-        &["edit", "add-example", "app.main/main!", "--input-format", "cirru", "--code", code],
+        &[
+          "edit",
+          "meta",
+          "app.main/main!",
+          "--add-example",
+          "--input-format",
+          "cirru",
+          "--code",
+          code,
+        ],
       ),
       "attach removed API example",
     );

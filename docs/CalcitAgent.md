@@ -37,7 +37,7 @@ CLI 不传格式参数时保持适合人类 review 的 Markdown-compatible 输�
 
 遇到 `Result :ok`、`.unwrap`、`option:unwrap`、`&str:includes?` 等不同层次的名字，先按 [API 命名角色](features/api-roles.md) 区分类型名、构造器、方法、命名空间函数和内部实现。查方法先用 `calcit query type` 确认接收者与 `proven` 契约，再通过 `query def/context --format edn` 读实现与标签；不要因为 `query type` 给出了 `&` 或 `option:*` 的 definition path，就把内部定义改成应用的推荐调用。
 
-查询方法先核对 `status` 与参数、返回类型；`open` 不等于已证明可安全调用，展示顺序也不表示名称优先级。`query type` 的 `definition` 是继续查 `query examples '<definition>'` 的定位线索，不是另一种推荐调用写法。例如 String `.includes?` 的示例位于 `calcit.core/&str:includes?`，Map `.contains-key?` 位于 `calcit.core/&map:contains?`，List `.fold` 位于 `calcit.core/fold`；这些示例展示应用方法调用。`query examples` 当前输出 Markdown-compatible 文本，尚不接受 `--format edn`，不要给它套用其他查询命令的格式参数。Option 判断可先用 `query type ":: 'Option 'Number" --format edn` 确认 `.none?`，再查询 `calcit.core/option:none?` 的直接名义构造示例。
+查询方法先核对 `status` 与参数、返回类型；`open` 不等于已证明可安全调用，展示顺序也不表示名称优先级。`query type` 的 `definition` 是继续查 `query def '<definition>' --only examples` 的定位线索，不是另一种推荐调用写法。例如 String `.includes?` 的示例位于 `calcit.core/&str:includes?`，Map `.contains-key?` 位于 `calcit.core/&map:contains?`，List `.fold` 位于 `calcit.core/fold`；这些示例展示应用方法调用。Option 判断可先用 `query type ":: 'Option 'Number" --format edn` 确认 `.none?`，再查询 `calcit.core/option:none?` 的直接名义构造示例。
 
 ## Mutation contract v1
 
@@ -47,7 +47,7 @@ CLI 不传格式参数时保持适合人类 review 的 Markdown-compatible 输�
 2. `calcit.cirru` 是 Cirru EDN Snapshot，绝不能用文本 patch、正则脚本或 formatter 修改；只用 `calcit edit`、`calcit tree`、`calcit cursor` 和 `calcit config`。
 3. 写入前运行 `calcit -v`、检查 `deps.cirru :calcit-version` 并用 `calcit query config` 确认目标 Snapshot/entry；版本不匹配时改用固定 CLI 或显式升级，不能绕过门禁。
 4. 同一 Snapshot 的写入由写锁串行执行；原子多步变更使用 transaction 与 dry-run，并把返回的 `scoped_revision` 传给 `--expect-revision`，只有改到同一定义才冲突；并行分支合并用 `calcit %A edit merge` 驱动。
-5. 先用视图读程序（`query defs <ns> --signatures`、`query context`/`schema`/`examples`、`query usages`、`query type-at`），视图不够再读 `query def`，不直接读 Snapshot 文本；target、path 和替换内容必须来自 `query` / `tree show`；修改前展示真实 subtree，修改后重新 show/search，并运行项目规定的 check、test 和目标 codegen。`:require` 的 import rule 与 `:refer` 名称列表不加 `[]`，写成 `respo.core :refer $ render! clear-cache!`；程序中的 List 构造与批量命令输入的外层容器不受影响。
+5. 先用视图读程序（`query defs <ns> --signatures`、`query context`/`schema`/`def --only examples`、`query usages`、`query type-at`），视图不够再读 `query def`，不直接读 Snapshot 文本；target、path 和替换内容必须来自 `query` / `tree show`；修改前展示真实 subtree，修改后重新 show/search，并运行项目规定的 check、test 和目标 codegen。`:require` 的 import rule 与 `:refer` 名称列表不加 `[]`，写成 `respo.core :refer $ render! clear-cache!`；程序中的 List 构造与批量命令输入的外层容器不受影响。
 6. 不得把 `CURSOR`、`FOLDED:*`、chunk 标题、path annotation 或 `preview_tree` 写回 Snapshot；机器读取 cursor 时只信 `tree` 字段。
 7. 发现语言/编译器/CLI 缺陷，向 Calcit 核心仓库提交最小复现；发现模块缺陷，先用解析后的模块路径和 Git remote 确认 owner，再提交到模块仓库。不能猜仓库，也不能只留在聊天或提交说明中。API 写法先查已安装版本的 `query type/def/context`；core 改名与改签名遵守 [稳定与集中迁移策略](features/api-roles.md#核心-api-稳定与集中迁移)，不把规划或内部路径当作公开承诺，不只更新 baseline 就删除兼容入口。
 
@@ -86,7 +86,7 @@ Snapshot 是结构化数据。理解程序时先选与任务对应的视图，�
 | 阅读任务 | 视图 |
 | --- | --- |
 | 了解一个模块 | `query ns <ns>` 看 imports；`query defs <ns> --signatures` 看每个定义的签名与 doc 首行 |
-| 理解一个定义 | `query schema`、`query examples`、`query tests`；需要依赖、用法与诊断时用 `query context --format edn` |
+| 理解一个定义 | `query schema`、`query def --only examples`、`query def --only tests`、`query def --summary`；需要依赖、用法与诊断时用 `query context --format edn` |
 | 修改前评估影响 | `query usages <ns/def>`；跨定义调用链用 `analyze call-graph` |
 | 排查类型问题 | `query type-at <ns/def> --path code@...` 与诊断里的 evidence；接收者方法用 `query type` |
 | 定位要改的节点 | `query search` / `query find` 给出路径，再 `tree show` 看真实 subtree |
@@ -234,7 +234,7 @@ Agent 和 CI 读取 entry 配置时优先使用 config 查询的 `--format edn`�
 `:command`、`:data`、`:diagnostics`、`:revision`，JSON 对应 `schema_version` 等兼容名称；
 entry 不存在或 Snapshot 配置无效时仍输出结构化诊断并以非零状态退出。
 
-读取源码优先使用 human 输出；其中包含代码的查询与 `tree show` 按 Markdown 组织，Cirru、JSON AST 和普通说明使用明确的 fenced block 或段落边界，适合人类 review，也方便 LLM 保留代码边界。需要稳定字段、自动分支或静态证据时优先使用 `--format edn`；仅对接 JSON-only 工具时显式使用 `--format json`。两种结构化格式各自承诺 stdout 为单个可解析 envelope；`query def`/`query schema`/`tree show` 的 `--json` 已在 0.31.0 删除，请改用 `--format json`；`ffi export --json` 仍可用但已弃用。不要把 Markdown heading、fence 或截断说明复制为 Calcit 源码。
+读取源码优先使用 human 输出；其中包含代码的查询与 `tree show` 按 Markdown 组织，Cirru、JSON AST 和普通说明使用明确的 fenced block 或段落边界，适合人类 review，也方便 LLM 保留代码边界。需要稳定字段、自动分支或静态证据时优先使用 `--format edn`；仅对接 JSON-only 工具时显式使用 `--format json`。两种结构化格式各自承诺 stdout 为单个可解析 envelope；`ffi export` 默认输出 EDN，对接 JSON 时传 `--format json`。不要把 Markdown heading、fence 或截断说明复制为 Calcit 源码。
 
 ## 2. 最小心智模型
 
@@ -259,7 +259,7 @@ Agent 修改的是 Snapshot 中的表层 quoted AST。macro 展开、名称解�
 | definition revision | definition 的内容版本，由 context/cursor 返回              | 判断语义证据或 cursor 是否过期                 |
 | Snapshot revision | 整个 Snapshot 的内容版本，由 transaction dry-run 返回        | 传给 `--expect-revision` 阻止覆盖并发修改       |
 
-`query def` 对格式化后达到 2KB（`--chunk-trigger-bytes`）的大定义默认可能输出 chunked preview，较短定义整段显示；先用 `query peek` 或默认 `query def` 看结构，确实需要完整定义时才用 `query def '<ns/def>' --raw`。不要把 `FOLDED:*` 或 chunk 标记当成源码。需要整段改写一个定义时，用 `query def '<ns/def>' --format cirru` 读出只含 `quote $ <定义>` 的源码，修改后原样交给 `edit def '<ns/def>' --overwrite --input-format cirru --file <文件>` 写回；未修改的视图写回后 Snapshot 字节不变。
+`query def` 对格式化后达到 2KB（`--chunk-trigger-bytes`）的大定义默认可能输出 chunked preview，较短定义整段显示；先用 `query def '<ns/def>' --summary` 或默认 `query def` 看结构，确实需要完整定义时才用 `query def '<ns/def>' --raw`。不要把 `FOLDED:*` 或 chunk 标记当成源码。需要整段改写一个定义时，用 `query def '<ns/def>' --format cirru` 读出只含 `quote $ <定义>` 的源码，修改后原样交给 `edit def '<ns/def>' --overwrite --input-format cirru --file <文件>` 写回；未修改的视图写回后 Snapshot 字节不变。
 
 一次修改同一命名空间中的多个定义时，读出该命名空间在 Snapshot 中的 `%{} 'FileEntry` 数据，改完先 dry-run 再提交：
 
@@ -289,65 +289,21 @@ JSON 中 definition 和 match 都带 `source`、`origin`，并用 `node_kind: le
 
 项目升级按下文 [项目升级入口](#项目升级入口) 读取唯一的升级顺序，不按版本猜 preset。
 
-- 新增/移动 definition，修改 namespace、import、schema、examples：`calcit edit`。
+- 新增/移动 definition，修改 namespace、import、schema、元数据（`edit meta`）：`calcit edit`。
 - 一次局部节点修改：`calcit tree`，优先 `search-replace`，其次明确 path 的操作。
-- 在一个复杂表达式中连续移动和修改：`calcit cursor` 与 `@cursor`。
+- 在一个复杂表达式中连续移动和修改：`calcit cursor`（`set`/`show`/`clear`/`move`/`apply`）与 `@cursor`。
 - 多个 mutation 必须一起成功：`calcit edit transaction`，先 `--dry-run`；主格式是 Cirru EDN，先运行 `calcit docs read edit-tree.md 'Atomic Transactions'` 查看最小 operation 文件和 revision 提交流程。
 - 编译器已经证明等价的迁移：升级项目优先运行 `calcit fix --preset surface-latest-v2 --format edn`，单项排查才使用 `--rule`；两者互斥。冻结的 `surface-latest-v1` 保持原有四条规则。核对 `:data :filters :expanded-rule-ids`、`:data :suggestions` 中每项的 `:source-file`、definition/path、fingerprint，只选择 `machine-applicable`。提交时必须原样重复 preview 的 `--ns`、`--def` 以及 `--rule` 或 `--preset` selectors，再加 `--apply --expect-revision <revision>`。非空建议要求 `:data :validation :status` 为 `passed`；空建议接受 `not-needed` 并跳过 apply。revision 只保护 Snapshot 新鲜度，不能代替 scope 审阅。`requires-review` 或 `:replacement nil` 需要人类决定，Agent 不得自行猜测。完整字段与 VCS guard 见 `calcit docs read fix.md --full`。
-- 整个项目进入严格语义时，先运行 `calcit calcit.cirru fix --workflow strict --format edn` 保存项目 manifest；只按其中 `:resume :revision` 执行同一 workflow 的 `--apply --expect-revision`，随后运行 `--verify`。读取 preflight、entries/type slots、安全建议、review-required 类型位置、FFI 边界与 verification results，不要为 schema、Dynamic 收窄、FFI trust 或业务默认值自行补决策，也不要猜测外部 build 命令。preflight 的 `external-gates` 只是调用方待办，`executed: false` 时不得当作已通过。
-- 局部绑定（参数、`let`/`loop` 绑定名）改名时，使用 `calcit fix --rule rename-local-v1 --ns <ns> --def <def> --at <绑定路径> --to <new> --format edn`，不要用 `tree search-replace` 逐个替换叶子；遮蔽、quote 和会引入绑定的 macro 由规则判断，无法证明时整体拒绝。
-- definition 与静态 usage 一起重命名时，使用 `calcit fix --rule rename-definition-v1 --ns <ns> --def <old> --to <new> --format edn`，不要组合 `query search` 与文本替换猜调用点。普通 code、`:tests`、examples、schema 与 imports 会进入同一原子事务；macro、quoted data、dependency source 或缺少 source coordinate 的 blocker 会使事务整体拒绝，此时不得绕过为 declaration-only 改名。
-- 把 `(def name value)` 及其静态读取一起改成零参数函数时，使用 `calcit fix --rule value-to-zero-arg-fn-v1 --ns <ns> --def <name> --format edn`。该操作把初始化时的一次求值改成每次调用求值，会影响副作用、环境读取、对象身份、分配成本和缓存，Agent 必须展示并审阅这项语义变化，不能把它当作等价 lint fix 或加入 preset。普通 code、`:tests`、examples 与目标 schema 会原子更新；macro、quoted data、dependency source、schema type reference、自引用或缺少 source coordinate 时保持 fail closed。
+- 历史版本迁移桥梁（`0.14.15` 两阶段修补、`0.28.x`–`0.31.0` 核心 API 改名、`:tests`/`:examples` 附带区域边界）均已收敛到 [升级手册](run/upgrade.md) 与 [历史版本迁移记录](run/upgrade-history.md)，不再在常规操作中手写旧 preset。
+- 整个项目进入严格语义时，先运行 `calcit calcit.cirru fix --workflow strict --format edn` 保存项目 manifest；只按其中 `:resume :revision` 执行同一 workflow 的 `--apply --expect-revision`，随后运行 `--verify`。不要为 schema、Dynamic 收窄、FFI trust 或业务默认值自行补决策；preflight 的 `external-gates` 只是调用方待办，`executed: false` 时不得当作已通过。
+- 局部绑定改名用 `calcit fix --rule rename-local-v1 --ns <ns> --def <def> --at <路径> --to <new> --format edn`；definition 与静态 usage 一起重命名用 `rename-definition-v1`；`(def name value)` 改为零参数函数用 `value-to-zero-arg-fn-v1`（须审阅求值时机与副作用变化）；缺失 schema 补全用 `synthesize-schema-v1`（仅 `machine-applicable` 可写回，不以单条 test/example 证明公共参数）。
+- 证明诊断辅助规则：`concrete-return-proof-v1`（返回实现证据）、`callable-contract-proof-v1`（回调参数/rest/features 证明）、`nominal-write-proof-v1`（Struct `.assoc` 写入证据）均只产出 review 建议，不自动修改源码、不把 Struct 改 Map、不插入强转。
 
-当前 0.29 CLI 完成结构升级后，可用 `calcit fix --preset core-api-0.28-v1 --include-attached --format edn` 一次预览仍提供的核心 API 叶子改名，覆盖标量转换等仍提供的叶子改名，以及附带的 `:tests` / `:examples`；`core-api-0.29-v1` 在这些规则之外追加 Ref 构造改名 `core-ref-constructor-v1`。实际规则以返回的 `:data :filters :expanded-rule-ids` 为准，不从 preset 名字推断它仍包含全部历史规则。
+`defn`/`fn`/`let` body 本身可以顺序包含多个表达式，返回类型来自最后一项；`if` 分支/参数/binding 等单表达式位置才用 `do` 组合步骤（多余单表达式 `do` 可用 `single-expression-do-v1`、body 冗余 `do` 可用 `redundant-do-v1` 预览修复）。enum 模式匹配使用原生 `match`，静态 Struct 字段构造使用直接构造器，动态接收者字段查询使用 `get`。不得为了迁移通过而插入默认值、`unsafe-coerce` 或扩大 Dynamic。
 
-旧入口的迁移桥梁须在升级 CLI 前用匹配项目的已发布 0.28.x 工具链执行：`calcit fix --preset core-api-0.28-v1 --format edn`，不要传 `--include-attached`，旧版不支持该参数。旧版只迁移 definition `:code`，`:manual-review-regions` 列出的 `|tests` 与 `|examples` 须单独核对；升级后依据目标 CLI 的 `E_RETIRED_METHOD` 等诊断逐处改写并运行原测试，不能把旧版 preview 当作附带区域已迁移。完整顺序见 [升级指南](run/upgrade.md#兼容入口的退场节奏)。
+CLI 入口按任务收敛：entry 语义验证使用 `--check-only`，只读事实使用 `query`/`analyze`，可证明的检测与改写统一使用 `fix` preview/apply，用户指定的结构修改使用 `edit`/`tree`/`cursor`。完整边界见 `calcit docs read workflow-entrypoints.md --full`。多个 named entry 需要重复执行严格静态门禁时，可在 Snapshot `:verification` 中声明 profile 并运行 `calcit calcit.cirru analyze verify --profile <name> --format edn`（详见 `calcit docs read verification-profiles.md --full`）。
 
-不传 `--include-attached` 时仍只扫描 `:code`，以 `source-coverage` 为准。附带区域复用普通源码的类型、实现来源和求值语义证明；同一区域混有需要 review 的表达式时不部分写入，也不改变测试预期。应用时重复相同 selectors 和 flag，再传 `--apply --expect-revision`；随后运行附带测试和示例检查。完整调用树的构造器、Option/Result helper 迁移仍单独运行对应规则；`surface-latest-v1/v2` 也支持附带区域。未支持的规则组合明确报错，不静默忽略。详见 `calcit docs read fix.md --full`。
-- 为单个 runtime value/function 补全缺失 schema 时，使用 `calcit fix --rule synthesize-schema-v1 --ns <ns> --def <name> --format edn`。它只复用正常 compiled inference 与普通项目源码中 resolver 确认、类型一致的全部调用点，填补已有 `Dynamic` 洞；`machine-applicable` 候选可按 revision 原子应用，带 `schema.args.<index>`、`schema.return...` 等 unresolved slot 的 `needs-review` 候选即使传 `--apply` 也不写回。tests/examples 的单个样本不能充当公共参数证明，不得为消除洞扩大成整个 `Dynamic`；macro、data/trait/impl contract 继续显式维护。
-
-schema 候选没有 unresolved slot 也可能需要 review；检查 `:origin-chain` 中的编译器诊断与实际实现证据，不能用返回声明、未证明断言或强转目标类型循环自证。此类候选保留可读报告，但 `--apply` 不写回。
-
-`fix --workflow strict` 已组合 spread、unsafe、assert、return、callable 与 nominal-write 证明。先看顶层 diagnostics：有证明错误时 preview/apply 为 `requires-review`、verify 为 `failed`，不能把普通 entry 检查通过视为全部证明完成。apply 可提交安全迁移，但不会修复待审证明；按实际新 revision 恢复。没有源码位置或来自依赖的错误只保留诊断，不猜可编辑位置。每个定义只报告首错，tests/examples 仍单独验证。
-
-类型义务应归属到实际 producer 或调用位置。必然抛错的退出不产生违约返回值，但不提供具体值类型；只有尾递归而没有独立值退出，仍不能证明具体返回类型。安全改名也不会把原来的 Dynamic 输入变成 Enum：例如旧调用迁移到 `enum-definition` 后，开放输入仍需要在真实边界校验或声明已知 Enum 契约，不能自动加 cast。项目本身的返回/参数类型警告同样会阻止 strict workflow 完成；安全迁移已应用不等于整个项目已通过。
-
-单独检查具体返回声明的实现证据，使用 `calcit fix --rule concrete-return-proof-v1 --ns <ns> --def <name> --format edn`。
-沿报告导航到真实 producer，不能把 wrapper 的返回 schema 当成转换。缺证据建议只供 review；
-修正边界或独立证明实现后再检查，只有缺省 metadata 才考虑既有 synthesis，不猜类型或 decoder。
-
-检查 callback 传入具体签名时的证明，使用 `calcit fix --rule callable-contract-proof-v1 --ns <ns> --def <name> --format edn`。
-裸 `Fn` 保存/传递不需要补成猜测的签名；具体调用缺少证明时按报告的 source path 审阅参数、rest、返回值与 features。
-规则复用共享 compiler proof，较早的其他参数错误也可能先报告；建议不写回，不用 `fn?` 或新增强转代替签名证明。
-
-检查 Struct 字段写入，使用 `calcit fix --rule nominal-write-proof-v1 --ns <ns> --def <name> --format edn`。
-保留正常 `.assoc` 方法调用，由已选实现和字段声明提供契约；缺证据时按 value 的 source path 定位输入边界，
-不把 Struct 改成 Map、不扩大字段类型、不自动添加强转。建议只供 review，其他较早的编译错误仍会阻止审计。
-
-CLI 入口按任务收敛：entry 语义验证使用 `--check-only`，只读事实使用 `query`/`analyze`，可证明的检测与改写统一使用
-`fix` preview/apply，用户指定的结构修改使用 `edit`/`tree`/`cursor`。不要为一条检测或 migration rule 猜测新的顶层命令；
-完整边界见 `calcit docs read workflow-entrypoints.md --full`。
-
-多个 named entry 需要重复执行严格静态门禁时，可在 Snapshot `:verification` 中声明 versioned profile，并运行
-`calcit calcit.cirru analyze verify --profile release --format edn`。它共享项目/module 加载以及同一 entry 的预处理事实，
-并先报告 Snapshot、Calcit/`@calcit/procs` 与显式 host requirement 的只读 preflight。不执行外部 shell、部署、用户测试或会写生成目录的 codegen；完整 schema 与发布边界见
-`calcit docs read verification-profiles.md --full`。
-
-`defn`/`fn`/`let` body 本身可以顺序包含多个表达式，返回类型来自最后一项；不要为了类型推断再包一层 `do`。
-只有 `if` 分支、调用参数、binding value 等单表达式位置需要用 `do` 把多个步骤组成一个表达式；仅含一个 payload 的
-`(do expr)` 在这些位置也可由 `single-expression-do-v1` 解包。多表达式 body 的整理先用
-`calcit calcit.cirru fix --rule redundant-do-v1 --format edn` 检测并审阅 suggestions，再原样重复 scope selectors，附加
-`--apply --expect-revision <revision>` 修复；第二次 preview 必须为空。不要手工批量改缩进；规则会跳过 `defmacro` 与
-quote/quasiquote，并用 staged preprocess 验证 splice 后的 scope。此检查属于显式 fix preview，不是普通 compiler warning。
-`tag-match-to-match-v1` 与 `required-struct-field-v1` 是只随 Calcit 0.14.15 发布的升级桥；从 0.14.16 起，当前工具链不再携带其 planner。
-旧项目必须先固定使用 0.14.15 执行相应的 `calcit fix --rule ...`，review 并验证迁移结果，再升级到 0.14.16 或更新版本。
-当前工具链随后运行 `surface-latest-v2`，其中具名 `%:: Enum ...` 与 `%{} Struct (:field value)` 会在静态解析安全时迁移为直接构造器，单表达式 `(do expr)` 也会在普通可执行源码中解包；匿名、动态、quoted、macro 或遮蔽情形必须保留并交由用户 review。
-从 0.14.16 起，enum 模式匹配统一使用原生 `match`；静态 Struct 字段统一使用 `(:field value)`，只有显式 `Dynamic` 接收者继续保留可缺失的运行时 `get`。
-不得为了让迁移通过而插入默认值、无条件 unwrap、`unsafe-coerce` 或扩大 Dynamic。
-
-同一个 Snapshot 的写命令仍应串行执行，包括 `config`、`edit`、`tree`、cursor mutation 和 `fix --apply`。当前 CLI 从读取到提交持有排他锁，最多等待 5 秒，超时或 revision 变化时明确失败；进程中断后自动释放内核锁，下次写入会提示恢复。不要删除仍可能被活跃进程持有的 `.calcit/*.lock`。需要并行时使用独立 Snapshot/worktree，需要同一文件内的原子多步修改时使用 transaction 和 `--expect-revision`。外部编辑器或旧 CLI 不遵守此锁，不能据此宣称任意外部写入都不会冲突。
-
-升级 PR 中出现大段 `calcit.cirru` 文本变化时，先运行 `calcit calcit.cirru analyze program-diff <base-ref> --format edn`。优先读取 `:classification`、`:semantic-review-required`、`:categories`、`:schema-widening` 和 `:changes`；`:schema-widening` 非空说明有签名被放宽，应收回放宽或说明原因，不要用放宽 schema 消除类型错误；只有 `canonical-format-only` 可以省去逐行确认格式差异，任何 config、schema/signature、runtime boundary 或 executable expression 分类仍需检查并运行对应验证。不要另找 JSON 专用入口；外部互操作确有需要时在同一命令上显式传 `--format json`。
+同一个 Snapshot 的写命令串行执行（排他锁最多等待 5 秒），提交前再次校验读取 revision；并行请使用独立 Snapshot/worktree。升级 PR 中出现大段 `calcit.cirru` 文本变化时，先运行 `calcit calcit.cirru analyze program-diff <base-ref> --format edn`，核对 `:classification`、`:semantic-review-required` 与 `:schema-widening`。
 
 ### 项目升级入口
 
@@ -421,9 +377,7 @@ calcit test '<namespace>/<definition>'
 
 读取 `query type`、`type-at` 或 `context` 的方法契约时，先看 `status`：`proven` 表示接收者实例化后，调用参数与结果已有精确类型；`open` 表示仍含 `Dynamic`/`DynFn` 或缺少可证明的 schema，不能据此生成精确调用。例如普通 `Option<Dynamic>` 的 `.unwrap-or` 是开放契约，但已证明为空的 core `Option :none` 可以由具体 fallback 推断类型；不读取内部值的 `.some? -> Bool` 仍可证明。`ambiguous` 需要先消除 trait/impl 来源冲突，不要按展示顺序猜一个实现。查询不再给方法分配首选/兼容角色；名字的语义与迁移路线通过现有 API 命名文档和升级指南查询，不能仅凭 `proven` 或列表顺序猜测首选。
 
-创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），`type-of` 返回 `:ref`，谓词为 `ref?`。`atom` 与 `defatom` 已在 0.31.0 删除，旧项目先用 0.30.x 的 CLI 迁移，见[升级指南](run/upgrade.md#0310-删除最后一批已弃用的核心名字)。读取器会把 `ref` 解析为内建构造，不要用 `ref` 作局部绑定或参数名。
-
-Ref watcher 的应用入口使用 `add-watch! ref :key callback` 与 `remove-watch! ref :key`；`!` 表示修改 watcher 注册状态，并不表示所有可能失败的操作都要加后缀。callback 接收新值和旧值，返回 `Unit`；重复注册或移除缺失 key 仍会报错。旧 `add-watch` 已在 0.29.0 删除；旧 `remove-watch` 暂留兼容，不建议 Agent 生成新的应用调用；未知同名用户函数不能仅凭拼写自动迁移。
+创建 Ref 使用 `ref value`（局部）与 `defref *name value`（命名空间级，热重载保留状态），`type-of` 返回 `:ref`，谓词为 `ref?`。不要用 `ref` 作局部绑定或参数名。watcher 入口使用 `add-watch! ref :key callback` 与 `remove-watch! ref :key`。
 
 最后运行当前仓库规定的测试和目标 codegen。只有项目目标是 JS 时，`calcit js` 才是对应的编译检查；它不是所有 Calcit 项目的通用完成证明。
 
@@ -562,7 +516,7 @@ div
     + x y
   ```
 
-- `map`、`filter`、`foldl` 等 Calcit 集合函数把集合放在前面；不确定参数顺序时运行 `calcit query examples calcit.core/map` 或查询对应定义，以当前签名和示例为准。
+- `map`、`filter`、`foldl` 等 Calcit 集合函数把集合放在前面；不确定参数顺序时运行 `calcit query def calcit.core/map --only examples` 或查询对应定义，以当前签名和示例为准。
 - 改动缩进、`$`、`,` 或圆括号都会改变 AST 和 path；修改后重新 show/search，或继续使用 cursor。
 
 ### 5.3 可选参数优先使用 `Option`
@@ -632,33 +586,14 @@ Result 错误类型需要转换时显式使用 `.map-err`。
 
 旧 `option:some?` / `option:none?` 可用 `calcit fix --rule core-option-method-v1 --format edn` 预览迁移为 `.some?` / `.none?`；旧 `result:ok?` / `result:err?` / `result:unwrap-or` 用 `core-result-method-v1` 迁移为 `.ok?` / `.err?` / `.unwrap-or`。规则仅自动改写可证明的同一方法调用；core `%err` / `Result :err` 没有成功值，可用具体 fallback 推断成功类型并保留错误类型；成功值已有具体类型的 core `%ok` 也可凭方法契约迁移。普通 `Result<Dynamic,E>`、`:ok` 中的动态成功值和遮蔽类型不因 fallback 自动收窄，须审阅类型边界。先核对预览与 Snapshot revision，再应用、重复预览并运行测试。
 
-普通值的非 nil 判断使用 `non-nil?`，不要与 Option `.some?` 混淆。旧 `some?` 已在 0.29.0 删除，残留调用会得到带 `non-nil?` 提示的未知名字告警。`JsNullish<T>` 继续使用 `js-present?` / `js-nullish?`，不能借 `non-nil?` 擦除宿主边界。
+核心方法约定（详查 `query type '<Type>'` 与 `query def '<ns/def>' --only examples`；历史改名桥接见 [升级手册](run/upgrade.md) 与 [历史迁移记录](run/upgrade-history.md)）：
 
-List 单元素追加使用 `.append`，List 拼接用 `.concat`；旧 `.add` 已在 0.31.0 删除（`E_RETIRED_METHOD`）。
+- **缺值与错误恢复**：非 nil 判断用 `non-nil?`，Option/Result 优先接收者方法（`.some?`/`.none?`、`.ok?`/`.err?`、`.map`/`.and-then`/`.map-err`/`.or-else`/`.unwrap-or`；`.unwrap` 仅用于已证明非空/成功位置）；`JsNullish<T>` 使用 `js-present?`/`js-nullish?`。
+- **文件、任务与时钟**：`fs:path` 构造 `FsPath`，用 `.read-text` / `.read-dir` / `.walk-dir` / `.write-text!` 返回 `Result<..., String>`（native/JS 支持；WASI command 支持 preopen 读写与 `.read-dir`，core WASM 拒绝）；`FfiTask` 取消用 `.cancel!` / `.cancel-with!`；`wait-ms` 接收 `0..4294967295` 整数毫秒并返回 `Result<Unit, String>`；经过时间用 `monotonic-time-ms`，epoch 时间用 `unix-time-ms`（WASI 0.3 command 暂不支持时钟）。
+- **数值与名义转换**：整数判断用 `integer?`；String 到 Tag/Symbol 使用 `to-tag` / `to-symbol`（native/JS 已验证，WASM 缺少运行时 intern，禁止用于 WASM）；显示统一按需选 `to-string` / `str` / `.show` / `.debug`。
+- **集合与成员操作**：List 追加用 `.append`、拼接用 `.concat`、累加用 `.fold`、分隔用 `.intersperse`；Map 更新用 `.assoc`/`.dissoc`、去重值用 `.distinct-values`；Set 更新用 `.include`/`.exclude`；成员查询按接收者区分 List/String/Enum `.contains-index?`、Map `.contains-key?`/`.contains-value?`、List/Set/String `.includes?`、Struct `.contains-field? :field`。
 
-判断 Number 是否有限且恰好没有小数部分时，首选 `integer? value` 或 `value .integer?`；返回 Bool，不代表安全整数范围或整数类型 refinement。函数 `round?` 已在 0.31.0 删除，Number `.round?` 已在 0.29.0 删除；残留调用分别报告带 `integer?` 提示的未知名字告警与 `E_RETIRED_METHOD`。使用前可查询 `calcit.core/integer?` 的公开 schema 和 Number 方法契约。
-
-索引、键和值查询先看接收者类型：List/String 用 `.contains-index? Number` 判断有效位置，Enum 也提供 `.contains-index? Number`，其中 0 是 tag、1 起是 payload；Map<K,V> 用 `.contains-key? K` 与 `.contains-value? V` 分别判断键和值，即使 K/V 同型也不能混用。List/Set 的元素成员和 String 子串仍用 `.includes?`。Enum 新方法要求非负有限整数，旧 `.contains?` 对范围内小数会返回 true，因此不能机械迁移。List/String/Map/Set 的旧 `.contains?` 与 Map 的旧 `.includes?` 已在 0.29.0 删除，写下它们会得到 `E_RETIRED_METHOD` 并给出替代；需要自动迁移时先用 0.28.x 的 CLI 运行 `core-predicate-method-v1`，该规则不处理 Struct/Enum、`Contains` trait 或自定义同名方法，不要按词形替换。前缀函数 `contains?` / `includes?` 仍接受 Map 与 Set。List 索引的小数、负数和非有限值返回 false，JS 与 WASM 也遵守该契约。
-
-持久集合更新首选 Map `.assoc key value` / `.dissoc key` 与 Set `.include item` / `.exclude item`，均返回新集合，不表示原地修改。Set `.add` 与 Map `.add` 已在 0.29.0 删除，写下它们会得到 `E_RETIRED_METHOD`：Set 改用 `.include`，需要自动迁移时先用 0.28.x 的 CLI 运行 `core-set-include-v1`；Map `.add` 接受二元 entry、不证明键值类型，旧调用需逐项人工改成 `.assoc key value`。目前不新增 Rust 风格 `.insert/.remove`。
-
-Struct 字段存在性使用 `.contains-field? :field` 或 `contains-field? value :field`，参数必须是 Tag，返回 Bool，字段不存在返回 false。此接口在 native、生成 JS 与现有 WASM 子集有相同命题；旧底层 `&struct:contains?` 在 native/JS 还接受 String/Symbol，属于兼容行为，不代表新接口可接受这些输入。Struct 的旧 `.contains?` 在 0.29.0 仍可用，没有自动迁移规则；遇到旧 `.contains?`、自定义 `Contains` trait 或反射式字段名时先核对来源与目标支持范围。
-
-String 到名义标识使用 `to-tag: String -> Tag` 与 `to-symbol: String -> Symbol`；新代码不要用 `turn-tag/turn-symbol` 表达任意类型的强制转换。旧入口为 core 宏及现有消费者保留，运行时接受额外输入不扩大新 API 的严格契约。可显式用 `calcit fix --rule core-identity-conversion-v1 --format edn` 预览：仅在完整内建调用的参数被证明为 String、源码上下文稳定时自动迁移；Dynamic、非 String、quote、macro 与一等函数引用不自动改写，附带区域可传 `--include-attached` 纳入同样的源码证明。`to-string`、`str`、`.show/.debug` 也不能混作同一种显示或转换。当前 native/JS 已验证，WASM 缺少运行时 Tag/Symbol intern，不能使用新转换；`turn-tag` 的 WASM lowering 现显式拒绝，而不再把 String 错当 Tag。
-
-旧 `turn-string` 已在 0.31.0 删除，改用 `to-string`；内建 Nil、Bool、Number、String、Tag、Symbol 的 `ToString` 实现调用相同的内部 `&turn-string`。`str`、`.show/.debug` 仍是不同显示职责，不应混入此迁移。
-
-测量经过时间使用 `monotonic-time-ms`，返回 Number 毫秒；只比较同一次运行中的两次读数，不把它当 Unix 时间戳或 CPU 使用量。旧 `cpu-time` 已在 0.29.0 删除。`unix-time-ms` 是可能受宿主校时影响的 epoch 毫秒，JS 使用 `Date.now()`；早于 epoch 时失败，不用单调读数或默认值代替。两个时钟均支持 native/JS/WASI Preview 1；WASI 0.3 command 目前不支持时钟，应保留显式 capability 错误，不自行回退。
-
-List 带初始值的从左到右累加首选 `.fold initial reducer`，空 List 返回初值，累加器类型可不同于元素类型。List 的旧 `.reduce`、`.bind`、`.join-str`、`.nth` 与 Map/Set 的旧 `.mappend` 已在 0.29.0 删除，分别改用 `.fold`、`.flat-map`、`.join-string`、`.get` 与 `.merge` / `.union`；写下它们会得到 `E_RETIRED_METHOD`，需要自动迁移时先用 0.28.x 的 CLI 运行 `core-list-fold-v1` 等对应规则。前缀 `reduce` 仍可用，`foldl'` 已删除，改用 `fold`。
-
-List 元素间插入同类型分隔值首选 `.intersperse separator`，结果仍是 List；需要 String 时使用 `.join-string`。旧 `.join` 方法已在 0.29.0 删除，写下它会得到 `E_RETIRED_METHOD`；需要自动迁移时先用 0.28.x 的 CLI 运行 `core-list-intersperse-v1`。前缀 `join` 使用 `core-function-alias-v1` 单独迁移；附带区域可传 `--include-attached` 纳入证明，未知 macro 保留 review。
-
-Map 的去重值集合首选 `.distinct-values` / `distinct-values`，返回 `Set<V>`；它返回去重 Set，不是保留重复值的 List；旧 `.values` 方法已在 0.29.0 删除，写下它会得到 `E_RETIRED_METHOD`，需要自动迁移时先用 0.28.x 的 CLI 运行 `core-map-distinct-values-v1`。前缀 `vals` 已在 0.31.0 删除，写下它会得到 "removed from calcit.core" 诊断，按提示改用 `distinct-values`；需要自动迁移时用 0.30.x 的 CLI 运行 `core-function-alias-v1`。
-
-0.29.0 中旧 `option:*` / `result:*` 方法 helper 仍作为 core method 的内部兼容实现保留，不应在新应用代码中直接调用。剩余集中迁移与应用兼容入口的计划退场窗口为 **0.31.0**；版本号不是删除授权。0.30.1 只提前纳入十三个缺失值原语的 Option 返回及 `&get-env` 参数变化，升级步骤见 [升级手册](run/upgrade.md)，不授权其他旧入口提前删除。真实消费者仍须在匹配的发布版依赖上完成迁移、严格检查和运行测试，逐项处置 `requires-review`，核对 Agent 文档与受影响 backend，并使 core method 实现与待删入口解耦。完整条件见 [API 角色与命名](features/api-roles.md#旧方法-helper-的退场条件)；条件未满足就保留兼容入口，不能仅凭 fix 预览为空删除，也不恢复已在 0.29.0 删除的入口。
-
-以下正反例可以直接由 `docs check-md` 执行。Unicode 字符数量不同于 UTF-8 字节数；`List.get` 的越界结果是 `Option :none`；列表的 `.contains-index?` 查询索引，`.includes?` 才查询元素；解析失败保留为 `Result` 的错误分支：
+以下正反例可以直接由 `docs check-md` 执行：
 
 ```cirru
 let
@@ -754,7 +689,7 @@ JavaScript 生成使用已有的 `--emit-path`，允许目标目录的父层尚�
 
 `type-at` 的 unresolved/dynamic warning 只表示静态证据不足；`check-examples` 输出 `No functions with examples` 且退出 0 只表示没有 example 覆盖。二者都不是完成证明，仍要继续项目级 check、测试和目标 codegen。
 
-`calcit query tests <ns>/<def>` 查询 definition-attached tests；`calcit edit add-test <ns>/<def> <name> --input-format cirru --code 'quote $ ...'` 添加稳定命名的测试，`calcit edit rm-test <ns>/<def> <name>` 按名称删除。`calcit test --affected <ns>/<def>` 使用编译后的传递依赖图选择测试；静态分析失败的测试会保守地被选中并报告为失败，不会静默漏测。
+`calcit query def <ns>/<def> --only tests` 查询 definition-attached tests；`calcit edit add-test <ns>/<def> <name> --input-format cirru --code 'quote $ ...'` 添加稳定命名的测试，`calcit edit meta <ns>/<def> --rm-test <name>` 按名称删除。`calcit test --affected <ns>/<def>` 使用编译后的传递依赖图选择测试；静态分析失败的测试会保守地被选中并报告为失败，不会静默漏测。
 
 测试函数的返回值不参与通过判定；仅返回 `false`、`nil` 或 `Unit` 不会使测试失败。
 条件检查使用 `assert= true ...` 或已导入的 `calcit.test/is`；`match` / `if` 的意外结果分支应断言失败或抛错，不能只返回 false。
@@ -785,21 +720,7 @@ resolver call-site 证据，并补充重复 Map shape、`match` tag dispatch 的
 `boundary-unknown`、`conflict` 和 evidence path 安排审阅；不要把建议名称当成业务模型，也不要自动生成 Struct/Enum、
 Option/Result、默认值或 FFI trust。`--summary-only` 仅用于看候选数量，真正修改前必须读取完整候选并显式选择 fix。
 
-需要连续执行小步迁移时，可用 `calcit calcit.cirru --check-only --incremental` 复用已成功且 closure 未变化的严格预处理，
-也可在 `analyze weak-types`（含 `--only coverage`、`--only dynamic-method` 视图）增加 `--incremental`。只信报告中
-`:data :cache` 的 hit/miss 与失效原因；缓存以 Cirru EDN 保存于项目 `.calcit/`。input cache 头损坏或版本不一致时会从源码重载主
-Snapshot 和 modules；definition cache 缺失、不可读，或因 schema、编译器版本、context revision 变化而失效时，才会让
-definition-local inventory 冷启动。`cache.input` 单独说明活动 `entry`、主 Snapshot
-与 direct modules 的复用状态，并报告 `main_reused`、`module_hits`、`module_misses` 和失效原因。单个模块的传递 source digest 或
-解析路径变化时只重载该模块，其他模块继续复用；definition-local inventory 则继续逐项失效。
-使用顶层 `--entry` 时，缓存必须先选择对应 entry 再加载 modules；不要把另一 entry 的 module 命中视为有效证据。
-`cache.dependency-index`（JSON 中为 `dependency_index`）提供 compiler-resolved graph 的 hit/miss、edge、changed 与反向 affected 数量，
-供 Agent 判断修改波及范围。`--only dynamic-method` 只有在 init/reload dependency closure 完整且 revision 未变时才报告
-`preprocessing_cached=true`；闭包外修改允许继续复用，缺失或未解析的闭包证据会保守回退。这里复用的是诊断结果而非 compiled AST，
-不能替代无缓存检查。`--check-only --incremental` 也只缓存成功标记，不缓存 compiled AST、warning 或 error；reachable definition/schema、
-namespace import、entry type-slot、policy、编译器或 core input 变化会冷启动。闭包证据缺失或含 unresolved dependency，以及 module load
-失败时会执行普通检查或明确 bypass，均不会复用或更新旧的成功标记；`--keep-going` 不使用该缓存。该缓存仍不覆盖 schema evidence、deprecated 或 quality，
-因此不能替代最终无缓存门禁。
+小步连续检查可在 `--check-only` 与 `analyze weak-types`（含 `--only coverage`、`--only dynamic-method`）加上 `--incremental`，复用 `.calcit/` 中未变化的入口闭环缓存；缓存仅保留诊断/成功标记，不能替代最终无缓存全量门禁，内部缓存字段与失效条件见 [静态分析指南](features/static-analysis.md)。
 
 `:: :tag ...` 是匿名 Enum 字面量；当已有 Enum 定义在头部时，直接使用 `Enum :tag ...`，类型分析会检查变体和 payload，并在预处理阶段降为命名构造。只有需要显式携带运行时 enum prototype、跨模块动态构造或兼容旧代码时才使用 `%:: Enum :tag ...`。不要为了绕过类型检查而主动选择 `%::`。
 
@@ -844,14 +765,14 @@ calcit docs read agent-advanced.md --start 1 --lines 80
 | 类库发布前验收与质量门禁     | `calcit docs read library-quality.md --full`                       |
 | run/watch/JS codegen         | `calcit docs read cli-options.md 'Common Usage Patterns'`           |
 | 错误排查                     | `calcit docs read debugging.md --full`；`calcit query error`            |
-| 文档图与 frontmatter         | `calcit docs read docs-indexing.md --full`；`calcit docs graph --help`  |
-| typed FFI inventory          | `calcit ffi export --json`；`calcit docs read ffi-interface-ir.md --full` |
+| 文档索引与 frontmatter         | `calcit docs read docs-indexing.md --full`；`calcit docs search --help` |
+| typed FFI inventory          | `calcit ffi export --format json`；`calcit docs read ffi-interface-ir.md --full` |
 | 模块内 JS FFI 声明与排错       | `calcit docs read js-interop.md --full`；`calcit query context <ns/def> --format edn`；`calcit query def <ns/def>` |
 | WASM Component contract      | `calcit ffi export --boundary component`；`calcit docs read wasm-component-boundary.md --full` |
 | 安装模块的 API/示例          | `calcit docs scopes` → `calcit docs search <kw> --module <module>`      |
 | 远端类库索引与 README        | `calcit docs remote-libs search <kw>`；`calcit docs remote-libs readme <package>` |
 
-定义级资料优先从源码元数据查询：`calcit query schema '<ns/def>'`、`calcit query examples '<ns/def>'`、`calcit query usages '<ns/def>'`。远端类库统一从 `calcit docs remote-libs` 进入，旧 `calcit libs` 已移除；program diff、call graph、JS escape 等低频能力直接从对应 `--help` 开始。
+定义级资料优先从源码元数据查询：`calcit query schema '<ns/def>'`、`calcit query def '<ns/def>' --only examples`、`calcit query usages '<ns/def>'`。远端类库统一从 `calcit docs remote-libs` 进入；program diff、call graph（含 `--effects`）等低频能力直接从对应 `--help` 开始。
 
 ## 8. 完成检查
 

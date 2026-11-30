@@ -8,8 +8,8 @@ use super::common::{
   print_cli_warning_block, resolve_definition_lookup, shell_quote,
 };
 use super::cursor::{
-  CursorLastQuery, load_cursor_last_query, resolve_active_cursor_reference, resolve_cursor_path_argument,
-  resolve_cursor_target_argument, set_cursor_from_query_match,
+  CursorLastQuery, resolve_active_cursor_reference, resolve_cursor_path_argument, resolve_cursor_target_argument,
+  set_cursor_from_query_match,
 };
 use super::fix::{SOURCE_SCOPE_HEADS, source_reference_paths};
 use super::stdout::{cli_print as print, cli_println as println};
@@ -20,8 +20,8 @@ use calcit::calcit::{Calcit, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, D
 use calcit::call_stack::CallStackList;
 use calcit::call_tree::{CallTreeAnalyzer, CallTreeConfig};
 use calcit::cli_args::{
-  ConfigCommand, ConfigShowCommand, ConfigSubcommand, QueryAnchorsCommand, QueryCommand, QueryConfigCommand, QueryContextCommand,
-  QueryDefCommand, QueryDefsCommand, QueryPathCommand, QuerySubcommand, QueryTypeAtCommand, QueryTypeCommand,
+  ConfigCommand, ConfigShowCommand, ConfigSubcommand, QueryCommand, QueryConfigCommand, QueryContextCommand, QueryDefCommand,
+  QueryDefsCommand, QuerySubcommand, QueryTypeAtCommand, QueryTypeCommand,
 };
 use calcit::data::cirru::code_to_calcit;
 use calcit::data::edn::format_edn_display;
@@ -966,9 +966,6 @@ fn resolve_search_cursor_references(
 fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> Result<(), String> {
   match &mut cmd.subcommand {
     QuerySubcommand::Def(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Peek(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Examples(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
-    QuerySubcommand::Tests(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Usages(opts) => opts.target = resolve_cursor_target_argument(input_path, &opts.target)?,
     QuerySubcommand::Search(opts) => {
       resolve_search_cursor_references(input_path, &mut opts.filter, &mut opts.start_path)?;
@@ -991,11 +988,7 @@ fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> 
     | QuerySubcommand::Defs(_)
     | QuerySubcommand::Config(_)
     | QuerySubcommand::Error(_)
-    | QuerySubcommand::Find(_)
-    | QuerySubcommand::Next(_)
-    | QuerySubcommand::Prev(_)
-    | QuerySubcommand::Path(_)
-    | QuerySubcommand::Anchors(_) => {}
+    | QuerySubcommand::Find(_) => {}
   }
   Ok(())
 }
@@ -1088,18 +1081,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
       let (ns, def) = parse_target(&opts.target)?;
       handle_def(input_path, ns, def, opts, entry)
     }
-    QuerySubcommand::Peek(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_peek(input_path, ns, def, entry)
-    }
-    QuerySubcommand::Examples(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_examples(input_path, ns, def, entry)
-    }
-    QuerySubcommand::Tests(opts) => {
-      let (ns, def) = parse_target(&opts.target)?;
-      handle_tests(input_path, ns, def, entry)
-    }
     QuerySubcommand::Find(opts) => {
       if opts.exact {
         handle_find(input_path, &opts.symbol, opts.deps, opts.detail_offset, entry)
@@ -1143,8 +1124,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
       };
       handle_search_expr(input_path, &opts.pattern, opts.json, opts.start_path.as_deref(), &common_opts)
     }
-    QuerySubcommand::Next(_) => handle_repeat_cursor_search(input_path, true),
-    QuerySubcommand::Prev(_) => handle_repeat_cursor_search(input_path, false),
     QuerySubcommand::Schema(opts) => {
       let (ns, def) = parse_target(&opts.target)?;
       let format = StructuredOutputFormat::parse(&opts.format, "query schema")?;
@@ -1153,8 +1132,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Type(opts) => handle_type(input_path, opts, entry),
     QuerySubcommand::TypeAt(opts) => handle_type_at(input_path, opts, entry),
     QuerySubcommand::Context(opts) => handle_context(input_path, opts, entry),
-    QuerySubcommand::Path(opts) => handle_query_path(input_path, opts, entry),
-    QuerySubcommand::Anchors(opts) => handle_query_anchors(input_path, opts, entry),
   }
 }
 
@@ -1605,19 +1582,6 @@ mod type_query_tests {
     assert_eq!(value["data"]["definitions"][0]["matches"][0]["node_kind"], "call");
     assert_eq!(value["data"]["definitions"][0]["matches"][1]["cursor_index"], 1);
     assert_eq!(value["data"]["definitions"][0]["matches"][1]["node_kind"], "leaf");
-
-    handle_repeat_cursor_search(&snapshot_path, false).expect("saved search should recompute its previous result");
-    assert_eq!(
-      load_cursor_last_query(&snapshot_path)
-        .expect("repeated query should remain saved")
-        .selected_index,
-      0
-    );
-    let mut changed_snapshot = std::fs::read_to_string(&fixture.path).expect("snapshot should read for revision change");
-    changed_snapshot.push('\n');
-    std::fs::write(&fixture.path, changed_snapshot).expect("snapshot revision should change");
-    let error = handle_repeat_cursor_search(&snapshot_path, true).expect_err("changed snapshot should reject a stale result index");
-    assert!(error.contains("Snapshot changed since the saved cursor search"), "error: {error}");
   }
 
   #[test]
@@ -3835,9 +3799,21 @@ fn context_usages(
 
 fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> ContextCollection<ContextDocLink> {
   match super::docs::lookup_definition_docs(definition) {
-    Ok(links) => {
-      let total = links.len();
-      let items = links
+    Ok(lookup) => {
+      for (path, err) in lookup.unreadable_files {
+        diagnostics.push(ContextDiagnostic {
+          code: "I_DOC_INDEX_UNAVAILABLE".to_owned(),
+          phase: "documentation",
+          severity: "info",
+          message: format!("Failed to read documentation file '{path}': {err}"),
+          path: Some(path),
+          intent: None,
+          provenance: vec![],
+        });
+      }
+      let total = lookup.links.len();
+      let items = lookup
+        .links
         .into_iter()
         .take(6)
         .map(|link| ContextDocLink {
@@ -4120,16 +4096,16 @@ fn build_regular_context(
 
   let mut next = vec![
     format!("calcit query schema {namespace}/{definition}"),
-    format!("calcit docs graph explain {namespace}/{definition} --full"),
+    format!("calcit docs search {definition}"),
   ];
   if data.code.truncated || data.code.tree.is_none() {
     next.push(format!("calcit query def {namespace}/{definition}"));
   }
   if data.examples.truncated {
-    next.push(format!("calcit query examples {namespace}/{definition}"));
+    next.push(format!("calcit query def {namespace}/{definition} --only examples"));
   }
   if data.tests.truncated {
-    next.push(format!("calcit query tests {namespace}/{definition}"));
+    next.push(format!("calcit query def {namespace}/{definition} --only tests"));
   }
   if data.usages.truncated {
     next.push(format!("calcit query usages {namespace}/{definition}"));
@@ -4228,7 +4204,7 @@ fn build_special_builtin_context(
     diagnostics,
     next: vec![
       format!("calcit query def {namespace}/{definition}"),
-      format!("calcit query examples {namespace}/{definition}"),
+      format!("calcit query def {namespace}/{definition} --only examples"),
     ],
   })
 }
@@ -5166,13 +5142,37 @@ fn handle_def_cirru_view(input_path: &str, namespace: &str, definition: &str, en
   Ok(())
 }
 
-/// Show one definition as Markdown (chunked only when large), a structured envelope
-/// (`--format edn|json`), or writable source (`--format cirru`).
+/// Show one definition as Markdown (chunked only when large), a summary preview
+/// (`--summary`), an isolated section (`--only examples|tests`), a structured
+/// envelope (`--format edn|json`), or writable source (`--format cirru`).
 fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryDefCommand, entry: Option<&str>) -> Result<(), String> {
+  if opts.summary && opts.only.is_some() {
+    return Err("`query def` accepts either `--summary` or `--only`, not both.".to_owned());
+  }
+  if let Some(only) = opts.only.as_deref()
+    && !matches!(only, "examples" | "tests")
+  {
+    return Err(format!(
+      "Unsupported `query def --only` value '{only}'. Expected `examples` or `tests`."
+    ));
+  }
+  if (opts.summary || opts.only.is_some()) && (opts.format == "cirru" || opts.raw) {
+    return Err("`query def --summary` and `--only` cannot be combined with `--format cirru` or `--raw`.".to_owned());
+  }
+
   if opts.format == "cirru" {
     return handle_def_cirru_view(input_path, namespace, definition, entry);
   }
   let format = parse_query_render_format(&opts.format)?;
+  if opts.summary && format == QueryRenderFormat::Human {
+    return handle_peek(input_path, namespace, definition, entry);
+  }
+  match opts.only.as_deref() {
+    Some("examples") if format == QueryRenderFormat::Human => return handle_examples(input_path, namespace, definition, entry),
+    Some("tests") if format == QueryRenderFormat::Human => return handle_tests(input_path, namespace, definition, entry),
+    _ => {}
+  }
+
   let structured = format != QueryRenderFormat::Human;
   let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
 
@@ -5190,19 +5190,45 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .as_function()
         .map(|annot| annot.to_schema_edn())
         .unwrap_or(cirru_edn::Edn::Nil);
-      let mut data = serde_json::json!({
-        "id": format!("{namespace}/{definition}"),
-        "doc": meta.doc,
-        "tags": meta.semantic_tags,
-        "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
-        "tests": [],
-        "code": null,
-        "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
-        "ffi": null,
-        "ffi_edn": null,
-        "builtin": true,
-        "kind": "special-proc"
-      });
+      let mut data = match opts.only.as_deref() {
+        Some("examples") => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        Some("tests") => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "tests": [],
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        _ if opts.summary => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "doc": meta.doc,
+          "tags": meta.semantic_tags,
+          "examples_count": meta.examples.len(),
+          "tests_count": 0,
+          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+          "cases": schema_cases_lines(meta.schema.as_ref())?,
+          "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
+          "builtin": true,
+          "kind": "special-proc",
+        }),
+        _ => serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "doc": meta.doc,
+          "tags": meta.semantic_tags,
+          "examples": meta.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+          "tests": [],
+          "code": null,
+          "schema": cirru_to_json(&snapshot::schema_edn_to_cirru(&schema)?),
+          "ffi": null,
+          "ffi_edn": null,
+          "builtin": true,
+          "kind": "special-proc"
+        }),
+      };
       if let Some(arity) = meta.runtime_arity {
         data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to encode runtime arity: {error}"))?;
       }
@@ -5238,6 +5264,46 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     .expect("resolved definition exists");
 
   if structured {
+    let revision = Some(snapshot::definition_revision(code_entry)?);
+    if opts.only.as_deref() == Some("examples") {
+      let data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "examples": code_entry.examples.iter().map(cirru_to_json).collect::<Vec<_>>(),
+      });
+      return emit_def_query(data, revision, format, None);
+    }
+    if opts.only.as_deref() == Some("tests") {
+      let data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "tests": code_entry.tests.iter().map(|test| {
+          let mut tags = test.tags.iter().map(|tag| tag.ref_str().to_owned()).collect::<Vec<_>>();
+          tags.sort();
+          serde_json::json!({"name": test.name, "tags": tags, "code": cirru_to_json(&test.code)})
+        }).collect::<Vec<_>>(),
+      });
+      return emit_def_query(data, revision, format, None);
+    }
+    if opts.summary {
+      let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
+      tags.sort();
+      let mut data = serde_json::json!({
+        "id": format!("{namespace}/{resolved_definition}"),
+        "doc": code_entry.doc,
+        "tags": tags,
+        "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
+        "cases": schema_cases_lines(code_entry.schema.as_ref())?,
+        "checker_rules": intrinsic_checker_rules(namespace, resolved_definition.as_str(), code_entry.schema.as_ref()),
+        "examples_count": code_entry.examples.len(),
+        "tests_count": code_entry.tests.len(),
+      });
+      if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
+        data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
+      }
+      if let Some(failure) = core_proc_failure(namespace, &resolved_definition, code_entry) {
+        data["failure"] = serde_json::to_value(failure).map_err(|error| format!("Failed to serialize failure class: {error}"))?;
+      }
+      return emit_def_query(data, revision, format, None);
+    }
     let mut data = code_entry_to_json(code_entry)?;
     data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
     if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
@@ -5255,12 +5321,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .and_then(|ffi| js_ffi_query_info(input_path, &snapshot, namespace, ffi)),
     )
     .map_err(|error| format!("Failed to serialize JavaScript FFI provenance: {error}"))?;
-    return emit_def_query(
-      data,
-      Some(snapshot::definition_revision(code_entry)?),
-      format,
-      code_entry.ffi.as_ref(),
-    );
+    return emit_def_query(data, revision, format, code_entry.ffi.as_ref());
   }
 
   let mut out = String::new();
@@ -6488,52 +6549,6 @@ fn cursor_last_query(
   })
 }
 
-fn handle_repeat_cursor_search(input_path: &str, forward: bool) -> Result<(), String> {
-  let last_query = load_cursor_last_query(input_path)?;
-  let selected_index = if forward {
-    last_query
-      .selected_index
-      .checked_add(1)
-      .ok_or("Saved query result index overflowed.")?
-  } else {
-    last_query
-      .selected_index
-      .checked_sub(1)
-      .ok_or("The saved query cursor is already at the first result.")?
-  };
-  let current_revision = snapshot_content_revision(input_path)?;
-  if current_revision != last_query.snapshot_revision {
-    return Err(
-      "Snapshot changed since the saved cursor search. Refusing to reuse its result index; rerun the original search with `--set-cursor <index>`."
-        .to_string(),
-    );
-  }
-  let common_opts = SearchCommonOpts {
-    filter: last_query.filter.as_deref(),
-    loose: !last_query.exact,
-    regex: last_query.regex,
-    max_depth: last_query.max_depth,
-    entry: last_query.entry.as_deref(),
-    source: SearchSource::parse(&last_query.source)?,
-    detail_offset: 0,
-    parent_path: false,
-    format: QueryRenderFormat::Human,
-    set_cursor: Some(selected_index),
-    compact_output: true,
-  };
-  match last_query.command.as_str() {
-    "search" => handle_search_leaf(input_path, &last_query.pattern, last_query.start_path.as_deref(), &common_opts),
-    "search-expr" => handle_search_expr(
-      input_path,
-      &last_query.pattern,
-      last_query.pattern_is_json,
-      last_query.start_path.as_deref(),
-      &common_opts,
-    ),
-    other => Err(format!("Saved cursor query command '{other}' is not repeatable.")),
-  }
-}
-
 fn parse_search_start_path(start_path: Option<&str>) -> Result<Option<Vec<usize>>, String> {
   start_path
     .map(|path| parse_path(path).map_err(|error| format!("Invalid start path '{path}': {error}")))
@@ -6996,28 +7011,6 @@ fn matches_exact_structure(node: &Cirru, pattern: &Cirru) -> bool {
 // L4: path expression resolver
 // ═══════════════════════════════════════════════════════════════════════════════
 
-fn handle_query_path(input_path: &str, opts: &QueryPathCommand, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, &opts.namespace, entry)?;
-  let file_data = snapshot
-    .files
-    .get(opts.namespace.as_str())
-    .ok_or_else(|| format!("Namespace '{}' not found", opts.namespace))?;
-
-  // Collect all definitions as the top-level nodes to search within
-  // For each def, we'll search the def's code
-  // Simple approach: just search within each def's code
-  for (def_name, code_entry) in &file_data.defs {
-    match resolve_path_expression(&code_entry.code, &opts.selector) {
-      Ok(path) => {
-        println!("{} {} -> {}", opts.namespace, def_name, format_path(&path));
-        return Ok(());
-      }
-      Err(_) => continue,
-    }
-  }
-  Err(format!("Path expression not found in namespace '{}'", opts.namespace))
-}
-
 pub(crate) fn resolve_path_expression(root: &Cirru, selector: &str) -> Result<Vec<usize>, String> {
   // Parse the selector as Cirru
   let parsed = cirru_parser::parse(selector).map_err(|e| format!("Failed to parse path selector: {e}"))?;
@@ -7136,50 +7129,6 @@ fn starts_with_pattern(node_children: &[Cirru], pattern: &[Cirru]) -> bool {
     }
   }
   true
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Phase 4: anchor annotations
-// ═══════════════════════════════════════════════════════════════════════════════
-
-fn handle_query_anchors(input_path: &str, opts: &QueryAnchorsCommand, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, &opts.namespace, entry)?;
-  let file_data = snapshot
-    .files
-    .get(opts.namespace.as_str())
-    .ok_or_else(|| format!("Namespace '{}' not found", opts.namespace))?;
-
-  for (def_name, code_entry) in &file_data.defs {
-    let anchors = find_anchors(&code_entry.code, &[]);
-    for (path, anchor_name) in anchors {
-      println!("  @anchor:{anchor_name} -> {}/{def_name} {}", opts.namespace, format_path(&path));
-    }
-  }
-  Ok(())
-}
-
-fn find_anchors(node: &Cirru, current_path: &[usize]) -> Vec<(Vec<usize>, String)> {
-  let mut results = vec![];
-  if let Cirru::List(children) = node {
-    // Look for `noted @anchor:<name> expr` pattern
-    if children.len() >= 3
-      && let Cirru::Leaf(first) = &children[0]
-      && first.as_ref() == "noted"
-      && let Cirru::Leaf(tag) = &children[1]
-    {
-      let tag_str = tag.as_ref();
-      if let Some(name) = tag_str.strip_prefix("@anchor:") {
-        results.push((current_path.to_vec(), name.to_string()));
-      }
-    }
-    // Recurse into children
-    for (i, child) in children.iter().enumerate() {
-      let mut child_path = current_path.to_vec();
-      child_path.push(i);
-      results.extend(find_anchors(child, &child_path));
-    }
-  }
-  results
 }
 
 #[cfg(test)]

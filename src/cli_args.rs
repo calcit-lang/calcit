@@ -116,7 +116,7 @@ pub enum CalcitCommand {
   Test(TestCommand),
   /// preview or apply compiler-guided source migrations
   Fix(FixCommand),
-  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, effects-graph)
+  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
   Analyze(AnalyzeCommand),
   /// query project information (namespaces, definitions, configs)
   Query(QueryCommand),
@@ -216,9 +216,6 @@ pub enum FfiSubcommand {
 #[argh(subcommand, name = "export")]
 /// export versioned Interface IR from local definitions with typed schemas and FFI lowering metadata
 pub struct FfiExportCommand {
-  /// [Deprecated] use `--format json`; output one machine-readable JSON document instead of the human inventory
-  #[argh(switch)]
-  pub json: bool,
   /// select native raw bindings or the directional component surface
   #[argh(option, default = "String::from(\"native\")")]
   pub boundary: String,
@@ -371,7 +368,7 @@ pub struct EvalCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "analyze")]
-/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, effects-graph)
+/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
 pub struct AnalyzeCommand {
   #[argh(subcommand)]
   pub subcommand: AnalyzeSubcommand,
@@ -380,7 +377,7 @@ pub struct AnalyzeCommand {
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand)]
 pub enum AnalyzeSubcommand {
-  /// analyze call graph structure from entry point; `--counts` counts calls, `--diff <ref>` compares against a Git ref
+  /// analyze call graph structure from entry point; `--counts` counts calls, `--diff <ref>` compares against a Git ref, `--effects` builds the State/Transform/Effect graph
   CallGraph(CallGraphCommand),
   /// compare current snapshot (or one definition) against a Git ref with structured tree diff
   ProgramDiff(ProgramDiffCommand),
@@ -390,8 +387,6 @@ pub enum AnalyzeSubcommand {
   WeakTypes(WeakTypesCommand),
   /// run a declarative project verification profile
   Verify(VerifyCommand),
-  /// decompose entry into State / Transform / Effect graph
-  EffectsGraph(EffectsGraphCommand),
 }
 
 /// run a declarative project verification profile
@@ -520,7 +515,7 @@ pub struct CheckExamplesCommand {
   pub js: bool,
 }
 
-/// analyze call tree structure from entry point; `--counts` counts call occurrences, `--diff <ref>` compares against a Git ref
+/// analyze call tree structure from entry point; `--counts` counts call occurrences, `--diff <ref>` compares against a Git ref, `--effects` builds the State/Transform/Effect graph
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "call-graph")]
 pub struct CallGraphCommand {
@@ -533,13 +528,13 @@ pub struct CallGraphCommand {
   /// include core/library calls in the output
   #[argh(switch)]
   pub include_core: bool,
-  /// maximum depth to traverse (0 = unlimited)
-  #[argh(option, default = "0")]
-  pub max_depth: usize,
+  /// maximum depth to traverse (default: 0 = unlimited, or 2 with --effects)
+  #[argh(option)]
+  pub max_depth: Option<usize>,
   /// show definitions unreachable from the selected entry (may include external entry points)
   #[argh(switch)]
   pub show_unused: bool,
-  /// output format: human (default, LLM-friendly; legacy alias text), edn, or json; `--diff` supports human only
+  /// output format: human (default, LLM-friendly; legacy aliases text, tree), edn, or json; `--diff` supports human only
   #[argh(option, default = "String::from(\"text\")")]
   pub format: String,
   /// count call occurrences per definition instead of printing the tree
@@ -551,32 +546,33 @@ pub struct CallGraphCommand {
   /// compare the call graph against a Git ref (e.g. HEAD~1, main, or a commit SHA) and annotate code changes
   #[argh(option)]
   pub diff: Option<String>,
+  /// decompose entry into a State / Transform / Effect dependency graph instead of a plain call tree
+  #[argh(switch)]
+  pub effects: bool,
+  /// with --effects, transform compression level: summary (default), full, or minimal
+  #[argh(option)]
+  pub detail: Option<String>,
+  /// with --effects, enable ANSI colors in tree output (default: true; pass false to disable)
+  #[argh(option)]
+  pub color: Option<bool>,
 }
 
-/// decompose program into State / Transform / Effect graph from entry point
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "effects-graph")]
+/// options of `analyze call-graph --effects`, normalized from `CallGraphCommand`
+#[derive(PartialEq, Debug, Clone)]
 pub struct EffectsGraphCommand {
   /// directly specify root definition to analyze (format: ns/def). If omitted, uses init-fn from config
-  #[argh(option)]
   pub root: Option<String>,
   /// only show definitions whose namespace starts with this prefix
-  #[argh(option)]
   pub ns_prefix: Option<String>,
   /// include core/library calls in the output
-  #[argh(switch)]
   pub include_core: bool,
   /// maximum depth to traverse (0 = unlimited, 2 = default)
-  #[argh(option, default = "2")]
   pub max_depth: usize,
   /// output format: human (default, State / Transform / Effect tree; legacy alias tree), edn, or json
-  #[argh(option, default = "String::from(\"tree\")")]
   pub format: String,
   /// transform compression level: summary, full, or minimal
-  #[argh(option, default = "String::from(\"summary\")")]
   pub detail: String,
   /// enable ANSI colors in tree output (default: true; pass false to disable)
-  #[argh(option, default = "true")]
   pub color: bool,
 }
 
@@ -656,14 +652,8 @@ pub enum QuerySubcommand {
   Config(QueryConfigCommand),
   /// read .calcit/error.cirru file
   Error(QueryErrorCommand),
-  /// read a definition's full code
+  /// read a definition's full code, summary (`--summary`), or examples/tests (`--only`)
   Def(QueryDefCommand),
-  /// peek definition signature without full body
-  Peek(QueryPeekCommand),
-  /// read examples of a definition
-  Examples(QueryExamplesCommand),
-  /// read definition-attached tests
-  Tests(QueryTestsCommand),
   /// find symbol across namespaces
   Find(QueryFindCommand),
   /// find usages of a definition
@@ -672,10 +662,6 @@ pub enum QuerySubcommand {
   Search(QuerySearchCommand),
   /// search for structural expressions (Cirru expr or JSON array) in definition
   SearchExpr(QuerySearchExprCommand),
-  /// recompute the last cursor-setting search and select its next match
-  Next(QueryNextCommand),
-  /// recompute the last cursor-setting search and select its previous match
-  Prev(QueryPrevCommand),
   /// read a definition's schema (type information)
   Schema(QuerySchemaCommand),
   /// inspect a type and its statically available methods
@@ -684,10 +670,6 @@ pub enum QuerySubcommand {
   TypeAt(QueryTypeAtCommand),
   /// gather bounded semantic context for one definition
   Context(QueryContextCommand),
-  /// resolve a semantic path expression to numeric indices
-  Path(QueryPathCommand),
-  /// list @anchor annotations in a namespace
-  Anchors(QueryAnchorsCommand),
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -813,7 +795,7 @@ pub struct QueryErrorCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "def")]
-/// read a definition's full code, or builtin metadata when source is unavailable
+/// read a definition's full code, summary (`--summary`), examples/tests (`--only`), or builtin metadata
 pub struct QueryDefCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
@@ -821,6 +803,12 @@ pub struct QueryDefCommand {
   /// output format: Markdown-compatible human (default), edn, json, or cirru (only `quote $ <definition>`, accepted by `edit def --overwrite --input-format cirru`)
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
+  /// show compact signature/doc/schema/cases/counts preview without full body
+  #[argh(switch)]
+  pub summary: bool,
+  /// show only one section of the definition: examples or tests
+  #[argh(option)]
+  pub only: Option<String>,
   /// preferred nodes per display fragment when large expressions are chunked
   #[argh(option, default = "56")]
   pub chunk_target_nodes: usize,
@@ -836,33 +824,6 @@ pub struct QueryDefCommand {
   /// non-chunked Markdown output; use --format cirru for source that can be written back
   #[argh(switch)]
   pub raw: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "peek")]
-/// peek definition signature or builtin metadata without full body
-pub struct QueryPeekCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "examples")]
-/// read examples of a definition or builtin helper
-pub struct QueryExamplesCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "tests")]
-/// read definition-attached tests
-pub struct QueryTestsCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -979,37 +940,6 @@ pub struct QuerySearchExprCommand {
   pub set_cursor: Option<usize>,
 }
 
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "next")]
-/// recompute the last cursor-setting search and select its next match
-pub struct QueryNextCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "prev")]
-/// recompute the last cursor-setting search and select its previous match
-pub struct QueryPrevCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "path")]
-/// resolve a semantic path expression (heading/nth) to numeric indices
-pub struct QueryPathCommand {
-  /// target namespace (e.g. "app.main")
-  #[argh(positional)]
-  pub namespace: String,
-  /// path expression in Cirru syntax (one-liner: "path heading def {} :name |add nth 2")
-  #[argh(option, long = "selector")]
-  pub selector: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "anchors")]
-/// list @anchor annotations in a namespace
-pub struct QueryAnchorsCommand {
-  /// target namespace (e.g. "app.main")
-  #[argh(positional)]
-  pub namespace: String,
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Docs subcommand - documentation tools
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1043,107 +973,7 @@ pub enum DocsSubcommand {
   CheckMd(DocsCheckMdCommand),
   /// format fenced ```cirru code blocks in a markdown file
   FormatMd(DocsFormatMdCommand),
-  /// build and query the structured documentation relationship graph
-  Graph(DocsGraphCommand),
 }
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "graph")]
-/// build and query the structured documentation relationship graph
-pub struct DocsGraphCommand {
-  #[argh(subcommand)]
-  pub subcommand: DocsGraphSubcommand,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand)]
-pub enum DocsGraphSubcommand {
-  /// parse docs and write the JSON graph cache
-  Build(DocsGraphBuildCommand),
-  /// rebuild the graph and report broken relationships
-  Check(DocsGraphCheckCommand),
-  /// list direct child nodes of a parent node
-  Children(DocsGraphNodeCommand),
-  /// list direct relationships around a node
-  Related(DocsGraphRelatedCommand),
-  /// find a short relationship path between two nodes
-  Path(DocsGraphPathCommand),
-  /// find documentation nodes associated with a Calcit definition
-  Explain(DocsGraphExplainCommand),
-  /// list Calcit definitions without documentation references
-  Missing(DocsGraphMissingCommand),
-  /// list document nodes that have no graph relationships
-  Orphans(DocsGraphOrphansCommand),
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "build")]
-/// parse docs and write the JSON graph cache
-pub struct DocsGraphBuildCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "check")]
-/// rebuild the graph and report broken relationships
-pub struct DocsGraphCheckCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "children")]
-/// list direct child nodes of a parent node
-pub struct DocsGraphNodeCommand {
-  /// node id to inspect
-  #[argh(positional)]
-  pub node: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "related")]
-/// list direct relationships around a node
-pub struct DocsGraphRelatedCommand {
-  /// node id to inspect
-  #[argh(positional)]
-  pub node: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "path")]
-/// find a short relationship path between two nodes
-pub struct DocsGraphPathCommand {
-  /// starting node id
-  #[argh(positional)]
-  pub from: String,
-  /// destination node id
-  #[argh(positional)]
-  pub to: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "explain")]
-/// find documentation nodes associated with a Calcit definition
-pub struct DocsGraphExplainCommand {
-  /// namespace/definition or code reference to locate
-  #[argh(positional)]
-  pub definition: String,
-  /// include the definition doc and example availability
-  #[argh(switch)]
-  pub full: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "missing")]
-/// list Calcit definitions without documentation references
-pub struct DocsGraphMissingCommand {
-  /// only include definitions whose namespace starts with this prefix
-  #[argh(option)]
-  pub ns: Option<String>,
-  /// maximum number of missing definitions to print
-  #[argh(option, default = "50")]
-  pub limit: usize,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "orphans")]
-/// list document nodes that have no graph relationships
-pub struct DocsGraphOrphansCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "scopes")]
@@ -1475,22 +1305,14 @@ pub enum EditSubcommand {
   MvDef(EditMvDefCommand),
   /// delete a definition
   RmDef(EditRmDefCommand),
-  /// update definition documentation
-  Doc(EditDocCommand),
+  /// update definition metadata (doc, tags, examples, test removals)
+  Meta(EditMetaCommand),
   /// update definition schema payload (inside quote)
   Schema(EditSchemaCommand),
   /// set or clear host FFI metadata on a definition
   Ffi(EditFfiCommand),
-  /// set definition examples
-  Examples(EditExamplesCommand),
-  /// add a single example to definition
-  AddExample(EditAddExampleCommand),
   /// add a named test to a definition
   AddTest(EditAddTestCommand),
-  /// remove a named test from a definition
-  RmTest(EditRmTestCommand),
-  /// view or update definition tags
-  Tags(EditTagsCommand),
   /// add a new namespace
   AddNs(EditAddNsCommand),
   /// delete a namespace
@@ -1503,12 +1325,6 @@ pub enum EditSubcommand {
   AddImport(EditAddImportCommand),
   /// remove an import rule from namespace
   RmImport(EditRmImportCommand),
-  /// describe incremental code changes and clear .calcit/error.cirru
-  Inc(EditIncCommand),
-  /// copy node from one path to another within a definition
-  Cp(EditCpCommand),
-  /// move node from one path to another within a definition (removes source)
-  Mv(EditMvNodeCommand),
   /// rename a definition within its namespace (no overwrite)
   Rename(EditRenameCommand),
   /// extract a sub-expression into a new definition and replace in-place with the new name
@@ -1628,15 +1444,60 @@ pub struct EditRmDefCommand {
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "doc")]
-/// update definition documentation
-pub struct EditDocCommand {
+#[argh(subcommand, name = "meta")]
+/// update definition metadata (`doc`, `tags`, `examples`, `tests` removals)
+pub struct EditMetaCommand {
   /// target in format "namespace/definition"
   #[argh(positional)]
   pub target: String,
-  /// documentation text
-  #[argh(positional)]
-  pub doc: String,
+  /// set definition documentation text verbatim
+  #[argh(option)]
+  pub doc: Option<String>,
+  /// replace tags with a comma-separated list (pass "" to clear)
+  #[argh(option)]
+  pub tags: Option<String>,
+  /// add a tag (repeatable)
+  #[argh(option, long = "add-tag")]
+  pub add_tags: Vec<String>,
+  /// remove a tag (repeatable)
+  #[argh(option, long = "rm-tag")]
+  pub rm_tags: Vec<String>,
+  /// clear all tags
+  #[argh(switch, long = "clear-tags")]
+  pub clear_tags: bool,
+  /// replace all examples from --file, --code, or stdin (one top-level quote per example)
+  #[argh(switch, long = "examples")]
+  pub examples: bool,
+  /// append or insert one example from --file, --code, or stdin
+  #[argh(switch, long = "add-example")]
+  pub add_example: bool,
+  /// insertion index for --add-example (default: append to end)
+  #[argh(option, long = "at")]
+  pub at: Option<usize>,
+  /// clear all examples
+  #[argh(switch, long = "clear-examples")]
+  pub clear_examples: bool,
+  /// read example payload from file (used with --examples or --add-example)
+  #[argh(option)]
+  pub file: Option<String>,
+  /// inline example payload (used with --examples or --add-example)
+  #[argh(option, long = "code")]
+  pub code: Option<String>,
+  /// syntax-node transport format for --add-example: cirru, json-ast, or compatibility mode auto
+  #[argh(option, long = "input-format", default = "SyntaxInputFormat::Auto")]
+  pub input_format: SyntaxInputFormat,
+  /// remove a named test from the definition (repeatable)
+  #[argh(option, long = "rm-test")]
+  pub rm_tests: Vec<String>,
+  /// require snapshot content to match this revision before writing
+  #[argh(option, long = "expect-revision")]
+  pub expect_revision: Option<String>,
+  /// preview metadata changes without writing the snapshot
+  #[argh(switch, long = "dry-run")]
+  pub dry_run: bool,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -1682,45 +1543,6 @@ pub struct EditFfiCommand {
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "examples")]
-/// set definition examples — replaces all (input via --file, --code, or pipe via stdin)
-pub struct EditExamplesCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// read quoted Cirru nodes from file, one top-level quote per example
-  #[argh(option)]
-  pub file: Option<String>,
-  /// quoted Cirru nodes, one top-level quote per example
-  #[argh(option, long = "code")]
-  pub code: Option<String>,
-  /// clear all examples
-  #[argh(switch, long = "clear")]
-  pub clear: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "add-example")]
-/// add a single example to definition (input via --file, --code, or pipe via stdin)
-pub struct EditAddExampleCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// position to insert at (default: append to end)
-  #[argh(option, long = "at")]
-  pub at: Option<usize>,
-  /// read one example node from file; select its transport with --input-format
-  #[argh(option)]
-  pub file: Option<String>,
-  /// one example node as inline text; select its transport with --input-format
-  #[argh(option, long = "code")]
-  pub code: Option<String>,
-  /// syntax-node transport format: cirru, json-ast, or compatibility mode auto
-  #[argh(option, long = "input-format", default = "SyntaxInputFormat::Auto")]
-  pub input_format: SyntaxInputFormat,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "add-test")]
 /// add a named test to a definition (input via --file, --code, or pipe via stdin)
 pub struct EditAddTestCommand {
@@ -1745,30 +1567,6 @@ pub struct EditAddTestCommand {
   /// replace an existing test with the same name
   #[argh(switch, long = "overwrite")]
   pub overwrite: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "rm-test")]
-/// remove a named test from a definition
-pub struct EditRmTestCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// exact test name to remove
-  #[argh(positional)]
-  pub name: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "tags")]
-/// view or update definition tags
-pub struct EditTagsCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// comma-separated tags; omit to view, pass empty string to clear
-  #[argh(positional)]
-  pub tags: Option<String>,
 }
 
 // --- Namespace operations ---
@@ -1882,30 +1680,6 @@ pub struct EditRmImportCommand {
   pub source_ns: String,
 }
 
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "inc")]
-/// apply incremental changes (defs and namespaces) for downstream tooling
-pub struct EditIncCommand {
-  /// namespaces whose entire file should be treated as newly added (e.g. "app.new")
-  #[argh(option, long = "added-ns")]
-  pub added_ns: Vec<String>,
-  /// namespaces that should be treated as removed from the project
-  #[argh(option, long = "removed-ns")]
-  pub removed_ns: Vec<String>,
-  /// namespaces whose ns form/imports changed (stores latest ns block)
-  #[argh(option, long = "ns-updated")]
-  pub ns_updated: Vec<String>,
-  /// definitions that were newly added (format: namespace/definition)
-  #[argh(option, long = "added")]
-  pub added: Vec<String>,
-  /// definitions that were deleted (format: namespace/definition)
-  #[argh(option, long = "removed")]
-  pub removed: Vec<String>,
-  /// definitions that were modified (format: namespace/definition)
-  #[argh(option, long = "changed")]
-  pub changed: Vec<String>,
-}
-
 // ========================================================================
 // Code command - fine-grained code tree operations
 // ========================================================================
@@ -1968,42 +1742,6 @@ pub struct TreeShowCommand {
   /// annotate each nested list with its path index
   #[argh(switch)]
   pub path_annotations: bool,
-}
-
-/// copy node from one path to another within a definition
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "cp")]
-pub struct EditCpCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// path to the source node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "from")]
-  pub from: String,
-  /// path to the destination node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "path")]
-  pub path: String,
-  /// position relative to the destination node (before, after, append-child, prepend-child, replace)
-  #[argh(option, long = "at", default = "String::from(\"after\")")]
-  pub at: String,
-}
-
-/// move node from one path to another within a definition (removes source)
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "mv")]
-pub struct EditMvNodeCommand {
-  /// target in format "namespace/definition"
-  #[argh(positional)]
-  pub target: String,
-  /// path to the source node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "from")]
-  pub from: String,
-  /// path to the destination node (dot-separated coordinates, e.g. "@2.1.0")
-  #[argh(option, long = "path")]
-  pub path: String,
-  /// position relative to the destination node (before, after, append-child, prepend-child, replace)
-  #[argh(option, long = "at", default = "String::from(\"after\")")]
-  pub at: String,
 }
 
 /// rename a definition within its namespace (no overwrite)
@@ -2287,11 +2025,6 @@ pub enum CursorSubcommand {
   Show(CursorShowCommand),
   Clear(CursorClearCommand),
   Move(CursorMoveCommand),
-  Push(CursorPushCommand),
-  Pop(CursorPopCommand),
-  Anchor(CursorAnchorCommand),
-  Marks(CursorMarksCommand),
-  Clipboard(CursorClipboardCommand),
   Apply(CursorApplyCommand),
 }
 
@@ -2340,55 +2073,6 @@ pub struct CursorMoveCommand {
   /// steps for next, prev, forward, backward, or back (default 1)
   #[argh(option)]
   pub count: Option<usize>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "push")]
-/// push the current cursor location onto the explicit stack
-pub struct CursorPushCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "pop")]
-/// restore and remove the most recently pushed cursor location
-pub struct CursorPopCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "anchor")]
-/// manage the region anchor: `anchor [set]`, `anchor clear`, or `anchor show` (the sibling region between anchor and cursor)
-pub struct CursorAnchorCommand {
-  /// action: set (default), clear, or show
-  #[argh(positional)]
-  pub action: Option<String>,
-  /// output format for `show`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "marks")]
-/// manage bounded named marks: `marks [list]`, `marks set <name>`, `marks go <name>`, `marks drop <name>`
-pub struct CursorMarksCommand {
-  /// action (list by default, or set, go, drop) followed by a mark name for set, go, and drop
-  #[argh(positional)]
-  pub args: Vec<String>,
-  /// output format for `list`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "clipboard")]
-/// manage the cursor clipboard: `clipboard [show]`, `copy`, `cut`, `paste [--at <position>]`, `clear`
-pub struct CursorClipboardCommand {
-  /// action: show (default), copy, cut, paste, or clear
-  #[argh(positional)]
-  pub action: Option<String>,
-  /// paste position relative to the cursor: before, after (default), prepend-child, append-child, replace
-  #[argh(option)]
-  pub at: Option<String>,
-  /// output format for `show`: human (default), edn, or json
-  #[argh(option)]
-  pub format: Option<String>,
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

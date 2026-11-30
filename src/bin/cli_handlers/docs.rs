@@ -3,17 +3,17 @@
 //! Handles: calcit docs scopes, search, list, sections, read (including `--start`/`--lines` ranges)
 
 use super::stdout::{cli_print as print, cli_println as println};
-use calcit::cli_args::{DocsCommand, DocsGraphSubcommand, DocsReadCommand, DocsSubcommand};
+use calcit::cli_args::{DocsCommand, DocsReadCommand, DocsSubcommand};
 use colored::Colorize;
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Once;
+use walkdir::WalkDir;
 
 use calcit::ProgramEntries;
 use calcit::calcit::LocatedWarning;
@@ -24,7 +24,6 @@ use calcit::snapshot;
 use calcit::util;
 
 use super::atomic_write::stage_atomic_file;
-use super::docs_cache;
 use super::libs::handle_libs_command;
 use super::markdown_read::{RenderMarkdownOptions, build_heading_sections, render_markdown_sections};
 use super::tips::command_guidance_enabled;
@@ -194,7 +193,6 @@ pub fn handle_docs_command(cmd: &DocsCommand) -> Result<(), String> {
       handle_check_md(&opts.file, &opts.snapshot, &opts.dep, opts.quiet, opts.failures_only)
     }
     DocsSubcommand::FormatMd(opts) => handle_format_md(&opts.file, opts.check),
-    DocsSubcommand::Graph(opts) => handle_graph_command(&opts.subcommand),
   }
 }
 
@@ -213,20 +211,6 @@ fn reject_read_line_range_conflicts(opts: &DocsReadCommand) -> Result<(), String
   Ok(())
 }
 
-fn build_graph_cache(force_rebuild: bool) -> Result<(PathBuf, docs_cache::DocsCache), String> {
-  let docs_dir = get_guidebook_dir()?;
-  if !force_rebuild
-    && let Ok(cache) = docs_cache::read_cache(&docs_dir)
-    && docs_cache::cache_is_fresh(&docs_dir, &cache)?
-  {
-    return Ok((docs_cache::cache_path(&docs_dir)?, cache));
-  }
-  let cache = docs_cache::build_cache(&docs_dir)?;
-  let cache_path = docs_cache::write_cache(&docs_dir, &cache)?;
-  let cache = docs_cache::read_cache(&docs_dir)?;
-  Ok((cache_path, cache))
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DefinitionDocLink {
   pub id: String,
@@ -235,209 +219,59 @@ pub(crate) struct DefinitionDocLink {
   pub summary: Option<String>,
 }
 
-/// Resolve documentation nodes for a definition without mutating the docs
-/// cache. Semantic read commands use this to enrich their result while keeping
-/// cache installation an explicit `calcit docs graph build` operation.
-pub(crate) fn lookup_definition_docs(definition: &str) -> Result<Vec<DefinitionDocLink>, String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DefinitionDocsLookup {
+  pub links: Vec<DefinitionDocLink>,
+  pub unreadable_files: Vec<(String, String)>,
+}
+
+/// Resolve documentation nodes for a definition by scanning markdown
+/// frontmatter (`id`, `title`, `summary`, `code_refs`) in memory.
+pub(crate) fn lookup_definition_docs(definition: &str) -> Result<DefinitionDocsLookup, String> {
   let docs_dir = get_guidebook_dir()?;
-  let cache = match docs_cache::read_cache(&docs_dir) {
-    Ok(cache) if docs_cache::cache_is_fresh(&docs_dir, &cache)? => cache,
-    _ => docs_cache::build_cache(&docs_dir)?,
-  };
-  let mut links = cache
-    .nodes
-    .iter()
-    .filter(|node| node.id == definition || node.code_refs.iter().any(|reference| reference == definition))
-    .map(|node| DefinitionDocLink {
-      id: node.id.clone(),
-      path: node.path.clone(),
-      title: node.title.clone(),
-      summary: node.summary.clone(),
-    })
-    .collect::<Vec<_>>();
+  let mut links = Vec::new();
+  let mut unreadable_files = Vec::new();
+  let mut seen_ids: HashMap<String, String> = HashMap::new();
+  for entry in WalkDir::new(&docs_dir).sort_by_file_name() {
+    let entry = entry.map_err(|err| format!("Failed to walk documentation directory {docs_dir:?}: {err}"))?;
+    let path = entry.path();
+    if !entry.file_type().is_file() || path.extension().and_then(|value| value.to_str()) != Some("md") {
+      continue;
+    }
+    let relative_path = path
+      .strip_prefix(&docs_dir)
+      .map_err(|_| format!("Unable to make documentation path relative: {path:?}"))?
+      .to_string_lossy()
+      .replace(std::path::MAIN_SEPARATOR, "/");
+    let content = match fs::read_to_string(path) {
+      Ok(content) => content,
+      Err(err) => {
+        unreadable_files.push((relative_path, err.to_string()));
+        continue;
+      }
+    };
+    let metadata = parse_doc_knowledge_metadata(&content);
+    let Some(id) = metadata.id else {
+      continue;
+    };
+    if let Some(previous_path) = seen_ids.insert(id.clone(), relative_path.clone()) {
+      return Err(format!(
+        "Duplicate documentation node id '{id}' in '{previous_path}' and '{relative_path}'"
+      ));
+    }
+    if id != definition && !metadata.code_refs.iter().any(|reference| reference == definition) {
+      continue;
+    }
+    links.push(DefinitionDocLink {
+      id,
+      path: relative_path,
+      title: metadata.title,
+      summary: metadata.summary,
+    });
+  }
   links.sort_by(|left, right| left.id.cmp(&right.id).then(left.path.cmp(&right.path)));
   links.dedup_by(|left, right| left.id == right.id && left.path == right.path);
-  Ok(links)
-}
-
-fn graph_node<'a>(cache: &'a docs_cache::DocsCache, node_id: &str) -> Result<&'a docs_cache::KnowledgeNode, String> {
-  cache
-    .nodes
-    .iter()
-    .find(|node| node.id == node_id)
-    .ok_or_else(|| format!("Documentation node '{node_id}' not found. Use 'calcit docs graph build' first or inspect the graph cache."))
-}
-
-fn print_graph_node(node: &docs_cache::KnowledgeNode) {
-  let title = node.title.as_deref().unwrap_or("(untitled)");
-  println!("{}\t{}\t{}", node.id, title, node.path);
-}
-
-fn handle_graph_command(command: &DocsGraphSubcommand) -> Result<(), String> {
-  match command {
-    DocsGraphSubcommand::Build(_) => {
-      let (path, cache) = build_graph_cache(true)?;
-      println!(
-        "Built documentation graph: {} document nodes, {} edges, {} definitions",
-        cache.nodes.len(),
-        cache.edges.len(),
-        cache.definitions.len()
-      );
-      println!("Cache: {}", path.display());
-      Ok(())
-    }
-    DocsGraphSubcommand::Check(_) => {
-      let (_, cache) = build_graph_cache(false)?;
-      let dangling = docs_cache::dangling_edges(&cache);
-      if dangling.is_empty() {
-        println!(
-          "Documentation graph check passed: {} nodes, {} edges",
-          cache.nodes.len(),
-          cache.edges.len()
-        );
-        Ok(())
-      } else {
-        println!("Documentation graph check failed: {} dangling edge(s)", dangling.len());
-        for edge in dangling {
-          println!("{} --{}--> {}", edge.from, edge.relation, edge.to);
-        }
-        Err("Documentation graph contains dangling edges".to_string())
-      }
-    }
-    DocsGraphSubcommand::Children(opts) => {
-      let (_, cache) = build_graph_cache(false)?;
-      graph_node(&cache, &opts.node)?;
-      let mut children = cache
-        .edges
-        .iter()
-        .filter(|edge| edge.relation == "parent" && edge.to == opts.node)
-        .filter_map(|edge| cache.nodes.iter().find(|node| node.id == edge.from))
-        .collect::<Vec<_>>();
-      children.sort_by(|left, right| left.id.cmp(&right.id));
-      for child in children {
-        print_graph_node(child);
-      }
-      Ok(())
-    }
-    DocsGraphSubcommand::Related(opts) => {
-      let (_, cache) = build_graph_cache(false)?;
-      graph_node(&cache, &opts.node)?;
-      let mut related = cache
-        .edges
-        .iter()
-        .filter(|edge| edge.from == opts.node || edge.to == opts.node)
-        .filter_map(|edge| {
-          let other = if edge.from == opts.node { &edge.to } else { &edge.from };
-          cache.nodes.iter().find(|node| &node.id == other)
-        })
-        .collect::<Vec<_>>();
-      related.sort_by(|left, right| left.id.cmp(&right.id));
-      related.dedup_by(|left, right| left.id == right.id);
-      for node in related {
-        print_graph_node(node);
-      }
-      Ok(())
-    }
-    DocsGraphSubcommand::Path(opts) => {
-      let (_, cache) = build_graph_cache(false)?;
-      graph_node(&cache, &opts.from)?;
-      graph_node(&cache, &opts.to)?;
-      let mut adjacency: HashMap<&str, Vec<&str>> = HashMap::new();
-      for edge in &cache.edges {
-        adjacency.entry(edge.from.as_str()).or_default().push(edge.to.as_str());
-        adjacency.entry(edge.to.as_str()).or_default().push(edge.from.as_str());
-      }
-      let mut queue = VecDeque::from([opts.from.as_str()]);
-      let mut previous = HashMap::from([(opts.from.as_str(), None)]);
-      while let Some(current) = queue.pop_front() {
-        if current == opts.to {
-          break;
-        }
-        for next in adjacency.get(current).into_iter().flatten() {
-          if !previous.contains_key(next) {
-            previous.insert(next, Some(current));
-            queue.push_back(next);
-          }
-        }
-      }
-      if !previous.contains_key(opts.to.as_str()) {
-        return Err(format!("No relationship path from '{}' to '{}'", opts.from, opts.to));
-      }
-      let mut path = Vec::new();
-      let mut current = Some(opts.to.as_str());
-      while let Some(node) = current {
-        path.push(node);
-        current = previous.get(node).copied().flatten();
-      }
-      path.reverse();
-      println!("{}", path.join(" -> "));
-      Ok(())
-    }
-    DocsGraphSubcommand::Explain(opts) => {
-      let (_, cache) = build_graph_cache(false)?;
-      let definition = cache.definitions.iter().find(|definition| definition.id == opts.definition);
-      let matches = cache
-        .nodes
-        .iter()
-        .filter(|node| node.id == opts.definition || node.code_refs.iter().any(|reference| reference == &opts.definition))
-        .collect::<Vec<_>>();
-      if matches.is_empty() {
-        return Err(format!("No documentation node references '{}'.", opts.definition));
-      }
-      if opts.full
-        && let Some(definition) = definition
-      {
-        println!("Definition: {}", definition.id);
-        if definition.doc.trim().is_empty() {
-          println!("Doc: (none)");
-        } else {
-          println!("Doc: {}", definition.doc);
-        }
-        println!("Examples: {}", if definition.has_examples { "available" } else { "none" });
-      }
-      for node in matches {
-        print_graph_node(node);
-      }
-      Ok(())
-    }
-    DocsGraphSubcommand::Missing(opts) => {
-      let (_, cache) = build_graph_cache(false)?;
-      let missing = docs_cache::missing_definitions(&cache, opts.ns.as_deref());
-      let unresolved = docs_cache::unresolved_code_refs(&cache);
-      let scope = opts.ns.as_deref().unwrap_or("all namespaces");
-      println!("Documented Calcit definitions without graph links ({scope}): {}", missing.len());
-      for definition in missing.iter().take(opts.limit) {
-        println!("  {}", definition.id);
-      }
-      if missing.len() > opts.limit {
-        println!("  ... and {} more", missing.len() - opts.limit);
-      }
-      println!("Unresolved code references: {}", unresolved.len());
-      for (node, reference) in unresolved {
-        println!("  {} -> {}", node, reference);
-      }
-      Ok(())
-    }
-    DocsGraphSubcommand::Orphans(_) => {
-      let (_, cache) = build_graph_cache(false)?;
-      let connected = cache
-        .edges
-        .iter()
-        .flat_map(|edge| [edge.from.as_str(), edge.to.as_str()])
-        .collect::<HashSet<_>>();
-      let mut orphans = cache
-        .nodes
-        .iter()
-        .filter(|node| !connected.contains(node.id.as_str()))
-        .collect::<Vec<_>>();
-      orphans.sort_by(|left, right| left.id.cmp(&right.id));
-      println!("Orphan document nodes: {}", orphans.len());
-      for node in orphans {
-        print_graph_node(node);
-      }
-      Ok(())
-    }
-  }
+  Ok(DefinitionDocsLookup { links, unreadable_files })
 }
 
 const AGENTS_DOC_URL: &str = "https://repo.calcit-lang.org/calcit/docs/CalcitAgent.md";

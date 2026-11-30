@@ -99,7 +99,7 @@ fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() 
 
   assert_eq!(AGENT_MUTATION_CONTRACT_VERSION, 1);
   assert_eq!(contract, repeated);
-  assert_eq!(contract.digest, "md5:9740c74f4a715e5a704b1ebd87b2e18b");
+  assert_eq!(contract.digest, "md5:5cd00964a95e0bbcaf9f87409839cfc2");
   assert!(contract.content.lines().count() <= 40, "contract should stay cheap to reload");
   assert!(contract.content.len() <= 5_000, "contract should stay compact");
   assert!(EMBEDDED_AGENTS_DOC.contains(&contract.content));
@@ -851,6 +851,53 @@ fn format_md_check_does_not_write_and_format_is_idempotent() {
   let canonical = fs::read_to_string(&path).expect("read canonical markdown");
   assert_ne!(canonical, original);
   handle_format_md(path_text, true).expect("canonical markdown should pass check");
+
+  fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn lookup_definition_docs_surfaces_unreadable_files_and_duplicate_ids() {
+  let root = unique_temp_dir("lookup-docs");
+  let docs_dir = root.join(".config/calcit/docs");
+  write_file(
+    &docs_dir.join("features/readable.md"),
+    "---\nid: guide/readable\ntitle: Readable\nsummary: Matches demo def\ncode_refs:\n  - app.main/demo\n---\n# Readable\n",
+  );
+  write_file(
+    &docs_dir.join("features/other.md"),
+    "---\nid: guide/other\ntitle: Other\n---\n# Other\n",
+  );
+  // Write invalid UTF-8 bytes so fs::read_to_string fails reliably across platforms.
+  fs::write(docs_dir.join("features/broken.md"), [0xff_u8, 0xfe, 0xfd]).unwrap();
+
+  let _home = TestHome::new(&root);
+  let lookup = super::lookup_definition_docs("app.main/demo").expect("readable links and skipped path should be returned");
+  assert_eq!(lookup.links.len(), 1);
+  assert_eq!(lookup.links[0].id, "guide/readable");
+  assert_eq!(lookup.unreadable_files.len(), 1);
+  assert_eq!(lookup.unreadable_files[0].0, "features/broken.md");
+
+  let unmatched = super::lookup_definition_docs("app.main/unused").expect("unmatched lookup should still succeed");
+  assert!(unmatched.links.is_empty());
+  assert_eq!(unmatched.unreadable_files.len(), 1);
+
+  fs::remove_file(docs_dir.join("features/broken.md")).unwrap();
+  let clean = super::lookup_definition_docs("app.main/unused").expect("clean non-matching docs produce no errors");
+  assert!(clean.links.is_empty());
+  assert!(clean.unreadable_files.is_empty());
+
+  // Duplicate IDs across unrelated pages must be rejected before filtering by definition.
+  write_file(
+    &docs_dir.join("drafts/dup.md"),
+    "---\nid: guide/other\ntitle: Duplicate\n---\n# Duplicate\n",
+  );
+  let error = super::lookup_definition_docs("app.main/demo").expect_err("duplicate doc id must fail");
+  assert!(
+    error.contains("Duplicate documentation node id 'guide/other'")
+      && error.contains("drafts/dup.md")
+      && error.contains("features/other.md"),
+    "error: {error}"
+  );
 
   fs::remove_dir_all(root).unwrap();
 }

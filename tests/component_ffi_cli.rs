@@ -166,7 +166,7 @@ fn scoped_stream_contract_exports_the_builtin_failure_enum() {
 
 #[test]
 fn native_json_keeps_the_v4_envelope_without_a_boundary_field() {
-  let output = run_calcit(&["ffi", "export", "--json", "--ns", "test-wasm.main"]);
+  let output = run_calcit(&["ffi", "export", "--format", "json", "--ns", "test-wasm.main"]);
   let json: serde_json::Value = serde_json::from_str(&stdout(&output)).expect("native JSON stdout should stay parseable");
 
   assert!(
@@ -307,7 +307,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
     String::from_utf8_lossy(&test_run.stderr)
   );
 
-  // 3. `calcit ffi export --json --ns regex.core` exports IR v4 with Union + FfiResource.
+  // 3. `calcit ffi export --format json --ns regex.core` exports IR v4 with Union + FfiResource.
   let export = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("NO_COLOR", "1")
     .args([
@@ -316,7 +316,8 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
       snapshot_arg,
       "ffi",
       "export",
-      "--json",
+      "--format",
+      "json",
       "--ns",
       "regex.core",
     ])
@@ -561,7 +562,7 @@ fn ffi_resource_union_unblocks_regex_pattern_handle_across_backends() {
     );
   }
 
-  // 4. `calcit ffi export --json --ns regex.core` includes `PatternHandle` as union with `ffi-resource`.
+  // 4. `calcit ffi export --format json --ns regex.core` includes `PatternHandle` as union with `ffi-resource`.
   let export = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("NO_COLOR", "1")
     .args([
@@ -570,7 +571,8 @@ fn ffi_resource_union_unblocks_regex_pattern_handle_across_backends() {
       snapshot_arg,
       "ffi",
       "export",
-      "--json",
+      "--format",
+      "json",
       "--ns",
       "regex.core",
     ])

@@ -12,7 +12,6 @@ mod common;
 mod config;
 mod cursor;
 mod docs;
-mod docs_cache;
 pub(crate) mod edit;
 mod ffi;
 pub(crate) mod fix;

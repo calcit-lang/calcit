@@ -116,16 +116,8 @@ calcit docs read "Documentation Indexing Spec" "Knowledge graph fields"
 # A structure page should expose its operation-oriented sections.
 calcit docs read "List" "Quick Recipes"
 
-# Build and traverse the structured knowledge graph.
-calcit docs graph build
-calcit docs graph check
-calcit docs graph children core/features
-calcit docs graph related core/features/list
-calcit docs graph path core/features/list core/run/edit-tree
-calcit docs graph explain calcit.core/nth
-calcit docs graph explain calcit.core/nth --full
-calcit docs graph missing --ns calcit.core --limit 20
-calcit docs graph orphans
+# Inspect definition context & related docs via query context.
+calcit query context calcit.core/nth --format edn
 ```
 
 ## Agents and Module Checks

@@ -12,17 +12,13 @@
 
 use calcit::calcit::{CalcitTypeAnnotation, DYNAMIC_TYPE};
 use calcit::cli_args::{
-  EditAddExampleCommand, EditAddImportCommand, EditAddNsCommand, EditAddTestCommand, EditCommand, EditCpCommand, EditDefCommand,
-  EditDocCommand, EditExamplesCommand, EditFfiCommand, EditFormatCommand, EditImportsCommand, EditIncCommand, EditMergeCommand,
-  EditMvDefCommand, EditMvNodeCommand, EditRenameCommand, EditRmDefCommand, EditRmImportCommand, EditRmNsCommand, EditRmTestCommand,
-  EditSchemaCommand, EditSplitDefCommand, EditSubcommand, EditTagsCommand, EditTransactionCommand, SyntaxInputFormat,
+  EditAddImportCommand, EditAddNsCommand, EditAddTestCommand, EditCommand, EditDefCommand, EditFfiCommand, EditFormatCommand,
+  EditImportsCommand, EditMergeCommand, EditMetaCommand, EditMvDefCommand, EditRenameCommand, EditRmDefCommand, EditRmImportCommand,
+  EditRmNsCommand, EditSchemaCommand, EditSplitDefCommand, EditSubcommand, EditTransactionCommand, SyntaxInputFormat,
 };
 use calcit::program::validate_import_rules;
 use calcit::program_diff::{CirruEditStrategy, analyze_cirru_edit_advice};
-use calcit::snapshot::{
-  self, ChangesDict, CodeEntry, FileChangeInfo, FileInSnapShot, NsEntry, Snapshot, TestEntry, render_snapshot_content,
-  save_snapshot_to_file,
-};
+use calcit::snapshot::{self, CodeEntry, FileInSnapShot, NsEntry, Snapshot, TestEntry, render_snapshot_content, save_snapshot_to_file};
 use cirru_edn::{Edn, EdnMapView, EdnStructView, EdnTag};
 use cirru_parser::Cirru;
 use colored::Colorize;
@@ -30,7 +26,7 @@ use md5::{Digest, Md5};
 #[cfg(test)]
 use semver::Version;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
@@ -103,25 +99,18 @@ pub fn handle_edit_command(cmd: &EditCommand, snapshot_file: &str) -> Result<(),
     EditSubcommand::Def(opts) => handle_def(opts, snapshot_file),
     EditSubcommand::MvDef(opts) => handle_mv_def(opts, snapshot_file),
     EditSubcommand::RmDef(opts) => handle_rm_def(opts, snapshot_file),
-    EditSubcommand::Cp(opts) => handle_cp_node(opts, snapshot_file),
-    EditSubcommand::Mv(opts) => handle_mv_node(opts, snapshot_file),
     EditSubcommand::Rename(opts) => handle_rename(opts, snapshot_file),
     EditSubcommand::SplitDef(opts) => handle_split_def(opts, snapshot_file),
-    EditSubcommand::Doc(opts) => handle_doc(opts, snapshot_file),
+    EditSubcommand::Meta(opts) => handle_meta(opts, snapshot_file),
     EditSubcommand::Schema(opts) => handle_schema(opts, snapshot_file),
     EditSubcommand::Ffi(opts) => handle_ffi(opts, snapshot_file),
-    EditSubcommand::Examples(opts) => handle_examples(opts, snapshot_file),
-    EditSubcommand::AddExample(opts) => handle_add_example(opts, snapshot_file),
     EditSubcommand::AddTest(opts) => handle_add_test(opts, snapshot_file),
-    EditSubcommand::RmTest(opts) => handle_rm_test(opts, snapshot_file),
-    EditSubcommand::Tags(opts) => handle_tags(opts, snapshot_file),
     EditSubcommand::AddNs(opts) => handle_add_ns(opts, snapshot_file),
     EditSubcommand::RmNs(opts) => handle_rm_ns(opts, snapshot_file),
     EditSubcommand::Ns(opts) => super::ns_view::handle_edit_ns(opts, snapshot_file),
     EditSubcommand::Imports(opts) => handle_imports(opts, snapshot_file),
     EditSubcommand::AddImport(opts) => handle_add_import(opts, snapshot_file),
     EditSubcommand::RmImport(opts) => handle_rm_import(opts, snapshot_file),
-    EditSubcommand::Inc(opts) => handle_inc(opts, snapshot_file),
   };
   result?;
   maintain_cursor_after_edit(&resolved, snapshot_file)
@@ -132,8 +121,7 @@ fn edit_mutates_snapshot(cmd: &EditSubcommand) -> bool {
     EditSubcommand::Transaction(opts) => !opts.dry_run,
     EditSubcommand::Scaffold(opts) => !opts.dry_run,
     EditSubcommand::Ns(opts) => !opts.dry_run,
-    EditSubcommand::Tags(opts) => opts.tags.is_some(),
-    EditSubcommand::Inc(_) => false,
+    EditSubcommand::Meta(opts) => !opts.dry_run,
     // Git owns the merge driver's temporary files; no other writer can race on them.
     EditSubcommand::Merge(_) => false,
     _ => true,
@@ -145,16 +133,10 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
     EditSubcommand::Def(opts) => Some(&mut opts.target),
     EditSubcommand::MvDef(opts) => Some(&mut opts.source),
     EditSubcommand::RmDef(opts) => Some(&mut opts.target),
-    EditSubcommand::Doc(opts) => Some(&mut opts.target),
+    EditSubcommand::Meta(opts) => Some(&mut opts.target),
     EditSubcommand::Schema(opts) => Some(&mut opts.target),
     EditSubcommand::Ffi(opts) => Some(&mut opts.target),
-    EditSubcommand::Examples(opts) => Some(&mut opts.target),
-    EditSubcommand::AddExample(opts) => Some(&mut opts.target),
     EditSubcommand::AddTest(opts) => Some(&mut opts.target),
-    EditSubcommand::RmTest(opts) => Some(&mut opts.target),
-    EditSubcommand::Tags(opts) => Some(&mut opts.target),
-    EditSubcommand::Cp(opts) => Some(&mut opts.target),
-    EditSubcommand::Mv(opts) => Some(&mut opts.target),
     EditSubcommand::Rename(opts) => Some(&mut opts.source),
     EditSubcommand::SplitDef(opts) => Some(&mut opts.target),
     EditSubcommand::Format(_)
@@ -166,8 +148,7 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
     | EditSubcommand::Ns(_)
     | EditSubcommand::Imports(_)
     | EditSubcommand::AddImport(_)
-    | EditSubcommand::RmImport(_)
-    | EditSubcommand::Inc(_) => None,
+    | EditSubcommand::RmImport(_) => None,
   };
   let active_reference = if target.as_deref().is_some_and(|target| target == "@cursor") {
     Some(resolve_active_cursor_reference(snapshot_file)?)
@@ -196,27 +177,10 @@ fn resolve_edit_cursor_references(cmd: &mut EditCommand, snapshot_file: &str) ->
     }
   };
 
-  match &mut cmd.subcommand {
-    EditSubcommand::Cp(opts) => {
-      opts.from = resolve_path(&opts.target, &opts.from)?;
-      opts.path = resolve_path(&opts.target, &opts.path)?;
-    }
-    EditSubcommand::Mv(opts) => {
-      opts.from = resolve_path(&opts.target, &opts.from)?;
-      opts.path = resolve_path(&opts.target, &opts.path)?;
-    }
-    EditSubcommand::SplitDef(opts) => {
-      opts.path = resolve_path(&opts.target, &opts.path)?;
-    }
-    _ => {}
+  if let EditSubcommand::SplitDef(opts) = &mut cmd.subcommand {
+    opts.path = resolve_path(&opts.target, &opts.path)?;
   }
   Ok(())
-}
-
-fn cursor_insertion_mutation(path: Vec<usize>, at: &str) -> Result<TreeCursorMutation, String> {
-  TreeOperation::from_insert_position(at)
-    .map(|operation| operation.cursor_mutation(path))
-    .ok_or_else(|| format!("Unsupported position '{at}'. Use: before, after, append-child, prepend-child, replace"))
 }
 
 fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<(), String> {
@@ -225,12 +189,6 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<
     EditSubcommand::MvDef(opts) => maintain_cursor_after_definition_move(snapshot_file, &opts.source, &opts.target),
     EditSubcommand::RmDef(opts) => maintain_cursor_after_definition_delete(snapshot_file, &opts.target),
     EditSubcommand::RmNs(opts) => maintain_cursor_after_namespace_delete(snapshot_file, &opts.namespace),
-    EditSubcommand::Cp(opts) => maintain_cursor_after_tree_mutation(
-      snapshot_file,
-      &opts.target,
-      &cursor_insertion_mutation(parse_path(&opts.path)?, &opts.at)?,
-    ),
-    EditSubcommand::Mv(_) => Ok(()),
     EditSubcommand::Rename(opts) => {
       let (namespace, _) = parse_target(&opts.source)?;
       maintain_cursor_after_definition_move(snapshot_file, &opts.source, &format!("{namespace}/{}", opts.new_name))
@@ -244,20 +202,12 @@ fn maintain_cursor_after_edit(cmd: &EditCommand, snapshot_file: &str) -> Result<
         &format!("{namespace}/{}", opts.new_name),
       )
     }
-    EditSubcommand::Doc(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
+    EditSubcommand::Meta(opts) if !opts.dry_run => {
+      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
+    }
     EditSubcommand::Schema(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
     EditSubcommand::Ffi(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
-    EditSubcommand::Examples(opts) => {
-      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
-    }
-    EditSubcommand::AddExample(opts) => {
-      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
-    }
     EditSubcommand::AddTest(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
-    EditSubcommand::RmTest(opts) => maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift),
-    EditSubcommand::Tags(opts) if opts.tags.is_some() => {
-      maintain_cursor_after_tree_mutation(snapshot_file, &opts.target, &TreeCursorMutation::NoPathShift)
-    }
     EditSubcommand::Transaction(opts) if !opts.dry_run => {
       maintain_cursor_after_any_mutation(snapshot_file, "validated after edit transaction")
     }
@@ -612,22 +562,16 @@ fn parse_transaction_operations(raw: &str) -> Result<Vec<Vec<String>>, String> {
           | "def"
           | "mv-def"
           | "rm-def"
-          | "doc"
+          | "meta"
           | "schema"
           | "ffi"
-          | "examples"
-          | "add-example"
           | "add-test"
-          | "rm-test"
-          | "tags"
           | "add-ns"
           | "rm-ns"
           | "ns"
           | "imports"
           | "add-import"
           | "rm-import"
-          | "cp"
-          | "mv"
           | "rename"
           | "split-def"
       ),
@@ -646,7 +590,7 @@ fn parse_transaction_operations(raw: &str) -> Result<Vec<Vec<String>>, String> {
     }
     if !supported {
       return Err(format!(
-        "Transaction operation {} uses unsupported staged mutation '{group} {subcommand}'. Read-only commands and edits with external side effects (such as `edit inc`) must run outside the transaction.",
+        "Transaction operation {} uses unsupported staged mutation '{group} {subcommand}'. Read-only commands and unsupported edits must run outside the transaction.",
         index + 1
       ));
     }
@@ -945,6 +889,7 @@ fn staged_warning_difference(allowed: &[String], current: &[String]) -> Vec<Stri
 
 fn handle_transaction(opts: &EditTransactionCommand, snapshot_file: &str) -> Result<(), String> {
   let output_format = StructuredOutputFormat::parse(&opts.format, "transaction")?;
+  let _structured_guard = super::common::StructuredMutationOutputGuard::new(output_format != StructuredOutputFormat::Human);
   let raw = read_code_input(&opts.file, &opts.code)?.ok_or(
     "Transaction input required: use --file, --code, or pipe a Cirru EDN list of argument lists via stdin (JSON is also accepted)",
   )?;
@@ -1396,51 +1341,12 @@ fn map_at_to_operation(at: &str) -> Result<TreeOperation, String> {
     .ok_or_else(|| format!("Unsupported position '{at}'. Use: before, after, prepend-child, append-child, replace"))
 }
 
-fn handle_cp_node(opts: &EditCpCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-  let from_path = parse_path(&opts.from)?;
-  let to_path = parse_path(&opts.path)?;
-
-  let operation = map_at_to_operation(&opts.at)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  check_ns_editable(&snapshot, namespace)?;
-
-  let file_data = snapshot
-    .files
-    .get_mut(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
-
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
-
-  let code_entry = file_data
-    .defs
-    .get_mut(resolved_definition.as_str())
-    .expect("resolved definition exists");
-
-  let source_node = navigate_to_path(&code_entry.code, &from_path)?;
-  let new_code = apply_operation_at_path(&code_entry.code, &to_path, operation, Some(&source_node))?;
-  code_entry.code = new_code;
-
-  save_snapshot(&snapshot, snapshot_file)?;
-
-  println!(
-    "{} Copied node from [{}] to [{}] ({}) in '{}/{}'",
-    "✓".green(),
-    opts.from,
-    opts.path,
-    opts.at,
-    namespace,
-    resolved_definition
-  );
-  Ok(())
-}
-
-fn handle_mv_node(opts: &EditMvNodeCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-  let from_path = parse_path(&opts.from)?;
-  let to_path = parse_path(&opts.path)?;
+/// Move one AST node inside a definition; used by `cursor apply` paredit rewrites.
+pub(super) fn move_node(target: &str, from: &str, path: &str, at: &str, snapshot_file: &str) -> Result<(), String> {
+  guard_snapshot_mutation_toolchain(snapshot_file)?;
+  let (namespace, definition) = parse_target(target)?;
+  let from_path = parse_path(from)?;
+  let to_path = parse_path(path)?;
 
   if from_path.is_empty() {
     return Err("Cannot move root node".to_string());
@@ -1449,13 +1355,10 @@ fn handle_mv_node(opts: &EditMvNodeCommand, snapshot_file: &str) -> Result<(), S
     return Err("Source and destination paths are identical; nothing to move.".to_string());
   }
   if path_is_strict_descendant(&from_path, &to_path) {
-    return Err(format!(
-      "Cannot move node at [{}] into its own subtree at [{}]",
-      opts.from, opts.path
-    ));
+    return Err(format!("Cannot move node at [{from}] into its own subtree at [{path}]"));
   }
 
-  let operation = map_at_to_operation(&opts.at)?;
+  let operation = map_at_to_operation(at)?;
 
   let mut snapshot = load_snapshot(snapshot_file)?;
   check_ns_editable(&snapshot, namespace)?;
@@ -1473,7 +1376,6 @@ fn handle_mv_node(opts: &EditMvNodeCommand, snapshot_file: &str) -> Result<(), S
     .get_mut(resolved_definition.as_str())
     .expect("resolved definition exists");
 
-  // Step 1: read source node
   let source_node = navigate_to_path(&code_entry.code, &from_path)?;
   let append_index = if operation == TreeOperation::AppendChild {
     match navigate_to_path(&code_entry.code, &to_path)? {
@@ -1484,13 +1386,8 @@ fn handle_mv_node(opts: &EditMvNodeCommand, snapshot_file: &str) -> Result<(), S
     0
   };
 
-  // Step 2: insert at destination
   let after_insert = apply_operation_at_path(&code_entry.code, &to_path, operation, Some(&source_node))?;
-
-  // Step 3: compute adjusted source path (insertion may have shifted sibling indices)
   let adjusted_from = adjusted_source_path_after_insertion(&from_path, &to_path, operation);
-
-  // Step 4: delete source at adjusted path
   let final_code = apply_operation_at_path(&after_insert, &adjusted_from, TreeOperation::Delete, None)?;
   code_entry.code = final_code;
 
@@ -1508,9 +1405,9 @@ fn handle_mv_node(opts: &EditMvNodeCommand, snapshot_file: &str) -> Result<(), S
   println!(
     "{} Moved node from [{}] to [{}] ({}) in '{}/{}'",
     "✓".green(),
-    opts.from,
-    opts.path,
-    opts.at,
+    from,
+    path,
+    at,
     namespace,
     resolved_definition
   );
@@ -1899,44 +1796,242 @@ fn handle_mv_def(opts: &EditMvDefCommand, snapshot_file: &str) -> Result<(), Str
   Ok(())
 }
 
-/// Store a definition's documentation verbatim; warn when the text looks like a Cirru string literal.
-fn handle_doc(opts: &EditDocCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
+#[derive(Serialize)]
+struct MetaReport {
+  schema_version: u32,
+  command: &'static str,
+  target: String,
+  dry_run: bool,
+  revision: String,
+  original_revision: String,
+  new_revision: String,
+  doc: String,
+  tags: Vec<String>,
+  examples_count: usize,
+  tests_count: usize,
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  removed_tests: Vec<String>,
+}
 
+fn sorted_tag_strings(tags: &HashSet<EdnTag>) -> Vec<String> {
+  let mut items: Vec<String> = tags.iter().map(|tag| format!(":{}", tag.ref_str())).collect();
+  items.sort();
+  items
+}
+
+/// Update definition metadata (`:doc`, `:tags`, `:examples`, or test removal) in one command.
+fn handle_meta(opts: &EditMetaCommand, snapshot_file: &str) -> Result<(), String> {
+  let output_format = StructuredOutputFormat::parse(&opts.format, "edit meta")?;
+  let _structured_guard = super::common::StructuredMutationOutputGuard::new(output_format != StructuredOutputFormat::Human);
+
+  let has_doc = opts.doc.is_some();
+  let has_tags_replace = opts.tags.is_some();
+  let has_tags_delta = !opts.add_tags.is_empty() || !opts.rm_tags.is_empty();
+  let has_tags_clear = opts.clear_tags;
+  if (has_tags_replace as u8 + has_tags_delta as u8 + has_tags_clear as u8) > 1 {
+    return Err("Tag flags conflict: use either --tags, --clear-tags, or --add-tag/--rm-tag".to_owned());
+  }
+
+  let has_examples_replace = opts.examples;
+  let has_examples_add = opts.add_example;
+  let has_examples_clear = opts.clear_examples;
+  if (has_examples_replace as u8 + has_examples_add as u8 + has_examples_clear as u8) > 1 {
+    return Err("Example flags conflict: use at most one of --examples, --add-example, or --clear-examples".to_owned());
+  }
+  if opts.at.is_some() && !has_examples_add {
+    return Err("`--at` can only be used with `--add-example`".to_owned());
+  }
+  if (opts.file.is_some() || opts.code.is_some()) && !has_examples_replace && !has_examples_add {
+    return Err("`--file` and `--code` require `--examples` or `--add-example`".to_owned());
+  }
+
+  let has_rm_test = !opts.rm_tests.is_empty();
+  if !has_doc
+    && !has_tags_replace
+    && !has_tags_delta
+    && !has_tags_clear
+    && !has_examples_replace
+    && !has_examples_add
+    && !has_examples_clear
+    && !has_rm_test
+  {
+    return Err(
+      "No metadata changes requested. Pass --doc, --tags/--add-tag/--rm-tag/--clear-tags, --examples/--add-example/--clear-examples, or --rm-test."
+        .to_owned(),
+    );
+  }
+
+  let (namespace, definition) = parse_target(&opts.target)?;
+  let original_content =
+    fs::read_to_string(snapshot_file).map_err(|error| format!("Failed to read snapshot '{snapshot_file}': {error}"))?;
+  let before_revision = snapshot_content_revision(&original_content);
   let mut snapshot = load_snapshot(snapshot_file)?;
 
-  // Check if namespace can be edited
-  check_ns_editable(&snapshot, namespace)?;
+  let mut guarded_units: Option<BTreeSet<String>> = None;
+  if let Some(expected) = opts.expect_revision.as_deref() {
+    if super::snapshot_scope::is_scoped_revision(expected) {
+      let units = super::snapshot_scope::snapshot_units(&snapshot)?;
+      guarded_units = Some(super::snapshot_scope::check_scoped_revision(expected, &units)?);
+    } else if expected != before_revision {
+      return Err(format!(
+        "Snapshot revision mismatch: expected '{expected}', current revision is '{before_revision}'. Re-run `query` and retry `edit meta`."
+      ));
+    }
+  }
 
-  let file_data = snapshot
-    .files
-    .get_mut(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+  let code_input = if has_examples_replace || has_examples_add {
+    read_code_input(&opts.file, &opts.code)?
+  } else {
+    None
+  };
 
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
+  let (resolved_definition, code_entry) = get_code_entry_mut(&mut snapshot, namespace, definition)?;
+  let target_name = format!("{namespace}/{resolved_definition}");
+  if let Some(guarded) = &guarded_units {
+    let target_unit = format!("def:{target_name}");
+    if !guarded.contains(&target_unit) {
+      return Err(format!(
+        "Definition conflict: `edit meta` targets {target_unit}, which the scoped revision does not cover. Re-run the dry-run and review the new plan."
+      ));
+    }
+  }
 
-  let code_entry = file_data
-    .defs
-    .get_mut(resolved_definition.as_str())
-    .expect("resolved definition exists");
+  if let Some(doc) = &opts.doc {
+    code_entry.doc.clone_from(doc);
+  }
 
-  code_entry.doc.clone_from(&opts.doc);
+  if has_tags_clear {
+    code_entry.tags.clear();
+  } else if let Some(raw_tags) = &opts.tags {
+    code_entry.tags = parse_tags_csv(raw_tags)?;
+  } else if has_tags_delta {
+    for raw in &opts.add_tags {
+      for tag in parse_tags_csv(raw)? {
+        code_entry.tags.insert(tag);
+      }
+    }
+    for raw in &opts.rm_tags {
+      for tag in parse_tags_csv(raw)? {
+        code_entry.tags.remove(&tag);
+      }
+    }
+  }
 
-  save_snapshot(&snapshot, snapshot_file)?;
-  if opts.doc.starts_with('|') {
+  if has_examples_clear {
+    code_entry.examples.clear();
+  } else if has_examples_replace {
+    let raw = code_input
+      .as_deref()
+      .ok_or("Examples input required: use --file, --code, or pipe input via stdin")?;
+    code_entry.examples = parse_examples_input(raw)?;
+  } else if has_examples_add {
+    let raw = code_input
+      .as_deref()
+      .ok_or("Example input required: use --file, --code, or pipe via stdin")?;
+    let example = decode_mutation_syntax_input(raw, opts.input_format)?;
+    let position = opts.at.unwrap_or(code_entry.examples.len());
+    if position > code_entry.examples.len() {
+      return Err(format!("Position {} out of range (max: {})", position, code_entry.examples.len()));
+    }
+    code_entry.examples.insert(position, example);
+  }
+
+  let mut removed_tests = Vec::new();
+  for test_name in &opts.rm_tests {
+    let Some(index) = code_entry.tests.iter().position(|test| test.name == *test_name) else {
+      let mut available = code_entry.tests.iter().map(|test| test.name.as_str()).collect::<Vec<_>>();
+      available.sort_unstable();
+      return Err(format!(
+        "Test `{test_name}` not found on `{target_name}`{}",
+        if available.is_empty() {
+          String::new()
+        } else {
+          format!("; available tests: {}", available.join(", "))
+        }
+      ));
+    };
+    code_entry.tests.remove(index);
+    removed_tests.push(test_name.clone());
+  }
+
+  let doc_snapshot = code_entry.doc.clone();
+  let tags_snapshot = sorted_tag_strings(&code_entry.tags);
+  let examples_count = code_entry.examples.len();
+  let tests_count = code_entry.tests.len();
+
+  let new_revision = if opts.dry_run {
+    before_revision.clone()
+  } else {
+    save_snapshot(&snapshot, snapshot_file)?;
+    let updated_content =
+      fs::read_to_string(snapshot_file).map_err(|error| format!("Failed to read snapshot '{snapshot_file}': {error}"))?;
+    snapshot_content_revision(&updated_content)
+  };
+
+  if let Some(doc) = &opts.doc
+    && doc.starts_with('|')
+  {
     eprintln!(
       "{} Documentation is stored verbatim, so the leading `|` is kept as text; pass the plain text without the Cirru string prefix.",
       "⚠".yellow()
     );
   }
 
-  println!(
-    "{} Updated documentation for '{}' in namespace '{}'",
-    "✓".green(),
-    resolved_definition.cyan(),
-    namespace
-  );
+  let report = MetaReport {
+    schema_version: 1,
+    command: "edit.meta",
+    target: target_name,
+    dry_run: opts.dry_run,
+    revision: before_revision.clone(),
+    original_revision: before_revision,
+    new_revision,
+    doc: doc_snapshot,
+    tags: tags_snapshot.clone(),
+    examples_count,
+    tests_count,
+    removed_tests,
+  };
+
+  match output_format {
+    StructuredOutputFormat::Json => {
+      println!(
+        "{}",
+        serde_json::to_string(&report).map_err(|error| format!("Failed to serialize edit meta result: {error}"))?
+      );
+    }
+    StructuredOutputFormat::Edn => {
+      let value = serde_json::to_value(&report).map_err(|error| format!("Failed to encode edit meta result: {error}"))?;
+      println!("{}", format_json_value_as_edn(&value)?);
+    }
+    StructuredOutputFormat::Human => {
+      let tags_display = if tags_snapshot.is_empty() {
+        "none".to_owned()
+      } else {
+        tags_snapshot.join(",")
+      };
+      if opts.dry_run {
+        println!(
+          "{} [dry-run] Would update metadata for '{}' in namespace '{}' (tags: {}, examples: {}, tests: {})",
+          "✓".green(),
+          resolved_definition.cyan(),
+          namespace,
+          tags_display,
+          examples_count,
+          tests_count
+        );
+      } else {
+        println!(
+          "{} Updated metadata for '{}' in namespace '{}' (tags: {}, examples: {}, tests: {})",
+          "✓".green(),
+          resolved_definition.cyan(),
+          namespace,
+          tags_display,
+          examples_count,
+          tests_count
+        );
+      }
+    }
+  }
 
   Ok(())
 }
@@ -2475,122 +2570,6 @@ fn parse_examples_input(raw: &str) -> Result<Vec<Cirru>, String> {
   })
 }
 
-fn handle_examples(opts: &EditExamplesCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-
-  // Check if namespace can be edited
-  check_ns_editable(&snapshot, namespace)?;
-
-  let file_data = snapshot
-    .files
-    .get_mut(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
-
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
-
-  let code_entry = file_data
-    .defs
-    .get_mut(resolved_definition.as_str())
-    .expect("resolved definition exists");
-
-  // Handle --clear flag
-  if opts.clear {
-    let old_count = code_entry.examples.len();
-    code_entry.examples.clear();
-    save_snapshot(&snapshot, snapshot_file)?;
-    println!(
-      "{} Cleared {} example(s) for '{}' in namespace '{}'",
-      "✓".green(),
-      old_count,
-      resolved_definition.cyan(),
-      namespace
-    );
-    return Ok(());
-  }
-
-  // Read examples input
-  let code_input = read_code_input(&opts.file, &opts.code)?;
-  let raw = code_input
-    .as_deref()
-    .ok_or("Examples input required: use --file, --code, or pipe input via stdin")?;
-
-  // Each top-level quote contributes exactly one example. Requiring a quote
-  // per item preserves the leaf/expression distinction in batch input.
-  let examples = parse_examples_input(raw)?;
-
-  let count = examples.len();
-  code_entry.examples = examples;
-
-  save_snapshot(&snapshot, snapshot_file)?;
-
-  println!(
-    "{} Set {} example(s) for '{}' in namespace '{}'",
-    "✓".green(),
-    count,
-    resolved_definition.cyan(),
-    namespace
-  );
-
-  Ok(())
-}
-
-fn handle_add_example(opts: &EditAddExampleCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-
-  // Check if namespace can be edited
-  check_ns_editable(&snapshot, namespace)?;
-
-  let file_data = snapshot
-    .files
-    .get_mut(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
-
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
-
-  let code_entry = file_data
-    .defs
-    .get_mut(resolved_definition.as_str())
-    .expect("resolved definition exists");
-
-  // Read example input
-  let code_input = read_code_input(&opts.file, &opts.code)?;
-  let raw = code_input
-    .as_deref()
-    .ok_or("Example input required: use --file, --code, or pipe via stdin")?;
-
-  // Parse example
-  let example: Cirru = decode_mutation_syntax_input(raw, opts.input_format)?;
-
-  // Insert at specified position or append
-  let position = opts.at.unwrap_or(code_entry.examples.len());
-  if position > code_entry.examples.len() {
-    return Err(format!("Position {} out of range (max: {})", position, code_entry.examples.len()));
-  }
-
-  code_entry.examples.insert(position, example);
-
-  let total_count = code_entry.examples.len();
-
-  save_snapshot(&snapshot, snapshot_file)?;
-
-  println!(
-    "{} Added example at position {} for '{}' in namespace '{}' (total: {})",
-    "✓".green(),
-    position,
-    resolved_definition.cyan(),
-    namespace,
-    total_count
-  );
-
-  Ok(())
-}
-
 fn parse_tag_token(raw: &str) -> Result<EdnTag, String> {
   let trimmed = raw.trim();
   if trimmed.is_empty() {
@@ -2619,20 +2598,6 @@ fn parse_tags_csv(raw: &str) -> Result<HashSet<EdnTag>, String> {
   Ok(tags)
 }
 
-fn get_code_entry<'a>(snapshot: &'a Snapshot, namespace: &str, definition: &str) -> Result<(String, &'a CodeEntry), String> {
-  let file_data = snapshot
-    .files
-    .get(namespace)
-    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
-  let resolved_definition =
-    resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?.resolved;
-  let code_entry = file_data
-    .defs
-    .get(resolved_definition.as_str())
-    .ok_or_else(|| format!("Definition '{resolved_definition}' not found in namespace '{namespace}'"))?;
-  Ok((resolved_definition, code_entry))
-}
-
 fn get_code_entry_mut<'a>(
   snapshot: &'a mut Snapshot,
   namespace: &str,
@@ -2650,54 +2615,6 @@ fn get_code_entry_mut<'a>(
     .get_mut(resolved_definition.as_str())
     .ok_or_else(|| format!("Definition '{resolved_definition}' not found in namespace '{namespace}'"))?;
   Ok((resolved_definition, code_entry))
-}
-
-fn format_tags_csv(tags: &HashSet<EdnTag>) -> String {
-  let mut items: Vec<String> = tags.iter().map(|tag| format!(":{}", tag.ref_str())).collect();
-  items.sort();
-  items.join(",")
-}
-
-fn handle_tags(opts: &EditTagsCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-
-  if opts.tags.is_none() {
-    let snapshot = load_snapshot(snapshot_file)?;
-    let (resolved_definition, code_entry) = get_code_entry(&snapshot, namespace, definition)?;
-    let tags_text = format_tags_csv(&code_entry.tags);
-    if tags_text.is_empty() {
-      println!("{namespace}/{resolved_definition}: (none)");
-    } else {
-      println!("{namespace}/{resolved_definition}: {tags_text}");
-    }
-    return Ok(());
-  }
-
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  let (resolved_definition, code_entry) = get_code_entry_mut(&mut snapshot, namespace, definition)?;
-  let tags = parse_tags_csv(opts.tags.as_deref().unwrap_or(""))?;
-  let cleared = tags.is_empty();
-  let tags_summary = format_tags_csv(&tags);
-  code_entry.tags = tags;
-  save_snapshot(&snapshot, snapshot_file)?;
-
-  if cleared {
-    println!(
-      "{} Cleared tags for '{}' in namespace '{}'",
-      "✓".green(),
-      resolved_definition.cyan(),
-      namespace
-    );
-  } else {
-    println!(
-      "{} Set tags for '{}' in namespace '{}': {tags_summary}",
-      "✓".green(),
-      resolved_definition.cyan(),
-      namespace
-    );
-  }
-
-  Ok(())
 }
 
 fn handle_add_test(opts: &EditAddTestCommand, snapshot_file: &str) -> Result<(), String> {
@@ -2731,35 +2648,6 @@ fn handle_add_test(opts: &EditAddTestCommand, snapshot_file: &str) -> Result<(),
   save_snapshot(&snapshot, snapshot_file)?;
   println!(
     "{} Added test '{}' to '{}/{}'",
-    "✓".green(),
-    opts.name.cyan(),
-    namespace,
-    resolved_definition
-  );
-  Ok(())
-}
-
-fn handle_rm_test(opts: &EditRmTestCommand, snapshot_file: &str) -> Result<(), String> {
-  let (namespace, definition) = parse_target(&opts.target)?;
-  let mut snapshot = load_snapshot(snapshot_file)?;
-  let (resolved_definition, entry) = get_code_entry_mut(&mut snapshot, namespace, definition)?;
-  let Some(index) = entry.tests.iter().position(|test| test.name == opts.name) else {
-    let mut available = entry.tests.iter().map(|test| test.name.as_str()).collect::<Vec<_>>();
-    available.sort_unstable();
-    return Err(format!(
-      "Test `{}` not found on `{namespace}/{resolved_definition}`{}",
-      opts.name,
-      if available.is_empty() {
-        String::new()
-      } else {
-        format!("; available tests: {}", available.join(", "))
-      }
-    ));
-  };
-  entry.tests.remove(index);
-  save_snapshot(&snapshot, snapshot_file)?;
-  println!(
-    "{} Removed test '{}' from '{}/{}'",
     "✓".green(),
     opts.name.cyan(),
     namespace,
@@ -3384,144 +3272,6 @@ fn bump_semver_value(current: &str, level: &str) -> Result<String, String> {
   Ok(version.to_string())
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Incremental change export
-// ═══════════════════════════════════════════════════════════════════════════════
-
-fn handle_inc(opts: &EditIncCommand, snapshot_file: &str) -> Result<(), String> {
-  let inc_file = ".compact-inc.cirru";
-  let project_directory = calcit::project_state::project_directory_for_snapshot(snapshot_file);
-  let error_file = calcit::project_state::state_file(project_directory, calcit::project_state::ERROR_STATE_FILE);
-  let legacy_error_file = project_directory.join(".calcit-error.cirru");
-  calcit::project_state::migrate_legacy_file(&legacy_error_file, &error_file)
-    .map_err(|error| format!("Failed to migrate legacy error file: {error}"))?;
-  calcit::project_state::ensure_state_directory(project_directory)
-    .map_err(|error| format!("Failed to create project state directory: {error}"))?;
-
-  // Clear error file at the beginning
-  if let Err(e) = fs::write(&error_file, "") {
-    eprintln!("{} Failed to clear {}: {}", "⚠".yellow(), error_file.display(), e);
-  } else {
-    println!("{} Cleared {}", "→".cyan(), error_file.display());
-  }
-
-  if opts.added.is_empty()
-    && opts.removed.is_empty()
-    && opts.changed.is_empty()
-    && opts.added_ns.is_empty()
-    && opts.removed_ns.is_empty()
-    && opts.ns_updated.is_empty()
-  {
-    return Err("No change hints provided. Use --added/--removed/--changed or namespace flags.".to_string());
-  }
-
-  let snapshot = load_snapshot(snapshot_file)?;
-
-  let mut changes = ChangesDict::default();
-  let mut changed_entries: HashMap<Arc<str>, FileChangeInfo> = HashMap::new();
-
-  for ns in &opts.added_ns {
-    check_ns_editable(&snapshot, ns)?;
-    let file = snapshot
-      .files
-      .get(ns)
-      .ok_or_else(|| format!("Namespace '{ns}' not found in snapshot. Did you save calcit.cirru?"))?;
-    changes.added.insert(Arc::from(ns.as_str()), file.clone());
-  }
-
-  for ns in &opts.removed_ns {
-    check_ns_editable(&snapshot, ns)?;
-    changes.removed.insert(Arc::from(ns.as_str()));
-  }
-
-  for ns in &opts.ns_updated {
-    check_ns_editable(&snapshot, ns)?;
-    let file = snapshot
-      .files
-      .get(ns)
-      .ok_or_else(|| format!("Namespace '{ns}' not found in snapshot. Did you save calcit.cirru?"))?;
-    let entry = ensure_change_entry(&mut changed_entries, ns);
-    entry.ns = Some(file.ns.code.clone());
-  }
-
-  for target in &opts.added {
-    let (namespace, definition) = parse_target(target)?;
-    check_ns_editable(&snapshot, namespace)?;
-    let file = snapshot
-      .files
-      .get(namespace)
-      .ok_or_else(|| format!("Namespace '{namespace}' not found in snapshot"))?;
-    let resolved_definition =
-      resolve_definition_lookup(namespace, definition, file.defs.keys().map(|name| name.as_str()), false)?.resolved;
-    let code_entry = file.defs.get(resolved_definition.as_str()).expect("resolved definition exists");
-    let entry = ensure_change_entry(&mut changed_entries, namespace);
-    entry.added_defs.insert(resolved_definition, code_entry.clone().into());
-  }
-
-  for target in &opts.changed {
-    let (namespace, definition) = parse_target(target)?;
-    check_ns_editable(&snapshot, namespace)?;
-    let file = snapshot
-      .files
-      .get(namespace)
-      .ok_or_else(|| format!("Namespace '{namespace}' not found in snapshot"))?;
-    let resolved_definition =
-      resolve_definition_lookup(namespace, definition, file.defs.keys().map(|name| name.as_str()), false)?.resolved;
-    let code_entry = file.defs.get(resolved_definition.as_str()).expect("resolved definition exists");
-    let entry = ensure_change_entry(&mut changed_entries, namespace);
-    entry.changed_defs.insert(resolved_definition, code_entry.clone().into());
-  }
-
-  for target in &opts.removed {
-    let (namespace, definition) = parse_target(target)?;
-    check_ns_editable(&snapshot, namespace)?;
-    let entry = ensure_change_entry(&mut changed_entries, namespace);
-    entry.removed_defs.insert(definition.to_string());
-  }
-
-  if !changed_entries.is_empty() {
-    changes.changed = changed_entries;
-  }
-
-  if changes.added.is_empty() && changes.removed.is_empty() && changes.changed.is_empty() {
-    return Err("No change data collected. Confirm the flags match definitions saved in calcit.cirru.".to_string());
-  }
-
-  let namespace_total = changes.added.len() + changes.removed.len() + changes.changed.len();
-
-  let edn_data: cirru_edn::Edn = changes
-    .try_into()
-    .map_err(|e| format!("Failed to serialize change dictionary: {e}"))?;
-  let content = cirru_edn::format(&edn_data, true).map_err(|e| format!("Failed to format change dictionary: {e}"))?;
-
-  fs::write(inc_file, &content).map_err(|e| format!("Failed to write {inc_file}: {e}"))?;
-
-  println!(
-    "{} Wrote incremental changes (namespaces: {}) to {}",
-    "✓".green(),
-    namespace_total,
-    inc_file.cyan()
-  );
-  println!(
-    "{}",
-    "Watcher will process changes. Wait ~300ms then run 'calcit query error' to check result."
-      .to_string()
-      .dimmed()
-  );
-
-  Ok(())
-}
-
-fn ensure_change_entry<'a>(changed_entries: &'a mut HashMap<Arc<str>, FileChangeInfo>, namespace: &str) -> &'a mut FileChangeInfo {
-  let key: Arc<str> = Arc::from(namespace.to_string());
-  changed_entries.entry(key).or_insert_with(|| FileChangeInfo {
-    ns: None,
-    added_defs: HashMap::new(),
-    removed_defs: HashSet::new(),
-    changed_defs: HashMap::new(),
-  })
-}
-
 /// Print usage tips based on the import rule type
 fn print_import_usage_tips(rule: &Cirru, source_ns: &str) {
   // Analyze the import rule to determine its type
@@ -3646,13 +3396,13 @@ fn print_import_usage_tips(rule: &Cirru, source_ns: &str) {
 mod tests {
   use super::{
     TransactionOperationReport, bump_semver_value, collect_format_advisories, count_legacy_any_schema_fields, handle_add_import,
-    handle_add_test, handle_format, handle_imports, handle_rm_test, handle_schema, load_snapshot, parse_examples_input,
+    handle_add_test, handle_format, handle_imports, handle_meta, handle_schema, load_snapshot, parse_examples_input,
     parse_import_rules_input, parse_input_to_cirru, parse_schema_input, parse_transaction_operations, rename_definition_declaration,
     run_staged_fix_transaction, run_staged_transaction_with, save_schema_preserving_snapshot, save_snapshot,
     staged_fix_validation_args, staged_warning_difference,
   };
   use crate::cli_args::{
-    EditAddImportCommand, EditAddTestCommand, EditFormatCommand, EditImportsCommand, EditRmTestCommand, EditSchemaCommand,
+    EditAddImportCommand, EditAddTestCommand, EditFormatCommand, EditImportsCommand, EditMetaCommand, EditSchemaCommand,
     SyntaxInputFormat,
   };
   use crate::cli_handlers::test_support::TestProject;
@@ -3977,8 +3727,9 @@ mod tests {
     let expected = vec![
       vec![
         "edit".to_string(),
-        "doc".to_string(),
+        "meta".to_string(),
         "app.main/main!".to_string(),
+        "--doc".to_string(),
         "hello".to_string(),
       ],
       vec![
@@ -3989,8 +3740,8 @@ mod tests {
         "@3".to_string(),
       ],
     ];
-    let json = r#"[["edit","doc","app.main/main!","hello"],["tree","delete","app.main/main!","--path","@3"]]"#;
-    let cirru = "[]\n  [] |edit |doc |app.main/main! |hello\n  [] |tree |delete |app.main/main! |--path |@3";
+    let json = r#"[["edit","meta","app.main/main!","--doc","hello"],["tree","delete","app.main/main!","--path","@3"]]"#;
+    let cirru = "[]\n  [] |edit |meta |app.main/main! |--doc |hello\n  [] |tree |delete |app.main/main! |--path |@3";
 
     assert_eq!(parse_transaction_operations(json).expect("JSON transaction should parse"), expected);
     assert_eq!(
@@ -4033,9 +3784,16 @@ mod tests {
       .expect_err("nested transaction should be rejected");
     assert!(nested.contains("nested edit transaction"), "error: {nested}");
 
-    let external = parse_transaction_operations(r#"[["edit","inc","--changed","app.main/main!"]]"#)
-      .expect_err("external side effect should be rejected");
-    assert!(external.contains("external side effects"), "error: {external}");
+    let unsupported_edit = parse_transaction_operations(r#"[["edit","merge","--source","other.cirru"]]"#)
+      .expect_err("non-transactional edit should be rejected");
+    assert!(
+      unsupported_edit.contains("unsupported staged mutation"),
+      "error: {unsupported_edit}"
+    );
+
+    let removed_edit = parse_transaction_operations(r#"[["edit","inc","--changed","app.main/main!"]]"#)
+      .expect_err("removed edit subcommand should be rejected");
+    assert!(removed_edit.contains("removed in 0.53.0"), "error: {removed_edit}");
 
     let read_only =
       parse_transaction_operations(r#"[["tree","show","app.main/main!"]]"#).expect_err("read-only command should be rejected");
@@ -4236,10 +3994,25 @@ mod tests {
     let snapshot = load_snapshot(&path).expect("overwritten snapshot should load");
     assert_ne!(snapshot.files["app.main"].defs["test-fn"].tests[0].code, test.code);
 
-    handle_rm_test(
-      &EditRmTestCommand {
+    handle_meta(
+      &EditMetaCommand {
         target: add.target,
-        name: add.name,
+        doc: None,
+        tags: None,
+        add_tags: Vec::new(),
+        rm_tags: Vec::new(),
+        clear_tags: false,
+        examples: false,
+        add_example: false,
+        at: None,
+        clear_examples: false,
+        file: None,
+        code: None,
+        input_format: SyntaxInputFormat::Auto,
+        rm_tests: vec![add.name],
+        expect_revision: None,
+        dry_run: false,
+        format: "human".to_owned(),
       },
       &path,
     )

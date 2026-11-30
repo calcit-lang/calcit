@@ -24,7 +24,7 @@ Modern Calcit has its own semantic center:
 Do not assume a Clojure form, argument order, collection delimiter, polymorphism rule, or host interop behavior applies to Calcit. Query Calcit directly:
 
 ```bash
-calcit query examples calcit.core/map
+calcit query def calcit.core/map --only examples
 calcit query type "'String"
 calcit docs search trait
 ```

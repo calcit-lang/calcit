@@ -131,15 +131,9 @@ leads_to:
 ```
 
 These fields describe stable navigation relationships and are parsed
-separately from the legacy search metadata, so older documents keep the same
-search behavior. The generated relationship cache is stored outside the
-repository under `~/.config/calcit/docs-cache/` and can always be rebuilt from
-the source documents.
-
-`calcit docs graph build` also records a fingerprint of the embedded Calcit core
-snapshot. The cache is rebuilt when a Markdown file, parser/schema version, or
-the indexed definition snapshot changes. The cache is an implementation
-detail, not a source file to commit.
+in memory alongside the legacy search metadata, so older documents keep the same
+search behavior (`docs graph` and its `~/.config/calcit/docs-cache/` disk cache
+were removed in 0.53.0).
 
 Recommended shape:
 

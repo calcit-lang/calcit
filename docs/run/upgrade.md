@@ -24,6 +24,31 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.53.0 CLI 命令面收敛与单分支 `if` 严格边界（#2096, #3044）
+
+### 本版本的用户可见变化
+
+- **CLI 命令面大幅收敛（#2096）**：
+  - `docs graph` 与文档 frontmatter 磁盘索引缓存移除：使用 `calcit docs search` 与 `calcit query context <ns/def>`；`docs read`/`sections`/`search` 直接按内存扫描当前文档。
+  - `cursor` 精简为 `set`、`show`、`clear`、`move`、`apply` 5 个子命令：删除 `cursor push`、`pop`、`anchor`、`marks` 与 `clipboard`（节点移动改用 `calcit tree` / `calcit cursor apply`）。注意 `cursor move back` 回退的是导航历史，不会读取 `push`/`pop` 的栈检查点；需要保留显式位置时请先记录目标定义与路径并用 `calcit cursor set` 恢复，待处理栈条目或未完成剪切请在升级前用旧版本 CLI 完成（`cursor pop` / `cursor clipboard paste`）。旧版成功粘贴后仍会保留剪贴板，因此升级后若 `.calcit/cursor.cirru`（或 `.calcit-cursor.cirru`）中存在 `cut`，先备份状态文件并检查目标位置是否已有该树，仅在确认尚未粘贴时恢复，避免重复插入。恢复前**切勿**运行 `calcit cursor clear`；可从 `:clipboard` 的 `:tree` / `:source-target` / `:source-path` 读取节点，用 `calcit tree` / `calcit edit def` 写回，再清理状态。
+  - `query` 合并高频查看入口与移除游标重复命令：`query peek` 合并为 `calcit query def <ns/def> --summary`；`query examples` 与 `query tests` 合并为 `calcit query def <ns/def> --only examples|tests`；删除 `query next`、`prev`、`path`、`anchors`（改用 `query search --set-cursor`、`tree show` 或 `query search @anchor:`）。
+  - `edit` 元数据写入统一收敛为 `calcit edit meta <ns/def>`：支持 `--doc`、`--tags`/`--add-tag`/`--rm-tag`/`--clear-tags`、`--examples`/`--add-example`/`--at`/`--clear-examples` 与 `--rm-test`，并支持 `--expect-revision`、`--dry-run` 与 `--format human|edn|json`（`edit transaction` 同步切换至 `["edit","meta",...]`）；删除 `edit doc`、`tags`、`examples`、`add-example`、`rm-test`、`cp`、`mv` 与 `inc`。
+  - `analyze effects-graph` 合并为 `calcit analyze call-graph --effects`（保留 `--max-depth`、`--detail`、`--color` 与 `--format`）。
+  - `ffi export --json` 移除，统一使用 `calcit ffi export --format json`（`component` 边界默认 `edn`；未传 `--boundary` 时的默认 `native` 边界默认输出 `human` 报告，需要 EDN 时传 `--format edn`）。
+- **收紧 `nil -> Option` 与 `Unit` 返回中单分支 `if` 的隐式 `nil` 边界（#3044）**：
+  - 不再把缺少 else 分支的单分支 `(if cond then)` 静默视为返回 `nil` 来满足 `Option` 或 `Unit` 契约；请显式写出 `(if cond then None)`、`(when cond ...)`（返回 `Unit`）或显式返回 `&unit`。
+
+### 迁移与验证命令
+
+```bash
+calcit query def <ns/def> --summary
+calcit query def <ns/def> --only examples
+calcit edit meta <ns/def> --doc "..." --tags "public,unit" --dry-run --format edn
+calcit analyze call-graph --effects --format edn
+calcit ffi export --format json
+calcit <entry.cirru> --check-only --all-defs
+```
+
 ## 0.52.0 跨后端严格对齐、移除旧型桥接规则与 `--strict-types` 退役
 
 ### 本版本的用户可见变化

@@ -18,7 +18,7 @@ impl StructuredOutputFormat {
     }
   }
 
-  /// Parser for the graph analyzers (`call-graph`, `effects-graph` and `call-graph --counts`).
+  /// Parser for the graph analyzers (`call-graph`, `call-graph --effects` and `call-graph --counts`).
   /// Besides `human|edn|json` it accepts the `text` and `tree` spellings of `human`;
   /// any other value is an error.
   pub(crate) fn parse_graph(raw: &str, command: &str) -> Result<Self, String> {
@@ -53,25 +53,6 @@ impl StructuredOutputFormat {
       }
     }
   }
-}
-
-/// Rejects the legacy `ffi export --json` switch combined with an explicit `--format`
-/// other than `json` (which restates the switch's intent).
-pub(crate) fn reject_json_switch_conflict(command: &str, format: &str, allowed: &[&str]) -> Result<(), String> {
-  if allowed.contains(&format) {
-    Ok(())
-  } else {
-    Err(format!(
-      "`{command}` got both `--json` and `--format {format}`; drop the deprecated `--json`."
-    ))
-  }
-}
-
-/// Warns on stderr that the legacy `ffi export --json` switch is deprecated in favor of `--format json`.
-pub(crate) fn warn_deprecated_json_switch(command: &str) {
-  eprintln!(
-    "[Deprecated] `calcit {command} --json` will be removed in a future non-patch release; use `--format json`. See docs/run/upgrade.md."
-  );
 }
 
 fn json_key_to_edn(key: &str) -> Edn {
@@ -177,7 +158,7 @@ mod tests {
       Ok(StructuredOutputFormat::Edn)
     );
     assert_eq!(
-      StructuredOutputFormat::parse_graph("json", "effects-graph"),
+      StructuredOutputFormat::parse_graph("json", "call-graph --effects"),
       Ok(StructuredOutputFormat::Json)
     );
     let error = StructuredOutputFormat::parse_graph("yaml", "call-graph").expect_err("unknown format should fail");

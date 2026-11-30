@@ -258,14 +258,16 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::Def(opts) => {
       let mut desc = format!("displays definition `{}` (namespace/definition format)", opts.target);
+      if opts.summary {
+        desc.push_str(" (summary preview)");
+      } else if let Some(only) = &opts.only {
+        desc.push_str(&format!(" ({only} only)"));
+      }
       if opts.raw {
         desc.push_str(" (raw, no chunking)");
       }
       desc
     }
-    QuerySubcommand::Peek(opts) => format!("previews definition `{}`", opts.target),
-    QuerySubcommand::Examples(opts) => format!("shows usage examples for `{}`", opts.target),
-    QuerySubcommand::Tests(opts) => format!("shows definition-attached tests for `{}`", opts.target),
     QuerySubcommand::Schema(opts) => format!("shows type schema for `{}`", opts.target),
     QuerySubcommand::Type(opts) => format!("lists statically available methods for type `{}`", opts.target),
     QuerySubcommand::TypeAt(opts) => format!("inspects static type evidence for `{}` at `{}`", opts.target, opts.path),
@@ -300,10 +302,6 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::Config(_) => "shows project configuration".to_string(),
     QuerySubcommand::Error(_) => "shows recent build errors".to_string(),
-    QuerySubcommand::Next(_) => "recomputes the saved search and selects its next match".to_string(),
-    QuerySubcommand::Prev(_) => "recomputes the saved search and selects its previous match".to_string(),
-    QuerySubcommand::Path(_) => "resolves semantic path to numeric indices".to_string(),
-    QuerySubcommand::Anchors(_) => "lists @anchor annotations in namespace".to_string(),
   })
 }
 
@@ -329,7 +327,7 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
     }
     EditSubcommand::MvDef(opts) => format!("moves/renames definition from `{}` to `{}`", opts.source, opts.target),
     EditSubcommand::RmDef(opts) => format!("deletes definition `{}`", opts.target),
-    EditSubcommand::Doc(opts) => format!("updates documentation for `{}`", opts.target),
+    EditSubcommand::Meta(opts) => format!("updates metadata for `{}`", opts.target),
     EditSubcommand::Schema(opts) => {
       let mut desc = format!("updates type schema for `{}`", opts.target);
       if opts.clear {
@@ -346,27 +344,7 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       }
       desc
     }
-    EditSubcommand::Examples(opts) => {
-      let mut desc = format!("sets usage examples for `{}`", opts.target);
-      if opts.clear {
-        desc.push_str(" (clears existing examples)");
-      }
-      desc
-    }
-    EditSubcommand::AddExample(opts) => format!(
-      "adds example to `{}`{}",
-      opts.target,
-      opts.at.as_ref().map_or(String::new(), |at| format!(" at position `{at}`"))
-    ),
     EditSubcommand::AddTest(opts) => format!("adds named test `{}` to `{}`", opts.name, opts.target),
-    EditSubcommand::RmTest(opts) => format!("removes named test `{}` from `{}`", opts.name, opts.target),
-    EditSubcommand::Tags(opts) => {
-      let mut desc = format!("views/updates tags for `{}`", opts.target);
-      if let Some(tags) = &opts.tags {
-        desc.push_str(&format!(" to `{tags}`"));
-      }
-      desc
-    }
     EditSubcommand::AddNs(opts) => {
       let desc = format!("adds namespace `{}`", opts.namespace);
       format!(
@@ -399,15 +377,6 @@ fn render_edit_explanation(cmd: &EditCommand) -> Option<String> {
       )
     }
     EditSubcommand::RmImport(opts) => format!("removes import `{}` from namespace `{}`", opts.source_ns, opts.namespace),
-    EditSubcommand::Inc(_) => "describes incremental code changes (added/removed/changed defs)".to_string(),
-    EditSubcommand::Cp(opts) => format!(
-      "copies AST node from path `{}` to `{}` in `{}` (position: {})",
-      opts.from, opts.path, opts.target, opts.at
-    ),
-    EditSubcommand::Mv(opts) => format!(
-      "moves AST node from path `{}` to `{}` in `{}` (position: {})",
-      opts.from, opts.path, opts.target, opts.at
-    ),
     EditSubcommand::Rename(opts) => format!("renames `{}` to `{}` (same namespace)", opts.source, opts.new_name),
     EditSubcommand::SplitDef(opts) => format!(
       "extracts sub-expression at path `{}` from `{}` into new definition `{}`",
@@ -492,32 +461,6 @@ fn render_cursor_explanation(cmd: &CursorCommand) -> Option<String> {
     CursorSubcommand::Show(_) => "validates and displays the virtual tree cursor".to_string(),
     CursorSubcommand::Clear(_) => "removes the project-local virtual tree cursor".to_string(),
     CursorSubcommand::Move(opts) => format!("moves the virtual tree cursor ({})", opts.direction),
-    CursorSubcommand::Push(_) => "pushes the current cursor location onto its stack".to_string(),
-    CursorSubcommand::Pop(_) => "restores the most recently pushed cursor location".to_string(),
-    CursorSubcommand::Anchor(opts) => match opts.action.as_deref().unwrap_or("set") {
-      "set" => "sets the region anchor to the current cursor location".to_string(),
-      "clear" => "clears the cursor region anchor".to_string(),
-      "show" => "displays the sibling region between the anchor and cursor".to_string(),
-      other => format!("manages the cursor region anchor (`{other}`)"),
-    },
-    CursorSubcommand::Marks(opts) => match (opts.args.first().map_or("list", String::as_str), opts.args.get(1)) {
-      ("set", Some(name)) => format!("saves the current cursor location as mark `{name}`"),
-      ("go", Some(name)) => format!("moves the cursor to mark `{name}`"),
-      ("drop", Some(name)) => format!("removes cursor mark `{name}`"),
-      ("list", _) => "lists saved cursor marks".to_string(),
-      (other, _) => format!("manages cursor marks (`{other}`)"),
-    },
-    CursorSubcommand::Clipboard(opts) => match opts.action.as_deref().unwrap_or("show") {
-      "copy" => "copies the selected expression into the cursor clipboard".to_string(),
-      "cut" => "cuts the selected expression into the cursor clipboard".to_string(),
-      "paste" => format!(
-        "pastes the cursor clipboard {} the selected expression",
-        opts.at.as_deref().unwrap_or("after")
-      ),
-      "clear" => "clears the cursor clipboard".to_string(),
-      "show" => "displays the cursor clipboard".to_string(),
-      other => format!("manages the cursor clipboard (`{other}`)"),
-    },
     CursorSubcommand::Apply(opts) => format!("applies `{}` to the active cursor", opts.operation),
   })
 }
@@ -539,17 +482,20 @@ fn render_docs_explanation(cmd: &DocsCommand) -> Option<String> {
     DocsSubcommand::Agents(_) => "reads agent/developer guide".to_string(),
     DocsSubcommand::CheckMd(opts) => format!("validates code snippets in `{}`", opts.file),
     DocsSubcommand::FormatMd(opts) => format!("formats Cirru snippets in `{}`", opts.file),
-    DocsSubcommand::Graph(_) => "builds or queries the documentation relationship graph".to_string(),
   })
 }
 
 fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
   Some(match &cmd.subcommand {
     AnalyzeSubcommand::CallGraph(opts) => {
-      let mut desc = match (&opts.diff, opts.counts) {
-        (Some(git_ref), _) => format!("compares call graph changes since `{git_ref}`"),
-        (None, true) => "counts function call frequencies".to_string(),
-        (None, false) => "analyzes function call graph".to_string(),
+      let mut desc = if opts.effects {
+        "builds effects dependency graph".to_string()
+      } else {
+        match (&opts.diff, opts.counts) {
+          (Some(git_ref), _) => format!("compares call graph changes since `{git_ref}`"),
+          (None, true) => "counts function call frequencies".to_string(),
+          (None, false) => "analyzes function call graph".to_string(),
+        }
       };
       if let Some(root) = &opts.root {
         desc.push_str(&format!(" from root `{root}`"));
@@ -587,13 +533,6 @@ fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
       desc
     }
     AnalyzeSubcommand::Verify(opts) => format!("runs declarative verification profile `{}`", opts.profile),
-    AnalyzeSubcommand::EffectsGraph(opts) => {
-      let mut desc = "builds effects dependency graph".to_string();
-      if let Some(root) = &opts.root {
-        desc.push_str(&format!(" from root `{root}`"));
-      }
-      desc
-    }
   })
 }
 
@@ -637,19 +576,18 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
     QuerySubcommand::Defs(opts) => {
       echo_items!(tokens, pos "namespace" => &opts.namespace, opt "tag" => opts.tag.as_deref(); default "none", switch "signatures" => opts.signatures, value "format" => &opts.format; default "human")
     }
-    QuerySubcommand::Config(_) | QuerySubcommand::Error(_) | QuerySubcommand::Next(_) | QuerySubcommand::Prev(_) => {}
+    QuerySubcommand::Config(_) | QuerySubcommand::Error(_) => {}
     QuerySubcommand::Def(opts) => echo_items!(
       tokens,
       pos "target" => &opts.target,
       value "format" => &opts.format; default "human",
+      switch "summary" => opts.summary,
+      opt "only" => opts.only.as_deref(); default "none",
       value "chunk-target-nodes" => opts.chunk_target_nodes; default "56",
       value "chunk-max-nodes" => opts.chunk_max_nodes; default "68",
       value "chunk-trigger-nodes" => opts.chunk_trigger_nodes; default "88",
       switch "raw" => opts.raw
     ),
-    QuerySubcommand::Peek(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    QuerySubcommand::Examples(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    QuerySubcommand::Tests(opts) => echo_items!(tokens, pos "target" => &opts.target),
     QuerySubcommand::Find(opts) => echo_items!(
       tokens,
       pos "symbol" => &opts.symbol,
@@ -692,10 +630,6 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       value "format" => &opts.format; default "human",
       opt_owned "set-cursor" => opts.set_cursor.map(|value| value.to_string()); default "none"
     ),
-    QuerySubcommand::Path(opts) => {
-      echo_items!(tokens, opt "selector" => Some(opts.selector.as_str()); default "none")
-    }
-    QuerySubcommand::Anchors(_) => {}
   }
 }
 
@@ -752,31 +686,6 @@ fn push_docs(tokens: &mut Vec<String>, cmd: &DocsCommand) {
       )
     }
     DocsSubcommand::FormatMd(opts) => echo_items!(tokens, pos "file" => &opts.file, switch "check" => opts.check),
-    DocsSubcommand::Graph(opts) => match &opts.subcommand {
-      DocsGraphSubcommand::Build(_) => tokens.push("build".to_string()),
-      DocsGraphSubcommand::Check(_) => tokens.push("check".to_string()),
-      DocsGraphSubcommand::Children(opts) => {
-        tokens.push("children".to_string());
-        echo_items!(tokens, pos "node" => &opts.node)
-      }
-      DocsGraphSubcommand::Related(opts) => {
-        tokens.push("related".to_string());
-        echo_items!(tokens, pos "node" => &opts.node)
-      }
-      DocsGraphSubcommand::Path(opts) => {
-        tokens.push("path".to_string());
-        echo_items!(tokens, pos "from" => &opts.from, pos "to" => &opts.to)
-      }
-      DocsGraphSubcommand::Explain(opts) => {
-        tokens.push("explain".to_string());
-        echo_items!(tokens, pos "definition" => &opts.definition, switch "full" => opts.full)
-      }
-      DocsGraphSubcommand::Missing(opts) => {
-        tokens.push("missing".to_string());
-        echo_items!(tokens, opt "ns" => opts.ns.as_deref(); default "all", value "limit" => opts.limit; default "50")
-      }
-      DocsGraphSubcommand::Orphans(_) => tokens.push("orphans".to_string()),
-    },
   }
 }
 
@@ -813,18 +722,25 @@ fn push_cirru(tokens: &mut Vec<String>, cmd: &CirruCommand) {
 
 fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
   match &cmd.subcommand {
-    AnalyzeSubcommand::CallGraph(opts) => echo_items!(
-      tokens,
-      opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
-      opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
-      switch "include-core" => opts.include_core,
-      value "max-depth" => opts.max_depth; default "0",
-      switch "show-unused" => opts.show_unused,
-      value "format" => &opts.format; default "text",
-      switch "counts" => opts.counts,
-      opt "sort" => opts.sort.as_deref(); default "count",
-      opt "diff" => opts.diff.as_deref(); default "none"
-    ),
+    AnalyzeSubcommand::CallGraph(opts) => {
+      let depth_default = if opts.effects { "2" } else { "0" };
+      let format_default = if opts.effects { "tree" } else { "text" };
+      echo_items!(
+        tokens,
+        opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
+        opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
+        switch "include-core" => opts.include_core,
+        opt_owned "max-depth" => opts.max_depth.map(|v| v.to_string()); default depth_default,
+        switch "show-unused" => opts.show_unused,
+        value "format" => &opts.format; default format_default,
+        switch "counts" => opts.counts,
+        opt "sort" => opts.sort.as_deref(); default "count",
+        opt "diff" => opts.diff.as_deref(); default "none",
+        switch "effects" => opts.effects,
+        opt "detail" => opts.detail.as_deref(); default "summary",
+        opt_owned "color" => opts.color.map(|v| v.to_string()); default "true"
+      )
+    }
     AnalyzeSubcommand::ProgramDiff(opts) => echo_items!(
       tokens,
       pos "git-ref" => &opts.git_ref,
@@ -854,16 +770,6 @@ fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
       tokens,
       value "profile" => &opts.profile,
       value "format" => &opts.format; default "human"
-    ),
-    AnalyzeSubcommand::EffectsGraph(opts) => echo_items!(
-      tokens,
-      opt "root" => opts.root.as_deref(); default "entries.default.init-fn",
-      opt "ns-prefix" => opts.ns_prefix.as_deref(); default "none",
-      switch "include-core" => opts.include_core,
-      value "max-depth" => opts.max_depth; default "2",
-      value "format" => &opts.format; default "tree",
-      value "detail" => &opts.detail; default "summary",
-      value "color" => opts.color; default "true"
     ),
   }
 }
@@ -898,25 +804,33 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
     }
     EditSubcommand::MvDef(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "target" => &opts.target),
     EditSubcommand::RmDef(opts) => echo_items!(tokens, pos "target" => &opts.target),
-    EditSubcommand::Doc(opts) => echo_items!(tokens, pos "target" => &opts.target, pos "doc" => &opts.doc),
+    EditSubcommand::Meta(opts) => {
+      echo_items!(
+        tokens,
+        pos "target" => &opts.target,
+        opt "doc" => opts.doc.as_deref(); default "none",
+        opt "tags" => opts.tags.as_deref(); default "none",
+        list "add-tag" => &opts.add_tags,
+        list "rm-tag" => &opts.rm_tags,
+        switch "clear-tags" => opts.clear_tags,
+        switch "examples" => opts.examples,
+        switch "add-example" => opts.add_example,
+        opt_owned "at" => opts.at.map(|v| v.to_string()); default "append",
+        switch "clear-examples" => opts.clear_examples,
+        code_input opts,
+        value "input-format" => &opts.input_format; default "auto",
+        list "rm-test" => &opts.rm_tests,
+        opt "expect-revision" => opts.expect_revision.as_deref(); default "none",
+        switch "dry-run" => opts.dry_run,
+        value "format" => &opts.format; default "human"
+      )
+    }
     EditSubcommand::Schema(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "clear" => opts.clear)
     }
     EditSubcommand::Ffi(opts) => echo_items!(tokens, pos "target" => &opts.target, code_input opts, switch "clear" => opts.clear),
-    EditSubcommand::Examples(opts) => echo_items!(tokens, pos "target" => &opts.target, code_input opts, switch "clear" => opts.clear),
-    EditSubcommand::AddExample(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, opt_owned "at" => opts.at.map(|v| v.to_string()); default "append", code_input opts, value "input-format" => &opts.input_format; default "auto")
-    }
     EditSubcommand::AddTest(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name, opt "tags" => opts.tags.as_deref(); default "none", code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
-    }
-    EditSubcommand::RmTest(opts) => echo_items!(tokens, pos "target" => &opts.target, pos "name" => &opts.name),
-    EditSubcommand::Tags(opts) => {
-      echo_items!(
-        tokens,
-        pos "target" => &opts.target,
-        opt "tags" => opts.tags.as_deref(); default "none"
-      )
     }
     EditSubcommand::AddNs(opts) => {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto")
@@ -941,15 +855,6 @@ fn push_edit(tokens: &mut Vec<String>, cmd: &EditCommand) {
       echo_items!(tokens, pos "namespace" => &opts.namespace, code_input opts, value "input-format" => &opts.input_format; default "auto", switch "overwrite" => opts.overwrite)
     }
     EditSubcommand::RmImport(opts) => echo_items!(tokens, pos "namespace" => &opts.namespace, pos "source-ns" => &opts.source_ns),
-    EditSubcommand::Inc(opts) => {
-      echo_items!(tokens, list "added-ns" => &opts.added_ns, list "removed-ns" => &opts.removed_ns, list "ns-updated" => &opts.ns_updated, list "added" => &opts.added, list "removed" => &opts.removed, list "changed" => &opts.changed)
-    }
-    EditSubcommand::Cp(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "from" => &opts.from, value "path" => &opts.path, value "at" => &opts.at; default "after")
-    }
-    EditSubcommand::Mv(opts) => {
-      echo_items!(tokens, pos "target" => &opts.target, value "from" => &opts.from, value "path" => &opts.path, value "at" => &opts.at; default "after")
-    }
     EditSubcommand::Rename(opts) => echo_items!(tokens, pos "source" => &opts.source, pos "new-name" => &opts.new_name),
     EditSubcommand::SplitDef(opts) => {
       echo_items!(tokens, pos "target" => &opts.target, value "path" => &opts.path, value "name" => &opts.new_name)
@@ -1017,23 +922,7 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
     CursorSubcommand::Show(opts) => {
       echo_items!(tokens, value "format" => &opts.format; default "human", value "view" => &opts.view; default "focus")
     }
-    CursorSubcommand::Clear(_) | CursorSubcommand::Push(_) | CursorSubcommand::Pop(_) => {}
-    CursorSubcommand::Anchor(opts) => {
-      if let Some(action) = &opts.action {
-        push_positional(tokens, "action", action);
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
-      }
-    }
-    CursorSubcommand::Marks(opts) => {
-      for arg in &opts.args {
-        push_positional(tokens, "arg", arg);
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
-      }
-    }
+    CursorSubcommand::Clear(_) => {}
     CursorSubcommand::Move(opts) => {
       push_positional(tokens, "direction", &opts.direction);
       if let Some(index) = opts.index {
@@ -1042,17 +931,6 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
       push_switch(tokens, "last", opts.last);
       if let Some(count) = opts.count {
         push_value(tokens, "count", &count.to_string(), Some("1"));
-      }
-    }
-    CursorSubcommand::Clipboard(opts) => {
-      if let Some(action) = &opts.action {
-        push_positional(tokens, "action", action);
-      }
-      if let Some(at) = &opts.at {
-        push_value(tokens, "at", at, Some("after"));
-      }
-      if let Some(format) = &opts.format {
-        push_value(tokens, "format", format, Some("human"));
       }
     }
     CursorSubcommand::Apply(opts) => {
@@ -1167,21 +1045,14 @@ fn query_name(subcommand: &QuerySubcommand) -> &'static str {
     QuerySubcommand::Config(_) => "config",
     QuerySubcommand::Error(_) => "error",
     QuerySubcommand::Def(_) => "def",
-    QuerySubcommand::Peek(_) => "peek",
-    QuerySubcommand::Examples(_) => "examples",
-    QuerySubcommand::Tests(_) => "tests",
     QuerySubcommand::Find(_) => "find",
     QuerySubcommand::Usages(_) => "usages",
     QuerySubcommand::Search(_) => "search",
     QuerySubcommand::SearchExpr(_) => "search-expr",
-    QuerySubcommand::Next(_) => "next",
-    QuerySubcommand::Prev(_) => "prev",
     QuerySubcommand::Schema(_) => "schema",
     QuerySubcommand::Type(_) => "type",
     QuerySubcommand::TypeAt(_) => "type-at",
     QuerySubcommand::Context(_) => "context",
-    QuerySubcommand::Path(_) => "path",
-    QuerySubcommand::Anchors(_) => "anchors",
   }
 }
 
@@ -1196,7 +1067,6 @@ fn docs_name(subcommand: &DocsSubcommand) -> &'static str {
     DocsSubcommand::Agents(_) => "agents",
     DocsSubcommand::CheckMd(_) => "check-md",
     DocsSubcommand::FormatMd(_) => "format-md",
-    DocsSubcommand::Graph(_) => "graph",
   }
 }
 
@@ -1223,7 +1093,6 @@ fn analyze_name(subcommand: &AnalyzeSubcommand) -> &'static str {
     AnalyzeSubcommand::CheckExamples(_) => "check-examples",
     AnalyzeSubcommand::WeakTypes(_) => "weak-types",
     AnalyzeSubcommand::Verify(_) => "verify",
-    AnalyzeSubcommand::EffectsGraph(_) => "effects-graph",
   }
 }
 
@@ -1236,23 +1105,16 @@ fn edit_name(subcommand: &EditSubcommand) -> &'static str {
     EditSubcommand::Def(_) => "def",
     EditSubcommand::MvDef(_) => "mv-def",
     EditSubcommand::RmDef(_) => "rm-def",
-    EditSubcommand::Doc(_) => "doc",
+    EditSubcommand::Meta(_) => "meta",
     EditSubcommand::Schema(_) => "schema",
     EditSubcommand::Ffi(_) => "ffi",
-    EditSubcommand::Examples(_) => "examples",
-    EditSubcommand::AddExample(_) => "add-example",
     EditSubcommand::AddTest(_) => "add-test",
-    EditSubcommand::RmTest(_) => "rm-test",
-    EditSubcommand::Tags(_) => "tags",
     EditSubcommand::AddNs(_) => "add-ns",
     EditSubcommand::RmNs(_) => "rm-ns",
     EditSubcommand::Ns(_) => "ns",
     EditSubcommand::Imports(_) => "imports",
     EditSubcommand::AddImport(_) => "add-import",
     EditSubcommand::RmImport(_) => "rm-import",
-    EditSubcommand::Inc(_) => "inc",
-    EditSubcommand::Cp(_) => "cp",
-    EditSubcommand::Mv(_) => "mv",
     EditSubcommand::Rename(_) => "rename",
     EditSubcommand::SplitDef(_) => "split-def",
   }
@@ -1280,11 +1142,6 @@ fn cursor_name(subcommand: &CursorSubcommand) -> &'static str {
     CursorSubcommand::Show(_) => "show",
     CursorSubcommand::Clear(_) => "clear",
     CursorSubcommand::Move(_) => "move",
-    CursorSubcommand::Push(_) => "push",
-    CursorSubcommand::Pop(_) => "pop",
-    CursorSubcommand::Anchor(_) => "anchor",
-    CursorSubcommand::Marks(_) => "marks",
-    CursorSubcommand::Clipboard(_) => "clipboard",
     CursorSubcommand::Apply(_) => "apply",
   }
 }
@@ -1313,7 +1170,7 @@ fn ffi_name(subcommand: &FfiSubcommand) -> &'static str {
 fn push_ffi(tokens: &mut Vec<String>, cmd: &FfiCommand) {
   match &cmd.subcommand {
     FfiSubcommand::Export(opts) => {
-      echo_items!(tokens, switch "json" => opts.json, value "boundary" => &opts.boundary; default "native", opt "format" => opts.format.as_deref(); default "boundary default", opt "ns" => opts.ns.as_deref(); default "none");
+      echo_items!(tokens, value "boundary" => &opts.boundary; default "native", opt "format" => opts.format.as_deref(); default "boundary default", opt "ns" => opts.ns.as_deref(); default "none");
     }
   }
 }

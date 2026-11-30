@@ -62,71 +62,22 @@ Calcit snapshot 文件中 config 有 `init-fn` 和 `reload-fn` 配置：
 - 初次启动调用 `init-fn`
 - 每次修改代码后调用 `reload-fn`
 
-**典型开发流程：**
-
 ```bash
 # 1. 启动监听模式（用户自行使用）
 calcit -w        # 解释执行监听模式
 calcit js -w     # JS 编译监听模式
 
-# 2. 修改代码后触发增量更新（详见"增量触发更新"章节）
-calcit edit inc --changed ns/def
+# 2. 修改代码后查看 watcher 错误栈
+calcit query error
 
 # 3. 一次性执行/编译（用于简单脚本）
 calcit             # 执行一次
 calcit js          # 编译一次
 ```
 
-## 增量触发更新（推荐）⭐⭐⭐
+## 增量触发更新与 `.compact-inc.cirru`
 
-当使用监听模式（`calcit -w` / `calcit js -w`）开发时，推荐使用 `calcit edit inc` 命令触发增量更新，而非全量重新编译/执行。
-
-**工作流程：**
-
-```bash
-# 【终端 1】启动 watcher（监听模式）
-calcit -w        # 或 calcit js -w
-
-# 【终端 2】修改代码后触发增量更新
-# 修改定义
-calcit edit def app.core/my-fn --code 'quote (defn my-fn (x) (+ x 1))'
-
-# 触发增量更新
-calcit edit inc --changed app.core/my-fn
-
-# 等待 ~300ms 后读取 watcher 持久化的错误栈
-calcit query error
-```
-
-**增量更新命令参数：**
-
-```bash
-# 新增定义
-calcit edit inc --added namespace/definition
-
-# 修改定义
-calcit edit inc --changed namespace/definition
-
-# 删除定义
-calcit edit inc --removed namespace/definition
-
-# 新增命名空间
-calcit edit inc --added-ns namespace
-
-# 删除命名空间
-calcit edit inc --removed-ns namespace
-
-# 更新命名空间导入
-calcit edit inc --ns-updated namespace
-
-# 组合使用（批量更新）
-calcit edit inc \
-  --changed app.core/add \
-  --changed app.core/multiply \
-  --removed app.core/old-fn
-```
-
-`--added` / `--changed` 会把 Snapshot 中保存的完整定义条目（代码以及 schema、doc、examples、ffi、tags）写入 `.compact-inc.cirru`，watcher 应用后与冷启动一致。只用 `calcit edit schema`、`edit ffi`、`edit doc` 等修改元数据时，同样用 `--changed` 触发更新。格式与旧版纯代码条目的兼容行为见 [Hot Swapping](hot-swapping.md)。
+0.53.0 起 CLI 已移除 `calcit edit inc`。原生监听模式（`calcit -w`）会监听 `.compact-inc.cirru`；传入 `--watch-dir` 时还会递归监听该目录，启用 JS 监听（如 `calcit js -w` 或 JS 模式带 `-w`）时还会监听 JS FFI 源文件所在目录。直接修改 `calcit.cirru` 不会自动重载；修改 Snapshot 后请显式重启运行（`calcit`、`calcit -w` 或 `calcit js -w`）。历史/外部工具直接生成 `.compact-inc.cirru` 时，可使用裸 `quote` 代码；需要更新元数据时应写入完整 `CodeEntry` 条目（详见 [Hot Swapping](hot-swapping.md)）。
 
 **查看 watcher 持久化错误栈：**
 
@@ -146,7 +97,7 @@ calcit js              # 重新编译 JavaScript
 calcit                 # 重新执行程序
 
 # 或重启监听模式（Ctrl+C 停止后重启）
-calcit        # 或 calcit js
+calcit -w     # 或 calcit js -w
 ```
 
 **增量更新优势：** 快速反馈、精确控制变更范围、watcher 保持运行状态

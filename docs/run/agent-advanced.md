@@ -45,14 +45,12 @@ Calcit 源码使用 `--input-format cirru` 和带 `quote` 的 Cirru 结构；只
 calcit query ns
 calcit query defs app.core
 calcit query def 'app.core/main!'
-calcit query peek 'app.core/main!'
+calcit query def 'app.core/main!' --summary
 calcit query search <keyword> --filter 'app.core/main!'
 calcit query find main!
 calcit query schema 'app.core/main!'
-calcit query examples 'app.core/main!'
+calcit query def 'app.core/main!' --only examples
 calcit query config
-calcit query path app.main --selector 'path heading def {} :name |add nth 2'
-calcit query anchors app.main
 calcit config modules
 calcit tree show 'app.core/main!' --path @3.1.0
 ```
@@ -74,7 +72,7 @@ END
 短片段可以直接使用 `--input-format cirru --code 'quote ...'`；多处相关修改先用 `edit transaction --dry-run`
 检查 revision、operation 和预期 diff，再决定是否应用。
 
-`edit schema` 与 `edit examples` 同样需要 `quote` 边界，但具体结构取决于选中的 definition。
+`edit schema` 与 `edit meta --examples` 同样需要 `quote` 边界，但具体结构取决于选中的 definition。
 先用 `calcit query schema <ns/def>` 和 `calcit docs read edit-tree.md --full` 核对当前类型写法；不要套用旧版小写
 `:fn`、`:ref` 等示例去覆盖已有 `Fn`、`Ref` 或泛型 schema。
 
@@ -236,7 +234,6 @@ echo 'range 10' | calcit eval --stdin
 详细内容已移入 [run/debugging.md](./debugging.md)。包括：
 
 - watcher 监听模式（`calcit -w` / `calcit js -w`）
-- 增量触发更新（`calcit edit inc --changed ...`）
 - runtime/watcher 持久化错误栈（`calcit query error`）
 
 ## 文档支持
@@ -271,9 +268,6 @@ calcit edit def 'app.core/multiply' --input-format cirru --code 'quote (defn mul
 
 # 添加 :refer import
 calcit edit add-import app.main --input-format cirru --code 'quote $ app.util :refer $ helper'
-
-# 触发热更新（watcher 模式下写入 .compact-inc.cirru）
-calcit edit inc --changed 'app.core/my-fn'
 ```
 
 ### 修改定义工作流
@@ -403,23 +397,15 @@ calcit edit mv-def app.util/helper-fn app.core/helper-fn
 calcit edit add-import app.main --input-format cirru --code 'quote $ app.core :refer $ helper-fn'
 ```
 
-```bash
-# watcher 模式下触发热更新
-calcit edit inc --changed 'app.core/helper-fn'
-```
+### 在定义内移动 AST 节点（`cursor apply` / `tree`）
 
-### 在定义内移动 / 复制 AST 节点（`edit cp` / `edit mv`）
-
-**场景：** 函数体内某个子表达式需要移到另一位置，或复制用于多处。
+**场景：** 函数体内某个子表达式需要与兄弟节点调换或拆包/包裹。
 
 ```bash
-# 定位节点
-calcit query search process --filter 'app.core/main-fn'
-calcit tree show 'app.core/main-fn' --path @3.1.2
-
-# 复制或移动（position: |before |after |prepend-child |append-child |replace）
-calcit edit cp 'app.core/main-fn' --from @3.1.2 --path @3.0 --at after
-calcit edit mv 'app.core/main-fn' --from @3.1.2 --path @3.0 --at after
+# 定位列表表达式并选中 cursor（slurp-next 要求目标节点为 list）
+calcit query search-expr '(process a)' --filter 'app.core/main-fn' --set-cursor 0
+calcit cursor apply slurp-next
+calcit cursor show
 ```
 
 ### 包裹 / 拆包 / 提升节点（`tree-wrap` / `tree-unwrap` / `tree-raise`）
@@ -530,9 +516,9 @@ calcit query path app.main --selector 'path
 - `heading ...` — 当前 list 的前 N 个子节点匹配（无多余子节点时等同精确匹配）
 - `nth N` — 进入当前 list 的第 N 个子节点
 
-### 锚点标注（`calcit query anchors`）
+### 锚点标注与搜索（`calcit query search @anchor:`）
 
-**场景：** 在源码中用 `noted @anchor:<name>` 标记关键位置，查询锚点获取稳定引用。
+**场景：** 在源码中用 `noted @anchor:<name>` 标记关键位置，再通过 `query search` 定位稳定引用。
 
 在源码中标记：
 
@@ -547,10 +533,7 @@ defn main! ()
 查询锚点：
 
 ```bash
-calcit query anchors app.main
-# 输出：
-#   @anchor:init-state -> app.main/main! @1
-#   @anchor:render-loop -> app.main/main! @4.2
+calcit query search @anchor: --filter app.main
 ```
 
 > 锚点附着在表达式上，`tree` 编辑操作后自然跟随，比数字路径更稳定。
@@ -718,7 +701,7 @@ Calcit 字段名、函数名常包含 `?`, `->`, `!` 等 Bash 敏感字符，在
 ```bash
 # query is done via calcit CLI
 calcit query defs app.util
-calcit query peek 'app.util/format-date'
+calcit query def 'app.util/format-date' --summary
 calcit query def 'app.util/format-date'
 ```
 
@@ -759,7 +742,7 @@ calcit tree replace 'app.core/checkout' --path @3.2.1 --input-format cirru --cod
 ### 步骤 5：触发热更新并验证
 
 ```bash
-calcit edit inc --changed 'app.util/calculate-discount' --changed 'app.core/checkout'
+calcit --check-only
 calcit query def 'app.util/calculate-discount'
 calcit query def 'app.core/checkout'
 ```
@@ -795,7 +778,7 @@ calcit tree replace 'app.core/checkout' --path @3.2.1 --input-format cirru --cod
 
 - 集合在**第一位**：`map data fn` 或 `-> data (map fn)`
 - `unknown data for foldl-shortcut` 通常表示误用了 `->>` 或颠倒了集合与回调参数
-- 不确定时运行 `calcit query examples calcit.core/map`，不要凭其他语言的调用习惯猜测
+- 不确定时运行 `calcit query def calcit.core/map --only examples`，不要凭其他语言的调用习惯猜测
 
 **数据与宏：**
 
@@ -831,7 +814,7 @@ calcit docs check-md docs/run/agent-advanced.md --snapshot calcit/test.cirru
 
 ```bash
 # 必填 + 可选数字（:lines 有默认值，可省略）
-# see: calcit query peek app.main/main!
+# see: calcit query def app.main/main! --summary
 ```
 
 ```bash
@@ -849,11 +832,6 @@ calcit docs check-md docs/run/agent-advanced.md --snapshot calcit/test.cirru
 # see: calcit edit def app.main/reload! --code ...
 ```
 
-```bash
-# 多可选 string（trigger-inc 其余键可省略）
-# see: calcit edit inc --changed app.main/main!
-```
-
 ### 预期失败案例（手动验证，勿放入 `cirru.cli` 块）
 
 `check-md` 要求文档内每个 cirru 块都通过；**故意写错的选项应放在 bash 里用 `calcit eval` 验证**，避免拖垮整份文档的 check-md。
@@ -862,22 +840,22 @@ calcit docs check-md docs/run/agent-advanced.md --snapshot calcit/test.cirru
 # 拼写错误 → W_CLI_OPTION_UNKNOWN_KEY
 calcit calcit/test.cirru eval '# query is done via calcit CLI (:file-pth |x)'
 
-# 缺少必填 → W_CLI_OPTION_MISSING_REQUIRED（peek-def 缺 :target）
-calcit calcit/test.cirru eval 'calcit query peek $ {}'
+# 缺少必填 → W_CLI_OPTION_MISSING_REQUIRED（缺 :target）
+calcit calcit/test.cirru eval 'calcit query def $ {}'
 
 # 类型错误 → W_CLI_OPTION_TYPE_MISMATCH
-calcit calcit/test.cirru eval 'calcit query peek $ {} (:target |app.main/main!) (:lines |bad)'
+calcit calcit/test.cirru eval 'calcit query def $ {} (:target |app.main/main!) (:lines |bad)'
 
 # 未知 key + 缺必填（可同时报多条告警）
-calcit calcit/test.cirru eval 'calcit query peek $ {} (:file-pth |x)'
+calcit calcit/test.cirru eval 'calcit query def $ {} (:file-pth |x)'
 ```
 
 ### 选项类型告警码
 
 | 告警码                          | 典型原因                                 | 修复                                                                      |
 | ------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------- |
-| `W_CLI_OPTION_UNKNOWN_KEY`      | key 拼写错误（如 `:file-pth`）           | 对照函数文档或 `calcit query peek calcit query ns` 的 Options                     |
-| `W_CLI_OPTION_MISSING_REQUIRED` | 未传必填项（如 `peek-def` 缺 `:target`） | 补全 map 中的必填 tag                                                     |
+| `W_CLI_OPTION_UNKNOWN_KEY`      | key 拼写错误（如 `:file-pth`）           | 对照函数文档或 `calcit query def --summary` / `calcit query ns` 的 Options                     |
+| `W_CLI_OPTION_MISSING_REQUIRED` | 未传必填项（如缺 `:target`）             | 补全 map 中的必填 tag                                                     |
 | `W_CLI_OPTION_TYPE_MISMATCH`    | 值类型不符（如 `:lines` 收到 string）     | string 按上文规则；number 用数字；bool 用 `true`/`false`                  |
 
 统一使用标准 `calcit` CLI 命令。

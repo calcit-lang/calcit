@@ -340,7 +340,7 @@ are preserved. Missing, duplicate, or unknown constructor fields do not qualify.
 | `weak-types --only dynamic-method` | 只读查看未能静态分派的方法 | 默认严格诊断负责阻断未证明分派；不再提供数量上限 |
 | `quality`、baseline | 旧项目显式选择的迁移预算 | 0.41.0 删除，见 `docs/run/upgrade.md` |
 | `--check-only --ns`、`check-examples` | 检查入口可达性无法覆盖的公开定义和示例 | 保留实际验证，不建立第二套类型关系 |
-| `effects-graph` | 只读列出 State / Transform / Effect；效果只来自 core `:tags`、宿主 proc descriptor tags、core 方法实现表、项目或模块定义自身的效果 `:tags` 与调用图，找不到声明时报告 `unknown` | 不进入函数类型，不阻断编译；规则见仓库 `RFCs/06-15-effects-graph-rfc.md` 第 3.3 节 |
+| `call-graph --effects` | 只读列出 State / Transform / Effect；效果只来自 core `:tags`、宿主 proc descriptor tags、core 方法实现表、项目或模块定义自身的效果 `:tags` 与调用图，找不到声明时报告 `unknown` | 不进入函数类型，不阻断编译；规则见仓库 `RFCs/06-15-effects-graph-rfc.md` 第 3.3 节 |
 
 `analyze quality` 与它读取的 baseline 已在 0.41.0 删除（#2655）。类型正确性由默认严格的 `--check-only` 决定，`analyze weak-types` 及其 `coverage`、`deprecated-call` 视图只用来定位迁移项。内置 core 的历史 baseline `config/calcit-core-quality.cirru` 也一并删除；core 的类型正确性由编译器诊断与测试判断，不设 Dynamic 数量阈值。
 

@@ -54,12 +54,32 @@ fn selected_entry_resolves_page_only_dependency_for_def_and_schema() {
   assert!(def.contains("defn comp-icon"), "definition should be shown:\n{def}");
 
   for args in [
-    ["peek", PAGE_ONLY_TARGET].as_slice(),
-    ["examples", PAGE_ONLY_TARGET].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--summary"].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--summary", "--format", "json"].as_slice(),
+    ["def", PAGE_ONLY_TARGET, "--only", "examples"].as_slice(),
     ["defs", "page-icons.core"].as_slice(),
   ] {
     assert_success(&run_query(Some("page"), args));
   }
+
+  let tests_only_edn = assert_success(&run_query(
+    Some("page"),
+    &["def", PAGE_ONLY_TARGET, "--only", "tests", "--format", "edn"],
+  ));
+  let parsed = cirru_edn::parse(&tests_only_edn)
+    .unwrap_or_else(|error| panic!("--only tests --format edn should parse as one EDN document: {error}\n{tests_only_edn}"));
+  let data = parsed
+    .view_map()
+    .expect("structured query response should be an EDN map")
+    .tag_get("data")
+    .expect("structured query response should contain :data")
+    .view_map()
+    .expect(":data should be an EDN map");
+  assert!(data.tag_get("tests").is_some(), "expected :tests payload in EDN:\n{tests_only_edn}");
+  assert!(
+    data.tag_get("examples").is_none(),
+    "--only tests must not return :examples payload in EDN:\n{tests_only_edn}"
+  );
 }
 
 #[test]

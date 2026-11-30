@@ -6,21 +6,11 @@ use calcit::wasm::ffi_interface_ir::{
 
 use super::common::package_version_for_snapshot;
 use super::query::load_main_snapshot;
-use super::structured_output::{StructuredOutputFormat, format_json_value_as_edn, warn_deprecated_json_switch};
+use super::structured_output::{StructuredOutputFormat, format_json_value_as_edn};
 
-fn selected_format(boundary: &str, format: Option<&str>, legacy_json: bool) -> Result<StructuredOutputFormat, String> {
+fn selected_format(boundary: &str, format: Option<&str>) -> Result<StructuredOutputFormat, String> {
   match format {
-    Some(format) => {
-      if legacy_json {
-        super::structured_output::reject_json_switch_conflict("ffi export", format, &["json"])?;
-        warn_deprecated_json_switch("ffi export");
-      }
-      StructuredOutputFormat::parse(format, "ffi export")
-    }
-    None if legacy_json => {
-      warn_deprecated_json_switch("ffi export");
-      Ok(StructuredOutputFormat::Json)
-    }
+    Some(format) => StructuredOutputFormat::parse(format, "ffi export"),
     None if boundary == "component" => Ok(StructuredOutputFormat::Edn),
     None => Ok(StructuredOutputFormat::Human),
   }
@@ -45,7 +35,7 @@ pub fn handle_ffi_command(command: &FfiCommand, input_path: &str) -> Result<(), 
       if let Some(version) = package_version_for_snapshot(input_path)? {
         snapshot.version = version;
       }
-      let output_format = selected_format(&options.boundary, options.format.as_deref(), options.json)?;
+      let output_format = selected_format(&options.boundary, options.format.as_deref())?;
       match options.boundary.as_str() {
         "native" => {
           let report = export_snapshot(&snapshot, options.ns.as_deref())?;
