@@ -16,6 +16,16 @@
           :schema $ quote EnumDef
           :tests $ [] $ %{} 'TestEntry (:name |changing-payload-keeps-definition)
             :code $ quote $ check-repacked!
+        'advance $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance (acc n)
+            assert= ([] n) (&enum:params acc)
+            :: :next $ &+ n 1
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Number (-> AnyEnum) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |named-fold)
+            :code $ quote $ do
+              foldl ([] 0 1) (:: :initial 0) advance
+              , &unit
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -71,6 +81,18 @@
                       &enum:params acc
                     :: :next 1
                 , &unit
+            %{} 'TestEntry (:name |immediate-call-layout)
+              :code $ quote $ do
+                assert= ([] 3)
+                  (fn (e) (&enum:params e))
+                    :: :arg 3
+                assert= false $
+                  fn (e step?)
+                    if step?
+                      recur (:: :next 1) false
+                      &= ([] 0) (&enum:params e)
+                  :: :start 0
+                  , true
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []

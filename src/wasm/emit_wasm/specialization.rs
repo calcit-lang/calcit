@@ -240,7 +240,9 @@ pub(super) fn resolve_inline_closure_in_scope(
       }
       let definition = ctx.static_fn_defs.get(&qualified)?;
       if !definition.fixed_arity
-        || !(definition_requires_nil_specialization(definition) || definition_requires_trait_specialization(definition))
+        || !(definition_requires_nil_specialization(definition)
+          || definition_requires_trait_specialization(definition)
+          || enum_shape_parameters(definition).next().is_some())
         || body_references_definition(&definition.body, &qualified)
       {
         return None;

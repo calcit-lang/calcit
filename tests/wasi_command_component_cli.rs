@@ -2006,6 +2006,17 @@ fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
   let folded = calcit(&[path, "wasi"], dir.path());
   assert!(!folded.status.success());
   assert!(String::from_utf8_lossy(&folded.stderr).contains("statically non-colliding list element types"));
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! ()
+  assert= false
+    (fn (e step?) (if step? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))) (:: :start 0) true
+  , &unit",
+  );
+  let immediate = calcit(&[path, "wasi"], dir.path());
+  assert!(!immediate.status.success());
+  assert!(String::from_utf8_lossy(&immediate.stderr).contains("statically non-colliding list element types"));
 }
 
 #[test]

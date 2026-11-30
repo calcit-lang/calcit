@@ -4128,15 +4128,9 @@ fn emit_inline_iife(
             && is_nominal_value_annotation(&evidence.annotation)
             && !is_statically_coherent_nominal(ctx, &evidence.annotation))
             || evidence.scalar_origin.is_some()
+            || evidence.enum_slots.is_some()
         })
     });
-  if uses_recur && selected_types.is_none() {
-    // The initial call cannot establish an impl identity or scalar origin for later loop values.
-    for evidence in param_types.iter_mut().flatten() {
-      evidence.exact_impls = false;
-      evidence.scalar_origin = None;
-    }
-  }
   for (i, name) in params.iter().enumerate() {
     saved.push((name.clone(), ctx.locals.get(name).copied(), ctx.local_types.get(name).cloned()));
     ctx.locals.insert(name.clone(), param_locals[i]);
@@ -4158,18 +4152,6 @@ fn emit_inline_iife(
       // Past the identity limit the selected loop is required, so report it.
       Err(error) if error.starts_with("E_WASM_CALL_SPECIALIZATION:") && !error.ends_with(IMPL_LIMIT) => {
         ctx.instructions.truncate(start);
-        for (name, evidence) in params.iter().zip(&param_types) {
-          if let Some(evidence) = evidence {
-            ctx.local_types.insert(
-              name.clone(),
-              WasmTypeEvidence {
-                exact_impls: false,
-                scalar_origin: None,
-                ..evidence.clone()
-              },
-            );
-          }
-        }
         false
       }
       Err(error) => return Err(error),
@@ -4179,6 +4161,14 @@ fn emit_inline_iife(
   if selected {
     // Already emitted as a selected loop.
   } else if uses_recur {
+    // This path does not validate the back edges, including after a selected-loop retry.
+    for name in params {
+      if let Some(evidence) = ctx.local_types.get_mut(name) {
+        evidence.exact_impls = false;
+        evidence.scalar_origin = None;
+        evidence.enum_slots = None;
+      }
+    }
     emit_recur_loop(ctx, param_locals, shape, None, body)?;
   } else {
     emit_body(ctx, body)?;
