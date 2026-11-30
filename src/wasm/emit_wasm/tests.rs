@@ -4097,8 +4097,8 @@ fn recur_back_edge_validates_and_invalidates_scalar_origin() {
   ctx.in_selected_recur_loop = true;
   let retry = validate_recur_evidence(&mut ctx, &[b_ref])
     .expect_err("Bool scalar_origin back edge must request retry inside selected recur loop");
-  assert!(retry.starts_with(super::RECUR_SCALAR_ORIGIN_RETRY), "{retry}");
-  assert_eq!(ctx.recur_drop_scalar_origin.len(), 1);
+  assert!(retry.starts_with(super::RECUR_EVIDENCE_RETRY), "{retry}");
+  assert_eq!(ctx.recur_lost_evidence.len(), 1);
 
   // Loop with Bool scalar_origin back edge drops `scalar_origin`, so `(&= x 1)` rejects open Dynamic.
   let c_sym = Calcit::Local(CalcitLocal {

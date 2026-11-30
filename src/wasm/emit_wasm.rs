@@ -1701,10 +1701,9 @@ fn emit_wasm_impl(
         let deferred_nil_specialization =
           (e.contains("E_WASM_NIL_TYPE_EVIDENCE") || e.contains("E_WASM_SET_ELEMENT_KIND") || e.contains("E_WASM_EDN_TYPE"))
             && !explicit_export
-            && env
-              .static_fn_defs
-              .get(&qualified)
-              .is_some_and(|definition| definition_requires_nil_specialization(definition));
+            && env.static_fn_defs.get(&qualified).is_some_and(|definition| {
+              definition_requires_nil_specialization(definition) || enum_shape_parameters(definition).next().is_some()
+            });
         let deferred_trait_specialization = e.contains("E_WASM_TRAIT_TYPE_EVIDENCE")
           && !explicit_export
           && env
@@ -2329,6 +2328,8 @@ struct WasmTypeEvidence {
   set_member_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
+  /// Slot contracts for a known anonymous enum constructor, including its head.
+  enum_slots: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
   scalar_origin: Option<Arc<CalcitTypeAnnotation>>,
   /// Retains a known non-inline callable target carried through a local or parameter.
@@ -2345,12 +2346,25 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
+  fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
+    let (_, payloads) = self.enum_slots.as_deref()?.split_first()?;
+    let Some(first) = payloads.first() else {
+      return Some(crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone());
+    };
+    let kind = ContainerSlotKind::from_type_annotation(first);
+    (matches!(kind, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr)
+      && !first.contains_type_var()
+      && payloads.iter().all(|item| item == first))
+    .then(|| first.clone())
+  }
+
   fn contract(annotation: Arc<CalcitTypeAnnotation>) -> Self {
     Self {
       annotation,
       codec_hint: None,
       set_member_types: None,
       list_element_types: None,
+      enum_slots: None,
       scalar_origin: None,
       known_function: None,
       exact_impls: false,
@@ -2520,8 +2534,8 @@ struct WasmGenCtx {
   recur_selectors: Vec<Option<ImplSelector>>,
   /// Back-edge identities missing from the current loop's alternatives.
   recur_missing: Vec<(usize, WasmTypeEvidence)>,
-  /// Parameters whose initial scalar origin was invalidated on a specialized back edge.
-  recur_drop_scalar_origin: Vec<usize>,
+  /// Initial scalar and enum-slot evidence invalidated on a specialized back edge.
+  recur_lost_evidence: Vec<RecurEvidenceLoss>,
   /// True while compiling a loop body inside `emit_selected_recur_loop`.
   in_selected_recur_loop: bool,
   /// Tracks expanded `DataShapeGraph` node visits during a single map codec emission.
@@ -2547,7 +2561,13 @@ impl ImplSelector {
 const RECUR_IMPL_RETRY: &str = "RETRY_RECUR_IMPL_SELECTION";
 /// Internal marker, never surfaced: the loop is retried with scalar origin cleared
 /// once a back edge changes the runtime origin of an open loop parameter.
-const RECUR_SCALAR_ORIGIN_RETRY: &str = "RETRY_RECUR_SCALAR_ORIGIN";
+struct RecurEvidenceLoss {
+  index: usize,
+  scalar_origin: bool,
+  enum_slots: bool,
+}
+
+const RECUR_EVIDENCE_RETRY: &str = "RETRY_RECUR_EVIDENCE";
 /// Ends the error for a loop parameter past `MAX_IMPL_ALTERNATIVES`.
 const IMPL_LIMIT: &str = "implementation identities";
 /// Bound the code duplicated per dispatch on a selected value.
@@ -2619,7 +2639,7 @@ impl WasmGenCtx {
       impl_selectors: HashMap::new(),
       recur_selectors: vec![],
       recur_missing: vec![],
-      recur_drop_scalar_origin: vec![],
+      recur_lost_evidence: vec![],
       in_selected_recur_loop: false,
       map_codec_expanded_nodes: 0,
     }
@@ -2917,7 +2937,7 @@ fn direct_scalar_type_test(expr: &Calcit) -> bool {
     }
     Calcit::List(items) => {
       let direct = match items.first() {
-        Some(Calcit::Proc(CalcitProc::NilQuestion)) => true,
+        Some(Calcit::Proc(CalcitProc::NilQuestion | CalcitProc::NativeEnumParams)) => true,
         Some(Calcit::Proc(CalcitProc::NativeLessThan | CalcitProc::NativeGreaterThan)) => items.iter().skip(1).any(|operand| {
           infer_static_type_from_expr(operand).is_none_or(|annotation| !annotation.is_proven_for(&CalcitTypeAnnotation::Number))
         }),
@@ -3509,7 +3529,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
   }
   let mut assignments = Vec::with_capacity(args.len());
   let mut changed = None;
-  let mut changed_origin = None;
+  let mut changed_evidence = None;
   for (index, (arg, expected)) in args.iter().zip(&expected).enumerate() {
     let actual = infer_wasm_value_evidence(ctx, arg).ok_or_else(|| {
       format!(
@@ -3528,6 +3548,22 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         act_ty == exp_ty || act_ty.is_proven_for(&exp_ty)
       }
     };
+    let lost_enum_slots = expected.enum_slots.is_some() && expected.enum_slots != actual.enum_slots;
+    if !same_scalar_origin || lost_enum_slots {
+      if !ctx.in_selected_recur_loop {
+        let reason = if lost_enum_slots { "enum field types" } else { "scalar origin" };
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried {reason}",
+          index + 1
+        ));
+      }
+      ctx.recur_lost_evidence.push(RecurEvidenceLoss {
+        index,
+        scalar_origin: !same_scalar_origin,
+        enum_slots: lost_enum_slots,
+      });
+      changed_evidence.get_or_insert(index);
+    }
     if let Some(selector) = ctx.recur_selectors.get(index).cloned().flatten()
       && proven
       && nominal_identity
@@ -3560,28 +3596,12 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       // a selector over every identity instead of guessing the first one.
       ctx.recur_missing.push((index, actual));
       changed.get_or_insert(index);
-      if !same_scalar_origin {
-        ctx.recur_drop_scalar_origin.push(index);
-        changed_origin.get_or_insert(index);
-      }
       assignments.push(None);
       continue;
     }
     if !proven || !same_impls {
       return Err(format!(
         "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried type and implementation identity",
-        index + 1
-      ));
-    }
-    if !same_scalar_origin {
-      if ctx.in_selected_recur_loop {
-        ctx.recur_drop_scalar_origin.push(index);
-        changed_origin.get_or_insert(index);
-        assignments.push(None);
-        continue;
-      }
-      return Err(format!(
-        "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried scalar origin",
         index + 1
       ));
     }
@@ -3593,9 +3613,9 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       index + 1
     ));
   }
-  if let Some(index) = changed_origin {
+  if let Some(index) = changed_evidence {
     return Err(format!(
-      "{RECUR_SCALAR_ORIGIN_RETRY}: recur argument {} changes the loop-carried scalar origin",
+      "{RECUR_EVIDENCE_RETRY}: recur argument {} changes the loop-carried type evidence",
       index + 1
     ));
   }
@@ -3688,12 +3708,12 @@ fn emit_selected_recur_loop(
     }
     let old_selectors = std::mem::replace(&mut ctx.recur_selectors, selectors.clone());
     let old_missing = std::mem::take(&mut ctx.recur_missing);
-    let old_drop_origin = std::mem::take(&mut ctx.recur_drop_scalar_origin);
+    let old_losses = std::mem::take(&mut ctx.recur_lost_evidence);
     let old_in_selected = std::mem::replace(&mut ctx.in_selected_recur_loop, true);
     let result = emit_recur_loop(ctx, parameter_locals.clone(), None, Some(effective_types.clone()), body);
     ctx.in_selected_recur_loop = old_in_selected;
     let missing = std::mem::replace(&mut ctx.recur_missing, old_missing);
-    let dropped_origins = std::mem::replace(&mut ctx.recur_drop_scalar_origin, old_drop_origin);
+    let losses = std::mem::replace(&mut ctx.recur_lost_evidence, old_losses);
     ctx.recur_selectors = old_selectors;
     for (selector, local) in selectors.iter().zip(&parameter_locals) {
       if selector.is_some() {
@@ -3719,28 +3739,25 @@ fn emit_selected_recur_loop(
             ));
           }
         }
-        for index in dropped_origins {
-          effective_types[index].scalar_origin = None;
-          for alt in &mut alternatives[index] {
-            alt.scalar_origin = None;
-          }
-        }
       }
-      Err(error) if error.starts_with(RECUR_SCALAR_ORIGIN_RETRY) && !dropped_origins.is_empty() => {
-        for index in dropped_origins {
-          effective_types[index].scalar_origin = None;
-          for alt in &mut alternatives[index] {
-            alt.scalar_origin = None;
-          }
-        }
-      }
+      Err(error) if error.starts_with(RECUR_EVIDENCE_RETRY) && !losses.is_empty() => {}
       Err(error) if error.starts_with(RECUR_IMPL_RETRY) => {
         return Err(error.replacen(RECUR_IMPL_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
       }
-      Err(error) if error.starts_with(RECUR_SCALAR_ORIGIN_RETRY) => {
-        return Err(error.replacen(RECUR_SCALAR_ORIGIN_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
+      Err(error) if error.starts_with(RECUR_EVIDENCE_RETRY) => {
+        return Err(error.replacen(RECUR_EVIDENCE_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
       }
       other => return other,
+    }
+    for loss in &losses {
+      for evidence in std::iter::once(&mut effective_types[loss.index]).chain(&mut alternatives[loss.index]) {
+        if loss.scalar_origin {
+          evidence.scalar_origin = None;
+        }
+        if loss.enum_slots {
+          evidence.enum_slots = None;
+        }
+      }
     }
   }
 }
@@ -4111,15 +4128,9 @@ fn emit_inline_iife(
             && is_nominal_value_annotation(&evidence.annotation)
             && !is_statically_coherent_nominal(ctx, &evidence.annotation))
             || evidence.scalar_origin.is_some()
+            || evidence.enum_slots.is_some()
         })
     });
-  if uses_recur && selected_types.is_none() {
-    // The initial call cannot establish an impl identity or scalar origin for later loop values.
-    for evidence in param_types.iter_mut().flatten() {
-      evidence.exact_impls = false;
-      evidence.scalar_origin = None;
-    }
-  }
   for (i, name) in params.iter().enumerate() {
     saved.push((name.clone(), ctx.locals.get(name).copied(), ctx.local_types.get(name).cloned()));
     ctx.locals.insert(name.clone(), param_locals[i]);
@@ -4141,18 +4152,6 @@ fn emit_inline_iife(
       // Past the identity limit the selected loop is required, so report it.
       Err(error) if error.starts_with("E_WASM_CALL_SPECIALIZATION:") && !error.ends_with(IMPL_LIMIT) => {
         ctx.instructions.truncate(start);
-        for (name, evidence) in params.iter().zip(&param_types) {
-          if let Some(evidence) = evidence {
-            ctx.local_types.insert(
-              name.clone(),
-              WasmTypeEvidence {
-                exact_impls: false,
-                scalar_origin: None,
-                ..evidence.clone()
-              },
-            );
-          }
-        }
         false
       }
       Err(error) => return Err(error),
@@ -4162,6 +4161,14 @@ fn emit_inline_iife(
   if selected {
     // Already emitted as a selected loop.
   } else if uses_recur {
+    // This path does not validate the back edges, including after a selected-loop retry.
+    for name in params {
+      if let Some(evidence) = ctx.local_types.get_mut(name) {
+        evidence.exact_impls = false;
+        evidence.scalar_origin = None;
+        evidence.enum_slots = None;
+      }
+    }
     emit_recur_loop(ctx, param_locals, shape, None, body)?;
   } else {
     emit_body(ctx, body)?;
@@ -6689,10 +6696,10 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // %:: enum variant constructor: (enum_class tag payload...) — ignore enum_class
     CalcitProc::NativeNamedEnumNew => emit_named_enum_new(ctx, args),
     CalcitProc::NativeEnumDefinition => emit_enum_definition(ctx, args),
-    CalcitProc::NativeEnumImpls
-    | CalcitProc::NativeEnumParams
-    | CalcitProc::NativeEnumDefHasVariant
-    | CalcitProc::NativeEnumDefVariantArity => Err(format!("Enum operation {proc} not yet supported in WASM codegen")),
+    CalcitProc::NativeEnumParams => structs::emit_enum_params(ctx, args),
+    CalcitProc::NativeEnumImpls | CalcitProc::NativeEnumDefHasVariant | CalcitProc::NativeEnumDefVariantArity => {
+      Err(format!("Enum operation {proc} not yet supported in WASM codegen"))
+    }
     CalcitProc::NativeEnumAssoc => emit_enum_assoc(ctx, args),
 
     // Bitwise operations — convert to i32, operate, convert back to f64

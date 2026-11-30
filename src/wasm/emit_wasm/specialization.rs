@@ -240,7 +240,9 @@ pub(super) fn resolve_inline_closure_in_scope(
       }
       let definition = ctx.static_fn_defs.get(&qualified)?;
       if !definition.fixed_arity
-        || !(definition_requires_nil_specialization(definition) || definition_requires_trait_specialization(definition))
+        || !(definition_requires_nil_specialization(definition)
+          || definition_requires_trait_specialization(definition)
+          || enum_shape_parameters(definition).next().is_some())
         || body_references_definition(&definition.body, &qualified)
       {
         return None;
@@ -1132,6 +1134,7 @@ fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
     && a.codec_hint == b.codec_hint
     && a.known_function == b.known_function
     && a.set_member_types == b.set_member_types
+    && a.enum_slots == b.enum_slots
     && a.list_element_types == b.list_element_types
 }
 
@@ -1182,7 +1185,13 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   }
   let args = completed_args.as_deref().unwrap_or(args);
 
-  let needs_nil_specialization = definition_requires_nil_specialization(&definition);
+  let known_enum_shape = enum_shape_parameters(&definition).any(|index| {
+    args
+      .get(index)
+      .and_then(|arg| infer_wasm_value_evidence(ctx, arg))
+      .is_some_and(|value| value.enum_slots.is_some())
+  });
+  let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {
     Some(resolve_static_specialization_types(ctx, &definition, args).ok_or_else(|| {

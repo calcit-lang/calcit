@@ -1934,6 +1934,92 @@ fn wasi_walk_dir_works_across_03_component_and_preview1_without_following_symlin
 }
 
 #[test]
+fn wasi_entry_specializes_enum_projection_and_rejects_mixed_payloads() {
+  let dir = tempfile::tempdir().unwrap();
+  let snapshot = dir.path().join("input.cirru");
+  fs::copy("tests/fixtures/wasm-enum-definition.cirru", &snapshot).unwrap();
+  let path = snapshot.to_str().unwrap();
+  let compiled = calcit(&[path, "wasi"], dir.path());
+  assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+
+  let edit = |field: &str, target: &str, code: &str| {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    cmd.args([path, "edit", field, target]);
+    if field == "def" {
+      cmd.arg("--overwrite");
+    }
+    let result = cmd.args(["--code", code]).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+  };
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (println (parameters (:: :mixed 0 false)))",
+  );
+  let rejected = calcit(&[path, "wasi"], dir.path());
+  assert!(!rejected.status.success());
+  assert!(String::from_utf8_lossy(&rejected.stderr).contains("&enum:params requires a known homogeneous enum payload"));
+
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (assert= false (zero-after-step? (:: :start 0) true))",
+  );
+  edit(
+    "def",
+    "app.main/zero-after-step?",
+    "quote $ defn zero-after-step? (e advance?) (if advance? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))",
+  );
+  let changed = calcit(&[path, "wasi"], dir.path());
+  assert!(
+    !changed.status.success(),
+    "the back edge changes the enum payload from Number to Bool"
+  );
+  assert!(String::from_utf8_lossy(&changed.stderr).contains("statically non-colliding list element types"));
+  edit(
+    "def",
+    "app.main/zero-after-step?",
+    "quote $ defn zero-after-step? (e advance?) (if advance? (recur (:: :next false) false) e)",
+  );
+  edit(
+    "schema",
+    "app.main/zero-after-step?",
+    "quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)",
+  );
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! () (assert= false (&= ([] 0) (&enum:params (zero-after-step? (:: :start 0) true))))",
+  );
+  let returned = calcit(&[path, "wasi"], dir.path());
+  assert!(!returned.status.success());
+  assert!(String::from_utf8_lossy(&returned.stderr).contains("statically non-colliding list element types"));
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! ()
+  foldl ([] true false) (:: :initial 0) $ fn (acc first?)
+    if first? &unit $ assert= false $ &= ([] 0) $ &enum:params acc
+    :: :next false
+  , &unit",
+  );
+  let folded = calcit(&[path, "wasi"], dir.path());
+  assert!(!folded.status.success());
+  assert!(String::from_utf8_lossy(&folded.stderr).contains("statically non-colliding list element types"));
+  edit(
+    "def",
+    "app.main/main!",
+    "quote $ defn main! ()
+  assert= false
+    (fn (e step?) (if step? (recur (:: :next false) false) (&= ([] 0) (&enum:params e)))) (:: :start 0) true
+  , &unit",
+  );
+  let immediate = calcit(&[path, "wasi"], dir.path());
+  assert!(!immediate.status.success());
+  assert!(String::from_utf8_lossy(&immediate.stderr).contains("statically non-colliding list element types"));
+}
+
+#[test]
 fn recursive_instances_preserve_values_and_reject_growing_calls() {
   let dir = tempfile::tempdir().unwrap();
   let snapshot = dir.path().join("input.cirru");

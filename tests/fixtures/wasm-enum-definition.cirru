@@ -16,6 +16,16 @@
           :schema $ quote EnumDef
           :tests $ [] $ %{} 'TestEntry (:name |changing-payload-keeps-definition)
             :code $ quote $ check-repacked!
+        'advance $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance (acc n)
+            assert= ([] n) (&enum:params acc)
+            :: :next $ &+ n 1
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Number (-> AnyEnum) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |named-fold)
+            :code $ quote $ do
+              foldl ([] 0 1) (:: :initial 0) advance
+              , &unit
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -43,13 +53,60 @@
               assert= true $ same-definition? (choose true) None
               assert= false $ same-definition? (choose false) None
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () &unit
+          :code $ quote $ defn main! ()
+            assert= ([] 1 2)
+              parameters $ :: :pair 1 2
+            , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+        'parameters $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parameters (value) (&enum:params value)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum
+            -> $ List Dynamic
+            :open :reflect
+          :tests $ []
+            %{} 'TestEntry (:name |closed-payload-crosses-call)
+              :code $ quote $ do
+                assert= ([] 0 2)
+                  parameters $ :: :numbers 0 2
+                assert= ([] false true)
+                  parameters $ :: :flags false true
+            %{} 'TestEntry (:name |fold-preserves-number-fields)
+              :code $ quote $ do
+                foldl ([] true false) (:: :initial 0)
+                  fn (acc first?)
+                    assert=
+                      if first? ([] 0) ([] 1)
+                      &enum:params acc
+                    :: :next 1
+                , &unit
+            %{} 'TestEntry (:name |immediate-call-layout)
+              :code $ quote $ do
+                assert= ([] 3)
+                  (fn (e) (&enum:params e))
+                    :: :arg 3
+                assert= false $
+                  fn (e step?)
+                    if step?
+                      recur (:: :next 1) false
+                      &= ([] 0) (&enum:params e)
+                  :: :start 0
+                  , true
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []
           :schema $ quote $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |anonymous-parameters)
+            :code $ quote $ do
+              assert= ([])
+                &enum:params $ :: :none
+              assert= ([] 0 2)
+                &enum:params $ :: :args 0 2
+              assert= ([] false true)
+                &enum:params $ :: :choices false true
+              assert= ([] |first |next)
+                &enum:params $ :: :words |first |next
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
@@ -91,5 +148,17 @@
                     assert= true $ same-definition? x $ JsonValue :null
                     assert= |false $ .to-json x
                 (:err e) (raise e)
+        'zero-after-step? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn zero-after-step? (e advance?)
+            if advance?
+              recur (:: :next 1) false
+              &= ([] 0) (&enum:params e)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |same-loop-payload)
+            :code $ quote $ assert= ([] true false)
+              []
+                zero-after-step? (:: :start 0) false
+                zero-after-step? (:: :start 0) true
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)
