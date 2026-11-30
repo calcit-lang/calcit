@@ -530,7 +530,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
         return Some(consequent);
       } else if matches!(consequent.annotation.as_ref(), CalcitTypeAnnotation::Never) {
         return Some(alternative);
-      } else if let Some(storage) = consequent.storage.join(&alternative.storage)
+      }
+      let enum_slots = consequent.joined_enum_slots(&alternative);
+      if let Some(storage) = consequent.storage.join(&alternative.storage)
         && storage != OpenStorage::Unspecified
       {
         Some(WasmTypeEvidence {
@@ -562,7 +564,6 @@ pub(super) fn infer_wasm_evidence_in_scope(
           set_member_types,
           list_element_types,
           literal_fields: consequent.literal_fields.filter(|f| Some(f) == alternative.literal_fields.as_ref()),
-          enum_slots: consequent.enum_slots.filter(|slots| Some(slots) == alternative.enum_slots.as_ref()),
           ..consequent
         })
       } else if let Some(merged) = join_collection_branch_evidences(&consequent, &alternative) {
@@ -571,6 +572,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
         infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract)
       }
       .map(|joined| WasmTypeEvidence {
+        enum_slots,
         element_constructor,
         ..joined
       })
@@ -797,6 +799,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               match &mut joined {
                 None => joined = Some(body_ev),
                 Some(prev) if prev.annotation == body_ev.annotation && prev.scalar_origin == body_ev.scalar_origin => {
+                  prev.enum_slots = prev.joined_enum_slots(&body_ev);
                   if prev.literal_fields != body_ev.literal_fields {
                     prev.literal_fields = None;
                   }
@@ -807,9 +810,6 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   prev.list_element_types = join_branch_member_types(prev.list_element_types.take(), body_ev.list_element_types);
                   prev.element_constructor =
                     ListConstructors::join(prev.element_constructor.as_ref(), body_ev.element_constructor.as_ref());
-                  if prev.enum_slots != body_ev.enum_slots {
-                    prev.enum_slots = None;
-                  }
                   prev.exact_impls = prev.exact_impls && body_ev.exact_impls;
                 }
                 Some(prev) => {

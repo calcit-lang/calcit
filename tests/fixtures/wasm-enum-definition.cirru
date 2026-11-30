@@ -425,6 +425,29 @@
                       assert= 16 $ &* value 8
                       assert= 4 $ &/ 8 value
                   (:replace _) (assert |expected-assoc false)
+            %{} 'TestEntry (:name |matches-transformed-operation)
+              :code $ quote $ let
+                  transform $ fn (op)
+                    hint-fn $ Fn Change $ -> Change
+                    match op
+                      (:replace _)
+                        Change :assoc :score $ [] 7
+                      (:assoc _ _)
+                        Change :replace $ {} $ :score 5
+                  read-change $ fn (replace?)
+                    hint-fn $ Fn Bool $ -> Bool
+                    let
+                        op $ transform $ if replace? (Change :assoc :key 1) (Change :replace 1)
+                      match op
+                        (:replace value)
+                          &=
+                            {} $ :score 5
+                            , value
+                        (:assoc key value)
+                          and (&= key :score)
+                            &= ([] 7) value
+                assert= true $ read-change true
+                assert= true $ read-change false
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

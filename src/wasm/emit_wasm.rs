@@ -2610,6 +2610,21 @@ impl WasmTypeEvidence {
     }
   }
 
+  fn joined_enum_slots(&self, other: &Self) -> Option<EnumConstructorShape> {
+    let left = self.enum_slots.as_ref()?;
+    let right = other.enum_slots.as_ref()?;
+    if self.annotation != other.annotation {
+      return None;
+    }
+    if left == right {
+      Some(left.clone())
+    } else if self.has_nominal_enum_type() {
+      left.merge_tagged(right)
+    } else {
+      None
+    }
+  }
+
   fn known_list_element(&self) -> Option<Self> {
     let ListConstructors::EnumElements(entry) = self.element_constructor.as_ref()? else {
       return None;
