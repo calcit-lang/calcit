@@ -252,6 +252,18 @@ pub(super) fn exact_nominal_evidence(ctx: &WasmGenCtx, expr: &Calcit) -> Option<
   infer_wasm_value_evidence(ctx, expr).filter(|evidence| evidence.exact_impls && is_nominal_value_annotation(&evidence.annotation))
 }
 
+fn indexed_tuple_slots(ctx: &WasmGenCtx, items: &crate::wasm::host::calcit::CalcitList) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if items.len() != 3
+    || !matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeListNth)))
+    || matches!(items[2], Calcit::Number(_))
+  {
+    return None;
+  }
+  let ty = infer_wasm_static_type(ctx, &items[1])?;
+  let slots = extract_fixed_list_slot_types(ctx, &items[1], &ty)?;
+  (slots.len() <= MAX_IMPL_ALTERNATIVES && slots.iter().all(|s| proven_disjoint_value_kind(s).is_some())).then_some(slots)
+}
+
 /// The finite actual impl identities of a value whose `if` branches disagree.
 /// A data-shape join would discard them; `None` keeps ordinary lowering.
 pub(super) fn impl_alternatives(ctx: &WasmGenCtx, expr: &Calcit) -> Option<Vec<WasmTypeEvidence>> {
@@ -261,6 +273,16 @@ pub(super) fn impl_alternatives(ctx: &WasmGenCtx, expr: &Calcit) -> Option<Vec<W
   let Calcit::List(items) = expr else {
     return None;
   };
+  if let Some(slots) = indexed_tuple_slots(ctx, items) {
+    let mut alternatives = Vec::new();
+    for slot in slots {
+      let ev = WasmTypeEvidence::contract(slot);
+      if !alternatives.contains(&ev) {
+        alternatives.push(ev);
+      }
+    }
+    return (alternatives.len() > 1).then_some(alternatives);
+  }
   if items.len() != 4 || !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) {
     return None;
   }
@@ -309,6 +331,9 @@ pub(super) fn emit_selecting_value(ctx: &mut WasmGenCtx, expr: &Calcit, selector
   let Calcit::List(items) = expr else {
     return Err("E_WASM_TRAIT_TYPE_EVIDENCE: selected implementation requires a branch join".into());
   };
+  if let Some(slots) = indexed_tuple_slots(ctx, items) {
+    return lists::emit_list_nth_selected(ctx, &items.drop_left().to_vec(), Some((selector, &slots)));
+  }
   emit_if_condition(ctx, &items[1])?;
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   ctx.block_depth += 1;

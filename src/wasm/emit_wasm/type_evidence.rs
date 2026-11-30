@@ -1252,9 +1252,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
           }
           if matches!(proc, CalcitProc::NativeEnumParams)
             && let Some(receiver) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-            && let Some(item) = receiver.homogeneous_enum_payload()
+            && let Some((list, _)) = receiver.projected_enum_list()
           {
-            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item))));
+            return Some(WasmTypeEvidence::contract(list));
           }
           if matches!(proc, CalcitProc::NativeEnumNth) && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0) {
             let receiver = items.get(1)?;

@@ -2367,6 +2367,23 @@ impl WasmTypeEvidence {
     .then(|| first.clone())
   }
 
+  fn projected_enum_list(&self) -> Option<(Arc<CalcitTypeAnnotation>, ContainerSlotKind)> {
+    if let Some(element) = self.homogeneous_enum_payload() {
+      let kind = ContainerSlotKind::from_type_annotation(&element);
+      return Some((Arc::new(CalcitTypeAnnotation::List(element)), kind));
+    }
+    let (_, fields) = self.enum_slots.as_ref()?.split_first()?;
+    let mut kind = ContainerSlotKind::EmptyUntyped;
+    for field in fields {
+      let next = ContainerSlotKind::from_type_annotation(field);
+      if field.contains_type_var() || !matches!(next, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr) {
+        return None;
+      }
+      kind = kind.join(next);
+    }
+    (kind == ContainerSlotKind::DynamicBoxed).then(|| (Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(fields.to_vec()))), kind))
+  }
+
   fn contract(annotation: Arc<CalcitTypeAnnotation>) -> Self {
     Self {
       annotation,

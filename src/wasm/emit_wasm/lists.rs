@@ -69,6 +69,14 @@ pub(super) fn emit_list_from_locals(ctx: &mut WasmGenCtx, items: &[u32]) -> u32 
 
 /// `&list:nth list idx` — element at dynamic index.
 pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_list_nth_selected(ctx, args, None)
+}
+
+pub(super) fn emit_list_nth_selected(
+  ctx: &mut WasmGenCtx,
+  args: &[Calcit],
+  selection: Option<(&ImplSelector, &[Arc<CalcitTypeAnnotation>])>,
+) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let index_value = ctx.alloc_local();
@@ -92,6 +100,21 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+
+  if let Some((selector, slots)) = selection {
+    for (position, slot) in slots.iter().enumerate() {
+      let selected = selector
+        .index_of(&WasmTypeEvidence::contract(slot.clone()))
+        .ok_or("missing tuple member")?;
+      ctx.emit(Instruction::LocalGet(index));
+      ctx.emit(Instruction::I32Const(position as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::I32Const(selected as i32));
+      ctx.emit(Instruction::LocalSet(selector.local));
+      ctx.end_one();
+    }
+  }
 
   // offset = (1 + idx) * 8
   ctx.emit(Instruction::LocalGet(ptr));
