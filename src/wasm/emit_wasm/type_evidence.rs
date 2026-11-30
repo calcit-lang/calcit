@@ -1272,6 +1272,18 @@ pub(super) fn infer_wasm_evidence_in_scope(
           {
             return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
           }
+          if matches!(proc, CalcitProc::NativeEnumNth)
+            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
+            && let Some(receiver) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+            && let ty = expand_wasm_value_type(&receiver.annotation)
+            && matches!(
+              ty.as_ref(),
+              CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::TypeRef(..)
+            )
+            && ty.resolve_to_enum().is_some()
+          {
+            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+          }
           if matches!(proc, CalcitProc::NativeListNth)
             && items.len() == 3
             && let Some(list_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)

@@ -14,8 +14,18 @@
           :code $ quote $ defenum Pair (:pair Bool Bool)
           :examples $ []
           :schema $ quote EnumDef
-          :tests $ [] $ %{} 'TestEntry (:name |changing-payload-keeps-definition)
-            :code $ quote $ check-repacked!
+          :tests $ []
+            %{} 'TestEntry (:name |changing-payload-keeps-definition)
+              :code $ quote $ check-repacked!
+            %{} 'TestEntry (:name |nominal-head-is-tag)
+              :code $ quote $ let
+                  a $ Pair :pair true false
+                  b $ Pair :pair false true
+                assert= true $ &= (&enum:nth a 0) (&enum:nth b 0)
+                assert= :pair $ &enum:nth a 0
+                assert= :some $ &enum:nth (Some 1) 0
+                assert= :none $ &enum:nth None 0
+                assert= false $ &enum:nth (:: false 1) 0
         'advance $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn advance (acc n)
             assert= ([] n) (&enum:params acc)
