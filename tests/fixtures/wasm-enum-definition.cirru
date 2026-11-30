@@ -55,12 +55,22 @@
           :schema $ quote $ Fn AnyEnum
             -> $ List Dynamic
             :open :reflect
-          :tests $ [] $ %{} 'TestEntry (:name |closed-payload-crosses-call)
-            :code $ quote $ do
-              assert= ([] 0 2)
-                parameters $ :: :numbers 0 2
-              assert= ([] false true)
-                parameters $ :: :flags false true
+          :tests $ []
+            %{} 'TestEntry (:name |closed-payload-crosses-call)
+              :code $ quote $ do
+                assert= ([] 0 2)
+                  parameters $ :: :numbers 0 2
+                assert= ([] false true)
+                  parameters $ :: :flags false true
+            %{} 'TestEntry (:name |fold-preserves-number-fields)
+              :code $ quote $ do
+                foldl ([] true false) (:: :initial 0)
+                  fn (acc first?)
+                    assert=
+                      if first? ([] 0) ([] 1)
+                      &enum:params acc
+                    :: :next 1
+                , &unit
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []

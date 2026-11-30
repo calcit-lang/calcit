@@ -917,9 +917,10 @@ fn build_lifted_dedup_key(
             |ts| ts.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join("+"),
           );
           format!(
-            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]",
+            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]:{:?}",
             ev.annotation.to_brief_string(),
-            usize::from(ev.exact_impls)
+            usize::from(ev.exact_impls),
+            ev.enum_slots
           )
         },
       );
@@ -1831,6 +1832,28 @@ mod tests {
       ][..],
     )));
     assert!(!closure_name_may_escape("f", &[expr]));
+  }
+
+  #[test]
+  fn lifted_dedup_key_distinguishes_captured_enum_fields() {
+    let shape = ClosureParamShape {
+      params: vec![],
+      required: 0,
+      rest: false,
+      option_types: Vec::new(),
+    };
+    let key = |field| {
+      let capture = CaptureSpec {
+        name: "e".into(),
+        is_heap: true,
+        evidence: Some(WasmTypeEvidence {
+          enum_slots: Some(vec![Arc::new(CalcitTypeAnnotation::Tag), Arc::new(field)]),
+          ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
+        }),
+      };
+      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &[capture])
+    };
+    assert_ne!(key(CalcitTypeAnnotation::Number), key(CalcitTypeAnnotation::Bool));
   }
 
   #[test]

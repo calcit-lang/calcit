@@ -411,14 +411,19 @@ fn validate_loop_accumulator_evidence(
     let next_scalar_origin = (candidate.scalar_origin == ret_ev.scalar_origin)
       .then(|| candidate.scalar_origin.clone())
       .flatten();
+    let lost_enum_slots = candidate.enum_slots.is_some() && candidate.enum_slots != ret_ev.enum_slots;
     let next_set_member_types = super::join_branch_member_types(candidate.set_member_types.clone(), ret_ev.set_member_types);
     if next_annotation == candidate.annotation
       && next_exact_impls == candidate.exact_impls
       && next_codec_hint == candidate.codec_hint
       && next_scalar_origin == candidate.scalar_origin
+      && !lost_enum_slots
       && next_set_member_types == candidate.set_member_types
     {
       return Some(candidate);
+    }
+    if lost_enum_slots {
+      candidate.enum_slots = None;
     }
     candidate.annotation = next_annotation;
     candidate.exact_impls = next_exact_impls;
