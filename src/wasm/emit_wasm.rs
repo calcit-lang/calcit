@@ -3061,8 +3061,21 @@ fn program_has_boxed_json_scalars(
       }
       Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), "try-parse-json" | "&try-parse-json" | "json-parse"),
       Calcit::Method(name, MethodKind::Invoke(_)) => name.as_ref() == "parse-json",
-      Calcit::Proc(CalcitProc::JsonParse | CalcitProc::NativeTryParseJson) => true,
-      Calcit::List(items) => items.iter().any(expr_uses_json_parse),
+      Calcit::Proc(CalcitProc::JsonParse | CalcitProc::NativeTryParseJson | CalcitProc::NativeEnumNth) => true,
+      Calcit::List(items) => {
+        if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)))
+          && let (Some(def), Some(Calcit::Tag(tag))) = (items.get(1), items.get(2))
+          && let Ok(def) = resolve_enum_ref(def)
+          && let Some(variant) = def.find_variant(tag)
+          && variant
+            .payload_types()
+            .iter()
+            .any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+        {
+          return true;
+        }
+        items.iter().any(expr_uses_json_parse)
+      }
       Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_json_parse),
       Calcit::Thunk(thunk) => expr_uses_json_parse(thunk.get_code()),
       Calcit::Map(map) => map.iter().any(|(k, v)| expr_uses_json_parse(k) || expr_uses_json_parse(v)),
