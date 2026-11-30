@@ -3302,6 +3302,10 @@ fn core_wasm_closures_promote_and_compact_mixed_captures_across_defref() {
               reset! *same-cell? $ fn (candidate)
                 hint-fn $ Fn (Ref Number) (-> Bool)
                 and (identical? cell candidate) (&= cell candidate)
+                  &= ([] cell) ([] candidate)
+                  &= ({} (:ref cell)) ({} (:ref candidate))
+                  not $ &= ([] cell) ([] $ ref 13)
+                  &= (hash $ [] cell) (hash $ [] candidate)
                   identical? cell $ assert-type candidate Dynamic
                   identical? (assert-type candidate Dynamic) cell
                   not $ identical? cell (assert-type 262152 Dynamic)

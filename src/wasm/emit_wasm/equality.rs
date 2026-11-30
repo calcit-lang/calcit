@@ -970,8 +970,8 @@ fn emit_ref_identity(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String
   let left = emit_ptr_to_i32(ctx, &args[0])?;
   let right = emit_ptr_to_i32(ctx, &args[1])?;
   // Evaluating the second operand can promote the first cell.
-  emit_canonical_ref_ptr(ctx, left);
-  emit_canonical_ref_ptr(ctx, right);
+  emit_canonical_ref_ptr(&mut ctx.instructions, left);
+  emit_canonical_ref_ptr(&mut ctx.instructions, right);
   ctx.emit(Instruction::LocalGet(left));
   ctx.emit(Instruction::LocalGet(right));
   ctx.emit(Instruction::I32Eq);

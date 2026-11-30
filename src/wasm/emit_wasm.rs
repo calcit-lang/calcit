@@ -4267,17 +4267,17 @@ fn emit_local_ref_ptr(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<u32, Stri
 
 // Local cells store the value at 0, its GC classification at 8, a persistent
 // flag at 12 and a forwarding pointer at 16. Scratch allocation can reuse bytes.
-fn emit_canonical_ref_ptr(ctx: &mut WasmGenCtx, ptr: u32) {
-  ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::F64Load(mem_arg_f64(16)));
-  ctx.emit(f64_const(0.0));
-  ctx.emit(Instruction::F64Ne);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Empty));
-  ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::F64Load(mem_arg_f64(16)));
-  ctx.emit(Instruction::I32TruncF64U);
-  ctx.emit(Instruction::LocalSet(ptr));
-  ctx.emit(Instruction::End);
+fn emit_canonical_ref_ptr(instructions: &mut Vec<Instruction<'static>>, ptr: u32) {
+  instructions.push(Instruction::LocalGet(ptr));
+  instructions.push(Instruction::F64Load(mem_arg_f64(16)));
+  instructions.push(f64_const(0.0));
+  instructions.push(Instruction::F64Ne);
+  instructions.push(Instruction::If(wasm_encoder::BlockType::Empty));
+  instructions.push(Instruction::LocalGet(ptr));
+  instructions.push(Instruction::F64Load(mem_arg_f64(16)));
+  instructions.push(Instruction::I32TruncF64U);
+  instructions.push(Instruction::LocalSet(ptr));
+  instructions.push(Instruction::End);
 }
 
 fn ref_value_is_heap(ctx: &WasmGenCtx, expr: &Calcit) -> Result<bool, String> {
@@ -4306,7 +4306,7 @@ fn emit_ref_deref(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<(), String> {
     return emit_atom_global_load(ctx, &name, global.index);
   }
   let ptr = emit_local_ref_ptr(ctx, target)?;
-  emit_canonical_ref_ptr(ctx, ptr);
+  emit_canonical_ref_ptr(&mut ctx.instructions, ptr);
   if !ctx.atom_globals.is_empty() {
     emit_is_global_cell(ctx, ptr);
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
@@ -4329,7 +4329,7 @@ fn emit_ref_reset(ctx: &mut WasmGenCtx, target: &Calcit, replacement: &Calcit) -
   let value = ctx.alloc_local();
   emit_expr(ctx, replacement)?;
   ctx.emit(Instruction::LocalSet(value));
-  emit_canonical_ref_ptr(ctx, ptr);
+  emit_canonical_ref_ptr(&mut ctx.instructions, ptr);
   if is_heap && let Some(&commit) = ctx.runtime_fn_index.get("__rt_commit_defref") {
     ctx.emit(Instruction::LocalGet(ptr));
     ctx.emit(Instruction::I32Load(mem_arg_i32(12)));

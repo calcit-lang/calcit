@@ -1247,6 +1247,7 @@ pub(super) fn build_runtime_fns(
   // value-equal: __rt_value_equal(a: f64, b: f64) → i32 (1=equal, 0=not)
   // Deep equality for strings, buffers, containers, and nominal payloads.
   let value_tags = ValueRuntimeTags {
+    ref_cell: tag_index["ref"] as i32,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -2336,6 +2337,7 @@ pub(super) fn build_rt_enum_assoc(
 
 #[derive(Clone, Copy)]
 pub(super) struct ValueRuntimeTags {
+  ref_cell: i32,
   pub(super) string: i32,
   pub(super) buffer: i32,
   pub(super) list: i32,
@@ -2439,6 +2441,7 @@ pub(super) fn build_rt_heap_value_hash(
   enum_layouts: &EnumLayouts,
 ) -> CompiledFn {
   let ValueRuntimeTags {
+    ref_cell,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -2504,6 +2507,14 @@ pub(super) fn build_rt_heap_value_hash(
   b.emit(Instruction::I32Sub);
   b.emit(Instruction::I32Load(mem_arg_i32(0)));
   b.emit(Instruction::LocalSet(tag));
+  // Cell identity survives promotion and compaction; its address and payload do not.
+  b.emit(Instruction::LocalGet(tag));
+  b.emit(Instruction::I32Const(ref_cell));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const((ref_cell as u32).wrapping_mul(0x0100_0193) as i32));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(tag));
   b.emit(Instruction::I32Const(nil_tag));
   b.emit(Instruction::I32Eq);
@@ -3019,6 +3030,7 @@ fn build_rt_heap_value_equal(
     enum_load_payload_idx,
   } = fns;
   let ValueRuntimeTags {
+    ref_cell,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -3087,6 +3099,19 @@ fn build_rt_heap_value_equal(
   b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Else);
+
+  // A scratch handle and its promoted alias may both occur inside containers.
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(ref_cell));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  emit_canonical_ref_ptr(&mut b.instructions, ptr_a);
+  emit_canonical_ref_ptr(&mut b.instructions, ptr_b);
+  b.emit(Instruction::LocalGet(ptr_a));
+  b.emit(Instruction::LocalGet(ptr_b));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
 
   // Same type: dispatch on tag
 
@@ -3768,6 +3793,7 @@ mod tests {
   #[test]
   fn dyn_trait_equality_and_hash_ignore_vtable_id_while_separating_scalars() {
     let tags = ValueRuntimeTags {
+      ref_cell: 16,
       string: 1,
       buffer: 2,
       list: 3,
@@ -3945,6 +3971,7 @@ mod tests {
   #[test]
   fn compact_and_legacy_enum_payload_16392_hash_identically_with_live_heap_object_at_16392() {
     let tags = ValueRuntimeTags {
+      ref_cell: 16,
       string: 1,
       buffer: 2,
       list: 3,
@@ -4144,6 +4171,7 @@ mod tests {
   #[test]
   fn pure_scalar_vs_dynamic_boxed_list_equality_remains_transitive() {
     let tags = ValueRuntimeTags {
+      ref_cell: 16,
       string: 1,
       buffer: 2,
       list: 3,
