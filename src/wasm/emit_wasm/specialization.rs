@@ -601,7 +601,7 @@ pub(super) fn emit_inline_closure_loop(
     }
   }
   scoped_inline_closure(ctx, closure, bindings, |ctx| {
-    emit_selected_recur_loop(ctx, &closure.params, parameter_locals, argument_types, &closure.body)
+    emit_selected_recur_loop(ctx, &closure.params, parameter_locals, argument_types, &closure.body, &[])
   })
 }
 
@@ -1398,8 +1398,16 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   }
   ctx.specialization_stack.push(qualified.to_owned());
   let result = if uses_recur {
-    reject_non_tail_recur(&definition.body, qualified)
-      .and_then(|()| emit_selected_recur_loop(ctx, &definition.params, parameter_locals, argument_types, &definition.body))
+    reject_non_tail_recur(&definition.body, qualified).and_then(|()| {
+      emit_selected_recur_loop(
+        ctx,
+        &definition.params,
+        parameter_locals,
+        argument_types,
+        &definition.body,
+        &definition.arg_types,
+      )
+    })
   } else {
     emit_body(ctx, &definition.body)
   };

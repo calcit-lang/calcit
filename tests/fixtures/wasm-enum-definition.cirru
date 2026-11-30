@@ -239,6 +239,18 @@
             if go? (recur false false) v
           :examples $ []
           :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :reflect)
+        'rebound-head-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebound-head-kind (e step?)
+            if step?
+              recur (:: false 1) false
+              type-of $ &enum:nth e 0
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> Tag) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |named-loop-keeps-rebound-type)
+            :code $ quote $ assert= ([] :tag :bool)
+              []
+                rebound-head-kind (Pair :pair true false) false
+                rebound-head-kind (Pair :pair true false) true
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
