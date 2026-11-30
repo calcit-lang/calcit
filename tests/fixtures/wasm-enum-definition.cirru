@@ -133,6 +133,14 @@
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+        'rest-head-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rest-head-kind (e & xs)
+            type-of $ &enum:nth e 0
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum (& Number) (-> Tag) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-with-rest)
+            :code $ quote $ assert= :tag
+              rest-head-kind (Pair :pair true false) 1 2
         'returns-tag-after-swap? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn returns-tag-after-swap? ()
             tag? $ &enum:nth
