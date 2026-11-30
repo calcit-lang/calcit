@@ -10034,18 +10034,29 @@
               {} $ :ok 1
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Enum)
           :tags $ #{} :builtin :internal
-          :tests $ [] $ %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
-            :code $ quote $ let
-                classify $ fn (data)
-                  hint-fn $ Fn T (-> Tag) (:generics T)
-                  let
-                      op $ if (enum? data) data data
-                    if (enum? op) :enum :other
-              assert= ([] :other :other :enum)
-                [] (classify 1)
-                  classify $ [] 1
-                  classify $ Some 1
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |keeps-generic-input-open-after-branch-join)
+              :code $ quote $ let
+                  classify $ fn (data)
+                    hint-fn $ Fn T (-> Tag) (:generics T)
+                    let
+                        op $ if (enum? data) data data
+                      if (enum? op) :enum :other
+                assert= ([] :other :other :enum)
+                  [] (classify 1)
+                    classify $ [] 1
+                    classify $ Some 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |anonymous-head-identity)
+              :code $ quote $ do
+                assert= false $ &= (:: true) (:: :AAA)
+                assert= true $ &= (:: true 3) (:: true 3)
+                assert= false $ &= (:: false) (:: true)
+                assert= true $ bool? $ &enum:nth (:: false) 0
+                assert= false $ tag? $ &enum:nth (:: false) 0
+                assert= true $ tag? $ &enum:nth (:: :AAA) 0
+                assert= false $ bool? $ &enum:nth (:: :AAA) 0
+              :tags $ #{} :enum-head-identity :unit
         'eval $ %{} 'CodeEntry
           :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
           :code $ quote &runtime-implementation

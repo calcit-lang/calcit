@@ -677,7 +677,7 @@ pub(super) fn collect_reachable_program_defs(
 // ---------------------------------------------------------------------------
 
 /// Collect all Tag values from reachable function bodies and definitions and
-/// build the tag → id map (1-based; 0 is reserved/unused).
+/// build the tag → id map. Anonymous enum heads also carry Bool, so reserve 0 and 1.
 pub(super) fn collect_all_tags_from(
   fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
   program_data: Option<&program::CompiledProgram>,
@@ -751,7 +751,7 @@ pub(super) fn collect_all_tags_from(
   }
   tags.sort();
   tags.dedup();
-  tags.into_iter().enumerate().map(|(i, t)| (t, (i + 1) as u32)).collect()
+  tags.into_iter().enumerate().map(|(i, t)| (t, (i + 2) as u32)).collect()
 }
 
 pub(super) fn collect_tags_from_expr(expr: &Calcit, tags: &mut Vec<String>) {
