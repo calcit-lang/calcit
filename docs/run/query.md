@@ -186,7 +186,7 @@ JavaScript helper `to-calcit-data` 的 `def/schema/context` 查询也展示其�
 ```bash
 calcit query schema calcit.core/to-calcit-data --format edn
 calcit query context calcit.core/to-calcit-data --format edn
-calcit query examples calcit.core/to-calcit-data
+calcit query def calcit.core/to-calcit-data --only examples
 ```
 
 例如 JS 目标中的 `to-calcit-data (js-array |:keyword) true` 返回 `List<String>` 内容 `|:keyword`，而省略第二参数或传 `false` 时，内容为 Tag `:keyword`。查询示例同时保留这三种调用；这是既有 JS 行为的合同补全，不是新增转换模式或 native/WASM 支持。
@@ -254,23 +254,24 @@ calcit query def app.main/main! --format cirru > .calcit/snippets/main.cirru
 calcit edit def app.main/main! --overwrite --input-format cirru --file .calcit/snippets/main.cirru
 ```
 
-Local metadata queries (`ns <name>`, `defs`, `def`, `peek`, `examples`, `schema`, `pkg`, and `config`) first read only the main Snapshot. Modules/core are loaded only when the requested namespace is not local. This keeps repeated Agent navigation fast and avoids unrelated dependency warnings; semantic queries such as `type`, `type-at`, and `context` still load the metadata needed for static resolution.
+Local metadata queries (`ns <name>`, `defs`, `def`, `def --summary`, `def --only examples|tests`, `schema`, `pkg`, and `config`) first read only the main Snapshot. Modules/core are loaded only when the requested namespace is not local. This keeps repeated Agent navigation fast and avoids unrelated dependency warnings; semantic queries such as `type`, `type-at`, and `context` still load the metadata needed for static resolution.
 
-### Peek Signature (`peek`)
+### Peek Signature (`def --summary`)
 
 ```bash
 # Show documentation and examples without the full body
-calcit query peek calcit.core/map
+calcit query def calcit.core/map --summary
 ```
 
-### Check Examples (`examples`)
+### Check Examples and Tests (`def --only`)
 
 ```bash
-# Extract only the examples section
-calcit query examples calcit.core/let
+# Extract only the examples or tests section
+calcit query def calcit.core/let --only examples
+calcit query def calcit.core/let --only tests
 
 # Builtin helpers can also expose curated examples when available
-calcit query examples calcit.core/to-js-data
+calcit query def calcit.core/to-js-data --only examples
 ```
 
 To execute stored examples without running an entire namespace's examples, use `calcit analyze check-examples --ns app.main --def target-name`.
