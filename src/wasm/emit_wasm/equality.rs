@@ -970,6 +970,17 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   let left_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty));
   let right_ty = infer_wasm_static_type(ctx, &args[1]).map(|ty| expand_wasm_value_type(&ty));
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
+    if let (Some(left), Some(right)) = (proven_disjoint_value_kind(l), proven_disjoint_value_kind(r))
+      && left != right
+    {
+      // Distinct Calcit kinds can share a machine value. Evaluate both operands for their effects.
+      for operand in args {
+        emit_expr(ctx, operand)?;
+        ctx.emit(Instruction::Drop);
+      }
+      ctx.emit(Instruction::I32Const(0));
+      return Ok(());
+    }
     if matches!(
       (l.as_ref(), r.as_ref()),
       (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String)

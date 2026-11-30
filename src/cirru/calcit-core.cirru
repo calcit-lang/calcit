@@ -12002,6 +12002,22 @@
                 assert= true $ identical? dyn-box-a dyn-box-alias
                 assert= false $ identical? dyn-box-a dyn-box-b
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |distinct-scalar-kinds)
+              :code $ quote $ do
+                assert= false $ identical? 0 nil
+                assert= false $ identical? nil 0
+                assert= false $ identical? false 0
+                assert= false $ identical? 1 true
+                assert= false $ identical? &unit nil
+                assert= true $ identical? 0 -0
+                match
+                  get
+                    {} (nil 0) (:x 1)
+                    , nil
+                  (:some value)
+                    assert= false $ identical? value nil
+                  (:none) (raise |missing-key)
+              :tags $ #{} :core :unit
         'identity $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn identity (x) x
           :examples $ []
