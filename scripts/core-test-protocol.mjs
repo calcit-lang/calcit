@@ -12,6 +12,10 @@ export const replayRevision = (preview) => {
   return preview.original_revision;
 };
 
+// Only the terminal compiler error can identify the test that blocked a batch.
+// A missing fatal diagnostic leaves attribution to the existing bisection.
+export const replayFailureCause = (output) => output.split(/\r?\n/).findLast((line) => line.startsWith("Error: ")) ?? "";
+
 // File modules, including transitive ones, resolve from the original project
 // directory. Mirror their paths privately instead of moving replay state back
 // into the source project or rewriting published module Snapshots.

@@ -1018,6 +1018,14 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
               if (&<= n 0) (+ acc base) (recur (- n 1) (+ acc n))
           :examples $ []
           :schema $ quote $ Fn Number $ -> $ Fn Number Number (-> Number)
+        'Accumulator $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Accumulator Dynamic
+        'last-text $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn last-text (value texts)
+            match (destruct-list texts)
+              (:none) value
+              (:some text rest) (recur text rest)
+          :schema $ quote $ Fn app.main/Accumulator (List String) (-> Dynamic)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
@@ -1029,6 +1037,8 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
                 r1 $ c1 5
                 r2 $ c2 4
                 r3 $ c3 4 0
+              if (string? (last-text 1 ([] |first |last))) &unit $ raise |lost-recur-result-type
+              if (number? (last-text 1 ([]))) &unit $ raise |lost-entry-result-type
               println $ str (if same-fn? |T |F) |: r1 |: r2 |: r3 |: c1 |: (= (type-of chosen) :fn)
               , &unit
           :examples $ []
