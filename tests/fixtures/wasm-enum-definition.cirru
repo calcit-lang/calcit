@@ -121,6 +121,13 @@
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+        'returns-tag-after-swap? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn returns-tag-after-swap? ()
+            tag? $ &enum:nth
+              swap-head (Pair :pair true true) true
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:open :reflect)
         'same-definition? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn same-definition? (a b)
             = (enum-definition a) (enum-definition b)
@@ -168,6 +175,15 @@
               assert= true $ same-head? (Pair :pair true false) (Pair :pair false true)
               assert= false $ same-head? (Pair :pair true true) (Some 1)
               assert= false $ same-head? (Some 1) None
+        'swap-head $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-head (e advance?)
+            if advance?
+              recur (:: false 1) false
+              , e
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-to-boolean-head)
+            :code $ quote $ assert= false (returns-tag-after-swap?)
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?

@@ -2031,15 +2031,19 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
 // A call argument describes the first iteration only. The loop emitter validates
 // back edges separately, so return inference cannot export that initial layout.
 fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<String, WasmTypeEvidence>) {
-  if closure
-    .params
-    .iter()
-    .any(|param| types.get(param).is_some_and(|ev| ev.enum_slots.is_some()))
-    && closure.body.iter().any(|expr| find_first_recur_args(expr).is_some())
+  if closure.params.iter().any(|param| {
+    types
+      .get(param)
+      .is_some_and(|ev| ev.enum_slots.is_some() || ev.has_nominal_enum_type())
+  }) && closure.body.iter().any(|expr| find_first_recur_args(expr).is_some())
   {
     for param in &closure.params {
       if let Some(ev) = types.get_mut(param) {
-        ev.enum_slots = None;
+        if ev.has_nominal_enum_type() {
+          *ev = WasmTypeEvidence::contract(DYNAMIC_TYPE.clone());
+        } else {
+          ev.enum_slots = None;
+        }
       }
     }
   }
@@ -2314,15 +2318,18 @@ pub(super) fn infer_wasm_callable_result(
       if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
         return None;
       }
-      // A Dynamic loop parameter can receive a different type on the back edge.
+      // A back edge can change the concrete type behind Dynamic or AnyEnum.
       let parameter_type = expand_wasm_value_type(expected);
-      let dynamic = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic);
-      let recurrent = (dynamic || actual.enum_slots.is_some())
+      let open = matches!(
+        parameter_type.as_ref(),
+        CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::AnonymousEnum
+      );
+      let recurrent = (open || actual.enum_slots.is_some())
         && *has_recur.get_or_insert_with(|| body.iter().any(|form| find_first_recur_args(form).is_some()));
       if recurrent {
         actual.enum_slots = None;
       }
-      let evidence = if dynamic && recurrent {
+      let evidence = if open && recurrent {
         WasmTypeEvidence::contract(parameter_type)
       } else {
         if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
