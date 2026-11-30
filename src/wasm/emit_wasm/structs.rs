@@ -403,6 +403,8 @@ pub(super) struct EnumVariantIdentity {
 
 #[derive(Clone, Default)]
 pub(super) struct EnumLayouts {
+  pub identity_table: Option<i32>,
+  flat_ids: HashMap<u32, u32>,
   open_fields: HashSet<(u32, usize)>,
   pub ids: BTreeMap<EnumVariantIdentity, u32>,
   pub layouts: HashMap<u32, StructLayout>,
@@ -411,6 +413,27 @@ pub(super) struct EnumLayouts {
 }
 
 impl EnumLayouts {
+  pub fn serialize_identities(&mut self, tags: &HashMap<String, u32>, data: &mut Vec<u8>, heap_start: &mut i32) -> Result<(), String> {
+    let mut identities = vec![0u32; self.max_layout_id as usize + 1];
+    for (key, id) in &self.ids {
+      let identity = *tags
+        .get(&key.enum_identity)
+        .ok_or_else(|| format!("missing enum definition identity: {}", key.enum_identity))?;
+      identities[*id as usize] = identity;
+      if let Some(&flat) = self.flat_ids.get(id) {
+        identities[flat as usize] = identity;
+      }
+    }
+    self.identity_table = Some(HEAP_BASE + data.len() as i32);
+    for (id, identity) in identities.into_iter().enumerate() {
+      data.extend_from_slice(&identity.to_le_bytes());
+      data.extend_from_slice(&self.flat_ids.get(&(id as u32)).copied().unwrap_or(id as u32).to_le_bytes());
+    }
+    data.resize(data.len().next_multiple_of(8), 0);
+    *heap_start = HEAP_BASE + data.len() as i32;
+    Ok(())
+  }
+
   pub fn get_for_def(&self, enum_def: &CalcitEnumDef, variant_tag: &str, payload_count: usize) -> Option<(u16, &StructLayout)> {
     let key = EnumVariantIdentity {
       enum_identity: enum_identity_tag(enum_def),
@@ -425,7 +448,7 @@ impl EnumLayouts {
   /// Serialize static compact enum variant layout descriptors into the read-only
   /// data segment, maintaining 8-byte heap alignment at end.
   pub fn serialize_descriptor_table(&mut self, data_segment: &mut Vec<u8>, heap_start: &mut i32) {
-    let max_id = self.ids.values().copied().max().unwrap_or(0);
+    let max_id = self.layouts.keys().copied().max().unwrap_or(0);
     self.max_layout_id = max_id;
     self.desc_table_base = serialize_layout_descriptor_table(max_id, &self.layouts, Some(&self.open_fields), data_segment, heap_start);
   }
@@ -638,8 +661,13 @@ pub(super) fn collect_enum_layouts(
   fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
   extra_exprs: &[Calcit],
   reachable_defs: Option<&HashSet<(String, String)>>,
+  reflect: bool,
 ) -> Result<EnumLayouts, String> {
-  fn register_enum(enum_def: &CalcitEnumDef, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>) {
+  fn register_enum(
+    enum_def: &CalcitEnumDef,
+    variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>,
+    reflect: bool,
+  ) {
     let enum_identity = enum_identity_tag(enum_def);
     let def_ref = enum_def.definition_ref().map(|r| r.as_ref());
     for variant in enum_def.variants() {
@@ -650,7 +678,9 @@ pub(super) fn collect_enum_layouts(
           CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Bool
         )
       });
-      if payloads.is_empty() || (!has_bool_slot && (!enum_def.generics().is_empty() || payloads.iter().any(|t| t.contains_type_var())))
+      if !reflect
+        && (payloads.is_empty()
+          || (!has_bool_slot && (!enum_def.generics().is_empty() || payloads.iter().any(|t| t.contains_type_var()))))
       {
         continue;
       }
@@ -685,29 +715,29 @@ pub(super) fn collect_enum_layouts(
     }
   }
 
-  fn visit(expression: &Calcit, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>) {
+  fn visit(expression: &Calcit, variant_kinds: &mut BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>>, reflect: bool) {
     if let Some(graph) = DataShapeGraph::from_calcit_handle(expression) {
       for node in &graph.nodes {
         if let DataShapeNode::Enum { nominal, .. } = node {
-          register_enum(nominal, variant_kinds);
+          register_enum(nominal, variant_kinds, reflect);
         }
       }
     }
     match expression {
-      Calcit::EnumDef(enum_def) => register_enum(enum_def, variant_kinds),
+      Calcit::EnumDef(enum_def) => register_enum(enum_def, variant_kinds, reflect),
       Calcit::Import(_) => {
         if let Ok(enum_def) = resolve_enum_ref(expression) {
-          register_enum(&enum_def, variant_kinds);
+          register_enum(&enum_def, variant_kinds, reflect);
         }
       }
       Calcit::List(items) => {
         for item in items.iter() {
-          visit(item, variant_kinds);
+          visit(item, variant_kinds, reflect);
         }
       }
       Calcit::Fn { info, .. } => {
         for item in &info.body {
-          visit(item, variant_kinds);
+          visit(item, variant_kinds, reflect);
         }
       }
       _ => {}
@@ -717,11 +747,11 @@ pub(super) fn collect_enum_layouts(
   let mut variant_kinds: BTreeMap<EnumVariantIdentity, Vec<(StructFieldKind, bool)>> = BTreeMap::new();
   for (_, _, _, body) in fn_defs {
     for expression in body {
-      visit(expression, &mut variant_kinds);
+      visit(expression, &mut variant_kinds, reflect);
     }
   }
   for expression in extra_exprs {
-    visit(expression, &mut variant_kinds);
+    visit(expression, &mut variant_kinds, reflect);
   }
   for ns in super::deterministic_namespace_order(program_data, None) {
     let Some(file) = program_data.get(ns.as_str()) else {
@@ -734,12 +764,12 @@ pub(super) fn collect_enum_layouts(
         continue;
       }
       if let Some(Calcit::EnumDef(enum_def)) = program::lookup_runtime_ready(&ns, name) {
-        register_enum(enum_def.as_ref(), &mut variant_kinds);
+        register_enum(enum_def.as_ref(), &mut variant_kinds, reflect);
       }
       for expression in [&compiled.preprocessed_code, &compiled.codegen_form] {
-        visit(expression, &mut variant_kinds);
+        visit(expression, &mut variant_kinds, reflect);
         if let Some(Calcit::EnumDef(enum_def)) = crate::wasm::host::calcit::type_annotation::resolve_type_def_from_code(expression) {
-          register_enum(enum_def.as_ref(), &mut variant_kinds);
+          register_enum(enum_def.as_ref(), &mut variant_kinds, reflect);
         }
       }
     }
@@ -755,7 +785,7 @@ pub(super) fn collect_enum_layouts(
     // type is erased. Other wide variants retain their flat-layout fallback.
     let storage: Vec<_> = kinds.iter().map(|&(kind, _)| kind).collect();
     let needs_bool_identity = kinds.iter().any(|&(kind, open)| open || kind == StructFieldKind::BoolU8);
-    let max_offset = if needs_bool_identity {
+    let max_offset = if reflect || needs_bool_identity {
       STRUCT_FIELD_OFFSET_MASK as u32
     } else {
       u32::from(u16::MAX)
@@ -774,6 +804,37 @@ pub(super) fn collect_enum_layouts(
     layouts.layouts.insert(next_id, layout);
     layouts.ids.insert(identity, next_id);
     next_id += 1;
+  }
+  if reflect {
+    let mut flat_by_shape = BTreeMap::new();
+    for (variant, &id) in &layouts.ids {
+      let count = variant.payload_count;
+      if layouts.layouts[&id]
+        .fields
+        .iter()
+        .all(|field| field.kind == StructFieldKind::BoxedF64)
+      {
+        continue;
+      }
+      let shape = (&variant.enum_identity, count);
+      let flat = match flat_by_shape.get(&shape) {
+        Some(&flat) => flat,
+        None => {
+          let flat = next_id;
+          u16::try_from(flat).map_err(|_| "too many reflected enum layouts")?;
+          next_id += 1;
+          let layout =
+            StructLayout::compute_with_offset_limit(&vec![StructFieldKind::BoxedF64; count], STRUCT_FIELD_OFFSET_MASK as u32)?;
+          layouts.layouts.insert(flat, layout);
+          for index in 0..count {
+            layouts.open_fields.insert((flat, index));
+          }
+          flat_by_shape.insert(shape, flat);
+          flat
+        }
+      };
+      layouts.flat_ids.insert(id, flat);
+    }
   }
   Ok(layouts)
 }
@@ -2276,9 +2337,30 @@ pub(super) fn emit_enum_definition(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     return emit_option_enum(ctx, Some(def_local));
   }
   if matches!(value_type.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum)) {
-    emit_expr(ctx, &args[0])?;
-    ctx.emit(Instruction::Drop);
-    return emit_option_enum(ctx, None);
+    let value = ctx.alloc_local_typed(ValType::I32);
+    emit_expr_as_repr(ctx, &args[0], NativeValRepr::HeapPtrI32)?;
+    ctx.emit(Instruction::LocalSet(value));
+    let layout = emit_load_enum_layout_id_i32(ctx, value);
+    let identity = ctx.alloc_local();
+    let table = ctx
+      .enum_layouts
+      .identity_table
+      .ok_or("missing enum identity table for reflection")?;
+    ctx.emit(Instruction::LocalGet(layout));
+    ctx.emit(Instruction::I32Const(8));
+    ctx.emit(Instruction::I32Mul);
+    ctx.emit(Instruction::I32Load(mem_arg_i32(table as u64)));
+    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::LocalSet(identity));
+    ctx.emit(Instruction::LocalGet(identity));
+    ctx.emit(f64_const(0.0));
+    ctx.emit(Instruction::F64Ne);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+    emit_option_enum(ctx, Some(identity))?;
+    ctx.emit(Instruction::Else);
+    emit_option_enum(ctx, None)?;
+    ctx.emit(Instruction::End);
+    return Ok(());
   }
   Err("Enum operation &enum:definition not yet supported in WASM codegen".into())
 }
@@ -2583,7 +2665,7 @@ mod tests {
     );
     let expr = Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::EnumDef(enum_rc.clone())])));
     let fn_defs = vec![("test.main".to_owned(), "make".to_owned(), CalcitFnArgs::Args(vec![]), vec![expr])];
-    let mut layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None).expect("wide variant skips gracefully");
+    let mut layouts = collect_enum_layouts(&HashMap::new(), &fn_defs, &[], None, false).expect("wide variant skips gracefully");
     assert!(layouts.get_for_def(&enum_rc, "Small", 1).is_some());
     assert!(layouts.get_for_def(&enum_rc, "Wide", 8192).is_none());
 
@@ -2619,7 +2701,7 @@ mod tests {
       CalcitFnArgs::Args(vec![]),
       vec![Calcit::EnumDef(too_many)],
     )];
-    let err = collect_enum_layouts(&HashMap::new(), &overflow_fn, &[], None)
+    let err = collect_enum_layouts(&HashMap::new(), &overflow_fn, &[], None, false)
       .err()
       .expect("payload count > u16::MAX must still fail");
     assert!(err.contains("u16::MAX"), "unexpected error: {err}");

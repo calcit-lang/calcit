@@ -1,0 +1,95 @@
+
+{}
+  :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
+  :package |app
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Pair (:pair Bool Bool)
+          :examples $ []
+          :schema $ quote EnumDef
+          :tests $ [] $ %{} 'TestEntry (:name |changing-payload-keeps-definition)
+            :code $ quote $ check-repacked!
+        'check-repacked! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn check-repacked! ()
+            let
+                p $ Pair :pair true false
+                q $ &enum:assoc p 1 |text
+                r $ &enum:assoc q 1 |again
+                anon $ &enum:assoc (:: :pair true false) 1 |text
+                value $ payload q 1
+              assert= true $ same-definition? p q
+              assert= true $ same-definition? q r
+              assert= false $ same-definition? anon q
+              assert= true $ bool? $ payload q 2
+              assert= true $ bool? $ payload p 1
+              if (string? value) (assert= |text value) (raise |expected-string)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:open :reflect)
+        'choose $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn choose (named?)
+            if named? (Some 1) (:: :some 1)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> AnyEnum) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |same-shape-different-definitions)
+            :code $ quote $ do
+              assert= true $ same-definition? (choose true) None
+              assert= false $ same-definition? (choose false) None
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+        'payload $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn payload (v i) (&enum:nth v i)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'same-definition? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn same-definition? (a b)
+            = (enum-definition a) (enum-definition b)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum AnyEnum (-> Bool) (:open :reflect)
+          :tests $ []
+            %{} 'TestEntry (:name |distinct-origins)
+              :code $ quote $ assert= false
+                same-definition? (Some 1) (:: :some 1)
+            %{} 'TestEntry (:name |builtin-producers)
+              :code $ quote $ do
+                assert= true $ same-definition?
+                  .get
+                    {} $ :x 1
+                    , :x
+                  , None
+                assert= true $ same-definition?
+                  .get
+                    {} $ :x 1
+                    , :missing
+                  , None
+                assert= true $ same-definition?
+                  destruct-map $ {} $ :x 1
+                  MapDestruct :none
+                assert= true $ same-definition?
+                  destruct-set $ #{} 1
+                  SetDestruct :none
+                assert= false $ same-definition?
+                  destruct-map $ {}
+                  destruct-set $ #{}
+            %{} 'TestEntry (:name |parsed-json)
+              :code $ quote $ match (json:parse |false)
+                (:ok x)
+                  do
+                    assert= true $ same-definition? x $ JsonValue :null
+                    assert= |false $ .to-json x
+                (:err e) (raise e)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main (:require)

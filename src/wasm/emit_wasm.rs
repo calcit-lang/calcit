@@ -378,6 +378,7 @@ fn emit_wasm_impl(
   let ReachableProgram {
     defs: reachable_defs,
     extra_exprs: reachable_extra_exprs,
+    reflects_enum_definitions,
   } = collect_reachable_program_defs(
     &program_data,
     ReachabilityConfig {
@@ -822,8 +823,17 @@ fn emit_wasm_impl(
     Some(&reachable_defs),
   )?;
   struct_layouts.serialize_descriptor_table(&mut string_data_segment, &mut heap_start);
-  let mut enum_layouts = collect_enum_layouts(&program_data, &fn_defs, &reachable_extra_exprs, Some(&reachable_defs))?;
+  let mut enum_layouts = collect_enum_layouts(
+    &program_data,
+    &fn_defs,
+    &reachable_extra_exprs,
+    Some(&reachable_defs),
+    reflects_enum_definitions,
+  )?;
   enum_layouts.serialize_descriptor_table(&mut string_data_segment, &mut heap_start);
+  if reflects_enum_definitions {
+    enum_layouts.serialize_identities(&tag_index, &mut string_data_segment, &mut heap_start)?;
+  }
   let any_type_table = any_box::collect_any_type_table(&fn_defs, &value_imports, &reachable_extra_exprs);
 
   let atom_count = atom_initial_values.len() as u32;
@@ -1155,12 +1165,22 @@ fn emit_wasm_impl(
           ));
         }
         ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) => {
-          let tag_ids = match &compound_type {
-            ComponentAbiType::Option(_) => ["none", "some"],
-            ComponentAbiType::Result(_, _) => ["ok", "err"],
+          let (family, cases) = match &compound_type {
+            ComponentAbiType::Option(_) => ("Option", [("none", 0), ("some", 1)]),
+            ComponentAbiType::Result(_, _) => ("Result", [("ok", 1), ("err", 1)]),
             _ => unreachable!(),
+          };
+          let tag_ids = cases.map(|(tag, _)| tag_index[tag] as i32);
+          let mut layout_ids = [0; 2];
+          if reflects_enum_definitions {
+            let nominal = crate::wasm::host::builtins::core_enum_def(family).map_err(|e| e.to_string())?;
+            for (out, (tag, count)) in layout_ids.iter_mut().zip(cases) {
+              *out = enum_layouts
+                .get_for_def(&nominal, tag, count)
+                .ok_or_else(|| format!("missing layout for {family} :{tag}"))?
+                .0;
+            }
           }
-          .map(|tag| *tag_index.get(tag).unwrap_or_else(|| panic!("{tag} tag must exist")) as i32);
           component_variant_codecs.insert(compound_type.clone(), ComponentVariantCodec { lift_index, lower_index });
           let codecs = ComponentValueCodecs {
             str_new_index: str_new_idx,
@@ -1175,7 +1195,13 @@ fn emit_wasm_impl(
             struct_codecs: &component_struct_codecs,
             variant_codecs: &component_variant_codecs,
           };
-          compiled_fns.push(build_component_variant_lift_fn(&compound_type, tag_ids, enum_tag_id, &codecs));
+          compiled_fns.push(build_component_variant_lift_fn(
+            &compound_type,
+            tag_ids,
+            layout_ids,
+            enum_tag_id,
+            &codecs,
+          ));
           compiled_fns.push(build_component_variant_lower_fn(&compound_type, tag_ids, &codecs));
         }
         ComponentAbiType::Enum(enum_type) => {
@@ -1205,7 +1231,30 @@ fn emit_wasm_impl(
             struct_codecs: &component_struct_codecs,
             variant_codecs: &component_variant_codecs,
           };
-          compiled_fns.push(build_component_enum_lift_fn(&compound_type, &tag_ids, enum_tag_id, &codecs));
+          let layouts = if reflects_enum_definitions {
+            let ty = CalcitTypeAnnotation::TypeRef(Arc::from(enum_type.id.as_str()), Arc::new(vec![]));
+            let nominal = ty
+              .resolve_to_enum()
+              .ok_or_else(|| format!("unresolved Component enum {}", enum_type.id))?;
+            enum_type
+              .variants
+              .iter()
+              .map(|variant| {
+                enum_layouts
+                  .get_for_def(&nominal, &variant.tag, variant.payload.len())
+                  .ok_or_else(|| format!("missing Component enum layout for {} :{}", enum_type.id, variant.tag))
+              })
+              .collect::<Result<Vec<_>, _>>()?
+          } else {
+            Vec::new()
+          };
+          compiled_fns.push(build_component_enum_lift_fn(
+            &compound_type,
+            &tag_ids,
+            &layouts,
+            enum_tag_id,
+            &codecs,
+          ));
           compiled_fns.push(build_component_enum_lower_fn(&compound_type, &tag_ids, &codecs));
         }
         _ => unreachable!("compound type collector returned a scalar type"),

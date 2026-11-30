@@ -1824,14 +1824,14 @@ fn push_variant_tag_and_payload(
   enum_ptr: u32,
   src_addr: u32,
   payload_type: &ComponentAbiType,
-  branch: (i32, usize),
+  branch: (i32, u16, usize),
   bool_value: u32,
   codecs: &ComponentValueCodecs<'_>,
 ) {
-  let (tag_id, count) = branch;
+  let (tag_id, layout_id, count) = branch;
   instructions.extend([
     Instruction::LocalGet(enum_ptr),
-    Instruction::I32Const(count as i32),
+    Instruction::I32Const((i32::from(layout_id) << 16) | count as i32),
     Instruction::I32Store(mem_arg_i32(0)),
     Instruction::LocalGet(enum_ptr),
     Instruction::I32Const(tag_id),
@@ -1847,6 +1847,7 @@ fn push_variant_tag_and_payload(
 pub(super) fn build_component_variant_lift_fn(
   variant_type: &ComponentAbiType,
   tag_ids: [i32; 2],
+  layout_ids: [u16; 2],
   enum_tag_id: i32,
   codecs: &ComponentValueCodecs<'_>,
 ) -> CompiledFn {
@@ -1901,7 +1902,7 @@ pub(super) fn build_component_variant_lift_fn(
     enum_ptr,
     src_addr,
     right,
-    (tag_ids[1], right_count),
+    (tag_ids[1], layout_ids[1], right_count),
     bool_value,
     codecs,
   );
@@ -1911,7 +1912,7 @@ pub(super) fn build_component_variant_lift_fn(
     enum_ptr,
     src_addr,
     left,
-    (tag_ids[0], left_count),
+    (tag_ids[0], layout_ids[0], left_count),
     bool_value,
     codecs,
   );
@@ -2043,6 +2044,7 @@ pub(super) fn build_component_variant_lower_fn(
 pub(super) fn build_component_enum_lift_fn(
   enum_type: &ComponentAbiType,
   tag_ids: &[i32],
+  layouts: &[(u16, &StructLayout)],
   enum_tag_id: i32,
   codecs: &ComponentValueCodecs<'_>,
 ) -> CompiledFn {
@@ -2089,7 +2091,7 @@ pub(super) fn build_component_enum_lift_fn(
       Instruction::I32Eq,
       Instruction::If(BlockType::Empty),
       Instruction::LocalGet(enum_ptr),
-      Instruction::I32Const(variant.payload.len() as i32),
+      Instruction::I32Const((i32::from(layouts.get(variant_index).map_or(0, |(id, _)| *id)) << 16) | variant.payload.len() as i32),
       Instruction::I32Store(mem_arg_i32(0)),
       Instruction::LocalGet(enum_ptr),
       Instruction::I32Const(tag_ids[variant_index]),
@@ -2102,11 +2104,22 @@ pub(super) fn build_component_enum_lift_fn(
         Instruction::I32Add,
         Instruction::LocalSet(src_addr),
         Instruction::LocalGet(enum_ptr),
-        Instruction::I32Const(((payload_index + 1) * 8) as i32),
-        Instruction::I32Add,
       ]);
       push_lift_element(&mut instructions, payload_type, src_addr, bool_value, codecs);
-      instructions.push(Instruction::F64Store(mem_arg_f64(0)));
+      if let Some((_, compact)) = layouts.get(variant_index) {
+        let field = compact.fields[payload_index];
+        if field.kind == StructFieldKind::OptionHeapPtrI32 {
+          instructions.extend([
+            Instruction::I32TruncF64U,
+            Instruction::Call(codecs.option_to_niche_ptr_index),
+            Instruction::I32Store(mem_arg_i32(u64::from(field.offset))),
+          ]);
+        } else {
+          push_store_f64_into_compact_struct_field(&mut instructions, field);
+        }
+      } else {
+        instructions.push(Instruction::F64Store(mem_arg_f64(((payload_index + 1) * 8) as u64)));
+      }
     }
     instructions.push(Instruction::End);
   }

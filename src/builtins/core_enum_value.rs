@@ -10,7 +10,7 @@ use crate::call_stack::CallStackList;
 type CachedDefinitions = HashMap<&'static str, (usize, Arc<CalcitEnumDef>)>;
 static CORE_ENUM_CACHE: LazyLock<Mutex<CachedDefinitions>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn core_enum_def(name: &'static str) -> Result<Arc<CalcitEnumDef>, CalcitErr> {
+pub(crate) fn core_enum_def(name: &'static str) -> Result<Arc<CalcitEnumDef>, CalcitErr> {
   // Resolving can preprocess a definition and change the generation. Never hold
   // the cache lock across that work; a changed generation forces a fresh lookup.
   let generation = program_registry_generation();

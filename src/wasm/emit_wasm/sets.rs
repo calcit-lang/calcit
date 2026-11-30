@@ -1154,7 +1154,7 @@ pub(super) fn emit_set_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   ctx.emit(Instruction::I32Eqz);
   ctx.begin_block_if();
   // Empty set -> SetDestruct :none.
-  emit_core_enum(ctx, "none", &[])?;
+  emit_core_enum(ctx, "SetDestruct", "none", &[])?;
   ctx.emit(Instruction::LocalSet(result));
   ctx.emit(Instruction::Else);
   {
@@ -1207,7 +1207,7 @@ pub(super) fn emit_set_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
     ctx.ptr_to_f64(rest_set_ptr);
     ctx.emit(Instruction::LocalSet(rest_set_f64));
 
-    emit_core_enum(ctx, "some", &[elem0, rest_set_f64])?;
+    emit_core_enum(ctx, "SetDestruct", "some", &[elem0, rest_set_f64])?;
     ctx.emit(Instruction::LocalSet(result));
   }
   ctx.emit(Instruction::End);

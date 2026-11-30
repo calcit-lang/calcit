@@ -58,6 +58,7 @@ const CORE_BUILTIN_IMPL_DEFS: &[&str] = &[
 ];
 
 pub(super) struct ReachableProgram {
+  pub(super) reflects_enum_definitions: bool,
   pub(super) defs: HashSet<(String, String)>,
   pub(super) extra_exprs: Vec<Calcit>,
 }
@@ -89,6 +90,7 @@ struct ReachabilityState<'a> {
   pending: Vec<(String, String)>,
   called_methods: BTreeSet<String>,
   wildcard_methods: bool,
+  reflects_enum_definitions: bool,
   seen_impls: Vec<Arc<crate::wasm::host::calcit::CalcitImpl>>,
   seen_impl_ptrs: HashSet<usize>,
   seen_traits: Vec<Arc<crate::wasm::host::calcit::CalcitTrait>>,
@@ -121,6 +123,7 @@ impl<'a> ReachabilityState<'a> {
       pending: Vec::new(),
       called_methods: BTreeSet::new(),
       wildcard_methods: false,
+      reflects_enum_definitions: false,
       seen_impls: Vec::new(),
       seen_impl_ptrs: HashSet::new(),
       seen_traits: Vec::new(),
@@ -497,6 +500,7 @@ impl<'a> ReachabilityState<'a> {
       Calcit::Impl(imp) => {
         self.record_impl(imp, current_ns);
       }
+      Calcit::Proc(CalcitProc::NativeEnumDefinition) if !in_quote => self.reflects_enum_definitions = true,
       Calcit::Proc(CalcitProc::NativeTryParseEdnValue) => {
         self.enqueue(crate::wasm::host::calcit::CORE_NS, "&edn:parse-pure");
       }
@@ -669,6 +673,7 @@ pub(super) fn collect_reachable_program_defs(
   ReachableProgram {
     defs: state.visited,
     extra_exprs: state.extra_exprs,
+    reflects_enum_definitions: state.reflects_enum_definitions,
   }
 }
 
