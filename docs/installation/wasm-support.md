@@ -67,6 +67,8 @@ aliases:
 | `JsonValue`（`json:parse` / `&try-parse-json-value`、`.to-json` / `.to-json-pretty`） | supported | 直接将 RFC 8259 JSON 文本解析为封闭递归名义 Enum `JsonValue`（对象键为 `String`），不触发动态 JSON boxed scalar ABI；支持 `match` 模式匹配与 `.to-json` / `.to-json-pretty` 格式化 | `calcit.core/JsonValue`、`calcit.core/json:parse` 与 `docs/type-guidance.md` |
 | `EdnValue`（`edn:parse` / `&try-parse-edn-value`、`.to-edn`） | supported | 将 Cirru EDN 文本解析为封闭递归名义 Enum `EdnValue`（`:tag` 与 `:symbol` 名称保存为 `String`，支持 `Set EdnValue` 与 `Map EdnValue EdnValue`），并支持 `.to-edn` 格式化 | `calcit.core/EdnValue`、`calcit.core/edn:parse` 与 `docs/type-guidance.md` |
 
+名义 Enum 的第 0 项是变体标签。例如，`&enum:nth (Some 1) 0` 返回 `:some`。两个名义值传给接收 `AnyEnum` 的函数后，仍可用 `&=` 比较它们的标签。匿名 Enum 的头也可以是布尔值；循环若从名义值换为匿名值，返回值的头按实际类型判断。
+
 匿名 Enum 的 `&enum:params` 可投影为空列表或元素类型一致的列表。例如，`&enum:params $ :: :args 0 2` 返回 `[] 0 2`。编译器可将构造处的类型信息带入接收 `AnyEnum` 的函数。如果参数来自未知构造、不同分支的字段类型不一致，或需要混合不同类型的字段，当前投影会在编译期报告 `E_WASM_NIL_TYPE_EVIDENCE`。名义 Enum 的通用投影仍待支持。
 
 完整的逐测试清单是 `scripts/core-tests-exclusions.cirru` 的 `:wasm` 与 `:wasi` 部分，原因以 `unsupported`、`parity`、`host`、`replay` 开头；`node scripts/run-core-tests.mjs --backend wasm --report-unexpected-pass` 列出已经可以移出清单的测试。
