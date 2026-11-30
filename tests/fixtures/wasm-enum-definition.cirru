@@ -46,10 +46,32 @@
           :code $ quote $ defn main! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+        'parameters $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn parameters (value) (&enum:params value)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum
+            -> $ List Dynamic
+            :open :reflect
+          :tests $ [] $ %{} 'TestEntry (:name |closed-payload-crosses-call)
+            :code $ quote $ do
+              assert= ([] 0 2)
+                parameters $ :: :numbers 0 2
+              assert= ([] false true)
+                parameters $ :: :flags false true
         'payload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn payload (v i) (&enum:nth v i)
           :examples $ []
           :schema $ quote $ Fn AnyEnum Number (-> Dynamic) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |anonymous-parameters)
+            :code $ quote $ do
+              assert= ([])
+                &enum:params $ :: :none
+              assert= ([] 0 2)
+                &enum:params $ :: :args 0 2
+              assert= ([] false true)
+                &enum:params $ :: :choices false true
+              assert= ([] |first |next)
+                &enum:params $ :: :words |first |next
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []

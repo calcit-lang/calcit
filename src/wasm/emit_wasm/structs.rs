@@ -2202,6 +2202,27 @@ pub(super) fn emit_enum_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   emit_enum_nth_as_repr(ctx, args, NativeValRepr::F64)
 }
 
+pub(super) fn emit_enum_params(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  expect_arity(1, args, "&enum:params expects 1 arg")?;
+  let receiver = infer_wasm_evidence(ctx, &args[0]);
+  let Some(element) = receiver.homogeneous_enum_payload() else {
+    return Err("E_WASM_NIL_TYPE_EVIDENCE: &enum:params requires a known homogeneous enum payload".into());
+  };
+  let src = emit_ptr_to_i32(ctx, &args[0])?;
+  let count = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(src));
+  ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
+  ctx.emit(Instruction::LocalSet(count));
+  let slot_kind = ContainerSlotKind::from_type_annotation(&element);
+  let dst = emit_alloc_typed_list(ctx, count, slot_kind);
+  // Proven anonymous constructors use layout zero: an eight-byte header followed by f64 slots.
+  let src_payload = emit_addr_offset(ctx, src, 8);
+  let dst_elements = emit_addr_offset(ctx, dst, 8);
+  emit_copy_f64_loop(ctx, dst_elements, src_payload, count);
+  ctx.ptr_to_f64(dst);
+  Ok(())
+}
+
 /// Emit `&enum:count enum_value` — returns payload count + 1 (tag counts as element 0).
 pub(super) fn emit_enum_count(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&enum:count expects 1 arg")?;

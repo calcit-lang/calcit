@@ -2329,6 +2329,8 @@ struct WasmTypeEvidence {
   set_member_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
+  /// Slot contracts for a known anonymous enum constructor, including its head.
+  enum_slots: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
   scalar_origin: Option<Arc<CalcitTypeAnnotation>>,
   /// Retains a known non-inline callable target carried through a local or parameter.
@@ -2345,12 +2347,25 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
+  fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
+    let (_, payloads) = self.enum_slots.as_deref()?.split_first()?;
+    let Some(first) = payloads.first() else {
+      return Some(crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone());
+    };
+    let kind = ContainerSlotKind::from_type_annotation(first);
+    (matches!(kind, ContainerSlotKind::PureScalar | ContainerSlotKind::ExactHeapPtr)
+      && !first.contains_type_var()
+      && payloads.iter().all(|item| item == first))
+    .then(|| first.clone())
+  }
+
   fn contract(annotation: Arc<CalcitTypeAnnotation>) -> Self {
     Self {
       annotation,
       codec_hint: None,
       set_member_types: None,
       list_element_types: None,
+      enum_slots: None,
       scalar_origin: None,
       known_function: None,
       exact_impls: false,
@@ -2917,7 +2932,7 @@ fn direct_scalar_type_test(expr: &Calcit) -> bool {
     }
     Calcit::List(items) => {
       let direct = match items.first() {
-        Some(Calcit::Proc(CalcitProc::NilQuestion)) => true,
+        Some(Calcit::Proc(CalcitProc::NilQuestion | CalcitProc::NativeEnumParams)) => true,
         Some(Calcit::Proc(CalcitProc::NativeLessThan | CalcitProc::NativeGreaterThan)) => items.iter().skip(1).any(|operand| {
           infer_static_type_from_expr(operand).is_none_or(|annotation| !annotation.is_proven_for(&CalcitTypeAnnotation::Number))
         }),
@@ -6689,10 +6704,10 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // %:: enum variant constructor: (enum_class tag payload...) — ignore enum_class
     CalcitProc::NativeNamedEnumNew => emit_named_enum_new(ctx, args),
     CalcitProc::NativeEnumDefinition => emit_enum_definition(ctx, args),
-    CalcitProc::NativeEnumImpls
-    | CalcitProc::NativeEnumParams
-    | CalcitProc::NativeEnumDefHasVariant
-    | CalcitProc::NativeEnumDefVariantArity => Err(format!("Enum operation {proc} not yet supported in WASM codegen")),
+    CalcitProc::NativeEnumParams => structs::emit_enum_params(ctx, args),
+    CalcitProc::NativeEnumImpls | CalcitProc::NativeEnumDefHasVariant | CalcitProc::NativeEnumDefVariantArity => {
+      Err(format!("Enum operation {proc} not yet supported in WASM codegen"))
+    }
     CalcitProc::NativeEnumAssoc => emit_enum_assoc(ctx, args),
 
     // Bitwise operations — convert to i32, operate, convert back to f64

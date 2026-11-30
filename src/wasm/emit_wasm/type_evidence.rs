@@ -502,6 +502,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
           known_function,
           set_member_types,
           list_element_types,
+          enum_slots: consequent.enum_slots.filter(|slots| Some(slots) == alternative.enum_slots.as_ref()),
           ..consequent
         })
       } else if let Some(merged) = join_collection_branch_evidences(&consequent, &alternative) {
@@ -691,6 +692,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   }
                   prev.set_member_types = join_branch_member_types(prev.set_member_types.take(), body_ev.set_member_types);
                   prev.list_element_types = join_branch_member_types(prev.list_element_types.take(), body_ev.list_element_types);
+                  if prev.enum_slots != body_ev.enum_slots {
+                    prev.enum_slots = None;
+                  }
                   prev.exact_impls = prev.exact_impls && body_ev.exact_impls;
                 }
                 Some(prev) => {
@@ -783,6 +787,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             codec_hint: inner.as_ref().and_then(|ev| ev.codec_hint.clone()),
             set_member_types,
             list_element_types: None,
+            enum_slots: inner.as_ref().and_then(|ev| ev.enum_slots.clone()),
             scalar_origin,
             known_function,
             exact_impls: inner.is_some_and(|ev| ev.exact_impls),
@@ -1230,6 +1235,34 @@ pub(super) fn infer_wasm_evidence_in_scope(
               set_member_types: all_collection_members_known.then_some(combined_collection_members),
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
             });
+          }
+          if matches!(proc, CalcitProc::NativeEnum) {
+            let slots = items
+              .iter()
+              .skip(1)
+              .map(|field| {
+                infer_wasm_evidence_in_scope(ctx, field, local_types, closures, visiting)
+                  .map_or_else(|| DYNAMIC_TYPE.clone(), |ev| ev.annotation)
+              })
+              .collect();
+            return Some(WasmTypeEvidence {
+              enum_slots: Some(slots),
+              ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
+            });
+          }
+          if matches!(proc, CalcitProc::NativeEnumParams)
+            && let Some(receiver) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+            && let Some(item) = receiver.homogeneous_enum_payload()
+          {
+            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item))));
+          }
+          if matches!(proc, CalcitProc::NativeEnumNth)
+            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
+            && infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+              .and_then(|ev| ev.enum_slots)
+              .is_some_and(|slots| slots.first().is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
+          {
+            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
           }
           if matches!(proc, CalcitProc::NativeEnumNth)
             && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
@@ -1964,6 +1997,7 @@ pub(super) fn join_optional_recur_evidence(init_ev: WasmTypeEvidence, r_ev: Opti
       set_member_types,
       list_element_types,
       exact_impls: init_ev.exact_impls && r_ev.exact_impls,
+      enum_slots: init_ev.enum_slots.filter(|slots| Some(slots) == r_ev.enum_slots.as_ref()),
       ..init_ev
     };
   }

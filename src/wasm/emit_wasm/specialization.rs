@@ -1132,6 +1132,7 @@ fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
     && a.codec_hint == b.codec_hint
     && a.known_function == b.known_function
     && a.set_member_types == b.set_member_types
+    && a.enum_slots == b.enum_slots
     && a.list_element_types == b.list_element_types
 }
 
@@ -1182,7 +1183,12 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   }
   let args = completed_args.as_deref().unwrap_or(args);
 
-  let needs_nil_specialization = definition_requires_nil_specialization(&definition);
+  let known_enum_shape = definition.nil_sensitive
+    && args.iter().zip(&definition.arg_types).any(|(arg, expected)| {
+      matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum)
+        && infer_wasm_value_evidence(ctx, arg).is_some_and(|value| value.enum_slots.is_some())
+    });
+  let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape;
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {
     Some(resolve_static_specialization_types(ctx, &definition, args).ok_or_else(|| {
