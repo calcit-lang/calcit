@@ -2346,6 +2346,15 @@ impl PartialEq for WasmTypeEvidence {
 }
 
 impl WasmTypeEvidence {
+  fn has_nominal_enum_type(&self) -> bool {
+    let ty = expand_wasm_value_type(&self.annotation);
+    match ty.as_ref() {
+      CalcitTypeAnnotation::Enum(..) | CalcitTypeAnnotation::EnumValue(_) => true,
+      CalcitTypeAnnotation::TypeRef(..) => ty.resolve_to_enum().is_some(),
+      _ => false,
+    }
+  }
+
   fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
     let (_, payloads) = self.enum_slots.as_deref()?.split_first()?;
     let Some(first) = payloads.first() else {
@@ -2563,6 +2572,7 @@ const RECUR_IMPL_RETRY: &str = "RETRY_RECUR_IMPL_SELECTION";
 /// once a back edge changes the runtime origin of an open loop parameter.
 struct RecurEvidenceLoss {
   index: usize,
+  nominal_enum: bool,
   scalar_origin: bool,
   enum_slots: bool,
 }
@@ -3559,6 +3569,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       }
       ctx.recur_lost_evidence.push(RecurEvidenceLoss {
         index,
+        nominal_enum: false,
         scalar_origin: !same_scalar_origin,
         enum_slots: lost_enum_slots,
       });
@@ -3600,6 +3611,17 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       continue;
     }
     if !proven || !same_impls {
+      if ctx.in_selected_recur_loop
+        && expected.has_nominal_enum_type()
+        && actual.annotation.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
+      {
+        ctx.recur_lost_evidence.push(RecurEvidenceLoss {
+          index,
+          nominal_enum: true,
+          scalar_origin: false,
+          enum_slots: false,
+        });
+      }
       return Err(format!(
         "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried type and implementation identity",
         index + 1
@@ -3669,6 +3691,7 @@ fn emit_selected_recur_loop(
   parameter_locals: Vec<u32>,
   argument_types: Vec<WasmTypeEvidence>,
   body: &[Calcit],
+  declared: &[Arc<CalcitTypeAnnotation>],
 ) -> Result<(), String> {
   let mut effective_types = argument_types;
   let mut alternatives: Vec<Vec<WasmTypeEvidence>> = effective_types.iter().map(|evidence| vec![evidence.clone()]).collect();
@@ -3725,6 +3748,20 @@ fn emit_selected_recur_loop(
         Some(evidence) => ctx.local_types.insert(param, evidence),
         None => ctx.local_types.remove(&param),
       };
+    }
+    if let Err(error) = &result
+      && let Some(loss) = losses.iter().find(|loss| loss.nominal_enum)
+    {
+      let Some(contract) = declared
+        .get(loss.index)
+        .filter(|ty| matches!(expand_wasm_value_type(ty).as_ref(), CalcitTypeAnnotation::AnonymousEnum))
+      else {
+        return Err(error.clone());
+      };
+      // Recompile only the affected loop parameter at its declared AnyEnum boundary.
+      effective_types[loss.index] = WasmTypeEvidence::contract(contract.clone());
+      alternatives[loss.index] = vec![effective_types[loss.index].clone()];
+      continue;
     }
     match result {
       Err(error) if error.starts_with(RECUR_IMPL_RETRY) && !missing.is_empty() => {
@@ -4129,6 +4166,7 @@ fn emit_inline_iife(
             && !is_statically_coherent_nominal(ctx, &evidence.annotation))
             || evidence.scalar_origin.is_some()
             || evidence.enum_slots.is_some()
+            || evidence.has_nominal_enum_type()
         })
     });
   for (i, name) in params.iter().enumerate() {
@@ -4145,7 +4183,7 @@ fn emit_inline_iife(
   reject_non_tail_recur(body, "inline function")?;
   let start = ctx.instructions.len();
   let selected = match selected_types {
-    Some(types) => match emit_selected_recur_loop(ctx, params, param_locals.clone(), types, body) {
+    Some(types) => match emit_selected_recur_loop(ctx, params, param_locals.clone(), types, body, &[]) {
       Ok(()) => true,
       // Back edges without nominal evidence keep the unselected loop, which
       // dispatches by contract as before.
@@ -4163,7 +4201,10 @@ fn emit_inline_iife(
   } else if uses_recur {
     // This path does not validate the back edges, including after a selected-loop retry.
     for name in params {
-      if let Some(evidence) = ctx.local_types.get_mut(name) {
+      if ctx.local_types.get(name).is_some_and(WasmTypeEvidence::has_nominal_enum_type) {
+        // Only the preprocessed local contract is valid after an unproven back edge.
+        ctx.local_types.remove(name);
+      } else if let Some(evidence) = ctx.local_types.get_mut(name) {
         evidence.exact_impls = false;
         evidence.scalar_origin = None;
         evidence.enum_slots = None;
@@ -7217,6 +7258,23 @@ fn emit_type_of(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
       ctx.emit(f64_const(tag));
       return Ok(());
     }
+  }
+  // A WASM enum header stores Boolean heads in 0..=1 and Tag IDs above them.
+  // Read that discriminant before the ordinary f64 result erases its kind.
+  if let Calcit::List(xs) = &args[0]
+    && matches!(xs.first(), Some(Calcit::Proc(CalcitProc::NativeEnumNth)))
+    && xs.len() == 3
+    && matches!(&xs[2], Calcit::Number(n) if *n == 0.0)
+  {
+    let ptr = emit_ptr_to_i32(ctx, &xs[1])?;
+    ctx.emit(f64_const(get_type_tag(ctx, "bool")));
+    ctx.emit(f64_const(get_type_tag(ctx, "tag")));
+    ctx.emit(Instruction::LocalGet(ptr));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32LeU);
+    ctx.emit(Instruction::Select);
+    return Ok(());
   }
   let v_local = ctx.alloc_local_typed(ValType::F64);
   emit_expr(ctx, &args[0])?;

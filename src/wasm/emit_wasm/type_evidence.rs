@@ -1256,21 +1256,24 @@ pub(super) fn infer_wasm_evidence_in_scope(
           {
             return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item))));
           }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
-            && infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-              .and_then(|ev| ev.enum_slots)
-              .is_some_and(|slots| slots.first().is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
-          {
-            return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
-          }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0)
-            && let Some(Calcit::List(constructor)) = items.get(1)
-            && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
-            && let Some(head) = constructor.get(1)
-          {
-            return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
+          if matches!(proc, CalcitProc::NativeEnumNth) && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0) {
+            let receiver = items.get(1)?;
+            if let Some(ev) = infer_wasm_evidence_in_scope(ctx, receiver, local_types, closures, visiting)
+              && (ev.has_nominal_enum_type()
+                || ev
+                  .enum_slots
+                  .as_ref()
+                  .and_then(|slots| slots.first())
+                  .is_some_and(|head| matches!(head.as_ref(), CalcitTypeAnnotation::Tag)))
+            {
+              return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+            }
+            if let Calcit::List(constructor) = receiver
+              && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
+              && let Some(head) = constructor.get(1)
+            {
+              return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
+            }
           }
           if matches!(proc, CalcitProc::NativeListNth)
             && items.len() == 3
@@ -2028,15 +2031,19 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
 // A call argument describes the first iteration only. The loop emitter validates
 // back edges separately, so return inference cannot export that initial layout.
 fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<String, WasmTypeEvidence>) {
-  if closure
-    .params
-    .iter()
-    .any(|param| types.get(param).is_some_and(|ev| ev.enum_slots.is_some()))
-    && closure.body.iter().any(|expr| find_first_recur_args(expr).is_some())
+  if closure.params.iter().any(|param| {
+    types
+      .get(param)
+      .is_some_and(|ev| ev.enum_slots.is_some() || ev.has_nominal_enum_type())
+  }) && closure.body.iter().any(|expr| find_first_recur_args(expr).is_some())
   {
     for param in &closure.params {
       if let Some(ev) = types.get_mut(param) {
-        ev.enum_slots = None;
+        if ev.has_nominal_enum_type() {
+          *ev = WasmTypeEvidence::contract(DYNAMIC_TYPE.clone());
+        } else {
+          ev.enum_slots = None;
+        }
       }
     }
   }
@@ -2311,15 +2318,18 @@ pub(super) fn infer_wasm_callable_result(
       if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
         return None;
       }
-      // A Dynamic loop parameter can receive a different type on the back edge.
+      // A back edge can change the concrete type behind Dynamic or AnyEnum.
       let parameter_type = expand_wasm_value_type(expected);
-      let dynamic = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic);
-      let recurrent = (dynamic || actual.enum_slots.is_some())
+      let open = matches!(
+        parameter_type.as_ref(),
+        CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::AnonymousEnum
+      );
+      let recurrent = (open || actual.enum_slots.is_some())
         && *has_recur.get_or_insert_with(|| body.iter().any(|form| find_first_recur_args(form).is_some()));
       if recurrent {
         actual.enum_slots = None;
       }
-      let evidence = if dynamic && recurrent {
+      let evidence = if open && recurrent {
         WasmTypeEvidence::contract(parameter_type)
       } else {
         if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
@@ -2445,8 +2455,10 @@ pub(super) fn wasm_type_requires_scalar_specialization(annotation: &CalcitTypeAn
 /// Parameters whose anonymous enum slots can specialize a representation-sensitive body.
 pub(super) fn enum_shape_parameters(definition: &StaticFnDef) -> impl Iterator<Item = usize> + '_ {
   definition.arg_types.iter().enumerate().filter_map(|(index, expected)| {
-    (definition.nil_sensitive && matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum))
-      .then_some(index)
+    (definition.fixed_arity
+      && definition.nil_sensitive
+      && matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum))
+    .then_some(index)
   })
 }
 

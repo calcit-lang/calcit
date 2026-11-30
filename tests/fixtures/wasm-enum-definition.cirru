@@ -14,8 +14,18 @@
           :code $ quote $ defenum Pair (:pair Bool Bool)
           :examples $ []
           :schema $ quote EnumDef
-          :tests $ [] $ %{} 'TestEntry (:name |changing-payload-keeps-definition)
-            :code $ quote $ check-repacked!
+          :tests $ []
+            %{} 'TestEntry (:name |changing-payload-keeps-definition)
+              :code $ quote $ check-repacked!
+            %{} 'TestEntry (:name |nominal-head-is-tag)
+              :code $ quote $ let
+                  a $ Pair :pair true false
+                  b $ Pair :pair false true
+                assert= true $ &= (&enum:nth a 0) (&enum:nth b 0)
+                assert= :pair $ &enum:nth a 0
+                assert= :some $ &enum:nth (Some 1) 0
+                assert= :none $ &enum:nth None 0
+                assert= false $ &enum:nth (:: false 1) 0
         'advance $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn advance (acc n)
             assert= ([] n) (&enum:params acc)
@@ -107,10 +117,37 @@
                 &enum:params $ :: :choices false true
               assert= ([] |first |next)
                 &enum:params $ :: :words |first |next
+        'rebound-head-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebound-head-kind (e step?)
+            if step?
+              recur (:: false 1) false
+              type-of $ &enum:nth e 0
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> Tag) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |named-loop-keeps-rebound-type)
+            :code $ quote $ assert= ([] :tag :bool)
+              []
+                rebound-head-kind (Pair :pair true false) false
+                rebound-head-kind (Pair :pair true false) true
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! () &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+        'rest-head-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rest-head-kind (e & xs)
+            type-of $ &enum:nth e 0
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum (& Number) (-> Tag) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-with-rest)
+            :code $ quote $ assert= :tag
+              rest-head-kind (Pair :pair true false) 1 2
+        'returns-tag-after-swap? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn returns-tag-after-swap? ()
+            tag? $ &enum:nth
+              swap-head (Pair :pair true true) true
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:open :reflect)
         'same-definition? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn same-definition? (a b)
             = (enum-definition a) (enum-definition b)
@@ -148,6 +185,31 @@
                     assert= true $ same-definition? x $ JsonValue :null
                     assert= |false $ .to-json x
                 (:err e) (raise e)
+        'same-head? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn same-head? (a b)
+            &= (&enum:nth a 0) (&enum:nth b 0)
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum AnyEnum (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |nominal-arguments)
+            :code $ quote $ do
+              assert= true $ same-head? (Pair :pair true false) (Pair :pair false true)
+              assert= false $ same-head? (Pair :pair true true) (Some 1)
+              assert= false $ same-head? (Some 1) None
+        'swap-head $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-head (e advance?)
+            if advance?
+              recur (:: false 1) false
+              , e
+          :examples $ []
+          :schema $ quote $ Fn AnyEnum Bool (-> AnyEnum) (:open :reflect)
+          :tests $ []
+            %{} 'TestEntry (:name |nominal-to-boolean-head)
+              :code $ quote $ assert= false (returns-tag-after-swap?)
+            %{} 'TestEntry (:name |reflects-rebound-head-inside-loop)
+              :code $ quote $ assert= :bool
+                (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (type-of (&enum:nth e 0))))
+                  Pair :pair true false
+                  , true
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?

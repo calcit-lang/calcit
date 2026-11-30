@@ -4141,6 +4141,7 @@ fn recur_back_edge_validates_and_invalidates_scalar_origin() {
     vec![c_param, x_param],
     vec![WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)), dyn_num.clone()],
     &bad_body,
+    &[],
   )
   .expect_err("retry with dropped scalar_origin must reject open Dynamic equality");
   assert!(err.contains("E_WASM_NIL_TYPE_EVIDENCE"), "{err}");
@@ -4163,6 +4164,7 @@ fn recur_back_edge_validates_and_invalidates_scalar_origin() {
     vec![c_param, x_param],
     vec![WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)), dyn_num],
     &good_body,
+    &[],
   )
   .expect("matching Number back edge must retain scalar_origin");
 }
