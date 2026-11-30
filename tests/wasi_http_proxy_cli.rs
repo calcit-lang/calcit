@@ -460,16 +460,8 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
       "quote $ defn handle (_req) (let ((_r (.read-text (fs:path |workspace/a.txt)))) (Result :ok (plain-response 200 |ok)))",
     ),
     (
-      "clock",
-      "quote $ defn handle (_req) (let ((_t (monotonic-time-ms))) (Result :ok (plain-response 200 |ok)))",
-    ),
-    (
       "wait",
       "quote $ defn handle (_req) (let ((_w (wait-ms 1))) (Result :ok (plain-response 200 |ok)))",
-    ),
-    (
-      "random",
-      "quote $ defn handle (_req) (let ((_b (secure-random-bytes 4))) (Result :ok (plain-response 200 |ok)))",
     ),
   ];
   for (label, body) in cases {
@@ -862,4 +854,139 @@ fn http_proxy_rejects_interim_status_and_mismatched_content_length() {
     "HEAD headers: {:?}",
     r_head_cl.headers
   );
+}
+
+#[test]
+fn http_proxy_supports_clocks_and_secure_random_with_selective_imports_and_wasmtime_serve() {
+  let engine = Engine::new(&Config::new()).expect("Wasmtime engine");
+
+  // 1. Pure HTTP proxy fixture without clocks/random must omit those imports.
+  let pure_dir = tempfile::tempdir().expect("pure HTTP proxy emit dir");
+  let pure_built = calcit(
+    &["tests/fixtures/wasi-http-proxy.cirru", "wasi", "--world", "http"],
+    pure_dir.path(),
+  );
+  assert!(pure_built.status.success(), "{}", String::from_utf8_lossy(&pure_built.stderr));
+  let pure_bytes = fs::read(pure_dir.path().join("program.wasm")).expect("read pure proxy Component");
+  let pure_component = Component::new(&engine, &pure_bytes).expect("valid pure proxy Component");
+  let pure_type = pure_component.component_type();
+  let pure_imports = pure_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    !pure_imports
+      .iter()
+      .any(|name| name.starts_with("wasi:clocks/") || name.starts_with("wasi:random/")),
+    "pure proxy must omit clocks and random imports: {pure_imports:?}"
+  );
+
+  // 2. Single-clock pruning: using only unix-time-ms keeps wall-clock and prunes monotonic-clock and random.
+  let dir = tempfile::tempdir().expect("clocks/random proxy directory");
+  let wall_only = dir.path().join("wall-only.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &wall_only).expect("copy fixture for wall-only");
+  edit_def(
+    &wall_only,
+    "app.main/handle",
+    "quote $ defn handle (_req) (Result :ok (plain-response 200 (str (unix-time-ms))))",
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  );
+  let wall_emit = tempfile::tempdir().expect("wall-only emit dir");
+  let wall_built = calcit(&[wall_only.to_str().unwrap(), "wasi", "--world", "http"], wall_emit.path());
+  assert!(wall_built.status.success(), "{}", String::from_utf8_lossy(&wall_built.stderr));
+  let wall_bytes = fs::read(wall_emit.path().join("program.wasm")).expect("read wall-only Component");
+  let wall_component = Component::new(&engine, &wall_bytes).expect("valid wall-only Component");
+  let wall_type = wall_component.component_type();
+  let wall_imports = wall_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(wall_imports.contains(&"wasi:clocks/wall-clock@0.2.12"), "imports: {wall_imports:?}");
+  assert!(
+    !wall_imports.contains(&"wasi:clocks/monotonic-clock@0.2.12") && !wall_imports.contains(&"wasi:random/random@0.2.12"),
+    "unused monotonic clock and random imports must be pruned: {wall_imports:?}"
+  );
+
+  // 3. Full clocks + secure-random-bytes handler verified under real `wasmtime serve`.
+  let snapshot = dir.path().join("clocks-random-proxy.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &snapshot).expect("copy fixture for clocks/random");
+  edit_def(
+    &snapshot,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  let\n",
+      "      path $ :path req\n",
+      "    cond\n",
+      "      (= path |/clocks)\n",
+      "        let\n",
+      "            wall $ unix-time-ms\n",
+      "            t1 $ monotonic-time-ms\n",
+      "            t2 $ monotonic-time-ms\n",
+      "          Result :ok $ plain-response 200 (str wall |, (>= t2 t1))\n",
+      "      (= path |/random)\n",
+      "        match (secure-random-bytes 16)\n",
+      "          (:ok buf) (Result :ok (HttpResponse :status 200 :headers ([] (HttpHeader :name |content-type :value |application/octet-stream)) :body (HttpBody :bytes buf)))\n",
+      "          (:err reason) (Result :ok (plain-response 500 reason))\n",
+      "      (= path |/random-err)\n",
+      "        match (secure-random-bytes -1)\n",
+      "          (:ok _buf) (Result :ok (plain-response 500 |unexpected-ok))\n",
+      "          (:err _reason) (Result :ok (plain-response 400 |invalid-size))\n",
+      "      true\n",
+      "        Result :ok $ plain-response 404 |not-found",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  );
+
+  let emit_dir = tempfile::tempdir().expect("clocks/random emit dir");
+  let built = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
+  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+  let wasm_path = emit_dir.path().join("program.wasm");
+  let wasm_bytes = fs::read(&wasm_path).expect("read clocks/random Component");
+  let component = Component::new(&engine, &wasm_bytes).expect("valid WASI HTTP clocks/random Component");
+  let component_type = component.component_type();
+  let imports = component_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(imports.contains(&"wasi:clocks/wall-clock@0.2.12"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:clocks/monotonic-clock@0.2.12"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:random/random@0.2.12"), "imports: {imports:?}");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let addr = free_loopback_addr();
+  let mut guard = ChildGuard(
+    Command::new(wasmtime_cli)
+      .args([
+        "serve",
+        "--addr",
+        &addr.to_string(),
+        "--max-instance-reuse-count",
+        "16",
+        "--idle-instance-timeout",
+        "60s",
+      ])
+      .arg(&wasm_path)
+      .stdout(Stdio::null())
+      .stderr(Stdio::piped())
+      .spawn()
+      .expect("spawn wasmtime serve for clocks/random proxy"),
+  );
+
+  let r_clocks = send_http(&mut guard.0, addr, "GET", "/clocks", &[], b"");
+  assert_eq!(r_clocks.status, 200);
+  let clocks_text = String::from_utf8_lossy(&r_clocks.body);
+  let (wall_str, mono_ok) = clocks_text
+    .split_once(',')
+    .unwrap_or_else(|| panic!("expected '<unix-ms>,<mono-ok>', got {clocks_text:?}"));
+  let wall_ms: f64 = wall_str
+    .parse()
+    .unwrap_or_else(|e| panic!("invalid unix-time-ms {wall_str:?}: {e}"));
+  assert!(wall_ms > 1_700_000_000_000.0, "expected modern Unix ms timestamp, got {wall_ms}");
+  assert_eq!(mono_ok, "true", "expected monotonic-time-ms t2 >= t1, got {clocks_text:?}");
+
+  let r_rand_1 = send_http(&mut guard.0, addr, "GET", "/random", &[], b"");
+  assert_eq!(r_rand_1.status, 200);
+  assert_eq!(r_rand_1.body.len(), 16, "expected 16 secure random bytes");
+  let r_rand_2 = send_http(&mut guard.0, addr, "GET", "/random", &[], b"");
+  assert_eq!(r_rand_2.status, 200);
+  assert_eq!(r_rand_2.body.len(), 16, "expected 16 secure random bytes on second call");
+  assert_ne!(r_rand_1.body, r_rand_2.body, "two 16-byte CSPRNG draws should differ");
+
+  let r_rand_err = send_http(&mut guard.0, addr, "GET", "/random-err", &[], b"");
+  assert_eq!(r_rand_err.status, 400);
+  assert_eq!(String::from_utf8_lossy(&r_rand_err.body), "invalid-size");
 }

@@ -343,6 +343,8 @@ fn emit_wasm_impl(
   let wasi_command_component = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Command;
   let wasi_http_proxy = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Http;
   let wasi_http_stdio = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_stdio);
+  let wasi_http_clocks = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_clocks);
+  let wasi_http_random = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_random);
   let wasi_command_file = wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_file);
   let wasi_command_read_dir =
     wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_read_dir);
@@ -477,7 +479,11 @@ fn emit_wasm_impl(
         results: vec![],
       });
     } else if wasi_http_proxy {
-      host_imports.extend(http_proxy::wasi_http_proxy_imports(wasi_http_stdio));
+      host_imports.extend(http_proxy::wasi_http_proxy_imports(
+        wasi_http_stdio,
+        wasi_http_clocks,
+        wasi_http_random,
+      ));
     }
     for adapter in &mut component_import_adapters {
       let index = host_imports.len() as u32;
@@ -996,10 +1002,15 @@ fn emit_wasm_impl(
         .expect("WASI async wait operations must register canonical lifecycle imports"),
     ));
   }
-  if wasi_command_random {
+  if wasi_command_random || wasi_http_random {
+    let random_module = if wasi_http_random {
+      "wasi:random/random@0.2.12"
+    } else {
+      "wasi:random/random@0.3.1"
+    };
     let get_random_bytes_idx = *index_host_imports(&host_imports)
-      .get(&("wasi:random/random@0.3.1".into(), "get-random-bytes".into()))
-      .expect("WASI 0.3 random import must be registered");
+      .get(&(random_module.into(), "get-random-bytes".into()))
+      .expect("WASI random import must be registered");
     let random_idx = num_imports + compiled_fns.len() as u32;
     runtime_fn_index.insert("__rt_wasi_component_random_get".into(), random_idx);
     compiled_fns.push(build_wasi_component_random_get_fn(

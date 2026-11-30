@@ -43,12 +43,40 @@ pub(super) fn emit_wasi_clock_ms(ctx: &mut WasmGenCtx, clock_id: i32, proc_name:
   if ctx.target != WasmTarget::Wasi {
     return Err(format!("E_WASM_CAPABILITY: {proc_name} is unavailable for the core WASM target"));
   }
-  if ctx.world == WasiWorld::Http {
+  if ctx.world == WasiWorld::Http && ctx.boundary != WasmBoundary::Component {
     return Err(format!(
-      "E_WASI_HTTP_CAPABILITY: `{proc_name}` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
+      "E_WASI_HTTP_CAPABILITY: `{proc_name}` in `--world http` requires the Component boundary"
     ));
   }
   if ctx.boundary == WasmBoundary::Component {
+    if ctx.world == WasiWorld::Http {
+      if clock_id == 1 {
+        let now_idx = resolve_host_import(ctx, "wasi:clocks/monotonic-clock@0.2.12", "now")
+          .map_err(|_| format!("E_WASI_HTTP_CAPABILITY: `{proc_name}` needs a reachable WASI 0.2.12 clocks effect"))?;
+        ctx.emit(Instruction::Call(now_idx));
+        ctx.emit(Instruction::F64ConvertI64U);
+        ctx.emit(f64_const(1_000_000.0));
+        ctx.emit(Instruction::F64Div);
+        return Ok(());
+      }
+      // `0..16` below `HEAP_BASE` is reserved scratch memory and unused by `http_proxy` handlers.
+      let now_idx = resolve_host_import(ctx, "wasi:clocks/wall-clock@0.2.12", "now")
+        .map_err(|_| format!("E_WASI_HTTP_CAPABILITY: `{proc_name}` needs a reachable WASI 0.2.12 clocks effect"))?;
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::Call(now_idx));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::F64ConvertI64U);
+      ctx.emit(f64_const(1000.0));
+      ctx.emit(Instruction::F64Mul);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+      ctx.emit(Instruction::F64ConvertI32U);
+      ctx.emit(f64_const(1_000_000.0));
+      ctx.emit(Instruction::F64Div);
+      ctx.emit(Instruction::F64Add);
+      return Ok(());
+    }
     if clock_id == 1 {
       let now_idx = resolve_host_import(ctx, "wasi:clocks/monotonic-clock@0.3.1", "now")
         .map_err(|_| format!("E_WASI_COMMAND_CAPABILITY: `{proc_name}` needs a reachable WASI 0.3 clocks effect"))?;
@@ -164,14 +192,15 @@ pub(super) fn emit_wasi_secure_random_bytes(ctx: &mut WasmGenCtx, args: &[Calcit
   if ctx.target != WasmTarget::Wasi {
     return Err("E_WASM_CAPABILITY: secure-random-bytes is unavailable for the core WASM target".into());
   }
-  if ctx.world == WasiWorld::Http {
-    return Err(
-      "E_WASI_HTTP_CAPABILITY: `&secure-random-bytes` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
-        .into(),
-    );
+  if ctx.world == WasiWorld::Http && ctx.boundary != WasmBoundary::Component {
+    return Err("E_WASI_HTTP_CAPABILITY: `&secure-random-bytes` in `--world http` requires the Component boundary".into());
   }
   if ctx.boundary == WasmBoundary::Component && !ctx.runtime_fn_index.contains_key("__rt_wasi_component_random_get") {
-    return Err("E_WASI_COMMAND_CAPABILITY: `&secure-random-bytes` needs a reachable WASI 0.3 random effect".into());
+    return Err(if ctx.world == WasiWorld::Http {
+      "E_WASI_HTTP_CAPABILITY: `&secure-random-bytes` needs a reachable WASI 0.2.12 random effect".into()
+    } else {
+      "E_WASI_COMMAND_CAPABILITY: `&secure-random-bytes` needs a reachable WASI 0.3 random effect".into()
+    });
   }
 
   let size = ctx.alloc_local();

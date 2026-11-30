@@ -71,8 +71,8 @@ no-op or fabricated success value.
 | --- | --- | --- | --- | --- | --- |
 | Pure Calcit data/control and typed `Option`/`Result` composition | yes | yes | yes | supported subset | core definitions and methods |
 | JSON parse/stringify | yes | yes | yes | unavailable | String `.parse-json` / Result wrappers; core JSON procedures |
-| Current Unix time in milliseconds | yes | `Date.now()` | `Date.now()` | WASI 0.3 Component `wasi:clocks/system-clock` 与 Preview 1 realtime clock；core WASM unavailable | `unix-time-ms` |
-| Monotonic milliseconds for elapsed-time measurement | yes | `process.uptime()` | `performance.now()` | WASI 0.3 Component `wasi:clocks/monotonic-clock` 与 Preview 1 monotonic clock；core WASM unavailable | `monotonic-time-ms`（只比较同一进程内两次调用的差值） |
+| Current Unix time in milliseconds | yes | `Date.now()` | `Date.now()` | WASI 0.3 `command`、`--world http`（`wasi:clocks/wall-clock@0.2.12`）与 Preview 1 realtime clock；core WASM unavailable | `unix-time-ms` |
+| Monotonic milliseconds for elapsed-time measurement | yes | `process.uptime()` | `performance.now()` | WASI 0.3 `command`、`--world http`（`wasi:clocks/monotonic-clock@0.2.12`）与 Preview 1 monotonic clock；core WASM unavailable | `monotonic-time-ms`（只比较同一进程内两次调用的差值） |
 | 同步等待 | 当前线程 sleep | host injection 或 `Atomics.wait` | 主线程通常不可用并返回错误 | WASI 0.3 Component `monotonic-clock#wait-for` 与 Preview 1 `poll_oneoff`；core WASM unavailable | `wait-ms`，返回 `Result<Unit,String>` |
 | Construct and inspect a path value without I/O | yes | yes | yes | value-level support only | `fs:path`, `FsPath .to-string` |
 | `FsPath .read-text` / `.write-text!` | yes | host injection | browser `localStorage` adapter | WASI 0.3 Component 与 Preview 1 preopen；core WASM unavailable | `FsPath` Result-returning methods；旧 `.write-text` 暂留兼容 |
@@ -81,7 +81,7 @@ no-op or fabricated success value.
 | Process and signal lifecycle | `calcit.std` native module | Node adapter | unavailable | unavailable | typed process/signal APIs in `calcit.std` |
 | Repeating timer and timezone/date | `calcit.std` native module | Node adapter | browser adapter | unavailable | typed timer/date APIs in `calcit.std` |
 | Glob | focused native module | Node adapter | unavailable | unavailable | focused glob module; do not infer browser support |
-| 安全随机字节 | 系统 CSPRNG | Web Crypto | Web Crypto | WASI 0.3 Component `wasi:random/random#get-random-bytes` 与 Preview 1 `random_get`；core WASM unavailable | `secure-random-bytes`，返回 `Result<Buffer,String>` |
+| 安全随机字节 | 系统 CSPRNG | Web Crypto | Web Crypto | WASI 0.3 `command`、`--world http`（`wasi:random/random@0.2.12`）与 Preview 1 `random_get`；core WASM unavailable | `secure-random-bytes`，返回 `Result<Buffer,String>` |
 | 其他密码学能力 | focused native module | Node adapter | browser crypto adapter | unavailable | focused crypto module or host adapter |
 | HTTP fetch | `calcit-fetch` native module | Node adapter | browser adapter | unavailable | typed task/response APIs in `calcit-fetch` or a host adapter |
 | HTTP and WebSocket servers | `calcit-http` / `calcit-wss` native modules | Node adapter | unavailable | unavailable | typed server/request/response capabilities in focused modules |
@@ -105,8 +105,10 @@ The matrix records what exists today, not an entitlement for every backend.
   Preview 1 通过 cookie 分页枚举即时子项，均过滤 `.` 与 `..` 并按完整 guest path 排序；
   descriptor 生命周期完全留在 adapter 内部。递归 `.walk-dir` 仍保持 unavailable。
 - 时钟：`unix-time-ms` 返回 Unix epoch 以来的系统时间；`monotonic-time-ms` 用于测量
-  经过时间，其绝对起点没有跨宿主语义。WASI command 在默认 0.3 Component 边界使用
-  `wasi:clocks/system-clock#now` 与 `wasi:clocks/monotonic-clock#now`，在 Preview 1
+  经过时间，其绝对起点没有跨宿主语义。WASI `command` 在默认 0.3 Component 边界使用
+  `wasi:clocks/system-clock#now` 与 `wasi:clocks/monotonic-clock#now`，`--world http` 在
+  WASI 0.2.12 Component 边界使用 `wasi:clocks/wall-clock@0.2.12#now` 与
+  `wasi:clocks/monotonic-clock@0.2.12#now`（按可达性按需导入），在 Preview 1
   边界通过 `clock_time_get` 实现这两个入口，并在宿主返回错误时直接失败，不伪造数值。
   更高层的日期、时区行为仍属于 `calcit.std`。
 - 同步等待：`wait-ms` 接收 `0..4294967295` 范围内的整数毫秒，返回
@@ -121,7 +123,8 @@ The matrix records what exists today, not an entitlement for every backend.
   需要阻塞顺序时由用户显式改成 `wait-ms`，需要异步调度时保留 callback/task API。
 - 安全随机数：`secure-random-bytes` 接收 `0..65536` 范围内的整数长度，返回
   `Result<Buffer,String>`。Native 使用系统 CSPRNG，生成的 JavaScript 使用 Web
-  Crypto，WASI command 在默认 0.3 Component 边界使用 `wasi:random/random#get-random-bytes`、
+  Crypto，WASI `command` 在默认 0.3 Component 边界使用 `wasi:random/random#get-random-bytes`，
+  `--world http` 使用 `wasi:random/random@0.2.12#get-random-bytes`（按可达性按需导入），
   在 Preview 1 边界使用 `random_get`；core WASM 会明确拒绝该宿主能力。
   随机数到领域值的编码、抽样和密码学协议仍放在 Calcit library 或专用模块中。
 - Native async/resource values: expose `FfiTask`, `FfiResponse`, and other

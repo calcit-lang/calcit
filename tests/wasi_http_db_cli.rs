@@ -534,3 +534,54 @@ async fn http_db_service_end_to_end_sqlite_kv_default_deny_tx_and_memory_ceiling
     peak_bytes as f64 / (1024.0 * 1024.0)
   );
 }
+
+#[test]
+fn http_db_service_supports_clocks_and_secure_random() {
+  let dir = tempfile::tempdir().expect("http-service clocks/random directory");
+  let snapshot = dir.path().join("http-db-clocks-random.cirru");
+  fs::copy("tests/fixtures/wasi-http-db.cirru", &snapshot).expect("copy HTTP+DB fixture");
+  edit_def(
+    &snapshot,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  cond\n",
+      "    (= (:path req) |/now-and-nonce)\n",
+      "      let\n",
+      "          ts $ unix-time-ms\n",
+      "        match (secure-random-bytes 16)\n",
+      "          (:ok buf) (Result :ok (HttpResponse :status 200 :headers ([] (HttpHeader :name |x-unix-ms :value (str ts))) :body (HttpBody :bytes buf)))\n",
+      "          (:err reason) (Result :ok (plain-response 500 reason))\n",
+      "    (= (:path req) |/items)\n",
+      "      match (query-as \"|SELECT id, name FROM items ORDER BY id\" ([]) app.main/ItemRow)\n",
+      "        (:err e) (Result :ok (db-error-response e))\n",
+      "        (:ok rows)\n",
+      "          match (number->int32 (bump-hits!))\n",
+      "            (:err reason) (Result :ok (plain-response 500 reason))\n",
+      "            (:ok hits) (Result :ok (json-response 200 (json-stringify (encode-map-as (ItemsReply :hits hits :items rows) app.main/ItemsReply))))\n",
+      "    true\n",
+      "      Result :ok $ plain-response 404 |not-found",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :state :io)",
+  );
+  rm_def(&snapshot, "app.main/kv-get");
+  rm_def(&snapshot, "app.main/kv-set");
+  rm_def(&snapshot, "app.main/kv-delete");
+
+  let emit_dir = tempfile::tempdir().expect("http-service clocks/random emit dir");
+  let built = calcit(&[snapshot.to_str().unwrap(), "wasi", "--world", "http"], emit_dir.path());
+  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+  let wasm_bytes = fs::read(emit_dir.path().join("program.wasm")).expect("read HTTP+DB clocks/random Component");
+
+  let engine = Engine::new(&Config::new()).expect("create Wasmtime engine");
+  let component = Component::new(&engine, &wasm_bytes).expect("valid HTTP+DB Component with clocks and random");
+  let component_type = component.component_type();
+  let imports = component_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(imports.contains(&"calcit:db/sql@0.1.0"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:clocks/wall-clock@0.2.12"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:random/random@0.2.12"), "imports: {imports:?}");
+  assert!(
+    !imports.contains(&"wasi:clocks/monotonic-clock@0.2.12"),
+    "unused monotonic-clock must be pruned in http-service: {imports:?}"
+  );
+}
