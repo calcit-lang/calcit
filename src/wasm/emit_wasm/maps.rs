@@ -1241,6 +1241,23 @@ pub(super) fn emit_map_common_keys(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   Ok(())
 }
 
+/// Nil is zero and every interned Tag is nonzero. This discriminator is valid
+/// only for a key domain proven to consist entirely of these two kinds.
+pub(super) fn diff_keys_are_nil_and_tag(ev: &WasmTypeEvidence) -> bool {
+  ev.set_member_types.as_ref().is_some_and(|keys| {
+    let mut nil = false;
+    let mut tag = false;
+    for key in keys {
+      match normalize_map_key_type(key).as_ref() {
+        CalcitTypeAnnotation::Nil => nil = true,
+        CalcitTypeAnnotation::Tag => tag = true,
+        _ => return false,
+      }
+    }
+    nil && tag
+  })
+}
+
 /// `&map:diff-triple a b` — single-pass diff returning `[drop-keys new-diff common-triples]`.
 /// - drop-keys: set of keys in `a` NOT in `b`
 /// - new-diff: map of entries in `b` NOT in `a`
@@ -1261,7 +1278,13 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let (_, b_val_kind) = emit_extract_kv_kinds(ctx, b_kv);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
   let val_joined = emit_join_slot_kind_i32(ctx, a_val_kind, b_val_kind);
-  let triple_kv_joined = emit_join_slot_kind_i32(ctx, a_key_kind, val_joined);
+  let box_common_key = diff_keys_are_nil_and_tag(&infer_wasm_evidence(ctx, &args[0]));
+  let common_key_kind = if box_common_key {
+    ctx.alloc_i32(ContainerSlotKind::ExactHeapPtr as i32)
+  } else {
+    a_key_kind
+  };
+  let triple_kv_joined = emit_join_slot_kind_i32(ctx, common_key_kind, val_joined);
 
   // --- Allocate result buffers (over-allocated) ---
 
@@ -1358,9 +1381,20 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     ctx.emit(Instruction::LocalGet(triple_ptr));
     ctx.emit(Instruction::LocalGet(triple_kv_joined));
     ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
-    // elem 0 = ak
+    // Keep the raw key for map lookup and preserve its kind in the escaping row.
     ctx.emit(Instruction::LocalGet(triple_ptr));
-    ctx.emit(Instruction::LocalGet(ak));
+    if box_common_key {
+      ctx.emit(Instruction::LocalGet(ak));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      lists::box_open_scalar(ctx, ak, "nil");
+      ctx.emit(Instruction::Else);
+      lists::box_open_scalar(ctx, ak, "tag");
+      ctx.emit(Instruction::End);
+    } else {
+      ctx.emit(Instruction::LocalGet(ak));
+    }
     ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
     // elem 1 = av
     ctx.emit(Instruction::LocalGet(triple_ptr));

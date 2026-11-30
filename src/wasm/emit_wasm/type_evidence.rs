@@ -1285,6 +1285,38 @@ pub(super) fn infer_wasm_evidence_in_scope(
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
             });
           }
+          if matches!(proc, CalcitProc::NativeMapDiffTriple)
+            && items.len() == 3
+            && let Some(a) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
+            && let Some(b) = infer_wasm_evidence_in_scope(ctx, &items[2], local_types, closures, visiting)
+            && let (CalcitTypeAnnotation::Map(ak, av), CalcitTypeAnnotation::Map(bk, bv)) = (
+              expand_wasm_value_type(&a.annotation).as_ref(),
+              expand_wasm_value_type(&b.annotation).as_ref(),
+            )
+          {
+            let values = |ev: &WasmTypeEvidence| match &ev.storage {
+              OpenStorage::MapValues(slot) => *slot.clone(),
+              _ => OpenStorage::Unspecified,
+            };
+            let key = if maps::diff_keys_are_nil_and_tag(&a) {
+              OpenStorage::Boxed
+            } else {
+              OpenStorage::Unspecified
+            };
+            let row = OpenStorage::List(vec![key, values(&a), values(&b)].into());
+            let storage = OpenStorage::List(vec![OpenStorage::Unspecified, b.storage, OpenStorage::ListOf(Box::new(row))].into());
+            let tuple = |slots| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots)));
+            let row_ty = tuple(vec![ak.clone(), av.clone(), bv.clone()]);
+            let annotation = tuple(vec![
+              Arc::new(CalcitTypeAnnotation::Set(ak.clone())),
+              Arc::new(CalcitTypeAnnotation::Map(bk.clone(), bv.clone())),
+              Arc::new(CalcitTypeAnnotation::List(row_ty)),
+            ]);
+            return Some(WasmTypeEvidence {
+              storage,
+              ..WasmTypeEvidence::contract(annotation)
+            });
+          }
           if matches!(proc, CalcitProc::NativeEnum) {
             let slots = items
               .iter()

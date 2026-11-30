@@ -2325,6 +2325,7 @@ enum OpenStorage {
   Unspecified,
   Boxed,
   List(Arc<[Self]>),
+  ListOf(Box<Self>),
   Variant(Arc<str>, Arc<[Self]>),
   MapValues(Box<Self>),
 }
@@ -2365,6 +2366,9 @@ impl OpenStorage {
   }
 
   fn item(&self, index: &Calcit) -> Self {
+    if let Self::ListOf(item) = self {
+      return *item.clone();
+    }
     let Self::List(items) = self else { return Self::Unspecified };
     if let Calcit::Number(n) = index {
       if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 {
@@ -4582,7 +4586,7 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
       emit_unbox_f64_to_repr(ctx, repr);
       Ok(())
     }
-    OpenStorage::Variant(..) | OpenStorage::MapValues(_) => {
+    OpenStorage::ListOf(_) | OpenStorage::Variant(..) | OpenStorage::MapValues(_) => {
       Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
     }
     OpenStorage::Unspecified => unreachable!(),

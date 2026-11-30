@@ -984,6 +984,7 @@ pub(super) fn emit_destruct_list_match(
     let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
     match expanded.as_ref() {
       CalcitTypeAnnotation::List(elem) => Some(WasmTypeEvidence {
+        storage: ev.storage.item(&Calcit::Number(0.0)),
         set_member_types: ev.set_member_types.clone(),
         ..WasmTypeEvidence::contract(elem.clone())
       }),
@@ -1030,6 +1031,10 @@ pub(super) fn emit_destruct_list_match(
         }
       };
       WasmTypeEvidence {
+        storage: match &ev.storage {
+          OpenStorage::List(items) => OpenStorage::List(items.get(1..).unwrap_or_default().into()),
+          other => other.clone(),
+        },
         annotation: rest_ty(&ev.annotation),
         codec_hint: ev.codec_hint.as_ref().map(rest_ty),
         ..ev.clone()

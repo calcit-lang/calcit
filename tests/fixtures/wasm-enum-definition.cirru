@@ -175,6 +175,24 @@
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |common-map-rows-preserve-key-kinds)
+            :code $ quote $ let
+                rows $ &list:nth
+                  &map:diff-triple
+                    {} (nil 1) (:x 1)
+                    {} (nil 2) (:x 1)
+                  , 2
+                a $
+                  fn (x)
+                    hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                    type-of x
+                  &list:nth (&list:nth rows 0) 0
+                b $
+                  fn (x)
+                    hint-fn $ Fn Dynamic (-> Tag) (:open :reflect)
+                    type-of x
+                  &list:nth (&list:nth rows 1) 0
+              assert= (#{} :nil :tag) (#{} a b)
         'missing-at? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn missing-at? (idx)
             nil? $ indexed-value idx
