@@ -371,6 +371,16 @@ pub(super) fn resolved_struct_fields_for_annotation(
   }
 }
 
+/// A closed heterogeneous record can preserve every scalar kind when exposing
+/// its fields through a single open Map value slot.
+pub(super) fn needs_boxed_struct_map(fields: &[(cirru_edn::EdnTag, Arc<CalcitTypeAnnotation>)]) -> bool {
+  fields.first().is_some_and(|(_, first)| fields.iter().any(|(_, ty)| ty != first))
+    && fields.iter().all(|(_, ty)| {
+      let ty = expand_wasm_value_type(ty);
+      proven_scalar_kind(&ty).is_some() || ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
+    })
+}
+
 /// Infer the static call result when a local variable refers to an inline closure,
 /// a known non-inline callable target, or a typed function value.
 pub(super) fn infer_local_call_result(
@@ -1410,6 +1420,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && let Some(struct_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
             let resolved_fields = resolved_struct_fields_for_annotation(&struct_ev.annotation);
+            let storage = if resolved_fields.as_deref().is_some_and(needs_boxed_struct_map) {
+              OpenStorage::MapValues(Box::new(OpenStorage::Boxed))
+            } else {
+              OpenStorage::Unspecified
+            };
             let val_ty = if let Some(fields) = resolved_fields {
               if fields.is_empty() {
                 crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone()
@@ -1429,6 +1444,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             };
             let tag_ty = Arc::new(CalcitTypeAnnotation::Tag);
             return Some(WasmTypeEvidence {
+              storage,
               annotation: Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), val_ty)),
               set_member_types: Some(vec![tag_ty]),
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())

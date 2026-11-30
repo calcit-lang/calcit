@@ -1631,10 +1631,18 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     .get("__rt_map_assoc")
     .expect("runtime helper __rt_map_assoc must exist");
 
+  let receiver = infer_wasm_evidence(ctx, &args[0]);
+  let known_layout = expand_wasm_value_type(&receiver.annotation)
+    .resolve_to_struct()
+    .map(|def| ctx.struct_layouts.id(&def))
+    .transpose()?;
+  let boxed_fields = type_evidence::resolved_struct_fields_for_annotation(&receiver.annotation)
+    .filter(|fields| type_evidence::needs_boxed_struct_map(fields));
   let mut struct_entries = ctx
     .struct_layouts
     .field_tags
     .iter()
+    .filter(|(tag, _)| known_layout.is_none_or(|id| id == **tag))
     .map(|(tag, fields)| (*tag, fields.clone()))
     .collect::<Vec<_>>();
   struct_entries.sort_by_key(|(tag, _)| *tag);
@@ -1658,10 +1666,22 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
           StructFieldKind::BoxedF64 => ContainerSlotKind::DynamicBoxed,
           _ => ContainerSlotKind::PureScalar,
         });
+      let val_slot_kind = if boxed_fields.is_some() {
+        ContainerSlotKind::ExactHeapPtr
+      } else {
+        val_slot_kind
+      };
       let add_kv_kind = ContainerSlotKind::pack_kv(ContainerSlotKind::PureScalar, val_slot_kind);
       ctx.emit(Instruction::LocalGet(map_ptr));
       ctx.emit(f64_const(*field_tag_id as f64));
       emit_load_struct_field_as_repr(ctx, record_ptr, layout.fields[field_idx], NativeValRepr::F64);
+      if let Some((_, ty)) = boxed_fields.as_ref().and_then(|fields| fields.get(field_idx))
+        && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(ty))
+      {
+        let raw = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(raw));
+        lists::box_open_scalar(ctx, raw, kind);
+      }
       ctx.emit(Instruction::I32Const(add_kv_kind as i32));
       ctx.emit(Instruction::Call(assoc_fn_idx));
       ctx.emit(Instruction::LocalSet(map_ptr));

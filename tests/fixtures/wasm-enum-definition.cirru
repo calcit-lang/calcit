@@ -10,6 +10,15 @@
   :files $ {} $ 'app.main
     %{} 'FileEntry
       :defs $ {}
+        'Measurement $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Measurement (:count Number) (:label String)
+          :examples $ []
+          :schema $ quote StructDef
+          :tests $ [] $ %{} 'TestEntry (:name |read-open-field-values)
+            :code $ quote $ let
+                m $ &struct:to-map $ Measurement :count 10 :label |sample
+              assert= 10 $ .unwrap $ get m :count
+              assert= |sample $ .unwrap $ get m :label
         'Pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum Pair (:pair Bool Bool)
           :examples $ []
@@ -131,6 +140,13 @@
                   []
                     advance-number $ .unwrap $ get m :v
                     advance-number $ .unwrap $ get m :n
+            %{} 'TestEntry (:name |compare-returned-scalar-by-kind)
+              :code $ quote $ assert= ([] true false false true)
+                []
+                  &= 0 $ indexed-value 2
+                  &= false $ indexed-value 2
+                  &= (indexed-value 3) 0
+                  &= (indexed-value 3) false
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)

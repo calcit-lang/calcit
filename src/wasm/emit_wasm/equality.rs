@@ -1074,6 +1074,35 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     return Err(format!("= expects 2 args, got {}", args.len()));
   }
 
+  // Only inspect the header of the operand whose transport guarantees a heap value.
+  // A raw Number may equal a live address and must never be probed as a pointer.
+  let operands = [infer_wasm_evidence(ctx, &args[0]), infer_wasm_evidence(ctx, &args[1])];
+  for (boxed, raw) in [(0, 1), (1, 0)] {
+    if operands[boxed].storage == OpenStorage::Boxed
+      && operands[raw].storage == OpenStorage::Unspecified
+      && let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(&operands[raw].annotation))
+      && expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+    {
+      let locals = [ctx.alloc_local(), ctx.alloc_local()];
+      for (expr, local) in args.iter().zip(locals) {
+        emit_expr(ctx, expr)?;
+        ctx.emit(Instruction::LocalSet(local));
+      }
+      let same_kind = emit_has_heap_tag(ctx, locals[boxed], kind);
+      ctx.emit(Instruction::LocalGet(same_kind));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(locals[boxed]));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalGet(locals[raw]));
+      emit_f64_value_eq(ctx);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+      return Ok(());
+    }
+  }
+
   if let Some(false) = validate_wasm_equality_operands(ctx, &args[0], &args[1], "=")? {
     emit_expr(ctx, &args[0])?;
     ctx.emit(Instruction::Drop);
