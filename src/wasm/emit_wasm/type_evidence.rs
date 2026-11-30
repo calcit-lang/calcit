@@ -520,6 +520,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
           known_function,
           set_member_types,
           list_element_types,
+          element_constructor: consequent
+            .element_constructor
+            .filter(|c| Some(c) == alternative.element_constructor.as_ref()),
           enum_slots: consequent.enum_slots.filter(|slots| Some(slots) == alternative.enum_slots.as_ref()),
           ..consequent
         })
@@ -649,7 +652,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             .and_then(|ev| ev.enum_slots.as_ref())
             .map_or(branches.as_slice(), |shape| shape.select_branches(&branches));
           let mut joined: Option<WasmTypeEvidence> = None;
-          let mut storage = OpenStorage::Unspecified;
+          let mut storage: Option<OpenStorage> = None;
           for &branch in branches {
             let Calcit::List(pair) = branch else { continue };
             if pair.len() != 2 {
@@ -688,12 +691,30 @@ pub(super) fn infer_wasm_evidence_in_scope(
                     Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } => sym.as_ref(),
                     _ => continue,
                   };
+                  if tag_name == "some"
+                    && bind_idx == 0
+                    && enum_def
+                      .definition_ref()
+                      .is_some_and(|name| name.as_ref() == "calcit.core/ListDestruct")
+                    && let Some(subject) = crate::wasm::host::codegen::destruct_list_subject(&items[1])
+                    && let Some(list) = infer_wasm_evidence_in_scope(ctx, subject, local_types, closures, visiting)
+                    && let Some(element) = list.known_list_element()
+                  {
+                    branch_types.insert(bind_name.to_owned(), element);
+                    continue;
+                  }
                   if let Some(slot) = subject_ev
                     .as_ref()
                     .and_then(|ev| ev.enum_slots.as_ref())
                     .and_then(|shape| shape.known_open_payload(tag_name, bind_idx))
                   {
-                    branch_types.insert(bind_name.to_owned(), WasmTypeEvidence::contract(slot.ty.clone()));
+                    branch_types.insert(
+                      bind_name.to_owned(),
+                      WasmTypeEvidence {
+                        storage: slot.aggregate_storage.clone(),
+                        ..WasmTypeEvidence::contract(slot.ty.clone())
+                      },
+                    );
                     continue;
                   }
                   if let Some(pt) = variant.payload_types().get(bind_idx) {
@@ -721,7 +742,10 @@ pub(super) fn infer_wasm_evidence_in_scope(
               if matches!(body_ev.annotation.as_ref(), CalcitTypeAnnotation::Never) {
                 continue;
               }
-              storage = storage.join(&body_ev.storage)?;
+              storage = Some(match storage {
+                Some(previous) => previous.join(&body_ev.storage)?,
+                None => body_ev.storage.clone(),
+              });
               match &mut joined {
                 None => joined = Some(body_ev),
                 Some(prev) if prev.annotation == body_ev.annotation && prev.scalar_origin == body_ev.scalar_origin => {
@@ -730,6 +754,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   }
                   prev.set_member_types = join_branch_member_types(prev.set_member_types.take(), body_ev.set_member_types);
                   prev.list_element_types = join_branch_member_types(prev.list_element_types.take(), body_ev.list_element_types);
+                  if prev.element_constructor != body_ev.element_constructor {
+                    prev.element_constructor = None;
+                  }
                   if prev.enum_slots != body_ev.enum_slots {
                     prev.enum_slots = None;
                   }
@@ -747,12 +774,16 @@ pub(super) fn infer_wasm_evidence_in_scope(
               }
             } else {
               joined = infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract);
+              storage = None;
               break;
             }
           }
           joined
             .or_else(|| infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract))
-            .map(|ev| WasmTypeEvidence { storage, ..ev })
+            .map(|ev| WasmTypeEvidence {
+              storage: storage.unwrap_or_default(),
+              ..ev
+            })
         }
         Calcit::Syntax(CalcitSyntax::CallSpread, _) if items.len() >= 2 => {
           let mut plain = vec![items[1].clone()];
@@ -833,6 +864,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             codec_hint: inner.as_ref().and_then(|ev| ev.codec_hint.clone()),
             set_member_types,
             list_element_types: None,
+            element_constructor: None,
             enum_slots: inner.as_ref().and_then(|ev| ev.enum_slots.clone()),
             scalar_origin,
             known_function,
@@ -1189,12 +1221,25 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let mut storage = Vec::with_capacity(items.len() - 1);
             let mut elem_types = Vec::with_capacity(items.len().saturating_sub(1));
             let mut elem_hints = Vec::with_capacity(items.len().saturating_sub(1));
+            let mut element_constructor = None;
             let mut any_elem_has_codec_hint = false;
             let mut all_elems_known = true;
             let mut combined_collection_members = Vec::new();
             let mut all_collection_members_known = items.len() > 1;
             for item in items.iter().skip(1) {
               if let Some(ev) = infer_wasm_evidence_in_scope(ctx, item, local_types, closures, visiting) {
+                if elem_types.is_empty() {
+                  if ev.has_nominal_enum_type()
+                    && let Some(shape) = &ev.enum_slots
+                  {
+                    element_constructor = Some(Arc::new((ev.annotation.clone(), shape.clone())));
+                  }
+                } else if element_constructor
+                  .as_deref()
+                  .is_some_and(|(ty, shape)| ty != &ev.annotation || Some(shape) != ev.enum_slots.as_ref())
+                {
+                  element_constructor = None;
+                }
                 storage.push(ev.storage.clone());
                 let expanded = expand_wasm_value_type(&ev.annotation);
                 if matches!(expanded.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -1228,6 +1273,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               } else {
                 all_elems_known = false;
                 all_collection_members_known = false;
+                element_constructor = None;
                 storage.push(OpenStorage::Unspecified);
                 elem_types.push(DYNAMIC_TYPE.clone());
                 elem_hints.push(DYNAMIC_TYPE.clone());
@@ -1290,6 +1336,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               } else {
                 OpenStorage::Unspecified
               },
+              element_constructor,
               codec_hint: list_codec_hint,
               set_member_types: all_collection_members_known.then_some(combined_collection_members),
               ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
@@ -1337,6 +1384,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
               })
               .map(|ty| EnumSlotEvidence {
                 ty,
+                aggregate_storage: OpenStorage::Unspecified,
                 boxed_by_constructor: false,
               })
               .collect();
@@ -1401,6 +1449,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && items.len() == 3
             && let Some(list_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
+            if let Some(element) = list_ev.known_list_element() {
+              return Some(element);
+            }
             // A literal index selects one constructor even when the other slots hold
             // different variants. Only use direct list construction (no spreads).
             if let Calcit::Number(index) = &items[2]
@@ -1826,6 +1877,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   .enumerate()
                   .map(|(i, ev)| {
                     Some(EnumSlotEvidence {
+                      aggregate_storage: match &ev.as_ref()?.storage {
+                        s @ (OpenStorage::MapValues(_) | OpenStorage::List(_) | OpenStorage::ListOf(_) | OpenStorage::Variant(..)) => {
+                          s.clone()
+                        }
+                        _ => OpenStorage::Unspecified,
+                      },
                       ty: ev.as_ref()?.annotation.clone(),
                       boxed_by_constructor: i.checked_sub(1).is_some_and(declared_dynamic),
                     })
@@ -2245,6 +2302,7 @@ pub(super) fn join_optional_recur_evidence(init_ev: WasmTypeEvidence, r_ev: Opti
       set_member_types,
       list_element_types,
       exact_impls: init_ev.exact_impls && r_ev.exact_impls,
+      element_constructor: init_ev.element_constructor.filter(|c| Some(c) == r_ev.element_constructor.as_ref()),
       enum_slots: init_ev.enum_slots.filter(|slots| Some(slots) == r_ev.enum_slots.as_ref()),
       ..init_ev
     };
@@ -2298,11 +2356,12 @@ fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<St
   if closure.params.iter().any(|param| {
     types
       .get(param)
-      .is_some_and(|ev| ev.enum_slots.is_some() || ev.has_nominal_enum_type())
+      .is_some_and(|ev| ev.element_constructor.is_some() || ev.enum_slots.is_some() || ev.has_nominal_enum_type())
   }) && has_reachable_recur(&closure.body, types)
   {
     for param in &closure.params {
       if let Some(ev) = types.get_mut(param) {
+        ev.element_constructor = None;
         if ev.has_nominal_enum_type() {
           *ev = WasmTypeEvidence::contract(DYNAMIC_TYPE.clone());
         } else {
@@ -2469,6 +2528,63 @@ pub(super) fn infer_param_call_arity(param_name: &str, exprs: &[Calcit]) -> Opti
   found
 }
 
+/// Prove the accumulator of a list fold by induction over its tail. The step
+/// sees only the candidate invariant, never properties unique to the first call.
+fn list_fold_invariant(
+  ctx: &WasmGenCtx,
+  body: &[Calcit],
+  params: &[String],
+  scope: &HashMap<String, WasmTypeEvidence>,
+  visiting: &mut HashSet<String>,
+) -> Option<(String, WasmTypeEvidence)> {
+  let mut forms = body
+    .iter()
+    .filter(|form| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(form));
+  let Calcit::List(matched) = forms.next()? else { return None };
+  if forms.next().is_some() || !matches!(matched.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _))) {
+    return None;
+  }
+  let args = matched.drop_left().to_vec();
+  let shape = crate::wasm::host::codegen::destruct_list_match_shape(&args)?;
+  let (Calcit::Local(subject), Calcit::Local(acc), Calcit::List(step)) = (shape.subject, shape.none_body, shape.some_body) else {
+    return None;
+  };
+  if !matches!(step.first(), Some(Calcit::Proc(CalcitProc::Recur))) || step.len() != params.len() + 1 || acc.sym == subject.sym {
+    return None;
+  }
+  let head = shape.head?;
+  let tail = shape.tail?;
+  if params.iter().any(|p| p == head.as_ref() || p == tail.as_ref()) {
+    return None;
+  }
+  let acc_idx = params.iter().position(|p| p == acc.sym.as_ref())?;
+  let subject_idx = params.iter().position(|p| p == subject.sym.as_ref())?;
+  for (index, param) in params.iter().enumerate() {
+    if index != acc_idx {
+      let expected = if index == subject_idx { tail.as_ref() } else { param.as_str() };
+      if !matches!(&step[index+1], Calcit::Local(local) if local.sym.as_ref() == expected) {
+        return None;
+      }
+    }
+  }
+  let input = scope.get(acc.sym.as_ref())?;
+  let candidate = WasmTypeEvidence {
+    storage: input.storage.clone(),
+    ..WasmTypeEvidence::contract(input.annotation.clone())
+  };
+  let list = scope.get(subject.sym.as_ref())?;
+  let item = list.known_list_element()?;
+  let mut iteration = scope.clone();
+  let mut remainder = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item.annotation.clone())));
+  remainder.element_constructor.clone_from(&list.element_constructor);
+  iteration.insert(subject.sym.to_string(), remainder.clone());
+  iteration.insert(tail.to_string(), remainder);
+  iteration.insert(head.to_string(), item);
+  iteration.insert(acc.sym.to_string(), candidate.clone());
+  let next = infer_wasm_evidence_in_scope(ctx, &step[acc_idx + 1], &iteration, &HashMap::new(), visiting)?;
+  (candidate.annotation == next.annotation && candidate.storage == next.storage).then(|| (acc.sym.to_string(), candidate))
+}
+
 pub(super) fn infer_wasm_callable_result(
   ctx: &WasmGenCtx,
   expr: &Calcit,
@@ -2584,6 +2700,14 @@ pub(super) fn infer_wasm_callable_result(
       scope.insert(name.clone(), actual);
     }
     let has_recur = has_reachable_recur(&body, &scope);
+    let invariant = if has_recur && scope.values().any(|ev| ev.element_constructor.is_some()) {
+      visiting.insert(key.clone());
+      let result = list_fold_invariant(ctx, &body, &params, &scope, visiting);
+      visiting.remove(&key);
+      result
+    } else {
+      None
+    };
     for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
       let actual = scope.get_mut(name)?;
       // A back edge can change the concrete type behind Dynamic or AnyEnum.
@@ -2592,11 +2716,20 @@ pub(super) fn infer_wasm_callable_result(
         parameter_type.as_ref(),
         CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::AnonymousEnum
       );
+      if has_recur {
+        actual.element_constructor = None;
+      }
       let recurrent = (open || actual.enum_slots.is_some()) && has_recur;
       if recurrent {
         actual.enum_slots = None;
       }
       if open && recurrent {
+        if let Some((acc, proven)) = &invariant
+          && acc == name
+        {
+          *actual = proven.clone();
+          continue;
+        }
         let mut widened = WasmTypeEvidence::contract(parameter_type);
         widened.storage = actual.storage.clone();
         *actual = widened;

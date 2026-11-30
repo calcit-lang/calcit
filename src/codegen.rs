@@ -58,6 +58,20 @@ pub(crate) struct DestructListMatch<'a> {
   pub some_body: &'a Calcit,
 }
 
+pub(crate) fn destruct_list_subject(value: &Calcit) -> Option<&Calcit> {
+  let Calcit::List(call) = value else { return None };
+  let (Some(Calcit::Import(CalcitImport { ns, def, .. })), Some(subject @ Calcit::Local(_)), 2) =
+    (call.first(), call.get(1), call.len())
+  else {
+    return None;
+  };
+  if &**ns != calcit::CORE_NS || &**def != "destruct-list" {
+    return None;
+  }
+
+  Some(subject)
+}
+
 /// Recognizes the preprocessed indexed form `match value EnumDef table`
 /// (`args` excludes the leading `match` syntax node).
 pub(crate) fn destruct_list_match_shape(args: &[Calcit]) -> Option<DestructListMatch<'_>> {
@@ -68,15 +82,10 @@ pub(crate) fn destruct_list_match_shape(args: &[Calcit]) -> Option<DestructListM
     return None;
   }
 
-  let Calcit::List(call) = value else { return None };
-  let (Some(Calcit::Import(CalcitImport { ns, def, .. })), Some(subject @ Calcit::Local(CalcitLocal { sym: subject_sym, .. })), 2) =
-    (call.first(), call.get(1), call.len())
-  else {
+  let subject = destruct_list_subject(value)?;
+  let Calcit::Local(CalcitLocal { sym: subject_sym, .. }) = subject else {
     return None;
   };
-  if &**ns != calcit::CORE_NS || &**def != "destruct-list" {
-    return None;
-  }
 
   // A trailing wildcard would only catch arity mismatches; keep such matches generic.
   let none_idx = enum_def.variant_index(&EdnTag::from("none"))?;

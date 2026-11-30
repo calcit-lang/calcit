@@ -917,10 +917,11 @@ fn build_lifted_dedup_key(
             |ts| ts.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join("+"),
           );
           format!(
-            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]:{:?}",
+            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]:{:?}:{:?}",
             ev.annotation.to_brief_string(),
             usize::from(ev.exact_impls),
-            ev.enum_slots
+            ev.enum_slots,
+            ev.element_constructor
           )
         },
       );
@@ -1853,6 +1854,7 @@ mod tests {
               .into_iter()
               .map(|ty| EnumSlotEvidence {
                 ty: Arc::new(ty),
+                aggregate_storage: OpenStorage::Unspecified,
                 boxed_by_constructor: false,
               })
               .collect(),

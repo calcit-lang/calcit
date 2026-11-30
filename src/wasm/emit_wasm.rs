@@ -2319,7 +2319,7 @@ fn wasm_import_arity(args: &CalcitFnArgs) -> Result<u32, String> {
   }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum OpenStorage {
   #[default]
   Unspecified,
@@ -2447,6 +2447,7 @@ impl OpenStorage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct EnumSlotEvidence {
+  aggregate_storage: OpenStorage,
   ty: Arc<CalcitTypeAnnotation>,
   // A declared Dynamic payload is boxed by its named constructor.
   boxed_by_constructor: bool,
@@ -2500,6 +2501,8 @@ struct WasmTypeEvidence {
   set_member_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
   /// Retains closed concrete element types for heterogeneous lists widened to `List Dynamic` (e.g. `&list:concat`).
   list_element_types: Option<Vec<Arc<CalcitTypeAnnotation>>>,
+  /// Nominal constructor and payload layout shared by every element of a list.
+  element_constructor: Option<Arc<(Arc<CalcitTypeAnnotation>, EnumConstructorShape)>>,
   /// Slot contracts for a known anonymous enum constructor, including its head.
   enum_slots: Option<EnumConstructorShape>,
   /// Retains concrete scalar or Option payload origin across local `assert-type` widening.
@@ -2525,6 +2528,14 @@ impl WasmTypeEvidence {
       CalcitTypeAnnotation::TypeRef(..) => ty.resolve_to_enum().is_some(),
       _ => false,
     }
+  }
+
+  fn known_list_element(&self) -> Option<Self> {
+    let (annotation, shape) = self.element_constructor.as_deref()?;
+    Some(Self {
+      enum_slots: Some(shape.clone()),
+      ..Self::contract(annotation.clone())
+    })
   }
 
   fn homogeneous_enum_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
@@ -2567,6 +2578,7 @@ impl WasmTypeEvidence {
       codec_hint: None,
       set_member_types: None,
       list_element_types: None,
+      element_constructor: None,
       enum_slots: None,
       scalar_origin: None,
       known_function: None,
@@ -2766,6 +2778,7 @@ const RECUR_IMPL_RETRY: &str = "RETRY_RECUR_IMPL_SELECTION";
 /// Internal marker, never surfaced: the loop is retried with scalar origin cleared
 /// once a back edge changes the runtime origin of an open loop parameter.
 struct RecurEvidenceLoss {
+  element_constructor: bool,
   index: usize,
   nominal_enum: bool,
   scalar_origin: bool,
@@ -3766,9 +3779,16 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       }
     };
     let lost_enum_slots = expected.enum_slots.is_some() && expected.enum_slots != actual.enum_slots;
-    if !same_scalar_origin || lost_enum_slots {
+    let lost_element = expected.element_constructor.is_some() && expected.element_constructor != actual.element_constructor;
+    if !same_scalar_origin || lost_enum_slots || lost_element {
       if !ctx.in_selected_recur_loop {
-        let reason = if lost_enum_slots { "enum field types" } else { "scalar origin" };
+        let reason = if lost_element {
+          "list element constructor"
+        } else if lost_enum_slots {
+          "enum field types"
+        } else {
+          "scalar origin"
+        };
         return Err(format!(
           "E_WASM_CALL_SPECIALIZATION: recur argument {} does not preserve the loop-carried {reason}",
           index + 1
@@ -3779,6 +3799,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         nominal_enum: false,
         scalar_origin: !same_scalar_origin,
         enum_slots: lost_enum_slots,
+        element_constructor: lost_element,
       });
       changed_evidence.get_or_insert(index);
     }
@@ -3825,6 +3846,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         ctx.recur_lost_evidence.push(RecurEvidenceLoss {
           index,
           nominal_enum: true,
+          element_constructor: false,
           scalar_origin: false,
           enum_slots: false,
         });
@@ -3995,6 +4017,9 @@ fn emit_selected_recur_loop(
     }
     for loss in &losses {
       for evidence in std::iter::once(&mut effective_types[loss.index]).chain(&mut alternatives[loss.index]) {
+        if loss.element_constructor {
+          evidence.element_constructor = None;
+        }
         if loss.scalar_origin {
           evidence.scalar_origin = None;
         }
@@ -4412,6 +4437,7 @@ fn emit_inline_iife(
         // Only the preprocessed local contract is valid after an unproven back edge.
         ctx.local_types.remove(name);
       } else if let Some(evidence) = ctx.local_types.get_mut(name) {
+        evidence.element_constructor = None;
         evidence.exact_impls = false;
         evidence.scalar_origin = None;
         evidence.enum_slots = None;
@@ -4646,7 +4672,7 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
 
 // Branches and loop back edges must agree on the representation at their join.
 fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, expected: &OpenStorage) -> Result<(), String> {
-  if *expected == OpenStorage::Unspecified {
+  if *expected == OpenStorage::Unspecified || expression_definitely_diverges(expr) {
     return emit_expr_as_repr(ctx, expr, repr);
   }
   let actual = infer_wasm_evidence(ctx, expr);

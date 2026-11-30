@@ -93,6 +93,22 @@
             if (number? v) (&+ v 1) -1
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
+        'apply-changes $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-changes (base changes)
+            match (destruct-list changes)
+              (:none) base
+              (:some head tail)
+                recur (finish-operation head) tail
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (List Change) (-> Dynamic) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |tail-replaces-entire-map)
+            :code $ quote $ assert=
+              {} $ :a 3
+              apply-changes
+                {} $ :a 1
+                []
+                  Change :replace $ {} $ :a 2
+                  Change :replace $ {} $ :a 3
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -142,6 +158,28 @@
                   [] (Change :assoc :k false)
                     Change :replace $ {} $ :a 2
                   , 1
+            %{} 'TestEntry (:name |destruct-preserves-common-constructor)
+              :code $ quote $ let
+                  ops $ []
+                    Change :replace $ {} $ :a 1
+                    Change :replace $ {} $ :b 2
+                assert=
+                  {} $ :a 1
+                  match (destruct-list ops)
+                    (:none) ({})
+                    (:some h _) (finish-operation h)
+            %{} 'TestEntry (:name |destruct-mixed-variants-dispatches-second)
+              :code $ quote $ let
+                  ops $ [] (Change :replace 1) (Change :assoc :key 2)
+                match (destruct-list ops)
+                  (:none) (assert= 1 0)
+                  (:some _ remaining)
+                    match (destruct-list remaining)
+                      (:none) (assert= 1 0)
+                      (:some second _)
+                        assert= :assoc $ match second
+                          (:replace _) :replace
+                          (:assoc _ _) :assoc
         'forward-list-item $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn forward-list-item (items) (&list:nth items 0)
           :examples $ []
@@ -455,6 +493,28 @@
                 (fn (e step?) (hint-fn (Fn AnyEnum Bool (-> Tag) (:open :reflect))) (if step? (recur (:: false 1) false) (type-of (&enum:nth e 0))))
                   Pair :pair true false
                   , true
+        'switch-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn switch-list (ops again?)
+            if again?
+              recur
+                [] $ Change :assoc :k 2
+                , false
+              match (destruct-list ops)
+                (:none) :empty
+                (:some op _)
+                  match op
+                    (:replace _) :replace
+                    (:assoc _ _) :assoc
+          :examples $ []
+          :schema $ quote $ Fn (List Change) Bool (-> Tag)
+          :tests $ [] $ %{} 'TestEntry (:name |rebound-list-dispatch)
+            :code $ quote $ do
+              assert= :replace $ switch-list
+                [] $ Change :replace 1
+                , false
+              assert= :assoc $ switch-list
+                [] $ Change :replace 1
+                , true
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?

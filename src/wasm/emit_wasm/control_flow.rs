@@ -881,7 +881,10 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         .and_then(|ev| ev.enum_slots.as_ref())
         .and_then(|shape| shape.known_open_payload(&tag_str, bind_idx));
       let bound_ev = if let Some(slot) = known_open {
-        Some(WasmTypeEvidence::contract(slot.ty.clone()))
+        Some(WasmTypeEvidence {
+          storage: slot.aggregate_storage.clone(),
+          ..WasmTypeEvidence::contract(slot.ty.clone())
+        })
       } else if let Some((anon_tag, anon_payloads)) = &anon_enum
         && anon_tag == &tag_str
       {
@@ -999,6 +1002,9 @@ pub(super) fn emit_destruct_list_match(
 ) -> Result<(), String> {
   let subject_ev = infer_wasm_value_evidence(ctx, shape.subject);
   let elem_ev = subject_ev.as_ref().and_then(|ev| {
+    if let Some(element) = ev.known_list_element() {
+      return Some(element);
+    }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
     match expanded.as_ref() {
       CalcitTypeAnnotation::List(elem) => Some(WasmTypeEvidence {

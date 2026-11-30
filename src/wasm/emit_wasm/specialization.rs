@@ -1145,6 +1145,7 @@ fn same_instance_evidence(a: &WasmTypeEvidence, b: &WasmTypeEvidence) -> bool {
     && a.storage == b.storage
     && a.enum_slots == b.enum_slots
     && a.list_element_types == b.list_element_types
+    && a.element_constructor == b.element_constructor
 }
 
 fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
