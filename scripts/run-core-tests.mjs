@@ -26,7 +26,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse as parseCirru } from "@cirru/parser.ts";
 import { writeCirruCode } from "@cirru/writer.ts";
-import { hasNativeParity, markerProtocolError, parseBackendSelection, parseMarkers, parseWasmDiagnosticTable, prepareReplayProject, replayRevision } from "./core-test-protocol.mjs";
+import { hasNativeParity, markerProtocolError, parseBackendSelection, parseMarkers, parseWasmDiagnosticTable, prepareReplayProject, replayFailureCause, replayRevision } from "./core-test-protocol.mjs";
 
 // `wasi` (a WASI 0.3 command run by $WASMTIME_CLI) is opt-in via --backend.
 const BACKENDS = ["native", "js", "wasm", "wasi"];
@@ -295,9 +295,10 @@ const buildBisect = async (tests, build, rejected) => {
   while (pending.length > 0) {
     const result = await build(pending);
     if (result.ok) return [{ tests: pending, artifact: result.artifact }];
-    const named = new Set([...result.error.matchAll(/&calcit:test:(\d+)/g)].map((match) => Number(match[1])));
+    const cause = replayFailureCause(result.error);
+    const named = new Set([...cause.matchAll(/&calcit:test:(\d+)/g)].map((match) => Number(match[1])));
     // A rejected shared definition blames every test that references it directly.
-    const failedDef = /preprocessing failed for ([^\s:]+)\/([^\s:]+):/.exec(result.error);
+    const failedDef = /preprocessing failed for ([^\s:]+)\/([^\s:]+):/.exec(cause);
     if (failedDef && !failedDef[2].startsWith("&calcit:test:")) {
       for (const test of pending) if (referencesDef(test, failedDef[1], failedDef[2])) named.add(test.index);
     }
