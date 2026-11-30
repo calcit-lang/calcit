@@ -366,10 +366,21 @@
           :examples $ []
           :schema $ quote $ Fn Number Number
             -> $ List Change
-          :tests $ [] $ %{} 'TestEntry (:name |applies-computed-replacement-or-empty-list)
-            :code $ quote $ do
-              assert= 2 $ apply-changes 1 $ number-changes 1 2
-              assert= 1 $ apply-changes 1 $ number-changes 1 1
+          :tests $ []
+            %{} 'TestEntry (:name |applies-computed-replacement-or-empty-list)
+              :code $ quote $ do
+                assert= 2 $ apply-changes 1 $ number-changes 1 2
+                assert= 1 $ apply-changes 1 $ number-changes 1 1
+            %{} 'TestEntry (:name |concatenated-replacements)
+              :code $ quote $ let
+                  earlier $ number-changes 1 2
+                  later $ number-changes 2 3
+                  mixed $ &list:concat earlier $ [] (Change :assoc :key 4)
+                assert= 3 $ apply-changes 1 $ &list:concat earlier later
+                assert= 2 $ apply-changes 1 $ &list:concat earlier ([])
+                assert= :assoc $ match (&list:nth mixed 1)
+                  (:assoc _ _) :assoc
+                  (:replace _) :replace
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

@@ -122,12 +122,16 @@ pub(super) fn infer_list_concat_evidence(
   visiting: &mut HashSet<String>,
 ) -> Option<WasmTypeEvidence> {
   let never = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
-  if args.is_empty() {
-    return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(never))));
-  }
   let mut elem_types = Vec::new();
+  let mut constructors = Some(ListConstructors::Empty);
   for arg in args {
     let arg_ev = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting)?;
+    // Only facts about every element survive concatenation; positions move.
+    let uniform = arg_ev
+      .element_constructor
+      .as_ref()
+      .filter(|c| matches!(c, ListConstructors::Empty | ListConstructors::Uniform(_)));
+    constructors = ListConstructors::join(constructors.as_ref(), uniform);
     if let Some(elems) = &arg_ev.list_element_types {
       for ty in elems {
         push_unique_member_type(&mut elem_types, ty);
@@ -144,25 +148,19 @@ pub(super) fn infer_list_concat_evidence(
       _ => return None,
     }
   }
-  if elem_types.is_empty() {
-    return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(never))));
-  }
-  if elem_types.len() == 1 {
-    return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(
-      elem_types[0].clone(),
-    ))));
-  }
   let joined = elem_types.iter().fold(never, |acc, ty| join_collection_slot_type(&acc, ty));
-  if !nil_type_evidence_is_open(&expand_wasm_value_type(&joined)) && !joined.contains_type_var() {
-    return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(joined))));
-  }
-  let all_closed = elem_types
-    .iter()
-    .all(|ty| !nil_type_evidence_is_open(&expand_wasm_value_type(ty)) && !ty.contains_type_var());
+  let closed = |ty: &Arc<CalcitTypeAnnotation>| !nil_type_evidence_is_open(&expand_wasm_value_type(ty)) && !ty.contains_type_var();
+  let (inner, members) = if let [only] = elem_types.as_slice() {
+    (only.clone(), None)
+  } else if elem_types.is_empty() || closed(&joined) {
+    (joined, None)
+  } else {
+    (DYNAMIC_TYPE.clone(), elem_types.iter().all(closed).then_some(elem_types))
+  };
   Some(WasmTypeEvidence {
-    annotation: Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())),
-    list_element_types: all_closed.then_some(elem_types),
-    ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())))
+    element_constructor: constructors,
+    list_element_types: members,
+    ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(inner)))
   })
 }
 
