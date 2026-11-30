@@ -27,7 +27,6 @@ const DEFAULT_CURSOR: &str = "default";
 const CURSOR_MAINTENANCE_ENV: &str = "CALCIT_CURSOR_MAINTENANCE";
 const CURSOR_SCHEMA_VERSION: u8 = 4;
 const CURSOR_HISTORY_LIMIT: usize = 32;
-const CURSOR_STACK_LIMIT: usize = 16;
 const CURSOR_MARK_LIMIT: usize = 16;
 const CURSOR_FILE_MAX_BYTES: usize = 64 * 1024;
 
@@ -161,8 +160,6 @@ pub fn handle_cursor_command(cmd: &CursorCommand, snapshot_file: &str) -> Result
     CursorAction::Next(count) => move_cursor_across_siblings(snapshot_file, *count, true),
     CursorAction::Prev(count) => move_cursor_across_siblings(snapshot_file, *count, false),
     CursorAction::Back(count) => restore_cursor(snapshot_file, RestoreSource::History, *count),
-    CursorAction::Push => push_cursor(snapshot_file),
-    CursorAction::Pop => restore_cursor(snapshot_file, RestoreSource::Stack, 1),
     CursorAction::SetAnchor => set_cursor_anchor(snapshot_file),
     CursorAction::ClearAnchor => clear_cursor_anchor(snapshot_file),
     CursorAction::ShowRegion(format) => show_cursor_region(snapshot_file, format),
@@ -244,12 +241,6 @@ pub(crate) fn set_cursor_from_query_match(
     format_path(&state.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &state, "cursor selected from search")
-}
-
-pub(crate) fn load_cursor_last_query(snapshot_file: &str) -> Result<CursorLastQuery, String> {
-  load_cursor_document(snapshot_file)?
-    .last_query
-    .ok_or_else(|| "No repeatable cursor search is saved. Run `calcit query search ... --set-cursor <index>` first.".to_string())
 }
 
 fn concrete_cursor_path(path: &[usize]) -> String {
@@ -785,7 +776,6 @@ fn push_bounded<T>(items: &mut Vec<T>, value: T, limit: usize) {
 #[derive(Clone, Copy)]
 enum RestoreSource {
   History,
-  Stack,
 }
 
 fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: usize) -> Result<(), String> {
@@ -795,16 +785,10 @@ fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: usize) -> R
   let mut document = load_cursor_document(snapshot_file)?;
   let available = match source {
     RestoreSource::History => document.history.len(),
-    RestoreSource::Stack => document.stack.len(),
   };
   if count > available {
     return Err(format!(
-      "Cannot restore {count} cursor location(s); only {available} {} entr{} available.",
-      if matches!(source, RestoreSource::History) {
-        "history"
-      } else {
-        "stack"
-      },
+      "Cannot restore {count} cursor location(s); only {available} history entr{} available.",
       if available == 1 { "y is" } else { "ies are" }
     ));
   }
@@ -812,20 +796,14 @@ fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: usize) -> R
   for _ in 0..count {
     restored = Some(match source {
       RestoreSource::History => document.history.pop().expect("history length checked"),
-      RestoreSource::Stack => document.stack.pop().expect("stack length checked"),
     });
   }
   let restored = restored.expect("positive restore count");
-  let current = document.active.clone();
   let restored = relocate_saved_state(snapshot_file, restored)?;
-  if matches!(source, RestoreSource::Stack) {
-    push_bounded(&mut document.history, current, CURSOR_HISTORY_LIMIT);
-  }
   document.active = restored.clone();
   save_cursor_document(snapshot_file, &document)?;
   let action = match source {
     RestoreSource::History => "Cursor moved back",
-    RestoreSource::Stack => "Cursor popped",
   };
   println!(
     "{} {action}{}: {} {}",
@@ -835,16 +813,6 @@ fn restore_cursor(snapshot_file: &str, source: RestoreSource, count: usize) -> R
     format_path(&restored.path)
   );
   emit_focus_after_cursor_action(snapshot_file, &restored, "cursor restored")
-}
-
-fn push_cursor(snapshot_file: &str) -> Result<(), String> {
-  let state = validate_cursor(snapshot_file, true)?;
-  let mut document = load_cursor_document(snapshot_file)?;
-  push_bounded(&mut document.stack, state.clone(), CURSOR_STACK_LIMIT);
-  document.active = state;
-  save_cursor_document(snapshot_file, &document)?;
-  println!("{} Cursor pushed (stack depth {})", "✓".green(), document.stack.len());
-  Ok(())
 }
 
 fn set_cursor_anchor(snapshot_file: &str) -> Result<(), String> {

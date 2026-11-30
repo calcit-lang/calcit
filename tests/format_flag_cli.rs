@@ -185,28 +185,46 @@ fn query_ns_schema_and_tree_show_accept_unified_format_values() {
 }
 
 #[test]
-fn removed_json_switch_names_format_json_and_ffi_export_keeps_it_deprecated() {
-  for (args, subject) in [
-    (&["query", "schema", MAIN_DEF, "--json"][..], "`calcit query schema --json`"),
-    (&["query", "def", MAIN_DEF, "--json"][..], "`calcit query def --json`"),
+fn removed_json_switch_names_format_json_including_ffi_export() {
+  for (args, version, subject) in [
+    (
+      &["query", "schema", MAIN_DEF, "--json"][..],
+      "0.31.0",
+      "`calcit query schema --json`",
+    ),
+    (&["query", "def", MAIN_DEF, "--json"][..], "0.31.0", "`calcit query def --json`"),
     (
       &["tree", "show", MAIN_DEF, "--path", "0", "--json"][..],
+      "0.31.0",
       "`calcit tree show --json`",
     ),
     (
       &["query", "schema", MAIN_DEF, "--json", "--format", "edn"][..],
+      "0.31.0",
       "`calcit query schema --json`",
     ),
     (
       &["query", "def", MAIN_DEF, "--json", "--format", "edn"][..],
+      "0.31.0",
       "`calcit query def --json`",
+    ),
+    (&["ffi", "export", "--json"][..], "0.53.0", "`calcit ffi export --json`"),
+    (
+      &["ffi", "export", "--json", "--format", "edn"][..],
+      "0.53.0",
+      "`calcit ffi export --json`",
+    ),
+    (
+      &["ffi", "export", "--json", "--format", "human"][..],
+      "0.53.0",
+      "`calcit ffi export --json`",
     ),
   ] {
     let output = run(args);
     assert!(!output.status.success(), "{args:?} should be rejected");
     assert!(stdout(&output).is_empty(), "{args:?} should not report on stdout");
     assert!(
-      stderr(&output).contains(&format!("{subject} was removed in 0.31.0; use `--format json`")),
+      stderr(&output).contains(&format!("{subject} was removed in {version}; use `--format json`")),
       "{args:?}: {}",
       stderr(&output)
     );
@@ -216,18 +234,10 @@ fn removed_json_switch_names_format_json_and_ffi_export_keeps_it_deprecated() {
   let value = assert_json_document(&def, "query def --format json");
   assert_eq!(value["command"], "query.def");
 
-  // `ffi export --json` stays deprecated: the calcit.std FFI inventory workflow still uses it.
-  let ffi = run(&["ffi", "export", "--json"]);
-  assert_json_document(&ffi, "ffi export --json");
-  assert!(stderr(&ffi).contains("[Deprecated] `calcit ffi export --json`"), "{}", stderr(&ffi));
-  for args in [
-    &["ffi", "export", "--json", "--format", "edn"][..],
-    &["ffi", "export", "--json", "--format", "human"][..],
-  ] {
-    let output = run(args);
-    assert!(!output.status.success(), "{args:?} should reject the contradictory combination");
-    assert!(stderr(&output).contains("--json"), "{args:?}: {}", stderr(&output));
-  }
+  let ffi = run(&["ffi", "export", "--format", "json"]);
+  let ffi_value = assert_json_document(&ffi, "ffi export --format json");
+  assert_eq!(ffi_value["command"], "ffi.export");
+  assert!(!stderr(&ffi).contains("[Deprecated]"), "{}", stderr(&ffi));
 
   let quiet = run(&["query", "schema", MAIN_DEF, "--format", "json"]);
   assert!(!stderr(&quiet).contains("[Deprecated]"), "{}", stderr(&quiet));

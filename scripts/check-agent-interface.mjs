@@ -162,7 +162,7 @@ const scenarios = [
   },
   {
     name: "typed FFI Interface IR",
-    args: ["calcit/test.cirru", "ffi", "export", "--json"],
+    args: ["calcit/test.cirru", "ffi", "export", "--format", "json"],
     check(result) {
       if (result.schema_version !== 1 || result.command !== "ffi.export") {
         throw new Error("unexpected ffi.export envelope");

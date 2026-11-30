@@ -22,8 +22,8 @@ const NO_REPLACEMENT: &str = "";
 const REPLACE_RM_EXAMPLE: &str = "`calcit edit examples <ns/def>` with the remaining examples (from `query examples`), or `calcit edit ns` with the changed `:examples`";
 const REPLACE_NS_DOC: &str = "`calcit edit ns <ns>` with the changed `:doc` of the `:ns` entry (from `query ns <ns> --format cirru`)";
 
-/// Command groups whose leaves were removed in 0.31.0.
-const REMOVED_GROUPS: &[&str] = &["analyze", "query", "tree", "cursor", "edit", "docs", "cirru", "config"];
+/// Command groups whose leaves were removed in 0.31.0, 0.41.0, or 0.53.0.
+const REMOVED_GROUPS: &[&str] = &["analyze", "query", "tree", "cursor", "edit", "docs", "cirru", "config", "ffi"];
 
 /// `(group, leaf, replacement)` for every CLI entry removed in 0.31.0.
 const REMOVED_COMMANDS: &[(&str, &str, &str)] = &[
@@ -102,9 +102,36 @@ const REMOVED_COMMANDS_0_41: &[(&str, &str, &str)] = &[
   ),
 ];
 
-/// Commands whose `--json` switch was removed in 0.31.0. `ffi export --json` stays
-/// deprecated because the calcit.std FFI inventory workflow still documents it.
-const REMOVED_JSON_SWITCH: &[(&str, &str)] = &[("query", "schema"), ("query", "def"), ("tree", "show")];
+/// `(group, leaf, replacement)` for CLI entries removed in 0.53.0 (#2096).
+const REMOVED_COMMANDS_0_53: &[(&str, &str, &str)] = &[
+  ("docs", "graph", "`calcit docs search` or `calcit query context <ns/def>`"),
+  ("cursor", "push", "`calcit cursor move back [--count n]`"),
+  ("cursor", "pop", "`calcit cursor move back [--count n]`"),
+  (
+    "query",
+    "next",
+    "`calcit query search` or `calcit query search-expr` with `--set-cursor <index>`",
+  ),
+  (
+    "query",
+    "prev",
+    "`calcit query search` or `calcit query search-expr` with `--set-cursor <index>`",
+  ),
+  (
+    "query",
+    "path",
+    "`calcit tree show <ns/def> --path <selector>` or `calcit query search`",
+  ),
+  ("query", "anchors", "`calcit query search @anchor:`"),
+];
+
+/// Commands whose `--json` switch was removed (`(group, leaf, version)`).
+const REMOVED_JSON_SWITCH: &[(&str, &str, &str)] = &[
+  ("query", "schema", "0.31.0"),
+  ("query", "def", "0.31.0"),
+  ("tree", "show", "0.31.0"),
+  ("ffi", "export", "0.53.0"),
+];
 
 fn find_removed(table: &[(&str, &str, &'static str)], group: &str, leaf: &str) -> Option<&'static str> {
   table
@@ -196,10 +223,17 @@ pub fn removed_command_error(args: &[String]) -> Option<String> {
   if let Some(replacement) = find_removed(REMOVED_COMMANDS_0_41, group, leaf) {
     return Some(removal_message(&format!("`calcit {group} {leaf}`"), "0.41.0", replacement));
   }
-  if REMOVED_JSON_SWITCH.contains(&(group, leaf)) && args[position + 2..].iter().any(|arg| arg == "--json") {
+  if let Some(replacement) = find_removed(REMOVED_COMMANDS_0_53, group, leaf) {
+    return Some(removal_message(&format!("`calcit {group} {leaf}`"), "0.53.0", replacement));
+  }
+  if let Some((_, _, version)) = REMOVED_JSON_SWITCH
+    .iter()
+    .find(|(json_group, json_leaf, _)| *json_group == group && *json_leaf == leaf)
+    && args[position + 2..].iter().any(|arg| arg == "--json")
+  {
     return Some(removal_message(
       &format!("`calcit {group} {leaf} --json`"),
-      "0.31.0",
+      version,
       "`--format json`",
     ));
   }
@@ -269,8 +303,6 @@ pub enum CursorAction {
   Back(usize),
   Forward(usize),
   Backward(usize),
-  Push,
-  Pop,
   SetAnchor,
   ClearAnchor,
   ShowRegion(String),
@@ -404,8 +436,6 @@ pub fn normalize_cursor_subcommand(subcommand: &CursorSubcommand) -> Result<Curs
     CursorSubcommand::Set(o) => Ok(CursorAction::Set(o.clone())),
     CursorSubcommand::Show(o) => Ok(CursorAction::Show(o.clone())),
     CursorSubcommand::Clear(_) => Ok(CursorAction::Clear),
-    CursorSubcommand::Push(_) => Ok(CursorAction::Push),
-    CursorSubcommand::Pop(_) => Ok(CursorAction::Pop),
   }
 }
 
@@ -796,6 +826,20 @@ mod tests {
       assert!(error.contains("was removed in 0.31.0") && error.contains(replacement), "{error}");
       assert!(!error.contains('\n'), "message should be one line: {error}");
     }
+    for (cli_args, replacement) in [
+      (&["docs", "graph", "build"][..], "docs search"),
+      (&["cursor", "push"][..], "cursor move back"),
+      (&["cursor", "pop"][..], "cursor move back"),
+      (&["query", "next"][..], "--set-cursor"),
+      (&["query", "prev"][..], "--set-cursor"),
+      (&["query", "path", "app.main", "--selector", "path"][..], "tree show"),
+      (&["query", "anchors", "app.main"][..], "query search @anchor:"),
+      (&["ffi", "export", "--json"][..], "`--format json`"),
+    ] {
+      let error = removed_command_error(&args(cli_args)).expect("0.53.0 removed entry should be explained");
+      assert!(error.contains("was removed in 0.53.0") && error.contains(replacement), "{error}");
+      assert!(!error.contains('\n'), "message should be one line: {error}");
+    }
     for cli_args in [
       &["query", "def", "app.main/f", "--format", "json"][..],
       &["query", "search-expr", "[\"defn\"]", "--json"][..],
@@ -804,7 +848,7 @@ mod tests {
       &["tree", "insert", "a/b", "--path", "0", "--at", "after"][..],
       &["analyze", "call-graph", "--counts"][..],
       &["--check-only"][..],
-      &["ffi", "export", "--json"][..],
+      &["ffi", "export", "--format", "json"][..],
       // Positional values and option values are not the subcommand path.
       &["--entry", "query", "calcit.cirru", "js"][..],
       &["query", "def", "query/pkg"][..],

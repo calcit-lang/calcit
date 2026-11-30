@@ -300,10 +300,6 @@ fn render_query_explanation(cmd: &QueryCommand) -> Option<String> {
     }
     QuerySubcommand::Config(_) => "shows project configuration".to_string(),
     QuerySubcommand::Error(_) => "shows recent build errors".to_string(),
-    QuerySubcommand::Next(_) => "recomputes the saved search and selects its next match".to_string(),
-    QuerySubcommand::Prev(_) => "recomputes the saved search and selects its previous match".to_string(),
-    QuerySubcommand::Path(_) => "resolves semantic path to numeric indices".to_string(),
-    QuerySubcommand::Anchors(_) => "lists @anchor annotations in namespace".to_string(),
   })
 }
 
@@ -492,8 +488,6 @@ fn render_cursor_explanation(cmd: &CursorCommand) -> Option<String> {
     CursorSubcommand::Show(_) => "validates and displays the virtual tree cursor".to_string(),
     CursorSubcommand::Clear(_) => "removes the project-local virtual tree cursor".to_string(),
     CursorSubcommand::Move(opts) => format!("moves the virtual tree cursor ({})", opts.direction),
-    CursorSubcommand::Push(_) => "pushes the current cursor location onto its stack".to_string(),
-    CursorSubcommand::Pop(_) => "restores the most recently pushed cursor location".to_string(),
     CursorSubcommand::Anchor(opts) => match opts.action.as_deref().unwrap_or("set") {
       "set" => "sets the region anchor to the current cursor location".to_string(),
       "clear" => "clears the cursor region anchor".to_string(),
@@ -539,7 +533,6 @@ fn render_docs_explanation(cmd: &DocsCommand) -> Option<String> {
     DocsSubcommand::Agents(_) => "reads agent/developer guide".to_string(),
     DocsSubcommand::CheckMd(opts) => format!("validates code snippets in `{}`", opts.file),
     DocsSubcommand::FormatMd(opts) => format!("formats Cirru snippets in `{}`", opts.file),
-    DocsSubcommand::Graph(_) => "builds or queries the documentation relationship graph".to_string(),
   })
 }
 
@@ -637,7 +630,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
     QuerySubcommand::Defs(opts) => {
       echo_items!(tokens, pos "namespace" => &opts.namespace, opt "tag" => opts.tag.as_deref(); default "none", switch "signatures" => opts.signatures, value "format" => &opts.format; default "human")
     }
-    QuerySubcommand::Config(_) | QuerySubcommand::Error(_) | QuerySubcommand::Next(_) | QuerySubcommand::Prev(_) => {}
+    QuerySubcommand::Config(_) | QuerySubcommand::Error(_) => {}
     QuerySubcommand::Def(opts) => echo_items!(
       tokens,
       pos "target" => &opts.target,
@@ -692,10 +685,6 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       value "format" => &opts.format; default "human",
       opt_owned "set-cursor" => opts.set_cursor.map(|value| value.to_string()); default "none"
     ),
-    QuerySubcommand::Path(opts) => {
-      echo_items!(tokens, opt "selector" => Some(opts.selector.as_str()); default "none")
-    }
-    QuerySubcommand::Anchors(_) => {}
   }
 }
 
@@ -752,31 +741,6 @@ fn push_docs(tokens: &mut Vec<String>, cmd: &DocsCommand) {
       )
     }
     DocsSubcommand::FormatMd(opts) => echo_items!(tokens, pos "file" => &opts.file, switch "check" => opts.check),
-    DocsSubcommand::Graph(opts) => match &opts.subcommand {
-      DocsGraphSubcommand::Build(_) => tokens.push("build".to_string()),
-      DocsGraphSubcommand::Check(_) => tokens.push("check".to_string()),
-      DocsGraphSubcommand::Children(opts) => {
-        tokens.push("children".to_string());
-        echo_items!(tokens, pos "node" => &opts.node)
-      }
-      DocsGraphSubcommand::Related(opts) => {
-        tokens.push("related".to_string());
-        echo_items!(tokens, pos "node" => &opts.node)
-      }
-      DocsGraphSubcommand::Path(opts) => {
-        tokens.push("path".to_string());
-        echo_items!(tokens, pos "from" => &opts.from, pos "to" => &opts.to)
-      }
-      DocsGraphSubcommand::Explain(opts) => {
-        tokens.push("explain".to_string());
-        echo_items!(tokens, pos "definition" => &opts.definition, switch "full" => opts.full)
-      }
-      DocsGraphSubcommand::Missing(opts) => {
-        tokens.push("missing".to_string());
-        echo_items!(tokens, opt "ns" => opts.ns.as_deref(); default "all", value "limit" => opts.limit; default "50")
-      }
-      DocsGraphSubcommand::Orphans(_) => tokens.push("orphans".to_string()),
-    },
   }
 }
 
@@ -1017,7 +981,7 @@ fn push_cursor(tokens: &mut Vec<String>, cmd: &CursorCommand) {
     CursorSubcommand::Show(opts) => {
       echo_items!(tokens, value "format" => &opts.format; default "human", value "view" => &opts.view; default "focus")
     }
-    CursorSubcommand::Clear(_) | CursorSubcommand::Push(_) | CursorSubcommand::Pop(_) => {}
+    CursorSubcommand::Clear(_) => {}
     CursorSubcommand::Anchor(opts) => {
       if let Some(action) = &opts.action {
         push_positional(tokens, "action", action);
@@ -1174,14 +1138,10 @@ fn query_name(subcommand: &QuerySubcommand) -> &'static str {
     QuerySubcommand::Usages(_) => "usages",
     QuerySubcommand::Search(_) => "search",
     QuerySubcommand::SearchExpr(_) => "search-expr",
-    QuerySubcommand::Next(_) => "next",
-    QuerySubcommand::Prev(_) => "prev",
     QuerySubcommand::Schema(_) => "schema",
     QuerySubcommand::Type(_) => "type",
     QuerySubcommand::TypeAt(_) => "type-at",
     QuerySubcommand::Context(_) => "context",
-    QuerySubcommand::Path(_) => "path",
-    QuerySubcommand::Anchors(_) => "anchors",
   }
 }
 
@@ -1196,7 +1156,6 @@ fn docs_name(subcommand: &DocsSubcommand) -> &'static str {
     DocsSubcommand::Agents(_) => "agents",
     DocsSubcommand::CheckMd(_) => "check-md",
     DocsSubcommand::FormatMd(_) => "format-md",
-    DocsSubcommand::Graph(_) => "graph",
   }
 }
 
@@ -1280,8 +1239,6 @@ fn cursor_name(subcommand: &CursorSubcommand) -> &'static str {
     CursorSubcommand::Show(_) => "show",
     CursorSubcommand::Clear(_) => "clear",
     CursorSubcommand::Move(_) => "move",
-    CursorSubcommand::Push(_) => "push",
-    CursorSubcommand::Pop(_) => "pop",
     CursorSubcommand::Anchor(_) => "anchor",
     CursorSubcommand::Marks(_) => "marks",
     CursorSubcommand::Clipboard(_) => "clipboard",
@@ -1313,7 +1270,7 @@ fn ffi_name(subcommand: &FfiSubcommand) -> &'static str {
 fn push_ffi(tokens: &mut Vec<String>, cmd: &FfiCommand) {
   match &cmd.subcommand {
     FfiSubcommand::Export(opts) => {
-      echo_items!(tokens, switch "json" => opts.json, value "boundary" => &opts.boundary; default "native", opt "format" => opts.format.as_deref(); default "boundary default", opt "ns" => opts.ns.as_deref(); default "none");
+      echo_items!(tokens, value "boundary" => &opts.boundary; default "native", opt "format" => opts.format.as_deref(); default "boundary default", opt "ns" => opts.ns.as_deref(); default "none");
     }
   }
 }

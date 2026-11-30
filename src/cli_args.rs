@@ -216,9 +216,6 @@ pub enum FfiSubcommand {
 #[argh(subcommand, name = "export")]
 /// export versioned Interface IR from local definitions with typed schemas and FFI lowering metadata
 pub struct FfiExportCommand {
-  /// [Deprecated] use `--format json`; output one machine-readable JSON document instead of the human inventory
-  #[argh(switch)]
-  pub json: bool,
   /// select native raw bindings or the directional component surface
   #[argh(option, default = "String::from(\"native\")")]
   pub boundary: String,
@@ -672,10 +669,6 @@ pub enum QuerySubcommand {
   Search(QuerySearchCommand),
   /// search for structural expressions (Cirru expr or JSON array) in definition
   SearchExpr(QuerySearchExprCommand),
-  /// recompute the last cursor-setting search and select its next match
-  Next(QueryNextCommand),
-  /// recompute the last cursor-setting search and select its previous match
-  Prev(QueryPrevCommand),
   /// read a definition's schema (type information)
   Schema(QuerySchemaCommand),
   /// inspect a type and its statically available methods
@@ -684,10 +677,6 @@ pub enum QuerySubcommand {
   TypeAt(QueryTypeAtCommand),
   /// gather bounded semantic context for one definition
   Context(QueryContextCommand),
-  /// resolve a semantic path expression to numeric indices
-  Path(QueryPathCommand),
-  /// list @anchor annotations in a namespace
-  Anchors(QueryAnchorsCommand),
 }
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
@@ -979,37 +968,6 @@ pub struct QuerySearchExprCommand {
   pub set_cursor: Option<usize>,
 }
 
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "next")]
-/// recompute the last cursor-setting search and select its next match
-pub struct QueryNextCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "prev")]
-/// recompute the last cursor-setting search and select its previous match
-pub struct QueryPrevCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "path")]
-/// resolve a semantic path expression (heading/nth) to numeric indices
-pub struct QueryPathCommand {
-  /// target namespace (e.g. "app.main")
-  #[argh(positional)]
-  pub namespace: String,
-  /// path expression in Cirru syntax (one-liner: "path heading def {} :name |add nth 2")
-  #[argh(option, long = "selector")]
-  pub selector: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "anchors")]
-/// list @anchor annotations in a namespace
-pub struct QueryAnchorsCommand {
-  /// target namespace (e.g. "app.main")
-  #[argh(positional)]
-  pub namespace: String,
-}
-
 // ═══════════════════════════════════════════════════════════════════════════════
 // Docs subcommand - documentation tools
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1043,107 +1001,7 @@ pub enum DocsSubcommand {
   CheckMd(DocsCheckMdCommand),
   /// format fenced ```cirru code blocks in a markdown file
   FormatMd(DocsFormatMdCommand),
-  /// build and query the structured documentation relationship graph
-  Graph(DocsGraphCommand),
 }
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "graph")]
-/// build and query the structured documentation relationship graph
-pub struct DocsGraphCommand {
-  #[argh(subcommand)]
-  pub subcommand: DocsGraphSubcommand,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand)]
-pub enum DocsGraphSubcommand {
-  /// parse docs and write the JSON graph cache
-  Build(DocsGraphBuildCommand),
-  /// rebuild the graph and report broken relationships
-  Check(DocsGraphCheckCommand),
-  /// list direct child nodes of a parent node
-  Children(DocsGraphNodeCommand),
-  /// list direct relationships around a node
-  Related(DocsGraphRelatedCommand),
-  /// find a short relationship path between two nodes
-  Path(DocsGraphPathCommand),
-  /// find documentation nodes associated with a Calcit definition
-  Explain(DocsGraphExplainCommand),
-  /// list Calcit definitions without documentation references
-  Missing(DocsGraphMissingCommand),
-  /// list document nodes that have no graph relationships
-  Orphans(DocsGraphOrphansCommand),
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "build")]
-/// parse docs and write the JSON graph cache
-pub struct DocsGraphBuildCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "check")]
-/// rebuild the graph and report broken relationships
-pub struct DocsGraphCheckCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "children")]
-/// list direct child nodes of a parent node
-pub struct DocsGraphNodeCommand {
-  /// node id to inspect
-  #[argh(positional)]
-  pub node: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "related")]
-/// list direct relationships around a node
-pub struct DocsGraphRelatedCommand {
-  /// node id to inspect
-  #[argh(positional)]
-  pub node: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "path")]
-/// find a short relationship path between two nodes
-pub struct DocsGraphPathCommand {
-  /// starting node id
-  #[argh(positional)]
-  pub from: String,
-  /// destination node id
-  #[argh(positional)]
-  pub to: String,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "explain")]
-/// find documentation nodes associated with a Calcit definition
-pub struct DocsGraphExplainCommand {
-  /// namespace/definition or code reference to locate
-  #[argh(positional)]
-  pub definition: String,
-  /// include the definition doc and example availability
-  #[argh(switch)]
-  pub full: bool,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "missing")]
-/// list Calcit definitions without documentation references
-pub struct DocsGraphMissingCommand {
-  /// only include definitions whose namespace starts with this prefix
-  #[argh(option)]
-  pub ns: Option<String>,
-  /// maximum number of missing definitions to print
-  #[argh(option, default = "50")]
-  pub limit: usize,
-}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "orphans")]
-/// list document nodes that have no graph relationships
-pub struct DocsGraphOrphansCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "scopes")]
@@ -2287,8 +2145,6 @@ pub enum CursorSubcommand {
   Show(CursorShowCommand),
   Clear(CursorClearCommand),
   Move(CursorMoveCommand),
-  Push(CursorPushCommand),
-  Pop(CursorPopCommand),
   Anchor(CursorAnchorCommand),
   Marks(CursorMarksCommand),
   Clipboard(CursorClipboardCommand),
@@ -2341,16 +2197,6 @@ pub struct CursorMoveCommand {
   #[argh(option)]
   pub count: Option<usize>,
 }
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "push")]
-/// push the current cursor location onto the explicit stack
-pub struct CursorPushCommand {}
-
-#[derive(FromArgs, PartialEq, Debug, Clone)]
-#[argh(subcommand, name = "pop")]
-/// restore and remove the most recently pushed cursor location
-pub struct CursorPopCommand {}
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "anchor")]

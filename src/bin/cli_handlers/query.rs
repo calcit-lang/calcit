@@ -8,8 +8,8 @@ use super::common::{
   print_cli_warning_block, resolve_definition_lookup, shell_quote,
 };
 use super::cursor::{
-  CursorLastQuery, load_cursor_last_query, resolve_active_cursor_reference, resolve_cursor_path_argument,
-  resolve_cursor_target_argument, set_cursor_from_query_match,
+  CursorLastQuery, resolve_active_cursor_reference, resolve_cursor_path_argument, resolve_cursor_target_argument,
+  set_cursor_from_query_match,
 };
 use super::fix::{SOURCE_SCOPE_HEADS, source_reference_paths};
 use super::stdout::{cli_print as print, cli_println as println};
@@ -20,8 +20,8 @@ use calcit::calcit::{Calcit, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, D
 use calcit::call_stack::CallStackList;
 use calcit::call_tree::{CallTreeAnalyzer, CallTreeConfig};
 use calcit::cli_args::{
-  ConfigCommand, ConfigShowCommand, ConfigSubcommand, QueryAnchorsCommand, QueryCommand, QueryConfigCommand, QueryContextCommand,
-  QueryDefCommand, QueryDefsCommand, QueryPathCommand, QuerySubcommand, QueryTypeAtCommand, QueryTypeCommand,
+  ConfigCommand, ConfigShowCommand, ConfigSubcommand, QueryCommand, QueryConfigCommand, QueryContextCommand, QueryDefCommand,
+  QueryDefsCommand, QuerySubcommand, QueryTypeAtCommand, QueryTypeCommand,
 };
 use calcit::data::cirru::code_to_calcit;
 use calcit::data::edn::format_edn_display;
@@ -991,11 +991,7 @@ fn resolve_query_cursor_references(cmd: &mut QueryCommand, input_path: &str) -> 
     | QuerySubcommand::Defs(_)
     | QuerySubcommand::Config(_)
     | QuerySubcommand::Error(_)
-    | QuerySubcommand::Find(_)
-    | QuerySubcommand::Next(_)
-    | QuerySubcommand::Prev(_)
-    | QuerySubcommand::Path(_)
-    | QuerySubcommand::Anchors(_) => {}
+    | QuerySubcommand::Find(_) => {}
   }
   Ok(())
 }
@@ -1143,8 +1139,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
       };
       handle_search_expr(input_path, &opts.pattern, opts.json, opts.start_path.as_deref(), &common_opts)
     }
-    QuerySubcommand::Next(_) => handle_repeat_cursor_search(input_path, true),
-    QuerySubcommand::Prev(_) => handle_repeat_cursor_search(input_path, false),
     QuerySubcommand::Schema(opts) => {
       let (ns, def) = parse_target(&opts.target)?;
       let format = StructuredOutputFormat::parse(&opts.format, "query schema")?;
@@ -1153,8 +1147,6 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
     QuerySubcommand::Type(opts) => handle_type(input_path, opts, entry),
     QuerySubcommand::TypeAt(opts) => handle_type_at(input_path, opts, entry),
     QuerySubcommand::Context(opts) => handle_context(input_path, opts, entry),
-    QuerySubcommand::Path(opts) => handle_query_path(input_path, opts, entry),
-    QuerySubcommand::Anchors(opts) => handle_query_anchors(input_path, opts, entry),
   }
 }
 
@@ -1605,19 +1597,6 @@ mod type_query_tests {
     assert_eq!(value["data"]["definitions"][0]["matches"][0]["node_kind"], "call");
     assert_eq!(value["data"]["definitions"][0]["matches"][1]["cursor_index"], 1);
     assert_eq!(value["data"]["definitions"][0]["matches"][1]["node_kind"], "leaf");
-
-    handle_repeat_cursor_search(&snapshot_path, false).expect("saved search should recompute its previous result");
-    assert_eq!(
-      load_cursor_last_query(&snapshot_path)
-        .expect("repeated query should remain saved")
-        .selected_index,
-      0
-    );
-    let mut changed_snapshot = std::fs::read_to_string(&fixture.path).expect("snapshot should read for revision change");
-    changed_snapshot.push('\n');
-    std::fs::write(&fixture.path, changed_snapshot).expect("snapshot revision should change");
-    let error = handle_repeat_cursor_search(&snapshot_path, true).expect_err("changed snapshot should reject a stale result index");
-    assert!(error.contains("Snapshot changed since the saved cursor search"), "error: {error}");
   }
 
   #[test]
@@ -4120,7 +4099,7 @@ fn build_regular_context(
 
   let mut next = vec![
     format!("calcit query schema {namespace}/{definition}"),
-    format!("calcit docs graph explain {namespace}/{definition} --full"),
+    format!("calcit docs search {definition}"),
   ];
   if data.code.truncated || data.code.tree.is_none() {
     next.push(format!("calcit query def {namespace}/{definition}"));
@@ -6488,52 +6467,6 @@ fn cursor_last_query(
   })
 }
 
-fn handle_repeat_cursor_search(input_path: &str, forward: bool) -> Result<(), String> {
-  let last_query = load_cursor_last_query(input_path)?;
-  let selected_index = if forward {
-    last_query
-      .selected_index
-      .checked_add(1)
-      .ok_or("Saved query result index overflowed.")?
-  } else {
-    last_query
-      .selected_index
-      .checked_sub(1)
-      .ok_or("The saved query cursor is already at the first result.")?
-  };
-  let current_revision = snapshot_content_revision(input_path)?;
-  if current_revision != last_query.snapshot_revision {
-    return Err(
-      "Snapshot changed since the saved cursor search. Refusing to reuse its result index; rerun the original search with `--set-cursor <index>`."
-        .to_string(),
-    );
-  }
-  let common_opts = SearchCommonOpts {
-    filter: last_query.filter.as_deref(),
-    loose: !last_query.exact,
-    regex: last_query.regex,
-    max_depth: last_query.max_depth,
-    entry: last_query.entry.as_deref(),
-    source: SearchSource::parse(&last_query.source)?,
-    detail_offset: 0,
-    parent_path: false,
-    format: QueryRenderFormat::Human,
-    set_cursor: Some(selected_index),
-    compact_output: true,
-  };
-  match last_query.command.as_str() {
-    "search" => handle_search_leaf(input_path, &last_query.pattern, last_query.start_path.as_deref(), &common_opts),
-    "search-expr" => handle_search_expr(
-      input_path,
-      &last_query.pattern,
-      last_query.pattern_is_json,
-      last_query.start_path.as_deref(),
-      &common_opts,
-    ),
-    other => Err(format!("Saved cursor query command '{other}' is not repeatable.")),
-  }
-}
-
 fn parse_search_start_path(start_path: Option<&str>) -> Result<Option<Vec<usize>>, String> {
   start_path
     .map(|path| parse_path(path).map_err(|error| format!("Invalid start path '{path}': {error}")))
@@ -6996,28 +6929,6 @@ fn matches_exact_structure(node: &Cirru, pattern: &Cirru) -> bool {
 // L4: path expression resolver
 // ═══════════════════════════════════════════════════════════════════════════════
 
-fn handle_query_path(input_path: &str, opts: &QueryPathCommand, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, &opts.namespace, entry)?;
-  let file_data = snapshot
-    .files
-    .get(opts.namespace.as_str())
-    .ok_or_else(|| format!("Namespace '{}' not found", opts.namespace))?;
-
-  // Collect all definitions as the top-level nodes to search within
-  // For each def, we'll search the def's code
-  // Simple approach: just search within each def's code
-  for (def_name, code_entry) in &file_data.defs {
-    match resolve_path_expression(&code_entry.code, &opts.selector) {
-      Ok(path) => {
-        println!("{} {} -> {}", opts.namespace, def_name, format_path(&path));
-        return Ok(());
-      }
-      Err(_) => continue,
-    }
-  }
-  Err(format!("Path expression not found in namespace '{}'", opts.namespace))
-}
-
 pub(crate) fn resolve_path_expression(root: &Cirru, selector: &str) -> Result<Vec<usize>, String> {
   // Parse the selector as Cirru
   let parsed = cirru_parser::parse(selector).map_err(|e| format!("Failed to parse path selector: {e}"))?;
@@ -7136,50 +7047,6 @@ fn starts_with_pattern(node_children: &[Cirru], pattern: &[Cirru]) -> bool {
     }
   }
   true
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// Phase 4: anchor annotations
-// ═══════════════════════════════════════════════════════════════════════════════
-
-fn handle_query_anchors(input_path: &str, opts: &QueryAnchorsCommand, entry: Option<&str>) -> Result<(), String> {
-  let snapshot = load_snapshot_for_namespace(input_path, &opts.namespace, entry)?;
-  let file_data = snapshot
-    .files
-    .get(opts.namespace.as_str())
-    .ok_or_else(|| format!("Namespace '{}' not found", opts.namespace))?;
-
-  for (def_name, code_entry) in &file_data.defs {
-    let anchors = find_anchors(&code_entry.code, &[]);
-    for (path, anchor_name) in anchors {
-      println!("  @anchor:{anchor_name} -> {}/{def_name} {}", opts.namespace, format_path(&path));
-    }
-  }
-  Ok(())
-}
-
-fn find_anchors(node: &Cirru, current_path: &[usize]) -> Vec<(Vec<usize>, String)> {
-  let mut results = vec![];
-  if let Cirru::List(children) = node {
-    // Look for `noted @anchor:<name> expr` pattern
-    if children.len() >= 3
-      && let Cirru::Leaf(first) = &children[0]
-      && first.as_ref() == "noted"
-      && let Cirru::Leaf(tag) = &children[1]
-    {
-      let tag_str = tag.as_ref();
-      if let Some(name) = tag_str.strip_prefix("@anchor:") {
-        results.push((current_path.to_vec(), name.to_string()));
-      }
-    }
-    // Recurse into children
-    for (i, child) in children.iter().enumerate() {
-      let mut child_path = current_path.to_vec();
-      child_path.push(i);
-      results.extend(find_anchors(child, &child_path));
-    }
-  }
-  results
 }
 
 #[cfg(test)]

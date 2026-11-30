@@ -55,25 +55,6 @@ impl StructuredOutputFormat {
   }
 }
 
-/// Rejects the legacy `ffi export --json` switch combined with an explicit `--format`
-/// other than `json` (which restates the switch's intent).
-pub(crate) fn reject_json_switch_conflict(command: &str, format: &str, allowed: &[&str]) -> Result<(), String> {
-  if allowed.contains(&format) {
-    Ok(())
-  } else {
-    Err(format!(
-      "`{command}` got both `--json` and `--format {format}`; drop the deprecated `--json`."
-    ))
-  }
-}
-
-/// Warns on stderr that the legacy `ffi export --json` switch is deprecated in favor of `--format json`.
-pub(crate) fn warn_deprecated_json_switch(command: &str) {
-  eprintln!(
-    "[Deprecated] `calcit {command} --json` will be removed in a future non-patch release; use `--format json`. See docs/run/upgrade.md."
-  );
-}
-
 fn json_key_to_edn(key: &str) -> Edn {
   Edn::tag(key.replace('_', "-"))
 }
