@@ -1706,8 +1706,11 @@ fn emit_wasm_impl(
       let dyn_changed = dyn_trait::compile_dyn_trampolines_step(&env, &mut dyn_slots, &mut dyn_counts);
       let closure_changed = closure::compile_closures_step(
         &env,
-        &compiled_fns,
-        num_imports,
+        compiled_fns
+          .iter()
+          .enumerate()
+          .map(|(offset, body)| (num_imports + offset as u32, body))
+          .chain(instance_bodies.iter().map(|(index, body)| (*index, body))),
         &dyn_slots,
         &mut closure_bodies,
         &mut closure_trampolines,
