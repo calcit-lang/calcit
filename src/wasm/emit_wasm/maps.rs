@@ -1539,7 +1539,7 @@ pub(super) fn emit_map_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   ctx.emit(Instruction::I32Eqz);
   ctx.begin_block_if();
   // Empty map -> MapDestruct :none.
-  emit_core_enum(ctx, "none", &[])?;
+  emit_core_enum(ctx, "MapDestruct", "none", &[])?;
   ctx.emit(Instruction::LocalSet(result));
   ctx.emit(Instruction::Else);
   {
@@ -1571,7 +1571,7 @@ pub(super) fn emit_map_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
     ctx.emit(Instruction::F64ConvertI32U);
     ctx.emit(Instruction::LocalSet(rest_map));
 
-    emit_core_enum(ctx, "some", &[key0, val0, rest_map])?;
+    emit_core_enum(ctx, "MapDestruct", "some", &[key0, val0, rest_map])?;
     ctx.emit(Instruction::LocalSet(result));
   }
   ctx.emit(Instruction::End);

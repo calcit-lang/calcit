@@ -1111,14 +1111,27 @@ pub(super) fn build_runtime_fns(
   // Closed JsonValue recursive parser: __rt_json_parse_value_at(src_ptr:i32, pos:i32, end:i32, depth:i32) → (val:f64, next_pos:i32, ok:i32).
   let json_parse_value_at_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_json_parse_value_at"), json_parse_value_at_idx);
+  let json_def = enum_layouts
+    .identity_table
+    .map(|_| crate::wasm::host::builtins::core_enum_def("JsonValue"))
+    .transpose()
+    .map_err(|err| err.to_string())?;
+  let json_variant = |tag: &str, count| {
+    let layout = json_def.as_ref().and_then(|def| enum_layouts.get_for_def(def, tag, count));
+    JsonVariant {
+      tag: require_tag(tag) as u32,
+      layout_id: layout.map_or(0, |(id, _)| id),
+      field: layout.and_then(|(_, layout)| layout.fields.first().copied()),
+    }
+  };
   let json_value_tags = JsonValueEnumTags {
     enum_tag,
-    null_variant: require_tag("null") as u32,
-    bool_variant: require_tag("bool") as u32,
-    number_variant: require_tag("number") as u32,
-    string_variant: require_tag("string") as u32,
-    array_variant: require_tag("array") as u32,
-    object_variant: require_tag("object") as u32,
+    null_variant: json_variant("null", 0),
+    bool_variant: json_variant("bool", 1),
+    number_variant: json_variant("number", 1),
+    string_variant: json_variant("string", 1),
+    array_variant: json_variant("array", 1),
+    object_variant: json_variant("object", 1),
     map_key_equal_idx,
   };
   fns.push(build_rt_json_parse_value_at(
@@ -1159,7 +1172,19 @@ pub(super) fn build_runtime_fns(
   // Option niche & compact struct/enum field codecs
   let option_from_niche_ptr_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_option_from_niche_ptr"), option_from_niche_ptr_idx);
-  fns.push(build_rt_option_from_niche_ptr(arena_alloc_idx, enum_tag, none_tag, some_tag));
+  let (none_layout, some_layout) = if enum_layouts.identity_table.is_some() {
+    let nominal = crate::wasm::host::builtins::core_enum_def("Option").map_err(|e| e.to_string())?;
+    let layout = |tag, arity| enum_layouts.get_for_def(&nominal, tag, arity).map_or(0, |(id, _)| id);
+    (layout("none", 0), layout("some", 1))
+  } else {
+    (0, 0)
+  };
+  fns.push(build_rt_option_from_niche_ptr(
+    arena_alloc_idx,
+    enum_tag,
+    (none_tag, none_layout),
+    (some_tag, some_layout),
+  ));
 
   let struct_load_field_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_struct_load_field"), struct_load_field_idx);
@@ -1182,7 +1207,7 @@ pub(super) fn build_runtime_fns(
   fns.push(build_rt_enum_assoc(
     enum_layouts,
     arena_alloc_idx,
-    (enum_tag, none_tag, some_tag),
+    (enum_tag, none_tag, some_tag, bool_tag),
     (is_heap_ptr_idx, enum_load_payload_idx, struct_store_field_idx),
   ));
 
@@ -1473,7 +1498,12 @@ pub(super) fn build_rt_hash_f64() -> CompiledFn {
 /// Runtime helper: load a compact Struct field from `(ptr, offset, kind)` and return as `f64`.
 /// Materialize a fresh nominal `Option` enum in Scratch Arena from a nullable niche `i32` ptr.
 /// Every escaping read allocates a distinct object so `identical? None None == false` holds.
-pub(super) fn build_rt_option_from_niche_ptr(arena_alloc_idx: u32, enum_tag: i32, none_tag: i32, some_tag: i32) -> CompiledFn {
+pub(super) fn build_rt_option_from_niche_ptr(
+  arena_alloc_idx: u32,
+  enum_tag: i32,
+  (none_tag, none_layout): (i32, u16),
+  (some_tag, some_layout): (i32, u16),
+) -> CompiledFn {
   let mut b = RuntimeFnBuilder::new(1);
   let raw_base = b.alloc_i32();
   let ptr = b.alloc_i32();
@@ -1493,7 +1523,9 @@ pub(super) fn build_rt_option_from_niche_ptr(arena_alloc_idx: u32, enum_tag: i32
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalTee(ptr));
-  b.emit(Instruction::I64Const(((none_tag as u64) << 32) as i64));
+  b.emit(Instruction::I64Const(
+    (((none_tag as u64) << 32) | (u64::from(none_layout) << 16)) as i64,
+  ));
   b.emit(Instruction::I64Store(mem_arg_i64(0)));
   b.emit(Instruction::LocalGet(ptr));
   b.emit(Instruction::Else);
@@ -1509,7 +1541,9 @@ pub(super) fn build_rt_option_from_niche_ptr(arena_alloc_idx: u32, enum_tag: i32
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalTee(ptr));
-  b.emit(Instruction::I64Const((((some_tag as u64) << 32) | 1) as i64));
+  b.emit(Instruction::I64Const(
+    (((some_tag as u64) << 32) | (u64::from(some_layout) << 16) | 1) as i64,
+  ));
   b.emit(Instruction::I64Store(mem_arg_i64(0)));
   b.emit(Instruction::LocalGet(ptr));
   b.emit(Instruction::LocalGet(0));
@@ -2010,7 +2044,7 @@ fn push_value_fits_struct_field_kind(
 pub(super) fn build_rt_enum_assoc(
   enum_layouts: &EnumLayouts,
   arena_alloc_idx: u32,
-  (enum_tag, none_tag, some_tag): (i32, i32, i32),
+  (enum_tag, none_tag, some_tag, bool_tag): (i32, i32, i32, i32),
   (is_heap_ptr_idx, enum_load_payload_idx, struct_store_field_idx): (u32, u32, u32),
 ) -> CompiledFn {
   // params: 0 = src (i32), 1 = idx (i32), 2 = val (f64)
@@ -2142,7 +2176,7 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::LocalGet(dst));
     b.emit(Instruction::Return);
     b.emit(Instruction::Else);
-    // A non-fitting payload unpacks to layout zero without narrowing.
+    // A non-fitting payload uses flat slots while retaining its reflected definition.
     b.emit(Instruction::LocalGet(count));
     b.emit(Instruction::I32Const(1));
     b.emit(Instruction::I32Add);
@@ -2152,7 +2186,16 @@ pub(super) fn build_rt_enum_assoc(
     emit_alloc_enum(&mut b, size);
     b.emit(Instruction::LocalGet(dst));
     b.emit(Instruction::LocalGet(count));
-    b.emit(Instruction::I32Store(mem_arg_i32(0))); // count @ 0, layout_id = 0 @ 2
+    if let Some(table) = enum_layouts.identity_table {
+      b.emit(Instruction::LocalGet(layout_id));
+      b.emit(Instruction::I32Const(8));
+      b.emit(Instruction::I32Mul);
+      b.emit(Instruction::I32Load(mem_arg_i32((table + 4) as u64)));
+      b.emit(Instruction::I32Const(16));
+      b.emit(Instruction::I32Shl);
+      b.emit(Instruction::I32Or);
+    }
+    b.emit(Instruction::I32Store(mem_arg_i32(0)));
     b.emit(Instruction::LocalGet(dst));
     b.emit(Instruction::LocalGet(0));
     b.emit(Instruction::I32Load(mem_arg_i32(4)));
@@ -2175,6 +2218,37 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::LocalGet(0));
     b.emit(Instruction::LocalGet(k));
     b.emit(Instruction::Call(enum_load_payload_idx));
+    if enum_layouts.identity_table.is_some() {
+      // A Bool stored in one byte becomes an open value after flattening.
+      let field = b.alloc_f64();
+      b.emit(Instruction::LocalSet(field));
+      structs::push_load_struct_field_meta(&mut b.instructions, meta_ptr, k);
+      b.emit(Instruction::LocalSet(packed));
+      structs::push_extract_struct_field_kind(&mut b.instructions, packed);
+      b.emit(Instruction::I32Const(StructFieldKind::BoolU8 as i32));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::LocalGet(k));
+      b.emit(Instruction::I32Const(1));
+      b.emit(Instruction::I32Add);
+      b.emit(Instruction::LocalGet(1));
+      b.emit(Instruction::I32Ne);
+      b.emit(Instruction::I32And);
+      b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+      rt_emit_ensure_heap_capacity_const(&mut b, 16, vptr);
+      b.emit(Instruction::I32Eqz);
+      b.emit(Instruction::If(BlockType::Empty));
+      b.emit(Instruction::Unreachable);
+      b.emit(Instruction::End);
+      rt_emit_alloc_const(&mut b, 8, vptr, bool_tag);
+      b.emit(Instruction::LocalGet(vptr));
+      b.emit(Instruction::LocalGet(field));
+      b.emit(Instruction::F64Store(mem_arg_f64(0)));
+      b.emit(Instruction::LocalGet(vptr));
+      b.emit(Instruction::F64ConvertI32U);
+      b.emit(Instruction::Else);
+      b.emit(Instruction::LocalGet(field));
+      b.emit(Instruction::End);
+    }
     b.emit(Instruction::F64Store(mem_arg_f64(0)));
     b.emit(Instruction::LocalGet(k));
     b.emit(Instruction::I32Const(1));

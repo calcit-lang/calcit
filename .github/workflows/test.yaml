@@ -220,6 +220,7 @@ jobs:
             const tasks = [
               { name: "wasi-stdin", args: ["scripts/test-wasi-stdin.mjs"] },
               { name: "core-native-wasi", args: ["scripts/run-core-tests.mjs", "--backend", "native,wasi"] },
+              { name: "enum-definition", args: ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/wasm-enum-definition.cirru", "--backend", "native,js,wasm,wasi"] },
               { name: "test-struct-wasm-compact", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-struct.cirru", "--tag", "wasm-compact-portable", "--backend", "native,wasi"] },
               { name: "test-types-inference-targets", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--target", "test-types-inference.main/slice-with-contract", "--target", "test-types-inference.main/test-list-inference", "--target", "test-types-inference.main/option-recur-sum", "--target", "test-types-inference.main/option-recursive-count", "--backend", "native,wasi"] },
               { name: "test-types-inference-tags", args: ["scripts/run-core-tests.mjs", "--snapshot", "calcit/test-types-inference.cirru", "--tag", "list-reverse-index", "--name", "typed-number-receiver", "--name", "keeps-number-and-string-element-types", "--backend", "wasi"] },

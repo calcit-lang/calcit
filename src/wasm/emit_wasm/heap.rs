@@ -179,42 +179,29 @@ fn emit_align_heap_ptr(ctx: &mut WasmGenCtx) {
 /// leaking their internal nil / numeric sentinel representation.
 pub(super) fn emit_option_enum(ctx: &mut WasmGenCtx, payload_local: Option<u32>) -> Result<(), String> {
   let tag_name = if payload_local.is_some() { "some" } else { "none" };
-  emit_core_enum(ctx, tag_name, payload_local.as_slice())
+  emit_core_enum(ctx, "Option", tag_name, payload_local.as_slice())
 }
 
-/// Core enums share the constructor's tag and ordered payload layout, returning
-/// the raw i32 heap pointer local without converting through f64.
-pub(super) fn emit_core_enum_raw_i32(ctx: &mut WasmGenCtx, tag_name: &str, payload_locals: &[u32]) -> Result<u32, String> {
-  let tag_id = *ctx
+/// Native primitives and source constructors share the same nominal identity.
+pub(super) fn emit_core_enum(ctx: &mut WasmGenCtx, name: &'static str, tag_name: &str, values: &[u32]) -> Result<(), String> {
+  let tag = *ctx
     .tag_index
     .get(tag_name)
-    .ok_or_else(|| format!("Core enum tag missing from WASM tag index: {tag_name}"))?;
-  let payload_count = payload_locals.len();
-  let payload_u16 = u16::try_from(payload_count).map_err(|_| "Enum payload count exceeds u16 range")?;
-  let ptr_local = ctx.alloc_local_typed(ValType::I32);
-  emit_bump_alloc(ctx, ((1 + payload_count) * 8) as i32, ptr_local, "enum");
-  emit_store_enum_header(ctx, ptr_local, payload_u16, 0, tag_id);
-
-  for (idx, payload) in payload_locals.iter().enumerate() {
-    ctx.emit(Instruction::LocalGet(ptr_local));
-    ctx.emit(Instruction::LocalGet(*payload));
-    ctx.emit(Instruction::F64Store(mem_arg_f64(((1 + idx) * 8) as u64)));
-  }
-
-  Ok(ptr_local)
-}
-
-/// Core enums share the constructor's tag and ordered payload layout.
-pub(super) fn emit_core_enum(ctx: &mut WasmGenCtx, tag_name: &str, payload_locals: &[u32]) -> Result<(), String> {
-  let ptr_local = emit_core_enum_raw_i32(ctx, tag_name, payload_locals)?;
-  ctx.emit(Instruction::LocalGet(ptr_local));
+    .ok_or_else(|| format!("missing core enum tag: {tag_name}"))?;
+  let ptr = if ctx.enum_layouts.identity_table.is_some() {
+    let nominal = crate::wasm::host::builtins::core_enum_def(name).map_err(|e| e.to_string())?;
+    emit_alloc_nominal_enum_from_f64_locals(ctx, &nominal, tag_name, tag, values)?
+  } else {
+    emit_alloc_legacy_enum_from_f64_locals(ctx, tag, values)?
+  };
+  ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::F64ConvertI32U);
   Ok(())
 }
 
 /// Allocate a one-payload Result enum using the same compact layout as `%::`.
 pub(super) fn emit_result_enum(ctx: &mut WasmGenCtx, tag_name: &str, payload_local: u32) -> Result<(), String> {
-  emit_core_enum(ctx, tag_name, &[payload_local])
+  emit_core_enum(ctx, "Result", tag_name, &[payload_local])
 }
 
 // ===========================================================================

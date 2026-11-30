@@ -538,16 +538,29 @@ pub(in crate::wasm::emit_wasm) fn build_rt_json_parse_str_at(string_tag: i32) ->
   b.finish(vec![ValType::I32; 3], vec![ValType::I32; 3])
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct JsonVariant {
+  pub tag: u32,
+  pub layout_id: u16,
+  pub field: Option<StructFieldLayout>,
+}
+
+impl JsonVariant {
+  fn header(self, count: u16) -> i64 {
+    ((u64::from(self.tag) << 32) | (u64::from(self.layout_id) << 16) | u64::from(count)) as i64
+  }
+}
+
 /// Tag IDs and equality helper needed to construct closed `JsonValue` enum values directly.
 #[derive(Clone, Copy)]
 pub(in crate::wasm::emit_wasm) struct JsonValueEnumTags {
   pub enum_tag: i32,
-  pub null_variant: u32,
-  pub bool_variant: u32,
-  pub number_variant: u32,
-  pub string_variant: u32,
-  pub array_variant: u32,
-  pub object_variant: u32,
+  pub null_variant: JsonVariant,
+  pub bool_variant: JsonVariant,
+  pub number_variant: JsonVariant,
+  pub string_variant: JsonVariant,
+  pub array_variant: JsonVariant,
+  pub object_variant: JsonVariant,
   pub map_key_equal_idx: u32,
 }
 
@@ -645,7 +658,7 @@ fn build_rt_json_parse_at_impl(
     b.emit(Instruction::Return);
   };
 
-  let emit_wrap_enum_0 = |b: &mut RuntimeFnBuilder, enum_tag: i32, variant_tag: u32, cur_local: u32| {
+  let emit_wrap_enum_0 = |b: &mut RuntimeFnBuilder, enum_tag: i32, variant: JsonVariant, cur_local: u32| {
     rt_emit_ensure_heap_capacity_const(b, 16, req_bytes);
     b.emit(Instruction::I32Eqz);
     b.emit(Instruction::If(BlockType::Empty));
@@ -653,13 +666,13 @@ fn build_rt_json_parse_at_impl(
     b.emit(Instruction::End);
     rt_emit_alloc_const(b, 8, boxed_ptr, enum_tag);
     b.emit(Instruction::LocalGet(boxed_ptr));
-    b.emit(Instruction::I64Const(((variant_tag as u64) << 32) as i64));
+    b.emit(Instruction::I64Const(variant.header(0)));
     b.emit(Instruction::I64Store(mem_arg_i64(0)));
     b.emit(Instruction::LocalGet(boxed_ptr));
     b.emit(Instruction::F64ConvertI32U);
   };
 
-  let emit_wrap_enum_1 = |b: &mut RuntimeFnBuilder, enum_tag: i32, variant_tag: u32, payload_local: u32, cur_local: u32| {
+  let emit_wrap_enum_1 = |b: &mut RuntimeFnBuilder, enum_tag: i32, variant: JsonVariant, payload_local: u32, cur_local: u32| {
     rt_emit_ensure_heap_capacity_const(b, 24, req_bytes);
     b.emit(Instruction::I32Eqz);
     b.emit(Instruction::If(BlockType::Empty));
@@ -667,11 +680,15 @@ fn build_rt_json_parse_at_impl(
     b.emit(Instruction::End);
     rt_emit_alloc_const(b, 16, boxed_ptr, enum_tag);
     b.emit(Instruction::LocalGet(boxed_ptr));
-    b.emit(Instruction::I64Const((((variant_tag as u64) << 32) | 1u64) as i64));
+    b.emit(Instruction::I64Const(variant.header(1)));
     b.emit(Instruction::I64Store(mem_arg_i64(0)));
     b.emit(Instruction::LocalGet(boxed_ptr));
     b.emit(Instruction::LocalGet(payload_local));
-    b.emit(Instruction::F64Store(mem_arg_f64(8)));
+    if let Some(field) = variant.field {
+      component::push_store_f64_into_compact_struct_field(&mut b.instructions, field);
+    } else {
+      b.emit(Instruction::F64Store(mem_arg_f64(8)));
+    }
     b.emit(Instruction::LocalGet(boxed_ptr));
     b.emit(Instruction::F64ConvertI32U);
   };

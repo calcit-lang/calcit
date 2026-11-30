@@ -1,4 +1,6 @@
 mod core_enum_value;
+#[cfg(feature = "wasm")]
+pub(crate) use core_enum_value::core_enum_def;
 pub mod effects;
 mod json;
 mod lists;
