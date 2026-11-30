@@ -575,6 +575,31 @@
                   (:some _) (assert= true false)
                   (:none) (assert= true true)
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |preserves-scalar-identity-through-replacements)
+              :code $ quote $ let
+                  apply-many $ fn (base changes)
+                    hint-fn $ Fn Any
+                      List $ Option Any
+                      -> Any
+                    match (destruct-list changes)
+                      (:none) base
+                      (:some change rest)
+                        match change
+                          (:none) (recur base rest)
+                          (:some replacement) (recur replacement rest)
+                  bool-result $ apply-many (any:box 1)
+                    []
+                      Some $ any:box false
+                      Some $ any:box true
+                  num-result $ apply-many (any:box false)
+                    []
+                      Some $ any:box 1
+                      Some $ any:box 0
+                assert= (Some true) (any:downcast bool-result Bool)
+                assert= None $ any:downcast bool-result Number
+                assert= (Some 0) (any:downcast num-result Number)
+                assert= None $ any:downcast num-result Bool
+              :tags $ #{} :core :unit
         '&core-buf-list-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for BufList: Debug."
           :code $ quote $ def &core-buf-list-impls
