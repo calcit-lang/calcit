@@ -8030,6 +8030,16 @@
                       contains? value index
                 assert= true $ has-index (Some 1) 1 true
               :tags $ #{} :public-enum-result-evidence :unit
+            %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
+              :code $ quote $ assert= ([] true false)
+                []
+                  assert-type
+                    contains? (&{} :a 1) :a
+                    , Bool
+                  assert-type
+                    contains? ([] :a) 1
+                    , Bool
+              :tags $ #{} :core :unit
         'cos $ %{} 'CodeEntry
           :doc "|公开的余弦函数。cos n 接收以弧度表示的 Number，返回 Number；保留原有非有限数语义。"
           :code $ quote &runtime-implementation
@@ -9819,6 +9829,16 @@
               :code $ quote $ do
                 assert= true $ empty? $ []
                 assert= false $ empty? $ [] 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |proves-bool-on-typed-receivers)
+              :code $ quote $ assert= ([] true false)
+                []
+                  assert-type
+                    empty? $ &{}
+                    , Bool
+                  assert-type
+                    empty? $ [] :a
+                    , Bool
               :tags $ #{} :core :unit
         'encode-map-as $ %{} 'CodeEntry
           :doc "||Encode a typed value into the open data shape that `decode-map-as` reads back, so `decode-map-as (encode-map-as x T) T` equals `x`. Syntax: (encode-map-as value TypeExpr). Structs become tag-keyed maps; an `Option :some x` struct field stores `x` and an `Option :none` field is left out. Enum values keep their nominal form with encoded payloads; lists, tuples, sets, maps and union members are encoded by their declared shape. The value must already have the declared type: a known mismatch is rejected during preprocessing with E_ENCODE_MAP_AS_TYPE_MISMATCH; in native and JavaScript, a union whose members share one map shape fails at runtime instead of encoding ambiguously, while WASM and WASI reject `Union`, `Ref`, `Symbol`, `Buffer`, and `CirruQuote` shape nodes during compilation with E_WASM_EDN_SHAPE before evaluating the value. Use `format-cirru-edn` or `to-js-data` on the result to write it out."
