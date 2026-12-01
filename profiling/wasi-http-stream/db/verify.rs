@@ -31,6 +31,35 @@ async fn calcit_stream_kv() {
   let adapter_limit = memory.maximum().expect("adapter must have a hard memory ceiling") * memory.page_size();
   let other_memory_limit = 100 * 65536;
   assert!(adapter_limit + other_memory_limit <= 8 * 1024 * 1024);
+  let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let origin = format!("http://{}", listener.local_addr().unwrap());
+  let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+  let observed = requests.clone();
+  let server = tokio::spawn(async move {
+    loop {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let observed = observed.clone();
+      tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let mut line = String::new();
+        let mut request = BufReader::new(&mut socket);
+        request.read_line(&mut line).await.unwrap();
+        let slow = line.starts_with("GET /slow ");
+        assert!(slow || line.starts_with("GET /enrich "));
+        loop {
+          line.clear();
+          if request.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+            break;
+          }
+        }
+        observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if slow {
+          tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let _ = socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+      });
+    }
+  });
   let seed_bytes = [0, 255, 65];
   let invalid_seed = [0, 254, 65];
   for (seed, grants, expected_status) in [
@@ -46,13 +75,15 @@ async fn calcit_stream_kv() {
     if let Some(seed) = seed {
       kv.lock().unwrap().set(&inspector, "app:seed", seed, None).unwrap();
     }
-    let access = grants.into_iter().fold(DbConfig::default(), |config, prefix| config.allow_kv_prefix(prefix));
+    let access = grants
+      .into_iter()
+      .fold(DbConfig::default(), |config, prefix| config.allow_kv_prefix(prefix));
     let state = WasmtimeDbState::new(
       access,
       Box::new(SqliteSqlBackend::in_memory().unwrap()),
       Box::new(ObservedKv(kv.clone())),
     );
-    let mut runner = HttpDbServiceRunner::new(&bytes, state, Some(other_memory_limit as usize))
+    let mut runner = HttpDbServiceRunner::new_with_upstream(&bytes, state, Some(other_memory_limit as usize), Some(&origin))
       .await
       .unwrap();
     let body: Vec<u8> = (0..2 * 1024 * 1024).map(|n| n as u8).collect();
@@ -70,7 +101,7 @@ async fn calcit_stream_kv() {
       let before = wall_ms();
       let started = std::time::Instant::now();
       let reply = runner
-        .handle_request(http::Method::POST, "/echo", vec![], request_body)
+        .handle_request(http::Method::POST, "/enrich", vec![], request_body)
         .await
         .unwrap();
       let elapsed = started.elapsed();
@@ -96,6 +127,13 @@ async fn calcit_stream_kv() {
         samples.push(elapsed);
       }
     }
+    if expected_status == 201 {
+      for (path, code) in [("/slow", 504), ("/enrich", 201)] {
+        let reply = runner.handle_request(http::Method::POST, path, vec![], vec![0, 255]).await.unwrap();
+        assert_eq!(reply.status, code);
+        assert_eq!(reply.body, vec![255, 0]);
+      }
+    }
     if !samples.is_empty() {
       samples.sort();
       let samples_count = samples.len();
@@ -103,7 +141,7 @@ async fn calcit_stream_kv() {
       let total_secs = samples.iter().sum::<std::time::Duration>().as_secs_f64();
       let mib = (samples_count * body.len()) as f64 / (1024.0 * 1024.0);
       println!(
-        "KV + HTTP: {samples_count} warm turns, {median_ms:.2} ms median, {:.2} MiB/s, {} component bytes, {} bytes largest guest memory",
+        "KV + outbound HTTP + stream: {samples_count} warm turns, {median_ms:.2} ms median, {:.2} MiB/s, {} component bytes, {} bytes largest guest memory",
         mib / total_secs,
         bytes.len(),
         runner.peak_memory_bytes()
@@ -112,4 +150,6 @@ async fn calcit_stream_kv() {
     let stored = kv.lock().unwrap().get(&inspector, "app:probe").unwrap();
     assert!(stored.is_none(), "the request must never create an intermediate probe key");
   }
+  assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 11);
+  server.abort();
 }

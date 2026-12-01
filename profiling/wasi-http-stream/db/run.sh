@@ -24,7 +24,7 @@ cargo run --quiet --locked --manifest-path "$bindgen/Cargo.toml" --bin calcit-bi
 calcit wasm --boundary component --emit-path "$out"
 wasm-tools component embed "$out/wit" "$out/program.wasm" -o "$out/business-core.wasm"
 wasm-tools component new "$out/business-core.wasm" -o "$out/components/routing.wasm"
-cargo rustc --manifest-path ../Cargo.toml --locked --release --target wasm32-unknown-unknown --target-dir "$out/guest" -- -C link-arg=--max-memory=1835008
+cargo rustc --features upstream --manifest-path ../Cargo.toml --locked --release --target wasm32-unknown-unknown --target-dir "$out/guest" -- -C link-arg=--max-memory=1835008
 wasm-tools component embed ../transform-import.wit "$out/guest/wasm32-unknown-unknown/release/p3_echo.wasm" -o "$out/http-core.wasm"
 wasm-tools component new "$out/http-core.wasm" -o "$out/http.wasm"
 wasm-tools compose "$out/http.wasm" -p "$out/components" -o "$out/service.wasm"
