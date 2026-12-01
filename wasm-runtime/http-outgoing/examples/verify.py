@@ -88,15 +88,23 @@ def port_from_log(process, log):
 
 
 def run(upstream, output):
-    env = dict(os.environ, CALCIT_TEST_UPSTREAM_PORT=str(upstream.server_port))
-    subprocess.run(["cargo", "build", "--locked", "--release", "--example", "loopback",
-                    "--target", "wasm32-unknown-unknown", "--target-dir", str(output)], cwd=ROOT, env=env, check=True)
-    module = output / "wasm32-unknown-unknown/release/examples/loopback.wasm"
-    component = output / "loopback.wasm"
-    subprocess.run(["wasm-tools", "component", "new", str(module), "-o", str(component)], check=True)
+    subprocess.run(["cargo", "build", "--locked", "--release", "--lib", "--example", "loopback",
+                    "--target", "wasm32-unknown-unknown", "--target-dir", str(output)], cwd=ROOT, check=True)
+    build = output / "wasm32-unknown-unknown/release"
+    client, transport, component = (output / name for name in ("client.wasm", "transport.wasm", "service.wasm"))
+    for source, packaged in [(build / "examples/loopback.wasm", client), (build / "calcit_wasm_http_outgoing.wasm", transport)]:
+        subprocess.run(["wasm-tools", "component", "new", source, "-o", packaged], check=True)
+    subprocess.run([os.environ.get("CALCIT_BIN", "calcit"), "wasm", "--boundary", "component", "--emit-path", output],
+                   cwd=ROOT / "examples/calcit", check=True)
+    business_core = output / "business-core.wasm"
+    subprocess.run(["wasm-tools", "component", "embed", ROOT / "wit", "--world", "business", output / "program.wasm",
+                    "-o", business_core], check=True)
+    subprocess.run(["wasm-tools", "component", "new", business_core, "-o", output / "routing.wasm"], check=True)
+    subprocess.run(["wasm-tools", "compose", client, "-p", output, "-d", transport, "-o", component], check=True)
     full = (bytes(range(251)) * (LIMIT // 251 + 1))[:LIMIT]
     cases = [
-        ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
+        ("/calcit/get", 200, b"hello"), ("/calcit/post", 200, bytes([0, 255, 128, 65])),
+        ("/calcit/slow", 502, b"deadline"), ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
         ("/not-found", 404, b"missing"), ("/zero-limit", 502, b"response-too-large"),
         ("/absolute-url", 502, b"invalid-target"), ("/network-path", 502, b"invalid-target"),
         ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
@@ -105,8 +113,19 @@ def run(upstream, output):
         ("/short", 502, b"transport"), ("/slow", 502, b"deadline"),
         ("/drip", 502, b"deadline"), ("/get", 201, b"hello"),
     ]
+    verify_requests(component, [], [("/get", 502, b"denied")])
+    verify_requests(component, ["--env", "CALCIT_HTTP_UPSTREAM=https://user@invalid"], [("/get", 502, b"invalid-target")])
+    with upstream.lock:
+        assert not upstream.paths, upstream.paths
+    verify_requests(component, ["--env", f"CALCIT_HTTP_UPSTREAM=http://127.0.0.1:{upstream.server_port}"], cases)
+    with upstream.lock:
+        assert set(upstream.paths).isdisjoint({"/over", "/bad-limit", "/zero-time"}), upstream.paths
+    print(f"Passed {len(cases)} outbound transport cases and two deployment configuration checks")
+
+
+def verify_requests(component, configuration, cases):
     with tempfile.TemporaryFile() as log, subprocess.Popen(
-        ["wasmtime", "serve", "--max-instance-reuse-count", "16", "--addr", "127.0.0.1:0", str(component)],
+        ["wasmtime", "serve", "-Scli=y", *configuration, "--max-instance-reuse-count", "16", "--addr", "127.0.0.1:0", str(component)],
         stderr=log,
     ) as server:
         try:
@@ -120,11 +139,9 @@ def run(upstream, output):
                     assert actual == expected, path
                     if path == "/not-found":
                         assert response.headers.get_all("X-Route") == ["first", "second"]
-            with upstream.lock:
-                assert set(upstream.paths).isdisjoint({"/over", "/bad-limit", "/zero-time"}), upstream.paths
         finally:
             server.terminate()
-    print(f"Passed {len(cases)} real outbound transport cases")
+
 
 
 if __name__ == "__main__":

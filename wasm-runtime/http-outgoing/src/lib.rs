@@ -196,3 +196,58 @@ mod tests {
     assert!(matches!(Error::from(ErrorCode::ConnectionRefused), Error::Transport(_)));
   }
 }
+
+#[cfg(target_arch = "wasm32")]
+mod component {
+  wit_bindgen::generate!({ world: "transport" });
+  use exports::calcit::http::upstream::{Failure, Guest, Header, Method, Response};
+  use wasip2::http::types::{Method as HttpMethod, Scheme};
+
+  struct Transport;
+  export!(Transport);
+
+  impl Guest for Transport {
+    fn send(verb: Method, path: String, body: Vec<u8>, timeout_ms: u32, max_response_bytes: u32) -> Result<Response, Failure> {
+      let origin = wasip2::cli::environment::get_environment()
+        .into_iter()
+        .find(|(name, _)| name == "CALCIT_HTTP_UPSTREAM")
+        .map(|(_, origin)| origin)
+        .ok_or(Failure::CapabilityDenied)?;
+      let (scheme, authority) = origin.split_once("://").ok_or(Failure::InvalidTarget)?;
+      let scheme = match scheme {
+        "https" => Scheme::Https,
+        "http" => Scheme::Http,
+        _ => return Err(Failure::InvalidTarget),
+      };
+      if authority.is_empty() || authority.contains(['/', '?', '#', '@', '\\']) {
+        return Err(Failure::InvalidTarget);
+      }
+      let upstream = super::Upstream { scheme, authority };
+      let method = match verb {
+        Method::Get => HttpMethod::Get,
+        Method::Post => HttpMethod::Post,
+      };
+      let request = upstream.request(&method, &path)?;
+      let response = super::send(request, &body, timeout_ms, max_response_bytes)?;
+      Ok(Response {
+        status: response.status,
+        headers: response.headers.into_iter().map(|(name, value)| Header { name, value }).collect(),
+        body: response.body,
+      })
+    }
+  }
+
+  impl From<super::Error> for Failure {
+    fn from(error: super::Error) -> Self {
+      match error {
+        super::Error::InvalidTarget => Self::InvalidTarget,
+        super::Error::InvalidLimit => Self::InvalidLimit,
+        super::Error::Deadline => Self::Deadline,
+        super::Error::CapabilityDenied => Self::CapabilityDenied,
+        super::Error::RequestTooLarge => Self::RequestTooLarge,
+        super::Error::ResponseTooLarge => Self::ResponseTooLarge,
+        super::Error::Transport(detail) => Self::Transport(detail),
+      }
+    }
+  }
+}

@@ -1,8 +1,9 @@
 #![cfg(target_arch = "wasm32")]
 
-use calcit_wasm_http_outgoing::{Error, Response, Upstream, send};
+wit_bindgen::generate!({ world: "client" });
+use calcit::http::upstream::{Failure as Error, Method, Response, send};
 use std::io::Write;
-use wasip2::http::types::{Fields, IncomingRequest, Method, OutgoingBody, OutgoingResponse, ResponseOutparam, Scheme};
+use wasip2::http::types::{Fields, IncomingRequest, OutgoingBody, OutgoingResponse, ResponseOutparam};
 
 struct Loopback;
 wasip2::http::proxy::export!(Loopback);
@@ -10,10 +11,18 @@ wasip2::http::proxy::export!(Loopback);
 const LIMIT: usize = 4 * 1024 * 1024;
 
 fn call(path: &str) -> Result<Response, Error> {
-  let upstream = Upstream {
-    scheme: Scheme::Http,
-    authority: concat!("127.0.0.1:", env!("CALCIT_TEST_UPSTREAM_PORT")),
-  };
+  if let Some(target) = path.strip_prefix("/calcit") {
+    let post = target == "/post";
+    let body: &[u8] = if post { &[0, 255, 128, 65] } else { &[] };
+    let timeout = if target == "/slow" { 100 } else { 5000 };
+    return routing::forward(post, target, body, timeout, 16)
+      .map(|body| Response {
+        status: 200,
+        headers: vec![],
+        body,
+      })
+      .map_err(Error::Transport);
+  }
   let payload = match path {
     "/full" | "/over" => (0..LIMIT + usize::from(path == "/over")).map(|n| (n % 251) as u8).collect(),
     "/post" => vec![0, 255, 128, 65],
@@ -24,7 +33,7 @@ fn call(path: &str) -> Result<Response, Error> {
     "/network-path" => "//another.invalid/probe",
     other => other,
   };
-  let request = upstream.request(if payload.is_empty() { &Method::Get } else { &Method::Post }, target)?;
+  let method = if payload.is_empty() { Method::Get } else { Method::Post };
   let timeout = match path {
     "/zero-time" => 0,
     "/slow" | "/drip" => 300,
@@ -36,7 +45,7 @@ fn call(path: &str) -> Result<Response, Error> {
     "/bad-limit" => LIMIT + 1,
     _ => 16,
   };
-  send(request, &payload, timeout, limit as u32)
+  send(method, target, &payload, timeout, limit as u32)
 }
 
 impl wasip2::exports::http::incoming_handler::Guest for Loopback {
@@ -49,6 +58,7 @@ impl wasip2::exports::http::incoming_handler::Guest for Loopback {
         Error::ResponseTooLarge => "response-too-large",
         Error::InvalidTarget => "invalid-target",
         Error::InvalidLimit => "invalid-limit",
+        Error::Transport(ref detail) if detail == "deadline" => "deadline",
         Error::Transport(_) => "transport",
       };
       Response {
@@ -58,9 +68,9 @@ impl wasip2::exports::http::incoming_handler::Guest for Loopback {
       }
     });
     let fields = Fields::new();
-    for (name, value) in upstream.headers {
-      if name.eq_ignore_ascii_case("x-route") {
-        fields.append(&name, &value).unwrap();
+    for header in upstream.headers {
+      if header.name.eq_ignore_ascii_case("x-route") {
+        fields.append(&header.name, &header.value).unwrap();
       }
     }
     let response = OutgoingResponse::new(fields);
