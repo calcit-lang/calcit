@@ -3608,6 +3608,25 @@ fn core_wasm_typed_containers_survive_heap_address_aliasing_and_compaction() {
             , 1
           :examples $ []
           :schema $ quote $ Fn String (-> Number)
+        'check-number-key-diff $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-number-key-diff (a b common)
+            let
+                left $ &{} a 1
+                right $ &{} b 2
+                delta $ &map:diff-triple left right
+                exclusive $ - 1 common
+              if
+                and
+                  = (- 2 common) (&map:count (&merge left right))
+                  = exclusive (&map:count (&map:diff-new left right))
+                  = exclusive (&set:count (&map:diff-keys left right))
+                  = common (&set:count (&map:common-keys left right))
+                  = exclusive (&set:count (&list:nth delta 0))
+                  = exclusive (&map:count (&list:nth delta 1))
+                  = common (&list:count (&list:nth delta 2))
+                , 1 0
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
         'verify-aliasing $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export verify-aliasing (addr-s addr-p alias-s)
             let
@@ -3707,6 +3726,16 @@ fn core_wasm_typed_containers_survive_heap_address_aliasing_and_compaction() {
   let scratch_addr = str_new
     .call(&mut store, (alias_src, alias_text.len() as i32))
     .expect("__str_new alias");
+  // Two different Numbers can be addresses of structurally equal live strings.
+  let second_src = get_i32_global(&mut store, &instance, "__heap_ptr") + 64;
+  memory.write(&mut store, second_src as usize, alias_text.as_bytes()).unwrap();
+  let second_addr = str_new.call(&mut store, (second_src, alias_text.len() as i32)).unwrap();
+  assert_ne!(scratch_addr, second_addr);
+  let check_diff = instance
+    .get_typed_func::<(f64, f64, f64), f64>(&mut store, "check-number-key-diff")
+    .unwrap();
+  assert_eq!(check_diff.call(&mut store, (scratch_addr, second_addr, 0.0)).unwrap(), 1.0);
+  assert_eq!(check_diff.call(&mut store, (scratch_addr, scratch_addr, 1.0)).unwrap(), 1.0);
   assert_eq!(read_header_magic(&mut store, &instance, scratch_addr), HEAP_MAGIC);
   assert_eq!(
     commit_aliasing
@@ -3753,7 +3782,9 @@ fn core_wasm_typed_containers_survive_heap_address_aliasing_and_compaction() {
   let mut buf4 = [0u8; 4];
   let mut buf8 = [0u8; 8];
   memory.read(&store, buf_ptr + 4, &mut buf4).expect("read buf elem_kind");
-  assert_eq!(u32::from_le_bytes(buf4), 1, "BufList<Number> must stay PureScalar after compaction");
+  let raw_desc = u32::from_le_bytes(buf4);
+  assert_eq!(raw_desc & 0x3, 1, "BufList<Number> must stay PureScalar after compaction");
+  assert_eq!((raw_desc >> 3) & 0x7, 4, "BufList<Number> must carry ScalarKindTag::Number");
   memory.read(&store, buf_ptr + 8, &mut buf4).expect("read buf count");
   assert_eq!(u32::from_le_bytes(buf4), 2, "BufList count must be 2");
   memory.read(&store, buf_ptr + 16, &mut buf8).expect("read buf elem 0");

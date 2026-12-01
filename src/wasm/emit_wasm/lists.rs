@@ -7,12 +7,20 @@ use super::*;
 /// `[] elem0 elem1 ...` — create a list with static arity.
 pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   let count = args.len();
-  let elem_kind = if args.is_empty() {
-    ContainerSlotKind::EmptyUntyped
+  let elem_descs: Vec<u32> = args.iter().map(|arg| ContainerSlotKind::infer_expr_slot_desc(ctx, arg)).collect();
+  let joined = elem_descs
+    .iter()
+    .copied()
+    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+  // Fixed heterogeneous tuples (`[1 "a"]`) store raw scalars at their statically known positions;
+  // only set STRICT_BOXED when no unboxed PureScalar element enters the list.
+  let has_unboxed_scalar = elem_descs
+    .iter()
+    .any(|&d| (d & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32);
+  let elem_desc = if (joined & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed_scalar {
+    ContainerSlotKind::DynamicBoxed as u32
   } else {
-    args.iter().fold(ContainerSlotKind::EmptyUntyped, |acc, arg| {
-      acc.join(ContainerSlotKind::infer_expr_slot_kind(ctx, arg))
-    })
+    joined
   };
   let total_bytes = ((1 + count) * 8) as i32;
   let ptr = ctx.alloc_local_typed(ValType::I32);
@@ -22,7 +30,7 @@ pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   ctx.emit(Instruction::I32Const(count as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
   ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Const(elem_kind as i32));
+  ctx.emit(Instruction::I32Const(elem_desc as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
   for (i, arg) in args.iter().enumerate() {
@@ -36,11 +44,11 @@ pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
 }
 
 /// Builds a list from already-evaluated f64 locals with explicit `ContainerSlotKind`.
-pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], elem_kind: ContainerSlotKind) -> u32 {
-  let actual_kind = if items.is_empty() {
-    ContainerSlotKind::EmptyUntyped
+pub(super) fn emit_list_from_locals_desc(ctx: &mut WasmGenCtx, items: &[u32], elem_desc: u32) -> u32 {
+  let actual_desc = if items.is_empty() {
+    ContainerSlotKind::EmptyUntyped as u32
   } else {
-    elem_kind
+    elem_desc
   };
   let ptr = ctx.alloc_local_typed(ValType::I32);
   emit_bump_alloc(ctx, ((1 + items.len()) * 8) as i32, ptr, "list");
@@ -48,7 +56,7 @@ pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], e
   ctx.emit(Instruction::I32Const(items.len() as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
   ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Const(actual_kind as i32));
+  ctx.emit(Instruction::I32Const(actual_desc as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
   for (i, item) in items.iter().enumerate() {
     ctx.emit(Instruction::LocalGet(ptr));
@@ -61,17 +69,49 @@ pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], e
   list
 }
 
+pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], elem_kind: ContainerSlotKind) -> u32 {
+  emit_list_from_locals_desc(ctx, items, elem_kind as u32)
+}
+
 /// Builds a list from already-evaluated f64 locals and returns the f64 local
 /// holding the list pointer.
 pub(super) fn emit_list_from_locals(ctx: &mut WasmGenCtx, items: &[u32]) -> u32 {
   emit_list_from_locals_typed(ctx, items, ContainerSlotKind::DynamicBoxed)
 }
 
+/// Materialize a scalar only when a selected value leaves its typed context.
+pub(super) fn box_open_scalar(ctx: &mut WasmGenCtx, raw: u32, kind: &str) {
+  let ptr = ctx.alloc_local_typed(ValType::I32);
+  emit_bump_alloc(ctx, 8, ptr, kind);
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(raw));
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  ctx.ptr_to_f64(ptr);
+}
+
 pub(super) const LIST_BOUNDS_TRAP: &str = "&list:nth: index out of bounds";
 
 /// `&list:nth list idx` — element at dynamic index.
 pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_list_nth_selected(ctx, args, None)
+}
+
+pub(super) fn emit_list_nth_selected(
+  ctx: &mut WasmGenCtx,
+  args: &[Calcit],
+  selection: Option<(&ImplSelector, &[Arc<CalcitTypeAnnotation>])>,
+) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
+  let positional = if selection.is_none() && !matches!(args[1], Calcit::Number(_)) {
+    infer_wasm_static_type(ctx, &args[0]).and_then(|ty| extract_fixed_list_slot_types(ctx, &args[0], &ty))
+  } else {
+    None
+  };
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let index_value = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
@@ -95,6 +135,21 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
 
+  if let Some((selector, slots)) = selection {
+    for (position, slot) in slots.iter().enumerate() {
+      let selected = selector
+        .index_of(&WasmTypeEvidence::contract(slot.clone()))
+        .ok_or("missing tuple member")?;
+      ctx.emit(Instruction::LocalGet(index));
+      ctx.emit(Instruction::I32Const(position as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::I32Const(selected as i32));
+      ctx.emit(Instruction::LocalSet(selector.local));
+      ctx.end_one();
+    }
+  }
+
   // offset = (1 + idx) * 8
   ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::LocalGet(index));
@@ -104,6 +159,28 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  if let Some(fields) = positional.filter(|fields| fields.windows(2).any(|pair| pair[0] != pair[1])) {
+    let raw = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(raw));
+    for (pos, field) in fields.iter().enumerate() {
+      let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(field)) else {
+        continue;
+      };
+      ctx.emit(Instruction::LocalGet(index));
+      ctx.emit(Instruction::I32Const(pos as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      box_open_scalar(ctx, raw, kind);
+      ctx.emit(Instruction::LocalSet(raw));
+      ctx.emit(Instruction::End);
+    }
+    ctx.emit(Instruction::LocalGet(raw));
+  } else if receiver_boxed {
+    let raw = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(raw));
+    heap::emit_box_list_elem_from_ptr(ctx, ptr, raw);
+    ctx.emit(Instruction::LocalGet(raw));
+  }
   ctx.emit(Instruction::Else);
   if ctx.runtime_fn_index.contains_key(TRAP_WRITER) {
     emit_trap_text(ctx, "&list:nth: index out of bounds\n")?;
@@ -117,6 +194,11 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
 /// `&list:first list` — `Option :some first`, or `Option :none` for an empty list.
 pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&list:first expects 1 arg")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
   ctx.emit(Instruction::LocalGet(count));
@@ -128,6 +210,9 @@ pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::LocalGet(src));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(value));
+  if receiver_boxed {
+    heap::emit_box_list_elem_from_ptr(ctx, src, value);
+  }
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::End);
   Ok(())
@@ -136,6 +221,11 @@ pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 /// `&list:last list` — `Option :some last`, or `Option :none` for an empty list.
 pub(super) fn emit_list_last(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&list:last expects 1 arg")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
   ctx.emit(Instruction::LocalGet(count));
@@ -155,6 +245,9 @@ pub(super) fn emit_list_last(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(value));
+  if receiver_boxed {
+    heap::emit_box_list_elem_from_ptr(ctx, src, value);
+  }
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::End);
   Ok(())
@@ -194,22 +287,24 @@ pub(super) fn emit_list_append(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   expect_arity(2, args, "append expects 2 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let old_count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[1]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   // Evaluate element into a local BEFORE allocation
   let elem = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(elem));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
 
   let new_count = ctx.i32_offset(old_count, 1);
 
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
-  // Copy old elements: dst[8..] ← src[8..]
+  // Copy old elements: dst[8..] ← src[8..], boxing PureScalar(tag) when widening to STRICT_BOXED
   let dst_base = emit_addr_offset(ctx, dst, 8);
   let src_base = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_base, src_base, old_count);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
 
   // Store new element at dst[8 + old_count * 8]
   emit_list_store_elem(ctx, dst, old_count, elem);
@@ -223,26 +318,28 @@ pub(super) fn emit_list_prepend(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   expect_arity(2, args, "prepend expects 2 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let old_count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[1]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let elem = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(elem));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
 
   let new_count = ctx.i32_offset(old_count, 1);
 
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
   // Store element at dst[8]
   ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(elem));
   ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
 
-  // Copy old elements: dst[16..] ← src[8..]
+  // Copy old elements: dst[16..] ← src[8..], boxing PureScalar(tag) when widening to STRICT_BOXED
   let dst_base = emit_addr_offset(ctx, dst, 16);
   let src_base = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_base, src_base, old_count);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
 
   ctx.ptr_to_f64(dst);
   Ok(())
@@ -605,7 +702,7 @@ pub(super) fn emit_list_flatten_f64_local(ctx: &mut WasmGenCtx, outer_f64: u32) 
   // === Allocate result of size `total` ===
   let dst = emit_alloc_typed_list_dyn(ctx, total, out_kind);
 
-  // === Pass 2: copy elements into result ===
+  // === Pass 2: copy elements into result, boxing scalars when widened ===
   let write_idx = ctx.alloc_i32(0);
   let i2 = ctx.alloc_i32(0);
   ctx.begin_block();
@@ -613,6 +710,7 @@ pub(super) fn emit_list_flatten_f64_local(ctx: &mut WasmGenCtx, outer_f64: u32) 
   ctx.loop_exit_if_ge(i2, outer_count);
   let inner_ptr2 = emit_list_load_ptr(ctx, outer_ptr, i2);
   let inner_count2 = emit_load_container_count_i32(ctx, inner_ptr2);
+  let inner_kind2 = emit_load_container_kind_i32(ctx, inner_ptr2);
   let dst_base = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::I32Const(8));
@@ -623,7 +721,7 @@ pub(super) fn emit_list_flatten_f64_local(ctx: &mut WasmGenCtx, outer_f64: u32) 
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(dst_base));
   let src_base2 = emit_addr_offset(ctx, inner_ptr2, 8);
-  emit_copy_f64_loop(ctx, dst_base, src_base2, inner_count2);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base2, inner_count2, inner_kind2, out_kind);
   ctx.emit(Instruction::LocalGet(write_idx));
   ctx.emit(Instruction::LocalGet(inner_count2));
   ctx.emit(Instruction::I32Add);
@@ -707,7 +805,7 @@ pub(super) fn emit_list_concat_two_i32(ctx: &mut WasmGenCtx, src_a: u32, src_b: 
   // Copy a: dst[8..] <- src_a[8..]
   let dst_base_a = emit_addr_offset(ctx, dst, 8);
   let src_base_a = emit_addr_offset(ctx, src_a, 8);
-  emit_copy_f64_loop(ctx, dst_base_a, src_base_a, count_a);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base_a, src_base_a, count_a, kind_a, out_kind);
 
   // Copy b: dst[8 + count_a*8 ..] <- src_b[8..]
   let dst_base_b = ctx.alloc_local_typed(ValType::I32);
@@ -720,7 +818,7 @@ pub(super) fn emit_list_concat_two_i32(ctx: &mut WasmGenCtx, src_a: u32, src_b: 
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(dst_base_b));
   let src_base_b = emit_addr_offset(ctx, src_b, 8);
-  emit_copy_f64_loop(ctx, dst_base_b, src_base_b, count_b);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base_b, src_base_b, count_b, kind_b, out_kind);
 
   dst
 }
@@ -730,9 +828,10 @@ pub(super) fn emit_list_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   expect_arity(3, args, "&list:assoc expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[2]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[2]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let idx = ctx.alloc_local_typed(ValType::I32);
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
@@ -740,13 +839,14 @@ pub(super) fn emit_list_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   let val = ctx.alloc_local();
   emit_expr(ctx, &args[2])?;
   ctx.emit(Instruction::LocalSet(val));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, val, add_desc_local, out_desc);
 
-  let dst = emit_alloc_typed_list_dyn(ctx, count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, count, out_desc);
 
   // Copy all elements
   let dst_base = emit_addr_offset(ctx, dst, 8);
   let src_base = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_base, src_base, count);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, count, src_desc, out_desc);
 
   // Overwrite at idx: dst[8 + idx*8]
   emit_list_store_elem(ctx, dst, idx, val);
@@ -760,9 +860,10 @@ pub(super) fn emit_list_assoc_before(ctx: &mut WasmGenCtx, args: &[Calcit]) -> R
   expect_arity(3, args, "&list:assoc-before expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[2]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[2]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let idx = ctx.alloc_local_typed(ValType::I32);
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
@@ -770,10 +871,11 @@ pub(super) fn emit_list_assoc_before(ctx: &mut WasmGenCtx, args: &[Calcit]) -> R
   let val = ctx.alloc_local();
   emit_expr(ctx, &args[2])?;
   ctx.emit(Instruction::LocalSet(val));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, val, add_desc_local, out_desc);
 
   // new_count = count + 1
   let new_count = ctx.i32_offset(count, 1);
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
   // Copy [0..idx): dst_base = dst+8, src_base = src+8, n = idx
   let before_n = ctx.alloc_local_typed(ValType::I32);
@@ -781,7 +883,7 @@ pub(super) fn emit_list_assoc_before(ctx: &mut WasmGenCtx, args: &[Calcit]) -> R
   ctx.emit(Instruction::LocalSet(before_n));
   let dst_b1 = emit_addr_offset(ctx, dst, 8);
   let src_b1 = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_b1, src_b1, before_n);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_b1, src_b1, before_n, src_desc, out_desc);
 
   // Store val at dst[8 + idx*8]
   emit_list_store_elem(ctx, dst, idx, val);
@@ -815,7 +917,7 @@ pub(super) fn emit_list_assoc_before(ctx: &mut WasmGenCtx, args: &[Calcit]) -> R
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(src_b2));
 
-  emit_copy_f64_loop(ctx, dst_b2, src_b2, after_n);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_b2, src_b2, after_n, src_desc, out_desc);
 
   ctx.ptr_to_f64(dst);
   Ok(())
@@ -827,9 +929,10 @@ pub(super) fn emit_list_assoc_after(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   // assoc-after(xs, idx, val) = assoc-before(xs, idx+1, val)
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[2]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[2]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let idx = ctx.alloc_local_typed(ValType::I32);
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
@@ -839,9 +942,10 @@ pub(super) fn emit_list_assoc_after(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   let val = ctx.alloc_local();
   emit_expr(ctx, &args[2])?;
   ctx.emit(Instruction::LocalSet(val));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, val, add_desc_local, out_desc);
 
   let new_count = ctx.i32_offset(count, 1);
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
   // Copy [0..idx)
   let before_n = ctx.alloc_local_typed(ValType::I32);
@@ -849,7 +953,7 @@ pub(super) fn emit_list_assoc_after(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   ctx.emit(Instruction::LocalSet(before_n));
   let dst_b1 = emit_addr_offset(ctx, dst, 8);
   let src_b1 = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_b1, src_b1, before_n);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_b1, src_b1, before_n, src_desc, out_desc);
 
   // Store val at dst[8 + idx*8]
   emit_list_store_elem(ctx, dst, idx, val);
@@ -883,7 +987,7 @@ pub(super) fn emit_list_assoc_after(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(src_b2));
 
-  emit_copy_f64_loop(ctx, dst_b2, src_b2, after_n);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_b2, src_b2, after_n, src_desc, out_desc);
 
   ctx.ptr_to_f64(dst);
   Ok(())
@@ -916,11 +1020,13 @@ pub(super) fn emit_list_to_set(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       }
     }
   } else {
-    let list_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
+    let list_ev = infer_wasm_evidence(ctx, &args[0]);
+    let list_boxed = sets::set_evidence_is_open_boxed(&list_ev);
+    let list_ty = Some(CalcitTypeAnnotation::expand_schema_alias(&list_ev.annotation));
     match list_ty.as_deref() {
       Some(CalcitTypeAnnotation::List(elem_ty)) => {
         let elem_ty = CalcitTypeAnnotation::expand_schema_alias(elem_ty);
-        if sets::set_comparison_can_erase_kind(&elem_ty, &elem_ty, 0) {
+        if !list_boxed && sets::set_comparison_can_erase_kind(&elem_ty, &elem_ty, 0) {
           return Err(format!(
             "E_WASM_SET_ELEMENT_KIND: &list:to-set requires a statically non-colliding element type in the current scalar ABI, found `{}`",
             elem_ty.to_brief_string()
@@ -929,14 +1035,17 @@ pub(super) fn emit_list_to_set(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       }
       Some(CalcitTypeAnnotation::Tuple(items)) => {
         for (idx, left) in items.iter().enumerate() {
-          if sets::set_comparison_can_erase_kind(left, left, 0) {
+          if !list_boxed && sets::set_comparison_can_erase_kind(left, left, 0) {
             return Err(format!(
               "E_WASM_SET_ELEMENT_KIND: &list:to-set requires statically non-colliding element types in the current scalar ABI, found `{}`",
               left.to_brief_string()
             ));
           }
           for right in items.iter().skip(idx + 1) {
-            if sets::set_comparison_can_erase_kind(left, right, 0) && !sets::are_disjoint_number_and_heap_types(left, right) {
+            if !list_boxed
+              && sets::set_comparison_can_erase_kind(left, right, 0)
+              && !sets::are_disjoint_number_and_heap_types(left, right)
+            {
               return Err(format!(
                 "E_WASM_SET_ELEMENT_KIND: &list:to-set cannot mix `{}` and `{}` in the current scalar ABI",
                 left.to_brief_string(),
@@ -1259,9 +1368,10 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
   ctx.emit(Instruction::LocalSet(capacity));
 
-  let old_kind = emit_load_container_kind_i32(ctx, buf_ptr);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[1]);
-  let new_kind = emit_join_slot_kind_with_const_i32(ctx, old_kind, add_kind);
+  let old_desc = emit_load_container_kind_i32(ctx, buf_ptr);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let new_desc = emit_join_slot_kind_with_const_i32(ctx, old_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
 
   // if count >= capacity, grow
   ctx.emit(Instruction::LocalGet(count));
@@ -1288,7 +1398,7 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     let new_ptr = ctx.alloc_local_typed(ValType::I32);
     emit_bump_alloc_dynamic(ctx, new_size, new_ptr, "buf-list");
 
-    emit_store_container_header(ctx, new_ptr, new_cap, new_kind);
+    emit_store_container_header(ctx, new_ptr, new_cap, new_desc);
     ctx.emit(Instruction::LocalGet(new_ptr));
     ctx.emit(Instruction::LocalGet(count));
     ctx.emit(Instruction::I32Store(mem_arg_i32(8)));
@@ -1296,23 +1406,33 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     ctx.emit(Instruction::I32Const(0));
     ctx.emit(Instruction::I32Store(mem_arg_i32(12)));
 
-    // Copy old data: new_ptr+16 ← buf_ptr+16, count elements
+    // Copy old data: new_ptr+16 ← buf_ptr+16, count elements (boxing PureScalar(tag) on widening)
     let dst_base = emit_addr_offset(ctx, new_ptr, 16);
     let src_base = emit_addr_offset(ctx, buf_ptr, 16);
-    emit_copy_f64_loop(ctx, dst_base, src_base, count);
+    heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, count, old_desc, new_desc);
 
     // Update buf_ptr to new_ptr
     ctx.emit(Instruction::LocalGet(new_ptr));
     ctx.emit(Instruction::LocalSet(buf_ptr));
   }
+  ctx.emit(Instruction::Else);
+  {
+    let base = emit_addr_offset(ctx, buf_ptr, 16);
+    heap::emit_copy_f64_or_box_elems(ctx, base, base, count, old_desc, new_desc);
+  }
   ctx.emit(Instruction::End); // end if
 
-  // Store updated elem_kind in place (whether grown or not).
+  // Store updated elem_desc in place (whether grown or not).
   ctx.emit(Instruction::LocalGet(buf_ptr));
-  ctx.emit(Instruction::LocalGet(new_kind));
+  ctx.emit(Instruction::LocalGet(new_desc));
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
   // Store the new element at buf_ptr + 16 + count * 8
+  let item = ctx.alloc_local();
+  emit_expr(ctx, &args[1])?;
+  ctx.emit(Instruction::LocalSet(item));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, item, add_desc_local, new_desc);
+
   let elem_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(buf_ptr));
   ctx.emit(Instruction::I32Const(16));
@@ -1324,7 +1444,7 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   ctx.emit(Instruction::LocalSet(elem_addr));
 
   ctx.emit(Instruction::LocalGet(elem_addr));
-  emit_expr(ctx, &args[1])?;
+  ctx.emit(Instruction::LocalGet(item));
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
 
   // Increment count:u32 @ 8
@@ -1345,13 +1465,23 @@ pub(super) fn emit_buf_list_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let list_ptr = emit_ptr_to_i32(ctx, &args[1])?;
 
   let list_count = emit_load_container_count_i32(ctx, list_ptr);
-  let list_kind = emit_load_container_kind_i32(ctx, list_ptr);
-  let buf_kind = emit_load_container_kind_i32(ctx, buf_ptr);
-  let new_kind = emit_join_slot_kind_i32(ctx, buf_kind, list_kind);
+  let list_desc = emit_load_container_kind_i32(ctx, list_ptr);
+  let buf_desc = emit_load_container_kind_i32(ctx, buf_ptr);
+  let new_desc = emit_join_slot_kind_i32(ctx, buf_desc, list_desc);
 
-  // Update elem_kind in place before/alongside copying.
+  // If buf_desc widened from PureScalar(tag) to STRICT_BOXED, box existing elements first.
+  {
+    let b_cur = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(buf_ptr));
+    ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+    ctx.emit(Instruction::LocalSet(b_cur));
+    let base = emit_addr_offset(ctx, buf_ptr, 16);
+    heap::emit_copy_f64_or_box_elems(ctx, base, base, b_cur, buf_desc, new_desc);
+  }
+
+  // Update elem_desc in place before/alongside copying.
   ctx.emit(Instruction::LocalGet(buf_ptr));
-  ctx.emit(Instruction::LocalGet(new_kind));
+  ctx.emit(Instruction::LocalGet(new_desc));
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
   // Loop: for i in 0..list_count, push list[i] to buf
@@ -1413,7 +1543,7 @@ pub(super) fn emit_buf_list_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     let new_ptr = ctx.alloc_local_typed(ValType::I32);
     emit_bump_alloc_dynamic(ctx, new_size, new_ptr, "buf-list");
 
-    emit_store_container_header(ctx, new_ptr, new_cap, new_kind);
+    emit_store_container_header(ctx, new_ptr, new_cap, new_desc);
     ctx.emit(Instruction::LocalGet(new_ptr));
     ctx.emit(Instruction::LocalGet(b_count));
     ctx.emit(Instruction::I32Store(mem_arg_i32(8)));
@@ -1435,6 +1565,22 @@ pub(super) fn emit_buf_list_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
   ctx.emit(Instruction::LocalSet(b_count));
 
+  // Load list[i]: list_ptr + 8 + i * 8 and box if widened to STRICT_BOXED.
+  let list_elem = ctx.alloc_local();
+  let list_elem_addr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(list_ptr));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(i));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalSet(list_elem_addr));
+  ctx.emit(Instruction::LocalGet(list_elem_addr));
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalSet(list_elem));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, list_elem, list_desc, new_desc);
+
   // Store list[i] at buf_ptr + 16 + b_count * 8
   let elem_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(buf_ptr));
@@ -1446,20 +1592,8 @@ pub(super) fn emit_buf_list_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(elem_addr));
 
-  // Load list[i]: list_ptr + 8 + i * 8
-  let list_elem_addr = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(list_ptr));
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalGet(i));
-  ctx.emit(Instruction::I32Const(8));
-  ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalSet(list_elem_addr));
-
   ctx.emit(Instruction::LocalGet(elem_addr));
-  ctx.emit(Instruction::LocalGet(list_elem_addr));
-  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalGet(list_elem));
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
 
   // Increment buf count:u32 @ 8
@@ -1799,26 +1933,31 @@ pub(super) fn emit_list_distinct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
 
 /// Helper: append one element to a list given a pre-evaluated list f64 local and element f64 local.
 /// Returns a new f64 local containing the new list pointer.
-fn emit_append_from_local_typed(ctx: &mut WasmGenCtx, list_local: u32, elem_local: u32, add_kind: ContainerSlotKind) -> u32 {
+fn emit_append_from_local_desc(ctx: &mut WasmGenCtx, list_local: u32, elem_local: u32, add_desc: u32) -> u32 {
   let src = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(list_local));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(src));
 
   let old_count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
+  let boxed_elem = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(elem_local));
+  ctx.emit(Instruction::LocalSet(boxed_elem));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, boxed_elem, add_desc_local, out_desc);
 
   let new_count = ctx.i32_offset(old_count, 1);
 
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
   let dst_base = emit_addr_offset(ctx, dst, 8);
   let src_base = emit_addr_offset(ctx, src, 8);
-  emit_copy_f64_loop(ctx, dst_base, src_base, old_count);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
 
   // Store new element at dst[8 + old_count * 8]
-  emit_list_store_elem(ctx, dst, old_count, elem_local);
+  emit_list_store_elem(ctx, dst, old_count, boxed_elem);
 
   let result = ctx.alloc_local();
   ctx.ptr_to_f64(dst);
@@ -1836,11 +1975,11 @@ pub(super) fn emit_conj(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Str
   ctx.emit(Instruction::LocalSet(acc));
 
   for arg in &args[1..] {
-    let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, arg);
+    let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, arg);
     let elem = ctx.alloc_local();
     emit_expr(ctx, arg)?;
     ctx.emit(Instruction::LocalSet(elem));
-    let new_acc = emit_append_from_local_typed(ctx, acc, elem, add_kind);
+    let new_acc = emit_append_from_local_desc(ctx, acc, elem, add_desc);
     ctx.emit(Instruction::LocalGet(new_acc));
     ctx.emit(Instruction::LocalSet(acc));
   }
@@ -1850,18 +1989,14 @@ pub(super) fn emit_conj(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Str
 }
 
 /// Core loop body for `repeat x n` — local 0 = x (f64), local 1 = n (f64).
-pub(super) fn emit_repeat_from_locals_typed(
-  ctx: &mut WasmGenCtx,
-  x_local: u32,
-  n_local: u32,
-  elem_kind: ContainerSlotKind,
-) -> Result<(), String> {
+pub(super) fn emit_repeat_from_locals_desc(ctx: &mut WasmGenCtx, x_local: u32, n_local: u32, elem_desc: u32) -> Result<(), String> {
   let n_i32 = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(n_local));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(n_i32));
 
-  let dst = emit_alloc_typed_list(ctx, n_i32, elem_kind);
+  let slots_i32 = ctx.i32_offset(n_i32, 1);
+  let dst = emit_alloc_typed_container(ctx, n_i32, slots_i32, "list", elem_desc);
 
   let i = ctx.alloc_i32(0);
 
@@ -1891,17 +2026,26 @@ pub(super) fn emit_repeat_from_locals_typed(
   Ok(())
 }
 
+pub(super) fn emit_repeat_from_locals_typed(
+  ctx: &mut WasmGenCtx,
+  x_local: u32,
+  n_local: u32,
+  elem_kind: ContainerSlotKind,
+) -> Result<(), String> {
+  emit_repeat_from_locals_desc(ctx, x_local, n_local, elem_kind as u32)
+}
+
 /// `repeat x n` — call-site intercept: evaluate args and call body emitter.
 pub(super) fn emit_repeat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "repeat")?;
-  let elem_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[0]);
+  let elem_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[0]);
   let x = ctx.alloc_local();
   emit_expr(ctx, &args[0])?;
   ctx.emit(Instruction::LocalSet(x));
   let n = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(n));
-  emit_repeat_from_locals_typed(ctx, x, n, elem_kind)
+  emit_repeat_from_locals_desc(ctx, x, n, elem_desc)
 }
 
 /// Core loop body for `interleave xs ys` — local 0 = xs (f64), local 1 = ys (f64).
@@ -1951,11 +2095,13 @@ pub(super) fn emit_interleave_from_locals(ctx: &mut WasmGenCtx, xs_f64: u32, ys_
   let elem_xs = ctx.alloc_local();
   emit_list_load_elem(ctx, xs_ptr, i);
   ctx.emit(Instruction::LocalSet(elem_xs));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, elem_xs, xs_kind, out_kind);
 
   // elem_ys = ys[(i+1)*8]
   let elem_ys = ctx.alloc_local();
   emit_list_load_elem(ctx, ys_ptr, i);
   ctx.emit(Instruction::LocalSet(elem_ys));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, elem_ys, ys_kind, out_kind);
 
   // result[2*i] = elem_xs
   ctx.emit(Instruction::LocalGet(dst));
@@ -2005,20 +2151,20 @@ pub(super) fn emit_interleave(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 }
 
 /// Core body for `join xs sep` (list join) — local 0 = xs (f64), local 1 = sep (f64).
-pub(super) fn emit_join_from_locals_typed(
-  ctx: &mut WasmGenCtx,
-  xs_f64: u32,
-  sep_f64: u32,
-  sep_kind: ContainerSlotKind,
-) -> Result<(), String> {
+pub(super) fn emit_join_from_locals_desc(ctx: &mut WasmGenCtx, xs_f64: u32, sep_f64: u32, sep_desc: u32) -> Result<(), String> {
   let xs_ptr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(xs_f64));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(xs_ptr));
 
   let count = emit_load_container_count_i32(ctx, xs_ptr);
-  let xs_kind = emit_load_container_kind_i32(ctx, xs_ptr);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, xs_kind, sep_kind);
+  let xs_desc = emit_load_container_kind_i32(ctx, xs_ptr);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, xs_desc, sep_desc);
+  let sep_desc_local = ctx.alloc_i32(sep_desc as i32);
+  let boxed_sep = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(sep_f64));
+  ctx.emit(Instruction::LocalSet(boxed_sep));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, boxed_sep, sep_desc_local, out_desc);
 
   // result_count = max(0, 2*count - 1) = if count == 0 then 0 else 2*count-1
   let result_count = ctx.alloc_local_typed(ValType::I32);
@@ -2038,7 +2184,7 @@ pub(super) fn emit_join_from_locals_typed(
   ctx.emit(Instruction::LocalSet(result_count));
   ctx.emit(Instruction::End);
 
-  let dst = emit_alloc_typed_list_dyn(ctx, result_count, out_kind);
+  let dst = emit_alloc_typed_list_dyn(ctx, result_count, out_desc);
 
   let i = ctx.alloc_i32(0);
   let write_idx = ctx.alloc_i32(0);
@@ -2062,7 +2208,7 @@ pub(super) fn emit_join_from_locals_typed(
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(sep_addr));
   ctx.emit(Instruction::LocalGet(sep_addr));
-  ctx.emit(Instruction::LocalGet(sep_f64));
+  ctx.emit(Instruction::LocalGet(boxed_sep));
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
   ctx.i32_inc(write_idx);
   ctx.emit(Instruction::End);
@@ -2071,6 +2217,7 @@ pub(super) fn emit_join_from_locals_typed(
   let elem = ctx.alloc_local();
   emit_list_load_elem(ctx, xs_ptr, i);
   ctx.emit(Instruction::LocalSet(elem));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, elem, xs_desc, out_desc);
   let elem_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::LocalGet(write_idx));
@@ -2094,17 +2241,26 @@ pub(super) fn emit_join_from_locals_typed(
   Ok(())
 }
 
+pub(super) fn emit_join_from_locals_typed(
+  ctx: &mut WasmGenCtx,
+  xs_f64: u32,
+  sep_f64: u32,
+  sep_kind: ContainerSlotKind,
+) -> Result<(), String> {
+  emit_join_from_locals_desc(ctx, xs_f64, sep_f64, sep_kind as u32)
+}
+
 /// `join xs sep` — call-site intercept (list join).
 pub(super) fn emit_join(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "intersperse")?;
-  let sep_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[1]);
+  let sep_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
   let xs = ctx.alloc_local();
   emit_expr(ctx, &args[0])?;
   ctx.emit(Instruction::LocalSet(xs));
   let sep = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(sep));
-  emit_join_from_locals_typed(ctx, xs, sep, sep_kind)
+  emit_join_from_locals_desc(ctx, xs, sep, sep_desc)
 }
 
 #[cfg(test)]

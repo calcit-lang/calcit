@@ -823,6 +823,10 @@ pub(super) fn direct_definition_reference(value: &Calcit) -> Option<String> {
   match value {
     Calcit::Import(import) => Some(format!("{}/{}", import.ns, import.def)),
     Calcit::Symbol { sym, info, .. } => Some(format!("{}/{}", info.at_ns, sym)),
+    Calcit::Fn { info, .. } if info.def_ref.is_some() => info
+      .def_ref
+      .as_ref()
+      .map(|def_ref| format!("{}/{}", def_ref.def_ns, def_ref.def_name)),
     _ => None,
   }
 }

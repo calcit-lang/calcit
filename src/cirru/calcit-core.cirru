@@ -3685,6 +3685,31 @@
                 assert= :list $ type-of triple
                 assert= :list $ type-of entry
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |compares-common-values-by-tag-field)
+              :code $ quote $ let
+                  old $ {}
+                    :profile $ {} $ :name |Ada
+                    :items $ [] 1 2
+                  new $ {}
+                    :profile $ {} $ :name |Ada
+                    :items $ [] 1 3
+                  rows $ &list:nth (&map:diff-triple old new) 2
+                match (destruct-list rows)
+                  (:none) (assert |expected-two-common-keys false)
+                  (:some first-row rest-rows)
+                    do
+                      assert=
+                        &= :profile $ &list:nth first-row 0
+                        &= (&list:nth first-row 1) (&list:nth first-row 2)
+                      match (destruct-list rest-rows)
+                        (:none) (assert |expected-second-common-key false)
+                        (:some second-row tail)
+                          do
+                            assert=
+                              &= :profile $ &list:nth second-row 0
+                              &= (&list:nth second-row 1) (&list:nth second-row 2)
+                            assert= 0 $ &list:count tail
+              :tags $ #{} :core :unit
         '&map:dissoc $ %{} 'CodeEntry
           :doc "|internal function for map dissociation\nSyntax: (&map:dissoc map key & keys)\nParams: map (Map<K,V>), key (K), keys (K, variadic)\nReturns: Map<K,V>\nReturns new map without specified keys"
           :code $ quote &runtime-implementation
