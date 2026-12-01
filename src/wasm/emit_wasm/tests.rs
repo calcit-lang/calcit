@@ -1082,6 +1082,7 @@ fn wasi_03_filesystem_preopen_imports_match_pinned_command_wit() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(16, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -1105,6 +1106,7 @@ fn wasi_03_route_path_enforces_guest_preopen_boundaries() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(16384, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -1186,6 +1188,7 @@ fn wasi_03_select_preopen_releases_unselected_resources() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(16384, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -1343,6 +1346,7 @@ fn wasi_03_select_preopen_runs_with_real_wasmtime_host() {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(heap_start, 0),
         global_layout,
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -1461,6 +1465,7 @@ fn wasi_03_async_open_at_runs_with_real_wasmtime_host() {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(heap_start, 0),
         global_layout,
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -1638,6 +1643,7 @@ fn wasi_03_read_stream_runs_with_real_wasmtime_host() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(heap_start, 0),
       global_layout,
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -1822,6 +1828,7 @@ fn wasi_03_bounded_read_bytes_runs_with_real_wasmtime_host() {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(heap_start, 0),
         global_layout,
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -1964,6 +1971,7 @@ fn wasi_03_bounded_stdin_runs_with_real_wasmtime_host() {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(16384, 0),
         global_layout,
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -3444,6 +3452,7 @@ fn parse_float_matches_native_f64_rounding_on_long_and_halfway_inputs() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -3600,6 +3609,7 @@ fn component_struct_lift_option_niche_rejects_invalid_discriminant() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )
@@ -3845,6 +3855,7 @@ fn not_if_and_nil_handle_boxed_json_bool_and_nil_under_assert_type() {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(HEAP_BASE + 96, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     },
   )

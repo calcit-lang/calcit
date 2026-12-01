@@ -4547,6 +4547,7 @@ mod tests {
         math_ops_fn_count: 0,
         memory_layout: memory_layout.clone(),
         global_layout: WasmGlobalLayout::compute(0, false),
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -4789,6 +4790,7 @@ mod tests {
         math_ops_fn_count: 0,
         memory_layout,
         global_layout: WasmGlobalLayout::compute(0, false),
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )

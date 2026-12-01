@@ -937,6 +937,17 @@ pub(super) fn build_string_pool_with_extras(
     needs_json_format |= expr_uses_json_format(expr);
   }
   if options.target == WasmTarget::Wasi && options.wasi_stdio {
+    strings.extend(
+      [
+        "Calcit raise",
+        "Calcit unreachable",
+        "<value>",
+        "true",
+        "false",
+        "&list:nth: index out of bounds\n",
+      ]
+      .map(String::from),
+    );
     strings.push(" ".into());
     strings.push("\n".into());
   }

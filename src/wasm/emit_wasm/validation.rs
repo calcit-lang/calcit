@@ -717,6 +717,25 @@ pub(super) fn prune_unreachable_wasi_component_fns(functions: &mut [CompiledFn],
   }
 }
 
+pub(super) fn expr_uses_wasi_trap(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::List(xs) => {
+      let callee = match xs.first() {
+        Some(Calcit::Syntax(CalcitSyntax::CallSpread, _)) => xs.get(1),
+        head => head,
+      };
+      matches!(
+        callee,
+        Some(Calcit::Proc(
+          CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable
+        ))
+      ) || xs.iter().any(expr_uses_wasi_trap)
+    }
+    Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_wasi_trap),
+    _ => false,
+  }
+}
+
 pub(super) fn expr_uses_wasi_stdio(expr: &Calcit) -> bool {
   match expr {
     Calcit::List(xs) => {

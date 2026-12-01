@@ -551,6 +551,30 @@ pub(super) fn emit_print_arguments(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   Ok(values)
 }
 
+pub(super) const TRAP_WRITER: &str = "__rt_trap_stderr_write";
+
+pub(super) fn build_trap_writer(env: &WasmCompileEnv) -> Result<CompiledFn, String> {
+  let mut ctx = WasmGenCtx::new(1, env.clone());
+  emit_wasi_component_write_string(&mut ctx, "stderr", 0)?;
+  Ok(CompiledFn {
+    export_name: None,
+    params: vec![ValType::I32],
+    results: vec![],
+    locals: ctx.extra_locals,
+    instructions: ctx.instructions,
+  })
+}
+
+pub(super) fn emit_trap_text(ctx: &mut WasmGenCtx, text: &str) -> Result<(), String> {
+  let ptr = ctx
+    .string_pool
+    .get(text)
+    .ok_or_else(|| format!("missing trap diagnostic text: {text:?}"))?;
+  ctx.emit(Instruction::I32Const(*ptr as i32));
+  ctx.call_rt(TRAP_WRITER);
+  Ok(())
+}
+
 /// Evaluate every argument before invoking the embedded host logger.
 pub(super) fn emit_core_print(ctx: &mut WasmGenCtx, name: &str, args: &[Calcit]) -> Result<(), String> {
   let log_idx = resolve_host_import(ctx, "io", "log_line")?;
@@ -587,6 +611,41 @@ pub(super) fn emit_wasi_print(ctx: &mut WasmGenCtx, name: &str, args: &[Calcit])
   emit_wasi_write_literal(ctx, fd, "\n")?;
   ctx.emit(f64_const(0.0));
   Ok(())
+}
+
+/// Evaluate every argument before writing the diagnostic, including on targets
+/// that have no stderr capability. Open values cannot safely be read as strings.
+pub(super) fn emit_trap_arguments(ctx: &mut WasmGenCtx, proc: CalcitProc, args: &[Calcit]) -> Result<(), String> {
+  if !ctx.runtime_fn_index.contains_key(TRAP_WRITER) {
+    for arg in args {
+      emit_expr(ctx, arg)?;
+      ctx.emit(Instruction::Drop);
+    }
+    return Ok(());
+  }
+  let values = emit_print_arguments(ctx, args)?;
+  let label = if proc == CalcitProc::Raise {
+    "Calcit raise"
+  } else {
+    "Calcit unreachable"
+  };
+  emit_trap_text(ctx, label)?;
+  for (arg, value) in args.iter().zip(values) {
+    emit_trap_text(ctx, " ")?;
+    if let Some(ty) = infer_wasm_static_type(ctx, arg)
+      && matches!(
+        expand_wasm_value_type(&ty).as_ref(),
+        CalcitTypeAnnotation::String | CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) | CalcitTypeAnnotation::Bool
+      )
+    {
+      let ptr = emit_print_string_from_local_with_type(ctx, value, ty)?;
+      ctx.emit(Instruction::LocalGet(ptr));
+      ctx.call_rt(TRAP_WRITER);
+    } else {
+      emit_trap_text(ctx, "<value>")?;
+    }
+  }
+  emit_trap_text(ctx, "\n")
 }
 
 pub(super) fn emit_wasi_component_print(ctx: &mut WasmGenCtx, name: &str, args: &[Calcit]) -> Result<(), String> {
