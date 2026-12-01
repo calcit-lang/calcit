@@ -83,6 +83,10 @@ pub(crate) struct PreflightReport {
 }
 
 impl PreflightReport {
+  pub(crate) fn summary(&self) -> serde_json::Value {
+    serde_json::json!({ "status": self.status, "diagnostics": self.diagnostics })
+  }
+
   pub(crate) fn is_failed(&self) -> bool {
     self.status == "failed"
   }

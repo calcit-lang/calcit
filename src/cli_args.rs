@@ -180,6 +180,9 @@ pub struct FixCommand {
   /// verify a selected project workflow without mutating the snapshot
   #[argh(switch)]
   pub verify: bool,
+  /// show strict verification status and failure locations without the full migration report
+  #[argh(switch, long = "summary-only")]
+  pub summary_only: bool,
   /// replacement name required by rename-definition-v1 and rename-local-v1
   #[argh(option, long = "to")]
   pub replacement_name: Option<String>,
