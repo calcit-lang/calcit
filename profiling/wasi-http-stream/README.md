@@ -1,0 +1,7 @@
+# WASI HTTP 0.3 流式验收参考
+
+在仓库根目录执行 `bash profiling/wasi-http-stream/run.sh`。已验证的工具组合为 Calcit 0.53.0、Rust 1.94（安装 wasm32-unknown-unknown target）、wasm-tools 1.246.2、Wasmtime 50.0.0 和 Python 3。Cargo 首次运行需要下载锁文件中的依赖。
+
+Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`。临时 Rust 适配器导出 WASI HTTP 0.3.2 handler，以最多 16 KiB 为一块读取输入，等待当前输出完成后再读取下一块。脚本使用 Component Model 工具组合两者，最终产物可通过标准 wasmtime serve 运行。该路径用于与后续编译器实现对照。
+
+客户端先上传两个字节，等到收到转换后的两个字节才继续发送。这样可以发现“先收完整个请求才返回”的回归。另测空输入、2 MiB 分块正文及未知路径。输出中的字节数为组合组件的文件大小。8 MiB 参数约束每个 guest 线性内存，宿主进程的 RSS 与整个业务服务的吞吐需要单独测量。后续验收见 [#3058](https://github.com/calcit-lang/calcit/issues/3058)。
