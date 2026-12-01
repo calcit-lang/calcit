@@ -683,6 +683,27 @@ let
     (:err msg) (raise msg)
 ```
 
+### 异构 EDN 集合去重
+
+在 Native 和 JS 中，遇到 `distinct` 对 `List Dynamic` 报 `E_GENERIC_WHERE_BOUND_MISMATCH`，可以在输入边界调用 `edn:from-dynamic`，再匹配 `EdnValue :list`。此时元素类型为 `EdnValue`，满足 `Eq` 和 `Hash`。下面的列表保留首次出现的顺序：同名的 Tag 和 String 各占一项，字段相同、插入顺序不同的两张 Map 只保留一项。
+
+```cirru
+let
+    raw $ [] :k |k :k ({} (:a 1) (:b 2)) ({} (:b 2) (:a 1))
+  match (edn:from-dynamic raw)
+    (:err msg) (raise msg)
+    (:ok value)
+      match value
+        (:list items)
+          assert= (edn:parse "|[] :k |k ({} (:a 1) (:b 2))")
+            Result :ok $ EdnValue :list $ distinct items
+        _ $ raise "|expected an EDN list"
+```
+
+对 `EdnValue :map` 的载荷调用 `distinct-values`，会用完整的值比较，返回无顺序保证的 `Set EdnValue`。两个集合中的元素都是名义 `EdnValue`。后续需要按原始对象排序或读取宿主字段时，应保留相应的原始对象。
+
+包含扩展 tuple 或引用的 Cirru 代码（CirruQuote）时，即使原始文本能被 `try-parse-cirru-edn` 解析，`edn:from-dynamic` 仍会返回错误。接受这些值的格式化器应保留扩展类型的相等与排序语义。迁移验收包含重复的 tuple、重复的 CirruQuote，以及转换失败时对用户可见的行为。[下游验收记录 #3048](https://github.com/calcit-lang/calcit/issues/3048)
+
 ## 封闭存在容器 `Any`（`any:box` / `any:downcast`）
 
 `Any` 是零元内建封闭类型，用于在严格静态检查与跨后端运行时中传递编译期封闭的单态值（例如 `Map String Any` 状态表或异构组件载荷）。与开放的 `Dynamic` 不同，具体类型不会隐式放宽为 `Any`，`Any` 与 `Dynamic` 之间也不互通；值只能通过 `any:box` 装箱进入 `Any`，并通过 `any:downcast` 按规范 `TypeId` 解箱为 `Option T`。
