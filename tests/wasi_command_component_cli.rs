@@ -100,6 +100,10 @@ fn calcit_fs_path_read_text_runs_with_real_wasi_03_preopen() {
   fs::write(host.path().join("limit.txt"), vec![b'a'; 4 * 1024 * 1024]).expect("boundary-size input");
   fs::write(host.path().join("written.txt"), "stale content").expect("preexisting output file");
   fs::write(host.path().join("oversized-output.txt"), "sentinel").expect("preexisting oversized target");
+  let binary_input = [0, 0xff, 0x80, 0x41];
+  fs::write(host.path().join("binary-in"), binary_input).unwrap();
+  fs::write(host.path().join("empty-in"), []).unwrap();
+  fs::write(host.path().join("empty-out"), b"stale").unwrap();
   let listing = host.path().join("listing");
   fs::create_dir(&listing).expect("listing directory");
   fs::write(listing.join("子.txt"), "child").expect("utf8 child file");
@@ -158,6 +162,10 @@ fn calcit_fs_path_read_text_runs_with_real_wasi_03_preopen() {
     "sentinel"
   );
   assert!(!outside.path().join("denied.txt").exists(), "preopen escape must not write outside");
+
+  assert_eq!(fs::read(host.path().join("binary-out")).unwrap(), binary_input);
+  assert!(fs::read(host.path().join("empty-out")).unwrap().is_empty());
+  assert!(!outside.path().join("denied.bin").exists());
 
   for (entry, marker) in [
     ("app.main/main-read-loop!", "Read-loop-ok"),

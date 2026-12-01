@@ -2091,6 +2091,39 @@ fn incremental_code_entry_rejects_invalid_metadata_without_partial_apply() {
 }
 
 #[test]
+fn reload_validates_host_signatures_against_the_staged_program() {
+  let _guard = lock_program_test_state();
+  reset_program_test_state();
+  PROGRAM_CODE_DATA.write().unwrap().insert(
+    Arc::from("app.inc"),
+    ProgramFileData {
+      import_map: HashMap::new(),
+      defs: HashMap::new(),
+    },
+  );
+  let changes = parse_changes_for_test(
+    r#"{}
+  :changed $ {}
+    |app.inc $ {}
+      :added-defs $ {}
+        |Host $ %{} :CodeEntry (:doc |)
+          :code $ quote $ deftrait Host (:field 'Number)
+          :schema $ quote Trait
+          :ffi $ {} (:kind :external-object) (:target :node)
+        |identity $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn identity (x) x
+          :schema $ quote $ Fn Host (-> Host) (:features :js-ffi)
+          :ffi $ {} (:target :node) (:js $ {} (:inline "|x => x"))
+"#,
+  );
+  apply_code_changes(&changes).expect("a new adapter can reference a simultaneously added host");
+  let removal = parse_changes_for_test("{}\n  :changed $ {}\n    |app.inc $ {}\n      :removed-defs $ #{} |Host\n");
+  let error = apply_code_changes(&removal).expect_err("removing a referenced host must reject the reload");
+  assert!(error.contains("app.inc/identity") && error.contains("unsupported ABI"), "{error}");
+  assert!(has_def_code("app.inc", "Host"));
+}
+
+#[test]
 fn incremental_code_entry_rejects_defmacro_without_strict_macro_contract() {
   let _guard = lock_program_test_state();
   reset_program_test_state();

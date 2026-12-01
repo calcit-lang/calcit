@@ -89,11 +89,13 @@ pub(crate) fn proc_effect(proc: &CalcitProc) -> Option<Effect> {
     | GetEnv
     | GetArgs
     | ReadFile
+    | NativeFsReadBytes
     | NativeFsReadText
     | NativeReadStdinText
     | NativeFsReadDir
     | ReadDir
     | WriteFile
+    | NativeFsWriteBytes
     | NativeFsWriteText
     | UnixTimeMs
     | MonotonicTimeMs
@@ -692,7 +694,10 @@ impl Checker<'_> {
     near: Option<&NodeLocation>,
   ) {
     if declaring.definition_ref.as_deref() == Some("calcit.core/FsPathOps")
-      && matches!(method_name, "read-text" | "write-text!" | "read-dir" | "walk-dir")
+      && matches!(
+        method_name,
+        "read-text" | "write-text!" | "read-bytes" | "write-bytes!" | "read-dir" | "walk-dir"
+      )
     {
       self.require(scope, Effect::Io, &format!("uses FsPath .{method_name}"), near);
     }

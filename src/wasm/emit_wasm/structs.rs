@@ -1631,10 +1631,20 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     .get("__rt_map_assoc")
     .expect("runtime helper __rt_map_assoc must exist");
 
+  let receiver = infer_wasm_evidence(ctx, &args[0]);
+  let boxed_struct = receiver.storage == OpenStorage::Boxed;
+  let known_layout = expand_wasm_value_type(&receiver.annotation)
+    .resolve_to_struct()
+    .map(|def| ctx.struct_layouts.id(&def))
+    .transpose()?;
+  let boxed_fields = type_evidence::resolved_struct_fields_for_annotation(&receiver.annotation)
+    .filter(|fields| boxed_struct || type_evidence::needs_boxed_struct_map(fields));
+  let boxed_values = boxed_struct || boxed_fields.is_some();
   let mut struct_entries = ctx
     .struct_layouts
     .field_tags
     .iter()
+    .filter(|(tag, _)| known_layout.is_none_or(|id| id == **tag))
     .map(|(tag, fields)| (*tag, fields.clone()))
     .collect::<Vec<_>>();
   struct_entries.sort_by_key(|(tag, _)| *tag);
@@ -1647,21 +1657,74 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     ctx.begin_block_if();
 
     for (field_idx, field_tag_id) in field_tag_ids.iter().enumerate() {
-      let val_slot_kind = ctx
-        .struct_layouts
-        .field_slot_kinds
-        .get(struct_tag_id)
-        .and_then(|slots| slots.get(field_idx))
-        .copied()
-        .unwrap_or_else(|| match layout.fields[field_idx].kind {
-          StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => ContainerSlotKind::ExactHeapPtr,
-          StructFieldKind::BoxedF64 => ContainerSlotKind::DynamicBoxed,
-          _ => ContainerSlotKind::PureScalar,
-        });
-      let add_kv_kind = ContainerSlotKind::pack_kv(ContainerSlotKind::PureScalar, val_slot_kind);
+      let val_slot_desc = if boxed_values {
+        heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
+      } else {
+        let k = ctx
+          .struct_layouts
+          .field_slot_kinds
+          .get(struct_tag_id)
+          .and_then(|slots| slots.get(field_idx))
+          .copied()
+          .unwrap_or_else(|| match layout.fields[field_idx].kind {
+            StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => ContainerSlotKind::ExactHeapPtr,
+            StructFieldKind::BoxedF64 => ContainerSlotKind::DynamicBoxed,
+            _ => ContainerSlotKind::PureScalar,
+          });
+        let scalar_tag = if k == ContainerSlotKind::PureScalar {
+          match layout.fields[field_idx].kind {
+            StructFieldKind::BoolU8 => heap::ScalarKindTag::Bool,
+            StructFieldKind::TagU32 => heap::ScalarKindTag::Tag,
+            StructFieldKind::UnitZero => heap::ScalarKindTag::Unit,
+            StructFieldKind::ScalarF64
+            | StructFieldKind::Int8
+            | StructFieldKind::UInt8
+            | StructFieldKind::Int16
+            | StructFieldKind::UInt16
+            | StructFieldKind::Int32
+            | StructFieldKind::UInt32
+            | StructFieldKind::Int64
+            | StructFieldKind::UInt64 => heap::ScalarKindTag::Number,
+            _ => heap::ScalarKindTag::Unknown,
+          }
+        } else {
+          heap::ScalarKindTag::Unknown
+        };
+        heap::pack_slot_desc(k, false, scalar_tag)
+      };
+      let add_kv_kind = heap::pack_map_kv_header(
+        heap::pack_slot_desc(ContainerSlotKind::PureScalar, false, heap::ScalarKindTag::Tag),
+        val_slot_desc,
+      );
       ctx.emit(Instruction::LocalGet(map_ptr));
       ctx.emit(f64_const(*field_tag_id as f64));
       emit_load_struct_field_as_repr(ctx, record_ptr, layout.fields[field_idx], NativeValRepr::F64);
+      let scalar_kind = boxed_fields
+        .as_ref()
+        .and_then(|fields| fields.get(field_idx))
+        .and_then(|(_, ty)| proven_scalar_kind(&expand_wasm_value_type(ty)))
+        .or_else(|| {
+          boxed_struct.then_some(match layout.fields[field_idx].kind {
+            StructFieldKind::BoolU8 => Some("bool"),
+            StructFieldKind::TagU32 => Some("tag"),
+            StructFieldKind::UnitZero => Some("unit"),
+            StructFieldKind::ScalarF64
+            | StructFieldKind::Int8
+            | StructFieldKind::UInt8
+            | StructFieldKind::Int16
+            | StructFieldKind::UInt16
+            | StructFieldKind::Int32
+            | StructFieldKind::UInt32
+            | StructFieldKind::Int64
+            | StructFieldKind::UInt64 => Some("number"),
+            _ => None,
+          })?
+        });
+      if let Some(kind) = scalar_kind {
+        let raw = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(raw));
+        lists::box_open_scalar(ctx, raw, kind);
+      }
       ctx.emit(Instruction::I32Const(add_kv_kind as i32));
       ctx.emit(Instruction::Call(assoc_fn_idx));
       ctx.emit(Instruction::LocalSet(map_ptr));
@@ -1678,17 +1741,26 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
 /// Match an instance against a definition ID or another instance's definition ID.
 pub(super) fn emit_struct_matches(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&struct:matches? expects 2 args")?;
-  let target_is_definition = if resolve_struct_ref(&args[1]).is_ok() {
-    true
+  enum MatchTargetMode {
+    Definition,
+    Instance,
+    BoxedDynamic,
+  }
+  let target_ev = infer_wasm_evidence(ctx, &args[1]);
+  let target_mode = if resolve_struct_ref(&args[1]).is_ok() {
+    MatchTargetMode::Definition
   } else if let Some(annotation) = infer_wasm_static_type(ctx, &args[1]) {
     match annotation.as_ref() {
-      CalcitTypeAnnotation::StructDef(_) => true,
-      CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) => false,
-      CalcitTypeAnnotation::Custom(value) if **value == Calcit::tag("struct-def") => true,
-      CalcitTypeAnnotation::Custom(value) if **value == Calcit::tag("struct") => false,
-      _ if annotation.resolve_to_struct().is_some() => false,
+      CalcitTypeAnnotation::StructDef(_) => MatchTargetMode::Definition,
+      CalcitTypeAnnotation::Struct(_, _) | CalcitTypeAnnotation::StructValue(_) => MatchTargetMode::Instance,
+      CalcitTypeAnnotation::Custom(value) if **value == Calcit::tag("struct-def") => MatchTargetMode::Definition,
+      CalcitTypeAnnotation::Custom(value) if **value == Calcit::tag("struct") => MatchTargetMode::Instance,
+      _ if annotation.resolve_to_struct().is_some() => MatchTargetMode::Instance,
+      _ if target_ev.storage == OpenStorage::Boxed => MatchTargetMode::BoxedDynamic,
       _ => return Err("E_WASM_STRUCT_IDENTITY: &struct:matches? needs a proven Struct or StructDef target representation".into()),
     }
+  } else if target_ev.storage == OpenStorage::Boxed {
+    MatchTargetMode::BoxedDynamic
   } else {
     return Err("E_WASM_STRUCT_IDENTITY: &struct:matches? needs a proven Struct or StructDef target representation".into());
   };
@@ -1702,13 +1774,42 @@ pub(super) fn emit_struct_matches(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   ctx.emit(Instruction::LocalSet(instance_id));
 
   let target_id = ctx.alloc_local_typed(ValType::I32);
-  if target_is_definition {
-    emit_expr(ctx, &args[1])?;
-    ctx.emit(Instruction::I32TruncF64U);
-  } else {
-    let target_ptr = emit_ptr_to_i32(ctx, &args[1])?;
-    ctx.emit(Instruction::LocalGet(target_ptr));
-    ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  match target_mode {
+    MatchTargetMode::Definition => {
+      emit_expr(ctx, &args[1])?;
+      ctx.emit(Instruction::I32TruncF64U);
+    }
+    MatchTargetMode::Instance => {
+      let target_ptr = emit_ptr_to_i32(ctx, &args[1])?;
+      ctx.emit(Instruction::LocalGet(target_ptr));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+    }
+    MatchTargetMode::BoxedDynamic => {
+      let target_ptr = emit_ptr_to_i32(ctx, &args[1])?;
+      let target_tag = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(target_ptr));
+      ctx.emit(Instruction::I32Const(4));
+      ctx.emit(Instruction::I32Sub);
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::LocalTee(target_tag));
+      ctx.emit(Instruction::I32Const(get_type_tag(ctx, "struct-def") as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(target_ptr));
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::LocalGet(target_tag));
+      ctx.emit(Instruction::I32Const(get_type_tag(ctx, "struct") as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(target_ptr));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::End);
+    }
   }
   ctx.emit(Instruction::LocalSet(target_id));
 
@@ -1858,7 +1959,7 @@ pub(super) fn emit_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
 
   for (i, val) in payload.iter().enumerate() {
     let val_tmp = ctx.alloc_local();
-    emit_expr(ctx, val)?;
+    emit_storage_value(ctx, val, NativeValRepr::F64, &OpenStorage::Boxed)?;
     ctx.emit(Instruction::LocalSet(val_tmp));
     ctx.emit(Instruction::LocalGet(ptr_local));
     ctx.emit(Instruction::LocalGet(val_tmp));
@@ -1939,7 +2040,7 @@ pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit])
       .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic));
     let box_bool = is_dynamic && enum_value_is_bool(ctx, val);
     if let Some(field) = field
-      && !box_bool
+      && !is_dynamic
     {
       emit_store_struct_field_expr(ctx, ptr_local, field, val)?;
       continue;
@@ -1947,6 +2048,8 @@ pub(super) fn emit_named_enum_new_raw_i32(ctx: &mut WasmGenCtx, args: &[Calcit])
     let value = ctx.alloc_local();
     if box_bool {
       emit_open_bool(ctx, val)?;
+    } else if is_dynamic {
+      emit_storage_value(ctx, val, NativeValRepr::F64, &OpenStorage::Boxed)?;
     } else {
       emit_expr(ctx, val)?;
     }
@@ -2074,10 +2177,10 @@ fn emit_box_erased_bool_field(ctx: &mut WasmGenCtx, ptr: u32, index: u32) {
   ctx.emit(Instruction::End);
 }
 
-fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, repr: NativeValRepr) {
+fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, boxed_tag: bool, repr: NativeValRepr) {
   ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
-  if erased {
+  if erased || boxed_tag {
     let head = ctx.alloc_local_typed(ValType::I32);
     ctx.emit(Instruction::LocalTee(head));
     ctx.emit(Instruction::I32Const(1));
@@ -2085,9 +2188,20 @@ fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, repr: NativeValR
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
     emit_box_bool_local(ctx, head);
     ctx.emit(Instruction::Else);
-    ctx.emit(Instruction::LocalGet(head));
-    ctx.emit(Instruction::F64ConvertI32U);
+    if boxed_tag {
+      let raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalGet(head));
+      ctx.emit(Instruction::F64ConvertI32U);
+      ctx.emit(Instruction::LocalSet(raw));
+      lists::box_open_scalar(ctx, raw, "tag");
+    } else {
+      ctx.emit(Instruction::LocalGet(head));
+      ctx.emit(Instruction::F64ConvertI32U);
+    }
     ctx.emit(Instruction::End);
+    if boxed_tag && repr != NativeValRepr::F64 {
+      emit_unbox_f64_to_repr(ctx, repr);
+    }
   } else {
     emit_convert_repr(ctx, NativeValRepr::TagI32, repr);
   }
@@ -2100,8 +2214,32 @@ fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, repr: NativeValR
 /// `payload[idx - 1]`, and out-of-range/invalid indices trap.
 pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: NativeValRepr) -> Result<(), String> {
   expect_arity(2, args, "&enum:nth requires 2 args (enum_value, index)")?;
-  let erased = dst_repr == NativeValRepr::F64
-    && infer_wasm_static_type(ctx, &args[0]).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::AnonymousEnum));
+  let arg0_ev = infer_wasm_evidence(ctx, &args[0]);
+  let synth = Calcit::List(Arc::new(crate::wasm::host::calcit::CalcitList::from(&[
+    Calcit::Proc(CalcitProc::NativeEnumNth),
+    args[0].clone(),
+    args[1].clone(),
+  ])));
+  let result_ev = infer_wasm_evidence(ctx, &synth);
+  let erased = dst_repr == NativeValRepr::F64 && matches!(arg0_ev.annotation.as_ref(), CalcitTypeAnnotation::AnonymousEnum);
+  let boxed_head = arg0_ev.storage == OpenStorage::Boxed
+    && !arg0_ev.has_nominal_enum_type()
+    && !arg0_ev
+      .enum_slots
+      .as_ref()
+      .and_then(|shape| shape.fixed_slots()?.first())
+      .is_some_and(|head| matches!(head.ty.as_ref(), CalcitTypeAnnotation::Tag));
+  let use_boxed_payload_load = dst_repr == NativeValRepr::F64
+    && (arg0_ev.storage == OpenStorage::Boxed
+      || result_ev.storage == OpenStorage::Boxed
+      || matches!(
+        expand_wasm_value_type(&arg0_ev.annotation).as_ref(),
+        CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Dynamic
+      )
+      || matches!(
+        expand_wasm_value_type(&result_ev.annotation).as_ref(),
+        CalcitTypeAnnotation::Dynamic
+      ));
   if let Calcit::Number(n) = &args[1] {
     let ptr = emit_ptr_to_i32(ctx, &args[0])?;
     if n.is_finite()
@@ -2112,7 +2250,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     {
       let idx = *n as usize;
       if idx == 0 {
-        emit_enum_head(ctx, ptr, erased, dst_repr);
+        emit_enum_head(ctx, ptr, erased, boxed_head, dst_repr);
       } else {
         ctx.emit(Instruction::LocalGet(ptr));
         ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
@@ -2121,7 +2259,11 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
         ctx.begin_block_if();
         ctx.emit(Instruction::Unreachable);
         ctx.emit(Instruction::End);
-        if ctx.enum_layouts.max_layout_id > 0 {
+        if use_boxed_payload_load {
+          ctx.emit(Instruction::LocalGet(ptr));
+          ctx.emit(Instruction::I32Const((idx - 1) as i32));
+          ctx.call_rt("__rt_enum_load_payload_boxed");
+        } else if ctx.enum_layouts.max_layout_id > 0 {
           ctx.emit(Instruction::LocalGet(ptr));
           ctx.emit(Instruction::I32Const((idx - 1) as i32));
           ctx.call_rt("__rt_enum_load_payload");
@@ -2129,7 +2271,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
           ctx.emit(Instruction::LocalGet(ptr));
           ctx.emit(Instruction::F64Load(mem_arg_f64(byte_offset as u64)));
         }
-        if erased && ctx.enum_layouts.max_layout_id > 0 {
+        if erased && !use_boxed_payload_load && ctx.enum_layouts.max_layout_id > 0 {
           let index = ctx.alloc_i32(idx as i32);
           emit_box_erased_bool_field(ctx, ptr, index);
         }
@@ -2174,9 +2316,15 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
   ctx.emit(Instruction::LocalGet(idx_local));
   ctx.emit(Instruction::I32Eqz);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_enum_head(ctx, ptr, erased, NativeValRepr::F64);
+  emit_enum_head(ctx, ptr, erased, boxed_head, NativeValRepr::F64);
   ctx.emit(Instruction::Else);
-  if ctx.enum_layouts.max_layout_id > 0 {
+  if use_boxed_payload_load {
+    ctx.emit(Instruction::LocalGet(ptr));
+    ctx.emit(Instruction::LocalGet(idx_local));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32Sub);
+    ctx.call_rt("__rt_enum_load_payload_boxed");
+  } else if ctx.enum_layouts.max_layout_id > 0 {
     ctx.emit(Instruction::LocalGet(ptr));
     ctx.emit(Instruction::LocalGet(idx_local));
     ctx.emit(Instruction::I32Const(1));
@@ -2191,7 +2339,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
     ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   }
   ctx.emit(Instruction::End);
-  if erased && ctx.enum_layouts.max_layout_id > 0 {
+  if erased && !use_boxed_payload_load && ctx.enum_layouts.max_layout_id > 0 {
     emit_box_erased_bool_field(ctx, ptr, idx_local);
   }
   emit_unbox_f64_to_repr(ctx, dst_repr);
@@ -2199,22 +2347,95 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
 }
 
 pub(super) fn emit_enum_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  emit_enum_nth_as_repr(ctx, args, NativeValRepr::F64)
+  emit_enum_nth_as_repr(ctx, args, NativeValRepr::F64)?;
+  if args.len() == 2 {
+    let synth = Calcit::List(Arc::new(crate::wasm::host::calcit::CalcitList::from(&[
+      Calcit::Proc(CalcitProc::NativeEnumNth),
+      args[0].clone(),
+      args[1].clone(),
+    ])));
+    let ev = infer_wasm_evidence(ctx, &synth);
+    if ev.storage != OpenStorage::Boxed {
+      let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+      let tag = heap::ScalarKindTag::from_type_annotation(&ty);
+      if tag != heap::ScalarKindTag::Unknown {
+        let local = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(local));
+        heap::emit_unbox_local_by_scalar_tag(ctx, local, tag);
+        ctx.emit(Instruction::LocalGet(local));
+      }
+    }
+  }
+  Ok(())
 }
 
 pub(super) fn emit_enum_params(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&enum:params expects 1 arg")?;
   let receiver = infer_wasm_evidence(ctx, &args[0]);
-  let Some(element) = receiver.homogeneous_enum_payload() else {
+  let Some((list_ty, slot_kind)) = receiver.projected_enum_list() else {
+    if receiver.storage == OpenStorage::Boxed {
+      let src = emit_ptr_to_i32(ctx, &args[0])?;
+      ctx.emit(Instruction::LocalGet(src));
+      ctx.call_rt("__rt_enum_params_boxed");
+      return Ok(());
+    }
     return Err("E_WASM_NIL_TYPE_EVIDENCE: &enum:params requires a known homogeneous enum payload".into());
   };
+  let elem_desc = match list_ty.as_ref() {
+    CalcitTypeAnnotation::List(elem) if slot_kind == ContainerSlotKind::PureScalar => {
+      let stag = heap::ScalarKindTag::from_type_annotation(&expand_wasm_value_type(elem));
+      heap::pack_slot_desc(ContainerSlotKind::PureScalar, false, stag)
+    }
+    _ => slot_kind as u32,
+  };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
+  if ctx.enum_layouts.max_layout_id > 0
+    || receiver.has_nominal_enum_type()
+    || receiver.enum_slots.as_ref().is_some_and(EnumConstructorShape::has_boxed_scalar)
+  {
+    // Nominal constructors may pack fields at sub-f64 offsets, and anonymous
+    // constructors box scalar payloads. Use the runtime layout and slot evidence.
+    let mut fields = Vec::new();
+    for (index, slot) in receiver
+      .enum_slots
+      .as_ref()
+      .and_then(EnumConstructorShape::fixed_slots)
+      .unwrap_or_default()
+      .iter()
+      .skip(1)
+      .enumerate()
+    {
+      let value = ctx.alloc_local();
+      emit_load_enum_payload_as_f64(ctx, src, index);
+      ctx.emit(Instruction::LocalSet(value));
+      let expanded_slot = expand_wasm_value_type(&slot.ty);
+      let is_scalar_slot = proven_scalar_kind(&expanded_slot).is_some()
+        || matches!(
+          expanded_slot.as_ref(),
+          CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
+            if matches!(expand_wasm_value_type(inner).as_ref(), CalcitTypeAnnotation::Tag)
+        );
+      if slot.boxed_by_constructor && is_scalar_slot {
+        // The constructor proves this is a box. Never inspect an unboxed Number as an address.
+        ctx.emit(Instruction::LocalGet(value));
+        ctx.emit(Instruction::I32TruncF64U);
+        ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+        ctx.emit(Instruction::LocalSet(value));
+      } else if proven_scalar_kind(&expanded_slot) == Some("bool") {
+        emit_unbox_scalar_if_tag(ctx, value, "bool", false);
+      }
+      fields.push(value);
+    }
+    let list = lists::emit_list_from_locals_desc(ctx, &fields, elem_desc);
+    ctx.emit(Instruction::LocalGet(list));
+    return Ok(());
+  }
   let count = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(src));
   ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
   ctx.emit(Instruction::LocalSet(count));
-  let slot_kind = ContainerSlotKind::from_type_annotation(&element);
-  let dst = emit_alloc_typed_list(ctx, count, slot_kind);
+  let elem_desc_local = ctx.alloc_i32(elem_desc as i32);
+  let dst = emit_alloc_typed_list_dyn(ctx, count, elem_desc_local);
   // Proven anonymous constructors use layout zero: an eight-byte header followed by f64 slots.
   let src_payload = emit_addr_offset(ctx, src, 8);
   let dst_elements = emit_addr_offset(ctx, dst, 8);
@@ -2252,18 +2473,47 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
-  if enum_value_is_bool(ctx, &args[2]) && !ctx.enum_layouts.open_fields.is_empty() {
-    let value = ctx.alloc_local_typed(ValType::I32);
-    emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
-    ctx.emit(Instruction::LocalSet(value));
-    emit_enum_field_metadata(ctx, src, idx);
-    ctx.emit(Instruction::I32Const(OPEN_ENUM_FIELD_FLAG as i32));
-    ctx.emit(Instruction::I32And);
+  let value_ev = infer_wasm_evidence(ctx, &args[2]);
+  let value_ty = expand_wasm_value_type(value_ev.scalar_origin.as_ref().unwrap_or(&value_ev.annotation));
+  if let Some(kind) = proven_scalar_kind(&value_ty)
+    && value_ev.storage != OpenStorage::Boxed
+  {
+    let raw = ctx.alloc_local();
+    if kind == "bool" {
+      emit_expr_as_repr(ctx, &args[2], NativeValRepr::BoolI32)?;
+      ctx.emit(Instruction::F64ConvertI32U);
+    } else {
+      emit_expr(ctx, &args[2])?;
+    }
+    ctx.emit(Instruction::LocalSet(raw));
+    let should_box = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(idx));
+    if ctx.enum_layouts.max_layout_id > 0 {
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Ne);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      let layout_id = emit_load_enum_layout_id_i32(ctx, src);
+      ctx.emit(Instruction::LocalGet(layout_id));
+      ctx.emit(Instruction::I32Eqz);
+      if !ctx.enum_layouts.open_fields.is_empty() {
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+        ctx.emit(Instruction::I32Const(1));
+        ctx.emit(Instruction::Else);
+        emit_enum_field_metadata(ctx, src, idx);
+        ctx.emit(Instruction::I32Const(OPEN_ENUM_FIELD_FLAG as i32));
+        ctx.emit(Instruction::I32And);
+        ctx.emit(Instruction::End);
+      }
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+    }
+    ctx.emit(Instruction::LocalSet(should_box));
+    ctx.emit(Instruction::LocalGet(should_box));
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-    emit_box_bool_local(ctx, value);
+    lists::box_open_scalar(ctx, raw, kind);
     ctx.emit(Instruction::Else);
-    ctx.emit(Instruction::LocalGet(value));
-    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::LocalGet(raw));
     ctx.emit(Instruction::End);
   } else {
     emit_expr(ctx, &args[2])?;
@@ -2357,10 +2607,37 @@ pub(super) fn emit_enum_definition(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     ctx.emit(Instruction::LocalSet(def_local));
     return emit_option_enum(ctx, Some(def_local));
   }
-  if matches!(value_type.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum)) {
-    let value = ctx.alloc_local_typed(ValType::I32);
-    emit_expr_as_repr(ctx, &args[0], NativeValRepr::HeapPtrI32)?;
-    ctx.emit(Instruction::LocalSet(value));
+  let value_ev = infer_wasm_evidence(ctx, &args[0]);
+  if matches!(value_type.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum)) || value_ev.storage == OpenStorage::Boxed {
+    let value = if matches!(value_type.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum)) {
+      let value = ctx.alloc_local_typed(ValType::I32);
+      emit_expr_as_repr(ctx, &args[0], NativeValRepr::HeapPtrI32)?;
+      ctx.emit(Instruction::LocalSet(value));
+      value
+    } else {
+      let raw = ctx.alloc_local();
+      emit_expr(ctx, &args[0])?;
+      ctx.emit(Instruction::LocalSet(raw));
+      let is_heap = emit_is_heap_value(ctx, raw);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::I32Eqz);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
+      let ptr = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::LocalTee(ptr));
+      ctx.emit(Instruction::I32Const(4));
+      ctx.emit(Instruction::I32Sub);
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(get_type_tag(ctx, "enum") as i32));
+      ctx.emit(Instruction::I32Ne);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(Instruction::End);
+      ptr
+    };
     let layout = emit_load_enum_layout_id_i32(ctx, value);
     let identity = ctx.alloc_local();
     let table = ctx

@@ -118,15 +118,41 @@ pub fn parse_js_source(ffi: &Edn) -> Result<Option<JsFfiImplementation>, String>
 }
 
 pub fn validate_js_source(ffi: &Edn, schema: &CalcitTypeAnnotation) -> Result<Option<JsFfiImplementation>, String> {
+  validate_js_source_with(ffi, schema, &program_host_matches)
+}
+
+pub fn validate_js_source_in(
+  ffi: &Edn,
+  schema: &std::sync::Arc<CalcitTypeAnnotation>,
+  ns: &str,
+) -> Result<Option<JsFfiImplementation>, String> {
+  validate_js_source_with(ffi, schema, &|value, target| {
+    let qualified = crate::calcit::type_refs::qualify_namespace_type_refs(std::sync::Arc::new(value.clone()), ns);
+    program_host_matches(&qualified, target)
+  })
+}
+
+fn program_host_matches(value: &CalcitTypeAnnotation, target: SnapshotTarget) -> bool {
+  let Some((_, (ns, def))) = value.resolve_to_external_object_trait_with_ref() else {
+    return false;
+  };
+  crate::program::lookup_def_ffi(&ns, &def).is_some_and(|host| ffi_host_target_matches(&host, target))
+}
+
+pub(crate) fn validate_js_source_with(
+  ffi: &Edn,
+  schema: &CalcitTypeAnnotation,
+  external_object: &impl Fn(&CalcitTypeAnnotation, SnapshotTarget) -> bool,
+) -> Result<Option<JsFfiImplementation>, String> {
   let Some(source) = parse_js_source(ffi)? else { return Ok(None) };
-  match parse_ffi_target(ffi)? {
+  let target = match parse_ffi_target(ffi)? {
     Some(SnapshotTarget::Browser) if source.modules.iter().any(|(_, module)| module.starts_with("node:")) => {
       return Err("`:js :modules` node: imports require the node target".to_owned());
     }
-    Some(SnapshotTarget::Browser | SnapshotTarget::Node) => {}
+    Some(target @ (SnapshotTarget::Browser | SnapshotTarget::Node)) => target,
     None => return Err("`:ffi :js` requires an explicit browser or node target".to_owned()),
     Some(target) => return Err(format!("`:ffi :js` cannot target {target:?}; use browser or node")),
-  }
+  };
   let CalcitTypeAnnotation::Fn(signature) = schema else {
     return Err("`:ffi :js` requires an explicit Fn schema".to_owned());
   };
@@ -137,7 +163,7 @@ pub fn validate_js_source(ffi: &Edn, schema: &CalcitTypeAnnotation) -> Result<Op
     return Err("`:ffi :js` does not yet support generic, rest, or async signatures".to_owned());
   }
   for (index, argument) in signature.arg_types.iter().enumerate() {
-    if !supported_abi_type(argument) {
+    if !supported_abi_type(argument, target, external_object) {
       return Err(format!(
         "`:ffi :js` argument {} has unsupported ABI type `{}`",
         index + 1,
@@ -145,7 +171,7 @@ pub fn validate_js_source(ffi: &Edn, schema: &CalcitTypeAnnotation) -> Result<Op
       ));
     }
   }
-  if !supported_abi_type(&signature.return_type) {
+  if !supported_abi_type(&signature.return_type, target, external_object) {
     return Err(format!(
       "`:ffi :js` return has unsupported ABI type `{}`",
       signature.return_type.to_brief_string()
@@ -154,10 +180,54 @@ pub fn validate_js_source(ffi: &Edn, schema: &CalcitTypeAnnotation) -> Result<Op
   Ok(Some(source))
 }
 
-/// Share the existing source, signature and declaration checks with Snapshot writers.
+pub fn ffi_host_type_path<'a>(
+  value: &'a CalcitTypeAnnotation,
+  owner: &'a str,
+  imports: &'a std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<crate::program::ImportRule>>,
+  has_def: impl Fn(&str, &str) -> bool,
+) -> Option<(&'a str, &'a str)> {
+  use crate::program::ImportRule;
+  let name = match value {
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => name.trim_start_matches('\''),
+    CalcitTypeAnnotation::Trait(host) => return host.definition_ref.as_deref()?.split_once('/'),
+    _ => return None,
+  };
+  if let Some((prefix, def)) = name.split_once('/') {
+    if let Some(ImportRule::NsAs(target)) = imports.get(prefix).map(AsRef::as_ref)
+      && !has_def(prefix, def)
+    {
+      return Some((target, def));
+    }
+    Some((prefix, def))
+  } else if !has_def(owner, name)
+    && let Some(ImportRule::NsReferDef(ns, def)) = imports.get(name).map(AsRef::as_ref)
+  {
+    Some((ns, def))
+  } else {
+    Some((owner, name))
+  }
+}
+
+pub fn ffi_host_target_matches(ffi: &Edn, target: SnapshotTarget) -> bool {
+  crate::snapshot::ffi_metadata_is_external_object(ffi)
+    && parse_ffi_target(ffi).is_ok_and(|declared| declared.is_none_or(|value| value == target))
+}
+
+pub fn is_ffi_host_entry(entry: &CodeEntry, target: SnapshotTarget) -> bool {
+  matches!(&entry.code, cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if head.as_ref() == "deftrait"))
+    && entry.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target))
+}
+
 pub fn validate_js_definition(entry: &CodeEntry) -> Result<Option<JsFfiImplementation>, String> {
+  validate_js_definition_with(entry, &program_host_matches)
+}
+
+pub fn validate_js_definition_with(
+  entry: &CodeEntry,
+  external_object: &impl Fn(&CalcitTypeAnnotation, SnapshotTarget) -> bool,
+) -> Result<Option<JsFfiImplementation>, String> {
   let Some(ffi) = &entry.ffi else { return Ok(None) };
-  let source = validate_js_source(ffi, entry.schema.as_ref())?;
+  let source = validate_js_source_with(ffi, entry.schema.as_ref(), external_object)?;
   if source.is_some()
     && !matches!(&entry.code, cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if head.as_ref() == "defn"))
   {
@@ -166,14 +236,20 @@ pub fn validate_js_definition(entry: &CodeEntry) -> Result<Option<JsFfiImplement
   Ok(source)
 }
 
-fn supported_abi_type(value: &CalcitTypeAnnotation) -> bool {
+fn supported_abi_type(
+  value: &CalcitTypeAnnotation,
+  target: SnapshotTarget,
+  external_object: &impl Fn(&CalcitTypeAnnotation, SnapshotTarget) -> bool,
+) -> bool {
   match value {
     CalcitTypeAnnotation::Bool
     | CalcitTypeAnnotation::Number
     | CalcitTypeAnnotation::String
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => true,
-    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => supported_abi_type(inner),
+    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => supported_abi_type(inner, target, external_object),
+    CalcitTypeAnnotation::TypeRef(_, args) if args.is_empty() => external_object(value, target),
+    CalcitTypeAnnotation::Trait(_) => external_object(value, target),
     _ => false,
   }
 }

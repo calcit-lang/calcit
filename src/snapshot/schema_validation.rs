@@ -271,7 +271,25 @@ pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Resu
 
     for (def_name, code_entry) in &file_data.defs {
       validate_schema_for_snapshot_write(&format!("{ns_name}/{def_name}"), &code_entry.schema)?;
-      crate::js_ffi_source::validate_js_definition(code_entry).map_err(|error| format!("{ns_name}/{def_name}: {error}"))?;
+      if code_entry.ffi.is_none() {
+        continue;
+      }
+      let imports = crate::program::extract_import_map(&file_data.ns.code, ns_name)?;
+      crate::js_ffi_source::validate_js_definition_with(code_entry, &|value, target| {
+        let Some((ns, def)) = crate::js_ffi_source::ffi_host_type_path(value, ns_name, &imports, |ns, def| {
+          snapshot.files.get(ns).is_some_and(|f| f.defs.contains_key(def))
+        }) else {
+          return false;
+        };
+        // Rendering has only the project snapshot. Imported names are checked when modules are assembled.
+        snapshot.files.get(ns).is_none_or(|file| {
+          file
+            .defs
+            .get(def)
+            .is_some_and(|host| crate::js_ffi_source::is_ffi_host_entry(host, target))
+        })
+      })
+      .map_err(|error| format!("{ns_name}/{def_name}: {error}"))?;
     }
   }
 

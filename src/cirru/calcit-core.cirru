@@ -2329,12 +2329,26 @@
           :examples $ []
           :schema $ quote $ Fn EnumDef StructDef String String Bool (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :file :internal :io
+        '&fs-read-bytes $ %{} 'CodeEntry
+          :doc "|内部 二进制 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef String String
+            -> $ Result Buffer String
+          :tags $ #{} :builtin :file :internal :io
         '&fs-read-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result String String
+          :tags $ #{} :builtin :file :internal :io
+        '&fs-write-bytes $ %{} 'CodeEntry
+          :doc "|内部 二进制 文件写入边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef String Buffer String
+            -> $ Result Unit String
           :tags $ #{} :builtin :file :internal :io
         '&fs-write-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件写入边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
@@ -3670,6 +3684,31 @@
                 assert= |new $ &list:nth entry 2
                 assert= :list $ type-of triple
                 assert= :list $ type-of entry
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |compares-common-values-by-tag-field)
+              :code $ quote $ let
+                  old $ {}
+                    :profile $ {} $ :name |Ada
+                    :items $ [] 1 2
+                  new $ {}
+                    :profile $ {} $ :name |Ada
+                    :items $ [] 1 3
+                  rows $ &list:nth (&map:diff-triple old new) 2
+                match (destruct-list rows)
+                  (:none) (assert |expected-two-common-keys false)
+                  (:some first-row rest-rows)
+                    do
+                      assert=
+                        &= :profile $ &list:nth first-row 0
+                        &= (&list:nth first-row 1) (&list:nth first-row 2)
+                      match (destruct-list rest-rows)
+                        (:none) (assert |expected-second-common-key false)
+                        (:some second-row tail)
+                          do
+                            assert=
+                              &= :profile $ &list:nth second-row 0
+                              &= (&list:nth second-row 1) (&list:nth second-row 2)
+                            assert= 0 $ &list:count tail
               :tags $ #{} :core :unit
         '&map:dissoc $ %{} 'CodeEntry
           :doc "|internal function for map dissociation\nSyntax: (&map:dissoc map key & keys)\nParams: map (Map<K,V>), key (K), keys (K, variadic)\nReturns: Map<K,V>\nReturns new map without specified keys"
@@ -5687,6 +5726,8 @@
           :tags $ #{} :core :data
         'FsPathOps $ %{} 'CodeEntry (:doc "|Internal method contract for FsPath values.")
           :code $ quote $ deftrait FsPathOps
+            .read-bytes $ Fn FsPath $ -> (Result Buffer String)
+            .write-bytes! $ Fn FsPath Buffer $ -> (Result Unit String)
             .read-text $ Fn FsPath $ -> (Result String String)
             .write-text! $ Fn FsPath String $ -> (Result Unit String)
             .read-dir $ Fn FsPath $ ->
@@ -5698,7 +5739,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'FsPathOpsImpl $ %{} 'CodeEntry (:doc "|Internal FsPath method implementation.")
-          :code $ quote $ defimpl FsPath FsPathOps (.read-text fs-path:read-text) (.write-text! fs-path:write-text) (.read-dir fs-path:read-dir) (.walk-dir fs-path:walk-dir) (.to-string fs-path:to-string)
+          :code $ quote $ defimpl FsPath FsPathOps (.read-bytes fs-path:read-bytes) (.write-bytes! fs-path:write-bytes) (.read-text fs-path:read-text) (.write-text! fs-path:write-text) (.read-dir fs-path:read-dir) (.walk-dir fs-path:walk-dir) (.to-string fs-path:to-string)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -11154,6 +11195,14 @@
           :schema $ quote $ Fn FsPath
             -> $ Result (List FsPath) String
           :tags $ #{} :file :internal :io
+        'fs-path:read-bytes $ %{} 'CodeEntry
+          :doc "|读取 FsPath 指向的原始字节并返回 Result<Buffer,String>；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:read-bytes (self)
+            &fs-read-bytes Result (:value self) "|fs-path:read-bytes failed"
+          :examples $ []
+          :schema $ quote $ Fn FsPath
+            -> $ Result Buffer String
+          :tags $ #{} :file :internal :io
         'fs-path:read-text $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的 UTF-8 文本并返回 Result<String,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-text (self)
@@ -11174,6 +11223,15 @@
           :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result (List FsPath) String
+          :tags $ #{} :file :internal :io
+        'fs-path:write-bytes $ %{} 'CodeEntry
+          :doc "|把原始字节写入 FsPath 并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"
+          :code $ quote $ defn fs-path:write-bytes (self content)
+            &fs-write-bytes Result (:value self) content "|fs-path:write-bytes failed"
+          :examples $ [] $ quote
+            assert= true $ .err? $ .write-bytes! (fs:path |/calcit-agent-example-missing-parent/file/) (&buffer 255)
+          :schema $ quote $ Fn FsPath Buffer
+            -> $ Result Unit String
           :tags $ #{} :file :internal :io
         'fs-path:write-text $ %{} 'CodeEntry
           :doc "|把 UTF-8 文本写入 FsPath 并返回 Result<Unit,String>；WASI 只访问 host 显式授予的 preopen。"

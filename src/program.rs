@@ -1120,7 +1120,6 @@ fn extract_file_data(file: &snapshot::FileInSnapShot, ns: Arc<str>) -> Result<Pr
 /// Cold start and incremental reload of full `CodeEntry` records share this
 /// conversion, so both paths carry the same schema, doc, examples, FFI and tags.
 fn program_def_entry_from_code_entry(entry: &snapshot::CodeEntry, ns: &str, def: &str) -> Result<ProgramDefEntry, String> {
-  crate::js_ffi_source::validate_js_definition(entry).map_err(|error| format!("{ns}/{def}: {error}"))?;
   let code = code_to_calcit(&entry.code, ns, def, vec![])?;
   Ok(ProgramDefEntry {
     tags: entry.tags.clone(),
@@ -1185,6 +1184,36 @@ pub fn configure_active_entry_type_slots(s: &Snapshot) -> Result<(), String> {
   calcit::configure_entry_type_slots(&entry.type_slots).map_err(|message| format!("{entry_owner}.type-slots: {message}"))
 }
 
+/// Validate against the assembled source graph, including simultaneous reload changes.
+fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> {
+  use crate::js_ffi_source::{ffi_host_target_matches, ffi_host_type_path, validate_js_source_with};
+  let has_head = |code: &Calcit, expected: &str| matches!(code, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol {sym,..}) if sym.as_ref() == expected));
+  let resolve = |value: &CalcitTypeAnnotation, target, owner: &str, file: &ProgramFileData| {
+    let Some((ns, name)) = ffi_host_type_path(value, owner, &file.import_map, |ns, def| {
+      program.get(ns).is_some_and(|f| f.defs.contains_key(def))
+    }) else {
+      return false;
+    };
+    program
+      .get(ns)
+      .and_then(|file| file.defs.get(name))
+      .is_some_and(|host| has_head(&host.code, "deftrait") && host.ffi.as_ref().is_some_and(|ffi| ffi_host_target_matches(ffi, target)))
+  };
+  for (ns, file) in program {
+    for (name, entry) in &file.defs {
+      let Some(ffi) = &entry.ffi else { continue };
+      if validate_js_source_with(ffi, &entry.schema, &|value, target| resolve(value, target, ns, file))
+        .map_err(|error| format!("{ns}/{name}: {error}"))?
+        .is_some()
+        && !has_head(&entry.code, "defn")
+      {
+        return Err(format!("{ns}/{name}: `:ffi :js` requires a `defn` declaration"));
+      }
+    }
+  }
+  Ok(())
+}
+
 pub fn extract_program_data(s: &Snapshot) -> Result<ProgramCodeData, String> {
   calcit::clear_type_slots();
 
@@ -1200,6 +1229,7 @@ pub fn extract_program_data(s: &Snapshot) -> Result<ProgramCodeData, String> {
     xs.insert(ns.to_owned().into(), file_info);
   }
 
+  validate_program_js_sources(&xs)?;
   impl_attach::attach_source_impls(&mut xs)?;
   register_program_def_ids(&xs);
 
@@ -1782,6 +1812,7 @@ pub fn apply_code_changes(changes: &snapshot::ChangesDict) -> Result<(), String>
   for (ns, _, file) in &changed_files {
     staged_program.insert((*ns).to_owned(), file.to_owned());
   }
+  validate_program_js_sources(&staged_program)?;
   let staged_attachments = impl_attach::stage_source_impls(&staged_program)?;
 
   // Phase 2: commit.

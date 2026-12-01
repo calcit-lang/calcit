@@ -1,0 +1,4 @@
+package calcit:gateway;
+world gateway {
+  import routing: interface { epoch-millis: func(seconds: s64, nanos: u32) -> f64; route-status: func(path: string) -> f64; invert-byte: func(b: f64) -> f64; }
+}

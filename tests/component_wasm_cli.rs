@@ -1414,6 +1414,33 @@ const host = {
 WebAssembly.instantiate(module, { host }).then(async result => {
   instance = result;
   const e = instance.exports;
+  // A host Option and a locally constructed Option enter the same typed encoder.
+  // Replay actual numeric payload addresses as ordinary integers, without guessing a fixed address.
+  const encodePair = (present, host, local) => {
+    const ret = e["encode-id-pair"](present, BigInt(host), BigInt(local));
+    const memory = new DataView(e.memory.buffer);
+    const text = Buffer.from(e.memory.buffer, memory.getUint32(ret, true), memory.getUint32(ret + 4, true)).toString("utf8");
+    e["cabi_post_encode-id-pair"](ret);
+    return text.split("/").map(part => JSON.parse(part));
+  };
+  const marker = -1234567;
+  const firstPair = encodePair(1, marker, 7);
+  const memoryAfterPair = new DataView(e.memory.buffer);
+  const integers = [];
+  for (let offset = 0; offset + 8 <= memoryAfterPair.byteLength; offset += 8) {
+    if (memoryAfterPair.getFloat64(offset, true) === marker) integers.push(offset);
+  }
+  for (const local of [...integers, 0, 7]) {
+    const [fromHost, fromLocal] = encodePair(1, marker, local);
+    if (fromHost.id !== marker || fromLocal.id !== local) {
+      throw new Error(`Option encoding: host ${marker} and local ${local} became ${fromHost.id} and ${fromLocal.id}`);
+    }
+  }
+  const [absent, zero] = encodePair(0, 0, 0);
+  if (firstPair[0].id !== marker || firstPair[1].id !== 7 || "id" in absent || zero.id !== 0) {
+    throw new Error("Option encoding did not preserve the first result, None or Some(0)");
+  }
+
   const trapInst = await WebAssembly.instantiate(module, { host });
   const te = trapInst.exports;
   const allocateBytesOn = (exportsObj, bytes) => {

@@ -7,8 +7,35 @@ pub(super) fn static_predicate_condition_outcome(ctx: &WasmGenCtx, condition: &C
     allow_bool_leaf,
     &ctx.local_types,
     &ctx.lambda_locals,
-    &HashMap::new(),
+    &PredicateScope::default(),
   )
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PredicateScope {
+  bools: HashMap<String, bool>,
+  tags: HashMap<String, String>,
+  inside_helper: bool,
+}
+
+impl PredicateScope {
+  fn known_tag(
+    &self,
+    ctx: &WasmGenCtx,
+    expr: &Calcit,
+    locals: &HashMap<String, WasmTypeEvidence>,
+    closures: &HashMap<String, Arc<InlineClosure>>,
+  ) -> Option<String> {
+    match expr {
+      Calcit::Tag(tag) => Some(tag.ref_str().to_owned()),
+      Calcit::Local(local) => self.tags.get(local.sym.as_ref()).cloned(),
+      Calcit::List(items) if items.len() == 2 && matches!(items.first(), Some(Calcit::Proc(CalcitProc::TypeOf))) => {
+        let value = infer_wasm_evidence_in_scope(ctx, &items[1], locals, closures, &mut HashSet::new())?;
+        proven_disjoint_value_kind(&expand_wasm_value_type(&value.annotation)).map(str::to_owned)
+      }
+      _ => None,
+    }
+  }
 }
 
 pub(super) fn static_predicate_condition_outcome_in_scope(
@@ -17,13 +44,13 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
   allow_bool_leaf: bool,
   local_types: &HashMap<String, WasmTypeEvidence>,
   closures: &HashMap<String, Arc<InlineClosure>>,
-  bound_bools: &HashMap<String, Option<bool>>,
+  scope: &PredicateScope,
 ) -> Option<bool> {
   if allow_bool_leaf {
     match condition {
       Calcit::Bool(b) => return Some(*b),
-      Calcit::Local(local) => return bound_bools.get(local.sym.as_ref()).copied().flatten(),
-      Calcit::Symbol { sym, .. } => return bound_bools.get(sym.as_ref()).copied().flatten(),
+      Calcit::Local(local) => return scope.bools.get(local.sym.as_ref()).copied(),
+      Calcit::Symbol { sym, .. } => return scope.bools.get(sym.as_ref()).copied(),
       _ => {}
     }
   }
@@ -36,7 +63,7 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
     && let Some(Calcit::List(pair)) = items.get(1)
   {
     if pair.is_empty() {
-      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, local_types, closures, bound_bools);
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, local_types, closures, scope);
     }
     if pair.len() == 2 {
       let bound_sym = match &pair[0] {
@@ -46,7 +73,7 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       };
       let rhs_evidence = infer_wasm_evidence_in_scope(ctx, &pair[1], local_types, closures, &mut HashSet::new())
         .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()));
-      let rhs_bool = static_predicate_condition_outcome_in_scope(ctx, &pair[1], true, local_types, closures, bound_bools);
+      let rhs_bool = static_predicate_condition_outcome_in_scope(ctx, &pair[1], true, local_types, closures, scope);
       let mut body_types = local_types.clone();
       body_types.insert(bound_sym.to_owned(), rhs_evidence);
       let mut body_closures = closures.clone();
@@ -55,21 +82,59 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       } else {
         body_closures.remove(bound_sym);
       }
-      let mut body_bools = bound_bools.clone();
-      body_bools.insert(bound_sym.to_owned(), rhs_bool);
-      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, &body_types, &body_closures, &body_bools);
+      let mut body_scope = scope.clone();
+      body_scope.bools.remove(bound_sym);
+      body_scope.tags.remove(bound_sym);
+      if let Some(value) = rhs_bool {
+        body_scope.bools.insert(bound_sym.to_owned(), value);
+      } else if let Some(tag) = scope.known_tag(ctx, &pair[1], local_types, closures) {
+        body_scope.tags.insert(bound_sym.to_owned(), tag);
+      }
+      return static_predicate_condition_outcome_in_scope(ctx, &items[2], allow_bool_leaf, &body_types, &body_closures, &body_scope);
     }
     return None;
   }
   if matches!(head, Calcit::Syntax(CalcitSyntax::If, _)) && (3..=4).contains(&items.len()) {
-    let cond_val = static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools)?;
+    let cond_val = static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, scope)?;
     return if cond_val {
-      static_predicate_condition_outcome_in_scope(ctx, items.get(2)?, true, local_types, closures, bound_bools)
+      static_predicate_condition_outcome_in_scope(ctx, items.get(2)?, true, local_types, closures, scope)
     } else if let Some(alt) = items.get(3) {
-      static_predicate_condition_outcome_in_scope(ctx, alt, true, local_types, closures, bound_bools)
+      static_predicate_condition_outcome_in_scope(ctx, alt, true, local_types, closures, scope)
     } else {
       Some(false)
     };
+  }
+  // Inspect a fixed predicate helper at its call site. Leave nested calls and
+  // back edges unknown; its condition is still emitted to preserve effects.
+  if !scope.inside_helper
+    && !matches!(head, Calcit::Symbol { sym, .. } if local_types.contains_key(sym.as_ref()) || closures.contains_key(sym.as_ref()) || ctx.locals.contains_key(sym.as_ref()))
+    && let Some(key) = direct_definition_reference(head)
+    && let Some((ns, name)) = key.rsplit_once('/')
+    && ns != crate::wasm::host::calcit::CORE_NS
+    && let Some(def) = ctx.static_fn_defs.get(&key)
+    && let Some(signature) = program::lookup_def_schema(ns, name).resolve_to_fn()
+    && matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool)
+    && def.fixed_arity
+    && def.params.len() + 1 == items.len()
+    && items.iter().skip(1).all(|arg| !matches!(arg, Calcit::List(_)))
+    && !def.body.iter().any(check_uses_recur)
+  {
+    let mut actuals = HashMap::new();
+    for (name, arg) in def.params.iter().zip(items.iter().skip(1)) {
+      actuals.insert(
+        name.clone(),
+        infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, &mut HashSet::new())?,
+      );
+    }
+    let tail = def
+      .body
+      .iter()
+      .rfind(|expr| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(expr))?;
+    let helper_scope = PredicateScope {
+      inside_helper: true,
+      ..Default::default()
+    };
+    return static_predicate_condition_outcome_in_scope(ctx, tail, true, &actuals, &HashMap::new(), &helper_scope);
   }
   if items.len() == 3 {
     let eq_kind = match head {
@@ -93,6 +158,12 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
       }
       _ => None,
     }?;
+    if let (Some(left), Some(right)) = (
+      scope.known_tag(ctx, &items[1], local_types, closures),
+      scope.known_tag(ctx, &items[2], local_types, closures),
+    ) {
+      return Some((left == right) == eq_kind);
+    }
     let left_ev = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, &mut HashSet::new())?;
     let right_ev = infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, &mut HashSet::new())?;
     let left_ty = expand_wasm_value_type(left_ev.scalar_origin.as_ref().unwrap_or(&left_ev.annotation));
@@ -124,12 +195,12 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
     _ => None,
   }?;
   if proc == CalcitProc::Not {
-    return static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, bound_bools).map(|b| !b);
+    return static_predicate_condition_outcome_in_scope(ctx, items.get(1)?, true, local_types, closures, scope).map(|b| !b);
   }
   let operand = items.get(1)?;
   if matches!(proc, CalcitProc::FnQuestion)
     && (resolve_inline_closure_in_scope(ctx, operand, local_types, closures).is_some()
-      || resolve_known_function_value(ctx, operand).is_some())
+      || (!scope.inside_helper && resolve_known_function_value(ctx, operand).is_some()))
   {
     return Some(true);
   }
@@ -198,18 +269,27 @@ pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: N
       return Ok(());
     }
   }
+  let then_ev = infer_wasm_evidence(ctx, &args[1]);
+  let otherwise = args.get(2).unwrap_or(&Calcit::Unit);
+  let else_ev = infer_wasm_evidence(ctx, otherwise);
+  let storage = if matches!(then_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
+    || matches!(else_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
+  {
+    OpenStorage::Unspecified
+  } else {
+    then_ev
+      .storage
+      .join(&else_ev.storage)
+      .ok_or("E_WASM_NIL_TYPE_EVIDENCE: branch list storage differs")?
+  };
   emit_if_condition(ctx, &args[0])?;
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(dst_repr.val_type())));
   ctx.block_depth += 1;
-  emit_expr_as_repr(ctx, &args[1], dst_repr)?;
+  emit_storage_value(ctx, &args[1], dst_repr, &storage)?;
   let then_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
-  if args.len() == 3 {
-    emit_expr_as_repr(ctx, &args[2], dst_repr)?;
-  } else {
-    emit_unit_const_repr(ctx, dst_repr);
-  }
+  emit_storage_value(ctx, otherwise, dst_repr, &storage)?;
   ctx.reset_initialized_atoms.retain(|k| then_resets.contains(k));
   ctx.block_depth -= 1;
   ctx.emit(Instruction::End);
@@ -252,6 +332,18 @@ pub(super) fn exact_nominal_evidence(ctx: &WasmGenCtx, expr: &Calcit) -> Option<
   infer_wasm_value_evidence(ctx, expr).filter(|evidence| evidence.exact_impls && is_nominal_value_annotation(&evidence.annotation))
 }
 
+fn indexed_tuple_slots(ctx: &WasmGenCtx, items: &crate::wasm::host::calcit::CalcitList) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if items.len() != 3
+    || !matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeListNth)))
+    || matches!(items[2], Calcit::Number(_))
+  {
+    return None;
+  }
+  let ty = infer_wasm_static_type(ctx, &items[1])?;
+  let slots = extract_fixed_list_slot_types(ctx, &items[1], &ty)?;
+  (slots.len() <= MAX_IMPL_ALTERNATIVES && slots.iter().all(|s| proven_disjoint_value_kind(s).is_some())).then_some(slots)
+}
+
 /// The finite actual impl identities of a value whose `if` branches disagree.
 /// A data-shape join would discard them; `None` keeps ordinary lowering.
 pub(super) fn impl_alternatives(ctx: &WasmGenCtx, expr: &Calcit) -> Option<Vec<WasmTypeEvidence>> {
@@ -261,6 +353,16 @@ pub(super) fn impl_alternatives(ctx: &WasmGenCtx, expr: &Calcit) -> Option<Vec<W
   let Calcit::List(items) = expr else {
     return None;
   };
+  if let Some(slots) = indexed_tuple_slots(ctx, items) {
+    let mut alternatives = Vec::new();
+    for slot in slots {
+      let ev = WasmTypeEvidence::contract(slot);
+      if !alternatives.contains(&ev) {
+        alternatives.push(ev);
+      }
+    }
+    return (alternatives.len() > 1).then_some(alternatives);
+  }
   if items.len() != 4 || !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) {
     return None;
   }
@@ -309,6 +411,9 @@ pub(super) fn emit_selecting_value(ctx: &mut WasmGenCtx, expr: &Calcit, selector
   let Calcit::List(items) = expr else {
     return Err("E_WASM_TRAIT_TYPE_EVIDENCE: selected implementation requires a branch join".into());
   };
+  if let Some(slots) = indexed_tuple_slots(ctx, items) {
+    return lists::emit_list_nth_selected(ctx, &items.drop_left().to_vec(), Some((selector, &slots)));
+  }
   emit_if_condition(ctx, &items[1])?;
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   ctx.block_depth += 1;
@@ -603,6 +708,14 @@ pub(super) fn emit_let_as_repr(ctx: &mut WasmGenCtx, body: &[Calcit], dst_repr: 
   }
 }
 
+pub(super) fn match_branches<'a>(branches: impl Iterator<Item = &'a Calcit>) -> Vec<&'a Calcit> {
+  let branches: Vec<_> = branches.collect();
+  match branches.as_slice() {
+    [Calcit::EnumDef(_), Calcit::List(table)] => table.iter().filter(|branch| !matches!(branch, Calcit::Nil)).collect(),
+    _ => branches,
+  }
+}
+
 /// Emit WASM for `match` expression (pattern matching on enums).
 ///
 /// Preprocessed form: [value_expr, (pattern body), (pattern body), ...]
@@ -615,24 +728,23 @@ pub(super) fn emit_let_as_repr(ctx: &mut WasmGenCtx, body: &[Calcit], dst_repr: 
 ///   if tag == :variant1_id then { bind payloads; body1 }
 ///   else if tag == :variant2_id then { bind payloads; body2 }
 ///   else { wildcard_body or 0.0 }
-pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -> Result<(), String> {
   if args.is_empty() {
     return Err("match requires a value and branches".into());
   }
 
+  let storage = infer_wasm_evidence(ctx, expr).storage;
+
   if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(args) {
-    return emit_destruct_list_match(ctx, &shape);
+    return emit_destruct_list_match(ctx, &shape, &storage);
   }
 
   // Collect branches: separate tag branches and wildcard
-  let branches: Vec<&Calcit> = if args.len() == 3
-    && matches!(&args[1], Calcit::EnumDef(_))
-    && let Calcit::List(table) = &args[2]
-  {
-    table.iter().filter(|branch| !matches!(branch, Calcit::Nil)).collect()
-  } else {
-    args[1..].iter().collect()
-  };
+  let mut branches = match_branches(args.iter().skip(1));
+  let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
+  if let Some(shape) = subject_ev.as_ref().and_then(|ev| ev.enum_slots.as_ref()) {
+    shape.retain_branches(&mut branches);
+  }
   let mut tag_branches: Vec<(&Calcit, &Calcit)> = Vec::new(); // (pattern, body)
   let mut wildcard_body: Option<&Calcit> = None;
 
@@ -677,7 +789,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
     let num_tag_branches = tag_branches.len();
     if num_tag_branches == 0 {
       if let Some(body) = wildcard_body {
-        emit_expr(ctx, body)?;
+        emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
       } else {
         ctx.emit(f64_const(0.0));
       }
@@ -707,7 +819,19 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
           Calcit::Symbol { sym, .. } => sym.to_string(),
           other => return Err(format!("match binding expected symbol, got: {other}")),
         };
-        let bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+        let mut bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+        bound_ev.storage = if type_evidence::contains_open_dynamic(&inner_ty)
+          || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+        {
+          OpenStorage::Boxed
+        } else {
+          let field_storage = subject_ev.as_ref().map(|ev| ev.storage.field("some", 0)).unwrap_or_default();
+          if field_storage != OpenStorage::Unspecified {
+            field_storage
+          } else {
+            OpenStorage::Unspecified
+          }
+        };
         let bind_repr = NativeValRepr::from_type_annotation(&bound_ev.annotation);
         ctx.emit(Instruction::LocalGet(raw_opt));
         emit_convert_repr(ctx, NativeValRepr::HeapPtrI32, bind_repr);
@@ -718,7 +842,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
       }
 
       ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
-      emit_expr(ctx, body)?;
+      emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
       match &mut joined_resets {
         Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
         None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
@@ -735,7 +859,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
       if i == num_tag_branches - 1 {
         ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
         if let Some(wb) = wildcard_body {
-          emit_expr(ctx, wb)?;
+          emit_storage_value(ctx, wb, NativeValRepr::F64, &storage)?;
         } else {
           ctx.emit(f64_const(0.0));
         }
@@ -764,14 +888,13 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   if num_tag_branches == 0 {
     // Only wildcard
     if let Some(body) = wildcard_body {
-      emit_expr(ctx, body)?;
+      emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
     } else {
       ctx.emit(f64_const(0.0));
     }
     return Ok(());
   }
 
-  let subject_ev = infer_wasm_value_evidence(ctx, &args[0]);
   let subject_ty = subject_ev
     .as_ref()
     .map(|ev| expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)));
@@ -792,6 +915,12 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   // For each tag branch we emit:
   //   if (tag_local == variant_tag_id) then { bind payloads; body }
   //   else { next branch or wildcard }
+  // The generic match still evaluates its whole subject once. Retain the
+  // known element layout when destruct-list receives a computed list.
+  let destruct_head = crate::wasm::host::codegen::destruct_list_subject(&args[0])
+    .and_then(|list| infer_wasm_value_evidence(ctx, list))
+    .and_then(|list| list.known_list_element());
+
   let after_subject_resets = ctx.reset_initialized_atoms.clone();
   let mut joined_resets: Option<HashSet<String>> = None;
   for (i, (pattern, body)) in tag_branches.iter().enumerate() {
@@ -835,7 +964,21 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
         Calcit::Symbol { sym, .. } => sym.to_string(),
         other => return Err(format!("match binding expected symbol, got: {other}")),
       };
-      let bound_ev = if let Some((anon_tag, anon_payloads)) = &anon_enum
+      let known_payload = subject_ev
+        .as_ref()
+        .and_then(|ev| ev.enum_slots.as_ref())
+        .and_then(|shape| shape.known_payload(&tag_str, bind_idx));
+      let bound_ev = if bind_idx == 0
+        && tag_str == "some"
+        && let Some(head) = &destruct_head
+      {
+        Some(head.clone())
+      } else if let Some(slot) = known_payload {
+        Some(WasmTypeEvidence {
+          storage: slot.aggregate_storage.clone(),
+          ..WasmTypeEvidence::contract(slot.ty.clone())
+        })
+      } else if let Some((anon_tag, anon_payloads)) = &anon_enum
         && anon_tag == &tag_str
       {
         anon_payloads.get(bind_idx).cloned().flatten()
@@ -853,26 +996,71 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
           .get(bind_idx)
           .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
           .filter(|pt| !pt.contains_type_var())
-          .map(|sub_pt| WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt)))
+          .map(|sub_pt| WasmTypeEvidence {
+            storage: if type_evidence::contains_open_dynamic(&variant.payload_types()[bind_idx])
+              || type_evidence::contains_open_dynamic(&sub_pt)
+              || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+            {
+              OpenStorage::Boxed
+            } else {
+              subject_ev
+                .as_ref()
+                .map(|ev| ev.storage.field(&tag_str, bind_idx))
+                .unwrap_or_default()
+            },
+            ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt))
+          })
+      } else if matches!(subject_ty.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum))
+        || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+      {
+        Some(WasmTypeEvidence {
+          storage: OpenStorage::Boxed,
+          ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, DYNAMIC_TYPE.clone()))
+        })
       } else {
         None
       };
       let bind_repr = bound_ev
         .as_ref()
+        .filter(|ev| ev.storage != OpenStorage::Boxed)
         .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
-      if let (Some(layout_id_local), Some((expected_layout_id, compact_layout))) = (layout_local, &compact_variant) {
+      let flat_unbox_tag = (destruct_head.is_none() || bind_idx != 0 || tag_str != "some")
+        .then(|| {
+          bound_ev.as_ref().and_then(|ev| {
+            (ev.storage != OpenStorage::Boxed)
+              .then(|| heap::ScalarKindTag::from_type_annotation(&ev.annotation))
+              .filter(|&tag| tag != heap::ScalarKindTag::Unknown)
+          })
+        })
+        .flatten();
+      let emit_load_flat_enum_payload = |ctx: &mut WasmGenCtx| {
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        if let Some(tag) = flat_unbox_tag {
+          let raw = ctx.alloc_local();
+          ctx.emit(Instruction::LocalSet(raw));
+          heap::emit_unbox_local_by_scalar_tag(ctx, raw, tag);
+          ctx.emit(Instruction::LocalGet(raw));
+        }
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+      };
+      if let Some(slot) = known_payload.filter(|slot| slot.boxed_by_constructor) {
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        if proven_scalar_kind(&expand_wasm_value_type(&slot.ty)).is_some() {
+          ctx.emit(Instruction::I32TruncF64U);
+          ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+        }
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+      } else if let (Some(layout_id_local), Some((expected_layout_id, compact_layout))) = (layout_local, &compact_variant) {
         ctx.emit(Instruction::LocalGet(layout_id_local));
         ctx.emit(Instruction::I32Const(i32::from(*expected_layout_id)));
         ctx.emit(Instruction::I32Eq);
         ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(bind_repr.val_type())));
         emit_load_struct_field_as_repr(ctx, enum_ptr, compact_layout.fields[bind_idx], bind_repr);
         ctx.emit(Instruction::Else);
-        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
-        emit_unbox_f64_to_repr(ctx, bind_repr);
+        emit_load_flat_enum_payload(ctx);
         ctx.emit(Instruction::End);
       } else {
-        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
-        emit_unbox_f64_to_repr(ctx, bind_repr);
+        emit_load_flat_enum_payload(ctx);
       }
       let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
       saved_types.push((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));
@@ -886,7 +1074,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
 
     // Emit body
     ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
-    emit_expr(ctx, body)?;
+    emit_storage_value(ctx, body, NativeValRepr::F64, &storage)?;
     match &mut joined_resets {
       Some(acc) => acc.retain(|k| ctx.reset_initialized_atoms.contains(k)),
       None => joined_resets = Some(ctx.reset_initialized_atoms.clone()),
@@ -905,7 +1093,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
     if i == num_tag_branches - 1 {
       ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
       if let Some(wb) = wildcard_body {
-        emit_expr(ctx, wb)?;
+        emit_storage_value(ctx, wb, NativeValRepr::F64, &storage)?;
       } else {
         ctx.emit(f64_const(0.0));
       }
@@ -927,17 +1115,96 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   Ok(())
 }
 
+// Only rows produced by diff-triple on two immutable, literal Tag-keyed maps
+// carry this proof. Group keys by the layouts of both values to emit a body once per layout.
+fn emit_common_row_body(
+  ctx: &mut WasmGenCtx,
+  head: &str,
+  rows: &BTreeMap<String, [LiteralField; 2]>,
+  element: &WasmTypeEvidence,
+  body: &Calcit,
+  result_storage: &OpenStorage,
+) -> Result<(), String> {
+  let mut groups: Vec<(&[LiteralField; 2], Vec<u32>)> = Vec::new();
+  for (key, fields) in rows {
+    let tag = ctx
+      .tag_index
+      .get(key)
+      .copied()
+      .ok_or_else(|| format!("E_WASM_TARGET: missing literal row tag {key}"))?;
+    if let Some((_, keys)) = groups.iter_mut().find(|(layout, _)| *layout == fields) {
+      keys.push(tag);
+    } else {
+      groups.push((fields, vec![tag]));
+    }
+  }
+  let row = ctx.locals[head];
+  let before = ctx.reset_initialized_atoms.clone();
+  let mut common_resets: Option<HashSet<String>> = None;
+  let mut branches = 0;
+  for (index, (fields, keys)) in groups.iter().enumerate() {
+    if index + 1 < groups.len() {
+      for (k, tag) in keys.iter().enumerate() {
+        ctx.emit(Instruction::LocalGet(row));
+        ctx.emit(Instruction::I32TruncF64U);
+        ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
+        ctx.emit(f64_const(*tag as f64));
+        ctx.emit(Instruction::F64Eq);
+        if k > 0 {
+          ctx.emit(Instruction::I32Or);
+        }
+      }
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.block_depth += 1;
+      branches += 1;
+    }
+    let mut value = element.clone();
+    value.annotation = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Tag),
+      fields[0].ty.clone(),
+      fields[1].ty.clone(),
+    ])));
+    value.element_constructor = Some(ListConstructors::Row(Arc::new((*fields).clone())));
+    ctx.local_types.insert(head.to_owned(), value);
+    ctx.reset_initialized_atoms.clone_from(&before);
+    emit_storage_value(ctx, body, NativeValRepr::F64, result_storage)?;
+    if let Some(known) = &mut common_resets {
+      known.retain(|k| ctx.reset_initialized_atoms.contains(k));
+    } else {
+      common_resets = Some(ctx.reset_initialized_atoms.clone());
+    }
+    if index + 1 < groups.len() {
+      ctx.emit(Instruction::Else);
+    }
+  }
+  for _ in 0..branches {
+    ctx.block_depth -= 1;
+    ctx.emit(Instruction::End);
+  }
+  ctx.reset_initialized_atoms = common_resets.ok_or("E_WASM_TARGET: expected a nonempty common row layout")?;
+  Ok(())
+}
+
 /// Lowers `match (destruct-list xs) ((:none) a) ((:some h t) b)` with the same
 /// list primitives `destruct-list` uses, without allocating the enum.
 pub(super) fn emit_destruct_list_match(
   ctx: &mut WasmGenCtx,
   shape: &crate::wasm::host::codegen::DestructListMatch<'_>,
+  result_storage: &OpenStorage,
 ) -> Result<(), String> {
+  if shape.subject_is_known_empty(&ctx.local_types) {
+    // The recognizer requires an already-evaluated local as the subject.
+    return emit_storage_value(ctx, shape.none_body, NativeValRepr::F64, result_storage);
+  }
   let subject_ev = infer_wasm_value_evidence(ctx, shape.subject);
   let elem_ev = subject_ev.as_ref().and_then(|ev| {
+    if let Some(element) = ev.known_list_element() {
+      return Some(element);
+    }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
     match expanded.as_ref() {
       CalcitTypeAnnotation::List(elem) => Some(WasmTypeEvidence {
+        storage: ev.storage.item(&Calcit::Number(0.0)),
         set_member_types: ev.set_member_types.clone(),
         ..WasmTypeEvidence::contract(elem.clone())
       }),
@@ -950,7 +1217,7 @@ pub(super) fn emit_destruct_list_match(
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   ctx.block_depth += 1;
-  emit_expr(ctx, shape.none_body)?;
+  emit_storage_value(ctx, shape.none_body, NativeValRepr::F64, result_storage)?;
   let none_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
   let prev_head = shape.head.and_then(|h| ctx.local_types.get(h.as_ref()).cloned());
@@ -984,6 +1251,15 @@ pub(super) fn emit_destruct_list_match(
         }
       };
       WasmTypeEvidence {
+        storage: match &ev.storage {
+          OpenStorage::List(items) => OpenStorage::List(items.get(1..).unwrap_or_default().into()),
+          other => other.clone(),
+        },
+        element_constructor: match &ev.element_constructor {
+          Some(ListConstructors::AtIndex(i, inner)) => i.checked_sub(1).map(|n| ListConstructors::AtIndex(n, inner.clone())),
+          Some(ListConstructors::Row(_)) => None,
+          fact => fact.clone(),
+        },
         annotation: rest_ty(&ev.annotation),
         codec_hint: ev.codec_hint.as_ref().map(rest_ty),
         ..ev.clone()
@@ -996,7 +1272,15 @@ pub(super) fn emit_destruct_list_match(
     }
     ctx.emit(Instruction::LocalSet(idx));
   }
-  emit_expr(ctx, shape.some_body)?;
+  if let (Some(head), Some(element), Some(ListConstructors::RowsByTag(rows))) = (
+    shape.head,
+    elem_ev.as_ref(),
+    subject_ev.as_ref().and_then(|ev| ev.element_constructor.as_ref()),
+  ) {
+    emit_common_row_body(ctx, head, rows, element, shape.some_body, result_storage)?;
+  } else {
+    emit_storage_value(ctx, shape.some_body, NativeValRepr::F64, result_storage)?;
+  }
   ctx.reset_initialized_atoms.retain(|k| none_resets.contains(k));
   if let Some(head) = shape.head {
     if let Some(ev) = prev_head {

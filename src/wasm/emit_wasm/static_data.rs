@@ -16,6 +16,8 @@ const BUILTIN_TYPE_TAGS: &[&str] = &[
   "set",
   "enum",
   "struct",
+  "enum-def",
+  "struct-def",
   "number",
   "bool",
   "nil",

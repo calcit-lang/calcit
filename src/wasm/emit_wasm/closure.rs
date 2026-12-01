@@ -917,10 +917,12 @@ fn build_lifted_dedup_key(
             |ts| ts.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join("+"),
           );
           format!(
-            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]:{:?}",
+            "{}:{origin}:{}:{codec}:[{members}]:[{elems}]:{:?}:{:?}:{:?}",
             ev.annotation.to_brief_string(),
             usize::from(ev.exact_impls),
-            ev.enum_slots
+            ev.enum_slots,
+            ev.element_constructor,
+            ev.storage
           )
         },
       );
@@ -1767,6 +1769,28 @@ mod tests {
     let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_num);
     let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_bool);
     assert_ne!(k1, k2);
+
+    let mut raw_map_ev = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      DYNAMIC_TYPE.clone(),
+    )));
+    raw_map_ev.storage = OpenStorage::MapValues(Box::new(OpenStorage::RawScalar));
+    let mut boxed_map_ev = raw_map_ev.clone();
+    boxed_map_ev.storage = OpenStorage::MapValues(Box::new(OpenStorage::Boxed));
+    let cap_raw = vec![CaptureSpec {
+      name: "m".into(),
+      is_heap: true,
+      evidence: Some(raw_map_ev),
+    }];
+    let cap_boxed = vec![CaptureSpec {
+      name: "m".into(),
+      is_heap: true,
+      evidence: Some(boxed_map_ev),
+    }];
+    assert_ne!(
+      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_raw),
+      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_boxed),
+    );
   }
 
   #[test]
@@ -1847,7 +1871,17 @@ mod tests {
         name: "e".into(),
         is_heap: true,
         evidence: Some(WasmTypeEvidence {
-          enum_slots: Some(vec![Arc::new(CalcitTypeAnnotation::Tag), Arc::new(field)]),
+          enum_slots: Some(EnumConstructorShape::Fixed {
+            tag: None,
+            slots: [CalcitTypeAnnotation::Tag, field]
+              .into_iter()
+              .map(|ty| EnumSlotEvidence {
+                ty: Arc::new(ty),
+                aggregate_storage: OpenStorage::Unspecified,
+                boxed_by_constructor: false,
+              })
+              .collect(),
+          }),
           ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
         }),
       };

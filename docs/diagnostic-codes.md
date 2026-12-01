@@ -327,12 +327,12 @@
 | `E_WASM_EDN_TAG` | `src/wasm/emit_wasm/edn_parse.rs`<br>`src/wasm/emit_wasm/static_data.rs` |
 | `E_WASM_EDN_TOKEN_LIMIT` | `src/wasm/emit_wasm/edn_parse.rs`<br>`src/wasm/emit_wasm/static_data.rs` |
 | `E_WASM_EDN_TYPE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/edn.rs` |
-| `E_WASM_NIL_TYPE_EVIDENCE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/any_box.rs`<br>`src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/edn_parse.rs`<br>`src/wasm/emit_wasm/equality.rs`<br>`src/wasm/emit_wasm/methods.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/structs.rs`<br>`src/wasm/emit_wasm/tests.rs`<br>`src/wasm/emit_wasm/type_evidence.rs` |
+| `E_WASM_NIL_TYPE_EVIDENCE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/any_box.rs`<br>`src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/control_flow.rs`<br>`src/wasm/emit_wasm/edn_parse.rs`<br>`src/wasm/emit_wasm/equality.rs`<br>`src/wasm/emit_wasm/maps.rs`<br>`src/wasm/emit_wasm/methods.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/structs.rs`<br>`src/wasm/emit_wasm/tests.rs`<br>`src/wasm/emit_wasm/type_evidence.rs` |
 | `E_WASM_REF_TYPE_EVIDENCE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/equality.rs` |
-| `E_WASM_SET_ELEMENT_KIND` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/lists.rs`<br>`src/wasm/emit_wasm/maps.rs`<br>`src/wasm/emit_wasm/sets.rs` |
+| `E_WASM_SET_ELEMENT_KIND` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/lists.rs`<br>`src/wasm/emit_wasm/maps.rs`<br>`src/wasm/emit_wasm/sets.rs`<br>`src/wasm/emit_wasm/tests.rs` |
 | `E_WASM_STRUCT_IDENTITY` | `src/wasm/emit_wasm/structs.rs` |
 | `E_WASM_TAG_CONVERSION` | `src/wasm/emit_wasm.rs` |
-| `E_WASM_TARGET` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/tests.rs`<br>`src/wasm/emit_wasm/validation.rs` |
+| `E_WASM_TARGET` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/control_flow.rs`<br>`src/wasm/emit_wasm/tests.rs`<br>`src/wasm/emit_wasm/validation.rs` |
 | `E_WASM_TRAIT_CALL` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_RESOLUTION` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_TYPE_EVIDENCE` | `src/wasm/emit_wasm.rs`<br>`src/wasm/emit_wasm/closure.rs`<br>`src/wasm/emit_wasm/control_flow.rs`<br>`src/wasm/emit_wasm/dyn_trait.rs`<br>`src/wasm/emit_wasm/specialization.rs`<br>`src/wasm/emit_wasm/type_evidence.rs` |

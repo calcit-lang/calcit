@@ -36,7 +36,7 @@ use crate::calcit::{Calcit, CalcitSyntax, CalcitTypeAnnotation, ImportInfo};
 use crate::call_stack::StackKind;
 use crate::codegen::skip_arity_check;
 use crate::ffi_boundary::is_js_syntax_procs;
-use crate::js_ffi_source::{JsFfiSource, validate_js_source};
+use crate::js_ffi_source::{JsFfiSource, validate_js_source_in};
 use crate::program;
 use crate::runner::preprocess::{infer_static_type_from_expr, resolve_runtime_method_callable, resolve_static_trait_callable};
 use crate::util::string::{has_ns_part, matches_js_var, wrap_js_str};
@@ -3017,7 +3017,7 @@ pub fn emit_js(init_fn: &str, reload_fn: &str, emit_path: &str) -> Result<(), St
         program::CompiledDefKind::Fn => {
           if let Some(ffi) = program::lookup_def_ffi(ns, &def)
             && let Some(source) =
-              validate_js_source(&ffi, compiled_def.schema.as_ref()).map_err(|error| format!("{ns}/{def}: {error}"))?
+              validate_js_source_in(&ffi, &compiled_def.schema, ns).map_err(|error| format!("{ns}/{def}: {error}"))?
           {
             if let Some(expected) = crate::snapshot::parse_ffi_target(&ffi).map_err(|error| format!("{ns}/{def}: {error}"))?
               && let Some(active) = program::active_entry_target()

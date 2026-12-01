@@ -300,6 +300,35 @@ pub fn fs_read_text(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(result)
 }
 
+pub fn fs_read_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [result @ Calcit::EnumDef(_), Calcit::Str(path), Calcit::Str(message)] = xs else {
+    return CalcitErr::err_str(CalcitErrKind::Type, "&fs-read-bytes expected Result, path, and error prefix");
+  };
+  match fs::read(&**path) {
+    Ok(bytes) => new_named_enum_value(&[result.clone(), Calcit::tag("ok"), Calcit::Buffer(bytes.into())]),
+    Err(error) => new_named_enum_value(&[result.clone(), Calcit::tag("err"), Calcit::new_str(format!("{message}: {error}"))]),
+  }
+}
+
+pub fn fs_write_bytes(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let [
+    result @ Calcit::EnumDef(_),
+    Calcit::Str(path),
+    Calcit::Buffer(bytes),
+    Calcit::Str(message),
+  ] = xs
+  else {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      "&fs-write-bytes expected Result, path, Buffer, and error prefix",
+    );
+  };
+  match fs::write(&**path, bytes.as_ref()) {
+    Ok(()) => new_named_enum_value(&[result.clone(), Calcit::tag("ok"), Calcit::Unit]),
+    Err(error) => new_named_enum_value(&[result.clone(), Calcit::tag("err"), Calcit::new_str(format!("{message}: {error}"))]),
+  }
+}
+
 /// Consume bounded stdin without replacing malformed UTF-8 or closing fd 0.
 pub fn read_stdin_text(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   use std::io::Read;

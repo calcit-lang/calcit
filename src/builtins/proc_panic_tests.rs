@@ -20,6 +20,7 @@ fn skipped(proc: CalcitProc) -> bool {
       | NativeWaitMs
       | NativeReadStdinText
       | WriteFile
+      | NativeFsWriteBytes
       | NativeFsWriteText
       | NativeDisplayStack
       | NativeResetGenSymIndex

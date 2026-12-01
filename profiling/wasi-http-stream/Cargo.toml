@@ -1,0 +1,10 @@
+[package]
+name = "p3-echo"
+version = "0.0.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasip3 = { version="=0.10.0", features=["async-spawn"] }

@@ -464,6 +464,14 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
       "quote $ defn handle (_req) (let ((_r (.read-text (fs:path |workspace/a.txt)))) (Result :ok (plain-response 200 |ok)))",
     ),
     (
+      "fs-read-bytes",
+      "quote $ defn handle (_req) (let ((_r (.read-bytes (fs:path |workspace/a.bin)))) (Result :ok (plain-response 200 |ok)))",
+    ),
+    (
+      "fs-write-bytes",
+      "quote $ defn handle (req) (match (:body req) ((:bytes buf) (do (.write-bytes! (fs:path |workspace/a.bin) buf) (Result :ok (plain-response 200 |ok)))) (_ (Result :ok (plain-response 200 |empty))))",
+    ),
+    (
       "fs-walk",
       "quote $ defn handle (_req) (let ((_r (.walk-dir (fs:path |workspace)))) (Result :ok (plain-response 200 |ok)))",
     ),

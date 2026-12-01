@@ -7,9 +7,18 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
 
   let static_kind = static_receiver_kind(ctx, &args[0]);
 
+  if name == "includes?" && static_kind == Some("map") {
+    return maps::emit_map_includes(ctx, args);
+  }
   if name == "assoc" && static_kind == Some("enum") {
     return structs::emit_enum_assoc(ctx, args);
   }
+
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    matches!(&ev.storage, OpenStorage::Boxed)
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
 
   let receiver = ctx.alloc_local();
   emit_expr(ctx, &args[0])?;
@@ -48,7 +57,7 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       if !extra_locals.is_empty() {
         return Err("method .first expects 0 arguments".into());
       }
-      emit_method_first(ctx, receiver, static_kind)
+      emit_method_first(ctx, receiver, receiver_boxed, static_kind)
     }
     "rest" => {
       if !extra_locals.is_empty() {
@@ -60,13 +69,14 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       if extra_locals.len() != 1 {
         return Err("method .nth expects 1 argument".into());
       }
-      emit_method_nth(ctx, receiver, extra_locals[0], static_kind)
+      emit_method_nth(ctx, receiver, extra_locals[0], receiver_boxed, static_kind)
     }
     "get" => {
       if extra_locals.len() != 1 {
         return Err("method .get expects 1 argument".into());
       }
-      emit_method_get_with_kind(ctx, receiver, extra_locals[0], static_kind)
+      let key_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], extra_locals[0]);
+      emit_method_get_with_kind(ctx, receiver, extra_locals[0], key_desc, receiver_boxed, static_kind)
     }
     "contains?" => {
       if extra_locals.len() != 1 {
@@ -77,14 +87,16 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       if enum_contains_has_open_key(receiver_type.as_deref(), key_type.as_deref()) {
         return Err("E_WASM_NIL_TYPE_EVIDENCE: Enum .contains? requires concrete key type evidence before scalar erasure".into());
       }
+      let key_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], extra_locals[0]);
       let number_key = key_type.is_some_and(|annotation| annotation.is_proven_for(&CalcitTypeAnnotation::Number));
-      emit_method_contains(ctx, receiver, extra_locals[0], number_key, static_kind)
+      emit_method_contains(ctx, receiver, extra_locals[0], key_desc, number_key, static_kind)
     }
     "includes?" => {
       if extra_locals.len() != 1 {
         return Err("method .includes? expects 1 argument".into());
       }
-      emit_method_includes(ctx, receiver, extra_locals[0], static_kind)
+      let target_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], extra_locals[0]);
+      emit_method_includes(ctx, receiver, extra_locals[0], target_desc, static_kind)
     }
     "min" => {
       if !extra_locals.is_empty() {
@@ -102,7 +114,9 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       if extra_locals.len() != 2 {
         return Err("method .assoc expects 2 arguments".into());
       }
-      emit_method_assoc_with_kind(ctx, receiver, extra_locals[0], extra_locals[1], static_kind)
+      let key_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], extra_locals[0]);
+      let val_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[2], extra_locals[1]);
+      emit_method_assoc_with_kind(ctx, receiver, extra_locals[0], extra_locals[1], (key_desc, val_desc), static_kind)
     }
     // .deref — for atom/ref types; falls through when not a ref (return receiver as-is).
     "deref" => {
@@ -445,23 +459,35 @@ fn emit_enum_header_count_f64(ctx: &mut WasmGenCtx, receiver_local: u32) {
   ctx.emit(Instruction::F64ConvertI32U);
 }
 
-fn emit_list_nth_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_local: u32) {
+fn emit_list_nth_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_local: u32, box_read: bool) {
+  let ptr = emit_ptr_local_from_receiver(ctx, receiver_local);
   ctx.emit(Instruction::LocalGet(index_local));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::I32Const(8));
   ctx.emit(Instruction::I32Mul);
-  ctx.emit(Instruction::LocalGet(receiver_local));
-  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  if box_read {
+    let val = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(val));
+    heap::emit_box_list_elem_from_ptr(ctx, ptr, val);
+    ctx.emit(Instruction::LocalGet(val));
+  }
 }
 
-fn emit_list_first_from_local(ctx: &mut WasmGenCtx, receiver_local: u32) {
-  ctx.emit(Instruction::LocalGet(receiver_local));
-  ctx.emit(Instruction::I32TruncF64U);
+fn emit_list_first_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, box_read: bool) {
+  let ptr = emit_ptr_local_from_receiver(ctx, receiver_local);
+  ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
+  if box_read {
+    let val = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(val));
+    heap::emit_box_list_elem_from_ptr(ctx, ptr, val);
+    ctx.emit(Instruction::LocalGet(val));
+  }
 }
 
 fn emit_list_rest_from_local(ctx: &mut WasmGenCtx, receiver_local: u32) {
@@ -522,15 +548,22 @@ fn emit_enum_nth_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_loc
   ctx.emit(Instruction::End);
 }
 
-fn emit_map_get_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32) {
+fn emit_map_get_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, key_desc: u32, box_read: bool) {
   let fn_idx = *ctx
     .runtime_fn_index
-    .get("__rt_map_get_value")
-    .expect("runtime helper __rt_map_get_value must exist");
-  ctx.emit(Instruction::LocalGet(receiver_local));
-  ctx.emit(Instruction::I32TruncF64U);
+    .get("__rt_map_get_value_typed")
+    .expect("runtime helper __rt_map_get_value_typed must exist");
+  let ptr = emit_ptr_local_from_receiver(ctx, receiver_local);
+  ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::LocalGet(key_local));
+  ctx.emit(Instruction::I32Const(key_desc as i32));
   ctx.emit(Instruction::Call(fn_idx));
+  if box_read {
+    let val = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(val));
+    heap::emit_box_map_value_from_ptr(ctx, ptr, val);
+    ctx.emit(Instruction::LocalGet(val));
+  }
 }
 
 fn emit_ptr_local_from_receiver(ctx: &mut WasmGenCtx, receiver_local: u32) -> u32 {
@@ -593,27 +626,37 @@ fn emit_list_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, targ
   ctx.emit(Instruction::LocalGet(result_local));
 }
 
-fn emit_map_contains_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32) {
+fn emit_map_contains_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, key_desc: u32) {
   let ptr_local = emit_ptr_local_from_receiver(ctx, receiver_local);
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_key", ptr_local, key_local);
+  ctx.emit(Instruction::LocalGet(ptr_local));
+  ctx.emit(Instruction::LocalGet(key_local));
+  ctx.emit(Instruction::I32Const(key_desc as i32));
+  ctx.call_rt("__rt_map_contains_key_typed");
+  let found_idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(found_idx));
   ctx.emit(f64_const(1.0));
   ctx.emit(f64_const(0.0));
   ctx.emit(Instruction::LocalGet(found_idx));
   ctx.emit(Instruction::Select);
 }
 
-fn emit_map_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32) {
+fn emit_map_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32, target_desc: u32) {
   let ptr_local = emit_ptr_local_from_receiver(ctx, receiver_local);
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_value", ptr_local, target_local);
-  ctx.emit(f64_const(1.0));
-  ctx.emit(f64_const(0.0));
-  ctx.emit(Instruction::LocalGet(found_idx));
-  ctx.emit(Instruction::Select);
+  ctx.emit(Instruction::LocalGet(ptr_local));
+  ctx.emit(Instruction::LocalGet(target_local));
+  ctx.emit(Instruction::I32Const(target_desc as i32));
+  ctx.call_rt("__rt_map_contains_value");
+  ctx.emit(Instruction::F64ConvertI32U);
 }
 
-fn emit_set_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32) {
+fn emit_set_includes_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, target_local: u32, target_desc: u32) {
   let ptr_local = emit_ptr_local_from_receiver(ctx, receiver_local);
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_set_find_elem", ptr_local, target_local);
+  ctx.emit(Instruction::LocalGet(ptr_local));
+  ctx.emit(Instruction::LocalGet(target_local));
+  ctx.emit(Instruction::I32Const(target_desc as i32));
+  ctx.call_rt("__rt_set_find_elem_typed");
+  let found_idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(found_idx));
   ctx.emit(f64_const(1.0));
   ctx.emit(f64_const(0.0));
   ctx.emit(Instruction::LocalGet(found_idx));
@@ -977,6 +1020,7 @@ fn emit_method_contains(
   ctx: &mut WasmGenCtx,
   receiver_local: u32,
   key_local: u32,
+  key_desc: u32,
   number_key: bool,
   static_kind: Option<&'static str>,
 ) -> Result<(), String> {
@@ -986,11 +1030,11 @@ fn emit_method_contains(
       return Ok(());
     }
     Some("map") => {
-      emit_map_contains_from_local(ctx, receiver_local, key_local);
+      emit_map_contains_from_local(ctx, receiver_local, key_local, key_desc);
       return Ok(());
     }
     Some("set") => {
-      emit_set_includes_from_local(ctx, receiver_local, key_local);
+      emit_set_includes_from_local(ctx, receiver_local, key_local, key_desc);
       return Ok(());
     }
     Some("enum") => {
@@ -1022,13 +1066,13 @@ fn emit_method_contains(
   ctx.emit(f64_const(map_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_map_contains_from_local(ctx, receiver_local, key_local);
+  emit_map_contains_from_local(ctx, receiver_local, key_local, key_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(set_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_set_includes_from_local(ctx, receiver_local, key_local);
+  emit_set_includes_from_local(ctx, receiver_local, key_local, key_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(enum_tag));
@@ -1048,7 +1092,7 @@ fn emit_method_contains(
 /// Mirrors the core `update` definition: List checks the index bounds, Map checks
 /// key presence and Enum always rewrites its payload slot. Other receivers trap,
 /// matching the native `raise`, because the scalar ABI cannot update them.
-pub(super) fn emit_update_has_slot(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32) {
+pub(super) fn emit_update_has_slot(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, key_desc: u32) {
   let list_tag = get_type_tag(ctx, "list");
   let map_tag = get_type_tag(ctx, "map");
   let enum_tag = get_type_tag(ctx, "enum");
@@ -1066,7 +1110,7 @@ pub(super) fn emit_update_has_slot(ctx: &mut WasmGenCtx, receiver_local: u32, ke
   ctx.emit(f64_const(map_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_map_contains_from_local(ctx, receiver_local, key_local);
+  emit_map_contains_from_local(ctx, receiver_local, key_local, key_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(enum_tag));
@@ -1106,6 +1150,7 @@ fn emit_method_includes(
   ctx: &mut WasmGenCtx,
   receiver_local: u32,
   target_local: u32,
+  target_desc: u32,
   static_kind: Option<&'static str>,
 ) -> Result<(), String> {
   match static_kind {
@@ -1114,11 +1159,11 @@ fn emit_method_includes(
       return Ok(());
     }
     Some("map") => {
-      emit_map_includes_from_local(ctx, receiver_local, target_local);
+      emit_map_includes_from_local(ctx, receiver_local, target_local, target_desc);
       return Ok(());
     }
     Some("set") => {
-      emit_set_includes_from_local(ctx, receiver_local, target_local);
+      emit_set_includes_from_local(ctx, receiver_local, target_local, target_desc);
       return Ok(());
     }
     Some("string") => {
@@ -1150,13 +1195,13 @@ fn emit_method_includes(
   ctx.emit(f64_const(map_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_map_includes_from_local(ctx, receiver_local, target_local);
+  emit_map_includes_from_local(ctx, receiver_local, target_local, target_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(set_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_set_includes_from_local(ctx, receiver_local, target_local);
+  emit_set_includes_from_local(ctx, receiver_local, target_local, target_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(string_tag));
@@ -1221,7 +1266,7 @@ fn emit_method_extreme(
   Ok(())
 }
 
-fn emit_map_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, val_local: u32) {
+fn emit_map_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, val_local: u32, key_desc: u32, val_desc: u32) {
   let fn_idx = *ctx
     .runtime_fn_index
     .get("__rt_map_assoc")
@@ -1230,27 +1275,31 @@ fn emit_map_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, key_loca
   ctx.emit(Instruction::LocalGet(ptr_local));
   ctx.emit(Instruction::LocalGet(key_local));
   ctx.emit(Instruction::LocalGet(val_local));
-  ctx.emit(Instruction::I32Const(super::ContainerSlotKind::pack_kv(
-    super::ContainerSlotKind::DynamicBoxed,
-    super::ContainerSlotKind::DynamicBoxed,
-  ) as i32));
+  ctx.emit(Instruction::I32Const(heap::pack_map_kv_header(key_desc, val_desc) as i32));
   ctx.emit(Instruction::Call(fn_idx));
   ctx.emit(Instruction::F64ConvertI32U);
 }
 
-fn emit_list_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_local: u32, val_local: u32) {
+fn emit_list_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_local: u32, val_local: u32, val_desc: u32) {
   let ptr_local = emit_ptr_local_from_receiver(ctx, receiver_local);
   let count_local = super::emit_load_container_count_i32(ctx, ptr_local);
+  let src_desc = super::emit_load_container_kind_i32(ctx, ptr_local);
+  let out_desc = super::emit_join_slot_kind_with_const_i32(ctx, src_desc, val_desc);
+  let val_desc_local = ctx.alloc_i32(val_desc as i32);
+  let boxed_val = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(val_local));
+  ctx.emit(Instruction::LocalSet(boxed_val));
+  heap::emit_maybe_box_elem_for_target_desc(ctx, boxed_val, val_desc_local, out_desc);
   let idx_local = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(index_local));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx_local));
 
-  let dst = super::emit_alloc_typed_list(ctx, count_local, super::ContainerSlotKind::DynamicBoxed);
+  let dst = super::emit_alloc_typed_list_dyn(ctx, count_local, out_desc);
 
   let dst_base = super::emit_addr_offset(ctx, dst, 8);
   let src_base = super::emit_addr_offset(ctx, ptr_local, 8);
-  super::emit_copy_f64_loop(ctx, dst_base, src_base, count_local);
+  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, count_local, src_desc, out_desc);
 
   ctx.emit(Instruction::LocalGet(dst));
   ctx.emit(Instruction::I32Const(8));
@@ -1259,7 +1308,7 @@ fn emit_list_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_l
   ctx.emit(Instruction::I32Const(8));
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
-  ctx.emit(Instruction::LocalGet(val_local));
+  ctx.emit(Instruction::LocalGet(boxed_val));
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
 
   ctx.ptr_to_f64(dst);
@@ -1280,7 +1329,7 @@ fn emit_enum_assoc_from_local(ctx: &mut WasmGenCtx, receiver_local: u32, index_l
 }
 
 pub(super) fn emit_method_assoc(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, val_local: u32) -> Result<(), String> {
-  emit_method_assoc_with_kind(ctx, receiver_local, key_local, val_local, None)
+  emit_method_assoc_with_kind(ctx, receiver_local, key_local, val_local, (0, 0), None)
 }
 
 fn emit_method_assoc_with_kind(
@@ -1288,15 +1337,16 @@ fn emit_method_assoc_with_kind(
   receiver_local: u32,
   key_local: u32,
   val_local: u32,
+  (key_desc, val_desc): (u32, u32),
   static_kind: Option<&'static str>,
 ) -> Result<(), String> {
   match static_kind {
     Some("list") => {
-      emit_list_assoc_from_local(ctx, receiver_local, key_local, val_local);
+      emit_list_assoc_from_local(ctx, receiver_local, key_local, val_local, val_desc);
       return Ok(());
     }
     Some("map") => {
-      emit_map_assoc_from_local(ctx, receiver_local, key_local, val_local);
+      emit_map_assoc_from_local(ctx, receiver_local, key_local, val_local, key_desc, val_desc);
       return Ok(());
     }
     Some("enum") => {
@@ -1321,13 +1371,13 @@ fn emit_method_assoc_with_kind(
   ctx.emit(f64_const(list_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_list_assoc_from_local(ctx, receiver_local, key_local, val_local);
+  emit_list_assoc_from_local(ctx, receiver_local, key_local, val_local, val_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(map_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_map_assoc_from_local(ctx, receiver_local, key_local, val_local);
+  emit_map_assoc_from_local(ctx, receiver_local, key_local, val_local, key_desc, val_desc);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(type_name));
@@ -1420,11 +1470,12 @@ fn emit_method_nth(
   ctx: &mut WasmGenCtx,
   receiver_local: u32,
   index_local: u32,
+  box_read: bool,
   static_kind: Option<&'static str>,
 ) -> Result<(), String> {
   match static_kind {
     Some("list") => {
-      emit_list_nth_from_local(ctx, receiver_local, index_local);
+      emit_list_nth_from_local(ctx, receiver_local, index_local, box_read);
       return Ok(());
     }
     Some("enum") => {
@@ -1453,7 +1504,7 @@ fn emit_method_nth(
   ctx.emit(f64_const(list_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_list_nth_from_local(ctx, receiver_local, index_local);
+  emit_list_nth_from_local(ctx, receiver_local, index_local, box_read);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(type_name));
@@ -1474,10 +1525,15 @@ fn emit_method_nth(
   Ok(())
 }
 
-fn emit_method_first(ctx: &mut WasmGenCtx, receiver_local: u32, static_kind: Option<&'static str>) -> Result<(), String> {
+fn emit_method_first(
+  ctx: &mut WasmGenCtx,
+  receiver_local: u32,
+  box_read: bool,
+  static_kind: Option<&'static str>,
+) -> Result<(), String> {
   match static_kind {
     Some("list") => {
-      emit_list_first_from_local(ctx, receiver_local);
+      emit_list_first_from_local(ctx, receiver_local, box_read);
       return Ok(());
     }
     Some("enum") => {
@@ -1509,7 +1565,7 @@ fn emit_method_first(ctx: &mut WasmGenCtx, receiver_local: u32, static_kind: Opt
   ctx.emit(f64_const(list_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_list_first_from_local(ctx, receiver_local);
+  emit_list_first_from_local(ctx, receiver_local, box_read);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(type_name));
@@ -1576,23 +1632,25 @@ fn emit_method_rest(ctx: &mut WasmGenCtx, receiver_local: u32, static_kind: Opti
   Ok(())
 }
 
-pub(super) fn emit_method_get(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32) -> Result<(), String> {
-  emit_method_get_with_kind(ctx, receiver_local, key_local, None)
+pub(super) fn emit_method_get(ctx: &mut WasmGenCtx, receiver_local: u32, key_local: u32, key_desc: u32) -> Result<(), String> {
+  emit_method_get_with_kind(ctx, receiver_local, key_local, key_desc, false, None)
 }
 
 fn emit_method_get_with_kind(
   ctx: &mut WasmGenCtx,
   receiver_local: u32,
   key_local: u32,
+  key_desc: u32,
+  box_read: bool,
   static_kind: Option<&'static str>,
 ) -> Result<(), String> {
   match static_kind {
     Some("map") => {
-      emit_map_get_from_local(ctx, receiver_local, key_local);
+      emit_map_get_from_local(ctx, receiver_local, key_local, key_desc, box_read);
       return Ok(());
     }
     Some("list") => {
-      emit_list_nth_from_local(ctx, receiver_local, key_local);
+      emit_list_nth_from_local(ctx, receiver_local, key_local, box_read);
       return Ok(());
     }
     Some("enum") => {
@@ -1617,13 +1675,13 @@ fn emit_method_get_with_kind(
   ctx.emit(f64_const(map_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_map_get_from_local(ctx, receiver_local, key_local);
+  emit_map_get_from_local(ctx, receiver_local, key_local, key_desc, box_read);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(list_tag));
   ctx.emit(Instruction::F64Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-  emit_list_nth_from_local(ctx, receiver_local, key_local);
+  emit_list_nth_from_local(ctx, receiver_local, key_local, box_read);
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::LocalGet(type_local));
   ctx.emit(f64_const(type_name));
