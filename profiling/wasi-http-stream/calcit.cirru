@@ -10,6 +10,12 @@
   :files $ {} $ 'stream-probe.main
     %{} 'FileEntry
       :defs $ {}
+        'epoch-millis $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export epoch-millis (seconds nanos)
+            + (* seconds 1000)
+              floor $ / nanos 1000000
+          :examples $ []
+          :schema $ quote $ Fn Int64 UInt32 (-> Number)
         'invert-byte $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export invert-byte (b) (- 255 b)
           :examples $ []

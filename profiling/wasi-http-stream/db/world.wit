@@ -1,2 +1,2 @@
 package calcit:routing;
-world routes { import calcit:db/kv@0.1.0; import wasi:random/random@0.3.2; export route-status: func(path: string) -> f64; export invert-byte: func(b: f64) -> f64; }
+world routes { import calcit:db/kv@0.1.0; import wasi:random/random@0.3.2; export epoch-millis: func(seconds: s64, nanos: u32) -> f64; export route-status: func(path: string) -> f64; export invert-byte: func(b: f64) -> f64; }

@@ -6,6 +6,8 @@
 
 Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`。临时 Rust 适配器导出 WASI HTTP 0.3.2 handler，以最多 16 KiB 为一块读取输入，等待当前输出完成后再读取下一块。脚本使用 Component Model 工具组合两者，最终产物可通过标准 wasmtime serve 运行。该路径用于与后续编译器实现对照。
 
+适配器用 WASI 官方绑定读取系统时钟的 seconds 和 nanoseconds，分别作为 Int64 与 UInt32 传给 Calcit。Calcit 计算 Unix 毫秒时间戳，并通过响应头 `x-calcit-time-ms` 返回。固定值验证覆盖亚秒截断和 Unix epoch 之前的时间；数据库请求另外把响应头与请求前后的宿主时钟核对。
+
 客户端先上传两个字节，等到收到转换后的两个字节才继续发送。这样可以发现“先收完整个请求才返回”的回归。另测空输入、2 MiB 分块正文及未知路径。输出中的字节数为组合组件的文件大小。8 MiB 参数约束每个 guest 线性内存，宿主进程的 RSS 与整个业务服务的吞吐需要单独测量。后续验收见 [#3058](https://github.com/calcit-lang/calcit/issues/3058)。
 
 ## 同一请求中的数据库读写

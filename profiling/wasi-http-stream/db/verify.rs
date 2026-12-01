@@ -57,12 +57,27 @@ async fn calcit_stream_kv() {
     let mut samples = Vec::new();
     for turn in 0..turns {
       let request_body = body.clone();
+      let wall_ms = || {
+        std::time::SystemTime::now()
+          .duration_since(std::time::UNIX_EPOCH)
+          .unwrap()
+          .as_millis()
+      };
+      let before = wall_ms();
       let started = std::time::Instant::now();
       let reply = runner
         .handle_request(http::Method::POST, "/echo", vec![], request_body)
         .await
         .unwrap();
       let elapsed = started.elapsed();
+      let after = wall_ms();
+      let (_, header) = reply
+        .headers
+        .iter()
+        .find(|(name, _)| name == "x-calcit-time-ms")
+        .expect("Calcit timestamp");
+      let timestamp = std::str::from_utf8(header).unwrap().parse::<u128>().unwrap();
+      assert!((before.min(after)..=before.max(after)).contains(&timestamp));
       assert_eq!(reply.status, expected_status);
       assert_eq!(reply.body.len(), expected.len());
       assert!(reply.body == expected);
