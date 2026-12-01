@@ -4,6 +4,24 @@ use wasm_encoder::Section;
 
 pub(super) const MODULE: &str = "calcit:http/upstream@0.1.0";
 
+pub(super) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
+  for section in wasmparser::Parser::new(0).parse_all(core) {
+    match section.map_err(|e| e.to_string())? {
+      wasmparser::Payload::ImportSection(imports) => {
+        for import in imports.into_imports() {
+          if import.map_err(|e| e.to_string())?.module == MODULE {
+            return Ok(true);
+          }
+        }
+        break;
+      }
+      wasmparser::Payload::CodeSectionStart { .. } => break,
+      _ => {}
+    }
+  }
+  Ok(false)
+}
+
 pub(super) fn package(mut core: Vec<u8>) -> Result<Vec<u8>, String> {
   wasm_encoder::CustomSection {
     name: "component-type".into(),

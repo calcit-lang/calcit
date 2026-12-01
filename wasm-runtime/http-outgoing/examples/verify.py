@@ -60,6 +60,14 @@ class Upstream(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.record_request()
+        if self.path == "/early":
+            self.send_response(413)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"full")
+            self.wfile.flush()
+            time.sleep(0.3)
+            return
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = bytearray()
             while True:
@@ -100,7 +108,7 @@ def run(upstream, output):
         ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
         ("/not-found", 404, b"missing"), ("/zero-limit", 502, b"response-too-large"),
         ("/absolute-url", 502, b"invalid-target"), ("/network-path", 502, b"invalid-target"),
-        ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
+        ("/early", 413, b"full"), ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
         ("/over", 502, b"request-too-large"), ("/big", 502, b"response-too-large"),
         ("/bad-limit", 502, b"invalid-limit"), ("/zero-time", 502, b"invalid-limit"),
         ("/short", 502, b"transport"), ("/slow", 502, b"deadline"),

@@ -56,7 +56,7 @@ unsupported，其他内部失败为 `1`。发布版业务闭环由
 
 服务入口可用 `defwasm-import` 声明 `calcit:http/upstream@0.1.0` 的同步 `send` 函数。完整的类型声明和 handler 见仓库的 `wasm-runtime/http-outgoing/examples/calcit/calcit.cirru`。调用时传入 GET 或 POST、以单个斜线开头的路径、Buffer 正文、超时毫秒数和响应字节上限。返回的 Result 在成功分支保留上游状态码、响应头列表和 Buffer 正文，超时进入错误分支。请求和响应正文各限 4 MiB。
 
-在示例目录执行以下命令即可编译和启动服务。部署时用 HTTP 或 HTTPS 来源替换示例中的回环地址。
+在示例目录执行以下命令即可编译和启动服务。示例 handler 将响应正文限制为 100 字节，超过这个值就返回 HTTP 502。切换上游时，请按业务需要调整传给 `send` 的响应上限，并使用实际的 HTTP 或 HTTPS 来源替换回环地址。
 
 ```bash
 calcit wasi --entry http --world http --emit-path out

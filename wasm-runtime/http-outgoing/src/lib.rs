@@ -88,12 +88,22 @@ fn wait_for(resource: &Pollable, deadline: &Pollable) -> Result<(), Error> {
   }
 }
 
-fn write_body(body: OutgoingBody, mut data: &[u8], deadline: &Pollable) -> Result<(), Error> {
+fn upload_can_continue(writable: &Pollable, response: &Pollable, deadline: &Pollable) -> Result<bool, Error> {
+  let ready = poll(&[deadline, response, writable]);
+  if ready.contains(&0) {
+    return Err(Error::Deadline);
+  }
+  Ok(!ready.contains(&1))
+}
+
+fn write_body(body: OutgoingBody, mut data: &[u8], response: &Pollable, deadline: &Pollable) -> Result<(), Error> {
   if !data.is_empty() {
     let stream = body.write().map_err(|_| Error::Transport("outgoing body already used".into()))?;
     let writable = stream.subscribe();
     while !data.is_empty() {
-      wait_for(&writable, deadline)?;
+      if !upload_can_continue(&writable, response, deadline)? {
+        return Ok(());
+      }
       let count = stream.check_write()?.min(CHUNK.min(data.len()) as u64) as usize;
       if count > 0 {
         stream.write(&data[..count])?;
@@ -102,7 +112,9 @@ fn write_body(body: OutgoingBody, mut data: &[u8], deadline: &Pollable) -> Resul
     }
     stream.flush()?;
     loop {
-      wait_for(&writable, deadline)?;
+      if !upload_can_continue(&writable, response, deadline)? {
+        return Ok(());
+      }
       if stream.check_write()? > 0 {
         break;
       }
@@ -160,8 +172,14 @@ pub fn send(request: OutgoingRequest, payload: &[u8], timeout_ms: u32, max_respo
     .body()
     .map_err(|_| Error::Transport("request body already consumed".into()))?;
   let future = outgoing_handler::handle(request, Some(options))?;
-  write_body(body, payload, &deadline)?;
-  wait_for(&future.subscribe(), &deadline)?;
+  let response_ready = future.subscribe();
+  if let Err(error) = write_body(body, payload, &response_ready, &deadline) {
+    // A final response may race with the peer closing its request stream.
+    if !response_ready.ready() || deadline.ready() {
+      return Err(error);
+    }
+  }
+  wait_for(&response_ready, &deadline)?;
   let response = ready_result(future.get(), "response")?;
   let status = response.status();
   let headers = response.headers().entries();

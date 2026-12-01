@@ -72,7 +72,12 @@
             -> $ Result HttpResponse String
         'health $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn health (req)
-            Result :ok $ HttpResponse :status 200 :headers ([]) :body $ HttpBody :text |healthy
+            let
+                local $ Method :get
+              match local
+                (:get)
+                  Result :ok $ HttpResponse :status 200 :headers ([]) :body $ HttpBody :text |healthy
+                (:post) (handle req)
           :examples $ []
           :schema $ quote $ Fn HttpRequest
             -> $ Result HttpResponse String

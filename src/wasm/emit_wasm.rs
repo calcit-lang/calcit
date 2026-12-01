@@ -2130,10 +2130,7 @@ fn emit_wasm_impl(
     match world {
       WasiWorld::Command => calcit_bindgen::package_wasi_command(&wasm_bytes)?,
       WasiWorld::Http => {
-        if component_import_adapters
-          .iter()
-          .any(|adapter| adapter.module == http_outgoing::MODULE)
-        {
+        if http_outgoing::core_imports_upstream(&wasm_bytes)? {
           http_outgoing::package(wasm_bytes)?
         } else if component_import_adapters.is_empty() {
           calcit_bindgen::package_wasi_http_proxy(&wasm_bytes)?

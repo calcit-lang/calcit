@@ -12,7 +12,7 @@ const LIMIT: usize = 4 * 1024 * 1024;
 
 fn call(path: &str) -> Result<Response, Error> {
   let payload = match path {
-    "/full" | "/over" => (0..LIMIT + usize::from(path == "/over")).map(|n| (n % 251) as u8).collect(),
+    "/full" | "/early" | "/over" => (0..LIMIT + usize::from(path == "/over")).map(|n| (n % 251) as u8).collect(),
     "/post" => vec![0, 255, 128, 65],
     _ => Vec::new(),
   };
