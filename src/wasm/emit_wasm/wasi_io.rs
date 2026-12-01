@@ -267,24 +267,25 @@ pub(super) fn emit_wasi_secure_random_bytes(ctx: &mut WasmGenCtx, args: &[Calcit
   Ok(())
 }
 
-/// Share strict UTF-8 decoding and Result construction for file and stdin reads.
-pub(super) fn emit_wasi_read_text(ctx: &mut WasmGenCtx, args: &[Calcit], stdin: bool) -> Result<(), String> {
-  expect_arity(
-    if stdin { 2 } else { 3 },
-    args,
-    if stdin { "&read-stdin-text" } else { "&fs-read-text" },
-  )?;
+/// Read bounded host bytes, validating UTF-8 only for the text APIs.
+pub(super) fn emit_wasi_read(ctx: &mut WasmGenCtx, args: &[Calcit], proc: CalcitProc) -> Result<(), String> {
+  let stdin = proc == CalcitProc::NativeReadStdinText;
+  let binary = proc == CalcitProc::NativeFsReadBytes;
+  let op = proc.to_string();
+  expect_arity(if stdin { 2 } else { 3 }, args, &op)?;
   if ctx.target != WasmTarget::Wasi {
-    return Err("E_WASM_CAPABILITY: host text reads are unavailable for the core WASM target".into());
+    return Err("E_WASM_CAPABILITY: host file and stdin reads are unavailable for the core WASM target".into());
   }
   if ctx.world == WasiWorld::Http {
-    let op = if stdin { "read-stdin-text" } else { "&fs-read-text" };
+    let op = if stdin { "read-stdin-text" } else { &op };
     return Err(format!(
       "E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
     ));
   }
-  if stdin && ctx.boundary != WasmBoundary::Component {
-    return Err("E_WASI_COMMAND_CAPABILITY: read-stdin-text requires `calcit wasi --boundary component`".into());
+  if (stdin || binary) && ctx.boundary != WasmBoundary::Component {
+    return Err(format!(
+      "E_WASI_COMMAND_CAPABILITY: {op} requires `calcit wasi --boundary component`"
+    ));
   }
   if ctx.boundary == WasmBoundary::Component {
     let reader = if stdin {
@@ -293,7 +294,7 @@ pub(super) fn emit_wasi_read_text(ctx: &mut WasmGenCtx, args: &[Calcit], stdin: 
       "__rt_wasi_component_read_bytes"
     };
     if !ctx.runtime_fn_index.contains_key(reader) {
-      return Err("E_WASI_COMMAND_CAPABILITY: text reading needs a reachable WASI 0.3 input effect".into());
+      return Err("E_WASI_COMMAND_CAPABILITY: reading needs a reachable WASI 0.3 input effect".into());
     }
     let path = if stdin { None } else { Some(emit_ptr_to_i32(ctx, &args[1])?) };
     let host_error = ctx.alloc_local();
@@ -326,16 +327,18 @@ pub(super) fn emit_wasi_read_text(ctx: &mut WasmGenCtx, args: &[Calcit], stdin: 
     ctx.emit(Instruction::LocalGet(output));
     ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
     ctx.emit(Instruction::LocalSet(length));
-    ctx.emit(Instruction::LocalGet(data));
-    ctx.emit(Instruction::LocalGet(length));
-    ctx.call_rt("__rt_utf8_valid");
-    ctx.emit(Instruction::LocalSet(success));
+    if !binary {
+      ctx.emit(Instruction::LocalGet(data));
+      ctx.emit(Instruction::LocalGet(length));
+      ctx.call_rt("__rt_utf8_valid");
+      ctx.emit(Instruction::LocalSet(success));
+    }
     ctx.emit(Instruction::End);
     ctx.emit(Instruction::LocalGet(success));
     ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
     ctx.emit(Instruction::LocalGet(data));
     ctx.emit(Instruction::LocalGet(length));
-    ctx.call_rt("__str_new");
+    ctx.call_rt(if binary { "__component_buffer_new" } else { "__str_new" });
     let content = ctx.alloc_local();
     ctx.emit(Instruction::LocalSet(content));
     ctx.emit(Instruction::LocalGet(data));
@@ -486,21 +489,28 @@ pub(super) fn emit_wasi_fs_read_dir(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   Ok(())
 }
 
-/// Lower the typed filesystem write boundary through private Preview 1 helpers.
-pub(super) fn emit_wasi_fs_write_text(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  expect_arity(4, args, "&fs-write-text")?;
+/// Text and Buffer payloads both store the byte length followed by the host bytes.
+pub(super) fn emit_wasi_fs_write(ctx: &mut WasmGenCtx, args: &[Calcit], proc: CalcitProc) -> Result<(), String> {
+  let op = proc.to_string();
+  expect_arity(4, args, &op)?;
   if ctx.target != WasmTarget::Wasi {
     return Err("E_WASM_CAPABILITY: filesystem writes are unavailable for the core WASM target".into());
   }
   if ctx.world == WasiWorld::Http {
-    return Err(
-      "E_WASI_HTTP_CAPABILITY: `&fs-write-text` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
-        .into(),
-    );
+    return Err(format!(
+      "E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
+    ));
+  }
+  if proc == CalcitProc::NativeFsWriteBytes && ctx.boundary != WasmBoundary::Component {
+    return Err(format!(
+      "E_WASI_COMMAND_CAPABILITY: {op} requires `calcit wasi --boundary component`"
+    ));
   }
   if ctx.boundary == WasmBoundary::Component {
     if !ctx.runtime_fn_index.contains_key("__rt_wasi_component_write_bytes") {
-      return Err("E_WASI_COMMAND_CAPABILITY: `&fs-write-text` needs a reachable WASI 0.3 filesystem effect".into());
+      return Err(format!(
+        "E_WASI_COMMAND_CAPABILITY: `{op}` needs a reachable WASI 0.3 filesystem effect"
+      ));
     }
     let path = emit_ptr_to_i32(ctx, &args[1])?;
     let content = emit_ptr_to_i32(ctx, &args[2])?;

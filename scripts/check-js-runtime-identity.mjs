@@ -569,6 +569,26 @@ try {
   assert.equal(typedWrite.tag, runtimeA.newTag("ok"));
   assert.deepEqual(typedWrite.extra, [undefined]);
   assert.deepEqual(writes.at(-1), ["typed.txt", "内容"]);
+  for (const payload of [Uint8Array.of(0, 255, 128), new Uint8Array()]) {
+    globalThis.__calcit_injections__.read_bytes = () => payload;
+    const binaryRead = runtimeA._$n_fs_read_bytes(todoEnum, "input", "read failed");
+    assert.equal(binaryRead.enumPrototype, todoEnum);
+    assert.equal(binaryRead.tag, runtimeA.newTag("ok"));
+    assert.deepEqual(binaryRead.extra, [payload]);
+    assert.notEqual(binaryRead.extra[0], payload);
+    globalThis.__calcit_injections__.write_bytes = (path, bytes) => {
+      assert.equal(path, "output");
+      assert.deepEqual(bytes, payload);
+      bytes.fill(1);
+    };
+    assert.equal(runtimeA._$n_fs_write_bytes(todoEnum, "output", binaryRead.extra[0], "write failed").tag, runtimeA.newTag("ok"));
+    assert.deepEqual(binaryRead.extra, [payload]);
+  }
+  globalThis.__calcit_injections__.read_bytes = () => "decoded text";
+  assert.equal(runtimeA._$n_fs_read_bytes(todoEnum, "input", "read failed").tag, runtimeA.newTag("err"));
+  globalThis.__calcit_injections__.write_bytes = async () => { throw new Error("late rejection"); };
+  assert.equal(runtimeA._$n_fs_write_bytes(todoEnum, "output", new Uint8Array(), "write failed").tag, runtimeA.newTag("err"));
+  await new Promise((resolve) => setImmediate(resolve));
   const fsPathName = runtimeA.newTag("FsPath");
   const fsPathField = runtimeA.newTag("value");
   const fsPathType = new runtimeA.CalcitStructDef(fsPathName, [fsPathField], [todoType]);
