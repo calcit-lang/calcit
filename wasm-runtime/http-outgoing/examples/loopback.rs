@@ -1,6 +1,6 @@
 #![cfg(target_arch = "wasm32")]
 
-use calcit_wasm_http_outgoing::{Error, send};
+use calcit_wasm_http_outgoing::{Error, Response, send};
 use std::io::Write;
 use wasip2::http::types::{Fields, IncomingRequest, Method, OutgoingBody, OutgoingRequest, OutgoingResponse, ResponseOutparam, Scheme};
 
@@ -9,7 +9,7 @@ wasip2::http::proxy::export!(Loopback);
 
 const LIMIT: usize = 4 * 1024 * 1024;
 
-fn call(path: &str) -> Result<(u16, Vec<u8>), Error> {
+fn call(path: &str) -> Result<Response, Error> {
   let request = OutgoingRequest::new(Fields::new());
   // The test driver supplies only the ephemeral port of its own loopback server.
   request
@@ -31,18 +31,17 @@ fn call(path: &str) -> Result<(u16, Vec<u8>), Error> {
     _ => 5000,
   };
   let limit = match path {
-    "/empty" => 0,
+    "/empty" | "/zero-limit" => 0,
     "/full" | "/over" => LIMIT,
     "/bad-limit" => LIMIT + 1,
     _ => 16,
   };
-  let response = send(request, &payload, timeout, limit as u32)?;
-  Ok((response.status, response.body))
+  send(request, &payload, timeout, limit as u32)
 }
 
 impl wasip2::exports::http::incoming_handler::Guest for Loopback {
   fn handle(request: IncomingRequest, out: ResponseOutparam) {
-    let (status, bytes) = call(&request.path_with_query().unwrap_or_default()).unwrap_or_else(|error| {
+    let upstream = call(&request.path_with_query().unwrap_or_default()).unwrap_or_else(|error| {
       let kind = match error {
         Error::Deadline => "deadline",
         Error::CapabilityDenied => "denied",
@@ -51,15 +50,25 @@ impl wasip2::exports::http::incoming_handler::Guest for Loopback {
         Error::InvalidLimit => "invalid-limit",
         Error::Transport(_) => "transport",
       };
-      (502, kind.as_bytes().to_vec())
+      Response {
+        status: 502,
+        headers: Vec::new(),
+        body: kind.as_bytes().to_vec(),
+      }
     });
-    let response = OutgoingResponse::new(Fields::new());
-    response.set_status_code(status).unwrap();
+    let fields = Fields::new();
+    for (name, value) in upstream.headers {
+      if name.eq_ignore_ascii_case("x-route") {
+        fields.append(&name, &value).unwrap();
+      }
+    }
+    let response = OutgoingResponse::new(fields);
+    response.set_status_code(upstream.status).unwrap();
     let body = response.body().unwrap();
     ResponseOutparam::set(out, Ok(response));
     {
       let mut writer = body.write().unwrap();
-      writer.write_all(&bytes).unwrap();
+      writer.write_all(&upstream.body).unwrap();
       writer.flush().unwrap();
     }
     OutgoingBody::finish(body, None).unwrap();

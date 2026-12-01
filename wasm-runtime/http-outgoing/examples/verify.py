@@ -16,6 +16,10 @@ LIMIT = 4 * 1024 * 1024
 
 
 class Upstream(BaseHTTPRequestHandler):
+    def record_request(self):
+        with self.server.lock:
+            self.server.paths.append(self.path)
+
     def log_message(self, *args):
         pass
 
@@ -26,7 +30,16 @@ class Upstream(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        self.record_request()
         try:
+            if self.path == "/not-found":
+                self.send_response(404)
+                self.send_header("X-Route", "first")
+                self.send_header("X-Route", "second")
+                self.send_header("Content-Length", "7")
+                self.end_headers()
+                self.wfile.write(b"missing")
+                return
             if self.path == "/slow":
                 time.sleep(1.2)
             if self.path == "/drip":
@@ -46,6 +59,7 @@ class Upstream(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        self.record_request()
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             data = bytearray()
             while True:
@@ -83,6 +97,7 @@ def run(upstream, output):
     full = (bytes(range(251)) * (LIMIT // 251 + 1))[:LIMIT]
     cases = [
         ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
+        ("/not-found", 404, b"missing"), ("/zero-limit", 502, b"response-too-large"),
         ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
         ("/over", 502, b"request-too-large"), ("/big", 502, b"response-too-large"),
         ("/bad-limit", 502, b"invalid-limit"), ("/zero-time", 502, b"invalid-limit"),
@@ -102,6 +117,10 @@ def run(upstream, output):
                     actual = response.read()
                     assert (response.status, len(actual)) == (status, len(expected)), (path, response.status, len(actual))
                     assert actual == expected, path
+                    if path == "/not-found":
+                        assert response.headers.get_all("X-Route") == ["first", "second"]
+            with upstream.lock:
+                assert set(upstream.paths).isdisjoint({"/over", "/bad-limit", "/zero-time"}), upstream.paths
         finally:
             server.terminate()
     print(f"Passed {len(cases)} real outbound transport cases")
@@ -109,6 +128,8 @@ def run(upstream, output):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream, tempfile.TemporaryDirectory() as work:
+        upstream.lock = threading.Lock()
+        upstream.paths = []
         thread = threading.Thread(target=upstream.serve_forever)
         thread.start()
         try:
