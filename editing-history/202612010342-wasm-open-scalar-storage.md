@@ -44,3 +44,5 @@ Recollect 的 diff-map-step 在没有公共键时应原样返回起始操作。�
 Recollect 的 wrap-pick 在 match 的不同分支里分别直接构造操作、调用返回具名操作的函数。两种写法的列表注解可能不同，但元素是同一枚举。按值类型展开比较元素，并在合并列表类型时同时合并构造器证据，保留各标签已证明的载荷。直接构造与函数返回混合的用例在四后端验证；键与载荷不匹配的旧拒绝规则继续有效。
 
 非空的公共行会在 Recollect 的 diff-map-step 中触发条件递归。沿 if 和局部绑定检查每个尾调用：必须前进至同一条列表尾，且其他形参原样传递。将初始操作与下一轮可能追加的构造器合并，再验证该结果能用于下一次迭代。相同标签的载荷不能证明一致时，保留原有拒绝。空、相同、不同和混合公共行的真实验收现在都能在 WASI 读取原有 :replace 的 Map 载荷。
+
+当声明为 Dynamic 的 recur 循环在回边改变类型（例如连续替换 Map -> Number -> String）时，重编译会将该循环参数加宽为 Dynamic 与 OpenStorage::Boxed，在进入循环前对入口标量按 Boxed 装箱，并保持回边不再沿用首轮的 Map 等具体类型；同时保留对循环后续代码误将结果当作 Map、未装箱标量或以未证明的开放 Dynamic 传入 Boxed 回边的静态拒绝。调用端按分支合并与可调用返回推断保留 Boxed 存储与容器类型，并将 nil/unit 纳入 Boxed 标量相等性检查。新增 `apply-changes#consecutive-mixed-replacements` 在 native、JS、WASM、WASI 四端通过。未改写 Recollect 的 15 项回放在 WASI 上保持 12/15；其余 3 项（`roundtrips-diff-results`、`budgeted-complete-roundtrip`、`nil-key-identity-roundtrip`）阻塞于开放 Map/Set 相等性（`E_WASM_NIL_TYPE_EVIDENCE` 与 `E_WASM_SET_ELEMENT_KIND`）以及 `patch-twig -> patch-one -> patch-child` 经 `Option<Dynamic>` 的互递归开放专门化。

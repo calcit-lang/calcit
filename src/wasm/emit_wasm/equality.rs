@@ -1011,6 +1011,10 @@ fn try_emit_boxed_scalar_comparison(ctx: &mut WasmGenCtx, args: &[Calcit], ident
       && (!identity || matches!(kind, "nil" | "bool" | "unit" | "number" | "tag"))
       && (operands[raw].storage == OpenStorage::RawScalar
         || expr_is_guaranteed_unboxed_scalar(ctx, &args[raw])
+        || matches!(
+          expand_wasm_value_type(&operands[raw].annotation).as_ref(),
+          CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Unit
+        )
         || (kind == "number" && resolve_known_number_literal(ctx, &args[raw]).is_some()))
     {
       let locals = [ctx.alloc_local(), ctx.alloc_local()];
@@ -1020,6 +1024,10 @@ fn try_emit_boxed_scalar_comparison(ctx: &mut WasmGenCtx, args: &[Calcit], ident
       }
       let same_kind = emit_has_heap_tag(ctx, locals[boxed], kind);
       ctx.emit(Instruction::LocalGet(same_kind));
+      if matches!(kind, "nil" | "unit") {
+        // Every runtime Nil or Unit has the same singleton value once its heap tag matches.
+        return Ok(true);
+      }
       ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
       ctx.emit(Instruction::LocalGet(locals[boxed]));
       ctx.emit(Instruction::I32TruncF64U);

@@ -143,6 +143,29 @@
                     {} $ :old $ [] 1
                     [] $ Change :replace $ {}
                       :new $ [] 2
+            %{} 'TestEntry (:name |consecutive-mixed-replacements)
+              :code $ quote $ do
+                assert= |hello $ apply-changes
+                  {} $ :a 1
+                  []
+                    Change :replace $ {} $ :b 2
+                    Change :replace 42
+                    Change :replace |hello
+                assert= 42 $ apply-changes
+                  {} $ :a 1
+                  [] (Change :replace |hello) (Change :replace 42)
+                assert= false $ apply-changes
+                  {} $ :a 1
+                  [] (Change :replace 42) (Change :replace false)
+                assert= 0 $ apply-changes
+                  {} $ :a 1
+                  [] (Change :replace false) (Change :replace 0)
+                assert= nil $ apply-changes
+                  {} $ :a 1
+                  [] (Change :replace 0) (Change :replace nil)
+                assert= true $ apply-changes
+                  {} $ :a 1
+                  [] (Change :replace nil) (Change :replace true)
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let

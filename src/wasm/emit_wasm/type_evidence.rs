@@ -532,14 +532,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
         return Some(alternative);
       }
       let enum_slots = consequent.joined_enum_slots(&alternative);
-      if let Some(storage) = consequent.storage.join(&alternative.storage)
-        && storage != OpenStorage::Unspecified
-      {
-        Some(WasmTypeEvidence {
-          storage,
-          ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
-        })
-      } else if consequent == alternative {
+      let joined_storage = consequent
+        .storage
+        .join(&alternative.storage)
+        .filter(|storage| *storage != OpenStorage::Unspecified);
+      let joined = if consequent == alternative {
         let codec_hint = if consequent.codec_hint == alternative.codec_hint {
           consequent.codec_hint.clone()
         } else {
@@ -569,11 +566,14 @@ pub(super) fn infer_wasm_evidence_in_scope(
       } else if let Some(merged) = join_collection_branch_evidences(&consequent, &alternative) {
         Some(merged)
       } else {
-        infer_static_type_from_expr(expr).map(WasmTypeEvidence::contract)
-      }
-      .map(|joined| WasmTypeEvidence {
+        infer_static_type_from_expr(expr)
+          .or_else(|| joined_storage.as_ref().map(|_| DYNAMIC_TYPE.clone()))
+          .map(WasmTypeEvidence::contract)
+      };
+      joined.map(|joined| WasmTypeEvidence {
         enum_slots,
         element_constructor,
+        storage: joined_storage.unwrap_or(joined.storage),
         ..joined
       })
     }
@@ -2392,6 +2392,33 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
   xs.iter().find_map(find_first_recur_args)
 }
 
+fn any_recur_arg_widens_to_boxed(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  param_idx: usize,
+  entry_ev: &WasmTypeEvidence,
+  scope: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> bool {
+  let Calcit::List(xs) = expr else { return false };
+  if matches!(xs.first(), Some(Calcit::Proc(CalcitProc::Recur))) {
+    let Some(arg_expr) = xs.get(param_idx + 1) else {
+      return false;
+    };
+    let next_ev = infer_wasm_evidence_in_scope(ctx, arg_expr, scope, closures, visiting);
+    return match next_ev {
+      None => true,
+      Some(ev) => !ev.annotation.is_proven_for(&entry_ev.annotation) || ev.storage == OpenStorage::Boxed,
+    };
+  }
+  if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _) | Calcit::Fn { .. })) {
+    return false;
+  }
+  xs.iter()
+    .any(|item| any_recur_arg_widens_to_boxed(ctx, item, param_idx, entry_ev, scope, closures, visiting))
+}
+
 impl crate::wasm::host::codegen::DestructListMatch<'_> {
   pub(super) fn subject_is_known_empty(&self, scope: &HashMap<String, WasmTypeEvidence>) -> bool {
     matches!(self.subject, Calcit::Local(local)
@@ -2854,7 +2881,8 @@ pub(super) fn infer_wasm_callable_result(
     } else {
       None
     };
-    for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
+    let original_scope = scope.clone();
+    for (param_idx, ((name, argument), expected)) in params.iter().zip(args).zip(&expected).enumerate() {
       let actual = scope.get_mut(name)?;
       // A back edge can change the concrete type behind Dynamic or AnyEnum.
       let parameter_type = expand_wasm_value_type(expected);
@@ -2877,8 +2905,24 @@ pub(super) fn infer_wasm_callable_result(
         continue;
       }
       if open && recurrent {
+        let entry_ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
+        let entry_boxable = actual.storage == OpenStorage::Boxed
+          || proven_scalar_kind(&entry_ty).is_some()
+          || ContainerSlotKind::from_type_annotation(&entry_ty) == ContainerSlotKind::ExactHeapPtr;
+        let widens_to_boxed = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic) && entry_boxable && {
+          visiting.insert(key.clone());
+          let result = body
+            .iter()
+            .any(|form| any_recur_arg_widens_to_boxed(ctx, form, param_idx, actual, &original_scope, &body_closures, visiting));
+          visiting.remove(&key);
+          result
+        };
         let mut widened = WasmTypeEvidence::contract(parameter_type);
-        widened.storage = actual.storage.clone();
+        widened.storage = if widens_to_boxed {
+          OpenStorage::Boxed
+        } else {
+          actual.storage.clone()
+        };
         *actual = widened;
       } else if let Some(closure) = resolve_inline_closure_in_scope(ctx, argument, locals, closures) {
         body_closures.insert(name.clone(), closure);

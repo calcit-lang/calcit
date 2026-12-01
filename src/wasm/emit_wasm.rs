@@ -2897,6 +2897,7 @@ struct RecurEvidenceLoss {
   nominal_enum: bool,
   scalar_origin: bool,
   enum_slots: bool,
+  dynamic_boxed: bool,
 }
 
 const RECUR_EVIDENCE_RETRY: &str = "RETRY_RECUR_EVIDENCE";
@@ -3927,6 +3928,7 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
         scalar_origin: !same_scalar_origin,
         enum_slots: lost_enum_slots,
         element_constructor: lost_element,
+        dynamic_boxed: false,
       });
       changed_evidence.get_or_insert(index);
     }
@@ -3966,17 +3968,16 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
       continue;
     }
     if !proven || !same_impls {
-      if ctx.in_selected_recur_loop
-        && expected.has_nominal_enum_type()
-        && actual.annotation.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
-      {
+      if ctx.in_selected_recur_loop {
+        let nominal_enum = expected.has_nominal_enum_type() && actual.annotation.is_proven_for(&CalcitTypeAnnotation::AnonymousEnum);
         ctx.recur_lost_evidence.push(RecurEvidenceLoss {
           literal_fields: false,
           index,
-          nominal_enum: true,
+          nominal_enum,
           element_constructor: false,
           scalar_origin: false,
           enum_slots: false,
+          dynamic_boxed: !nominal_enum,
         });
       }
       return Err(format!(
@@ -4050,7 +4051,8 @@ fn emit_selected_recur_loop(
   body: &[Calcit],
   declared: &[Arc<CalcitTypeAnnotation>],
 ) -> Result<(), String> {
-  let mut effective_types = argument_types;
+  let initial_types = argument_types;
+  let mut effective_types = initial_types.clone();
   let mut alternatives: Vec<Vec<WasmTypeEvidence>> = effective_types.iter().map(|evidence| vec![evidence.clone()]).collect();
   let start = ctx.instructions.len();
   loop {
@@ -4066,7 +4068,27 @@ fn emit_selected_recur_loop(
       })
       .collect();
     let mut old_types = vec![];
-    for ((selector, local), (param, initial)) in selectors.iter().zip(&parameter_locals).zip(params.iter().zip(&effective_types)) {
+    for (idx, ((selector, local), (param, initial))) in selectors
+      .iter()
+      .zip(&parameter_locals)
+      .zip(params.iter().zip(&effective_types))
+      .enumerate()
+    {
+      if initial.storage == OpenStorage::Boxed && initial_types.get(idx).is_some_and(|entry| entry.storage != OpenStorage::Boxed) {
+        let entry = &initial_types[idx];
+        let entry_ty = expand_wasm_value_type(entry.scalar_origin.as_ref().unwrap_or(&entry.annotation));
+        if let Some(kind) = proven_scalar_kind(&entry_ty) {
+          lists::box_open_scalar(ctx, *local, kind);
+          ctx.emit(Instruction::LocalSet(*local));
+        } else if ContainerSlotKind::from_type_annotation(&entry_ty) != ContainerSlotKind::ExactHeapPtr
+          && !matches!(entry_ty.as_ref(), CalcitTypeAnnotation::Never)
+        {
+          return Err(format!(
+            "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
+            entry_ty.to_brief_string()
+          ));
+        }
+      }
       if let Some(selector) = selector {
         // The argument value enters the loop as the first identity.
         ctx.emit(Instruction::I32Const(0));
@@ -4119,6 +4141,24 @@ fn emit_selected_recur_loop(
       effective_types[loss.index] = WasmTypeEvidence::contract(contract.clone());
       alternatives[loss.index] = vec![effective_types[loss.index].clone()];
       continue;
+    }
+    if let Err(error) = &result
+      && let Some(loss) = losses.iter().find(|loss| loss.dynamic_boxed)
+    {
+      if let Some(contract) = declared
+        .get(loss.index)
+        .filter(|ty| matches!(expand_wasm_value_type(ty).as_ref(), CalcitTypeAnnotation::Dynamic))
+      {
+        effective_types[loss.index] = WasmTypeEvidence {
+          storage: OpenStorage::Boxed,
+          ..WasmTypeEvidence::contract(contract.clone())
+        };
+        alternatives[loss.index] = vec![effective_types[loss.index].clone()];
+        continue;
+      }
+      if effective_types[loss.index].storage != OpenStorage::Boxed {
+        return Err(error.clone());
+      }
     }
     match result {
       Err(error) if error.starts_with(RECUR_IMPL_RETRY) && !missing.is_empty() => {
