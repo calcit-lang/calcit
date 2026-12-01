@@ -492,6 +492,8 @@ fn command_and_http_report_raise_on_stderr_before_trapping() {
   let Some(cli) = find_wasmtime_cli() else { return };
   for (body, expected) in [
     ("quote $ defn main! () (raise |订单 (&+ 40 2))", "Calcit raise 订单 42\n"),
+    ("quote $ defn main! () (raise true false)", "Calcit raise true false\n"),
+    ("quote $ defn main! () (raise & ([] |spread-error))", "Calcit raise spread-error\n"),
     (
       "quote $ defn main! () (raise (do (eprintln |first) true) (do (eprintln |second) ([] 42)))",
       "first\nsecond\nCalcit raise true <value>\n",
