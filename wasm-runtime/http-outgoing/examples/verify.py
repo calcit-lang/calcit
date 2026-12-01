@@ -1,0 +1,118 @@
+"""Replay the bounded transport against a loopback upstream with real Wasmtime."""
+
+import http.client
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from contextlib import closing
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIMIT = 4 * 1024 * 1024
+
+
+class Upstream(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def respond(self, body, declared_length=None):
+        self.send_response(201)
+        self.send_header("Content-Length", str(len(body) if declared_length is None else declared_length))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        try:
+            if self.path == "/slow":
+                time.sleep(1.2)
+            if self.path == "/drip":
+                self.send_response(201)
+                self.send_header("Content-Length", "7")
+                self.end_headers()
+                for _ in range(7):
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.12)
+                return
+            if self.path == "/short":
+                self.respond(b"x", declared_length=16)
+                return
+            self.respond({"/empty": b"", "/exact": b"x" * 16, "/big": b"x" * 17}.get(self.path, b"hello"))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_POST(self):
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            data = bytearray()
+            while True:
+                size = int(self.rfile.readline(), 16)
+                if not size:
+                    assert self.rfile.readline() == b"\r\n"
+                    break
+                data.extend(self.rfile.read(size))
+                assert self.rfile.read(2) == b"\r\n"
+        else:
+            data = self.rfile.read(int(self.headers["Content-Length"]))
+        self.respond(data)
+
+
+def port_from_log(process, log):
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        output = os.pread(log.fileno(), 16384, 0)
+        match = re.search(rb"Serving HTTP on http://127\.0\.0\.1:(\d+)/", output)
+        if match:
+            return int(match.group(1))
+        if process.poll() is not None:
+            raise RuntimeError(output.decode(errors="replace"))
+        time.sleep(0.05)
+    raise TimeoutError("Wasmtime did not report its listening port")
+
+
+def run(upstream, output):
+    env = dict(os.environ, CALCIT_TEST_UPSTREAM_PORT=str(upstream.server_port))
+    subprocess.run(["cargo", "build", "--locked", "--release", "--example", "loopback",
+                    "--target", "wasm32-unknown-unknown", "--target-dir", str(output)], cwd=ROOT, env=env, check=True)
+    module = output / "wasm32-unknown-unknown/release/examples/loopback.wasm"
+    component = output / "loopback.wasm"
+    subprocess.run(["wasm-tools", "component", "new", str(module), "-o", str(component)], check=True)
+    full = (bytes(range(251)) * (LIMIT // 251 + 1))[:LIMIT]
+    cases = [
+        ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
+        ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
+        ("/over", 502, b"request-too-large"), ("/big", 502, b"response-too-large"),
+        ("/bad-limit", 502, b"invalid-limit"), ("/zero-time", 502, b"invalid-limit"),
+        ("/short", 502, b"transport"), ("/slow", 502, b"deadline"),
+        ("/drip", 502, b"deadline"), ("/get", 201, b"hello"),
+    ]
+    with tempfile.TemporaryFile() as log, subprocess.Popen(
+        ["wasmtime", "serve", "--max-instance-reuse-count", "16", "--addr", "127.0.0.1:0", str(component)],
+        stderr=log,
+    ) as server:
+        try:
+            port = port_from_log(server, log)
+            for path, status, expected in cases:
+                with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
+                    conn.request("GET", path)
+                    response = conn.getresponse()
+                    actual = response.read()
+                    assert (response.status, len(actual)) == (status, len(expected)), (path, response.status, len(actual))
+                    assert actual == expected, path
+        finally:
+            server.terminate()
+    print(f"Passed {len(cases)} real outbound transport cases")
+
+
+if __name__ == "__main__":
+    with ThreadingHTTPServer(("127.0.0.1", 0), Upstream) as upstream, tempfile.TemporaryDirectory() as work:
+        thread = threading.Thread(target=upstream.serve_forever)
+        thread.start()
+        try:
+            run(upstream, Path(work))
+        finally:
+            upstream.shutdown()
+            thread.join()

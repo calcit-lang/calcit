@@ -6,3 +6,7 @@ publish = false
 
 [dependencies]
 wasip2 = "=1.0.4"
+
+[[example]]
+name = "loopback"
+crate-type = ["cdylib"]

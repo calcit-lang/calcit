@@ -107,3 +107,7 @@ calcit examples/wasi-http-client/calcit.cirru test \
 ```
 
 生成目录、interface 文件、本机 capability、request 与 output 文件都是可重建或环境相关产物，不应提交。
+
+### 入站服务的出站传输回归
+
+在仓库根目录运行 `python3 wasm-runtime/http-outgoing/examples/verify.py`。准备 Rust 的 `wasm32-unknown-unknown` target、wasm-tools、Wasmtime 及 Python 3。脚本以临时端口启动回环上游和 HTTP 服务，构建一个调用传输库的 Rust 测试组件，验证 GET、二进制 POST、4 MiB 边界、慢响应、截断正文以及失败后继续处理请求。整个调用的截止时间还覆盖持续分块返回的响应。该夹具的上游端口在测试构建时写入；Calcit 业务入口的权限合同与编译器接入由 #3057 跟踪。
