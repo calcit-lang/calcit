@@ -734,6 +734,7 @@ jobs:
       - wasi03_command_smoke
       - wasi_business_smoke
       - ubuntu_2204_no_wasm
+      - macos_main_thread
       - rust_unit_tests
       - rust_integration_tests
       - core_checks
@@ -768,6 +769,7 @@ jobs:
           expect wasi03_command_smoke "${{ needs.plan.outputs.wasi }}"
           expect wasi_business_smoke "${{ needs.plan.outputs.wasi }}"
           expect ubuntu_2204_no_wasm "${{ needs.plan.outputs.platform }}"
+          expect macos_main_thread "${{ needs.plan.outputs.platform }}"
           expect lint_core_check_all "$full"
           if [[ "$full" == "true" ]]; then expect check_all_smoke false; else expect check_all_smoke true; fi
           mkdir -p target
