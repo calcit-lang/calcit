@@ -22,6 +22,46 @@ try {
   const binary = resolve(process.env.CALCIT_BIN ?? join(repository, "target/debug/calcit"));
   const run = (snapshot, ...args) => execFileSync(binary, [snapshot, ...args], { cwd: fixture, encoding: "utf8", stdio: "pipe" });
   run(moduleSnapshot, "docs", "agents", "--contract");
+  // The identity adapter uses a nominal host declared by its dependency.
+  const hostConsumer = join(fixture, "named-host.cirru");
+  await cp(input, hostConsumer);
+  const identity = "test-nil.main/host-identity";
+  run(hostConsumer, "edit", "def", identity, "--code", "quote $ defn host-identity (x) x");
+  run(hostConsumer, "edit", "schema", identity, "--code", "quote $ Fn app.main/CounterHost (-> app.main/CounterHost) (:features :js-ffi)");
+  run(hostConsumer, "edit", "ffi", identity, "--code", '{} (:target :node) (:js $ {} $ :inline "|x => x")');
+  const acceptedHostSchema = await readFile(hostConsumer, "utf8");
+  for (const name of ["app.main/MissingHost", "app.main/make-counter-host"]) {
+    const rejected = spawnSync(binary, [hostConsumer, "edit", "schema", identity, "--code",
+      `quote $ Fn ${name} (-> app.main/CounterHost) (:features :js-ffi)`], { cwd: fixture, encoding: "utf8" });
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /unsupported ABI type/);
+    assert.equal(await readFile(hostConsumer, "utf8"), acceptedHostSchema);
+  }
+  const wrongHost = join(fixture, "wrong-host.cirru");
+  await cp(hostConsumer, wrongHost);
+  run(wrongHost, "edit", "def", "test-nil.main/wrong-host", "--code", "quote $ defn wrong-host (x) (host-identity x)");
+  run(wrongHost, "edit", "schema", "test-nil.main/wrong-host", "--code",
+    "quote $ Fn app.main/RestHost (-> app.main/CounterHost) (:features :js-ffi)");
+  const wrongCall = spawnSync(binary, [wrongHost, "--init-fn", "test-nil.main/wrong-host", "--check-only"],
+    { cwd: fixture, encoding: "utf8" });
+  assert.notEqual(wrongCall.status, 0, "unrelated external-object declarations must stay distinct");
+  assert.match(wrongCall.stdout + wrongCall.stderr, /CounterHost/);
+  assert.match(wrongCall.stdout + wrongCall.stderr, /RestHost/);
+  const wrongTarget = spawnSync(binary, [hostConsumer, "edit", "ffi", identity, "--code",
+    '{} (:target :browser) (:js $ {} $ :inline "|x => x")'], { cwd: fixture, encoding: "utf8" });
+  assert.notEqual(wrongTarget.status, 0);
+  assert.match(wrongTarget.stderr, /unsupported ABI type/);
+  assert.equal(await readFile(hostConsumer, "utf8"), acceptedHostSchema);
+  run(hostConsumer, "edit", "schema", identity, "--code",
+    "quote $ Fn (JsNullish app.main/CounterHost) (-> $ JsNullish app.main/CounterHost) (:features :js-ffi)");
+  run(hostConsumer, "edit", "def", "test-nil.main/host-roots!", "--code", "quote $ defn host-roots! () host-identity &unit");
+  const namedHostOut = join(fixture, "named-host-out");
+  run(hostConsumer, "--init-fn", "test-nil.main/host-roots!", "--emit-path", namedHostOut, "js");
+  const identityModule = await import(pathToFileURL(join(namedHostOut, "test-nil.main.mjs")).href);
+  const specimen = Object.freeze({ "total-value": 5, add() { return 5; } });
+  assert.equal(identityModule.host_identity(specimen), specimen);
+  assert.equal(identityModule.host_identity(null), null);
+  assert.equal(identityModule.host_identity(undefined), undefined);
   // Exercise real default imports: eval-only imports do not reproduce this boundary.
   const functionSnapshot = join(fixture, "function-import.cirru");
   await cp(resolve(repository, "calcit/add.cirru"), functionSnapshot);
