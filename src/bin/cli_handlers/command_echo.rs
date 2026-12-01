@@ -977,7 +977,11 @@ fn push_tree_path_depth(tokens: &mut Vec<String>, target: &str, path: &str, dept
 
 fn push_code_input(tokens: &mut Vec<String>, code_input: &CodeInputParts<'_>) {
   push_optional(tokens, "file", code_input.file, "none");
-  push_optional(tokens, "code", code_input.code, "none");
+  if let Some(code) = code_input.code {
+    tokens.push(format!("--code=<{} bytes>", code.len()));
+  } else {
+    push_optional(tokens, "code", None, "none");
+  }
 }
 
 fn push_switch(tokens: &mut Vec<String>, name: &str, enabled: bool) {

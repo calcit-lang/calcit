@@ -149,7 +149,7 @@ calcit query config
 calcit .calcit/snippets/demo.cirru query config
 ```
 
-当 cwd、`calcit.cirru` 或多个 Snapshot 可能混淆时，先选定文件，并在后续查询、mutation、验证中始终显式传同一个路径（如 `calcit ./calcit.cirru ...`）。遇到 `compact.cirru` 时暂停 mutation，先复制或重命名为 `calcit.cirru` 并按 upgrade 指南验证。非默认 Snapshot 会包含在 `Command:` 回显中；默认值为减少噪音会省略，需要审计展开后的全部默认选项时加 `--verbose`。必要时结合 `query config` 确认项目身份。
+当 cwd、`calcit.cirru` 或多个 Snapshot 可能混淆时，先选定文件，并在后续查询、mutation、验证中始终显式传同一个路径（如 `calcit ./calcit.cirru ...`）。遇到 `compact.cirru` 时暂停 mutation，先复制或重命名为 `calcit.cirru` 并按 upgrade 指南验证。非默认 Snapshot 会包含在 `Command:` 回显中；默认值为减少噪音会省略，需要审计展开后的全部默认选项时加 `--verbose`。编辑命令使用 `--code` 时，回显仅列出内联输入的 UTF-8 字节数，使用 `--file` 时列出文件路径。必要时结合 `query config` 确认项目身份。
 
 `calcit [snapshot-file]` 默认选择 `entries.default` 并按它的 `:mode`（`:native` / `:js`）单次运行；`--entry <name>` 选择其他入口。显式 `js` 保留为覆盖方式。只有明确需要监听时才加 `-w` / `--watch`。`calcit ir` 只用于编译器/生成结果调试，不作为日常构建或完成证明。这里的 snapshot 文件不要与 `--entry <named-entry>` 混淆。
 
