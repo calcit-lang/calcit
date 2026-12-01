@@ -1,8 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
-use calcit_wasm_http_outgoing::{Error, Response, send};
+use calcit_wasm_http_outgoing::{Error, Response, Upstream, send};
 use std::io::Write;
-use wasip2::http::types::{Fields, IncomingRequest, Method, OutgoingBody, OutgoingRequest, OutgoingResponse, ResponseOutparam, Scheme};
+use wasip2::http::types::{Fields, IncomingRequest, Method, OutgoingBody, OutgoingResponse, ResponseOutparam, Scheme};
 
 struct Loopback;
 wasip2::http::proxy::export!(Loopback);
@@ -10,21 +10,21 @@ wasip2::http::proxy::export!(Loopback);
 const LIMIT: usize = 4 * 1024 * 1024;
 
 fn call(path: &str) -> Result<Response, Error> {
-  let request = OutgoingRequest::new(Fields::new());
-  // The test driver supplies only the ephemeral port of its own loopback server.
-  request
-    .set_authority(Some(concat!("127.0.0.1:", env!("CALCIT_TEST_UPSTREAM_PORT"))))
-    .unwrap();
-  request.set_scheme(Some(&Scheme::Http)).unwrap();
-  request.set_path_with_query(Some(path)).unwrap();
+  let upstream = Upstream {
+    scheme: Scheme::Http,
+    authority: concat!("127.0.0.1:", env!("CALCIT_TEST_UPSTREAM_PORT")),
+  };
   let payload = match path {
     "/full" | "/over" => (0..LIMIT + usize::from(path == "/over")).map(|n| (n % 251) as u8).collect(),
     "/post" => vec![0, 255, 128, 65],
     _ => Vec::new(),
   };
-  request
-    .set_method(if payload.is_empty() { &Method::Get } else { &Method::Post })
-    .unwrap();
+  let target = match path {
+    "/absolute-url" => "http://another.invalid/probe",
+    "/network-path" => "//another.invalid/probe",
+    other => other,
+  };
+  let request = upstream.request(if payload.is_empty() { &Method::Get } else { &Method::Post }, target)?;
   let timeout = match path {
     "/zero-time" => 0,
     "/slow" | "/drip" => 300,
@@ -47,6 +47,7 @@ impl wasip2::exports::http::incoming_handler::Guest for Loopback {
         Error::CapabilityDenied => "denied",
         Error::RequestTooLarge => "request-too-large",
         Error::ResponseTooLarge => "response-too-large",
+        Error::InvalidTarget => "invalid-target",
         Error::InvalidLimit => "invalid-limit",
         Error::Transport(_) => "transport",
       };

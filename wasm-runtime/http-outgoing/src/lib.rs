@@ -3,7 +3,7 @@ use wasip2::{
   clocks::monotonic_clock::subscribe_duration,
   http::{
     outgoing_handler,
-    types::{ErrorCode, IncomingBody, OutgoingBody, OutgoingRequest, RequestOptions, http_error_code},
+    types::{ErrorCode, Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme, http_error_code},
   },
   io::{
     poll::{Pollable, poll},
@@ -13,6 +13,30 @@ use wasip2::{
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const CHUNK: usize = 64 * 1024;
+
+/// The service configuration owns the origin. Handlers supply only an origin-form target.
+pub struct Upstream<'a> {
+  pub scheme: Scheme,
+  pub authority: &'a str,
+}
+
+impl Upstream<'_> {
+  pub fn request(&self, method: &Method, path: &str) -> Result<OutgoingRequest, Error> {
+    if !path.starts_with('/')
+      || path.starts_with("//")
+      || path.contains(['#', '\\'])
+      || path.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+    {
+      return Err(Error::InvalidTarget);
+    }
+    let request = OutgoingRequest::new(Fields::new());
+    request.set_scheme(Some(&self.scheme)).map_err(|_| Error::InvalidTarget)?;
+    request.set_authority(Some(self.authority)).map_err(|_| Error::InvalidTarget)?;
+    request.set_method(method).map_err(|_| Error::InvalidTarget)?;
+    request.set_path_with_query(Some(path)).map_err(|_| Error::InvalidTarget)?;
+    Ok(request)
+  }
+}
 
 pub struct Response {
   pub status: u16,
@@ -27,6 +51,7 @@ pub enum Error {
   RequestTooLarge,
   ResponseTooLarge,
   InvalidLimit,
+  InvalidTarget,
   Transport(String),
 }
 

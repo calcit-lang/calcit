@@ -98,6 +98,7 @@ def run(upstream, output):
     cases = [
         ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
         ("/not-found", 404, b"missing"), ("/zero-limit", 502, b"response-too-large"),
+        ("/absolute-url", 502, b"invalid-target"), ("/network-path", 502, b"invalid-target"),
         ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
         ("/over", 502, b"request-too-large"), ("/big", 502, b"response-too-large"),
         ("/bad-limit", 502, b"invalid-limit"), ("/zero-time", 502, b"invalid-limit"),
