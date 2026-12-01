@@ -61,6 +61,23 @@
               Result :ok $ [] (fs:path |workspace/listing/a.txt) (fs:path "|workspace/listing/子.txt")
               .read-dir $ fs:path |workspace/listing
             assert= true $ result:err? $ .read-dir (fs:path |workspace/no-such-dir)
+            match
+              .read-bytes $ fs:path |workspace/binary-in
+              (:ok bytes)
+                do
+                  assert= true $ result:ok? $ .write-bytes! (fs:path |workspace/binary-out) bytes
+                  assert= true $ result:err? $ .write-bytes! (fs:path |workspace/escape/denied.bin) bytes
+                  , &unit
+              (:err message) (raise message)
+            match
+              .read-bytes $ fs:path |workspace/empty-in
+              (:ok bytes)
+                do
+                  assert= true $ result:ok? $ .write-bytes! (fs:path |workspace/empty-out) bytes
+                  , &unit
+              (:err message) (raise message)
+            assert= true $ result:err? $ .read-bytes (fs:path |workspace/escape/secret.txt)
+            assert= true $ result:err? $ .read-bytes (fs:path |workspace/oversized.txt)
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)

@@ -1090,6 +1090,7 @@ fn emit_wasm_impl(
   let component_buffer_new_index = if boundary == WasmBoundary::Component {
     let buffer_tag_id = *tag_index.get("buffer").expect("buffer tag must exist") as i32;
     let index = num_imports + compiled_fns.len() as u32;
+    runtime_fn_index.insert("__component_buffer_new".into(), index);
     compiled_fns.push(build_component_buffer_new_fn(buffer_tag_id, arena_alloc_idx));
     Some(index)
   } else {
@@ -7127,10 +7128,9 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     }
     CalcitProc::NativeWaitMs => emit_wasi_wait_ms(ctx, args),
     CalcitProc::NativeSecureRandomBytes => emit_wasi_secure_random_bytes(ctx, args),
-    CalcitProc::NativeFsReadText => emit_wasi_read_text(ctx, args, false),
-    CalcitProc::NativeReadStdinText => emit_wasi_read_text(ctx, args, true),
+    CalcitProc::NativeFsReadText | CalcitProc::NativeFsReadBytes | CalcitProc::NativeReadStdinText => emit_wasi_read(ctx, args, *proc),
     CalcitProc::NativeFsReadDir => emit_wasi_fs_read_dir(ctx, args),
-    CalcitProc::NativeFsWriteText => emit_wasi_fs_write_text(ctx, args),
+    CalcitProc::NativeFsWriteText | CalcitProc::NativeFsWriteBytes => emit_wasi_fs_write(ctx, args, *proc),
 
     CalcitProc::Ref => {
       expect_arity(1, args, "ref")?;

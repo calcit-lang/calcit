@@ -2011,6 +2011,8 @@ export let buffer_$q_ = (x: CalcitValue): boolean => {
 export let _$n_str_$o_escape = (x: string) => JSON.stringify(assertString(x, "&str:escape"));
 
 export type CalcitFileInjections = {
+  read_bytes?: (path: string) => unknown;
+  write_bytes?: (path: string, bytes: Uint8Array) => unknown;
   read_stdin?: (maximumBytes: number) => unknown;
   read_file?: (path: string) => unknown;
   read_dir?: (path: string, recursive: boolean) => unknown;
@@ -2059,6 +2061,34 @@ export let _$n_fs_read_text = (resultType: CalcitEnumDef, path: string, hostErro
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
     return new CalcitEnumValue(newTag("err"), [`${hostError}: ${message}`], resultType);
+  }
+};
+
+const requireSyncFileResult = (value: unknown, operation: string): unknown => {
+  if (value != null && typeof (value as PromiseLike<unknown>).then === "function") {
+    void Promise.resolve(value).catch(() => {});
+    throw new TypeError(`${operation} injection must complete synchronously`);
+  }
+  return value;
+};
+
+export let _$n_fs_read_bytes = (resultType: CalcitEnumDef, path: string, hostError: string): CalcitEnumValue => {
+  try {
+    const bytes = requireSyncFileResult(get_file_injection("read_bytes")(path), "read_bytes");
+    if (!(bytes instanceof Uint8Array)) throw new TypeError("read_bytes injection must return Uint8Array");
+    return new CalcitEnumValue(newTag("ok"), [new Uint8Array(bytes)], resultType);
+  } catch (cause) {
+    return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);
+  }
+};
+
+export let _$n_fs_write_bytes = (resultType: CalcitEnumDef, path: string, content: Uint8Array, hostError: string): CalcitEnumValue => {
+  try {
+    if (!(content instanceof Uint8Array)) throw new TypeError("write_bytes expects a Calcit Buffer");
+    requireSyncFileResult(get_file_injection("write_bytes")(path, new Uint8Array(content)), "write_bytes");
+    return new CalcitEnumValue(newTag("ok"), [undefined], resultType);
+  } catch (cause) {
+    return new CalcitEnumValue(newTag("err"), [`${hostError}: ${cause instanceof Error ? cause.message : String(cause)}`], resultType);
   }
 };
 

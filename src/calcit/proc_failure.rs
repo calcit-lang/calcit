@@ -98,9 +98,14 @@ impl CalcitProc {
       GetEnv => Result("`Option :none` when the variable is unset"),
       GetArgs | MonotonicTimeMs => Total,
       UnixTimeMs => Raises("the system clock is before the Unix epoch"),
-      NativeWaitMs | NativeSecureRandomBytes | NativeFsReadText | NativeReadStdinText | NativeFsReadDir | NativeFsWriteText => {
-        Result(HOST_RESULT)
-      }
+      NativeWaitMs
+      | NativeSecureRandomBytes
+      | NativeFsReadText
+      | NativeFsReadBytes
+      | NativeReadStdinText
+      | NativeFsReadDir
+      | NativeFsWriteText
+      | NativeFsWriteBytes => Result(HOST_RESULT),
       ReadFile | ReadDir | WriteFile => Raises(HOST_IO),
 
       // predicates

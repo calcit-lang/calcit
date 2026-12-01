@@ -141,7 +141,7 @@ yarn try-wasm
 公开命令名称明确区分两种宿主契约：
 
 - `calcit wasm` 默认 core boundary，供浏览器或嵌入式宿主提供已有的 `math`、`io` imports。通用 `--boundary component` 是供工具包装的 core adapter，不是默认 WASI command。
-- `calcit wasi` 默认 WASI 0.3.1 command Component；init 必须零参数并显式返回 Unit。支持标准流、参数/环境、`quit!`、`read-stdin-text`、时钟（`unix-time-ms` / `monotonic-time-ms`）、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-dir` / `.walk-dir`（有界递归遍历，最大深度 64、不跟随目录符号链接），不等同于所有宿主能力均可用。
+- `calcit wasi` 默认 WASI 0.3.1 command Component；init 必须零参数并显式返回 Unit。支持标准流、参数/环境、`quit!`、`read-stdin-text`、时钟（`unix-time-ms` / `monotonic-time-ms`）、`wait-ms`、`secure-random-bytes` 以及 `FsPath .read-text` / `.write-text!` / `.read-bytes` / `.write-bytes!` / `.read-dir` / `.walk-dir`（有界递归遍历，最大深度 64、不跟随目录符号链接），不等同于所有宿主能力均可用。
 - `calcit wasi --boundary native` 是带 `_start` 的 Preview 1 command 兼容边界；仅在 Component 实现的能力（如 `read-stdin-text`）在此边界按 `E_WASI_COMMAND_CAPABILITY` 明确拒绝，两个边界之间不会静默回退。
 
 command init definition 正常返回时状态为 `0`；`quit!` 接受 `0..255` 的整数，映射到所选协议的退出操作（Preview 1 为 `proc_exit`）。该限制与原生、JavaScript 后端一致，避免宿主各自执行隐式饱和或取模。
@@ -267,3 +267,5 @@ node scripts/run-core-tests.mjs --backend native,wasm
 ## 设计文档
 
 - 当前支持范围与数据结构内存布局见 `docs/installation/wasm-support.md`
+
+WASI 0.3 command Component 可在预打开目录用 `FsPath` 的 `.read-bytes` 和 `.write-bytes!` 原样读写 Buffer，包括空文件和无效 UTF-8。读写上限均为 4 MiB；宿主文件错误通过 Result 返回。HTTP world 拒绝文件系统操作。

@@ -431,11 +431,13 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     RegisterCalcitBuiltinImpls => meta::register_calcit_builtin_impls(args),
     ReadFile => effects::read_file(args),
     NativeFsReadText => effects::fs_read_text(args),
+    NativeFsReadBytes => effects::fs_read_bytes(args),
     NativeReadStdinText => effects::read_stdin_text(args),
     NativeFsReadDir => effects::fs_read_dir(args),
     ReadDir => effects::read_dir(args),
     WriteFile => effects::write_file(args),
     NativeFsWriteText => effects::fs_write_text(args),
+    NativeFsWriteBytes => effects::fs_write_bytes(args),
     // external data format
     ParseCirru => meta::parse_cirru(args),
     NativeTryParseCirru => meta::try_parse_cirru(args),
