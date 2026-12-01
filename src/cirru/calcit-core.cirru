@@ -9206,13 +9206,24 @@
               assert= 5 $ deref *counter
           :schema $ quote $ Fn (Ref T) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :state
-          :tests $ [] $ %{} 'TestEntry (:name |named-call-preserves-ref-payload)
-            :code $ quote $ let
-                *typed-counter $ ref 1
-              assert= 1 $ deref *typed-counter
-              reset! *typed-counter 2
-              assert= 2 $ deref *typed-counter
-            :tags $ #{} :core :types :unit
+          :tests $ []
+            %{} 'TestEntry (:name |named-call-preserves-ref-payload)
+              :code $ quote $ let
+                  *typed-counter $ ref 1
+                assert= 1 $ deref *typed-counter
+                reset! *typed-counter 2
+                assert= 2 $ deref *typed-counter
+              :tags $ #{} :core :types :unit
+            %{} 'TestEntry (:name |closure-reads-shared-local-ref)
+              :code $ quote $ let
+                  left $ ref 1
+                  alias left
+                  right $ ref 1
+                  read-left $ fn () $ deref left
+                assert= 3 $ reset! alias 3
+                assert= 3 $ read-left
+                assert= 1 $ deref right
+              :tags $ #{} :core :state :unit
         'destruct-list $ %{} 'CodeEntry
           :doc "|Split a list into the nominal ListDestruct<T> enum."
           :code $ quote $ defn destruct-list (xs)

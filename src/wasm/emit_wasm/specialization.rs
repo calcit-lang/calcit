@@ -1145,7 +1145,7 @@ fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
       args.iter().all(|arg| is_closed_instance_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
     }
-    T::List(inner) | T::Set(inner) => is_closed_instance_type(inner),
+    T::List(inner) | T::Set(inner) | T::Ref(inner) => is_closed_instance_type(inner),
     T::Map(key, value) => is_closed_instance_type(key) && is_closed_instance_type(value),
     T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
     _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
@@ -1409,6 +1409,14 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
 #[cfg(test)]
 mod instance_tests {
   use super::*;
+
+  #[test]
+  fn recursive_ref_arguments_require_a_closed_payload() {
+    use CalcitTypeAnnotation as T;
+    assert!(is_closed_instance_type(&T::Ref(Arc::new(T::Number))));
+    assert!(!is_closed_instance_type(&T::Ref(Arc::new(T::Dynamic))));
+    assert!(!is_closed_instance_type(&T::Ref(Arc::new(T::List(Arc::new(T::Dynamic))))));
+  }
 
   #[test]
   fn recursive_slots_close_cycles_and_bound_new_signatures() {

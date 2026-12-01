@@ -36,6 +36,7 @@ const BUILTIN_TYPE_TAGS: &[&str] = &[
   "total-limit",
   "dyn-trait",
   "closure",
+  "ref",
 ];
 
 const CORE_BUILTIN_IMPL_DEFS: &[&str] = &[
@@ -1043,12 +1044,18 @@ pub(super) fn build_string_pool_with_extras(
   (pool, data, heap_start)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GlobalRef {
+  pub index: u32,
+  pub handle: u32,
+}
+
 pub(super) struct StaticDataAndAtoms {
   pub(super) string_pool: HashMap<String, u32>,
   pub(super) string_data_segment: Vec<u8>,
   pub(super) heap_start: i32,
   pub(super) atom_initial_values: Vec<f64>,
-  pub(super) atom_globals: HashMap<String, u32>,
+  pub(super) atom_globals: HashMap<String, GlobalRef>,
 }
 
 fn append_static_empty_container(
@@ -1089,14 +1096,22 @@ pub(super) fn build_static_data_and_atoms(
   let (string_pool, mut data_segment, mut heap_start) =
     build_string_pool_with_extras(fn_defs, value_imports, &extra_exprs, tag_index, pool_options);
   let mut atom_initial_values: Vec<f64> = Vec::with_capacity(defref_defs.len());
-  let mut atom_globals: HashMap<String, u32> = HashMap::with_capacity(defref_defs.len());
+  let mut atom_globals: HashMap<String, GlobalRef> = HashMap::with_capacity(defref_defs.len());
   let mut empty_list_ptr: Option<f64> = None;
   let mut empty_set_ptr: Option<f64> = None;
   let mut empty_map_ptr: Option<f64> = None;
 
   for (qualified, init_opt) in defref_defs {
     let global_idx = 1 + atom_initial_values.len() as u32;
-    atom_globals.insert(qualified.clone(), global_idx);
+    let handle = (heap_start + 8) as u32;
+    data_segment.extend_from_slice(&HEAP_MAGIC.to_le_bytes());
+    data_segment.extend_from_slice(&tag_index["ref"].to_le_bytes());
+    data_segment.extend_from_slice(&0u64.to_le_bytes());
+    data_segment.extend_from_slice(&global_idx.to_le_bytes());
+    data_segment.extend_from_slice(&2u32.to_le_bytes());
+    data_segment.extend_from_slice(&0u64.to_le_bytes());
+    heap_start += 32;
+    atom_globals.insert(qualified.clone(), GlobalRef { index: global_idx, handle });
     let mut current = init_opt.as_ref();
     while let Some(Calcit::List(items)) = current
       && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::AssertType, _)))

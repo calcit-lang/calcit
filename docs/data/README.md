@@ -36,7 +36,7 @@
 
 ## 效果声明边界
 
-命名空间级构造 `defref` 与局部构造 `ref` 分别纳入现有 query 导出；`defref` 的声明保留 `Symbol, T -> Ref<T>` 和同一泛型 T。它是 syntax，`runtime-arity` 为 nil，不把首参数当成运行时 String，也不从 schema 推测普通函数 arity。首次求值和热重载保留状态的约定见定义文档；构造后的 Ref 读写与兼容 `defatom` 共用实现的行为由原构造回归验证。WASM 只验证数值全局 `defref`；局部 `ref` 不因此获得支持。
+命名空间级构造 `defref` 与局部构造 `ref` 分别纳入现有 query 导出；`defref` 的声明保留 `Symbol, T -> Ref<T>` 和同一泛型 T。它是 syntax，`runtime-arity` 为 nil，不把首参数当成运行时 String，也不从 schema 推测普通函数 arity。首次求值和热重载保留状态的约定见定义文档；构造后的 Ref 读写与兼容 `defatom` 共用实现的行为由原构造回归验证。WASM/WASI 可读写具有已知存储类型的局部 Ref，并可把局部或顶层 Ref 作为函数参数传递。用 `identical?` 比较 Ref 时，即使一侧声明为 Dynamic，只要仍能推断其原始类型，WASM/WASI 就能识别同一单元的别名。类型来源已丢失时，编译器报告 `E_WASM_REF_TYPE_EVIDENCE`。
 
 同一份 query 导出还记录 `reset!`、`get-args/get-env`、`unix-time-ms`、`wait-ms`、`read-stdin-text` 与 `quit!` 的既有声明。`reset!` 保持 `Ref<T>, T -> T`，环境读取保持 `List<String>` / `Option<String>` 及原 `:env/:io` feature，等待与 stdin 分别保持 `Result<Unit,String>` / `Result<String,String>`。时钟返回 Number 的声明不表示它是单调时钟；`quit!` 的 Unit 声明也不表示调用会正常返回。单位、输入范围、消费 stdin 与进程终止行为仍以各自定义和宿主测试为准，不在基线再复制一套失败描述。
 
@@ -55,7 +55,7 @@
 | String `.parse-float/.parse-json/.parse-cirru/.parse-cirru-edn/.parse-cirru-list` | `check-parse-boundary.mjs` 重放同一份 Result 方法及解析边界测试，包括错误文本与嵌套 payload 拒绝 | 不宣称通用 parser 的 WASM 支持；不能因为返回 Result 就假定可 lowering |
 | 闭合 `try-parse-cirru-edn-as` 与 `format-cirru-edn` | 闭合 decoder 由解析边界测试验证；不是开放 JSON/Cirru 值的隐式强转 | 递归容器和 nominal 数据的受支持 shape、容量限制和拒绝行为见 [WASM 验证说明](../../scripts/wasm-validation.md#cirru-edn-格式化边界)。Manifest 文件业务由现有脚本分别验证 Preview 1 与默认 Component，不能将整份历史 fixture 的能力移植为默认 Component 承诺 |
 | `FsPath .read-text/.write-text!` | `test-wasi-manifest-business.sh` 使用同一份 Manifest 输入、输出和 Result 分支在 native 与 Node JS 执行 | 同脚本验证显式 Preview 1；`test-wasi-manifest-component.sh` 单独验证默认 WASI 0.3 Component。`.read-dir/.walk-dir` 不因文件读写通过就获得默认 Component 支持 |
-| `reset!/swap!` | 原 `reset-proof` 附带测试回放赋值返回值；`check-known-assertion.mjs` 检查 Ref payload、别名与宏展开的正反类型证据 | 当前共享测试的 Ref 场景仍在 WASM/WASI 排除表中，不据 native/JS 通过宣称支持 |
+| `reset!/swap!` | 原 `reset-proof` 附带测试回放赋值返回值；`check-known-assertion.mjs` 检查 Ref payload、别名与宏展开的正反类型证据 | WASM/WASI 重放赋值返回值（`reset!#returns-assigned-scalar`）、闭包共享单元和 `swap!` 展开结果；涉及观察者的测试继续在 native/JS 执行 |
 | `get-args/get-env` | 原附带测试与 `test-js-command.sh` 覆盖参数、缺失环境值及 Unicode 文本；严格回归检查 `Option<String>` | 原附带测试在真实 WASI 0.3 Component 执行；core WASM 无进程环境能力 |
 | `unix-time-ms/wait-ms` | 原 command fixture、等待附带测试与宿主检查覆盖毫秒、合法/非法持续时间；Unix 时钟不保证单调 | `test-wasi-clock-host.mjs` / `test-wasi-wait-host.mjs` 核对 Preview 1 时钟编号、纳秒换算及宿主失败；默认 Component 的时钟/等待仍 unsupported |
 | `read-stdin-text/quit!` 与输出例外 | `test-wasi-stdin.mjs` 在 native/Node 验证 UTF-8、EOF、大小限制、读失败、stdout 和退出码；`test-js-command.sh` 另验证非法退出码 | 同一 stdin 脚本在真实 WASI 0.3 Component 重放业务与输入边界；stdin 在 Preview 1 明确拒绝，不静默改选目标 |
