@@ -67,6 +67,8 @@ pub(super) fn emit_list_from_locals(ctx: &mut WasmGenCtx, items: &[u32]) -> u32 
   emit_list_from_locals_typed(ctx, items, ContainerSlotKind::DynamicBoxed)
 }
 
+pub(super) const LIST_BOUNDS_TRAP: &str = "&list:nth: index out of bounds";
+
 /// `&list:nth list idx` — element at dynamic index.
 pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
@@ -79,7 +81,7 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   // returns T, while an invalid index traps instead of leaking nil as T.
   let index = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(index_value));
-  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::I32TruncSatF64U);
   ctx.emit(Instruction::LocalSet(index));
   let count = emit_load_container_count_i32(ctx, ptr);
 
@@ -103,6 +105,10 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::Else);
+  if ctx.runtime_fn_index.contains_key(TRAP_WRITER) {
+    emit_trap_text(ctx, "&list:nth: index out of bounds\n")?;
+  }
+  ctx.call_rt(LIST_BOUNDS_TRAP);
   ctx.emit(Instruction::Unreachable);
   ctx.emit(Instruction::End);
   Ok(())

@@ -343,7 +343,10 @@ fn emit_wasm_impl(
 
   let wasi_command_component = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Command;
   let wasi_http_proxy = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Http;
-  let wasi_http_stdio = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_stdio);
+  let trap_diagnostics =
+    (wasi_command_component || wasi_http_proxy) && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_trap);
+  let wasi_http_stdio =
+    wasi_http_proxy && (trap_diagnostics || reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_stdio));
   let wasi_http_clocks = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_clocks);
   let wasi_http_random = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_random);
   let wasi_command_file = wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_file);
@@ -444,9 +447,10 @@ fn emit_wasm_impl(
     return Err(format!("namespace not found or no functions: {init_ns}"));
   }
   let wasi_command_stdio = wasi_command_component
-    && fn_defs.iter().any(|(namespace, name, _, body)| {
-      (namespace != "calcit.core" || name.starts_with("&calcit:test:")) && body.iter().any(expr_uses_wasi_stdio)
-    });
+    && (trap_diagnostics
+      || fn_defs.iter().any(|(namespace, name, _, body)| {
+        (namespace != "calcit.core" || name.starts_with("&calcit:test:")) && body.iter().any(expr_uses_wasi_stdio)
+      }));
   let wasi_command_stackful = wasi_command_stdio || wasi_command_fs_common || wasi_command_stdin || wasi_command_wait;
   // Build the import table before assigning user function indices. Built-in imports
   // stay first so internal lowering keeps its stable indices; user declarations
@@ -1417,7 +1421,13 @@ fn emit_wasm_impl(
     }
   }
 
-  let runtime_fn_count = compiled_fns.len() as u32;
+  let has_trap_writer = wasi_command_stdio || wasi_http_stdio;
+  if has_trap_writer {
+    runtime_fn_index.insert(TRAP_WRITER.into(), num_imports + compiled_fns.len() as u32);
+  }
+  // The writer uses the same Component ABI as eprintln and needs the complete
+  // compile environment. Its reserved slot immediately precedes all user code.
+  let runtime_fn_count = compiled_fns.len() as u32 + u32::from(has_trap_writer);
   let mut export_name_counts: HashMap<String, usize> = HashMap::new();
   for (_, name, _, _) in &fn_defs {
     *export_name_counts.entry(name.clone()).or_insert(0) += 1;
@@ -1596,6 +1606,9 @@ fn emit_wasm_impl(
     world,
     any_type_table,
   };
+  if has_trap_writer {
+    compiled_fns.push(build_trap_writer(&env)?);
+  }
   for adapter in &mut component_adapters {
     adapter.target_index = *env
       .fn_index
@@ -2076,6 +2089,7 @@ fn emit_wasm_impl(
       math_ops_fn_count,
       memory_layout,
       global_layout,
+      function_names: vec![(env.runtime_fn_index[LIST_BOUNDS_TRAP], LIST_BOUNDS_TRAP)],
       prune_unused_imports: true,
     },
   )?;
@@ -6865,11 +6879,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
 
     // Raise — terminates execution
     CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable => {
-      // `raise` aborts the program; any args are evaluated for side effects but discarded.
-      for arg in args {
-        emit_expr(ctx, arg)?;
-        ctx.emit(Instruction::Drop);
-      }
+      emit_trap_arguments(ctx, *proc, args)?;
       ctx.emit(Instruction::Unreachable);
       Ok(())
     }

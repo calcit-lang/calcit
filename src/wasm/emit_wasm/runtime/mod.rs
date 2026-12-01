@@ -37,6 +37,7 @@ pub(super) struct ModuleFunctionLayout {
   pub(super) math_ops_fn_count: u32,
   pub(super) memory_layout: WasmMemoryLayout,
   pub(super) global_layout: WasmGlobalLayout,
+  pub(super) function_names: Vec<(u32, &'static str)>,
   pub(super) prune_unused_imports: bool,
 }
 
@@ -492,6 +493,15 @@ pub(super) fn build_wasm_module(
     module.section(&data);
   }
 
+  if !linked.function_names.is_empty() {
+    let mut functions = wasm_encoder::NameMap::new();
+    for (index, name) in linked.function_names {
+      functions.append(index, name);
+    }
+    let mut names = wasm_encoder::NameSection::new();
+    names.functions(&functions);
+    module.section(&names);
+  }
   Ok(module.finish())
 }
 
@@ -1321,6 +1331,15 @@ pub(super) fn build_runtime_fns(
     enum_layouts,
   );
   fns[key_equal_slot] = build_rt_map_key_equal(value_equal_idx, heap_value_equal_idx, f64_value_eq_idx, is_heap_ptr_idx);
+
+  fn_index.insert(LIST_BOUNDS_TRAP.into(), base_index + fns.len() as u32);
+  fns.push(CompiledFn {
+    export_name: None,
+    params: vec![],
+    results: vec![],
+    locals: vec![],
+    instructions: vec![Instruction::Unreachable],
+  });
 
   Ok(RuntimeFns {
     fns,
@@ -3888,6 +3907,7 @@ mod tests {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -4101,6 +4121,7 @@ mod tests {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(patched_start, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )
@@ -4265,6 +4286,7 @@ mod tests {
         math_ops_fn_count: 0,
         memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
         global_layout: WasmGlobalLayout::compute(0, false),
+        function_names: vec![],
         prune_unused_imports: false,
       },
     )

@@ -485,6 +485,97 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
 }
 
 #[test]
+fn command_and_http_report_raise_on_stderr_before_trapping() {
+  let dir = tempfile::tempdir().expect("trap diagnostic directory");
+  let command = dir.path().join("command.cirru");
+  fs::copy("tests/fixtures/wasi-command-03-exit-invalid.cirru", &command).unwrap();
+  let Some(cli) = find_wasmtime_cli() else { return };
+  for (body, expected) in [
+    ("quote $ defn main! () (raise |订单 (&+ 40 2))", "Calcit raise 订单 42\n"),
+    ("quote $ defn main! () (raise true false)", "Calcit raise true false\n"),
+    ("quote $ defn main! () (raise & ([] |spread-error))", "Calcit raise spread-error\n"),
+    (
+      "quote $ defn main! () (raise (do (eprintln |first) true) (do (eprintln |second) ([] 42)))",
+      "first\nsecond\nCalcit raise true <value>\n",
+    ),
+    (
+      "quote $ defn main! () (&list:nth ([] 1) -1) &unit",
+      "&list:nth: index out of bounds",
+    ),
+  ] {
+    edit_def(&command, "app.main/main!", body, "quote $ Fn (-> Unit) (:features :io)");
+    let built = calcit(&[command.to_str().unwrap(), "wasi"], dir.path());
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(&cli)
+      .args([
+        "run",
+        "-S",
+        "p3",
+        "-W",
+        "component-model-more-async-builtins=y",
+        "-W",
+        "component-model-async-stackful=y",
+      ])
+      .arg(dir.path().join("program.wasm"))
+      .output()
+      .unwrap();
+    assert!(!run.status.success());
+    assert!(run.stdout.is_empty());
+    let err = String::from_utf8_lossy(&run.stderr);
+    if expected.ends_with('\n') {
+      assert!(err.starts_with(expected), "{err}");
+    } else {
+      // An index-only program needs no stdio; Wasmtime reports the named frame.
+      assert!(err.contains(expected), "{err}");
+    }
+    assert!(err.contains("unreachable"), "{err}");
+  }
+
+  let proxy = dir.path().join("proxy.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &proxy).unwrap();
+  edit_def(
+    &proxy,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  if (&= (:path req) |/fail) (raise |handler-detail) (Result :ok (plain-response 200 |healthy))",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
+  );
+  let built = calcit(&[proxy.to_str().unwrap(), "wasi", "--world", "http"], dir.path());
+  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+  let addr = free_loopback_addr();
+  let mut guard = ChildGuard(
+    Command::new(cli)
+      .args(["serve", "--addr", &addr.to_string()])
+      .arg(dir.path().join("program.wasm"))
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .unwrap(),
+  );
+  let mut stream = connect_with_retry(&mut guard.0, addr);
+  stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+  stream
+    .write_all(b"GET /fail HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    .unwrap();
+  let mut failed_response = Vec::new();
+  stream.read_to_end(&mut failed_response).unwrap();
+  let failed_response = String::from_utf8_lossy(&failed_response);
+  assert!(
+    failed_response.is_empty() || failed_response.starts_with("HTTP/1.1 5"),
+    "{failed_response}"
+  );
+  assert!(!failed_response.contains("handler-detail"));
+  let reply = send_http(&mut guard.0, addr, "GET", "/ok", &[], b"");
+  assert_eq!(reply.status, 200);
+  assert_eq!(reply.body, b"healthy");
+  let (stdout, stderr) = guard.kill_and_collect_output();
+  assert!(stderr.contains("Calcit raise handler-detail"), "{stderr}");
+  assert!(!stdout.contains("handler-detail"), "{stdout}");
+}
+
+#[test]
 fn http_proxy_supports_println_and_eprintln_logging_and_live_wasmtime_serve() {
   let dir = tempfile::tempdir().expect("stdio proxy directory");
   let snapshot = dir.path().join("stdio-proxy.cirru");
