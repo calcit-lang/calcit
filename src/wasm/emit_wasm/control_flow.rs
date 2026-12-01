@@ -903,6 +903,12 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
   // For each tag branch we emit:
   //   if (tag_local == variant_tag_id) then { bind payloads; body }
   //   else { next branch or wildcard }
+  // The generic match still evaluates its whole subject once. Retain the
+  // known element layout when destruct-list receives a computed list.
+  let destruct_head = crate::wasm::host::codegen::destruct_list_subject(&args[0])
+    .and_then(|list| infer_wasm_value_evidence(ctx, list))
+    .and_then(|list| list.known_list_element());
+
   let after_subject_resets = ctx.reset_initialized_atoms.clone();
   let mut joined_resets: Option<HashSet<String>> = None;
   for (i, (pattern, body)) in tag_branches.iter().enumerate() {
@@ -950,7 +956,12 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         .as_ref()
         .and_then(|ev| ev.enum_slots.as_ref())
         .and_then(|shape| shape.known_payload(&tag_str, bind_idx));
-      let bound_ev = if let Some(slot) = known_payload {
+      let bound_ev = if bind_idx == 0
+        && tag_str == "some"
+        && let Some(head) = &destruct_head
+      {
+        Some(head.clone())
+      } else if let Some(slot) = known_payload {
         Some(WasmTypeEvidence {
           storage: slot.aggregate_storage.clone(),
           ..WasmTypeEvidence::contract(slot.ty.clone())

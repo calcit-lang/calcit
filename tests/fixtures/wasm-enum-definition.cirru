@@ -459,6 +459,28 @@
                 assert= 4 $ collect
                   [] $ Change :assoc :score 5
                   , 3
+            %{} 'TestEntry (:name |disjoint-common-rows)
+              :code $ quote $ let
+                  old $ {} $ :left ([] 1)
+                  new $ {} $ :right ([] 2)
+                  collect $ fn (rows ops)
+                    hint-fn $ Fn
+                      List $ Tuple Tag (List Number) (List Number)
+                      List Change
+                      -> $ List Change
+                    match (destruct-list rows)
+                      (:none) ops
+                      (:some _ tail)
+                        recur tail $ [] $ Change :replace false
+                  rows $ &list:nth (&map:diff-triple old new) 2
+                assert= 1 $ .len $ &list:nth (&map:diff-triple new new) 2
+                match
+                  destruct-list $ collect rows $ [] (Change :replace new)
+                  (:some op _)
+                    match op
+                      (:replace value) (assert= new value)
+                      _ $ assert |unexpected-operation false
+                  (:none) (assert |missing-replacement false)
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

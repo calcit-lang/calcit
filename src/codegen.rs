@@ -60,9 +60,7 @@ pub(crate) struct DestructListMatch<'a> {
 
 pub(crate) fn destruct_list_subject(value: &Calcit) -> Option<&Calcit> {
   let Calcit::List(call) = value else { return None };
-  let (Some(Calcit::Import(CalcitImport { ns, def, .. })), Some(subject @ Calcit::Local(_)), 2) =
-    (call.first(), call.get(1), call.len())
-  else {
+  let (Some(Calcit::Import(CalcitImport { ns, def, .. })), Some(subject), 2) = (call.first(), call.get(1), call.len()) else {
     return None;
   };
   if &**ns != calcit::CORE_NS || &**def != "destruct-list" {

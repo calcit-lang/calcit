@@ -230,7 +230,7 @@ fn map_value_evidence(
 // Only immutable Tag-keyed maps whose values are known heap objects supply
 // field evidence. A codec hint describes serialization, not the stored type.
 fn literal_fields(pairs: &[(Calcit, Calcit)], values: &[WasmTypeEvidence]) -> Option<Arc<BTreeMap<String, LiteralField>>> {
-  if pairs.is_empty() || pairs.len() > MAX_IMPL_ALTERNATIVES {
+  if pairs.len() > MAX_IMPL_ALTERNATIVES {
     return None;
   }
   pairs
@@ -1411,12 +1411,17 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let storage =
               OpenStorage::List(vec![OpenStorage::Unspecified, b.storage.clone(), OpenStorage::ListOf(Box::new(row))].into());
             let tuple = |slots| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots)));
-            let element_constructor = a.literal_fields.as_ref().zip(b.literal_fields.as_ref()).and_then(|(left, right)| {
+            let element_constructor = a.literal_fields.as_ref().zip(b.literal_fields.as_ref()).map(|(left, right)| {
               let rows: std::collections::BTreeMap<_, _> = left
                 .iter()
                 .filter_map(|(key, field)| Some((key.clone(), [field.clone(), right.get(key)?.clone()])))
                 .collect();
-              (!rows.is_empty()).then(|| ListConstructors::AtIndex(2, Box::new(ListConstructors::RowsByTag(Arc::new(rows)))))
+              let common = if rows.is_empty() {
+                ListConstructors::Empty
+              } else {
+                ListConstructors::RowsByTag(Arc::new(rows))
+              };
+              ListConstructors::AtIndex(2, Box::new(common))
             });
             let row_ty = tuple(vec![ak.clone(), av.clone(), bv.clone()]);
             let annotation = tuple(vec![
@@ -2005,6 +2010,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
     Calcit::Proc(CalcitProc::NativeMap) => {
       let never = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
       Some(WasmTypeEvidence {
+        literal_fields: Some(Arc::new(BTreeMap::new())),
         set_member_types: Some(vec![]),
         ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Map(never.clone(), never)))
       })
