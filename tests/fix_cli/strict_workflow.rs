@@ -174,6 +174,25 @@ fn strict_workflow_keeps_declared_macro_logs_out_of_structured_reports() {
       assert_eq!(fs::read(&snapshot).unwrap(), before, "verification is read-only");
     }
   }
+  for format in ["json", "edn"] {
+    let output = run_fix(
+      &snapshot,
+      &["--workflow", "strict", "--verify", "--summary-only", "--format", format],
+    );
+    assert_success(&output, "compact workflow keeps verification semantics");
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("workflow-macro-log"));
+    if format == "json" {
+      let report = parse_stdout(&output);
+      let workflow = &report["data"]["workflow"];
+      assert_eq!(workflow["status"], "passed");
+      assert!(workflow.get("review_required").is_none());
+      let scopes = workflow["verification"]["results"].as_array().unwrap();
+      assert!(!scopes.is_empty());
+      assert!(scopes.iter().all(|row| row["status"] == "passed" && row.get("report").is_none()));
+    } else {
+      cirru_edn::parse(&String::from_utf8_lossy(&output.stdout)).expect("one compact EDN report");
+    }
+  }
 }
 
 #[test]
@@ -225,6 +244,12 @@ fn strict_workflow_reports_a_spread_definition_that_fails_preprocessing() {
       .any(|diagnostic| { diagnostic["code"] == "E_CALL_ARGUMENT_UNPROVEN" && diagnostic["definition"] == "app.main/spread-open" }),
     "{report}"
   );
+  let compact = run_fix(
+    &snapshot,
+    &["--workflow", "strict", "--verify", "--summary-only", "--format", "json"],
+  );
+  assert_eq!(compact.status.code(), output.status.code());
+  assert_eq!(parse_stdout(&compact)["diagnostics"], report["diagnostics"]);
   let spread = report["data"]["suggestions"]
     .as_array()
     .unwrap()

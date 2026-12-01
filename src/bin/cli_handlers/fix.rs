@@ -476,6 +476,32 @@ fn strict_workflow_verification_result(scope: &str, succeeded: bool, stdout: &[u
   }
 }
 
+fn strict_verification_exit(failed: bool) -> Result<(), String> {
+  if failed {
+    Err("Strict project workflow verification failed; inspect the structured workflow results.".to_owned())
+  } else {
+    Ok(())
+  }
+}
+
+fn strict_verification_summary(result: &StrictWorkflowVerificationResult) -> Value {
+  let mut summary = serde_json::json!({"scope": result.scope, "status": result.status});
+  if result.status == "failed" {
+    let report = &result.report;
+    summary["diagnostics"] = report["diagnostics"].clone();
+    if let Some(definitions) = report["data"]["definitions"].as_array() {
+      summary["definitions"] = Value::Array(definitions.clone());
+    }
+    if let Some(checks) = report["data"]["checks"].as_array() {
+      summary["checks"] = checks.iter().filter(|check| check["status"] != "passed").cloned().collect();
+    }
+    if let Some(diagnostics) = report["data"]["preflight"]["diagnostics"].as_array() {
+      summary["preflight_diagnostics"] = Value::Array(diagnostics.clone());
+    }
+  }
+  summary
+}
+
 /// Plan deterministic source migrations, validate them on a staged Snapshot, and optionally commit them atomically.
 pub(crate) fn handle_fix_command(
   options: &FixCommand,
@@ -483,7 +509,12 @@ pub(crate) fn handle_fix_command(
   project_namespaces: &HashSet<String>,
   snapshot_file: &str,
 ) -> Result<(), String> {
-  let _output_guard = crate::ProgramOutputGuard::new(true, false);
+  if options.summary_only
+    && (options.workflow.as_deref() != Some("strict") || !options.verify || options.pattern.is_some() || options.replacement.is_some())
+  {
+    return Err("fix --summary-only requires --workflow strict --verify".to_owned());
+  }
+  let _output_guard = crate::ProgramOutputGuard::new(true, options.summary_only);
   if options.pattern.is_some() || options.replacement.is_some() {
     return structural_rewrite::handle_pattern_rewrite(options, compiled_snapshot, project_namespaces, snapshot_file);
   }
@@ -866,8 +897,14 @@ pub(crate) fn handle_fix_command(
   let compiler_review_required = !boundary_diagnostics.is_empty();
   let mut workflow_failed = false;
   let workflow = if options.workflow.as_deref() == Some("strict") {
-    let commands = strict_workflow_commands(snapshot_file, &source_snapshot);
-    let type_evidence = strict_workflow_type_findings(&source_snapshot)?;
+    let mut commands = strict_workflow_commands(snapshot_file, &source_snapshot);
+    if options.summary_only {
+      for (scope, args) in &mut commands {
+        if scope.starts_with("entry:") {
+          args.push("--summary-only".to_owned());
+        }
+      }
+    }
     let mut active_entries = source_snapshot.entries.keys().cloned().collect::<Vec<_>>();
     active_entries.sort();
     let preflight = crate::verification::collect_preflight(&source_snapshot, snapshot_file, &revision, &active_entries)?;
@@ -888,6 +925,31 @@ pub(crate) fn handle_fix_command(
         || !operations.is_empty()
         || preflight.is_failed()
         || results.iter().any(|result| result.status != "passed"));
+    if options.summary_only {
+      let fixes: Vec<_> = suggestions
+        .iter()
+        .filter(|s| s.operation.is_some())
+        .map(|s| {
+          serde_json::json!({
+            "rule_id": s.rule_id, "definition": s.definition, "path": s.path
+          })
+        })
+        .collect();
+      let scopes: Vec<_> = results.iter().map(strict_verification_summary).collect();
+      let summary = serde_json::json!({
+        "schema_version": 1, "command": "fix", "revision": revision,
+        "data": {"workflow": {"status": if workflow_failed { "failed" } else { "passed" },
+          "preflight": preflight.summary(), "verification": {"results": scopes}, "pending_fixes": fixes}},
+        "diagnostics": boundary_diagnostics
+      });
+      match StructuredOutputFormat::parse(&options.format, "fix")? {
+        StructuredOutputFormat::Json => println!("{summary}"),
+        StructuredOutputFormat::Edn => println!("{}", format_json_value_as_edn(&summary)?),
+        StructuredOutputFormat::Human => println!("## Strict verification\n\n```cirru\n{}\n```", format_json_value_as_edn(&summary)?),
+      }
+      return strict_verification_exit(workflow_failed);
+    }
+    let type_evidence = strict_workflow_type_findings(&source_snapshot)?;
     let resume_revision = if options.apply {
       transaction.new_revision.clone()
     } else {
@@ -1028,7 +1090,7 @@ pub(crate) fn handle_fix_command(
 
   emit_fix_report(&report, &options.format)?;
   if workflow_failed {
-    Err("Strict project workflow verification failed; inspect the structured workflow results.".to_owned())
+    strict_verification_exit(true)
   } else if !report.diagnostics.is_empty() {
     Err(if options.apply && transaction.changed {
       "Compiler proof review required; only the reported safe migrations were applied. Review the remaining input evidence or lexical boundary; no proof repair, cast or FFI permission was inserted."

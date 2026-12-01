@@ -387,6 +387,11 @@ calcit calcit.cirru fix --workflow strict --apply \
 calcit calcit.cirru fix --workflow strict --verify --format edn
 ```
 
+只需要判断是否通过时，使用 `calcit calcit.cirru fix --workflow strict --verify --summary-only --format edn`。
+摘要列出 preflight 诊断、各入口和 profile 的状态、失败位置及待应用的安全改写，并保留验证失败的退出码。
+此模式省略迁移候选和通过的定义，静默程序宏的打印；要审阅完整证据，移除 `--summary-only`。
+需要 JSON 的调用方可显式指定 `--format json`。
+
 `:data :workflow` 是可保存、可重复生成的 `strict-v1` manifest。它按稳定顺序列出所有 entry 及 type slots、
 `surface-latest-v2` 的安全建议、需要 review 的弱类型位置、已声明保留的动态边界、显式 FFI 边界、已有 verification profile，以及逐 entry
 的严格检查命令。命令用 token list 表示，Agent 不需要重新解析 shell 字符串；`:resume :revision` 与

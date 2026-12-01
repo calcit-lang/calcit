@@ -143,6 +143,7 @@ fn render_command_echo(cli_args: &ToplevelCalcit) -> Option<String> {
       push_optional(&mut tokens, "replace", opts.replacement.as_deref(), "no structural template");
       push_optional(&mut tokens, "workflow", opts.workflow.as_deref(), "no project workflow");
       push_switch(&mut tokens, "verify", opts.verify);
+      push_switch(&mut tokens, "summary-only", opts.summary_only);
       push_optional(
         &mut tokens,
         "expect-revision",
