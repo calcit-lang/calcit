@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryFile
@@ -25,12 +26,27 @@ def check_split_upload(port):
         assert response.read() == bytes([127, 190])
 
 
+def send_chunks(conn, chunks):
+    for chunk in chunks:
+        conn.send(f"{len(chunk):x}\r\n".encode("ascii"))
+        conn.send(chunk)
+        conn.send(b"\r\n")
+    conn.send(b"0\r\n\r\n")
+
+
 def check_route(port, path, status, chunks):
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
-        conn.request("POST", path, body=iter(chunks), encode_chunked=True)
-        response = conn.getresponse()
-        assert response.status == status, (path, response.status)
-        assert response.read() == bytes(255 - byte for chunk in chunks for byte in chunk)
+        conn.putrequest("POST", path)
+        conn.putheader("Transfer-Encoding", "chunked")
+        conn.endheaders()
+        # Drain the response while uploading so neither socket buffer has to hold the body.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            upload = pool.submit(send_chunks, conn, chunks)
+            response = conn.getresponse()
+            assert response.status == status, (path, response.status)
+            actual = response.read()
+            upload.result()
+        assert actual == bytes(255 - byte for chunk in chunks for byte in chunk)
 
 
 def serving_port(host, log):
