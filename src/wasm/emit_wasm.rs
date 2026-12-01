@@ -51,6 +51,7 @@ mod control_flow;
 mod dyn_trait;
 mod edn_parse;
 mod equality;
+mod http_outgoing;
 mod http_proxy;
 mod link;
 mod math_ops;
@@ -2129,7 +2130,12 @@ fn emit_wasm_impl(
     match world {
       WasiWorld::Command => calcit_bindgen::package_wasi_command(&wasm_bytes)?,
       WasiWorld::Http => {
-        if component_import_adapters.is_empty() {
+        if component_import_adapters
+          .iter()
+          .any(|adapter| adapter.module == http_outgoing::MODULE)
+        {
+          http_outgoing::package(wasm_bytes)?
+        } else if component_import_adapters.is_empty() {
           calcit_bindgen::package_wasi_http_proxy(&wasm_bytes)?
         } else {
           calcit_bindgen::package_wasi_http_service(&wasm_bytes)?
@@ -7987,6 +7993,12 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       Ok(())
     }
 
+    CalcitProc::NativeBuffer if args.is_empty() && ctx.runtime_fn_index.contains_key("__component_buffer_new") => {
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.call_rt("__component_buffer_new");
+      Ok(())
+    }
     CalcitProc::Sort => emit_list_sort(ctx, args),
 
     // Not yet supported

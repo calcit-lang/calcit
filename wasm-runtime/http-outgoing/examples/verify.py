@@ -94,17 +94,10 @@ def run(upstream, output):
     client, transport, component = (output / name for name in ("client.wasm", "transport.wasm", "service.wasm"))
     for source, packaged in [(build / "examples/loopback.wasm", client), (build / "calcit_wasm_http_outgoing.wasm", transport)]:
         subprocess.run(["wasm-tools", "component", "new", source, "-o", packaged], check=True)
-    subprocess.run([os.environ.get("CALCIT_BIN", "calcit"), "wasm", "--boundary", "component", "--emit-path", output],
-                   cwd=ROOT / "examples/calcit", check=True)
-    business_core = output / "business-core.wasm"
-    subprocess.run(["wasm-tools", "component", "embed", ROOT / "wit", "--world", "business", output / "program.wasm",
-                    "-o", business_core], check=True)
-    subprocess.run(["wasm-tools", "component", "new", business_core, "-o", output / "routing.wasm"], check=True)
-    subprocess.run(["wasm-tools", "compose", client, "-p", output, "-d", transport, "-o", component], check=True)
+    subprocess.run(["wasm-tools", "compose", client, "-d", transport, "-o", component], check=True)
     full = (bytes(range(251)) * (LIMIT // 251 + 1))[:LIMIT]
     cases = [
-        ("/calcit/get", 200, b"hello"), ("/calcit/post", 200, bytes([0, 255, 128, 65])),
-        ("/calcit/slow", 502, b"deadline"), ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
+        ("/get", 201, b"hello"), ("/post", 201, bytes([0, 255, 128, 65])),
         ("/not-found", 404, b"missing"), ("/zero-limit", 502, b"response-too-large"),
         ("/absolute-url", 502, b"invalid-target"), ("/network-path", 502, b"invalid-target"),
         ("/empty", 201, b""), ("/exact", 201, b"x" * 16), ("/full", 201, full),
@@ -120,10 +113,25 @@ def run(upstream, output):
     verify_requests(component, ["--env", f"CALCIT_HTTP_UPSTREAM=http://127.0.0.1:{upstream.server_port}"], cases)
     with upstream.lock:
         assert set(upstream.paths).isdisjoint({"/over", "/bad-limit", "/zero-time"}), upstream.paths
-    print(f"Passed {len(cases)} outbound transport cases and two deployment configuration checks")
+    for entry, needs_upstream in [("http", True), ("health", False)]:
+        dest = output / entry
+        subprocess.run([os.environ.get("CALCIT_BIN", "calcit"), "wasi", "--entry", entry, "--world", "http",
+                        "--emit-path", dest], cwd=ROOT / "examples/calcit", check=True)
+        service = dest / "program.wasm"
+        wit = subprocess.check_output(["wasm-tools", "component", "wit", service], text=True)
+        assert ("import wasi:http/outgoing-handler@0.2.12" in wit) == needs_upstream, wit
+        assert "import calcit:http/upstream" not in wit, wit
+        if needs_upstream:
+            config = ["--env", f"CALCIT_HTTP_UPSTREAM=http://127.0.0.1:{upstream.server_port}"]
+            verify_requests(service, config, [("/get", 200, b"hello"), ("/post", 200, bytes([0, 255, 128, 65])),
+                                              ("/slow", 502, b"deadline"), ("/get", 200, b"hello")], binary_post=True)
+        else:
+            assert "import wasi:cli/environment" not in wit, wit
+            verify_requests(service, [], [("/health", 200, b"healthy")])
+    print(f"Passed {len(cases)} outbound transport cases and two deployment configuration checks; direct CLI services passed GET, binary POST, timeout, recovery, and inbound-only import checks")
 
 
-def verify_requests(component, configuration, cases):
+def verify_requests(component, configuration, cases, binary_post=False):
     with tempfile.TemporaryFile() as log, subprocess.Popen(
         ["wasmtime", "serve", "-Scli=y", *configuration, "--max-instance-reuse-count", "16", "--addr", "127.0.0.1:0", str(component)],
         stderr=log,
@@ -132,7 +140,10 @@ def verify_requests(component, configuration, cases):
             port = port_from_log(server, log)
             for path, status, expected in cases:
                 with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=10)) as conn:
-                    conn.request("GET", path)
+                    if binary_post and path == "/post":
+                        conn.request("POST", path, body=bytes([0, 255, 128, 65]), headers={"Content-Type": "application/octet-stream"})
+                    else:
+                        conn.request("GET", path)
                     response = conn.getresponse()
                     actual = response.read()
                     assert (response.status, len(actual)) == (status, len(expected)), (path, response.status, len(actual))

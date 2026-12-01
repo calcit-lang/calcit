@@ -51,3 +51,16 @@ unsupported，其他内部失败为 `1`。发布版业务闭环由
 要验证“请求尚未传完，调用方就能读到第一段响应”，可以从仓库根目录运行 `bash profiling/wasi-http-stream/run.sh`。这个开发示例组合 Calcit 的业务组件与 WASI 0.3.2 HTTP 适配器，导出 `wasi:http/handler@0.3.2`。业务可先复用路由和字节转换函数，再接入存储和宿主权限。带数据库的示例用单独的宿主执行，命令与版本要求见[流式服务验收](../../profiling/wasi-http-stream/README.md)。
 
 升级时分别验证状态码、正文内容、首块到达时机和数据库授权。纯 HTTP 示例通过真实客户端验证分块收发，数据库示例核对完整响应与存储副作用。当前稳定 CLI 的 `--world http` 仍生成 Preview 2 组件，Preview 3 路径需按示例单独构建。
+
+### 固定上游的出站请求
+
+服务入口可用 `defwasm-import` 声明 `calcit:http/upstream@0.1.0` 的同步 `send` 函数。完整的类型声明和 handler 见仓库的 `wasm-runtime/http-outgoing/examples/calcit/calcit.cirru`。调用时传入 GET 或 POST、以单个斜线开头的路径、Buffer 正文、超时毫秒数和响应字节上限。返回的 Result 在成功分支保留上游状态码、响应头列表和 Buffer 正文，超时进入错误分支。请求和响应正文各限 4 MiB。
+
+在示例目录执行以下命令即可编译和启动服务。部署时用 HTTP 或 HTTPS 来源替换示例中的回环地址。
+
+```bash
+calcit wasi --entry http --world http --emit-path out
+wasmtime serve -Scli=y --env CALCIT_HTTP_UPSTREAM=http://127.0.0.1:8081 out/program.wasm
+```
+
+CLI 只为能从入口调用到 `send` 的服务组合出站组件。纯入站入口可照常运行。配置缺失时出站调用返回 capability-denied，无效来源或无效路径返回 invalid-target。

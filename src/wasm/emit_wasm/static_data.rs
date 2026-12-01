@@ -623,6 +623,13 @@ fn collect_impls_into(value: &Calcit, out: &mut Vec<Arc<crate::wasm::host::calci
   }
 }
 
+pub(super) fn reachable_from_entry(program_data: &program::CompiledProgram, ns: &str, name: &str) -> HashSet<(String, String)> {
+  let mut state = ReachabilityState::new(program_data);
+  state.enqueue(ns, name);
+  state.run();
+  state.visited
+}
+
 pub(super) fn collect_reachable_program_defs(
   program_data: &program::CompiledProgram,
   config: ReachabilityConfig<'_>,

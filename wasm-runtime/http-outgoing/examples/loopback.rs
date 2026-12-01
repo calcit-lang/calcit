@@ -11,18 +11,6 @@ wasip2::http::proxy::export!(Loopback);
 const LIMIT: usize = 4 * 1024 * 1024;
 
 fn call(path: &str) -> Result<Response, Error> {
-  if let Some(target) = path.strip_prefix("/calcit") {
-    let post = target == "/post";
-    let body: &[u8] = if post { &[0, 255, 128, 65] } else { &[] };
-    let timeout = if target == "/slow" { 100 } else { 5000 };
-    return routing::forward(post, target, body, timeout, 16)
-      .map(|body| Response {
-        status: 200,
-        headers: vec![],
-        body,
-      })
-      .map_err(Error::Transport);
-  }
   let payload = match path {
     "/full" | "/over" => (0..LIMIT + usize::from(path == "/over")).map(|n| (n % 251) as u8).collect(),
     "/post" => vec![0, 255, 128, 65],

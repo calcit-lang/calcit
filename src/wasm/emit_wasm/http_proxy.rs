@@ -438,9 +438,13 @@ pub(super) fn validate_wasi_http_db_imports(adapters: &[ComponentImportAdapter])
   let mut db_query_result_id: Option<&str> = None;
 
   for adapter in adapters {
+    if adapter.module == http_outgoing::MODULE {
+      http_outgoing::validate(adapter)?;
+      continue;
+    }
     if !is_wasi_http_db_module(&adapter.module) {
       return Err(format!(
-        "E_WASM_CAPABILITY: `{}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0` and `calcit:db/kv@0.1.0` are permitted on `calcit wasi --world http`",
+        "E_WASM_CAPABILITY: `{}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http`",
         adapter.definition, adapter.module
       ));
     }
@@ -605,7 +609,17 @@ pub(super) fn validate_wasi_http_component_in_program(
       "E_WASI_HTTP_ENTRY: `{qualified_init}` return schema must be `Result HttpResponse String`"
     ));
   }
-  let import_adapters = collect_component_import_adapters_inner(program_data, true)?;
+  let mut import_adapters = collect_component_import_adapters_inner(program_data, true)?;
+  if import_adapters.iter().any(|a| a.module == http_outgoing::MODULE) {
+    let reachable = static_data::reachable_from_entry(program_data, init_ns, init_def);
+    import_adapters.retain(|a| {
+      a.module != http_outgoing::MODULE
+        || a
+          .definition
+          .split_once('/')
+          .is_some_and(|(ns, name)| reachable.contains(&(ns.to_owned(), name.to_owned())))
+    });
+  }
   validate_wasi_http_db_imports(&import_adapters)?;
   Ok(import_adapters)
 }

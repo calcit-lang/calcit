@@ -1,0 +1,88 @@
+use super::*;
+use wasm_compose::graph::{Component, CompositionGraph, EncodeOptions};
+use wasm_encoder::Section;
+
+pub(super) const MODULE: &str = "calcit:http/upstream@0.1.0";
+
+pub(super) fn package(mut core: Vec<u8>) -> Result<Vec<u8>, String> {
+  wasm_encoder::CustomSection {
+    name: "component-type".into(),
+    data: include_bytes!("http-service.section").as_slice().into(),
+  }
+  .append_to(&mut core);
+  let err = |e| format!("E_WASI_HTTP_UPSTREAM: {e:#}");
+  let service = wit_component::ComponentEncoder::default()
+    .module(&core)
+    .map_err(err)?
+    .validate(true)
+    .encode()
+    .map_err(err)?;
+  let mut validator = wasmparser::Validator::new();
+  let service = Component::from_bytes(&mut validator, "service", service).map_err(err)?;
+  let transport = Component::from_bytes(&mut validator, "transport", include_bytes!("http-outgoing.wasm").as_slice()).map_err(err)?;
+  let (input, _) = service.import_by_name(MODULE).ok_or("missing upstream service import")?;
+  let (output, _, _) = transport.export_by_name(MODULE).ok_or("missing upstream transport export")?;
+  let mut graph = CompositionGraph::new();
+  let provider = graph.add_component(transport).map_err(err)?;
+  let client = graph.add_component(service).map_err(err)?;
+  let provider = graph.instantiate(provider).map_err(err)?;
+  let client = graph.instantiate(client).map_err(err)?;
+  graph.connect(provider, Some(output), client, input).map_err(err)?;
+  graph
+    .encode(EncodeOptions {
+      define_components: true,
+      export: Some(client),
+      validate: true,
+    })
+    .map_err(err)
+}
+
+pub(super) fn validate(adapter: &ComponentImportAdapter) -> Result<(), String> {
+  use CalcitNumericRefinement::{UInt16, UInt32};
+  use ComponentAbiType::*;
+  let error = || {
+    format!(
+      "E_WASI_HTTP_UPSTREAM: {} must match the synchronous {MODULE}.send signature (method, path, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>",
+      adapter.definition
+    )
+  };
+  let [Enum(method), String, Buffer, Numeric(UInt32), Numeric(UInt32)] = adapter.parameters.as_slice() else {
+    return Err(error());
+  };
+  let Result(ok, fail) = &adapter.result else {
+    return Err(error());
+  };
+  let (Struct(response), Enum(failure)) = (ok.as_ref(), fail.as_ref()) else {
+    return Err(error());
+  };
+  let [(body, Buffer), (headers, List(items)), (status, Numeric(UInt16))] = response.fields.as_slice() else {
+    return Err(error());
+  };
+  let Struct(header) = items.as_ref() else {
+    return Err(error());
+  };
+  let [(name, String), (value, Buffer)] = header.fields.as_slice() else {
+    return Err(error());
+  };
+  if adapter.symbol != "send"
+    || adapter.invocation != ComponentAbiInvocation::Sync
+    || [body, headers, status, name, value].map(|s| s.as_str()) != ["body", "headers", "status", "name", "value"]
+    || !method
+      .variants
+      .iter()
+      .map(|v| (v.tag.as_str(), v.payload.as_slice()))
+      .eq([("get", &[][..]), ("post", &[][..])])
+    || !failure.variants.iter().map(|v| (v.tag.as_str(), v.payload.as_slice())).eq([
+      ("capability-denied", &[][..]),
+      ("deadline", &[][..]),
+      ("invalid-limit", &[][..]),
+      ("invalid-target", &[][..]),
+      ("request-too-large", &[][..]),
+      ("response-too-large", &[][..]),
+      ("transport", &[String][..]),
+    ])
+  {
+    return Err(error());
+  }
+  Ok(())
+}

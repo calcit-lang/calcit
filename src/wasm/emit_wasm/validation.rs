@@ -569,10 +569,10 @@ pub(super) fn validate_wasm_target_in_program(
         continue;
       }
       if is_wasm_import_def(&compiled.preprocessed_code) {
-        let allowed_http_db = world == WasiWorld::Http
+        let allowed_http_import = world == WasiWorld::Http
           && parse_wasm_import_def(&compiled.preprocessed_code)
-            .is_some_and(|(module, _, _)| http_proxy::is_wasi_http_db_module(&module));
-        if !allowed_http_db {
+            .is_some_and(|(module, _, _)| http_proxy::is_wasi_http_db_module(&module) || module == http_outgoing::MODULE);
+        if !allowed_http_import {
           return Err(format!(
             "E_WASM_CAPABILITY: `{ns}/{def_name}` declares a custom WASM import; the `wasi` target only permits registered capabilities"
           ));

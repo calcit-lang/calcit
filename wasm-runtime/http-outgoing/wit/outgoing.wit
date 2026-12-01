@@ -17,10 +17,4 @@ world transport {
 
 world client {
   import upstream;
-  import routing: interface { forward: func(post: bool, path: string, body: list<u8>, timeout-ms: u32, limit: u32) -> result<list<u8>, string>; }
-}
-
-world business {
-  import upstream;
-  export forward: func(post: bool, path: string, body: list<u8>, timeout-ms: u32, limit: u32) -> result<list<u8>, string>;
 }
