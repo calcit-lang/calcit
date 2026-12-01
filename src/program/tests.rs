@@ -2112,7 +2112,7 @@ fn reload_validates_host_signatures_against_the_staged_program() {
           :ffi $ {} (:kind :external-object) (:target :node)
         |identity $ %{} :CodeEntry (:doc |)
           :code $ quote $ defn identity (x) x
-          :schema $ quote $ Fn app.inc/Host (-> app.inc/Host) (:features :js-ffi)
+          :schema $ quote $ Fn Host (-> Host) (:features :js-ffi)
           :ffi $ {} (:target :node) (:js $ {} (:inline "|x => x"))
 "#,
   );

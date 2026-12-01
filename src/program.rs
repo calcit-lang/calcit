@@ -1188,8 +1188,10 @@ pub fn configure_active_entry_type_slots(s: &Snapshot) -> Result<(), String> {
 fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> {
   use crate::js_ffi_source::{ffi_host_target_matches, ffi_host_type_path, validate_js_source_with};
   let has_head = |code: &Calcit, expected: &str| matches!(code, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol {sym,..}) if sym.as_ref() == expected));
-  let resolve = |value: &CalcitTypeAnnotation, target| {
-    let Some((ns, name)) = ffi_host_type_path(value) else {
+  let resolve = |value: &CalcitTypeAnnotation, target, owner: &str, file: &ProgramFileData| {
+    let Some((ns, name)) = ffi_host_type_path(value, owner, &file.import_map, |ns, def| {
+      program.get(ns).is_some_and(|f| f.defs.contains_key(def))
+    }) else {
       return false;
     };
     program
@@ -1200,7 +1202,7 @@ fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> 
   for (ns, file) in program {
     for (name, entry) in &file.defs {
       let Some(ffi) = &entry.ffi else { continue };
-      if validate_js_source_with(ffi, &entry.schema, &resolve)
+      if validate_js_source_with(ffi, &entry.schema, &|value, target| resolve(value, target, ns, file))
         .map_err(|error| format!("{ns}/{name}: {error}"))?
         .is_some()
         && !has_head(&entry.code, "defn")

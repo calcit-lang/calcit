@@ -121,6 +121,17 @@ pub fn validate_js_source(ffi: &Edn, schema: &CalcitTypeAnnotation) -> Result<Op
   validate_js_source_with(ffi, schema, &program_host_matches)
 }
 
+pub fn validate_js_source_in(
+  ffi: &Edn,
+  schema: &std::sync::Arc<CalcitTypeAnnotation>,
+  ns: &str,
+) -> Result<Option<JsFfiImplementation>, String> {
+  validate_js_source_with(ffi, schema, &|value, target| {
+    let qualified = crate::calcit::type_refs::qualify_namespace_type_refs(std::sync::Arc::new(value.clone()), ns);
+    program_host_matches(&qualified, target)
+  })
+}
+
 fn program_host_matches(value: &CalcitTypeAnnotation, target: SnapshotTarget) -> bool {
   let Some((_, (ns, def))) = value.resolve_to_external_object_trait_with_ref() else {
     return false;
@@ -169,11 +180,31 @@ pub(crate) fn validate_js_source_with(
   Ok(Some(source))
 }
 
-pub fn ffi_host_type_path(value: &CalcitTypeAnnotation) -> Option<(&str, &str)> {
-  match value {
-    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => name.trim_start_matches('\'').split_once('/'),
-    CalcitTypeAnnotation::Trait(host) => host.definition_ref.as_deref()?.split_once('/'),
-    _ => None,
+pub fn ffi_host_type_path<'a>(
+  value: &'a CalcitTypeAnnotation,
+  owner: &'a str,
+  imports: &'a std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<crate::program::ImportRule>>,
+  has_def: impl Fn(&str, &str) -> bool,
+) -> Option<(&'a str, &'a str)> {
+  use crate::program::ImportRule;
+  let name = match value {
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => name.trim_start_matches('\''),
+    CalcitTypeAnnotation::Trait(host) => return host.definition_ref.as_deref()?.split_once('/'),
+    _ => return None,
+  };
+  if let Some((prefix, def)) = name.split_once('/') {
+    if let Some(ImportRule::NsAs(target)) = imports.get(prefix).map(AsRef::as_ref)
+      && !has_def(prefix, def)
+    {
+      return Some((target, def));
+    }
+    Some((prefix, def))
+  } else if !has_def(owner, name)
+    && let Some(ImportRule::NsReferDef(ns, def)) = imports.get(name).map(AsRef::as_ref)
+  {
+    Some((ns, def))
+  } else {
+    Some((owner, name))
   }
 }
 

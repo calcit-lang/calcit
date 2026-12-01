@@ -25,10 +25,15 @@ try {
   // The identity adapter uses a nominal host declared by its dependency.
   const hostConsumer = join(fixture, "named-host.cirru");
   await cp(input, hostConsumer);
+  run(hostConsumer, "config", "add-entry", "inactive", "--from", "default");
+  run(hostConsumer, "config", "add-module", "./missing-inactive-module/", "--entry", "inactive");
+  run(hostConsumer, "edit", "add-import", "test-nil.main", "--overwrite", "--code",
+    "quote $ app.main :refer $ plus-one plus-two count-a count-b CounterHost");
   const identity = "test-nil.main/host-identity";
   run(hostConsumer, "edit", "def", identity, "--code", "quote $ defn host-identity (x) x");
   run(hostConsumer, "edit", "schema", identity, "--code", "quote $ Fn app.main/CounterHost (-> app.main/CounterHost) (:features :js-ffi)");
   run(hostConsumer, "edit", "ffi", identity, "--code", '{} (:target :node) (:js $ {} $ :inline "|x => x")');
+  run(hostConsumer, "edit", "schema", identity, "--code", "quote $ Fn CounterHost (-> CounterHost) (:features :js-ffi)");
   const acceptedHostSchema = await readFile(hostConsumer, "utf8");
   for (const name of ["app.main/MissingHost", "app.main/make-counter-host"]) {
     const rejected = spawnSync(binary, [hostConsumer, "edit", "schema", identity, "--code",
@@ -53,8 +58,15 @@ try {
   assert.match(wrongTarget.stderr, /unsupported ABI type/);
   assert.equal(await readFile(hostConsumer, "utf8"), acceptedHostSchema);
   run(hostConsumer, "edit", "schema", identity, "--code",
-    "quote $ Fn (JsNullish app.main/CounterHost) (-> $ JsNullish app.main/CounterHost) (:features :js-ffi)");
+    "quote $ Fn (JsNullish CounterHost) (-> $ JsNullish CounterHost) (:features :js-ffi)");
   run(hostConsumer, "edit", "def", "test-nil.main/host-roots!", "--code", "quote $ defn host-roots! () host-identity &unit");
+  const aliasConsumer = join(fixture, "alias-host.cirru");
+  await cp(hostConsumer, aliasConsumer);
+  run(aliasConsumer, "edit", "schema", identity, "--code", "quote $ Fn app.main/CounterHost (-> app.main/CounterHost) (:features :js-ffi)");
+  run(aliasConsumer, "edit", "add-import", "test-nil.main", "--overwrite", "--code", "quote $ app.main :as host");
+  run(aliasConsumer, "edit", "schema", identity, "--code",
+    "quote $ Fn (JsNullish host/CounterHost) (-> $ JsNullish host/CounterHost) (:features :js-ffi)");
+  run(aliasConsumer, "--init-fn", "test-nil.main/host-roots!", "--emit-path", join(fixture, "alias-out"), "js");
   const namedHostOut = join(fixture, "named-host-out");
   run(hostConsumer, "--init-fn", "test-nil.main/host-roots!", "--emit-path", namedHostOut, "js");
   const identityModule = await import(pathToFileURL(join(namedHostOut, "test-nil.main.mjs")).href);

@@ -798,7 +798,7 @@ Common diagnostics:
 
 下游 Node 排错时，保留原始 stack，使用 `node --enable-source-maps <入口>` 重现；从 `calcit://` 行中的模块、定义和 `file/` 路径找到模块根目录下可编辑的 JS 文件。`inline` 则用 `calcit <snapshot> query def <namespace>/<definition>` 查看 Snapshot 中的实现。无需改写生成的 `.mjs`。浏览器捕获到的原始 `Error.stack` 仍可能只显示生成文件的行列；在开发者工具启用 JavaScript source maps 后，用该位置查看对应的 `calcit://` 来源，不要把原始 stack 当成映射失败。若宿主不识别内嵌 map，则依据生成文件中 `JS FFI:` 注释找定义和 source hash，再用 `query def` 核对。语法错误仍以宿主的生成文件位置及邻近注释为准；`:modules` 解析错误可查看失败的 import 上一行 `JS FFI module:` 注释，其中保留定义与别名。编译器不会替换异常对象、`cause` 或 stack 格式。
 
-参数和返回值接受 Number、String、Bool、Unit、JsObject，以及与该目标兼容的具名 `:external-object` 类型。跨模块签名可直接写 `js-ffi.canvas-batches/CanvasContextHost`。允许用 `JsNullish` 声明可空值。宿主对象按原引用传递，JS 实现负责遵守声明的返回合同；不把 Calcit 集合或 nominal 值隐式当作 JS 容器。泛型、rest 参数和 async 签名暂不开放。native 调用会明确报错。JS 文件必须位于所属模块根目录内，绝对路径、`..` 和 symlink 越界会失败。实际用法与下游模块 smoke 见 `calcit/js-ffi-module/calcit.cirru`、`calcit/js-ffi-consumer.cirru` 和 `yarn check-js-ffi-source`。
+参数和返回值接受 Number、String、Bool、Unit、JsObject，以及与该目标兼容的具名 `:external-object` 类型。同一命名空间可直接写 `CanvasContextHost`。跨模块可写全名 `js-ffi.canvas-batches/CanvasContextHost`，或按当前命名空间已有的 `:as`、`:refer` 导入使用别名或短名。允许用 `JsNullish` 声明可空值。宿主对象按原引用传递，JS 实现负责遵守声明的返回合同；不把 Calcit 集合或 nominal 值隐式当作 JS 容器。泛型、rest 参数和 async 签名暂不开放。native 调用会明确报错。JS 文件必须位于所属模块根目录内，绝对路径、`..` 和 symlink 越界会失败。实际用法与下游模块 smoke 见 `calcit/js-ffi-module/calcit.cirru`、`calcit/js-ffi-consumer.cirru` 和 `yarn check-js-ffi-source`。
 
 跨 namespace 使用时沿用普通 Calcit `:require`。示例的 `app.api` 先从 `app.main` 引用 JS FFI 定义并包装为 `plus-four`、`file-label`、`next-count`；下游 `test-nil.main` 同时直接引用 `app.main` 和引用 `app.api`。回归脚本把模块与消费者复制到独立源码目录构建，再搬移生成目录执行，确认两条 Calcit 引用路径共享同一个有状态定义，且没有 snippet 专用 import、路径补丁或软链接。这仍不是已发布模块的干净安装验收；该步骤由 #1360 跟进。
 

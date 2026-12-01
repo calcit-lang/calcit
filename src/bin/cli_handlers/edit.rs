@@ -2559,8 +2559,40 @@ fn save_ffi_preserving_snapshot(snapshot_file: &str, namespace: &str, definition
 fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace: &str, definition: &str) -> Result<(), String> {
   let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
   let dependencies = std::cell::OnceCell::new();
+  let entry = &snapshot.files[namespace].defs[definition];
+  if entry.ffi.is_none() {
+    return Ok(());
+  }
+  let imports = calcit::program::extract_import_map(&snapshot.files[namespace].ns.code, namespace)?;
+  let load = || {
+    dependencies.get_or_init(|| {
+      let folder = calcit::project_module_folder(base_dir);
+      let mut modules = Vec::new();
+      let mut errors = Vec::new();
+      for path in snapshot
+        .entries
+        .values()
+        .flat_map(|entry| &entry.modules)
+        .collect::<std::collections::BTreeSet<_>>()
+      {
+        match super::load_module_with_sources_silent(path, base_dir, &folder) {
+          Ok(module) => modules.push(module),
+          Err(error) => errors.push(format!("{path}: {error}")),
+        }
+      }
+      (modules, errors)
+    })
+  };
   let resolve = |ty: &calcit::calcit::CalcitTypeAnnotation, target| {
-    let Some((ns, def)) = calcit::js_ffi_source::ffi_host_type_path(ty) else {
+    let Some((ns, def)) = calcit::js_ffi_source::ffi_host_type_path(ty, namespace, &imports, |ns, def| {
+      if let Some(file) = snapshot.files.get(ns) {
+        return file.defs.contains_key(def);
+      }
+      load()
+        .0
+        .iter()
+        .any(|module| module.snapshot.files.get(ns).is_some_and(|file| file.defs.contains_key(def)))
+    }) else {
       return false;
     };
     let is_host = |file: &snapshot::FileInSnapShot| {
@@ -2572,27 +2604,16 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
     if let Some(file) = snapshot.files.get(ns) {
       return is_host(file);
     }
-    let loaded = dependencies.get_or_init(|| {
-      let folder = calcit::project_module_folder(base_dir);
-      snapshot
-        .entries
-        .values()
-        .flat_map(|entry| &entry.modules)
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .map(|module| super::load_module_with_sources_silent(module, base_dir, &folder))
-        .collect::<Result<Vec<_>, _>>()
-    });
-    loaded.as_ref().is_ok_and(|modules| {
-      let mut owners = modules.iter().filter_map(|module| module.snapshot.files.get(ns));
-      owners
-        .next()
-        .is_some_and(|first| is_host(first) && owners.all(|other| other == first))
-    })
+    let loaded = load();
+    let mut owners = loaded.0.iter().filter_map(|module| module.snapshot.files.get(ns));
+    owners
+      .next()
+      .is_some_and(|first| is_host(first) && owners.all(|other| other == first))
   };
   calcit::js_ffi_source::validate_js_definition_with(&snapshot.files[namespace].defs[definition], &resolve).map_err(|error| {
     match dependencies.get() {
-      Some(Err(detail)) => {
+      Some((_, errors)) if !errors.is_empty() => {
+        let detail = errors.join("\n");
         format!("{namespace}/{definition}: {error}; failed to resolve declared modules: {detail}; no changes were written")
       }
       _ => format!("{namespace}/{definition}: {error}; no changes were written"),

@@ -715,11 +715,14 @@ fn ffi_target_name(entry: &snapshot::CodeEntry, fallback: Option<snapshot::Snaps
   )
 }
 
-fn selected_js_implementation(entry: &snapshot::CodeEntry) -> Result<Option<calcit::js_ffi_source::JsFfiImplementation>, String> {
+fn selected_js_implementation(
+  ns: &str,
+  entry: &snapshot::CodeEntry,
+) -> Result<Option<calcit::js_ffi_source::JsFfiImplementation>, String> {
   entry
     .ffi
     .as_ref()
-    .map(|ffi| calcit::js_ffi_source::validate_js_source(ffi, entry.schema.as_ref()))
+    .map(|ffi| calcit::js_ffi_source::validate_js_source_in(ffi, &entry.schema, ns))
     .transpose()
     .map(Option::flatten)
 }
@@ -2317,7 +2320,7 @@ pub fn collect_ffi_boundary_evidence(
         };
         import_namespace = Some(namespace.to_owned());
       }
-      let js_implementation = match selected_js_implementation(entry) {
+      let js_implementation = match selected_js_implementation(namespace, entry) {
         Ok(implementation) => implementation,
         Err(error) => {
           target_error = Some(format!("Invalid FFI metadata for {namespace}/{definition}: {error}"));
@@ -2384,7 +2387,7 @@ pub fn collect_ffi_boundary_evidence(
           if caller_ns == namespace && caller_def == definition {
             continue;
           }
-          match selected_js_implementation(caller_entry) {
+          match selected_js_implementation(caller_ns, caller_entry) {
             Ok(Some(_)) => continue,
             Ok(None) => {}
             Err(error) => {
