@@ -7,6 +7,50 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn failing_test_compilation_does_not_poison_later_tests() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("tests/fixtures/test-compile-rollback.cirru", &snapshot).unwrap();
+  for args in [
+    vec!["test", "--require-match", "--format", "json"],
+    vec!["test", "--require-match", "--affected", "app.lib/z-bad", "--format", "json"],
+  ] {
+    let result = run_calcit(&snapshot, &args);
+    assert!(!result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let rows = report["tests"].as_array().unwrap();
+    for id in ["app.lib/a-caller#indirect", "app.lib/z-bad#direct"] {
+      assert!(rows.iter().any(|row| row["id"] == id && row["status"] == "failed"), "{report}");
+    }
+    if args.len() == 4 {
+      assert_eq!(report["failed"], 3);
+      assert_eq!(report["passed"], 2);
+      assert!(
+        rows
+          .iter()
+          .any(|row| row["id"] == "app.lib/b-mutate#runtime-failure" && row["status"] == "failed"),
+        "{report}"
+      );
+      assert!(
+        rows
+          .iter()
+          .any(|row| row["id"] == "app.lib/zz-read#state-preserved" && row["status"] == "passed"),
+        "{report}"
+      );
+      assert!(
+        rows
+          .iter()
+          .any(|row| row["id"] == "app.lib/m-good#independent" && row["status"] == "passed"),
+        "{report}"
+      );
+    } else {
+      assert_eq!(report["failed"], 2);
+      assert_eq!(report["passed"], 0);
+    }
+  }
+}
+
+#[test]
 fn equivalent_value_and_deftype_aliases_work_in_both_directions() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

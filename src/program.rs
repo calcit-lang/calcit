@@ -1717,18 +1717,27 @@ pub fn clone_existing_compiled_program() -> CompiledProgram {
   PROGRAM_COMPILED_DATA_STATE.read().expect("read compiled program data").clone()
 }
 
-/// Preserve the ordinary compiled cache across an explicit compiler audit.
+/// Restore the compiled cache on drop unless the caller commits the new cache.
 /// Like other program-state mutations, this requires exclusive compiler ownership.
-pub(crate) struct CompiledProgramCheckpoint(CompiledProgram);
+pub struct CompiledProgramCheckpoint(Option<CompiledProgram>);
 
-impl Drop for CompiledProgramCheckpoint {
-  fn drop(&mut self) {
-    *PROGRAM_COMPILED_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = std::mem::take(&mut self.0);
+impl CompiledProgramCheckpoint {
+  /// Keep the current cache instead of restoring the checkpoint on drop.
+  pub fn commit(mut self) {
+    self.0 = None;
   }
 }
 
-pub(crate) fn checkpoint_compiled_program() -> CompiledProgramCheckpoint {
-  CompiledProgramCheckpoint(clone_existing_compiled_program())
+impl Drop for CompiledProgramCheckpoint {
+  fn drop(&mut self) {
+    if let Some(saved) = self.0.take() {
+      *PROGRAM_COMPILED_DATA_STATE.write().unwrap_or_else(|error| error.into_inner()) = saved;
+    }
+  }
+}
+
+pub fn checkpoint_compiled_program() -> CompiledProgramCheckpoint {
+  CompiledProgramCheckpoint(Some(clone_existing_compiled_program()))
 }
 
 /// Install one explicitly named source namespace for an isolated compiler test.
