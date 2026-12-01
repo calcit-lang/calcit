@@ -1,2 +1,2 @@
 package calcit:routing;
-world routes { export route-status: func(path: string) -> f64; export invert-byte: func(b: f64) -> f64; }
+world routes { export epoch-millis: func(seconds: s64, nanos: u32) -> f64; export route-status: func(path: string) -> f64; export invert-byte: func(b: f64) -> f64; }

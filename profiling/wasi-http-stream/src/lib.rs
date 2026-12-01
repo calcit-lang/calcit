@@ -3,6 +3,8 @@ use wasip3::wit_future;
 
 #[link(wasm_import_module = "routing")]
 unsafe extern "C" {
+  #[link_name = "epoch-millis"]
+  fn epoch_millis(seconds: i64, nanos: u32) -> f64;
   #[link_name = "invert-byte"]
   fn invert_byte(b: f64) -> f64;
   #[link_name = "route-status"]
@@ -37,7 +39,13 @@ impl wasip3::exports::http::handler::Guest for Echo {
         }
       }
     });
-    let (response, _) = Response::new(Fields::new(), Some(transformed), trailers);
+    let instant = wasip3::clocks::system_clock::now();
+    let timestamp = unsafe { epoch_millis(instant.seconds, instant.nanoseconds) };
+    let headers = Fields::new();
+    headers
+      .append("x-calcit-time-ms", timestamp.to_string().as_bytes())
+      .map_err(|_| ErrorCode::InternalError(Some("failed to set timestamp header".into())))?;
+    let (response, _) = Response::new(headers, Some(transformed), trailers);
     response.set_status_code(status).unwrap();
     Ok(response)
   }

@@ -6,4 +6,14 @@
 
 Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`。临时 Rust 适配器导出 WASI HTTP 0.3.2 handler，以最多 16 KiB 为一块读取输入，等待当前输出完成后再读取下一块。脚本使用 Component Model 工具组合两者，最终产物可通过标准 wasmtime serve 运行。该路径用于与后续编译器实现对照。
 
+适配器用 WASI 官方绑定读取系统时钟的 seconds 和 nanoseconds，分别作为 Int64 与 UInt32 传给 Calcit。Calcit 计算 Unix 毫秒时间戳，并通过响应头 `x-calcit-time-ms` 返回。固定值验证覆盖亚秒截断和 Unix epoch 之前的时间；数据库请求另外把响应头与请求前后的宿主时钟核对。
+
 客户端先上传两个字节，等到收到转换后的两个字节才继续发送。这样可以发现“先收完整个请求才返回”的回归。另测空输入、2 MiB 分块正文及未知路径。输出中的字节数为组合组件的文件大小。8 MiB 参数约束每个 guest 线性内存，宿主进程的 RSS 与整个业务服务的吞吐需要单独测量。后续验收见 [#3058](https://github.com/calcit-lang/calcit/issues/3058)。
+
+## 同一请求中的数据库读写
+
+运行 `bash profiling/wasi-http-stream/db/run.sh /path/to/calcit-bindgen`，将最后一个参数替换为解压后的 [bindgen 验收源码目录](https://github.com/calcit-lang/calcit-bindgen/archive/5f03a72e144d35daef22901837f87b3463205ed1.tar.gz) 的路径。这份源码含有 [HTTP+DB 宿主要求的接口](https://github.com/calcit-lang/calcit-bindgen/issues/64)，可以与下述命令配对复现。使用 Calcit 0.54.0、Rust 1.100.0 和该工具链的 wasm32-unknown-unknown target。脚本从当前 Calcit 程序导出接口，用该 checkout 的 `validate --wit` 核对即将嵌入的 WIT。字段顺序或参数类型不匹配时会在封装前报错。校验通过后，脚本在临时目录组合组件并按该 checkout 的 Cargo.lock 构建宿主测试。
+
+请求 /echo 时，Calcit 读取 app:seed 并逐字节核对夹具种子（00 ff 41），缺少种子返回 404，内容有误返回 422。匹配后从 WASI 安全随机源读取最多 16 字节，用一次 KV 写入将 Buffer 存到 app:sample。成功时宿主独立读回样本；权限拒绝时返回 403。验收还覆盖只授权 app:seed 与 app:probe 的情形，检查样本和中间键均未创建。每次都核对完整的 2 MiB 转换响应。这里的宿主收集完整响应，首块提前到达由上面的 HTTP 客户端单独验证。
+
+成功路径先预热一次，再连续执行八次 2 MiB 请求，逐次校验后报告端到端中位耗时、按输入字节计算的吞吐量和组件文件大小。计时从调用宿主到收齐响应，排除编译、启动和断言。测试核对实际实例化的两块线性内存：适配器链接上限为 28 页，宿主限制另一块最多 100 页，每页 64 KiB，合计最多 8 MiB。运行报告中的峰值指最大的单块内存，宿主进程 RSS 另计。
