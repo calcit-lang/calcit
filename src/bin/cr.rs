@@ -758,6 +758,10 @@ fn run_cli() -> Result<(), String> {
             )
           };
           apply_strict_feature_policy_defaults(&mut snapshot)?;
+          if options.ffi_evidence {
+            let program_data = program::extract_program_data(&snapshot)?;
+            *program::PROGRAM_CODE_DATA.write().expect("open program data for FFI evidence") = program_data;
+          }
           return run_weak_types(options, &snapshot, &cli_args.input, input_cache);
         }
       }

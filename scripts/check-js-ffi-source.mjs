@@ -60,6 +60,7 @@ try {
   run(hostConsumer, "edit", "schema", identity, "--code",
     "quote $ Fn (JsNullish CounterHost) (-> $ JsNullish CounterHost) (:features :js-ffi)");
   run(hostConsumer, "edit", "def", "test-nil.main/host-roots!", "--code", "quote $ defn host-roots! () host-identity &unit");
+  run(hostConsumer, "edit", "schema", "test-nil.main/host-roots!", "--code", "quote $ Fn (-> Unit) (:features :js-ffi)");
   const aliasConsumer = join(fixture, "alias-host.cirru");
   await cp(hostConsumer, aliasConsumer);
   run(aliasConsumer, "edit", "schema", identity, "--code", "quote $ Fn app.main/CounterHost (-> app.main/CounterHost) (:features :js-ffi)");
@@ -67,6 +68,11 @@ try {
   run(aliasConsumer, "edit", "schema", identity, "--code",
     "quote $ Fn (JsNullish host/CounterHost) (-> $ JsNullish host/CounterHost) (:features :js-ffi)");
   run(aliasConsumer, "--init-fn", "test-nil.main/host-roots!", "--emit-path", join(fixture, "alias-out"), "js");
+  for (const flags of [[], ["--incremental"]]) {
+    const report = JSON.parse(run(aliasConsumer, "analyze", "weak-types", "--ffi-evidence", "--format", "json", ...flags));
+    const boundary = report.data.evidence.ffi_boundaries.find(item => item.definition === identity);
+    assert.ok(boundary?.provenance.includes("js-inline"), "static FFI analysis resolves the dependency's host trait through its alias");
+  }
   const namedHostOut = join(fixture, "named-host-out");
   run(hostConsumer, "--init-fn", "test-nil.main/host-roots!", "--emit-path", namedHostOut, "js");
   const identityModule = await import(pathToFileURL(join(namedHostOut, "test-nil.main.mjs")).href);
