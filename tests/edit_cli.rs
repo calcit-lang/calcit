@@ -621,6 +621,12 @@ fn schema_feature_edit_preserves_contract_and_works_in_guarded_transaction() {
     &["edit", "transaction", "--code", operation, "--dry-run", "--format", "json"],
   );
   assert_success(&preview, "preview schema feature change");
+  for output in [&stale, &preview] {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let echo = stderr.lines().find(|line| line.contains("Command:")).expect("command summary");
+    assert!(echo.contains(&format!("--code=<{} bytes>", operation.len())), "{echo}");
+    assert!(!echo.contains(operation), "{echo}");
+  }
   let preview_value: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("preview JSON should parse");
   assert_eq!(preview_value["changed"], true);
   assert_eq!(fs::read(&snapshot).expect("preview must not write"), original);
