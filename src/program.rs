@@ -1051,6 +1051,14 @@ pub fn validate_import_rules(rules: &[Cirru]) -> Result<Vec<String>, String> {
 
 /// Parse source imports without activating definitions or evaluating code.
 pub fn extract_import_map(nodes: &Cirru, ns_name: &str) -> Result<HashMap<Arc<str>, Arc<ImportRule>>, String> {
+  extract_import_map_with_advisories(nodes, ns_name, true)
+}
+
+fn extract_import_map_with_advisories(
+  nodes: &Cirru,
+  ns_name: &str,
+  emit_advisories: bool,
+) -> Result<HashMap<Arc<str>, Arc<ImportRule>>, String> {
   match nodes {
     Cirru::List(xs) => {
       if xs.first().is_some_and(|head| head.eq_leaf(":ns")) {
@@ -1080,8 +1088,10 @@ pub fn extract_import_map(nodes: &Cirru, ns_name: &str) -> Result<HashMap<Arc<st
 
           let rules = &require_nodes[1..];
           let warnings = validate_import_rules(rules).map_err(|e| format!("in namespace '{ns_name}': {e}"))?;
-          for warning in warnings {
-            eprintln!("[Warn] in namespace '{ns_name}': {warning}");
+          if emit_advisories {
+            for warning in warnings {
+              eprintln!("[Warn] in namespace '{ns_name}': {warning}");
+            }
           }
           let mut import_map: HashMap<Arc<str>, Arc<ImportRule>> = HashMap::with_capacity(rules.len());
           for rule_node in rules {
@@ -1109,7 +1119,15 @@ pub fn extract_import_map(nodes: &Cirru, ns_name: &str) -> Result<HashMap<Arc<st
 }
 
 fn extract_file_data(file: &snapshot::FileInSnapShot, ns: Arc<str>) -> Result<ProgramFileData, String> {
-  let import_map = extract_import_map(&file.ns.code, &ns)?;
+  extract_file_data_with_advisories(file, ns, true)
+}
+
+fn extract_file_data_with_advisories(
+  file: &snapshot::FileInSnapShot,
+  ns: Arc<str>,
+  emit_advisories: bool,
+) -> Result<ProgramFileData, String> {
+  let import_map = extract_import_map_with_advisories(&file.ns.code, &ns, emit_advisories)?;
   let mut defs: HashMap<Arc<str>, ProgramDefEntry> = HashMap::with_capacity(file.defs.len());
   for (def, entry) in &file.defs {
     defs.insert(def.to_owned().into(), program_def_entry_from_code_entry(entry, &ns, def)?);
@@ -1217,6 +1235,15 @@ fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> 
 }
 
 pub fn extract_program_data(s: &Snapshot) -> Result<ProgramCodeData, String> {
+  extract_program_data_with_advisories(s, true)
+}
+
+/// Prepare a full analysis context without emitting advisories for unselected namespaces.
+pub fn extract_program_data_silent(s: &Snapshot) -> Result<ProgramCodeData, String> {
+  extract_program_data_with_advisories(s, false)
+}
+
+fn extract_program_data_with_advisories(s: &Snapshot, emit_advisories: bool) -> Result<ProgramCodeData, String> {
   calcit::clear_type_slots();
 
   let entry = s.active_entry()?;
@@ -1227,7 +1254,7 @@ pub fn extract_program_data(s: &Snapshot) -> Result<ProgramCodeData, String> {
   let mut xs: ProgramCodeData = HashMap::with_capacity(s.files.len());
 
   for (ns, file) in &s.files {
-    let file_info = extract_file_data(file, ns.to_owned().into())?;
+    let file_info = extract_file_data_with_advisories(file, ns.to_owned().into(), emit_advisories)?;
     xs.insert(ns.to_owned().into(), file_info);
   }
 
