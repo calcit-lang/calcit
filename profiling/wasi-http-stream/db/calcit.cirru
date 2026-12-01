@@ -47,9 +47,10 @@
                   match result
                     (:none) 404
                     (:some value)
-                      match (kv-set |app:probe value None)
-                        (:err _) 403
-                        (:ok _) (store-sample)
+                      if
+                        = value $ &buffer 0 255 65
+                        store-sample
+                        , 422
               , 404
           :examples $ []
           :schema $ quote $ Fn String (-> Number)

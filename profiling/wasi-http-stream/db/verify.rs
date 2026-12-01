@@ -32,17 +32,21 @@ async fn calcit_stream_kv() {
   let other_memory_limit = 100 * 65536;
   assert!(adapter_limit + other_memory_limit <= 8 * 1024 * 1024);
   let seed_bytes = [0, 255, 65];
-  for (seed, grant, expected_status) in [(true, "app:", 201), (false, "app:", 404), (true, "", 403), (true, "app:seed", 403)] {
+  let invalid_seed = [0, 254, 65];
+  for (seed, grants, expected_status) in [
+    (Some(&seed_bytes), vec!["app:"], 201),
+    (None, vec!["app:"], 404),
+    (Some(&invalid_seed), vec!["app:"], 422),
+    (Some(&seed_bytes), vec![], 403),
+    (Some(&seed_bytes), vec!["app:seed"], 403),
+    (Some(&seed_bytes), vec!["app:seed", "app:probe"], 403),
+  ] {
     let inspector = DbConfig::default().allow_kv_prefix("app:");
     let kv = Arc::new(Mutex::new(InMemoryKvBackend::new()));
-    if seed {
-      kv.lock().unwrap().set(&inspector, "app:seed", &seed_bytes, None).unwrap();
+    if let Some(seed) = seed {
+      kv.lock().unwrap().set(&inspector, "app:seed", seed, None).unwrap();
     }
-    let access = if grant.is_empty() {
-      DbConfig::default()
-    } else {
-      DbConfig::default().allow_kv_prefix(grant)
-    };
+    let access = grants.into_iter().fold(DbConfig::default(), |config, prefix| config.allow_kv_prefix(prefix));
     let state = WasmtimeDbState::new(
       access,
       Box::new(SqliteSqlBackend::in_memory().unwrap()),
@@ -106,6 +110,6 @@ async fn calcit_stream_kv() {
       );
     }
     let stored = kv.lock().unwrap().get(&inspector, "app:probe").unwrap();
-    assert_eq!(stored.as_deref(), (expected_status == 201).then_some(seed_bytes.as_slice()));
+    assert!(stored.is_none(), "the request must never create an intermediate probe key");
   }
 }
