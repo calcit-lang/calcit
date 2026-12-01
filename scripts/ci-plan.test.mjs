@@ -8,6 +8,7 @@ const sources = {
   query_usages_cli: "",
   query_entry_cli: "",
   edit_cli: '"calcit/test-edit-defmacro.cirru"',
+  wasi_http_db_cli: "",
   wasi_command_component_cli: "tests/fixtures/wasi-command-03.cirru",
   native_async_exit_cli: 'join("tests/fixtures/native-async-exit/Cargo.toml")',
 };
@@ -49,6 +50,11 @@ test("light pull requests pick jobs by path", () => {
 });
 
 test("integration tests follow the changed files", () => {
+  assert.ok(selectIntegrationTests(["src/wasm/emit_wasm.rs"], sources).includes("wasi_http_db_cli"));
+  for (const module of ["component", "component_abi", "edn_parse", "http_proxy"]) {
+    assert.ok(selectIntegrationTests([`src/wasm/emit_wasm/${module}.rs`], sources).includes("wasi_http_db_cli"));
+  }
+  assert.ok(!selectIntegrationTests(["src/wasm/emit_wasm/memory.rs"], sources).includes("wasi_http_db_cli"));
   assert.deepEqual(selectIntegrationTests(["tests/edit_cli.rs"], sources), ["edit_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);

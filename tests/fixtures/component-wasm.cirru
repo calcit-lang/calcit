@@ -14,6 +14,11 @@
           :code $ quote $ defenum Event (:idle) (:named String) (:moved Number Number) (:profile component-wasm.main/Profile)
           :examples $ []
           :schema $ quote EnumDef
+        'IdRow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IdRow
+            :id $ Option Int64
+          :examples $ []
+          :schema $ quote StructDef
         'NumericScalars $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NumericScalars (:i8 Int8) (:u8 UInt8) (:i16 Int16) (:u16 UInt16) (:i32 Int32) (:u32 UInt32) (:i64 Int64) (:u64 UInt64) (:f32 Float32) (:f64 Float64)
           :examples $ []
@@ -301,6 +306,16 @@
             :code $ quote $ assert= ([] |alpha || "|世界")
               echo-texts $ [] |alpha || "|世界"
             :tags $ #{} :wasm
+        'encode-id $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn encode-id (id)
+            json-stringify $ encode-map-as (IdRow :id id) component-wasm.main/IdRow
+          :examples $ []
+          :schema $ quote $ Fn (Option Int64) (-> String)
+        'encode-id-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export encode-id-pair (from-host n)
+            str (encode-id from-host) |/ $ encode-id $ Option :some n
+          :examples $ []
+          :schema $ quote $ Fn (Option Int64) Int64 (-> String)
         'host-add-one $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-import host-add-one (value) |host |add-one
           :examples $ []

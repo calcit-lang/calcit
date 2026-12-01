@@ -90,6 +90,10 @@ export function selectIntegrationTests(changed, testSources) {
   const names = Object.keys(testSources);
   const picked = new Set();
   for (const path of changed) {
+    // The HTTP+DB suite runs SQL results through the Component ABI and the typed EDN encoder.
+    if (/^src\/wasm\/emit_wasm(?:\/(?:component|component_abi|edn_parse|http_proxy))?\.rs$/.test(path) && names.includes("wasi_http_db_cli")) {
+      picked.add("wasi_http_db_cli");
+    }
     const own = /^tests\/([\w-]+)(?:\.rs|\/.*\.rs)$/.exec(path);
     if (own && names.includes(own[1])) picked.add(own[1]);
     // The file itself, and each fixture directory holding it (tests often name only the directory).
