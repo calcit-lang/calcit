@@ -18,6 +18,9 @@ import sys
 (pack,) = [p for p in json.loads(Path(sys.argv[1]).read_text())["packages"] if p["name"] == "wasip3"]
 shutil.copyfile(Path(pack["manifest_path"]).parent / "wit/deps/random.wit", sys.argv[2])
 PYTHON
+calcit ffi export --boundary component > "$out/interface.cirru"
+cargo run --quiet --locked --manifest-path "$bindgen/Cargo.toml" --bin calcit-bindgen -- \
+  validate "$out/interface.cirru" --wit "$out/wit"
 calcit wasm --boundary component --emit-path "$out"
 wasm-tools component embed "$out/wit" "$out/program.wasm" -o "$out/business-core.wasm"
 wasm-tools component new "$out/business-core.wasm" -o "$out/components/routing.wasm"
