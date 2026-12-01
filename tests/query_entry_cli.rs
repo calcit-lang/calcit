@@ -360,8 +360,8 @@ fn library_default_graph_is_independent_of_the_demo_entry() {
   );
   let diagnostic = format!("{}{}", stdout(&incomplete_all), String::from_utf8_lossy(&incomplete_all.stderr));
   assert!(
-    diagnostic.contains("page-icons.core"),
-    "whole-project check must expose the demo dependency: {diagnostic}"
+    diagnostic.contains("Failed to read ./query-entry-page-only-module.cirru"),
+    "whole-project check must identify the missing demo module file: {diagnostic}"
   );
 
   fs::copy(
@@ -369,6 +369,7 @@ fn library_default_graph_is_independent_of_the_demo_entry() {
     root.join("query-entry-page-only-module.cirru"),
   )
   .expect("install the actual demo dependency");
+  assert_success(&run_isolated(root, &["library.cirru", "--check-only", "--all-defs"]));
   assert_success(&run_isolated(
     root,
     &["--entry", "page", "library.cirru", "--check-only", "--all-defs"],
