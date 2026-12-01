@@ -1,4 +1,6 @@
-# 有界类型化 WASI HTTP
+# WASI HTTP 客户端与服务端
+
+## 有界类型化客户端
 
 Calcit 的首个 WASI HTTP client 以闭合、完整缓冲的 request/response contract 为边界，
 面向简单业务调用，不把标准 `wasi:http` 的 resource、stream、pollable 或 transport
@@ -26,9 +28,8 @@ streaming body、HTTP server、socket/TLS 细节和主动取消；这些能力�
 
 可复制路径与版本组合见 [`examples/wasi-http-client/`](../../examples/wasi-http-client/)：
 `calcit wasm --boundary component` + `calcit ffi export --boundary component` + `calcit-bindgen 0.1.7`。
-当前稳定宿主 adapter 使用 Wasmtime 47 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，
-Calcit-facing contract 保持 WASI 0.3 原生 async；portable、直接依赖 WASI 0.3 HTTP host 模块的
-adapter 仍被其 experimental tooling 阻塞，尚未提供。
+此版本组合的宿主 adapter 使用 Wasmtime 47 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，
+Calcit-facing contract 保持 WASI 0.3 原生 async；这一客户端示例的出站传输使用上述 Preview 2 接口。
 
 `calcit-bindgen generate` 会同时生成 runnable Component 与默认拒绝的 Wasmtime host。host 只读取
 一个 Cirru EDN capability 文件：其中显式列出 Component 路径、导出入口、严格类型的 `:arguments`、
@@ -42,3 +43,11 @@ adapter 仍被其 experimental tooling 阻塞，尚未提供。
 和 JSON fallback 都会被拒绝。生成 host 用 `0`、`2`–`6` 区分成功、输入、权限、transport、响应超限与
 unsupported，其他内部失败为 `1`。发布版业务闭环由
 `scripts/test-published-wasi-http-business.sh` 持续验证。
+
+## 从缓冲服务过渡到流式服务
+
+已有 HTTP 服务继续使用有显式 schema 的 HTTP entry。运行 `calcit wasi calcit.cirru --entry http --world http`，得到实现 `wasi:http/incoming-handler@0.2.12` 的组件。有 SQL/KV 导入时，宿主还须提供并授权相应的数据库接口。服务入口、类型和运行命令见 [WASI HTTP proxy](../run/cli-options.md#wasi-http-proxy---world-http)。
+
+要验证“请求尚未传完，调用方就能读到第一段响应”，可以从仓库根目录运行 `bash profiling/wasi-http-stream/run.sh`。这个开发示例组合 Calcit 的业务组件与 WASI 0.3.2 HTTP 适配器，导出 `wasi:http/handler@0.3.2`。业务可先复用路由和字节转换函数，再接入存储和宿主权限。带数据库的示例用单独的宿主执行，命令与版本要求见[流式服务验收](../../profiling/wasi-http-stream/README.md)。
+
+升级时分别验证状态码、正文内容、首块到达时机和数据库授权。纯 HTTP 示例通过真实客户端验证分块收发，数据库示例核对完整响应与存储副作用。当前稳定 CLI 的 `--world http` 仍生成 Preview 2 组件，Preview 3 路径需按示例单独构建。
