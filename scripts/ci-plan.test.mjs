@@ -50,6 +50,7 @@ test("light pull requests pick jobs by path", () => {
 });
 
 test("integration tests follow the changed files", () => {
+  assert.ok(selectIntegrationTests(["src/wasm/emit_wasm.rs"], sources).includes("wasi_http_db_cli"));
   for (const module of ["component", "component_abi", "edn_parse", "http_proxy"]) {
     assert.ok(selectIntegrationTests([`src/wasm/emit_wasm/${module}.rs`], sources).includes("wasi_http_db_cli"));
   }
