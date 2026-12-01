@@ -50,7 +50,7 @@ const GENERIC_SEGMENTS = new Set(["src", "bin", "lib", "mod", "main", "cli", "cl
  * @param {Record<string, string>} [input.testSources] tests/<name>.rs source keyed by name
  */
 export function planRun({ event, ref, headRef = "", title = "", headMessage = "", versionBump = false, fullEvidence = false, changed, testSources = {} }) {
-  const full = (reason) => ({ mode: "full", reason, rust: true, rustTests: [], wasi: true, platform: true });
+  const full = (reason) => ({ mode: "full", reason, rust: true, rustTests: [], wasi: true, stream: true, platform: true });
   if (event === "workflow_dispatch") return full("manual run");
   if (event === "pull_request") {
     if (headRef.startsWith("release/")) return full(`release branch ${headRef}`);
@@ -65,7 +65,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
   if (changed === null || changed === undefined) {
     // main push: whatever merged together must still build and pass the smoke.
     const reason = versionBump || RELEASE_TITLE.test(headMessage) ? "release commit on main, tree already passed a full run" : "main push";
-    return { mode: "light", reason, rust: true, rustTests: [], wasi: false, platform: false };
+    return { mode: "light", reason, rust: true, rustTests: [], wasi: false, stream: false, platform: false };
   }
   const matches = (patterns) => changed.some((path) => patterns.some((pattern) => pattern.test(path)));
   const docsOnly = changed.length > 0 && changed.every((path) => DOCS_ONLY.some((pattern) => pattern.test(path)));
@@ -75,6 +75,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
     rust: !docsOnly,
     rustTests: docsOnly ? [] : selectIntegrationTests(changed, testSources),
     wasi: matches(WASI),
+    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^src\/wasm\/emit_wasm\/(component|component_abi)\.rs$/]),
     platform: matches(PLATFORM),
   };
 }
@@ -179,7 +180,7 @@ function main() {
   console.log(`check-all smoke shards: ${smokeShards}`);
   const out = {
     mode: plan.mode, full: String(plan.mode === "full"), rust: String(plan.rust),
-    rust_integration: String(needsRustIntegration(plan)), wasi: String(plan.wasi),
+    rust_integration: String(needsRustIntegration(plan)), wasi: String(plan.wasi), stream: String(plan.stream),
     platform: String(plan.platform), rust_tests: plan.rustTests.map((name) => `--test ${name}`).join(" "), tree,
     smoke_shard_count: String(smokeShards), smoke_shards: JSON.stringify([...Array(smokeShards).keys()]),
   };

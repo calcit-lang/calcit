@@ -24,7 +24,7 @@ test("release pull requests and manual runs are full", () => {
 
 test("main pushes are light unless a release commit lacks a full run for its tree", () => {
   const main = (headMessage, fullEvidence) => planRun({ event: "push", ref: "refs/heads/main", headMessage, fullEvidence, changed: null });
-  assert.deepEqual(main("fix: a (#1)", false), { mode: "light", reason: "main push", rust: true, rustTests: [], wasi: false, platform: false });
+  assert.deepEqual(main("fix: a (#1)", false), { mode: "light", reason: "main push", rust: true, rustTests: [], wasi: false, stream: false, platform: false });
   assert.equal(main("chore: release 0.36.0 (#2624)", false).mode, "full");
   assert.equal(main("chore: release 0.36.0 (#2624)", true).mode, "light");
   const merged = (fullEvidence) => planRun({ event: "push", ref: "refs/heads/main", headMessage: "Merge pull request #9 from x/release/1.0.0", versionBump: true, fullEvidence, changed: null });
@@ -48,6 +48,15 @@ test("light pull requests pick jobs by path", () => {
   assert.deepEqual([workflow.wasi, workflow.platform], [true, true]);
   const deps = pr(["Cargo.lock"]);
   assert.deepEqual([deps.wasi, deps.platform], [true, true]);
+});
+
+test("the streaming business replay runs for its inputs and full checks", () => {
+  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "src/wasm/emit_wasm/component_abi.rs", ".github/workflows/test.yaml"]) {
+    assert.equal(pr([path]).stream, true, path);
+  }
+  assert.equal(pr(["docs/intro.md"]).stream, false);
+  assert.equal(pr(["scripts/test-wasi-stdin.mjs"]).stream, false);
+  assert.equal(pr([], { headRef: "release/0.57.0" }).stream, true);
 });
 
 test("integration tests follow the changed files", () => {
