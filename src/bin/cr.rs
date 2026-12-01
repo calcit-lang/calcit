@@ -1440,6 +1440,9 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
     // test runs compile lazily through `run_program_with_docs` below, so a
     // fail-fast run does not preprocess tests it will never execute.
     for test in &tests {
+      // A failed compilation can cache dependencies before reporting errors.
+      // Discard those new cache entries so later roots cannot silently reuse them.
+      let checkpoint = program::checkpoint_compiled_program();
       let warnings = RefCell::new(Vec::new());
       let compiled =
         runner::preprocess::ensure_ns_def_compiled(&test.namespace, &test.synthetic_definition, &warnings, &CallStackList::default());
@@ -1460,6 +1463,8 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
             warnings.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
           ),
         );
+      } else {
+        checkpoint.commit();
       }
     }
     let compiled = program::clone_existing_compiled_program();
@@ -1547,6 +1552,8 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
     let result = if let Some(error) = compile_errors.remove(&id) {
       Err(error)
     } else {
+      // Keep runtime state intact; only roll back compiled entries if this test fails.
+      let checkpoint = program::checkpoint_compiled_program();
       let run = calcit::run_program_with_docs(
         Arc::from(test.namespace.as_str()),
         Arc::from(test.synthetic_definition.as_str()),
@@ -1557,12 +1564,19 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
         LocatedWarning::print_list(&failure.warnings);
         failure.msg
       });
-      match (run, take_blocking_test_advisories()) {
+      let result = match (run, take_blocking_test_advisories()) {
         (run, None) => run,
         (Ok(()), Some(error)) => Err(error),
         (Err(message), blocking) => Err(join_test_errors(message, blocking)),
+      };
+      if result.is_ok() {
+        checkpoint.commit();
       }
+      result
     };
+    // Synthetic test roots are never reused after this iteration. Removing
+    // them keeps later checkpoints from copying an ever-growing cache.
+    program::remove_compiled_def(&test.namespace, &test.synthetic_definition);
     match result {
       Ok(()) => {
         passed += 1;
