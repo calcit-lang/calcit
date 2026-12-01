@@ -470,7 +470,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
         {
           Some(WasmTypeEvidence {
             annotation: local.type_info.clone(),
-            storage: OpenStorage::Unspecified,
+            storage: if ContainerSlotKind::from_type_annotation(&local_ty) == ContainerSlotKind::ExactHeapPtr {
+              bound.storage.clone()
+            } else {
+              OpenStorage::Unspecified
+            },
             ..bound.clone()
           })
         } else {
@@ -514,10 +518,13 @@ pub(super) fn infer_wasm_evidence_in_scope(
           && right.definition_ref() == left.definition_ref()
           && let Some(value) = infer_wasm_evidence_in_scope(ctx, payload, local_types, closures, visiting)
         {
-          return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Enum(
-            Arc::new(left),
-            Arc::new(vec![value.annotation]),
-          ))));
+          return Some(WasmTypeEvidence {
+            storage: OpenStorage::variant("some", vec![value.storage]),
+            ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Enum(
+              Arc::new(left),
+              Arc::new(vec![value.annotation]),
+            )))
+          });
         }
       }
       let consequent = infer_wasm_evidence_in_scope(ctx, then_expr, local_types, closures, visiting)?;
@@ -2732,6 +2739,10 @@ fn list_fold_invariant(
       item.storage = *slot.clone();
       remainder.storage.clone_from(&list.storage);
     }
+    OpenStorage::Boxed => {
+      item.storage = OpenStorage::Boxed;
+      remainder.storage = OpenStorage::Boxed;
+    }
     OpenStorage::Unspecified => {}
     _ => return None,
   }
@@ -3108,5 +3119,50 @@ pub(super) fn reject_trait_specialized_spread_call(ctx: &WasmGenCtx, qualified: 
     ))
   } else {
     Ok(())
+  }
+}
+
+/// Returns true when an annotation directly mentions `Dynamic` anywhere inside its
+/// container, tuple, enum, struct, union, or nullable structure.
+pub(super) fn contains_open_dynamic(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let mut visited = HashSet::new();
+  contains_open_dynamic_inner(ty, 0, &mut visited)
+}
+
+fn contains_open_dynamic_inner(ty: &Arc<CalcitTypeAnnotation>, depth: usize, visited: &mut HashSet<String>) -> bool {
+  use CalcitTypeAnnotation as T;
+
+  if depth >= 32 {
+    return false;
+  }
+  let expanded = expand_wasm_value_type(ty);
+  match expanded.as_ref() {
+    T::Dynamic => true,
+    T::Nullable(inner, _) | T::List(inner) | T::Set(inner) => contains_open_dynamic_inner(inner, depth + 1, visited),
+    T::Map(k, v) => contains_open_dynamic_inner(k, depth + 1, visited) || contains_open_dynamic_inner(v, depth + 1, visited),
+    T::Tuple(slots) => slots.iter().any(|slot| contains_open_dynamic_inner(slot, depth + 1, visited)),
+    T::Enum(_, args) | T::Struct(_, args) | T::TypeRef(_, args) => {
+      if args.iter().any(|arg| contains_open_dynamic_inner(arg, depth + 1, visited)) {
+        return true;
+      }
+      if let Some(union_def) = expanded.resolve_to_union() {
+        let key = union_def
+          .definition_ref()
+          .map(|r| r.to_string())
+          .unwrap_or_else(|| union_def.name.ref_str().to_owned());
+        if !visited.insert(key.clone()) {
+          return false;
+        }
+        let open = union_def.checked_members().is_ok_and(|members| {
+          members
+            .iter()
+            .any(|member| contains_open_dynamic_inner(&member.annotation, depth + 1, visited))
+        });
+        visited.remove(&key);
+        return open;
+      }
+      false
+    }
+    _ => false,
   }
 }

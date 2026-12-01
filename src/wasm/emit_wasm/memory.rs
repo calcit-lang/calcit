@@ -2154,6 +2154,8 @@ pub(super) fn build_rt_cheney_scan_fn(
     Instruction::LocalSet(aligned_payload),
     Instruction::LocalGet(obj_ptr),
     Instruction::I32Load(mem_arg_i32(4)),
+    Instruction::I32Const(3),
+    Instruction::I32And,
     Instruction::LocalSet(kv_kind),
   ]);
   emit_non_scalar_container_kind(&mut instructions, kv_kind);
@@ -2186,6 +2188,8 @@ pub(super) fn build_rt_cheney_scan_fn(
     Instruction::LocalSet(count),
     Instruction::LocalGet(obj_ptr),
     Instruction::I32Load(mem_arg_i32(4)),
+    Instruction::I32Const(3),
+    Instruction::I32And,
     Instruction::LocalSet(kv_kind),
   ]);
   emit_non_scalar_container_kind(&mut instructions, kv_kind);
@@ -3417,6 +3421,8 @@ pub(super) fn build_rt_relocate_scratch_refs_fn(
       Instruction::If(BlockType::Empty),
       Instruction::LocalGet(ptr),
       Instruction::I32Load(mem_arg_i32(4)),
+      Instruction::I32Const(3),
+      Instruction::I32And,
       Instruction::LocalSet(elem_kind),
     ]);
     emit_non_scalar_container_kind(&mut instructions, elem_kind);
@@ -3442,6 +3448,8 @@ pub(super) fn build_rt_relocate_scratch_refs_fn(
     Instruction::If(BlockType::Empty),
     Instruction::LocalGet(ptr),
     Instruction::I32Load(mem_arg_i32(4)),
+    Instruction::I32Const(3),
+    Instruction::I32And,
     Instruction::LocalSet(elem_kind),
   ]);
   emit_non_scalar_container_kind(&mut instructions, elem_kind);

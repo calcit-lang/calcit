@@ -276,6 +276,133 @@ pub(super) enum ContainerSlotKind {
   EmptyUntyped = 3,
 }
 
+/// Specific scalar kind encoded in upper header bits of `PureScalar` containers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u32)]
+pub(super) enum ScalarKindTag {
+  Unknown = 0,
+  Nil = 1,
+  Unit = 2,
+  Bool = 3,
+  Number = 4,
+  Tag = 5,
+  NilOrTag = 6,
+}
+
+impl ScalarKindTag {
+  pub(super) fn from_type_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Self {
+    let expanded = expand_wasm_value_type(ty);
+    match expanded.as_ref() {
+      CalcitTypeAnnotation::Nil => Self::Nil,
+      CalcitTypeAnnotation::Unit => Self::Unit,
+      CalcitTypeAnnotation::Bool => Self::Bool,
+      CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => Self::Number,
+      CalcitTypeAnnotation::Tag => Self::Tag,
+      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred) => match expand_wasm_value_type(inner).as_ref() {
+        CalcitTypeAnnotation::Tag => Self::NilOrTag,
+        CalcitTypeAnnotation::Nil => Self::Nil,
+        _ => Self::Unknown,
+      },
+      _ => Self::Unknown,
+    }
+  }
+
+  pub(super) const fn from_u32(value: u32) -> Self {
+    match value & SCALAR_TAG_MASK {
+      1 => Self::Nil,
+      2 => Self::Unit,
+      3 => Self::Bool,
+      4 => Self::Number,
+      5 => Self::Tag,
+      6 => Self::NilOrTag,
+      _ => Self::Unknown,
+    }
+  }
+
+  pub(super) const fn join(self, other: Self) -> Self {
+    if self as u32 == other as u32 {
+      return self;
+    }
+    match (self, other) {
+      (Self::Nil, Self::Tag)
+      | (Self::Tag, Self::Nil)
+      | (Self::NilOrTag, Self::Nil | Self::Tag)
+      | (Self::Nil | Self::Tag, Self::NilOrTag) => Self::NilOrTag,
+      _ => Self::Unknown,
+    }
+  }
+}
+
+pub(super) const SLOT_KIND_MASK: u32 = 0x3;
+pub(super) const ELEM_STRICT_BOXED_FLAG: u32 = 1 << 2;
+pub(super) const ELEM_SCALAR_TAG_SHIFT: u32 = 3;
+pub(super) const SCALAR_TAG_MASK: u32 = 0x7;
+
+pub(super) const MAP_KEY_STRICT_BOXED_FLAG: u32 = 1 << 4;
+pub(super) const MAP_VAL_STRICT_BOXED_FLAG: u32 = 1 << 5;
+pub(super) const MAP_KEY_SCALAR_TAG_SHIFT: u32 = 6;
+pub(super) const MAP_VAL_SCALAR_TAG_SHIFT: u32 = 9;
+
+pub(super) const fn pack_slot_desc(slot_kind: ContainerSlotKind, strict_boxed: bool, scalar_tag: ScalarKindTag) -> u32 {
+  let tag = match slot_kind {
+    ContainerSlotKind::PureScalar => scalar_tag as u32 & SCALAR_TAG_MASK,
+    _ => 0,
+  };
+  let strict = if strict_boxed && matches!(slot_kind, ContainerSlotKind::DynamicBoxed) {
+    ELEM_STRICT_BOXED_FLAG
+  } else {
+    0
+  };
+  (slot_kind as u32 & SLOT_KIND_MASK) | strict | (tag << ELEM_SCALAR_TAG_SHIFT)
+}
+
+pub(super) const fn pack_map_kv_header(key_desc: u32, val_desc: u32) -> u32 {
+  let k_kind = key_desc & SLOT_KIND_MASK;
+  let v_kind = val_desc & SLOT_KIND_MASK;
+  let k_strict = ((key_desc >> 2) & 0x1) << 4;
+  let v_strict = ((val_desc >> 2) & 0x1) << 5;
+  let k_tag = ((key_desc >> ELEM_SCALAR_TAG_SHIFT) & SCALAR_TAG_MASK) << MAP_KEY_SCALAR_TAG_SHIFT;
+  let v_tag = ((val_desc >> ELEM_SCALAR_TAG_SHIFT) & SCALAR_TAG_MASK) << MAP_VAL_SCALAR_TAG_SHIFT;
+  k_kind | (v_kind << 2) | k_strict | v_strict | k_tag | v_tag
+}
+
+pub(super) const fn slot_desc_is_strict_safe(desc: u32) -> bool {
+  let k = desc & SLOT_KIND_MASK;
+  k == ContainerSlotKind::ExactHeapPtr as u32
+    || k == ContainerSlotKind::EmptyUntyped as u32
+    || (desc & ELEM_STRICT_BOXED_FLAG) != 0
+    || (k == ContainerSlotKind::PureScalar as u32 && ((desc >> ELEM_SCALAR_TAG_SHIFT) & SCALAR_TAG_MASK) != 0)
+}
+
+pub(super) const fn join_slot_desc_const(a_desc: u32, b_desc: u32) -> u32 {
+  if a_desc == b_desc {
+    return a_desc;
+  }
+  let ka = a_desc & SLOT_KIND_MASK;
+  let kb = b_desc & SLOT_KIND_MASK;
+  if ka == ContainerSlotKind::EmptyUntyped as u32 {
+    return b_desc;
+  }
+  if kb == ContainerSlotKind::EmptyUntyped as u32 {
+    return a_desc;
+  }
+  if ka == ContainerSlotKind::PureScalar as u32 && kb == ContainerSlotKind::PureScalar as u32 {
+    let ta = ScalarKindTag::from_u32(a_desc >> ELEM_SCALAR_TAG_SHIFT);
+    let tb = ScalarKindTag::from_u32(b_desc >> ELEM_SCALAR_TAG_SHIFT);
+    let joined = ta.join(tb);
+    if joined as u32 != 0 {
+      return pack_slot_desc(ContainerSlotKind::PureScalar, false, joined);
+    }
+    let strict = (ta as u32 != 0) && (tb as u32 != 0);
+    return pack_slot_desc(ContainerSlotKind::DynamicBoxed, strict, ScalarKindTag::Unknown);
+  }
+  pack_slot_desc(
+    ContainerSlotKind::DynamicBoxed,
+    slot_desc_is_strict_safe(a_desc) && slot_desc_is_strict_safe(b_desc),
+    ScalarKindTag::Unknown,
+  )
+}
+
 impl ContainerSlotKind {
   pub(super) const fn join(self, other: Self) -> Self {
     match (self, other) {
@@ -325,7 +452,7 @@ impl ContainerSlotKind {
 
   pub(super) fn infer_expr_slot_kind(ctx: &WasmGenCtx, expr: &Calcit) -> Self {
     match expr {
-      Calcit::Number(_) | Calcit::Bool(_) | Calcit::Tag(_) | Calcit::Nil => Self::PureScalar,
+      Calcit::Number(_) | Calcit::Bool(_) | Calcit::Tag(_) | Calcit::Nil | Calcit::Unit => Self::PureScalar,
       Calcit::Str(_) | Calcit::Buffer(_) => Self::ExactHeapPtr,
       _ => {
         let ev = infer_wasm_evidence(ctx, expr);
@@ -338,6 +465,75 @@ impl ContainerSlotKind {
         }
       }
     }
+  }
+
+  pub(super) fn infer_expr_slot_desc(ctx: &WasmGenCtx, expr: &Calcit) -> u32 {
+    match expr {
+      Calcit::Number(_) => pack_slot_desc(Self::PureScalar, false, ScalarKindTag::Number),
+      Calcit::Bool(_) => pack_slot_desc(Self::PureScalar, false, ScalarKindTag::Bool),
+      Calcit::Tag(_) => pack_slot_desc(Self::PureScalar, false, ScalarKindTag::Tag),
+      Calcit::Nil => pack_slot_desc(Self::PureScalar, false, ScalarKindTag::Nil),
+      Calcit::Unit => pack_slot_desc(Self::PureScalar, false, ScalarKindTag::Unit),
+      Calcit::Str(_) | Calcit::Buffer(_) => pack_slot_desc(Self::ExactHeapPtr, false, ScalarKindTag::Unknown),
+      _ => {
+        let ev = infer_wasm_evidence(ctx, expr);
+        let ty = ev.scalar_origin.as_ref().unwrap_or(&ev.annotation);
+        let kind = Self::from_type_annotation(ty);
+        let scalar_tag = ScalarKindTag::from_type_annotation(ty);
+        if kind == Self::PureScalar || scalar_tag == ScalarKindTag::NilOrTag {
+          if super::expr_is_guaranteed_unboxed_scalar(ctx, expr) || ev.storage == OpenStorage::RawScalar {
+            pack_slot_desc(Self::PureScalar, false, scalar_tag)
+          } else {
+            pack_slot_desc(Self::DynamicBoxed, ev.storage == OpenStorage::Boxed, ScalarKindTag::Unknown)
+          }
+        } else {
+          pack_slot_desc(kind, ev.storage == OpenStorage::Boxed, ScalarKindTag::Unknown)
+        }
+      }
+    }
+  }
+}
+
+/// Normalize a proven scalar `local` that may hold a JSON-boxed wrapper in mixed modules
+/// so lookup/assoc/set-find helpers can treat it as an unboxed `PureScalar(tag)` descriptor.
+pub(super) fn emit_normalize_expr_slot_desc(ctx: &mut WasmGenCtx, expr: &Calcit, local: u32) -> u32 {
+  let desc = ContainerSlotKind::infer_expr_slot_desc(ctx, expr);
+  if (desc & SLOT_KIND_MASK) != ContainerSlotKind::DynamicBoxed as u32 || (desc & ELEM_STRICT_BOXED_FLAG) != 0 {
+    return desc;
+  }
+  let ev = infer_wasm_evidence(ctx, expr);
+  if ev.storage == OpenStorage::Boxed {
+    return desc;
+  }
+  let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+  let scalar_tag = ScalarKindTag::from_type_annotation(&ty);
+  match scalar_tag {
+    ScalarKindTag::Number => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "number", false);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Number)
+    }
+    ScalarKindTag::Bool => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "bool", false);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Bool)
+    }
+    ScalarKindTag::Tag => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Tag)
+    }
+    ScalarKindTag::Nil => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Nil)
+    }
+    ScalarKindTag::Unit => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "unit", true);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Unit)
+    }
+    ScalarKindTag::NilOrTag => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true);
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false);
+      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::NilOrTag)
+    }
+    ScalarKindTag::Unknown => desc,
   }
 }
 
@@ -355,6 +551,16 @@ pub(super) fn emit_load_container_kind_i32(ctx: &mut WasmGenCtx, ptr_i32: u32) -
   let kind = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(ptr_i32));
   ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  ctx.emit(Instruction::LocalSet(kind));
+  kind
+}
+
+/// Mask a container header word to the low 2-bit `ContainerSlotKind`.
+pub(super) fn emit_mask_slot_kind_i32(ctx: &mut WasmGenCtx, word_i32: u32) -> u32 {
+  let kind = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(word_i32));
+  ctx.emit(Instruction::I32Const(SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::LocalSet(kind));
   kind
 }
@@ -379,28 +585,143 @@ pub(super) fn emit_store_container_header_const(ctx: &mut WasmGenCtx, ptr_i32: u
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 }
 
-/// Join two runtime `ContainerSlotKind` i32 locals using lattice rules (`EmptyUntyped (3)` yields to concrete).
-pub(super) fn emit_join_slot_kind_i32(ctx: &mut WasmGenCtx, a_kind_i32: u32, b_kind_i32: u32) -> u32 {
+fn emit_desc_is_strict_safe_stack(ctx: &mut WasmGenCtx, desc_i32: u32) {
+  let k = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(desc_i32));
+  ctx.emit(Instruction::I32Const(SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalTee(k));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::ExactHeapPtr as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(k));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::EmptyUntyped as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(k));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_SCALAR_TAG_SHIFT as i32));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SCALAR_TAG_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Or);
+}
+
+/// Join two runtime 6-bit slot descriptors (`ContainerSlotKind | STRICT_BOXED | ScalarKindTag`).
+pub(super) fn emit_join_slot_kind_i32(ctx: &mut WasmGenCtx, a_desc_i32: u32, b_desc_i32: u32) -> u32 {
+  let ka = emit_mask_slot_kind_i32(ctx, a_desc_i32);
+  let kb = emit_mask_slot_kind_i32(ctx, b_desc_i32);
+  let ta = ctx.alloc_local_typed(ValType::I32);
+  let tb = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(a_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_SCALAR_TAG_SHIFT as i32));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SCALAR_TAG_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalSet(ta));
+  ctx.emit(Instruction::LocalGet(b_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_SCALAR_TAG_SHIFT as i32));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SCALAR_TAG_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalSet(tb));
+
   let out = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
-  ctx.emit(Instruction::LocalGet(b_kind_i32));
+  ctx.emit(Instruction::LocalGet(a_desc_i32));
+  ctx.emit(Instruction::LocalGet(b_desc_i32));
   ctx.emit(Instruction::I32Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
+  ctx.emit(Instruction::LocalGet(a_desc_i32));
   ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
+
+  ctx.emit(Instruction::LocalGet(ka));
   ctx.emit(Instruction::I32Const(ContainerSlotKind::EmptyUntyped as i32));
   ctx.emit(Instruction::I32Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::LocalGet(b_kind_i32));
+  ctx.emit(Instruction::LocalGet(b_desc_i32));
   ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(b_kind_i32));
+
+  ctx.emit(Instruction::LocalGet(kb));
   ctx.emit(Instruction::I32Const(ContainerSlotKind::EmptyUntyped as i32));
   ctx.emit(Instruction::I32Eq);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
+  ctx.emit(Instruction::LocalGet(a_desc_i32));
+  ctx.emit(Instruction::Else);
+
+  ctx.emit(Instruction::LocalGet(ka));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(kb));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  let nil_tag = ScalarKindTag::Nil as i32;
+  let tag_tag = ScalarKindTag::Tag as i32;
+  let nil_or_tag = ScalarKindTag::NilOrTag as i32;
+  ctx.emit(Instruction::LocalGet(ta));
+  ctx.emit(Instruction::I32Const(nil_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(ta));
+  ctx.emit(Instruction::I32Const(tag_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(ta));
+  ctx.emit(Instruction::I32Const(nil_or_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(tb));
+  ctx.emit(Instruction::I32Const(nil_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(tb));
+  ctx.emit(Instruction::I32Const(tag_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(tb));
+  ctx.emit(Instruction::I32Const(nil_or_tag));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::I32Const(
+    pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::NilOrTag) as i32,
+  ));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(ta));
+  ctx.emit(Instruction::LocalGet(tb));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::I32Const(
+    pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, ScalarKindTag::Unknown) as i32,
+  ));
   ctx.emit(Instruction::Else);
   ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::Else);
+
+  emit_desc_is_strict_safe_stack(ctx, a_desc_i32);
+  emit_desc_is_strict_safe_stack(ctx, b_desc_i32);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::I32Const(
+    pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, ScalarKindTag::Unknown) as i32,
+  ));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::End);
   ctx.emit(Instruction::End);
   ctx.emit(Instruction::End);
   ctx.emit(Instruction::End);
@@ -408,31 +729,104 @@ pub(super) fn emit_join_slot_kind_i32(ctx: &mut WasmGenCtx, a_kind_i32: u32, b_k
   out
 }
 
-/// Join a runtime `ContainerSlotKind` local with a static `ContainerSlotKind`.
-pub(super) fn emit_join_slot_kind_with_const_i32(ctx: &mut WasmGenCtx, a_kind_i32: u32, b_kind: ContainerSlotKind) -> u32 {
-  if b_kind == ContainerSlotKind::EmptyUntyped {
-    return a_kind_i32;
+/// Join a runtime 6-bit slot descriptor local with a static 6-bit descriptor constant.
+pub(super) fn emit_join_slot_kind_with_const_i32(ctx: &mut WasmGenCtx, a_desc_i32: u32, b_desc: u32) -> u32 {
+  if (b_desc & SLOT_KIND_MASK) == ContainerSlotKind::EmptyUntyped as u32 {
+    return a_desc_i32;
   }
-  let out = ctx.alloc_local_typed(ValType::I32);
-  if b_kind == ContainerSlotKind::DynamicBoxed {
-    ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
-    ctx.emit(Instruction::LocalSet(out));
-    return out;
-  }
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::EmptyUntyped as i32));
+  let b_local = ctx.alloc_i32(b_desc as i32);
+  emit_join_slot_kind_i32(ctx, a_desc_i32, b_local)
+}
+
+/// Box an `f64` scalar element in place when copying into a `STRICT_BOXED` container.
+pub(super) fn emit_maybe_box_elem_for_target_desc(ctx: &mut WasmGenCtx, elem_f64: u32, src_desc_i32: u32, dst_desc_i32: u32) {
+  let src_tag = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(dst_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::LocalGet(src_desc_i32));
+  ctx.emit(Instruction::I32Const(SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
   ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::LocalGet(a_kind_i32));
-  ctx.emit(Instruction::I32Const(b_kind as i32));
-  ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::I32Const(b_kind as i32));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(src_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_SCALAR_TAG_SHIFT as i32));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SCALAR_TAG_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalTee(src_tag));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::I32And);
+  ctx.begin_block_if();
+  ctx.emit(Instruction::LocalGet(elem_f64));
+  ctx.emit(Instruction::LocalGet(src_tag));
+  ctx.call_rt("__rt_box_scalar_by_tag");
+  ctx.emit(Instruction::LocalSet(elem_f64));
   ctx.emit(Instruction::End);
-  ctx.emit(Instruction::LocalSet(out));
-  out
+}
+
+/// Copy `count` `f64` slots from `src_base` to `dst_base`, boxing `PureScalar(tag)` slots when
+/// `dst_desc_i32` widens to `STRICT_BOXED`.
+pub(super) fn emit_copy_f64_or_box_elems(
+  ctx: &mut WasmGenCtx,
+  dst_base: u32,
+  src_base: u32,
+  count: u32,
+  src_desc_i32: u32,
+  dst_desc_i32: u32,
+) {
+  let src_tag = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(dst_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::LocalGet(src_desc_i32));
+  ctx.emit(Instruction::I32Const(SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(src_desc_i32));
+  ctx.emit(Instruction::I32Const(ELEM_SCALAR_TAG_SHIFT as i32));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SCALAR_TAG_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalTee(src_tag));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::I32And);
+  ctx.begin_block_if();
+  let i = ctx.alloc_i32(0);
+  let byte_off = ctx.alloc_local_typed(ValType::I32);
+  ctx.begin_block();
+  ctx.begin_loop();
+  ctx.loop_exit_if_ge(i, count);
+  ctx.emit(Instruction::LocalGet(i));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::LocalSet(byte_off));
+  ctx.emit(Instruction::LocalGet(dst_base));
+  ctx.emit(Instruction::LocalGet(byte_off));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(src_base));
+  ctx.emit(Instruction::LocalGet(byte_off));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalGet(src_tag));
+  ctx.call_rt("__rt_box_scalar_by_tag");
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  ctx.i32_inc(i);
+  ctx.emit(Instruction::Br(0));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::Else);
+  emit_copy_f64_loop(ctx, dst_base, src_base, count);
+  ctx.emit(Instruction::End);
 }
 
 /// Compute `base_local + byte_offset` and store in a new i32 local.
@@ -465,19 +859,6 @@ pub(super) fn emit_f64_value_eq(ctx: &mut WasmGenCtx) {
     .get("__rt_f64_value_eq")
     .unwrap_or_else(|| panic!("runtime helper missing: __rt_f64_value_eq"));
   ctx.emit(Instruction::Call(fn_idx));
-}
-
-pub(super) fn emit_runtime_lookup_i32_f64_to_i32(ctx: &mut WasmGenCtx, helper: &str, ptr_local: u32, target_local: u32) -> u32 {
-  let result = ctx.alloc_local_typed(ValType::I32);
-  let fn_idx = *ctx
-    .runtime_fn_index
-    .get(helper)
-    .unwrap_or_else(|| panic!("runtime helper missing: {helper}"));
-  ctx.emit(Instruction::LocalGet(ptr_local));
-  ctx.emit(Instruction::LocalGet(target_local));
-  ctx.emit(Instruction::Call(fn_idx));
-  ctx.emit(Instruction::LocalSet(result));
-  result
 }
 
 pub(super) fn emit_runtime_lookup_i32_to_i32(ctx: &mut WasmGenCtx, helper: &str, ptr_local: u32) -> u32 {

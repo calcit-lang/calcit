@@ -6,13 +6,15 @@ use super::*;
 
 /// `#{} elem0 elem1 ...` — create a set, deduplicating elements in insertion order.
 pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  let elem_kind = if args.is_empty() {
-    ContainerSlotKind::EmptyUntyped
-  } else {
-    args.iter().fold(ContainerSlotKind::EmptyUntyped, |acc, arg| {
-      acc.join(ContainerSlotKind::infer_expr_slot_kind(ctx, arg))
-    })
-  };
+  let elem_descs: Vec<u32> = args.iter().map(|arg| ContainerSlotKind::infer_expr_slot_desc(ctx, arg)).collect();
+  let elem_desc = elem_descs
+    .iter()
+    .copied()
+    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+  let elem_boxed: Vec<bool> = args
+    .iter()
+    .map(|arg| infer_wasm_evidence(ctx, arg).storage == OpenStorage::Boxed)
+    .collect();
   let elem_types = args
     .iter()
     .map(|arg| {
@@ -22,12 +24,15 @@ pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     })
     .collect::<Vec<_>>();
   for (i, ty_i) in elem_types.iter().enumerate() {
-    if set_comparison_can_erase_kind(ty_i, ty_i, 0) {
+    if !elem_boxed[i] && set_comparison_can_erase_kind(ty_i, ty_i, 0) {
       return Err(
         "E_WASM_SET_ELEMENT_KIND: set construction needs element types that rule out distinct scalar kinds sharing a WASM value".into(),
       );
     }
-    for ty_j in &elem_types[..i] {
+    for (j, ty_j) in elem_types[..i].iter().enumerate() {
+      if elem_boxed[i] || elem_boxed[j] {
+        continue;
+      }
       if set_comparison_can_erase_kind(ty_i, ty_j, 0) && !are_disjoint_number_and_heap_types(ty_i, ty_j) {
         return Err(
           "E_WASM_SET_ELEMENT_KIND: set construction needs element types that rule out distinct scalar kinds sharing a WASM value"
@@ -36,6 +41,25 @@ pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
       }
     }
   }
+
+  let elem_desc = if elem_boxed.iter().any(|&b| b) {
+    heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
+  } else {
+    elem_desc
+  };
+  let strict_boxed = (elem_desc & heap::ELEM_STRICT_BOXED_FLAG) != 0;
+  let emit_normalized_set_elem = |ctx: &mut WasmGenCtx, idx: usize| -> Result<(), String> {
+    emit_expr(ctx, &args[idx])?;
+    if strict_boxed
+      && (elem_descs[idx] & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32
+      && let tag = (elem_descs[idx] >> heap::ELEM_SCALAR_TAG_SHIFT) & heap::SCALAR_TAG_MASK
+      && tag != 0
+    {
+      ctx.emit(Instruction::I32Const(tag as i32));
+      ctx.call_rt("__rt_box_scalar_by_tag");
+    }
+    Ok(())
+  };
 
   let count = args.len();
   let total_bytes = ((1 + count) * 8) as i32;
@@ -47,12 +71,12 @@ pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     ctx.emit(Instruction::I32Const(count as i32));
     ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
     ctx.emit(Instruction::LocalGet(ptr));
-    ctx.emit(Instruction::I32Const(elem_kind as i32));
+    ctx.emit(Instruction::I32Const(elem_desc as i32));
     ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
-    for (i, arg) in args.iter().enumerate() {
+    for i in 0..args.len() {
       ctx.emit(Instruction::LocalGet(ptr));
-      emit_expr(ctx, arg)?;
+      emit_normalized_set_elem(ctx, i)?;
       ctx.emit(Instruction::F64Store(mem_arg_f64(((1 + i) * 8) as u64)));
     }
   } else {
@@ -60,18 +84,19 @@ pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     ctx.emit(Instruction::I32Const(0));
     ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
     ctx.emit(Instruction::LocalGet(ptr));
-    ctx.emit(Instruction::I32Const(elem_kind as i32));
+    ctx.emit(Instruction::I32Const(elem_desc as i32));
     ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
+    let elem_desc_local = ctx.alloc_i32(elem_desc as i32);
     let write_idx = ctx.alloc_i32(0);
     let mut elem_locals = Vec::with_capacity(count);
-    for (i, arg) in args.iter().enumerate() {
+    for (i, _arg) in args.iter().enumerate() {
       let elem = ctx.alloc_local();
-      emit_expr(ctx, arg)?;
+      emit_normalized_set_elem(ctx, i)?;
       ctx.emit(Instruction::LocalSet(elem));
       elem_locals.push(elem);
       let compatible_prev = (0..i)
-        .filter(|&j| !are_disjoint_number_and_heap_types(&elem_types[i], &elem_types[j]))
+        .filter(|&j| strict_boxed || !are_disjoint_number_and_heap_types(&elem_types[i], &elem_types[j]))
         .collect::<Vec<_>>();
       if compatible_prev.is_empty() {
         emit_list_store_elem(ctx, ptr, write_idx, elem);
@@ -80,7 +105,7 @@ pub(super) fn emit_set_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
         ctx.emit(Instruction::LocalGet(write_idx));
         ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
       } else if compatible_prev.len() == i {
-        let found_idx = emit_set_find_structural(ctx, ptr, elem);
+        let found_idx = emit_set_find_structural_desc(ctx, ptr, elem, elem_desc_local);
         ctx.emit(Instruction::LocalGet(found_idx));
         ctx.emit(Instruction::I32Const(-1));
         ctx.emit(Instruction::I32Eq);
@@ -180,14 +205,25 @@ pub(super) fn infer_set_member_types(ctx: &WasmGenCtx, set: &Calcit) -> Vec<Arc<
   vec![DYNAMIC_TYPE.clone()]
 }
 
+pub(super) fn set_evidence_is_open_boxed(ev: &WasmTypeEvidence) -> bool {
+  matches!(&ev.storage, OpenStorage::Boxed)
+    || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+}
+
 fn check_set_comparison_types(ctx: &WasmGenCtx, left: &Calcit, right: &Calcit) -> Result<(), String> {
+  let left_ev = infer_wasm_evidence(ctx, left);
+  let right_ev = infer_wasm_evidence(ctx, right);
+  let left_boxed = set_evidence_is_open_boxed(&left_ev);
+  let right_boxed = set_evidence_is_open_boxed(&right_ev);
   let left_members = infer_set_member_types(ctx, left);
   let right_members = infer_set_member_types(ctx, right);
-  if left_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0))
-    || right_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0))
-    || left_members
-      .iter()
-      .any(|l| right_members.iter().any(|r| set_comparison_can_erase_kind(l, r, 0)))
+  if (!left_boxed && left_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
+    || (!right_boxed && right_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
+    || (!left_boxed
+      && !right_boxed
+      && left_members
+        .iter()
+        .any(|l| right_members.iter().any(|r| set_comparison_can_erase_kind(l, r, 0))))
   {
     return Err(
       "E_WASM_SET_ELEMENT_KIND: set comparison needs element types that rule out distinct scalar kinds sharing a WASM value".into(),
@@ -197,14 +233,21 @@ fn check_set_comparison_types(ctx: &WasmGenCtx, left: &Calcit, right: &Calcit) -
 }
 
 pub(super) fn check_set_union_types(ctx: &WasmGenCtx, left: &Calcit, right: &Calcit) -> Result<bool, String> {
+  let left_ev = infer_wasm_evidence(ctx, left);
+  let right_ev = infer_wasm_evidence(ctx, right);
+  let left_boxed = set_evidence_is_open_boxed(&left_ev);
+  let right_boxed = set_evidence_is_open_boxed(&right_ev);
   let left_members = infer_set_member_types(ctx, left);
   let right_members = infer_set_member_types(ctx, right);
-  if left_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0))
-    || right_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0))
+  if (!left_boxed && left_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
+    || (!right_boxed && right_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
   {
     return Err(
       "E_WASM_SET_ELEMENT_KIND: set comparison needs element types that rule out distinct scalar kinds sharing a WASM value".into(),
     );
+  }
+  if left_boxed || right_boxed {
+    return Ok(false);
   }
   let mut all_disjoint = !left_members.is_empty() && !right_members.is_empty();
   for l in &left_members {
@@ -228,14 +271,23 @@ pub(super) fn check_set_union_types(ctx: &WasmGenCtx, left: &Calcit, right: &Cal
 }
 
 fn check_set_include_types(ctx: &WasmGenCtx, set: &Calcit, elem: &Calcit) -> Result<bool, String> {
+  let set_ev = infer_wasm_evidence(ctx, set);
+  let elem_ev = infer_wasm_evidence(ctx, elem);
+  let set_boxed = set_evidence_is_open_boxed(&set_ev);
+  let elem_boxed = elem_ev.storage == OpenStorage::Boxed;
   let set_members = infer_set_member_types(ctx, set);
   let elem_type = infer_wasm_static_type(ctx, elem)
     .map(|ty| expand_wasm_value_type(&ty))
     .unwrap_or_else(|| DYNAMIC_TYPE.clone());
-  if set_comparison_can_erase_kind(&elem_type, &elem_type, 0) || set_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)) {
+  if (!elem_boxed && set_comparison_can_erase_kind(&elem_type, &elem_type, 0))
+    || (!set_boxed && set_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
+  {
     return Err(
       "E_WASM_SET_ELEMENT_KIND: set comparison needs element types that rule out distinct scalar kinds sharing a WASM value".into(),
     );
+  }
+  if set_boxed || elem_boxed {
+    return Ok(false);
   }
   let mut all_disjoint = !set_members.is_empty();
   for m in &set_members {
@@ -257,14 +309,17 @@ fn check_set_include_types(ctx: &WasmGenCtx, set: &Calcit, elem: &Calcit) -> Res
 }
 
 fn check_set_membership_types(ctx: &WasmGenCtx, set: &Calcit, target: &Calcit) -> Result<(), String> {
+  let set_ev = infer_wasm_evidence(ctx, set);
+  let target_ev = infer_wasm_evidence(ctx, target);
+  let set_boxed = set_evidence_is_open_boxed(&set_ev);
+  let target_boxed = target_ev.storage == OpenStorage::Boxed;
   let set_members = infer_set_member_types(ctx, set);
   let target_type = infer_wasm_static_type(ctx, target)
     .map(|ty| expand_wasm_value_type(&ty))
     .unwrap_or_else(|| DYNAMIC_TYPE.clone());
-  if set_comparison_can_erase_kind(&target_type, &target_type, 0)
-    || set_members
-      .iter()
-      .any(|m| set_comparison_can_erase_kind(m, m, 0) || set_comparison_can_erase_kind(m, &target_type, 0))
+  if (!target_boxed && set_comparison_can_erase_kind(&target_type, &target_type, 0))
+    || (!set_boxed && set_members.iter().any(|m| set_comparison_can_erase_kind(m, m, 0)))
+    || (!set_boxed && !target_boxed && set_members.iter().any(|m| set_comparison_can_erase_kind(m, &target_type, 0)))
   {
     return Err(
       "E_WASM_SET_ELEMENT_KIND: set comparison needs element types that rule out distinct scalar kinds sharing a WASM value".into(),
@@ -568,7 +623,12 @@ pub(super) fn emit_set_op_variadic(ctx: &mut WasmGenCtx, args: &[Calcit], kind: 
       }
       SetOpKind::Include => {
         check_set_include_types(ctx, &args[0], extra)?;
+        let extra_boxed = infer_wasm_evidence(ctx, extra).storage == OpenStorage::Boxed;
         for prev_elem in &args[1..2 + extra_idx] {
+          let prev_boxed = infer_wasm_evidence(ctx, prev_elem).storage == OpenStorage::Boxed;
+          if extra_boxed || prev_boxed {
+            continue;
+          }
           let prev_ty = infer_wasm_static_type(ctx, prev_elem)
             .map(|ty| expand_wasm_value_type(&ty))
             .unwrap_or_else(|| DYNAMIC_TYPE.clone());
@@ -635,10 +695,13 @@ pub(super) fn emit_set_op_variadic(ctx: &mut WasmGenCtx, args: &[Calcit], kind: 
         emit_set_intersection_from_ptrs(ctx, acc_ptr, extra_ptr)
       }
       SetOpKind::Include => {
-        let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, extra);
-        emit_set_include_from_ptrs_typed(ctx, acc_ptr, extra_val, add_kind)?
+        let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, extra);
+        emit_set_include_from_ptrs_desc(ctx, acc_ptr, extra_val, add_desc)?
       }
-      SetOpKind::Exclude => emit_set_exclude_from_ptrs(ctx, acc_ptr, extra_val)?,
+      SetOpKind::Exclude => {
+        let target_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, extra);
+        emit_set_exclude_from_ptrs_desc(ctx, acc_ptr, extra_val, target_desc)?
+      }
     };
     ctx.emit(Instruction::LocalGet(new_dst));
     ctx.emit(Instruction::LocalSet(acc));
@@ -650,9 +713,9 @@ pub(super) fn emit_set_op_variadic(ctx: &mut WasmGenCtx, args: &[Calcit], kind: 
 pub(super) fn emit_set_union_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> Result<u32, String> {
   let a_count = emit_load_container_count_i32(ctx, a);
   let b_count = emit_load_container_count_i32(ctx, b);
-  let a_kind = emit_load_container_kind_i32(ctx, a);
-  let b_kind = emit_load_container_kind_i32(ctx, b);
-  let out_kind = emit_join_slot_kind_i32(ctx, a_kind, b_kind);
+  let a_desc = emit_load_container_kind_i32(ctx, a);
+  let b_desc = emit_load_container_kind_i32(ctx, b);
+  let out_desc = emit_join_slot_kind_i32(ctx, a_desc, b_desc);
 
   let max_count = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(a_count));
@@ -662,11 +725,11 @@ pub(super) fn emit_set_union_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> 
 
   let total_slots = ctx.i32_offset(max_count, 1);
   // Only the copied prefix from `a` is initialized before scanning `dst` for duplicates from `b`.
-  let dst = emit_alloc_typed_container_dyn(ctx, a_count, total_slots, "set", out_kind);
+  let dst = emit_alloc_typed_container_dyn(ctx, a_count, total_slots, "set", out_desc);
 
   let db = emit_addr_offset(ctx, dst, 8);
   let sb = emit_addr_offset(ctx, a, 8);
-  emit_copy_f64_loop(ctx, db, sb, a_count);
+  heap::emit_copy_f64_or_box_elems(ctx, db, sb, a_count, a_desc, out_desc);
 
   let write_idx = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(a_count));
@@ -689,11 +752,12 @@ pub(super) fn emit_set_union_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> 
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(be));
 
-  let found = emit_set_find_structural(ctx, dst, be);
+  let found = emit_set_find_structural_desc(ctx, dst, be, b_desc);
   ctx.emit(Instruction::LocalGet(found));
   ctx.emit(Instruction::I32Const(-1));
   ctx.emit(Instruction::I32Eq);
   ctx.begin_block_if();
+  heap::emit_maybe_box_elem_for_target_desc(ctx, be, b_desc, out_desc);
   emit_list_store_elem(ctx, dst, write_idx, be);
   ctx.i32_inc(write_idx);
   ctx.emit(Instruction::LocalGet(dst));
@@ -716,13 +780,14 @@ pub(super) fn emit_set_union_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> 
   Ok(result)
 }
 
-/// Structural set-membership check via `__rt_set_find_elem` (which uses recursive `__rt_value_equal`).
+/// Structural set-membership check via `__rt_set_find_elem_typed`.
 /// Returns i32 local: index of found element (-1 = not found).
-fn emit_set_find_structural(ctx: &mut WasmGenCtx, set_ptr: u32, needle: u32) -> u32 {
+pub(super) fn emit_set_find_structural_desc(ctx: &mut WasmGenCtx, set_ptr: u32, needle: u32, needle_desc_i32: u32) -> u32 {
   let result = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(set_ptr));
   ctx.emit(Instruction::LocalGet(needle));
-  ctx.call_rt("__rt_set_find_elem");
+  ctx.emit(Instruction::LocalGet(needle_desc_i32));
+  ctx.call_rt("__rt_set_find_elem_typed");
   ctx.emit(Instruction::LocalSet(result));
   result
 }
@@ -754,7 +819,7 @@ pub(super) fn emit_set_difference_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(elem));
 
-  let found_idx = emit_set_find_structural(ctx, b, elem);
+  let found_idx = emit_set_find_structural_desc(ctx, b, elem, a_kind);
 
   ctx.emit(Instruction::LocalGet(found_idx));
   ctx.emit(Instruction::I32Const(-1));
@@ -779,17 +844,13 @@ pub(super) fn emit_set_difference_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32
   Ok(result)
 }
 
-/// `&include set elem` from pre-loaded i32 set pointer + f64 elem local. Returns f64 result local.
-pub(super) fn emit_set_include_from_ptrs_typed(
-  ctx: &mut WasmGenCtx,
-  src: u32,
-  elem: u32,
-  add_kind: ContainerSlotKind,
-) -> Result<u32, String> {
+/// `&include set elem` from pre-loaded i32 set pointer + f64 elem local + full 6-bit element descriptor.
+pub(super) fn emit_set_include_from_ptrs_desc(ctx: &mut WasmGenCtx, src: u32, elem: u32, add_desc: u32) -> Result<u32, String> {
   let count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
-  let found_idx = emit_set_find_structural(ctx, src, elem);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
+  let found_idx = emit_set_find_structural_desc(ctx, src, elem, add_desc_local);
 
   let dst = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(src));
@@ -802,15 +863,19 @@ pub(super) fn emit_set_include_from_ptrs_typed(
   {
     let nc = ctx.i32_offset(count, 1);
     let ts = ctx.i32_offset(nc, 1);
-    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_kind);
+    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_desc);
     ctx.emit(Instruction::LocalGet(d));
     ctx.emit(Instruction::LocalSet(dst));
 
     let db = emit_addr_offset(ctx, d, 8);
     let sb = emit_addr_offset(ctx, src, 8);
-    emit_copy_f64_loop(ctx, db, sb, count);
+    heap::emit_copy_f64_or_box_elems(ctx, db, sb, count, src_desc, out_desc);
 
-    emit_list_store_elem(ctx, d, count, elem);
+    let ins = ctx.alloc_local();
+    ctx.emit(Instruction::LocalGet(elem));
+    ctx.emit(Instruction::LocalSet(ins));
+    heap::emit_maybe_box_elem_for_target_desc(ctx, ins, add_desc_local, out_desc);
+    emit_list_store_elem(ctx, d, count, ins);
   }
   ctx.emit(Instruction::End);
 
@@ -844,7 +909,9 @@ pub(super) fn emit_set_includes(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   let target = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
-  let found_idx = emit_set_find_structural(ctx, ptr, target);
+  let target_desc_val = heap::emit_normalize_expr_slot_desc(ctx, &args[1], target) as i32;
+  let target_desc = ctx.alloc_i32(target_desc_val);
+  let found_idx = emit_set_find_structural_desc(ctx, ptr, target, target_desc);
   ctx.emit(f64_const(1.0));
   ctx.emit(f64_const(0.0));
   ctx.emit(Instruction::LocalGet(found_idx));
@@ -875,9 +942,10 @@ pub(super) fn emit_set_include(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   let disjoint_append = check_set_include_types(ctx, &args[0], &args[1])?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
-  let src_kind = emit_load_container_kind_i32(ctx, src);
-  let add_kind = ContainerSlotKind::infer_expr_slot_kind(ctx, &args[1]);
-  let out_kind = emit_join_slot_kind_with_const_i32(ctx, src_kind, add_kind);
+  let src_desc = emit_load_container_kind_i32(ctx, src);
+  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
+  let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let elem = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(elem));
@@ -885,16 +953,17 @@ pub(super) fn emit_set_include(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   if disjoint_append {
     let nc = ctx.i32_offset(count, 1);
     let ts = ctx.i32_offset(nc, 1);
-    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_kind);
+    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_desc);
     let db = emit_addr_offset(ctx, d, 8);
     let sb = emit_addr_offset(ctx, src, 8);
-    emit_copy_f64_loop(ctx, db, sb, count);
+    heap::emit_copy_f64_or_box_elems(ctx, db, sb, count, src_desc, out_desc);
+    heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
     emit_list_store_elem(ctx, d, count, elem);
     ctx.ptr_to_f64(d);
     return Ok(());
   }
 
-  let found_idx = emit_set_find_structural(ctx, src, elem);
+  let found_idx = emit_set_find_structural_desc(ctx, src, elem, add_desc_local);
 
   let dst = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(src));
@@ -908,14 +977,15 @@ pub(super) fn emit_set_include(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     // Not found: append like list
     let nc = ctx.i32_offset(count, 1);
     let ts = ctx.i32_offset(nc, 1);
-    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_kind);
+    let d = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", out_desc);
     ctx.emit(Instruction::LocalGet(d));
     ctx.emit(Instruction::LocalSet(dst));
 
     let db = emit_addr_offset(ctx, d, 8);
     let sb = emit_addr_offset(ctx, src, 8);
-    emit_copy_f64_loop(ctx, db, sb, count);
+    heap::emit_copy_f64_or_box_elems(ctx, db, sb, count, src_desc, out_desc);
 
+    heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
     // Append element
     emit_list_store_elem(ctx, d, count, elem);
   }
@@ -950,15 +1020,17 @@ pub(super) fn emit_set_exclude(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   let target = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
-  let result = emit_set_exclude_from_ptrs(ctx, src, target)?;
+  let target_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], target);
+  let result = emit_set_exclude_from_ptrs_desc(ctx, src, target, target_desc)?;
   ctx.emit(Instruction::LocalGet(result));
   Ok(())
 }
 
-pub(super) fn emit_set_exclude_from_ptrs(ctx: &mut WasmGenCtx, src: u32, target: u32) -> Result<u32, String> {
+pub(super) fn emit_set_exclude_from_ptrs_desc(ctx: &mut WasmGenCtx, src: u32, target: u32, target_desc: u32) -> Result<u32, String> {
   let count = emit_load_container_count_i32(ctx, src);
   let elem_kind = emit_load_container_kind_i32(ctx, src);
-  let found_idx = emit_set_find_structural(ctx, src, target);
+  let target_desc_local = ctx.alloc_i32(target_desc as i32);
+  let found_idx = emit_set_find_structural_desc(ctx, src, target, target_desc_local);
 
   // If not found, return original
   let dst = ctx.alloc_local_typed(ValType::I32);
@@ -1045,19 +1117,19 @@ pub(super) fn emit_set_union(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   if disjoint_concat {
     let a_count = emit_load_container_count_i32(ctx, a);
     let b_count = emit_load_container_count_i32(ctx, b);
-    let a_kind = emit_load_container_kind_i32(ctx, a);
-    let b_kind = emit_load_container_kind_i32(ctx, b);
-    let out_kind = emit_join_slot_kind_i32(ctx, a_kind, b_kind);
+    let a_desc = emit_load_container_kind_i32(ctx, a);
+    let b_desc = emit_load_container_kind_i32(ctx, b);
+    let out_desc = emit_join_slot_kind_i32(ctx, a_desc, b_desc);
     let total_count = ctx.alloc_local_typed(ValType::I32);
     ctx.emit(Instruction::LocalGet(a_count));
     ctx.emit(Instruction::LocalGet(b_count));
     ctx.emit(Instruction::I32Add);
     ctx.emit(Instruction::LocalSet(total_count));
     let total_slots = ctx.i32_offset(total_count, 1);
-    let dst = emit_alloc_typed_container_dyn(ctx, total_count, total_slots, "set", out_kind);
+    let dst = emit_alloc_typed_container_dyn(ctx, total_count, total_slots, "set", out_desc);
     let db1 = emit_addr_offset(ctx, dst, 8);
     let sb1 = emit_addr_offset(ctx, a, 8);
-    emit_copy_f64_loop(ctx, db1, sb1, a_count);
+    heap::emit_copy_f64_or_box_elems(ctx, db1, sb1, a_count, a_desc, out_desc);
     let db2 = ctx.alloc_local_typed(ValType::I32);
     ctx.emit(Instruction::LocalGet(dst));
     ctx.emit(Instruction::I32Const(8));
@@ -1068,7 +1140,7 @@ pub(super) fn emit_set_union(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     ctx.emit(Instruction::I32Add);
     ctx.emit(Instruction::LocalSet(db2));
     let sb2 = emit_addr_offset(ctx, b, 8);
-    emit_copy_f64_loop(ctx, db2, sb2, b_count);
+    heap::emit_copy_f64_or_box_elems(ctx, db2, sb2, b_count, b_desc, out_desc);
     ctx.ptr_to_f64(dst);
     return Ok(());
   }
@@ -1115,7 +1187,7 @@ fn emit_set_intersection_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32) -> u32 
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(elem));
 
-  let found_idx = emit_set_find_structural(ctx, b, elem);
+  let found_idx = emit_set_find_structural_desc(ctx, b, elem, a_kind);
 
   // If found in b, copy elem to result
   ctx.emit(Instruction::LocalGet(found_idx));
@@ -1165,7 +1237,7 @@ pub(super) fn emit_set_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
     ctx.emit(Instruction::LocalSet(elem0));
 
     // rest-set = exclude(src, elem0)
-    let found_idx = emit_set_find_structural(ctx, src, elem0);
+    let found_idx = emit_set_find_structural_desc(ctx, src, elem0, elem_kind);
     let nc = ctx.i32_offset(count, -1);
     let ts = ctx.i32_offset(nc, 1);
     let rest_set_ptr = emit_alloc_typed_container_dyn(ctx, nc, ts, "set", elem_kind);

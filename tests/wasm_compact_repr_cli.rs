@@ -2909,7 +2909,7 @@ fn typed_container_slot_kinds_and_propagation_headers() {
       raw_ptr
     };
     assert_eq!(read_u32(&store, ptr), expected_count, "{name} count");
-    assert_eq!(read_u32(&store, ptr + 4), expected_kind, "{name} elem_kind");
+    assert_eq!(read_u32(&store, ptr + 4) & 0x3, expected_kind, "{name} elem_kind");
   }
 
   // BufList headers: [cap:u32 @ 0][elem_kind:u32 @ 4][count:u32 @ 8][reserved:u32 @ 12]
@@ -2920,7 +2920,7 @@ fn typed_container_slot_kinds_and_propagation_headers() {
   ] {
     let ptr = call_ptr(&mut store, name);
     assert_eq!(read_u32(&store, ptr), expected_cap, "{name} cap");
-    assert_eq!(read_u32(&store, ptr + 4), expected_kind, "{name} elem_kind");
+    assert_eq!(read_u32(&store, ptr + 4) & 0x3, expected_kind, "{name} elem_kind");
     assert_eq!(read_u32(&store, ptr + 8), expected_count, "{name} count");
     assert_eq!(read_u32(&store, ptr + 12), 0, "{name} reserved");
   }
@@ -2940,7 +2940,7 @@ fn typed_container_slot_kinds_and_propagation_headers() {
       raw_ptr
     };
     assert_eq!(read_u32(&store, ptr), expected_count, "{name} count");
-    assert_eq!(read_u32(&store, ptr + 4), expected_kv_kind, "{name} kv_kind");
+    assert_eq!(read_u32(&store, ptr + 4) & 0xf, expected_kv_kind, "{name} kv_kind");
     let root = read_u32(&store, ptr + 8);
     assert_eq!(root != 0, expect_nonnull_root, "{name} root_ptr={root}");
     assert_eq!(read_u32(&store, ptr + 12), 0, "{name} reserved");
@@ -3145,10 +3145,10 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
     read_f64(store, buf_ptr + 16) as usize
   };
 
-  // json-parse produces PureScalar Tag keys (1) and DynamicBoxed values (0) => kv_kind = 1
+  // json-parse produces PureScalar Tag keys (1) and DynamicBoxed values (0) => kv_kind & 0xf = 1
   let json_map_ptr = call_boxed_ptr(&mut store, "parsed-json-map");
   assert_eq!(
-    read_u32(&store, json_map_ptr + 4),
+    read_u32(&store, json_map_ptr + 4) & 0xf,
     1,
     "json-parse kv_kind must be PureScalar/DynamicBoxed (1)"
   );
@@ -3188,16 +3188,16 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
     .expect("boxed json bools survive compaction");
   assert_eq!(ok_after_compact, 1.0);
 
-  // Struct->Map keeps Number fields PureScalar (kv_kind=5) while Dynamic keeps DynamicBoxed (kv_kind=1)
+  // Struct->Map keeps Number fields PureScalar (kv_kind & 0xf = 5) while Dynamic keeps DynamicBoxed (kv_kind & 0xf = 1)
   let sm_num_ptr = call_boxed_ptr(&mut store, "struct-to-map-num");
-  assert_eq!(read_u32(&store, sm_num_ptr + 4), 5, "NumBox to-map kv_kind");
+  assert_eq!(read_u32(&store, sm_num_ptr + 4) & 0xf, 5, "NumBox to-map kv_kind");
   let sm_dyn_ptr = call_boxed_ptr(&mut store, "struct-to-map-dyn");
-  assert_eq!(read_u32(&store, sm_dyn_ptr + 4), 1, "DynBox to-map kv_kind");
+  assert_eq!(read_u32(&store, sm_dyn_ptr + 4) & 0xf, 1, "DynBox to-map kv_kind");
 
   // encode-map-as on (List (Option Number)) produces DynamicBoxed (0), not ExactHeapPtr (2)
   let enc_ptr = call_boxed_ptr(&mut store, "encode-opt-num-list");
   assert_eq!(
-    read_u32(&store, enc_ptr + 4),
+    read_u32(&store, enc_ptr + 4) & 0x3,
     0,
     "encoded List<Option<Number>> elem_kind must be DynamicBoxed"
   );

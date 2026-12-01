@@ -819,7 +819,17 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           Calcit::Symbol { sym, .. } => sym.to_string(),
           other => return Err(format!("match binding expected symbol, got: {other}")),
         };
-        let bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+        let mut bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+        bound_ev.storage = if subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed) {
+          OpenStorage::Boxed
+        } else {
+          let field_storage = subject_ev.as_ref().map(|ev| ev.storage.field("some", 0)).unwrap_or_default();
+          if field_storage != OpenStorage::Unspecified {
+            field_storage
+          } else {
+            OpenStorage::Unspecified
+          }
+        };
         let bind_repr = NativeValRepr::from_type_annotation(&bound_ev.annotation);
         ctx.emit(Instruction::LocalGet(raw_opt));
         emit_convert_repr(ctx, NativeValRepr::HeapPtrI32, bind_repr);
@@ -985,7 +995,9 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           .map(|pt| replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings)))
           .filter(|pt| !pt.contains_type_var())
           .map(|sub_pt| WasmTypeEvidence {
-            storage: if matches!(variant.payload_types()[bind_idx].as_ref(), CalcitTypeAnnotation::Dynamic) {
+            storage: if type_evidence::contains_open_dynamic(&variant.payload_types()[bind_idx])
+              || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+            {
               OpenStorage::Boxed
             } else {
               subject_ev

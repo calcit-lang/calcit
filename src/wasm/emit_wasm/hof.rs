@@ -1510,16 +1510,17 @@ pub(super) fn emit_update(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), S
   let key_local = ctx.alloc_local();
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(key_local));
+  let key_desc = super::heap::emit_normalize_expr_slot_desc(ctx, &args[1], key_local);
 
   let kind = resolve_unary_callee(ctx, &args[2]).map_err(|e| format!("update: {e}"))?;
 
-  super::methods::emit_update_has_slot(ctx, receiver, key_local);
+  super::methods::emit_update_has_slot(ctx, receiver, key_local, key_desc);
   ctx.emit(f64_const(0.0));
   ctx.emit(Instruction::F64Ne);
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   // new_val = f(get(x, k)); result = assoc(x, k, new_val)
   let cur_val = ctx.alloc_local();
-  super::methods::emit_method_get(ctx, receiver, key_local)?;
+  super::methods::emit_method_get(ctx, receiver, key_local, key_desc)?;
   ctx.emit(Instruction::LocalSet(cur_val));
   let new_val = ctx.alloc_local();
   emit_unary_step(ctx, &kind, cur_val, None)?;

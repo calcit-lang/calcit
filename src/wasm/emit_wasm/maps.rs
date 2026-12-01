@@ -5,10 +5,6 @@ use super::*;
 // Flat buffer layout: [count:u32 @ 0][kv_kind:u32 @ 4][k0:f64 @ 8][v0:f64 @ 16]...
 // ===========================================================================
 
-fn infer_map_key_slot_kind(ctx: &WasmGenCtx, expr: &Calcit) -> ContainerSlotKind {
-  ContainerSlotKind::infer_expr_slot_kind(ctx, expr)
-}
-
 // Typed boolean keys must hash identically whether they came from a literal
 // or from a checked, boxed value at an open boundary.
 fn emit_map_key(ctx: &mut WasmGenCtx, key: &Calcit) -> Result<(), String> {
@@ -24,36 +20,88 @@ fn emit_map_key(ctx: &mut WasmGenCtx, key: &Calcit) -> Result<(), String> {
   }
 }
 
-fn emit_extract_key_kind(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> u32 {
-  let k_kind = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(kv_kind_i32));
-  ctx.emit(Instruction::I32Const(3));
+fn emit_extract_key_kind(ctx: &mut WasmGenCtx, kv_header_i32: u32) -> u32 {
+  let k_desc = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
   ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalSet(k_kind));
-  k_kind
-}
-
-fn emit_extract_kv_kinds(ctx: &mut WasmGenCtx, kv_kind_i32: u32) -> (u32, u32) {
-  let k_kind = emit_extract_key_kind(ctx, kv_kind_i32);
-  let v_kind = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(kv_kind_i32));
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(heap::MAP_KEY_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::I32Const(2));
   ctx.emit(Instruction::I32ShrU);
-  ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(
+    (heap::SCALAR_TAG_MASK << heap::MAP_KEY_SCALAR_TAG_SHIFT) as i32,
+  ));
   ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalSet(v_kind));
-  (k_kind, v_kind)
+  ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalSet(k_desc));
+  k_desc
 }
 
-fn emit_pack_kv_kinds(ctx: &mut WasmGenCtx, k_kind_i32: u32, v_kind_i32: u32) -> u32 {
-  let out = ctx.alloc_local_typed(ValType::I32);
-  ctx.emit(Instruction::LocalGet(k_kind_i32));
-  ctx.emit(Instruction::I32Const(3));
+fn emit_extract_kv_kinds(ctx: &mut WasmGenCtx, kv_header_i32: u32) -> (u32, u32) {
+  let k_desc = emit_extract_key_kind(ctx, kv_header_i32);
+  let v_desc = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
   ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalGet(v_kind_i32));
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(heap::MAP_VAL_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(kv_header_i32));
+  ctx.emit(Instruction::I32Const(
+    (heap::SCALAR_TAG_MASK << heap::MAP_VAL_SCALAR_TAG_SHIFT) as i32,
+  ));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(6));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalSet(v_desc));
+  (k_desc, v_desc)
+}
+
+fn emit_pack_kv_kinds(ctx: &mut WasmGenCtx, k_desc_i32: u32, v_desc_i32: u32) -> u32 {
+  let out = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(k_desc_i32));
+  ctx.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(v_desc_i32));
+  ctx.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
   ctx.emit(Instruction::I32And);
   ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32Shl);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(k_desc_i32));
+  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32Shl);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(v_desc_i32));
+  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32Shl);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(k_desc_i32));
+  ctx.emit(Instruction::I32Const((heap::SCALAR_TAG_MASK << heap::ELEM_SCALAR_TAG_SHIFT) as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32Shl);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(v_desc_i32));
+  ctx.emit(Instruction::I32Const((heap::SCALAR_TAG_MASK << heap::ELEM_SCALAR_TAG_SHIFT) as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(6));
   ctx.emit(Instruction::I32Shl);
   ctx.emit(Instruction::I32Or);
   ctx.emit(Instruction::LocalSet(out));
@@ -83,19 +131,27 @@ fn is_empty_map_literal(expr: &Calcit) -> bool {
   )
 }
 
+fn map_evidence_keys_are_open_boxed(ev: &WasmTypeEvidence) -> bool {
+  sets::set_evidence_is_open_boxed(ev)
+}
+
 fn infer_map_key_types(ctx: &mut WasmGenCtx, map_expr: &Calcit, op_name: &str) -> Result<Vec<Arc<CalcitTypeAnnotation>>, String> {
   let evidence = infer_wasm_evidence(ctx, map_expr);
+  let map_keys_boxed = map_evidence_keys_are_open_boxed(&evidence);
   if let Some(member_types) = evidence.set_member_types {
     let normalized = member_types.iter().map(normalize_map_key_type).collect::<Vec<_>>();
     for (idx, left) in normalized.iter().enumerate() {
-      if sets::set_comparison_can_erase_kind(left, left, 0) {
+      if !map_keys_boxed && sets::set_comparison_can_erase_kind(left, left, 0) {
         return Err(format!(
           "E_WASM_SET_ELEMENT_KIND: {op_name} requires statically non-colliding Map key kinds in the current scalar ABI, found `{}`",
           left.to_brief_string()
         ));
       }
       for right in normalized.iter().skip(idx + 1) {
-        if sets::set_comparison_can_erase_kind(left, right, 0) && !sets::are_disjoint_number_and_heap_types(left, right) {
+        if !map_keys_boxed
+          && sets::set_comparison_can_erase_kind(left, right, 0)
+          && !sets::are_disjoint_number_and_heap_types(left, right)
+        {
           return Err(format!(
             "E_WASM_SET_ELEMENT_KIND: {op_name} cannot mix `{}` and `{}` keys in the current scalar ABI",
             left.to_brief_string(),
@@ -115,6 +171,9 @@ fn infer_map_key_types(ctx: &mut WasmGenCtx, map_expr: &Calcit, op_name: &str) -
   match expanded.as_ref() {
     CalcitTypeAnnotation::Map(key_ty, _) => {
       let key_ty = normalize_map_key_type(key_ty);
+      if map_keys_boxed {
+        return Ok(vec![]);
+      }
       if matches!(
         key_ty.as_ref(),
         CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_)
@@ -141,14 +200,15 @@ fn infer_map_key_types(ctx: &mut WasmGenCtx, map_expr: &Calcit, op_name: &str) -
 fn check_map_key_lookup_types(ctx: &mut WasmGenCtx, map_expr: &Calcit, key_expr: &Calcit, op_name: &str) -> Result<bool, String> {
   let map_key_types = infer_map_key_types(ctx, map_expr, op_name)?;
   let key_evidence = infer_wasm_evidence(ctx, key_expr);
+  let key_boxed = key_evidence.storage == OpenStorage::Boxed;
   let key_ty = normalize_map_key_type(key_evidence.scalar_origin.as_ref().unwrap_or(&key_evidence.annotation));
-  if sets::set_comparison_can_erase_kind(&key_ty, &key_ty, 0) {
+  if !key_boxed && sets::set_comparison_can_erase_kind(&key_ty, &key_ty, 0) {
     return Err(format!(
       "E_WASM_SET_ELEMENT_KIND: {op_name} requires a statically non-colliding key type in the current scalar ABI, found `{}`",
       key_ty.to_brief_string()
     ));
   }
-  if map_key_types.is_empty() {
+  if map_key_types.is_empty() || key_boxed {
     return Ok(false);
   }
   let mut all_disjoint = true;
@@ -179,6 +239,9 @@ pub(super) fn check_map_pair_key_types(
 ) -> Result<(), String> {
   let left_keys = infer_map_key_types(ctx, left_map, op_name)?;
   let right_keys = infer_map_key_types(ctx, right_map, op_name)?;
+  if left_keys.is_empty() || right_keys.is_empty() {
+    return Ok(());
+  }
   for left in &left_keys {
     for right in &right_keys {
       if sets::set_comparison_can_erase_kind(left, right, 0) && !sets::are_disjoint_number_and_heap_types(left, right) {
@@ -213,16 +276,20 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     return Err("&{} expects even number of args (key-value pairs)".into());
   }
   let count = args.len() / 2;
-  let (k_kind, v_kind) = if count == 0 {
-    (ContainerSlotKind::EmptyUntyped, ContainerSlotKind::EmptyUntyped)
-  } else {
-    (0..count).fold((ContainerSlotKind::EmptyUntyped, ContainerSlotKind::EmptyUntyped), |(ak, av), i| {
-      (
-        ak.join(infer_map_key_slot_kind(ctx, &args[i * 2])),
-        av.join(ContainerSlotKind::infer_expr_slot_kind(ctx, &args[i * 2 + 1])),
-      )
-    })
-  };
+  let k_descs: Vec<u32> = (0..count)
+    .map(|i| ContainerSlotKind::infer_expr_slot_desc(ctx, &args[i * 2]))
+    .collect();
+  let v_descs: Vec<u32> = (0..count)
+    .map(|i| ContainerSlotKind::infer_expr_slot_desc(ctx, &args[i * 2 + 1]))
+    .collect();
+  let k_desc = k_descs
+    .iter()
+    .copied()
+    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+  let v_desc = v_descs
+    .iter()
+    .copied()
+    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
   let values = args
     .iter()
     .skip(1)
@@ -235,12 +302,12 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     args.iter().step_by(2).all(|key| matches!(key, Calcit::Tag(_))),
   )
   .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
-  let v_kind = if storage == OpenStorage::Boxed {
-    ContainerSlotKind::ExactHeapPtr
+  let v_desc = if storage == OpenStorage::Boxed {
+    heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
   } else {
-    v_kind
+    v_desc
   };
-  let kv_kind = ContainerSlotKind::pack_kv(k_kind, v_kind);
+  let kv_header = heap::pack_map_kv_header(k_desc, v_desc);
   let count_local = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::I32Const(count as i32));
   ctx.emit(Instruction::LocalSet(count_local));
@@ -252,12 +319,21 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
   ctx.emit(Instruction::I32Const(1));
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::LocalSet(total_slots));
-  let root = emit_alloc_typed_container(ctx, count_local, total_slots, "map", kv_kind);
+  let root = emit_alloc_typed_container(ctx, count_local, total_slots, "map", kv_header);
+  let box_keys_strict = (k_desc & heap::ELEM_STRICT_BOXED_FLAG) != 0;
 
   for i in 0..count {
     // key at offset 8 + i*16
     ctx.emit(Instruction::LocalGet(root));
     emit_map_key(ctx, &args[i * 2])?;
+    if box_keys_strict
+      && (k_descs[i] & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32
+      && let tag = (k_descs[i] >> heap::ELEM_SCALAR_TAG_SHIFT) & heap::SCALAR_TAG_MASK
+      && tag != 0
+    {
+      ctx.emit(Instruction::I32Const(tag as i32));
+      ctx.call_rt("__rt_box_scalar_by_tag");
+    }
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
@@ -271,7 +347,7 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
   let actual_count = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalSet(hashed_root));
   ctx.emit(Instruction::LocalSet(actual_count));
-  let ptr = emit_alloc_map_with_root_kind(ctx, actual_count, hashed_root, kv_kind);
+  let ptr = emit_alloc_map_with_root_kind(ctx, actual_count, hashed_root, kv_header);
   ctx.ptr_to_f64(ptr);
   Ok(())
 }
@@ -284,17 +360,24 @@ pub(super) fn emit_map_get_op(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   let target = ctx.alloc_local();
   emit_map_key(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
+  let key_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], target);
   if statically_disjoint {
     emit_option_enum(ctx, None)?;
     return Ok(());
   }
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_key", ptr, target);
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(target));
+  ctx.emit(Instruction::I32Const(key_desc as i32));
+  ctx.call_rt("__rt_map_contains_key_typed");
+  let found_idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(found_idx));
   ctx.emit(Instruction::LocalGet(found_idx));
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   let value = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(ptr));
   ctx.emit(Instruction::LocalGet(target));
-  ctx.call_rt("__rt_map_get_value");
+  ctx.emit(Instruction::I32Const(key_desc as i32));
+  ctx.call_rt("__rt_map_get_value_typed");
   ctx.emit(Instruction::LocalSet(value));
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::Else);
@@ -311,11 +394,17 @@ pub(super) fn emit_map_contains(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   let target = ctx.alloc_local();
   emit_map_key(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(target));
+  let key_desc = heap::emit_normalize_expr_slot_desc(ctx, &args[1], target);
   if statically_disjoint {
     ctx.emit(f64_const(0.0));
     return Ok(());
   }
-  let found_idx = emit_runtime_lookup_i32_f64_to_i32(ctx, "__rt_map_contains_key", ptr, target);
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(target));
+  ctx.emit(Instruction::I32Const(key_desc as i32));
+  ctx.call_rt("__rt_map_contains_key_typed");
+  let found_idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(found_idx));
   ctx.emit(f64_const(1.0));
   ctx.emit(f64_const(0.0));
   ctx.emit(Instruction::LocalGet(found_idx));
@@ -350,22 +439,26 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     return Err("&map:assoc expects a map followed by one or more key/value pairs".into());
   }
   let mut all_key_types = infer_map_key_types(ctx, &args[0], "&map:assoc")?;
+  let map_keys_boxed = map_evidence_keys_are_open_boxed(&infer_wasm_evidence(ctx, &args[0]));
   for [key_expr, _] in args[1..].as_chunks::<2>().0 {
     let key_ev = infer_wasm_evidence(ctx, key_expr);
+    let key_boxed = key_ev.storage == OpenStorage::Boxed;
     let key_ty = normalize_map_key_type(&key_ev.annotation);
-    if sets::set_comparison_can_erase_kind(&key_ty, &key_ty, 0) {
+    if !key_boxed && sets::set_comparison_can_erase_kind(&key_ty, &key_ty, 0) {
       return Err(format!(
         "E_WASM_SET_ELEMENT_KIND: &map:assoc requires statically non-colliding key types in the current scalar ABI, found `{}`",
         key_ty.to_brief_string()
       ));
     }
-    for existing in &all_key_types {
-      if sets::set_comparison_can_erase_kind(existing, &key_ty, 0) && !sets::are_disjoint_number_and_heap_types(existing, &key_ty) {
-        return Err(format!(
-          "E_WASM_SET_ELEMENT_KIND: &map:assoc cannot mix `{}` and `{}` keys in the current scalar ABI",
-          existing.to_brief_string(),
-          key_ty.to_brief_string()
-        ));
+    if !map_keys_boxed && !key_boxed {
+      for existing in &all_key_types {
+        if sets::set_comparison_can_erase_kind(existing, &key_ty, 0) && !sets::are_disjoint_number_and_heap_types(existing, &key_ty) {
+          return Err(format!(
+            "E_WASM_SET_ELEMENT_KIND: &map:assoc cannot mix `{}` and `{}` keys in the current scalar ABI",
+            existing.to_brief_string(),
+            key_ty.to_brief_string()
+          ));
+        }
       }
     }
     all_key_types.push(key_ty);
@@ -375,26 +468,24 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   let key = ctx.alloc_local();
   let val = ctx.alloc_local();
   for [key_expr, value_expr] in args[1..].as_chunks::<2>().0 {
-    let add_k_kind = infer_map_key_slot_kind(ctx, key_expr);
-    let add_v_kind = if boxed_values {
-      ContainerSlotKind::ExactHeapPtr
-    } else {
-      ContainerSlotKind::infer_expr_slot_kind(ctx, value_expr)
-    };
-    let add_kv_kind = ContainerSlotKind::pack_kv(add_k_kind, add_v_kind);
     emit_map_key(ctx, key_expr)?;
     ctx.emit(Instruction::LocalSet(key));
-    if boxed_values {
+    let add_k_desc = heap::emit_normalize_expr_slot_desc(ctx, key_expr, key);
+    let add_v_desc = if boxed_values {
       let ev = infer_wasm_evidence(ctx, value_expr);
       emit_map_value(ctx, value_expr, &ev, &OpenStorage::Boxed)?;
+      ctx.emit(Instruction::LocalSet(val));
+      heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
     } else {
       emit_expr(ctx, value_expr)?;
-    }
-    ctx.emit(Instruction::LocalSet(val));
+      ctx.emit(Instruction::LocalSet(val));
+      heap::emit_normalize_expr_slot_desc(ctx, value_expr, val)
+    };
+    let add_kv_header = heap::pack_map_kv_header(add_k_desc, add_v_desc);
     ctx.emit(Instruction::LocalGet(accumulator));
     ctx.emit(Instruction::LocalGet(key));
     ctx.emit(Instruction::LocalGet(val));
-    ctx.emit(Instruction::I32Const(add_kv_kind as i32));
+    ctx.emit(Instruction::I32Const(add_kv_header as i32));
     ctx.call_rt("__rt_map_assoc");
     ctx.emit(Instruction::LocalSet(accumulator));
   }
@@ -507,6 +598,7 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::LocalGet(value));
       ctx.emit(Instruction::I32TruncF64U);
       ctx.emit(Instruction::LocalSet(list));
+      let spread_elem_desc = emit_load_container_kind_i32(ctx, list);
       let count = emit_load_container_count_i32(ctx, list);
       let index = ctx.alloc_i32(0);
       ctx.begin_block();
@@ -527,7 +619,7 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
         ctx.emit(Instruction::F64ConvertI32U);
         ctx.emit(Instruction::LocalSet(key));
       }
-      emit_map_dissoc_key(ctx, accumulator, key);
+      emit_map_dissoc_key_desc(ctx, accumulator, key, spread_elem_desc);
       ctx.i32_inc(index);
       ctx.i32_inc(key_count);
       ctx.emit(Instruction::Br(0));
@@ -542,8 +634,10 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       let key = ctx.alloc_local();
       emit_map_key(ctx, argument)?;
       ctx.emit(Instruction::LocalSet(key));
+      let key_desc_val = heap::emit_normalize_expr_slot_desc(ctx, argument, key) as i32;
+      let key_desc = ctx.alloc_i32(key_desc_val);
       if !statically_disjoint {
-        emit_map_dissoc_key(ctx, accumulator, key);
+        emit_map_dissoc_key_desc(ctx, accumulator, key, key_desc);
       }
       ctx.i32_inc(key_count);
     }
@@ -558,10 +652,11 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   Ok(())
 }
 
-fn emit_map_dissoc_key(ctx: &mut WasmGenCtx, accumulator: u32, key: u32) {
+fn emit_map_dissoc_key_desc(ctx: &mut WasmGenCtx, accumulator: u32, key: u32, key_desc: u32) {
   ctx.emit(Instruction::LocalGet(accumulator));
   ctx.emit(Instruction::LocalGet(key));
-  ctx.call_rt("__rt_map_dissoc");
+  ctx.emit(Instruction::LocalGet(key_desc));
+  ctx.call_rt("__rt_map_dissoc_typed");
   ctx.emit(Instruction::LocalSet(accumulator));
 }
 
@@ -673,7 +768,29 @@ pub(super) fn emit_map_pair_collection(ctx: &mut WasmGenCtx, map_ptr: u32, outer
   let count = emit_load_container_count_i32(ctx, map_ptr);
   let kv_kind = emit_load_container_kind_i32(ctx, map_ptr);
   let (k_kind, v_kind) = emit_extract_kv_kinds(ctx, kv_kind);
-  let pair_elem_kind = emit_join_slot_kind_i32(ctx, k_kind, v_kind);
+  let joined_pair_desc = emit_join_slot_kind_i32(ctx, k_kind, v_kind);
+  // Map pairs `[k, v]` keep unboxed slot representations for closed tuple consumers;
+  // clear STRICT_BOXED unless both key and value are already heap pointers / STRICT_BOXED.
+  let pair_elem_kind = ctx.alloc_local_typed(ValType::I32);
+  let k_raw_kind = emit_mask_slot_kind_i32(ctx, k_kind);
+  let v_raw_kind = emit_mask_slot_kind_i32(ctx, v_kind);
+  ctx.emit(Instruction::LocalGet(joined_pair_desc));
+  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(k_raw_kind));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(v_raw_kind));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(joined_pair_desc));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::LocalSet(pair_elem_kind));
   let flat_ptr = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", map_ptr);
 
   // Outer list/set: `[count:u32 @ 0][ExactHeapPtr:u32 @ 4]`, `[pair_ptr_0, ...]`
@@ -803,7 +920,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   let (bk_kind, bv_kind) = emit_extract_kv_kinds(ctx, b_kv);
   let out_k = emit_join_slot_kind_i32(ctx, ak_kind, bk_kind);
   let out_v = if boxed {
-    ctx.alloc_i32(ContainerSlotKind::ExactHeapPtr as i32)
+    ctx.alloc_i32(heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown) as i32)
   } else {
     emit_join_slot_kind_i32(ctx, av_kind, bv_kind)
   };
@@ -854,7 +971,10 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   if let Some(kind) = left {
     lists::box_open_scalar(ctx, av, kind);
     ctx.emit(Instruction::LocalSet(av));
+  } else {
+    heap::emit_maybe_box_elem_for_target_desc(ctx, av, av_kind, out_v);
   }
+  heap::emit_maybe_box_elem_for_target_desc(ctx, ak, ak_kind, out_k);
 
   let out_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(dst_root));
@@ -904,7 +1024,10 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   if let Some(kind) = right {
     lists::box_open_scalar(ctx, bv, kind);
     ctx.emit(Instruction::LocalSet(bv));
+  } else {
+    heap::emit_maybe_box_elem_for_target_desc(ctx, bv, bv_kind, out_v);
   }
+  heap::emit_maybe_box_elem_for_target_desc(ctx, bk, bk_kind, out_k);
 
   let found = ctx.alloc_i32(0);
   let di = ctx.alloc_i32(0);
@@ -925,7 +1048,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   ctx.emit(Instruction::LocalTee(d_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalGet(bk));
-  emit_map_pair_key_equal(ctx, ak_kind, bk_kind);
+  emit_map_pair_key_equal(ctx, out_k, out_k);
   ctx.begin_block_if();
   // Override value for existing key.
   ctx.emit(Instruction::LocalGet(d_addr));
@@ -988,8 +1111,14 @@ pub(super) fn emit_map_merge_variadic(ctx: &mut WasmGenCtx, args: &[Calcit]) -> 
     return emit_expr(ctx, &args[0]);
   }
   let mut all_keys = infer_map_key_types(ctx, &args[0], "merge")?;
+  let mut any_open_boxed = map_evidence_keys_are_open_boxed(&infer_wasm_evidence(ctx, &args[0]));
   for arg in &args[1..] {
     let right_keys = infer_map_key_types(ctx, arg, "merge")?;
+    let right_boxed = map_evidence_keys_are_open_boxed(&infer_wasm_evidence(ctx, arg));
+    if any_open_boxed || right_boxed {
+      any_open_boxed = true;
+      continue;
+    }
     for left in &all_keys {
       for right in &right_keys {
         if sets::set_comparison_can_erase_kind(left, right, 0) && !sets::are_disjoint_number_and_heap_types(left, right) {
@@ -1375,7 +1504,28 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   } else {
     a_key_kind
   };
-  let triple_kv_joined = emit_join_slot_kind_i32(ctx, common_key_kind, val_joined);
+  let joined_triple_desc = emit_join_slot_kind_i32(ctx, common_key_kind, val_joined);
+  // Keep fixed [k, va, vb] triples unstrict when mixing raw PureScalar and other kinds.
+  let triple_kv_joined = ctx.alloc_local_typed(ValType::I32);
+  let ck_raw = emit_mask_slot_kind_i32(ctx, common_key_kind);
+  let vj_raw = emit_mask_slot_kind_i32(ctx, val_joined);
+  ctx.emit(Instruction::LocalGet(joined_triple_desc));
+  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(ck_raw));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::LocalGet(vj_raw));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(joined_triple_desc));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::LocalSet(triple_kv_joined));
 
   // --- Allocate result buffers (over-allocated) ---
 
@@ -1695,11 +1845,14 @@ pub(super) fn emit_map_destruct(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
     ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
     ctx.emit(Instruction::LocalSet(val0));
 
-    // rest-map = __rt_map_dissoc(src, key0)
+    // rest-map = __rt_map_dissoc_typed(src, key0, k_desc)
+    let kv_header = emit_load_container_kind_i32(ctx, src);
+    let k_desc = emit_extract_key_kind(ctx, kv_header);
     let rest_map = ctx.alloc_local();
     ctx.emit(Instruction::LocalGet(src));
     ctx.emit(Instruction::LocalGet(key0));
-    ctx.call_rt("__rt_map_dissoc");
+    ctx.emit(Instruction::LocalGet(k_desc));
+    ctx.call_rt("__rt_map_dissoc_typed");
     ctx.emit(Instruction::F64ConvertI32U);
     ctx.emit(Instruction::LocalSet(rest_map));
 

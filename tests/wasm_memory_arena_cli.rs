@@ -3782,7 +3782,9 @@ fn core_wasm_typed_containers_survive_heap_address_aliasing_and_compaction() {
   let mut buf4 = [0u8; 4];
   let mut buf8 = [0u8; 8];
   memory.read(&store, buf_ptr + 4, &mut buf4).expect("read buf elem_kind");
-  assert_eq!(u32::from_le_bytes(buf4), 1, "BufList<Number> must stay PureScalar after compaction");
+  let raw_desc = u32::from_le_bytes(buf4);
+  assert_eq!(raw_desc & 0x3, 1, "BufList<Number> must stay PureScalar after compaction");
+  assert_eq!((raw_desc >> 3) & 0x7, 4, "BufList<Number> must carry ScalarKindTag::Number");
   memory.read(&store, buf_ptr + 8, &mut buf4).expect("read buf count");
   assert_eq!(u32::from_le_bytes(buf4), 2, "BufList count must be 2");
   memory.read(&store, buf_ptr + 16, &mut buf8).expect("read buf elem 0");

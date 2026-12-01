@@ -1655,23 +1655,45 @@ pub(super) fn emit_struct_to_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     ctx.begin_block_if();
 
     for (field_idx, field_tag_id) in field_tag_ids.iter().enumerate() {
-      let val_slot_kind = ctx
-        .struct_layouts
-        .field_slot_kinds
-        .get(struct_tag_id)
-        .and_then(|slots| slots.get(field_idx))
-        .copied()
-        .unwrap_or_else(|| match layout.fields[field_idx].kind {
-          StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => ContainerSlotKind::ExactHeapPtr,
-          StructFieldKind::BoxedF64 => ContainerSlotKind::DynamicBoxed,
-          _ => ContainerSlotKind::PureScalar,
-        });
-      let val_slot_kind = if boxed_fields.is_some() {
-        ContainerSlotKind::ExactHeapPtr
+      let val_slot_desc = if boxed_fields.is_some() {
+        heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
       } else {
-        val_slot_kind
+        let k = ctx
+          .struct_layouts
+          .field_slot_kinds
+          .get(struct_tag_id)
+          .and_then(|slots| slots.get(field_idx))
+          .copied()
+          .unwrap_or_else(|| match layout.fields[field_idx].kind {
+            StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => ContainerSlotKind::ExactHeapPtr,
+            StructFieldKind::BoxedF64 => ContainerSlotKind::DynamicBoxed,
+            _ => ContainerSlotKind::PureScalar,
+          });
+        let scalar_tag = if k == ContainerSlotKind::PureScalar {
+          match layout.fields[field_idx].kind {
+            StructFieldKind::BoolU8 => heap::ScalarKindTag::Bool,
+            StructFieldKind::TagU32 => heap::ScalarKindTag::Tag,
+            StructFieldKind::UnitZero => heap::ScalarKindTag::Unit,
+            StructFieldKind::ScalarF64
+            | StructFieldKind::Int8
+            | StructFieldKind::UInt8
+            | StructFieldKind::Int16
+            | StructFieldKind::UInt16
+            | StructFieldKind::Int32
+            | StructFieldKind::UInt32
+            | StructFieldKind::Int64
+            | StructFieldKind::UInt64 => heap::ScalarKindTag::Number,
+            _ => heap::ScalarKindTag::Unknown,
+          }
+        } else {
+          heap::ScalarKindTag::Unknown
+        };
+        heap::pack_slot_desc(k, false, scalar_tag)
       };
-      let add_kv_kind = ContainerSlotKind::pack_kv(ContainerSlotKind::PureScalar, val_slot_kind);
+      let add_kv_kind = heap::pack_map_kv_header(
+        heap::pack_slot_desc(ContainerSlotKind::PureScalar, false, heap::ScalarKindTag::Tag),
+        val_slot_desc,
+      );
       ctx.emit(Instruction::LocalGet(map_ptr));
       ctx.emit(f64_const(*field_tag_id as f64));
       emit_load_struct_field_as_repr(ctx, record_ptr, layout.fields[field_idx], NativeValRepr::F64);
