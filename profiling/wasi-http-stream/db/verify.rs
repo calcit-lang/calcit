@@ -22,6 +22,15 @@ impl KvBackend for ObservedKv {
 #[tokio::test]
 async fn calcit_stream_kv() {
   let bytes = std::fs::read(std::env::var_os("CALCIT_STREAM_DB_COMPONENT").expect("component path")).unwrap();
+  // Check both the number of instantiated memories and the cap on the actual linked adapter.
+  let engine = wasmtime::Engine::default();
+  let component = wasmtime::component::Component::new(&engine, &bytes).unwrap();
+  assert_eq!(component.resources_required().unwrap().num_memories, 2);
+  let adapter = wasmtime::Module::from_file(&engine, std::env::var_os("CALCIT_HTTP_ADAPTER").unwrap()).unwrap();
+  let memory = adapter.get_export("memory").unwrap().unwrap_memory().clone();
+  let adapter_limit = memory.maximum().expect("adapter must have a hard memory ceiling") * memory.page_size();
+  let other_memory_limit = 100 * 65536;
+  assert!(adapter_limit + other_memory_limit <= 8 * 1024 * 1024);
   let seed_bytes = [0, 255, 65];
   for (seed, grant, expected_status) in [(true, "app:", 201), (false, "app:", 404), (true, "", 403), (true, "app:seed", 403)] {
     let inspector = DbConfig::default().allow_kv_prefix("app:");
@@ -39,7 +48,9 @@ async fn calcit_stream_kv() {
       Box::new(SqliteSqlBackend::in_memory().unwrap()),
       Box::new(ObservedKv(kv.clone())),
     );
-    let mut runner = HttpDbServiceRunner::new(&bytes, state, Some(8 * 1024 * 1024)).await.unwrap();
+    let mut runner = HttpDbServiceRunner::new(&bytes, state, Some(other_memory_limit as usize))
+      .await
+      .unwrap();
     let body: Vec<u8> = (0..2 * 1024 * 1024).map(|n| n as u8).collect();
     let expected: Vec<u8> = body.iter().map(|b| !b).collect();
     let turns = if expected_status == 201 { 9 } else { 1 };

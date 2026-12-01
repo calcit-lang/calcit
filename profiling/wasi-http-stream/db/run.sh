@@ -10,7 +10,7 @@ cp "$bindgen/src/wasi_db_wit/db.wit" "$bindgen"/src/wasi_http_wit/*.wit "$out/wi
 calcit wasm --boundary component --emit-path "$out"
 wasm-tools component embed "$out/wit" "$out/program.wasm" -o "$out/business-core.wasm"
 wasm-tools component new "$out/business-core.wasm" -o "$out/components/routing.wasm"
-cargo build --manifest-path ../Cargo.toml --locked --release --target wasm32-unknown-unknown --target-dir "$out/guest"
+cargo rustc --manifest-path ../Cargo.toml --locked --release --target wasm32-unknown-unknown --target-dir "$out/guest" -- -C link-arg=--max-memory=1835008
 wasm-tools component embed ../transform-import.wit "$out/guest/wasm32-unknown-unknown/release/p3_echo.wasm" -o "$out/http-core.wasm"
 wasm-tools component new "$out/http-core.wasm" -o "$out/http.wasm"
 wasm-tools compose "$out/http.wasm" -p "$out/components" -o "$out/service.wasm"
@@ -26,7 +26,8 @@ version = "0.0.0"
 edition = "2024"
 [dev-dependencies]
 calcit-bindgen = { path = "bindgen", features = ["wasmtime-db"] }
+wasmtime = { version = "=48.0.7", default-features = false, features = ["component-model", "component-model-async", "cranelift", "runtime", "std"] }
 http = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 TOML
-CALCIT_STREAM_DB_COMPONENT="$out/service.wasm" cargo test --manifest-path "$out/host/Cargo.toml" --test business -- --nocapture
+CALCIT_HTTP_ADAPTER="$out/http-core.wasm" CALCIT_STREAM_DB_COMPONENT="$out/service.wasm" cargo test --manifest-path "$out/host/Cargo.toml" --test business -- --nocapture
