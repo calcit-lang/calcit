@@ -1,0 +1,143 @@
+//! Buffered outgoing transport for a WASI HTTP 0.2.12 component.
+use wasip2::{
+  clocks::monotonic_clock::subscribe_duration,
+  http::{
+    outgoing_handler,
+    types::{ErrorCode, IncomingBody, OutgoingBody, OutgoingRequest, RequestOptions},
+  },
+  io::{
+    poll::{Pollable, poll},
+    streams::StreamError,
+  },
+};
+
+const MAX_BODY: usize = 4 * 1024 * 1024;
+const CHUNK: usize = 64 * 1024;
+
+pub struct Response {
+  pub status: u16,
+  pub headers: Vec<(String, Vec<u8>)>,
+  pub body: Vec<u8>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+  Deadline,
+  RequestTooLarge,
+  ResponseTooLarge,
+  InvalidLimit,
+  Transport(String),
+}
+
+impl From<ErrorCode> for Error {
+  fn from(code: ErrorCode) -> Self {
+    match code {
+      ErrorCode::ConnectionTimeout | ErrorCode::ConnectionReadTimeout | ErrorCode::ConnectionWriteTimeout => Self::Deadline,
+      other => Self::Transport(format!("{other:?}")),
+    }
+  }
+}
+
+impl From<StreamError> for Error {
+  fn from(error: StreamError) -> Self {
+    match error {
+      StreamError::Closed => Self::Transport("output stream closed".into()),
+      StreamError::LastOperationFailed(e) => Self::Transport(e.to_debug_string()),
+    }
+  }
+}
+
+fn wait_for(resource: &Pollable, deadline: &Pollable) -> Result<(), Error> {
+  if poll(&[deadline, resource]).contains(&0) {
+    Err(Error::Deadline)
+  } else {
+    Ok(())
+  }
+}
+
+fn write_body(body: OutgoingBody, mut data: &[u8], deadline: &Pollable) -> Result<(), Error> {
+  if !data.is_empty() {
+    let stream = body.write().map_err(|_| Error::Transport("outgoing body already used".into()))?;
+    let writable = stream.subscribe();
+    while !data.is_empty() {
+      wait_for(&writable, deadline)?;
+      let count = stream.check_write()?.min(CHUNK.min(data.len()) as u64) as usize;
+      if count > 0 {
+        stream.write(&data[..count])?;
+        data = &data[count..];
+      }
+    }
+    stream.flush()?;
+    loop {
+      wait_for(&writable, deadline)?;
+      if stream.check_write()? > 0 {
+        break;
+      }
+    }
+  }
+  OutgoingBody::finish(body, None)?;
+  Ok(())
+}
+
+fn read_body(body: IncomingBody, limit: usize, deadline: &Pollable) -> Result<Vec<u8>, Error> {
+  let mut data = Vec::new();
+  {
+    let stream = body.stream().map_err(|_| Error::Transport("incoming body already used".into()))?;
+    let readable = stream.subscribe();
+    loop {
+      wait_for(&readable, deadline)?;
+      let remaining = limit - data.len();
+      match stream.read(CHUNK.min(remaining + 1) as u64) {
+        Ok(bytes) if bytes.len() > remaining => return Err(Error::ResponseTooLarge),
+        Ok(bytes) => data.extend_from_slice(&bytes),
+        Err(StreamError::Closed) => break,
+        Err(error) => return Err(error.into()),
+      }
+    }
+  }
+  let trailers = IncomingBody::finish(body);
+  wait_for(&trailers.subscribe(), deadline)?;
+  drop(ready_result(trailers.get(), "trailers")?);
+  Ok(data)
+}
+
+// Both WASI futures return a single consumable result after readiness.
+fn ready_result<T>(result: Option<Result<Result<T, ErrorCode>, ()>>, label: &str) -> Result<T, Error> {
+  result
+    .ok_or_else(|| Error::Transport(format!("{label} not ready")))?
+    .map_err(|_| Error::Transport(format!("{label} already consumed")))?
+    .map_err(Into::into)
+}
+
+pub fn send(request: OutgoingRequest, payload: &[u8], timeout_ms: u32, max_response_bytes: u32) -> Result<Response, Error> {
+  if payload.len() > MAX_BODY {
+    return Err(Error::RequestTooLarge);
+  }
+  if max_response_bytes as usize > MAX_BODY || timeout_ms == 0 {
+    return Err(Error::InvalidLimit);
+  }
+  let duration = u64::from(timeout_ms) * 1_000_000;
+  let deadline = subscribe_duration(duration);
+  let options = RequestOptions::new();
+  let unsupported = |()| Error::Transport("host rejected timeout option".into());
+  options.set_connect_timeout(Some(duration)).map_err(unsupported)?;
+  options.set_first_byte_timeout(Some(duration)).map_err(unsupported)?;
+  options.set_between_bytes_timeout(Some(duration)).map_err(unsupported)?;
+  let body = request
+    .body()
+    .map_err(|_| Error::Transport("request body already consumed".into()))?;
+  let future = outgoing_handler::handle(request, Some(options))?;
+  write_body(body, payload, &deadline)?;
+  wait_for(&future.subscribe(), &deadline)?;
+  let response = ready_result(future.get(), "response")?;
+  let status = response.status();
+  let headers = response.headers().entries();
+  let body = response
+    .consume()
+    .map_err(|_| Error::Transport("response body already consumed".into()))?;
+  Ok(Response {
+    status,
+    headers,
+    body: read_body(body, max_response_bytes as usize, &deadline)?,
+  })
+}

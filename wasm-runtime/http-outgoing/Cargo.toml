@@ -1,0 +1,8 @@
+[package]
+name = "calcit-wasm-http-outgoing"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wasip2 = "=1.0.4"
