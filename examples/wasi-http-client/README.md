@@ -2,7 +2,7 @@
 
 这个示例把 Calcit 的 buffered typed HTTP Component 边界整理成一条可复制的应用路径。网络默认拒绝；宿主必须在 Cirru EDN capability 文件中显式授予精确的 `scheme://authority`。请求、响应与失败使用闭合 Struct、Enum 和 Result，不把 socket、TLS、stream 或 Wasmtime resource 暴露给 Calcit 代码。
 
-它与 `calcit wasi` 默认的 Preview 1 command 路径及尚限纯计算的 WASI 0.3 command 路径不同：HTTP 使用 `calcit wasm --boundary component` 生成 Canonical ABI core module，再由 `calcit-bindgen` 打包 runnable Component 和可直接运行的 Wasmtime host。示例不再维护手写 Rust ABI 层，也不需要源码 path dependency 或新的顶层命令。
+本例用 `calcit wasm --boundary component` 编译调用方，再用 `calcit-bindgen` 打包 Component 和提供出站传输的 Wasmtime 宿主。要接收入站请求，请使用 `calcit wasi --world http`；在该 handler 内调用上游的进度见 [#3057](https://github.com/calcit-lang/calcit/issues/3057)。命令行程序使用 `calcit wasi`，默认生成 WASI 0.3.1 command Component，Preview 1 使用显式的 `--boundary native`。
 
 当前稳定路径使用 Wasmtime 47 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，Calcit-facing Component contract 保持 WASI 0.3 原生 async。portable、直接的 WASI 0.3 HTTP host adapter 仍受 experimental tooling 限制；以后可替换生成器内部 adapter，不改变 Calcit contract、配置格式或这里的命令。
 
@@ -107,3 +107,7 @@ calcit examples/wasi-http-client/calcit.cirru test \
 ```
 
 生成目录、interface 文件、本机 capability、request 与 output 文件都是可重建或环境相关产物，不应提交。
+
+### 入站服务的出站传输回归
+
+在仓库根目录运行 `python3 wasm-runtime/http-outgoing/examples/verify.py`。准备 Rust 的 `wasm32-unknown-unknown` target、wasm-tools、Wasmtime 及 Python 3。脚本以临时端口启动回环上游和 HTTP 服务，构建一个调用传输库的 Rust 测试组件，验证 GET、二进制 POST、4 MiB 边界、慢响应、截断正文以及失败后继续处理请求。上游返回 404 时，传输保留状态码、正文和重复响应头。请求体超限或限额参数无效时，测试还会确认上游没有收到请求。整个调用的截止时间覆盖持续分块返回的响应。该夹具的上游端口在测试构建时写入；Calcit 业务入口的权限合同与编译器接入由 #3057 跟踪。

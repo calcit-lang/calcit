@@ -99,6 +99,10 @@ fn http_db_fixture_tests_and_deterministic_component_packaging() {
   let component_type = component.component_type();
   let imports = component_type.imports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
   assert!(imports.contains(&"wasi:http/types@0.2.12"), "imports: {imports:?}");
+  assert!(
+    !imports.iter().any(|name| name.starts_with("wasi:http/outgoing-handler@")),
+    "a handler without outbound requests must omit the outgoing capability: {imports:?}"
+  );
   assert!(imports.contains(&"wasi:io/streams@0.2.12"), "imports: {imports:?}");
   assert!(imports.contains(&"wasi:io/error@0.2.12"), "imports: {imports:?}");
   assert!(imports.contains(&"calcit:db/sql@0.1.0"), "imports: {imports:?}");

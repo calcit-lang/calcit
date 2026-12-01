@@ -287,6 +287,10 @@ fn http_proxy_component_is_deterministic_and_imports_exact_wasi_0212_interfaces(
   assert!(imports.contains(&"wasi:io/streams@0.2.12"), "imports: {imports:?}");
   assert!(imports.contains(&"wasi:http/types@0.2.12"), "imports: {imports:?}");
   assert!(
+    !imports.iter().any(|name| name.starts_with("wasi:http/outgoing-handler@")),
+    "a handler without outbound requests must omit the outgoing capability: {imports:?}"
+  );
+  assert!(
     !imports.contains(&"wasi:cli/stdout@0.2.12") && !imports.contains(&"wasi:cli/stderr@0.2.12"),
     "pure proxy fixture without stdio logging must omit CLI stdio imports: {imports:?}"
   );

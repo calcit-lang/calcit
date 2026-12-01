@@ -1,0 +1,20 @@
+package calcit:http@0.1.0;
+
+interface upstream {
+  record header { name: string, value: list<u8> }
+  record response { body: list<u8>, headers: list<header>, status: u16 }
+  variant method { get, post }
+  variant failure {
+    capability-denied, deadline, invalid-limit, invalid-target,
+    request-too-large, response-too-large, transport(string)
+  }
+  send: func(verb: method, path: string, body: list<u8>, timeout-ms: u32, max-response-bytes: u32) -> result<response, failure>;
+}
+
+world transport {
+  export upstream;
+}
+
+world client {
+  import upstream;
+}

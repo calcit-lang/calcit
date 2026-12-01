@@ -39,6 +39,7 @@ test("light pull requests pick jobs by path", () => {
   const core = pr(["src/runner/preprocess.rs"], { testSources: sources });
   assert.deepEqual([core.rust, core.wasi, core.platform], [true, false, false]);
   assert.equal(pr(["src/wasm/emit_wasm.rs"]).wasi, true);
+  assert.equal(pr(["wasm-runtime/http-outgoing/examples/verify.py"]).wasi, true);
   assert.equal(pr(["scripts/test-wasi-stdin.mjs"]).wasi, true);
   for (const path of ["calcit/test-traits.cirru", "tests/fixtures/def-value-schema.cirru", "src/cirru/calcit-core.cirru", "scripts/run-core-tests.mjs"]) {
     assert.equal(pr([path]).wasi, true, path);

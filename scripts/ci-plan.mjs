@@ -25,7 +25,7 @@ const CI = [/^\.github\/workflows\/test\.yaml$/, /^scripts\/ci-(plan|check-all)\
 // Files the WASI jobs build or run directly, including the snapshots and scripts that the
 // WASI 0.3 job replays on the `wasi` backend (keep in sync with .github/workflows/test.yaml).
 const WASI = [
-  ...CI, /^src\/wasm\//, /^src\/bin\/wasi_preprocess_harness\.rs$/,
+  ...CI, /^wasm-runtime\/http-outgoing\//, /^src\/wasm\//, /^src\/bin\/wasi_preprocess_harness\.rs$/,
   /wasi/i, /^scripts\/.*wasm/, /^tests\/(component_wasm_cli|wasm_support_matrix)\.rs$/,
   /^tests\/fixtures\/component-/, /^Cargo\.(toml|lock)$/, /^rust-toolchain/,
   /^src\/cirru\/calcit-core\.cirru$/, /^calcit\/test-(types-inference|traits)\.cirru$/,

@@ -1,0 +1,18 @@
+[package]
+name = "calcit-wasm-http-outgoing"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wasip2 = "=1.0.4"
+
+[[example]]
+name = "loopback"
+crate-type = ["cdylib"]
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "=0.63.0", default-features = false, features = ["macros", "realloc"] }

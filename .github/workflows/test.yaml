@@ -151,6 +151,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -158,6 +159,10 @@ jobs:
         uses: bytecodealliance/actions/wasmtime/setup@v1.1.3
         with:
           version: "49.0.1"
+      - name: Install wasm-tools for HTTP component packaging
+        uses: bytecodealliance/actions/wasm-tools/setup@v1.1.3
+        with:
+          version: "1.246.2"
       - name: Run WASI 0.3 Rust tests (--profile ci)
         run: |
           export WASMTIME_CLI="$(command -v wasmtime)"
@@ -167,6 +172,10 @@ jobs:
             wasi_03_async_open_at_runs_with_real_wasmtime_host \
             wasi_03_read_stream_runs_with_real_wasmtime_host \
             wasi_03_bounded_
+      - name: Verify typed Calcit outgoing requests over loopback
+        env:
+          CALCIT_BIN: ${{ github.workspace }}/target/ci/calcit
+        run: python3 wasm-runtime/http-outgoing/examples/verify.py
 
   wasi03_command_smoke:
     needs: [plan, cli_build]
@@ -383,6 +392,13 @@ jobs:
         run: cargo test --profile ci --lib --bins
         env:
           RUST_MIN_STACK: "16777216"
+
+      - name: Verify outgoing HTTP transport on native and wasm32
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo test --locked --manifest-path wasm-runtime/http-outgoing/Cargo.toml --lib
+          cargo check --locked --manifest-path wasm-runtime/http-outgoing/Cargo.toml --target wasm32-unknown-unknown
 
       - name: "check wasm32 library dependency boundary"
         run: cargo check --lib --target wasm32-unknown-unknown
