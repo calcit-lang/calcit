@@ -50,7 +50,8 @@ aliases:
 | `try` | unsupported（WASI/WASM 退役） | `E_WASM_UNSUPPORTED_TRY`：可恢复错误使用 `Result :ok` / `Result :err` 与 `match`、`try-parse-*`、`try-decode-map-as` 等声明接口，不可恢复缺陷使用 `raise` / `unreachable!` / trap；WASI server 目标不编译业务 `try` | `tests/wasi_command_component_cli.rs` 与 `calcit.core/&number:rem#rejects-zero-and-non-safe-integers` 排除项 |
 | 日志 Unit 返回与零/单参数 stdout | supported | core 宿主导入 `io.log_line(channel: f64, ptr: f64) -> ()`：channel `1/2` 分别表示 stdout/stderr，ptr 指向 tagged heap string；宿主每次写一行（含换行，空字符串也要输出空行），失败应抛错，不返回成功状态。WASI 使用标准通道 | `calcit.core/dbg#registered-stdout-returns-unit`、`registered-log-callback-returns-unit` |
 | stderr 与多参数单行日志 | supported | core 以 `channel=1/2` 区分 stdout/stderr，每次表层调用只发出一次 host call；WASI 使用标准通道。全部参数先按从左到右顺序求值，再格式化输出 | `calcit.core/dbg#registered-stderr-returns-unit`、`registered-log-arguments-evaluate-once-in-order` |
-| 局部 `ref`、`add-watch!` / `remove-watch!` | unsupported | 局部 Ref 与观察者；已有数值 `defref` 全局不在此排除范围 | `calcit.core/reset!#returns-assigned-scalar` 排除项 |
+| 局部 `ref`、`deref` 与 `reset!` | supported-with-type-evidence | 可在函数间传递同一单元，闭包读取别名写入的新值。创建或写入时需要确定 payload 的存储类型 | `calcit.core/deref#closure-reads-shared-local-ref`、`calcit.core/reset!#returns-assigned-scalar` 和 arena 压实测试 |
+| `add-watch!` / `remove-watch!` | unsupported | WASM/WASI 暂不支持注册或移除观察者 | `calcit.core/add-watch!#registers-once-and-preserves-callback-order` |
 | 运行时 quote 值、`macroexpand`、`format-to-lisp` 非静态表达式 | unsupported | 宏在编译前展开，不受影响 | `calcit.core/deftrait#requires-head-accepts-bare-and-quoted`、`calcit.core/data-view#classifies-symbol-struct-ref` 排除项 |
 | `turn-tag` / `to-tag` 运行时转换 | unsupported | 需要运行时 tag interning（`E_WASM_TAG_CONVERSION`） | `calcit.core/filter-map-kv#preserves-captured-generic-relations` 排除项 |
 | `format-cirru-edn`、`try-parse-cirru-edn-as` | supported-with-type-evidence | 需要闭合静态类型与数据形状（`E_WASM_EDN_*`），见 [WASM 编译与验证](../../scripts/wasm-validation.md#cirru-edn-格式化边界) | `scripts/check-parse-boundary.mjs` |
@@ -113,7 +114,8 @@ is-spreading-mark?
 parse-cirru
 parse-cirru-edn
 parse-cirru-list
-ref
+add-watch!
+remove-watch!
 to-lispy-string
 turn-symbol
 write-file
@@ -130,6 +132,7 @@ write-file
 | `E_WASM_CAPABILITY` | 目标不提供所需宿主能力，或 `wasi` 目标出现未登记的自定义 import | 改用目标提供的能力，或换用 native / JS |
 | `E_WASM_BOUNDARY_DYNAMIC` | `defwasm-export` 或 `defwasm-import` 在参数、rest 或返回类型中声明了 `Dynamic` | 改为具体的 WASM ABI 可表达类型（例如 `Number`、`String`、`Bool`、`Option`、`Result` 或名义 `Struct`/`Enum`） |
 | `E_WASM_NIL_TYPE_EVIDENCE` | 开放类型或可空拼接上无法区分 nil、false、Unit、Tag 与 Number 的标量表示（含 `nil?`、`=` / `&=` / `not=`、`encode-map-as` 以及对含多个未装箱标量成员的 `defunion` 执行 `any:box`）；数值排序操作数缺少 Number 证据 | 缺失值与判等边界使用具体闭合类型或 `Option`（可空返回值优先用 `nil->option`）；`defunion` 先用 `match` 收窄到具体标量成员再 `any:box`；数值比较先解构／检查输入并证明为 Number，Option 本身不证明 Number |
+| `E_WASM_REF_TYPE_EVIDENCE` | 局部读写缺少 Ref 接收者证据，或无法区分 payload 的标量与堆存储 | 在创建或写入处提供具体的 payload 类型，或先收窄开放值 |
 | `E_WASM_TRAIT_TYPE_EVIDENCE` | trait 调用的接收者没有具体类型 | 给接收者写出具体类型 |
 | `E_WASM_TRAIT_RESOLUTION` | 已知接收者类型下找不到 trait 实现 | 检查 `impl-traits` 是否覆盖该类型 |
 | `E_WASM_TRAIT_CALL` | `&trait-call` 参数不是 trait、方法 tag 与接收者 | 修正调用形式 |

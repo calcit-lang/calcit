@@ -580,8 +580,41 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_arena_alloc"), arena_alloc_idx);
   fns.push(build_rt_arena_alloc_fn());
 
+  if global_layout.atom_count > 0 {
+    for (name, write) in [("__rt_ref_global_read", false), ("__rt_ref_global_write", true)] {
+      fn_index.insert(name.to_owned(), base_index + fns.len() as u32);
+      let mut instructions = Vec::new();
+      for index in 1..=global_layout.atom_count {
+        instructions.extend([
+          Instruction::LocalGet(0),
+          Instruction::I32Const(index as i32),
+          Instruction::I32Eq,
+          Instruction::If(wasm_encoder::BlockType::Empty),
+        ]);
+        if write {
+          instructions.extend([Instruction::LocalGet(1), Instruction::GlobalSet(index)]);
+        } else {
+          instructions.push(Instruction::GlobalGet(index));
+        }
+        instructions.extend([Instruction::Return, Instruction::End]);
+      }
+      instructions.push(Instruction::Unreachable);
+      fns.push(CompiledFn {
+        export_name: None,
+        params: if write {
+          vec![ValType::I32, ValType::F64]
+        } else {
+          vec![ValType::I32]
+        },
+        results: if write { vec![] } else { vec![ValType::F64] },
+        locals: vec![],
+        instructions,
+      });
+    }
+  }
   let compact_persistent_idx = if let Some(pers) = &global_layout.persistent {
     let promote_tags = PromoteTypeTags {
+      ref_cell: tag_index["ref"] as i32,
       string: string_tag,
       buffer: *tag_index.get("buffer").expect("buffer tag must exist") as i32,
       list: list_tag,
@@ -1214,6 +1247,7 @@ pub(super) fn build_runtime_fns(
   // value-equal: __rt_value_equal(a: f64, b: f64) → i32 (1=equal, 0=not)
   // Deep equality for strings, buffers, containers, and nominal payloads.
   let value_tags = ValueRuntimeTags {
+    ref_cell: tag_index["ref"] as i32,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -2315,6 +2349,7 @@ pub(super) fn build_rt_enum_assoc(
 
 #[derive(Clone, Copy)]
 pub(super) struct ValueRuntimeTags {
+  ref_cell: i32,
   pub(super) string: i32,
   pub(super) buffer: i32,
   pub(super) list: i32,
@@ -2421,6 +2456,7 @@ pub(super) fn build_rt_heap_value_hash(
   enum_layouts: &EnumLayouts,
 ) -> CompiledFn {
   let ValueRuntimeTags {
+    ref_cell,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -2489,7 +2525,7 @@ pub(super) fn build_rt_heap_value_hash(
   b.emit(Instruction::I32Sub);
   b.emit(Instruction::I32Load(mem_arg_i32(0)));
   b.emit(Instruction::LocalSet(tag));
-  for singleton in [nil_tag, unit_tag] {
+  for singleton in [nil_tag, unit_tag, ref_cell] {
     b.emit(Instruction::LocalGet(tag));
     b.emit(Instruction::I32Const(singleton));
     b.emit(Instruction::I32Eq);
@@ -2997,6 +3033,7 @@ fn build_rt_heap_value_equal(
     enum_load_payload_idx,
   } = fns;
   let ValueRuntimeTags {
+    ref_cell,
     string: string_tag,
     buffer: buffer_tag,
     list: list_tag,
@@ -3068,6 +3105,19 @@ fn build_rt_heap_value_equal(
   b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Else);
+
+  // A scratch handle and its promoted alias may both occur inside containers.
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(ref_cell));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  emit_canonical_ref_ptr(&mut b.instructions, ptr_a);
+  emit_canonical_ref_ptr(&mut b.instructions, ptr_b);
+  b.emit(Instruction::LocalGet(ptr_a));
+  b.emit(Instruction::LocalGet(ptr_b));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
 
   // Same type: dispatch on tag
 
@@ -3763,6 +3813,7 @@ mod tests {
   #[test]
   fn dyn_trait_equality_and_hash_ignore_vtable_id_while_separating_scalars() {
     let tags = ValueRuntimeTags {
+      ref_cell: 25,
       string: 1,
       buffer: 2,
       list: 3,
@@ -3943,6 +3994,7 @@ mod tests {
   #[test]
   fn compact_and_legacy_enum_payload_16392_hash_identically_with_live_heap_object_at_16392() {
     let tags = ValueRuntimeTags {
+      ref_cell: 25,
       string: 1,
       buffer: 2,
       list: 3,
@@ -4145,6 +4197,7 @@ mod tests {
   #[test]
   fn pure_scalar_vs_dynamic_boxed_list_equality_remains_transitive() {
     let tags = ValueRuntimeTags {
+      ref_cell: 25,
       string: 1,
       buffer: 2,
       list: 3,

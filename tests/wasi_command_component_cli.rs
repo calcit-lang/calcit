@@ -1239,7 +1239,10 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
       %{} 'FileEntry
         :defs $ {}
           'bad-fn $ %{} 'CodeEntry (:doc |)
-            :code $ quote $ defn bad-fn (x) (deref (ref x))
+            :code $ quote $ defn bad-fn (x)
+              let ((cell (ref x)))
+                remove-watch! cell :missing
+                deref cell
             :examples $ []
             :schema $ quote $ Fn Number (-> Number)
         :ns $ %{} 'NsEntry (:doc |)
@@ -1275,8 +1278,8 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
   assert!(!bad_compile.status.success(), "defref to unsupported fn must fail");
   let bad_stderr = String::from_utf8_lossy(&bad_compile.stderr);
   assert!(
-    bad_stderr.contains("E_WASI_COMMAND_DEPENDENCY"),
-    "expected E_WASI_COMMAND_DEPENDENCY for bad defref target, got: {bad_stderr}"
+    bad_stderr.contains("E_WASI_COMMAND_DEPENDENCY") && bad_stderr.contains("unsupported proc in WASM: remove-watch!"),
+    "expected unsupported watcher in reachable defref target, got: {bad_stderr}"
   );
 
   // Anonymous closure literal in defref must fail cleanly rather than leaving 0.0.
