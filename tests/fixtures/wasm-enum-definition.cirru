@@ -169,6 +169,37 @@
             :code $ quote $ do
               assert= true $ same-definition? (choose true) None
               assert= false $ same-definition? (choose false) None
+        'collect-score-ops $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn collect-score-ops (rows ops)
+            match (destruct-list rows)
+              (:none) ops
+              (:some head tail)
+                let
+                    score $ &+ head 1
+                  if (&> score 0)
+                    recur tail $ concat ops $ [] (make-score score)
+                    recur tail ops
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (List Change)
+            -> $ List Change
+          :tests $ [] $ %{} 'TestEntry
+            :name |preserves-change-payloads-through-conditional-append
+            :code $ quote $ let
+                start $ {} $ :score 5
+                ops $ collect-score-ops ([] -1 1 2)
+                  [] $ Change :replace start
+              assert= 3 $ .len ops
+              match (destruct-list ops)
+                (:some head tail)
+                  do
+                    match head
+                      (:replace value) (assert= start value)
+                      _ $ assert |expected-replacement false
+                    match (&list:nth tail 1)
+                      (:assoc key value)
+                        do (assert= :score key) (assert= 3 value)
+                      _ $ assert |expected-association false
+                (:none) (assert |expected-operations false)
         'finish-operation $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn finish-operation (op)
             match op

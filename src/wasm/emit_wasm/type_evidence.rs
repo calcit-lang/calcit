@@ -2601,6 +2601,50 @@ pub(super) fn infer_param_call_arity(param_name: &str, exprs: &[Calcit]) -> Opti
   found
 }
 
+/// Project a tail step to its next accumulator for analysis only. Require every
+/// back edge to advance the same tail and preserve the other formal parameters.
+fn fold_next_accumulator(expr: &Calcit, params: &[String], acc: usize, subject: usize, tail: &str) -> Option<Calcit> {
+  let Calcit::List(items) = expr else { return None };
+  match items.first()? {
+    Calcit::Proc(CalcitProc::Recur) if items.len() == params.len() + 1 => {
+      for (index, param) in params.iter().enumerate() {
+        let expected = if index == subject { tail } else { param.as_str() };
+        if index != acc && !matches!(&items[index+1], Calcit::Local(local) if local.sym.as_ref() == expected) {
+          return None;
+        }
+      }
+      let next_acc = items.get(acc + 1)?;
+      find_first_recur_args(next_acc).is_none().then(|| next_acc.clone())
+    }
+    Calcit::Syntax(CalcitSyntax::If, _) if items.len() == 4 && find_first_recur_args(&items[1]).is_none() => {
+      let project = |branch| fold_next_accumulator(branch, params, acc, subject, tail);
+      Some(Calcit::from(vec![
+        items[0].clone(),
+        items[1].clone(),
+        project(&items[2])?,
+        project(&items[3])?,
+      ]))
+    }
+    Calcit::Syntax(CalcitSyntax::CoreLet, _) if items.len() == 3 => {
+      let Calcit::List(binding) = &items[1] else { return None };
+      let Calcit::Local(local) = binding.first()? else { return None };
+      if binding.len() != 2
+        || find_first_recur_args(&binding[1]).is_some()
+        || local.sym.as_ref() == tail
+        || params.iter().any(|p| p == local.sym.as_ref())
+      {
+        return None;
+      }
+      Some(Calcit::from(vec![
+        items[0].clone(),
+        items[1].clone(),
+        fold_next_accumulator(&items[2], params, acc, subject, tail)?,
+      ]))
+    }
+    _ => None,
+  }
+}
+
 /// Prove the accumulator of a list fold by induction over its tail. The step
 /// sees only the candidate invariant, never properties unique to the first call.
 fn list_fold_invariant(
@@ -2619,10 +2663,10 @@ fn list_fold_invariant(
   }
   let args = matched.drop_left().to_vec();
   let shape = crate::wasm::host::codegen::destruct_list_match_shape(&args)?;
-  let (Calcit::Local(subject), Calcit::Local(acc), Calcit::List(step)) = (shape.subject, shape.none_body, shape.some_body) else {
+  let (Calcit::Local(subject), Calcit::Local(acc)) = (shape.subject, shape.none_body) else {
     return None;
   };
-  if !matches!(step.first(), Some(Calcit::Proc(CalcitProc::Recur))) || step.len() != params.len() + 1 || acc.sym == subject.sym {
+  if acc.sym == subject.sym {
     return None;
   }
   let head = shape.head?;
@@ -2632,30 +2676,56 @@ fn list_fold_invariant(
   }
   let acc_idx = params.iter().position(|p| p == acc.sym.as_ref())?;
   let subject_idx = params.iter().position(|p| p == subject.sym.as_ref())?;
-  for (index, param) in params.iter().enumerate() {
-    if index != acc_idx {
-      let expected = if index == subject_idx { tail.as_ref() } else { param.as_str() };
-      if !matches!(&step[index+1], Calcit::Local(local) if local.sym.as_ref() == expected) {
-        return None;
-      }
-    }
-  }
+  let step = fold_next_accumulator(shape.some_body, params, acc_idx, subject_idx, tail)?;
   let input = scope.get(acc.sym.as_ref())?;
-  let candidate = WasmTypeEvidence {
+  let mut candidate = WasmTypeEvidence {
     storage: input.storage.clone(),
+    element_constructor: input
+      .element_constructor
+      .clone()
+      .filter(|s| matches!(s, ListConstructors::EnumElements(_) | ListConstructors::Empty)),
     ..WasmTypeEvidence::contract(input.annotation.clone())
   };
   let list = scope.get(subject.sym.as_ref())?;
-  let item = list.known_list_element()?;
+  let item = list
+    .known_list_element()
+    .or_else(|| match expand_wasm_value_type(&list.annotation).as_ref() {
+      CalcitTypeAnnotation::List(item) => Some(WasmTypeEvidence::contract(item.clone())),
+      _ => None,
+    })?;
   let mut iteration = scope.clone();
   let mut remainder = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(item.annotation.clone())));
-  remainder.element_constructor.clone_from(&list.element_constructor);
+  // A tail shares facts about every element, but cannot inherit an indexed fact.
+  if matches!(list.element_constructor, Some(ListConstructors::EnumElements(_))) {
+    remainder.element_constructor.clone_from(&list.element_constructor);
+  }
+  let mut item = item;
+  match &list.storage {
+    OpenStorage::ListOf(slot) => {
+      item.storage = *slot.clone();
+      remainder.storage.clone_from(&list.storage);
+    }
+    OpenStorage::Unspecified => {}
+    _ => return None,
+  }
   iteration.insert(subject.sym.to_string(), remainder.clone());
   iteration.insert(tail.to_string(), remainder);
   iteration.insert(head.to_string(), item);
-  iteration.insert(acc.sym.to_string(), candidate.clone());
-  let next = infer_wasm_evidence_in_scope(ctx, &step[acc_idx + 1], &iteration, &HashMap::new(), visiting)?;
-  (candidate.annotation == next.annotation && candidate.storage == next.storage).then(|| (acc.sym.to_string(), candidate))
+  // The first back edge can introduce new variants. Accept the widened shape
+  // only if a second step over that shape proves it is closed under iteration.
+  for _ in 0..2 {
+    iteration.insert(acc.sym.to_string(), candidate.clone());
+    let next = infer_wasm_evidence_in_scope(ctx, &step, &iteration, &HashMap::new(), visiting)?;
+    if expand_wasm_value_type(&candidate.annotation) != expand_wasm_value_type(&next.annotation) || candidate.storage != next.storage {
+      return None;
+    }
+    let constructors = ListConstructors::join(candidate.element_constructor.as_ref(), next.element_constructor.as_ref());
+    if constructors == candidate.element_constructor {
+      return Some((acc.sym.to_string(), candidate));
+    }
+    candidate.element_constructor = constructors;
+  }
+  None
 }
 
 pub(super) fn infer_wasm_callable_result(
@@ -2800,13 +2870,13 @@ pub(super) fn infer_wasm_callable_result(
       if recurrent {
         actual.enum_slots = None;
       }
+      if let Some((acc, proven)) = &invariant
+        && acc == name
+      {
+        *actual = proven.clone();
+        continue;
+      }
       if open && recurrent {
-        if let Some((acc, proven)) = &invariant
-          && acc == name
-        {
-          *actual = proven.clone();
-          continue;
-        }
         let mut widened = WasmTypeEvidence::contract(parameter_type);
         widened.storage = actual.storage.clone();
         *actual = widened;
