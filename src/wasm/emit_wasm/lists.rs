@@ -67,6 +67,8 @@ pub(super) fn emit_list_from_locals(ctx: &mut WasmGenCtx, items: &[u32]) -> u32 
   emit_list_from_locals_typed(ctx, items, ContainerSlotKind::DynamicBoxed)
 }
 
+pub(super) const LIST_BOUNDS_TRAP: &str = "&list:nth: index out of bounds";
+
 /// `&list:nth list idx` — element at dynamic index.
 pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
@@ -106,6 +108,7 @@ pub(super) fn emit_list_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
   if ctx.runtime_fn_index.contains_key(TRAP_WRITER) {
     emit_trap_text(ctx, "&list:nth: index out of bounds\n")?;
   }
+  ctx.call_rt(LIST_BOUNDS_TRAP);
   ctx.emit(Instruction::Unreachable);
   ctx.emit(Instruction::End);
   Ok(())

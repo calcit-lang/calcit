@@ -723,7 +723,7 @@ pub(super) fn expr_uses_wasi_trap(expr: &Calcit) -> bool {
       matches!(
         xs.first(),
         Some(Calcit::Proc(
-          CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::NativeListNth
+          CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable
         ))
       ) || xs.iter().any(expr_uses_wasi_trap)
     }

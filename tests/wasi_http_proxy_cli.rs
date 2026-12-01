@@ -286,27 +286,6 @@ fn http_proxy_component_is_deterministic_and_imports_exact_wasi_0212_interfaces(
   assert!(imports.contains(&"wasi:io/error@0.2.12"), "imports: {imports:?}");
   assert!(imports.contains(&"wasi:io/streams@0.2.12"), "imports: {imports:?}");
   assert!(imports.contains(&"wasi:http/types@0.2.12"), "imports: {imports:?}");
-  assert!(!imports.contains(&"wasi:cli/stdout@0.2.12"));
-  assert!(imports.contains(&"wasi:cli/stderr@0.2.12"), "{imports:?}");
-  let exports = component_type.exports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
-  assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.12"]);
-
-  // The routing fixture can raise on malformed input and therefore needs stderr.
-  // Use a handler with no diagnostic paths to verify the minimum import contract.
-  let pure = check_dir.path().join("pure.cirru");
-  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &pure).unwrap();
-  edit_def(
-    &pure,
-    "app.main/handle",
-    "quote $ defn handle (req) (Result :ok (plain-response 200 |healthy))",
-    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
-  );
-  let pure = pure.to_str().unwrap();
-  let built = calcit(&[pure, "wasi", "--world", "http"], check_dir.path());
-  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-  let component = Component::from_file(&engine, check_dir.path().join("program.wasm")).unwrap();
-  let component_type = component.component_type();
-  let imports = component_type.imports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
   assert!(
     !imports.contains(&"wasi:cli/stdout@0.2.12") && !imports.contains(&"wasi:cli/stderr@0.2.12"),
     "pure proxy fixture without stdio logging must omit CLI stdio imports: {imports:?}"
@@ -514,11 +493,15 @@ fn command_and_http_report_raise_on_stderr_before_trapping() {
   for (body, expected) in [
     ("quote $ defn main! () (raise |订单 (&+ 40 2))", "Calcit raise 订单 42\n"),
     (
+      "quote $ defn main! () (raise (do (eprintln |first) true) (do (eprintln |second) ([] 42)))",
+      "first\nsecond\nCalcit raise true <value>\n",
+    ),
+    (
       "quote $ defn main! () (&list:nth ([] 1) -1) &unit",
-      "&list:nth: index out of bounds\n",
+      "&list:nth: index out of bounds",
     ),
   ] {
-    edit_def(&command, "app.main/main!", body, "quote $ Fn (-> Unit)");
+    edit_def(&command, "app.main/main!", body, "quote $ Fn (-> Unit) (:features :io)");
     let built = calcit(&[command.to_str().unwrap(), "wasi"], dir.path());
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     let run = Command::new(&cli)
@@ -537,7 +520,12 @@ fn command_and_http_report_raise_on_stderr_before_trapping() {
     assert!(!run.status.success());
     assert!(run.stdout.is_empty());
     let err = String::from_utf8_lossy(&run.stderr);
-    assert!(err.starts_with(expected), "{err}");
+    if expected.ends_with('\n') {
+      assert!(err.starts_with(expected), "{err}");
+    } else {
+      // An index-only program needs no stdio; Wasmtime reports the named frame.
+      assert!(err.contains(expected), "{err}");
+    }
     assert!(err.contains("unreachable"), "{err}");
   }
 

@@ -2089,6 +2089,7 @@ fn emit_wasm_impl(
       math_ops_fn_count,
       memory_layout,
       global_layout,
+      function_names: vec![(env.runtime_fn_index[LIST_BOUNDS_TRAP], LIST_BOUNDS_TRAP)],
       prune_unused_imports: true,
     },
   )?;

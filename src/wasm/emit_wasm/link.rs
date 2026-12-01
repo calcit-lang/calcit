@@ -9,6 +9,7 @@ use super::*;
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct LinkedModule {
+  pub(super) function_names: Vec<(u32, &'static str)>,
   pub(super) kept_import_indices: Vec<usize>,
   pub(super) fns: Vec<CompiledFn>,
   pub(super) needs_number_format: bool,
@@ -48,6 +49,7 @@ pub(super) fn link_module(fns: &[CompiledFn], num_imports: u32, layout: &ModuleF
     let needs_math_ops = layout.math_ops_fn_count > 0;
     let needs_number_stack = needs_number_format || needs_math_ops || touches_number_stack(fns, layout.global_layout.number_stack);
     return LinkedModule {
+      function_names: layout.function_names.clone(),
       kept_import_indices: (0..num_imports as usize).collect(),
       fns: fns.to_vec(),
       needs_number_format,
@@ -113,6 +115,11 @@ pub(super) fn link_module(fns: &[CompiledFn], num_imports: u32, layout: &ModuleF
   let needs_number_stack = needs_number_format || needs_math_ops || touches_number_stack(&kept_fns, layout.global_layout.number_stack);
 
   LinkedModule {
+    function_names: layout
+      .function_names
+      .iter()
+      .filter_map(|(i, name)| old_to_new.get(i).map(|index| (*index, *name)))
+      .collect(),
     kept_import_indices,
     fns: kept_fns,
     needs_number_format,
@@ -131,6 +138,7 @@ mod tests {
       math_ops_fn_count: 0,
       memory_layout: WasmMemoryLayout::compute(16384, 0),
       global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
       prune_unused_imports: false,
     }
   }
