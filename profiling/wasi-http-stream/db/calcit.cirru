@@ -1,0 +1,51 @@
+
+{}
+  :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
+  :package |stream-probe
+  :entries $ {} $ :default
+    {} (:description "|WASI HTTP streaming reference") (:init-fn 'stream-probe.main/main!) (:mode :native) (:reload-fn 'stream-probe.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'stream-probe.main
+    %{} 'FileEntry
+      :defs $ {}
+        'DbError $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum DbError (:backend String) (:capability-denied String) (:constraint-violation String) (:decode-error String) (:invalid-query String) (:timeout String) (:tx-error String) (:unsupported String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'invert-byte $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export invert-byte (b) (- 255 b)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'kv-get $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import kv-get (key) |calcit:db/kv@0.1.0 |get
+          :examples $ []
+          :schema $ quote $ Fn String
+            -> $ Result (Option Buffer) stream-probe.main/DbError
+        'kv-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import kv-set (key value ttl-ms) |calcit:db/kv@0.1.0 |set
+          :examples $ []
+          :schema $ quote $ Fn String Buffer (Option UInt64)
+            -> $ Result Unit stream-probe.main/DbError
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'route-status $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export route-status (path)
+            if (= path |/echo)
+              match (kv-get |app:seed)
+                (:err _) 403
+                (:ok result)
+                  match result
+                    (:none) 404
+                    (:some value)
+                      match (kv-set |app:probe value None)
+                        (:err _) 403
+                        (:ok _) 201
+              , 404
+          :examples $ []
+          :schema $ quote $ Fn String (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns stream-probe.main
