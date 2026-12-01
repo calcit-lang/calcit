@@ -7,6 +7,17 @@ trap 'rm -rf "$out"' EXIT
 mkdir -p "$out"/{components,wit/deps,host/tests}
 cp world.wit "$out/wit"
 cp "$bindgen/src/wasi_db_wit/db.wit" "$bindgen"/src/wasi_http_wit/*.wit "$out/wit/deps/"
+# Use the production WIT shipped by the adapter's locked wasip3 dependency.
+cargo metadata --locked --format-version 1 --manifest-path ../Cargo.toml > "$out/guest-metadata.json"
+python3 - "$out/guest-metadata.json" "$out/wit/deps/random-p3.wit" <<'PYTHON'
+import json
+from pathlib import Path
+import shutil
+import sys
+
+(pack,) = [p for p in json.loads(Path(sys.argv[1]).read_text())["packages"] if p["name"] == "wasip3"]
+shutil.copyfile(Path(pack["manifest_path"]).parent / "wit/deps/random.wit", sys.argv[2])
+PYTHON
 calcit wasm --boundary component --emit-path "$out"
 wasm-tools component embed "$out/wit" "$out/program.wasm" -o "$out/business-core.wasm"
 wasm-tools component new "$out/business-core.wasm" -o "$out/components/routing.wasm"

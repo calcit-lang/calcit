@@ -66,6 +66,13 @@ async fn calcit_stream_kv() {
       assert_eq!(reply.status, expected_status);
       assert_eq!(reply.body.len(), expected.len());
       assert!(reply.body == expected);
+      let sample = kv.lock().unwrap().get(&inspector, "app:sample").unwrap();
+      if expected_status == 201 {
+        let sample = sample.expect("successful Calcit handler must persist host random bytes");
+        assert!((1..=16).contains(&sample.len()));
+      } else {
+        assert!(sample.is_none());
+      }
       if turn > 0 {
         samples.push(elapsed);
       }

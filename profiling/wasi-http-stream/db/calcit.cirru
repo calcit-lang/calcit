@@ -43,9 +43,24 @@
                     (:some value)
                       match (kv-set |app:probe value None)
                         (:err _) 403
-                        (:ok _) 201
+                        (:ok _) (store-sample)
               , 404
           :examples $ []
           :schema $ quote $ Fn String (-> Number)
+        'secure-bytes $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import secure-bytes (size) |wasi:random/random@0.3.2 |get-random-bytes
+          :examples $ []
+          :schema $ quote $ Fn UInt64 (-> Buffer)
+        'store-sample $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn store-sample ()
+            match (number->uint64 16)
+              (:err reason) (raise reason)
+              (:ok size)
+                match
+                  kv-set |app:sample (secure-bytes size) None
+                  (:err _) 403
+                  (:ok _) 201
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns stream-probe.main
