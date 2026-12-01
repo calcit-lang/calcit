@@ -313,8 +313,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/stream-host
-      CARGO_PROFILE_DEV_DEBUG: 0
-      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -322,7 +322,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: calcit-lang/calcit-bindgen
-          ref: 01ea1728730247a771de6b7c3339719585e3c7ac
+          ref: 582fc963376788cd71ef2e3465ebcc2b8b5c2978
           path: bindgen
           persist-credentials: false
       - uses: actions/download-artifact@v8.0.2

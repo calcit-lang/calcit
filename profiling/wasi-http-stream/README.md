@@ -12,7 +12,7 @@ Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`
 
 ## 同一请求中的 KV、固定上游和流式响应
 
-运行 `bash profiling/wasi-http-stream/db/run.sh /path/to/calcit-bindgen`，将最后一个参数替换为解压后的 [bindgen 验收源码目录](https://github.com/calcit-lang/calcit-bindgen/archive/01ea1728730247a771de6b7c3339719585e3c7ac.tar.gz) 的路径。这份未发版源码含有 [固定上游宿主接口](https://github.com/calcit-lang/calcit-bindgen/pull/67)，可以与下述命令配对复现。使用 Calcit 0.54.0、Rust 1.100.0 和该工具链的 wasm32-unknown-unknown target。脚本从当前 Calcit 程序导出接口，用该 checkout 的 `validate --wit` 核对即将嵌入的 WIT。字段顺序或参数类型不匹配时会在封装前报错。校验通过后，脚本在临时目录组合组件并按该 checkout 的 Cargo.lock 构建宿主测试。
+运行 `bash profiling/wasi-http-stream/db/run.sh /path/to/calcit-bindgen`，将最后一个参数替换为解压后的 [bindgen 验收源码目录](https://github.com/calcit-lang/calcit-bindgen/archive/582fc963376788cd71ef2e3465ebcc2b8b5c2978.tar.gz) 的路径。这份未发版源码含有 [固定上游宿主接口](https://github.com/calcit-lang/calcit-bindgen/pull/67)，可以与下述命令配对复现。使用 Calcit 0.54.0、Rust 1.100.0 和该工具链的 wasm32-unknown-unknown target。脚本从当前 Calcit 程序导出接口，用该 checkout 的 `validate --wit` 核对即将嵌入的 WIT。字段顺序或参数类型不匹配时会在封装前报错。校验通过后，脚本在临时目录组合组件并按该 checkout 的 Cargo.lock 构建宿主测试。
 
 请求 /enrich 时，Calcit 读取 app:seed 并逐字节核对夹具种子（00 ff 41），缺少种子返回 404，内容有误返回 422。匹配后从 WASI 安全随机源读取最多 16 字节，用一次 KV 写入将 Buffer 存到 app:sample。成功时宿主独立读回样本；权限拒绝时返回 403。验收还覆盖只授权 app:seed 与 app:probe 的情形，检查样本和中间键均未创建。每次都核对完整的 2 MiB 转换响应。这里的宿主收集完整响应，首块提前到达由上面的 HTTP 客户端单独验证。
 
@@ -21,3 +21,5 @@ Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`
 数据库路由成功后，适配器通过 WASI HTTP 0.3.2 client 访问宿主配置的回环上游。上游返回 204 后服务返回 201 并流式转换正文。慢上游超过 250 ms 的首字节时限时，服务返回 504；同一实例随后恢复正常。一次完整回放中，上游实际收到 11 个请求，数据库校验失败的请求不会访问上游。
 
 一次本地回放的组合组件大小为 208494 字节，8 次热请求的中位耗时为 27.77 ms，吞吐量为 72.08 MiB/s。可用上述命令在目标机器上重测。
+
+GitHub Actions 的 `WASI 0.3 streaming business benchmark` 使用当前提交构建的 Calcit 和上面固定的 bindgen 主分支提交，依次执行分段上传和 KV 联合服务回放。修改夹具、Component ABI 或相关 CI 配置时会触发，完整发布检查也会执行。耗时和吞吐量记录在作业日志中。
