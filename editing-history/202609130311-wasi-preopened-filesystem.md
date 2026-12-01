@@ -20,3 +20,7 @@
 - 确定性 Preview 1 假宿主覆盖最长 preopen、UTF-8 内容以及多次 partial read/write。
 - 真实 Wasmtime 覆盖 named preopen 成功、无 preopen fail-closed、绝对路径、`..` 越界和非法 UTF-8。
 - core WASM 对文件能力保持 `E_WASM_CAPABILITY` 拒绝。
+
+## 2026-12-01 二进制文件
+
+`FsPath .read-bytes` 和 `.write-bytes!` 沿用 WASI 0.3 command 的 preopen 查找、文件错误与 4 MiB 上限。文本与 Buffer 共用字节流传输，只有文本读取校验 UTF-8。JS 宿主可以分别注入同步二进制读写接口，避免默认导入 Node 文件系统。真实 Wasmtime 回放直接对比宿主文件字节，同时覆盖空 Buffer 截断、符号链接越界与 HTTP world 拒绝文件访问。
