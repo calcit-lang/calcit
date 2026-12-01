@@ -733,11 +733,11 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
     return Err("match requires a value and branches".into());
   }
 
-  if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(args) {
-    return emit_destruct_list_match(ctx, &shape);
-  }
-
   let storage = infer_wasm_evidence(ctx, expr).storage;
+
+  if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(args) {
+    return emit_destruct_list_match(ctx, &shape, &storage);
+  }
 
   // Collect branches: separate tag branches and wildcard
   let mut branches = match_branches(args.iter().skip(1));
@@ -1123,6 +1123,7 @@ fn emit_common_row_body(
   rows: &BTreeMap<String, [LiteralField; 2]>,
   element: &WasmTypeEvidence,
   body: &Calcit,
+  result_storage: &OpenStorage,
 ) -> Result<(), String> {
   let mut groups: Vec<(&[LiteralField; 2], Vec<u32>)> = Vec::new();
   for (key, fields) in rows {
@@ -1166,7 +1167,7 @@ fn emit_common_row_body(
     value.element_constructor = Some(ListConstructors::Row(Arc::new((*fields).clone())));
     ctx.local_types.insert(head.to_owned(), value);
     ctx.reset_initialized_atoms.clone_from(&before);
-    emit_expr(ctx, body)?;
+    emit_storage_value(ctx, body, NativeValRepr::F64, result_storage)?;
     if let Some(known) = &mut common_resets {
       known.retain(|k| ctx.reset_initialized_atoms.contains(k));
     } else {
@@ -1189,10 +1190,11 @@ fn emit_common_row_body(
 pub(super) fn emit_destruct_list_match(
   ctx: &mut WasmGenCtx,
   shape: &crate::wasm::host::codegen::DestructListMatch<'_>,
+  result_storage: &OpenStorage,
 ) -> Result<(), String> {
   if shape.subject_is_known_empty(&ctx.local_types) {
     // The recognizer requires an already-evaluated local as the subject.
-    return emit_expr(ctx, shape.none_body);
+    return emit_storage_value(ctx, shape.none_body, NativeValRepr::F64, result_storage);
   }
   let subject_ev = infer_wasm_value_evidence(ctx, shape.subject);
   let elem_ev = subject_ev.as_ref().and_then(|ev| {
@@ -1215,7 +1217,7 @@ pub(super) fn emit_destruct_list_match(
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
   ctx.block_depth += 1;
-  emit_expr(ctx, shape.none_body)?;
+  emit_storage_value(ctx, shape.none_body, NativeValRepr::F64, result_storage)?;
   let none_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
   let prev_head = shape.head.and_then(|h| ctx.local_types.get(h.as_ref()).cloned());
@@ -1275,9 +1277,9 @@ pub(super) fn emit_destruct_list_match(
     elem_ev.as_ref(),
     subject_ev.as_ref().and_then(|ev| ev.element_constructor.as_ref()),
   ) {
-    emit_common_row_body(ctx, head, rows, element, shape.some_body)?;
+    emit_common_row_body(ctx, head, rows, element, shape.some_body, result_storage)?;
   } else {
-    emit_expr(ctx, shape.some_body)?;
+    emit_storage_value(ctx, shape.some_body, NativeValRepr::F64, result_storage)?;
   }
   ctx.reset_initialized_atoms.retain(|k| none_resets.contains(k));
   if let Some(head) = shape.head {

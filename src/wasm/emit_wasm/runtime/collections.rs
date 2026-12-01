@@ -2211,15 +2211,165 @@ pub(in crate::wasm::emit_wasm) fn build_rt_map_contains_key_typed(
   )
 }
 
-pub(in crate::wasm::emit_wasm) fn build_rt_map_contains_value(root_contains_value_idx: u32) -> CompiledFn {
-  let mut b = RuntimeFnBuilder::new(3);
+pub(in crate::wasm::emit_wasm) fn build_rt_map_contains_value(
+  root_contains_value_idx: u32,
+  boxed_extract_scalar_by_tag_idx: u32,
+  is_heap_ptr_idx: u32,
+) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(3); // 0=map_ptr, 1=target, 2=caller_v_desc
+  let kv_header = b.alloc_i32();
+  let map_k_desc = b.alloc_i32();
+  let map_v_desc = b.alloc_i32();
+  let map_v = b.alloc_i32();
+  let map_v_tag = b.alloc_i32();
+  let map_v_strict = b.alloc_i32();
+  let caller_v = b.alloc_i32();
+  let caller_v_tag = b.alloc_i32();
   let root = b.alloc_i32();
+  let lookup_target = b.alloc_f64();
+  let lookup_kind = b.alloc_i32();
+  let matched = b.alloc_i32();
+  let raw_val = b.alloc_f64();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::I32Load(mem_arg_i32(4)));
+  b.emit(Instruction::LocalSet(kv_header));
+  rt_emit_extract_map_kv_descs(&mut b, kv_header, map_k_desc, map_v_desc);
+  b.emit(Instruction::LocalGet(map_v_desc));
+  b.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(map_v));
+  rt_emit_extract_scalar_tag(&mut b, map_v_desc);
+  b.emit(Instruction::LocalSet(map_v_tag));
+  b.emit(Instruction::LocalGet(map_v_desc));
+  b.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(map_v_strict));
+
+  b.emit(Instruction::LocalGet(2));
+  b.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(caller_v));
+  rt_emit_extract_scalar_tag(&mut b, 2);
+  b.emit(Instruction::LocalSet(caller_v_tag));
+
+  // Fast disjoint rejections
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::EmptyUntyped as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::ExactHeapPtr as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(caller_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::ExactHeapPtr as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(caller_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  rt_emit_scalar_tags_compatible(&mut b, map_v_tag, caller_v_tag);
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::LocalSet(lookup_target));
+  b.emit(Instruction::LocalGet(map_v_desc));
+  b.emit(Instruction::LocalSet(lookup_kind));
+
+  // Case 1: PureScalar(tag) map queried with heap-boxed DynamicBoxed target -> unbox needle
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(map_v_tag));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalGet(caller_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::LocalGet(map_v_tag));
+  b.emit(Instruction::Call(boxed_extract_scalar_by_tag_idx));
+  b.emit(Instruction::LocalSet(raw_val));
+  b.emit(Instruction::LocalSet(matched));
+  b.emit(Instruction::LocalGet(matched));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(raw_val));
+  b.emit(Instruction::LocalSet(lookup_target));
+  b.emit(Instruction::End);
+  b.emit(Instruction::Else);
+
+  // Case 2: STRICT_BOXED map queried with unboxed PureScalar(tag) needle -> eq_scalar_vs_boxed
+  b.emit(Instruction::LocalGet(map_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(map_v_strict));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalGet(caller_v));
+  b.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalGet(caller_v_tag));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
+  b.emit(Instruction::LocalGet(2));
+  b.emit(Instruction::I32Const(NEEDLE_SCALAR_TAG_LOOKUP_BIT));
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::LocalSet(lookup_kind));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+
   b.emit(Instruction::LocalGet(0));
   b.emit(Instruction::I32Load(mem_arg_i32(8)));
   b.emit(Instruction::LocalSet(root));
   b.emit(Instruction::LocalGet(root));
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::LocalGet(2));
+  b.emit(Instruction::LocalGet(lookup_target));
+  b.emit(Instruction::LocalGet(lookup_kind));
   b.emit(Instruction::Call(root_contains_value_idx));
   b.finish(vec![ValType::I32, ValType::F64, ValType::I32], vec![ValType::I32])
 }

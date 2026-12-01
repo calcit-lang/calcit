@@ -3091,6 +3091,28 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
                 not (&= a c)
           :examples $ []
           :schema $ quote $ Fn Number Number (-> Bool)
+        'boxed-map-includes-check $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export boxed-map-includes-check ()
+            let
+                bool-map $ &{} 0 false 1 1 2 nil
+                zero-map $ &{} :a 0 :b 1
+                dyn-bool $ as-dyn bool-map
+                dyn-zero $ as-dyn zero-map
+                dyn-num-map $ as-dyn (&{} :a 10 :b 20)
+                dyn-false $ as-dyn false
+                dyn-num $ as-dyn 20
+              +
+                if (&map:includes? dyn-bool false) 1 0
+                if (not (&map:includes? dyn-bool 0)) 2 0
+                if (&map:includes? dyn-bool nil) 4 0
+                if (not (&map:includes? dyn-bool true)) 8 0
+                if (&map:includes? dyn-zero 0) 16 0
+                if (not (&map:includes? dyn-zero false)) 32 0
+                if (not (&map:includes? dyn-zero nil)) 64 0
+                if (&map:includes? dyn-num-map dyn-num) 128 0
+                if (not (&map:includes? dyn-num-map dyn-false)) 256 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
         'struct-to-map-num $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export struct-to-map-num () (&buf-list:push (&buf-list:new) (&struct:to-map (NumBox :n 42)))
           :examples $ []
@@ -3170,6 +3192,13 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
     .call(&mut store, (ptr_a, ptr_b))
     .expect("map widening check");
   assert_eq!(ok_widen, 1.0);
+
+  let ok_includes = instance
+    .get_typed_func::<(), f64>(&mut store, "boxed-map-includes-check")
+    .expect("boxed-map-includes-check")
+    .call(&mut store, ())
+    .expect("boxed map includes check");
+  assert_eq!(ok_includes, 511.0);
 
   let ok_boxed = instance
     .get_typed_func::<(), f64>(&mut store, "promote-boxed-json-bool-hof")

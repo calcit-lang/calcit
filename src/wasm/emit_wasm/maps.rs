@@ -302,8 +302,14 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     args.iter().step_by(2).all(|key| matches!(key, Calcit::Tag(_))),
   )
   .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
+  let has_unboxed_scalar_val = storage != OpenStorage::Boxed
+    && v_descs
+      .iter()
+      .any(|&d| (d & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32);
   let v_desc = if storage == OpenStorage::Boxed {
     heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
+  } else if (v_desc & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed_scalar_val {
+    ContainerSlotKind::DynamicBoxed as u32
   } else {
     v_desc
   };
@@ -422,15 +428,19 @@ pub(super) fn emit_map_includes(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let value = &args[1];
   let evidence = infer_wasm_evidence(ctx, value);
-  ctx.emit(Instruction::LocalGet(ptr));
-  let kind = if boxed {
+  let target_local = ctx.alloc_local();
+  let target_desc = if boxed {
     emit_map_value(ctx, value, &evidence, &OpenStorage::Boxed)?;
-    ContainerSlotKind::ExactHeapPtr
+    ctx.emit(Instruction::LocalSet(target_local));
+    heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
   } else {
     emit_expr(ctx, value)?;
-    ContainerSlotKind::PureScalar
+    ctx.emit(Instruction::LocalSet(target_local));
+    heap::emit_normalize_expr_slot_desc(ctx, value, target_local)
   };
-  ctx.emit(Instruction::I32Const(kind as i32));
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::LocalGet(target_local));
+  ctx.emit(Instruction::I32Const(target_desc as i32));
   ctx.call_rt("__rt_map_contains_value");
   ctx.emit(Instruction::F64ConvertI32U);
   Ok(())

@@ -126,8 +126,12 @@ pub(super) fn infer_list_concat_evidence(
   let mut constructors = Some(ListConstructors::Empty);
   let mut any_boxed = false;
   let mut all_promote_to_boxed = true;
+  let mut single_storage = OpenStorage::Unspecified;
   for arg in args {
     let arg_ev = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting)?;
+    if args.len() == 1 {
+      single_storage = arg_ev.storage.clone();
+    }
     let arg_boxed = arg_ev.storage == OpenStorage::Boxed
       || matches!(&arg_ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed));
     any_boxed |= arg_boxed;
@@ -196,12 +200,15 @@ pub(super) fn infer_list_concat_evidence(
     )
   };
   let strict_boxed = any_boxed || (all_promote_to_boxed && members.is_some() && elem_scalar_collision);
+  let storage = if args.len() == 1 && !matches!(single_storage, OpenStorage::Unspecified) {
+    single_storage
+  } else if strict_boxed {
+    OpenStorage::Boxed
+  } else {
+    OpenStorage::Unspecified
+  };
   Some(WasmTypeEvidence {
-    storage: if strict_boxed {
-      OpenStorage::Boxed
-    } else {
-      OpenStorage::Unspecified
-    },
+    storage,
     element_constructor: constructors,
     list_element_types: members,
     ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(inner)))

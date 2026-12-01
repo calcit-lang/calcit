@@ -358,6 +358,13 @@
                 assert= true $ &map:includes? old nil
                 assert= true $ &map:includes? added false
                 assert= false $ &map:includes? added 0
+                assert= true $ &map:includes? (assert-type old Dynamic) nil
+                assert= true $ includes? (assert-type added Dynamic) false
+                assert= false $ includes? (assert-type added Dynamic) 0
+                assert= false $ &map:includes? (assert-type added Dynamic) nil
+                assert= false $ includes? (assert-type ({} (:a 1) (:b 2)) Dynamic) false
+                assert= true $ &map:includes? ({} (:a 0) (:b 2)) (indexed-value 2)
+                assert= false $ &map:includes? ({} (:a 0) (:b 2)) (indexed-value 3)
             %{} 'TestEntry (:name |merge-open-map-values-in-both-orders)
               :code $ quote $ let
                   old $ {} (nil nil) (:x 1)
@@ -837,5 +844,42 @@
               []
                 zero-after-step? (:: :start 0) false
                 zero-after-step? (:: :start 0) true
+        'concat-single-boxed-nil? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn concat-single-boxed-nil? ()
+            let
+                xs $ concat $ [] (indexed-value 4) (indexed-value 3)
+                ys $ concat $ [] (indexed-value 4) |text
+              []
+                nil? $ &list:nth xs 0
+                nil? $ &list:nth xs 1
+                nil? $ &list:nth ys 0
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Bool)) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |preserves-boxed-slot-storage)
+            :code $ quote $ assert= ([] true false true)
+              concat-single-boxed-nil?
+        'destruct-boxed-head-nil? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn destruct-boxed-head-nil? (xs idx)
+            &= nil $ match (destruct-list xs)
+              (:none) nil
+              (:some _ _) (&list:nth ([] nil |text) idx)
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Bool)
+          :tests $ [] $ %{} 'TestEntry (:name |boxes-fast-path-none-arm)
+            :code $ quote $ assert= ([] true true false)
+              []
+                destruct-boxed-head-nil? ([]) 0
+                destruct-boxed-head-nil? ([] 1) 0
+                destruct-boxed-head-nil? ([] 1) 1
+        'walk-raw-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk-raw-map (n m)
+            if (<= n 0)
+              if (&map:contains? m :a) 7 0
+              walk-raw-map (- n 1) m
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Tag Number) (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |recursive-raw-scalar-map)
+            :code $ quote $ assert= 7
+              walk-raw-map 2 $ {} (:a 7) (:b 9)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)

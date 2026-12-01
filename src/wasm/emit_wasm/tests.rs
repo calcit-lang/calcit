@@ -4298,10 +4298,7 @@ fn recur_dynamic_boxed_widening_rejects_map_and_raw_scalar_misuse() {
     &dyn_list,
   )
   .expect_err("loop replacing Map with String must reject downstream &map:get on widened Dynamic");
-  assert!(
-    err.starts_with("E_WASM_SET_ELEMENT_KIND:") || err.starts_with("E_WASM_CALL_SPECIALIZATION:"),
-    "{err}"
-  );
+  assert!(err.starts_with("E_WASM_SET_ELEMENT_KIND:"), "{err}");
 
   // Back edge replaces initial Map with Number -> widened to Dynamic + Boxed.
   // Downstream code assuming raw numeric comparison `&<` must be rejected with E_WASM_NIL_TYPE_EVIDENCE.
@@ -4325,10 +4322,7 @@ fn recur_dynamic_boxed_widening_rejects_map_and_raw_scalar_misuse() {
     &dyn_list,
   )
   .expect_err("loop replacing Map with Number must reject downstream raw numeric comparison");
-  assert!(
-    err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:") || err.starts_with("E_WASM_CALL_SPECIALIZATION:"),
-    "{err}"
-  );
+  assert!(err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:"), "{err}");
 
   // Back edge supplying unboxed unproven Dynamic into Boxed loop must reject with E_WASM_NIL_TYPE_EVIDENCE.
   let open_back_edge_body = [Calcit::from(vec![
@@ -4356,8 +4350,175 @@ fn recur_dynamic_boxed_widening_rejects_map_and_raw_scalar_misuse() {
   )
   .expect_err("unproven unboxed Dynamic back edge must fail boxing into Dynamic+Boxed loop");
   assert!(
-    err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:") || err.starts_with("E_WASM_CALL_SPECIALIZATION:"),
+    err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:") && err.contains("cannot box a scalar of unproven type"),
     "{err}"
+  );
+}
+
+#[test]
+fn recur_dynamic_scalar_origin_change_widens_to_boxed_for_nil_check() {
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::from([
+      ("__rt_alloc".to_owned(), 0),
+      ("__rt_is_heap_ptr".to_owned(), 1),
+      ("__rt_f64_value_eq".to_owned(), 2),
+      ("__rt_value_equal".to_owned(), 3),
+    ]),
+    tag_index: HashMap::from([
+      ("nil".to_owned(), 0),
+      ("unit".to_owned(), 1),
+      ("bool".to_owned(), 2),
+      ("number".to_owned(), 3),
+      ("string".to_owned(), 4),
+      ("tag".to_owned(), 5),
+    ]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("tests.wasm"),
+    at_def: Arc::from("recur-origin-to-nil"),
+  });
+  let dyn_num = WasmTypeEvidence {
+    scalar_origin: Some(Arc::new(CalcitTypeAnnotation::Number)),
+    ..WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone())
+  };
+  let c_sym = Calcit::Local(CalcitLocal {
+    idx: 10,
+    sym: Arc::from("c"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let x_sym = Calcit::Local(CalcitLocal {
+    idx: 11,
+    sym: Arc::from("x"),
+    info,
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  let body = [Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::If, Arc::from("tests.wasm")),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::NativeEquals), c_sym, Calcit::Number(0.0)]),
+    Calcit::from(vec![
+      Calcit::Proc(CalcitProc::Recur),
+      Calcit::Number(1.0),
+      Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::AssertType, Arc::from("tests.wasm")),
+        Calcit::Nil,
+        Calcit::Tag(EdnTag::new("dynamic")),
+      ]),
+    ]),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::NativeEquals), x_sym, Calcit::Nil]),
+  ])];
+  let mut ctx = WasmGenCtx::new(2, env);
+  let c_param = ctx.alloc_local();
+  let x_param = ctx.alloc_local();
+  ctx.locals.insert("c".to_owned(), c_param);
+  ctx.locals.insert("x".to_owned(), x_param);
+  super::emit_selected_recur_loop(
+    &mut ctx,
+    &["c".to_owned(), "x".to_owned()],
+    vec![c_param, x_param],
+    vec![WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)), dyn_num],
+    &body,
+    &[Arc::new(CalcitTypeAnnotation::Number), super::DYNAMIC_TYPE.clone()],
+  )
+  .expect("Dynamic loop widening scalar_origin from Number to Nil should support nil?");
+}
+
+#[test]
+fn dynamic_map_includes_method_preserves_target_slot_descriptor() {
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::from([
+      ("__rt_type_of".to_owned(), 0),
+      ("__rt_map_contains_value".to_owned(), 1),
+      ("__rt_set_find_elem_typed".to_owned(), 2),
+      ("__rt_str_find_index".to_owned(), 3),
+    ]),
+    tag_index: HashMap::from([
+      ("nil".to_owned(), 0),
+      ("unit".to_owned(), 1),
+      ("bool".to_owned(), 2),
+      ("number".to_owned(), 3),
+      ("tag".to_owned(), 4),
+      ("list".to_owned(), 5),
+      ("map".to_owned(), 6),
+      ("set".to_owned(), 7),
+      ("string".to_owned(), 8),
+    ]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+
+  let mut ctx = WasmGenCtx::new(1, env);
+  ctx.locals.insert("dyn_val".to_owned(), 0);
+  ctx
+    .local_types
+    .insert("dyn_val".to_owned(), WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone()));
+  let dyn_sym = Calcit::Local(CalcitLocal {
+    idx: 0,
+    sym: Arc::from("dyn_val"),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.wasm"),
+      at_def: Arc::from("dyn-includes"),
+    }),
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  super::methods::emit_method_invoke(&mut ctx, "includes?", &[dyn_sym, Calcit::Bool(false)]).expect("dynamic .includes? should emit");
+
+  let expected_desc =
+    super::heap::pack_slot_desc(super::heap::ContainerSlotKind::PureScalar, false, super::heap::ScalarKindTag::Bool) as i32;
+  let call_pos = ctx
+    .instructions
+    .iter()
+    .position(|instr| matches!(instr, Instruction::Call(1)))
+    .expect("expected __rt_map_contains_value call");
+  assert!(call_pos >= 1);
+  assert!(
+    matches!(ctx.instructions[call_pos - 1], Instruction::I32Const(val) if val == expected_desc),
+    "expected Bool slot descriptor {expected_desc} before __rt_map_contains_value, got {:?}",
+    ctx.instructions[call_pos - 1]
   );
 }
 

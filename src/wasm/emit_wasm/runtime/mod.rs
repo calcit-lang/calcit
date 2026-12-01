@@ -1089,7 +1089,11 @@ pub(super) fn build_runtime_fns(
 
   let map_contains_value_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_map_contains_value"), map_contains_value_idx);
-  fns.push(build_rt_map_contains_value(map_root_contains_value_idx));
+  fns.push(build_rt_map_contains_value(
+    map_root_contains_value_idx,
+    boxed_extract_scalar_by_tag_idx,
+    is_heap_ptr_idx,
+  ));
 
   let map_dissoc_typed_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_map_dissoc_typed"), map_dissoc_typed_idx);

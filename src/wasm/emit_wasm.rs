@@ -1557,12 +1557,16 @@ fn emit_wasm_impl(
       .collect::<HashMap<_, _>>();
     let qualified = format!("{ns}/{name}");
     let open_dynamic_cycle = !open_dynamic_defs.contains(&qualified) && scc_has_open_dynamic(&qualified, &calls, &open_dynamic_defs);
+    let carries_open_storage_param = signature.arg_types.iter().any(type_may_carry_open_storage);
     let definition = Arc::new(StaticFnDef {
       // A method target is selected from the actual receiver during emission.
       // Such an edge can close a cycle missing from the static call graph.
       recursive_name: (method_sensitive_defs.contains(&qualified)
         || trait_sensitive_defs.contains(&qualified)
-        || ((nil_sensitive_defs.contains(&qualified) || open_dynamic_defs.contains(&qualified) || open_dynamic_cycle)
+        || ((nil_sensitive_defs.contains(&qualified)
+          || open_dynamic_defs.contains(&qualified)
+          || open_dynamic_cycle
+          || carries_open_storage_param)
           && calls_itself(&qualified, &calls)))
       .then(|| qualified.clone()),
       params,
@@ -3501,6 +3505,25 @@ fn reachable_call_targets<'a>(name: &str, calls: &'a HashMap<String, HashSet<Str
   seen
 }
 
+fn type_may_carry_open_storage(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let expanded = expand_wasm_value_type(ty);
+  matches!(
+    expanded.as_ref(),
+    CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::TypeSlot(_)
+      | CalcitTypeAnnotation::List(_)
+      | CalcitTypeAnnotation::Tuple(_)
+      | CalcitTypeAnnotation::Set(_)
+      | CalcitTypeAnnotation::Map(_, _)
+      | CalcitTypeAnnotation::Enum(_, _)
+      | CalcitTypeAnnotation::EnumValue(_)
+      | CalcitTypeAnnotation::Struct(_, _)
+      | CalcitTypeAnnotation::StructValue(_)
+      | CalcitTypeAnnotation::TypeRef(_, _)
+  )
+}
+
 fn scc_has_open_dynamic(name: &str, calls: &HashMap<String, HashSet<String>>, open_dynamic_defs: &HashSet<String>) -> bool {
   if !calls_itself(name, calls) {
     return false;
@@ -4156,6 +4179,7 @@ fn emit_selected_recur_loop(
   let initial_types = argument_types;
   let mut effective_types = initial_types.clone();
   let mut alternatives: Vec<Vec<WasmTypeEvidence>> = effective_types.iter().map(|evidence| vec![evidence.clone()]).collect();
+  let mut scalar_origin_dynamic_candidates = vec![false; params.len()];
   let start = ctx.instructions.len();
   loop {
     ctx.instructions.truncate(start);
@@ -4277,6 +4301,24 @@ fn emit_selected_recur_loop(
         }
       }
       Err(error) if error.starts_with(RECUR_EVIDENCE_RETRY) && !losses.is_empty() => {}
+      Err(error) if error.starts_with("E_WASM_NIL_TYPE_EVIDENCE:") => {
+        if let Some(index) = (0..params.len()).find(|&idx| {
+          scalar_origin_dynamic_candidates[idx]
+            && effective_types[idx].storage != OpenStorage::Boxed
+            && declared
+              .get(idx)
+              .is_some_and(|ty| matches!(expand_wasm_value_type(ty).as_ref(), CalcitTypeAnnotation::Dynamic))
+        }) {
+          scalar_origin_dynamic_candidates[index] = false;
+          effective_types[index] = WasmTypeEvidence {
+            storage: OpenStorage::Boxed,
+            ..WasmTypeEvidence::contract(declared[index].clone())
+          };
+          alternatives[index] = vec![effective_types[index].clone()];
+          continue;
+        }
+        return Err(error);
+      }
       Err(error) if error.starts_with(RECUR_IMPL_RETRY) => {
         return Err(error.replacen(RECUR_IMPL_RETRY, "E_WASM_CALL_SPECIALIZATION", 1));
       }
@@ -4286,6 +4328,13 @@ fn emit_selected_recur_loop(
       other => return other,
     }
     for loss in &losses {
+      if loss.scalar_origin
+        && declared
+          .get(loss.index)
+          .is_some_and(|ty| matches!(expand_wasm_value_type(ty).as_ref(), CalcitTypeAnnotation::Dynamic))
+      {
+        scalar_origin_dynamic_candidates[loss.index] = true;
+      }
       for evidence in std::iter::once(&mut effective_types[loss.index]).chain(&mut alternatives[loss.index]) {
         if loss.literal_fields {
           evidence.literal_fields = None;
@@ -5060,7 +5109,7 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
     return emit_expr_as_repr(ctx, expr, repr);
   }
   let actual = infer_wasm_evidence(ctx, expr);
-  if actual.storage == *expected {
+  if actual.storage == *expected || matches!(actual.annotation.as_ref(), CalcitTypeAnnotation::Never) {
     return emit_expr_as_repr(ctx, expr, repr);
   }
   match expected {
