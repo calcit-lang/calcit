@@ -852,6 +852,13 @@ fn whole_project_fix_loads_modules_from_all_entries_and_reports_missing_dependen
     "unrelated entry module declaration",
   );
   assert_success(
+    &run_calcit(&snapshot, &["--check-only"]),
+    "entry-only check ignores the missing prime module",
+  );
+  let missing_module = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
+  assert!(!missing_module.status.success());
+  assert!(String::from_utf8_lossy(&missing_module.stderr).contains("missing.cirru"));
+  assert_success(
     &run_fix(
       &snapshot,
       &["--ns", "app.main", "--preset", "surface-latest-v2", "--format", "json"],
@@ -907,6 +914,18 @@ fn whole_project_fix_loads_modules_from_all_entries_and_reports_missing_dependen
     &run_calcit(&snapshot, &["--entry", "prime", "--check-only"]),
     "prime entry strict check",
   );
+
+  for entry in ["default", "prime"] {
+    let all_defs = run_calcit(&snapshot, &["--entry", entry, "--check-only", "--all-defs", "--format", "json"]);
+    let report = parse_stdout(&all_defs);
+    let definitions = report["data"]["definitions"].as_array().unwrap();
+    assert!(
+      definitions
+        .iter()
+        .any(|row| row["definition"] == "app.main/use-prime-module" && row["status"] == "passed"),
+      "{report}"
+    );
+  }
 
   let source = fs::read(&snapshot).expect("source snapshot should read");
   let preview = run_fix(&snapshot, &["--preset", "surface-latest-v2", "--format", "json"]);

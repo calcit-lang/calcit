@@ -900,9 +900,9 @@ fn run_cli() -> Result<(), String> {
       println!("running entry: {}", snapshot.active_entry_name());
     }
 
-    // Whole-project fix can inspect definitions outside the selected entry's closure.
+    // Project-wide checks and fixes visit definitions outside the selected entry.
     let mut module_paths = snapshot.active_entry()?.modules.clone();
-    if matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none()) {
+    if cli_args.all_defs || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none()) {
       let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
       entry_names.sort();
       for name in entry_names {

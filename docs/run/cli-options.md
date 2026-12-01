@@ -271,6 +271,8 @@ calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 是否存在都无关；回归测试比较了不同创建顺序下的完整报告。core 内置 `&runtime-implementation` 占位符没有源码函数体，
 与 `--check-only --ns` 一致，不参与检查。
 
+多入口项目的 `--all-defs` 会加载各 entry 声明的模块，以检查整个项目。即使显式选择 `--entry server`，客户端定义仍可解析其入口声明的模块。要单独验证服务端入口及其依赖，请运行 `calcit --entry server --check-only`。
+
 当 Snapshot 的多个 entry 声明了不同的 `:target`（例如 `default` 为 `:browser`、`server` 为 `:node`）时，`--check-only --all-defs`
 按各 entry 自身的 `:target`、`:type-slots` 与 `:feature-policy` 分别检查每个 entry 的可达闭包，并把多个 entry
 共同可达的定义在每个相关目标下都验证一遍，因此跨目标调用（例如浏览器入口或共享助手误调用 Node 专用 FFI）仍会报
