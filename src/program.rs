@@ -835,7 +835,9 @@ pub fn lookup_codegen_type_hint(ns: &str, def: &str) -> Option<Arc<CalcitTypeAnn
   lookup_runtime_ready(ns, def).as_ref().and_then(annotation_from_value)
 }
 
-fn remove_compiled_def(ns: &str, def: &str) {
+/// Discard a compiled definition without modifying its runtime value.
+#[doc(hidden)]
+pub fn remove_compiled_def(ns: &str, def: &str) {
   let mut program = PROGRAM_COMPILED_DATA_STATE.write().expect("write compiled program data");
   if let Some(file) = program.get_mut(ns) {
     file.defs.remove(def);

@@ -1574,6 +1574,9 @@ fn run_tests(options: &TestCommand, snapshot: &snapshot::Snapshot, project_names
       }
       result
     };
+    // Synthetic test roots are never reused after this iteration. Removing
+    // them keeps later checkpoints from copying an ever-growing cache.
+    program::remove_compiled_def(&test.namespace, &test.synthetic_definition);
     match result {
       Ok(()) => {
         passed += 1;
