@@ -3,7 +3,7 @@ use wasip2::{
   clocks::monotonic_clock::subscribe_duration,
   http::{
     outgoing_handler,
-    types::{ErrorCode, IncomingBody, OutgoingBody, OutgoingRequest, RequestOptions},
+    types::{ErrorCode, IncomingBody, OutgoingBody, OutgoingRequest, RequestOptions, http_error_code},
   },
   io::{
     poll::{Pollable, poll},
@@ -23,6 +23,7 @@ pub struct Response {
 #[derive(Debug)]
 pub enum Error {
   Deadline,
+  CapabilityDenied,
   RequestTooLarge,
   ResponseTooLarge,
   InvalidLimit,
@@ -32,7 +33,14 @@ pub enum Error {
 impl From<ErrorCode> for Error {
   fn from(code: ErrorCode) -> Self {
     match code {
-      ErrorCode::ConnectionTimeout | ErrorCode::ConnectionReadTimeout | ErrorCode::ConnectionWriteTimeout => Self::Deadline,
+      ErrorCode::DnsTimeout
+      | ErrorCode::ConnectionTimeout
+      | ErrorCode::ConnectionReadTimeout
+      | ErrorCode::ConnectionWriteTimeout
+      | ErrorCode::HttpResponseTimeout => Self::Deadline,
+      ErrorCode::HttpRequestDenied | ErrorCode::DestinationIpProhibited => Self::CapabilityDenied,
+      ErrorCode::HttpRequestBodySize(_) => Self::RequestTooLarge,
+      ErrorCode::HttpResponseBodySize(_) => Self::ResponseTooLarge,
       other => Self::Transport(format!("{other:?}")),
     }
   }
@@ -42,7 +50,7 @@ impl From<StreamError> for Error {
   fn from(error: StreamError) -> Self {
     match error {
       StreamError::Closed => Self::Transport("output stream closed".into()),
-      StreamError::LastOperationFailed(e) => Self::Transport(e.to_debug_string()),
+      StreamError::LastOperationFailed(e) => http_error_code(&e).map_or_else(|| Self::Transport(e.to_debug_string()), Self::from),
     }
   }
 }
@@ -140,4 +148,26 @@ pub fn send(request: OutgoingRequest, payload: &[u8], timeout_ms: u32, max_respo
     headers,
     body: read_body(body, max_response_bytes as usize, &deadline)?,
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn preserves_http_failure_categories() {
+    assert!(matches!(Error::from(ErrorCode::HttpRequestDenied), Error::CapabilityDenied));
+    assert!(matches!(Error::from(ErrorCode::DestinationIpProhibited), Error::CapabilityDenied));
+    assert!(matches!(Error::from(ErrorCode::DnsTimeout), Error::Deadline));
+    assert!(matches!(Error::from(ErrorCode::HttpResponseTimeout), Error::Deadline));
+    assert!(matches!(
+      Error::from(ErrorCode::HttpResponseBodySize(None)),
+      Error::ResponseTooLarge
+    ));
+    assert!(matches!(
+      Error::from(ErrorCode::HttpRequestBodySize(Some(10))),
+      Error::RequestTooLarge
+    ));
+    assert!(matches!(Error::from(ErrorCode::ConnectionRefused), Error::Transport(_)));
+  }
 }
