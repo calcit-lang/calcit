@@ -179,6 +179,7 @@ pub(super) struct PromoteTypeTags {
   pub enum_tag: i32,
   pub dyn_trait: i32,
   pub closure: i32,
+  pub ref_cell: i32,
   pub nil: i32,
   pub bool_tag: i32,
   pub number: i32,
@@ -1397,6 +1398,28 @@ pub(super) fn build_rt_copy_shallow_value_fn(
     Instruction::I32Load(mem_arg_i32(0)),
     Instruction::LocalSet(tag),
     Instruction::Block(BlockType::Empty),
+    // A promoted mutable cell keeps its scratch aliases directed to one value.
+    Instruction::LocalGet(tag),
+    Instruction::I32Const(tags.ref_cell),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(1),
+    Instruction::I32Eqz,
+    Instruction::LocalGet(ptr),
+    Instruction::F64Load(mem_arg_f64(16)),
+    f64_const(0.0),
+    Instruction::F64Ne,
+    Instruction::I32And,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(ptr),
+    Instruction::F64Load(mem_arg_f64(16)),
+    Instruction::Return,
+    Instruction::End,
+    Instruction::I32Const(24),
+    Instruction::LocalTee(payload),
+    Instruction::LocalSet(copy_bytes),
+    Instruction::Br(1),
+    Instruction::End,
     // String & Buffer
     Instruction::LocalGet(tag),
     Instruction::I32Const(tags.string),
@@ -1631,6 +1654,22 @@ pub(super) fn build_rt_copy_shallow_value_fn(
     Instruction::LocalGet(ptr),
     Instruction::LocalGet(copy_bytes),
     Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 },
+    Instruction::LocalGet(tag),
+    Instruction::I32Const(tags.ref_cell),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(dst),
+    Instruction::I32Const(1),
+    Instruction::I32Store(mem_arg_i32(12)),
+    Instruction::LocalGet(1),
+    Instruction::I32Eqz,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(ptr),
+    Instruction::LocalGet(dst),
+    Instruction::F64ConvertI32U,
+    Instruction::F64Store(mem_arg_f64(16)),
+    Instruction::End,
+    Instruction::End,
     Instruction::LocalGet(dst),
     Instruction::F64ConvertI32U,
   ]);
@@ -2218,6 +2257,24 @@ pub(super) fn build_rt_cheney_scan_fn(
     Instruction::LocalSet(slot_addr),
   ]);
   emit_scan_f64_slot_at(&mut instructions, None);
+  instructions.extend([
+    Instruction::End,
+    Instruction::Br(1),
+    Instruction::End,
+    Instruction::LocalGet(tag),
+    Instruction::I32Const(tags.ref_cell),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Empty),
+    Instruction::I32Const(24),
+    Instruction::LocalSet(aligned_payload),
+    Instruction::LocalGet(obj_ptr),
+    Instruction::I32Load(mem_arg_i32(8)),
+    Instruction::LocalTee(known_heap_slot),
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(obj_ptr),
+    Instruction::LocalSet(slot_addr),
+  ]);
+  emit_scan_f64_slot_at(&mut instructions, Some(known_heap_slot));
   instructions.extend([
     Instruction::End,
     Instruction::Br(1),
@@ -3433,6 +3490,34 @@ pub(super) fn build_rt_relocate_scratch_refs_fn(
     instructions.push(Instruction::End);
   }
   instructions.extend([Instruction::Br(1), Instruction::End]);
+
+  // Relocate a forwarded cell's canonical pointer, or its proven heap payload.
+  instructions.extend([
+    Instruction::LocalGet(tag),
+    Instruction::I32Const(tags.ref_cell),
+    Instruction::I32Eq,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(ptr),
+    Instruction::F64Load(mem_arg_f64(16)),
+    f64_const(0.0),
+    Instruction::F64Ne,
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(ptr),
+    Instruction::I32Const(16),
+    Instruction::I32Add,
+    Instruction::LocalSet(addr),
+  ]);
+  emit_relocate_f64_slot_worklist(&mut instructions, globals, pers, fns, &slot_locals);
+  instructions.extend([
+    Instruction::Else,
+    Instruction::LocalGet(ptr),
+    Instruction::I32Load(mem_arg_i32(8)),
+    Instruction::If(BlockType::Empty),
+    Instruction::LocalGet(ptr),
+    Instruction::LocalSet(addr),
+  ]);
+  emit_relocate_f64_slot_worklist(&mut instructions, globals, pers, fns, &slot_locals);
+  instructions.extend([Instruction::End, Instruction::End, Instruction::Br(1), Instruction::End]);
 
   // DynTrait
   instructions.extend([
