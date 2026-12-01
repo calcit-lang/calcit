@@ -2561,7 +2561,7 @@ impl ListConstructors {
     match (left, right) {
       (Some(Self::Empty), other) | (other, Some(Self::Empty)) => other.cloned(),
       (left, right) if left == right => left.cloned(),
-      (Some(Self::EnumElements(a)), Some(Self::EnumElements(b))) if a.0 == b.0 => {
+      (Some(Self::EnumElements(a)), Some(Self::EnumElements(b))) if expand_wasm_value_type(&a.0) == expand_wasm_value_type(&b.0) => {
         Some(Self::EnumElements(Arc::new((a.0.clone(), a.1.merge_tagged(&b.1)?))))
       }
       _ => None,

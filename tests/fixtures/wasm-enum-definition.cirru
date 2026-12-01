@@ -53,6 +53,26 @@
                   changed $ {} $ :x 2
                 assert= changed $ apply-op base $ Change :replace changed
                 assert= changed $ apply-op base $ Change :assoc :x 2
+            %{} 'TestEntry (:name |reads-payload-from-mixed-match-results)
+              :code $ quote $ let
+                  check $ fn (op)
+                    hint-fn $ Fn Number $ -> Bool
+                    let
+                        ops $ match
+                          if (&= op 0) (Change :replace 1) (Change :assoc :id 1)
+                          (:replace _)
+                            [] $ Change :replace $ {} (:score 5)
+                          (:assoc k v)
+                            [] $ make-score 7
+                      match (&list:nth ops 0)
+                        (:replace v)
+                          &=
+                            {} $ :score 5
+                            , v
+                        (:assoc k v)
+                          and (&= :score k) (&= 7 v)
+                assert= true $ check 0
+                assert= true $ check 1
         'Measurement $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Measurement (:count Number) (:label String)
           :examples $ []
@@ -322,6 +342,10 @@
                     type-of x
                   &list:nth (&list:nth rows 1) 0
               assert= (#{} :nil :tag) (#{} a b)
+        'make-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-score (n) (Change :assoc :score n)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Change)
         'maybe-map $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn maybe-map (v)
             if (map? v) (Some v) None

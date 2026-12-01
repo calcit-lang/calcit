@@ -813,13 +813,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   prev.exact_impls = prev.exact_impls && body_ev.exact_impls;
                 }
                 Some(prev) => {
-                  if let Some(merged) = join_collection_branch_evidences(prev, &body_ev) {
-                    *prev = merged;
-                  } else {
-                    joined = Some(WasmTypeEvidence::contract(
-                      infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
-                    ));
-                  }
+                  let constructors = ListConstructors::join(prev.element_constructor.as_ref(), body_ev.element_constructor.as_ref());
+                  *prev = join_collection_branch_evidences(prev, &body_ev).unwrap_or_else(|| {
+                    WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
+                  });
+                  prev.element_constructor = constructors;
                 }
               }
             } else {
