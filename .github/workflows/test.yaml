@@ -384,6 +384,13 @@ jobs:
         env:
           RUST_MIN_STACK: "16777216"
 
+      - name: Verify outgoing HTTP transport on native and wasm32
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          cargo test --locked --manifest-path wasm-runtime/http-outgoing/Cargo.toml --lib
+          cargo check --locked --manifest-path wasm-runtime/http-outgoing/Cargo.toml --target wasm32-unknown-unknown
+
       - name: "check wasm32 library dependency boundary"
         run: cargo check --lib --target wasm32-unknown-unknown
 
