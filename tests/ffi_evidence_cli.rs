@@ -245,14 +245,27 @@ fn ffi_evidence_coalesces_import_advice_per_selected_namespace() {
 fn ffi_evidence_rejects_malformed_imports() {
   let directory = tempfile::tempdir().expect("temporary malformed fixture directory");
   let snapshot = directory.path().join("calcit.cirru");
-  let data = cirru_edn::parse(&std::fs::read_to_string("tests/fixtures/ffi-boundary-evidence.cirru").unwrap()).unwrap();
+  let mut data = cirru_edn::parse(&std::fs::read_to_string("tests/fixtures/ffi-boundary-evidence.cirru").unwrap()).unwrap();
   let mut fixture = calcit::snapshot::load_snapshot_data(&data, snapshot.to_str().unwrap()).unwrap();
   // Invalid imports cannot be authored through the validated mutation CLI; construct this parser boundary directly.
   fixture.files.get_mut("ffi-evidence.main").unwrap().ns.code =
     cirru_parser::parse("ns ffi-evidence.main\n  :require\n    |node:fs :invalid fs")
       .unwrap()
       .remove(0);
-  calcit::snapshot::save_snapshot_to_file(&snapshot, &fixture).expect("serialize malformed import fixture");
+  assert!(calcit::snapshot::save_snapshot_to_file(&snapshot, &fixture).is_err());
+  // A validated Snapshot writer must reject this intentionally malformed input.
+  // Replace the FileEntry in raw EDN so the CLI still receives the bad import.
+  let cirru_edn::Edn::Map(root) = &mut data else {
+    panic!("fixture root must be a map")
+  };
+  let Some(cirru_edn::Edn::Map(files)) = root.0.get_mut(&cirru_edn::Edn::tag("files")) else {
+    panic!("fixture files must be a map")
+  };
+  files.0.insert(
+    cirru_edn::Edn::Symbol("ffi-evidence.main".into()),
+    cirru_edn::Edn::from(fixture.files.get("ffi-evidence.main").unwrap()),
+  );
+  std::fs::write(&snapshot, cirru_edn::format(&data, true).expect("format malformed fixture")).expect("write malformed import fixture");
   let output = run_calcit(
     &snapshot,
     &[
