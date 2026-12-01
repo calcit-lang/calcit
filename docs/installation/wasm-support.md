@@ -22,6 +22,8 @@ aliases:
 
 入口与显式导出函数可达的依赖会在 WASM/WASI 编译期拒绝（unreachable 依赖不会执行）。生成了产物仍应实际调用入口验证行为。
 
+WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿主 stderr 写入 `Calcit raise 订单不存在`，随后触发 trap。命令以失败状态退出；HTTP 响应不包含这条应用诊断。字符串、数值和布尔参数可直接显示，其他类型显示为 `<value>`。直接调用 `&list:nth` 发生越界时，诊断会指出索引操作。浏览器 core WASM 沿用宿主的 trap 通道。
+
 ## 表层构造
 
 | 构造 | 状态 | 证据或说明 | 验证 |
