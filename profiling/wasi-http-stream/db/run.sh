@@ -29,4 +29,4 @@ calcit-bindgen = { path = "bindgen", features = ["wasmtime-db"] }
 http = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 TOML
-CALCIT_STREAM_DB_COMPONENT="$out/service.wasm" cargo test --manifest-path "$out/host/Cargo.toml" --test business
+CALCIT_STREAM_DB_COMPONENT="$out/service.wasm" cargo test --manifest-path "$out/host/Cargo.toml" --test business -- --nocapture
