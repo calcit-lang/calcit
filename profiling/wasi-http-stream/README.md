@@ -12,7 +12,7 @@ Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`
 
 ## 同一请求中的数据库读写
 
-运行 `bash profiling/wasi-http-stream/db/run.sh /path/to/calcit-bindgen`，传入包含 WASI HTTP 0.3 数据库运行器的 bindgen checkout。使用 Calcit 0.54.0、Rust 1.100.0 和该工具链的 wasm32-unknown-unknown target。脚本读取该 checkout 的正式 WIT 与 Cargo.lock，在临时目录组合组件并构建宿主测试。
+运行 `bash profiling/wasi-http-stream/db/run.sh /path/to/calcit-bindgen`，将最后一个参数替换为解压后的 [bindgen 验收源码目录](https://github.com/calcit-lang/calcit-bindgen/archive/6fdeda0f9854880c27704a84408a44be738e2042.tar.gz) 的路径。这份源码含有 [HTTP+DB 宿主要求的接口](https://github.com/calcit-lang/calcit-bindgen/issues/64)，可以与下述命令配对复现。使用 Calcit 0.54.0、Rust 1.100.0 和该工具链的 wasm32-unknown-unknown target。脚本读取该 checkout 的正式 WIT 与 Cargo.lock，在临时目录组合组件并构建宿主测试。
 
 请求 /echo 时，Calcit 先读取 app:seed，再把读到的 Buffer 原样写入 app:probe。写入成功后，通过 WASI 安全随机源请求最多 16 字节，以 Buffer 存入 app:sample。宿主接受规范允许的短读，并检查失败路径没有创建样本。四种配置分别验证成功、缺少源键、完全拒绝访问、只允许读取源键。在成功路径从宿主独立读回二进制值，在其他路径确认目标键不存在。每次都核对完整的 2 MiB 转换响应。这里的宿主收集完整响应，首块提前到达由上面的 HTTP 客户端单独验证。
 
