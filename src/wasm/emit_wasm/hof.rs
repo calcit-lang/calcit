@@ -162,14 +162,27 @@ pub(super) fn infer_collection_element_evidence(ctx: &WasmGenCtx, source: &Calci
       CalcitTypeAnnotation::Tuple(slots) => slots.first().filter(|first| slots.iter().all(|s| s == *first)).cloned(),
       _ => None,
     });
+  let list_elem_boxed = matches!(&ev.storage, OpenStorage::Boxed)
+    || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed));
+  let map_elem_boxed = matches!(&ev.storage, OpenStorage::Boxed) || ev.storage.map_has_boxed_values();
   let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
   match expanded.as_ref() {
     CalcitTypeAnnotation::List(element) => Some(WasmTypeEvidence {
+      storage: if list_elem_boxed {
+        OpenStorage::Boxed
+      } else {
+        OpenStorage::Unspecified
+      },
       codec_hint: elem_codec_hint,
       set_member_types: ev.set_member_types,
       ..WasmTypeEvidence::contract(element.clone())
     }),
     CalcitTypeAnnotation::Set(element) => Some(WasmTypeEvidence {
+      storage: if list_elem_boxed {
+        OpenStorage::Boxed
+      } else {
+        OpenStorage::Unspecified
+      },
       annotation: element.clone(),
       codec_hint: elem_codec_hint,
       ..WasmTypeEvidence::contract(element.clone())
@@ -183,15 +196,24 @@ pub(super) fn infer_collection_element_evidence(ctx: &WasmGenCtx, source: &Calci
         DYNAMIC_TYPE.clone()
       };
       Some(WasmTypeEvidence {
+        storage: if list_elem_boxed {
+          OpenStorage::Boxed
+        } else {
+          OpenStorage::Unspecified
+        },
         codec_hint: elem_codec_hint,
         set_member_types: ev.set_member_types,
         ..WasmTypeEvidence::contract(annotation)
       })
     }
-    CalcitTypeAnnotation::Map(k, v) => Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
-      k.clone(),
-      v.clone(),
-    ]))))),
+    CalcitTypeAnnotation::Map(k, v) => Some(WasmTypeEvidence {
+      storage: if map_elem_boxed {
+        OpenStorage::List(Arc::from([OpenStorage::Boxed, OpenStorage::Boxed]))
+      } else {
+        OpenStorage::Unspecified
+      },
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()]))))
+    }),
     _ => None,
   }
 }
@@ -265,6 +287,9 @@ pub(super) fn emit_foldl(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
   // elem = list_ptr[(1+i)*8] — skip the count slot at offset 0
   emit_list_load_elem(ctx, list_ptr, i);
   ctx.emit(Instruction::LocalSet(elem));
+  if elem_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed) {
+    super::heap::emit_box_list_elem_from_ptr(ctx, list_ptr, elem);
+  }
 
   // acc = fn(acc, elem)
   emit_foldl_step(ctx, &fn_call_kind, acc, elem, [acc_ev, elem_ev])?;
@@ -282,12 +307,16 @@ pub(super) fn emit_foldl(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), St
 }
 
 fn emit_foldl_collection(ctx: &mut WasmGenCtx, source: &Calcit) -> Result<u32, String> {
-  let annotation = infer_wasm_static_type(ctx, source).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
+  let ev = infer_wasm_value_evidence(ctx, source);
+  let box_entries = ev
+    .as_ref()
+    .is_some_and(|e| e.storage == OpenStorage::Boxed || e.storage.map_has_boxed_values());
+  let annotation = ev.map(|e| CalcitTypeAnnotation::expand_schema_alias(&e.annotation));
   match annotation.as_deref() {
     Some(CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Set(_)) => emit_ptr_to_i32(ctx, source),
     Some(CalcitTypeAnnotation::Map(_, _)) => {
       let map = emit_ptr_to_i32(ctx, source)?;
-      Ok(emit_map_pair_collection(ctx, map, "list"))
+      Ok(super::maps::emit_map_pair_collection_with_boxing(ctx, map, "list", box_entries))
     }
     _ => {
       let value = ctx.alloc_local();
@@ -413,6 +442,7 @@ fn validate_loop_accumulator_evidence(
       return None;
     };
     let next_exact_impls = candidate.exact_impls && ret_ev.exact_impls;
+    let next_storage = candidate.storage.join(&ret_ev.storage).unwrap_or(OpenStorage::Unspecified);
     let next_codec_hint = (candidate.codec_hint == ret_ev.codec_hint)
       .then(|| candidate.codec_hint.clone())
       .flatten();
@@ -425,6 +455,7 @@ fn validate_loop_accumulator_evidence(
     let next_set_member_types = super::join_branch_member_types(candidate.set_member_types.clone(), ret_ev.set_member_types);
     if next_annotation == candidate.annotation
       && next_exact_impls == candidate.exact_impls
+      && next_storage == candidate.storage
       && next_codec_hint == candidate.codec_hint
       && next_scalar_origin == candidate.scalar_origin
       && !lost_fields
@@ -445,6 +476,7 @@ fn validate_loop_accumulator_evidence(
     }
     candidate.annotation = next_annotation;
     candidate.exact_impls = next_exact_impls;
+    candidate.storage = next_storage;
     candidate.codec_hint = next_codec_hint;
     candidate.scalar_origin = next_scalar_origin;
     candidate.set_member_types = next_set_member_types;
@@ -577,6 +609,16 @@ fn emit_stack_is_truthy_i32(ctx: &mut WasmGenCtx) {
   super::emit_value_is_truthy_i32(ctx, value);
 }
 
+fn unbox_shortcut_payload_if_needed(ctx: &mut WasmGenCtx, local: u32, ev: &WasmTypeEvidence) {
+  if ev.storage != OpenStorage::Boxed {
+    let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+    let tag = heap::ScalarKindTag::from_type_annotation(&ty);
+    if tag != heap::ScalarKindTag::Unknown {
+      heap::emit_unbox_local_by_scalar_tag(ctx, local, tag);
+    }
+  }
+}
+
 /// `&list:foldl-shortcut xs acc default fn` — like foldl but fn returns `:: bool new_acc`.
 /// If bool is true, return new_acc immediately (short-circuit). Otherwise continue.
 /// After exhausting xs, return default.
@@ -585,6 +627,8 @@ pub(super) fn emit_foldl_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   expect_arity(4, args, "&list:foldl-shortcut")?;
 
   let elem_ev = infer_collection_element_evidence(ctx, &args[0]);
+  let acc_ev = infer_wasm_evidence(ctx, &args[1]);
+  let default_ev = infer_wasm_evidence(ctx, &args[2]);
   // Evaluate collection → i32 pointer
   let list_ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, list_ptr);
@@ -632,6 +676,7 @@ pub(super) fn emit_foldl_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   ctx.emit(Instruction::LocalGet(enum_ptr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(result));
+  unbox_shortcut_payload_if_needed(ctx, result, &default_ev);
   ctx.emit(Instruction::Br(2)); // break outer block (If=0, Loop=1, Block=2)
   ctx.emit(Instruction::End); // end if
 
@@ -639,6 +684,7 @@ pub(super) fn emit_foldl_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   ctx.emit(Instruction::LocalGet(enum_ptr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(acc));
+  unbox_shortcut_payload_if_needed(ctx, acc, &acc_ev);
 
   // i += 1; continue loop
   ctx.i32_inc(i);
@@ -655,6 +701,8 @@ pub(super) fn emit_foldr_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   expect_arity(4, args, "foldr-shortcut")?;
 
   let elem_ev = infer_collection_element_evidence(ctx, &args[0]);
+  let acc_ev = infer_wasm_evidence(ctx, &args[1]);
+  let default_ev = infer_wasm_evidence(ctx, &args[2]);
   let list_ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, list_ptr);
 
@@ -698,6 +746,7 @@ pub(super) fn emit_foldr_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   ctx.emit(Instruction::LocalGet(enum_ptr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(result));
+  unbox_shortcut_payload_if_needed(ctx, result, &default_ev);
   ctx.emit(Instruction::Br(2)); // break outer block
   ctx.emit(Instruction::End); // end if
 
@@ -705,6 +754,7 @@ pub(super) fn emit_foldr_shortcut(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resu
   ctx.emit(Instruction::LocalGet(enum_ptr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(acc));
+  unbox_shortcut_payload_if_needed(ctx, acc, &acc_ev);
 
   ctx.i32_dec(i);
   ctx.br_loop();

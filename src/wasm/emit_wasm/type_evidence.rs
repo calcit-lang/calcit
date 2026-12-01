@@ -124,8 +124,37 @@ pub(super) fn infer_list_concat_evidence(
   let never = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
   let mut elem_types = Vec::new();
   let mut constructors = Some(ListConstructors::Empty);
+  let mut any_boxed = false;
+  let mut all_promote_to_boxed = true;
   for arg in args {
     let arg_ev = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting)?;
+    let arg_boxed = arg_ev.storage == OpenStorage::Boxed
+      || matches!(&arg_ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed));
+    any_boxed |= arg_boxed;
+    let arg_ty = expand_wasm_value_type(&arg_ev.annotation);
+    let homogeneous_closed = |elems: &[Arc<CalcitTypeAnnotation>]| {
+      let refs: Vec<_> = elems.iter().collect();
+      elems.is_empty()
+        || (!elems
+          .iter()
+          .any(|t| nil_type_evidence_is_open(&expand_wasm_value_type(t)) || t.contains_type_var())
+          && !equality::slot_types_mixed_or_open(&refs))
+    };
+    let arg_homogeneous_or_empty = if let Some(elems) = &arg_ev.list_element_types {
+      homogeneous_closed(elems)
+    } else {
+      match arg_ty.as_ref() {
+        CalcitTypeAnnotation::List(inner) => {
+          let inner_ty = expand_wasm_value_type(inner);
+          !nil_type_evidence_is_open(&inner_ty)
+            && !inner_ty.contains_type_var()
+            && !concrete_types_have_scalar_collision(&inner_ty, &inner_ty, 0)
+        }
+        CalcitTypeAnnotation::Tuple(slots) => homogeneous_closed(slots),
+        _ => false,
+      }
+    };
+    all_promote_to_boxed &= arg_boxed || arg_homogeneous_or_empty;
     // Only facts about every element survive concatenation; positions move.
     let uniform = arg_ev
       .element_constructor
@@ -138,7 +167,7 @@ pub(super) fn infer_list_concat_evidence(
       }
       continue;
     }
-    match expand_wasm_value_type(&arg_ev.annotation).as_ref() {
+    match arg_ty.as_ref() {
       CalcitTypeAnnotation::List(inner) => push_unique_member_type(&mut elem_types, inner),
       CalcitTypeAnnotation::Tuple(slots) => {
         for slot in slots.iter() {
@@ -150,14 +179,29 @@ pub(super) fn infer_list_concat_evidence(
   }
   let joined = elem_types.iter().fold(never, |acc, ty| join_collection_slot_type(&acc, ty));
   let closed = |ty: &Arc<CalcitTypeAnnotation>| !nil_type_evidence_is_open(&expand_wasm_value_type(ty)) && !ty.contains_type_var();
-  let (inner, members) = if let [only] = elem_types.as_slice() {
-    (only.clone(), None)
+  let (inner, members, elem_scalar_collision) = if let [only] = elem_types.as_slice() {
+    (only.clone(), None, false)
   } else if elem_types.is_empty() || closed(&joined) {
-    (joined, None)
+    (joined, None, false)
   } else {
-    (DYNAMIC_TYPE.clone(), elem_types.iter().all(closed).then_some(elem_types))
+    let has_scalar_collision = elem_types.iter().any(|a| {
+      elem_types
+        .iter()
+        .any(|b| equality::list_element_types_have_scalar_collision(a, b, 0))
+    });
+    (
+      DYNAMIC_TYPE.clone(),
+      elem_types.iter().all(closed).then_some(elem_types),
+      has_scalar_collision,
+    )
   };
+  let strict_boxed = any_boxed || (all_promote_to_boxed && members.is_some() && elem_scalar_collision);
   Some(WasmTypeEvidence {
+    storage: if strict_boxed {
+      OpenStorage::Boxed
+    } else {
+      OpenStorage::Unspecified
+    },
     element_constructor: constructors,
     list_element_types: members,
     ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(inner)))
@@ -438,6 +482,21 @@ pub(super) fn infer_local_call_result(
   (!fn_sig.return_type.contains_type_var()).then(|| WasmTypeEvidence::contract(fn_sig.return_type.clone()))
 }
 
+pub(super) fn local_narrows_open_bound(bound: &WasmTypeEvidence, local: &CalcitLocal) -> bool {
+  let bound_ty = expand_wasm_value_type(&bound.annotation);
+  let local_ty = expand_wasm_value_type(&local.type_info);
+  (nil_type_evidence_is_open(&bound_ty)
+    || matches!(
+      bound_ty.as_ref(),
+      CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Custom(_)
+    ))
+    && !nil_type_evidence_is_open(&local_ty)
+    && !matches!(
+      local_ty.as_ref(),
+      CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Custom(_)
+    )
+}
+
 pub(super) fn infer_wasm_evidence_in_scope(
   ctx: &WasmGenCtx,
   expr: &Calcit,
@@ -455,19 +514,8 @@ pub(super) fn infer_wasm_evidence_in_scope(
   let mut result = match expr {
     Calcit::Local(local) => {
       if let Some(bound) = local_types.get(local.sym.as_ref()) {
-        let bound_ty = expand_wasm_value_type(&bound.annotation);
-        let local_ty = expand_wasm_value_type(&local.type_info);
-        if (nil_type_evidence_is_open(&bound_ty)
-          || matches!(
-            bound_ty.as_ref(),
-            CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Custom(_)
-          ))
-          && !nil_type_evidence_is_open(&local_ty)
-          && !matches!(
-            local_ty.as_ref(),
-            CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Custom(_)
-          )
-        {
+        if local_narrows_open_bound(bound, local) {
+          let local_ty = expand_wasm_value_type(&local.type_info);
           Some(WasmTypeEvidence {
             annotation: local.type_info.clone(),
             storage: if ContainerSlotKind::from_type_annotation(&local_ty) == ContainerSlotKind::ExactHeapPtr {
@@ -776,11 +824,12 @@ pub(super) fn infer_wasm_evidence_in_scope(
                   }
                   if let Some(pt) = variant.payload_types().get(bind_idx) {
                     let sub_pt = replace_unbound_type_vars_with_never(&pt.substitute_type_vars(&bindings));
+                    let open_dynamic_slot = contains_open_dynamic(pt) || contains_open_dynamic(&sub_pt);
                     let chosen = resolve_match_payload_type(binding, sub_pt);
                     branch_types.insert(
                       bind_name.to_owned(),
                       WasmTypeEvidence {
-                        storage: if matches!((pt).as_ref(), CalcitTypeAnnotation::Dynamic) {
+                        storage: if open_dynamic_slot || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed) {
                           OpenStorage::Boxed
                         } else {
                           subject_ev
@@ -792,6 +841,28 @@ pub(super) fn infer_wasm_evidence_in_scope(
                       },
                     );
                   }
+                }
+              } else if matches!(subject_ty.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum))
+                || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+              {
+                for (bind_idx, binding) in pat_xs.iter().skip(1).enumerate() {
+                  let bind_name = match binding {
+                    Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } => sym.as_ref(),
+                    _ => continue,
+                  };
+                  let ev = subject_ev
+                    .as_ref()
+                    .and_then(|ev| ev.enum_slots.as_ref())
+                    .and_then(|shape| shape.known_payload(tag_name, bind_idx))
+                    .map(|slot| WasmTypeEvidence {
+                      storage: slot.aggregate_storage.clone(),
+                      ..WasmTypeEvidence::contract(slot.ty.clone())
+                    })
+                    .unwrap_or_else(|| WasmTypeEvidence {
+                      storage: OpenStorage::Boxed,
+                      ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, DYNAMIC_TYPE.clone()))
+                    });
+                  branch_types.insert(bind_name.to_owned(), ev);
                 }
               }
             }
@@ -1022,7 +1093,18 @@ pub(super) fn infer_wasm_evidence_in_scope(
           infer_local_call_result(ctx, sym.as_ref(), items, local_types, closures, visiting)
         }
         head
-          if (matches!(head, Calcit::List(_)) || matches!(head, Calcit::Fn { .. })) && direct_definition_reference(head).is_none() =>
+          if (matches!(head, Calcit::List(_))
+            || matches!(
+              head,
+              Calcit::Fn { info, .. }
+                if info.def_ref.is_none()
+                  && !ctx.static_fn_defs.contains_key(&format!("{}/{}", info.def_ns, info.name))
+                  && !(info.def_ns.as_ref() == crate::wasm::host::calcit::CORE_NS
+                    && !info.name.is_empty()
+                    && !info.name.starts_with('%')
+                    && !info.name.starts_with("fn:"))
+            ))
+            && direct_definition_reference(head).is_none() =>
         {
           let closure = resolve_inline_closure_in_scope(ctx, head, local_types, closures)?;
           infer_inline_closure_result(ctx, &closure, &items.drop_left().to_vec(), local_types, closures, visiting)
@@ -1088,6 +1170,17 @@ pub(super) fn infer_wasm_evidence_in_scope(
           {
             return Some(concat_ev);
           }
+          if def_name == Some("enum-definition") {
+            let annotation = infer_static_type_from_expr(expr)
+              .filter(|ty| !nil_type_evidence_is_open(&expand_wasm_value_type(ty)))
+              .unwrap_or_else(|| {
+                Arc::new(CalcitTypeAnnotation::TypeRef(
+                  Arc::from("calcit.core/Option"),
+                  Arc::new(vec![Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def"))))]),
+                ))
+              });
+            return Some(WasmTypeEvidence::contract(annotation));
+          }
           let Some(mut ev) = infer_wasm_callable_result(ctx, expr, &items.drop_left().to_vec(), local_types, closures, visiting)
             .or_else(|| {
               (def_name == Some("merge"))
@@ -1104,6 +1197,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             {
               return Some(WasmTypeEvidence {
                 annotation: base_ev.annotation,
+                storage: base_ev.storage,
                 set_member_types: base_ev.set_member_types,
                 ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
               });
@@ -1218,6 +1312,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               )
             {
               ev.annotation = base_ev.annotation;
+            }
+            if def_name == Some("dissoc") && ev.storage == OpenStorage::Unspecified {
+              ev.storage = base_ev.storage;
             }
             ev.set_member_types = Some(combined);
           } else if matches!(def_name, Some("merge" | "union" | "difference" | "intersection")) && items.len() > 1 {
@@ -1404,10 +1501,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
             )
           {
             let values = |ev: &WasmTypeEvidence| match &ev.storage {
+              OpenStorage::Boxed => OpenStorage::Boxed,
               OpenStorage::MapValues(slot) => *slot.clone(),
               _ => OpenStorage::Unspecified,
             };
-            let key = if maps::diff_keys_are_nil_and_tag(&a) {
+            let key = if a.storage == OpenStorage::Boxed || maps::diff_keys_are_nil_and_tag(&a) {
               OpenStorage::Boxed
             } else {
               OpenStorage::Unspecified
@@ -1444,14 +1542,23 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let slots = items
               .iter()
               .skip(1)
-              .map(|field| {
-                infer_wasm_evidence_in_scope(ctx, field, local_types, closures, visiting)
-                  .map_or_else(|| DYNAMIC_TYPE.clone(), |ev| ev.annotation)
-              })
-              .map(|ty| EnumSlotEvidence {
-                ty,
-                aggregate_storage: OpenStorage::Unspecified,
-                boxed_by_constructor: false,
+              .enumerate()
+              .map(|(slot_idx, field)| {
+                let field_ev = infer_wasm_evidence_in_scope(ctx, field, local_types, closures, visiting);
+                let ty = field_ev.as_ref().map_or_else(|| DYNAMIC_TYPE.clone(), |ev| ev.annotation.clone());
+                let expanded = expand_wasm_value_type(&ty);
+                let is_boxed_scalar = slot_idx > 0
+                  && (proven_scalar_kind(&expanded).is_some()
+                    || matches!(
+                      expanded.as_ref(),
+                      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
+                        if matches!(expand_wasm_value_type(inner).as_ref(), CalcitTypeAnnotation::Tag)
+                    ));
+                EnumSlotEvidence {
+                  ty,
+                  aggregate_storage: field_ev.map_or(OpenStorage::Unspecified, |ev| ev.storage),
+                  boxed_by_constructor: is_boxed_scalar,
+                }
               })
               .collect();
             return Some(WasmTypeEvidence {
@@ -1461,21 +1568,35 @@ pub(super) fn infer_wasm_evidence_in_scope(
           }
           if matches!(proc, CalcitProc::NativeEnumParams)
             && let Some(receiver) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-            && let Some((list, _)) = receiver.projected_enum_list()
           {
-            return Some(WasmTypeEvidence::contract(list));
+            if let Some((list, _)) = receiver.projected_enum_list() {
+              return Some(WasmTypeEvidence::contract(list));
+            }
+            if receiver.storage == OpenStorage::Boxed {
+              return Some(WasmTypeEvidence {
+                storage: OpenStorage::Boxed,
+                ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())))
+              });
+            }
           }
           if matches!(proc, CalcitProc::NativeEnumNth) && matches!(items.get(2), Some(Calcit::Number(n)) if *n == 0.0) {
             let receiver = items.get(1)?;
-            if let Some(ev) = infer_wasm_evidence_in_scope(ctx, receiver, local_types, closures, visiting)
-              && (ev.has_nominal_enum_type()
+            if let Some(ev) = infer_wasm_evidence_in_scope(ctx, receiver, local_types, closures, visiting) {
+              if ev.has_nominal_enum_type()
                 || ev
                   .enum_slots
                   .as_ref()
                   .and_then(|shape| shape.fixed_slots()?.first())
-                  .is_some_and(|head| matches!(head.ty.as_ref(), CalcitTypeAnnotation::Tag)))
-            {
-              return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+                  .is_some_and(|head| matches!(head.ty.as_ref(), CalcitTypeAnnotation::Tag))
+              {
+                return Some(WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Tag)));
+              }
+              if ev.storage == OpenStorage::Boxed {
+                return Some(WasmTypeEvidence {
+                  storage: OpenStorage::Boxed,
+                  ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+                });
+              }
             }
             if let Calcit::List(constructor) = receiver
               && let Some(Calcit::Proc(CalcitProc::NativeEnum)) = constructor.first()
@@ -1484,30 +1605,126 @@ pub(super) fn infer_wasm_evidence_in_scope(
               return infer_wasm_evidence_in_scope(ctx, head, local_types, closures, visiting);
             }
           }
-          if matches!(proc, CalcitProc::NativeEnumNth)
-            && let Some(Calcit::Number(index)) = items.get(2)
-            && index.fract() == 0.0
-            && *index >= 1.0
-            && *index <= f64::from(u16::MAX)
-            && let Some(ev) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-            && let Some(def) = expand_wasm_value_type(&ev.annotation).resolve_to_enum()
+          if matches!(proc, CalcitProc::NativeEnumAssoc)
+            && items.len() == 4
+            && let Some(receiver_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
-            // Variants without this slot trap at the projection. For the rest,
-            // open fields and concrete heap fields share a pointer representation.
-            let mut slots = def
-              .variants()
-              .iter()
-              .filter_map(|v| v.payload_types().get(*index as usize - 1))
-              .peekable();
-            if slots.peek().is_some()
-              && slots.all(|ty| {
-                matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic)
-                  || ContainerSlotKind::from_type_annotation(&expand_wasm_value_type(ty)) == ContainerSlotKind::ExactHeapPtr
-              })
+            let val_ev = infer_wasm_evidence_in_scope(ctx, &items[3], local_types, closures, visiting);
+            let literal_index = match items.get(2) {
+              Some(Calcit::Number(index)) if index.fract() == 0.0 && *index >= 0.0 && *index <= f64::from(u16::MAX) => {
+                Some(*index as usize)
+              }
+              _ => None,
+            };
+            if receiver_ev.storage != OpenStorage::Boxed
+              && let Some(index) = literal_index
+              && let Some(def) = expand_wasm_value_type(&receiver_ev.annotation).resolve_to_enum()
             {
+              let slot_compatible = if index == 0 {
+                val_ev.as_ref().is_some_and(|ev| {
+                  matches!(
+                    expand_wasm_value_type(&ev.annotation).as_ref(),
+                    CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Bool
+                  )
+                })
+              } else {
+                let slot_types: Vec<_> = def
+                  .variants()
+                  .iter()
+                  .filter_map(|v| v.payload_types().get(index - 1))
+                  .map(expand_wasm_value_type)
+                  .collect();
+                let val_ty = val_ev
+                  .as_ref()
+                  .map(|ev| expand_wasm_value_type(&ev.annotation))
+                  .unwrap_or_else(|| DYNAMIC_TYPE.clone());
+                !slot_types.is_empty()
+                  && slot_types.iter().all(|slot_ty| {
+                    slot_ty == &val_ty
+                      || (matches!(slot_ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
+                        && matches!(val_ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)))
+                  })
+              };
+              if slot_compatible {
+                return Some(WasmTypeEvidence::contract(receiver_ev.annotation.clone()));
+              }
+            }
+            return Some(WasmTypeEvidence {
+              storage: OpenStorage::Boxed,
+              ..WasmTypeEvidence::contract(
+                infer_static_type_from_expr(expr).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+              )
+            });
+          }
+          if matches!(proc, CalcitProc::NativeEnumNth)
+            && let Some(receiver_ev) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
+          {
+            if let Some(Calcit::Number(index)) = items.get(2)
+              && index.fract() == 0.0
+              && *index >= 1.0
+              && *index <= f64::from(u16::MAX)
+            {
+              if let Some(slot) = receiver_ev
+                .enum_slots
+                .as_ref()
+                .and_then(EnumConstructorShape::fixed_slots)
+                .and_then(|slots| slots.get(*index as usize))
+              {
+                if slot.boxed_by_constructor || slot.aggregate_storage == OpenStorage::Boxed {
+                  return Some(WasmTypeEvidence {
+                    storage: OpenStorage::Boxed,
+                    ..WasmTypeEvidence::contract(slot.ty.clone())
+                  });
+                }
+                return Some(WasmTypeEvidence::contract(slot.ty.clone()));
+              }
+              if let Some(def) = expand_wasm_value_type(&receiver_ev.annotation).resolve_to_enum() {
+                // Variants without this slot trap at the projection. For the rest,
+                // open fields and concrete heap fields share a pointer representation,
+                // while uniform scalar fields retain their proven scalar type.
+                let slot_types: Vec<_> = def
+                  .variants()
+                  .iter()
+                  .filter_map(|v| v.payload_types().get(*index as usize - 1))
+                  .collect();
+                if !slot_types.is_empty() {
+                  let expanded_slots: Vec<_> = slot_types.iter().map(|ty| expand_wasm_value_type(ty)).collect();
+                  let uniform_slot = if expanded_slots.windows(2).all(|w| w[0] == w[1]) {
+                    Some(expanded_slots[0].clone())
+                  } else if expanded_slots
+                    .iter()
+                    .all(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)))
+                  {
+                    Some(Arc::new(CalcitTypeAnnotation::Number))
+                  } else {
+                    None
+                  };
+                  if let Some(slot_ty) = uniform_slot {
+                    return Some(WasmTypeEvidence {
+                      storage: if matches!(slot_ty.as_ref(), CalcitTypeAnnotation::Dynamic) || nil_type_evidence_is_open(&slot_ty) {
+                        OpenStorage::Boxed
+                      } else {
+                        OpenStorage::Unspecified
+                      },
+                      ..WasmTypeEvidence::contract(slot_ty)
+                    });
+                  }
+                  if expanded_slots.iter().all(|ty| {
+                    matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+                      || ContainerSlotKind::from_type_annotation(ty) == ContainerSlotKind::ExactHeapPtr
+                  }) {
+                    return Some(WasmTypeEvidence {
+                      storage: OpenStorage::Boxed,
+                      ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
+                    });
+                  }
+                }
+              }
+            }
+            if receiver_ev.storage == OpenStorage::Boxed {
               return Some(WasmTypeEvidence {
                 storage: OpenStorage::Boxed,
-                ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
+                ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
               });
             }
           }
@@ -1637,7 +1854,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && let Some(struct_ev) = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
           {
             let resolved_fields = resolved_struct_fields_for_annotation(&struct_ev.annotation);
-            let storage = if resolved_fields.as_deref().is_some_and(needs_boxed_struct_map) {
+            let storage = if struct_ev.storage == OpenStorage::Boxed || resolved_fields.as_deref().is_some_and(needs_boxed_struct_map) {
               OpenStorage::MapValues(Box::new(OpenStorage::Boxed))
             } else {
               OpenStorage::Unspecified
@@ -1818,7 +2035,15 @@ pub(super) fn infer_wasm_evidence_in_scope(
             });
             let storage = match proc {
               CalcitProc::NativeMapDissoc => base_ev.storage,
-              CalcitProc::NativeMapAssoc if base_ev.storage.map_has_boxed_values() => base_ev.storage,
+              CalcitProc::NativeMapAssoc if base_ev.storage == OpenStorage::Boxed || base_ev.storage.map_has_boxed_values() => {
+                base_ev.storage
+              }
+              CalcitProc::NativeInclude | CalcitProc::NativeExclude
+                if base_ev.storage == OpenStorage::Boxed
+                  || matches!(&base_ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)) =>
+              {
+                base_ev.storage
+              }
               _ => OpenStorage::Unspecified,
             };
             return Some(WasmTypeEvidence {
@@ -1837,11 +2062,15 @@ pub(super) fn infer_wasm_evidence_in_scope(
             let mut joined_map: Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> = None;
             let mut map_types_known = is_map_op;
             let mut boxed_values = false;
+            let mut boxed_set = false;
             let mut combined = Vec::new();
             let mut all_known = true;
             for arg in items.iter().skip(1) {
               if let Some(arg_ev) = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting) {
-                boxed_values |= is_map_op && arg_ev.storage.map_has_boxed_values();
+                boxed_values |= is_map_op && (arg_ev.storage == OpenStorage::Boxed || arg_ev.storage.map_has_boxed_values());
+                boxed_set |= !is_map_op
+                  && (arg_ev.storage == OpenStorage::Boxed
+                    || matches!(&arg_ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)));
                 if map_types_known && !join_merge_map_operand(&mut joined_map, &arg_ev) {
                   map_types_known = false;
                 }
@@ -1885,7 +2114,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
               };
               return Some(WasmTypeEvidence {
                 annotation,
-                storage: if boxed_values {
+                storage: if boxed_set {
+                  OpenStorage::Boxed
+                } else if boxed_values {
                   OpenStorage::MapValues(Box::new(OpenStorage::Boxed))
                 } else {
                   OpenStorage::Unspecified
@@ -1911,6 +2142,11 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 .and_then(|variant| variant.payload_types().get(index))
                 .is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
             };
+            let declared_open_contract = |index: usize| {
+              variant
+                .and_then(|variant| variant.payload_types().get(index))
+                .is_some_and(contains_open_dynamic)
+            };
             let fields: Vec<_> = items
               .iter()
               .skip(2)
@@ -1927,8 +2163,8 @@ pub(super) fn infer_wasm_evidence_in_scope(
                       .skip(1)
                       .enumerate()
                       .map(|(index, ev)| {
-                        // The nominal field contract already determines Dynamic storage for every constructor.
-                        if declared_dynamic(index) {
+                        // The nominal field contract already determines open storage for every constructor.
+                        if declared_open_contract(index) {
                           OpenStorage::Unspecified
                         } else {
                           ev.as_ref().map(|v| v.storage.clone()).unwrap_or_default()
@@ -1968,35 +2204,100 @@ pub(super) fn infer_wasm_evidence_in_scope(
           }
           if matches!(proc, CalcitProc::NativeMapGet)
             && let Some(map) = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)
-            && let OpenStorage::MapValues(item) = map.storage
             && let Some(annotation) = infer_static_type_from_expr(expr)
           {
-            return Some(WasmTypeEvidence {
-              storage: OpenStorage::variant("some", vec![*item]),
-              ..WasmTypeEvidence::contract(annotation)
-            });
+            if let OpenStorage::MapValues(item) = map.storage {
+              return Some(WasmTypeEvidence {
+                storage: OpenStorage::variant("some", vec![*item]),
+                ..WasmTypeEvidence::contract(annotation)
+              });
+            }
+            if map.storage == OpenStorage::Boxed {
+              return Some(WasmTypeEvidence {
+                storage: OpenStorage::variant("some", vec![OpenStorage::Boxed]),
+                ..WasmTypeEvidence::contract(annotation)
+              });
+            }
+          }
+          if matches!(proc, CalcitProc::NativeEnumDefinition) {
+            let annotation = infer_static_type_from_expr(expr)
+              .filter(|ty| !nil_type_evidence_is_open(&expand_wasm_value_type(ty)))
+              .unwrap_or_else(|| {
+                Arc::new(CalcitTypeAnnotation::TypeRef(
+                  Arc::from("calcit.core/Option"),
+                  Arc::new(vec![Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def"))))]),
+                ))
+              });
+            return Some(WasmTypeEvidence::contract(annotation));
           }
           let (ns, def) = proc.get_ns_def();
           let signature = program::lookup_def_schema(ns, def).resolve_to_fn().or_else(|| {
             proc
               .get_type_signature()
-              .filter(|signature| signature.return_type.contains_type_var())
+              .filter(|signature| signature.return_type.contains_type_var() || matches!(proc, CalcitProc::NativeEnumDefinition))
               .and_then(|signature| {
                 CalcitTypeAnnotation::from_proc_parts(signature.arg_types.clone(), signature.return_type.clone(), proc.arity())
                   .resolve_to_fn()
               })
           })?;
+          let base_storage = items
+            .get(1)
+            .and_then(|arg0| infer_wasm_evidence_in_scope(ctx, arg0, local_types, closures, visiting))
+            .map(|ev| ev.storage)
+            .unwrap_or_default();
+          let result_storage = if matches!(
+            proc,
+            CalcitProc::NativeSetToList
+              | CalcitProc::NativeMapToList
+              | CalcitProc::NativeListSlice
+              | CalcitProc::NativeListRest
+              | CalcitProc::NativeListAppend
+              | CalcitProc::NativeListPrepend
+              | CalcitProc::NativeListAssoc
+          ) && (base_storage == OpenStorage::Boxed
+            || base_storage.map_has_boxed_values()
+            || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
+          {
+            OpenStorage::Boxed
+          } else if matches!(proc, CalcitProc::NativeListFirst | CalcitProc::NativeListLast)
+            && (base_storage == OpenStorage::Boxed
+              || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
+          {
+            OpenStorage::variant("some", vec![OpenStorage::Boxed])
+          } else if matches!(
+            proc,
+            CalcitProc::Foldl | CalcitProc::NativeListFoldl | CalcitProc::NativeListFoldlShortcut | CalcitProc::FoldrShortcut
+          ) {
+            let init_storage = items
+              .get(2)
+              .and_then(|init| infer_wasm_evidence_in_scope(ctx, init, local_types, closures, visiting))
+              .map(|ev| ev.storage)
+              .unwrap_or_default();
+            if init_storage == OpenStorage::Boxed || init_storage.map_has_boxed_values() {
+              init_storage
+            } else {
+              OpenStorage::Unspecified
+            }
+          } else {
+            OpenStorage::Unspecified
+          };
           if !signature.return_type.contains_type_var() {
             // Retain inferred constructor identity and payload evidence only
             // when it proves the existing fixed result contract.
             return infer_static_type_from_expr(expr)
               .filter(|inferred| inferred.is_proven_for(signature.return_type.as_ref()))
               .map(|annotation| WasmTypeEvidence {
+                storage: result_storage.clone(),
                 exact_impls: matches!(proc, CalcitProc::NativeEnumNew | CalcitProc::NativeNamedEnumNew)
                   && annotation.resolve_to_enum().is_some(),
                 ..WasmTypeEvidence::contract(annotation)
               })
-              .or_else(|| Some(WasmTypeEvidence::contract(signature.return_type.clone())));
+              .or_else(|| {
+                Some(WasmTypeEvidence {
+                  storage: result_storage.clone(),
+                  ..WasmTypeEvidence::contract(signature.return_type.clone())
+                })
+              });
           }
           let mut bindings = TypeBindings::new();
           for (index, argument) in items.iter().skip(1).enumerate() {
@@ -2007,7 +2308,10 @@ pub(super) fn infer_wasm_evidence_in_scope(
             }
           }
           let result = replace_unbound_type_vars_with_never(&signature.return_type.substitute_type_vars(&bindings));
-          (!result.contains_type_var()).then(|| WasmTypeEvidence::contract(result))
+          (!result.contains_type_var()).then(|| WasmTypeEvidence {
+            storage: result_storage,
+            ..WasmTypeEvidence::contract(result)
+          })
         }
         _ => None,
       })
@@ -2781,62 +3085,97 @@ pub(super) fn infer_wasm_callable_result(
     return static_declared.map(WasmTypeEvidence::contract);
   };
   if let Some(head) = items.first()
-    && let Some(key) = direct_definition_reference(head)
+    && let Some(key) = direct_definition_reference(head).or_else(|| match head {
+      Calcit::Fn { info, .. } if !info.def_ns.is_empty() && !info.name.is_empty() && !info.name.starts_with("fn") => {
+        Some(format!("{}/{}", info.def_ns, info.name))
+      }
+      _ => None,
+    })
     && let Some((ns, def)) = key.rsplit_once('/')
     && let Some(signature) = program::lookup_def_schema(ns, def).resolve_to_fn()
-    && signature.return_type.contains_type_var()
   {
-    let mut bindings = TypeBindings::new();
-    let mut matched = true;
-    for (index, argument) in args.iter().enumerate() {
-      let Some(expected) = signature.arg_types.get(index).or(signature.rest_type.as_ref()) else {
-        matched = false;
-        break;
-      };
-      if let Some(expected_fn) = expected.resolve_to_fn()
-        && let Some(closure) = resolve_inline_closure_in_scope(ctx, inline_closure_tail(argument).1, locals, closures)
-      {
-        let param_evs = expected_fn
-          .arg_types
-          .iter()
-          .map(|t| WasmTypeEvidence::contract(replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))))
-          .collect::<Vec<_>>();
-        if let Some(ret_ev) = infer_inline_closure_result_with_evidences(ctx, &closure, &param_evs, visiting)
-          && !ret_ev
-            .annotation
-            .prove_available_bindings(&expected_fn.return_type, &mut bindings)
-            .is_mismatch()
+    if signature.return_type.contains_type_var() {
+      let mut bindings = TypeBindings::new();
+      let mut matched = true;
+      for (index, argument) in args.iter().enumerate() {
+        let Some(expected) = signature.arg_types.get(index).or(signature.rest_type.as_ref()) else {
+          matched = false;
+          break;
+        };
+        if let Some(expected_fn) = expected.resolve_to_fn()
+          && let Some(closure) = resolve_inline_closure_in_scope(ctx, inline_closure_tail(argument).1, locals, closures)
         {
-          continue;
+          let param_evs = expected_fn
+            .arg_types
+            .iter()
+            .map(|t| WasmTypeEvidence::contract(replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))))
+            .collect::<Vec<_>>();
+          if let Some(ret_ev) = infer_inline_closure_result_with_evidences(ctx, &closure, &param_evs, visiting)
+            && !ret_ev
+              .annotation
+              .prove_available_bindings(&expected_fn.return_type, &mut bindings)
+              .is_mismatch()
+          {
+            continue;
+          }
+        }
+        let Some(actual) = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting) else {
+          matched = false;
+          break;
+        };
+        let actual_ty = actual.scalar_origin.as_ref().unwrap_or(&actual.annotation);
+        if !prove_wasm_arg_bindings(actual_ty, expected, &mut bindings) {
+          matched = false;
+          break;
         }
       }
-      let Some(actual) = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting) else {
-        matched = false;
-        break;
-      };
-      let actual_ty = actual.scalar_origin.as_ref().unwrap_or(&actual.annotation);
-      if !prove_wasm_arg_bindings(actual_ty, expected, &mut bindings) {
-        matched = false;
-        break;
+      if matched {
+        let substituted = replace_unbound_type_vars_with_never(&signature.return_type.substitute_type_vars(&bindings));
+        if !substituted.contains_type_var()
+          && (declared.contains_type_var()
+            || matches!(
+              declared.as_ref(),
+              CalcitTypeAnnotation::Dynamic
+                | CalcitTypeAnnotation::List(_)
+                | CalcitTypeAnnotation::Map(_, _)
+                | CalcitTypeAnnotation::Set(_)
+            ))
+        {
+          declared = substituted;
+          inferred_from_signature = true;
+        }
       }
-    }
-    if matched {
-      let substituted = replace_unbound_type_vars_with_never(&signature.return_type.substitute_type_vars(&bindings));
-      if !substituted.contains_type_var()
-        && (declared.contains_type_var()
-          || matches!(
-            declared.as_ref(),
-            CalcitTypeAnnotation::Dynamic
-              | CalcitTypeAnnotation::List(_)
-              | CalcitTypeAnnotation::Map(_, _)
-              | CalcitTypeAnnotation::Set(_)
-          ))
-      {
-        declared = substituted;
-        inferred_from_signature = true;
-      }
+    } else if static_declared
+      .as_ref()
+      .is_none_or(|ty| nil_type_evidence_is_open(&expand_wasm_value_type(ty)))
+      && !nil_type_evidence_is_open(&signature.return_type)
+      && args.iter().all(|argument| {
+        infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)
+          .is_some_and(|ev| ev.storage.has_boxed_slots() || !nil_type_evidence_is_open(&ev.annotation))
+      })
+    {
+      declared = signature.return_type.clone();
+      inferred_from_signature = true;
     }
   }
+  let call_returns_boxed_dynamic = contains_open_dynamic(&declared)
+    && (direct_definition_reference(&items[0])
+      .and_then(|key| ctx.static_fn_defs.get(&key))
+      .is_some_and(|def| def.recursive_name.is_some() && def.arg_types.iter().any(contains_open_dynamic))
+      || args.iter().any(|arg| {
+        infer_wasm_evidence_in_scope(ctx, arg, locals, closures, visiting)
+          .is_some_and(|ev| ev.storage.has_boxed_slots() && contains_open_dynamic(&ev.annotation))
+      }));
+  let boxed_fallback = || {
+    (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence {
+      storage: if call_returns_boxed_dynamic {
+        OpenStorage::Boxed
+      } else {
+        OpenStorage::Unspecified
+      },
+      ..WasmTypeEvidence::contract(declared.clone())
+    })
+  };
   let list_of_enums =
     matches!(expand_wasm_value_type(&declared).as_ref(), CalcitTypeAnnotation::List(elem) if elem.resolve_to_enum().is_some());
   if !list_of_enums
@@ -2845,7 +3184,7 @@ pub(super) fn infer_wasm_callable_result(
     && !matches!(declared.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
     && !wasm_type_requires_scalar_specialization(&declared)
   {
-    return (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared));
+    return boxed_fallback();
   }
   let (key, params, body, expected) = match items.first()? {
     Calcit::Fn { id, info } if info.scope.is_empty() && matches!(info.args.as_ref(), CalcitFnArgs::Args(_)) => (
@@ -2856,10 +3195,10 @@ pub(super) fn infer_wasm_callable_result(
     ),
     head => {
       let Some(key) = direct_definition_reference(head) else {
-        return (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared));
+        return boxed_fallback();
       };
       let Some(definition) = ctx.static_fn_defs.get(&key).filter(|definition| definition.fixed_arity) else {
-        return (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared));
+        return boxed_fallback();
       };
       (
         key,
@@ -2870,7 +3209,7 @@ pub(super) fn infer_wasm_callable_result(
     }
   };
   if params.len() != args.len() || expected.len() != args.len() || visiting.contains(&key) {
-    return (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared));
+    return boxed_fallback();
   }
   let mut body_closures = HashMap::new();
   let scope = (|| {
@@ -2942,7 +3281,7 @@ pub(super) fn infer_wasm_callable_result(
     Some(scope)
   })();
   let Some(scope) = scope else {
-    return (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared));
+    return boxed_fallback();
   };
   visiting.insert(key.clone());
   let inferred = body
@@ -2968,9 +3307,12 @@ pub(super) fn infer_wasm_callable_result(
       if list_of_enums && !heterogeneous {
         actual.annotation = declared.clone();
       }
+      if call_returns_boxed_dynamic && actual.storage == OpenStorage::Unspecified {
+        actual.storage = OpenStorage::Boxed;
+      }
       actual
     })
-    .or_else(|| (static_declared.is_some() || inferred_from_signature).then(|| WasmTypeEvidence::contract(declared)))
+    .or_else(boxed_fallback)
 }
 
 pub(super) fn proven_scalar_kind(annotation: &CalcitTypeAnnotation) -> Option<&'static str> {
@@ -2982,6 +3324,12 @@ pub(super) fn proven_scalar_kind(annotation: &CalcitTypeAnnotation) -> Option<&'
     CalcitTypeAnnotation::Tag => Some("tag"),
     CalcitTypeAnnotation::EnumDef(_) => Some("enum-def"),
     CalcitTypeAnnotation::StructDef(_) => Some("struct-def"),
+    CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "enum-def") => {
+      Some("enum-def")
+    }
+    CalcitTypeAnnotation::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct-def") => {
+      Some("struct-def")
+    }
     _ => None,
   }
 }

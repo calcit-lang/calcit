@@ -437,6 +437,25 @@
           :tests $ [] $ %{} 'TestEntry (:name |missing-is-distinct-from-zero-false-and-unit)
             :code $ quote $ assert= ([] false false true false)
               [] (missing-at? 2) (missing-at? 3) (missing-at? 4) (missing-at? 5)
+        'mutual-boxed-a $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mutual-boxed-a (x n)
+            if (<= n 0)
+              if (number? x) (advance-number x) 0
+              mutual-boxed-b x $ dec n
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Number (-> Number) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |mutual-boxed-dynamic)
+            :code $ quote $ assert= ([] 11 0)
+              []
+                mutual-boxed-a (assert-type 10 Dynamic) 3
+                mutual-boxed-a (assert-type :ok Dynamic) 3
+        'mutual-boxed-b $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mutual-boxed-b (x n)
+            if (<= n 0)
+              if (number? x) (advance-number x) 0
+              mutual-boxed-a x $ dec n
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Number (-> Number) (:open :reflect)
         'number-changes $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn number-changes (old updated)
             if (&= old updated) ([])
@@ -559,6 +578,38 @@
                       (:replace value) (assert= new value)
                       _ $ assert |unexpected-operation false
                   (:none) (assert |missing-replacement false)
+        'open-boxed-containers-parity $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn open-boxed-containers-parity (x)
+            let
+                xs $ [] 1 x :tag
+                cat $ &list:concat ([] 1 2) ([] x)
+                m $ &{} :k 42 nil x
+                m2 $ &map:assoc m :extra $ :: :v x
+                s1 $ #{} :a :b
+                s2 $ &include
+                  #{} $ :: :v 1
+                  :: :v x
+                id-ok $ identical? (&list:nth xs 0)
+                  &list:nth ([] 1 2) 0
+                k-ok $ match (&map:get m :k)
+                  (:some v) (&= v 42)
+                  (:none) false
+                nil-ok $ match (&map:get m nil)
+                  (:some v) (&= v x)
+                  (:none) false
+                extra-ok $ match (&map:get m2 :extra)
+                  (:some ev)
+                    &= ev $ :: :v x
+                  (:none) false
+              and id-ok k-ok nil-ok extra-ok
+                &= (&list:nth cat 2) x
+                .includes? s1 :a
+                .includes? s2 $ :: :v x
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |boxed-cross-tier)
+            :code $ quote $ assert= ([] true true)
+              [] (open-boxed-containers-parity 7) (open-boxed-containers-parity :k)
         'parameters $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn parameters (value) (&enum:params value)
           :examples $ []

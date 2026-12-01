@@ -921,6 +921,10 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_box_scalar_by_tag"), box_scalar_by_tag_idx);
   fns.push(build_rt_box_scalar_by_tag(arena_alloc_idx, heap_tag_for_scalar_tag_idx));
 
+  let box_if_pure_scalar_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_box_if_pure_scalar"), box_if_pure_scalar_idx);
+  fns.push(build_rt_box_if_pure_scalar(box_scalar_by_tag_idx));
+
   let boxed_extract_scalar_by_tag_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_boxed_extract_scalar_by_tag"), boxed_extract_scalar_by_tag_idx);
   fns.push(build_rt_boxed_extract_scalar_by_tag(
@@ -934,7 +938,7 @@ pub(super) fn build_runtime_fns(
     is_heap_ptr_idx,
     heap_tag_for_scalar_tag_idx,
     f64_value_eq_idx,
-    (nil_tag, unit_tag),
+    (nil_tag, unit_tag, bool_tag, number_tag, tag_tag),
   ));
 
   let hash_scalar_tag_as_boxed_idx = base_index + fns.len() as u32;
@@ -950,6 +954,13 @@ pub(super) fn build_runtime_fns(
   let str_compare_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_str_compare"), str_compare_idx);
   fns.push(build_rt_str_compare());
+
+  let identical_boxed_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_identical_boxed"), identical_boxed_idx);
+  fns.push(build_rt_identical_boxed(
+    str_compare_idx,
+    (nil_tag, unit_tag, bool_tag, number_tag, require_tag("tag"), string_tag),
+  ));
 
   let map_key_hash_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_map_key_hash"), map_key_hash_idx);
@@ -1297,6 +1308,24 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_enum_load_payload"), enum_load_payload_idx);
   fns.push(build_rt_enum_load_payload(enum_layouts, struct_load_field_idx));
 
+  let enum_load_payload_boxed_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_enum_load_payload_boxed"), enum_load_payload_boxed_idx);
+  fns.push(build_rt_enum_load_payload_boxed(
+    enum_layouts,
+    struct_load_field_idx,
+    box_scalar_by_tag_idx,
+  ));
+
+  let enum_params_boxed_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_enum_params_boxed"), enum_params_boxed_idx);
+  fns.push(build_rt_enum_params_boxed(
+    arena_alloc_idx,
+    list_tag,
+    enum_layouts,
+    struct_load_field_idx,
+    box_scalar_by_tag_idx,
+  ));
+
   let option_to_niche_ptr_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_option_to_niche_ptr"), option_to_niche_ptr_idx);
   fns.push(build_rt_option_to_niche_ptr(none_tag, enum_load_payload_idx));
@@ -1311,7 +1340,12 @@ pub(super) fn build_runtime_fns(
     enum_layouts,
     arena_alloc_idx,
     (enum_tag, none_tag, some_tag, bool_tag),
-    (is_heap_ptr_idx, enum_load_payload_idx, struct_store_field_idx),
+    (
+      is_heap_ptr_idx,
+      enum_load_payload_idx,
+      struct_store_field_idx,
+      box_scalar_by_tag_idx,
+    ),
   ));
 
   // value-equal: __rt_value_equal(a: f64, b: f64) → i32 (1=equal, 0=not)
@@ -1717,6 +1751,37 @@ fn build_rt_box_scalar_by_tag(arena_alloc_idx: u32, heap_tag_for_scalar_tag_idx:
   b.finish(vec![ValType::F64, ValType::I32], vec![ValType::F64])
 }
 
+fn build_rt_box_if_pure_scalar(box_scalar_by_tag_idx: u32) -> CompiledFn {
+  // params: 0 = val (f64), 1 = slot_desc (i32) -> f64
+  let mut b = RuntimeFnBuilder::new(2);
+  let scalar_tag = b.alloc_i32();
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::I32Const(heap::SLOT_KIND_MASK as i32));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::I32Const(heap::ContainerSlotKind::PureScalar as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::I32Const(heap::ELEM_SCALAR_TAG_SHIFT as i32));
+  b.emit(Instruction::I32ShrU);
+  b.emit(Instruction::I32Const(heap::SCALAR_TAG_MASK as i32));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalTee(scalar_tag));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(scalar_tag));
+  b.emit(Instruction::Call(box_scalar_by_tag_idx));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::End);
+  b.finish(vec![ValType::F64, ValType::I32], vec![ValType::F64])
+}
+
 fn build_rt_boxed_extract_scalar_by_tag(
   is_heap_ptr_idx: u32,
   (nil_tag, unit_tag, bool_tag, number_tag, tag_tag): (i32, i32, i32, i32, i32),
@@ -1812,7 +1877,7 @@ fn build_rt_eq_scalar_vs_boxed(
   is_heap_ptr_idx: u32,
   heap_tag_for_scalar_tag_idx: u32,
   f64_value_eq_idx: u32,
-  (nil_tag, unit_tag): (i32, i32),
+  (nil_tag, unit_tag, bool_tag, number_tag, tag_tag): (i32, i32, i32, i32, i32),
 ) -> CompiledFn {
   // params: 0 = raw_val (f64), 1 = scalar_tag (i32), 2 = boxed_val (f64) -> i32
   let mut b = RuntimeFnBuilder::new(3);
@@ -1826,22 +1891,58 @@ fn build_rt_eq_scalar_vs_boxed(
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::Return);
   b.emit(Instruction::End);
-  b.emit(Instruction::LocalGet(0));
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::Call(heap_tag_for_scalar_tag_idx));
-  b.emit(Instruction::LocalTee(expected_tag));
-  b.emit(Instruction::I32Eqz);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::Return);
-  b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(2));
   b.emit(Instruction::I32TruncF64U);
   b.emit(Instruction::LocalTee(ptr_b));
   b.emit(Instruction::I32Const(4));
   b.emit(Instruction::I32Sub);
   b.emit(Instruction::I32Load(mem_arg_i32(0)));
-  b.emit(Instruction::LocalTee(actual_tag));
+  b.emit(Instruction::LocalSet(actual_tag));
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::Call(heap_tag_for_scalar_tag_idx));
+  b.emit(Instruction::LocalTee(expected_tag));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(actual_tag));
+  b.emit(Instruction::I32Const(nil_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(actual_tag));
+  b.emit(Instruction::I32Const(unit_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(0));
+  b.emit(f64_const(0.0));
+  b.emit(Instruction::F64Eq);
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(actual_tag));
+  b.emit(Instruction::I32Const(bool_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(actual_tag));
+  b.emit(Instruction::I32Const(number_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::LocalGet(actual_tag));
+  b.emit(Instruction::I32Const(tag_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(ptr_b));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::Call(f64_value_eq_idx));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(actual_tag));
   b.emit(Instruction::LocalGet(expected_tag));
   b.emit(Instruction::I32Ne);
   b.emit(Instruction::If(BlockType::Empty));
@@ -1864,6 +1965,89 @@ fn build_rt_eq_scalar_vs_boxed(
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
   b.emit(Instruction::Call(f64_value_eq_idx));
   b.finish(vec![ValType::F64, ValType::I32, ValType::F64], vec![ValType::I32])
+}
+
+fn build_rt_identical_boxed(
+  str_compare_idx: u32,
+  (nil_tag, unit_tag, bool_tag, number_tag, tag_tag, string_tag): (i32, i32, i32, i32, i32, i32),
+) -> CompiledFn {
+  // params: 0 = a (f64 heap ptr), 1 = b (f64 heap ptr) -> i32
+  let mut b = RuntimeFnBuilder::new(2);
+  let ptr_a = b.alloc_i32();
+  let ptr_b = b.alloc_i32();
+  let tag_a = b.alloc_i32();
+  let tag_b = b.alloc_i32();
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::F64Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(ptr_a));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::LocalSet(tag_a));
+  b.emit(Instruction::LocalGet(1));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(ptr_b));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::LocalSet(tag_b));
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::LocalGet(tag_b));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(string_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(ptr_a));
+  b.emit(Instruction::LocalGet(ptr_b));
+  b.emit(Instruction::Call(str_compare_idx));
+  b.emit(f64_const(0.0));
+  b.emit(Instruction::F64Eq);
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(nil_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(unit_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(bool_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(number_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::LocalGet(tag_a));
+  b.emit(Instruction::I32Const(tag_tag));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(ptr_a));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::LocalGet(ptr_b));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::F64Eq);
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+  b.emit(Instruction::I32Const(0));
+  b.finish(vec![ValType::F64, ValType::F64], vec![ValType::I32])
 }
 
 fn build_rt_hash_scalar_tag_as_boxed(
@@ -2073,8 +2257,66 @@ pub(super) fn build_rt_struct_load_field(option_from_niche_ptr_idx: u32) -> Comp
   b.finish(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::F64])
 }
 
-/// Runtime helper: load payload slot `payload_idx` (0-based) from any Enum (`layout_id == 0` or `>= 1`).
-pub(super) fn build_rt_enum_load_payload(enum_layouts: &EnumLayouts, struct_load_field_idx: u32) -> CompiledFn {
+/// Map a `StructFieldKind` local onto `ScalarKindTag` (`0` for non-compact-scalar slots).
+fn push_struct_field_kind_to_scalar_tag(b: &mut RuntimeFnBuilder, kind_local: u32) {
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::BoolU8 as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  b.emit(Instruction::I32Const(heap::ScalarKindTag::Bool as i32));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::TagU32 as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  b.emit(Instruction::I32Const(heap::ScalarKindTag::Tag as i32));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::UnitZero as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  b.emit(Instruction::I32Const(heap::ScalarKindTag::Unit as i32));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::Int8 as i32));
+  b.emit(Instruction::I32GeU);
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::UInt64 as i32));
+  b.emit(Instruction::I32LeU);
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalGet(kind_local));
+  b.emit(Instruction::I32Const(structs::StructFieldKind::ScalarF64 as i32));
+  b.emit(Instruction::I32Eq);
+  b.emit(Instruction::I32Or);
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  b.emit(Instruction::I32Const(heap::ScalarKindTag::Number as i32));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::I32Const(heap::ScalarKindTag::Unknown as i32));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+}
+
+/// Box `val_local` when `kind_local` identifies a compact scalar enum slot.
+fn emit_box_compact_enum_field(b: &mut RuntimeFnBuilder, kind_local: u32, val_local: u32, box_scalar_by_tag_idx: u32) {
+  let stag = b.alloc_i32();
+  push_struct_field_kind_to_scalar_tag(b, kind_local);
+  b.emit(Instruction::LocalTee(stag));
+  b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+  b.emit(Instruction::LocalGet(val_local));
+  b.emit(Instruction::LocalGet(stag));
+  b.emit(Instruction::Call(box_scalar_by_tag_idx));
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(val_local));
+  b.emit(Instruction::End);
+}
+
+fn build_rt_enum_load_payload_inner(
+  enum_layouts: &EnumLayouts,
+  struct_load_field_idx: u32,
+  box_scalar_by_tag_idx: Option<u32>,
+) -> CompiledFn {
   let mut b = RuntimeFnBuilder::new(2);
   // params: 0 = ptr (i32), 1 = payload_idx (i32)
   if enum_layouts.max_layout_id == 0 {
@@ -2129,12 +2371,187 @@ pub(super) fn build_rt_enum_load_payload(enum_layouts: &EnumLayouts, struct_load
   b.emit(Instruction::LocalSet(meta_ptr));
   structs::push_load_struct_field_meta(&mut b.instructions, meta_ptr, 1);
   b.emit(Instruction::LocalSet(packed));
-  b.emit(Instruction::LocalGet(0));
-  structs::push_extract_struct_field_offset(&mut b.instructions, packed);
-  structs::push_extract_struct_field_kind(&mut b.instructions, packed);
-  b.emit(Instruction::Call(struct_load_field_idx));
+  if let Some(box_idx) = box_scalar_by_tag_idx {
+    let kind = b.alloc_i32();
+    let val = b.alloc_f64();
+    structs::push_extract_struct_field_kind(&mut b.instructions, packed);
+    b.emit(Instruction::LocalSet(kind));
+    b.emit(Instruction::LocalGet(0));
+    structs::push_extract_struct_field_offset(&mut b.instructions, packed);
+    b.emit(Instruction::LocalGet(kind));
+    b.emit(Instruction::Call(struct_load_field_idx));
+    b.emit(Instruction::LocalSet(val));
+    emit_box_compact_enum_field(&mut b, kind, val, box_idx);
+  } else {
+    b.emit(Instruction::LocalGet(0));
+    structs::push_extract_struct_field_offset(&mut b.instructions, packed);
+    structs::push_extract_struct_field_kind(&mut b.instructions, packed);
+    b.emit(Instruction::Call(struct_load_field_idx));
+  }
   b.emit(Instruction::End);
   b.finish(vec![ValType::I32, ValType::I32], vec![ValType::F64])
+}
+
+/// Runtime helper: load payload slot `payload_idx` (0-based) from any Enum (`layout_id == 0` or `>= 1`).
+pub(super) fn build_rt_enum_load_payload(enum_layouts: &EnumLayouts, struct_load_field_idx: u32) -> CompiledFn {
+  build_rt_enum_load_payload_inner(enum_layouts, struct_load_field_idx, None)
+}
+
+/// Runtime helper: load payload slot `payload_idx` as a boxed `Dynamic` value from any Enum.
+fn build_rt_enum_load_payload_boxed(enum_layouts: &EnumLayouts, struct_load_field_idx: u32, box_scalar_by_tag_idx: u32) -> CompiledFn {
+  build_rt_enum_load_payload_inner(enum_layouts, struct_load_field_idx, Some(box_scalar_by_tag_idx))
+}
+
+/// Runtime helper: materialize `&enum:params` as a boxed `List Dynamic` for any enum layout.
+fn build_rt_enum_params_boxed(
+  arena_alloc_idx: u32,
+  list_tag: i32,
+  enum_layouts: &EnumLayouts,
+  struct_load_field_idx: u32,
+  box_scalar_by_tag_idx: u32,
+) -> CompiledFn {
+  // params: 0 = ptr (i32) -> f64 (list pointer)
+  let mut b = RuntimeFnBuilder::new(1);
+  let count = b.alloc_i32();
+  let list_raw = b.alloc_i32();
+  let list_ptr = b.alloc_i32();
+  let layout_id = b.alloc_i32();
+  let desc = b.alloc_i32();
+  let i = b.alloc_i32();
+  let meta_ptr = b.alloc_i32();
+  let packed = b.alloc_i32();
+  let kind = b.alloc_i32();
+  let val = b.alloc_f64();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::I32Load16U(mem_arg_i16(0)));
+  b.emit(Instruction::LocalSet(count));
+
+  if enum_layouts.max_layout_id == 0 {
+    b.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+    b.emit(Instruction::LocalSet(desc));
+  } else {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::I32Load16U(mem_arg_i16(2)));
+    b.emit(Instruction::LocalTee(layout_id));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::I32Const(
+      (ContainerSlotKind::DynamicBoxed as u32 | heap::ELEM_STRICT_BOXED_FLAG) as i32,
+    ));
+    b.emit(Instruction::End);
+    b.emit(Instruction::LocalSet(desc));
+  }
+
+  b.emit(Instruction::I32Const(2));
+  b.emit(Instruction::LocalGet(count));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::Call(arena_alloc_idx));
+  b.emit(Instruction::LocalTee(list_raw));
+  b.emit(Instruction::I32Const(HEAP_MAGIC));
+  b.emit(Instruction::I32Store(mem_arg_i32(0)));
+  b.emit(Instruction::LocalGet(list_raw));
+  b.emit(Instruction::I32Const(list_tag));
+  b.emit(Instruction::I32Store(mem_arg_i32(4)));
+  b.emit(Instruction::LocalGet(list_raw));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(list_ptr));
+  b.emit(Instruction::LocalGet(count));
+  b.emit(Instruction::I32Store(mem_arg_i32(0)));
+  b.emit(Instruction::LocalGet(list_ptr));
+  b.emit(Instruction::LocalGet(desc));
+  b.emit(Instruction::I32Store(mem_arg_i32(4)));
+
+  if enum_layouts.max_layout_id > 0 {
+    b.emit(Instruction::LocalGet(layout_id));
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(layout_id));
+    b.emit(Instruction::I32Const(enum_layouts.max_layout_id as i32));
+    b.emit(Instruction::I32GtU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::Unreachable);
+    b.emit(Instruction::End);
+    b.emit(Instruction::I32Const(enum_layouts.desc_table_base));
+    b.emit(Instruction::LocalGet(layout_id));
+    b.emit(Instruction::I32Const(12));
+    b.emit(Instruction::I32Mul);
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::I32Load(mem_arg_i32(8)));
+    b.emit(Instruction::LocalSet(meta_ptr));
+    b.emit(Instruction::End);
+  }
+
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(i));
+  b.emit(Instruction::Block(BlockType::Empty));
+  b.emit(Instruction::Loop(BlockType::Empty));
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::LocalGet(count));
+  b.emit(Instruction::I32GeU);
+  b.emit(Instruction::BrIf(1));
+
+  let emit_legacy_load = |b: &mut RuntimeFnBuilder| {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalGet(i));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Mul);
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  };
+
+  if enum_layouts.max_layout_id == 0 {
+    emit_legacy_load(&mut b);
+    b.emit(Instruction::LocalSet(val));
+  } else {
+    b.emit(Instruction::LocalGet(layout_id));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+    emit_legacy_load(&mut b);
+    b.emit(Instruction::Else);
+    structs::push_load_struct_field_meta(&mut b.instructions, meta_ptr, i);
+    b.emit(Instruction::LocalSet(packed));
+    structs::push_extract_struct_field_kind(&mut b.instructions, packed);
+    b.emit(Instruction::LocalSet(kind));
+    b.emit(Instruction::LocalGet(0));
+    structs::push_extract_struct_field_offset(&mut b.instructions, packed);
+    b.emit(Instruction::LocalGet(kind));
+    b.emit(Instruction::Call(struct_load_field_idx));
+    b.emit(Instruction::LocalSet(val));
+
+    // Box scalars decoded from compact enum layouts.
+    emit_box_compact_enum_field(&mut b, kind, val, box_scalar_by_tag_idx);
+    b.emit(Instruction::End);
+    b.emit(Instruction::LocalSet(val));
+  }
+
+  b.emit(Instruction::LocalGet(list_ptr));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(val));
+  b.emit(Instruction::F64Store(mem_arg_f64(0)));
+
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(i));
+  b.emit(Instruction::Br(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(list_ptr));
+  b.emit(Instruction::F64ConvertI32U);
+  b.finish(vec![ValType::I32], vec![ValType::F64])
 }
 
 /// Runtime helper: unbox an `Option` heap enum pointer (`i32`) into a nullable niche `i32` (`0` = :none).
@@ -2471,10 +2888,13 @@ pub(super) fn build_rt_enum_assoc(
   enum_layouts: &EnumLayouts,
   arena_alloc_idx: u32,
   (enum_tag, none_tag, some_tag, bool_tag): (i32, i32, i32, i32),
-  (is_heap_ptr_idx, enum_load_payload_idx, struct_store_field_idx): (u32, u32, u32),
+  (is_heap_ptr_idx, enum_load_payload_idx, struct_store_field_idx, box_scalar_by_tag_idx): (u32, u32, u32, u32),
 ) -> CompiledFn {
   // params: 0 = src (i32), 1 = idx (i32), 2 = val (f64)
   let mut b = RuntimeFnBuilder::new(3);
+  let target_kind = b.alloc_i32();
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(target_kind));
   let count = b.alloc_i32();
   let layout_id = b.alloc_i32();
   let size = b.alloc_i32();
@@ -2614,6 +3034,8 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::Return);
     b.emit(Instruction::Else);
     // A non-fitting payload uses flat slots while retaining its reflected definition.
+    b.emit(Instruction::LocalGet(kind));
+    b.emit(Instruction::LocalSet(target_kind));
     b.emit(Instruction::LocalGet(count));
     b.emit(Instruction::I32Const(1));
     b.emit(Instruction::I32Add);
@@ -2655,37 +3077,23 @@ pub(super) fn build_rt_enum_assoc(
     b.emit(Instruction::LocalGet(0));
     b.emit(Instruction::LocalGet(k));
     b.emit(Instruction::Call(enum_load_payload_idx));
-    if enum_layouts.identity_table.is_some() {
-      // A Bool stored in one byte becomes an open value after flattening.
-      let field = b.alloc_f64();
-      b.emit(Instruction::LocalSet(field));
-      structs::push_load_struct_field_meta(&mut b.instructions, meta_ptr, k);
-      b.emit(Instruction::LocalSet(packed));
-      structs::push_extract_struct_field_kind(&mut b.instructions, packed);
-      b.emit(Instruction::I32Const(StructFieldKind::BoolU8 as i32));
-      b.emit(Instruction::I32Eq);
-      b.emit(Instruction::LocalGet(k));
-      b.emit(Instruction::I32Const(1));
-      b.emit(Instruction::I32Add);
-      b.emit(Instruction::LocalGet(1));
-      b.emit(Instruction::I32Ne);
-      b.emit(Instruction::I32And);
-      b.emit(Instruction::If(BlockType::Result(ValType::F64)));
-      rt_emit_ensure_heap_capacity_const(&mut b, 16, vptr);
-      b.emit(Instruction::I32Eqz);
-      b.emit(Instruction::If(BlockType::Empty));
-      b.emit(Instruction::Unreachable);
-      b.emit(Instruction::End);
-      rt_emit_alloc_const(&mut b, 8, vptr, bool_tag);
-      b.emit(Instruction::LocalGet(vptr));
-      b.emit(Instruction::LocalGet(field));
-      b.emit(Instruction::F64Store(mem_arg_f64(0)));
-      b.emit(Instruction::LocalGet(vptr));
-      b.emit(Instruction::F64ConvertI32U);
-      b.emit(Instruction::Else);
-      b.emit(Instruction::LocalGet(field));
-      b.emit(Instruction::End);
-    }
+    // Compact scalars stored unboxed in compact fields become boxed values after flattening.
+    let field = b.alloc_f64();
+    b.emit(Instruction::LocalSet(field));
+    structs::push_load_struct_field_meta(&mut b.instructions, meta_ptr, k);
+    b.emit(Instruction::LocalSet(packed));
+    structs::push_extract_struct_field_kind(&mut b.instructions, packed);
+    b.emit(Instruction::LocalSet(kind));
+    b.emit(Instruction::LocalGet(k));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::I32Ne);
+    b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+    emit_box_compact_enum_field(&mut b, kind, field, box_scalar_by_tag_idx);
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(field));
+    b.emit(Instruction::End);
     b.emit(Instruction::F64Store(mem_arg_f64(0)));
     b.emit(Instruction::LocalGet(k));
     b.emit(Instruction::I32Const(1));
@@ -2716,7 +3124,22 @@ pub(super) fn build_rt_enum_assoc(
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::I32Mul);
   b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalGet(2));
+  if enum_layouts.max_layout_id > 0 {
+    b.emit(Instruction::LocalGet(target_kind));
+    b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+    b.emit(Instruction::LocalGet(2));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::If(BlockType::Result(ValType::F64)));
+    b.emit(Instruction::LocalGet(2));
+    b.emit(Instruction::Else);
+    emit_box_compact_enum_field(&mut b, target_kind, 2, box_scalar_by_tag_idx);
+    b.emit(Instruction::End);
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(2));
+    b.emit(Instruction::End);
+  } else {
+    b.emit(Instruction::LocalGet(2));
+  }
   b.emit(Instruction::F64Store(mem_arg_f64(0)));
   b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(dst));
@@ -2751,7 +3174,7 @@ fn push_hash_compact_field(
   (ptr, packed, field_kind, field_val, raw_opt, item_hash): (u32, u32, u32, u32, u32, u32),
   (enum_tag, none_tag, some_tag): (i32, i32, i32),
   (scalar_hash_idx, self_idx, struct_load_field_idx): (u32, u32, u32),
-  follow_legacy_value_hash: bool,
+  hash_boxed_scalar_idx: Option<u32>,
 ) {
   b.emit(Instruction::LocalGet(field_kind));
   b.emit(Instruction::I32Const(StructFieldKind::OptionHeapPtrI32 as i32));
@@ -2785,10 +3208,33 @@ fn push_hash_compact_field(
   structs::push_extract_struct_field_offset(&mut b.instructions, packed);
   b.emit(Instruction::LocalGet(field_kind));
   b.emit(Instruction::Call(struct_load_field_idx));
-  if follow_legacy_value_hash {
-    // Legacy layout_id == 0 enum payloads hash every f64 via __rt_value_hash; match it
-    // so equal compact and legacy enums (e.g. payload 16392) never diverge.
+  if let Some(hash_scalar_tag_as_boxed_idx) = hash_boxed_scalar_idx {
+    // Boxed layout_id == 0 enum payloads wrap scalars as any-box values; hash compact scalar
+    // fields with the matching boxed-scalar tag hash so equal compact and boxed enums share hashes.
+    b.emit(Instruction::LocalSet(field_val));
+    b.emit(Instruction::LocalGet(field_kind));
+    b.emit(Instruction::I32Const(StructFieldKind::BoxedF64 as i32));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::LocalGet(field_kind));
+    b.emit(Instruction::I32Const(StructFieldKind::HeapPtrI32 as i32));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::I32Or);
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(field_val));
     b.emit(Instruction::Call(self_idx));
+    b.emit(Instruction::Else);
+    let stag = b.alloc_i32();
+    push_struct_field_kind_to_scalar_tag(b, field_kind);
+    b.emit(Instruction::LocalTee(stag));
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(field_val));
+    b.emit(Instruction::LocalGet(stag));
+    b.emit(Instruction::Call(hash_scalar_tag_as_boxed_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(field_val));
+    b.emit(Instruction::Call(self_idx));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
   } else {
     b.emit(Instruction::LocalSet(field_val));
     b.emit(Instruction::LocalGet(field_kind));
@@ -3143,7 +3589,7 @@ pub(super) fn build_rt_heap_value_hash(
       (ptr, packed, field_kind, field_val, raw_opt, item_hash),
       (enum_tag, none_tag, some_tag),
       (scalar_hash_idx, value_hash_idx, struct_load_field_idx),
-      false,
+      None,
     );
     b.emit(Instruction::LocalGet(hash));
     b.emit(Instruction::I32Const(0x0100_0193));
@@ -3246,7 +3692,7 @@ pub(super) fn build_rt_heap_value_hash(
       (ptr, packed, field_kind, field_val, raw_opt, item_hash),
       (enum_tag, none_tag, some_tag),
       (scalar_hash_idx, value_hash_idx, struct_load_field_idx),
-      true,
+      Some(hash_scalar_tag_as_boxed_idx),
     );
     b.emit(Instruction::LocalGet(hash));
     b.emit(Instruction::I32Const(0x0100_0193));
@@ -3733,8 +4179,34 @@ fn build_rt_heap_value_equal(
     b.emit(Instruction::F64Load(mem_arg_f64(0)));
     b.emit(Instruction::LocalSet(elem_b));
     b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(eq_scalar_vs_boxed_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(eq_scalar_vs_boxed_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(elem_a));
     b.emit(Instruction::LocalGet(elem_b));
     b.emit(Instruction::Call(value_equal_idx));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
     b.emit(Instruction::I32Eqz);
     b.emit(Instruction::If(wasm_encoder::BlockType::Empty));
     b.emit(Instruction::I32Const(0));
@@ -3863,6 +4335,83 @@ fn build_rt_heap_value_equal(
     b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
     push_cmp_niche_vs_boxed(&mut b, raw_b, elem_a);
     b.emit(Instruction::Else);
+    let stag_a = b.alloc_i32();
+    let stag_b = b.alloc_i32();
+    let emit_is_boxed_scalar = |b: &mut RuntimeFnBuilder, val_local: u32| {
+      let tag = b.alloc_i32();
+      b.emit(Instruction::LocalGet(val_local));
+      b.emit(Instruction::Call(is_heap_ptr_idx));
+      b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      b.emit(Instruction::LocalGet(val_local));
+      b.emit(Instruction::I32TruncF64U);
+      b.emit(Instruction::I32Const(4));
+      b.emit(Instruction::I32Sub);
+      b.emit(Instruction::I32Load(mem_arg_i32(0)));
+      b.emit(Instruction::LocalTee(tag));
+      b.emit(Instruction::I32Const(nil_tag));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::LocalGet(tag));
+      b.emit(Instruction::I32Const(unit_tag));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::I32Or);
+      b.emit(Instruction::LocalGet(tag));
+      b.emit(Instruction::I32Const(bool_tag));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::I32Or);
+      b.emit(Instruction::LocalGet(tag));
+      b.emit(Instruction::I32Const(number_tag));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::I32Or);
+      b.emit(Instruction::LocalGet(tag));
+      b.emit(Instruction::I32Const(tag_tag));
+      b.emit(Instruction::I32Eq);
+      b.emit(Instruction::I32Or);
+      b.emit(Instruction::Else);
+      b.emit(Instruction::I32Const(0));
+      b.emit(Instruction::End);
+    };
+    let cmp_boxed_vs_compact = |b: &mut RuntimeFnBuilder, boxed_val: u32, compact_val: u32, compact_stag: u32| {
+      b.emit(Instruction::LocalGet(compact_val));
+      b.emit(Instruction::LocalGet(compact_stag));
+      b.emit(Instruction::LocalGet(boxed_val));
+      b.emit(Instruction::Call(eq_scalar_vs_boxed_idx));
+      b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      b.emit(Instruction::I32Const(1));
+      b.emit(Instruction::Else);
+      emit_is_boxed_scalar(b, boxed_val);
+      b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      b.emit(Instruction::I32Const(0));
+      b.emit(Instruction::Else);
+      b.emit(Instruction::LocalGet(boxed_val));
+      b.emit(Instruction::LocalGet(compact_val));
+      b.emit(Instruction::Call(value_equal_idx));
+      b.emit(Instruction::End);
+      b.emit(Instruction::End);
+    };
+    push_struct_field_kind_to_scalar_tag(&mut b, kind_a);
+    b.emit(Instruction::LocalSet(stag_a));
+    push_struct_field_kind_to_scalar_tag(&mut b, kind_b);
+    b.emit(Instruction::LocalSet(stag_b));
+    b.emit(Instruction::LocalGet(kind_a));
+    b.emit(Instruction::I32Const(StructFieldKind::BoxedF64 as i32));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::LocalGet(stag_b));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32Ne);
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    cmp_boxed_vs_compact(&mut b, elem_a, elem_b, stag_b);
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(kind_b));
+    b.emit(Instruction::I32Const(StructFieldKind::BoxedF64 as i32));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::LocalGet(stag_a));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32Ne);
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    cmp_boxed_vs_compact(&mut b, elem_b, elem_a, stag_a);
+    b.emit(Instruction::Else);
     for (idx, k) in [kind_a, kind_b].into_iter().enumerate() {
       b.emit(Instruction::LocalGet(k));
       b.emit(Instruction::I32Const(StructFieldKind::BoxedF64 as i32));
@@ -3877,8 +4426,34 @@ fn build_rt_heap_value_equal(
     }
     b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
     b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(eq_scalar_vs_boxed_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(is_heap_ptr_idx));
+    b.emit(Instruction::I32And);
+    b.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(elem_b));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalGet(elem_a));
+    b.emit(Instruction::Call(eq_scalar_vs_boxed_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(elem_a));
     b.emit(Instruction::LocalGet(elem_b));
     b.emit(Instruction::Call(value_equal_idx));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
     b.emit(Instruction::Else);
     b.emit(Instruction::LocalGet(elem_a));
     b.emit(Instruction::LocalGet(elem_b));
@@ -3891,6 +4466,8 @@ fn build_rt_heap_value_equal(
     b.emit(Instruction::F64Ne);
     b.emit(Instruction::I32And);
     b.emit(Instruction::I32Or);
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
     b.emit(Instruction::End);
     b.emit(Instruction::End);
     b.emit(Instruction::End);
@@ -4541,8 +5118,65 @@ mod tests {
         heap_value_equal,
         value_hash,
         heap_value_hash,
-        stub_eq_scalar_vs_boxed,
-        stub_hash_scalar_tag,
+        CompiledFn {
+          export_name: None,
+          params: vec![ValType::F64, ValType::I32, ValType::F64],
+          results: vec![ValType::I32],
+          locals: vec![ValType::I32],
+          instructions: vec![
+            Instruction::LocalGet(2),
+            f64_const(f64::from(HEAP_BASE + 8)),
+            Instruction::F64Ge,
+            Instruction::If(BlockType::Result(ValType::I32)),
+            Instruction::LocalGet(2),
+            Instruction::I32TruncF64U,
+            Instruction::LocalTee(3),
+            Instruction::I32Const(4),
+            Instruction::I32Sub,
+            Instruction::I32Load(mem_arg_i32(0)),
+            Instruction::I32Const(tags.number),
+            Instruction::I32Eq,
+            Instruction::LocalGet(0),
+            Instruction::LocalGet(3),
+            Instruction::F64Load(mem_arg_f64(0)),
+            Instruction::F64Eq,
+            Instruction::I32And,
+            Instruction::Else,
+            Instruction::I32Const(0),
+            Instruction::End,
+          ],
+        },
+        {
+          let f = build_rt_hash_f64();
+          let mut depth = 0u32;
+          let mut body = vec![Instruction::Block(BlockType::Result(ValType::I32))];
+          for instr in f.instructions {
+            match instr {
+              Instruction::Block(_) | Instruction::Loop(_) | Instruction::If(_) => {
+                depth += 1;
+                body.push(instr);
+              }
+              Instruction::End => {
+                depth -= 1;
+                body.push(instr);
+              }
+              Instruction::Return => body.push(Instruction::Br(depth)),
+              other => body.push(other),
+            }
+          }
+          body.extend([
+            Instruction::End,
+            Instruction::I32Const((tags.number as u32).wrapping_mul(0x0100_0193) as i32),
+            Instruction::I32Xor,
+          ]);
+          CompiledFn {
+            export_name: None,
+            params: vec![ValType::F64, ValType::I32],
+            results: vec![ValType::I32],
+            locals: f.locals,
+            instructions: body,
+          }
+        },
       ],
       &[],
       patched_start,
@@ -4580,6 +5214,7 @@ mod tests {
       memory.write(store, addr, &val.to_le_bytes()).expect("write f64");
     };
 
+    let _ = (&stub_eq_scalar_vs_boxed, &stub_hash_scalar_tag);
     // Write a live String heap object whose data pointer is literally 16392 (HEAP_BASE + 8).
     let str_raw = HEAP_BASE as usize;
     write_i32(&mut store, str_raw, HEAP_MAGIC);
@@ -4600,7 +5235,14 @@ mod tests {
     write_i32(&mut store, compact_ptr + 4, 42);
     write_u16(&mut store, compact_ptr + 8, 16392);
 
-    // Legacy enum (layout_id = 0, BoxedF64 = 16392.0 @ offset 8).
+    // Boxed Number(16392.0) payload for layout_id = 0 enum (`::` / flattened representation).
+    let box_num_raw = base + 64;
+    write_i32(&mut store, box_num_raw, HEAP_MAGIC);
+    write_i32(&mut store, box_num_raw + 4, tags.number);
+    let box_num_ptr = box_num_raw + 8;
+    write_f64(&mut store, box_num_ptr, 16392.0);
+
+    // Legacy layout_id = 0 enum holding boxed Number(16392.0) @ offset 8.
     let legacy_raw = base + 32;
     write_i32(&mut store, legacy_raw, HEAP_MAGIC);
     write_i32(&mut store, legacy_raw + 4, tags.enum_tag);
@@ -4608,17 +5250,17 @@ mod tests {
     write_u16(&mut store, legacy_ptr, 1);
     write_u16(&mut store, legacy_ptr + 2, 0);
     write_i32(&mut store, legacy_ptr + 4, 42);
-    write_f64(&mut store, legacy_ptr + 8, 16392.0);
+    write_f64(&mut store, legacy_ptr + 8, box_num_ptr as f64);
 
     assert_eq!(
       eq_fn.call(&mut store, (compact_ptr as f64, legacy_ptr as f64)).expect("eq"),
       1,
-      "compact UInt16(16392) and legacy BoxedF64(16392.0) enums must compare equal"
+      "compact UInt16(16392) and boxed layout_id == 0 Number(16392.0) enums must compare equal"
     );
     assert_eq!(
       hash_fn.call(&mut store, compact_ptr as f64).expect("hash compact"),
       hash_fn.call(&mut store, legacy_ptr as f64).expect("hash legacy"),
-      "equal compact and legacy enums must produce identical hashes even when 16392 is a live heap object"
+      "equal compact and boxed layout_id == 0 enums must produce identical hashes even when 16392 is a live heap object"
     );
   }
 

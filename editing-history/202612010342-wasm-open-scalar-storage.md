@@ -46,3 +46,11 @@ Recollect 的 wrap-pick 在 match 的不同分支里分别直接构造操作、�
 非空的公共行会在 Recollect 的 diff-map-step 中触发条件递归。沿 if 和局部绑定检查每个尾调用：必须前进至同一条列表尾，且其他形参原样传递。将初始操作与下一轮可能追加的构造器合并，再验证该结果能用于下一次迭代。相同标签的载荷不能证明一致时，保留原有拒绝。空、相同、不同和混合公共行的真实验收现在都能在 WASI 读取原有 :replace 的 Map 载荷。
 
 当声明为 Dynamic 的 recur 循环在回边改变类型（例如连续替换 Map -> Number -> String）时，重编译会将该循环参数加宽为 Dynamic 与 OpenStorage::Boxed，在进入循环前对入口标量按 Boxed 装箱，并保持回边不再沿用首轮的 Map 等具体类型；同时保留对循环后续代码误将结果当作 Map、未装箱标量或以未证明的开放 Dynamic 传入 Boxed 回边的静态拒绝。调用端按分支合并与可调用返回推断保留 Boxed 存储与容器类型，并将 nil/unit 纳入 Boxed 标量相等性检查。新增 `apply-changes#consecutive-mixed-replacements` 在 native、JS、WASM、WASI 四端通过。未改写 Recollect 的 15 项回放在 WASI 上保持 12/15；其余 3 项（`roundtrips-diff-results`、`budgeted-complete-roundtrip`、`nil-key-identity-roundtrip`）阻塞于开放 Map/Set 相等性（`E_WASM_NIL_TYPE_EVIDENCE` 与 `E_WASM_SET_ELEMENT_KIND`）以及 `patch-twig -> patch-one -> patch-child` 经 `Option<Dynamic>` 的互递归开放专门化。
+
+## Phase 2 完成摘要
+
+- 完成两级 6-bit / 12-bit `ContainerSlotKind` + `ELEM_STRICT_BOXED_FLAG` + `ScalarKindTag` 容器槽位描述符（`List`、`Set`、`BufList`、`Map`）与跨层级读写/查找/集合/等值/哈希一致性（`heap.rs`、`lists.rs`、`maps.rs`、`equality.rs`、`runtime/mod.rs`、`runtime/collections.rs`）。
+- 统一匿名 `::`、退化 `&enum:assoc`（`layout_id == 0` / flat）与 Component ABI `Enum` / `Option` / `Result` lift-lower 载荷封箱，并补齐 `__rt_identical_boxed`、`__rt_enum_load_payload_boxed`、`__rt_enum_params_boxed` 与跨布局标量/封箱比较与哈希。
+- 修复 `emit_wasm.rs` 中将 `expand_schema_alias` 误用于 `proven_scalar_kind` 导致返回 `StructDef`/`EnumDef` 误判而提前触发 `__rt_turn_end` 回退的问题，改为 `expand_wasm_value_type`。
+- 互相递归函数对开放 `Dynamic` 参数归约为规范的 `BoxedDynamic` 特化签名（`specialization.rs`）。
+- 验证：未修改 `recollect` `--entry test` 在 `native` 与 `wasi` 上均为 `15/15`（`0 excluded`）；新增正向 `:tests`（`tests/fixtures/wasm-enum-definition.cirru`）与负向单测（`src/wasm/emit_wasm/tests.rs`）。

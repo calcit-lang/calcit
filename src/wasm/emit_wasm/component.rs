@@ -29,6 +29,8 @@ pub(super) struct ComponentValueCodecs<'a> {
   pub enum_load_payload_index: u32,
   pub option_from_niche_ptr_index: u32,
   pub option_to_niche_ptr_index: u32,
+  pub box_scalar_by_tag_index: Option<u32>,
+  pub boxed_extract_scalar_by_tag_index: Option<u32>,
   pub enum_layouts: &'a EnumLayouts,
   pub list_codecs: &'a BTreeMap<ComponentAbiType, ComponentListCodec>,
   pub struct_codecs: &'a BTreeMap<ComponentAbiType, ComponentStructCodec>,
@@ -1819,6 +1821,46 @@ pub(super) fn build_component_list_lower_fn(
   }
 }
 
+fn component_abi_scalar_tag(item_type: &ComponentAbiType) -> Option<heap::ScalarKindTag> {
+  match item_type {
+    ComponentAbiType::Unit => Some(heap::ScalarKindTag::Unit),
+    ComponentAbiType::Bool => Some(heap::ScalarKindTag::Bool),
+    ComponentAbiType::Number | ComponentAbiType::Numeric(_) => Some(heap::ScalarKindTag::Number),
+    _ => None,
+  }
+}
+
+fn push_box_lifted_enum_scalar_if_needed(
+  instructions: &mut Vec<Instruction<'static>>,
+  payload_type: &ComponentAbiType,
+  codecs: &ComponentValueCodecs<'_>,
+) {
+  if let (Some(scalar_tag), Some(box_idx)) = (component_abi_scalar_tag(payload_type), codecs.box_scalar_by_tag_index) {
+    instructions.extend([Instruction::I32Const(scalar_tag as i32), Instruction::Call(box_idx)]);
+  }
+}
+
+fn push_unbox_lowered_enum_scalar_if_needed(
+  instructions: &mut Vec<Instruction<'static>>,
+  payload_type: &ComponentAbiType,
+  value: u32,
+  extracted: u32,
+  codecs: &ComponentValueCodecs<'_>,
+) {
+  if let (Some(scalar_tag), Some(extract_idx)) = (component_abi_scalar_tag(payload_type), codecs.boxed_extract_scalar_by_tag_index) {
+    instructions.extend([
+      Instruction::LocalGet(value),
+      Instruction::I32Const(scalar_tag as i32),
+      Instruction::Call(extract_idx),
+      Instruction::LocalSet(extracted),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(extracted),
+      Instruction::LocalSet(value),
+      Instruction::End,
+    ]);
+  }
+}
+
 fn push_variant_tag_and_payload(
   instructions: &mut Vec<Instruction<'static>>,
   enum_ptr: u32,
@@ -1840,6 +1882,9 @@ fn push_variant_tag_and_payload(
   if count != 0 {
     instructions.extend([Instruction::LocalGet(enum_ptr), Instruction::I32Const(8), Instruction::I32Add]);
     push_lift_element(instructions, payload_type, src_addr, bool_value, codecs);
+    if layout_id == 0 {
+      push_box_lifted_enum_scalar_if_needed(instructions, payload_type, codecs);
+    }
     instructions.push(Instruction::F64Store(mem_arg_f64(0)));
   }
 }
@@ -1940,11 +1985,11 @@ fn push_validate_internal_variant_count(instructions: &mut Vec<Instruction<'stat
 
 fn push_lower_variant_payload(
   instructions: &mut Vec<Instruction<'static>>,
-  enum_ptr: u32,
-  dst_addr: u32,
+  (enum_ptr, dst_addr): (u32, u32),
   payload_type: &ComponentAbiType,
   value: u32,
   canonical_bool: u32,
+  extracted: u32,
   codecs: &ComponentValueCodecs<'_>,
 ) {
   instructions.extend([
@@ -1953,7 +1998,15 @@ fn push_lower_variant_payload(
     Instruction::I32Add,
     Instruction::LocalSet(value),
   ]);
-  push_lower_element(instructions, payload_type, value, dst_addr, value + 1, canonical_bool, codecs);
+  if !matches!(payload_type, ComponentAbiType::Unit) {
+    instructions.extend([
+      Instruction::LocalGet(value),
+      Instruction::F64Load(mem_arg_f64(0)),
+      Instruction::LocalSet(value + 1),
+    ]);
+    push_unbox_lowered_enum_scalar_if_needed(instructions, payload_type, value + 1, extracted, codecs);
+  }
+  push_lower_field_from_f64_local(instructions, payload_type, dst_addr, value + 1, canonical_bool, codecs);
 }
 
 pub(super) fn build_component_variant_lower_fn(
@@ -1970,11 +2023,12 @@ pub(super) fn build_component_variant_lower_fn(
   };
   // params: 0 = internal enum value, 1 = canonical variant address.
   // locals: 2 = logical enum pointer, 3 = payload destination, 4 = internal payload address,
-  // 5 = internal payload value, 6 = canonical Bool value.
+  // 5 = internal payload value, 6 = canonical Bool value, 7 = scratch unboxed f64.
   let enum_ptr = 2;
   let dst_addr = 3;
   let src_addr = 4;
   let canonical_bool = 6;
+  let extracted = 7;
   let mut instructions = vec![
     Instruction::LocalGet(0),
     Instruction::I32TruncF64U,
@@ -2009,7 +2063,15 @@ pub(super) fn build_component_variant_lower_fn(
   ]);
   if left_count != 0 {
     push_checked_memory_region_const(&mut instructions, enum_ptr, 16);
-    push_lower_variant_payload(&mut instructions, enum_ptr, dst_addr, left, src_addr, canonical_bool, codecs);
+    push_lower_variant_payload(
+      &mut instructions,
+      (enum_ptr, dst_addr),
+      left,
+      src_addr,
+      canonical_bool,
+      extracted,
+      codecs,
+    );
   }
   instructions.extend([
     Instruction::Else,
@@ -2029,14 +2091,22 @@ pub(super) fn build_component_variant_lower_fn(
   ]);
   if right_count != 0 {
     push_checked_memory_region_const(&mut instructions, enum_ptr, 16);
-    push_lower_variant_payload(&mut instructions, enum_ptr, dst_addr, right, src_addr, canonical_bool, codecs);
+    push_lower_variant_payload(
+      &mut instructions,
+      (enum_ptr, dst_addr),
+      right,
+      src_addr,
+      canonical_bool,
+      extracted,
+      codecs,
+    );
   }
   instructions.extend([Instruction::End]);
   CompiledFn {
     export_name: None,
     params: vec![ValType::F64, ValType::I32],
     results: vec![],
-    locals: vec![ValType::I32, ValType::I32, ValType::I32, ValType::F64, ValType::I32],
+    locals: vec![ValType::I32, ValType::I32, ValType::I32, ValType::F64, ValType::I32, ValType::F64],
     instructions,
   }
 }
@@ -2118,6 +2188,7 @@ pub(super) fn build_component_enum_lift_fn(
           push_store_f64_into_compact_struct_field(&mut instructions, field);
         }
       } else {
+        push_box_lifted_enum_scalar_if_needed(&mut instructions, payload_type, codecs);
         instructions.push(Instruction::F64Store(mem_arg_f64(((payload_index + 1) * 8) as u64)));
       }
     }
@@ -2151,6 +2222,7 @@ pub(super) fn build_component_enum_lower_fn(
   let matched = 7;
   let layout_id = 8;
   let byte_len_i64 = 9;
+  let extracted = 10;
   let mut instructions = vec![
     Instruction::LocalGet(0),
     Instruction::I32TruncF64U,
@@ -2233,6 +2305,7 @@ pub(super) fn build_component_enum_lower_fn(
           Instruction::End,
           Instruction::LocalSet(value),
         ]);
+        push_unbox_lowered_enum_scalar_if_needed(&mut instructions, payload_type, value, extracted, codecs);
         push_lower_field_from_f64_local(&mut instructions, payload_type, dst_addr, value, canonical_bool, codecs);
       } else {
         instructions.extend([
@@ -2241,7 +2314,15 @@ pub(super) fn build_component_enum_lower_fn(
           Instruction::I32Add,
           Instruction::LocalSet(src_addr),
         ]);
-        push_lower_element(&mut instructions, payload_type, src_addr, dst_addr, value, canonical_bool, codecs);
+        if !matches!(payload_type, ComponentAbiType::Unit) {
+          instructions.extend([
+            Instruction::LocalGet(src_addr),
+            Instruction::F64Load(mem_arg_f64(0)),
+            Instruction::LocalSet(value),
+          ]);
+          push_unbox_lowered_enum_scalar_if_needed(&mut instructions, payload_type, value, extracted, codecs);
+        }
+        push_lower_field_from_f64_local(&mut instructions, payload_type, dst_addr, value, canonical_bool, codecs);
       }
     }
     instructions.push(Instruction::End);
@@ -2266,6 +2347,7 @@ pub(super) fn build_component_enum_lower_fn(
       ValType::I32,
       ValType::I32,
       ValType::I64,
+      ValType::F64,
     ],
     instructions,
   }

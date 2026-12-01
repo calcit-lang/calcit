@@ -753,13 +753,11 @@ fn emit_wasm_impl(
         let expanded_schema = CalcitTypeAnnotation::expand_schema_alias(&compiled.schema);
         let is_scalar = matches!(
           expanded_schema.as_ref(),
-          CalcitTypeAnnotation::Ref(inner)
-            if proven_scalar_kind(&CalcitTypeAnnotation::expand_schema_alias(inner)).is_some()
+          CalcitTypeAnnotation::Ref(inner) if proven_scalar_kind(&expand_wasm_value_type(inner)).is_some()
         );
         let schema_is_fn = matches!(
           expanded_schema.as_ref(),
-          CalcitTypeAnnotation::Ref(inner)
-            if matches!(CalcitTypeAnnotation::expand_schema_alias(inner).as_ref(), CalcitTypeAnnotation::Fn(_))
+          CalcitTypeAnnotation::Ref(inner) if matches!(expand_wasm_value_type(inner).as_ref(), CalcitTypeAnnotation::Fn(_))
         );
         let init_expr = xs.get(2).cloned();
         let init_is_fn = schema_is_fn
@@ -1110,6 +1108,8 @@ fn emit_wasm_impl(
     let option_to_niche_ptr_index = *runtime_fn_index
       .get("__rt_option_to_niche_ptr")
       .expect("__rt_option_to_niche_ptr helper must exist");
+    let box_scalar_by_tag_index = runtime_fn_index.get("__rt_box_scalar_by_tag").copied();
+    let boxed_extract_scalar_by_tag_index = runtime_fn_index.get("__rt_boxed_extract_scalar_by_tag").copied();
     let enum_tag_id = *tag_index.get("enum").expect("enum tag must exist") as i32;
     for compound_type in component_types {
       let lift_index = num_imports + compiled_fns.len() as u32;
@@ -1125,6 +1125,8 @@ fn emit_wasm_impl(
             enum_load_payload_index,
             option_from_niche_ptr_index,
             option_to_niche_ptr_index,
+            box_scalar_by_tag_index,
+            boxed_extract_scalar_by_tag_index,
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
@@ -1149,6 +1151,8 @@ fn emit_wasm_impl(
             enum_load_payload_index,
             option_from_niche_ptr_index,
             option_to_niche_ptr_index,
+            box_scalar_by_tag_index,
+            boxed_extract_scalar_by_tag_index,
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
@@ -1194,6 +1198,8 @@ fn emit_wasm_impl(
             enum_load_payload_index,
             option_from_niche_ptr_index,
             option_to_niche_ptr_index,
+            box_scalar_by_tag_index,
+            boxed_extract_scalar_by_tag_index,
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
@@ -1230,6 +1236,8 @@ fn emit_wasm_impl(
             enum_load_payload_index,
             option_from_niche_ptr_index,
             option_to_niche_ptr_index,
+            box_scalar_by_tag_index,
+            boxed_extract_scalar_by_tag_index,
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
@@ -1289,6 +1297,8 @@ fn emit_wasm_impl(
       option_to_niche_ptr_index: *runtime_fn_index
         .get("__rt_option_to_niche_ptr")
         .expect("__rt_option_to_niche_ptr helper must exist"),
+      box_scalar_by_tag_index: runtime_fn_index.get("__rt_box_scalar_by_tag").copied(),
+      boxed_extract_scalar_by_tag_index: runtime_fn_index.get("__rt_boxed_extract_scalar_by_tag").copied(),
       enum_layouts: &enum_layouts,
       list_codecs: &component_list_codecs,
       struct_codecs: &component_struct_codecs,
@@ -1503,6 +1513,17 @@ fn emit_wasm_impl(
     }
   }
 
+  let open_dynamic_defs: HashSet<String> = fn_defs
+    .iter()
+    .filter(|(ns, name, _, _)| {
+      program_data
+        .get(ns.as_str())
+        .and_then(|file| file.defs.get(name.as_str()))
+        .and_then(|compiled| qualified_fn_schema_for_def(compiled, ns))
+        .is_some_and(|sig| sig.arg_types.iter().any(type_evidence::contains_open_dynamic))
+    })
+    .map(|(ns, name, _, _)| format!("{ns}/{name}"))
+    .collect();
   let mut static_fn_defs: HashMap<String, Arc<StaticFnDef>> = HashMap::new();
   for (ns, name, args, body) in &fn_defs {
     let Some(signature) = program_data
@@ -1535,12 +1556,14 @@ fn emit_wasm_impl(
       })
       .collect::<HashMap<_, _>>();
     let qualified = format!("{ns}/{name}");
+    let open_dynamic_cycle = !open_dynamic_defs.contains(&qualified) && scc_has_open_dynamic(&qualified, &calls, &open_dynamic_defs);
     let definition = Arc::new(StaticFnDef {
       // A method target is selected from the actual receiver during emission.
       // Such an edge can close a cycle missing from the static call graph.
       recursive_name: (method_sensitive_defs.contains(&qualified)
         || trait_sensitive_defs.contains(&qualified)
-        || (nil_sensitive_defs.contains(&qualified) && calls_itself(&qualified, &calls)))
+        || ((nil_sensitive_defs.contains(&qualified) || open_dynamic_defs.contains(&qualified) || open_dynamic_cycle)
+          && calls_itself(&qualified, &calls)))
       .then(|| qualified.clone()),
       params,
       body: body.clone(),
@@ -1550,6 +1573,7 @@ fn emit_wasm_impl(
       nil_sensitive: nil_sensitive_defs.contains(&qualified),
       trait_sensitive: trait_sensitive_defs.contains(&qualified),
       method_sensitive: method_sensitive_defs.contains(&qualified),
+      open_dynamic_cycle,
     });
     static_fn_defs.insert(qualified, definition.clone());
     if export_name_counts.get(name).copied() == Some(1) {
@@ -1689,7 +1713,7 @@ fn emit_wasm_impl(
           let arity = func.params.len();
           let returns_proven_scalar = function_signature
             .as_deref()
-            .is_some_and(|sig| proven_scalar_kind(&CalcitTypeAnnotation::expand_schema_alias(&sig.return_type)).is_some());
+            .is_some_and(|sig| proven_scalar_kind(&expand_wasm_value_type(&sig.return_type)).is_some());
           let all_scalar_params = arity == 0
             || function_signature.as_deref().is_some_and(|sig| {
               sig.rest_type.is_none()
@@ -1697,7 +1721,7 @@ fn emit_wasm_impl(
                 && sig
                   .arg_types
                   .iter()
-                  .all(|ty| proven_scalar_kind(&CalcitTypeAnnotation::expand_schema_alias(ty)).is_some())
+                  .all(|ty| proven_scalar_kind(&expand_wasm_value_type(ty)).is_some())
             });
           native_export_wrappers.push(NativeExportWrapperSpec {
             export_name: exported,
@@ -1886,6 +1910,8 @@ fn emit_wasm_impl(
           .runtime_fn_index
           .get("__rt_option_to_niche_ptr")
           .expect("__rt_option_to_niche_ptr helper must exist"),
+        box_scalar_by_tag_index: env.runtime_fn_index.get("__rt_box_scalar_by_tag").copied(),
+        boxed_extract_scalar_by_tag_index: env.runtime_fn_index.get("__rt_boxed_extract_scalar_by_tag").copied(),
         enum_layouts: &env.enum_layouts,
         list_codecs: &component_list_codecs,
         struct_codecs: &component_struct_codecs,
@@ -2412,7 +2438,15 @@ impl OpenStorage {
       return Some(self.clone());
     }
     match (self, other) {
-      (Self::Unspecified, known) | (known, Self::Unspecified) => Some(if known.has_boxed_slots() {
+      (Self::Unspecified, Self::List(slots)) | (Self::List(slots), Self::Unspecified) => {
+        let item = Self::common(slots.iter().cloned())?;
+        Some(if item == Self::Unspecified {
+          Self::Unspecified
+        } else {
+          Self::ListOf(Box::new(item))
+        })
+      }
+      (Self::Unspecified, known) | (known, Self::Unspecified) => Some(if matches!(known, Self::Boxed) {
         known.clone()
       } else {
         Self::Unspecified
@@ -2422,6 +2456,38 @@ impl OpenStorage {
         let slots = left.iter().zip(right.iter()).map(|(a, b)| a.join(b)).collect::<Option<Vec<_>>>()?;
         Some(Self::List(slots.into()))
       }
+      (Self::List(left), Self::List(right)) => {
+        let l_item = Self::common(left.iter().cloned())?;
+        let r_item = Self::common(right.iter().cloned())?;
+        let item = l_item.join(&r_item)?;
+        Some(if item == Self::Unspecified {
+          Self::Unspecified
+        } else {
+          Self::ListOf(Box::new(item))
+        })
+      }
+      (Self::ListOf(left), Self::ListOf(right)) => {
+        let item = left.join(right)?;
+        Some(if item == Self::Unspecified {
+          Self::Unspecified
+        } else {
+          Self::ListOf(Box::new(item))
+        })
+      }
+      (Self::List(slots), Self::ListOf(item)) | (Self::ListOf(item), Self::List(slots)) => {
+        let collapsed = Self::common(slots.iter().cloned())?;
+        let joined = collapsed.join(item)?;
+        Some(if joined == Self::Unspecified {
+          Self::Unspecified
+        } else {
+          Self::ListOf(Box::new(joined))
+        })
+      }
+      (Self::Variant(lt, ls), Self::Variant(rt, rs)) if lt == rt && ls.len() == rs.len() => {
+        let fields = ls.iter().zip(rs.iter()).map(|(a, b)| a.join(b)).collect::<Option<Vec<_>>>()?;
+        Some(Self::variant(lt, fields))
+      }
+      (Self::Variant(..), Self::Variant(..)) => Some(Self::Unspecified),
       _ => None,
     }
   }
@@ -2442,6 +2508,9 @@ impl OpenStorage {
   }
 
   fn item(&self, index: &Calcit) -> Self {
+    if *self == Self::Boxed {
+      return Self::Boxed;
+    }
     if let Self::ListOf(item) = self {
       return *item.clone();
     }
@@ -2755,6 +2824,7 @@ struct StaticFnDef {
   nil_sensitive: bool,
   trait_sensitive: bool,
   method_sensitive: bool,
+  open_dynamic_cycle: bool,
 }
 
 type FunctionValueDependencies = Rc<RefCell<HashMap<u32, HashSet<u32>>>>;
@@ -2811,6 +2881,8 @@ struct WasmGenCtx {
   fn_signatures: HashMap<u32, InternalFnSig>,
   /// Native value representation for WASM locals that do not use the f64 slot ABI.
   local_reprs: HashMap<u32, NativeValRepr>,
+  /// F64 locals guaranteed to hold an unboxed scalar (e.g. immutable specialized params).
+  unboxed_scalar_locals: HashSet<u32>,
   /// Whether the module may contain heap-boxed JSON scalars.
   has_boxed_json_scalars: bool,
   /// Internal runtime helper name → function index.
@@ -2947,6 +3019,7 @@ impl WasmGenCtx {
       fn_has_rest: env.fn_has_rest,
       fn_signatures: env.fn_signatures,
       local_reprs: HashMap::new(),
+      unboxed_scalar_locals: HashSet::new(),
       has_boxed_json_scalars: env.has_boxed_json_scalars,
       runtime_fn_index: env.runtime_fn_index,
       tag_index: env.tag_index,
@@ -3417,6 +3490,27 @@ fn calls_itself(name: &str, calls: &HashMap<String, HashSet<String>>) -> bool {
   false
 }
 
+fn reachable_call_targets<'a>(name: &str, calls: &'a HashMap<String, HashSet<String>>) -> HashSet<&'a str> {
+  let mut pending: Vec<&'a str> = calls.get(name).into_iter().flatten().map(String::as_str).collect();
+  let mut seen = HashSet::new();
+  while let Some(target) = pending.pop() {
+    if seen.insert(target) {
+      pending.extend(calls.get(target).into_iter().flatten().map(String::as_str));
+    }
+  }
+  seen
+}
+
+fn scc_has_open_dynamic(name: &str, calls: &HashMap<String, HashSet<String>>, open_dynamic_defs: &HashSet<String>) -> bool {
+  if !calls_itself(name, calls) {
+    return false;
+  }
+  let reachable = reachable_call_targets(name, calls);
+  reachable
+    .iter()
+    .any(|peer| open_dynamic_defs.contains(*peer) && reachable_call_targets(peer, calls).contains(name))
+}
+
 fn collect_sensitive_defs(
   fn_defs: &[(String, String, CalcitFnArgs, Vec<Calcit>)],
   calls: &HashMap<String, HashSet<String>>,
@@ -3591,14 +3685,22 @@ fn expr_is_guaranteed_unboxed_scalar(ctx: &WasmGenCtx, expr: &Calcit) -> bool {
   }
   match expr {
     Calcit::Bool(_) | Calcit::Number(_) | Calcit::Nil | Calcit::Unit | Calcit::Tag(_) => true,
-    Calcit::Local(local) => ctx
-      .locals
-      .get(local.sym.as_ref())
-      .is_some_and(|&idx| ctx.local_repr(idx) != NativeValRepr::F64),
-    Calcit::Symbol { sym, .. } => ctx
-      .locals
-      .get(sym.as_ref())
-      .is_some_and(|&idx| ctx.local_repr(idx) != NativeValRepr::F64),
+    Calcit::Local(local) => {
+      let name = local.sym.as_ref();
+      ctx.locals.get(name).is_some_and(|&idx| {
+        ctx.local_repr(idx) != NativeValRepr::F64
+          || ctx.unboxed_scalar_locals.contains(&idx)
+          || ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::RawScalar)
+      })
+    }
+    Calcit::Symbol { sym, .. } => {
+      let name = sym.as_ref();
+      ctx.locals.get(name).is_some_and(|&idx| {
+        ctx.local_repr(idx) != NativeValRepr::F64
+          || ctx.unboxed_scalar_locals.contains(&idx)
+          || ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::RawScalar)
+      })
+    }
     Calcit::List(items) if !items.is_empty() => match &items[0] {
       Calcit::Syntax(CalcitSyntax::UnsafeCoerce, _)
         if items.len() == 3
@@ -4806,9 +4908,14 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
       if let Some(closure) = ctx.lambda_locals.get(name).cloned() {
         closure::emit_inline_closure_value(ctx, &closure, Some(expr))?;
       } else if let Some(&idx) = ctx.locals.get(name) {
+        let narrows_scalar = ctx.local_types.get(name).is_some_and(|ev| {
+          ev.storage == OpenStorage::Boxed
+            && type_evidence::local_narrows_open_bound(ev, local)
+            && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_some()
+        });
         if ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
           && let Some(selector) = ctx.impl_selectors.get(&idx).cloned()
-          && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_none()
+          && !narrows_scalar
         {
           for (position, ev) in selector.alternatives.iter().enumerate() {
             if let Some(kind) = proven_scalar_kind(&expand_wasm_value_type(&ev.annotation)) {
@@ -4828,10 +4935,7 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
           }
         } else {
           ctx.emit_local_as_f64(idx);
-          if !ctx.impl_selectors.contains_key(&idx)
-            && ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
-            && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_some()
-          {
+          if !ctx.impl_selectors.contains_key(&idx) && narrows_scalar {
             ctx.emit(Instruction::I32TruncF64U);
             ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
           }
@@ -4962,14 +5066,58 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
   match expected {
     OpenStorage::Boxed => {
       let ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
-      emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
       if let Some(kind) = proven_scalar_kind(&ty) {
+        emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
         let raw = ctx.alloc_local();
         ctx.emit(Instruction::LocalSet(raw));
         lists::box_open_scalar(ctx, raw, kind);
-      } else if ContainerSlotKind::from_type_annotation(&ty) != ContainerSlotKind::ExactHeapPtr
-        && !matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
+      } else if heap::ScalarKindTag::from_type_annotation(&ty) == heap::ScalarKindTag::NilOrTag {
+        emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+        ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
+        ctx.call_rt("__rt_box_scalar_by_tag");
+      } else if ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
+        || matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
       {
+        if let CalcitTypeAnnotation::Tuple(slots) = ty.as_ref()
+          && slots.len() > 1
+          && slots.windows(2).any(|pair| pair[0] != pair[1])
+          && slots.iter().any(|s| {
+            proven_scalar_kind(&expand_wasm_value_type(s)).is_some()
+              || heap::ScalarKindTag::from_type_annotation(s) == heap::ScalarKindTag::NilOrTag
+          })
+        {
+          let src = emit_ptr_to_i32(ctx, expr)?;
+          let dst = ctx.alloc_local_typed(ValType::I32);
+          emit_bump_alloc(ctx, ((1 + slots.len()) * 8) as i32, dst, "list");
+          ctx.emit(Instruction::LocalGet(dst));
+          ctx.emit(Instruction::I32Const(slots.len() as i32));
+          ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
+          ctx.emit(Instruction::LocalGet(dst));
+          ctx.emit(Instruction::I32Const(
+            heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown) as i32,
+          ));
+          ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
+          for (i, slot) in slots.iter().enumerate() {
+            let slot_ty = expand_wasm_value_type(slot);
+            let offset = ((1 + i) * 8) as u64;
+            ctx.emit(Instruction::LocalGet(dst));
+            ctx.emit(Instruction::LocalGet(src));
+            ctx.emit(Instruction::F64Load(mem_arg_f64(offset)));
+            if let Some(kind) = proven_scalar_kind(&slot_ty) {
+              let raw = ctx.alloc_local();
+              ctx.emit(Instruction::LocalSet(raw));
+              lists::box_open_scalar(ctx, raw, kind);
+            } else if heap::ScalarKindTag::from_type_annotation(&slot_ty) == heap::ScalarKindTag::NilOrTag {
+              ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
+              ctx.call_rt("__rt_box_scalar_by_tag");
+            }
+            ctx.emit(Instruction::F64Store(mem_arg_f64(offset)));
+          }
+          ctx.ptr_to_f64(dst);
+        } else {
+          emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+        }
+      } else {
         return Err(format!(
           "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
           ty.to_brief_string()
@@ -5005,9 +5153,55 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
       emit_unbox_f64_to_repr(ctx, repr);
       Ok(())
     }
-    OpenStorage::ListOf(_) | OpenStorage::Variant(..) | OpenStorage::MapValues(_) => {
-      Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
+    OpenStorage::ListOf(slot) => {
+      if matches!(expr, Calcit::Proc(CalcitProc::List)) {
+        emit_list_new(ctx, &[])?;
+        emit_unbox_f64_to_repr(ctx, repr);
+        Ok(())
+      } else if let Calcit::List(items) = expr
+        && matches!(items.first(), Some(Calcit::Proc(CalcitProc::List)))
+      {
+        let mut values = Vec::with_capacity(items.len().saturating_sub(1));
+        let mut kind = ContainerSlotKind::EmptyUntyped;
+        for item in items.iter().skip(1) {
+          let value = ctx.alloc_local();
+          emit_storage_value(ctx, item, NativeValRepr::F64, slot)?;
+          ctx.emit(Instruction::LocalSet(value));
+          values.push(value);
+          kind = kind.join(if **slot == OpenStorage::RawScalar {
+            ContainerSlotKind::PureScalar
+          } else if **slot == OpenStorage::Unspecified {
+            ContainerSlotKind::infer_expr_slot_kind(ctx, item)
+          } else {
+            ContainerSlotKind::ExactHeapPtr
+          });
+        }
+        let list = emit_list_from_locals_typed(ctx, &values, kind);
+        ctx.emit(Instruction::LocalGet(list));
+        emit_unbox_f64_to_repr(ctx, repr);
+        Ok(())
+      } else if **slot == OpenStorage::Unspecified
+        || matches!(&actual.storage, OpenStorage::List(slots) if slots.iter().all(|s| s == slot.as_ref()))
+        || matches!(&actual.storage, OpenStorage::ListOf(inner) if *inner == *slot)
+      {
+        emit_expr_as_repr(ctx, expr, repr)
+      } else {
+        Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
+      }
     }
+    OpenStorage::Variant(expected_tag, _) => {
+      if actual.storage == OpenStorage::Unspecified
+        && let Calcit::List(items) = expr
+        && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeNamedEnumNew)))
+        && matches!(items.get(2), Some(Calcit::Tag(t)) if t.ref_str() != expected_tag.as_ref())
+        && items.len() == 3
+      {
+        emit_expr_as_repr(ctx, expr, repr)
+      } else {
+        Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
+      }
+    }
+    OpenStorage::MapValues(_) => Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into()),
     OpenStorage::RawScalar if expr_is_guaranteed_unboxed_scalar(ctx, expr) => emit_expr_as_repr(ctx, expr, repr),
     OpenStorage::RawScalar => Err("E_WASM_NIL_TYPE_EVIDENCE: unproven raw scalar storage".into()),
     OpenStorage::Unspecified => unreachable!(),
@@ -5067,11 +5261,28 @@ fn emit_expr_as_repr(ctx: &mut WasmGenCtx, expr: &Calcit, dst_repr: NativeValRep
     }
     Calcit::Local(local) => {
       let name = &*local.sym;
-      if ctx.lambda_locals.contains_key(name)
-        || (ctx.local_types.get(name).is_some_and(|ev| ev.storage == OpenStorage::Boxed)
-          && proven_scalar_kind(&expand_wasm_value_type(&local.type_info)).is_some())
+      let local_ty = expand_wasm_value_type(&local.type_info);
+      let boxed_scalar = ctx.local_types.get(name).and_then(|ev| {
+        (ev.storage == OpenStorage::Boxed && proven_scalar_kind(&local_ty).is_some()).then(|| {
+          (
+            type_evidence::local_narrows_open_bound(ev, local),
+            ScalarKindTag::from_type_annotation(&local_ty),
+          )
+        })
+      });
+      if ctx.lambda_locals.contains_key(name) || matches!(boxed_scalar, Some((true, _))) {
+        emit_expr(ctx, expr)?;
+        emit_unbox_f64_to_repr(ctx, dst_repr);
+        return Ok(());
+      }
+      if let Some((false, scalar_tag)) = boxed_scalar
+        && dst_repr != NativeValRepr::BoolI32
       {
         emit_expr(ctx, expr)?;
+        let tmp = ctx.alloc_local();
+        ctx.emit(Instruction::LocalSet(tmp));
+        heap::emit_unbox_local_by_scalar_tag(ctx, tmp, scalar_tag);
+        ctx.emit(Instruction::LocalGet(tmp));
         emit_unbox_f64_to_repr(ctx, dst_repr);
         return Ok(());
       }
@@ -5555,7 +5766,7 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         };
         let scalar_reset = ctx.atom_is_scalar.get(&qualified) == Some(&true)
           || infer_wasm_static_type(ctx, &args_list[1])
-            .is_some_and(|ty| proven_scalar_kind(&CalcitTypeAnnotation::expand_schema_alias(&ty)).is_some());
+            .is_some_and(|ty| proven_scalar_kind(&expand_wasm_value_type(&ty)).is_some());
         emit_expr(ctx, &args_list[1])?;
         if !scalar_reset && let Some(&commit_idx) = ctx.runtime_fn_index.get("__rt_commit_defref") {
           ctx.emit(Instruction::Call(commit_idx));

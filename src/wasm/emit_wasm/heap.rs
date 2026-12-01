@@ -440,6 +440,7 @@ impl ContainerSlotKind {
       | CalcitTypeAnnotation::AnonymousEnum
       | CalcitTypeAnnotation::BufList
       | CalcitTypeAnnotation::Fn(_)
+      | CalcitTypeAnnotation::Ref(_)
       | CalcitTypeAnnotation::DynFn
       | CalcitTypeAnnotation::DynTrait(_)
       | CalcitTypeAnnotation::Any => Self::ExactHeapPtr,
@@ -494,6 +495,23 @@ impl ContainerSlotKind {
   }
 }
 
+/// Unbox a JSON/enum-boxed scalar wrapper inside `local` when its static `ScalarKindTag` is known.
+pub(super) fn emit_unbox_local_by_scalar_tag(ctx: &mut WasmGenCtx, local: u32, scalar_tag: ScalarKindTag) -> bool {
+  match scalar_tag {
+    ScalarKindTag::Number => super::equality::emit_unbox_scalar_if_tag(ctx, local, "number", false),
+    ScalarKindTag::Bool => super::equality::emit_unbox_scalar_if_tag(ctx, local, "bool", false),
+    ScalarKindTag::Tag => super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false),
+    ScalarKindTag::Nil => super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true),
+    ScalarKindTag::Unit => super::equality::emit_unbox_scalar_if_tag(ctx, local, "unit", true),
+    ScalarKindTag::NilOrTag => {
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true);
+      super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false);
+    }
+    ScalarKindTag::Unknown => return false,
+  }
+  true
+}
+
 /// Normalize a proven scalar `local` that may hold a JSON-boxed wrapper in mixed modules
 /// so lookup/assoc/set-find helpers can treat it as an unboxed `PureScalar(tag)` descriptor.
 pub(super) fn emit_normalize_expr_slot_desc(ctx: &mut WasmGenCtx, expr: &Calcit, local: u32) -> u32 {
@@ -507,34 +525,47 @@ pub(super) fn emit_normalize_expr_slot_desc(ctx: &mut WasmGenCtx, expr: &Calcit,
   }
   let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
   let scalar_tag = ScalarKindTag::from_type_annotation(&ty);
-  match scalar_tag {
-    ScalarKindTag::Number => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "number", false);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Number)
-    }
-    ScalarKindTag::Bool => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "bool", false);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Bool)
-    }
-    ScalarKindTag::Tag => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Tag)
-    }
-    ScalarKindTag::Nil => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Nil)
-    }
-    ScalarKindTag::Unit => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "unit", true);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Unit)
-    }
-    ScalarKindTag::NilOrTag => {
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "nil", true);
-      super::equality::emit_unbox_scalar_if_tag(ctx, local, "tag", false);
-      pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::NilOrTag)
-    }
-    ScalarKindTag::Unknown => desc,
+  if emit_unbox_local_by_scalar_tag(ctx, local, scalar_tag) {
+    pack_slot_desc(ContainerSlotKind::PureScalar, false, scalar_tag)
+  } else {
+    desc
   }
+}
+
+pub(super) fn emit_box_if_pure_scalar_with_desc(ctx: &mut WasmGenCtx, val_f64: u32, desc_i32: u32) {
+  ctx.emit(Instruction::LocalGet(val_f64));
+  ctx.emit(Instruction::LocalGet(desc_i32));
+  ctx.call_rt("__rt_box_if_pure_scalar");
+  ctx.emit(Instruction::LocalSet(val_f64));
+}
+
+pub(super) fn emit_box_list_elem_from_ptr(ctx: &mut WasmGenCtx, list_ptr_i32: u32, val_f64: u32) {
+  let desc = emit_load_container_kind_i32(ctx, list_ptr_i32);
+  emit_box_if_pure_scalar_with_desc(ctx, val_f64, desc);
+}
+
+pub(super) fn emit_box_map_value_from_ptr(ctx: &mut WasmGenCtx, map_ptr_i32: u32, val_f64: u32) {
+  let kv_header = emit_load_container_kind_i32(ctx, map_ptr_i32);
+  let v_desc = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(kv_header));
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Const(SLOT_KIND_MASK as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(kv_header));
+  ctx.emit(Instruction::I32Const(MAP_VAL_STRICT_BOXED_FLAG as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(3));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(kv_header));
+  ctx.emit(Instruction::I32Const((SCALAR_TAG_MASK << MAP_VAL_SCALAR_TAG_SHIFT) as i32));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(6));
+  ctx.emit(Instruction::I32ShrU);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalSet(v_desc));
+  emit_box_if_pure_scalar_with_desc(ctx, val_f64, v_desc);
 }
 
 /// Load the exact `u32` element/entry count from offset 0 of a container (`List`, `Set`, `Map`, flat map buffer, or `BufList` cap).

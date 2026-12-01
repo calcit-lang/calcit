@@ -820,7 +820,9 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           other => return Err(format!("match binding expected symbol, got: {other}")),
         };
         let mut bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
-        bound_ev.storage = if subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed) {
+        bound_ev.storage = if type_evidence::contains_open_dynamic(&inner_ty)
+          || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+        {
           OpenStorage::Boxed
         } else {
           let field_storage = subject_ev.as_ref().map(|ev| ev.storage.field("some", 0)).unwrap_or_default();
@@ -996,6 +998,7 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           .filter(|pt| !pt.contains_type_var())
           .map(|sub_pt| WasmTypeEvidence {
             storage: if type_evidence::contains_open_dynamic(&variant.payload_types()[bind_idx])
+              || type_evidence::contains_open_dynamic(&sub_pt)
               || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
             {
               OpenStorage::Boxed
@@ -1007,12 +1010,39 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
             },
             ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, sub_pt))
           })
+      } else if matches!(subject_ty.as_deref(), Some(CalcitTypeAnnotation::AnonymousEnum))
+        || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+      {
+        Some(WasmTypeEvidence {
+          storage: OpenStorage::Boxed,
+          ..WasmTypeEvidence::contract(resolve_match_payload_type(binding, DYNAMIC_TYPE.clone()))
+        })
       } else {
         None
       };
       let bind_repr = bound_ev
         .as_ref()
+        .filter(|ev| ev.storage != OpenStorage::Boxed)
         .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
+      let flat_unbox_tag = (destruct_head.is_none() || bind_idx != 0 || tag_str != "some")
+        .then(|| {
+          bound_ev.as_ref().and_then(|ev| {
+            (ev.storage != OpenStorage::Boxed)
+              .then(|| heap::ScalarKindTag::from_type_annotation(&ev.annotation))
+              .filter(|&tag| tag != heap::ScalarKindTag::Unknown)
+          })
+        })
+        .flatten();
+      let emit_load_flat_enum_payload = |ctx: &mut WasmGenCtx| {
+        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
+        if let Some(tag) = flat_unbox_tag {
+          let raw = ctx.alloc_local();
+          ctx.emit(Instruction::LocalSet(raw));
+          heap::emit_unbox_local_by_scalar_tag(ctx, raw, tag);
+          ctx.emit(Instruction::LocalGet(raw));
+        }
+        emit_unbox_f64_to_repr(ctx, bind_repr);
+      };
       if let Some(slot) = known_payload.filter(|slot| slot.boxed_by_constructor) {
         emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
         if proven_scalar_kind(&expand_wasm_value_type(&slot.ty)).is_some() {
@@ -1027,12 +1057,10 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(bind_repr.val_type())));
         emit_load_struct_field_as_repr(ctx, enum_ptr, compact_layout.fields[bind_idx], bind_repr);
         ctx.emit(Instruction::Else);
-        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
-        emit_unbox_f64_to_repr(ctx, bind_repr);
+        emit_load_flat_enum_payload(ctx);
         ctx.emit(Instruction::End);
       } else {
-        emit_load_enum_payload_as_f64(ctx, enum_ptr, bind_idx);
-        emit_unbox_f64_to_repr(ctx, bind_repr);
+        emit_load_flat_enum_payload(ctx);
       }
       let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
       saved_types.push((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));

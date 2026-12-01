@@ -1140,12 +1140,25 @@ pub(super) fn compile_instance(instance: &Instance, env: &WasmCompileEnv) -> Res
     .ok_or("recursive instance needs a qualified definition")?;
   namespace.clone_into(&mut ctx.source_ns);
   ctx.specialization_stack.push(instance.qualified.clone());
+  let parameter_locals: Vec<u32> = (0..def.params.len() as u32).collect();
+  ctx.arg_indices.clone_from(&parameter_locals);
   for (index, (name, ty)) in def.params.iter().zip(&instance.types).enumerate() {
     ctx.locals.insert(name.clone(), index as u32);
     ctx.local_types.insert(name.clone(), ty.clone());
-    ctx.arg_indices.push(index as u32);
   }
-  emit_body(&mut ctx, &def.body)?;
+  if def.body.iter().any(check_uses_recur) {
+    reject_non_tail_recur(&def.body, &instance.qualified)?;
+    emit_selected_recur_loop(
+      &mut ctx,
+      &def.params,
+      parameter_locals,
+      instance.types.clone(),
+      &def.body,
+      &def.arg_types,
+    )?;
+  } else {
+    emit_body(&mut ctx, &def.body)?;
+  }
   Ok(CompiledFn {
     export_name: None,
     params: vec![ValType::F64; def.params.len()],
@@ -1189,6 +1202,111 @@ fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
     T::Map(key, value) => is_closed_instance_type(key) && is_closed_instance_type(value),
     T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
     _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
+  }
+}
+
+fn is_canonical_boxed_type(ty: &CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as T;
+  match ty {
+    T::Dynamic => true,
+    T::Tuple(items) => items.iter().all(|item| is_canonical_boxed_type(item)),
+    T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
+      args.iter().all(|arg| is_canonical_boxed_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
+    }
+    T::List(inner) | T::Set(inner) | T::Ref(inner) => is_canonical_boxed_type(inner),
+    T::Map(key, value) => is_canonical_boxed_type(key) && is_canonical_boxed_type(value),
+    T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
+    _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
+  }
+}
+
+fn canonicalize_nominal_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  use CalcitTypeAnnotation as T;
+  let expanded = expand_wasm_value_type(ty);
+  match expanded.as_ref() {
+    T::List(inner) => Arc::new(T::List(canonicalize_nominal_annotation(inner))),
+    T::Set(inner) => Arc::new(T::Set(canonicalize_nominal_annotation(inner))),
+    T::Map(k, v) => Arc::new(T::Map(canonicalize_nominal_annotation(k), canonicalize_nominal_annotation(v))),
+    T::Tuple(slots) => Arc::new(T::Tuple(Arc::new(slots.iter().map(canonicalize_nominal_annotation).collect()))),
+    T::Ref(inner) => Arc::new(T::Ref(canonicalize_nominal_annotation(inner))),
+    T::Enum(def, args) => Arc::new(T::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(canonicalize_nominal_annotation).collect()),
+    )),
+    T::Struct(def, args) => Arc::new(T::Struct(
+      def.clone(),
+      Arc::new(args.iter().map(canonicalize_nominal_annotation).collect()),
+    )),
+    T::TypeRef(_, args) => {
+      let norm_args: Arc<Vec<Arc<T>>> = Arc::new(args.iter().map(canonicalize_nominal_annotation).collect());
+      if let Some(def) = expanded.resolve_to_enum() {
+        Arc::new(T::Enum(Arc::new(def), norm_args))
+      } else if let Some(def) = expanded.resolve_to_struct() {
+        Arc::new(T::Struct(Arc::new(def), norm_args))
+      } else {
+        expanded
+      }
+    }
+    _ => expanded,
+  }
+}
+
+fn canonicalize_boxed_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  use CalcitTypeAnnotation as T;
+  let expanded = expand_wasm_value_type(ty);
+  match expanded.as_ref() {
+    T::Dynamic | T::TypeVar(_) | T::TypeSlot(_) => DYNAMIC_TYPE.clone(),
+    T::List(inner) => Arc::new(T::List(canonicalize_boxed_annotation(inner))),
+    T::Set(inner) => Arc::new(T::Set(canonicalize_boxed_annotation(inner))),
+    T::Map(k, v) => Arc::new(T::Map(canonicalize_boxed_annotation(k), canonicalize_boxed_annotation(v))),
+    T::Tuple(slots) => Arc::new(T::Tuple(Arc::new(slots.iter().map(canonicalize_boxed_annotation).collect()))),
+    T::Enum(def, args) => Arc::new(T::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(canonicalize_boxed_annotation).collect()),
+    )),
+    T::Struct(def, args) => Arc::new(T::Struct(
+      def.clone(),
+      Arc::new(args.iter().map(canonicalize_boxed_annotation).collect()),
+    )),
+    T::TypeRef(_, args) => {
+      let norm_args = Arc::new(args.iter().map(canonicalize_boxed_annotation).collect());
+      if let Some(def) = expanded.resolve_to_enum() {
+        Arc::new(T::Enum(Arc::new(def), norm_args))
+      } else if let Some(def) = expanded.resolve_to_struct() {
+        Arc::new(T::Struct(Arc::new(def), norm_args))
+      } else {
+        expanded
+      }
+    }
+    _ => ty.clone(),
+  }
+}
+
+fn canonical_boxed_arg_evidence(
+  expected: &Arc<CalcitTypeAnnotation>,
+  actual: &WasmTypeEvidence,
+  widen_type_vars: bool,
+) -> WasmTypeEvidence {
+  if type_evidence::contains_open_dynamic(expected) || (widen_type_vars && expected.contains_type_var()) {
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(canonicalize_boxed_annotation(expected))
+    }
+  } else if actual.storage.has_boxed_slots() && type_evidence::contains_open_dynamic(&actual.annotation) {
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(canonicalize_boxed_annotation(&actual.annotation))
+    }
+  } else if !expected.contains_type_var()
+    && !matches!(expand_wasm_value_type(expected).as_ref(), CalcitTypeAnnotation::AnonymousEnum)
+    && !type_evidence::contains_open_dynamic(expected)
+    && (expected.resolve_to_enum().is_some() || expected.resolve_to_struct().is_some())
+  {
+    WasmTypeEvidence::contract(canonicalize_nominal_annotation(expected))
+  } else {
+    let mut normalized = actual.clone();
+    normalized.annotation = canonicalize_nominal_annotation(&normalized.annotation);
+    normalized
   }
 }
 
@@ -1237,7 +1355,12 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
         ev.storage != OpenStorage::Unspecified || ev.enum_slots.as_ref().is_some_and(EnumConstructorShape::has_boxed_scalar)
       })
     });
-  let needs_nil_specialization = definition_requires_nil_specialization(&definition) || known_enum_shape || carries_open_storage;
+  let def_has_open_dynamic_param =
+    definition.arg_types.iter().any(type_evidence::contains_open_dynamic) || definition.open_dynamic_cycle;
+  let needs_nil_specialization = definition_requires_nil_specialization(&definition)
+    || known_enum_shape
+    || carries_open_storage
+    || (definition.recursive_name.is_some() && def_has_open_dynamic_param);
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {
     Some(resolve_static_specialization_types(ctx, &definition, args).ok_or_else(|| {
@@ -1326,27 +1449,52 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     ));
   }
   if let Some(instance_name) = &definition.recursive_name
-    && !uses_recur
     && !known_callback
     && closure_args.iter().all(Option::is_none)
     && let Some(types) = nil_argument_types
       .as_ref()
       .or(trait_argument_types.as_ref())
       .or(method_argument_types.as_ref())
-    // A boxed open value has one physical ABI. Its operations still require
-    // their own proofs, and reserve checks each recursive instance transition.
-    && types.iter().all(|value| {
-      is_closed_instance_type(&value.annotation)
-        || value.literal_fields.as_ref().is_some_and(|fields| fields.values().all(is_closed_literal_field))
-        || (value.storage == OpenStorage::Boxed && matches!(value.annotation.as_ref(), CalcitTypeAnnotation::Dynamic))
-    })
   {
-    let index = ctx
-      .instances
-      .borrow_mut()
-      .reserve(ctx.enclosing_instance, instance_name, types.clone())?;
-    emit_direct_fn_call(ctx, index, args.len() as u32, None, args, NativeValRepr::F64)?;
-    return Ok(true);
+    let use_boxed_dynamic = def_has_open_dynamic_param
+      || types
+        .iter()
+        .any(|value| value.storage.has_boxed_slots() && type_evidence::contains_open_dynamic(&value.annotation));
+    if !uses_recur || use_boxed_dynamic {
+      let reserve_types = if use_boxed_dynamic {
+        types
+          .iter()
+          .zip(&definition.arg_types)
+          .map(|(actual, expected)| canonical_boxed_arg_evidence(expected, actual, definition.open_dynamic_cycle))
+          .collect::<Vec<_>>()
+      } else {
+        types.clone()
+      };
+      // A boxed open value has one physical ABI. Its operations still require
+      // their own proofs, and reserve checks each recursive instance transition.
+      if reserve_types.iter().all(|value| {
+        is_closed_instance_type(&value.annotation)
+          || value
+            .literal_fields
+            .as_ref()
+            .is_some_and(|fields| fields.values().all(is_closed_literal_field))
+          || (value.storage.has_boxed_slots() && is_canonical_boxed_type(&value.annotation))
+      }) {
+        let index = ctx
+          .instances
+          .borrow_mut()
+          .reserve(ctx.enclosing_instance, instance_name, reserve_types.clone())?;
+        if use_boxed_dynamic {
+          for (arg, target_ev) in args.iter().zip(&reserve_types) {
+            emit_storage_value(ctx, arg, NativeValRepr::F64, &target_ev.storage)?;
+          }
+          ctx.emit(Instruction::Call(index));
+        } else {
+          emit_direct_fn_call(ctx, index, args.len() as u32, None, args, NativeValRepr::F64)?;
+        }
+        return Ok(true);
+      }
+    }
   }
   if ctx.specialization_stack.iter().any(|active| active == qualified) {
     if definition.recursive_name.is_some() && needs_nil_specialization {
@@ -1396,6 +1544,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     } else {
       let function_value = (!uses_recur).then(|| resolve_known_function_value(ctx, arg)).flatten();
       let number_literal = (!uses_recur).then(|| resolve_known_number_literal(ctx, arg)).flatten();
+      let unboxed_scalar = !uses_recur && expr_is_guaranteed_unboxed_scalar(ctx, arg);
       emit_expr(ctx, arg)?;
       let local = ctx.alloc_local();
       ctx.emit(Instruction::LocalSet(local));
@@ -1406,6 +1555,9 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       }
       if let Some(n) = number_literal {
         ctx.local_number_literals.insert(local, n);
+      }
+      if unboxed_scalar {
+        ctx.unboxed_scalar_locals.insert(local);
       }
       bindings.push(InlineArgument::Value(local));
     }

@@ -748,7 +748,7 @@ fn map_value_storage_is_open_boxed(ev: &WasmTypeEvidence) -> bool {
   matches!(&ev.storage, OpenStorage::Boxed) || ev.storage.map_has_boxed_values()
 }
 
-fn slot_types_mixed_or_open(types: &[&Arc<CalcitTypeAnnotation>]) -> bool {
+pub(super) fn slot_types_mixed_or_open(types: &[&Arc<CalcitTypeAnnotation>]) -> bool {
   if types.iter().any(|ty| list_element_types_have_scalar_collision(ty, ty, 0)) {
     return true;
   }
@@ -821,6 +821,61 @@ fn list_evidence_mixed_or_open(ev: &WasmTypeEvidence, ty: &Arc<CalcitTypeAnnotat
   list_element_types_have_scalar_collision(ty, ty, 0)
 }
 
+fn enum_payloads_boxed_or_safe_inner(ty: &Arc<CalcitTypeAnnotation>, depth: usize, visited: &mut HashSet<String>) -> bool {
+  if depth >= 32 {
+    return false;
+  }
+  let expanded = expand_wasm_value_type(ty);
+  if is_safe_heap_type_against_open_dynamic_inner(&expanded, depth + 1, visited) {
+    return true;
+  }
+  let Some(def) = expanded.resolve_to_enum() else {
+    return false;
+  };
+  let key = sets::nominal_cycle_key(&expanded, def.definition_ref().map(AsRef::as_ref), def.name().ref_str());
+  if !visited.insert(key.clone()) {
+    return true;
+  }
+  let args: &[Arc<CalcitTypeAnnotation>] = match expanded.as_ref() {
+    CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
+    _ => &[],
+  };
+  let ok = args.len() == def.generics().len() && {
+    let bindings: TypeBindings = def.generics().iter().cloned().zip(args.iter().cloned()).collect();
+    def.variants().iter().all(|variant| {
+      variant.payload_types().iter().all(|declared_payload| {
+        if matches!(expand_wasm_value_type(declared_payload).as_ref(), CalcitTypeAnnotation::Dynamic) {
+          // Nominal Dynamic enum slots are boxed by constructors.
+          return true;
+        }
+        let substituted = expand_wasm_value_type(&declared_payload.substitute_type_vars(&bindings));
+        match substituted.as_ref() {
+          CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {
+            !type_evidence::contains_open_dynamic(elem) && !list_element_types_have_scalar_collision(elem, elem, depth + 1)
+              || matches!(expand_wasm_value_type(elem).as_ref(), CalcitTypeAnnotation::Dynamic)
+              || enum_payloads_boxed_or_safe_inner(elem, depth + 1, visited)
+          }
+          CalcitTypeAnnotation::Map(k, v) => {
+            let mut safe_slot = |slot: &Arc<CalcitTypeAnnotation>| {
+              (!type_evidence::contains_open_dynamic(slot) && !list_element_types_have_scalar_collision(slot, slot, depth + 1))
+                || matches!(expand_wasm_value_type(slot).as_ref(), CalcitTypeAnnotation::Dynamic)
+                || enum_payloads_boxed_or_safe_inner(slot, depth + 1, visited)
+            };
+            safe_slot(k) && safe_slot(v)
+          }
+          _ if substituted.resolve_to_enum().is_some() => enum_payloads_boxed_or_safe_inner(&substituted, depth + 1, visited),
+          _ => {
+            !type_evidence::contains_open_dynamic(&substituted)
+              && !concrete_types_have_scalar_collision(&substituted, &substituted, depth + 1)
+          }
+        }
+      })
+    })
+  };
+  visited.remove(&key);
+  ok
+}
+
 fn operand_safe_against_open_boxed(ev: &WasmTypeEvidence, ty: &Arc<CalcitTypeAnnotation>) -> bool {
   if ev.storage == OpenStorage::Boxed {
     return true;
@@ -840,13 +895,35 @@ fn operand_safe_against_open_boxed(ev: &WasmTypeEvidence, ty: &Arc<CalcitTypeAnn
   }
   match expanded.as_ref() {
     CalcitTypeAnnotation::Map(k, _) => {
-      let keys_ok = storage_is_open_boxed(ev) || !list_element_types_have_scalar_collision(k, k, 0);
+      let keys_ok = storage_is_open_boxed(ev)
+        || ev.set_member_types.as_ref().is_some_and(|members| {
+          let refs = members.iter().collect::<Vec<_>>();
+          !slot_types_mixed_or_open(&refs)
+        })
+        || !list_element_types_have_scalar_collision(k, k, 0);
       keys_ok && !map_value_shape_mixed_or_open(ev)
     }
-    CalcitTypeAnnotation::Set(elem) => sets::set_evidence_is_open_boxed(ev) || !list_element_types_have_scalar_collision(elem, elem, 0),
+    CalcitTypeAnnotation::Set(elem) => {
+      sets::set_evidence_is_open_boxed(ev)
+        || ev.set_member_types.as_ref().is_some_and(|members| {
+          let refs = members.iter().collect::<Vec<_>>();
+          !slot_types_mixed_or_open(&refs)
+        })
+        || !list_element_types_have_scalar_collision(elem, elem, 0)
+    }
     CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => !list_evidence_mixed_or_open(ev, &expanded),
+    CalcitTypeAnnotation::AnonymousEnum => ev.enum_slots.as_ref().is_none_or(|shape| {
+      shape.fixed_slots().is_none_or(|slots| {
+        slots.iter().skip(1).all(|slot| {
+          slot.boxed_by_constructor
+            || slot.aggregate_storage == OpenStorage::Boxed
+            || !concrete_types_have_scalar_collision(&slot.ty, &slot.ty, 1)
+        })
+      })
+    }),
     _ if expanded.resolve_to_enum().is_some() => {
-      !type_evidence::contains_open_dynamic(&expanded) && !concrete_types_have_scalar_collision(&expanded, &expanded, 0)
+      let mut visited = HashSet::new();
+      enum_payloads_boxed_or_safe_inner(&expanded, 0, &mut visited)
     }
     _ => false,
   }
@@ -1141,6 +1218,13 @@ fn try_emit_boxed_scalar_comparison(ctx: &mut WasmGenCtx, args: &[Calcit], ident
   // Only inspect the header of the operand whose transport guarantees a heap value.
   // A raw Number may equal a live address and must never be probed as a pointer.
   let operands = [infer_wasm_evidence(ctx, &args[0]), infer_wasm_evidence(ctx, &args[1])];
+  if identity && operands[0].storage == OpenStorage::Boxed && operands[1].storage == OpenStorage::Boxed {
+    for expr in args {
+      emit_expr(ctx, expr)?;
+    }
+    ctx.call_rt("__rt_identical_boxed");
+    return Ok(true);
+  }
   for (boxed, raw) in [(0, 1), (1, 0)] {
     let raw_type = expand_wasm_value_type(operands[raw].scalar_origin.as_ref().unwrap_or(&operands[raw].annotation));
     if operands[boxed].storage == OpenStorage::Boxed

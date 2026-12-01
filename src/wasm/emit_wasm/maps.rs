@@ -379,6 +379,9 @@ pub(super) fn emit_map_get_op(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::I32Const(key_desc as i32));
   ctx.call_rt("__rt_map_get_value_typed");
   ctx.emit(Instruction::LocalSet(value));
+  if infer_wasm_evidence(ctx, &args[0]).storage.map_has_boxed_values() {
+    heap::emit_box_map_value_from_ptr(ctx, ptr, value);
+  }
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::Else);
   emit_option_enum(ctx, None)?;
@@ -758,39 +761,50 @@ pub(super) fn emit_map_vals(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
 
 /// Shared implementation: convert a map to a list/set of `[key, value]` pairs.
 pub(super) fn emit_map_to_pair_list(ctx: &mut WasmGenCtx, args: &[Calcit], outer_tag: &str) -> Result<(), String> {
+  let ev = infer_wasm_evidence(ctx, &args[0]);
+  let box_entries = ev.storage == OpenStorage::Boxed || ev.storage.map_has_boxed_values();
   let map_ptr = emit_ptr_to_i32(ctx, &args[0])?;
-  let pairs = emit_map_pair_collection(ctx, map_ptr, outer_tag);
+  let pairs = emit_map_pair_collection_with_boxing(ctx, map_ptr, outer_tag, box_entries);
   ctx.ptr_to_f64(pairs);
   Ok(())
 }
 
 pub(super) fn emit_map_pair_collection(ctx: &mut WasmGenCtx, map_ptr: u32, outer_tag: &str) -> u32 {
+  emit_map_pair_collection_with_boxing(ctx, map_ptr, outer_tag, false)
+}
+
+pub(super) fn emit_map_pair_collection_with_boxing(ctx: &mut WasmGenCtx, map_ptr: u32, outer_tag: &str, box_entries: bool) -> u32 {
   let count = emit_load_container_count_i32(ctx, map_ptr);
   let kv_kind = emit_load_container_kind_i32(ctx, map_ptr);
   let (k_kind, v_kind) = emit_extract_kv_kinds(ctx, kv_kind);
-  let joined_pair_desc = emit_join_slot_kind_i32(ctx, k_kind, v_kind);
-  // Map pairs `[k, v]` keep unboxed slot representations for closed tuple consumers;
-  // clear STRICT_BOXED unless both key and value are already heap pointers / STRICT_BOXED.
-  let pair_elem_kind = ctx.alloc_local_typed(ValType::I32);
-  let k_raw_kind = emit_mask_slot_kind_i32(ctx, k_kind);
-  let v_raw_kind = emit_mask_slot_kind_i32(ctx, v_kind);
-  ctx.emit(Instruction::LocalGet(joined_pair_desc));
-  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalGet(k_raw_kind));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
-  ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::LocalGet(v_raw_kind));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
-  ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(joined_pair_desc));
-  ctx.emit(Instruction::End);
-  ctx.emit(Instruction::LocalSet(pair_elem_kind));
+  let pair_elem_kind = if box_entries {
+    ctx.alloc_i32(heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown) as i32)
+  } else {
+    let joined_pair_desc = emit_join_slot_kind_i32(ctx, k_kind, v_kind);
+    // Map pairs `[k, v]` keep unboxed slot representations for closed tuple consumers;
+    // clear STRICT_BOXED unless both key and value are already heap pointers / STRICT_BOXED.
+    let pair_elem_kind = ctx.alloc_local_typed(ValType::I32);
+    let k_raw_kind = emit_mask_slot_kind_i32(ctx, k_kind);
+    let v_raw_kind = emit_mask_slot_kind_i32(ctx, v_kind);
+    ctx.emit(Instruction::LocalGet(joined_pair_desc));
+    ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::LocalGet(k_raw_kind));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::LocalGet(v_raw_kind));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::I32Or);
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::LocalGet(joined_pair_desc));
+    ctx.emit(Instruction::End);
+    ctx.emit(Instruction::LocalSet(pair_elem_kind));
+    pair_elem_kind
+  };
   let flat_ptr = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", map_ptr);
 
   // Outer list/set: `[count:u32 @ 0][ExactHeapPtr:u32 @ 4]`, `[pair_ptr_0, ...]`
@@ -825,7 +839,7 @@ pub(super) fn emit_map_pair_collection(ctx: &mut WasmGenCtx, map_ptr: u32, outer
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
 
   // Load key from map: map_ptr + 8 + i*16
-  ctx.emit(Instruction::LocalGet(pair));
+  let pair_k = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(flat_ptr));
   ctx.emit(Instruction::I32Const(8));
   ctx.emit(Instruction::I32Add);
@@ -834,10 +848,16 @@ pub(super) fn emit_map_pair_collection(ctx: &mut WasmGenCtx, map_ptr: u32, outer
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalSet(pair_k));
+  if box_entries {
+    heap::emit_box_if_pure_scalar_with_desc(ctx, pair_k, k_kind);
+  }
+  ctx.emit(Instruction::LocalGet(pair));
+  ctx.emit(Instruction::LocalGet(pair_k));
   ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
 
   // Load value from map: map_ptr + 16 + i*16
-  ctx.emit(Instruction::LocalGet(pair));
+  let pair_v = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(flat_ptr));
   ctx.emit(Instruction::I32Const(16));
   ctx.emit(Instruction::I32Add);
@@ -846,6 +866,12 @@ pub(super) fn emit_map_pair_collection(ctx: &mut WasmGenCtx, map_ptr: u32, outer
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalSet(pair_v));
+  if box_entries {
+    heap::emit_box_if_pure_scalar_with_desc(ctx, pair_v, v_kind);
+  }
+  ctx.emit(Instruction::LocalGet(pair));
+  ctx.emit(Instruction::LocalGet(pair_v));
   ctx.emit(Instruction::F64Store(mem_arg_f64(16)));
 
   // Store pair ptr in outer list: outer[8 + i*8]
@@ -1498,34 +1524,46 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let (b_key_kind, b_val_kind) = emit_extract_kv_kinds(ctx, b_kv);
   let b_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", b);
   let val_joined = emit_join_slot_kind_i32(ctx, a_val_kind, b_val_kind);
-  let box_common_key = diff_keys_are_nil_and_tag(&infer_wasm_evidence(ctx, &args[0]));
+  let a_ev = infer_wasm_evidence(ctx, &args[0]);
+  let b_ev = infer_wasm_evidence(ctx, &args[1]);
+  let a_key_boxed = a_ev.storage == OpenStorage::Boxed;
+  let box_common_key = a_key_boxed || diff_keys_are_nil_and_tag(&a_ev);
+  let box_a_val = a_ev.storage == OpenStorage::Boxed || a_ev.storage.map_has_boxed_values();
+  let box_b_val = b_ev.storage == OpenStorage::Boxed || b_ev.storage.map_has_boxed_values();
   let common_key_kind = if box_common_key {
     ctx.alloc_i32(ContainerSlotKind::ExactHeapPtr as i32)
   } else {
     a_key_kind
   };
-  let joined_triple_desc = emit_join_slot_kind_i32(ctx, common_key_kind, val_joined);
-  // Keep fixed [k, va, vb] triples unstrict when mixing raw PureScalar and other kinds.
   let triple_kv_joined = ctx.alloc_local_typed(ValType::I32);
-  let ck_raw = emit_mask_slot_kind_i32(ctx, common_key_kind);
-  let vj_raw = emit_mask_slot_kind_i32(ctx, val_joined);
-  ctx.emit(Instruction::LocalGet(joined_triple_desc));
-  ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalGet(ck_raw));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
-  ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::LocalGet(vj_raw));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
-  ctx.emit(Instruction::I32Eq);
-  ctx.emit(Instruction::I32Or);
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
-  ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
-  ctx.emit(Instruction::Else);
-  ctx.emit(Instruction::LocalGet(joined_triple_desc));
-  ctx.emit(Instruction::End);
-  ctx.emit(Instruction::LocalSet(triple_kv_joined));
+  if box_common_key && box_a_val && box_b_val {
+    ctx.emit(Instruction::I32Const(
+      (ContainerSlotKind::DynamicBoxed as u32 | heap::ELEM_STRICT_BOXED_FLAG) as i32,
+    ));
+    ctx.emit(Instruction::LocalSet(triple_kv_joined));
+  } else {
+    let joined_triple_desc = emit_join_slot_kind_i32(ctx, common_key_kind, val_joined);
+    // Keep fixed [k, va, vb] triples unstrict when mixing raw PureScalar and other kinds.
+    let ck_raw = emit_mask_slot_kind_i32(ctx, common_key_kind);
+    let vj_raw = emit_mask_slot_kind_i32(ctx, val_joined);
+    ctx.emit(Instruction::LocalGet(joined_triple_desc));
+    ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::LocalGet(ck_raw));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::LocalGet(vj_raw));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::PureScalar as i32));
+    ctx.emit(Instruction::I32Eq);
+    ctx.emit(Instruction::I32Or);
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    ctx.emit(Instruction::I32Const(ContainerSlotKind::DynamicBoxed as i32));
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::LocalGet(joined_triple_desc));
+    ctx.emit(Instruction::End);
+    ctx.emit(Instruction::LocalSet(triple_kv_joined));
+  }
 
   // --- Allocate result buffers (over-allocated) ---
 
@@ -1624,7 +1662,10 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
     // Keep the raw key for map lookup and preserve its kind in the escaping row.
     ctx.emit(Instruction::LocalGet(triple_ptr));
-    if box_common_key {
+    if a_key_boxed {
+      heap::emit_box_if_pure_scalar_with_desc(ctx, ak, a_key_kind);
+      ctx.emit(Instruction::LocalGet(ak));
+    } else if box_common_key {
       ctx.emit(Instruction::LocalGet(ak));
       ctx.emit(f64_const(0.0));
       ctx.emit(Instruction::F64Eq);
@@ -1638,10 +1679,16 @@ pub(super) fn emit_map_diff_triple(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     }
     ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
     // elem 1 = av
+    if box_a_val {
+      heap::emit_box_if_pure_scalar_with_desc(ctx, av, a_val_kind);
+    }
     ctx.emit(Instruction::LocalGet(triple_ptr));
     ctx.emit(Instruction::LocalGet(av));
     ctx.emit(Instruction::F64Store(mem_arg_f64(16)));
     // elem 2 = found_bv
+    if box_b_val {
+      heap::emit_box_if_pure_scalar_with_desc(ctx, found_bv, b_val_kind);
+    }
     ctx.emit(Instruction::LocalGet(triple_ptr));
     ctx.emit(Instruction::LocalGet(found_bv));
     ctx.emit(Instruction::F64Store(mem_arg_f64(24)));

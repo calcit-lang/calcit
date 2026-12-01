@@ -44,11 +44,11 @@ pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
 }
 
 /// Builds a list from already-evaluated f64 locals with explicit `ContainerSlotKind`.
-pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], elem_kind: ContainerSlotKind) -> u32 {
-  let actual_kind = if items.is_empty() {
-    ContainerSlotKind::EmptyUntyped
+pub(super) fn emit_list_from_locals_desc(ctx: &mut WasmGenCtx, items: &[u32], elem_desc: u32) -> u32 {
+  let actual_desc = if items.is_empty() {
+    ContainerSlotKind::EmptyUntyped as u32
   } else {
-    elem_kind
+    elem_desc
   };
   let ptr = ctx.alloc_local_typed(ValType::I32);
   emit_bump_alloc(ctx, ((1 + items.len()) * 8) as i32, ptr, "list");
@@ -56,7 +56,7 @@ pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], e
   ctx.emit(Instruction::I32Const(items.len() as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
   ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Const(actual_kind as i32));
+  ctx.emit(Instruction::I32Const(actual_desc as i32));
   ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
   for (i, item) in items.iter().enumerate() {
     ctx.emit(Instruction::LocalGet(ptr));
@@ -67,6 +67,10 @@ pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], e
   ctx.ptr_to_f64(ptr);
   ctx.emit(Instruction::LocalSet(list));
   list
+}
+
+pub(super) fn emit_list_from_locals_typed(ctx: &mut WasmGenCtx, items: &[u32], elem_kind: ContainerSlotKind) -> u32 {
+  emit_list_from_locals_desc(ctx, items, elem_kind as u32)
 }
 
 /// Builds a list from already-evaluated f64 locals and returns the f64 local
@@ -98,6 +102,11 @@ pub(super) fn emit_list_nth_selected(
   selection: Option<(&ImplSelector, &[Arc<CalcitTypeAnnotation>])>,
 ) -> Result<(), String> {
   expect_arity(2, args, "&list:nth expects 2 args")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
   let positional = if selection.is_none() && !matches!(args[1], Calcit::Number(_)) {
     infer_wasm_static_type(ctx, &args[0]).and_then(|ty| extract_fixed_list_slot_types(ctx, &args[0], &ty))
   } else {
@@ -166,6 +175,11 @@ pub(super) fn emit_list_nth_selected(
       ctx.emit(Instruction::End);
     }
     ctx.emit(Instruction::LocalGet(raw));
+  } else if receiver_boxed {
+    let raw = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(raw));
+    heap::emit_box_list_elem_from_ptr(ctx, ptr, raw);
+    ctx.emit(Instruction::LocalGet(raw));
   }
   ctx.emit(Instruction::Else);
   if ctx.runtime_fn_index.contains_key(TRAP_WRITER) {
@@ -180,6 +194,11 @@ pub(super) fn emit_list_nth_selected(
 /// `&list:first list` — `Option :some first`, or `Option :none` for an empty list.
 pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&list:first expects 1 arg")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
   ctx.emit(Instruction::LocalGet(count));
@@ -191,6 +210,9 @@ pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   ctx.emit(Instruction::LocalGet(src));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(value));
+  if receiver_boxed {
+    heap::emit_box_list_elem_from_ptr(ctx, src, value);
+  }
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::End);
   Ok(())
@@ -199,6 +221,11 @@ pub(super) fn emit_list_first(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 /// `&list:last list` — `Option :some last`, or `Option :none` for an empty list.
 pub(super) fn emit_list_last(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "&list:last expects 1 arg")?;
+  let receiver_boxed = {
+    let ev = infer_wasm_evidence(ctx, &args[0]);
+    ev.storage == OpenStorage::Boxed
+      || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  };
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, src);
   ctx.emit(Instruction::LocalGet(count));
@@ -218,6 +245,9 @@ pub(super) fn emit_list_last(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
   ctx.emit(Instruction::LocalSet(value));
+  if receiver_boxed {
+    heap::emit_box_list_elem_from_ptr(ctx, src, value);
+  }
   emit_option_enum(ctx, Some(value))?;
   ctx.emit(Instruction::End);
   Ok(())
