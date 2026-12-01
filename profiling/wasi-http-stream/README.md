@@ -1,5 +1,7 @@
 # WASI HTTP 0.3 流式验收参考
 
+本目录是内部验收夹具，随 Calcit 仓库维护，无独立版本或发布包。业务规则以本目录的 Calcit Snapshot 为准，组件间函数签名见两个 WIT 文件；HTTP 宿主通过 WASI 0.3.2 handler 调用组合组件。该夹具服务于流式后端验收，生产打包与数据库权限配置由各自的编译器和宿主负责。
+
 在仓库根目录执行 `bash profiling/wasi-http-stream/run.sh`。已验证的工具组合为 Calcit 0.53.0、Rust 1.94（安装 wasm32-unknown-unknown target）、wasm-tools 1.246.2、Wasmtime 50.0.0 和 Python 3。Cargo 首次运行需要下载锁文件中的依赖。
 
 Calcit 负责根据路径选择状态码，并对正文逐字节计算 `255 - b`。临时 Rust 适配器导出 WASI HTTP 0.3.2 handler，以最多 16 KiB 为一块读取输入，等待当前输出完成后再读取下一块。脚本使用 Component Model 工具组合两者，最终产物可通过标准 wasmtime serve 运行。该路径用于与后续编译器实现对照。

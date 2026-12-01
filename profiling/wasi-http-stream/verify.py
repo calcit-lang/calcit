@@ -72,7 +72,8 @@ def main(component):
             check_split_upload(port)
             check_route(port, "/echo", 201, [])
             check_route(port, "/echo", 201, [bytes(range(256)) * 256] * 32)
-            check_route(port, "/missing", 404, [])
+            check_route(port, "/echo?q=%3F", 201, [b"query"])
+            check_route(port, "/missing?q=/echo", 404, [])
         finally:
             host.terminate()
     print(f"Passed split upload, empty body, 2 MiB transform and routing ({component.stat().st_size} bytes)")

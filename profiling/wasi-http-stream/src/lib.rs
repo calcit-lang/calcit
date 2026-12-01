@@ -15,6 +15,7 @@ wasip3::http::service::export!(Echo);
 impl wasip3::exports::http::handler::Guest for Echo {
   async fn handle(request: Request) -> Result<Response, ErrorCode> {
     let path = request.get_path_with_query().unwrap_or_default();
+    let path = path.split_once('?').map_or(path.as_str(), |(path, _)| path);
     let status = unsafe { route_status(path.as_ptr(), path.len()) } as u16;
     let (sent, done) = wit_future::new(|| Ok(()));
     drop(sent);
