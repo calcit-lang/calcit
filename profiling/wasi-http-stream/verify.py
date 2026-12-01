@@ -1,12 +1,14 @@
 """Verify the preview-3 service with a split upload and a multi-chunk body."""
 
 import http.client
-import socket
+import os
+import re
 import subprocess
 import sys
 import time
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryFile
 
 
 def check_split_upload(port):
@@ -31,22 +33,26 @@ def check_route(port, path, status, chunks):
         assert response.read() == bytes(255 - byte for chunk in chunks for byte in chunk)
 
 
+def serving_port(host, log):
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        # Keep the child's append position intact while reading its startup log.
+        output = os.pread(log.fileno(), 16384, 0)
+        match = re.search(rb"Serving HTTP on http://127\.0\.0\.1:(\d+)/", output)
+        if match:
+            return int(match.group(1))
+        if host.poll() is not None:
+            raise RuntimeError(output.decode(errors="replace"))
+        time.sleep(0.05)
+    raise TimeoutError("Wasmtime did not report a listening address within 10 seconds")
+
+
 def main(component):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
     args = ["wasmtime", "serve", "-W", "max-memory-size=8388608",
-            "--addr", f"127.0.0.1:{port}", str(component)]
-    with subprocess.Popen(args) as host:
+            "--addr", "127.0.0.1:0", str(component)]
+    with TemporaryFile() as log, subprocess.Popen(args, stderr=log) as host:
         try:
-            for _ in range(100):
-                if host.poll() is not None:
-                    raise RuntimeError("Wasmtime exited before serving requests")
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-                        break
-                except ConnectionRefusedError:
-                    time.sleep(0.05)
+            port = serving_port(host, log)
             check_split_upload(port)
             check_route(port, "/echo", 201, [])
             check_route(port, "/echo", 201, [bytes(range(256)) * 256] * 32)
