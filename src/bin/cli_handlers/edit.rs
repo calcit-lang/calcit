@@ -2499,7 +2499,7 @@ fn save_schema_preserving_snapshot(
   let checked = snapshot::load_snapshot_data_for_metadata(&data, snapshot_file, Some((namespace, definition))).map_err(|e| {
     format!("Schema validation failed: `{namespace}/{definition}` would make the snapshot unloadable, nothing was written: {e}")
   })?;
-  validate_selected_js_ffi(&checked, namespace, definition)?;
+  validate_selected_js_ffi(&checked, snapshot_file, namespace, definition)?;
 
   let formatted = cirru_edn::format(&data, true).map_err(|e| format!("Failed to format snapshot EDN: {e}"))?;
   let output = match shebang {
@@ -2546,7 +2546,7 @@ fn save_ffi_preserving_snapshot(snapshot_file: &str, namespace: &str, definition
   }
 
   let checked = snapshot::load_snapshot_data_for_metadata(&data, snapshot_file, Some((namespace, definition)))?;
-  validate_selected_js_ffi(&checked, namespace, definition)?;
+  validate_selected_js_ffi(&checked, snapshot_file, namespace, definition)?;
 
   let formatted = cirru_edn::format(&data, true).map_err(|e| format!("Failed to format snapshot EDN: {e}"))?;
   let output = match shebang {
@@ -2556,9 +2556,69 @@ fn save_ffi_preserving_snapshot(snapshot_file: &str, namespace: &str, definition
   calcit::util::atomic_write::write_snapshot(snapshot_file, output.as_bytes())
 }
 
-fn validate_selected_js_ffi(snapshot: &Snapshot, namespace: &str, definition: &str) -> Result<(), String> {
-  calcit::js_ffi_source::validate_js_definition(&snapshot.files[namespace].defs[definition])
-    .map_err(|error| format!("{namespace}/{definition}: {error}; no changes were written"))?;
+fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace: &str, definition: &str) -> Result<(), String> {
+  let base_dir = Path::new(snapshot_file).parent().unwrap_or_else(|| Path::new("."));
+  let dependencies = std::cell::OnceCell::new();
+  let entry = &snapshot.files[namespace].defs[definition];
+  if entry.ffi.is_none() {
+    return Ok(());
+  }
+  let imports = calcit::program::extract_import_map(&snapshot.files[namespace].ns.code, namespace)?;
+  let load = || {
+    dependencies.get_or_init(|| {
+      let folder = calcit::project_module_folder(base_dir);
+      let mut modules = Vec::new();
+      let mut errors = Vec::new();
+      for path in snapshot
+        .entries
+        .values()
+        .flat_map(|entry| &entry.modules)
+        .collect::<std::collections::BTreeSet<_>>()
+      {
+        match super::load_module_with_sources_silent(path, base_dir, &folder) {
+          Ok(module) => modules.push(module),
+          Err(error) => errors.push(format!("{path}: {error}")),
+        }
+      }
+      (modules, errors)
+    })
+  };
+  let resolve = |ty: &calcit::calcit::CalcitTypeAnnotation, target| {
+    let Some((ns, def)) = calcit::js_ffi_source::ffi_host_type_path(ty, namespace, &imports, |ns, def| {
+      if let Some(file) = snapshot.files.get(ns) {
+        return file.defs.contains_key(def);
+      }
+      load()
+        .0
+        .iter()
+        .any(|module| module.snapshot.files.get(ns).is_some_and(|file| file.defs.contains_key(def)))
+    }) else {
+      return false;
+    };
+    let is_host = |file: &snapshot::FileInSnapShot| {
+      file
+        .defs
+        .get(def)
+        .is_some_and(|host| calcit::js_ffi_source::is_ffi_host_entry(host, target))
+    };
+    if let Some(file) = snapshot.files.get(ns) {
+      return is_host(file);
+    }
+    let loaded = load();
+    let mut owners = loaded.0.iter().filter_map(|module| module.snapshot.files.get(ns));
+    owners
+      .next()
+      .is_some_and(|first| is_host(first) && owners.all(|other| other == first))
+  };
+  calcit::js_ffi_source::validate_js_definition_with(&snapshot.files[namespace].defs[definition], &resolve).map_err(|error| {
+    match dependencies.get() {
+      Some((_, errors)) if !errors.is_empty() => {
+        let detail = errors.join("\n");
+        format!("{namespace}/{definition}: {error}; failed to resolve declared modules: {detail}; no changes were written")
+      }
+      _ => format!("{namespace}/{definition}: {error}; no changes were written"),
+    }
+  })?;
   Ok(())
 }
 

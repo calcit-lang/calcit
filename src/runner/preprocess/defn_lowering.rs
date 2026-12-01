@@ -1448,7 +1448,7 @@ pub fn preprocess_defn(
         && info.at_ns.as_ref() == ctx.file_ns
         && info.at_def.as_ref() == def_name.as_ref()
         && let Some(ffi) = program::lookup_def_ffi(ctx.file_ns, def_name.as_ref())
-        && crate::js_ffi_source::validate_js_source(&ffi, def_schema.as_ref())
+        && crate::js_ffi_source::validate_js_source_in(&ffi, &def_schema, ctx.file_ns)
           .map_err(|message| {
             CalcitErr::use_msg_stack_location(CalcitErrKind::Type, message, ctx.call_stack, Some(definition_location.clone()))
               .with_code("E_JS_FFI_SOURCE_INVALID")
