@@ -198,6 +198,16 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 **迁移**：原先用 `try` 或 `throws?` 捕获已知错误调用的测试，应改为断言严格检查的诊断。真实的开放输入仍会在运行时分派并检查 Bool 结果，调用者可以继续捕获失败。
 
+### `pairs-map` 的输入合同
+
+`pairs-map` 与 `.pairs-map` 对输入区分三类情形：
+
+- **已证明的二项元组**：`List (Tuple K V)`（或同型二项元组组成的同型 `Tuple`）推导为 `Map K V`；由合法键值对组成的异构 `Tuple` 推导为 `Map Dynamic Dynamic`。
+- **已知非法输入**：非 List 接收者（如 `pairs-map 42` 报 `E_FN_ARG_TYPE_MISMATCH`，`.pairs-map 42` 报 `E_UNKNOWN_METHOD`），以及元素已知不是二项 List/Tuple 的输入（例如 `List Number`、`List AnyEnum`、长度不为 `2` 的定长 `Tuple`、或字面量 `([] ...)` 中的非键值对/错误长度字面量元素），在调用点直接报告 `E_CALL_ARGUMENT_MISMATCH`。外层期望的 `Map` 类型不会反推输入合法。
+- **运行前形状未知的开放输入**：普通 `List (List T)` 推导为 `Map T T`（不凭元素类型假定长度为 `2`），`List Dynamic` 与空列表 `[]` 保持 `Map Dynamic Dynamic`；这些调用仍可通过静态检查，并在运行时逐项校验长度（失败报 `expects pair for pairs-map`）。
+
+**迁移**：原先在 `try` 中直接传入 `([] 1)`、`([] ([] :a))`、`([] ([] :a 1 2))` 等静态字面量错误输入的测试，应改为断言调用点编译诊断；开放边界的逐项失败测试应传入类型标注为 `List Dynamic` 或 `List (List T)` 的值。
+
 ## 局部类型断言不能覆盖已知矛盾
 
 `assert-type` 不是值转换。已有局部类型与目标类型确定不兼容时，编译器在断言处报告

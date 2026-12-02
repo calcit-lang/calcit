@@ -31,7 +31,7 @@
 | `E_BARE_ENUM_CONSTRUCTOR_VALUE` | `src/runner/preprocess/defn_lowering.rs` |
 | `E_BRANCH_TYPE_MISMATCH` | `src/runner/preprocess/type_checking.rs` |
 | `E_BROAD_TYPE` | `src/snapshot/diagnostics.rs` |
-| `E_CALL_ARGUMENT_MISMATCH` | `src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/schema_validation.rs`<br>`src/runner/preprocess/special_forms.rs` |
+| `E_CALL_ARGUMENT_MISMATCH` | `src/runner/preprocess/checked_call_contract.rs`<br>`src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/schema_validation.rs`<br>`src/runner/preprocess/special_forms.rs` |
 | `E_CALL_ARGUMENT_UNPROVEN` | `src/bin/cli_handlers/fix.rs`<br>`src/bin/cli_handlers/fix/compiler_review.rs`<br>`src/runner/preprocess/call_lowering.rs`<br>`src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/schema_validation.rs` |
 | `E_CALL_NON_FUNCTION` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/special_forms.rs` |
 | `E_COMPONENT_ABI_EMPTY_ENUM` | `src/wasm/emit_wasm/component_abi.rs` |

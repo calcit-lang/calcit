@@ -14748,24 +14748,34 @@
                   pairs-map $ [] ([] :a 1) ([] :a 2) ([] nil nil)
               :tags $ #{} :core :pairs-map-proof :unit
             %{} 'TestEntry (:name |retains-malformed-pair-failure)
-              :code $ quote $ do
+              :code $ quote $ let
+                  bad-item $ assert-type 1 Dynamic
+                  short-pair $ assert-type ([] :a) (List Tag)
+                  long-pair $ assert-type ([] :a 1 2) (List Dynamic)
                 assert= true $ try
                   do
-                    pairs-map $ [] 1
+                    pairs-map $ [] bad-item
                     , false
                   fn (error)
                     hint-fn $ Fn String $ -> Bool
                     .includes? error "|expects pair for pairs-map"
                 assert= true $ try
                   do
-                    pairs-map $ [] $ [] :a
+                    .pairs-map $ [] bad-item
                     , false
                   fn (error)
                     hint-fn $ Fn String $ -> Bool
                     .includes? error "|expects pair for pairs-map"
                 assert= true $ try
                   do
-                    pairs-map $ [] $ [] :a 1 2
+                    pairs-map $ [] short-pair
+                    , false
+                  fn (error)
+                    hint-fn $ Fn String $ -> Bool
+                    .includes? error "|expects pair for pairs-map"
+                assert= true $ try
+                  do
+                    pairs-map $ [] long-pair
                     , false
                   fn (error)
                     hint-fn $ Fn String $ -> Bool
@@ -14777,7 +14787,14 @@
                     [] |a $ [] |x
                     [] |b $ [] |y |z
                   answer $ pairs-map xs
+                  typed-pairs $ []
+                    assert-type ([] :a 1) (Tuple Tag Number)
+                    assert-type ([] :b 2) (Tuple Tag Number)
+                  typed-answer $ pairs-map typed-pairs
+                  typed-method-answer $ .pairs-map typed-pairs
                 assert-type answer $ Map String $ List String
+                assert-type typed-answer $ Map Tag Number
+                assert-type typed-method-answer $ Map Tag Number
                 assert=
                   {}
                     |a $ [] |x
@@ -14788,6 +14805,8 @@
                     |a $ [] |x
                     |b $ [] |y |z
                   .pairs-map xs
+                assert= ({} (:a 1) (:b 2)) typed-answer
+                assert= ({} (:a 1) (:b 2)) typed-method-answer
               :tags $ #{} :core :pairs-map-proof :unit
         'parse-cirru $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru\nSyntax: (parse-cirru text)\nParams: text (string)\nReturns: list\nParses Cirru syntax text into nested list structure"

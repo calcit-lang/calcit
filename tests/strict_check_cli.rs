@@ -4343,3 +4343,160 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
     );
   }
 }
+
+#[test]
+fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let initial = r#"
+{} (:about "|pairs-map input contract test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              let
+                  typed-pairs $ []
+                    assert-type ([] :a 1) (Tuple Tag Number)
+                    assert-type ([] :b 2) (Tuple Tag Number)
+                  from-fn $ pairs-map typed-pairs
+                  from-method $ .pairs-map typed-pairs
+                  from-postfix $ typed-pairs .pairs-map
+                  homogeneous $ pairs-map $ [] ([] 1 2) ([] 3 4)
+                  empty-m $ pairs-map $ []
+                  open-list $ assert-type ([] ([] :x 9)) (List Dynamic)
+                  open-m $ pairs-map open-list
+                  mixed-tuple $ assert-type ([] ([] :k 1) ([] |s true)) (Tuple (Tuple Tag Number) (Tuple String Bool))
+                  mixed-m $ .pairs-map mixed-tuple
+                  dup-nil $ pairs-map $ [] ([] :a 1) ([] :a 2) ([] nil nil)
+                assert-type from-fn $ Map Tag Number
+                assert-type from-method $ Map Tag Number
+                assert-type from-postfix $ Map Tag Number
+                assert-type homogeneous $ Map Number Number
+                assert= ({} (:a 1) (:b 2)) from-fn
+                assert= ({} (:a 1) (:b 2)) from-method
+                assert= ({} (:a 1) (:b 2)) from-postfix
+                assert= ({} (1 2) (3 4)) homogeneous
+                assert= ({}) empty-m
+                assert= ({} (:x 9)) open-m
+                assert= ({} (:k 1) (|s true)) mixed-m
+                assert= ({} (:a 2) (nil nil)) dup-nil
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        |probe $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn probe () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  fs::write(&snapshot, initial).expect("write pairs-map test snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "valid pairs-map cases must pass strict check",
+  );
+  assert_success(&run_calcit(&snapshot, &[]), "valid pairs-map cases must run cleanly");
+
+  // Plain `List<List<T>>` must NOT assume length 2 statically; runtime still checks per-item.
+  let open_list_probe = "quote $ defn probe () $ let ((short (assert-type ([] :a) (List Tag)))) (pairs-map ([] short)) &unit";
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["edit", "def", "demo.main/probe", "--overwrite", "--code", open_list_probe],
+    ),
+    "set open List<List<Tag>> probe",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["--init-fn", "demo.main/probe", "--reload-fn", "demo.main/reload!", "--check-only"],
+    ),
+    "plain List<List<Tag>> must stay statically open without assuming length 2",
+  );
+
+  // Open `List<Dynamic>` must stay statically open and fail at runtime when an item is malformed.
+  let open_dyn_probe = "quote $ defn probe () $ let ((xs (assert-type ([] 1) (List Dynamic)))) (assert= true (try (do (.pairs-map xs) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|expects pair for pairs-map\")))) &unit";
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["edit", "def", "demo.main/probe", "--overwrite", "--code", open_dyn_probe],
+    ),
+    "set open List<Dynamic> runtime catch probe",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--init-fn", "demo.main/probe", "--reload-fn", "demo.main/reload!"]),
+    "open List<Dynamic> malformed item must remain catchable at runtime",
+  );
+
+  // Provably malformed inputs must fail at compile time for both `pairs-map` and `.pairs-map`
+  // (including when surrounded by an expected Map type).
+  for (expr, expected_code) in [
+    ("pairs-map ([] 1 2)", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map ([] 1 2)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("([] 1 2) .pairs-map", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map ([] 1)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map ([] ([] :a))", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map ([] ([] :a))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map ([] ([] :a 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map ([] ([] :a 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map ([] ([] :a 1) 42)", "E_CALL_ARGUMENT_MISMATCH"),
+    (
+      "pairs-map (assert-type ([] ([] :a)) (List (Tuple Tag)))",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "pairs-map (assert-type ([] ([] :a 1 2)) (List (Tuple Tag Number Number)))",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    ("pairs-map ([] (:: :a 1))", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map ([] (:: :a 1))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map (assert-type ([] 1 2) (Tuple Number Number))", "E_CALL_ARGUMENT_MISMATCH"),
+    (
+      ".pairs-map (assert-type ([] 1 2) (Tuple Number Number))",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((m (assert-type (pairs-map ([] 1 2)) (Map Number Number)))) m",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    ("pairs-map & ([] ([] 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
+    (".pairs-map & ([] ([] 1 2))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("pairs-map 42", "E_FN_ARG_TYPE_MISMATCH"),
+    (".pairs-map 42", "E_UNKNOWN_METHOD"),
+    ("42 .pairs-map", "E_UNKNOWN_METHOD"),
+  ] {
+    let form = format!("quote $ defn probe () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe", "--overwrite", "--code", &form]),
+      &format!("set negative probe for {expr}"),
+    );
+    let rejected = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/probe",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!rejected.status.success(), "{expr} must fail strict check");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse negative probe json");
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == "demo.main/probe")
+      .unwrap();
+    assert_eq!(row["diagnostics"][0]["code"], expected_code, "{expr}: {row}");
+  }
+}

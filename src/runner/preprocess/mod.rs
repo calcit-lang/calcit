@@ -95,8 +95,8 @@ use crate::{
 
 use crate::calcit::type_annotation::{TypeBoundaryReason, TypeProof};
 use checked_call_contract::{
-  CheckedCallLowering, checked_call_contract_arity, instantiate_fn_case_expected_types, resolve_bound_type_slot_chain,
-  resolve_checked_call_contract, select_fn_case,
+  CheckedCallLowering, checked_call_contract_arity, instantiate_fn_case_expected_types, reject_strict_malformed_pairs_map_input,
+  resolve_bound_type_slot_chain, resolve_checked_call_contract, select_fn_case,
 };
 use type_checking::{
   CallTypeCheckInfo, check_core_fn_arg_types, check_function_return_type, check_local_fn_call_arg_types, check_proc_arg_types,

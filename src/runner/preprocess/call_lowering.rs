@@ -477,6 +477,19 @@ pub(super) fn preprocess_list_call(
             {
               validate_method_call(&typed_method, &processed_args, scope_types, file_ns, call_stack)?;
             }
+            if method_name.as_ref() == "pairs-map"
+              && processed_args.len() == 1
+              && method_resolves_to_core_pairs_map(type_info.as_ref(), scope_types)
+            {
+              reject_strict_malformed_pairs_map_input(
+                &typed_method,
+                &processed_args[0],
+                scope_types,
+                file_ns,
+                call_stack,
+                call_location.clone(),
+              )?;
+            }
             check_struct_method_args(
               &typed_method,
               &processed_args,
@@ -1444,6 +1457,30 @@ pub(super) fn preprocess_list_call(
           )?;
         }
         validate_method_call(&head_form, &processed_args, scope_types, file_ns, call_stack)?;
+        if let Calcit::Method(method_name, calcit::MethodKind::Invoke(_)) = &head_form
+          && method_name.as_ref() == "pairs-map"
+        {
+          let effective_args = if has_spread {
+            type_inference::expand_literal_call_arguments(&processed_args).ok()
+          } else {
+            None
+          };
+          let check_args = effective_args.as_ref().unwrap_or(&processed_args);
+          if (!has_spread || effective_args.is_some())
+            && check_args.len() == 1
+            && resolve_type_value(&check_args[0], scope_types)
+              .is_some_and(|receiver_ty| method_resolves_to_core_pairs_map(receiver_ty.as_ref(), scope_types))
+          {
+            reject_strict_malformed_pairs_map_input(
+              &head_form,
+              &check_args[0],
+              scope_types,
+              file_ns,
+              call_stack,
+              call_location.clone(),
+            )?;
+          }
+        }
         check_struct_field_access(&head_form, &processed_args, scope_types, file_ns, call_stack, check_warnings);
         check_struct_construction_fields(
           &head_form,
@@ -2642,13 +2679,21 @@ pub(super) fn preprocess_known_function_call(
     ys = ys.push(form);
   }
   let processed_call_args = CalcitList::from(ys.drop_left());
+  let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
   let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
-  let expanded_predicate_args = if is_public_predicate && has_spread {
+  let expanded_special_args = if (is_public_predicate || is_core_pairs_map) && has_spread {
     type_inference::expand_literal_call_arguments(&processed_call_args).ok()
   } else {
     None
   };
+  let expanded_predicate_args = if is_public_predicate { expanded_special_args.clone() } else { None };
   if has_spread {
+    if is_core_pairs_map
+      && let Some(expanded) = &expanded_special_args
+      && expanded.len() == 1
+    {
+      reject_strict_malformed_pairs_map_input(&head_form, &expanded[0], scope_types, file_ns, call_stack, call_location.clone())?;
+    }
     reject_known_non_list_spreads(&processed_call_args, scope_types, call_stack, call_location.clone())?;
     type_checking::check_fn_call_arity(
       &head_form,
@@ -2683,6 +2728,16 @@ pub(super) fn preprocess_known_function_call(
   let mut call_has_type_warnings = false;
   if !has_spread {
     let mut current_args = processed_call_args;
+    if is_core_pairs_map && current_args.len() == 1 {
+      reject_strict_malformed_pairs_map_input(
+        &head_form,
+        &current_args[0],
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?;
+    }
     let checked_contract = resolve_checked_call_contract(&info.def_ns, &info.name, &current_args, scope_types);
     let checked_expected_types = checked_contract.as_ref().and_then(|contract| contract.expected_types.as_deref());
     // Core helpers such as `get` resolve to ordinary functions, so validate
