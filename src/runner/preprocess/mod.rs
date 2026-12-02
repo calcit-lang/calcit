@@ -723,6 +723,7 @@ struct ProofErrorCollector {
 }
 
 thread_local! {
+  static CONTEXTUAL_GENERIC_TYPING: Cell<bool> = const { Cell::new(false) };
   static REQUIRE_ASSERTION_PROOF: Cell<bool> = const { Cell::new(false) };
   /// Set by the default preflight proof: dependencies outside the project
   /// (core and modules) compile ordinarily, since a user cannot fix them.
@@ -1702,6 +1703,26 @@ fn with_preprocess_compile_guard<T>(ns: &str, def: &str, f: impl FnOnce() -> Res
   result.map(Some)
 }
 
+/// Keep generic inference active while collecting open dispatches throughout a CLI scan.
+pub fn dynamic_method_report_context() -> impl Drop {
+  struct Restore {
+    strict: bool,
+    contextual: bool,
+  }
+  impl Drop for Restore {
+    fn drop(&mut self) {
+      set_strict_types(self.strict);
+      CONTEXTUAL_GENERIC_TYPING.set(self.contextual);
+    }
+  }
+  let restore = Restore {
+    strict: strict_types_enabled(),
+    contextual: CONTEXTUAL_GENERIC_TYPING.replace(true),
+  };
+  set_strict_types(false);
+  restore
+}
+
 pub fn set_warn_dyn_method(enabled: bool) {
   #[cfg(not(test))]
   WARN_DYN_METHOD.store(enabled, Ordering::SeqCst);
@@ -1752,11 +1773,9 @@ pub fn is_strict_types_enabled() -> bool {
   strict_types_enabled()
 }
 
-/// Generic argument bindings and contextual callback typing. An
-/// assertion-proof audit needs them under either checking mode, so a
-/// schema-candidate review types callbacks exactly as the direct strict audit.
+/// Assertion audits and migration scans need the same generic callback bindings as strict checking.
 fn contextual_generic_typing_enabled() -> bool {
-  strict_types_enabled() || REQUIRE_ASSERTION_PROOF.with(Cell::get)
+  strict_types_enabled() || REQUIRE_ASSERTION_PROOF.with(Cell::get) || CONTEXTUAL_GENERIC_TYPING.get()
 }
 
 pub(super) fn output_only_callback_generics(

@@ -267,6 +267,15 @@ fn collect_dynamic_method_findings(
   unique.into_values().collect()
 }
 
+/// Compile both entry points with the normal type context, collecting open dispatches.
+fn preprocess_dynamic_method_entries(entries: &ProgramEntries) -> Result<Vec<LocatedWarning>, String> {
+  let warnings = RefCell::new(Vec::new());
+  for (ns, def) in [(&entries.init_ns, &entries.init_def), (&entries.reload_ns, &entries.reload_def)] {
+    runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).map_err(|failure| failure.to_string())?;
+  }
+  Ok(warnings.into_inner())
+}
+
 fn run_dynamic_methods(
   options: &DynamicMethodsCommand,
   entries: &ProgramEntries,
@@ -299,18 +308,7 @@ fn run_dynamic_methods(
   let collected = if let Some((findings, _)) = &cached {
     findings.clone()
   } else {
-    let previous_warn_setting = runner::preprocess::is_warn_dyn_method_enabled();
-    runner::preprocess::set_warn_dyn_method(true);
-    let collected = (|| {
-      let warnings = RefCell::new(Vec::new());
-      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .map_err(|failure| failure.msg)?;
-      runner::preprocess::ensure_ns_def_compiled(&entries.reload_ns, &entries.reload_def, &warnings, &CallStackList::default())
-        .map_err(|failure| failure.msg)?;
-      Ok::<Vec<LocatedWarning>, String>(warnings.into_inner())
-    })();
-    runner::preprocess::set_warn_dyn_method(previous_warn_setting);
-    collected?
+    preprocess_dynamic_method_entries(entries)?
   };
 
   let findings = collect_dynamic_method_findings(collected, options.deps, project_namespaces);
@@ -581,9 +579,8 @@ fn run_cli() -> Result<(), String> {
   // The dynamic-method report lists every dispatch that strict checking would
   // reject at its first occurrence, so it preprocesses without strict promotion.
   // It is a read-only migration report and never decides whether code passes.
-  if matches!(analyze_view, Some(AnalyzeView::DynamicMethods(_))) {
-    runner::preprocess::set_strict_types(false);
-  }
+  let _scan_context =
+    matches!(analyze_view, Some(AnalyzeView::DynamicMethods(_))).then(runner::preprocess::dynamic_method_report_context);
 
   builtins::effects::init_effects_states();
 

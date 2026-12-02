@@ -91,21 +91,131 @@ fn dynamic_methods_reports_findings_without_a_count_policy() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   let source = fs::read_to_string("tests/fixtures/ffi-boundary-evidence.cirru").expect("analysis fixture should read");
-  let source = source.replace(".?!matches host |.active", ".greet host");
+  let source = source.replace("(.?!matches host |.active)", "(.greet host) (.wave host)");
   fs::write(&snapshot, source.replace("Fn JsObject (-> String)", "Fn Dynamic (-> String)")).expect("analysis fixture should write");
 
   let report = dynamic_report(&snapshot, false);
   assert_eq!(report["command"], "analyze.dynamic-methods");
-  assert!(report["data"]["summary"]["findings"].as_u64().is_some_and(|count| count > 0));
+  assert_eq!(report["data"]["summary"]["findings"], 2);
   assert!(report["data"]["summary"].get("passed").is_none());
   assert!(report["data"]["filters"].get("max").is_none());
   assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+  for status in ["cold", "warm"] {
+    let cached = dynamic_report(&snapshot, true);
+    assert_eq!(cached["data"]["cache"]["status"], status);
+    assert_eq!(without_cache(cached), without_cache(report.clone()));
+  }
 
   let obsolete_budget = run_calcit(&snapshot, &["analyze", "weak-types", "--only", "dynamic-method", "--max", "0"]);
   assert!(
     !obsolete_budget.status.success(),
     "the obsolete count budget must not remain a CLI policy"
   );
+}
+
+#[test]
+fn dynamic_methods_preserves_union_evidence_in_generic_callbacks() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let source = r#"{}
+  :package |scan
+  :entries $ {} $ :default
+    {} (:init-fn 'scan.main/main!) (:reload-fn 'scan.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {} $ 'scan.main
+    %{} 'FileEntry
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns scan.main
+      :defs $ {}
+        'Item $ %{} 'CodeEntry
+          :code $ quote $ defunion Item String Number
+        'labels $ %{} 'CodeEntry
+          :code $ quote $ defn labels (items)
+            mapcat items $ fn (item)
+              match item
+                (String s) $ [] s
+                (Number n) $ [] (str n)
+          :schema $ quote $ Fn (List Item) (-> (List String))
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! ()
+            labels $ [] |example
+          :schema $ quote $ Fn (-> (List String))"#;
+  fs::write(&snapshot, source).unwrap();
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "typed generic callback");
+  let full = dynamic_report(&snapshot, false);
+  assert_eq!(full["data"]["summary"]["findings"], 0);
+  assert_eq!(without_cache(dynamic_report(&snapshot, true)), without_cache(full));
+
+  fs::write(&snapshot, source.replace("(List Item) (->", "(List Number) (->")).unwrap();
+  for incremental in [false, true] {
+    let mut args = vec!["analyze", "weak-types", "--only", "dynamic-method", "--format", "json"];
+    if incremental {
+      args.push("--incremental");
+    }
+    let rejected = run_calcit(&snapshot, &args);
+    let error = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(
+      error.contains("E_UNION_MATCH_PATTERN") && error.contains("scan.main/labels @"),
+      "{error}"
+    );
+  }
+}
+
+#[test]
+fn incremental_entry_checks_replay_macros_with_external_inputs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let label = directory.0.join("label");
+  let source = r#"{}
+  :package |scan
+  :entries $ {} $ :default
+    {} (:init-fn 'scan.main/main!) (:reload-fn 'scan.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {} $ 'scan.main
+    %{} 'FileEntry
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns scan.main
+      :defs $ {}
+        'read-label $ %{} 'CodeEntry
+          :code $ quote $ defmacro read-label ()
+            if (&= (read-file EXTERNAL_LABEL_PATH) |ok)
+              quote 1
+              raise "|bad external label"
+          :schema $ quote $ Macro (-> (Expr Number)) (:capabilities :fs-read)
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () (read-label)
+          :schema $ quote $ Fn (-> Number)"#;
+  let literal = serde_json::to_string(&format!("|{}", label.display())).unwrap();
+  fs::write(&snapshot, source.replace("EXTERNAL_LABEL_PATH", &literal)).unwrap();
+  fs::write(&label, "ok").unwrap();
+  let report = dynamic_report(&snapshot, true);
+  assert_eq!(report["data"]["cache"]["reason"], "effectful-macro:scan.main/read-label");
+  let strict = incremental_check(&snapshot);
+  assert_success(&strict, "incremental check of a file-reading macro");
+  assert!(String::from_utf8_lossy(&strict.stdout).contains("status=bypassed"));
+  fs::write(label, "bad").unwrap();
+  for args in [
+    &[
+      "analyze",
+      "weak-types",
+      "--only",
+      "dynamic-method",
+      "--incremental",
+      "--format",
+      "json",
+    ][..],
+    &["--check-only", "--incremental"],
+  ] {
+    let output = run_calcit(&snapshot, args);
+    assert!(!output.status.success(), "a changed macro input must be rechecked");
+    assert!(
+      String::from_utf8_lossy(&output.stderr).contains("bad external label"),
+      "{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+  }
 }
 
 fn incremental_check(snapshot: &Path) -> Output {
