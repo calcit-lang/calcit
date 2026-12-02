@@ -7,6 +7,7 @@ category: "installation"
 aliases:
   - "ffi export"
   - "typed ffi bindgen"
+  - "async fetch adapter"
   - "interface ir"
 entry_for:
   - "calcit ffi export"
@@ -216,6 +217,34 @@ function arity and the published native invocation/transport pairs, but does
 not yet validate callback positions, ownership, cancellation, or resource
 lifecycle fields nested in lowering metadata. Those structured checks and
 generated adapters belong to the next bindgen phase.
+
+## 可取消请求的类型化适配器
+
+以 Fetch 为例，应用调用 `fetch.core/fetch-request`，传入 `String` URL、具名
+`RequestOptions` 和接收 `Result<String, String>`、返回 `Unit` 的回调。
+适配器用 `request-options->wire` 把选项编码成 `Map<Tag, RequestWireValue>`，
+再调用兼容旧版 nil / Map 的 `fetch.core/fetch`。调用者持有返回的 `FfiTask`，
+请求过时即可调用 `.cancel!` 或 `.cancel-with!`。[Fetch 使用示例](https://github.com/calcit-lang/calcit-fetch/blob/main/docs/async-fetch.md)
+
+在 Fetch 项目运行 `calcit calcit.cirru ffi export`。导出的 raw binding 是
+`fetch.core/fetch`，其 lowering 已记录 `native / async / async-request / async-task-v1`。
+`status: unsupported` 和 `signature: null` 表示绑定生成器还需要手写适配器。按诊断位置可以分清三项职责：
+
+| 导出位置 | 诊断 | 适配器负责什么 |
+| --- | --- | --- |
+| `signature.parameters.1.type` | `E_FFI_IR_DYNAMIC_TYPE` | 保留旧 options 的输入范围，由模块校验；新调用方用具名选项。 |
+| `signature.parameters.2.type` | `E_FFI_IR_CALLBACK_TYPE` | 回调留在宿主线程，工作线程只提交事件和编码后的结果。 |
+| `signature.result` | `E_FFI_IR_HOST_MANAGED_TYPE` | 用 `ffi:task` 包装宿主句柄，交给调用方取消；宿主跟踪任务直至终止和释放。 |
+
+给 options 补上具体类型，只能消除该位置的 `Dynamic` 诊断。生成请求编码还需要能表示
+选项中的字段，包括 Fetch 的 headers Map。另两个位置需要明确的异步合同，才能生成适配器：
+何时调用和释放回调、取消与结果同时发生时如何处理，以及队列满时怎样结束任务。
+
+迁移时用同一个真实请求对照手写与生成的适配器。Fetch 的正常路径先发送一次带业务
+`Result` 的 `Emit`，再发送 `Complete`；慢请求取消后应抑制迟到的结果，仍完成终止确认；
+结果入队持续受阻且终止事件仍能入队时，应收到一次 `Fail`。如果终止事件也无法入队，
+Fetch 会记录投递错误并清理模块侧的请求状态。分别断言业务回调次数和宿主实际收到的终止事件次数。
+[宿主事件与取消协议](./ffi-async-protocol.md)
 
 ## Standalone production bindgen
 
