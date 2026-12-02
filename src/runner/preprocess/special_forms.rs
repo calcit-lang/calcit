@@ -1141,8 +1141,7 @@ pub(super) fn reject_retired_any_type_form(
   Err(CalcitErr::use_msg_stack_location_with_code(
     CalcitErrKind::Type,
     format!(
-      "[{code}] `{position}` uses retired `:any` type alias; write `Dynamic` only for genuinely open boundaries, or use a concrete type / `:generics` type variable",
-      code = crate::snapshot::LEGACY_TYPE_SYNTAX_CODE,
+      "`{position}` uses retired `:any` type alias; write `Dynamic` only for genuinely open boundaries, or use a concrete type / `:generics` type variable",
     ),
     crate::snapshot::LEGACY_TYPE_SYNTAX_CODE,
     call_stack,
