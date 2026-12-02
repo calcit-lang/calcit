@@ -244,7 +244,7 @@ assert-type f $ Fn T (-> T) (:generics T)
 - `m .contains-key? key` / `&map:contains?` 检查键；`m .contains-value? value` / `&map:includes?` 检查值。两者不能互换。
 - `keys`, `distinct-values` - extract keys / the de-duplicated value Set
 - `to-pairs`, `pairs-map` - convert to/from pairs
-- `pairs-map` 逐项检查输入是否为两项 List，重复键保留最后一个值。`List<Tuple<K,V>>` 可推导为 `Map<K,V>`，`List<List<T>>` 可推导为 `Map<T,T>`；未证明长度与位置类型的异构键值对保留 `Map<Dynamic,Dynamic>`。需要独立的键和值类型时，亦可用带类型的 `foldl` 初值与 `assoc` 构建 Map，让回调保留真实类型关系。
+- `pairs-map` 逐项检查输入是否为两项 List，重复键保留最后一个值，支持函数 `pairs-map` 与方法 `.pairs-map`。`List<Tuple<K,V>>` 可推导为 `Map<K,V>`，`List<List<T>>` 可推导为 `Map<T,T>`（不在编译期假定长度必为 2）；未证明长度与位置类型的开放/异构键值对保留 `Map<Dynamic,Dynamic>`，而已知非键值对或固定错误长度元素会在调用点报 `E_CALL_ARGUMENT_MISMATCH`。需要独立的键和值类型时，亦可用带类型的 `foldl` 初值与 `assoc` 构建 Map，让回调保留真实类型关系。
 - `map-list-kv` - collect `List<U>` with a typed `Fn(K,V)->U` callback
 - `&map:filter`, `&map:filter-kv` - filter entries
 - `&map:common-keys`, `&map:diff-keys` - key operations
