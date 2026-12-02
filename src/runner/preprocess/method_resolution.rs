@@ -2831,6 +2831,23 @@ pub(super) fn public_contains_key_type(
   }
 }
 
+pub(super) fn method_resolves_to_core_pairs_map(receiver_type: &CalcitTypeAnnotation, scope_types: &ScopeTypes) -> bool {
+  if trait_list_for_receiver(receiver_type, scope_types).is_some() {
+    return false;
+  }
+  let Some(impls) = get_impls_from_type(receiver_type) else {
+    return false;
+  };
+  let Some(entry) = find_method_entry_for_type(receiver_type, &impls, "pairs-map") else {
+    return false;
+  };
+  match entry {
+    Calcit::Import(import) => import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "pairs-map",
+    Calcit::Fn { info, .. } => info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map",
+    _ => false,
+  }
+}
+
 pub(super) fn find_method_entry_for_type<'a>(
   type_ref: &CalcitTypeAnnotation,
   impls: &'a [Arc<CalcitImpl>],
