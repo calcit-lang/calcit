@@ -10299,5 +10299,16 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
     )
     .expect_err("js-string under non-JS entry target must fail");
     assert_eq!(target_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+
+    let alias_err = require_js_string_boundary_for_resolved_reference(
+      &js_string_head,
+      None,
+      "tests.js-string",
+      "native-alias",
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .expect_err("aliased js-string reference under non-JS entry target must fail");
+    assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
   }
 }

@@ -641,6 +641,97 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
     "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_output}"
   );
 
+  // Aliased local reference `(let ((f js-string)) (f |aa))` must also reject non-JS targets and missing :js-ffi.
+  let aliased_native_snapshot = directory.path().join("aliased-native-target.cirru");
+  fs::write(
+    &aliased_native_snapshot,
+    r#"
+{}
+  :about "|aliased js-string native target negative check"
+  :package |js-string-aliased-native
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> String) (:features :js-ffi)
+            let
+                to-js js-string
+              .to-upper-case (to-js |aa)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("aliased-native snapshot should write");
+  let aliased_native = run_calcit(&aliased_native_snapshot, &["--check-only"]);
+  assert!(
+    !aliased_native.status.success(),
+    "aliased js-string under :target :native must fail"
+  );
+  let aliased_native_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&aliased_native.stdout),
+    String::from_utf8_lossy(&aliased_native.stderr)
+  );
+  assert!(
+    aliased_native_output.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH for aliased js-string, got:\n{aliased_native_output}"
+  );
+
+  let aliased_missing_feature_snapshot = directory.path().join("aliased-missing-feature.cirru");
+  fs::write(
+    &aliased_missing_feature_snapshot,
+    r#"
+{}
+  :about "|aliased js-string missing :js-ffi negative check"
+  :package |js-string-aliased-missing-feature
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> String)
+            let
+                to-js js-string
+              .to-upper-case (to-js |aa)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("aliased-missing-feature snapshot should write");
+  let aliased_missing_feature = run_calcit(&aliased_missing_feature_snapshot, &["js", "--check-only"]);
+  assert!(
+    !aliased_missing_feature.status.success(),
+    "aliased js-string without :js-ffi must fail"
+  );
+  let aliased_missing_feature_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&aliased_missing_feature.stdout),
+    String::from_utf8_lossy(&aliased_missing_feature.stderr)
+  );
+  assert!(
+    aliased_missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED for aliased js-string, got:\n{aliased_missing_feature_output}"
+  );
+
   let wasm_target_snapshot = directory.path().join("wasm-target.cirru");
   fs::write(
     &wasm_target_snapshot,

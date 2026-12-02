@@ -302,6 +302,25 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
   }
 }
 
+pub(super) fn require_js_string_boundary_for_resolved_reference(
+  resolved: &Calcit,
+  location: Option<NodeLocation>,
+  file_ns: &str,
+  def_name: &str,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if !is_js_string_boundary_head(resolved) {
+    return Ok(());
+  }
+  let Some(operation) = js_ffi_operation_name(resolved) else {
+    return Ok(());
+  };
+  let effective_location = location.or_else(|| resolved.get_location());
+  validate_js_backend_target(operation, effective_location.clone(), file_ns, def_name, call_stack)?;
+  require_js_ffi_feature(operation, effective_location, file_ns, def_name, check_warnings, call_stack)
+}
+
 pub(super) fn require_js_ffi_feature_for_operation(
   head: &Calcit,
   file_ns: &str,
