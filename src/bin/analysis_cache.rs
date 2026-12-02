@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::cli_handlers;
 use crate::type_coverage::{self, TypeCoverageRow, WeakTypeKind, WeakTypeRow};
 
-const CACHE_SCHEMA_VERSION: u32 = 2;
+const CACHE_SCHEMA_VERSION: u32 = 3;
 const CACHE_FILE: &str = "analysis-cache-v1.cirru";
 const INPUT_CACHE_SCHEMA_VERSION: u32 = 2;
 const INPUT_CACHE_FILE: &str = "analysis-input-cache-v2.cirru";
@@ -974,32 +974,19 @@ fn preprocess_dynamic_methods(snapshot: &snapshot::Snapshot, entries: &ProgramEn
   *program::PROGRAM_CODE_DATA
     .write()
     .expect("open program data for dynamic method analysis") = program::extract_program_data(snapshot)?;
-  let previous_warn_setting = runner::preprocess::is_warn_dyn_method_enabled();
-  runner::preprocess::set_warn_dyn_method(true);
-  let collected = (|| {
-    let warnings = RefCell::new(Vec::new());
-    runner::preprocess::ensure_ns_def_compiled(
-      calcit::calcit::CORE_NS,
-      calcit::calcit::BUILTIN_IMPLS_ENTRY,
-      &warnings,
-      &CallStackList::default(),
-    )
-    .map_err(|failure| failure.msg)?;
-    warnings.borrow_mut().clear();
-    runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .map_err(|failure| failure.msg)?;
-    runner::preprocess::ensure_ns_def_compiled(&entries.reload_ns, &entries.reload_def, &warnings, &CallStackList::default())
-      .map_err(|failure| failure.msg)?;
-    Ok::<Vec<LocatedWarning>, String>(
-      warnings
-        .into_inner()
-        .into_iter()
-        .filter(|warning| matches!(warning.code(), Some("P_DYNAMIC_METHOD_DISPATCH" | "P_DYNAMIC_POSTFIX_METHOD")))
-        .collect(),
-    )
-  })();
-  runner::preprocess::set_warn_dyn_method(previous_warn_setting);
-  collected
+  runner::preprocess::ensure_ns_def_compiled(
+    calcit::calcit::CORE_NS,
+    calcit::calcit::BUILTIN_IMPLS_ENTRY,
+    &RefCell::new(Vec::new()),
+    &CallStackList::default(),
+  )
+  .map_err(|failure| failure.to_string())?;
+  Ok(
+    super::preprocess_dynamic_method_entries(entries)?
+      .into_iter()
+      .filter(|warning| matches!(warning.code(), Some("P_DYNAMIC_METHOD_DISPATCH" | "P_DYNAMIC_POSTFIX_METHOD")))
+      .collect(),
+  )
 }
 
 pub(crate) fn collect_dynamic_methods(
@@ -1011,7 +998,10 @@ pub(crate) fn collect_dynamic_methods(
   let context = context_revision(snapshot)?;
   let path = cache_path(snapshot_file);
   let (mut cache, global_reason) = load_cache(&path, &context);
-  let dependency_index = collect_dependency_index(&mut cache, snapshot, None, None, true)?;
+  // Dependency tracing can compile reachable definitions without retaining their warnings.
+  // Compile the reporting roots from the same state as an uncached scan.
+  let dependency_index =
+    runner::preprocess::with_restored_compiled_program(|| collect_dependency_index(&mut cache, snapshot, None, None, true))?;
   let closure_revision = dependency_closure_revision(&cache, entries);
   let core_revision = calcit::core_snapshot_revision();
 
