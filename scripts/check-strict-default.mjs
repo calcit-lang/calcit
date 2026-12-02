@@ -27,6 +27,19 @@ function expectStatus(result, expected, label) {
   }
 }
 
+// Function invocation methods must check the original callable before execution.
+for (const call of ["(f |bad)", "(.call f |bad)", "(.call-args f ([] |bad))", "(.call f)", "(f .call 1 2)"]) {
+  const source = `let ((f (fn (x) (hint-fn (Fn Number (-> Number))) (&+ x 1)))) ${call}`;
+  const rejected = run(["eval", source]);
+  expectStatus(rejected, 1, call);
+  assert.match(rejected.stderr, /E_LOCAL_FN_ARG_TYPE_MISMATCH/);
+}
+for (const call of ["(.call f 1)", "(.call-args f ([] 1))"]) {
+  const rejected = run(["eval", `fn (f) (hint-fn (Fn AnyFn (-> Number) (:open :reflect))) ${call}`]);
+  expectStatus(rejected, 1, call);
+  assert.match(rejected.stderr, /E_DYNAMIC_METHOD_DISPATCH/);
+}
+
 // Metadata must not silently discard a malformed contract or manufacture a callable.
 for (const [label, source, diagnostic] of [
   ["missing hint schema", "hint-fn", /hint-fn expects.*got 0 arguments/],

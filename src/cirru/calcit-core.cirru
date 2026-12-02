@@ -907,6 +907,38 @@
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
+          :tests $ []
+            %{} 'TestEntry (:name |typed-invocation)
+              :code $ quote $ let
+                  f $ fn (v)
+                    hint-fn $ Fn Number $ -> Number
+                    &+ v 1
+                  keep $ fn (x)
+                    hint-fn $ Fn T (-> T) (:generics T)
+                    , x
+                assert= 42 $ assert-type (.call f 41) Number
+                assert= (f 41) (f .call 41)
+                assert= |ok $ assert-type (.call keep |ok) String
+                assert= 42 $ assert-type
+                  .call-args f $ [] 41
+                  , Number
+              :tags $ #{} :core :fn-invocation :unit
+            %{} 'TestEntry (:name |invocation-evaluation-order)
+              :code $ quote $ let
+                  state $ ref 0
+                  step $ fn (n)
+                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    reset! state $ &+ (&* @state 10) n
+                    , n
+                  f $ fn (a b)
+                    hint-fn $ Fn Number Number $ -> Number
+                    &+ a b
+                  value $ .call
+                    do (step 1) f
+                    step 2
+                    step 3
+                assert= ([] 5 123) ([] value @state)
+              :tags $ #{} :core :fn-invocation :unit
         '&core-list-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for list\nNOTE: ordering matters; &core-list-methods must come before internal/&core-add-list-impl, otherwise list .add may be shadowed by Add trait :add."
           :code $ quote $ def &core-list-impls
