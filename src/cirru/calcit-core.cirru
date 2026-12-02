@@ -121,11 +121,54 @@
           :schema $ quote $ Fn Number Number (-> Bool)
           :tags $ #{} :internal
         '&= $ %{} 'CodeEntry
-          :doc "|internal function for equality comparison\nSyntax: (&= a b & values)\nParams: a (any), b (any), values (any, variadic)\nReturns: boolean\nReturns true if all values are equal using deep comparison"
+          :doc "|Open-boundary structural deep-equality predicate `(&= a b)` without an `Eq` constraint.\nCompares scalars by value (`0` equals `-0`, `NaN` equals `NaN`), collections, structs, enums (including anonymous `::` tuples), `CirruQuote`, and `Buffer` recursively by structure/value, and `Fn`, `Ref`, and `BufList` by identity/path. Rejects host handles (`ExternalObject` / `FfiResource`) statically with `E_HOST_VALUE_EQUALITY` (use `identical?`). Supported across Native, JS, and WASM (WASM requires non-colliding or boxed scalar ABI evidence and rejects colliding unboxed `Dynamic` scalars with `E_WASM_NIL_TYPE_EVIDENCE`)."
           :code $ quote &runtime-implementation
           :examples $ []
+            quote $ &= (assert-type :k Dynamic) (assert-type :k Dynamic)
+            quote $ &= (:: :entry 1) (:: :entry 1)
           :schema $ quote $ Fn A B (-> Bool) (:generics A B)
-          :tags $ #{} :builtin :internal
+          :tags $ #{} :builtin
+          :tests $ []
+            %{} 'TestEntry (:name |compares-open-values-and-tuples-across-backends)
+              :code $ quote $ let
+                  dyn-tag $ assert-type :k Dynamic
+                  dyn-str $ assert-type |k Dynamic
+                  dyn-list $ assert-type ([] :a |b) Dynamic
+                  dyn-map-a $ assert-type ({} (:a |one) (:b |two)) Dynamic
+                  dyn-map-b $ assert-type ({} (:b |two) (:a |one)) Dynamic
+                do
+                  assert= true $ &= 0 -0
+                  assert= false $ &= :k |k
+                  assert= false $ &= dyn-tag dyn-str
+                  assert= true $ &= dyn-tag :k
+                  assert= true $ &= dyn-list ([] :a |b)
+                  assert= true $ &= dyn-map-a dyn-map-b
+                  assert= true $ &= (:: :entry 1 ([] :x)) (:: :entry 1 ([] :x))
+                  assert= false $ &= (:: :entry 1) (:: :entry 2)
+                  assert= false $ &= (:: :entry 1) ([] :entry 1)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |compares-cirru-quotes-and-entry-structs)
+              :code $ quote $ let
+                  MockCodeEntry $ defstruct MockCodeEntry (:doc String) (:code CirruQuote)
+                  MockFileEntry $ defstruct MockFileEntry (:ns Dynamic) (:defs Dynamic)
+                  q1 $ cirru-quote (+ 1 2)
+                  q2 $ cirru-quote (+ 1 2)
+                  q3 $ cirru-quote (+ 1 3)
+                  c1 $ MockCodeEntry :doc |ok :code q1
+                  c2 $ MockCodeEntry :doc |ok :code q2
+                  c3 $ MockCodeEntry :doc |changed :code q2
+                  f1 $ MockFileEntry :ns ({} (:doc |ns) (:code (cirru-quote (ns app.main)))) :defs (&{} 'main! c1)
+                  f2 $ MockFileEntry :ns ({} (:code (cirru-quote (ns app.main))) (:doc |ns)) :defs (&{} 'main! c2)
+                  f3 $ MockFileEntry :ns ({} (:doc |ns) (:code (cirru-quote (ns app.main)))) :defs (&{} 'main! c3)
+                  not-a-number $ &/ 0 0
+                do
+                  assert= true $ &= q1 q2
+                  assert= false $ &= q1 q3
+                  assert= true $ &= (assert-type q1 Dynamic) (assert-type q2 Dynamic)
+                  assert= true $ &= (assert-type f1 Dynamic) (assert-type f2 Dynamic)
+                  assert= false $ &= (assert-type f1 Dynamic) (assert-type f3 Dynamic)
+                  assert= true $ &= not-a-number not-a-number
+              :tags $ #{} :core :unit
         '&> $ %{} 'CodeEntry
           :doc "|internal function for greater than comparison\nSyntax: (&> a b & values)\nParams: a (number), b (number), values (number, variadic)\nReturns: boolean\nReturns true if values are in descending order"
           :code $ quote &runtime-implementation
@@ -1328,6 +1371,24 @@
           :schema $ quote $ Fn (List calcit.core/&edn:cirru-node) Number Number (Set EdnValue) Number
             -> $ Result EdnValue String
           :tags $ #{} :internal
+        '&edn:distinct-loop $ %{} 'CodeEntry
+          :doc "|Internal helper: validate open Cirru EDN elements and deduplicate in first-occurrence order using hash-indexed Set Dynamic."
+          :code $ quote $ defn &edn:distinct-loop (xs idx total seen acc)
+            if (&>= idx total)
+              Result :ok acc
+              let
+                  item $ &list:nth xs idx
+                match (&edn:validate-dynamic-at item 0)
+                  (:err msg) (Result :err msg)
+                  (:ok _)
+                    if (&set:includes? seen item)
+                      recur xs (&+ idx 1) total seen acc
+                      recur xs (&+ idx 1) total (&include seen item) (&list:append acc item)
+          :examples $ []
+          :schema $ quote $ Fn (List Dynamic) Number Number (Set Dynamic) (List Dynamic)
+            -> $ Result (List Dynamic) String
+            :open :decode
+          :tags $ #{} :internal
         '&edn:escape-cirru-str $ %{} 'CodeEntry
           :doc "|Internal helper: escape a string using Cirru double-quoted escapes (\\n, \\t, \\r, \\\", \\\\)."
           :code $ quote $ defn &edn:escape-cirru-str (text idx total acc)
@@ -1724,6 +1785,92 @@
                 , pos
           :examples $ []
           :schema $ quote $ Fn String Number Number (-> Number)
+          :tags $ #{} :internal
+        '&edn:validate-dynamic-at $ %{} 'CodeEntry
+          :doc "|Internal helper: recursively validate a runtime Dynamic value as open Cirru EDN (scalars, List, Set, Map, anonymous :: tuple, CirruQuote) up to depth limit."
+          :code $ quote $ defn &edn:validate-dynamic-at (value depth)
+            if (&> depth 256)
+              Result :err "|Cirru EDN value nesting exceeds depth limit"
+              cond
+                  nil? value
+                  Result :ok &unit
+                (bool? value)
+                  Result :ok &unit
+                (number? value)
+                  if
+                    &= 0 $ &- value value
+                    Result :ok &unit
+                    Result :err $ str "|Cirru EDN expected finite number, got: " value
+                (string? value)
+                  Result :ok &unit
+                (tag? value)
+                  Result :ok &unit
+                (symbol? value)
+                  Result :ok &unit
+                (cirru-quote? value)
+                  Result :ok &unit
+                (enum? value)
+                  match (&enum:definition value)
+                    (:some _)
+                      Result :err "|Cirru EDN boundary rejects nominal Enum values"
+                    (:none)
+                      match
+                        &edn:validate-dynamic-at (&enum:nth value 0) (&+ depth 1)
+                        (:err msg) (Result :err msg)
+                        (:ok _)
+                          let
+                              params $ &enum:params value
+                            &edn:validate-list params 0 (&list:count params) (&+ depth 1)
+                (list? value)
+                  &edn:validate-list value 0 (&list:count value) (&+ depth 1)
+                (set? value)
+                  let
+                      items $ &set:to-list value
+                    &edn:validate-list items 0 (&list:count items) (&+ depth 1)
+                (map? value)
+                  let
+                      entries $ &map:to-list value
+                    &edn:validate-map entries 0 (&list:count entries) (&+ depth 1)
+                true $ Result :err $ str "|Cirru EDN boundary unsupported runtime value type: " (type-of value)
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Number
+            -> $ Result Unit String
+            :open :decode
+          :tags $ #{} :internal
+        '&edn:validate-list $ %{} 'CodeEntry
+          :doc "|Internal helper: validate every element in a Dynamic List as open Cirru EDN."
+          :code $ quote $ defn &edn:validate-list (xs idx total depth)
+            if (&>= idx total)
+              Result :ok &unit
+              match
+                &edn:validate-dynamic-at (&list:nth xs idx) depth
+                (:err msg) (Result :err msg)
+                (:ok _)
+                  recur xs (&+ idx 1) total depth
+          :examples $ []
+          :schema $ quote $ Fn (List Dynamic) Number Number Number
+            -> $ Result Unit String
+            :open :decode
+          :tags $ #{} :internal
+        '&edn:validate-map $ %{} 'CodeEntry
+          :doc "|Internal helper: validate every key/value pair in a Dynamic Map as open Cirru EDN."
+          :code $ quote $ defn &edn:validate-map (entries idx total depth)
+            if (&>= idx total)
+              Result :ok &unit
+              let[] (k v) (&list:nth entries idx)
+                match (&edn:validate-dynamic-at k depth)
+                  (:err msg) (Result :err msg)
+                  (:ok _)
+                    match (&edn:validate-dynamic-at v depth)
+                      (:err msg) (Result :err msg)
+                      (:ok _)
+                        recur entries (&+ idx 1) total depth
+          :examples $ []
+          :schema $ quote $ Fn
+            List $ Tuple Dynamic Dynamic
+            , Number Number Number
+              -> $ Result Unit String
+              :open :decode
           :tags $ #{} :internal
         '&enum-def:has-variant? $ %{} 'CodeEntry (:doc "|Test whether an EnumDef declares a variant.")
           :code $ quote &runtime-implementation
@@ -9795,6 +9942,64 @@
                 each ([])
                   fn (x) (raise |empty-each-called-callback)
               :tags $ #{} :core :unit
+        'edn:distinct $ %{} 'CodeEntry
+          :doc "|Validate and deduplicate a `List Dynamic` of heterogeneous Cirru EDN values (including `nil`, `Bool`, finite `Number`, `String`, `Tag`, `Symbol`, `List`, `Set`, `Map`, anonymous `::` tuples, and `CirruQuote`), preserving the original elements and first-occurrence order. Non-EDN values (Fn, Ref, BufList, Struct, nominal Enum, Unit, host objects, non-finite numbers) return `Result :err String`. Supported on Native and JS targets."
+          :code $ quote $ defn edn:distinct (xs)
+            &edn:distinct-loop xs 0 (&list:count xs) (assert-type (#{}) (Set Dynamic)) (assert-type ([]) (List Dynamic))
+          :examples $ []
+            quote $ edn:distinct $ [] :k |k :k (:: :entry 1) (:: :entry 1) (cirru-quote (+ 1 2)) (cirru-quote (+ 1 2))
+            quote $ edn:distinct $ &map:vals ({} (:a (:: :entry 1)) (:b (:: :entry 1)))
+          :schema $ quote $ Fn (List Dynamic)
+            -> $ Result (List Dynamic) String
+            :open :decode
+          :tags $ #{} :core :data
+          :tests $ []
+            %{} 'TestEntry (:name |deduplicates-heterogeneous-edn-tuples-and-cirru-quotes)
+              :code $ quote $ let
+                  q1 $ cirru-quote (+ 1 2)
+                  q2 $ cirru-quote (+ 1 2)
+                  q3 $ cirru-quote (+ 1 3)
+                  t1 $ :: :entry 1 ([] :x q1)
+                  t2 $ :: :entry 1 ([] :x q2)
+                  t3 $ :: :entry 2
+                  m1 $ {} (:doc |fn) (:code q1) (:tags (#{} :unit :core)) (:meta ({} (:a 1) (:b 2)))
+                  m2 $ {} (:meta ({} (:b 2) (:a 1))) (:tags (#{} :core :unit)) (:code q2) (:doc |fn)
+                  raw $ [] nil true false 0 -0 :k |k 'k :k t1 t2 t3 q1 q2 q3 m1 m2
+                  expected $ [] nil true false 0 :k |k 'k t1 t3 q1 q3 m1
+                assert= (Result :ok expected) (edn:distinct raw)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |deduplicates-open-map-values-preserving-originals)
+              :code $ quote $ let
+                  cfg-a $ {} (:init-fn 'app.main/main!) (:meta (:: :entry 1)) (:code (cirru-quote (defn main! ())))
+                  cfg-b $ {} (:code (cirru-quote (defn main! ()))) (:meta (:: :entry 1)) (:init-fn 'app.main/main!)
+                  cfg-c $ {} (:init-fn 'app.main/main!) (:meta (:: :entry 2)) (:code (cirru-quote (defn main! ())))
+                  configs $ assert-type ({} (:first cfg-a) (:second cfg-b) (:third cfg-c)) (Map Tag Dynamic)
+                match (edn:distinct (&map:vals configs))
+                  (:err msg) (raise msg)
+                  (:ok deduped)
+                    do
+                      assert= 2 $ &list:count deduped
+                      assert= true $ any? deduped (fn (item) (&= (Some (:: :entry 1)) (get item :meta)))
+                      assert= true $ any? deduped (fn (item) (&= (Some (:: :entry 2)) (get item :meta)))
+                      assert= true $ any? deduped (fn (item) (&= item cfg-a))
+                      assert= true $ any? deduped (fn (item) (&= item cfg-c))
+                      assert= (Result :ok ([] cfg-a cfg-c)) (edn:distinct ([] cfg-a cfg-b cfg-c))
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |rejects-non-edn-and-nominal-values)
+              :code $ quote $ let
+                  box $ FsPath :value |a
+                do
+                  assert= true $ .err? $ edn:distinct $ [] (fn (x) x)
+                  assert= true $ .err? $ edn:distinct $ [] (ref 1)
+                  assert= true $ .err? $ edn:distinct $ [] (&buf-list:new)
+                  assert= true $ .err? $ edn:distinct $ [] &unit
+                  assert= true $ .err? $ edn:distinct $ [] (&/ 1 0)
+                  assert= true $ .err? $ edn:distinct $ [] (&/ 0 0)
+                  assert= true $ .err? $ edn:distinct $ [] box
+                  assert= true $ .err? $ edn:distinct $ [] (Some 1)
+                  assert= true $ .err? $ edn:distinct $ [] (:: :nested (fn (x) x))
+                  assert= true $ .err? $ edn:distinct $ [] ({} (:bad (ref 1)))
+              :tags $ #{} :core :unit
         'edn:format $ %{} 'CodeEntry
           :doc "|Format a closed `EdnValue` into Cirru EDN text. User code can also call `.to-edn` on `EdnValue`."
           :code $ quote $ defn edn:format (value)
@@ -9904,6 +10109,61 @@
           :schema $ quote $ Fn String
             -> $ Result EdnValue String
           :tags $ #{} :core :data
+        'edn:sort $ %{} 'CodeEntry
+          :doc "|Validate and sort a `List Dynamic` of heterogeneous Cirru EDN values (including `nil`, `Bool`, finite `Number`, `String`, `Tag`, `Symbol`, `List`, `Set`, `Map`, anonymous `::` tuples, and `CirruQuote`) using `&compare` total order, preserving the original elements. Non-EDN values return `Result :err String`. Supported on Native and JS targets."
+          :code $ quote $ defn edn:sort (xs)
+            match (&edn:validate-list xs 0 (&list:count xs) 0)
+              (:err msg) (Result :err msg)
+              (:ok _)
+                Result :ok $ sort xs (fn (a b) (&compare a b))
+          :examples $ []
+            quote $ edn:sort $ [] :b 2 |a (:: :entry 1) (cirru-quote (+ 1 2))
+          :schema $ quote $ Fn (List Dynamic)
+            -> $ Result (List Dynamic) String
+            :open :decode
+          :tags $ #{} :core :data
+          :tests $ []
+            %{} 'TestEntry (:name |sorts-heterogeneous-edn-tuples-and-cirru-quotes)
+              :code $ quote $ let
+                  q1 $ cirru-quote a
+                  q2 $ cirru-quote (+ 1 2)
+                  t1 $ :: :a 1
+                  t2 $ :: :b 0
+                  l1 $ [] 1
+                  s1 $ #{} :x
+                  m1 $ {} (:a 1)
+                  raw $ [] m1 s1 l1 t2 t1 q2 q1 |a :a 'a 2 -1 true false nil
+                  expected $ [] nil false true -1 2 'a :a |a q1 q2 t1 t2 l1 s1 m1
+                assert= (Result :ok expected) (edn:sort raw)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |composes-formatter-dedup-and-sort-on-parsed-edn)
+              :code $ quote $ match (try-parse-cirru-edn "|[] ({} (:b 2) (:a 1)) (:: :entry 1) (quote (+ 1 2)) ({} (:a 1) (:b 2)) (:: :entry 1) (quote (+ 1 2)) :z |a 1")
+                (:err msg) (raise msg)
+                (:ok parsed)
+                  let
+                      items $ if (list? parsed) parsed (raise "|expected list")
+                    match (edn:distinct items)
+                      (:err msg) (raise msg)
+                      (:ok unique-items)
+                        match (edn:sort unique-items)
+                          (:err msg) (raise msg)
+                          (:ok sorted)
+                            assert=
+                              [] 1 :z |a (cirru-quote (+ 1 2)) (:: :entry 1) ({} (:a 1) (:b 2))
+                              , sorted
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |rejects-non-edn-values)
+              :code $ quote $ let
+                  box $ FsPath :value |a
+                do
+                  assert= true $ .err? $ edn:sort $ [] (fn (x) x)
+                  assert= true $ .err? $ edn:sort $ [] (ref 1)
+                  assert= true $ .err? $ edn:sort $ [] (&buf-list:new)
+                  assert= true $ .err? $ edn:sort $ [] (&/ 0 0)
+                  assert= true $ .err? $ edn:sort $ [] box
+                  assert= true $ .err? $ edn:sort $ [] (Some 1)
+                  assert= true $ .err? $ edn:sort $ [] (:: :bad (ref 1))
+              :tags $ #{} :core :unit
         'empty $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn empty (x) (.empty x)
           :examples $ []
