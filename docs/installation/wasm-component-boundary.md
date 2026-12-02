@@ -77,6 +77,20 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 两个方向都会拒绝越界、非整数、符号错误、无法精确进入 `f64` 的 64 位整数，以及不能原样往返的 `Float32`，
 不引入兼容 writer 或运行时类型猜测。
 
+## 用外部 WIT 封装组件
+
+如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 包含目标 world 和它依赖的 WIT 包。
+
+```bash
+out=$(mktemp -d)
+calcit ffi export --boundary component > "$out/interface.cirru"
+calcit-bindgen validate "$out/interface.cirru" --wit ./wit
+```
+
+`calcit wasm --boundary component` 按 Calcit schema 生成适配器。单独运行 `calcit-bindgen validate` 只检查导出的接口；加上 `--wit` 才会逐项比对实际使用的函数签名、record 字段顺序和 variant 分支顺序。例如，WASI 系统时钟的字段依次是 `seconds` 和 `nanoseconds`。如果 Calcit 的规范化顺序相反，两边即使都使用指针返回，读取 `seconds` 也可能得到纳秒值。此时应先修正边界再封装。流式服务示例通过 WASI 绑定按名称读取两个字段，将它们作为独立标量传给 Calcit，并用固定时间验证结果。[示例与复现命令](../../profiling/wasi-http-stream/README.md)
+
+可用 `calcit-bindgen validate --help` 确认本机是否支持 `--wit`。已发布的 0.1.13 缺少该选项，示例文档给出了经过验证的 bindgen 提交。
+
 ## 类型闭包
 
 0.15.1 已加入 monomorphic Struct record 的同步 core adapter：字段名称、顺序与嵌套类型来自规范化后的
