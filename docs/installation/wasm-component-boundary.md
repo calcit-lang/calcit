@@ -79,7 +79,7 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 
 ## 用外部 WIT 封装组件
 
-如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 包含目标 world 和它依赖的 WIT 包。
+如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 的根包只定义目标 world，依赖包放在 `wit/deps/`。若根包定义了多个 world，先为目标 world 准备单独的根包，校验和封装都使用该目录。
 
 ```bash
 out=$(mktemp -d)
