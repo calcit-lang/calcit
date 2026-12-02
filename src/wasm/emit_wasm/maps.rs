@@ -10,6 +10,7 @@ use super::*;
 fn emit_map_key(ctx: &mut WasmGenCtx, key: &Calcit) -> Result<(), String> {
   if ctx.has_boxed_json_scalars
     && !expr_is_guaranteed_unboxed_scalar(ctx, key)
+    && infer_wasm_evidence(ctx, key).storage != OpenStorage::Boxed
     && infer_wasm_static_type(ctx, key).is_some_and(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Bool))
   {
     emit_expr_as_repr(ctx, key, NativeValRepr::BoolI32)?;
@@ -442,7 +443,8 @@ pub(super) fn emit_map_contains(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
 /// `&map:includes? map value` — scan values for match.
 pub(super) fn emit_map_includes(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&map:includes?")?;
-  let boxed = infer_wasm_evidence(ctx, &args[0]).storage.map_has_boxed_values();
+  let map_storage = infer_wasm_evidence(ctx, &args[0]).storage;
+  let boxed = map_storage.map_has_boxed_values() || map_storage == OpenStorage::Boxed;
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let value = &args[1];
   let evidence = infer_wasm_evidence(ctx, value);
@@ -494,7 +496,8 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     }
     all_key_types.push(key_ty);
   }
-  let boxed_values = infer_wasm_evidence(ctx, &args[0]).storage.map_has_boxed_values();
+  let map_storage = infer_wasm_evidence(ctx, &args[0]).storage;
+  let boxed_values = map_storage.map_has_boxed_values() || map_storage == OpenStorage::Boxed;
   let accumulator = emit_ptr_to_i32(ctx, &args[0])?;
   let key = ctx.alloc_local();
   let val = ctx.alloc_local();
@@ -571,8 +574,11 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
         .next()
         .filter(|argument| !matches!(argument, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
         .ok_or("&map:dissoc expects a List after &")?;
+      let spread_ev = infer_wasm_evidence(ctx, spread);
       let spread_ty = infer_wasm_static_type(ctx, spread).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
       let spread_is_typed_list = matches!(spread_ty.as_deref(), Some(CalcitTypeAnnotation::List(_)));
+      let spread_boxed = sets::set_evidence_is_open_boxed(&spread_ev);
+      let map_keys_boxed = map_evidence_keys_are_open_boxed(&map_evidence);
       if receiver_is_typed_map && let Some(CalcitTypeAnnotation::List(elem_ty)) = spread_ty.as_deref() {
         let elem_ty = normalize_map_key_type(elem_ty);
         if !matches!(
@@ -580,24 +586,26 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
           CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_)
         ) {
           let map_key_types = infer_map_key_types(ctx, &args[0], "&map:dissoc")?;
-          if sets::set_comparison_can_erase_kind(&elem_ty, &elem_ty, 0) {
+          if !spread_boxed && sets::set_comparison_can_erase_kind(&elem_ty, &elem_ty, 0) {
             return Err(format!(
               "E_WASM_SET_ELEMENT_KIND: &map:dissoc requires statically non-colliding key types in the current scalar ABI, found `{}`",
               elem_ty.to_brief_string()
             ));
           }
-          for map_key_ty in &map_key_types {
-            if sets::set_comparison_can_erase_kind(map_key_ty, &elem_ty, 0)
-              && !matches!(
-                (proven_disjoint_value_kind(map_key_ty), proven_disjoint_value_kind(&elem_ty)),
-                (Some(left_kind), Some(right_kind)) if left_kind != right_kind
-              )
-            {
-              return Err(format!(
-                "E_WASM_SET_ELEMENT_KIND: &map:dissoc cannot compare Map key type `{}` with spread key `{}` in the current scalar ABI",
-                map_key_ty.to_brief_string(),
-                elem_ty.to_brief_string()
-              ));
+          if !map_keys_boxed && !spread_boxed {
+            for map_key_ty in &map_key_types {
+              if sets::set_comparison_can_erase_kind(map_key_ty, &elem_ty, 0)
+                && !matches!(
+                  (proven_disjoint_value_kind(map_key_ty), proven_disjoint_value_kind(&elem_ty)),
+                  (Some(left_kind), Some(right_kind)) if left_kind != right_kind
+                )
+              {
+                return Err(format!(
+                  "E_WASM_SET_ELEMENT_KIND: &map:dissoc cannot compare Map key type `{}` with spread key `{}` in the current scalar ABI",
+                  map_key_ty.to_brief_string(),
+                  elem_ty.to_brief_string()
+                ));
+              }
             }
           }
         }
@@ -644,6 +652,7 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
       ctx.emit(Instruction::LocalSet(key));
       if ctx.has_boxed_json_scalars
+        && !spread_boxed
         && matches!(spread_ty.as_deref(), Some(CalcitTypeAnnotation::List(elem)) if matches!(normalize_map_key_type(elem).as_ref(), CalcitTypeAnnotation::Bool))
       {
         emit_value_is_truthy_i32(ctx, key);
@@ -931,40 +940,81 @@ pub(super) fn emit_map_merge(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   emit_merged_maps(ctx, args)
 }
 
-fn merged_value_box_kind(value: &WasmTypeEvidence) -> Result<Option<&'static str>, String> {
-  if value.storage.map_has_boxed_values() {
-    return Ok(None);
+#[derive(Clone, Copy)]
+enum MergeBoxMode {
+  None,
+  Always(&'static str),
+  IfNotStrictBoxed(&'static str),
+}
+
+fn merged_value_box_kind(value: &WasmTypeEvidence) -> Result<MergeBoxMode, String> {
+  if value.storage.map_has_boxed_values() || value.storage == OpenStorage::Boxed {
+    return Ok(MergeBoxMode::None);
   }
   if let CalcitTypeAnnotation::Map(_, item) = expand_wasm_value_type(&value.annotation).as_ref() {
     let item = expand_wasm_value_type(item);
     if matches!(*item, CalcitTypeAnnotation::Never) || is_proven_non_scalar_heap_type(&item) {
-      return Ok(None);
+      return Ok(MergeBoxMode::None);
     }
-    if matches!(&value.storage, OpenStorage::MapValues(s) if **s == OpenStorage::RawScalar)
-      && let Some(kind) = proven_scalar_kind(&item)
-    {
-      return Ok(Some(kind));
+    if let Some(kind) = proven_scalar_kind(&item) {
+      return match &value.storage {
+        OpenStorage::MapValues(s) if **s == OpenStorage::RawScalar => Ok(MergeBoxMode::Always(kind)),
+        // Closed scalar maps with `Unspecified` storage (such as parameters) hold raw
+        // scalars unless their runtime header carries `ELEM_STRICT_BOXED_FLAG`.
+        OpenStorage::Unspecified => Ok(MergeBoxMode::IfNotStrictBoxed(kind)),
+        _ => Err("E_WASM_NIL_TYPE_EVIDENCE: cannot merge open Map values without a proven input representation".into()),
+      };
     }
   }
   Err("E_WASM_NIL_TYPE_EVIDENCE: cannot merge open Map values without a proven input representation".into())
 }
 
+fn emit_merge_box_entry_val(ctx: &mut WasmGenCtx, val_local: u32, src_v_kind: u32, out_v: u32, mode: MergeBoxMode) {
+  match mode {
+    MergeBoxMode::Always(kind) => {
+      lists::box_open_scalar(ctx, val_local, kind);
+      ctx.emit(Instruction::LocalSet(val_local));
+    }
+    MergeBoxMode::IfNotStrictBoxed(kind) => {
+      ctx.emit(Instruction::LocalGet(src_v_kind));
+      ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::I32Eqz);
+      ctx.begin_block_if();
+      lists::box_open_scalar(ctx, val_local, kind);
+      ctx.emit(Instruction::LocalSet(val_local));
+      ctx.emit(Instruction::End);
+    }
+    MergeBoxMode::None => {
+      heap::emit_maybe_box_elem_for_target_desc(ctx, val_local, src_v_kind, out_v);
+    }
+  }
+}
+
 fn emit_merged_maps(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   let values = args.iter().map(|arg| infer_wasm_evidence(ctx, arg)).collect::<Vec<_>>();
-  let boxed = values.iter().any(|v| v.storage.map_has_boxed_values());
-  let box_kind = |value: &WasmTypeEvidence| if boxed { merged_value_box_kind(value) } else { Ok(None) };
+  let boxed = values
+    .iter()
+    .any(|v| v.storage.map_has_boxed_values() || v.storage == OpenStorage::Boxed);
+  let box_kind = |value: &WasmTypeEvidence| {
+    if boxed {
+      merged_value_box_kind(value)
+    } else {
+      Ok(MergeBoxMode::None)
+    }
+  };
   let mut acc = emit_ptr_to_i32(ctx, &args[0])?;
   let mut left = box_kind(&values[0])?;
   for (arg, value) in args[1..].iter().zip(&values[1..]) {
     let rhs = emit_ptr_to_i32(ctx, arg)?;
     acc = emit_map_merge_from_ptrs(ctx, acc, rhs, boxed, left, box_kind(value)?);
-    left = None;
+    left = MergeBoxMode::None;
   }
   ctx.ptr_to_f64(acc);
   Ok(())
 }
 
-fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, left: Option<&str>, right: Option<&str>) -> u32 {
+fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, left: MergeBoxMode, right: MergeBoxMode) -> u32 {
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
@@ -1022,12 +1072,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   ctx.emit(Instruction::LocalGet(a_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(av));
-  if let Some(kind) = left {
-    lists::box_open_scalar(ctx, av, kind);
-    ctx.emit(Instruction::LocalSet(av));
-  } else {
-    heap::emit_maybe_box_elem_for_target_desc(ctx, av, av_kind, out_v);
-  }
+  emit_merge_box_entry_val(ctx, av, av_kind, out_v, left);
   heap::emit_maybe_box_elem_for_target_desc(ctx, ak, ak_kind, out_k);
 
   let out_addr = ctx.alloc_local_typed(ValType::I32);
@@ -1075,12 +1120,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   ctx.emit(Instruction::LocalGet(b_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(bv));
-  if let Some(kind) = right {
-    lists::box_open_scalar(ctx, bv, kind);
-    ctx.emit(Instruction::LocalSet(bv));
-  } else {
-    heap::emit_maybe_box_elem_for_target_desc(ctx, bv, bv_kind, out_v);
-  }
+  emit_merge_box_entry_val(ctx, bv, bv_kind, out_v, right);
   heap::emit_maybe_box_elem_for_target_desc(ctx, bk, bk_kind, out_k);
 
   let found = ctx.alloc_i32(0);

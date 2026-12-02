@@ -122,7 +122,7 @@ pub(super) fn emit_list_nth_selected(
   };
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let index_value = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(index_value));
 
   // &list:nth is an internal unchecked-payload primitive: a successful call
@@ -836,7 +836,7 @@ pub(super) fn emit_list_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
   let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let idx = ctx.alloc_local_typed(ValType::I32);
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
@@ -868,7 +868,7 @@ pub(super) fn emit_list_assoc_before(ctx: &mut WasmGenCtx, args: &[Calcit]) -> R
   let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
   let add_desc_local = ctx.alloc_i32(add_desc as i32);
   let idx = ctx.alloc_local_typed(ValType::I32);
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
@@ -1156,7 +1156,7 @@ pub(super) fn emit_list_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
   let elem_kind = emit_load_container_kind_i32(ctx, src);
   let idx = ctx.alloc_local_typed(ValType::I32);
   if let Some(idx_expr) = idx_arg {
-    emit_expr(ctx, idx_expr)?;
+    equality::emit_number_expr_unboxed(ctx, idx_expr)?;
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(idx));
   } else {
@@ -1169,10 +1169,14 @@ pub(super) fn emit_list_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(rest_list_i32));
     // Load element 0: offset 8 from list start
+    let idx_f64 = ctx.alloc_local();
     ctx.emit(Instruction::LocalGet(rest_list_i32));
     ctx.emit(Instruction::I32Const(8));
     ctx.emit(Instruction::I32Add);
     ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+    ctx.emit(Instruction::LocalSet(idx_f64));
+    equality::emit_unbox_scalar_if_tag(ctx, idx_f64, "number", false);
+    ctx.emit(Instruction::LocalGet(idx_f64));
     ctx.emit(Instruction::I32TruncF64U);
     ctx.emit(Instruction::LocalSet(idx));
   }
@@ -1248,7 +1252,7 @@ pub(super) fn emit_list_contains(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let count = emit_load_container_count_i32(ctx, ptr);
   let index = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(index));
   emit_list_index_in_bounds_from_locals(ctx, count, index);
   Ok(())

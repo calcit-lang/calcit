@@ -46,10 +46,11 @@ pub(super) struct StaticClosureSpec {
 pub(super) struct LiftedClosureSpec {
   pub(super) id: u32,
   pub(super) body_fn_idx: u32,
-  enclosing_instance: Option<u32>,
+  pub(super) enclosing_instance: Option<u32>,
   pub(super) name: String,
   pub(super) shape: ClosureParamShape,
   pub(super) arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+  pub(super) return_type: Option<Arc<CalcitTypeAnnotation>>,
   pub(super) body: Vec<Calcit>,
   pub(super) captures: Vec<CaptureSpec>,
   pub(super) self_name: Option<String>,
@@ -880,9 +881,10 @@ fn capture_specs_from_scope(
         let is_heap = if outer_lambdas.contains_key(&name) {
           true
         } else {
-          evidence
-            .as_ref()
-            .is_none_or(|ev| super::dyn_trait::dyn_payload_is_heap(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)))
+          evidence.as_ref().is_none_or(|ev| {
+            ev.storage == OpenStorage::Boxed
+              || super::dyn_trait::dyn_payload_is_heap(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation))
+          })
         };
         CaptureSpec { name, is_heap, evidence }
       })
@@ -895,11 +897,13 @@ fn build_lifted_dedup_key(
   self_name: Option<&str>,
   shape: &ClosureParamShape,
   arg_types: &[Arc<CalcitTypeAnnotation>],
+  return_type: Option<&Arc<CalcitTypeAnnotation>>,
   body: &[Calcit],
   captures: &[CaptureSpec],
 ) -> String {
   let body_str = body.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(";");
   let arg_str = arg_types.iter().map(|t| t.to_brief_string()).collect::<Vec<_>>().join(",");
+  let ret_str = return_type.map_or_else(|| String::from("_"), |t| t.to_brief_string());
   let cap_str = captures
     .iter()
     .map(|c| {
@@ -931,7 +935,7 @@ fn build_lifted_dedup_key(
     .collect::<Vec<_>>()
     .join(",");
   format!(
-    "{source_ns}|{}|{}|{}|{}|[{arg_str}]|[{body_str}]|[{cap_str}]",
+    "{source_ns}|{}|{}|{}|{}|[{arg_str}]|{ret_str}|[{body_str}]|[{cap_str}]",
     self_name.unwrap_or(""),
     shape.params.join(","),
     shape.required,
@@ -948,6 +952,7 @@ fn emit_lift_and_alloc_closure(
   self_name: Option<String>,
   shape: ClosureParamShape,
   arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+  return_type: Option<Arc<CalcitTypeAnnotation>>,
   body: Vec<Calcit>,
   outer_locals: &HashMap<String, u32>,
   outer_local_types: &HashMap<String, WasmTypeEvidence>,
@@ -990,7 +995,15 @@ fn emit_lift_and_alloc_closure(
     cap_f64_locals.push(val_local);
   }
 
-  let dedup_key = build_lifted_dedup_key(&ctx.source_ns, self_name.as_deref(), &shape, &arg_types, &body, &captures);
+  let dedup_key = build_lifted_dedup_key(
+    &ctx.source_ns,
+    self_name.as_deref(),
+    &shape,
+    &arg_types,
+    return_type.as_ref(),
+    &body,
+    &captures,
+  );
   let source_ns = ctx.source_ns.clone();
   let (closure_id, body_fn_idx) = ctx
     .closures
@@ -1002,6 +1015,7 @@ fn emit_lift_and_alloc_closure(
       name: name.clone(),
       shape: shape.clone(),
       arg_types: arg_types.clone(),
+      return_type: return_type.clone(),
       body: body.clone(),
       captures: captures.clone(),
       self_name: self_name.clone(),
@@ -1146,6 +1160,7 @@ pub(super) fn emit_fn_value(ctx: &mut WasmGenCtx, info: &CalcitFn, expr: &Calcit
       Some(raw.to_owned())
     }
   };
+  let return_type = fn_sig.as_deref().map(|sig| sig.return_type.clone());
   let display_name = format!("{}/{}", info.def_ns, info.name);
   let local = emit_lift_and_alloc_closure(
     ctx,
@@ -1153,6 +1168,7 @@ pub(super) fn emit_fn_value(ctx: &mut WasmGenCtx, info: &CalcitFn, expr: &Calcit
     self_name,
     shape,
     arg_types,
+    return_type,
     info.body.to_vec(),
     &ctx.locals.clone(),
     &ctx.local_types.clone(),
@@ -1171,6 +1187,9 @@ pub(super) fn emit_defn_value(ctx: &mut WasmGenCtx, items: &[Calcit], expr: &Cal
     arg_types,
     body,
   } = extract_defn_closure_parts(ctx, items, Some(expr))?;
+  let return_type = infer_wasm_static_type(ctx, expr)
+    .and_then(|t| t.resolve_to_fn())
+    .map(|sig| sig.return_type.clone());
   let display_name = self_name.clone().unwrap_or_else(|| format!("{}/<lambda>", ctx.source_ns));
   let local = emit_lift_and_alloc_closure(
     ctx,
@@ -1178,6 +1197,7 @@ pub(super) fn emit_defn_value(ctx: &mut WasmGenCtx, items: &[Calcit], expr: &Cal
     self_name,
     shape,
     arg_types,
+    return_type,
     body,
     &ctx.locals.clone(),
     &ctx.local_types.clone(),
@@ -1195,6 +1215,16 @@ pub(super) fn emit_materialize_inline_closure(
   closure: &InlineClosure,
   expr_hint: Option<&Calcit>,
 ) -> Result<u32, String> {
+  emit_materialize_inline_closure_with_sig(ctx, closure, expr_hint, None, None)
+}
+
+pub(super) fn emit_materialize_inline_closure_with_sig(
+  ctx: &mut WasmGenCtx,
+  closure: &InlineClosure,
+  expr_hint: Option<&Calcit>,
+  arg_types_override: Option<&[Arc<CalcitTypeAnnotation>]>,
+  return_type_override: Option<Arc<CalcitTypeAnnotation>>,
+) -> Result<u32, String> {
   if let Some(existing) = closure.materialized_local {
     return Ok(existing);
   }
@@ -1204,11 +1234,16 @@ pub(super) fn emit_materialize_inline_closure(
     rest: closure.rest,
     option_types: closure.option_types.clone(),
   };
-  let arg_types = expr_hint
+  let hinted_sig = expr_hint
     .and_then(|e| infer_wasm_static_type(ctx, e))
-    .and_then(|t| t.resolve_to_fn())
-    .map(|sig| sig.arg_types.clone())
+    .and_then(|t| t.resolve_to_fn());
+  let arg_types = arg_types_override
+    .map(|types| types.to_vec())
+    .or_else(|| hinted_sig.as_deref().map(|sig| sig.arg_types.clone()))
     .unwrap_or_default();
+  let return_type = return_type_override
+    .or_else(|| closure.return_type.clone())
+    .or_else(|| hinted_sig.as_deref().map(|sig| sig.return_type.clone()));
   emit_lift_and_alloc_closure(
     ctx,
     closure
@@ -1218,6 +1253,7 @@ pub(super) fn emit_materialize_inline_closure(
     closure.self_name.clone(),
     shape,
     arg_types,
+    return_type,
     closure.body.clone(),
     &closure.captured_locals,
     &closure.captured_local_types,
@@ -1309,7 +1345,7 @@ pub(super) fn emit_self_closure_call(
 }
 
 /// Compiles a lifted closure body `__closure_body_<id>(env_ptr: i32, p0: f64, ...) -> f64`.
-fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Result<CompiledFn, String> {
+pub(super) fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Result<CompiledFn, String> {
   let arity = spec.shape.params.len();
   let mut ctx = WasmGenCtx::new(1 + arity as u32, env.clone());
   spec.source_ns.clone_into(&mut ctx.source_ns);
@@ -1372,6 +1408,35 @@ fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Resul
     ctx.emit(Instruction::End);
   } else {
     emit_body(&mut ctx, &spec.body)?;
+  }
+  // A lifted callback declared with a closed scalar return type must unbox a
+  // Boxed tail value so callers inspecting infer_local_call_result read raw f64.
+  if let Some(ret_ty) = &spec.return_type {
+    let exp_ret = expand_wasm_value_type(ret_ty);
+    if !exp_ret.contains_type_var()
+      && let Some(kind) = proven_scalar_kind(&exp_ret)
+      && let Some(tail) = spec
+        .body
+        .iter()
+        .rfind(|stmt| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(stmt))
+      && !expression_definitely_diverges(tail)
+      && infer_wasm_evidence(&ctx, tail).storage == OpenStorage::Boxed
+    {
+      let ret_local = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(ret_local));
+      match kind {
+        "number" => super::equality::emit_unbox_boxed_number_local(&mut ctx, ret_local),
+        "bool" | "tag" => {
+          super::equality::emit_unbox_scalar_if_tag(&mut ctx, ret_local, kind, false);
+          ctx.emit(Instruction::LocalGet(ret_local));
+        }
+        "nil" | "unit" => {
+          super::equality::emit_unbox_scalar_if_tag(&mut ctx, ret_local, kind, true);
+          ctx.emit(Instruction::LocalGet(ret_local));
+        }
+        _ => ctx.emit(Instruction::LocalGet(ret_local)),
+      }
+    }
   }
 
   Ok(CompiledFn {
@@ -1766,8 +1831,8 @@ mod tests {
       is_heap: false,
       evidence: Some(bool_ev),
     }];
-    let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_num);
-    let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_bool);
+    let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], None, &[], &cap_num);
+    let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], None, &[], &cap_bool);
     assert_ne!(k1, k2);
 
     let mut raw_map_ev = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Map(
@@ -1788,8 +1853,8 @@ mod tests {
       evidence: Some(boxed_map_ev),
     }];
     assert_ne!(
-      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_raw),
-      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &cap_boxed),
+      build_lifted_dedup_key("app.main", None, &shape, &[], None, &[], &cap_raw),
+      build_lifted_dedup_key("app.main", None, &shape, &[], None, &[], &cap_boxed),
     );
   }
 
@@ -1885,7 +1950,7 @@ mod tests {
           ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
         }),
       };
-      build_lifted_dedup_key("app.main", None, &shape, &[], &[], &[capture])
+      build_lifted_dedup_key("app.main", None, &shape, &[], None, &[], &[capture])
     };
     assert_ne!(key(CalcitTypeAnnotation::Number), key(CalcitTypeAnnotation::Bool));
   }
@@ -1915,8 +1980,30 @@ mod tests {
         ..WasmTypeEvidence::contract(any_list)
       }),
     };
-    let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], &[Calcit::Number(1.0)], &[cap_num]);
-    let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], &[Calcit::Number(1.0)], &[cap_mixed]);
+    let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], None, &[Calcit::Number(1.0)], &[cap_num]);
+    let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], None, &[Calcit::Number(1.0)], &[cap_mixed]);
     assert_ne!(k1, k2);
+  }
+
+  #[test]
+  fn capture_specs_from_scope_keeps_boxed_scalar_captures_as_heap() {
+    let free_vars = vec!["boxed_num".to_owned(), "raw_num".to_owned()];
+    let mut outer_local_types = HashMap::new();
+    outer_local_types.insert(
+      "boxed_num".to_owned(),
+      WasmTypeEvidence {
+        storage: OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+      },
+    );
+    outer_local_types.insert(
+      "raw_num".to_owned(),
+      WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    );
+    let specs = capture_specs_from_scope(free_vars, &outer_local_types, &HashMap::new()).unwrap();
+    let boxed = specs.iter().find(|spec| spec.name == "boxed_num").unwrap();
+    let raw = specs.iter().find(|spec| spec.name == "raw_num").unwrap();
+    assert!(boxed.is_heap, "OpenStorage::Boxed scalar captures must stay GC-traced");
+    assert!(!raw.is_heap, "unboxed scalar captures stay non-heap");
   }
 }

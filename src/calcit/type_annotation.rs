@@ -952,32 +952,35 @@ impl MacroSignature {
 }
 
 impl CalcitTypeAnnotation {
-  /// Whether this annotation is a source reference to the nominal `calcit.core/Option` type.
+  /// Whether this annotation denotes the nominal `calcit.core/Option` type.
   ///
   /// This intentionally does not treat legacy `Optional<T>` as `Option<T>`:
   /// the former uses `nil`, while the latter uses the named `:none` variant. A resolved enum
-  /// does not retain its namespace, so it is deliberately excluded: a user enum named `Option`
-  /// must not acquire core `Option`'s omitted-argument behavior.
+  /// matches only when its `definition_ref` proves it is `calcit.core/Option`: a user enum named
+  /// `Option` must not acquire core `Option`'s omitted-argument behavior.
   pub(crate) fn is_option_type(&self) -> bool {
     match self {
       Self::TypeRef(name, args) => {
         let name = name.trim_start_matches('\'').trim_start_matches(':');
         args.len() == 1 && matches!(name, "Option" | "calcit.core/Option")
       }
+      Self::Enum(base, args) => args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option"),
       Self::TypeSlot(name) => resolve_type_slot(name).is_some_and(|bound| bound.is_option_type()),
       _ => false,
     }
   }
 
   /// Returns the payload annotation of an option-shaped type, covering both the
-  /// internal `Optional` wrapper and the `Option<T>` `TypeRef` form used by
-  /// schemas such as `min`/`max`. Non-option types return `None`.
+  /// internal `Optional` wrapper and `calcit.core/Option<T>`. Non-option types return `None`.
   pub(crate) fn option_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
     match self {
       Self::Nullable(inner, NullableOrigin::Inferred) => Some(inner.clone()),
       Self::TypeRef(name, args) => {
         let name = name.trim_start_matches('\'').trim_start_matches(':');
         (args.len() == 1 && matches!(name, "Option" | "calcit.core/Option")).then(|| args[0].clone())
+      }
+      Self::Enum(base, args) => {
+        (args.len() == 1 && base.definition_ref().is_some_and(|r| r.as_ref() == "calcit.core/Option")).then(|| args[0].clone())
       }
       Self::TypeSlot(name) => resolve_type_slot(name).and_then(|bound| bound.option_payload()),
       _ => None,

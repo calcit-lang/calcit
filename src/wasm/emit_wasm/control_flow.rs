@@ -258,6 +258,114 @@ pub(super) fn static_predicate_condition_outcome_in_scope(
   }
 }
 
+fn resolve_control_flow_proc(ctx: &WasmGenCtx, head: &Calcit) -> Option<CalcitProc> {
+  match head {
+    Calcit::Proc(p) => Some(*p),
+    Calcit::Import(import) if import.ns.as_ref() == crate::wasm::host::calcit::CORE_NS => CalcitProc::parse_source_proc(&import.def),
+    Calcit::Symbol { sym, info, .. }
+      if info.at_ns.as_ref() == crate::wasm::host::calcit::CORE_NS && !ctx.local_types.contains_key(sym.as_ref()) =>
+    {
+      CalcitProc::parse_source_proc(sym)
+    }
+    _ => None,
+  }
+}
+
+fn narrowed_evidence_for_predicate(proc: CalcitProc) -> Option<(Arc<CalcitTypeAnnotation>, OpenStorage)> {
+  let ev = match proc {
+    CalcitProc::MapQuestion => (
+      Arc::new(CalcitTypeAnnotation::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone())),
+      OpenStorage::Boxed,
+    ),
+    CalcitProc::ListQuestion => (Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())), OpenStorage::Boxed),
+    CalcitProc::SetQuestion => (Arc::new(CalcitTypeAnnotation::Set(DYNAMIC_TYPE.clone())), OpenStorage::Boxed),
+    CalcitProc::EnumQuestion => (Arc::new(CalcitTypeAnnotation::AnonymousEnum), OpenStorage::Boxed),
+    CalcitProc::NumberQuestion => (Arc::new(CalcitTypeAnnotation::Number), OpenStorage::Boxed),
+    CalcitProc::TagQuestion => (Arc::new(CalcitTypeAnnotation::Tag), OpenStorage::Boxed),
+    CalcitProc::BoolQuestion => (Arc::new(CalcitTypeAnnotation::Bool), OpenStorage::Boxed),
+    CalcitProc::NilQuestion => (Arc::new(CalcitTypeAnnotation::Nil), OpenStorage::Boxed),
+    CalcitProc::StringQuestion => (Arc::new(CalcitTypeAnnotation::String), OpenStorage::Unspecified),
+    CalcitProc::SymbolQuestion => (Arc::new(CalcitTypeAnnotation::Symbol), OpenStorage::Unspecified),
+    _ => return None,
+  };
+  Some(ev)
+}
+
+fn collect_then_narrowings<'a>(ctx: &WasmGenCtx, cond: &'a Calcit, out: &mut Vec<(&'a str, WasmTypeEvidence)>) {
+  let Calcit::List(items) = cond else {
+    return;
+  };
+  let Some(head) = items.first() else {
+    return;
+  };
+  if matches!(head, Calcit::Syntax(CalcitSyntax::If, _)) && items.len() == 4 && matches!(items[3], Calcit::Bool(false) | Calcit::Nil) {
+    collect_then_narrowings(ctx, &items[1], out);
+    collect_then_narrowings(ctx, &items[2], out);
+    return;
+  }
+  if items.len() != 2 {
+    return;
+  }
+  let Some(proc) = resolve_control_flow_proc(ctx, head) else {
+    return;
+  };
+  let Some((narrow_ty, narrow_storage)) = narrowed_evidence_for_predicate(proc) else {
+    return;
+  };
+  let name = match &items[1] {
+    Calcit::Local(local) => local.sym.as_ref(),
+    Calcit::Symbol { sym, .. } => sym.as_ref(),
+    _ => return,
+  };
+  let Some(current) = ctx.local_types.get(name) else {
+    return;
+  };
+  if current.storage == OpenStorage::Boxed
+    && matches!(expand_wasm_value_type(&current.annotation).as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    out.push((
+      name,
+      WasmTypeEvidence {
+        storage: narrow_storage,
+        ..WasmTypeEvidence::contract(narrow_ty)
+      },
+    ));
+  }
+}
+
+fn collect_else_narrowings<'a>(ctx: &WasmGenCtx, cond: &'a Calcit, out: &mut Vec<(&'a str, WasmTypeEvidence)>) {
+  let Calcit::List(items) = cond else {
+    return;
+  };
+  if items.len() == 2 && resolve_control_flow_proc(ctx, &items[0]) == Some(CalcitProc::Not) {
+    collect_then_narrowings(ctx, &items[1], out);
+  }
+}
+
+fn with_narrowed_locals<T>(
+  ctx: &mut WasmGenCtx,
+  narrowings: &[(&str, WasmTypeEvidence)],
+  f: impl FnOnce(&mut WasmGenCtx) -> Result<T, String>,
+) -> Result<T, String> {
+  let mut saved = Vec::with_capacity(narrowings.len());
+  for (name, evidence) in narrowings {
+    let prev = ctx.local_types.insert((*name).to_owned(), evidence.clone());
+    saved.push(((*name).to_owned(), prev));
+  }
+  let res = f(ctx);
+  for (name, prev) in saved.into_iter().rev() {
+    match prev {
+      Some(ev) => {
+        ctx.local_types.insert(name, ev);
+      }
+      None => {
+        ctx.local_types.remove(&name);
+      }
+    }
+  }
+  res
+}
+
 /// Emit WASM for `if` expression returning `F64`.
 pub(super) fn emit_if(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   emit_if_as_repr(ctx, args, NativeValRepr::F64)
@@ -280,9 +388,13 @@ pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: N
       return Ok(());
     }
   }
-  let then_ev = infer_wasm_evidence(ctx, &args[1]);
+  let mut then_narrowings = Vec::new();
+  collect_then_narrowings(ctx, &args[0], &mut then_narrowings);
+  let mut else_narrowings = Vec::new();
+  collect_else_narrowings(ctx, &args[0], &mut else_narrowings);
+  let then_ev = with_narrowed_locals(ctx, &then_narrowings, |ctx| Ok(infer_wasm_evidence(ctx, &args[1])))?;
   let otherwise = args.get(2).unwrap_or(&Calcit::Unit);
-  let else_ev = infer_wasm_evidence(ctx, otherwise);
+  let else_ev = with_narrowed_locals(ctx, &else_narrowings, |ctx| Ok(infer_wasm_evidence(ctx, otherwise)))?;
   let storage = if matches!(then_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
     || matches!(else_ev.annotation.as_ref(), CalcitTypeAnnotation::Never)
   {
@@ -297,10 +409,10 @@ pub(super) fn emit_if_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_repr: N
   let after_cond_resets = ctx.reset_initialized_atoms.clone();
   ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(dst_repr.val_type())));
   ctx.block_depth += 1;
-  emit_storage_value(ctx, &args[1], dst_repr, &storage)?;
+  with_narrowed_locals(ctx, &then_narrowings, |ctx| emit_storage_value(ctx, &args[1], dst_repr, &storage))?;
   let then_resets = std::mem::replace(&mut ctx.reset_initialized_atoms, after_cond_resets);
   ctx.emit(Instruction::Else);
-  emit_storage_value(ctx, otherwise, dst_repr, &storage)?;
+  with_narrowed_locals(ctx, &else_narrowings, |ctx| emit_storage_value(ctx, otherwise, dst_repr, &storage))?;
   ctx.reset_initialized_atoms.retain(|k| then_resets.contains(k));
   ctx.block_depth -= 1;
   ctx.emit(Instruction::End);
@@ -606,6 +718,7 @@ pub(super) fn emit_scoped_let(
     } else {
       let repr = binding_type
         .as_ref()
+        .filter(|ev| ev.storage != OpenStorage::Boxed)
         .map_or(NativeValRepr::F64, |ev| NativeValRepr::from_type_annotation(&ev.annotation));
       emit_expr_as_repr(ctx, value, repr)?;
       ctx.lambda_locals.remove(name);
