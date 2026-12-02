@@ -492,7 +492,6 @@ pub(super) fn looks_like_undeclared_type_var(name: &str) -> bool {
 
 /// Allowed primitive tag types usable as a bare leaf schema (e.g. `:string`, `:number`).
 pub const PRIMITIVE_SCHEMA_TAGS: &[&str] = &[
-  "any",
   "bool",
   "number",
   "string",
@@ -556,6 +555,11 @@ pub(super) fn core_nominal_schema_short_ref_arity(value: &str) -> Option<usize> 
 pub(super) fn check_no_legacy_data_type_names(schema: &Cirru) -> Result<(), String> {
   match schema {
     Cirru::Leaf(value) => {
+      if value.as_ref() == ":any" {
+        return Err(format!(
+          "[{LEGACY_TYPE_SYNTAX_CODE}] Retired `:any` type alias is no longer valid in schemas; write `Dynamic` (or a concrete type / `:generics` type variable) instead."
+        ));
+      }
       let name = value.trim_start_matches(['\'', ':']);
       let replacement = match name {
         "record" | "Record" => Some("Struct"),
@@ -573,6 +577,10 @@ pub(super) fn check_no_legacy_data_type_names(schema: &Cirru) -> Result<(), Stri
       Ok(())
     }
     Cirru::List(items) => {
+      // `:features` carries capability tags, not type names.
+      if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ":features") {
+        return Ok(());
+      }
       // `:: 'Tuple A B` is the applied positional type; only its head may name it.
       let applied_tuple = matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "::")
         && matches!(items.get(1), Some(Cirru::Leaf(name)) if name.trim_start_matches('\'') == "Tuple");

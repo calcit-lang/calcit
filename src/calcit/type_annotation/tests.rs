@@ -2961,25 +2961,27 @@ fn wrapped_top_level_fn_schema_omits_default_kind_but_keeps_rest() {
 }
 
 #[test]
-fn any_is_parsed_and_written_as_a_dynamic_alias() {
-  let any = CalcitTypeAnnotation::from_tag_name("any");
+fn retired_any_tag_is_no_longer_a_dynamic_alias() {
+  let tag_any = CalcitTypeAnnotation::from_tag_name("any");
   assert!(matches!(
     CalcitTypeAnnotation::from_tag_name("dynamic"),
     CalcitTypeAnnotation::Dynamic
   ));
-  assert!(matches!(any, CalcitTypeAnnotation::Dynamic));
   assert!(matches!(
-    CalcitTypeAnnotation::from_calcit(&Calcit::Tag(EdnTag::from("any"))),
+    CalcitTypeAnnotation::from_tag_name("Dynamic"),
     CalcitTypeAnnotation::Dynamic
   ));
-  assert!(CalcitTypeAnnotation::Number.is_compatible_with(&any));
-  assert!(any.is_compatible_with(&CalcitTypeAnnotation::Number));
-  assert_eq!(any.to_type_edn(), Edn::Symbol(Arc::from("Dynamic")));
-
-  let list_of_numbers = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
-  let list_of_any = CalcitTypeAnnotation::List(Arc::new(any));
-  assert!(list_of_numbers.is_compatible_with(&list_of_any));
-  assert!(list_of_any.is_compatible_with(&list_of_numbers));
+  assert!(matches!(CalcitTypeAnnotation::from_tag_name("any-box"), CalcitTypeAnnotation::Any));
+  assert!(matches!(tag_any, CalcitTypeAnnotation::Tag));
+  assert!(matches!(
+    CalcitTypeAnnotation::from_calcit(&Calcit::Tag(EdnTag::from("any"))),
+    CalcitTypeAnnotation::Tag
+  ));
+  assert!(!CalcitTypeAnnotation::Number.is_compatible_with(&tag_any));
+  assert!(!tag_any.is_compatible_with(&CalcitTypeAnnotation::Number));
+  assert_eq!(CalcitTypeAnnotation::canonical_type_symbol_name("any"), None);
+  assert_eq!(CalcitTypeAnnotation::canonical_type_symbol_name("Any"), Some("Any"));
+  assert_eq!(CalcitTypeAnnotation::canonical_type_symbol_name("Dynamic"), Some("Dynamic"));
 }
 
 #[test]

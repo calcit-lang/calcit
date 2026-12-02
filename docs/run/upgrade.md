@@ -24,6 +24,28 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.60.0 物理移除 `:any` 别名、收紧无证明 `&struct:nth` 与歧义方法分派（#3143）
+
+### 本版本的用户可见变化
+
+- **物理移除遗留 `:any` 类型别名（#3143）**：
+  - 不再把类型位置、`:schema`、`query type`、`assert-type`、`unsafe-coerce` 与解码/强转目标中的 `:any`（以及 `'any`）当作 `Dynamic` 解析；所有类型边界统一拒绝并报 `E_LEGACY_TYPE_SYNTAX`（`edit format`、`W_LEGACY_ANY` 与 `W_LEGACY_ANY_ALIAS` 同步移除）。
+  - 闭合装箱名义类型 `Any`（`any:box` / `any:downcast` / `:any-box`）与显式 `'Dynamic`（以及 `:dynamic`）保持不变；`defstruct` 字段名、`defenum` 变体名、`deftrait` 成员名、`:features` 标签及普通数据字面量中的 `:any` 标签仍按普通 tag 保留。
+  - **迁移方式**：若边界确实需要开放类型，显式写 `'Dynamic`（并配合 `(:open ...)` 或解码器）；若参数与返回值共享类型或依赖能力，改用具体类型、`:generics` 类型变量或 trait `:where` 约束。
+- **缺少匹配名义布局证明的 `&struct:nth` 升级为默认阻断错误 `E_STRUCT_INDEX_RAW_ACCESS`（#3143）**：
+  - 原仅在 `--warn-dyn-method` 下报告的 `W_STRUCT_INDEX_RAW_ACCESS` 升级为默认严格错误 `E_STRUCT_INDEX_RAW_ACCESS`，不再需要显式开关；由编译器从 `(:field value)` / `value.:field` 降级且具备匹配名义 Struct 布局与字段标签证据的 IR 仍允许通过。
+  - **迁移方式**：应用源码不要手写 `&struct:nth`（或在泛型/动态接收者上硬编码字段索引）；统一改用 `(:field value)` / `value.:field`，泛型辅助函数请使用具名 trait 方法或保留 Map 边界。
+- **歧义方法分派与无效 trait 元数据升级为默认阻断错误（#3143）**：
+  - 原 `--warn-dyn-method` 通道下的 `P_METHOD_ORIGIN_AMBIGUOUS` 与 `P_TRAIT_METADATA_INVALID` 升级为默认严格错误 `E_AMBIGUOUS_METHOD_DISPATCH` 与 `E_TRAIT_METADATA_INVALID`；方法解析与检查不再保留非 strict 兼容回退或静默选取候选 0（`E_AMBIGUOUS_TRAIT_METHOD` / `E_INVALID_TRAIT_SCHEMA` 在所有检查路径下同样直接拒绝）。
+  - **迁移方式**：多个 trait 提供同名方法时，使用 `&trait-call Trait :method receiver ...` 显式指定目标 trait；若 trait 元数据损坏或缺少签名，补全 `deftrait` 方法类型声明。
+
+### 迁移与验证命令
+
+```bash
+calcit <entry.cirru> query type "'Dynamic" --format edn
+calcit <entry.cirru> --check-only --all-defs
+```
+
 ## 0.53.0 CLI 命令面收敛与单分支 `if` 严格边界（#2096, #3044）
 
 ### 本版本的用户可见变化

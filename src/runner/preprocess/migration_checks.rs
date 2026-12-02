@@ -1929,10 +1929,6 @@ pub(super) fn warn_on_method_name_conflict(
     return;
   }
 
-  if !warn_dyn_method_enabled() {
-    return;
-  }
-
   let Calcit::Method(method_name, calcit::MethodKind::Invoke(_) | calcit::MethodKind::ExternalInvoke(_)) = head else {
     return;
   };
@@ -1952,11 +1948,11 @@ pub(super) fn warn_on_method_name_conflict(
         .map(|candidate| candidate.trait_def.origin_label())
         .collect::<Vec<_>>(),
       TraitMethodResolution::Invalid(error) => {
-        let message = format!("[Warn] method `.{method_name}` cannot use invalid trait metadata in {file_ns}/{def_name}: {error}");
+        let message = format!("[Error] method `.{method_name}` cannot use invalid trait metadata in {file_ns}/{def_name}: {error}");
         if let Some(loc) = head.get_location().or_else(|| receiver.get_location()) {
-          gen_check_warning_with_location_code(message, "P_TRAIT_METADATA_INVALID", loc, check_warnings);
+          gen_check_warning_with_location_code(message, "E_TRAIT_METADATA_INVALID", loc, check_warnings);
         } else {
-          gen_check_warning_code(message, "P_TRAIT_METADATA_INVALID", file_ns, check_warnings);
+          gen_check_warning_code(message, "E_TRAIT_METADATA_INVALID", file_ns, check_warnings);
         }
         return;
       }
@@ -1971,20 +1967,18 @@ pub(super) fn warn_on_method_name_conflict(
       _ => return,
     }
   };
-  let selected_origin = candidates.first().cloned().unwrap_or_else(|| "<unknown>".to_owned());
 
   let message = format!(
-    "[Warn] method `.{}` has multiple origin candidates ({}) in {}/{}; compatibility dispatch picks `{}` by precedence, use `&trait-call` to disambiguate",
+    "[Error] method `.{}` has multiple origin candidates ({}) in {}/{}; ambiguous method dispatch is rejected, use `&trait-call` to disambiguate",
     method_name,
     candidates.join(", "),
     file_ns,
     def_name,
-    selected_origin,
   );
 
   if let Some(loc) = head.get_location().or_else(|| receiver.get_location()) {
-    gen_check_warning_with_location_code(message, "P_METHOD_ORIGIN_AMBIGUOUS", loc, check_warnings);
+    gen_check_warning_with_location_code(message, "E_AMBIGUOUS_METHOD_DISPATCH", loc, check_warnings);
   } else {
-    gen_check_warning_code(message, "P_METHOD_ORIGIN_AMBIGUOUS", file_ns, check_warnings);
+    gen_check_warning_code(message, "E_AMBIGUOUS_METHOD_DISPATCH", file_ns, check_warnings);
   }
 }

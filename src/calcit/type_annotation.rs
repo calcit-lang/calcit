@@ -1159,10 +1159,6 @@ impl CalcitTypeAnnotation {
     match name {
       // Keep the canonical EDN spelling used by compiler-generated hints.
       "never" => Some(Self::Never),
-      // `:any` is a legacy spelling of `:dynamic`. Keep accepting it at input
-      // boundaries, but canonicalize immediately so downstream analysis cannot
-      // accidentally treat the two spellings as different contracts.
-      "any" => Some(Self::Dynamic),
       "bool" => Some(Self::Bool),
       "number" => Some(Self::Number),
       "string" => Some(Self::String),
@@ -1190,7 +1186,6 @@ impl CalcitTypeAnnotation {
   pub(crate) fn builtin_tag_name(&self) -> Option<&'static str> {
     match self {
       Self::Never => Some("never"),
-      Self::Custom(value) if Self::custom_keyword_matches(value, "any") => Some("dynamic"),
       Self::Bool => Some("bool"),
       Self::Number => Some("number"),
       Self::Numeric(kind) => Some(kind.tag_name()),
@@ -1224,7 +1219,7 @@ impl CalcitTypeAnnotation {
   /// from ordinary keyword/tag data.
   pub fn canonical_type_symbol_name(name: &str) -> Option<&'static str> {
     match name.trim_start_matches(':') {
-      "any" | "dynamic" | "Dynamic" => Some("Dynamic"),
+      "dynamic" | "Dynamic" => Some("Dynamic"),
       "nil" | "Nil" => Some("Nil"),
       "unit" | "Unit" => Some("Unit"),
       "bool" | "Bool" => Some("Bool"),

@@ -284,7 +284,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let dropped_fields = snapshot::drop_legacy_entry_fields(&mut original_edn, &opts.drop_legacy_entry_fields)?;
   let (mut snapshot, legacy_migration) =
     snapshot::load_snapshot_data_for_format(&original_edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))?;
-  let advisories = collect_format_advisories(snapshot_file, &original_edn, &snapshot);
+  let advisories = collect_format_advisories(snapshot_file, &snapshot);
   let canonicalized_type_forms = snapshot::canonicalize_snapshot_type_syntax(&mut snapshot);
   let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
   let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
@@ -334,7 +334,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   Ok(())
 }
 
-fn collect_format_advisories(snapshot_file: &str, original_edn: &Edn, snapshot: &Snapshot) -> Vec<String> {
+fn collect_format_advisories(snapshot_file: &str, snapshot: &Snapshot) -> Vec<String> {
   let mut advisories = vec![];
   let snapshot_arg = shell_quote(snapshot_file);
 
@@ -343,7 +343,6 @@ fn collect_format_advisories(snapshot_file: &str, original_edn: &Edn, snapshot: 
     crate::type_coverage::WeakTypeKind::UnresolvedTypeSlot,
     crate::type_coverage::WeakTypeKind::CodeDynamic,
   ]);
-  let mut legacy_any_count = count_legacy_any_schema_fields(original_edn);
   let mut unresolved_dynamic_occurrences = 0usize;
   let mut unresolved_dynamic_definitions = 0usize;
   for (namespace, file) in &snapshot.files {
@@ -352,11 +351,6 @@ fn collect_format_advisories(snapshot_file: &str, original_edn: &Edn, snapshot: 
     }
     for (definition, entry) in &file.defs {
       if let Some(row) = crate::type_coverage::analyze_weak_types_entry(namespace, definition, entry, &selected) {
-        legacy_any_count += row
-          .occurrences
-          .iter()
-          .filter(|occurrence| occurrence.detail.contains("legacy-any"))
-          .count();
         let hits = row
           .occurrences
           .iter()
@@ -369,12 +363,6 @@ fn collect_format_advisories(snapshot_file: &str, original_edn: &Edn, snapshot: 
       }
     }
   }
-  if legacy_any_count > 0 {
-    advisories.push(format!(
-      "[W_LEGACY_ANY] Found {legacy_any_count} schema/code occurrence(s) of legacy `:any`; canonical schema output uses `'Dynamic`.\n\
-       Next: use a concrete type, `:generics` type variable, or trait `:where` bound where the value participates in typed code."
-    ));
-  }
   if unresolved_dynamic_occurrences > 0 {
     advisories.push(format!(
       "[W_DYNAMIC_TYPE_DEBT] Found {unresolved_dynamic_occurrences} unresolved dynamic or unbound type-slot occurrence(s) in {unresolved_dynamic_definitions} local definition(s); formatting does not guess or rewrite semantic type contracts.\n\
@@ -383,63 +371,6 @@ fn collect_format_advisories(snapshot_file: &str, original_edn: &Edn, snapshot: 
   }
 
   advisories
-}
-
-fn count_legacy_any_schema_fields(value: &Edn) -> usize {
-  match value {
-    Edn::Map(map) => map
-      .0
-      .iter()
-      .map(|(key, value)| {
-        if edn_key_matches(key, "schema") {
-          count_legacy_any_in_value(value)
-        } else {
-          count_legacy_any_schema_fields(value)
-        }
-      })
-      .sum(),
-    Edn::Struct(struct_value) => struct_value
-      .pairs
-      .iter()
-      .map(|(key, value)| {
-        if key.ref_str() == "schema" {
-          count_legacy_any_in_value(value)
-        } else {
-          count_legacy_any_schema_fields(value)
-        }
-      })
-      .sum(),
-    Edn::List(items) => items.0.iter().map(count_legacy_any_schema_fields).sum(),
-    Edn::Set(items) => items.0.iter().map(count_legacy_any_schema_fields).sum(),
-    Edn::Enum(tuple) => tuple.extra.iter().map(count_legacy_any_schema_fields).sum(),
-    Edn::Atom(inner) => count_legacy_any_schema_fields(inner),
-    _ => 0,
-  }
-}
-
-fn count_legacy_any_in_value(value: &Edn) -> usize {
-  match value {
-    Edn::Tag(tag) => usize::from(tag.ref_str() == "any"),
-    Edn::Quote(code) => count_cirru_leaf(code, ":any"),
-    Edn::List(items) => items.0.iter().map(count_legacy_any_in_value).sum(),
-    Edn::Set(items) => items.0.iter().map(count_legacy_any_in_value).sum(),
-    Edn::Map(map) => map
-      .0
-      .iter()
-      .map(|(key, value)| count_legacy_any_in_value(key) + count_legacy_any_in_value(value))
-      .sum(),
-    Edn::Struct(struct_value) => struct_value.pairs.iter().map(|(_, value)| count_legacy_any_in_value(value)).sum(),
-    Edn::Enum(tuple) => tuple.extra.iter().map(count_legacy_any_in_value).sum(),
-    Edn::Atom(inner) => count_legacy_any_in_value(inner),
-    _ => 0,
-  }
-}
-
-fn count_cirru_leaf(node: &Cirru, expected: &str) -> usize {
-  match node {
-    Cirru::Leaf(value) => usize::from(value.as_ref() == expected),
-    Cirru::List(items) => items.iter().map(|item| count_cirru_leaf(item, expected)).sum(),
-  }
 }
 
 fn edn_key_matches(value: &Edn, expected: &str) -> bool {
@@ -3455,11 +3386,10 @@ fn print_import_usage_tips(rule: &Cirru, source_ns: &str) {
 #[cfg(test)]
 mod tests {
   use super::{
-    TransactionOperationReport, bump_semver_value, collect_format_advisories, count_legacy_any_schema_fields, handle_add_import,
-    handle_add_test, handle_format, handle_imports, handle_meta, handle_schema, load_snapshot, parse_examples_input,
-    parse_import_rules_input, parse_input_to_cirru, parse_schema_input, parse_transaction_operations, rename_definition_declaration,
-    run_staged_fix_transaction, run_staged_transaction_with, save_schema_preserving_snapshot, save_snapshot,
-    staged_fix_validation_args, staged_warning_difference,
+    TransactionOperationReport, bump_semver_value, collect_format_advisories, handle_add_import, handle_add_test, handle_format,
+    handle_imports, handle_meta, handle_schema, load_snapshot, parse_examples_input, parse_import_rules_input, parse_input_to_cirru,
+    parse_schema_input, parse_transaction_operations, rename_definition_declaration, run_staged_fix_transaction,
+    run_staged_transaction_with, save_schema_preserving_snapshot, save_snapshot, staged_fix_validation_args, staged_warning_difference,
   };
   use crate::cli_args::{
     EditAddImportCommand, EditAddTestCommand, EditFormatCommand, EditImportsCommand, EditMetaCommand, EditSchemaCommand,
@@ -3545,10 +3475,9 @@ mod tests {
   #[test]
   fn format_advisories_cover_dynamic_debt() {
     let snapshot = load_snapshot("calcit/test.cirru").expect("fixture snapshot should load");
-    let original_edn = cirru_edn::parse("{} (:schema :any)").expect("legacy markers should parse");
-    let advisories = collect_format_advisories("calcit.cirru", &original_edn, &snapshot).join("\n");
+    let advisories = collect_format_advisories("calcit.cirru", &snapshot).join("\n");
 
-    assert!(advisories.contains("W_LEGACY_ANY"), "advisories: {advisories}");
+    assert!(!advisories.contains("W_LEGACY_ANY"), "advisories: {advisories}");
     assert!(advisories.contains("W_DYNAMIC_TYPE_DEBT"), "advisories: {advisories}");
     assert!(advisories.contains("analyze weak-types"), "advisories: {advisories}");
   }
@@ -3561,17 +3490,24 @@ mod tests {
     .expect("canonical fixture should parse");
     let snapshot = calcit::snapshot::load_snapshot_data(&original_edn, "calcit.cirru").expect("canonical fixture should load");
 
-    assert!(collect_format_advisories("calcit.cirru", &original_edn, &snapshot).is_empty());
+    assert!(collect_format_advisories("calcit.cirru", &snapshot).is_empty());
   }
 
   #[test]
-  fn legacy_any_counter_only_reads_schema_fields() {
-    let data = cirru_edn::parse(
-      "{}\n  :schema :any\n  :nested $ %{} :CodeEntry\n    :schema $ quote $ :: :list :any\n  :code $ quote $ {} (:schema :any)",
+  fn format_loader_rejects_retired_any_in_schema_but_allows_any_tag_data() {
+    let retired = cirru_edn::parse(
+      "{} (:package |mini) (:version |0.0.1)\n  :entries $ {}\n    :default $ {} (:description |) (:init-fn 'mini/main!) (:mode :native) (:reload-fn 'mini/reload!)\n      :modules $ []\n      :type-slots $ {}\n  :files $ {}\n    |mini $ %{} :FileEntry\n      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)\n      :defs $ {}\n        |main! $ %{} :CodeEntry (:doc |) (:code $ quote (def main! 1)) (:examples $ []) (:schema :any)",
     )
-    .expect("schema fixture should parse");
+    .expect("fixture should parse");
+    let err = calcit::snapshot::load_snapshot_data_for_format(&retired, "calcit.cirru")
+      .expect_err("format loader must reject retired :any schema");
+    assert!(err.contains("E_LEGACY_TYPE_SYNTAX"), "err: {err}");
 
-    assert_eq!(count_legacy_any_schema_fields(&data), 2);
+    let data_tag = cirru_edn::parse(
+      "{} (:package |mini) (:version |0.0.1)\n  :entries $ {}\n    :default $ {} (:description |) (:init-fn 'mini/main!) (:mode :native) (:reload-fn 'mini/reload!)\n      :modules $ []\n      :type-slots $ {}\n  :files $ {}\n    |mini $ %{} :FileEntry\n      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)\n      :defs $ {}\n        |main! $ %{} :CodeEntry (:doc |) (:code $ quote (def main! $ {} (:any :dynamic))) (:examples $ []) (:schema $ quote $ Map Tag Tag)",
+    )
+    .expect("data tag fixture should parse");
+    calcit::snapshot::load_snapshot_data_for_format(&data_tag, "calcit.cirru").expect("ordinary :any tag in data literal stays valid");
   }
 
   #[test]

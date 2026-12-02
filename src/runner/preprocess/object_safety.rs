@@ -405,6 +405,12 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_deftrait(
       Calcit::List(quoted) if quoted.len() == 2 && matches!(quoted.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) => &quoted[1],
       other => other,
     };
+    super::special_forms::reject_retired_any_type_form(
+      inner_form,
+      &format!("deftrait method `.{method_name}`"),
+      call_stack,
+      type_form.get_location().or_else(|| fallback_location.cloned()),
+    )?;
     if let Ok(method_annotation) = crate::builtins::meta::parse_trait_method_signature(method_name, inner_form) {
       reject_non_object_safe_dyn_traits(
         owner,
@@ -482,6 +488,12 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_defenum(args: &CalcitList, ct
         }
         other => other,
       };
+      super::special_forms::reject_retired_any_type_form(
+        unwrapped,
+        "defenum payload",
+        ctx.call_stack,
+        payload.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
       let desugared = super::desugar_compact_type_form(unwrapped, ctx)?;
       let payload_type = super::resolve_local_type_refs_for_body(
         CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugared, &generics),

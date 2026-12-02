@@ -41,8 +41,8 @@ pub use self::diagnostics::{
   LEGACY_TYPE_SYNTAX_CODE, LEGACY_TYPE_SYNTAX_WARNING, OPEN_FAMILY_WARNING, OPEN_WITHOUT_REASON_ERROR, OPTION_ERASED_ERROR,
   OPTION_NIL_CHECK_ERROR, OpenFamilyCount, OpenWithoutReasonHit, RUNTIME_TYPE_PREDICATE_ERROR, RUNTIME_TYPE_PREDICATE_WARNING,
   SchemaSlotStep, check_code_type_syntax, check_quoted_compound_types, check_removed_0_37_spellings, collect_broad_type_hits,
-  collect_fn_rest_spelling_hits, collect_open_family_count, collect_open_without_reason_hits, render_cirru_inline,
-  schema_uses_intrinsic_reason,
+  collect_fn_rest_spelling_hits, collect_open_family_count, collect_open_without_reason_hits, find_legacy_any_in_type,
+  render_cirru_inline, schema_uses_intrinsic_reason,
 };
 pub use self::loader_and_changes::{
   ChangesDict, DefinitionChange, FileChangeInfo, UNBOUND_TYPE_SLOT_ERROR, code_declares_defexternal, collect_type_slot_spelling_hits,
@@ -703,10 +703,33 @@ mod tags_serde {
 const BARE_TUPLE_SCHEMA_ERROR: &str = "`Tuple` needs its element types, such as `Tuple Number String`.";
 
 fn parse_loaded_schema_annotation(value: &Edn, owner: &str) -> Result<Arc<CalcitTypeAnnotation>, String> {
+  if let Some(hit) = find_legacy_any_in_schema_edn(value) {
+    return Err(format!(
+      "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias in `{hit}`; write `Dynamic` (or a concrete type / `:generics` type variable) instead."
+    ));
+  }
   let annotation = parse_loaded_schema_annotation_form(value, owner)?;
   match crate::calcit::decode_boundary_shape_error(&annotation) {
     Some(reason) => Err(format!("[E_DECODE_BOUNDARY_SHAPE] {owner}: {reason}")),
     None => Ok(annotation),
+  }
+}
+
+fn find_legacy_any_in_schema_edn(value: &Edn) -> Option<String> {
+  match value {
+    Edn::Tag(tag) if tag.ref_str() == "any" => Some(":any".to_owned()),
+    Edn::Quote(code) => find_legacy_any_in_type(code).map(render_cirru_inline),
+    Edn::List(items) => items.0.iter().find_map(find_legacy_any_in_schema_edn),
+    Edn::Set(items) => items.0.iter().find_map(find_legacy_any_in_schema_edn),
+    Edn::Enum(enum_value) => enum_value.extra.iter().find_map(find_legacy_any_in_schema_edn),
+    Edn::Map(map) => map.0.iter().find_map(|(key, val)| {
+      if matches!(key, Edn::Tag(tag) if tag.ref_str() == "features") {
+        None
+      } else {
+        find_legacy_any_in_schema_edn(val)
+      }
+    }),
+    _ => None,
   }
 }
 
@@ -762,6 +785,11 @@ fn parse_loaded_schema_annotation_form(value: &Edn, owner: &str) -> Result<Arc<C
   // Primitive type tag stored as a plain EDN tag (e.g. :string, :number).
   if let Edn::Tag(tag) = value {
     let tag_name = tag.ref_str();
+    if tag_name == "any" {
+      return Err(format!(
+        "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias; write `quote Dynamic` (or a concrete type / `:generics` type variable) instead."
+      ));
+    }
     if PRIMITIVE_SCHEMA_TAGS.contains(&tag_name) {
       return Ok(Arc::new(CalcitTypeAnnotation::from_tag_name(tag_name)));
     }

@@ -1168,6 +1168,9 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
+        | "E_STRUCT_INDEX_RAW_ACCESS"
+        | "E_AMBIGUOUS_METHOD_DISPATCH"
+        | "E_TRAIT_METADATA_INVALID"
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)

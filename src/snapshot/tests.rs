@@ -871,7 +871,12 @@ fn test_validate_schema_for_write() {
   let leaf_number = Cirru::Leaf(Arc::from(":number"));
   assert!(validate_schema_for_write(&leaf_number).is_ok(), ":number leaf should pass");
   let leaf_any = Cirru::Leaf(Arc::from(":any"));
-  assert!(validate_schema_for_write(&leaf_any).is_ok(), ":any leaf should pass");
+  let error = validate_schema_for_write(&leaf_any).expect_err("retired :any leaf must be rejected");
+  assert!(error.contains(LEGACY_TYPE_SYNTAX_CODE), "error: {error}");
+  let leaf_dynamic = Cirru::Leaf(Arc::from("'Dynamic"));
+  assert!(validate_schema_for_write(&leaf_dynamic).is_ok(), "'Dynamic leaf should pass");
+  let leaf_boxed_any = Cirru::Leaf(Arc::from("'Any"));
+  assert!(validate_schema_for_write(&leaf_boxed_any).is_ok(), "'Any leaf should pass");
   let leaf_trait = Cirru::Leaf(Arc::from(":trait"));
   assert!(validate_schema_for_write(&leaf_trait).is_ok(), ":trait leaf should pass");
   let leaf_enum = Cirru::Leaf(Arc::from(":enum"));
@@ -1783,14 +1788,25 @@ fn strict_load_rejects_retired_type_syntax_and_points_to_format() {
       "(defn main! (xs) (assert-type xs $ quote $ List Number))",
       "Write `List Number`",
     ),
+    (":any", "(def main! 1)", ":any"),
+    (
+      "$ quote $ Fn Dynamic (-> Dynamic)",
+      "(defn main! (xs) (assert-type xs :any) xs)",
+      ":any",
+    ),
   ];
   for (schema, code, suggestion) in cases {
     let data = mini_snapshot_with_def(schema, code);
     let err = load_snapshot_data(&data, "mini.cirru").expect_err("retired type syntax should fail strict load");
     assert!(err.contains(LEGACY_TYPE_SYNTAX_CODE), "{schema}: {err}");
     assert!(err.contains(suggestion), "{schema}: expected `{suggestion}` in {err}");
-    assert!(err.contains("edit format"), "{schema}: {err}");
-    load_snapshot_data_for_format(&data, "mini.cirru").expect("edit format still reads retired syntax");
+    if !err.contains(":any") {
+      assert!(err.contains("edit format"), "{schema}: {err}");
+      load_snapshot_data_for_format(&data, "mini.cirru").expect("edit format still reads retired syntax");
+    } else {
+      let format_err = load_snapshot_data_for_format(&data, "mini.cirru").expect_err("edit format rejects retired :any");
+      assert!(format_err.contains(LEGACY_TYPE_SYNTAX_CODE), "{format_err}");
+    }
   }
   for (schema, code) in [
     ("$ quote $ Fn Number (-> String)", "(defn main! (x) (str x))"),

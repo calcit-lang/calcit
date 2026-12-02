@@ -363,14 +363,20 @@ const scenarios = [
     },
   },
   {
-    name: "legacy any alias",
-    args: ["calcit/test.cirru", "query", "type", ":any", "--format", "json"],
+    name: "explicit Dynamic and closed Any stay intact",
+    args: ["calcit/test.cirru", "query", "type", "'Dynamic", "--format", "json"],
     check(result) {
-      if (result.command !== "query.type" || result.data.canonical_type !== "Dynamic") {
-        throw new Error("query.type did not canonicalize legacy :any to Dynamic");
+      if (result.command !== "query.type" || result.data.canonical_type !== "Dynamic" || result.data.methods !== null) {
+        throw new Error("query.type did not preserve explicit Dynamic semantics");
       }
-      if (result.data.methods !== null || result.diagnostics[0]?.code !== "W_LEGACY_ANY_ALIAS") {
-        throw new Error(":any did not preserve dynamic dispatch semantics and migration guidance");
+    },
+  },
+  {
+    name: "closed Any preserves nominal type",
+    args: ["calcit/test.cirru", "query", "type", "'Any", "--format", "json"],
+    check(result) {
+      if (result.command !== "query.type" || result.data.canonical_type !== "Any") {
+        throw new Error("query.type did not preserve closed Any");
       }
     },
   },
@@ -1401,6 +1407,13 @@ assert.ifError(fullAgentGuide.error);
 assert.equal(fullAgentGuide.status, 0, fullAgentGuide.stderr);
 assert.match(fullAgentGuide.stdout, /测试函数的返回值不参与通过判定/);
 assert.match(fullAgentGuide.stdout, /features\/testing\.md 通过条件与显式断言/);
+
+const retiredAnyQuery = spawnSync(binary, ["calcit/test.cirru", "query", "type", ":any", "--format", "json"], {
+  encoding: "utf8",
+  maxBuffer: 64 * 1024,
+});
+assert.notEqual(retiredAnyQuery.status, 0, "query type :any must fail");
+assert.match(retiredAnyQuery.stderr, /E_LEGACY_TYPE_SYNTAX/, "query type :any must report E_LEGACY_TYPE_SYNTAX");
 
 const apiTypeQuery = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "type", ":: 'Option 'Number"], {
   encoding: "utf8",

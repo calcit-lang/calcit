@@ -449,9 +449,7 @@ impl CalcitTypeAnnotation {
           Edn::List(EdnListView(items))
         }
       }
-      // Custom Calcit values – do a best-effort Calcit→Edn conversion. Older
-      // in-memory `:any` annotations are always written in canonical form.
-      Self::Custom(value) if Self::custom_keyword_matches(value, "any") => Edn::Symbol(Arc::from("Dynamic")),
+      // Custom Calcit values – do a best-effort Calcit→Edn conversion.
       Self::Custom(value) if matches!(value.as_ref(), Calcit::Tag(tag) if Self::canonical_type_symbol_name(tag.ref_str()).is_some()) => {
         let Calcit::Tag(tag) = value.as_ref() else { unreachable!() };
         Edn::Symbol(Arc::from(

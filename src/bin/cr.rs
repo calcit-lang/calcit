@@ -3600,7 +3600,7 @@ mod tests {
       ("enum variant name", "defenum Mode (:any 'Number)", vec![]),
       ("ordinary tag data", "def settings $ {} (:any :dynamic)", vec![]),
       ("ordinary enum data", "def value $ :: :any :dynamic", vec![]),
-      ("legacy field type", "defstruct Envelope (:payload :any)", vec!["code@2.1"]),
+      ("legacy field type", "defstruct Envelope (:payload :dynamic)", vec!["code@2.1"]),
       (
         "wrapped generic field type",
         "defstruct Envelope ((:any (:: :list :dynamic)))",
@@ -3608,7 +3608,7 @@ mod tests {
       ),
       (
         "function schema types, not feature names",
-        "defn demo (value)\n  hint-fn $ {} (:args $ [] :any) (:return $ :: :list :dynamic) (:features $ #{} :any)\n  , value",
+        "defn demo (value)\n  hint-fn $ {} (:args $ [] :dynamic) (:return $ :: :list :dynamic) (:features $ #{} :any)\n  , value",
         vec!["code@3.1.1.1.1", "code@3.1.2.1.2"],
       ),
     ];
@@ -3631,27 +3631,19 @@ mod tests {
   }
 
   #[test]
-  fn type_coverage_treats_any_as_legacy_dynamic() {
+  fn type_coverage_treats_dynamic_tag_not_any_tag_as_dynamic_debt() {
     let entry = code_entry(
-      list(vec![
-        leaf("defstruct"),
-        leaf("Envelope"),
-        list(vec![leaf(":payload"), leaf(":any")]),
-      ]),
+      list(vec![leaf("defstruct"), leaf("Envelope"), list(vec![leaf(":any"), leaf("String")])]),
       CalcitTypeAnnotation::Dynamic,
     );
 
     let row = type_coverage::analyze_code_entry("app.main", "Envelope", &entry);
 
     assert_eq!(row.kind, type_coverage::DefKind::Data);
-    assert_eq!(row.level, type_coverage::CoverageLevel::Partial);
-    let weak = type_coverage::analyze_weak_types_entry("app.main", "Envelope", &entry, &type_coverage::WeakTypeKind::all())
-      .expect("legacy :any must remain visible as dynamic debt");
+    assert_eq!(row.level, type_coverage::CoverageLevel::Full);
     assert!(
-      weak
-        .occurrences
-        .iter()
-        .any(|occurrence| { occurrence.kind == type_coverage::WeakTypeKind::CodeDynamic && occurrence.detail.contains("legacy-any") })
+      type_coverage::analyze_weak_types_entry("app.main", "Envelope", &entry, &type_coverage::WeakTypeKind::all()).is_none(),
+      "struct field named :any with String type is not dynamic debt"
     );
   }
 

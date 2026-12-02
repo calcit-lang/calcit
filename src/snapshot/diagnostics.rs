@@ -103,6 +103,12 @@ pub(super) fn legacy_type_syntax_error(owner: &str, path: &str, written: &Cirru,
 /// Reject canonical type forms in code type positions that have a compact
 /// spelling. Value references and partial hints have none and stay accepted.
 pub fn check_code_type_syntax(code: &Cirru, owner: &str, path: &str) -> Result<(), String> {
+  if let Some(hit) = find_legacy_any_in_code(code) {
+    return Err(format!(
+      "[{LEGACY_TYPE_SYNTAX_CODE}] {owner} uses retired `:any` type alias `{}` in `{path}`; write `Dynamic` (or a concrete type / `:generics` type variable) instead.",
+      render_cirru_inline(hit)
+    ));
+  }
   // Decode and cast targets are reported during preprocessing as an advisory.
   let (migrated, count) = migrate_code_type_syntax_in(code, false);
   if count == 0 {
@@ -197,6 +203,171 @@ pub(super) fn find_legacy_optional_in_type(node: &Cirru) -> Option<&Cirru> {
     });
   }
   items.iter().find_map(find_legacy_optional_in_type)
+}
+
+/// Find a retired `:any` type alias inside a type expression, skipping non-type
+/// metadata slots such as `:features` capability tags and `{}` schema keys.
+pub fn find_legacy_any_in_type(node: &Cirru) -> Option<&Cirru> {
+  let Cirru::List(items) = node else {
+    return matches!(node, Cirru::Leaf(value) if matches!(value.as_ref(), ":any" | "'any")).then_some(node);
+  };
+  if is_cirru_leaf(items.first(), ":features") {
+    return None;
+  }
+  if is_cirru_leaf(items.first(), "{}") || is_cirru_leaf(items.first(), "Macro") || is_cirru_leaf(items.first(), "Fn") {
+    return items.iter().skip(1).find_map(|entry| match entry {
+      Cirru::List(pair) if matches!(pair.first(), Some(Cirru::Leaf(key)) if key.starts_with(':')) => {
+        if is_cirru_leaf(pair.first(), ":features") {
+          None
+        } else {
+          pair.iter().skip(1).find_map(find_legacy_any_in_type)
+        }
+      }
+      other => find_legacy_any_in_type(other),
+    });
+  }
+  items.iter().find_map(find_legacy_any_in_type)
+}
+
+/// Find a retired `:any` type alias in code type positions. Ordinary `:any` tags
+/// in data literals, quoted data, struct/enum/trait member names, and `:features`
+/// sets are ignored.
+pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
+  let Cirru::List(items) = node else {
+    return None;
+  };
+  let head = match items.first() {
+    Some(Cirru::Leaf(value)) => Some(value.as_ref()),
+    _ => None,
+  };
+  if matches!(head, Some("quote" | "quasiquote")) {
+    return None;
+  }
+  let mut type_slots: Vec<&Cirru> = Vec::new();
+  match head {
+    Some("assert-type" | "unsafe-coerce") => {
+      if let Some(slot) = items.get(2) {
+        type_slots.push(slot);
+      }
+    }
+    Some(op) if is_decoder_type_head(Some(op)) && items.len() == 3 => {
+      type_slots.push(&items[2]);
+    }
+    Some("hint-fn") => {
+      type_slots.extend(items.iter().skip(1));
+    }
+    Some(kind @ ("defstruct" | "defrecord" | "defenum" | "defunion" | "deftrait")) => {
+      let rest = &items[2.min(items.len())..];
+      let clauses = if matches!(kind, "defstruct" | "defrecord" | "defenum" | "defunion") {
+        crate::calcit::type_expr::data_definition_clause_count(rest)
+      } else {
+        0
+      };
+      for slot in rest.iter().skip(clauses) {
+        match (kind, slot) {
+          ("defunion", _) => type_slots.push(slot),
+          ("defstruct" | "defrecord", Cirru::List(entry)) => {
+            if is_cirru_leaf(entry.first(), "{}") {
+              for wrapped in entry.iter().skip(1) {
+                if let Cirru::List(pair) = wrapped
+                  && matches!(pair.first(), Some(Cirru::Leaf(key)) if key.starts_with(':'))
+                  && let Some(ty) = pair.get(1)
+                {
+                  type_slots.push(ty);
+                }
+              }
+            } else if matches!(entry.first(), Some(Cirru::Leaf(key)) if key.starts_with(':'))
+              && let Some(ty) = entry.get(1)
+            {
+              type_slots.push(ty);
+            }
+          }
+          ("defenum", Cirru::List(entry)) if matches!(entry.first(), Some(Cirru::Leaf(key)) if key.starts_with(':')) => {
+            type_slots.extend(entry.iter().skip(1));
+          }
+          ("deftrait", Cirru::List(entry)) => match entry.as_slice() {
+            [Cirru::Leaf(bracket), _, ty] if bracket.as_ref() == "[]" => type_slots.push(ty),
+            [Cirru::Leaf(key), ty] if key.starts_with([':', '.']) => type_slots.push(ty),
+            _ => {}
+          },
+          _ => {}
+        }
+      }
+    }
+    Some("fn" | "defn" | "defmacro" | "defcomp" | "defeffect") => {
+      let args_index = if head == Some("fn") { 1 } else { 2 };
+      let type_index = args_index + 1;
+      if items.len() > type_index + 1
+        && let Some(type_form) = items.get(type_index)
+        && matches!(type_form, Cirru::Leaf(leaf) if leaf.as_ref() == ":any")
+      {
+        type_slots.push(type_form);
+      }
+    }
+    _ => {}
+  }
+
+  type_slots
+    .into_iter()
+    .find_map(find_legacy_any_in_type)
+    .or_else(|| items.iter().find_map(find_legacy_any_in_code))
+}
+
+pub(super) fn collect_raw_legacy_any_hits(files: &Edn) -> Vec<String> {
+  let mut hits = vec![];
+  let Ok(files) = files.view_map() else { return hits };
+  for (file_key, file) in files.0.iter() {
+    let Some(Edn::Map(defs)) = ffi_metadata_value(file, "defs") else {
+      continue;
+    };
+    for (def_key, entry) in defs.0.iter() {
+      let owner = format!("{}/{}", edn_key_text(file_key), edn_key_text(def_key));
+      if let Some(schema) = ffi_metadata_value(entry, "schema")
+        && let Some(hit) = find_legacy_any_in_schema_edn(schema)
+      {
+        hits.push(format!("{owner} :schema `{hit}`"));
+      }
+      if let Some(Edn::Quote(code)) = ffi_metadata_value(entry, "code")
+        && let Some(form) = find_legacy_any_in_code(code)
+      {
+        hits.push(format!("{owner} `{}`", render_cirru_inline(form)));
+      }
+      if let Some(Edn::List(examples)) = ffi_metadata_value(entry, "examples") {
+        for example in examples.0.iter() {
+          if let Edn::Quote(code) = example
+            && let Some(form) = find_legacy_any_in_code(code)
+          {
+            hits.push(format!("{owner} example `{}`", render_cirru_inline(form)));
+          }
+        }
+      }
+      if let Some(Edn::List(tests)) = ffi_metadata_value(entry, "tests") {
+        for test in tests.0.iter() {
+          if let Some(Edn::Quote(code)) = ffi_metadata_value(test, "code")
+            && let Some(form) = find_legacy_any_in_code(code)
+          {
+            hits.push(format!("{owner} test `{}`", render_cirru_inline(form)));
+          }
+        }
+      }
+    }
+  }
+  hits.sort();
+  hits
+}
+
+pub(super) fn legacy_any_type_error(hits: &[String], path: &str) -> Result<(), String> {
+  if hits.is_empty() {
+    return Ok(());
+  }
+  const LISTED: usize = 20;
+  let mut listed = hits.iter().take(LISTED).map(|hit| format!("\n  - {hit}")).collect::<String>();
+  if hits.len() > LISTED {
+    listed.push_str(&format!("\n  - ... and {} more", hits.len() - LISTED));
+  }
+  Err(format!(
+    "[{LEGACY_TYPE_SYNTAX_CODE}] retired `:any` type alias is no longer supported, but `{path}` still uses it:{listed}\nWrite `Dynamic` only for genuinely open boundaries, or use a concrete type, `:generics` type variable, or trait `:where` bound. See docs/run/upgrade.md."
+  ))
 }
 
 /// Find a legacy `Optional<T>` in code: a `'Optional` symbol literal, or any

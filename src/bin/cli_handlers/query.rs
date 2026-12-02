@@ -1156,7 +1156,6 @@ pub(crate) fn prepare_program_for_type_query(snapshot: &snapshot::Snapshot) -> R
 
 fn parse_type_annotation_query(target: &str) -> Result<Arc<CalcitTypeAnnotation>, String> {
   const LEGACY_SIMPLE_TYPES: &[&str] = &[
-    "any",
     "bool",
     "number",
     "string",
@@ -1179,6 +1178,12 @@ fn parse_type_annotation_query(target: &str) -> Result<Arc<CalcitTypeAnnotation>
   let trimmed = target.trim();
   if trimmed.is_empty() {
     return Err("Type query cannot be empty".to_owned());
+  }
+  if matches!(trimmed.trim_start_matches('\''), "any" | ":any") {
+    return Err(format!(
+      "[{}] `{trimmed}` is retired; `:any` is no longer a valid type alias. Use `Dynamic` only for genuinely dynamic boundaries, or use `:generics`/TypeVar or trait `:where` for polymorphism.",
+      snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    ));
   }
   if trimmed.starts_with('(') {
     return Err(format!(
@@ -1219,6 +1224,12 @@ fn parse_type_annotation_query(target: &str) -> Result<Arc<CalcitTypeAnnotation>
     other => other.clone(),
   };
   let form = code_to_calcit(&node, "query.type", "target", vec![])?;
+  if snapshot::find_legacy_any_in_type(&node).is_some() {
+    return Err(format!(
+      "[{}] `{target}` uses retired `:any` type syntax; write `Dynamic` only for genuinely dynamic boundaries, or use `:generics`/TypeVar or trait `:where` for polymorphism.",
+      snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    ));
+  }
   if let Some(error) = calcit::calcit::compact_type_syntax_error(&form) {
     return Err(format!("Invalid type expression `{target}`: {error}"));
   }
@@ -1391,16 +1402,17 @@ mod type_query_tests {
   }
 
   #[test]
-  fn parses_any_as_the_legacy_dynamic_alias() {
-    let annotation = parse_type_annotation_query(":any").expect("any type should parse");
-    assert_eq!(annotation.to_brief_string(), "dynamic");
-    assert_eq!(
-      format_type_query_annotation(annotation.as_ref()).expect("alias should format"),
-      "Dynamic"
-    );
-    assert!(matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic));
-    assert!(CalcitTypeAnnotation::String.is_compatible_with(annotation.as_ref()));
-    assert!(annotation.is_compatible_with(&CalcitTypeAnnotation::String));
+  fn rejects_retired_any_type_query() {
+    for target in [":any", "any", "'any", "List :any"] {
+      let error = parse_type_annotation_query(target).expect_err(&format!("{target} must be rejected"));
+      assert!(error.contains("E_LEGACY_TYPE_SYNTAX"), "{target}: {error}");
+    }
+    for target in ["Dynamic", ":dynamic", "'Dynamic"] {
+      let annotation = parse_type_annotation_query(target).expect("Dynamic should parse");
+      assert!(matches!(annotation.as_ref(), CalcitTypeAnnotation::Dynamic));
+    }
+    let boxed = parse_type_annotation_query("Any").expect("Any should parse");
+    assert!(matches!(boxed.as_ref(), CalcitTypeAnnotation::Any));
   }
 
   #[test]
@@ -2512,24 +2524,7 @@ fn handle_type(input_path: &str, opts: &QueryTypeCommand, entry: Option<&str>) -
     resolved_from: source,
     methods,
   };
-  let uses_legacy_any = definition_type_query_target(&opts.target).is_none()
-    && opts
-      .target
-      .split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '[' | ']' | '{' | '}'))
-      .any(|token| matches!(token, "any" | ":any"));
-  let diagnostics = if uses_legacy_any {
-    vec![ContextDiagnostic {
-      code: "W_LEGACY_ANY_ALIAS".to_owned(),
-      phase: "analysis",
-      severity: "warning",
-      message: "`:any` is a legacy alias for `:dynamic`; the canonical type and generated schema use `'Dynamic`. Do not use it to model polymorphism.".to_owned(),
-      path: None,
-      intent: Some("migration".to_owned()),
-      provenance: vec![],
-    }]
-  } else {
-    vec![]
-  };
+  let diagnostics = vec![];
 
   if format != QueryRenderFormat::Human {
     let envelope = SemanticQueryEnvelope {
@@ -2545,11 +2540,6 @@ fn handle_type(input_path: &str, opts: &QueryTypeCommand, entry: Option<&str>) -
 
   println!("# Type\n\n- Resolved from: `{}`\n- Revision: `{revision}`\n", data.resolved_from);
   print!("{}", markdown_fenced_block("cirru", &data.canonical_type));
-  if uses_legacy_any {
-    println!(
-      "\n## Diagnostics\n\n- **warning** `W_LEGACY_ANY_ALIAS`: `:any` is the legacy spelling of `:dynamic`; use `'Dynamic` only for genuinely dynamic boundaries, or use `:generics`/TypeVar or trait `:where` for polymorphism."
-    );
-  }
 
   println!("\n## Methods\n");
   println!(

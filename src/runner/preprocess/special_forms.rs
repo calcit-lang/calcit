@@ -755,6 +755,7 @@ pub fn preprocess_hint_fn(
   // preserve hint-fn for JS codegen or other metadata needs
   let mut ys = vec![Calcit::Syntax(head.to_owned(), Arc::from(head_ns))];
   for a in args {
+    reject_retired_any_type_form(a, "hint-fn", ctx.call_stack, a.get_location().or_else(|| ctx.call_location.clone()))?;
     ys.push(a.to_owned());
   }
 
@@ -800,7 +801,14 @@ pub(super) fn preprocess_assert_type_with_obligation(
   }
 
   let target_raw = args.get(0).unwrap();
-  let type_form = &desugar_compact_type_form(args.get(1).unwrap(), ctx)?;
+  let raw_type_form = args.get(1).unwrap();
+  reject_retired_any_type_form(
+    raw_type_form,
+    "assert-type",
+    ctx.call_stack,
+    raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
+  )?;
+  let type_form = &desugar_compact_type_form(raw_type_form, ctx)?;
 
   let expanded_absence =
     resolve_type_value(target_raw, &ScopeTypes::new()).is_some_and(|annotation| type_inference::has_inferred_empty_slot(&annotation));
@@ -1081,16 +1089,65 @@ pub(super) fn is_explicit_dynamic_type_form(form: &Calcit) -> bool {
     Calcit::CirruQuote(Cirru::List(items)) => {
       if matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "quote") {
         return matches!(items.get(1), Some(Cirru::List(_)))
-          || matches!(items.get(1), Some(Cirru::Leaf(name)) if matches!(name.trim_start_matches('\''), "Dynamic" | ":dynamic" | ":any"));
+          || matches!(items.get(1), Some(Cirru::Leaf(name)) if matches!(name.trim_start_matches('\''), "Dynamic" | ":dynamic"));
       }
       true
     }
     Calcit::Symbol { sym, .. } | Calcit::CirruQuote(Cirru::Leaf(sym)) => {
-      matches!(sym.trim_start_matches('\''), "Dynamic" | ":dynamic" | ":any")
+      matches!(sym.trim_start_matches('\''), "Dynamic" | ":dynamic")
     }
-    Calcit::Tag(tag) => matches!(tag.ref_str(), "dynamic" | "any"),
+    Calcit::Tag(tag) => tag.ref_str() == "dynamic",
     _ => false,
   }
+}
+
+pub(super) fn reject_retired_any_type_form(
+  form: &Calcit,
+  position: &str,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  fn has_retired_any(form: &Calcit) -> bool {
+    match form {
+      Calcit::Tag(tag) => tag.ref_str() == "any",
+      Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), ":any" | "'any"),
+      Calcit::CirruQuote(node) => crate::snapshot::find_legacy_any_in_type(node).is_some(),
+      Calcit::Map(map) => map.iter().any(|(key, val)| {
+        if matches!(key, Calcit::Tag(tag) if tag.ref_str() == "features") {
+          false
+        } else {
+          has_retired_any(val)
+        }
+      }),
+      Calcit::Enum(enum_value) => enum_value.extra.iter().any(has_retired_any),
+      Calcit::List(items) => {
+        let skip_feature = matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "features")
+          || matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == ":features");
+        if skip_feature {
+          return false;
+        }
+        // In `{}` map literals, `(:key val)` pairs store keys at index 0.
+        if items.len() >= 2 && matches!(items.first(), Some(Calcit::Tag(tag)) if tag.ref_str() != "any") && items.get(1).is_some() {
+          return items.iter().skip(1).any(has_retired_any);
+        }
+        items.iter().any(has_retired_any)
+      }
+      _ => false,
+    }
+  }
+  if !has_retired_any(form) {
+    return Ok(());
+  }
+  Err(CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Type,
+    format!(
+      "[{code}] `{position}` uses retired `:any` type alias; write `Dynamic` only for genuinely open boundaries, or use a concrete type / `:generics` type variable",
+      code = crate::snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    ),
+    crate::snapshot::LEGACY_TYPE_SYNTAX_CODE,
+    call_stack,
+    location.or_else(|| form.get_location()),
+  ))
 }
 
 pub fn preprocess_unsafe_coerce(
@@ -1140,7 +1197,14 @@ pub fn preprocess_unsafe_coerce(
     ctx.call_stack,
   )?;
 
-  let desugared_type = desugar_compact_type_form(args.get(1).expect("declared unsafe-coerce type"), ctx)?;
+  let raw_type_form = args.get(1).expect("declared unsafe-coerce type");
+  reject_retired_any_type_form(
+    raw_type_form,
+    "unsafe-coerce",
+    ctx.call_stack,
+    raw_type_form.get_location().or_else(|| ctx.call_location.clone()),
+  )?;
+  let desugared_type = desugar_compact_type_form(raw_type_form, ctx)?;
   let coerced_type = resolve_local_type_refs_for_body(
     CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugared_type, &ctx.scope_types.generic_names()),
     ctx.scope_types,
@@ -1193,6 +1257,12 @@ pub(super) fn desugar_struct_field_types(args: &CalcitList, ctx: &PreprocessCont
         ys.push(arg.to_owned());
         inner.to_owned()
       };
+      reject_retired_any_type_form(
+        &field_form,
+        "defstruct field",
+        ctx.call_stack,
+        inner.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
       let field_type = resolve_local_type_refs_for_body(
         CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&field_form, &ctx.scope_types.generic_names()),
         ctx.scope_types,
@@ -1245,6 +1315,7 @@ pub(in crate::runner) fn desugar_decoder_type_form(
 ) -> Result<Calcit, CalcitErr> {
   let located = |node: &Calcit| node.get_location().or_else(|| crate::calcit::type_expr::first_location(node));
   let form = args.get(1).expect("validated decoder type argument");
+  reject_retired_any_type_form(form, head, ctx.call_stack, located(form).or_else(|| ctx.call_location.clone()))?;
   if should_emit_project_source_lint(ctx.file_ns)
     && let Some(written) = decoder_type_form_to_cirru(form)
     && let Some(compact) = crate::snapshot::migrate_decoder_type_argument(&written)

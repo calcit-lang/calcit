@@ -290,16 +290,13 @@ pub(super) fn try_inline_method_call(
       let selected = match resolve_impl_method(type_ref, &impl_values, method_name.as_ref()) {
         ImplMethodResolution::Missing => return Ok(None),
         ImplMethodResolution::Selected(candidate) => candidate,
-        ImplMethodResolution::Ambiguous(mut candidates) => {
-          if strict_types_enabled() {
-            return Err(ambiguous_impl_method_error(
-              method_name.as_ref(),
-              &candidates,
-              call_stack,
-              head.get_location(),
-            ));
-          }
-          candidates.remove(0)
+        ImplMethodResolution::Ambiguous(candidates) => {
+          return Err(ambiguous_impl_method_error(
+            method_name.as_ref(),
+            &candidates,
+            call_stack,
+            head.get_location(),
+          ));
         }
       };
       let impl_value = selected.impl_value;
@@ -1085,7 +1082,7 @@ pub(super) fn validate_method_call(
     let method_str = method_name.as_ref();
     match resolve_trait_method(&traits, method_str) {
       TraitMethodResolution::Selected(_) => return Ok(()),
-      TraitMethodResolution::Ambiguous(candidates) if strict_types_enabled() => {
+      TraitMethodResolution::Ambiguous(candidates) => {
         let origins = candidates
           .iter()
           .map(|candidate| candidate.trait_def.origin_label())
@@ -1101,8 +1098,7 @@ pub(super) fn validate_method_call(
           head.get_location(),
         ));
       }
-      TraitMethodResolution::Ambiguous(_) => return Ok(()),
-      TraitMethodResolution::Invalid(error) if strict_types_enabled() => {
+      TraitMethodResolution::Invalid(error) => {
         return Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           error,
@@ -1111,7 +1107,6 @@ pub(super) fn validate_method_call(
           head.get_location(),
         ));
       }
-      TraitMethodResolution::Invalid(_) => return Ok(()),
       TraitMethodResolution::Missing => {}
     }
 
@@ -1193,7 +1188,7 @@ pub(super) fn validate_method_call(
       reject_unproven_struct_update(candidate.entry, args, scope_types, file_ns, call_stack)?;
       return Ok(());
     }
-    ImplMethodResolution::Ambiguous(candidates) if strict_types_enabled() => {
+    ImplMethodResolution::Ambiguous(candidates) => {
       return Err(ambiguous_impl_method_error(
         method_str,
         &candidates,
@@ -1201,7 +1196,6 @@ pub(super) fn validate_method_call(
         head.get_location(),
       ));
     }
-    ImplMethodResolution::Ambiguous(_) => return Ok(()),
     ImplMethodResolution::Missing => {}
   }
 
@@ -1925,8 +1919,7 @@ pub(super) fn resolve_trait_method(traits: &[Arc<CalcitTrait>], method_name: &st
 pub(super) fn selected_trait_method(traits: &[Arc<CalcitTrait>], method_name: &str) -> Option<TraitMethodCandidate> {
   match resolve_trait_method(traits, method_name) {
     TraitMethodResolution::Selected(candidate) => Some(candidate),
-    TraitMethodResolution::Ambiguous(mut candidates) => Some(candidates.remove(0)),
-    TraitMethodResolution::Missing | TraitMethodResolution::Invalid(_) => None,
+    TraitMethodResolution::Ambiguous(_) | TraitMethodResolution::Missing | TraitMethodResolution::Invalid(_) => None,
   }
 }
 
@@ -2730,7 +2723,7 @@ pub(super) fn checked_predicate_method<'a>(
     PredicateDispatch::Implementations(impls) => {
       let selected = match resolve_impl_method(receiver, impls, name) {
         ImplMethodResolution::Selected(selected) => selected,
-        ImplMethodResolution::Ambiguous(candidates) if strict => {
+        ImplMethodResolution::Ambiguous(candidates) => {
           return Err(ambiguous_impl_method_error(name, &candidates, call_stack, location));
         }
         ImplMethodResolution::Missing if strict => return Err(missing()),
@@ -2880,8 +2873,7 @@ pub(super) fn find_method_entry_for_type<'a>(
 ) -> Option<&'a Calcit> {
   match resolve_impl_method(type_ref, impls, name) {
     ImplMethodResolution::Selected(candidate) => Some(candidate.entry),
-    ImplMethodResolution::Ambiguous(mut candidates) => Some(candidates.remove(0).entry),
-    ImplMethodResolution::Missing => None,
+    ImplMethodResolution::Ambiguous(_) | ImplMethodResolution::Missing => None,
   }
 }
 
