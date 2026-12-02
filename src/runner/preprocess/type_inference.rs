@@ -1271,8 +1271,11 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   }
   if ns == calcit::CORE_NS
     && def == "update"
+    && call_expr.len() == 4
     && let Some(receiver_type) = call_expr.get(1).and_then(|receiver| resolve_type_value(receiver, scope_types))
-    && receiver_type.resolve_to_struct().is_some()
+    && CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type)
+      .resolve_to_struct()
+      .is_some()
   {
     // Struct update is outside the collection contract but still preserves
     // the nominal receiver for checked field access after the call.
@@ -1303,9 +1306,16 @@ pub(crate) fn infer_return_type_from_compiled_callable(
   let declared_schema = resolve_namespace_type_refs_for_body(callable_schema, ns);
   let call_args = call_expr.drop_left();
   let selected_case = match declared_schema.as_ref() {
-    CalcitTypeAnnotation::Fn(info) if !info.cases.is_empty() => {
-      select_fn_case(info, ns, &call_args, scope_types).filter(|case| case_args_proven_for_return(case, ns, &call_args, scope_types))
-    }
+    CalcitTypeAnnotation::Fn(info) if !info.cases.is_empty() => select_fn_case(info, ns, &call_args, scope_types).filter(|case| {
+      let dissoc_map_missing_key = ns == calcit::CORE_NS
+        && def == "dissoc"
+        && matches!(case.arg_types.first().map(AsRef::as_ref), Some(CalcitTypeAnnotation::Map(_, _)))
+        && !call_args
+          .iter()
+          .any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+        && call_args.len() < 2;
+      !dissoc_map_missing_key && case_args_proven_for_return(case, ns, &call_args, scope_types)
+    }),
     _ => None,
   };
   let open_return = match selected_case.as_deref() {
@@ -4186,6 +4196,33 @@ fn infer_collection_growth(proc: &CalcitProc, xs: &CalcitList, scope: &ScopeType
         value = join(value, other_value.clone());
       }
       Some(Arc::new(T::Map(key, value)))
+    }
+    (
+      P::Append
+      | P::Prepend
+      | P::NativeListAppend
+      | P::NativeListPrepend
+      | P::NativeListAssoc
+      | P::NativeListAssocBefore
+      | P::NativeListAssocAfter
+      | P::NativeListConcat,
+      T::Tuple(slots),
+    ) if T::homogeneous_tuple_item(slots).is_some() => {
+      let mut member = T::homogeneous_tuple_item(slots)?.clone();
+      let start = if matches!(proc, P::NativeListAssoc | P::NativeListAssocBefore | P::NativeListAssocAfter) {
+        3
+      } else {
+        2
+      };
+      for item in xs.iter().skip(start) {
+        let mut inserted = actual(item);
+        if matches!(proc, P::NativeListConcat) {
+          let T::List(inner) = inserted.as_ref() else { return None };
+          inserted = inner.clone();
+        }
+        member = join(member, inserted);
+      }
+      Some(Arc::new(T::List(member)))
     }
     (
       P::Append

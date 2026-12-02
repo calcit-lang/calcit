@@ -4500,3 +4500,238 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
     assert_eq!(row["diagnostics"][0]["code"], expected_code, "{expr}: {row}");
   }
 }
+
+#[test]
+fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_errors() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let initial = r#"
+{} (:about "|assoc/update/dissoc receiver and arity test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |Point $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Point (:x Number) (:label String)
+          :schema $ quote StructDef
+        |Box $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum Box (:item Number) (:pair Number String)
+          :schema $ quote EnumDef
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              let
+                  xs $ [] 5 9
+                  xs1 $ assoc xs 0 11
+                  xs2 $ update xs1 1 (fn (n) (+ n 1))
+                  xs3 $ dissoc xs2 0
+                  m $ {} (:a 1) (:b 2) (:c 3)
+                  m1 $ assoc m :d 4
+                  m2 $ update m1 :a (fn (n) (+ n 10))
+                  m3 $ dissoc m2 :b :c
+                  m4 $ dissoc m :missing
+                  tup $ assert-type ([] 1 2) (Tuple Number Number)
+                  tup-assoc $ assoc tup 0 9
+                  tup-dissoc $ dissoc tup 1
+                  p $ Point :x 3 :label |hi
+                  p1 $ assoc p :x 8
+                  p2 $ update p1 :label (fn (s) (&str:concat s |!))
+                  p3 $ update p2 :missing (fn (v) (raise |unexpected))
+                  b $ Box :item 7
+                  b1 $ assoc b 1 20
+                  b2 $ update (:: :item 20) 1 (fn (v) (+ (decode-map-as v Number) 2))
+                  calls $ ref 0
+                  order-assoc $ assoc
+                    do (assert= 0 @calls) (swap! calls inc) ([] 1 2)
+                    do (assert= 1 @calls) (swap! calls inc) 0
+                    do (assert= 2 @calls) (swap! calls inc) 9
+                  order-update $ update
+                    do (assert= 3 @calls) (swap! calls inc) ({} (:k 1))
+                    do (assert= 4 @calls) (swap! calls inc) :k
+                    do
+                      assert= 5 @calls
+                      swap! calls inc
+                      fn (v) (assert= 6 @calls) (swap! calls inc) (+ v 5)
+                  order-dissoc $ dissoc
+                    do (assert= 7 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
+                    do (assert= 8 @calls) (swap! calls inc) :a
+                    do (assert= 9 @calls) (swap! calls inc) :b
+                  dyn-num $ assert-type 42 Dynamic
+                  dyn-map $ assert-type ({} (:a 1)) Dynamic
+                  dyn-list $ assert-type ([] 5 9) Dynamic
+                assert-type xs1 $ List Number
+                assert-type xs2 $ List Number
+                assert-type xs3 $ List Number
+                assert-type m1 $ Map Tag Number
+                assert-type m2 $ Map Tag Number
+                assert-type m3 $ Map Tag Number
+                assert-type tup-assoc $ List Number
+                assert-type tup-dissoc $ List Number
+                assert-type p1 Point
+                assert-type p2 Point
+                assert= ([] 10) xs3
+                assert= ({} (:a 11) (:d 4)) m3
+                assert= m m4
+                assert= ([] 9 2) tup-assoc
+                assert= ([] 1) tup-dissoc
+                assert= 8 (:x p1)
+                assert= |hi! (:label p2)
+                assert= p2 p3
+                assert= (Box :item 20) b1
+                assert= (:: :item 22) b2
+                assert= ([] 9 2) order-assoc
+                assert= ({} (:k 6)) order-update
+                assert= ({} (:c 3)) order-dissoc
+                assert= 10 @calls
+                assert= true $ try (do (assoc dyn-num :x 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|assoc expected a List, Map, Struct or Enum"))
+                assert= true $ try (do (update dyn-num :x (fn (x) x)) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|Cannot update key on item"))
+                assert= true $ try (do (dissoc dyn-num :x) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc expected a List or Map"))
+                assert= true $ try (do (dissoc dyn-map) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a map expected at least one key"))
+                assert= true $ try (do (dissoc dyn-list 0 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
+                assert= true $ try (do (dissoc dyn-list) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        |probe $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn probe () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  fs::write(&snapshot, initial).expect("write collection update test snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "valid collection updates and open runtime checks must pass strict check",
+  );
+  assert_success(&run_calcit(&snapshot, &[]), "valid collection updates must run cleanly on native");
+
+  let js_out = directory.0.join("js-out");
+  assert_success(
+    &run_calcit(&snapshot, &["--emit-path", js_out.to_str().unwrap(), "js"]),
+    "valid collection updates must emit JS cleanly",
+  );
+  let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+  if manifest_dir.join("lib").join("calcit.procs.mjs").exists() {
+    let package_scope = directory.0.join("node_modules").join("@calcit");
+    fs::create_dir_all(&package_scope).expect("create @calcit node_modules scope");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(manifest_dir, package_scope.join("procs")).expect("symlink @calcit/procs");
+    let js_run = Command::new("node")
+      .current_dir(&directory.0)
+      .args([
+        "--input-type=module",
+        "-e",
+        "import { main_$x_ } from './js-out/demo.main.mjs'; main_$x_();",
+      ])
+      .output()
+      .expect("node should execute emitted JS");
+    assert_success(&js_run, "valid collection updates must run cleanly in generated JS");
+  }
+
+  for (expr, expected_code) in [
+    ("assoc 42 :x 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update 42 :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc 42 :x", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ({} (:a 1))", "E_FN_ARITY"),
+    ("dissoc ([] 5 9)", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) 0 1", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) & ([])", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) & ([] 0 1)", "E_FN_ARITY"),
+    ("dissoc ({} (:a 1)) & ([])", "E_FN_ARITY"),
+    ("assoc & ([] 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update & ([] 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f assoc)) (f 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f update)) (f 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f dissoc)) (f 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f dissoc)) (f ([] 5 9) 0 1)", "E_FN_ARITY"),
+    ("let ((f dissoc)) (f ({} (:a 1)))", "E_FN_ARITY"),
+    (".assoc 42 :x 1", "E_UNKNOWN_METHOD"),
+    ("42 .assoc :x 1", "E_UNKNOWN_METHOD"),
+    (".update 42 :x (fn (x) x)", "E_UNKNOWN_METHOD"),
+    (".dissoc 42 :x", "E_UNKNOWN_METHOD"),
+    (".dissoc ([] 5 9)", "E_PROC_ARITY"),
+    (".dissoc ([] 5 9) 0 1", "E_PROC_ARITY"),
+    (".dissoc ({} (:a 1))", "E_PROC_ARITY"),
+    ("assoc |abc 0 |z", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update |abc 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc |abc 0", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (#{} 1) 1 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (#{} 1) 1 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (#{} 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc nil :x 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update nil :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc nil :x", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (any:box 1) :x 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (Box :item 1) 0", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (Point :x 1 :label |a) :x", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (assoc t 0 9)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (update t 0 (fn (x) x))",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (dissoc t 0)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("let ((b (dyn:box ([] 1) Debug))) (assoc b 0 2)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((b (dyn:box ([] 1) Debug))) (update b 0 (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((b (dyn:box ([] 1) Debug))) (dissoc b 0)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ([] 1 2) :bad 3", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ([] 1 2) 0 :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ({} (:a 1)) |bad 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ({} (:a 1)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (Point :x 1 :label |a) 0 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) |x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) :x (fn (x) |bad)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Box :item 1) :bad (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ([] 5 9) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ({} (:a 1) (:b 2)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn probe () ({expr}) &unit");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe", "--overwrite", "--code", &form]),
+      &format!("set negative probe for {expr}"),
+    );
+    let rejected = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/probe",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!rejected.status.success(), "{expr} must fail strict check");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse negative probe json");
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == "demo.main/probe")
+      .unwrap();
+    let diagnostics = row["diagnostics"].as_array().unwrap();
+    let matched = diagnostics
+      .iter()
+      .find(|d| d["code"] == expected_code)
+      .unwrap_or_else(|| panic!("{expr}: expected {expected_code} in {row}"));
+    if expected_code != "E_UNKNOWN_METHOD" {
+      assert!(
+        !matched["path"].as_array().unwrap().is_empty(),
+        "{expr}: diagnostic must carry call-site path: {row}"
+      );
+    }
+  }
+}

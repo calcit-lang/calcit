@@ -2681,7 +2681,9 @@ pub(super) fn preprocess_known_function_call(
   let processed_call_args = CalcitList::from(ys.drop_left());
   let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
   let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
-  let expanded_special_args = if (is_public_predicate || is_core_pairs_map) && has_spread {
+  let is_core_collection_update =
+    info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "assoc" | "update" | "dissoc");
+  let expanded_special_args = if (is_public_predicate || is_core_pairs_map || is_core_collection_update) && has_spread {
     type_inference::expand_literal_call_arguments(&processed_call_args).ok()
   } else {
     None
@@ -2715,7 +2717,10 @@ pub(super) fn preprocess_known_function_call(
     check_user_fn_arg_types(
       info.as_ref(),
       &head_form,
-      expanded_predicate_args.as_ref().unwrap_or(&processed_call_args),
+      expanded_special_args
+        .as_ref()
+        .filter(|_| is_public_predicate || is_core_collection_update)
+        .unwrap_or(&processed_call_args),
       scope_types,
       call_info,
       check_warnings,
