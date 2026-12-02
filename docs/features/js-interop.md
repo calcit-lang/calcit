@@ -511,6 +511,44 @@ defexternal QueryHost
 
 确认字段/方法集合与类型后，用 `defexternal` 建立最小契约，再做一次边界 coercion。
 
+### 3.4 用 js-cast 读取可缺省的宿主字段
+
+Mermaid 的 `render` 总是返回 `svg`，有时还返回 `bindFunctions` 回调。若在同一个 external trait 里声明两个字段，
+即使回调的值类型是 `JsNullish<T>`，`js-cast` 也会要求该属性存在。因此 `{svg: "<svg/>"}` 会在转换时失败，
+而 `{svg: "<svg/>", bindFunctions: undefined}` 会通过成员检查。
+
+为同一个宿主对象声明两个视图。第一个只要求 `svg`，第二个描述提供回调属性的结果。
+
+```cirru.no-check
+defexternal MermaidSvgHost (:target :browser) (:svg 'String)
+
+defexternal MermaidResultHost
+  :target :browser
+  :names $ {} (:bind-functions |bindFunctions)
+  :svg 'String
+  :bind-functions $ JsNullish $ Fn js-ffi.browser/DomElementHost (-> Unit)
+```
+
+在带 `:js-ffi` 的异步适配器里，拿到渲染结果后先检查并使用必需的 SVG，再决定是否读取回调。
+这里的 `contract` 和 `browser` 分别是 `js-ffi.contract` 和 `js-ffi.browser` 的别名。
+
+```cirru.no-check
+let
+    result $ js-cast (js-await (api .render graph-id source)) 'MermaidSvgHost
+    svg $ contract/expect-string |Mermaid.svg $ result :svg
+  browser/element-set-inner-html! output svg
+  if (contract/expect-bool |Mermaid.bindFunctions? (js/Reflect.has result |bindFunctions))
+    match
+      js-nullish->option $ (js-cast result 'MermaidResultHost) :bind-functions
+      (:none) &unit
+      (:some bind-fns) (bind-fns output)
+    , &unit
+```
+
+`Reflect.has` 同样能找到继承的成员。属性缺失时跳过回调；存在时读取一次，再由 `js-nullish->option`
+处理 `null` 与 `undefined`。两个视图使用同一个对象。SVG 的字符串值由 `expect-string` 验证；
+回调的参数和返回类型仍依赖宿主合同。[Mermaid 消费者回放及错误用例](https://github.com/calcit-lang/calcit/issues/3106#issuecomment-7332982453)
+
 ## 4. Syntax reference
 
 ### 4.1 Access global values
