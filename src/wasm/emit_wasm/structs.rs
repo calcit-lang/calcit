@@ -269,12 +269,41 @@ impl StructLayout {
   }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxedF64Fallback {
+  None,
+  NilOnly,
+  NilOrTag,
+  NullableNumber,
+}
+
+impl BoxedF64Fallback {
+  pub(super) fn from_type_annotation(annotation: &Arc<CalcitTypeAnnotation>) -> Self {
+    let expanded = expand_wasm_value_type(annotation);
+    match expanded.as_ref() {
+      CalcitTypeAnnotation::Nil => Self::NilOnly,
+      CalcitTypeAnnotation::Nullable(inner, _) => {
+        let inner = expand_wasm_value_type(inner);
+        match inner.as_ref() {
+          CalcitTypeAnnotation::Nil => Self::NilOnly,
+          CalcitTypeAnnotation::Tag => Self::NilOrTag,
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => Self::NullableNumber,
+          _ if ContainerSlotKind::from_type_annotation(&inner) == ContainerSlotKind::ExactHeapPtr => Self::NilOnly,
+          _ => Self::None,
+        }
+      }
+      _ => Self::None,
+    }
+  }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct StructLayouts {
   pub ids: BTreeMap<StructIdentity, u32>,
   pub names: BTreeMap<u32, u32>,
   pub field_tags: HashMap<u32, Vec<u32>>,
   pub field_slot_kinds: HashMap<u32, Vec<ContainerSlotKind>>,
+  pub field_boxed_fallbacks: HashMap<u32, Vec<BoxedF64Fallback>>,
   pub layouts: HashMap<u32, StructLayout>,
   pub desc_table_base: i32,
   pub max_layout_id: u32,
@@ -462,36 +491,46 @@ pub(super) fn collect_struct_layouts(
   tags: &HashMap<String, u32>,
   reachable_defs: Option<&HashSet<(String, String)>>,
 ) -> Result<StructLayouts, String> {
+  type StructFieldEntries = (Vec<StructFieldKind>, Vec<ContainerSlotKind>, Vec<BoxedF64Fallback>);
+
   fn record_kinds(
     identity: StructIdentity,
-    (kinds, slot_kinds): (Vec<StructFieldKind>, Vec<ContainerSlotKind>),
-    field_kinds: &mut BTreeMap<StructIdentity, (Vec<StructFieldKind>, Vec<ContainerSlotKind>)>,
+    (kinds, slot_kinds, boxed_fallbacks): StructFieldEntries,
+    field_kinds: &mut BTreeMap<StructIdentity, StructFieldEntries>,
   ) {
     match field_kinds.get_mut(&identity) {
-      Some((existing_kinds, existing_slots)) if existing_kinds.len() == kinds.len() => {
-        for ((slot, candidate), (slot_kind, cand_slot_kind)) in
-          existing_kinds.iter_mut().zip(kinds).zip(existing_slots.iter_mut().zip(slot_kinds))
+      Some((existing_kinds, existing_slots, existing_fallbacks)) if existing_kinds.len() == kinds.len() => {
+        for (((slot, candidate), (slot_kind, cand_slot_kind)), (fallback, cand_fallback)) in existing_kinds
+          .iter_mut()
+          .zip(kinds)
+          .zip(existing_slots.iter_mut().zip(slot_kinds))
+          .zip(existing_fallbacks.iter_mut().zip(boxed_fallbacks))
         {
           if *slot != candidate {
             *slot = StructFieldKind::BoxedF64;
             *slot_kind = ContainerSlotKind::DynamicBoxed;
+            *fallback = BoxedF64Fallback::None;
           } else {
             *slot_kind = slot_kind.join(cand_slot_kind);
+            if *fallback != cand_fallback {
+              *fallback = BoxedF64Fallback::None;
+            }
           }
         }
       }
       Some(_) => {}
       None => {
-        field_kinds.insert(identity, (kinds, slot_kinds));
+        field_kinds.insert(identity, (kinds, slot_kinds, boxed_fallbacks));
       }
     }
   }
 
-  fn kinds_from_struct_def(definition: &CalcitStructDef) -> (Vec<StructFieldKind>, Vec<ContainerSlotKind>) {
+  fn kinds_from_struct_def(definition: &CalcitStructDef) -> StructFieldEntries {
     if definition.field_types.len() == definition.fields.len() {
       let def_ref = definition.definition_ref.as_deref();
       let mut kinds = Vec::with_capacity(definition.fields.len());
       let mut slot_kinds = Vec::with_capacity(definition.fields.len());
+      let mut boxed_fallbacks = Vec::with_capacity(definition.fields.len());
       for ty in definition.field_types.iter() {
         let qualified = qualify_for_definition_ref(ty, def_ref);
         let field_kind = StructFieldKind::from_type_annotation(&qualified);
@@ -500,19 +539,26 @@ pub(super) fn collect_struct_layouts(
           StructFieldKind::BoxedF64 => ContainerSlotKind::from_type_annotation(&qualified),
           _ => ContainerSlotKind::PureScalar,
         };
+        let fallback = if field_kind == StructFieldKind::BoxedF64 {
+          BoxedF64Fallback::from_type_annotation(&qualified)
+        } else {
+          BoxedF64Fallback::None
+        };
         kinds.push(field_kind);
         slot_kinds.push(slot_kind);
+        boxed_fallbacks.push(fallback);
       }
-      (kinds, slot_kinds)
+      (kinds, slot_kinds, boxed_fallbacks)
     } else {
       (
         vec![StructFieldKind::BoxedF64; definition.fields.len()],
         vec![ContainerSlotKind::DynamicBoxed; definition.fields.len()],
+        vec![BoxedF64Fallback::None; definition.fields.len()],
       )
     }
   }
 
-  fn visit(expression: &Calcit, field_kinds: &mut BTreeMap<StructIdentity, (Vec<StructFieldKind>, Vec<ContainerSlotKind>)>) {
+  fn visit(expression: &Calcit, field_kinds: &mut BTreeMap<StructIdentity, StructFieldEntries>) {
     if let Some(graph) = DataShapeGraph::from_calcit_handle(expression) {
       for node in &graph.nodes {
         if let DataShapeNode::Struct { nominal, .. } = node {
@@ -546,7 +592,7 @@ pub(super) fn collect_struct_layouts(
       _ => {}
     }
   }
-  let mut field_kinds: BTreeMap<StructIdentity, (Vec<StructFieldKind>, Vec<ContainerSlotKind>)> = BTreeMap::new();
+  let mut field_kinds: BTreeMap<StructIdentity, StructFieldEntries> = BTreeMap::new();
   for (_, _, _, body) in fn_defs {
     for expression in body {
       visit(expression, &mut field_kinds);
@@ -631,12 +677,13 @@ pub(super) fn collect_struct_layouts(
           kinds.push(field_kind);
           slot_kinds.push(slot_kind);
         }
-        (kinds, slot_kinds)
+        let boxed_fallbacks = vec![BoxedF64Fallback::None; kinds.len()];
+        (kinds, slot_kinds, boxed_fallbacks)
       });
     }
   }
   let mut layouts = StructLayouts::default();
-  for (index, (identity, (kinds, slot_kinds))) in field_kinds.into_iter().enumerate() {
+  for (index, (identity, (kinds, slot_kinds, boxed_fallbacks))) in field_kinds.into_iter().enumerate() {
     let id = (index + 1) as u32;
     let tag = *tags
       .get(&identity.name)
@@ -650,6 +697,7 @@ pub(super) fn collect_struct_layouts(
     layouts.names.insert(id, tag);
     layouts.field_tags.insert(id, fields);
     layouts.field_slot_kinds.insert(id, slot_kinds);
+    layouts.field_boxed_fallbacks.insert(id, boxed_fallbacks);
     layouts.layouts.insert(id, layout);
     layouts.ids.insert(identity, id);
   }
@@ -1446,6 +1494,80 @@ pub(super) fn emit_struct_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 }
 
 /// Emit `&struct:get struct_value :field_tag` — dynamic field access by tag name.
+fn emit_box_loaded_boxed_f64_field(ctx: &mut WasmGenCtx, fallback: BoxedF64Fallback) {
+  match fallback {
+    BoxedF64Fallback::None => {}
+    BoxedF64Fallback::NilOnly => {
+      if !ctx.tag_index.contains_key("nil") {
+        return;
+      }
+      let raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(raw));
+      let is_heap = equality::emit_is_heap_value(ctx, raw);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::I32Eqz);
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Eq);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      lists::box_open_scalar(ctx, raw, "nil");
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(Instruction::End);
+    }
+    BoxedF64Fallback::NilOrTag => {
+      let raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(raw));
+      let is_heap = equality::emit_is_heap_value(ctx, raw);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(Instruction::Else);
+      if ctx.tag_index.contains_key("nil") {
+        ctx.emit(Instruction::LocalGet(raw));
+        ctx.emit(f64_const(0.0));
+        ctx.emit(Instruction::F64Eq);
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+        lists::box_open_scalar(ctx, raw, "nil");
+        ctx.emit(Instruction::Else);
+        if ctx.tag_index.contains_key("tag") {
+          lists::box_open_scalar(ctx, raw, "tag");
+        } else {
+          ctx.emit(Instruction::LocalGet(raw));
+        }
+        ctx.emit(Instruction::End);
+      } else if ctx.tag_index.contains_key("tag") {
+        lists::box_open_scalar(ctx, raw, "tag");
+      } else {
+        ctx.emit(Instruction::LocalGet(raw));
+      }
+      ctx.emit(Instruction::End);
+    }
+    BoxedF64Fallback::NullableNumber => {
+      if !ctx.tag_index.contains_key("number") {
+        return;
+      }
+      let raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalSet(raw));
+      let is_heap = equality::emit_is_heap_value(ctx, raw);
+      ctx.emit(Instruction::LocalGet(is_heap));
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Ne);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      lists::box_open_scalar(ctx, raw, "number");
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::LocalGet(raw));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::End);
+    }
+  }
+}
+
 pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&struct:get requires 2 args (struct_value, tag)")?;
 
@@ -1503,16 +1625,15 @@ pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
           let raw = ctx.alloc_local();
           ctx.emit(Instruction::LocalSet(raw));
           lists::box_open_scalar(ctx, raw, kind);
-        } else if field.kind == StructFieldKind::BoxedF64 && ctx.tag_index.contains_key("nil") {
-          let raw = ctx.alloc_local();
-          ctx.emit(Instruction::LocalSet(raw));
-          let is_heap = equality::emit_is_heap_value(ctx, raw);
-          ctx.emit(Instruction::LocalGet(is_heap));
-          ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-          ctx.emit(Instruction::LocalGet(raw));
-          ctx.emit(Instruction::Else);
-          lists::box_open_scalar(ctx, raw, "nil");
-          ctx.emit(Instruction::End);
+        } else if field.kind == StructFieldKind::BoxedF64 {
+          let fallback = ctx
+            .struct_layouts
+            .field_boxed_fallbacks
+            .get(struct_tag_id)
+            .and_then(|fallbacks| fallbacks.get(field_idx))
+            .copied()
+            .unwrap_or(BoxedF64Fallback::None);
+          emit_box_loaded_boxed_f64_field(ctx, fallback);
         }
       }
       ctx.emit(Instruction::Else);

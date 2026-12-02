@@ -880,9 +880,10 @@ fn capture_specs_from_scope(
         let is_heap = if outer_lambdas.contains_key(&name) {
           true
         } else {
-          evidence
-            .as_ref()
-            .is_none_or(|ev| super::dyn_trait::dyn_payload_is_heap(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation)))
+          evidence.as_ref().is_none_or(|ev| {
+            ev.storage == OpenStorage::Boxed
+              || super::dyn_trait::dyn_payload_is_heap(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation))
+          })
         };
         CaptureSpec { name, is_heap, evidence }
       })
@@ -1339,21 +1340,9 @@ fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Resul
     ctx.locals.insert(pname.clone(), local_idx);
     ctx.arg_indices.push(local_idx);
     if i < spec.arg_types.len() {
-      let param_ty = spec.arg_types[i].clone();
-      let storage = if !matches!(expand_wasm_value_type(&param_ty).as_ref(), CalcitTypeAnnotation::Dynamic)
-        && type_evidence::contains_open_dynamic(&param_ty)
-      {
-        OpenStorage::Boxed
-      } else {
-        OpenStorage::Unspecified
-      };
-      ctx.local_types.insert(
-        pname.clone(),
-        WasmTypeEvidence {
-          storage,
-          ..WasmTypeEvidence::contract(param_ty)
-        },
-      );
+      ctx
+        .local_types
+        .insert(pname.clone(), WasmTypeEvidence::contract(spec.arg_types[i].clone()));
     } else if !spec.shape.rest && i >= option_start {
       let opt_idx = i - option_start;
       ctx
@@ -1943,5 +1932,27 @@ mod tests {
     let k1 = build_lifted_dedup_key("app.main", None, &shape, &[], &[Calcit::Number(1.0)], &[cap_num]);
     let k2 = build_lifted_dedup_key("app.main", None, &shape, &[], &[Calcit::Number(1.0)], &[cap_mixed]);
     assert_ne!(k1, k2);
+  }
+
+  #[test]
+  fn capture_specs_from_scope_keeps_boxed_scalar_captures_as_heap() {
+    let free_vars = vec!["boxed_num".to_owned(), "raw_num".to_owned()];
+    let mut outer_local_types = HashMap::new();
+    outer_local_types.insert(
+      "boxed_num".to_owned(),
+      WasmTypeEvidence {
+        storage: OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+      },
+    );
+    outer_local_types.insert(
+      "raw_num".to_owned(),
+      WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    );
+    let specs = capture_specs_from_scope(free_vars, &outer_local_types, &HashMap::new()).unwrap();
+    let boxed = specs.iter().find(|spec| spec.name == "boxed_num").unwrap();
+    let raw = specs.iter().find(|spec| spec.name == "raw_num").unwrap();
+    assert!(boxed.is_heap, "OpenStorage::Boxed scalar captures must stay GC-traced");
+    assert!(!raw.is_heap, "unboxed scalar captures stay non-heap");
   }
 }

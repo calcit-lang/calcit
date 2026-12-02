@@ -1653,16 +1653,24 @@ pub(super) fn emit_variadic_equals(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let all_eq = ctx.alloc_i32(1);
   let pair_eq = ctx.alloc_local_typed(ValType::I32);
   for idx in 0..locals.len().saturating_sub(1) {
+    // Normalize fresh copies per pair so a shared middle operand keeps its original boxed bits
+    // for the next comparison.
+    let left = ctx.alloc_local();
+    let right = ctx.alloc_local();
+    ctx.emit(Instruction::LocalGet(locals[idx]));
+    ctx.emit(Instruction::LocalSet(left));
+    ctx.emit(Instruction::LocalGet(locals[idx + 1]));
+    ctx.emit(Instruction::LocalSet(right));
     if is_proven_number_pair(ctx, &args[idx], &args[idx + 1]) {
-      emit_normalize_proven_number_pair(ctx, &args[idx], &args[idx + 1], locals[idx], locals[idx + 1]);
-      ctx.emit(Instruction::LocalGet(locals[idx]));
-      ctx.emit(Instruction::LocalGet(locals[idx + 1]));
+      emit_normalize_proven_number_pair(ctx, &args[idx], &args[idx + 1], left, right);
+      ctx.emit(Instruction::LocalGet(left));
+      ctx.emit(Instruction::LocalGet(right));
       emit_f64_value_eq(ctx);
       ctx.emit(Instruction::LocalSet(pair_eq));
     } else {
-      emit_normalize_proven_scalar_pair(ctx, &args[idx], &args[idx + 1], locals[idx], locals[idx + 1]);
-      ctx.emit(Instruction::LocalGet(locals[idx]));
-      ctx.emit(Instruction::LocalGet(locals[idx + 1]));
+      emit_normalize_proven_scalar_pair(ctx, &args[idx], &args[idx + 1], left, right);
+      ctx.emit(Instruction::LocalGet(left));
+      ctx.emit(Instruction::LocalGet(right));
       ctx.call_rt("__rt_value_equal");
       ctx.emit(Instruction::LocalSet(pair_eq));
     }

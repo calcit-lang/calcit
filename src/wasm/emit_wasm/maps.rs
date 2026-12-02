@@ -635,6 +635,7 @@ pub(super) fn emit_map_dissoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
       ctx.emit(Instruction::LocalSet(key));
       if ctx.has_boxed_json_scalars
+        && !spread_boxed
         && matches!(spread_ty.as_deref(), Some(CalcitTypeAnnotation::List(elem)) if matches!(normalize_map_key_type(elem).as_ref(), CalcitTypeAnnotation::Bool))
       {
         emit_value_is_truthy_i32(ctx, key);

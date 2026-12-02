@@ -6140,3 +6140,263 @@ fn heterogeneous_literal_map_with_scalars_boxes_values_while_homogeneous_stays_r
     Some(OpenStorage::Unspecified)
   );
 }
+
+#[test]
+fn boxed_nth_and_boxed_f64_fallback_preserve_storage_and_numbers() {
+  use super::structs::BoxedF64Fallback;
+  use super::{NullableOrigin, OpenStorage};
+
+  assert_eq!(
+    BoxedF64Fallback::from_type_annotation(&Arc::new(CalcitTypeAnnotation::Nil)),
+    BoxedF64Fallback::NilOnly
+  );
+  assert_eq!(
+    BoxedF64Fallback::from_type_annotation(&Arc::new(CalcitTypeAnnotation::Nullable(
+      Arc::new(CalcitTypeAnnotation::String),
+      NullableOrigin::Inferred,
+    ))),
+    BoxedF64Fallback::NilOnly
+  );
+  assert_eq!(
+    BoxedF64Fallback::from_type_annotation(&Arc::new(CalcitTypeAnnotation::Nullable(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      NullableOrigin::Inferred,
+    ))),
+    BoxedF64Fallback::NilOrTag
+  );
+  assert_eq!(
+    BoxedF64Fallback::from_type_annotation(&Arc::new(CalcitTypeAnnotation::Nullable(
+      Arc::new(CalcitTypeAnnotation::Number),
+      NullableOrigin::Inferred,
+    ))),
+    BoxedF64Fallback::NullableNumber
+  );
+  assert_eq!(
+    BoxedF64Fallback::from_type_annotation(&Arc::new(CalcitTypeAnnotation::Dynamic)),
+    BoxedF64Fallback::None
+  );
+
+  let empty_env = || WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::new(),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+
+  let mut ctx = WasmGenCtx::new(0, empty_env());
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("probe"),
+  });
+  let local_xs = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("xs")),
+    sym: Arc::from("xs"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic))),
+  });
+  let local_en = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("en")),
+    sym: Arc::from("en"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+  });
+  ctx.local_types.insert(
+    "xs".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Dynamic))))
+    },
+  );
+  ctx.local_types.insert(
+    "en".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum))
+    },
+  );
+  let list_nth = Calcit::from(vec![Calcit::Proc(CalcitProc::NativeListNth), local_xs, Calcit::Number(0.0)]);
+  let enum_nth = Calcit::from(vec![Calcit::Proc(CalcitProc::NativeEnumNth), local_en, Calcit::Number(0.0)]);
+  assert_eq!(super::infer_wasm_evidence(&ctx, &list_nth).storage, OpenStorage::Boxed);
+  assert_eq!(super::infer_wasm_evidence(&ctx, &enum_nth).storage, OpenStorage::Boxed);
+}
+
+#[test]
+fn resolve_static_specialization_types_binds_value_args_before_inline_closures() {
+  use crate::wasm::host::calcit::{CalcitFn, CalcitFnCallShape, CalcitFnUsageMeta};
+  let type_var_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let type_var_r = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("R")));
+  let cb_sig = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![type_var_t.clone()],
+    rest_type: None,
+    return_type: type_var_r,
+    fn_kind: SchemaKind::Fn,
+    features: Arc::new(Default::default()),
+    runtime_arity: None,
+  })));
+  let def = StaticFnDef {
+    recursive_name: None,
+    params: vec!["f".to_owned(), "x".to_owned()],
+    body: vec![],
+    arg_types: vec![cb_sig, type_var_t],
+    callback_arities: HashMap::new(),
+    fixed_arity: true,
+    rest_arity: None,
+    nil_sensitive: true,
+    trait_sensitive: false,
+    method_sensitive: false,
+    open_dynamic_cycle: false,
+  };
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("apply-to"),
+  });
+  let closure_param = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("n")),
+    sym: Arc::from("n"),
+    info,
+    location: None,
+    type_info: crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+  });
+  let identity_lambda = Calcit::Fn {
+    id: Arc::from("cb"),
+    info: Arc::new(CalcitFn {
+      name: Arc::from("cb"),
+      def_ns: Arc::from("app.main"),
+      def_ref: None,
+      usage: CalcitFnUsageMeta::default(),
+      scope: Arc::default(),
+      args: Arc::new(crate::wasm::host::calcit::CalcitFnArgs::Args(vec![CalcitLocal::track_sym(
+        &Arc::from("n"),
+      )])),
+      call_shape: CalcitFnCallShape::fixed(1),
+      body: vec![closure_param],
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      return_type: crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+      arg_types: vec![crate::wasm::host::calcit::DYNAMIC_TYPE.clone()],
+      rest_type: None,
+    }),
+  };
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::new(),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+  let ctx = WasmGenCtx::new(0, env);
+  let resolved = super::specialization::resolve_static_specialization_types(&ctx, &def, &[identity_lambda, Calcit::Number(5.0)])
+    .expect("two-pass callback specialization should resolve");
+  let resolved_fn = resolved[0].annotation.resolve_to_fn().expect("Fn annotation");
+  assert_eq!(resolved_fn.arg_types[0].as_ref(), &CalcitTypeAnnotation::Number);
+  assert_eq!(resolved_fn.return_type.as_ref(), &CalcitTypeAnnotation::Number);
+}
+
+#[test]
+fn emit_variadic_equals_preserves_shared_middle_boxed_operand() {
+  use super::OpenStorage;
+  use wasm_encoder::Instruction;
+
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::from([("__rt_f64_value_eq".to_owned(), 0), ("__rt_value_equal".to_owned(), 1)]),
+    tag_index: HashMap::from([("number".to_owned(), 2)]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+  let mut ctx = WasmGenCtx::new(1, env);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("eq3"),
+  });
+  let local_x = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("x")),
+    sym: Arc::from("x"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  ctx.locals.insert("x".to_owned(), 0);
+  ctx.local_types.insert(
+    "x".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+    },
+  );
+  super::equality::emit_variadic_equals(&mut ctx, &[local_x.clone(), local_x.clone(), local_x])
+    .expect("variadic equals with boxed numbers emits cleanly");
+  // Parameter is local 0; the three evaluated operands occupy locals 1..=3.
+  // Pair normalization must never overwrite shared middle operand local 2 after its initial set.
+  let middle_writes = ctx
+    .instructions
+    .iter()
+    .filter(|insn| matches!(insn, Instruction::LocalSet(2)))
+    .count();
+  assert_eq!(
+    middle_writes, 1,
+    "shared middle operand local must not be mutated during pair normalization"
+  );
+}

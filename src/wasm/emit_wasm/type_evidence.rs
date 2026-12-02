@@ -2300,6 +2300,8 @@ pub(super) fn infer_wasm_evidence_in_scope(
               | CalcitProc::NativeListAssoc
               | CalcitProc::NativeListDissoc
               | CalcitProc::NativeEnumAssoc
+              | CalcitProc::NativeListNth
+              | CalcitProc::NativeEnumNth
           ) && (base_storage == OpenStorage::Boxed
             || base_storage.map_has_boxed_values()
             || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
@@ -2307,11 +2309,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             OpenStorage::Boxed
           } else if matches!(
             proc,
-            CalcitProc::NativeListFirst
-              | CalcitProc::NativeListLast
-              | CalcitProc::NativeListNth
-              | CalcitProc::NativeEnumNth
-              | CalcitProc::NativeMapGet
+            CalcitProc::NativeListFirst | CalcitProc::NativeListLast | CalcitProc::NativeMapGet
           ) && (base_storage == OpenStorage::Boxed
             || base_storage.map_has_boxed_values()
             || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))

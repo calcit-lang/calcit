@@ -643,52 +643,66 @@ pub(super) fn resolve_static_specialization_types(
   // Retain actual evidence, including an intentionally open transported value.
   // The operation that consumes it (nil?, numeric ordering or trait dispatch)
   // must prove its own requirements; an unrelated parameter need not be closed.
-  let actuals = args
+  let mut actuals = args
     .iter()
-    .zip(definition.arg_types.iter())
-    .map(|(arg, expected)| {
-      let mut actual = infer_wasm_value_evidence(ctx, arg)?;
-      if let Some(expected_fn) = expected.resolve_to_fn()
-        && let Some(closure) = resolve_inline_closure(ctx, inline_closure_tail(arg).1)
-      {
-        let param_evs = expected_fn
-          .arg_types
-          .iter()
-          .map(|t| {
-            let sub = replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings));
-            WasmTypeEvidence {
-              storage: if type_evidence::contains_open_dynamic(&sub) {
-                OpenStorage::Boxed
-              } else {
-                OpenStorage::Unspecified
-              },
-              ..WasmTypeEvidence::contract(sub)
-            }
-          })
-          .collect::<Vec<_>>();
-        if let Some(ret_ev) = infer_inline_closure_result_with_evidences(ctx, &closure, &param_evs, &mut HashSet::new()) {
-          let _ = ret_ev.annotation.prove_available_bindings(&expected_fn.return_type, &mut bindings);
-          let resolved_fn = crate::wasm::host::calcit::CalcitFnTypeAnnotation {
-            arg_types: param_evs.iter().map(|ev| ev.annotation.clone()).collect(),
-            return_type: ret_ev.annotation,
-            rest_type: expected_fn
-              .rest_type
-              .as_ref()
-              .map(|t| replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))),
-            generics: Arc::new(vec![]),
-            where_bounds: Arc::new(vec![]),
-            ..(*expected_fn).clone()
-          };
-          actual.annotation = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(resolved_fn)));
-        }
-        return Some(actual);
-      }
-      if !prove_wasm_arg_bindings(&actual.annotation, expected.as_ref(), &mut bindings) {
-        return None;
-      }
-      Some(actual)
-    })
+    .map(|arg| infer_wasm_value_evidence(ctx, arg))
     .collect::<Option<Vec<_>>>()?;
+  let mut inline_closures = Vec::new();
+  for ((arg, expected), actual) in args.iter().zip(definition.arg_types.iter()).zip(actuals.iter_mut()) {
+    if expected.resolve_to_fn().is_some()
+      && let Some(closure) = resolve_inline_closure(ctx, inline_closure_tail(arg).1)
+    {
+      inline_closures.push(Some(closure));
+      continue;
+    }
+    inline_closures.push(None);
+    if !prove_wasm_arg_bindings(&actual.annotation, expected.as_ref(), &mut bindings) {
+      return None;
+    }
+  }
+  for ((expected, actual), maybe_closure) in definition.arg_types.iter().zip(actuals.iter_mut()).zip(inline_closures) {
+    let Some(closure) = maybe_closure else {
+      continue;
+    };
+    let expected_fn = expected.resolve_to_fn().expect("checked above");
+    let mut unresolved_param_to_never = false;
+    let param_evs = expected_fn
+      .arg_types
+      .iter()
+      .map(|t| {
+        let substituted = t.substitute_type_vars(&bindings);
+        if substituted.contains_type_var() {
+          unresolved_param_to_never = true;
+        }
+        let sub = replace_unbound_type_vars_with_never(&substituted);
+        WasmTypeEvidence {
+          storage: if type_evidence::contains_open_dynamic(&sub) {
+            OpenStorage::Boxed
+          } else {
+            OpenStorage::Unspecified
+          },
+          ..WasmTypeEvidence::contract(sub)
+        }
+      })
+      .collect::<Vec<_>>();
+    if !unresolved_param_to_never
+      && let Some(ret_ev) = infer_inline_closure_result_with_evidences(ctx, &closure, &param_evs, &mut HashSet::new())
+    {
+      let _ = ret_ev.annotation.prove_available_bindings(&expected_fn.return_type, &mut bindings);
+      let resolved_fn = crate::wasm::host::calcit::CalcitFnTypeAnnotation {
+        arg_types: param_evs.iter().map(|ev| ev.annotation.clone()).collect(),
+        return_type: ret_ev.annotation,
+        rest_type: expected_fn
+          .rest_type
+          .as_ref()
+          .map(|t| replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        ..(*expected_fn).clone()
+      };
+      actual.annotation = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(resolved_fn)));
+    }
+  }
 
   fn widens_closed_element_to_dynamic(actual: &Arc<CalcitTypeAnnotation>, expected: &Arc<CalcitTypeAnnotation>) -> bool {
     let actual = CalcitTypeAnnotation::expand_schema_alias(actual);
