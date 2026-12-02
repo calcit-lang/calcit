@@ -129,6 +129,18 @@ calcit query context app.main/initial-count --format edn
 
 `type-at` 返回完整推断函数类型；`context` 保留缺省的 `:schema`，另以 `:inferred-schema` 展示编译器证据。查询不写回声明。要主动移除已确认冗余的声明，使用 `edit schema ... --clear` 后重新严格检查及运行测试；不要批量清除无法推断的边界。
 
+## 从局部函数的唯一调用推断参数
+
+`let` 绑定的匿名函数只有一个直接调用点，且形参与实参能逐一对应时，可以省略函数体中的 `hint-fn`。例如：
+
+```cirru
+let
+    step $ fn (v) (&+ v 1)
+  step 41
+```
+
+这里 `41` 证明 `v` 是 `Number`，`&+` 的返回契约又证明 `step 41` 是 `Number`。如果传入字符串，严格检查会在函数体中指出哪一个实参与 `&+` 不匹配。调用点有多个、实参通过展开传入，或捕获的局部值可能被 `set!` 改写时，编译器保留原有检查；此时可根据需要提供显式签名。
+
 ## 源码函数别名复用同一调用契约
 
 `def legacy-name module.api/new-name` 只是引用已有函数，不应绕过类型检查。

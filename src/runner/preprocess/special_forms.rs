@@ -1,8 +1,7 @@
 use super::*;
 
 /// Parameter count of a `fn` literal whose parameters are plain names and
-/// whose body declares no signature with `hint-fn`; such a lambda has no
-/// contextual signature when it is bound by `&let` (#1655).
+/// whose body declares no signature with `hint-fn`.
 pub(super) fn plain_lambda_arity(form: &Calcit) -> Option<usize> {
   lambda_arity(form, false)
 }
@@ -33,6 +32,13 @@ pub(super) fn lambda_arity(form: &Calcit, allow_hint: bool) -> Option<usize> {
 /// match one call's input, stay with the ordinary check of the binding.
 pub(super) fn reports_let_lambda_recheck(code: Option<&str>) -> bool {
   code.is_some_and(|code| code.ends_with("_ARG_TYPE_MISMATCH") || code == "E_CALL_ARGUMENT_MISMATCH" || code == "E_CALL_NON_FUNCTION")
+}
+
+pub(super) fn let_lambda_call_note(sym: &str, location: Option<NodeLocation>) -> String {
+  match location {
+    Some(location) => format!(" (with the argument types of the call to `{sym}` at {location})"),
+    None => format!(" (with the argument types of a call to `{sym}`)"),
+  }
 }
 
 thread_local! {
@@ -94,32 +100,11 @@ pub(super) fn recheck_let_lambda_call(
     }
   }
   let _leave = Leave;
-  let signature = Arc::new(CalcitFnTypeAnnotation {
-    open_reason: Default::default(),
-    cases: Default::default(),
-    guard: None,
-    arg_types,
-    runtime_arity: None,
-    return_type: calcit::DYNAMIC_TYPE.clone(),
-    rest_type: None,
-    generics: Arc::new(vec![]),
-    where_bounds: Arc::new(vec![]),
-    fn_kind: SchemaKind::Fn,
-    features: Arc::new(HashSet::new()),
-  });
-  let _context = offer_callback(Some(ExpectedFunctionContext {
-    signature,
-    member_inputs: false,
-    immediate: true,
-    callee_owned_generics: Arc::from([]),
-    offered_return: None,
-    check_return: false,
-  }));
-  let called_at = call_location
-    .cloned()
-    .or_else(|| args.iter().find_map(Calcit::get_location))
-    .map(|location| format!(" (with the argument types of the call to `{}` at {location})", local.sym))
-    .unwrap_or_else(|| format!(" (with the argument types of a call to `{}`)", local.sym));
+  let _context = offer_callback(Some(positional_lambda_context(arg_types)));
+  let called_at = let_lambda_call_note(
+    &local.sym,
+    call_location.cloned().or_else(|| args.iter().find_map(Calcit::get_location)),
+  );
   let mut types = lambda.scope_types.clone();
   let warnings = RefCell::new(vec![]);
   // The body was traced when it was bound; a re-check must not add a second
@@ -317,6 +302,16 @@ pub(super) fn compile_let_lambda(
   Ok((form, annotation))
 }
 
+/// Mutable captures need the ordinary binding-time identity and refinement replay.
+fn captures_assignable_local(form: &Calcit, scope_defs: &HashSet<Arc<str>>) -> bool {
+  ASSIGNABLE_LOCALS.with(|cell| match cell.borrow().as_ref() {
+    Some(names) => names
+      .iter()
+      .any(|name| scope_defs.contains(name) && symbol_uses(std::iter::once(form), name).0 > 0),
+    None => scope_defs.iter().any(|name| symbol_uses(std::iter::once(form), name).0 > 0),
+  })
+}
+
 /// How often `sym` occurs in source forms, and whether any occurrence is a call head.
 pub(super) fn symbol_uses<'a>(forms: impl Iterator<Item = &'a Calcit>, sym: &str) -> (usize, bool) {
   let mut count = 0;
@@ -395,17 +390,20 @@ pub fn preprocess_core_let(
         scope_locals: explicit_open::capture_scope_locals(),
       };
       let_lambda = (existing_type.is_none()).then(|| plain_lambda_arity(a)).flatten().map(capture);
-      // Only a value use is deferred: a direct call keeps its per-call
-      // re-check (#1655), and a local `fn` is not the lambda constructor.
-      // A hinted literal is deferred too, so its use can report a `hint-fn`
-      // that repeats the callback type, as it does for a direct argument.
+      // A sole use can supply the literal's contextual type. Repeated calls
+      // retain the ordinary binding and its per-call diagnostic recheck.
       if existing_type.is_none()
         && !ctx.scope_defs.contains("fn")
-        && symbol_uses(args.iter().skip(1), sym) == (1, false)
-        && let Some(lambda) = let_lambda.take().or_else(|| lambda_arity(a, true).map(capture))
+        && let Some(arity) = lambda_arity(a, true)
+        && let (1, called) = symbol_uses(args.iter().skip(1), sym)
+        && (!called || (arity > 0 && let_lambda.is_some() && !captures_assignable_local(a, ctx.scope_defs)))
       {
         let placeholder = Arc::new(CalcitTypeAnnotation::Dynamic);
-        deferred = Some(DeferredLetLambdaGuard::push(sym.to_owned(), placeholder.clone(), Arc::new(lambda)));
+        deferred = Some(DeferredLetLambdaGuard::push(
+          sym.to_owned(),
+          placeholder.clone(),
+          Arc::new(let_lambda.take().unwrap_or_else(|| capture(arity))),
+        ));
         let name = Calcit::Local(CalcitLocal {
           idx: CalcitLocal::track_sym(sym),
           sym: sym.to_owned(),
