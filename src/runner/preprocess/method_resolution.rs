@@ -2658,7 +2658,13 @@ pub(super) fn public_predicate_dispatch(
     if attached.iter().any(|imp| imp.get(name).is_some()) {
       attached
     } else {
+      // Core tables use their first matching entry; only attached user
+      // methods reject multiple origins at runtime.
       resolve_core_impls(core)?
+        .into_iter()
+        .find(|imp| imp.get(name).is_some())
+        .into_iter()
+        .collect()
     }
   } else if matches!(receiver, T::FfiResource) {
     Vec::new()

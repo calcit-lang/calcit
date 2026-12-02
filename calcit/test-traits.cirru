@@ -1363,6 +1363,15 @@
                 assert= true $ contains? receiver :virtual
                 assert= false $ contains? receiver :value
               :tags $ #{} :boxed-predicate-receiver :trait :unit
+            %{} 'TestEntry (:name |predicate-alias-and-literal-spread)
+              :code $ quote $ let
+                  pred contains?
+                  person $ Person0 :name |Ada
+                assert= true $ pred person :name
+                assert= false $ pred person :missing
+                assert= true $ empty? & $ [] ([])
+                assert= true $ contains? & $ [] person :name
+              :tags $ #{} :predicate-call-forms :trait :unit
         'test-compare-trait $ %{} 'CodeEntry (:doc "|Test Compare trait")
           :code $ quote $ defn test-compare-trait () (println "|Testing Compare trait...") (; Number comparison)
             assert= true $ < 1 2
