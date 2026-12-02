@@ -29,6 +29,15 @@
         'bound-returned $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bound-returned () $ let ((size (fn (x) $ .len $ :title x))) size
           :schema $ quote $ Fn (-> (Fn Task (-> Number)))
+        'direct-call $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn direct-call ()
+            let
+                step $ fn (v) (&+ v 1)
+              step 41
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |infer-direct-call)
+            :code $ quote $ assert= 42 (direct-call)
         'both $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro both (flag xs f) $ quasiquote $ if ~flag (.map ~xs ~f) (.map (.reverse ~xs) ~f)
           :schema $ quote $ Macro (Expr Bool) (Expr Dynamic) (Expr Dynamic) (-> (Expr Dynamic))

@@ -3881,65 +3881,113 @@ fn preprocess_immediate_call_context(
   call_stack: &CallStackList,
 ) -> Result<Option<(Calcit, CalcitList)>, CalcitErr> {
   let head = &xs[0];
-  let mut immediate_call = None;
-  // An immediately invoked source function has positional input evidence.
-  // Preserve it before compiling the body, rather than joining heterogeneous
-  // inputs into one open collection member. Explicit body hints still win.
-  if let Calcit::List(definition) = head
-    && let Some(definition_head) = definition.first()
-    && (matches!(definition_head, Calcit::Syntax(CalcitSyntax::Defn, _))
-      || matches!(definition_head, Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "fn" | "defn")))
-    && let Some(Calcit::List(parameters)) =
-      definition.get(if matches!(definition_head, Calcit::Symbol { sym, .. } if sym.as_ref() == "fn") {
+  let bound = match head {
+    Calcit::Symbol { sym, .. } => {
+      let Some(index) = deferred_let_lambda_index(sym, scope_types) else {
+        return Ok(None);
+      };
+      let matches_call = DEFERRED_LET_LAMBDAS.with(|stack| {
+        let entry = &stack.borrow()[index];
+        entry.direct_call && entry.lambda.arity == xs.len() - 1
+      });
+      if !matches_call || matches!(xs.get(1), Some(Calcit::Method(..))) {
+        return Ok(None);
+      }
+      Some(sym)
+    }
+    Calcit::List(definition) => {
+      let Some(definition_head) = definition.first() else {
+        return Ok(None);
+      };
+      if !(matches!(definition_head, Calcit::Syntax(CalcitSyntax::Defn, _))
+        || matches!(definition_head, Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "fn" | "defn")))
+      {
+        return Ok(None);
+      }
+      let index = if matches!(definition_head, Calcit::Symbol { sym, .. } if sym.as_ref() == "fn") {
         1
       } else {
         2
-      })
-    && parameters.len() == xs.len().saturating_sub(1)
-    && parameters.iter().all(|parameter| {
-      matches!(parameter, Calcit::Local(_)) || matches!(parameter, Calcit::Symbol { sym, .. } if !matches!(sym.as_ref(), "&" | "?"))
-    })
-    && !xs.iter().skip(1).any(|arg| {
-      matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) || matches!(arg, Calcit::Symbol { sym, .. } if sym.as_ref() == "&")
-    })
-  {
-    let resolved_head = preprocess_expr(definition_head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-    if matches!(resolved_head, Calcit::Syntax(CalcitSyntax::Defn, _))
-      || matches!(&resolved_head, Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "fn")
-    {
-      let mut processed_args = Vec::new();
-      let mut input_types = Vec::new();
-      for arg in xs.iter().skip(1) {
-        let processed = preprocess_expr(arg, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-        input_types.push(resolve_type_value(&processed, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()));
-        processed_args.push(processed);
+      };
+      let Some(Calcit::List(parameters)) = definition.get(index) else {
+        return Ok(None);
+      };
+      if parameters.len() != xs.len() - 1
+        || !parameters.iter().all(|parameter| {
+          matches!(parameter, Calcit::Local(_)) || matches!(parameter, Calcit::Symbol { sym, .. } if !matches!(sym.as_ref(), "&" | "?"))
+        })
+      {
+        return Ok(None);
       }
-      let signature = Arc::new(CalcitFnTypeAnnotation {
-        open_reason: Default::default(),
-        cases: Default::default(),
-        guard: None,
-        arg_types: input_types,
-        runtime_arity: None,
-        return_type: calcit::DYNAMIC_TYPE.clone(),
-        rest_type: None,
-        generics: Arc::new(vec![]),
-        where_bounds: Arc::new(vec![]),
-        fn_kind: SchemaKind::Fn,
-        features: Arc::new(HashSet::new()),
-      });
-      let _context = offer_callback(Some(ExpectedFunctionContext {
-        signature,
-        member_inputs: false,
-        immediate: true,
-        callee_owned_generics: Arc::from([]),
-        offered_return: None,
-        check_return: false,
-      }));
-      let processed_head = preprocess_expr(head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-      immediate_call = Some((processed_head, CalcitList::from(processed_args.as_slice())));
+      let resolved_head = preprocess_expr(definition_head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
+      if !(matches!(resolved_head, Calcit::Syntax(CalcitSyntax::Defn, _))
+        || matches!(&resolved_head, Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "fn"))
+      {
+        return Ok(None);
+      }
+      None
     }
+    _ => return Ok(None),
+  };
+  if xs.iter().skip(1).any(|arg| {
+    matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) || matches!(arg, Calcit::Symbol { sym, .. } if sym.as_ref() == "&")
+  }) {
+    return Ok(None);
   }
-  Ok(immediate_call)
+  let mut processed_args = Vec::new();
+  let mut input_types = Vec::new();
+  for arg in xs.iter().skip(1) {
+    let processed = preprocess_expr(arg, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
+    input_types.push(resolve_type_value(&processed, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone()));
+    processed_args.push(processed);
+  }
+  let context = positional_lambda_context(input_types);
+  let _context = if let Some(sym) = bound {
+    // Keep both the body location and the call that supplied its input evidence.
+    let start = check_warnings.borrow().len();
+    let resolution = resolve_deferred_let_lambda(sym, scope_types, Some(context), file_ns, check_warnings, call_stack);
+    let note = || let_lambda_call_note(sym, derive_list_call_expr_location(xs));
+    for warning in check_warnings.borrow_mut().iter_mut().skip(start) {
+      if reports_let_lambda_recheck(warning.code()) {
+        warning.append_message(&note());
+      }
+    }
+    resolution.map_err(|mut error| {
+      if reports_let_lambda_recheck(error.code.as_deref()) {
+        error.msg.push_str(&note());
+      }
+      error
+    })?;
+    None
+  } else {
+    Some(offer_callback(Some(context)))
+  };
+  let processed_head = preprocess_expr(head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
+  Ok(Some((processed_head, CalcitList::from(processed_args.as_slice()))))
+}
+
+fn positional_lambda_context(arg_types: Vec<Arc<CalcitTypeAnnotation>>) -> ExpectedFunctionContext {
+  let signature = Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    arg_types,
+    runtime_arity: None,
+    return_type: calcit::DYNAMIC_TYPE.clone(),
+    rest_type: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    fn_kind: SchemaKind::Fn,
+    features: Arc::new(HashSet::new()),
+  });
+  ExpectedFunctionContext {
+    signature,
+    member_inputs: false,
+    immediate: true,
+    callee_owned_generics: Arc::from([]),
+    offered_return: None,
+    check_return: false,
+  }
 }
 
 /// Raw macro output and the evidence needed to validate and commit it later.

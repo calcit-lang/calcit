@@ -272,7 +272,7 @@ server-only 的 Node FFI 定义。这不表示每个入口都能运行所有定�
   和上下文给出的具体类型完全相同（返回位置是 callee 的泛型时，以推断出的函数体返回为准），`--check-only` 通过后会打印一行
   `[W_REDUNDANT_HINT_FN]` 汇总。运行 `calcit fix --rule redundant-hint-fn-v1 --format json` 预览，确认后加
   `--apply --expect-revision <revision>` 删除。带泛型、`:where`、`:features`、`(:open …)`、async 或比上下文更窄/更宽的
-  hint 不会被报告；`let` 绑定后使用多次或直接调用的 lambda 没有单一上下文，hint 保留。该规则只按显式 `--rule` 运行。
+  hint 不会被报告。局部 lambda 只有一个直接调用点时，省略 hint 后可以从实参推断参数；这条自动改写规则仍保留直接调用和多次使用时的显式 hint。该规则只按显式 `--rule` 运行。
 - `effect-features-v1`（0.42.0，#2710）给带 `Fn` schema 的项目函数补齐缺少的 `:state` / `:io`。编译时记录每个函数
   自己造成的效果和它用到的项目定义，再沿调用关系算到不动点，所以一次 `--apply` 就能消除整条调用链上的
   `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`（entry 设为 `:warn` 时是对应的 `W_` 编码）。建议的 `origin_chain` 标出 `direct-effect` 或 `dependency`。
