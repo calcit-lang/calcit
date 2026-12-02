@@ -226,3 +226,202 @@ await generated.main_$x_();
     );
   }
 }
+
+#[test]
+fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  let emit_dir = directory.path().join("js-out");
+
+  let snapshot_source = r#"
+{}
+  :about "|test snapshot for #3110"
+  :package |node-buffer-demo
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'BufferHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal BufferHost
+            :target :node
+            .to-string $ Fn BufferHost String (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'decode-base64-utf8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-base64-utf8 (content)
+            hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+            .and-then
+              try-decode-map-as (js/Buffer.from content |base64) Buffer
+              fn (buf) (.to-utf8 buf)
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result String String)) (:features :js-ffi)
+        'decode-host-buffer-checked $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-host-buffer-checked (raw)
+            hint-fn $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
+            .and-then
+              try-decode-map-as raw Buffer
+              fn (buf) (.to-utf8 buf)
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
+        'decode-guarded-buffer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-guarded-buffer (raw)
+            hint-fn $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
+            if (buffer? raw)
+              .to-utf8 raw
+              Result :err |expected-buffer
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
+        'try-cast-buffer-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-cast-buffer-host (raw)
+            hint-fn $ Fn JsObject (-> app.main/BufferHost) (:features :js-ffi)
+            js-cast raw 'BufferHost
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> app.main/BufferHost) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= (Result :ok |你好) (decode-base64-utf8 |5L2g5aW9)
+            assert= (Result :ok |) (decode-base64-utf8 |)
+            assert= true $ .err? (decode-base64-utf8 |//4=)
+            assert= (Result :ok |你好) (decode-guarded-buffer (js/Buffer.from |5L2g5aW9 |base64))
+            assert= (Result :err |expected-buffer) (decode-guarded-buffer (js-object (:a 1)))
+            assert= true $ .err? (decode-guarded-buffer (js/Buffer.from |/w== |base64))
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+
+  fs::write(&snapshot, snapshot_source).expect("snapshot should write");
+
+  // 1. Strict check-only passes cleanly (including --deny-migration-warnings on the try-decode-map-as boundary).
+  let check = run_calcit(&snapshot, &["--check-only"]);
+  assert_success(&check, "node --check-only");
+  let strict_check = run_calcit(&snapshot, &["--deny-migration-warnings", "--check-only", "--ns", "app.main"]);
+  assert!(
+    !strict_check.status.success(),
+    "decode-guarded-buffer uses (:open :decode) + buffer?, so --deny-migration-warnings should still flag only decode-guarded-buffer"
+  );
+  let strict_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&strict_check.stdout),
+    String::from_utf8_lossy(&strict_check.stderr)
+  );
+  assert!(
+    strict_output.contains("- [failed] app.main/decode-guarded-buffer")
+      && strict_output.contains("- [passed] app.main/decode-base64-utf8")
+      && strict_output.contains("- [passed] app.main/decode-host-buffer-checked"),
+    "try-decode-map-as adapters must stay clean under --deny-migration-warnings, got:\n{strict_output}"
+  );
+
+  // Remove decode-guarded-buffer + its call in main! to prove the try-decode-map-as path passes --deny-migration-warnings with zero warnings.
+  let clean_snapshot = directory.path().join("clean-calcit.cirru");
+  fs::write(
+    &clean_snapshot,
+    r#"
+{}
+  :about "|clean node buffer boundary without runtime type predicate"
+  :package |node-buffer-clean
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'decode-base64-utf8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-base64-utf8 (content)
+            hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+            .and-then
+              try-decode-map-as (js/Buffer.from content |base64) Buffer
+              fn (buf) (.to-utf8 buf)
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result String String)) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= (Result :ok |你好) (decode-base64-utf8 |5L2g5aW9)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("clean snapshot should write");
+  assert_success(
+    &run_calcit(&clean_snapshot, &["--deny-migration-warnings", "--check-only"]),
+    "try-decode-map-as + .to-utf8 must pass --deny-migration-warnings",
+  );
+
+  // 2. Emit JS and execute in Node.js against real Buffer.from, invalid UTF-8, plain Uint8Array, and js-cast.
+  let emit_js = run_calcit(&snapshot, &["--emit-path", emit_dir.to_str().unwrap(), "js"]);
+  assert_success(&emit_js, "calcit js");
+
+  let script = r#"
+import assert from "node:assert/strict";
+import { mkdir, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const projectPath = process.env.CALCIT_JS_PROJECT_PATH;
+const emitPath = process.env.CALCIT_JS_EMIT_PATH;
+const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
+const packageScope = join(projectPath, "node_modules", "@calcit");
+await mkdir(packageScope, { recursive: true });
+await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
+const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
+await generated.main_$x_();
+
+const okRes = generated.decode_base64_utf8("5L2g5aW9");
+assert.equal(okRes.tag.value, "ok");
+assert.equal(okRes.extra[0], "你好");
+
+// BOM must be preserved and malformed UTF-8 must return :err rather than U+FFFD replacement.
+const bomRes = generated.decode_host_buffer_checked(Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
+assert.equal(bomRes.tag.value, "ok");
+assert.equal(bomRes.extra[0], "\ufeffa");
+
+for (const bad of [Buffer.from([0xff, 0xfe]), new Uint8Array([0xff]), Buffer.from([0xed, 0xa0, 0x80])]) {
+  const errRes = generated.decode_host_buffer_checked(bad);
+  assert.equal(errRes.tag.value, "err", "invalid UTF-8 bytes must return Result :err");
+  assert.ok(!errRes.extra[0].includes("\ufffd"), "invalid UTF-8 must not silently decode to U+FFFD");
+}
+
+for (const nonBuffer of [{}, null, undefined, "hello", 42]) {
+  const errRes = generated.decode_host_buffer_checked(nonBuffer);
+  assert.equal(errRes.tag.value, "err", `non-buffer ${String(nonBuffer)} must return Result :err`);
+}
+
+// js-cast must continue to reject both plain Uint8Array and Node Buffer.
+assert.throws(
+  () => generated.try_cast_buffer_host(new Uint8Array([1, 2])),
+  /js-cast app\.main\/BufferHost: expected a JavaScript host object/
+);
+assert.throws(
+  () => generated.try_cast_buffer_host(Buffer.from("5L2g5aW9", "base64")),
+  /js-cast app\.main\/BufferHost: expected a JavaScript host object/
+);
+"#;
+  let node_run = Command::new("node")
+    .current_dir(env!("CARGO_MANIFEST_DIR"))
+    .arg("--input-type=module")
+    .arg("--eval")
+    .arg(script)
+    .env("CALCIT_JS_PROJECT_PATH", directory.path())
+    .env("CALCIT_JS_EMIT_PATH", &emit_dir)
+    .env("CALCIT_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
+    .output()
+    .expect("node command should run");
+  assert_success(&node_run, "Node Buffer UTF-8 boundary execution");
+}

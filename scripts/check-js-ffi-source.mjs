@@ -406,9 +406,24 @@ try {
   assert.throws(() => hostModule.checked_counter_host(foreignBuffer), /expected a JavaScript host object/);
   Object.defineProperty(foreignBuffer, Symbol.toStringTag, { value: "Host" });
   assert.throws(() => hostModule.checked_counter_host(foreignBuffer), /expected a JavaScript host object/);
-  for (const value of [null, undefined, 1, "host", {}, { "total-value": 3, add: 7 }, procs._$L_(3), procs.newTag("host"), new Uint8Array(1)]) {
+  for (const value of [null, undefined, 1, "host", {}, { "total-value": 3, add: 7 }, procs._$L_(3), procs.newTag("host"), new Uint8Array(1), Buffer.from("5L2g5aW9", "base64")]) {
     assert.throws(() => hostModule.checked_counter_host(value), /js-cast app\.main\/CounterHost:/);
   }
+  assert.throws(
+    () => procs.js_cast(Buffer.from("5L2g5aW9", "base64"), "BufferHost", [], ["toString"]),
+    /js-cast BufferHost: expected a JavaScript host object/
+  );
+  const hostCore = await import(pathToFileURL(join(hostOutput, "calcit.core.mjs")).href);
+  const okDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from("5L2g5aW9", "base64"));
+  assert.equal(okDecoded.tag.value, "ok");
+  assert.equal(okDecoded.extra[0], "你好");
+  const bomDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
+  assert.equal(bomDecoded.tag.value, "ok");
+  assert.equal(bomDecoded.extra[0], "\ufeffa");
+  const errDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from([0xff, 0xfe]));
+  assert.equal(errDecoded.tag.value, "err");
+  assert.equal(errDecoded.extra[0].includes("\ufffd"), false);
+  assert.throws(() => procs._$n_buffer_$o_to_utf8(hostCore.Result, {}), /&buffer:to-utf8 expected a Buffer/);
   const inherited = Object.create(host);
   assert.equal(hostModule.checked_counter_host(inherited), inherited, "host members may come from a prototype");
   const underlying = new Error("host getter failed");

@@ -371,6 +371,7 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeGetDefDoc => meta::get_def_doc(args),
     NativeGetDefSchema => meta::get_def_schema(args),
     NativeBuffer => meta::buffer(args),
+    NativeBufferToUtf8 => meta::buffer_to_utf8(args),
     NativeHash => meta::hash(args),
     NativeExtractCodeIntoEdn => meta::extract_code_into_edn(args),
     NativeDataToCode => meta::data_to_code(args),
