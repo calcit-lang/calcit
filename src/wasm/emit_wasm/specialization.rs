@@ -23,11 +23,25 @@ pub(super) fn capture_inline_closure(ctx: &WasmGenCtx, expr: &Calcit) -> Option<
   capture_inline_closure_in_scope(ctx, expr, &ctx.local_types, &ctx.lambda_locals)
 }
 
+type SelfClosureCapture = (String, u32, super::closure::ClosureParamShape);
+
 pub(super) fn capture_inline_closure_in_scope(
   ctx: &WasmGenCtx,
   expr: &Calcit,
   local_types: &HashMap<String, WasmTypeEvidence>,
   closures: &HashMap<String, Arc<InlineClosure>>,
+) -> Option<Arc<InlineClosure>> {
+  let self_closure = ctx.self_closure.as_ref().map(|s| Arc::new(s.clone()));
+  capture_inline_closure_with_locals(ctx, expr, local_types, closures, &ctx.locals, self_closure)
+}
+
+fn capture_inline_closure_with_locals(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  captured_locals: &HashMap<String, u32>,
+  captured_self_closure: Option<Arc<SelfClosureCapture>>,
 ) -> Option<Arc<InlineClosure>> {
   let (params, body) = try_extract_inline_lambda(expr)?;
   let (required, rest) = inline_lambda_shape(expr)?;
@@ -54,18 +68,27 @@ pub(super) fn capture_inline_closure_in_scope(
     },
     _ => None,
   };
+  let (arg_types, return_type) = match expr {
+    Calcit::Fn { info, .. } => (info.arg_types.clone(), Some(info.return_type.clone())),
+    _ => infer_static_type_from_expr(expr)
+      .and_then(|ty| ty.resolve_to_fn())
+      .map(|sig| (sig.arg_types.clone(), Some(sig.return_type.clone())))
+      .unwrap_or_else(|| (vec![], None)),
+  };
   Some(Arc::new(InlineClosure {
     required: required - option_types.len(),
     params,
     rest,
     option_types,
+    arg_types,
+    return_type,
     body,
-    captured_locals: ctx.locals.clone(),
+    captured_locals: captured_locals.clone(),
     captured_local_types: local_types.clone(),
     captured_closures: closures.clone(),
     self_name,
     materialized_local: None,
-    captured_self_closure: ctx.self_closure.as_ref().map(|s| Arc::new(s.clone())),
+    captured_self_closure,
   }))
 }
 
@@ -261,6 +284,8 @@ pub(super) fn resolve_inline_closure_in_scope(
           .skip(definition.params.len() - optional)
           .cloned()
           .collect(),
+        arg_types: definition.arg_types.clone(),
+        return_type: None,
         body: definition.body.clone(),
         captured_locals: HashMap::new(),
         captured_local_types: HashMap::new(),
@@ -269,8 +294,579 @@ pub(super) fn resolve_inline_closure_in_scope(
       }))
     }
     _ => capture_inline_closure_in_scope(ctx, expr, local_types, closures)
-      .or_else(|| resolve_composed_inline_closure_in_scope(ctx, expr, local_types, closures)),
+      .or_else(|| resolve_composed_inline_closure_in_scope(ctx, expr, local_types, closures))
+      .or_else(|| resolve_inline_closure_call_in_scope(ctx, expr, local_types, closures, &ctx.locals, 0)),
   }
+}
+
+fn is_pure_inline_capture_expr_in_scope(
+  expr: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  scope_locals: &HashMap<String, u32>,
+) -> bool {
+  match expr {
+    Calcit::Nil | Calcit::Unit | Calcit::Bool(_) | Calcit::Number(_) | Calcit::Tag(_) | Calcit::Str(_) => true,
+    Calcit::Local(local) => local_types.contains_key(local.sym.as_ref()) || scope_locals.contains_key(local.sym.as_ref()),
+    Calcit::Symbol { sym, .. } => local_types.contains_key(sym.as_ref()) || scope_locals.contains_key(sym.as_ref()),
+    _ => false,
+  }
+}
+
+fn is_pure_inline_capture_expr(ctx: &WasmGenCtx, expr: &Calcit, local_types: &HashMap<String, WasmTypeEvidence>) -> bool {
+  is_pure_inline_capture_expr_in_scope(expr, local_types, &ctx.locals)
+}
+
+fn defn_list_bound_names(items: &crate::wasm::host::calcit::CalcitList) -> Option<Vec<String>> {
+  if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
+    return None;
+  }
+  let Calcit::List(args) = items.get(2)? else {
+    return None;
+  };
+  let mut bound = Vec::new();
+  if let Some(Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. }) = items.get(1) {
+    let n = sym.as_ref();
+    if !n.is_empty() && !n.starts_with("fn%") {
+      bound.push(n.to_owned());
+    }
+  }
+  for arg in args.iter() {
+    if let Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } = arg
+      && !matches!(sym.as_ref(), "&" | "?")
+    {
+      bound.push(sym.as_ref().to_owned());
+    }
+  }
+  Some(bound)
+}
+
+fn collect_free_var_names(expr: &Calcit, bound: &mut HashSet<String>, out: &mut HashSet<String>) {
+  match expr {
+    Calcit::Local(local) => {
+      if !bound.contains(local.sym.as_ref()) {
+        out.insert(local.sym.as_ref().to_owned());
+      }
+    }
+    Calcit::Symbol { sym, .. } => {
+      if !bound.contains(sym.as_ref()) {
+        out.insert(sym.as_ref().to_owned());
+      }
+    }
+    Calcit::List(items) => {
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+        && let Some(Calcit::List(pair)) = items.get(1)
+      {
+        let mut added = None;
+        if pair.len() >= 2 {
+          collect_free_var_names(&pair[1], bound, out);
+          let bound_name = match pair.first() {
+            Some(Calcit::Local(local)) => Some(local.sym.as_ref().to_owned()),
+            Some(Calcit::Symbol { sym, .. }) => Some(sym.as_ref().to_owned()),
+            _ => None,
+          };
+          if let Some(name) = bound_name
+            && bound.insert(name.clone())
+          {
+            added = Some(name);
+          }
+        }
+        for stmt in items.iter().skip(2) {
+          collect_free_var_names(stmt, bound, out);
+        }
+        if let Some(name) = added {
+          bound.remove(&name);
+        }
+        return;
+      }
+      if let Some(fn_bound) = defn_list_bound_names(items) {
+        let mut inserted = Vec::new();
+        for name in fn_bound {
+          if bound.insert(name.clone()) {
+            inserted.push(name);
+          }
+        }
+        for stmt in items.iter().skip(3) {
+          collect_free_var_names(stmt, bound, out);
+        }
+        for name in inserted {
+          bound.remove(&name);
+        }
+        return;
+      }
+      for item in items.iter() {
+        collect_free_var_names(item, bound, out);
+      }
+    }
+    Calcit::Fn { info, .. } => {
+      let mut inserted = Vec::new();
+      for param in fn_param_names(&info.args) {
+        if bound.insert(param.clone()) {
+          inserted.push(param);
+        }
+      }
+      for stmt in &info.body {
+        collect_free_var_names(stmt, bound, out);
+      }
+      for name in inserted {
+        bound.remove(&name);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn free_vars_of_expr(expr: &Calcit) -> HashSet<String> {
+  let mut free = HashSet::new();
+  collect_free_var_names(expr, &mut HashSet::new(), &mut free);
+  free
+}
+
+fn bindings_capture_bound_names<'a>(
+  body_stmts: impl IntoIterator<Item = &'a Calcit>,
+  bindings: &HashMap<String, Calcit>,
+  bound_names: &HashSet<String>,
+) -> bool {
+  if bindings.is_empty() || bound_names.is_empty() {
+    return false;
+  }
+  let mut body_free = HashSet::new();
+  for stmt in body_stmts {
+    collect_free_var_names(stmt, &mut HashSet::new(), &mut body_free);
+  }
+  bindings
+    .iter()
+    .any(|(k, v)| body_free.contains(k) && free_vars_of_expr(v).iter().any(|free_name| bound_names.contains(free_name)))
+}
+
+fn substitute_pure_bindings_in_expr(expr: &Calcit, bindings: &HashMap<String, Calcit>) -> Option<Calcit> {
+  if bindings.is_empty() {
+    return Some(expr.clone());
+  }
+  match expr {
+    Calcit::Local(local) => Some(bindings.get(local.sym.as_ref()).cloned().unwrap_or_else(|| expr.clone())),
+    Calcit::Symbol { sym, .. } => Some(bindings.get(sym.as_ref()).cloned().unwrap_or_else(|| expr.clone())),
+    Calcit::List(items) => {
+      if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+        && let Some(Calcit::List(pair)) = items.get(1)
+      {
+        let mut inner = bindings.clone();
+        let mut out_items = Vec::with_capacity(items.len());
+        out_items.push(items[0].clone());
+        if pair.len() >= 2 {
+          let bound_name = match pair.first() {
+            Some(Calcit::Local(local)) => Some(local.sym.as_ref().to_owned()),
+            Some(Calcit::Symbol { sym, .. }) => Some(sym.as_ref().to_owned()),
+            _ => None,
+          };
+          let new_val = substitute_pure_bindings_in_expr(&pair[1], bindings)?;
+          out_items.push(Calcit::from(vec![pair[0].clone(), new_val]));
+          if let Some(name) = bound_name {
+            inner.remove(&name);
+            let bound_set = HashSet::from([name]);
+            if bindings_capture_bound_names(items.iter().skip(2), &inner, &bound_set) {
+              return None;
+            }
+          }
+        } else {
+          out_items.push(items[1].clone());
+        }
+        for stmt in items.iter().skip(2) {
+          out_items.push(substitute_pure_bindings_in_expr(stmt, &inner)?);
+        }
+        return Some(Calcit::from(out_items));
+      }
+      if let Some(fn_bound) = defn_list_bound_names(items) {
+        let mut inner = bindings.clone();
+        let mut bound_set = HashSet::new();
+        for name in fn_bound {
+          inner.remove(&name);
+          bound_set.insert(name);
+        }
+        if inner.is_empty() {
+          return Some(expr.clone());
+        }
+        if bindings_capture_bound_names(items.iter().skip(3), &inner, &bound_set) {
+          return None;
+        }
+        let mut out_items = Vec::with_capacity(items.len());
+        out_items.extend(items.iter().take(3).cloned());
+        for stmt in items.iter().skip(3) {
+          out_items.push(substitute_pure_bindings_in_expr(stmt, &inner)?);
+        }
+        return Some(Calcit::from(out_items));
+      }
+      let mut out_items = Vec::with_capacity(items.len());
+      for item in items.iter() {
+        out_items.push(substitute_pure_bindings_in_expr(item, bindings)?);
+      }
+      Some(Calcit::from(out_items))
+    }
+    Calcit::Fn { id, info } => {
+      let mut inner = bindings.clone();
+      let mut bound_set = HashSet::new();
+      for param in fn_param_names(&info.args) {
+        inner.remove(&param);
+        bound_set.insert(param);
+      }
+      if inner.is_empty() {
+        return Some(expr.clone());
+      }
+      if bindings_capture_bound_names(info.body.iter(), &inner, &bound_set) {
+        return None;
+      }
+      let mut new_info = (**info).clone();
+      let mut new_body = Vec::with_capacity(new_info.body.len());
+      for stmt in &new_info.body {
+        new_body.push(substitute_pure_bindings_in_expr(stmt, &inner)?);
+      }
+      new_info.body = new_body;
+      Some(Calcit::Fn {
+        id: id.clone(),
+        info: Arc::new(new_info),
+      })
+    }
+    _ => Some(expr.clone()),
+  }
+}
+
+pub(super) fn static_type_predicate_in_scope(
+  ctx: &WasmGenCtx,
+  cond: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+) -> Option<bool> {
+  let Calcit::List(items) = cond else {
+    return match cond {
+      Calcit::Bool(b) => Some(*b),
+      Calcit::Nil => Some(false),
+      _ => None,
+    };
+  };
+  if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) && (3..=4).contains(&items.len()) {
+    let cond_val = static_type_predicate_in_scope(ctx, &items[1], local_types, closures)?;
+    return if cond_val {
+      static_type_predicate_in_scope(ctx, &items[2], local_types, closures)
+    } else if let Some(alt) = items.get(3) {
+      static_type_predicate_in_scope(ctx, alt, local_types, closures)
+    } else {
+      Some(false)
+    };
+  }
+  if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+    && items.len() >= 3
+    && let Some(Calcit::List(pair)) = items.get(1)
+  {
+    if (2..items.len() - 1).any(|idx| !is_closure_metadata_hint(&items[idx])) {
+      return None;
+    }
+    if pair.is_empty() {
+      return static_type_predicate_in_scope(ctx, items.iter().last()?, local_types, closures);
+    }
+    if pair.len() == 2 {
+      let name = match &pair[0] {
+        Calcit::Local(local) => local.sym.as_ref().to_owned(),
+        Calcit::Symbol { sym, .. } => sym.as_ref().to_owned(),
+        _ => return None,
+      };
+      let mut next_types = local_types.clone();
+      let mut next_closures = closures.clone();
+      if is_pure_inline_capture_expr(ctx, &pair[1], local_types) {
+        let ev = infer_wasm_evidence_in_scope(ctx, &pair[1], local_types, closures, &mut HashSet::new())?;
+        next_types.insert(name.clone(), ev);
+        next_closures.remove(&name);
+      } else if inline_closure_tail(&pair[1]).0.is_empty()
+        && let Some(c) = resolve_inline_closure_in_scope(ctx, &pair[1], local_types, closures)
+      {
+        next_closures.insert(name.clone(), c);
+        next_types.insert(name, WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::DynFn)));
+      } else {
+        return None;
+      }
+      return static_type_predicate_in_scope(ctx, items.iter().last()?, &next_types, &next_closures);
+    }
+    return None;
+  }
+  let check_var_kind = |arg: &Calcit, expected: &str| -> Option<bool> {
+    if resolve_inline_closure_in_scope(ctx, arg, local_types, closures).is_some() {
+      return Some(expected == "fn");
+    }
+    let ev = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, &mut HashSet::new())?;
+    let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+    equality::proven_disjoint_value_kind(&ty).map(|k| k == expected)
+  };
+  let core_name = match items.first()? {
+    Calcit::Proc(proc) if items.len() == 2 => match proc {
+      CalcitProc::ListQuestion => Some("list?"),
+      CalcitProc::MapQuestion => Some("map?"),
+      CalcitProc::SetQuestion => Some("set?"),
+      CalcitProc::StringQuestion => Some("string?"),
+      CalcitProc::FnQuestion => Some("fn?"),
+      CalcitProc::Not => Some("not"),
+      _ => None,
+    },
+    Calcit::Import(imp) if imp.ns.as_ref() == crate::wasm::host::calcit::CORE_NS => Some(imp.def.as_ref()),
+    Calcit::Symbol { sym, info, .. }
+      if info.at_ns.as_ref() == crate::wasm::host::calcit::CORE_NS
+        && !local_types.contains_key(sym.as_ref())
+        && !ctx.locals.contains_key(sym.as_ref())
+        && !closures.contains_key(sym.as_ref()) =>
+    {
+      Some(sym.as_ref())
+    }
+    _ => None,
+  }?;
+  match core_name {
+    "list?" if items.len() == 2 => check_var_kind(&items[1], "list"),
+    "map?" if items.len() == 2 => check_var_kind(&items[1], "map"),
+    "set?" if items.len() == 2 => check_var_kind(&items[1], "set"),
+    "string?" if items.len() == 2 => check_var_kind(&items[1], "string"),
+    "fn?" if items.len() == 2 => check_var_kind(&items[1], "fn"),
+    "not" if items.len() == 2 => static_type_predicate_in_scope(ctx, &items[1], local_types, closures).map(|b| !b),
+    "and" => {
+      let mut all_true = true;
+      for arg in items.iter().skip(1) {
+        match static_type_predicate_in_scope(ctx, arg, local_types, closures) {
+          Some(false) => return Some(false),
+          Some(true) => {}
+          None => all_true = false,
+        }
+      }
+      all_true.then_some(true)
+    }
+    "or" => {
+      let mut all_false = true;
+      for arg in items.iter().skip(1) {
+        match static_type_predicate_in_scope(ctx, arg, local_types, closures) {
+          Some(true) => return Some(true),
+          Some(false) => {}
+          None => all_false = false,
+        }
+      }
+      all_false.then_some(false)
+    }
+    _ => None,
+  }
+}
+
+pub(super) fn is_closure_metadata_hint(stmt: &Calcit) -> bool {
+  crate::wasm::host::builtins::syntax::is_function_metadata_hint(stmt)
+    || matches!(stmt, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _))))
+}
+
+struct ClosureReturnScope<'a> {
+  local_types: &'a HashMap<String, WasmTypeEvidence>,
+  closures: &'a HashMap<String, Arc<InlineClosure>>,
+  scope_locals: &'a HashMap<String, u32>,
+  scope_self_closure: Option<Arc<SelfClosureCapture>>,
+}
+
+fn eval_inline_closure_body_for_closure_return(
+  ctx: &WasmGenCtx,
+  body: &[Calcit],
+  scope: &ClosureReturnScope<'_>,
+  pure_bindings: &HashMap<String, Calcit>,
+  depth: usize,
+) -> Option<Arc<InlineClosure>> {
+  if depth > 4 || body.is_empty() {
+    return None;
+  }
+  let executable = body.iter().filter(|stmt| !is_closure_metadata_hint(stmt)).collect::<Vec<_>>();
+  if executable.len() != 1 {
+    return None;
+  }
+  let tail = executable[0];
+  if let Calcit::List(items) = tail {
+    if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+      && let Some(Calcit::List(pair)) = items.get(1)
+    {
+      let rest_body = items.iter().skip(2).cloned().collect::<Vec<_>>();
+      if pair.is_empty() {
+        return eval_inline_closure_body_for_closure_return(ctx, &rest_body, scope, pure_bindings, depth);
+      }
+      let name = match pair.first()? {
+        Calcit::Local(local) => local.sym.as_ref().to_owned(),
+        Calcit::Symbol { sym, .. } => sym.as_ref().to_owned(),
+        _ => return None,
+      };
+      let val_expr = pair.get(1)?;
+      let mut next_types = scope.local_types.clone();
+      let mut next_closures = scope.closures.clone();
+      let mut next_pure = pure_bindings.clone();
+      let subst_val = substitute_pure_bindings_in_expr(val_expr, pure_bindings)?;
+      if let Some(bound_closure) = resolve_inline_closure_in_scope_depth(ctx, &subst_val, scope, depth + 1) {
+        next_closures.insert(name.clone(), bound_closure);
+        next_types.insert(name.clone(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::DynFn)));
+        next_pure.remove(&name);
+      } else {
+        if !is_pure_inline_capture_expr_in_scope(&subst_val, scope.local_types, scope.scope_locals) {
+          return None;
+        }
+        let val_ev = infer_wasm_evidence_in_scope(ctx, &subst_val, scope.local_types, scope.closures, &mut HashSet::new())?;
+        next_types.insert(name.clone(), val_ev);
+        next_closures.remove(&name);
+        next_pure.insert(name, subst_val);
+      }
+      let next_scope = ClosureReturnScope {
+        local_types: &next_types,
+        closures: &next_closures,
+        scope_locals: scope.scope_locals,
+        scope_self_closure: scope.scope_self_closure.clone(),
+      };
+      return eval_inline_closure_body_for_closure_return(ctx, &rest_body, &next_scope, &next_pure, depth);
+    }
+    if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::If, _))) && items.len() == 4 {
+      if let Some(cond_val) = static_type_predicate_in_scope(ctx, &items[1], scope.local_types, scope.closures) {
+        let branch = if cond_val { &items[2] } else { &items[3] };
+        return eval_inline_closure_body_for_closure_return(ctx, std::slice::from_ref(branch), scope, pure_bindings, depth);
+      }
+      return None;
+    }
+  }
+  let mut resolved = resolve_inline_closure_in_scope_depth(ctx, tail, scope, depth + 1)?;
+  if !pure_bindings.is_empty() {
+    let mut cloned = (*resolved).clone();
+    let mut active_pure = pure_bindings.clone();
+    for param in &cloned.params {
+      active_pure.remove(param);
+    }
+    for cap_name in cloned.captured_closures.keys() {
+      active_pure.remove(cap_name);
+    }
+    let mut body_free = HashSet::new();
+    for stmt in &cloned.body {
+      collect_free_var_names(stmt, &mut HashSet::new(), &mut body_free);
+    }
+    active_pure.retain(|k, _| body_free.contains(k));
+    let param_set: HashSet<String> = cloned.params.iter().cloned().collect();
+    if bindings_capture_bound_names(cloned.body.iter(), &active_pure, &param_set) {
+      return None;
+    }
+    if !active_pure.is_empty() {
+      let mut new_body = Vec::with_capacity(cloned.body.len());
+      for stmt in &cloned.body {
+        new_body.push(substitute_pure_bindings_in_expr(stmt, &active_pure)?);
+      }
+      cloned.body = new_body;
+      for expr_val in active_pure.values() {
+        for name in free_vars_of_expr(expr_val) {
+          if let Some(&loc) = scope.scope_locals.get(&name) {
+            cloned.captured_locals.insert(name.clone(), loc);
+          }
+          if let Some(ev) = scope.local_types.get(&name) {
+            cloned.captured_local_types.insert(name, ev.clone());
+          }
+        }
+      }
+      resolved = Arc::new(cloned);
+    }
+  }
+  Some(resolved)
+}
+
+fn resolve_inline_closure_in_scope_depth(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  scope: &ClosureReturnScope<'_>,
+  depth: usize,
+) -> Option<Arc<InlineClosure>> {
+  if depth > 4 {
+    return None;
+  }
+  if depth == 0 {
+    return resolve_inline_closure_in_scope(ctx, expr, scope.local_types, scope.closures);
+  }
+  match expr {
+    Calcit::Local(local) => scope.closures.get(local.sym.as_ref()).cloned(),
+    Calcit::Symbol { sym, .. } if scope.closures.contains_key(sym.as_ref()) => scope.closures.get(sym.as_ref()).cloned(),
+    Calcit::Symbol { sym, .. } if scope.local_types.contains_key(sym.as_ref()) || scope.scope_locals.contains_key(sym.as_ref()) => None,
+    Calcit::Import(_) | Calcit::Symbol { .. } => resolve_inline_closure_in_scope(ctx, expr, scope.local_types, scope.closures),
+    _ => capture_inline_closure_with_locals(
+      ctx,
+      expr,
+      scope.local_types,
+      scope.closures,
+      scope.scope_locals,
+      scope.scope_self_closure.clone(),
+    )
+    .or_else(|| resolve_composed_inline_closure_in_scope(ctx, expr, scope.local_types, scope.closures))
+    .or_else(|| resolve_inline_closure_call_in_scope(ctx, expr, scope.local_types, scope.closures, scope.scope_locals, depth)),
+  }
+}
+
+fn resolve_inline_closure_call_in_scope(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  scope_locals: &HashMap<String, u32>,
+  depth: usize,
+) -> Option<Arc<InlineClosure>> {
+  if depth > 4 {
+    return None;
+  }
+  let Calcit::List(items) = expr else {
+    return None;
+  };
+  let head = items.first()?;
+  if matches!(head, Calcit::Syntax(_, _) | Calcit::Proc(_) | Calcit::Method(_, _)) {
+    return None;
+  }
+  let caller_scope = ClosureReturnScope {
+    local_types,
+    closures,
+    scope_locals,
+    scope_self_closure: None,
+  };
+  let callee = resolve_inline_closure_in_scope_depth(ctx, head, &caller_scope, depth + 1)?;
+  let args = items.iter().skip(1).collect::<Vec<_>>();
+  if callee.rest || !callee.accepts(args.len()) || callee.body.iter().any(check_uses_recur) {
+    return None;
+  }
+  let mut body_locals = callee.captured_locals.clone();
+  let mut body_types = callee.captured_local_types.clone();
+  let mut body_closures = callee.captured_closures.clone();
+  let mut pure_bindings = HashMap::new();
+  for (param, idx) in callee.params.iter().zip(0..callee.params.len()) {
+    if let Some(&arg) = args.get(idx) {
+      if let Some(arg_closure) = resolve_inline_closure_in_scope_depth(ctx, arg, &caller_scope, depth + 1) {
+        body_closures.insert(param.clone(), arg_closure);
+        body_types.insert(param.clone(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::DynFn)));
+      } else {
+        if !is_pure_inline_capture_expr_in_scope(arg, local_types, scope_locals) {
+          return None;
+        }
+        let arg_ev = infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, &mut HashSet::new())?;
+        for free_name in free_vars_of_expr(arg) {
+          if callee.captured_closures.contains_key(&free_name) {
+            return None;
+          }
+          if let Some(&caller_loc) = scope_locals.get(&free_name) {
+            if let Some(&callee_loc) = body_locals.get(&free_name)
+              && callee_loc != caller_loc
+            {
+              return None;
+            }
+            body_locals.insert(free_name.clone(), caller_loc);
+          }
+          if let Some(ev) = local_types.get(&free_name) {
+            body_types.insert(free_name, ev.clone());
+          }
+        }
+        body_types.insert(param.clone(), arg_ev);
+        body_closures.remove(param);
+        pure_bindings.insert(param.clone(), arg.clone());
+      }
+    } else {
+      return None;
+    }
+  }
+  let callee_scope = ClosureReturnScope {
+    local_types: &body_types,
+    closures: &body_closures,
+    scope_locals: &body_locals,
+    scope_self_closure: callee.captured_self_closure.clone(),
+  };
+  eval_inline_closure_body_for_closure_return(ctx, &callee.body, &callee_scope, &pure_bindings, depth + 1)
 }
 
 pub(super) fn coerce_to_inline_closure_in_scope(
@@ -401,7 +997,7 @@ pub(super) fn resolve_composed_inline_closure_in_scope(
   if definition.params.len() != 2 {
     return None;
   }
-  let inner_lambda = definition.body.last()?;
+  let inner_lambda = definition.body.iter().rfind(|stmt| !is_closure_metadata_hint(stmt))?;
   let base_closure = capture_inline_closure_in_scope(ctx, inner_lambda, local_types, closures)?;
   let mut composed = (*base_closure).clone();
   for param in &definition.params {
@@ -537,10 +1133,37 @@ pub(super) fn emit_inline_closure_call(
         bound.push((InlineArgument::Closure(arg_closure, None), None));
       }
     } else {
-      let annotation = infer_wasm_value_evidence(ctx, arg);
+      let mut annotation = infer_wasm_value_evidence(ctx, arg);
       let function_value = resolve_known_function_value(ctx, arg);
       let number_literal = resolve_known_number_literal(ctx, arg);
-      emit_expr(ctx, arg)?;
+      let coerced_storage = closure.arg_types.get(index).and_then(|expected_ty| {
+        let ev = annotation.as_ref()?;
+        let exp_param = expand_wasm_value_type(expected_ty);
+        let ev_ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+        let needs_tuple_widening = matches!(
+          (&*exp_param, &*ev_ty),
+          (CalcitTypeAnnotation::List(_), CalcitTypeAnnotation::Tuple(slots))
+            if tuple_slots_have_colliding_kinds(slots)
+        );
+        needs_tuple_widening
+          .then(|| {
+            super::assert_type_target_open_storage_from_flags(
+              &ev.storage,
+              exp_param.as_ref(),
+              || super::expr_and_evidence_boxable_as_boxed(ctx, arg, ev),
+              || super::expr_and_evidence_boxable_as_boxed(ctx, arg, ev),
+            )
+          })
+          .flatten()
+      });
+      if let Some(target_storage) = &coerced_storage {
+        emit_storage_value(ctx, arg, NativeValRepr::F64, target_storage)?;
+        if let Some(ev) = &mut annotation {
+          ev.storage = target_storage.clone();
+        }
+      } else {
+        emit_expr(ctx, arg)?;
+      }
       let idx = ctx.alloc_local();
       ctx.emit(Instruction::LocalSet(idx));
       // This fresh argument slot belongs to a non-recursive inline invocation;
@@ -610,7 +1233,38 @@ pub(super) fn emit_inline_closure_with_bindings(
   closure: &InlineClosure,
   bindings: Vec<InlineBinding>,
 ) -> Result<(), String> {
-  scoped_inline_closure(ctx, closure, bindings, |ctx| emit_body(ctx, &closure.body))
+  scoped_inline_closure(ctx, closure, bindings, |ctx| {
+    if let Some(ret_ty) = &closure.return_type
+      && let Some(tail_idx) = closure.body.iter().rposition(|stmt| !is_closure_metadata_hint(stmt))
+    {
+      let exp_ret = expand_wasm_value_type(ret_ty);
+      if !matches!(exp_ret.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        let mut type_bindings = TypeBindings::new();
+        for (param, expected_ty) in closure.params.iter().zip(closure.arg_types.iter()) {
+          if let Some(actual_ev) = ctx.local_types.get(param) {
+            let actual_ty = actual_ev.scalar_origin.as_ref().unwrap_or(&actual_ev.annotation);
+            let _ = prove_wasm_arg_bindings(actual_ty, expected_ty, &mut type_bindings);
+          }
+        }
+        let inst_ret = expand_wasm_value_type(&replace_unbound_type_vars_with_never(&exp_ret.substitute_type_vars(&type_bindings)));
+        let tail = &closure.body[tail_idx];
+        let tail_ev = infer_wasm_evidence(ctx, tail);
+        if let Some(boxed_storage) = super::assert_type_target_open_storage_from_flags(
+          &tail_ev.storage,
+          inst_ret.as_ref(),
+          || super::expr_and_evidence_boxable_as_boxed(ctx, tail, &tail_ev),
+          || super::expr_and_evidence_boxable_as_boxed(ctx, tail, &tail_ev),
+        ) {
+          for stmt in &closure.body[..tail_idx] {
+            emit_expr(ctx, stmt)?;
+            ctx.emit(Instruction::Drop);
+          }
+          return emit_storage_value(ctx, tail, NativeValRepr::F64, &boxed_storage);
+        }
+      }
+    }
+    emit_body(ctx, &closure.body)
+  })
 }
 
 /// Run `emit` in the closure's captured scope with its parameters bound.
@@ -1338,6 +1992,24 @@ fn canonicalize_boxed_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
   }
 }
 
+pub(super) fn tuple_slots_have_colliding_kinds(slots: &[Arc<CalcitTypeAnnotation>]) -> bool {
+  let mut first_kind: Option<&'static str> = None;
+  for slot in slots {
+    let ty = expand_wasm_value_type(slot);
+    let Some(kind) = equality::proven_disjoint_value_kind(&ty) else {
+      return true;
+    };
+    if let Some(prev) = first_kind {
+      if prev != kind {
+        return true;
+      }
+    } else {
+      first_kind = Some(kind);
+    }
+  }
+  false
+}
+
 fn canonical_boxed_arg_evidence(
   expected: &Arc<CalcitTypeAnnotation>,
   actual: &WasmTypeEvidence,
@@ -1345,16 +2017,18 @@ fn canonical_boxed_arg_evidence(
 ) -> WasmTypeEvidence {
   let exp_ty = expand_wasm_value_type(expected);
   let act_ty = expand_wasm_value_type(&actual.annotation);
-  if matches!(exp_ty.as_ref(), CalcitTypeAnnotation::List(_)) && matches!(act_ty.as_ref(), CalcitTypeAnnotation::Tuple(_)) {
-    return WasmTypeEvidence {
+  if matches!(exp_ty.as_ref(), CalcitTypeAnnotation::List(_))
+    && let CalcitTypeAnnotation::Tuple(slots) = act_ty.as_ref()
+    && tuple_slots_have_colliding_kinds(slots)
+    && type_is_boxable_closed(&actual.annotation)
+  {
+    WasmTypeEvidence {
       storage: OpenStorage::Boxed,
       ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())))
-    };
-  }
-  if matches!(act_ty.as_ref(), CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn) && !act_ty.contains_type_var() {
-    return WasmTypeEvidence::contract(canonicalize_boxed_annotation(&act_ty));
-  }
-  if type_evidence::contains_open_dynamic(expected) || (widen_type_vars && expected.contains_type_var()) {
+    }
+  } else if matches!(act_ty.as_ref(), CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn) && !act_ty.contains_type_var() {
+    WasmTypeEvidence::contract(canonicalize_boxed_annotation(&act_ty))
+  } else if type_evidence::contains_open_dynamic(expected) || (widen_type_vars && expected.contains_type_var()) {
     WasmTypeEvidence {
       storage: OpenStorage::Boxed,
       ..WasmTypeEvidence::contract(canonicalize_boxed_annotation(expected))

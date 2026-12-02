@@ -273,6 +273,15 @@ fn emit_map_value(ctx: &mut WasmGenCtx, value: &Calcit, evidence: &WasmTypeEvide
 
 /// `&{} key0 val0 key1 val1 ...` — create a map (key-value pairs).
 pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_map_new_with_mode(ctx, args, false)
+}
+
+/// `&{} ...` coerced so every map value uses `STRICT_BOXED` storage.
+pub(super) fn emit_map_new_strict_boxed(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_map_new_with_mode(ctx, args, true)
+}
+
+fn emit_map_new_with_mode(ctx: &mut WasmGenCtx, args: &[Calcit], force_strict_boxed: bool) -> Result<(), String> {
   if !args.len().is_multiple_of(2) {
     return Err("&{} expects even number of args (key-value pairs)".into());
   }
@@ -297,12 +306,16 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     .step_by(2)
     .map(|value| infer_wasm_evidence(ctx, value))
     .collect::<Vec<_>>();
-  let storage = OpenStorage::map_value_storage(
-    &values,
-    args.iter().skip(1).step_by(2).all(OpenStorage::literal_scalar),
-    args.iter().step_by(2).all(|key| matches!(key, Calcit::Tag(_))),
-  )
-  .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?;
+  let storage = if force_strict_boxed {
+    OpenStorage::Boxed
+  } else {
+    OpenStorage::map_value_storage(
+      &values,
+      args.iter().skip(1).step_by(2).all(OpenStorage::literal_scalar),
+      args.iter().step_by(2).all(|key| matches!(key, Calcit::Tag(_))),
+    )
+    .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?
+  };
   let has_unboxed_scalar_val = storage != OpenStorage::Boxed
     && v_descs
       .iter()
@@ -344,7 +357,11 @@ pub(super) fn emit_map_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), 
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
-    emit_map_value(ctx, &args[i * 2 + 1], &values[i], &storage)?;
+    if force_strict_boxed {
+      emit_storage_value(ctx, &args[i * 2 + 1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+    } else {
+      emit_map_value(ctx, &args[i * 2 + 1], &values[i], &storage)?;
+    }
     ctx.emit(Instruction::F64Store(mem_arg_f64((16 + i * 16) as u64)));
   }
 
@@ -1977,17 +1994,13 @@ pub(super) fn extract_pairs_list_key_val_exprs(pairs_arg: &Calcit) -> Option<Vec
   None
 }
 
-pub(super) fn extract_pairs_list_key_exprs(pairs_arg: &Calcit) -> Option<Vec<Calcit>> {
-  extract_pairs_list_key_val_exprs(pairs_arg).map(|pairs| pairs.into_iter().map(|(k, _)| k).collect())
-}
-
 /// `calcit.core/pairs-map xs` — build a map from a list of `[key value]` pairs.
 pub(super) fn emit_pairs_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(1, args, "pairs-map")?;
-  if let Some(key_exprs) = extract_pairs_list_key_exprs(&args[0]) {
-    let key_types = key_exprs
+  if let Some(kv_pairs) = extract_pairs_list_key_val_exprs(&args[0]) {
+    let key_types = kv_pairs
       .iter()
-      .map(|expr| normalize_map_key_type(&infer_wasm_evidence(ctx, expr).annotation))
+      .map(|(expr, _)| normalize_map_key_type(&infer_wasm_evidence(ctx, expr).annotation))
       .collect::<Vec<_>>();
     for (idx, left) in key_types.iter().enumerate() {
       if sets::set_comparison_can_erase_kind(left, left, 0) {
@@ -2006,6 +2019,12 @@ pub(super) fn emit_pairs_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
         }
       }
     }
+    let mut flat_args = Vec::with_capacity(kv_pairs.len() * 2);
+    for (k, v) in kv_pairs {
+      flat_args.push(k);
+      flat_args.push(v);
+    }
+    return emit_map_new(ctx, &flat_args);
   } else {
     let xs_ty = infer_wasm_static_type(ctx, &args[0]).map(|ty| CalcitTypeAnnotation::expand_schema_alias(&ty));
     let elem_ty = match xs_ty.as_deref() {

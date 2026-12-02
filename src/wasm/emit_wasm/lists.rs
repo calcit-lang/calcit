@@ -12,12 +12,16 @@ pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
     .iter()
     .copied()
     .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+  let has_strict_boxed_elem = elem_descs.iter().any(|&d| (d & heap::ELEM_STRICT_BOXED_FLAG) != 0);
   // Fixed heterogeneous tuples (`[1 "a"]`) store raw scalars at their statically known positions;
-  // only set STRICT_BOXED when no unboxed PureScalar element enters the list.
+  // only set STRICT_BOXED when no unboxed PureScalar element enters the list, OR when an element
+  // already carries STRICT_BOXED open storage (requiring all elements to be boxed uniformly).
   let has_unboxed_scalar = elem_descs
     .iter()
     .any(|&d| (d & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32);
-  let elem_desc = if (joined & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed_scalar {
+  let elem_desc = if has_strict_boxed_elem {
+    super::strict_boxed_slot_desc()
+  } else if (joined & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed_scalar {
     ContainerSlotKind::DynamicBoxed as u32
   } else {
     joined
@@ -35,7 +39,11 @@ pub(super) fn emit_list_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(),
 
   for (i, arg) in args.iter().enumerate() {
     ctx.emit(Instruction::LocalGet(ptr));
-    emit_expr(ctx, arg)?;
+    if has_strict_boxed_elem {
+      emit_storage_value(ctx, arg, NativeValRepr::F64, &OpenStorage::Boxed)?;
+    } else {
+      emit_expr(ctx, arg)?;
+    }
     ctx.emit(Instruction::F64Store(mem_arg_f64(((1 + i) * 8) as u64)));
   }
 
@@ -282,67 +290,62 @@ pub(super) fn emit_list_rest(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   Ok(())
 }
 
-/// `append list elem` — new list with element added at end.
-pub(super) fn emit_list_append(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  expect_arity(2, args, "append expects 2 args")?;
+fn emit_list_add_one(ctx: &mut WasmGenCtx, args: &[Calcit], at_front: bool, op_name: &str) -> Result<(), String> {
+  expect_arity(2, args, &format!("{op_name} expects 2 args"))?;
+  let base_ev = infer_wasm_evidence(ctx, &args[0]);
+  let base_boxed = matches!(&base_ev.storage, OpenStorage::Boxed)
+    || matches!(&base_ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed));
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let old_count = emit_load_container_count_i32(ctx, src);
   let src_desc = emit_load_container_kind_i32(ctx, src);
-  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let add_desc = if base_boxed {
+    heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
+  } else {
+    ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1])
+  };
   let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
   let add_desc_local = ctx.alloc_i32(add_desc as i32);
-  // Evaluate element into a local BEFORE allocation
+  // Evaluate element into a local BEFORE allocation.
   let elem = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  if base_boxed {
+    emit_storage_value(ctx, &args[1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+  } else {
+    emit_expr(ctx, &args[1])?;
+  }
   ctx.emit(Instruction::LocalSet(elem));
-  heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
+  if !base_boxed {
+    heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
+  }
 
   let new_count = ctx.i32_offset(old_count, 1);
-
   let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
 
-  // Copy old elements: dst[8..] ← src[8..], boxing PureScalar(tag) when widening to STRICT_BOXED
-  let dst_base = emit_addr_offset(ctx, dst, 8);
-  let src_base = emit_addr_offset(ctx, src, 8);
-  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
-
-  // Store new element at dst[8 + old_count * 8]
-  emit_list_store_elem(ctx, dst, old_count, elem);
+  if at_front {
+    ctx.emit(Instruction::LocalGet(dst));
+    ctx.emit(Instruction::LocalGet(elem));
+    ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
+    let dst_base = emit_addr_offset(ctx, dst, 16);
+    let src_base = emit_addr_offset(ctx, src, 8);
+    heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
+  } else {
+    let dst_base = emit_addr_offset(ctx, dst, 8);
+    let src_base = emit_addr_offset(ctx, src, 8);
+    heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
+    emit_list_store_elem(ctx, dst, old_count, elem);
+  }
 
   ctx.ptr_to_f64(dst);
   Ok(())
 }
 
+/// `append list elem` — new list with element added at end.
+pub(super) fn emit_list_append(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  emit_list_add_one(ctx, args, false, "append")
+}
+
 /// `prepend list elem` — new list with element at front.
 pub(super) fn emit_list_prepend(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  expect_arity(2, args, "prepend expects 2 args")?;
-  let src = emit_ptr_to_i32(ctx, &args[0])?;
-  let old_count = emit_load_container_count_i32(ctx, src);
-  let src_desc = emit_load_container_kind_i32(ctx, src);
-  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
-  let out_desc = emit_join_slot_kind_with_const_i32(ctx, src_desc, add_desc);
-  let add_desc_local = ctx.alloc_i32(add_desc as i32);
-  let elem = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
-  ctx.emit(Instruction::LocalSet(elem));
-  heap::emit_maybe_box_elem_for_target_desc(ctx, elem, add_desc_local, out_desc);
-
-  let new_count = ctx.i32_offset(old_count, 1);
-
-  let dst = emit_alloc_typed_list_dyn(ctx, new_count, out_desc);
-
-  // Store element at dst[8]
-  ctx.emit(Instruction::LocalGet(dst));
-  ctx.emit(Instruction::LocalGet(elem));
-  ctx.emit(Instruction::F64Store(mem_arg_f64(8)));
-
-  // Copy old elements: dst[16..] ← src[8..], boxing PureScalar(tag) when widening to STRICT_BOXED
-  let dst_base = emit_addr_offset(ctx, dst, 16);
-  let src_base = emit_addr_offset(ctx, src, 8);
-  heap::emit_copy_f64_or_box_elems(ctx, dst_base, src_base, old_count, src_desc, out_desc);
-
-  ctx.ptr_to_f64(dst);
-  Ok(())
+  emit_list_add_one(ctx, args, true, "prepend")
 }
 
 /// `butlast list` — new list without the last element.
@@ -1372,8 +1375,19 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
   ctx.emit(Instruction::LocalSet(capacity));
 
+  let elem_ev = infer_wasm_evidence(ctx, &args[1]);
+  let elem_ty = expand_wasm_value_type(elem_ev.scalar_origin.as_ref().unwrap_or(&elem_ev.annotation));
+  let box_elem = super::storage_already_boxed_for_boxed_slot(&elem_ev.storage)
+    || (matches!(
+      elem_ty.as_ref(),
+      CalcitTypeAnnotation::Tuple(slots) if super::specialization::tuple_slots_have_colliding_kinds(slots)
+    ) && super::expr_and_evidence_boxable_as_boxed(ctx, &args[1], &elem_ev));
   let old_desc = emit_load_container_kind_i32(ctx, buf_ptr);
-  let add_desc = ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1]);
+  let add_desc = if box_elem {
+    super::strict_boxed_slot_desc()
+  } else {
+    ContainerSlotKind::infer_expr_slot_desc(ctx, &args[1])
+  };
   let new_desc = emit_join_slot_kind_with_const_i32(ctx, old_desc, add_desc);
   let add_desc_local = ctx.alloc_i32(add_desc as i32);
 
@@ -1433,9 +1447,15 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
 
   // Store the new element at buf_ptr + 16 + count * 8
   let item = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  if box_elem {
+    emit_storage_value(ctx, &args[1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+  } else {
+    emit_expr(ctx, &args[1])?;
+  }
   ctx.emit(Instruction::LocalSet(item));
-  heap::emit_maybe_box_elem_for_target_desc(ctx, item, add_desc_local, new_desc);
+  if !box_elem {
+    heap::emit_maybe_box_elem_for_target_desc(ctx, item, add_desc_local, new_desc);
+  }
 
   let elem_addr = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(buf_ptr));
@@ -1466,7 +1486,42 @@ pub(super) fn emit_buf_list_push(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
 pub(super) fn emit_buf_list_concat(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&buf-list:concat expects 2 args")?;
   let buf_ptr = emit_ptr_to_i32(ctx, &args[0])?;
-  let list_ptr = emit_ptr_to_i32(ctx, &args[1])?;
+  let list_ev = infer_wasm_evidence(ctx, &args[1]);
+  let list_ty = expand_wasm_value_type(list_ev.scalar_origin.as_ref().unwrap_or(&list_ev.annotation));
+  let already_boxed = super::storage_already_boxed_for_boxed_slot(&list_ev.storage);
+  let box_tuple = !already_boxed
+    && matches!(
+      list_ty.as_ref(),
+      CalcitTypeAnnotation::Tuple(slots) if slots.iter().any(super::elem_needs_recursive_boxing)
+    );
+  let elem_ty = match list_ty.as_ref() {
+    CalcitTypeAnnotation::List(elem) => expand_wasm_value_type(elem),
+    _ => list_ty.clone(),
+  };
+  if !already_boxed
+    && !box_tuple
+    && matches!(list_ty.as_ref(), CalcitTypeAnnotation::List(_))
+    && !super::type_is_boxable_closed(&elem_ty)
+  {
+    return Err("E_WASM_NIL_TYPE_EVIDENCE: &buf-list:concat requires a closed or STRICT_BOXED list".into());
+  }
+  let list_ptr = if box_tuple {
+    let boxed_f64 = ctx.alloc_local();
+    emit_storage_value(
+      ctx,
+      &args[1],
+      NativeValRepr::F64,
+      &OpenStorage::ListOf(Box::new(OpenStorage::Boxed)),
+    )?;
+    ctx.emit(Instruction::LocalSet(boxed_f64));
+    let ptr = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(boxed_f64));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::LocalSet(ptr));
+    ptr
+  } else {
+    emit_ptr_to_i32(ctx, &args[1])?
+  };
 
   let list_count = emit_load_container_count_i32(ctx, list_ptr);
   let list_desc = emit_load_container_kind_i32(ctx, list_ptr);
