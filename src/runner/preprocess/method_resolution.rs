@@ -136,7 +136,7 @@ pub(super) fn try_specialize_polymorphic_call(
     // contains?
     ("contains?", T::Map(_, _)) => NativeMapContains,
     ("contains?", T::Set(_)) => NativeSetIncludes,
-    ("contains?", T::StructValue(_)) => NativeStructContains,
+    ("contains?", T::StructValue(def)) if !def.impls.iter().any(|imp| imp.get("contains?").is_some()) => NativeStructContains,
     // rest
     ("rest", T::List(_)) => NativeListRest,
     // assoc
@@ -1615,20 +1615,16 @@ pub(super) fn collect_impls_from_value(value: &Calcit) -> Option<Vec<Arc<CalcitI
   }
 }
 
-pub(super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitImpl>>> {
+fn nominal_impl_tables(type_value: &CalcitTypeAnnotation) -> Option<(&'static str, Vec<Arc<CalcitImpl>>)> {
   if let CalcitTypeAnnotation::TypeRef(name, _) = type_value {
     let reference = name.trim_start_matches('\'').trim_start_matches(':');
     if let Some((ns, def)) = reference.rsplit_once('/') {
       match resolve_program_value_for_preprocess(ns, def, None) {
         Some(Calcit::StructDef(struct_def)) => {
-          let mut impls = resolve_core_impls("&core-struct-impls").unwrap_or_default();
-          impls.extend(struct_def.impls.iter().cloned());
-          return Some(impls);
+          return Some(("&core-struct-impls", struct_def.impls.clone()));
         }
         Some(Calcit::EnumDef(enum_def)) => {
-          let mut impls = resolve_core_impls("&core-enum-impls").unwrap_or_default();
-          impls.extend(enum_def.impls.iter().cloned());
-          return Some(impls);
+          return Some(("&core-enum-impls", enum_def.impls.clone()));
         }
         _ => {}
       }
@@ -1636,19 +1632,22 @@ pub(super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<V
   }
 
   if let Some(struct_def) = type_value.resolve_to_struct() {
-    // Prepend core struct impls; user impls come after and win (last_wins=true)
-    let mut impls = resolve_core_impls("&core-struct-impls").unwrap_or_default();
-    impls.extend(struct_def.impls.iter().cloned());
-    return Some(impls);
+    return Some(("&core-struct-impls", struct_def.impls));
   }
 
   if let Some(enum_def) = type_value.resolve_to_enum() {
-    // Prepend core enum impls; user impls come after and win (last_wins=true)
-    let mut impls = resolve_core_impls("&core-enum-impls").unwrap_or_default();
-    impls.extend(enum_def.impls.iter().cloned());
-    return Some(impls);
+    return Some(("&core-enum-impls", enum_def.impls));
   }
 
+  None
+}
+
+pub(super) fn get_impls_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitImpl>>> {
+  if let Some((core, attached)) = nominal_impl_tables(type_value) {
+    let mut impls = resolve_core_impls(core).unwrap_or_default();
+    impls.extend(attached);
+    return Some(impls);
+  }
   if let CalcitTypeAnnotation::AnonymousEnum = type_value {
     // Untyped enum: only core impls
     if let Some(core_impls) = resolve_core_impls("&core-enum-impls") {
@@ -2618,18 +2617,121 @@ pub fn static_method_descriptors(type_value: &CalcitTypeAnnotation) -> Option<Ve
   }
 }
 
-/// The public `contains?` handles List, String, Map and Set receivers with its
-/// own key checks before falling back to the receiver's `.contains?` method.
-/// Only nominal Enum or Struct receivers reach that method with a statically
-/// known implementation; an open `'Enum` value may carry its own impl.
-pub(super) fn public_contains_reaches_method(receiver_type: &CalcitTypeAnnotation) -> bool {
-  match receiver_type {
-    CalcitTypeAnnotation::Enum(_, _)
-    | CalcitTypeAnnotation::EnumValue(_)
-    | CalcitTypeAnnotation::Struct(_, _)
-    | CalcitTypeAnnotation::StructValue(_) => true,
-    CalcitTypeAnnotation::TypeRef(_, _) => receiver_type.resolve_to_enum().is_some() || receiver_type.resolve_to_struct().is_some(),
-    _ => false,
+/// Public collection branches precede method dispatch. A nominal receiver's
+/// attached methods take precedence over the core fallback, as in invoke_method.
+pub(super) fn public_predicate_impls(receiver: &CalcitTypeAnnotation, name: &str) -> Option<Vec<Arc<CalcitImpl>>> {
+  use CalcitTypeAnnotation as T;
+  if receiver.open_family_name() == Some("AnyStruct")
+    || matches!(
+      receiver,
+      T::AnonymousEnum | T::Nullable(..) | T::List(_) | T::Tuple(_) | T::String | T::Map(..) | T::Set(_)
+    )
+  {
+    return None;
+  }
+  if let Some((core, attached)) = nominal_impl_tables(receiver) {
+    if attached.iter().any(|imp| imp.get(name).is_some()) {
+      return Some(attached);
+    }
+    return resolve_core_impls(core);
+  }
+  get_impls_from_type(receiver)
+}
+
+pub(super) fn checked_predicate_method<'a>(
+  receiver: &CalcitTypeAnnotation,
+  impls: &'a [Arc<CalcitImpl>],
+  name: &str,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  call_stack: &CallStackList,
+  location: Option<NodeLocation>,
+) -> Result<Option<ImplMethodCandidate<'a>>, CalcitErr> {
+  let selected = match resolve_impl_method(receiver, impls, name) {
+    ImplMethodResolution::Selected(selected) => selected,
+    ImplMethodResolution::Ambiguous(candidates) if strict_types_enabled() => {
+      return Err(ambiguous_impl_method_error(name, &candidates, call_stack, location));
+    }
+    ImplMethodResolution::Missing if strict_types_enabled() => {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Type,
+        format!(
+          "`{name}` needs a receiver with method `.{name}`; {} has no such method",
+          receiver.describe()
+        ),
+        "E_UNKNOWN_METHOD",
+        call_stack,
+        location,
+      ));
+    }
+    _ => return Ok(None),
+  };
+  if strict_types_enabled() {
+    if let Some(signature) =
+      type_inference::infer_type_from_expr(selected.entry, scope_types).and_then(|ty| ty.resolve_to_nonoptional_fn())
+    {
+      let arity = signature.call_arity();
+      if args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max) {
+        return Err(CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Arity,
+          format!(
+            "`.{name}` on {} cannot accept the {} arguments supplied by `{name}` (including the receiver)",
+            receiver.describe(),
+            args.len()
+          ),
+          "E_METHOD_ARITY",
+          call_stack,
+          location,
+        ));
+      }
+    }
+    let contract = static_method_contract_with_impls(receiver, name, None, Some(impls), Some(scope_types));
+    if let Some(result) = contract.return_type
+      && !matches!(result.as_ref(), CalcitTypeAnnotation::Never)
+      && !CalcitTypeAnnotation::Bool.is_compatible_with(&result)
+    {
+      return Err(CalcitErr::use_msg_stack_location_with_code(
+        CalcitErrKind::Type,
+        format!(
+          "`{name}` requires a Bool result, but `.{name}` on {} returns {}",
+          receiver.describe(),
+          result.describe()
+        ),
+        "E_FN_RETURN_TYPE_MISMATCH",
+        call_stack,
+        location,
+      ));
+    }
+  }
+  Ok(Some(selected))
+}
+
+pub(super) fn public_contains_key_type(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  scope: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  use CalcitTypeAnnotation as T;
+  // A literal anonymous constructor has no attached impls. An AnyEnum
+  // parameter, in contrast, can be a nominal Enum with its own key type.
+  if matches!(value, Calcit::List(items) if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeEnum)))) {
+    return Some(Arc::new(T::Number));
+  }
+  match receiver {
+    T::Map(k, _) | T::Set(k) => Some(k.clone()),
+    T::List(_) | T::Tuple(_) | T::String => Some(Arc::new(T::Number)),
+    _ if receiver.open_family_name().is_some() || matches!(receiver, T::AnonymousEnum | T::Nullable(..)) => None,
+    _ => {
+      let (core, attached) = nominal_impl_tables(receiver)?;
+      if attached.iter().any(|imp| imp.get("contains?").is_some()) {
+        static_method_contract_with_impls(receiver, "contains?", None, Some(&attached), Some(scope))
+          .arg_types?
+          .first()
+          .cloned()
+      } else {
+        (core == "&core-enum-impls").then(|| Arc::new(T::Number))
+      }
+    }
   }
 }
 

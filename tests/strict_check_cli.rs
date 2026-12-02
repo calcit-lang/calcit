@@ -3235,6 +3235,60 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
 }
 
 #[test]
+fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_call() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  let target = "test-traits.main/test-qualified-contains-boundary";
+  for (expr, code) in [
+    ("empty? 42", "E_UNKNOWN_METHOD"),
+    ("contains? 42 :x", "E_UNKNOWN_METHOD"),
+    ("let ((pred empty?)) (pred 42)", "E_UNKNOWN_METHOD"),
+    ("let ((pred contains?)) (pred 42 :key)", "E_UNKNOWN_METHOD"),
+    ("empty? nil", "E_UNKNOWN_METHOD"),
+    ("contains? nil 0", "E_UNKNOWN_METHOD"),
+    ("contains? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? |text :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? ({} (:key 1)) 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? (#{} :key) 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? (TagKeyProbe :item :real) 0", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? (ContainsBox :value :real) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    ("contains? (ContainsProbe :item 1) 0", "E_FN_RETURN_TYPE_MISMATCH"),
+    ("empty? (EmptyProbe :item 1)", "E_FN_RETURN_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set invalid predicate call",
+    );
+    let result = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        target,
+        "--reload-fn",
+        target,
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!result.status.success(), "{expr}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == target)
+      .unwrap();
+    let diagnostic = &row["diagnostics"][0];
+    assert_eq!(diagnostic["code"], code, "{expr}: {row}");
+    assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+  }
+}
+
+#[test]
 fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

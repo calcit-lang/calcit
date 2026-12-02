@@ -2870,17 +2870,30 @@ pub(super) fn preprocess_known_function_call(
         }
         return Ok(specialized);
       }
-      // `empty?`, and `contains?` on receivers outside its List/String/Map/Set
-      // branches, forward to the receiver's method and check its Bool result.
-      // Preserve that selected implementation instead of erasing its contract
-      // through the generic dispatcher. An unproven result keeps the runtime check.
-      if !call_has_type_warnings
-        && ns.as_ref() == calcit::CORE_NS
-        && matches!((def.as_ref(), current_args.len()), ("empty?", 1) | ("contains?", 2))
-        && let Some(receiver_type) = current_args.first().and_then(|receiver| resolve_type_value(receiver, scope_types))
-        && (def.as_ref() == "empty?" || public_contains_reaches_method(receiver_type.as_ref()))
-        && let Some(impls) = get_impls_from_type(receiver_type.as_ref())
-        && let ImplMethodResolution::Selected(selected) = resolve_impl_method(receiver_type.as_ref(), &impls, def.as_ref())
+    }
+    // Check the known callee's identity even through a local alias. Only the
+    // canonical source call is rewritten, and only after proving its Bool result.
+    if !call_has_type_warnings
+      && info.def_ns.as_ref() == calcit::CORE_NS
+      && matches!((info.name.as_ref(), ys.len() - 1), ("empty?", 1) | ("contains?", 2))
+    {
+      let current_args = CalcitList::from(ys.drop_left());
+      let def = &info.name;
+      if let Some(receiver_type) = current_args
+        .first()
+        .and_then(|receiver| resolve_type_value(receiver, scope_types))
+        .map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
+        && let Some(impls) = public_predicate_impls(receiver_type.as_ref(), def)
+        && let Some(selected) = checked_predicate_method(
+          &receiver_type,
+          &impls,
+          def,
+          &current_args,
+          scope_types,
+          call_stack,
+          call_location.clone(),
+        )?
+        && matches!(&head_form, Calcit::Import(import) if import.ns == info.def_ns && import.def == info.name)
         && type_inference::infer_type_from_expr(selected.entry, scope_types)
           .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
           .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
