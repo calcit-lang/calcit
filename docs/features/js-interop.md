@@ -575,6 +575,30 @@ assert= true $ .err?
   .to-utf8 $ &buffer |ff
 ```
 
+### 3.6 String 原始值与 JsString 互操作边界
+
+JavaScript 原始字符串（`typeof x === "string"`）不是宿主对象，`js-cast` 会故意拒绝字符串、数字、布尔值等原始值（`TypeError: js-cast ...: expected a JavaScript host object`）。不要为了调用 JS 字符串方法而放宽 `js-cast`，也不要用 `unsafe-coerce` 把 `String` 强转为 external-object trait。
+
+需要保留 JavaScript `String.prototype` 的既有行为（例如单次匹配的 `.replace`、传入 `RegExp` 与回调的正则替换，或大小写转换 `toUpperCase` / `toLowerCase`）时，在声明 `:features $ #{} :js-ffi` 的 JS 适配器中通过受检边界 `js-string` 将已知 `String` 转为 `JsString` 视图，再调用对应方法：
+
+- `js-string`：签名为 `Fn String (-> JsString) (:features :js-ffi)`，仅用于 `:browser` / `:node` 目标；JS 运行时验证输入为原始字符串（Native 与 WASM/WASI 拒绝）。
+- `.replace`：`Fn JsString String String (-> String)`，直接调用 JS `String.prototype.replace(pattern, replacement)`，字符串模式仅替换首个匹配（例如 `(.replace (js-string |aa) |a |x)` 返回 `|xa`，与全量替换的 `&str:replace` / `.replace` 区分）。
+- `.replace-regex`：`Fn JsString JsObject (Fn String (-> String)) (-> String)`，验证 `regex instanceof RegExp`，并将 JS 传入的 `(match, ...groups, offset, whole)` 参数适配为 Calcit 固定单参回调 `Fn String (-> String)` 返回 `String`。
+- `.to-upper-case` / `.to-lower-case`：`Fn JsString (-> String)`，分别调用 JS `toUpperCase()` 与 `toLowerCase()`。
+
+```cirru.no-check
+defn replace-first-js (text pattern replacement)
+  hint-fn $ Fn String String String (-> String) (:features :js-ffi)
+  .replace (js-string text) pattern replacement
+
+defn camel-case-kebab (text)
+  hint-fn $ Fn String (-> String) (:features :js-ffi)
+  .replace-regex (js-string text) (new js/RegExp |-[a-z] |g) $ fn (matched)
+    .to-upper-case $ js-string (&str:rest matched)
+```
+
+应用业务代码只需调用上述适配器返回的普通 `String`，无需声明 `:js-ffi`。通用全量文本替换仍优先使用跨后端的 `&str:replace`。
+
 ## 4. Syntax reference
 
 ### 4.1 Access global values

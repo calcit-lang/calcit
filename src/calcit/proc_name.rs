@@ -325,6 +325,16 @@ pub enum CalcitProc {
   NativeStrPadLeft,
   #[strum(serialize = "&str:pad-right")]
   NativeStrPadRight,
+  #[strum(serialize = "&js-str:check")]
+  NativeJsStrCheck,
+  #[strum(serialize = "&js-str:to-upper-case")]
+  NativeJsStrToUpperCase,
+  #[strum(serialize = "&js-str:to-lower-case")]
+  NativeJsStrToLowerCase,
+  #[strum(serialize = "&js-str:replace")]
+  NativeJsStrReplace,
+  #[strum(serialize = "&js-str:replace-regex")]
+  NativeJsStrReplaceRegex,
   // lists
   #[strum(serialize = "[]")]
   List,

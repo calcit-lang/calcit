@@ -518,6 +518,9 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeStrRest => strings::rest(args),
     NativeStrPadLeft => strings::pad_left(args),
     NativeStrPadRight => strings::pad_right(args),
+    NativeJsStrCheck | NativeJsStrToUpperCase | NativeJsStrToLowerCase | NativeJsStrReplace | NativeJsStrReplaceRegex => {
+      CalcitErr::err_str(CalcitErrKind::Syntax, format!("{name} is unavailable in the native runtime"))
+    }
     // lists
     List => lists::new_list(args),
     Append => lists::append(args),
@@ -863,5 +866,26 @@ mod tests {
 
     let warned = WARNED_REGISTERED_PROCS.read().expect("read warned proc names");
     assert!(warned.contains(name.as_str()));
+  }
+
+  #[test]
+  fn js_string_procs_are_rejected_in_native_runtime() {
+    for (proc, args) in [
+      (CalcitProc::NativeJsStrCheck, vec![Calcit::new_str("abc")]),
+      (CalcitProc::NativeJsStrToUpperCase, vec![Calcit::new_str("abc")]),
+      (CalcitProc::NativeJsStrToLowerCase, vec![Calcit::new_str("abc")]),
+      (
+        CalcitProc::NativeJsStrReplace,
+        vec![Calcit::new_str("aa"), Calcit::new_str("a"), Calcit::new_str("x")],
+      ),
+      (
+        CalcitProc::NativeJsStrReplaceRegex,
+        vec![Calcit::new_str("aa"), Calcit::Nil, Calcit::Nil],
+      ),
+    ] {
+      let err = handle_proc(proc, &args, &CallStackList::default()).expect_err("JS string proc must fail in native runtime");
+      assert_eq!(err.kind, CalcitErrKind::Syntax);
+      assert!(err.msg.contains("unavailable in the native runtime"), "{err}");
+    }
   }
 }

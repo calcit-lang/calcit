@@ -10256,3 +10256,59 @@ fn get_impls_from_type_resolves_qualified_enum_typeref() {
     "expected StatusMarker impl on enum TypeRef, got {impls:?}"
   );
 }
+
+#[test]
+fn js_string_boundary_requires_js_ffi_and_js_target() {
+  let _guard = lock_preprocess_test_state();
+  let _feature_policy = JsFfiFeaturePolicyGuard::require();
+  let _codegen_mode = CodegenModeGuard::enabled();
+
+  let js_string_head = Calcit::Import(CalcitImport {
+    ns: Arc::from(calcit::CORE_NS),
+    def: Arc::from("js-string"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("tests.js-string"),
+    }),
+    def_id: None,
+  });
+  let err = require_js_ffi_feature_for_operation(
+    &js_string_head,
+    "tests.js-string",
+    "unmarked",
+    &RefCell::new(vec![]),
+    &CallStackList::default(),
+  )
+  .expect_err("js-string without :js-ffi must be rejected in JS codegen mode");
+  assert_eq!(err.code(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+
+  struct TargetGuard(Option<crate::snapshot::SnapshotTarget>);
+  impl Drop for TargetGuard {
+    fn drop(&mut self) {
+      program::configure_entry_target(self.0);
+    }
+  }
+  let _target = TargetGuard(program::active_entry_target());
+  for target in [crate::snapshot::SnapshotTarget::Native, crate::snapshot::SnapshotTarget::Wasm] {
+    program::configure_entry_target(Some(target));
+    let target_err = require_js_ffi_feature_for_operation(
+      &js_string_head,
+      "tests.js-string",
+      "native-entry",
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .expect_err("js-string under non-JS entry target must fail");
+    assert_eq!(target_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+
+    let alias_err = require_js_string_boundary_for_resolved_reference(
+      &js_string_head,
+      None,
+      "tests.js-string",
+      "native-alias",
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .expect_err("aliased js-string reference under non-JS entry target must fail");
+    assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+  }
+}

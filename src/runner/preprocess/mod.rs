@@ -3403,7 +3403,7 @@ fn preprocess_expr_unguarded(
     Calcit::Symbol {
       sym: def, info, location, ..
     } => {
-      match runner::parse_ns_def(def) {
+      let resolved = match runner::parse_ns_def(def) {
         Some((ns_alias, def_part)) => {
           if def_part.as_ref() == "tag-match" && ns_alias.as_ref() == calcit::CORE_NS {
             Err(removed_tag_match_error(expr, call_stack))
@@ -3674,7 +3674,19 @@ fn preprocess_expr_unguarded(
             }
           }
         }
-      }
+      }?;
+      let symbol_location = location
+        .as_ref()
+        .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+      js_ffi::require_js_string_boundary_for_resolved_reference(
+        &resolved,
+        symbol_location,
+        file_ns,
+        &info.at_def,
+        check_warnings,
+        call_stack,
+      )?;
+      Ok(resolved)
     }
     Calcit::List(xs) => {
       if xs.is_empty() {
@@ -3744,22 +3756,32 @@ fn preprocess_expr_unguarded(
     Calcit::Proc(proc) => {
       // The reader already turns source builtin names into Proc values. They
       // have no retained token coordinate, so report the owning definition.
-      let location = || {
-        builtins::meta::CURRENT_COMPILING_DEF.with(|current| {
-          current
-            .borrow()
-            .as_deref()
-            .and_then(runner::parse_ns_def)
-            .filter(|(ns, _)| ns.as_ref() == file_ns)
-            .map(|(ns, def)| NodeLocation::new(ns, def, Arc::new(vec![])))
-            .unwrap_or_else(|| NodeLocation::new(file_ns.into(), GENERATED_DEF.into(), Arc::new(vec![])))
-        })
-      };
+      let current_def = current_compiling_def_name(file_ns);
+      let location = || NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]));
       warn_on_invalid_builtin_import(*proc, file_ns, location, check_warnings);
+      js_ffi::require_js_string_boundary_for_resolved_reference(
+        expr,
+        expr.get_location(),
+        file_ns,
+        &current_def,
+        check_warnings,
+        call_stack,
+      )?;
       Ok(expr.to_owned())
     }
     Calcit::Syntax(..) => Ok(expr.to_owned()),
-    Calcit::Import { .. } => Ok(expr.to_owned()),
+    Calcit::Import { .. } => {
+      let current_def = current_compiling_def_name(file_ns);
+      js_ffi::require_js_string_boundary_for_resolved_reference(
+        expr,
+        expr.get_location(),
+        file_ns,
+        &current_def,
+        check_warnings,
+        call_stack,
+      )?;
+      Ok(expr.to_owned())
+    }
     _ => {
       eprintln!("unknown expr: {expr}");
       gen_check_warning_code(
@@ -3771,6 +3793,18 @@ fn preprocess_expr_unguarded(
       Ok(expr.to_owned())
     }
   }
+}
+
+fn current_compiling_def_name(file_ns: &str) -> Arc<str> {
+  builtins::meta::CURRENT_COMPILING_DEF.with(|current| {
+    current
+      .borrow()
+      .as_deref()
+      .and_then(runner::parse_ns_def)
+      .filter(|(ns, _)| ns.as_ref() == file_ns)
+      .map(|(_, def)| def)
+      .unwrap_or_else(|| Arc::from(GENERATED_DEF))
+  })
 }
 
 fn removed_tag_match_error(expr: &Calcit, call_stack: &CallStackList) -> CalcitErr {

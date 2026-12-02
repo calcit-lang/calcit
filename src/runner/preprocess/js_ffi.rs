@@ -189,6 +189,75 @@ pub(super) fn validate_js_ffi_definition_target(
   validate_js_ffi_target(expected, operation, location, file_ns, def_name, call_stack)
 }
 
+fn is_core_js_string_type(ty: &CalcitTypeAnnotation) -> bool {
+  if let Some(struct_def) = ty.resolve_to_struct() {
+    return struct_def.name.ref_str() == "JsString"
+      && struct_def
+        .impls
+        .iter()
+        .any(|imp| imp.origin.as_ref().and_then(|trait_def| trait_def.definition_ref.as_deref()) == Some("calcit.core/JsStringOps"));
+  }
+  matches!(
+    ty,
+    CalcitTypeAnnotation::Trait(trait_def) if trait_def.definition_ref.as_deref() == Some("calcit.core/JsStringOps")
+  )
+}
+
+fn is_js_string_boundary_head(head: &Calcit) -> bool {
+  match head {
+    Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS => {
+      matches!(
+        def.as_ref(),
+        "js-string" | "js-string:to-upper-case" | "js-string:to-lower-case" | "js-string:replace" | "js-string:replace-regex"
+      )
+    }
+    Calcit::Proc(
+      CalcitProc::NativeJsStrCheck
+      | CalcitProc::NativeJsStrToUpperCase
+      | CalcitProc::NativeJsStrToLowerCase
+      | CalcitProc::NativeJsStrReplace
+      | CalcitProc::NativeJsStrReplaceRegex,
+    ) => true,
+    Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type)) => {
+      is_core_js_string_type(receiver_type.as_ref())
+        && matches!(name.as_ref(), "to-upper-case" | "to-lower-case" | "replace" | "replace-regex")
+    }
+    _ => false,
+  }
+}
+
+pub(super) fn validate_js_backend_target(
+  operation: &str,
+  location: Option<NodeLocation>,
+  file_ns: &str,
+  def_name: &str,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if file_ns == calcit::CORE_NS {
+    return Ok(());
+  }
+  let Some(active) = program::active_entry_target() else {
+    return Ok(());
+  };
+  if matches!(
+    active,
+    crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node
+  ) {
+    return Ok(());
+  }
+  let message = format!(
+    "[Error] {operation} requires a JavaScript target (`:browser` or `:node`), but the selected entry targets `{}` in {file_ns}/{def_name}; read `calcit docs read js-interop.md --full` for target-specific bindings",
+    active.as_str()
+  );
+  Err(CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Type,
+    message,
+    "E_JS_FFI_TARGET_MISMATCH",
+    call_stack,
+    location,
+  ))
+}
+
 pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
   match head {
     Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "js-get" | "aget") => Some("JavaScript field read"),
@@ -204,8 +273,52 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
     Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "unsafe-coerce" => {
       Some("unsafe host assertion `unsafe-coerce`")
     }
+    Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-string" => {
+      Some("checked JS string boundary `js-string`")
+    }
+    Calcit::Import(CalcitImport { ns, def, .. })
+      if ns.as_ref() == calcit::CORE_NS
+        && matches!(
+          def.as_ref(),
+          "js-string:to-upper-case" | "js-string:to-lower-case" | "js-string:replace" | "js-string:replace-regex"
+        ) =>
+    {
+      Some("JS string method")
+    }
+    Calcit::Proc(
+      CalcitProc::NativeJsStrCheck
+      | CalcitProc::NativeJsStrToUpperCase
+      | CalcitProc::NativeJsStrToLowerCase
+      | CalcitProc::NativeJsStrReplace
+      | CalcitProc::NativeJsStrReplaceRegex,
+    ) => Some("JS string primitive operation"),
+    Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type))
+      if is_core_js_string_type(receiver_type.as_ref())
+        && matches!(name.as_ref(), "to-upper-case" | "to-lower-case" | "replace" | "replace-regex") =>
+    {
+      Some("JS string method call")
+    }
     _ => None,
   }
+}
+
+pub(super) fn require_js_string_boundary_for_resolved_reference(
+  resolved: &Calcit,
+  location: Option<NodeLocation>,
+  file_ns: &str,
+  def_name: &str,
+  check_warnings: &RefCell<Vec<LocatedWarning>>,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if !is_js_string_boundary_head(resolved) {
+    return Ok(());
+  }
+  let Some(operation) = js_ffi_operation_name(resolved) else {
+    return Ok(());
+  };
+  let effective_location = location.or_else(|| resolved.get_location());
+  validate_js_backend_target(operation, effective_location.clone(), file_ns, def_name, call_stack)?;
+  require_js_ffi_feature(operation, effective_location, file_ns, def_name, check_warnings, call_stack)
 }
 
 pub(super) fn require_js_ffi_feature_for_operation(
@@ -216,6 +329,9 @@ pub(super) fn require_js_ffi_feature_for_operation(
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
   if let Some(operation) = js_ffi_operation_name(head) {
+    if is_js_string_boundary_head(head) {
+      validate_js_backend_target(operation, head.get_location(), file_ns, def_name, call_stack)?;
+    }
     if let Some(receiver_type) = match head {
       Calcit::Method(_, calcit::MethodKind::ExternalAccess(value))
       | Calcit::Method(_, calcit::MethodKind::ExternalGet(value))

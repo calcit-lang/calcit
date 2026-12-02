@@ -357,6 +357,15 @@ pub(super) fn find_unsupported_wasm_runtime_construct(expr: &Calcit, label: &str
       Some(format!("E_WASM_TARGET: {label}: runtime enum validation is not supported in WASM"))
     }
     Calcit::Proc(
+      proc @ (CalcitProc::NativeJsStrCheck
+      | CalcitProc::NativeJsStrToUpperCase
+      | CalcitProc::NativeJsStrToLowerCase
+      | CalcitProc::NativeJsStrReplace
+      | CalcitProc::NativeJsStrReplaceRegex),
+    ) => Some(format!(
+      "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `{proc}`, which is not supported on WASM/WASI"
+    )),
+    Calcit::Proc(
       proc @ (CalcitProc::NativeGetDefDoc
       | CalcitProc::NativeGetDefSchema
       | CalcitProc::FormatCirru
