@@ -761,16 +761,38 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
 "#,
   )
   .expect("wasm-target snapshot should write");
-  let wasm_emit = run_calcit(
-    &wasm_target_snapshot,
-    &["wasm", "--emit-path", directory.path().join("out.wasm").to_str().unwrap()],
-  );
-  assert!(!wasm_emit.status.success(), "calcit wasm must reject js-string");
-  let wasm_stderr = String::from_utf8_lossy(&wasm_emit.stderr);
+  let wasm_target_check = run_calcit(&wasm_target_snapshot, &["--check-only"]);
   assert!(
-    wasm_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
-    "expected WASM rejection for js-string, got:\n{wasm_stderr}"
+    !wasm_target_check.status.success(),
+    ":target :wasm check-only must reject js-string"
   );
+  let wasm_target_check_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&wasm_target_check.stdout),
+    String::from_utf8_lossy(&wasm_target_check.stderr)
+  );
+  assert!(
+    wasm_target_check_output.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH from :target :wasm check-only, got:\n{wasm_target_check_output}"
+  );
+
+  #[cfg(feature = "wasm")]
+  {
+    let wasm_emit = run_calcit(
+      &wasm_target_snapshot,
+      &["wasm", "--emit-path", directory.path().join("out.wasm").to_str().unwrap()],
+    );
+    assert!(!wasm_emit.status.success(), "calcit wasm must reject js-string");
+    let wasm_stderr = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&wasm_emit.stdout),
+      String::from_utf8_lossy(&wasm_emit.stderr)
+    );
+    assert!(
+      wasm_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
+      "expected WASM rejection for js-string, got:\n{wasm_stderr}"
+    );
+  }
 
   // 3. Emit JS and execute in Node.js against real @calcit/procs.
   let emit_js = run_calcit(&snapshot, &["--emit-path", emit_dir.to_str().unwrap(), "js"]);
