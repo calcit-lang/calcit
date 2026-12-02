@@ -1449,6 +1449,7 @@ pub(super) fn emit_struct_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&struct:get requires 2 args (struct_value, tag)")?;
 
+  let box_scalar_result = infer_wasm_evidence(ctx, &args[0]).storage == OpenStorage::Boxed;
   let record_ptr = emit_ptr_to_i32(ctx, &args[0])?;
 
   let struct_tag_local = ctx.alloc_local_typed(ValType::I32);
@@ -1480,7 +1481,30 @@ pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::I32Const(*field_tag_id as i32));
       ctx.emit(Instruction::I32Eq);
       ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-      emit_load_struct_field_as_repr(ctx, record_ptr, layout.fields[field_idx], NativeValRepr::F64);
+      let field = layout.fields[field_idx];
+      emit_load_struct_field_as_repr(ctx, record_ptr, field, NativeValRepr::F64);
+      if box_scalar_result {
+        let scalar_kind = match field.kind {
+          StructFieldKind::BoolU8 => Some("bool"),
+          StructFieldKind::TagU32 => Some("tag"),
+          StructFieldKind::UnitZero => Some("unit"),
+          StructFieldKind::ScalarF64
+          | StructFieldKind::Int8
+          | StructFieldKind::UInt8
+          | StructFieldKind::Int16
+          | StructFieldKind::UInt16
+          | StructFieldKind::Int32
+          | StructFieldKind::UInt32
+          | StructFieldKind::Int64
+          | StructFieldKind::UInt64 => Some("number"),
+          StructFieldKind::BoxedF64 | StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => None,
+        };
+        if let Some(kind) = scalar_kind {
+          let raw = ctx.alloc_local();
+          ctx.emit(Instruction::LocalSet(raw));
+          lists::box_open_scalar(ctx, raw, kind);
+        }
+      }
       ctx.emit(Instruction::Else);
     }
     ctx.emit(Instruction::Unreachable);

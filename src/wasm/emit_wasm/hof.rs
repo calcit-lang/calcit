@@ -162,27 +162,22 @@ pub(super) fn infer_collection_element_evidence(ctx: &WasmGenCtx, source: &Calci
       CalcitTypeAnnotation::Tuple(slots) => slots.first().filter(|first| slots.iter().all(|s| s == *first)).cloned(),
       _ => None,
     });
-  let list_elem_boxed = matches!(&ev.storage, OpenStorage::Boxed)
-    || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed));
+  let list_elem_storage = match &ev.storage {
+    OpenStorage::Boxed => OpenStorage::Boxed,
+    OpenStorage::ListOf(inner) => (**inner).clone(),
+    _ => OpenStorage::Unspecified,
+  };
   let map_elem_boxed = matches!(&ev.storage, OpenStorage::Boxed) || ev.storage.map_has_boxed_values();
   let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
   match expanded.as_ref() {
     CalcitTypeAnnotation::List(element) => Some(WasmTypeEvidence {
-      storage: if list_elem_boxed {
-        OpenStorage::Boxed
-      } else {
-        OpenStorage::Unspecified
-      },
+      storage: list_elem_storage,
       codec_hint: elem_codec_hint,
       set_member_types: ev.set_member_types,
       ..WasmTypeEvidence::contract(element.clone())
     }),
     CalcitTypeAnnotation::Set(element) => Some(WasmTypeEvidence {
-      storage: if list_elem_boxed {
-        OpenStorage::Boxed
-      } else {
-        OpenStorage::Unspecified
-      },
+      storage: list_elem_storage,
       annotation: element.clone(),
       codec_hint: elem_codec_hint,
       ..WasmTypeEvidence::contract(element.clone())
@@ -196,11 +191,7 @@ pub(super) fn infer_collection_element_evidence(ctx: &WasmGenCtx, source: &Calci
         DYNAMIC_TYPE.clone()
       };
       Some(WasmTypeEvidence {
-        storage: if list_elem_boxed {
-          OpenStorage::Boxed
-        } else {
-          OpenStorage::Unspecified
-        },
+        storage: list_elem_storage,
         codec_hint: elem_codec_hint,
         set_member_types: ev.set_member_types,
         ..WasmTypeEvidence::contract(annotation)
@@ -871,14 +862,57 @@ fn emit_unary_step_with_type(
   emit_unary_step_with_evidence(ctx, kind, arg, annotation.map(WasmTypeEvidence::contract))
 }
 
+fn with_hof_arg_expr<R>(
+  ctx: &mut WasmGenCtx,
+  arg: u32,
+  evidence: Option<WasmTypeEvidence>,
+  f: impl FnOnce(&mut WasmGenCtx, &Calcit) -> Result<R, String>,
+) -> Result<R, String> {
+  use crate::wasm::host::calcit::{CalcitLocal, CalcitSymbolInfo, DYNAMIC_TYPE};
+  use std::sync::Arc;
+  let sym: Arc<str> = Arc::from("__hof_arg__");
+  let dummy_info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("wasm"),
+    at_def: Arc::from("__hof"),
+  });
+  let prev = ctx.locals.insert(sym.as_ref().to_owned(), arg);
+  let prev_type = match &evidence {
+    Some(ev) => ctx.local_types.insert(sym.to_string(), ev.clone()),
+    None => ctx.local_types.remove(sym.as_ref()),
+  };
+  let expr = crate::wasm::host::calcit::Calcit::Local(CalcitLocal {
+    idx: 0,
+    sym: sym.clone(),
+    info: dummy_info,
+    location: None,
+    type_info: evidence.map(|ev| ev.annotation).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+  });
+  let result = f(ctx, &expr);
+  match prev_type {
+    Some(annotation) => {
+      ctx.local_types.insert(sym.to_string(), annotation);
+    }
+    None => {
+      ctx.local_types.remove(sym.as_ref());
+    }
+  }
+  match prev {
+    Some(v) => {
+      ctx.locals.insert(sym.as_ref().to_owned(), v);
+    }
+    None => {
+      ctx.locals.remove(sym.as_ref());
+    }
+  }
+  result
+}
+
 fn emit_unary_step_with_evidence(
   ctx: &mut WasmGenCtx,
   kind: &FoldlCallKind,
   arg: u32,
   evidence: Option<WasmTypeEvidence>,
 ) -> Result<(), String> {
-  use crate::wasm::host::calcit::{CalcitLocal, CalcitSymbolInfo, DYNAMIC_TYPE};
-  use std::sync::Arc;
   match kind {
     FoldlCallKind::Static(fn_idx, rest_fixed) => {
       emit_static_callee_call(ctx, *fn_idx, *rest_fixed, &[arg]);
@@ -890,43 +924,9 @@ fn emit_unary_step_with_evidence(
       ctx.reset_initialized_atoms = saved_resets;
       res
     }
-    FoldlCallKind::Proc(proc) => {
-      let sym: Arc<str> = Arc::from("__hof_arg__");
-      let dummy_info = Arc::new(CalcitSymbolInfo {
-        at_ns: Arc::from("wasm"),
-        at_def: Arc::from("__hof"),
-      });
-      let prev = ctx.locals.insert(sym.as_ref().to_owned(), arg);
-      let prev_type = match &evidence {
-        Some(ev) => ctx.local_types.insert(sym.to_string(), ev.clone()),
-        None => ctx.local_types.remove(sym.as_ref()),
-      };
-      let expr = crate::wasm::host::calcit::Calcit::Local(CalcitLocal {
-        idx: 0,
-        sym: sym.clone(),
-        info: dummy_info,
-        location: None,
-        type_info: evidence.map(|ev| ev.annotation).unwrap_or_else(|| DYNAMIC_TYPE.clone()),
-      });
-      let result = emit_proc_call(ctx, proc, &[expr]);
-      match prev_type {
-        Some(annotation) => {
-          ctx.local_types.insert(sym.to_string(), annotation);
-        }
-        None => {
-          ctx.local_types.remove(sym.as_ref());
-        }
-      }
-      match prev {
-        Some(v) => {
-          ctx.locals.insert(sym.as_ref().to_owned(), v);
-        }
-        None => {
-          ctx.locals.remove(sym.as_ref());
-        }
-      }
-      result
-    }
+    FoldlCallKind::Proc(proc) => with_hof_arg_expr(ctx, arg, evidence, |ctx, expr| {
+      emit_proc_call(ctx, proc, std::slice::from_ref(expr))
+    }),
     // Dynamic dispatch via closure BrTable trampoline: (closure_f64, arg_f64) -> f64.
     FoldlCallKind::Dynamic(fn_local_idx) => super::closure::emit_closure_call_from_locals(ctx, *fn_local_idx, &[arg]),
   }
@@ -1281,11 +1281,43 @@ fn infer_hof_result_slot_kind(
 
 pub(super) fn emit_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "map")?;
-  let elem_ev = infer_collection_element_evidence(ctx, &args[0]);
-  let src_ptr = emit_ptr_to_i32(ctx, &args[0])?;
-  let count = emit_load_container_count_i32(ctx, src_ptr);
+  let mut elem_ev = infer_collection_element_evidence(ctx, &args[0]);
   let kind = resolve_unary_callee(ctx, &args[1]).map_err(|e| format!("map: {e}"))?;
-  let static_out_kind = infer_hof_result_slot_kind(ctx, &kind, &args[1], elem_ev, 1);
+  let specialized_callee = if matches!(kind, FoldlCallKind::Static(_, None)) {
+    direct_definition_reference(&args[1]).filter(|q| {
+      ctx.static_fn_defs.get(q).is_some_and(|def| {
+        def.recursive_name.is_some() || def.open_dynamic_cycle || def.arg_types.iter().any(type_may_carry_open_storage)
+      })
+    })
+  } else {
+    None
+  };
+  let src_ptr = if specialized_callee.is_some()
+    && !elem_ev.as_ref().is_some_and(|ev| ev.storage.has_boxed_slots())
+    && infer_wasm_static_type(ctx, &args[0])
+      .is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Tuple(_)))
+  {
+    let boxed_f64 = ctx.alloc_local();
+    emit_storage_value(
+      ctx,
+      &args[0],
+      NativeValRepr::F64,
+      &OpenStorage::ListOf(Box::new(OpenStorage::Boxed)),
+    )?;
+    ctx.emit(Instruction::LocalSet(boxed_f64));
+    let ptr = ctx.alloc_local_typed(ValType::I32);
+    ctx.emit(Instruction::LocalGet(boxed_f64));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::LocalSet(ptr));
+    if let Some(ev) = &mut elem_ev {
+      ev.storage = OpenStorage::Boxed;
+    }
+    ptr
+  } else {
+    emit_ptr_to_i32(ctx, &args[0])?
+  };
+  let count = emit_load_container_count_i32(ctx, src_ptr);
+  let static_out_kind = infer_hof_result_slot_kind(ctx, &kind, &args[1], elem_ev.clone(), 1);
   let out_kind = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(count));
   ctx.emit(Instruction::I32Eqz);
@@ -1307,7 +1339,16 @@ pub(super) fn emit_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Stri
   ctx.emit(Instruction::I32Const(8));
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
-  emit_unary_step(ctx, &kind, elem, Some(&args[0]))?;
+  if let Some(qualified) = specialized_callee.as_deref() {
+    let emitted = with_hof_arg_expr(ctx, elem, elem_ev.clone(), |ctx, expr| {
+      super::specialization::emit_specialized_static_call(ctx, qualified, std::slice::from_ref(expr))
+    })?;
+    if !emitted {
+      emit_unary_step_with_evidence(ctx, &kind, elem, elem_ev)?;
+    }
+  } else {
+    emit_unary_step_with_evidence(ctx, &kind, elem, elem_ev)?;
+  }
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
   emit_list_iter_end(ctx, i);
   ctx.ptr_to_f64(dst_ptr);

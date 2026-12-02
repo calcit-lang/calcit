@@ -6104,3 +6104,134 @@ fn validate_wasm_target_rejects_js_string_primitives() {
     );
   }
 }
+
+#[test]
+fn inline_closure_metadata_hint_filtering_and_callable_return_inference() {
+  use super::specialization::is_closure_metadata_hint;
+  use super::type_evidence::infer_inline_closure_result;
+  use std::collections::HashSet;
+
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("tests.wasm"),
+    at_def: Arc::from("inline-hint"),
+  });
+  let hint_fn = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::HintFn, Arc::from("hint-fn")),
+    Calcit::from(vec![Calcit::Symbol {
+      sym: Arc::from("return-type"),
+      info: info.clone(),
+      location: None,
+    }]),
+  ]);
+  assert!(is_closure_metadata_hint(&hint_fn));
+  assert!(!is_closure_metadata_hint(&Calcit::Number(1.0)));
+
+  let x_id = CalcitLocal::track_sym(&Arc::from("x"));
+  let x_local = Calcit::Local(CalcitLocal {
+    idx: x_id,
+    sym: Arc::from("x"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let closure = Arc::new(InlineClosure {
+    params: vec!["x".to_owned()],
+    required: 1,
+    arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+    return_type: Some(Arc::new(CalcitTypeAnnotation::Number)),
+    body: vec![
+      Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), x_local, Calcit::Number(1.0)]),
+      hint_fn,
+    ],
+    ..InlineClosure::default()
+  });
+
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::new(),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+  let ctx = WasmGenCtx::new(1, env);
+  let mut visiting = HashSet::new();
+  let result = infer_inline_closure_result(
+    &ctx,
+    &closure,
+    &[Calcit::Number(41.0)],
+    &HashMap::new(),
+    &HashMap::new(),
+    &mut visiting,
+  )
+  .expect("trailing HintFn metadata must be skipped to infer closure body");
+  assert_eq!(*result.annotation, CalcitTypeAnnotation::Number);
+}
+
+#[test]
+fn literal_fields_boxable_nested_map_allows_boxed_assert_type_and_rejects_unproven_dynamic() {
+  use super::{LiteralField, OpenStorage, assert_type_target_open_storage_from_flags, literal_fields_are_boxable};
+
+  let inner_fields = BTreeMap::from([(
+    "b".to_owned(),
+    LiteralField {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      fields: None,
+      boxed_storage: false,
+    },
+  )]);
+  let outer_fields = Arc::new(BTreeMap::from([
+    (
+      "a".to_owned(),
+      LiteralField {
+        ty: Arc::new(CalcitTypeAnnotation::Map(
+          Arc::new(CalcitTypeAnnotation::Tag),
+          super::DYNAMIC_TYPE.clone(),
+        )),
+        fields: Some(Arc::new(inner_fields)),
+        boxed_storage: false,
+      },
+    ),
+    (
+      "c".to_owned(),
+      LiteralField {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        fields: None,
+        boxed_storage: false,
+      },
+    ),
+  ]));
+  assert!(literal_fields_are_boxable(Some(&outer_fields)));
+
+  let target_ty = CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), super::DYNAMIC_TYPE.clone());
+  assert_eq!(
+    assert_type_target_open_storage_from_flags(
+      &OpenStorage::Unspecified,
+      &target_ty,
+      || false,
+      || literal_fields_are_boxable(Some(&outer_fields)),
+    ),
+    Some(OpenStorage::MapValues(Box::new(OpenStorage::Boxed)))
+  );
+  assert_eq!(
+    assert_type_target_open_storage_from_flags(&OpenStorage::Unspecified, &target_ty, || false, || false),
+    None
+  );
+}
