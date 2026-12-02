@@ -1697,6 +1697,30 @@ pub(super) fn resolve_core_impls(symbol: &str) -> Option<Vec<Arc<CalcitImpl>>> {
   resolve_program_value_for_preprocess(calcit::CORE_NS, symbol, None).and_then(|v| collect_impls_from_value(&v))
 }
 
+/// Returns `Some(true)` if `receiver_type` is concrete and implements `trait_def`,
+/// `Some(false)` if concrete and proven not to implement `trait_def`, or `None` if open.
+pub(crate) fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, trait_def: &CalcitTrait) -> Option<bool> {
+  if matches!(
+    receiver_type,
+    CalcitTypeAnnotation::Dynamic
+      | CalcitTypeAnnotation::DynFn
+      | CalcitTypeAnnotation::TypeVar(_)
+      | CalcitTypeAnnotation::TypeSlot(_)
+      | CalcitTypeAnnotation::Trait(_)
+      | CalcitTypeAnnotation::TraitSet(_)
+      | CalcitTypeAnnotation::Nullable(_, _)
+  ) || receiver_type.contains_type_var()
+  {
+    return None;
+  }
+  if let CalcitTypeAnnotation::DynTrait(dyn_trait) = receiver_type {
+    let reachable = dyn_trait.normalized_reachable_traits().ok()?;
+    return Some(reachable.iter().any(|t| t.as_ref() == trait_def));
+  }
+  let impls = get_impls_from_type(receiver_type)?;
+  Some(impls.iter().any(|imp| imp.implements_trait(trait_def)))
+}
+
 pub(super) fn trait_list_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitTrait>>> {
   match type_value {
     CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => Some(vec![trait_def.to_owned()]),

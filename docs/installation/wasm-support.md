@@ -71,6 +71,8 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 | `Any`（`any:box`、`any:downcast`） | supported-with-type-evidence | 仅接受封闭单态类型（拒绝 `Dynamic`、未绑定 `TypeVar`、`DynFn`、匿名 `Enum`、`Never` 及含多个未装箱标量成员的 `defunion` 报 `E_WASM_NIL_TYPE_EVIDENCE`）；整程序 `AnyTypeTable` 按规范 `type_key` 分配紧凑 `TypeId`（`[type_id:u32 @ 0][flags:u32 @ 4][payload:f64 @ 8]`，标量 `flags=0` 不进入 `is_heap_ptr` / GC 扫描），`any:downcast` 返回 `Option T` | `calcit.core/Any`、`docs/type-guidance.md`、`tests/any_box_cli.rs` 与 `tests/wasm_memory_arena_cli.rs` |
 | `JsonValue`（`json:parse` / `&try-parse-json-value`、`.to-json` / `.to-json-pretty`） | supported | 直接将 RFC 8259 JSON 文本解析为封闭递归名义 Enum `JsonValue`（对象键为 `String`），不触发动态 JSON boxed scalar ABI；支持 `match` 模式匹配与 `.to-json` / `.to-json-pretty` 格式化 | `calcit.core/JsonValue`、`calcit.core/json:parse` 与 `docs/type-guidance.md` |
 | `EdnValue`（`edn:parse` / `&try-parse-edn-value`、`.to-edn`） | supported | 将 Cirru EDN 文本解析为封闭递归名义 Enum `EdnValue`（`:tag` 与 `:symbol` 名称保存为 `String`，支持 `Set EdnValue` 与 `Map EdnValue EdnValue`），并支持 `.to-edn` 格式化 | `calcit.core/EdnValue`、`calcit.core/edn:parse` 与 `docs/type-guidance.md` |
+| `&buffer`、`buffer?`、`buffer:to-utf8`（`.to-utf8`）与 `Buffer` `Debug`/`Eq`/`Hash` | supported | 支持以字节数值（按半值远离零取整并饱和到 `0..=255`）及两位十六进制字符串（静态或运行时值）构造 `Buffer`，支持 `buffer?` 类型收窄、`.to-utf8` 严格 UTF-8 解码与 `(&buffer ...)` 调试输出；非法的十六进制字符串或非数值/字符串参数在运行时 trap；原生/native 边界空参 `(&buffer)` 在运行时 trap（Component HTTP 边界保留 0 字节回退） | `calcit.core/&core-buffer-impls`、`calcit.core/buffer:to-utf8`、`calcit.core/buffer?`、`calcit.core/HttpBody` |
+| `&number:format`（`.format`） | supported | 复用内嵌纯 WASM 定点格式化器按 IEEE-754 精确值实现半值远离零（half away from zero）舍入并输出 `0..=100` 位小数（未调用时由链接器裁剪）；小数位数超出 `0..=100` 或非整数时在运行时 trap | `calcit.core/&number:format#formats-decimal-places`、`calcit.core/&number:format#rounds-ties-away-from-zero` |
 
 名义 Enum 的第 0 项是变体标签。例如，`&enum:nth (Some 1) 0` 返回 `:some`。两个名义值传给接收 `AnyEnum` 的函数后，仍可用 `&=` 比较它们的标签。匿名 Enum 的头也可以是布尔值；循环若从名义值换为匿名值，返回值的头按实际类型判断。
 
@@ -85,7 +87,6 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 调用下列内建 Proc 时 WASM 报告 `unsupported proc in WASM: <name>`。`node scripts/run-core-tests.mjs` 校验排除清单中出现的每个此类 Proc 都列在这里。
 
 ```text wasm-unsupported-procs
-&buffer
 &cirru-nth
 &cirru-quote:to-list
 &cirru-type
@@ -99,7 +100,6 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 &get-os
 &inspect-methods
 &methods-of
-&number:format
 &read-dir
 &read-file
 &reset-gensym-index!

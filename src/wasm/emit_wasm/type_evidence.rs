@@ -958,6 +958,9 @@ pub(super) fn infer_wasm_evidence_in_scope(
             Some(WasmTypeEvidence::contract(target))
           }
         }
+        Calcit::Proc(CalcitProc::NativeAssertTraits) if items.len() == 3 => {
+          infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting)
+        }
         Calcit::Syntax(CalcitSyntax::AssertType, _) if items.len() == 3 => {
           let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&items[2], &[]);
           let inner = infer_wasm_evidence_in_scope(ctx, &items[1], local_types, closures, visiting);

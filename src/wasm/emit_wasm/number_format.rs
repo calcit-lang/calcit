@@ -5,9 +5,16 @@ use wasmparser::{DataKind, Operator, Parser, Payload, TypeRef};
 pub(super) const NUMBER_TABLE_BASE: i32 = 8192;
 pub(super) const NUMBER_STACK_TOP: i32 = 2048;
 pub(super) const NUMBER_SCRATCH: i32 = 4096;
+pub(super) const NUMBER_SCRATCH_LIMIT: i32 = 512;
+
+pub(super) struct NumberFormatFunctions {
+  pub(super) fns: Vec<CompiledFn>,
+  pub(super) format_f64_idx: u32,
+  pub(super) format_f64_fixed_idx: u32,
+}
 
 /// The embedded object is regenerated from wasm-runtime/number-format.
-/// It has one imported memory, nine local functions, one stack global, and
+/// It has one imported memory, local helper functions, one stack global, and
 /// one read-only data segment. No host functions survive the link.
 const NUMBER_OBJECT: &[u8] = include_bytes!("number-format.wasm");
 
@@ -37,8 +44,8 @@ impl Reencode for NumberReencoder {
   }
 }
 
-pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Result<(Vec<CompiledFn>, Vec<u8>), String> {
-  if NUMBER_STACK_TOP >= NUMBER_SCRATCH || NUMBER_SCRATCH + 400 > NUMBER_TABLE_BASE {
+pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Result<(NumberFormatFunctions, Vec<u8>), String> {
+  if NUMBER_STACK_TOP >= NUMBER_SCRATCH || NUMBER_SCRATCH + NUMBER_SCRATCH_LIMIT > NUMBER_TABLE_BASE {
     return Err("Number formatter scratch memory overlaps its stack or read-only table".into());
   }
   wasmparser::Validator::new()
@@ -51,7 +58,8 @@ pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
   let mut data = None;
   let mut imports = 0;
   let mut globals = 0;
-  let mut format_export = false;
+  let mut format_f64_local = None;
+  let mut format_f64_fixed_local = None;
   for payload in Parser::new(0).parse_all(NUMBER_OBJECT) {
     match payload.map_err(|error| error.to_string())? {
       Payload::TypeSection(section) => {
@@ -91,10 +99,22 @@ pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
       Payload::ExportSection(section) => {
         for export in section {
           let export = export.map_err(|error| error.to_string())?;
-          if export.name != "format_f64" || export.kind != wasmparser::ExternalKind::Func || export.index != 0 {
+          if export.kind != wasmparser::ExternalKind::Func {
             return Err(format!("Number formatter has unexpected export {}", export.name));
           }
-          format_export = true;
+          match export.name {
+            "format_f64" => {
+              if format_f64_local.replace(export.index).is_some() {
+                return Err("Number formatter exports format_f64 more than once".into());
+              }
+            }
+            "format_f64_fixed" => {
+              if format_f64_fixed_local.replace(export.index).is_some() {
+                return Err("Number formatter exports format_f64_fixed more than once".into());
+              }
+            }
+            other => return Err(format!("Number formatter has unexpected export {other}")),
+          }
         }
       }
       Payload::CodeSectionEntry(body) => bodies.push(body),
@@ -125,7 +145,10 @@ pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
       _ => {}
     }
   }
-  if imports != 1 || globals != 1 || !format_export || data.is_none() || function_types.len() != bodies.len() {
+  let (Some(format_f64_local), Some(format_f64_fixed_local)) = (format_f64_local, format_f64_fixed_local) else {
+    return Err("Number formatter object is missing required exports".into());
+  };
+  if imports != 1 || globals != 1 || data.is_none() || function_types.len() != bodies.len() {
     return Err("Number formatter object does not match its pinned ABI".into());
   }
   if NUMBER_TABLE_BASE as usize + data.as_ref().expect("validated data segment").len() > HEAP_BASE as usize {
@@ -166,12 +189,25 @@ pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Re
     });
   }
   if functions
-    .first()
+    .get(format_f64_local as usize)
     .is_none_or(|function| function.params != [ValType::F64, ValType::I32] || function.results != [ValType::I32])
   {
-    return Err("Number formatter entry has an unexpected signature".into());
+    return Err("Number formatter format_f64 entry has an unexpected signature".into());
   }
-  Ok((functions, data.expect("validated data segment")))
+  if functions
+    .get(format_f64_fixed_local as usize)
+    .is_none_or(|function| function.params != [ValType::F64, ValType::I32, ValType::I32] || function.results != [ValType::I32])
+  {
+    return Err("Number formatter format_f64_fixed entry has an unexpected signature".into());
+  }
+  Ok((
+    NumberFormatFunctions {
+      fns: functions,
+      format_f64_idx: function_base + format_f64_local,
+      format_f64_fixed_idx: function_base + format_f64_fixed_local,
+    },
+    data.expect("validated data segment"),
+  ))
 }
 
 pub(super) fn number_table_data() -> Result<&'static [u8], String> {

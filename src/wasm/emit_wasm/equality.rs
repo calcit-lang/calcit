@@ -1643,20 +1643,19 @@ pub(super) fn buffer_literal_bytes(value: &Calcit) -> Result<Option<Vec<u8>>, St
     return Ok(None);
   }
   if items.len() == 1 {
-    return Err("&buffer expects at least one byte".into());
+    return Ok(None);
   }
   let mut bytes = Vec::with_capacity(items.len() - 1);
   for item in items.iter().skip(1) {
     match item {
       Calcit::Number(value) => bytes.push(value.round() as u8),
       Calcit::Str(value) if value.len() == 2 => {
-        bytes.push(u8::from_str_radix(value, 16).map_err(|error| format!("invalid &buffer byte {value:?}: {error}"))?)
+        let Ok(byte) = u8::from_str_radix(value, 16) else {
+          return Ok(None);
+        };
+        bytes.push(byte);
       }
-      _ => {
-        return Err(format!(
-          "component WASM buffer literals require numeric bytes or two-digit hex strings, got {item}"
-        ));
-      }
+      _ => return Ok(None),
     }
   }
   Ok(Some(bytes))

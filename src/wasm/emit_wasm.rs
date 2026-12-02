@@ -41,6 +41,7 @@ use crate::wasm::host::calcit::{
 use crate::wasm::host::program;
 use crate::wasm::host::runner::preprocess::{
   expression_definitely_diverges, infer_static_type_from_expr, resolve_runtime_method_callable, resolve_static_trait_callable,
+  type_statically_implements_trait,
 };
 
 mod any_box;
@@ -7981,10 +7982,17 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // &impl::new — only valid as compile-time metadata for WASM.
     CalcitProc::NativeImplNew => Err("runtime trait impl construction must be eliminated before WASM codegen".into()),
 
-    // &assert-traits — a residual assertion would require a runtime trait table.
-    CalcitProc::NativeAssertTraits => Err(
-      "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
-    ),
+    // &assert-traits — pass through statically proven receivers; open receivers remain unsupported.
+    CalcitProc::NativeAssertTraits => emit_assert_traits(ctx, args),
+
+    // &number:format — fixed-decimal formatting with half-away-from-zero rounding.
+    CalcitProc::NativeNumberFormat => {
+      expect_arity(2, args, "&number:format")?;
+      emit_expr(ctx, &args[0])?; // value f64
+      emit_expr(ctx, &args[1])?; // decimals f64
+      ctx.call_rt("__rt_number_format");
+      Ok(())
+    }
 
     // &number:display-by — radix string formatting.
     CalcitProc::NativeNumberDisplayBy => {
@@ -7997,12 +8005,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       Ok(())
     }
 
-    CalcitProc::NativeBuffer if args.is_empty() && ctx.runtime_fn_index.contains_key("__component_buffer_new") => {
-      ctx.emit(Instruction::I32Const(0));
-      ctx.emit(Instruction::I32Const(0));
-      ctx.call_rt("__component_buffer_new");
-      Ok(())
-    }
+    CalcitProc::NativeBuffer => emit_buffer_new(ctx, args),
     CalcitProc::Sort => emit_list_sort(ctx, args),
 
     // Not yet supported
@@ -8110,6 +8113,148 @@ fn expr_uses_buffer_to_utf8(expr: &Calcit) -> bool {
     Calcit::Recur(args) => args.iter().any(expr_uses_buffer_to_utf8),
     _ => false,
   }
+}
+
+/// Elide `&assert-traits` when the receiver type and trait are statically resolved.
+fn emit_assert_traits(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  expect_arity(2, args, "&assert-traits")?;
+  let file_ns = ctx
+    .specialization_stack
+    .last()
+    .and_then(|qualified| qualified.rsplit_once('/').map(|(ns, _)| ns))
+    .unwrap_or(&ctx.source_ns)
+    .to_owned();
+  let Ok(trait_def) = dyn_trait::resolve_wasm_trait_def(&args[1], &file_ns) else {
+    return Err(
+      "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
+    );
+  };
+  let Some(receiver_ty) = infer_wasm_static_type(ctx, &args[0]).map(|ty| expand_wasm_value_type(&ty)) else {
+    return Err(
+      "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
+    );
+  };
+  match type_statically_implements_trait(receiver_ty.as_ref(), trait_def.as_ref()) {
+    Some(true) => emit_expr(ctx, &args[0]),
+    Some(false) => {
+      emit_expr(ctx, &args[0])?;
+      ctx.emit(Instruction::Drop);
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(f64_const(0.0));
+      Ok(())
+    }
+    None => Err(
+      "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
+    ),
+  }
+}
+
+/// Emit `&buffer` construction from static or runtime byte/hex-string operands.
+fn emit_buffer_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  if args.is_empty() {
+    // Component HTTP examples rely on 0-arg `(&buffer)` in fallback branches to yield an empty Buffer;
+    // on the native boundary, empty `(&buffer)` traps to match native and JS arity errors.
+    if ctx.runtime_fn_index.contains_key("__component_buffer_new") {
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::I32Const(0));
+      ctx.call_rt("__component_buffer_new");
+    } else {
+      ctx.emit(Instruction::Unreachable);
+      ctx.emit(f64_const(0.0));
+    }
+    return Ok(());
+  }
+
+  let mut byte_locals = Vec::with_capacity(args.len());
+  for arg in args {
+    match arg {
+      Calcit::Number(n) => {
+        byte_locals.push(ctx.alloc_i32(i32::from(n.round() as u8)));
+      }
+      Calcit::Str(s) => {
+        if s.len() == 2
+          && let Ok(byte) = u8::from_str_radix(s, 16)
+        {
+          byte_locals.push(ctx.alloc_i32(i32::from(byte)));
+        } else {
+          ctx.emit(Instruction::Unreachable);
+          byte_locals.push(ctx.alloc_i32(0));
+        }
+      }
+      _ => {
+        let static_ty = infer_wasm_static_type(ctx, arg).map(|ty| expand_wasm_value_type(&ty));
+        match static_ty.as_deref() {
+          Some(CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) => {
+            emit_expr(ctx, arg)?;
+            ctx.call_rt("__rt_buffer_number_to_u8");
+            let b = ctx.alloc_local_typed(ValType::I32);
+            ctx.emit(Instruction::LocalSet(b));
+            byte_locals.push(b);
+          }
+          Some(CalcitTypeAnnotation::String) => {
+            let str_ptr = emit_ptr_to_i32(ctx, arg)?;
+            ctx.emit(Instruction::LocalGet(str_ptr));
+            ctx.call_rt("__rt_parse_hex_byte");
+            let b = ctx.alloc_local_typed(ValType::I32);
+            ctx.emit(Instruction::LocalSet(b));
+            byte_locals.push(b);
+          }
+          Some(other)
+            if matches!(
+              proven_disjoint_value_kind(other),
+              Some(
+                "nil"
+                  | "unit"
+                  | "bool"
+                  | "tag"
+                  | "list"
+                  | "map"
+                  | "set"
+                  | "buffer"
+                  | "struct"
+                  | "enum"
+                  | "struct-def"
+                  | "enum-def"
+                  | "fn"
+                  | "ref"
+                  | "buf-list"
+                  | "cirru-quote"
+                  | "any"
+              )
+            ) =>
+          {
+            emit_expr(ctx, arg)?;
+            ctx.emit(Instruction::Drop);
+            ctx.emit(Instruction::Unreachable);
+            byte_locals.push(ctx.alloc_i32(0));
+          }
+          _ => {
+            emit_expr(ctx, arg)?;
+            ctx.call_rt("__rt_buffer_arg_to_u8");
+            let b = ctx.alloc_local_typed(ValType::I32);
+            ctx.emit(Instruction::LocalSet(b));
+            byte_locals.push(b);
+          }
+        }
+      }
+    }
+  }
+
+  let byte_len = args.len();
+  let padded = (byte_len + 7) & !7;
+  let payload = (8 + padded) as i32;
+  let buf_ptr = ctx.alloc_local_typed(ValType::I32);
+  heap::emit_bump_alloc(ctx, payload, buf_ptr, "buffer");
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(f64_const(byte_len as f64));
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  for (idx, b_local) in byte_locals.iter().enumerate() {
+    ctx.emit(Instruction::LocalGet(buf_ptr));
+    ctx.emit(Instruction::LocalGet(*b_local));
+    ctx.emit(Instruction::I32Store8(mem_arg_byte(8 + idx as u64)));
+  }
+  ctx.ptr_to_f64(buf_ptr);
+  Ok(())
 }
 
 fn emit_buffer_to_utf8(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
