@@ -3934,3 +3934,83 @@ fn wasm_number_format_edge_cases_and_domain_traps() {
     assert!(fmt.call(&mut store, (1.0, bad_dec)).is_err(), "decimals {bad_dec} must trap");
   }
 }
+
+#[test]
+fn variadic_boxed_dynamic_equality_matches_in_all_operand_orders() {
+  let dir = TestDirectory::create("variadic-boxed-eq");
+  let snapshot = r#"
+{} (:package |var-eq)
+  :defs $ {}
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'var-eq.main/main!) (:mode :native) (:reload-fn 'var-eq.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'var-eq.main
+    %{} 'FileEntry
+      :defs $ {}
+        'eq-boxed-first $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-boxed-first (n)
+            let
+                xs $ [] 0 :tag
+                boxed-zero $ &list:nth xs n
+              if (number? boxed-zero) (= boxed-zero 0 0) false
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'eq-boxed-last $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-boxed-last (n)
+            let
+                xs $ [] 0 :tag
+                boxed-zero $ &list:nth xs n
+              if (number? boxed-zero) (= 0 0 boxed-zero) false
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'eq-boxed-middle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-boxed-middle (n)
+            let
+                xs $ [] 0 :tag
+                boxed-zero $ &list:nth xs n
+              if (number? boxed-zero) (= 0 boxed-zero 0) false
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'eq-boxed-nil-chain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-boxed-nil-chain (n)
+            let
+                xs $ [] nil 1
+                boxed-nil $ &list:nth xs n
+              if (nil? boxed-nil) (= boxed-nil nil nil) false
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'eq-boxed-tail-mismatch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-boxed-tail-mismatch (n)
+            let
+                xs $ [] 0 :tag
+                boxed-zero $ &list:nth xs n
+              if (number? boxed-zero) (= boxed-zero 0 1) false
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns var-eq.main
+"#;
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  for export in ["eq-boxed-first", "eq-boxed-last", "eq-boxed-middle", "eq-boxed-nil-chain"] {
+    let f = instance
+      .get_typed_func::<f64, f64>(&mut store, export)
+      .unwrap_or_else(|e| panic!("missing export {export}: {e}"));
+    assert_eq!(f.call(&mut store, 0.0).expect(export), 1.0, "{export}(0) must be true");
+    assert_eq!(f.call(&mut store, 1.0).expect(export), 0.0, "{export}(1) must be false");
+  }
+  let tail_mismatch = instance
+    .get_typed_func::<f64, f64>(&mut store, "eq-boxed-tail-mismatch")
+    .expect("missing eq-boxed-tail-mismatch");
+  assert_eq!(tail_mismatch.call(&mut store, 0.0).expect("tail mismatch"), 0.0);
+}

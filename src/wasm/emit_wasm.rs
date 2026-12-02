@@ -2489,6 +2489,14 @@ impl OpenStorage {
           Self::ListOf(Box::new(item))
         })
       }
+      (Self::MapValues(left), Self::MapValues(right)) => {
+        let item = left.join(right)?;
+        Some(if item == Self::Unspecified {
+          Self::Unspecified
+        } else {
+          Self::MapValues(Box::new(item))
+        })
+      }
       (Self::List(slots), Self::ListOf(item)) | (Self::ListOf(item), Self::List(slots)) => {
         let collapsed = Self::common(slots.iter().cloned())?;
         let joined = collapsed.join(item)?;
@@ -2642,6 +2650,22 @@ impl EnumConstructorShape {
 struct LiteralField {
   ty: Arc<CalcitTypeAnnotation>,
   fields: Option<Arc<BTreeMap<String, LiteralField>>>,
+  boxed_storage: bool,
+}
+
+impl LiteralField {
+  fn is_boxable(&self) -> bool {
+    self.boxed_storage
+      || type_is_boxable_closed(&self.ty)
+      || self
+        .fields
+        .as_ref()
+        .is_some_and(|fields| !fields.is_empty() && fields.values().all(Self::is_boxable))
+  }
+}
+
+fn literal_fields_are_boxable(fields: Option<&Arc<BTreeMap<String, LiteralField>>>) -> bool {
+  fields.is_some_and(|fs| !fs.is_empty() && fs.values().all(LiteralField::is_boxable))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2690,6 +2714,9 @@ struct WasmTypeEvidence {
   /// The value's actual construction/transport proves its attached impl table.
   /// A declared nominal data contract alone does not establish this identity.
   exact_impls: bool,
+  /// Runtime list header comes from a checked builder (e.g. `&buf-list:to-list`)
+  /// that maintains non-colliding `PureScalar`/`ExactHeapPtr`/`STRICT_BOXED` invariants.
+  strict_safe_list_header: bool,
 }
 
 impl PartialEq for WasmTypeEvidence {
@@ -2781,6 +2808,7 @@ impl WasmTypeEvidence {
       known_function: None,
       storage: OpenStorage::Unspecified,
       exact_impls: false,
+      strict_safe_list_header: false,
     }
   }
 }
@@ -2796,6 +2824,8 @@ struct InlineClosure {
   rest: bool,
   /// Fixed-arity trailing Option parameters bind omission to nominal None.
   option_types: Vec<Arc<CalcitTypeAnnotation>>,
+  arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+  return_type: Option<Arc<CalcitTypeAnnotation>>,
   body: Vec<Calcit>,
   captured_locals: HashMap<String, u32>,
   captured_local_types: HashMap<String, WasmTypeEvidence>,
@@ -3461,10 +3491,10 @@ fn static_call_graph(
   export_name_counts: &HashMap<String, usize>,
 ) -> HashMap<String, HashSet<String>> {
   fn visit(expr: &Calcit, ns: &str, names: &HashSet<String>, unique: &HashMap<String, String>, out: &mut HashSet<String>) {
+    if let Some(target) = static_call_target(expr, ns, names, unique) {
+      out.insert(target);
+    }
     if let Calcit::List(items) = expr {
-      if let Some(target) = items.first().and_then(|head| static_call_target(head, ns, names, unique)) {
-        out.insert(target);
-      }
       for item in items.iter() {
         visit(item, ns, names, unique, out);
       }
@@ -3810,6 +3840,13 @@ fn expr_is_guaranteed_unboxed_scalar(ctx: &WasmGenCtx, expr: &Calcit) -> bool {
           .or_else(|| ctx.fn_index.get(imp.def.as_ref()))
           .and_then(|idx| ctx.fn_signatures.get(idx))
           .is_some_and(|sig| sig.result != NativeValRepr::F64)
+          || infer_static_type_from_expr(&items[0])
+            .or_else(|| ctx.value_imports.get(&qualified).and_then(infer_static_type_from_expr))
+            .and_then(|ty| ty.resolve_to_fn())
+            .is_some_and(|sig| {
+              let exp = expand_wasm_value_type(&sig.return_type);
+              !exp.contains_type_var() && proven_scalar_kind(&exp).is_some()
+            })
       }
       _ => false,
     },
@@ -4892,9 +4929,18 @@ fn emit_ref_deref(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<(), String> {
 
 fn emit_ref_reset(ctx: &mut WasmGenCtx, target: &Calcit, replacement: &Calcit) -> Result<(), String> {
   let ptr = emit_local_ref_ptr(ctx, target)?;
-  let is_heap = ref_value_is_heap(ctx, replacement)?;
+  let target_ev = infer_wasm_evidence(ctx, target);
+  let target_boxes_value = matches!(
+    &target_ev.storage,
+    OpenStorage::Boxed | OpenStorage::ListOf(_) | OpenStorage::MapValues(_)
+  );
+  let is_heap = ref_value_is_heap(ctx, replacement)? || target_boxes_value;
   let value = ctx.alloc_local();
-  emit_expr(ctx, replacement)?;
+  if target_boxes_value {
+    emit_storage_value(ctx, replacement, NativeValRepr::F64, &target_ev.storage)?;
+  } else {
+    emit_expr(ctx, replacement)?;
+  }
   ctx.emit(Instruction::LocalSet(value));
   emit_canonical_ref_ptr(&mut ctx.instructions, ptr);
   if is_heap && let Some(&commit) = ctx.runtime_fn_index.get("__rt_commit_defref") {
@@ -5114,6 +5160,566 @@ fn emit_expr(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
   Ok(())
 }
 
+fn strict_boxed_slot_desc() -> u32 {
+  heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
+}
+
+pub(super) fn type_is_boxable_closed_with_hint(ty: &Arc<CalcitTypeAnnotation>, codec_hint: Option<&Arc<CalcitTypeAnnotation>>) -> bool {
+  if let Some(hint) = codec_hint
+    && let CalcitTypeAnnotation::Map(sv, _) = expand_wasm_value_type(hint).as_ref()
+    && let CalcitTypeAnnotation::StructValue(synth) = sv.as_ref()
+  {
+    return synth
+      .field_types
+      .iter()
+      .all(|field_ty| type_is_boxable_closed_with_hint(field_ty, Some(field_ty)));
+  }
+  type_is_boxable_closed(ty)
+}
+
+pub(super) fn type_is_boxable_closed(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let expanded = expand_wasm_value_type(ty);
+  if proven_scalar_kind(&expanded).is_some() || heap::ScalarKindTag::from_type_annotation(&expanded) == heap::ScalarKindTag::NilOrTag {
+    return true;
+  }
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Never => true,
+    CalcitTypeAnnotation::Tuple(slots) => slots.iter().all(type_is_boxable_closed),
+    CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => type_is_boxable_closed(elem),
+    CalcitTypeAnnotation::Map(k, v) => type_is_boxable_closed(k) && type_is_boxable_closed(v),
+    CalcitTypeAnnotation::Dynamic
+    | CalcitTypeAnnotation::Any
+    | CalcitTypeAnnotation::TypeVar(_)
+    | CalcitTypeAnnotation::DynTrait(_)
+    | CalcitTypeAnnotation::Nullable(_, _) => false,
+    _ => !nil_type_evidence_is_open(&expanded) && ContainerSlotKind::from_type_annotation(&expanded) == ContainerSlotKind::ExactHeapPtr,
+  }
+}
+
+fn elem_needs_recursive_boxing(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let expanded = expand_wasm_value_type(ty);
+  if proven_scalar_kind(&expanded).is_some() || heap::ScalarKindTag::from_type_annotation(&expanded) == heap::ScalarKindTag::NilOrTag {
+    return true;
+  }
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Tuple(_) => true,
+    CalcitTypeAnnotation::List(elem) => {
+      let inner = expand_wasm_value_type(elem);
+      elem_needs_recursive_boxing(&inner)
+    }
+    CalcitTypeAnnotation::Map(_, v) => {
+      let inner_v = expand_wasm_value_type(v);
+      elem_needs_recursive_boxing(&inner_v)
+    }
+    _ => false,
+  }
+}
+
+fn storage_already_boxed_for_boxed_slot(storage: &OpenStorage) -> bool {
+  matches!(storage, OpenStorage::Boxed)
+    || matches!(storage, OpenStorage::ListOf(inner) if **inner == OpenStorage::Boxed)
+    || storage.map_has_boxed_values()
+}
+
+fn expr_and_evidence_boxable_as_boxed(ctx: &WasmGenCtx, expr: &Calcit, actual: &WasmTypeEvidence) -> bool {
+  if storage_already_boxed_for_boxed_slot(&actual.storage) {
+    return true;
+  }
+  if literal_fields_are_boxable(actual.literal_fields.as_ref()) {
+    return true;
+  }
+  if matches!(expr, Calcit::Proc(CalcitProc::List | CalcitProc::NativeMap)) {
+    return true;
+  }
+  if let Calcit::List(items) = expr {
+    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::List))) {
+      return items.iter().skip(1).all(|item| {
+        let ev = infer_wasm_evidence(ctx, item);
+        expr_and_evidence_boxable_as_boxed(ctx, item, &ev)
+      });
+    }
+    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeMap))) && (items.len() - 1).is_multiple_of(2) {
+      return items.iter().skip(1).step_by(2).zip(items.iter().skip(2).step_by(2)).all(|(k, v)| {
+        let kev = infer_wasm_evidence(ctx, k);
+        let vev = infer_wasm_evidence(ctx, v);
+        expr_and_evidence_boxable_as_boxed(ctx, k, &kev) && expr_and_evidence_boxable_as_boxed(ctx, v, &vev)
+      });
+    }
+  }
+  let ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
+  type_is_boxable_closed_with_hint(&ty, actual.codec_hint.as_ref())
+}
+
+fn assert_type_target_open_storage_from_flags(
+  src_storage: &OpenStorage,
+  expanded_target: &CalcitTypeAnnotation,
+  is_boxable_list: impl FnOnce() -> bool,
+  is_boxable_map: impl FnOnce() -> bool,
+) -> Option<OpenStorage> {
+  if matches!(expanded_target, CalcitTypeAnnotation::Dynamic) {
+    return (*src_storage != OpenStorage::Unspecified).then(|| src_storage.clone());
+  }
+  if let CalcitTypeAnnotation::List(elem_ty) = expanded_target
+    && type_evidence::contains_open_dynamic(&expand_wasm_value_type(elem_ty))
+    && (matches!(src_storage, OpenStorage::Boxed)
+      || matches!(src_storage, OpenStorage::ListOf(inner) if **inner == OpenStorage::Boxed)
+      || is_boxable_list())
+  {
+    return Some(OpenStorage::ListOf(Box::new(OpenStorage::Boxed)));
+  }
+  if let CalcitTypeAnnotation::Map(_, v_ty) = expanded_target
+    && type_evidence::contains_open_dynamic(&expand_wasm_value_type(v_ty))
+    && (src_storage.map_has_boxed_values() || *src_storage == OpenStorage::Boxed || is_boxable_map())
+  {
+    return Some(OpenStorage::MapValues(Box::new(OpenStorage::Boxed)));
+  }
+  if let CalcitTypeAnnotation::Set(elem_ty) = expanded_target
+    && nil_type_evidence_is_open(&expand_wasm_value_type(elem_ty))
+    && matches!(src_storage, OpenStorage::Boxed | OpenStorage::ListOf(_))
+  {
+    return Some(src_storage.clone());
+  }
+  None
+}
+
+fn assert_type_target_open_storage_for_expr(
+  ctx: &WasmGenCtx,
+  src_expr: &Calcit,
+  src_ev: &WasmTypeEvidence,
+  expanded_target: &CalcitTypeAnnotation,
+) -> Option<OpenStorage> {
+  assert_type_target_open_storage_from_flags(
+    &src_ev.storage,
+    expanded_target,
+    || {
+      let is_list_expr = matches!(src_expr, Calcit::Proc(CalcitProc::List))
+        || matches!(src_expr, Calcit::List(items) if matches!(items.first(), Some(Calcit::Proc(CalcitProc::List))));
+      let ty = expand_wasm_value_type(src_ev.scalar_origin.as_ref().unwrap_or(&src_ev.annotation));
+      if is_list_expr {
+        expr_and_evidence_boxable_as_boxed(ctx, src_expr, src_ev)
+      } else {
+        matches!(
+          ty.as_ref(),
+          CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Never
+        ) && type_is_boxable_closed(&ty)
+      }
+    },
+    || {
+      let is_map_expr = matches!(src_expr, Calcit::Proc(CalcitProc::NativeMap))
+        || matches!(src_expr, Calcit::List(items) if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeMap))));
+      let ty = expand_wasm_value_type(src_ev.scalar_origin.as_ref().unwrap_or(&src_ev.annotation));
+      if is_map_expr || literal_fields_are_boxable(src_ev.literal_fields.as_ref()) {
+        expr_and_evidence_boxable_as_boxed(ctx, src_expr, src_ev)
+      } else {
+        matches!(ty.as_ref(), CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Never)
+          && type_is_boxable_closed_with_hint(&ty, src_ev.codec_hint.as_ref())
+      }
+    },
+  )
+}
+
+fn emit_upgrade_flat_map_values_strict_boxed(ctx: &mut WasmGenCtx, flat: u32) {
+  // Preserve key descriptor bits (kind, strict flag, scalar tag) and set value descriptor to STRICT_BOXED.
+  let key_mask =
+    (heap::SLOT_KIND_MASK | heap::MAP_KEY_STRICT_BOXED_FLAG | (heap::SCALAR_TAG_MASK << heap::MAP_KEY_SCALAR_TAG_SHIFT)) as i32;
+  let val_strict_bits = heap::pack_map_kv_header(0, strict_boxed_slot_desc()) as i32;
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  ctx.emit(Instruction::I32Const(key_mask));
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Const(val_strict_bits));
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
+}
+
+fn emit_box_map_entries(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  emit_entry_value: impl FnOnce(&mut WasmGenCtx, u32, u32) -> Result<(), String>,
+) -> Result<(), String> {
+  let src_ptr = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(val_f64_local));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(src_ptr));
+  ctx.emit(Instruction::LocalGet(src_ptr));
+  ctx.call_rt("__rt_map_linearize");
+  let flat = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(flat));
+  let count = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+  ctx.emit(Instruction::LocalSet(count));
+  emit_upgrade_flat_map_values_strict_boxed(ctx, flat);
+
+  let idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(idx));
+  ctx.emit(Instruction::Block(wasm_encoder::BlockType::Empty));
+  ctx.emit(Instruction::Loop(wasm_encoder::BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::LocalGet(count));
+  ctx.emit(Instruction::I32GeU);
+  ctx.emit(Instruction::BrIf(1));
+
+  let key_raw = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalSet(key_raw));
+
+  let val_raw = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalSet(val_raw));
+
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::I32Mul);
+  ctx.emit(Instruction::I32Add);
+
+  emit_entry_value(ctx, key_raw, val_raw)?;
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+
+  ctx.emit(Instruction::LocalGet(idx));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalSet(idx));
+  ctx.emit(Instruction::Br(0));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::LocalGet(flat));
+  ctx.call_rt("__rt_map_from_flat");
+  let boxed_map = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalSet(boxed_map));
+  ctx.ptr_to_f64(boxed_map);
+  Ok(())
+}
+
+fn emit_box_map_by_synth_struct(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  synth: &Arc<crate::wasm::host::calcit::CalcitStructDef>,
+) -> Result<(), String> {
+  if synth.fields.is_empty() {
+    ctx.emit(Instruction::LocalGet(val_f64_local));
+    return Ok(());
+  }
+  emit_box_map_entries(ctx, val_f64_local, |ctx, key_raw, val_raw| {
+    let mut branches = 0usize;
+    for (tag, field_ty) in synth.fields.iter().zip(synth.field_types.iter()) {
+      let Some(&tag_id) = ctx.tag_index.get(tag.ref_str()) else {
+        continue;
+      };
+      ctx.emit(Instruction::LocalGet(key_raw));
+      ctx.emit(f64_const(f64::from(tag_id)));
+      ctx.emit(Instruction::F64Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      emit_box_f64_by_type_with_hint(ctx, val_raw, field_ty, &OpenStorage::Unspecified, Some(field_ty))?;
+      ctx.emit(Instruction::Else);
+      branches += 1;
+    }
+    ctx.emit(Instruction::LocalGet(val_raw));
+    for _ in 0..branches {
+      ctx.emit(Instruction::End);
+    }
+    Ok(())
+  })
+}
+
+fn emit_box_map_by_literal_fields(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  fields: &BTreeMap<String, LiteralField>,
+) -> Result<(), String> {
+  if fields.is_empty() {
+    ctx.emit(Instruction::LocalGet(val_f64_local));
+    return Ok(());
+  }
+  emit_box_map_entries(ctx, val_f64_local, |ctx, key_raw, val_raw| {
+    let mut branches = 0usize;
+    for (tag_name, field) in fields {
+      let Some(&tag_id) = ctx.tag_index.get(tag_name.as_str()) else {
+        continue;
+      };
+      ctx.emit(Instruction::LocalGet(key_raw));
+      ctx.emit(f64_const(f64::from(tag_id)));
+      ctx.emit(Instruction::F64Eq);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      if field.boxed_storage {
+        ctx.emit(Instruction::LocalGet(val_raw));
+      } else if let Some(sub_fields) = field
+        .fields
+        .as_ref()
+        .filter(|fs| !fs.is_empty() && fs.values().all(LiteralField::is_boxable))
+      {
+        emit_box_map_by_literal_fields(ctx, val_raw, sub_fields)?;
+      } else {
+        emit_box_f64_by_type_with_hint(ctx, val_raw, &field.ty, &OpenStorage::Unspecified, Some(&field.ty))?;
+      }
+      ctx.emit(Instruction::Else);
+      branches += 1;
+    }
+    ctx.emit(Instruction::LocalGet(val_raw));
+    for _ in 0..branches {
+      ctx.emit(Instruction::End);
+    }
+    Ok(())
+  })
+}
+
+fn emit_box_f64_by_type(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  ty: &Arc<CalcitTypeAnnotation>,
+  storage: &OpenStorage,
+) -> Result<(), String> {
+  emit_box_f64_by_type_with_hint(ctx, val_f64_local, ty, storage, None)
+}
+
+fn emit_box_f64_by_type_with_hint(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  ty: &Arc<CalcitTypeAnnotation>,
+  storage: &OpenStorage,
+  codec_hint: Option<&Arc<CalcitTypeAnnotation>>,
+) -> Result<(), String> {
+  if storage_already_boxed_for_boxed_slot(storage) {
+    ctx.emit(Instruction::LocalGet(val_f64_local));
+    return Ok(());
+  }
+  if let Some(hint) = codec_hint
+    && let CalcitTypeAnnotation::Map(sv, _) = expand_wasm_value_type(hint).as_ref()
+    && let CalcitTypeAnnotation::StructValue(synth) = sv.as_ref()
+    && synth
+      .field_types
+      .iter()
+      .all(|field_ty| type_is_boxable_closed_with_hint(field_ty, Some(field_ty)))
+  {
+    return emit_box_map_by_synth_struct(ctx, val_f64_local, synth);
+  }
+  let expanded = expand_wasm_value_type(ty);
+  if let Some(kind) = proven_scalar_kind(&expanded) {
+    lists::box_open_scalar(ctx, val_f64_local, kind);
+    return Ok(());
+  }
+  if heap::ScalarKindTag::from_type_annotation(&expanded) == heap::ScalarKindTag::NilOrTag {
+    ctx.emit(Instruction::LocalGet(val_f64_local));
+    ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
+    ctx.call_rt("__rt_box_scalar_by_tag");
+    return Ok(());
+  }
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Never => {
+      ctx.emit(Instruction::LocalGet(val_f64_local));
+      Ok(())
+    }
+    CalcitTypeAnnotation::Tuple(slots) => {
+      let ptr = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(val_f64_local));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::LocalSet(ptr));
+      let mut boxed_locals = Vec::with_capacity(slots.len());
+      for (i, slot_ty) in slots.iter().enumerate() {
+        let elem_raw = ctx.alloc_local();
+        ctx.emit(Instruction::LocalGet(ptr));
+        ctx.emit(Instruction::F64Load(mem_arg_f64((8 + i * 8) as u64)));
+        ctx.emit(Instruction::LocalSet(elem_raw));
+        let boxed = ctx.alloc_local();
+        let slot_storage = match storage {
+          OpenStorage::List(slot_storages) => slot_storages.get(i).unwrap_or(&OpenStorage::Unspecified),
+          OpenStorage::ListOf(inner) => inner.as_ref(),
+          OpenStorage::Boxed => &OpenStorage::Boxed,
+          _ => &OpenStorage::Unspecified,
+        };
+        emit_box_f64_by_type(ctx, elem_raw, slot_ty, slot_storage)?;
+        ctx.emit(Instruction::LocalSet(boxed));
+        boxed_locals.push(boxed);
+      }
+      let out = lists::emit_list_from_locals_desc(ctx, &boxed_locals, strict_boxed_slot_desc());
+      ctx.emit(Instruction::LocalGet(out));
+      Ok(())
+    }
+    CalcitTypeAnnotation::List(elem_ty) => {
+      let elem_exp = expand_wasm_value_type(elem_ty);
+      if !type_is_boxable_closed(&elem_exp) {
+        return Err("E_WASM_NIL_TYPE_EVIDENCE: cannot box list of unproven dynamic elements".into());
+      }
+      if !elem_needs_recursive_boxing(&elem_exp) {
+        ctx.emit(Instruction::LocalGet(val_f64_local));
+        return Ok(());
+      }
+      let src_ptr = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(val_f64_local));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::LocalSet(src_ptr));
+      let count = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(src_ptr));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::LocalSet(count));
+      let total_slots = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::LocalGet(count));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalSet(total_slots));
+      let dst_ptr = emit_alloc_typed_container(ctx, count, total_slots, "list", strict_boxed_slot_desc());
+      let idx = ctx.alloc_local_typed(ValType::I32);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::LocalSet(idx));
+      ctx.emit(Instruction::Block(wasm_encoder::BlockType::Empty));
+      ctx.emit(Instruction::Loop(wasm_encoder::BlockType::Empty));
+      ctx.emit(Instruction::LocalGet(idx));
+      ctx.emit(Instruction::LocalGet(count));
+      ctx.emit(Instruction::I32GeU);
+      ctx.emit(Instruction::BrIf(1));
+      let elem_raw = ctx.alloc_local();
+      ctx.emit(Instruction::LocalGet(src_ptr));
+      ctx.emit(Instruction::I32Const(8));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalGet(idx));
+      ctx.emit(Instruction::I32Const(8));
+      ctx.emit(Instruction::I32Mul);
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalSet(elem_raw));
+      ctx.emit(Instruction::LocalGet(dst_ptr));
+      ctx.emit(Instruction::I32Const(8));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalGet(idx));
+      ctx.emit(Instruction::I32Const(8));
+      ctx.emit(Instruction::I32Mul);
+      ctx.emit(Instruction::I32Add);
+      let elem_storage = match storage {
+        OpenStorage::ListOf(inner) => inner.as_ref(),
+        OpenStorage::Boxed => &OpenStorage::Boxed,
+        _ => &OpenStorage::Unspecified,
+      };
+      emit_box_f64_by_type(ctx, elem_raw, &elem_exp, elem_storage)?;
+      ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalGet(idx));
+      ctx.emit(Instruction::I32Const(1));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalSet(idx));
+      ctx.emit(Instruction::Br(0));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::End);
+      ctx.ptr_to_f64(dst_ptr);
+      Ok(())
+    }
+    CalcitTypeAnnotation::Map(k_ty, v_ty) => {
+      let k_exp = expand_wasm_value_type(k_ty);
+      let v_exp = expand_wasm_value_type(v_ty);
+      if !type_is_boxable_closed(&k_exp) || !type_is_boxable_closed(&v_exp) {
+        return Err("E_WASM_NIL_TYPE_EVIDENCE: cannot box map of unproven dynamic entries".into());
+      }
+      if !elem_needs_recursive_boxing(&v_exp) {
+        ctx.emit(Instruction::LocalGet(val_f64_local));
+        return Ok(());
+      }
+      let val_storage = match storage {
+        OpenStorage::MapValues(inner) => inner.as_ref(),
+        OpenStorage::Boxed => &OpenStorage::Boxed,
+        _ => &OpenStorage::Unspecified,
+      };
+      emit_box_map_entries(ctx, val_f64_local, |ctx, _key_raw, val_raw| {
+        emit_box_f64_by_type(ctx, val_raw, &v_exp, val_storage)
+      })
+    }
+    _ if type_is_boxable_closed(&expanded) => {
+      ctx.emit(Instruction::LocalGet(val_f64_local));
+      Ok(())
+    }
+    _ => Err(format!(
+      "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
+      expanded.to_brief_string()
+    )),
+  }
+}
+
+fn emit_literal_or_typed_boxed(
+  ctx: &mut WasmGenCtx,
+  expr: &Calcit,
+  actual: &WasmTypeEvidence,
+  repr: NativeValRepr,
+) -> Result<(), String> {
+  if storage_already_boxed_for_boxed_slot(&actual.storage) {
+    return emit_expr_as_repr(ctx, expr, repr);
+  }
+  let ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
+  if let Some(kind) = proven_scalar_kind(&ty) {
+    emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+    let raw = ctx.alloc_local();
+    ctx.emit(Instruction::LocalSet(raw));
+    lists::box_open_scalar(ctx, raw, kind);
+  } else if heap::ScalarKindTag::from_type_annotation(&ty) == heap::ScalarKindTag::NilOrTag {
+    emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+    ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
+    ctx.call_rt("__rt_box_scalar_by_tag");
+  } else if matches!(expr, Calcit::Proc(CalcitProc::List)) {
+    let empty = lists::emit_list_from_locals_desc(ctx, &[], strict_boxed_slot_desc());
+    ctx.emit(Instruction::LocalGet(empty));
+  } else if let Calcit::List(items) = expr
+    && matches!(items.first(), Some(Calcit::Proc(CalcitProc::List)))
+  {
+    let mut values = Vec::with_capacity(items.len().saturating_sub(1));
+    for item in items.iter().skip(1) {
+      let value = ctx.alloc_local();
+      emit_storage_value(ctx, item, NativeValRepr::F64, &OpenStorage::Boxed)?;
+      ctx.emit(Instruction::LocalSet(value));
+      values.push(value);
+    }
+    let list = lists::emit_list_from_locals_desc(ctx, &values, strict_boxed_slot_desc());
+    ctx.emit(Instruction::LocalGet(list));
+  } else if matches!(expr, Calcit::Proc(CalcitProc::NativeMap)) {
+    maps::emit_map_new_strict_boxed(ctx, &[])?;
+  } else if let Calcit::List(items) = expr
+    && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeMap)))
+  {
+    let map_args = items.iter().skip(1).cloned().collect::<Vec<_>>();
+    maps::emit_map_new_strict_boxed(ctx, &map_args)?;
+  } else if literal_fields_are_boxable(actual.literal_fields.as_ref())
+    && let Some(fields) = actual.literal_fields.as_ref()
+  {
+    let raw = ctx.alloc_local();
+    emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+    ctx.emit(Instruction::LocalSet(raw));
+    emit_box_map_by_literal_fields(ctx, raw, fields)?;
+  } else if type_is_boxable_closed_with_hint(&ty, actual.codec_hint.as_ref()) {
+    let raw = ctx.alloc_local();
+    emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+    ctx.emit(Instruction::LocalSet(raw));
+    emit_box_f64_by_type_with_hint(ctx, raw, &ty, &actual.storage, actual.codec_hint.as_ref())?;
+  } else if !matches!(
+    ty.as_ref(),
+    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Tuple(_)
+  ) && ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
+  {
+    emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
+  } else {
+    return Err(format!(
+      "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
+      ty.to_brief_string()
+    ));
+  }
+  emit_unbox_f64_to_repr(ctx, repr);
+  Ok(())
+}
+
 // Branches and loop back edges must agree on the representation at their join.
 fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, expected: &OpenStorage) -> Result<(), String> {
   if *expected == OpenStorage::Unspecified || expression_definitely_diverges(expr) {
@@ -5124,68 +5730,7 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
     return emit_expr_as_repr(ctx, expr, repr);
   }
   match expected {
-    OpenStorage::Boxed => {
-      let ty = expand_wasm_value_type(actual.scalar_origin.as_ref().unwrap_or(&actual.annotation));
-      if let Some(kind) = proven_scalar_kind(&ty) {
-        emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
-        let raw = ctx.alloc_local();
-        ctx.emit(Instruction::LocalSet(raw));
-        lists::box_open_scalar(ctx, raw, kind);
-      } else if heap::ScalarKindTag::from_type_annotation(&ty) == heap::ScalarKindTag::NilOrTag {
-        emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
-        ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
-        ctx.call_rt("__rt_box_scalar_by_tag");
-      } else if ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
-        || matches!(ty.as_ref(), CalcitTypeAnnotation::Never)
-      {
-        if let CalcitTypeAnnotation::Tuple(slots) = ty.as_ref()
-          && slots.len() > 1
-          && slots.windows(2).any(|pair| pair[0] != pair[1])
-          && slots.iter().any(|s| {
-            proven_scalar_kind(&expand_wasm_value_type(s)).is_some()
-              || heap::ScalarKindTag::from_type_annotation(s) == heap::ScalarKindTag::NilOrTag
-          })
-        {
-          let src = emit_ptr_to_i32(ctx, expr)?;
-          let dst = ctx.alloc_local_typed(ValType::I32);
-          emit_bump_alloc(ctx, ((1 + slots.len()) * 8) as i32, dst, "list");
-          ctx.emit(Instruction::LocalGet(dst));
-          ctx.emit(Instruction::I32Const(slots.len() as i32));
-          ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
-          ctx.emit(Instruction::LocalGet(dst));
-          ctx.emit(Instruction::I32Const(
-            heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown) as i32,
-          ));
-          ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
-          for (i, slot) in slots.iter().enumerate() {
-            let slot_ty = expand_wasm_value_type(slot);
-            let offset = ((1 + i) * 8) as u64;
-            ctx.emit(Instruction::LocalGet(dst));
-            ctx.emit(Instruction::LocalGet(src));
-            ctx.emit(Instruction::F64Load(mem_arg_f64(offset)));
-            if let Some(kind) = proven_scalar_kind(&slot_ty) {
-              let raw = ctx.alloc_local();
-              ctx.emit(Instruction::LocalSet(raw));
-              lists::box_open_scalar(ctx, raw, kind);
-            } else if heap::ScalarKindTag::from_type_annotation(&slot_ty) == heap::ScalarKindTag::NilOrTag {
-              ctx.emit(Instruction::I32Const(heap::ScalarKindTag::NilOrTag as i32));
-              ctx.call_rt("__rt_box_scalar_by_tag");
-            }
-            ctx.emit(Instruction::F64Store(mem_arg_f64(offset)));
-          }
-          ctx.ptr_to_f64(dst);
-        } else {
-          emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
-        }
-      } else {
-        return Err(format!(
-          "E_WASM_NIL_TYPE_EVIDENCE: cannot box a scalar of unproven type {}",
-          ty.to_brief_string()
-        ));
-      }
-      emit_unbox_f64_to_repr(ctx, repr);
-      Ok(())
-    }
+    OpenStorage::Boxed => emit_literal_or_typed_boxed(ctx, expr, &actual, repr),
     OpenStorage::List(slots) => {
       let Calcit::List(items) = expr else {
         return Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching list storage across control flow".into());
@@ -5214,6 +5759,14 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
       Ok(())
     }
     OpenStorage::ListOf(slot) => {
+      if **slot == OpenStorage::Boxed {
+        if matches!(actual.storage, OpenStorage::Boxed)
+          || matches!(&actual.storage, OpenStorage::ListOf(inner) if **inner == OpenStorage::Boxed)
+        {
+          return emit_expr_as_repr(ctx, expr, repr);
+        }
+        return emit_literal_or_typed_boxed(ctx, expr, &actual, repr);
+      }
       if matches!(expr, Calcit::Proc(CalcitProc::List)) {
         emit_list_new(ctx, &[])?;
         emit_unbox_f64_to_repr(ctx, repr);
@@ -5259,6 +5812,13 @@ fn emit_storage_value(ctx: &mut WasmGenCtx, expr: &Calcit, repr: NativeValRepr, 
         emit_expr_as_repr(ctx, expr, repr)
       } else {
         Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into())
+      }
+    }
+    OpenStorage::MapValues(slot) if **slot == OpenStorage::Boxed => {
+      if actual.storage.map_has_boxed_values() || actual.storage == OpenStorage::Boxed {
+        emit_expr_as_repr(ctx, expr, repr)
+      } else {
+        emit_literal_or_typed_boxed(ctx, expr, &actual, repr)
       }
     }
     OpenStorage::MapValues(_) => Err("E_WASM_NIL_TYPE_EVIDENCE: cannot prove matching aggregate storage across control flow".into()),
@@ -5765,9 +6325,14 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
         }
         if args_list.len() == 2 {
           let src_ev = infer_wasm_evidence(ctx, &args_list[0]);
+          let target = expand_wasm_value_type(&CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&args_list[1], &[]));
+          if let Some(boxed_storage) = assert_type_target_open_storage_for_expr(ctx, &args_list[0], &src_ev, &target)
+            && !matches!(target.as_ref(), CalcitTypeAnnotation::Dynamic)
+          {
+            return emit_storage_value(ctx, &args_list[0], NativeValRepr::F64, &boxed_storage);
+          }
           let src_ty = expand_wasm_value_type(src_ev.scalar_origin.as_ref().unwrap_or(&src_ev.annotation));
           if nil_type_evidence_is_open(&src_ty) {
-            let target = expand_wasm_value_type(&CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&args_list[1], &[]));
             emit_expr(ctx, &args_list[0])?;
             let value_local = ctx.alloc_local();
             ctx.emit(Instruction::LocalSet(value_local));

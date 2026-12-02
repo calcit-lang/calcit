@@ -275,7 +275,7 @@ pub(super) fn is_proven_number_pair(ctx: &WasmGenCtx, left_expr: &Calcit, right_
   let is_proven_num = |expr: &Calcit| {
     let ev = infer_wasm_evidence(ctx, expr);
     let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
-    proven_scalar_kind(&ty) == Some("number")
+    ev.storage != OpenStorage::Boxed && proven_scalar_kind(&ty) == Some("number")
   };
   is_proven_num(left_expr) && is_proven_num(right_expr)
 }
@@ -739,9 +739,16 @@ impl MapValueShape {
   }
 }
 
+fn is_uniform_boxed_list_storage(storage: &OpenStorage) -> bool {
+  matches!(storage, OpenStorage::Boxed) || matches!(storage, OpenStorage::ListOf(inner) if is_uniform_boxed_list_storage(inner))
+}
+
 fn storage_is_open_boxed(ev: &WasmTypeEvidence) -> bool {
-  matches!(&ev.storage, OpenStorage::Boxed)
-    || matches!(&ev.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed))
+  is_uniform_boxed_list_storage(&ev.storage)
+}
+
+fn list_is_strict_safe_for_equality(ev: &WasmTypeEvidence) -> bool {
+  storage_is_open_boxed(ev) || ev.strict_safe_list_header
 }
 
 fn map_value_storage_is_open_boxed(ev: &WasmTypeEvidence) -> bool {
@@ -811,7 +818,7 @@ fn map_value_shape_mixed_or_open(ev: &WasmTypeEvidence) -> bool {
 }
 
 fn list_evidence_mixed_or_open(ev: &WasmTypeEvidence, ty: &Arc<CalcitTypeAnnotation>) -> bool {
-  if storage_is_open_boxed(ev) {
+  if list_is_strict_safe_for_equality(ev) {
     return false;
   }
   if let Some(elems) = collect_list_equality_element_types(ev, ty) {
@@ -981,8 +988,8 @@ pub(super) fn list_evidence_has_scalar_collision(
   right_ev: &WasmTypeEvidence,
   right_type: &Arc<CalcitTypeAnnotation>,
 ) -> bool {
-  let left_boxed = storage_is_open_boxed(left_ev);
-  let right_boxed = storage_is_open_boxed(right_ev);
+  let left_boxed = list_is_strict_safe_for_equality(left_ev);
+  let right_boxed = list_is_strict_safe_for_equality(right_ev);
   if left_boxed && right_boxed {
     return false;
   }
@@ -1033,6 +1040,74 @@ pub(super) fn expand_closed_union_members(ty: &Arc<CalcitTypeAnnotation>) -> Opt
   }
 }
 
+fn equality_boxed_operand_coercions_for_evidences(
+  ctx: &WasmGenCtx,
+  left_expr: &Calcit,
+  left_ev: &WasmTypeEvidence,
+  left_forced_boxed: bool,
+  right_expr: &Calcit,
+  right_ev: &WasmTypeEvidence,
+  right_forced_boxed: bool,
+) -> (Option<OpenStorage>, Option<OpenStorage>) {
+  let left_type = expand_wasm_value_type(left_ev.scalar_origin.as_ref().unwrap_or(&left_ev.annotation));
+  let right_type = expand_wasm_value_type(right_ev.scalar_origin.as_ref().unwrap_or(&right_ev.annotation));
+  if let (Some(left_kind), Some(right_kind)) = (proven_disjoint_value_kind(&left_type), proven_disjoint_value_kind(&right_type)) {
+    if left_kind != right_kind {
+      return (None, None);
+    }
+    if left_kind == "map" && map_value_types_have_scalar_collision(left_ev, right_ev) {
+      let lb = map_value_storage_is_open_boxed(left_ev);
+      let rb = map_value_storage_is_open_boxed(right_ev);
+      if lb && !rb && super::expr_and_evidence_boxable_as_boxed(ctx, right_expr, right_ev) {
+        return (None, Some(OpenStorage::MapValues(Box::new(OpenStorage::Boxed))));
+      }
+      if rb && !lb && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev) {
+        return (Some(OpenStorage::MapValues(Box::new(OpenStorage::Boxed))), None);
+      }
+    } else if left_kind == "list" && list_evidence_has_scalar_collision(left_ev, &left_type, right_ev, &right_type) {
+      let lb = list_is_strict_safe_for_equality(left_ev);
+      let rb = list_is_strict_safe_for_equality(right_ev);
+      if lb && !rb && super::expr_and_evidence_boxable_as_boxed(ctx, right_expr, right_ev) {
+        return (None, Some(OpenStorage::ListOf(Box::new(OpenStorage::Boxed))));
+      }
+      if rb && !lb && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev) {
+        return (Some(OpenStorage::ListOf(Box::new(OpenStorage::Boxed))), None);
+      }
+    }
+    if !left_forced_boxed && !right_forced_boxed && left_ev.storage != OpenStorage::Boxed && right_ev.storage != OpenStorage::Boxed {
+      return (None, None);
+    }
+  }
+  let right_open_boxed = right_ev.storage == OpenStorage::Boxed;
+  let left_open_boxed = left_ev.storage == OpenStorage::Boxed;
+  let left_coerce = (right_open_boxed
+    && !super::storage_already_boxed_for_boxed_slot(&left_ev.storage)
+    && (proven_scalar_kind(&left_type).is_some()
+      || matches!(left_type.as_ref(), CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)))
+    && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev))
+  .then_some(OpenStorage::Boxed);
+  let right_coerce = (left_open_boxed
+    && !super::storage_already_boxed_for_boxed_slot(&right_ev.storage)
+    && (proven_scalar_kind(&right_type).is_some()
+      || matches!(
+        right_type.as_ref(),
+        CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)
+      ))
+    && super::expr_and_evidence_boxable_as_boxed(ctx, right_expr, right_ev))
+  .then_some(OpenStorage::Boxed);
+  (left_coerce, right_coerce)
+}
+
+fn equality_boxed_operand_coercions(
+  ctx: &WasmGenCtx,
+  left_expr: &Calcit,
+  right_expr: &Calcit,
+) -> (Option<OpenStorage>, Option<OpenStorage>) {
+  let left_ev = infer_wasm_evidence(ctx, left_expr);
+  let right_ev = infer_wasm_evidence(ctx, right_expr);
+  equality_boxed_operand_coercions_for_evidences(ctx, left_expr, &left_ev, false, right_expr, &right_ev, false)
+}
+
 pub(super) fn validate_wasm_equality_operands(
   ctx: &mut WasmGenCtx,
   left_expr: &Calcit,
@@ -1047,6 +1122,8 @@ pub(super) fn validate_wasm_equality_operands(
     return Ok(None);
   }
 
+  let (left_coerce, right_coerce) = equality_boxed_operand_coercions(ctx, left_expr, right_expr);
+
   if let (Some(left_kind), Some(right_kind)) = (proven_disjoint_value_kind(&left_type), proven_disjoint_value_kind(&right_type)) {
     if left_kind != right_kind {
       return Ok(Some(false));
@@ -1055,7 +1132,7 @@ pub(super) fn validate_wasm_equality_operands(
       sets::check_set_union_types(ctx, left_expr, right_expr)?;
     } else if left_kind == "map" {
       maps::check_map_pair_key_types(ctx, left_expr, right_expr, op_name)?;
-      if map_value_types_have_scalar_collision(&left_ev, &right_ev) {
+      if map_value_types_have_scalar_collision(&left_ev, &right_ev) && left_coerce.is_none() && right_coerce.is_none() {
         return Err(format!(
           "E_WASM_NIL_TYPE_EVIDENCE: {op_name} requires statically non-colliding Map value types in the current scalar ABI, found `{}` and `{}`",
           left_type.to_brief_string(),
@@ -1070,7 +1147,10 @@ pub(super) fn validate_wasm_equality_operands(
       {
         return Ok(Some(false));
       }
-      if list_evidence_has_scalar_collision(&left_ev, &left_type, &right_ev, &right_type) {
+      if list_evidence_has_scalar_collision(&left_ev, &left_type, &right_ev, &right_type)
+        && left_coerce.is_none()
+        && right_coerce.is_none()
+      {
         return Err(format!(
           "E_WASM_NIL_TYPE_EVIDENCE: {op_name} requires statically non-colliding list element types in the current scalar ABI, found `{}` and `{}`",
           left_type.to_brief_string(),
@@ -1137,8 +1217,8 @@ pub(super) fn validate_wasm_equality_operands(
 
   if is_safe_heap_type_against_open_dynamic(&left_type, 0)
     || is_safe_heap_type_against_open_dynamic(&right_type, 0)
-    || (left_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&right_ev, &right_type))
-    || (right_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&left_ev, &left_type))
+    || (left_ev.storage == OpenStorage::Boxed && (operand_safe_against_open_boxed(&right_ev, &right_type) || right_coerce.is_some()))
+    || (right_ev.storage == OpenStorage::Boxed && (operand_safe_against_open_boxed(&left_ev, &left_type) || left_coerce.is_some()))
   {
     if matches!(left_type.as_ref(), CalcitTypeAnnotation::Set(_)) {
       sets::check_set_union_types(ctx, left_expr, left_expr)?;
@@ -1540,21 +1620,32 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
     }
   }
 
+  let (left_coerce, right_coerce) = equality_boxed_operand_coercions(ctx, &args[0], &args[1]);
   let a = ctx.alloc_local();
   let b = ctx.alloc_local();
-  emit_expr(ctx, &args[0])?;
+  if let Some(target) = &left_coerce {
+    emit_storage_value(ctx, &args[0], NativeValRepr::F64, target)?;
+  } else {
+    emit_expr(ctx, &args[0])?;
+  }
   ctx.emit(Instruction::LocalSet(a));
-  emit_expr(ctx, &args[1])?;
+  if let Some(target) = &right_coerce {
+    emit_storage_value(ctx, &args[1], NativeValRepr::F64, target)?;
+  } else {
+    emit_expr(ctx, &args[1])?;
+  }
   ctx.emit(Instruction::LocalSet(b));
 
-  if is_proven_number_pair(ctx, &args[0], &args[1]) {
+  if left_coerce.is_none() && right_coerce.is_none() && is_proven_number_pair(ctx, &args[0], &args[1]) {
     ctx.emit(Instruction::LocalGet(a));
     ctx.emit(Instruction::LocalGet(b));
     emit_f64_value_eq(ctx);
     return Ok(());
   }
 
-  emit_normalize_proven_scalar_pair(ctx, &args[0], &args[1], a, b);
+  if left_coerce.is_none() && right_coerce.is_none() {
+    emit_normalize_proven_scalar_pair(ctx, &args[0], &args[1], a, b);
+  }
 
   ctx.emit(Instruction::LocalGet(a));
   ctx.emit(Instruction::LocalGet(b));
@@ -1579,15 +1670,53 @@ pub(super) fn emit_variadic_equals(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
     return emit_equals(ctx, args);
   }
   let mut any_statically_false = false;
+  let mut arg_coercions: Vec<Option<OpenStorage>> = vec![None; args.len()];
   for pair in args.windows(2) {
     if let Some(false) = validate_wasm_equality_operands(ctx, &pair[0], &pair[1], "=")? {
       any_statically_false = true;
     }
   }
+  loop {
+    let mut changed = false;
+    for (idx, pair) in args.windows(2).enumerate() {
+      let mut left_ev = infer_wasm_evidence(ctx, &pair[0]);
+      if let Some(target) = &arg_coercions[idx] {
+        left_ev.storage = target.clone();
+      }
+      let mut right_ev = infer_wasm_evidence(ctx, &pair[1]);
+      if let Some(target) = &arg_coercions[idx + 1] {
+        right_ev.storage = target.clone();
+      }
+      let (lc, rc) = equality_boxed_operand_coercions_for_evidences(
+        ctx,
+        &pair[0],
+        &left_ev,
+        arg_coercions[idx] == Some(OpenStorage::Boxed),
+        &pair[1],
+        &right_ev,
+        arg_coercions[idx + 1] == Some(OpenStorage::Boxed),
+      );
+      if lc.is_some() && arg_coercions[idx].is_none() {
+        arg_coercions[idx] = lc;
+        changed = true;
+      }
+      if rc.is_some() && arg_coercions[idx + 1].is_none() {
+        arg_coercions[idx + 1] = rc;
+        changed = true;
+      }
+    }
+    if !changed {
+      break;
+    }
+  }
   let mut locals = Vec::with_capacity(args.len());
-  for arg in args {
+  for (arg, coerce) in args.iter().zip(arg_coercions.iter()) {
     let local = ctx.alloc_local();
-    emit_expr(ctx, arg)?;
+    if let Some(target) = coerce {
+      emit_storage_value(ctx, arg, NativeValRepr::F64, target)?;
+    } else {
+      emit_expr(ctx, arg)?;
+    }
     ctx.emit(Instruction::LocalSet(local));
     locals.push(local);
   }
@@ -1598,13 +1727,16 @@ pub(super) fn emit_variadic_equals(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let all_eq = ctx.alloc_i32(1);
   let pair_eq = ctx.alloc_local_typed(ValType::I32);
   for idx in 0..locals.len().saturating_sub(1) {
-    if is_proven_number_pair(ctx, &args[idx], &args[idx + 1]) {
+    let both_uncoerced = arg_coercions[idx].is_none() && arg_coercions[idx + 1].is_none();
+    if both_uncoerced && is_proven_number_pair(ctx, &args[idx], &args[idx + 1]) {
       ctx.emit(Instruction::LocalGet(locals[idx]));
       ctx.emit(Instruction::LocalGet(locals[idx + 1]));
       emit_f64_value_eq(ctx);
       ctx.emit(Instruction::LocalSet(pair_eq));
     } else {
-      emit_normalize_proven_scalar_pair(ctx, &args[idx], &args[idx + 1], locals[idx], locals[idx + 1]);
+      if both_uncoerced {
+        emit_normalize_proven_scalar_pair(ctx, &args[idx], &args[idx + 1], locals[idx], locals[idx + 1]);
+      }
       ctx.emit(Instruction::LocalGet(locals[idx]));
       ctx.emit(Instruction::LocalGet(locals[idx + 1]));
       ctx.call_rt("__rt_value_equal");
