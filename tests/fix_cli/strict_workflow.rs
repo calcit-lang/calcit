@@ -1408,6 +1408,226 @@ fn strict_workflow_checks_each_definition_with_its_entry_type_slots() {
 }
 
 #[test]
+fn strict_workflow_uses_unique_dependency_entry_for_unowned_alias() {
+  // #3104: the alias is not reachable from either entry, but its nominal
+  // definition and implementation are reachable only from downloader.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  let before = fs::read(&snapshot).unwrap();
+  let args = ["--workflow", "strict", "--verify", "--format", "json"];
+  for entry in ["default", "downloader"] {
+    let output = run_fix_with_entry(&snapshot, entry, &args);
+    assert_success(&output, "unowned alias must use its unique dependency entry");
+    let report = parse_stdout(&output);
+    assert_eq!(report["data"]["workflow"]["status"], "passed");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+  }
+  assert_eq!(fs::read(&snapshot).unwrap(), before, "verification must stay read-only");
+}
+
+#[test]
+fn strict_workflow_still_rejects_invalid_callback_in_inferred_entry() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  let edit = run_calcit(
+    &snapshot,
+    &[
+      "tree",
+      "replace",
+      "app.dl.jobs/HandlerImpl",
+      "--path",
+      "3.1.3.2.1.1",
+      "--input-format",
+      "cirru",
+      "--expect",
+      "quote callback",
+      "--code",
+      "quote true",
+    ],
+  );
+  assert_success(&edit, "install invalid callback fixture");
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!output.status.success(), "real callable mismatch must remain rejected");
+  let report = parse_stdout(&output);
+  assert!(
+    report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|diagnostic| diagnostic["code"] == "E_CALL_ARGUMENT_MISMATCH"),
+    "{report}"
+  );
+}
+
+#[test]
+fn strict_workflow_ignores_shared_dependencies_when_inferring_an_entry() {
+  // Both entries call `shared`, while only downloader reaches Handler. The
+  // unowned alias references both and must retain the downloader context.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/shared", "--input-format", "cirru", "--code", "quote $ defn shared () &unit"],
+    ["edit", "schema", "app.dl.jobs/shared", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+    ["edit", "add-import", "app.main", "--input-format", "cirru", "--code", "quote $ app.dl.jobs :as jobs"],
+    ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn main! () (send! $ Op :inc) (jobs/shared) &unit"],
+    ["edit", "def", "app.dl/main!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn main! () (jobs/run-job! (jobs/Job :fetch)) (jobs/shared) jobs/Handler &unit"],
+    ["edit", "def", "app.dl.jobs/HandlerAlias", "--overwrite", "--input-format", "cirru", "--code", "quote $ def HandlerAlias $ let ((_ $ shared)) Handler"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install shared dependency fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "a shared dependency must not obscure the unique context");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "passed");
+  assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+  // A different unowned definition depends only on the shared function, so
+  // it has no unique entry; an unbound slot must still be rejected.
+  let ambiguous = serde_json::json!([
+    [
+      "edit",
+      "def",
+      "app.dl.jobs/unknown-context",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ defn unknown-context (job) (shared) &unit"
+    ],
+    [
+      "edit",
+      "schema",
+      "app.dl.jobs/unknown-context",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ Fn *job-op (-> Unit)"
+    ]
+  ])
+  .to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &ambiguous]),
+    "install ambiguous fixture",
+  );
+  let rejected = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!rejected.status.success(), "an ambiguous unbound slot must remain rejected");
+  let rejected_report = parse_stdout(&rejected);
+  assert!(
+    rejected_report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["code"] == "E_UNBOUND_TYPE_SLOT")
+  );
+}
+
+#[test]
+fn strict_workflow_keeps_conflicting_dependency_contexts_conservative() {
+  // This unowned alias depends on definitions exclusive to different
+  // entries. Choosing either context as a proof would discard contrary
+  // evidence; it must not turn the workflow green.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "add-import", "app.dl.jobs", "--input-format", "cirru", "--code", "quote $ app.main :as main"],
+    ["edit", "def", "app.dl.jobs/ConflictingAlias", "--input-format", "cirru", "--code", "quote $ def ConflictingAlias $ let ((_ $ main/send! $ main/Op :inc)) Handler"],
+    ["edit", "schema", "app.dl.jobs/ConflictingAlias", "--input-format", "cirru", "--code", "quote EnumDef"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install conflicting dependency fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!output.status.success(), "conflicting entry contexts must not pass");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "failed");
+  assert!(
+    report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|diagnostic| { diagnostic["code"] == "E_CALL_ARGUMENT_UNPROVEN" && diagnostic["definition"] == "app.dl.jobs/HandlerImpl" })
+  );
+}
+
+#[test]
+fn strict_workflow_handles_unowned_dependency_cycles() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/cycle-a", "--input-format", "cirru", "--code", "quote $ defn cycle-a () (cycle-b) &unit"],
+    ["edit", "schema", "app.dl.jobs/cycle-a", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+    ["edit", "def", "app.dl.jobs/cycle-b", "--input-format", "cirru", "--code", "quote $ defn cycle-b () (cycle-a) Handler &unit"],
+    ["edit", "schema", "app.dl.jobs/cycle-b", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install recursive fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "dependency cycles must terminate and use their unique context");
+  assert_eq!(parse_stdout(&output)["data"]["workflow"]["status"], "passed");
+
+  // A cycle with no exclusive entry dependencies (nor conflicting ones) must
+  // terminate and remain on the conservative default context.
+  #[rustfmt::skip]
+  let conservative_cycle = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/unbound-cycle-a", "--input-format", "cirru", "--code", "quote $ defn unbound-cycle-a (job) (unbound-cycle-b job) &unit"],
+    ["edit", "schema", "app.dl.jobs/unbound-cycle-a", "--input-format", "cirru", "--code", "quote $ Fn *job-op (-> Unit)"],
+    ["edit", "def", "app.dl.jobs/unbound-cycle-b", "--input-format", "cirru", "--code", "quote $ defn unbound-cycle-b (job) (unbound-cycle-a job) &unit"],
+    ["edit", "schema", "app.dl.jobs/unbound-cycle-b", "--input-format", "cirru", "--code", "quote $ Fn *job-op (-> Unit)"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &conservative_cycle]),
+    "install conservative recursive fixture",
+  );
+  let rejected = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(
+    !rejected.status.success(),
+    "ambiguous unowned cycle must stay on the conservative default context"
+  );
+  let rejected_report = parse_stdout(&rejected);
+  assert!(
+    rejected_report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["code"] == "E_UNBOUND_TYPE_SLOT"),
+    "{rejected_report}"
+  );
+}
+
+#[test]
+fn strict_workflow_infers_entry_across_transitive_unowned_chain() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/OuterHandlerAlias", "--input-format", "cirru", "--code", "quote $ def OuterHandlerAlias HandlerAlias"],
+    ["edit", "schema", "app.dl.jobs/OuterHandlerAlias", "--input-format", "cirru", "--code", "quote EnumDef"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install transitive unowned alias fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "transitive unowned alias chain must adopt its unique dependency entry");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "passed");
+  assert_eq!(report["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
 fn strict_workflow_applies_safe_fixes_without_claiming_unproven_contracts() {
   let directory = TestDirectory::create();
   let snapshot = directory.path().join("calcit.cirru");
@@ -1488,4 +1708,301 @@ fn staged_fix_validation_preserves_the_selected_browser_entry() {
   assert_eq!(report["data"]["changed"], true);
   assert_eq!(report["data"]["validation"]["status"], "passed");
   assert_eq!(report["data"]["suggestions"][0]["rule_id"], "redundant-do-v1");
+}
+
+fn parse_macro_metrics_from_stderr(stderr: &str) -> serde_json::Value {
+  let line = stderr
+    .lines()
+    .find_map(|line| line.strip_prefix("macro-expansion-metrics: "))
+    .unwrap_or_else(|| panic!("expected macro-expansion-metrics line in stderr:\n{stderr}"));
+  serde_json::from_str(line).unwrap_or_else(|error| panic!("invalid macro-expansion-metrics JSON: {error}\nline: {line}"))
+}
+
+fn install_macro_diagnostic_fixture(snapshot: &Path, include_failure: bool) {
+  let mut operations = vec![
+    vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/emit-twice".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defmacro emit-twice (msg)\n  println msg\n  eprintln msg\n  quote &unit".to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "schema".to_owned(),
+      "app.main/emit-twice".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ Macro Syntax (-> $ Expr Unit) (:capabilities :log)".to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/other-emitter".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defmacro other-emitter (msg)\n  echo msg\n  quote &unit".to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "schema".to_owned(),
+      "app.main/other-emitter".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ Macro Syntax (-> $ Expr Unit) (:capabilities :log)".to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/caller-a".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defn caller-a ()\n  emit-twice |shared-warning\n  emit-twice |unique-a\n  other-emitter |shared-warning\n  , &unit"
+        .to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/caller-b".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defn caller-b ()\n  emit-twice |shared-warning\n  , &unit".to_owned(),
+    ],
+    vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/main!".to_owned(),
+      "--overwrite".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defn main! ()\n  caller-a\n  caller-b\n  , &unit".to_owned(),
+    ],
+  ];
+  if include_failure {
+    operations.push(vec![
+      "edit".to_owned(),
+      "def".to_owned(),
+      "app.main/broken".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ defn broken (x) (* x (+ & ([] 1 2)))".to_owned(),
+    ]);
+    operations.push(vec![
+      "edit".to_owned(),
+      "schema".to_owned(),
+      "app.main/broken".to_owned(),
+      "--input-format".to_owned(),
+      "cirru".to_owned(),
+      "--code".to_owned(),
+      "quote $ Fn Dynamic (-> Number)".to_owned(),
+    ]);
+  }
+  let code = serde_json::to_string(&operations).unwrap();
+  let dry_run = run_calcit(snapshot, &["edit", "transaction", "--dry-run", "--code", &code, "--format", "json"]);
+  assert_success(&dry_run, "preview macro diagnostic fixture transaction");
+  let plan = parse_stdout(&dry_run);
+  assert_success(
+    &run_calcit(
+      snapshot,
+      &[
+        "edit",
+        "transaction",
+        "--code",
+        &code,
+        "--expect-revision",
+        plan["scoped_revision"].as_str().unwrap(),
+        "--format",
+        "json",
+      ],
+    ),
+    "install macro diagnostic fixture atomically",
+  );
+}
+
+#[test]
+fn strict_workflow_summary_deduplicates_macro_diagnostics_preserving_counts_sources_and_metrics() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/wasi-command-03-exit.cirru", &snapshot).unwrap();
+  install_macro_diagnostic_fixture(&snapshot, false);
+
+  let full = run_calcit(
+    &snapshot,
+    &["--macro-metrics", "fix", "--workflow", "strict", "--verify", "--format", "json"],
+  );
+  assert_success(&full, "non-summary strict workflow verification should pass");
+  let full_report = parse_stdout(&full);
+  assert!(
+    full_report["data"]["workflow"].get("macro_diagnostics").is_none(),
+    "non-summary workflow report should remain unchanged"
+  );
+  let full_stderr = String::from_utf8_lossy(&full.stderr);
+  let full_shared_lines = full_stderr.lines().filter(|line| *line == "shared-warning").count();
+  let full_unique_lines = full_stderr.lines().filter(|line| *line == "unique-a").count();
+  assert!(full_shared_lines > 0 && full_unique_lines > 0, "stderr:\n{full_stderr}");
+  let full_metrics = parse_macro_metrics_from_stderr(&full_stderr);
+
+  let compact_json = run_calcit(
+    &snapshot,
+    &[
+      "--macro-metrics",
+      "fix",
+      "--workflow",
+      "strict",
+      "--verify",
+      "--summary-only",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&compact_json, "summary-only strict workflow verification should pass");
+  let compact_stderr = String::from_utf8_lossy(&compact_json.stderr);
+  assert!(!compact_stderr.contains("shared-warning"), "stderr:\n{compact_stderr}");
+  assert!(!compact_stderr.contains("unique-a"), "stderr:\n{compact_stderr}");
+  let compact_metrics = parse_macro_metrics_from_stderr(&compact_stderr);
+  // Non-summary mode also runs `strict_workflow_type_findings` after verification
+  // (one extra pass per call site); `--summary-only` skips that detailed report
+  // step, while all executed passes keep running every macro uncached.
+  assert_eq!(full_metrics["macros"]["app.main/emit-twice"]["expansions"], 12);
+  assert_eq!(full_metrics["macros"]["app.main/other-emitter"]["expansions"], 4);
+  assert_eq!(compact_metrics["macros"]["app.main/emit-twice"]["expansions"], 9);
+  assert_eq!(compact_metrics["macros"]["app.main/other-emitter"]["expansions"], 3);
+  for macro_name in ["app.main/emit-twice", "app.main/other-emitter"] {
+    assert_eq!(full_metrics["macros"][macro_name]["cacheHits"], 0);
+    assert_eq!(compact_metrics["macros"][macro_name]["cacheHits"], 0);
+    assert_eq!(
+      compact_metrics["macros"][macro_name]["cacheBypasses"]["declared-capabilities"],
+      compact_metrics["macros"][macro_name]["expansions"],
+      "summary-only must keep declared-capabilities bypasses uncached for {macro_name}"
+    );
+  }
+
+  let compact_report = parse_stdout(&compact_json);
+  assert_eq!(compact_report["data"]["workflow"]["status"], "passed");
+  let entries = compact_report["data"]["workflow"]["macro_diagnostics"]
+    .as_array()
+    .expect("macro_diagnostics array in summary-only workflow");
+  assert_eq!(entries.len(), 4, "distinct sources and texts must stay separate: {entries:?}");
+
+  let emit_twice_expansions = compact_metrics["macros"]["app.main/emit-twice"]["expansions"].as_u64().unwrap() as usize;
+  let other_expansions = compact_metrics["macros"]["app.main/other-emitter"]["expansions"].as_u64().unwrap() as usize;
+  // `emit-twice` is called at 3 source sites and logs twice per expansion (println + eprintln).
+  assert_eq!(emit_twice_expansions % 3, 0);
+  let per_site_emit_twice = (emit_twice_expansions / 3) * 2;
+
+  let find_entry = |macro_name: &str, definition: &str, message: &str| {
+    entries
+      .iter()
+      .find(|entry| entry["macro"] == macro_name && entry["definition"] == definition && entry["message"] == message)
+      .unwrap_or_else(|| panic!("missing entry ({macro_name}, {definition}, {message}) in {entries:?}"))
+  };
+  let caller_a_shared = find_entry("app.main/emit-twice", "app.main/caller-a", "shared-warning");
+  let caller_a_unique = find_entry("app.main/emit-twice", "app.main/caller-a", "unique-a");
+  let caller_a_other = find_entry("app.main/other-emitter", "app.main/caller-a", "shared-warning");
+  let caller_b_shared = find_entry("app.main/emit-twice", "app.main/caller-b", "shared-warning");
+
+  assert_eq!(caller_a_shared["count"], per_site_emit_twice);
+  assert_eq!(caller_a_unique["count"], per_site_emit_twice);
+  assert_eq!(caller_a_other["count"], other_expansions);
+  assert_eq!(caller_b_shared["count"], per_site_emit_twice);
+  assert_ne!(caller_a_shared["path"], caller_a_unique["path"]);
+  assert_ne!(caller_a_shared["path"], caller_a_other["path"]);
+  assert_eq!(caller_a_shared["location"]["ns"], "app.main");
+  assert_eq!(caller_a_shared["location"]["def"], "caller-a");
+  assert_eq!(caller_b_shared["location"]["def"], "caller-b");
+
+  let summary_shared_total: usize = entries
+    .iter()
+    .filter(|entry| entry["message"] == "shared-warning")
+    .map(|entry| entry["count"].as_u64().unwrap() as usize)
+    .sum();
+  let summary_unique_total: usize = entries
+    .iter()
+    .filter(|entry| entry["message"] == "unique-a")
+    .map(|entry| entry["count"].as_u64().unwrap() as usize)
+    .sum();
+  assert_eq!(summary_shared_total, per_site_emit_twice * 2 + other_expansions);
+  assert_eq!(summary_unique_total, per_site_emit_twice);
+  assert_eq!(full_shared_lines, (12 / 3) * 2 * 2 + 4);
+  assert_eq!(full_unique_lines, (12 / 3) * 2);
+
+  // Verify `--format edn` parity with `--format json`.
+  let compact_edn = run_fix(
+    &snapshot,
+    &["--workflow", "strict", "--verify", "--summary-only", "--format", "edn"],
+  );
+  assert_success(&compact_edn, "summary-only EDN workflow verification should pass");
+  assert!(!String::from_utf8_lossy(&compact_edn.stderr).contains("shared-warning"));
+  let parsed_edn = run_calcit(&snapshot, &["cirru", "parse-edn", &String::from_utf8_lossy(&compact_edn.stdout)]);
+  assert_success(&parsed_edn, "EDN summary report must parse as one value");
+  let edn_as_json = parse_stdout(&parsed_edn);
+  fn normalize_edn_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+      serde_json::Value::Number(num) => {
+        if let Some(f) = num.as_f64()
+          && f >= 0.0
+          && f.fract() == 0.0
+          && f <= u64::MAX as f64
+        {
+          return serde_json::Value::Number((f as u64).into());
+        }
+        serde_json::Value::Number(num.clone())
+      }
+      serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(normalize_edn_json).collect()),
+      serde_json::Value::Object(map) => serde_json::Value::Object(
+        map
+          .iter()
+          .map(|(k, v)| (k.strip_prefix(':').unwrap_or(k).to_owned(), normalize_edn_json(v)))
+          .collect(),
+      ),
+      other => other.clone(),
+    }
+  }
+  assert_eq!(
+    normalize_edn_json(&edn_as_json[":data"][":workflow"][":macro-diagnostics"]),
+    compact_report["data"]["workflow"]["macro_diagnostics"]
+  );
+}
+
+#[test]
+fn strict_workflow_summary_keeps_failures_and_macro_diagnostics_visible() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/wasi-command-03-exit.cirru", &snapshot).unwrap();
+  install_macro_diagnostic_fixture(&snapshot, true);
+
+  let full = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!full.status.success(), "failing strict run must exit non-zero");
+  let full_report = parse_stdout(&full);
+
+  let compact = run_fix(
+    &snapshot,
+    &["--workflow", "strict", "--verify", "--summary-only", "--format", "json"],
+  );
+  assert_eq!(compact.status.code(), full.status.code(), "exit status must stay identical");
+  assert!(!String::from_utf8_lossy(&compact.stderr).contains("shared-warning"));
+  let compact_report = parse_stdout(&compact);
+  assert_eq!(compact_report["data"]["workflow"]["status"], "failed");
+  assert_eq!(compact_report["diagnostics"], full_report["diagnostics"]);
+  assert!(
+    compact_report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|diagnostic| diagnostic["code"] == "E_CALL_ARGUMENT_UNPROVEN" && diagnostic["definition"] == "app.main/broken"),
+    "{compact_report}"
+  );
+  let macro_diags = compact_report["data"]["workflow"]["macro_diagnostics"]
+    .as_array()
+    .expect("macro_diagnostics must stay visible on failing runs");
+  assert_eq!(macro_diags.len(), 4, "{macro_diags:?}");
 }

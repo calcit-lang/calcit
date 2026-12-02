@@ -3217,7 +3217,7 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
     String::from_utf8_lossy(&check.stderr)
   );
   // `hint-after` returns the lambda before a trailing `hint-fn`;
-  // `called-once` keeps the per-call re-check of a directly called binding.
+  // `called-once` receives the Task parameter of its direct call.
   for def in [
     "tail-lambda",
     "let-tail",
@@ -3232,6 +3232,86 @@ fn lambdas_in_return_position_and_bound_once_take_the_expected_callable_type() {
       "{def} should see a Task parameter:\n{report}"
     );
   }
+}
+
+#[test]
+fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("tests/fixtures/contextual-lambda-positions.cirru", &snapshot).unwrap();
+  let target = "demo.main/direct-call";
+  assert_success(&run_calcit(&snapshot, &["--check-only", "--all-defs"]), "strict direct call");
+  assert_success(&run_calcit(&snapshot, &["test", target, "--require-match"]), "direct call result");
+  for path in ["3.1.0.1.1.0", "3.1.0.1.2.1", "3.2"] {
+    let query = run_calcit(&snapshot, &["query", "type-at", target, "--path", path, "--format", "json"]);
+    assert_success(&query, "direct call type evidence");
+    let report: serde_json::Value = serde_json::from_slice(&query.stdout).unwrap();
+    assert_eq!(report["data"]["inferred_type"], "Number", "{path}: {report}");
+    assert_eq!(report["data"]["confidence"], "exact", "{path}: {report}");
+  }
+
+  for (body, code) in [
+    ("let ((f (fn (v) (&+ v 1)))) (f |bad)", "E_PROC_ARG_TYPE_MISMATCH"),
+    ("let ((f (fn (v) v))) (f |bad)", "E_FN_RETURN_TYPE_MISMATCH"),
+    ("let ((f (fn (v) (&+ v 1)))) (f 41) (f |bad)", "E_PROC_ARG_TYPE_MISMATCH"),
+    (
+      "let ((f (fn (v) (hint-fn (Fn Number (-> Number))) v))) (f |bad)",
+      "E_LOCAL_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("let ((f (fn (v) (&+ v 1))) (fs ([] f))) 42", "E_CALL_ARGUMENT_UNPROVEN"),
+    (
+      "let ((f (fn (v) (&+ v 1)))) (f (assert-type 41 Dynamic))",
+      "E_CALL_ARGUMENT_UNPROVEN",
+    ),
+  ] {
+    let form = format!("quote $ defn direct-call () $ {body}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "edit negative case",
+    );
+    let rejected = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+    assert!(!rejected.status.success(), "{body} must fail");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == target)
+      .unwrap();
+    assert_eq!(row["diagnostics"][0]["code"], code, "{body}: {row}");
+  }
+  // A macro can duplicate one value use into calls with different arguments.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "demo.main/call-twice",
+        "--code",
+        "quote $ defmacro call-twice (f) $ quasiquote $ do (~f 1) (~f |two)",
+      ],
+    ),
+    "create macro",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        target,
+        "--overwrite",
+        "--code",
+        "quote $ defn direct-call () $ let ((f (fn (v) 42))) (call-twice f)",
+      ],
+    ),
+    "pass the local as a value",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "both generated calls must check",
+  );
 }
 
 #[test]

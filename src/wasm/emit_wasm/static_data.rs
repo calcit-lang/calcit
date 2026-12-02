@@ -1585,6 +1585,9 @@ fn collect_strings_from_expr(expr: &Calcit, strings: &mut Vec<String>, include_n
     Calcit::Tag(t) => {
       strings.push(t.to_string());
     }
+    Calcit::Proc(CalcitProc::NativeBufferToUtf8) => {
+      strings.push(String::from("invalid UTF-8 bytes"));
+    }
     Calcit::List(xs) => {
       if xs.len() == 1 && super::expr_uses_wasi_stdio(expr) {
         strings.push(String::new());

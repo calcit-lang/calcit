@@ -2705,6 +2705,28 @@ pub fn buffer(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::Buffer(buf.into()))
 }
 
+/// Decode a Buffer as strict UTF-8 text and preserve invalid sequences as Result :err.
+pub fn buffer_to_utf8(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 2 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:to-utf8 expected 2 arguments, got {}", xs.len()),
+    ));
+  }
+  let [result_type @ Calcit::EnumDef(_), Calcit::Buffer(bytes)] = xs else {
+    let msg = format!(
+      "&buffer:to-utf8 expected the Result enum definition and a buffer, but received: {} and {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+      type_of(std::slice::from_ref(&xs[1]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  let parsed = std::str::from_utf8(bytes)
+    .map(Calcit::new_str)
+    .map_err(|error| format!("invalid UTF-8 bytes: {error}"));
+  result_from_parse(result_type, parsed)
+}
+
 pub fn hash(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if xs.len() != 1 {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&hash expected 1 argument, but received:", xs);

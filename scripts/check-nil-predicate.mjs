@@ -207,7 +207,9 @@ try {
     "quote $ Fn (-> Number)");
   run(shadowSnapshot, "edit", "def", "calcit.nil-predicate/shadow-value", "--input-format", "json-ast", "--code",
     JSON.stringify(["defwasm-export", "shadow-value", ["x"], ["let", [
-      ["f", ["fn", ["x"], ["non-nil?", "x"]]],
+      // Keep this predicate polymorphic so WASM must specialize the shadowed
+      // parameter. An inferred Number would make the nil check statically dead.
+      ["f", ["fn", ["x"], ["hint-fn", ["Fn", "T", ["->", "Bool"], [":generics", "T"], [":open", ":reflect"]]], ["non-nil?", "x"]]],
     ], ["f", ["dynamic-number"]]]]));
   run(shadowSnapshot, "edit", "schema", "calcit.nil-predicate/shadow-value", "--input-format", "cirru", "--code",
     "quote $ Fn String (-> Bool) (:open :reflect)");
