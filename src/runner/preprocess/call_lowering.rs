@@ -496,7 +496,7 @@ pub(super) fn preprocess_list_call(
               scope_types,
               file_ns,
               &def_name,
-              preferred_source_call_location(call_location, call_stack),
+              preferred_source_call_location(call_location.clone(), call_stack),
               check_warnings,
             );
             warn_on_option_erased_to_nil(&typed_method, &processed_args, scope_types, file_ns, call_stack);
@@ -513,7 +513,9 @@ pub(super) fn preprocess_list_call(
             // so typed source such as `m .keys` reaches codegen with the direct
             // `&scope:name` callable as its head instead of `invoke-method`.
             if let Some(optimized_call) = try_inline_method_call(&typed_method, &processed_args, scope_types, &call_info, call_stack)? {
-              if let Some(expanded) = try_expand_inlined_typed_optional_access(&optimized_call, scope_types, file_ns, call_stack)? {
+              if let Some(expanded) =
+                try_expand_inlined_typed_optional_access(&optimized_call, scope_types, file_ns, call_stack, call_location)?
+              {
                 return preprocess_recorded_lowering(
                   post_lowering::RewriteOrigin::TypedAccess,
                   || optimized_call.clone(),
@@ -2020,7 +2022,7 @@ pub(super) fn preprocess_list_call(
               scope_types,
               file_ns,
               call_stack,
-              call_location,
+              call_location.clone(),
             )?;
           }
 
@@ -2221,7 +2223,9 @@ pub(super) fn preprocess_list_call(
         if let Some(call_head) = ys.first()
           && let Some(optimized_call) = try_inline_method_call(call_head, &processed_args, scope_types, &call_info, call_stack)?
         {
-          if let Some(expanded) = try_expand_inlined_typed_optional_access(&optimized_call, scope_types, file_ns, call_stack)? {
+          if let Some(expanded) =
+            try_expand_inlined_typed_optional_access(&optimized_call, scope_types, file_ns, call_stack, call_location)?
+          {
             return preprocess_recorded_lowering(
               post_lowering::RewriteOrigin::TypedAccess,
               || optimized_call.clone(),
@@ -2681,12 +2685,19 @@ pub(super) fn preprocess_known_function_call(
   let processed_call_args = CalcitList::from(ys.drop_left());
   let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
   let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
-  let expanded_special_args = if (is_public_predicate || is_core_pairs_map) && has_spread {
+  let is_indexed_access = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "get" | "nth" | "first" | "last");
+  let expanded_special_args = if (is_public_predicate || is_core_pairs_map || is_indexed_access) && has_spread {
     type_inference::expand_literal_call_arguments(&processed_call_args).ok()
   } else {
     None
   };
   let expanded_predicate_args = if is_public_predicate { expanded_special_args.clone() } else { None };
+  let expanded_check_args = if is_public_predicate || is_indexed_access {
+    expanded_special_args.as_ref()
+  } else {
+    None
+  };
+  let mut call_has_type_warnings = false;
   if has_spread {
     if is_core_pairs_map
       && let Some(expanded) = &expanded_special_args
@@ -2695,6 +2706,7 @@ pub(super) fn preprocess_known_function_call(
       reject_strict_malformed_pairs_map_input(&head_form, &expanded[0], scope_types, file_ns, call_stack, call_location.clone())?;
     }
     reject_known_non_list_spreads(&processed_call_args, scope_types, call_stack, call_location.clone())?;
+    let warnings_before_call_check = check_warnings.borrow().len();
     type_checking::check_fn_call_arity(
       &head_form,
       effective_user_call_schema(info.as_ref()).as_ref(),
@@ -2712,20 +2724,28 @@ pub(super) fn preprocess_known_function_call(
       call_stack,
       call_location.clone(),
     )?;
+    if is_indexed_access
+      && let Some(expanded) = &expanded_special_args
+      && let Some(contract) = resolve_checked_call_contract(&info.def_ns, &info.name, expanded, scope_types)
+      && let Some(expected_types) = contract.expected_types.as_deref()
+    {
+      explicit_open::note_callee_use(&head_form);
+      reject_strict_unproven_specialized_contract(&head_form, expanded, expected_types, true, scope_types, file_ns, call_stack)?;
+    }
     check_user_fn_arg_types(
       info.as_ref(),
       &head_form,
-      expanded_predicate_args.as_ref().unwrap_or(&processed_call_args),
+      expanded_check_args.unwrap_or(&processed_call_args),
       scope_types,
       call_info,
       check_warnings,
     );
+    call_has_type_warnings = check_warnings.borrow().len() > warnings_before_call_check;
   }
   reject_pending_async_arguments(&head_form, &processed_call_args, scope_types, call_stack)?;
   if matches!(&head_form, Calcit::Import(_)) {
     note_legacy_fn_migration(info.as_ref(), &processed_call_args, scope_types, call_location.clone(), file_ns);
   }
-  let mut call_has_type_warnings = false;
   if !has_spread {
     let mut current_args = processed_call_args;
     if is_core_pairs_map && current_args.len() == 1 {
@@ -2888,6 +2908,50 @@ pub(super) fn preprocess_known_function_call(
     check_user_fn_arg_types(info.as_ref(), &head_form, &current_args, scope_types, call_info, check_warnings);
     call_has_type_warnings = check_warnings.borrow().len() > warnings_before_call_check;
   }
+  // Check canonical calls, local aliases, and expandable literal spreads against the indexed access contract.
+  if is_indexed_access && !call_has_type_warnings {
+    let current_args = if has_spread {
+      expanded_special_args.clone()
+    } else {
+      Some(CalcitList::from(ys.drop_left()))
+    };
+    if let Some(current_args) = current_args
+      && let Some(expanded) = try_expand_typed_optional_access_call_at(
+        &info.def_ns,
+        &info.name,
+        &current_args,
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?
+    {
+      let is_tuple_nth = info.name.as_ref() == "nth"
+        && current_args
+          .first()
+          .and_then(|receiver| resolve_type_value(receiver, scope_types))
+          .is_some_and(|ty| {
+            let ty = CalcitTypeAnnotation::expand_schema_alias(&resolve_bound_type_slot_chain(ty));
+            matches!(ty.as_ref(), CalcitTypeAnnotation::Tuple(_))
+          });
+      if !has_spread || is_tuple_nth {
+        explicit_open::note_callee_use(&head_form);
+        return preprocess_recorded_lowering(
+          post_lowering::RewriteOrigin::TypedAccess,
+          || {
+            let mut call = vec![head_form.clone()];
+            call.extend(current_args.iter().cloned());
+            Calcit::from(call)
+          },
+          &expanded,
+          scope_defs,
+          scope_types,
+          file_ns,
+          call_stack,
+        );
+      }
+    }
+  }
   // A spread retains its source evaluation path, even when its literal
   // elements provide all the evidence needed for the call-site checks.
   if !has_spread && let Calcit::Import(CalcitImport { ns, def, .. }) = &head_form {
@@ -2897,24 +2961,6 @@ pub(super) fn preprocess_known_function_call(
       && let Some(expanded) = try_expand_typed_literal_path_call(&head_form, &current_args, scope_types, file_ns, call_stack)?
     {
       return preprocess_generated_specialization(&expanded, scope_defs, scope_types, file_ns, call_stack);
-    }
-    if !call_has_type_warnings
-      && matches!(def.as_ref(), "get" | "nth" | "first" | "last")
-      && let Some(expanded) = try_expand_typed_optional_access_call(ns, def, &current_args, scope_types, file_ns, call_stack)?
-    {
-      return preprocess_recorded_lowering(
-        post_lowering::RewriteOrigin::TypedAccess,
-        || {
-          let mut call = vec![head_form.clone()];
-          call.extend(current_args.iter().cloned());
-          Calcit::from(call)
-        },
-        &expanded,
-        scope_defs,
-        scope_types,
-        file_ns,
-        call_stack,
-      );
     }
     if ns.as_ref() == calcit::CORE_NS
       && (!bundled_predicate_guards().contains_key(def.as_ref()) || program::has_bundled_core_source())

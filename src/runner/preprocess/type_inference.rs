@@ -2050,6 +2050,34 @@ pub(crate) fn infer_type_from_expr(expr: &Calcit, scope_types: &ScopeTypes) -> O
   }))
 }
 
+fn infer_local_or_registered_call_return_type(
+  head: &Calcit,
+  xs: &CalcitList,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let type_ann = infer_expression_type(head, scope_types)?;
+  if let Some(fn_type) = type_ann.resolve_to_nonoptional_fn() {
+    let returned = resolve_generic_return_type_parts(
+      &fn_type.generics,
+      &fn_type.arg_types,
+      fn_type.rest_type.as_ref(),
+      &fn_type.return_type,
+      xs.iter().skip(1),
+      scope_types,
+    )
+    .or_else(|| (fn_type.generics.is_empty() || !fn_type.return_type.contains_type_var()).then(|| fn_type.return_type.clone()))?;
+    Some(invocation_return_type(&fn_type, returned, false))
+  } else {
+    if xs.len() == 2 && matches!(xs.get(1), Some(Calcit::Tag(_))) && type_ann.resolve_to_struct().is_some() {
+      return None;
+    }
+    match type_ann.as_ref() {
+      CalcitTypeAnnotation::DynFn => Some(calcit::DYNAMIC_TYPE.clone()),
+      _ => Some(type_ann.clone()),
+    }
+  }
+}
+
 fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
   match expr {
     // Literal types
@@ -2343,32 +2371,18 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
         }),
 
         // Local variable as head (function call)
-        // If it's a function type, return its return type
-        Calcit::Local(_) | Calcit::Registered(_) => {
-          let type_ann = infer_expression_type(head, scope_types)?;
-          if let Some(fn_type) = type_ann.resolve_to_nonoptional_fn() {
-            let returned = resolve_generic_return_type_parts(
-              &fn_type.generics,
-              &fn_type.arg_types,
-              fn_type.rest_type.as_ref(),
-              &fn_type.return_type,
-              xs.iter().skip(1),
-              scope_types,
-            )
-            .or_else(|| {
-              (fn_type.generics.is_empty() || !fn_type.return_type.contains_type_var()).then(|| fn_type.return_type.clone())
-            })?;
-            Some(invocation_return_type(&fn_type, returned, false))
-          } else {
-            if xs.len() == 2 && matches!(xs.get(1), Some(Calcit::Tag(_))) && type_ann.resolve_to_struct().is_some() {
-              return None;
-            }
-            match type_ann.as_ref() {
-              CalcitTypeAnnotation::DynFn => Some(calcit::DYNAMIC_TYPE.clone()),
-              _ => Some(type_ann.clone()),
-            }
+        // If it aliases a core indexed accessor or has a function type, return its return type
+        Calcit::Local(local) => {
+          if let Some(Calcit::Fn { info, .. }) = super::explicit_open::static_callee(local, scope_types)
+            && info.def_ns.as_ref() == calcit::CORE_NS
+            && matches!(info.name.as_ref(), "get" | "nth" | "first" | "last")
+            && let Some(inferred) = infer_return_type_from_compiled_callable(&info.def_ns, &info.name, xs, scope_types)
+          {
+            return Some(inferred);
           }
+          infer_local_or_registered_call_return_type(head, xs, scope_types)
         }
+        Calcit::Registered(_) => infer_local_or_registered_call_return_type(head, xs, scope_types),
 
         // Proc call: check if proc has return_type
         Calcit::Proc(proc) => infer_proc_call_return_type(proc, xs, scope_types),
