@@ -242,7 +242,8 @@ generated adapters belong to the next bindgen phase.
 
 迁移时用同一个真实请求对照手写与生成的适配器。Fetch 的正常路径先发送一次带业务
 `Result` 的 `Emit`，再发送 `Complete`；慢请求取消后应抑制迟到的结果，仍完成终止确认；
-结果入队持续受阻应走一次失败终止。业务回调次数与终止事件次数要分别断言。
+结果入队持续受阻且终止事件仍能入队时，应收到一次 `Fail`。如果终止事件也无法入队，
+Fetch 会记录投递错误并清理模块侧的请求状态。分别断言业务回调次数和宿主实际收到的终止事件次数。
 [宿主事件与取消协议](./ffi-async-protocol.md)
 
 ## Standalone production bindgen
