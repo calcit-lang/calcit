@@ -1285,18 +1285,21 @@ pub(super) fn emit_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Stri
   let kind = resolve_unary_callee(ctx, &args[1]).map_err(|e| format!("map: {e}"))?;
   let specialized_callee = if matches!(kind, FoldlCallKind::Static(_, None)) {
     direct_definition_reference(&args[1]).filter(|q| {
-      ctx.static_fn_defs.get(q).is_some_and(|def| {
-        def.recursive_name.is_some() || def.open_dynamic_cycle || def.arg_types.iter().any(type_may_carry_open_storage)
-      })
+      let self_recursive_unspecialized =
+        ctx.specialization_stack.is_empty() && ctx.source_fn_index.is_some() && ctx.source_fn_index == ctx.fn_index.get(q).copied();
+      !self_recursive_unspecialized
+        && ctx.static_fn_defs.get(q).is_some_and(|def| {
+          def.recursive_name.is_some() || def.open_dynamic_cycle || def.arg_types.iter().any(type_may_carry_open_storage)
+        })
     })
   } else {
     None
   };
-  let src_ptr = if specialized_callee.is_some()
+  let boxed_tuple_source = specialized_callee.is_some()
     && !elem_ev.as_ref().is_some_and(|ev| ev.storage.has_boxed_slots())
     && infer_wasm_static_type(ctx, &args[0])
-      .is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Tuple(_)))
-  {
+      .is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Tuple(_)));
+  let src_ptr = if boxed_tuple_source {
     let boxed_f64 = ctx.alloc_local();
     emit_storage_value(
       ctx,
@@ -1344,6 +1347,11 @@ pub(super) fn emit_map(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Stri
       super::specialization::emit_specialized_static_call(ctx, qualified, std::slice::from_ref(expr))
     })?;
     if !emitted {
+      if boxed_tuple_source {
+        return Err(format!(
+          "E_WASM_CALL_SPECIALIZATION: `{qualified}` failed specialization after boxing tuple elements"
+        ));
+      }
       emit_unary_step_with_evidence(ctx, &kind, elem, elem_ev)?;
     }
   } else {

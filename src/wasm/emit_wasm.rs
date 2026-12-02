@@ -4930,12 +4930,13 @@ fn emit_ref_deref(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<(), String> {
 fn emit_ref_reset(ctx: &mut WasmGenCtx, target: &Calcit, replacement: &Calcit) -> Result<(), String> {
   let ptr = emit_local_ref_ptr(ctx, target)?;
   let target_ev = infer_wasm_evidence(ctx, target);
-  let is_heap = ref_value_is_heap(ctx, replacement)?;
-  let value = ctx.alloc_local();
-  if matches!(
+  let target_boxes_value = matches!(
     &target_ev.storage,
     OpenStorage::Boxed | OpenStorage::ListOf(_) | OpenStorage::MapValues(_)
-  ) {
+  );
+  let is_heap = ref_value_is_heap(ctx, replacement)? || target_boxes_value;
+  let value = ctx.alloc_local();
+  if target_boxes_value {
     emit_storage_value(ctx, replacement, NativeValRepr::F64, &target_ev.storage)?;
   } else {
     emit_expr(ctx, replacement)?;
@@ -5361,7 +5362,7 @@ fn emit_box_map_entries(
   ctx.emit(Instruction::I32GeU);
   ctx.emit(Instruction::BrIf(1));
 
-  let key_id = ctx.alloc_local_typed(ValType::I32);
+  let key_raw = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(flat));
   ctx.emit(Instruction::I32Const(8));
   ctx.emit(Instruction::I32Add);
@@ -5370,8 +5371,7 @@ fn emit_box_map_entries(
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
   ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
-  ctx.emit(Instruction::I32TruncF64U);
-  ctx.emit(Instruction::LocalSet(key_id));
+  ctx.emit(Instruction::LocalSet(key_raw));
 
   let val_raw = ctx.alloc_local();
   ctx.emit(Instruction::LocalGet(flat));
@@ -5392,7 +5392,7 @@ fn emit_box_map_entries(
   ctx.emit(Instruction::I32Mul);
   ctx.emit(Instruction::I32Add);
 
-  emit_entry_value(ctx, key_id, val_raw)?;
+  emit_entry_value(ctx, key_raw, val_raw)?;
   ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
 
   ctx.emit(Instruction::LocalGet(idx));
@@ -5420,15 +5420,15 @@ fn emit_box_map_by_synth_struct(
     ctx.emit(Instruction::LocalGet(val_f64_local));
     return Ok(());
   }
-  emit_box_map_entries(ctx, val_f64_local, |ctx, key_id, val_raw| {
+  emit_box_map_entries(ctx, val_f64_local, |ctx, key_raw, val_raw| {
     let mut branches = 0usize;
     for (tag, field_ty) in synth.fields.iter().zip(synth.field_types.iter()) {
       let Some(&tag_id) = ctx.tag_index.get(tag.ref_str()) else {
         continue;
       };
-      ctx.emit(Instruction::LocalGet(key_id));
-      ctx.emit(Instruction::I32Const(tag_id as i32));
-      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::LocalGet(key_raw));
+      ctx.emit(f64_const(f64::from(tag_id)));
+      ctx.emit(Instruction::F64Eq);
       ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
       emit_box_f64_by_type_with_hint(ctx, val_raw, field_ty, &OpenStorage::Unspecified, Some(field_ty))?;
       ctx.emit(Instruction::Else);
@@ -5451,15 +5451,15 @@ fn emit_box_map_by_literal_fields(
     ctx.emit(Instruction::LocalGet(val_f64_local));
     return Ok(());
   }
-  emit_box_map_entries(ctx, val_f64_local, |ctx, key_id, val_raw| {
+  emit_box_map_entries(ctx, val_f64_local, |ctx, key_raw, val_raw| {
     let mut branches = 0usize;
     for (tag_name, field) in fields {
       let Some(&tag_id) = ctx.tag_index.get(tag_name.as_str()) else {
         continue;
       };
-      ctx.emit(Instruction::LocalGet(key_id));
-      ctx.emit(Instruction::I32Const(tag_id as i32));
-      ctx.emit(Instruction::I32Eq);
+      ctx.emit(Instruction::LocalGet(key_raw));
+      ctx.emit(f64_const(f64::from(tag_id)));
+      ctx.emit(Instruction::F64Eq);
       ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
       if field.boxed_storage {
         ctx.emit(Instruction::LocalGet(val_raw));
@@ -5541,7 +5541,13 @@ fn emit_box_f64_by_type_with_hint(
         ctx.emit(Instruction::F64Load(mem_arg_f64((8 + i * 8) as u64)));
         ctx.emit(Instruction::LocalSet(elem_raw));
         let boxed = ctx.alloc_local();
-        emit_box_f64_by_type(ctx, elem_raw, slot_ty, &OpenStorage::Unspecified)?;
+        let slot_storage = match storage {
+          OpenStorage::List(slot_storages) => slot_storages.get(i).unwrap_or(&OpenStorage::Unspecified),
+          OpenStorage::ListOf(inner) => inner.as_ref(),
+          OpenStorage::Boxed => &OpenStorage::Boxed,
+          _ => &OpenStorage::Unspecified,
+        };
+        emit_box_f64_by_type(ctx, elem_raw, slot_ty, slot_storage)?;
         ctx.emit(Instruction::LocalSet(boxed));
         boxed_locals.push(boxed);
       }
@@ -5598,7 +5604,12 @@ fn emit_box_f64_by_type_with_hint(
       ctx.emit(Instruction::I32Const(8));
       ctx.emit(Instruction::I32Mul);
       ctx.emit(Instruction::I32Add);
-      emit_box_f64_by_type(ctx, elem_raw, &elem_exp, &OpenStorage::Unspecified)?;
+      let elem_storage = match storage {
+        OpenStorage::ListOf(inner) => inner.as_ref(),
+        OpenStorage::Boxed => &OpenStorage::Boxed,
+        _ => &OpenStorage::Unspecified,
+      };
+      emit_box_f64_by_type(ctx, elem_raw, &elem_exp, elem_storage)?;
       ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
       ctx.emit(Instruction::LocalGet(idx));
       ctx.emit(Instruction::I32Const(1));
@@ -5620,8 +5631,13 @@ fn emit_box_f64_by_type_with_hint(
         ctx.emit(Instruction::LocalGet(val_f64_local));
         return Ok(());
       }
-      emit_box_map_entries(ctx, val_f64_local, |ctx, _key_id, val_raw| {
-        emit_box_f64_by_type(ctx, val_raw, &v_exp, &OpenStorage::Unspecified)
+      let val_storage = match storage {
+        OpenStorage::MapValues(inner) => inner.as_ref(),
+        OpenStorage::Boxed => &OpenStorage::Boxed,
+        _ => &OpenStorage::Unspecified,
+      };
+      emit_box_map_entries(ctx, val_f64_local, |ctx, _key_raw, val_raw| {
+        emit_box_f64_by_type(ctx, val_raw, &v_exp, val_storage)
       })
     }
     _ if type_is_boxable_closed(&expanded) => {

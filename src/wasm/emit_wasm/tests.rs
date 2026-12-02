@@ -6235,3 +6235,307 @@ fn literal_fields_boxable_nested_map_allows_boxed_assert_type_and_rejects_unprov
     None
   );
 }
+
+fn empty_test_wasm_env() -> WasmCompileEnv {
+  WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: false,
+    runtime_fn_index: HashMap::from([
+      ("__rt_alloc".to_owned(), 1),
+      ("__rt_box_scalar".to_owned(), 2),
+      ("__rt_box_scalar_by_tag".to_owned(), 3),
+      ("__rt_map_linearize".to_owned(), 4),
+      ("__rt_map_from_flat".to_owned(), 5),
+      ("__rt_value_equal".to_owned(), 6),
+    ]),
+    tag_index: HashMap::from([
+      ("number".to_owned(), 1),
+      ("bool".to_owned(), 2),
+      ("tag".to_owned(), 3),
+      ("nil".to_owned(), 4),
+      ("unit".to_owned(), 5),
+      ("string".to_owned(), 6),
+      ("list".to_owned(), 7),
+      ("map".to_owned(), 8),
+      ("set".to_owned(), 9),
+      ("fn".to_owned(), 10),
+    ]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  }
+}
+
+#[test]
+fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_keys() {
+  use super::{OpenStorage, WasmTypeEvidence, emit_box_f64_by_type_with_hint, emit_box_map_entries, emit_ref_reset};
+  use wasm_encoder::Instruction;
+
+  let env = empty_test_wasm_env();
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("tests.wasm"),
+    at_def: Arc::from("regressions"),
+  });
+
+  // 1. Variadic equality coerces all numbers when any operand is boxed Dynamic.
+  let boxed_dyn_id = CalcitLocal::track_sym(&Arc::from("boxed_dyn"));
+  let boxed_dyn = Calcit::Local(CalcitLocal {
+    idx: boxed_dyn_id,
+    sym: Arc::from("boxed_dyn"),
+    info: info.clone(),
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  for args in [
+    [Calcit::Number(0.0), Calcit::Number(0.0), boxed_dyn.clone()],
+    [boxed_dyn, Calcit::Number(0.0), Calcit::Number(0.0)],
+  ] {
+    let mut eq_ctx = WasmGenCtx::new(1, env.clone());
+    eq_ctx.locals.insert("boxed_dyn".into(), 0);
+    eq_ctx.local_types.insert(
+      "boxed_dyn".into(),
+      WasmTypeEvidence {
+        storage: OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone())
+      },
+    );
+    super::equality::emit_variadic_equals(&mut eq_ctx, &args).expect("variadic equals with boxed dynamic compiles");
+    assert!(
+      !eq_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Eq)),
+      "variadic equality with a boxed operand must not compare raw f64 vs boxed pointer"
+    );
+  }
+
+  // 2. emit_box_map_entries loads map keys as f64 without truncating non-Tag keys with I32TruncF64U.
+  let mut map_ctx = WasmGenCtx::new(1, env.clone());
+  let src_map_local = map_ctx.alloc_local();
+  emit_box_map_entries(&mut map_ctx, src_map_local, |ctx, _key_raw, val_raw| {
+    ctx.emit(Instruction::LocalGet(val_raw));
+    Ok(())
+  })
+  .expect("emit_box_map_entries succeeds");
+  assert_eq!(
+    map_ctx
+      .instructions
+      .iter()
+      .filter(|ins| matches!(ins, Instruction::I32TruncF64U))
+      .count(),
+    1,
+    "only the map container pointer itself should truncate via I32TruncF64U, not flat map keys"
+  );
+
+  // 3. emit_box_f64_by_type_with_hint does not double-box an already-boxed Tuple slot.
+  let mut tuple_ctx = WasmGenCtx::new(1, env.clone());
+  let tuple_local = tuple_ctx.alloc_local();
+  let tuple_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Number),
+    Arc::new(CalcitTypeAnnotation::String),
+  ])));
+  let tuple_storage = OpenStorage::List(vec![OpenStorage::Boxed, OpenStorage::Unspecified].into());
+  emit_box_f64_by_type_with_hint(&mut tuple_ctx, tuple_local, &tuple_ty, &tuple_storage, None)
+    .expect("tuple with pre-boxed slot succeeds");
+  assert!(
+    !tuple_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::Call(2))),
+    "already-boxed tuple slot must not invoke __rt_box_scalar again"
+  );
+
+  // 4. emit_ref_reset into an OpenStorage::Boxed ref atom records is_heap = 1.
+  let ref_id = CalcitLocal::track_sym(&Arc::from("boxed_ref"));
+  let ref_local = Calcit::Local(CalcitLocal {
+    idx: ref_id,
+    sym: Arc::from("boxed_ref"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone())),
+  });
+  let mut ref_ctx = WasmGenCtx::new(1, env);
+  ref_ctx.locals.insert("boxed_ref".into(), 0);
+  ref_ctx.local_types.insert(
+    "boxed_ref".into(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone())))
+    },
+  );
+  emit_ref_reset(&mut ref_ctx, &ref_local, &Calcit::Number(42.0)).expect("emit_ref_reset on boxed atom succeeds");
+  assert!(
+    ref_ctx
+      .instructions
+      .windows(2)
+      .any(|w| matches!(w, [Instruction::I32Const(1), Instruction::I32Store(_)])),
+    "boxed atom reset with scalar payload must store is_heap = 1"
+  );
+}
+
+#[test]
+fn closure_return_specialization_avoids_capture_preserves_lexical_locals_and_rejects_impure_let_predicates() {
+  use super::specialization::{resolve_inline_closure_in_scope, static_type_predicate_in_scope};
+  use super::{InlineClosure, WasmTypeEvidence};
+
+  let env = empty_test_wasm_env();
+  let ctx = WasmGenCtx::new(1, env);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("tests.wasm"),
+    at_def: Arc::from("closure-regressions"),
+  });
+
+  // 1. static_type_predicate_in_scope refuses CoreLet forms that have effects or non-hint leading body items.
+  let side_effect = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::Reset, Arc::from("reset!")),
+    Calcit::Symbol {
+      sym: Arc::from("*cell"),
+      info: info.clone(),
+      location: None,
+    },
+    Calcit::Number(1.0),
+  ]);
+  let impure_empty_let = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("let")),
+    Calcit::from(vec![]),
+    side_effect.clone(),
+    Calcit::Bool(true),
+  ]);
+  assert_eq!(
+    static_type_predicate_in_scope(&ctx, &impure_empty_let, &HashMap::new(), &HashMap::new()),
+    None
+  );
+  let unused_sym = Calcit::Symbol {
+    sym: Arc::from("_"),
+    info: info.clone(),
+    location: None,
+  };
+  let impure_bound_let = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("let")),
+    Calcit::from(vec![unused_sym, side_effect]),
+    Calcit::Bool(true),
+  ]);
+  assert_eq!(
+    static_type_predicate_in_scope(&ctx, &impure_bound_let, &HashMap::new(), &HashMap::new()),
+    None
+  );
+
+  // 2. resolve_inline_closure_in_scope prevents variable capture when substituting caller variable `y` into `(fn (y) ...)`.
+  let x_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("x")),
+    sym: Arc::from("x"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let y_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("y")),
+    sym: Arc::from("y"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let z_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("z")),
+    sym: Arc::from("z"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let inner_fn = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::Defn, Arc::from("defn")),
+    Calcit::Symbol {
+      sym: Arc::from("fn%inner"),
+      info: Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from("tests.wasm"),
+        at_def: Arc::from("closure-regressions"),
+      }),
+      location: None,
+    },
+    Calcit::from(vec![y_local.clone()]),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::NativeAdd), x_local, y_local.clone(), z_local]),
+  ]);
+  let maker = Arc::new(InlineClosure {
+    params: vec!["x".to_owned()],
+    required: 1,
+    arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+    body: vec![inner_fn],
+    captured_locals: HashMap::from([("z".to_owned(), 10)]),
+    captured_local_types: HashMap::from([("z".to_owned(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)))]),
+    ..InlineClosure::default()
+  });
+  let mut caller_ctx = ctx;
+  caller_ctx.locals.insert("y".to_owned(), 20);
+  caller_ctx.locals.insert("z".to_owned(), 99);
+  let caller_types = HashMap::from([
+    ("y".to_owned(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))),
+    ("z".to_owned(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))),
+  ]);
+  let caller_closures = HashMap::from([("maker".to_owned(), maker)]);
+  let maker_ref = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("maker")),
+    sym: Arc::from("maker"),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.wasm"),
+      at_def: Arc::from("closure-regressions"),
+    }),
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  let capturing_call = Calcit::from(vec![maker_ref.clone(), y_local]);
+  assert!(
+    resolve_inline_closure_in_scope(&caller_ctx, &capturing_call, &caller_types, &caller_closures).is_none(),
+    "substituting `y` under `(fn (y) ...)` must bail out instead of capturing parameter `y`"
+  );
+
+  // 3. Resolving `(maker 1)` preserves callee lexical capture `z = 10`, ignoring caller `z = 99`.
+  let safe_call = Calcit::from(vec![maker_ref, Calcit::Number(1.0)]);
+  let resolved = resolve_inline_closure_in_scope(&caller_ctx, &safe_call, &caller_types, &caller_closures)
+    .expect("non-capturing maker call resolves returned inline closure");
+  assert_eq!(resolved.captured_locals.get("z").copied(), Some(10));
+}
+
+#[test]
+fn list_concat_spread_evidence_joins_prefix_and_spread_element_types() {
+  let env = empty_test_wasm_env();
+  let ctx = WasmGenCtx::new(1, env);
+  let str_prefix = Calcit::from(vec![Calcit::Proc(CalcitProc::List), Calcit::new_str("x")]);
+  let num_prefix = Calcit::from(vec![Calcit::Proc(CalcitProc::List), Calcit::Number(2.0)]);
+  let num_spread = Calcit::from(vec![
+    Calcit::Proc(CalcitProc::List),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::List), Calcit::Number(1.0)]),
+  ]);
+
+  let mixed_concat = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::CallSpread, Arc::from("call-spread")),
+    Calcit::Proc(CalcitProc::NativeListConcat),
+    str_prefix,
+    Calcit::Syntax(CalcitSyntax::ArgSpread, Arc::from("arg-spread")),
+    num_spread.clone(),
+  ]);
+  let mixed_ev = super::infer_wasm_value_evidence(&ctx, &mixed_concat).expect("mixed concat produces evidence");
+  assert_eq!(*mixed_ev.annotation, CalcitTypeAnnotation::List(super::DYNAMIC_TYPE.clone()));
+
+  let num_concat = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::CallSpread, Arc::from("call-spread")),
+    Calcit::Proc(CalcitProc::NativeListConcat),
+    num_prefix,
+    Calcit::Syntax(CalcitSyntax::ArgSpread, Arc::from("arg-spread")),
+    num_spread,
+  ]);
+  let num_ev = super::infer_wasm_value_evidence(&ctx, &num_concat).expect("homogeneous concat produces evidence");
+  assert_eq!(
+    *num_ev.annotation,
+    CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))
+  );
+}

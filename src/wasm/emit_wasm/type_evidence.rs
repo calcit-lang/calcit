@@ -1033,40 +1033,70 @@ pub(super) fn infer_wasm_evidence_in_scope(
             && let Some((_, spread)) = runtime_spreads.first()
             && let Some(spread_ev) = infer_wasm_evidence_in_scope(ctx, spread, local_types, closures, visiting)
           {
-            let plain_list_evs = plain
+            let plain_evs = plain
               .iter()
               .skip(1)
               .map(|arg| infer_wasm_evidence_in_scope(ctx, arg, local_types, closures, visiting))
-              .collect::<Option<Vec<_>>>();
+              .collect::<Option<Vec<_>>>()?;
             let expanded_spread = expand_wasm_value_type(&spread_ev.annotation);
-            let spread_inner = match expanded_spread.as_ref() {
-              CalcitTypeAnnotation::List(elem) => Some(expand_wasm_value_type(elem)),
+            let spread_elem = match expanded_spread.as_ref() {
+              CalcitTypeAnnotation::List(inner) => match expand_wasm_value_type(inner).as_ref() {
+                CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
+                _ => None,
+              },
               CalcitTypeAnnotation::Tuple(slots)
                 if slots
                   .iter()
                   .all(|s| matches!(expand_wasm_value_type(s).as_ref(), CalcitTypeAnnotation::List(_))) =>
               {
-                slots.first().map(expand_wasm_value_type)
+                let mut joined = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
+                for slot in slots.iter() {
+                  if let CalcitTypeAnnotation::List(elem) = expand_wasm_value_type(slot).as_ref() {
+                    joined = join_collection_slot_type(&joined, elem);
+                  }
+                }
+                (!slots.is_empty()).then_some(joined)
               }
               _ => None,
             };
             let spread_boxed = matches!(&spread_ev.storage, OpenStorage::Boxed)
               || matches!(&spread_ev.storage, OpenStorage::ListOf(inner) if inner.has_boxed_slots());
-            let plain_boxed = plain_list_evs.as_ref().is_some_and(|evs| {
-              evs
-                .iter()
-                .all(|ev| ev.storage.has_boxed_slots() || !contains_open_dynamic(&ev.annotation))
-            });
-            if let Some(inner_list_ty) = spread_inner
-              && let CalcitTypeAnnotation::List(flat_elem) = inner_list_ty.as_ref()
-            {
+            let plain_boxed = plain_evs
+              .iter()
+              .all(|ev| ev.storage.has_boxed_slots() || !contains_open_dynamic(&ev.annotation));
+            if let Some(mut joined_elem) = spread_elem {
+              for ev in &plain_evs {
+                if let Some(elems) = &ev.list_element_types {
+                  for elem in elems {
+                    joined_elem = join_collection_slot_type(&joined_elem, elem);
+                  }
+                } else {
+                  let prefix_ty = expand_wasm_value_type(&ev.annotation);
+                  let is_empty = ev.set_member_types.as_deref() == Some(&[]);
+                  match prefix_ty.as_ref() {
+                    CalcitTypeAnnotation::List(elem) => {
+                      let eff = effective_collection_slot(elem, is_empty);
+                      joined_elem = join_collection_slot_type(&joined_elem, &eff);
+                    }
+                    CalcitTypeAnnotation::Tuple(slots) => {
+                      for slot in slots.iter() {
+                        joined_elem = join_collection_slot_type(&joined_elem, slot);
+                      }
+                    }
+                    CalcitTypeAnnotation::Never => {}
+                    _ => {
+                      joined_elem = DYNAMIC_TYPE.clone();
+                    }
+                  }
+                }
+              }
               Some(WasmTypeEvidence {
                 storage: if spread_boxed && plain_boxed {
                   OpenStorage::ListOf(Box::new(OpenStorage::Boxed))
                 } else {
                   OpenStorage::Unspecified
                 },
-                ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(flat_elem.clone())))
+                ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(joined_elem)))
               })
             } else {
               None
