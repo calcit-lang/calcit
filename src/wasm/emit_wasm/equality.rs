@@ -259,6 +259,18 @@ pub(super) fn type_may_hold_bool(ty: &Arc<CalcitTypeAnnotation>) -> bool {
 }
 
 fn expr_may_hold_boxed_scalar(ctx: &WasmGenCtx, expr: &Calcit, ev: &WasmTypeEvidence) -> bool {
+  let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+  if proven_scalar_kind(&ty) == Some("number") {
+    return ctx.has_boxed_json_scalars
+      && (ev.storage == OpenStorage::Boxed
+        || ((type_evidence::contains_open_dynamic(&ev.annotation)
+          || ev.scalar_origin.as_ref().is_some_and(type_evidence::contains_open_dynamic))
+          && ev.storage != OpenStorage::RawScalar
+          && !matches!(
+            expr,
+            Calcit::Number(_) | Calcit::Bool(_) | Calcit::Nil | Calcit::Unit | Calcit::Tag(_)
+          )));
+  }
   ev.storage == OpenStorage::Boxed
     || !expr_is_guaranteed_unboxed_scalar(ctx, expr)
     || (type_evidence::contains_open_dynamic(&ev.annotation)

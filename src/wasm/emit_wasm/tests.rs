@@ -6400,3 +6400,107 @@ fn emit_variadic_equals_preserves_shared_middle_boxed_operand() {
     "shared middle operand local must not be mutated during pair normalization"
   );
 }
+
+#[test]
+fn raw_number_equality_and_unknown_dynamic_callable_preserve_unboxed_storage() {
+  use super::OpenStorage;
+  use super::type_evidence::infer_local_call_result;
+  use crate::wasm::host::calcit::CalcitList;
+
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::from([("number".to_owned(), 2)]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+  let mut ctx = WasmGenCtx::new(2, env);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("probe"),
+  });
+  let raw_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("raw_n")),
+    sym: Arc::from("raw_n"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let boxed_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("boxed_n")),
+    sym: Arc::from("boxed_n"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  ctx.locals.insert("raw_n".to_owned(), 0);
+  ctx.local_types.insert(
+    "raw_n".to_owned(),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+  );
+  ctx.locals.insert("boxed_n".to_owned(), 1);
+  ctx.local_types.insert(
+    "boxed_n".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+    },
+  );
+
+  // Unboxed Number locals/calls must not run the heap-tag probe during numeric normalization.
+  super::equality::emit_normalize_proven_number_pair(&mut ctx, &raw_local, &Calcit::Number(5.0), 0, 2);
+  assert!(
+    ctx.instructions.is_empty(),
+    "raw Number operand should not emit heap unboxing probe"
+  );
+
+  super::equality::emit_normalize_proven_number_pair(&mut ctx, &boxed_local, &Calcit::Number(5.0), 1, 2);
+  assert!(
+    !ctx.instructions.is_empty(),
+    "Boxed Number operand must still emit heap unboxing probe"
+  );
+
+  let dyn_fn_sig = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    rest_type: None,
+    return_type: crate::wasm::host::calcit::DYNAMIC_TYPE.clone(),
+    fn_kind: SchemaKind::Fn,
+    features: Arc::new(Default::default()),
+    runtime_arity: None,
+  })));
+  ctx.local_types.insert("cb".to_owned(), WasmTypeEvidence::contract(dyn_fn_sig));
+  let cb_call = CalcitList::from(&[Calcit::new_str("cb")][..]);
+  let result_ev = infer_local_call_result(
+    &ctx,
+    "cb",
+    &cb_call,
+    &ctx.local_types,
+    &ctx.lambda_locals,
+    &mut std::collections::HashSet::new(),
+  )
+  .expect("local fn call returns Dynamic evidence");
+  assert_eq!(result_ev.storage, OpenStorage::Unspecified);
+}

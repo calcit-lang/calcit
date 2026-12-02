@@ -486,14 +486,7 @@ pub(super) fn infer_local_call_result(
     return infer_wasm_evidence_in_scope(ctx, &Calcit::from(direct), local_types, closures, visiting);
   }
   let fn_sig = bound.annotation.resolve_to_fn()?;
-  (!fn_sig.return_type.contains_type_var()).then(|| WasmTypeEvidence {
-    storage: if contains_open_dynamic(&fn_sig.return_type) {
-      OpenStorage::Boxed
-    } else {
-      OpenStorage::Unspecified
-    },
-    ..WasmTypeEvidence::contract(fn_sig.return_type.clone())
-  })
+  (!fn_sig.return_type.contains_type_var()).then(|| WasmTypeEvidence::contract(fn_sig.return_type.clone()))
 }
 
 pub(super) fn local_narrows_open_bound(bound: &WasmTypeEvidence, local: &CalcitLocal) -> bool {
