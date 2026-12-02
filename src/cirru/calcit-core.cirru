@@ -238,6 +238,13 @@
           :examples $ []
           :schema $ quote $ Fn (& Dynamic) (-> Buffer) (:open :decode)
           :tags $ #{} :builtin :internal :state
+        '&buffer:to-utf8 $ %{} 'CodeEntry
+          :doc "|internal primitive for decoding a Buffer as strict UTF-8 text; public code should use the Buffer .to-utf8 method.\nSyntax: (&buffer:to-utf8 Result buf)\nParams: Result (EnumDef), buf (Buffer)\nReturns: Result<String, String>"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef Buffer
+            -> $ Result String String
+          :tags $ #{} :builtin :internal
         '&call-spread $ %{} 'CodeEntry
           :doc "|internal syntax for handling & spreading in function calls\nSyntax: (&call-spread fn args)\nParams: fn (function), args (list with spread)\nReturns: function call result\nHandles argument spreading in function calls"
           :code $ quote &runtime-implementation
@@ -627,9 +634,9 @@
               assert= "|(&buf-list count=1)" $ buf .debug
             :tags $ #{} :core :unit
         '&core-buffer-impls $ %{} 'CodeEntry
-          :doc "|Built-in implementation list for Buffer: Debug, Eq and Hash."
+          :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq and Hash."
           :code $ quote $ def &core-buffer-impls
-            [] (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
+            [] &core-buffer-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -650,6 +657,20 @@
               assert= ([] a c)
                 distinct $ [] a b c
               assert-traits a Debug Eq Hash
+            :tags $ #{} :core :unit
+        '&core-buffer-methods $ %{} 'CodeEntry
+          :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>。"
+          :code $ quote $ def &core-buffer-methods
+            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8)
+          :examples $ []
+          :schema $ quote Impl
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |exposes-buffer-methods)
+            :code $ quote $ let
+                methods $ &methods-of $ &buffer 00
+              assert-type methods $ List Method
+              assert= :method $ type-of .to-utf8
+              assert= true $ includes? methods .to-utf8
             :tags $ #{} :core :unit
         '&core-cirru-quote-impls $ %{} 'CodeEntry
           :doc "|Built-in implementation list for CirruQuote: public methods plus Debug/Eq/Hash."
@@ -7239,11 +7260,47 @@
           :examples $ []
           :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Bool)
           :tags $ #{} :builtin :internal
-        'buffer? $ %{} 'CodeEntry (:doc |)
+        'buffer:to-utf8 $ %{} 'CodeEntry
+          :doc "|Buffer 的内部方法实现；公开代码使用 .to-utf8。严格按 UTF-8 解码 Buffer，合法字节返回 Result :ok String，非法 UTF-8 序列返回 Result :err String 而不静默替换为 U+FFFD。"
+          :code $ quote $ defn buffer:to-utf8 (buf) (&buffer:to-utf8 Result buf)
+          :examples $ []
+            quote $ .to-utf8 $ &buffer |e4 |b8 |ad
+          :schema $ quote $ Fn Buffer
+            -> $ Result String String
+          :tags $ #{} :internal
+          :tests $ []
+            %{} 'TestEntry (:name |decodes-valid-utf8-and-rejects-invalid-bytes)
+              :code $ quote $ do
+                assert= (Result :ok |你好)
+                  .to-utf8 $ &buffer 228 189 160 229 165 189
+                assert= (Result :ok |😀)
+                  .to-utf8 $ &buffer |f0 |9f |98 |80
+                assert=
+                  Result :ok $ str (char-from-code 0xfeff) |a
+                  .to-utf8 $ &buffer |ef |bb |bf |61
+                assert= true $ result:err? $ .to-utf8 (&buffer |ff)
+                assert= true $ result:err? $ .to-utf8 (&buffer |e4 |b8)
+                assert= true $ result:err? $ .to-utf8 (&buffer |c0 |af)
+                assert= true $ result:err? $ .to-utf8 (&buffer |ed |a0 |80)
+              :tags $ #{} :core :unit
+        'buffer? $ %{} 'CodeEntry (:doc "|checks if value is a Buffer")
           :code $ quote $ defn buffer? (x)
             &= (type-of x) :buffer
           :examples $ []
-          :schema $ quote $ Fn T (-> Bool) (:generics T)
+          :schema $ quote $ Fn T (-> Bool) (:generics T) (:guard Buffer)
+          :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-buffer)
+            :code $ quote $ let
+                accept-buffer $ fn (value)
+                  hint-fn $ Fn Dynamic (-> (Result String String)) (:open :decode)
+                  if (buffer? value)
+                    .to-utf8 value
+                    Result :err |not-buffer
+              assert= (Result :ok |你好)
+                accept-buffer $ &buffer 228 189 160 229 165 189
+              assert= (Result :err |not-buffer)
+                accept-buffer |not-a-buffer
+              assert= true $ result:err? $ accept-buffer (&buffer |ff)
+            :tags $ #{} :core :unit
         'butlast $ %{} 'CodeEntry
           :doc "|internal function for getting all but last element\nSyntax: (butlast list)\nParams: list (list)\nReturns: list\nReturns new list without the last element"
           :code $ quote &runtime-implementation

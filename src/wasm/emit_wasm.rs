@@ -887,7 +887,8 @@ fn emit_wasm_impl(
   runtime_fn_index.insert("__str_new".to_string(), str_new_idx);
   compiled_fns.push(build_str_new_fn(str_tag_id, arena_alloc_idx));
 
-  if wasi_command_fs_common || wasi_command_stdin || wasi_http_proxy {
+  let uses_buffer_to_utf8 = fn_defs.iter().any(|(_, _, _, body)| body.iter().any(expr_uses_buffer_to_utf8));
+  if wasi_command_fs_common || wasi_command_stdin || wasi_http_proxy || uses_buffer_to_utf8 {
     let utf8_valid_idx = num_imports + compiled_fns.len() as u32;
     runtime_fn_index.insert("__rt_utf8_valid".into(), utf8_valid_idx);
     compiled_fns.push(build_utf8_valid_fn());
@@ -1335,9 +1336,14 @@ fn emit_wasm_impl(
         .get(&("wasi_snapshot_preview1".into(), name.into()))
         .unwrap_or_else(|| panic!("WASI {name} import must be registered"))
     };
-    let utf8_valid_idx = num_imports + compiled_fns.len() as u32;
-    runtime_fn_index.insert("__rt_utf8_valid".into(), utf8_valid_idx);
-    compiled_fns.push(build_utf8_valid_fn());
+    let utf8_valid_idx = if let Some(&idx) = runtime_fn_index.get("__rt_utf8_valid") {
+      idx
+    } else {
+      let idx = num_imports + compiled_fns.len() as u32;
+      runtime_fn_index.insert("__rt_utf8_valid".into(), idx);
+      compiled_fns.push(build_utf8_valid_fn());
+      idx
+    };
     let wait_idx = num_imports + compiled_fns.len() as u32;
     runtime_fn_index.insert("__rt_wasi_wait".into(), wait_idx);
     compiled_fns.push(build_wasi_wait_fn(wasi_import("poll_oneoff")));
@@ -7731,6 +7737,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // ------- String operations -------
     CalcitProc::NativeStrCount => emit_str_count(ctx, args),
     CalcitProc::NativeStrUtf8ByteCount => emit_str_utf8_byte_count(ctx, args),
+    CalcitProc::NativeBufferToUtf8 => emit_buffer_to_utf8(ctx, args),
     CalcitProc::NativeStrEmpty => emit_str_empty(ctx, args),
     CalcitProc::NativeStrConcat => emit_str_concat(ctx, args),
     CalcitProc::NativeStrNth => emit_str_nth(ctx, args),
@@ -8090,6 +8097,57 @@ fn emit_number_refinement_test(ctx: &mut WasmGenCtx, value: u32, refinement: Cal
       ctx.emit(Instruction::I32And);
     }
   }
+}
+
+fn expr_uses_buffer_to_utf8(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::List(xs) => xs.iter().any(expr_uses_buffer_to_utf8),
+    Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_buffer_to_utf8),
+    Calcit::Proc(CalcitProc::NativeBufferToUtf8) => true,
+    Calcit::Thunk(thunk) => expr_uses_buffer_to_utf8(thunk.get_code()),
+    Calcit::Map(map) => map.iter().any(|(k, v)| expr_uses_buffer_to_utf8(k) || expr_uses_buffer_to_utf8(v)),
+    Calcit::Set(set) => set.iter().any(expr_uses_buffer_to_utf8),
+    Calcit::Recur(args) => args.iter().any(expr_uses_buffer_to_utf8),
+    _ => false,
+  }
+}
+
+fn emit_buffer_to_utf8(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  expect_arity(2, args, "&buffer:to-utf8")?;
+  let buf_ptr = ctx.alloc_local_typed(ValType::I32);
+  emit_expr(ctx, &args[1])?;
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(buf_ptr));
+
+  let byte_len = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::LocalSet(byte_len));
+
+  let data_ptr = ctx.i32_offset(buf_ptr, 8);
+  ctx.emit(Instruction::LocalGet(data_ptr));
+  ctx.emit(Instruction::LocalGet(byte_len));
+  ctx.call_rt("__rt_utf8_valid");
+
+  ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+  ctx.emit(Instruction::LocalGet(data_ptr));
+  ctx.emit(Instruction::LocalGet(byte_len));
+  ctx.call_rt("__str_new");
+  let decoded = ctx.alloc_local();
+  ctx.emit(Instruction::LocalSet(decoded));
+  heap::emit_result_enum(ctx, "ok", decoded)?;
+  ctx.emit(Instruction::Else);
+  let err_ptr = *ctx
+    .string_pool
+    .get("invalid UTF-8 bytes")
+    .ok_or_else(|| String::from("internal UTF-8 error literal missing from string pool"))?;
+  let err_local = ctx.alloc_local();
+  ctx.emit(f64_const(err_ptr as f64));
+  ctx.emit(Instruction::LocalSet(err_local));
+  heap::emit_result_enum(ctx, "err", err_local)?;
+  ctx.emit(Instruction::End);
+  Ok(())
 }
 
 /// Emit `round`: nearest integer with ties away from zero (`f64.nearest` rounds

@@ -3942,6 +3942,27 @@ export let _$n_buffer = (...xs: CalcitValue[]): Uint8Array => {
   return buf;
 };
 
+/** Decode a Buffer as strict UTF-8 text and return Result<String, String> without replacing invalid bytes. */
+export let _$n_buffer_$o_to_utf8 = function (resultType: CalcitEnumDef, buf: CalcitValue): CalcitEnumValue {
+  if (arguments.length !== 2) {
+    throw new Error("&buffer:to-utf8 takes 2 arguments");
+  }
+  if (!(resultType instanceof CalcitEnumDef)) {
+    throw new TypeError("&buffer:to-utf8 expected the Result enum definition");
+  }
+  if (!(buf instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:to-utf8 expected a Buffer, got: ${toString(buf, true)}`);
+  }
+  try {
+    // Preserve a leading BOM and reject malformed UTF-8 instead of replacing with U+FFFD.
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+    return new CalcitEnumValue(newTag("ok"), [text], resultType);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    return new CalcitEnumValue(newTag("err"), [`invalid UTF-8 bytes: ${message}`], resultType);
+  }
+};
+
 export let _$n_cirru_nth = (xs: CalcitCirruQuote, idx: number) => {
   if (xs instanceof CalcitCirruQuote) {
     return xs.nth(idx);

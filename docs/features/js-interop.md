@@ -549,6 +549,32 @@ let
 处理 `null` 与 `undefined`。两个视图使用同一个对象。SVG 的字符串值由 `expect-string` 验证；
 回调的参数和返回类型仍依赖宿主合同。[Mermaid 消费者回放及错误用例](https://github.com/calcit-lang/calcit/issues/3106#issuecomment-7332982453)
 
+### 3.5 Node Buffer 与受检 UTF-8 解码
+
+Node `Buffer` 是 `Uint8Array` 的子类，而 Calcit `Buffer` 在 JavaScript 运行时以 `Uint8Array` 表示。
+`js-cast` 有意拒绝所有 `Uint8Array`（包含 Node `Buffer`）以防止与外部宿主对象混用，不能为了绕过该限制而放宽 `js-cast` 或回退到 `unsafe-coerce`。
+
+在声明 `:features $ #{} :js-ffi` 的 Node 适配器中，使用 `try-decode-map-as ... Buffer` 验证外部值确实为 `Buffer`（返回 `Result<Buffer, String>`，无需 `unsafe-coerce`，也不触发运行时谓词告警），再调用 `.to-utf8` 进行严格 UTF-8 解码：
+
+```cirru.no-check
+defn decode-base64-utf8 (content)
+  hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+  .and-then
+    try-decode-map-as (js/Buffer.from content |base64) Buffer
+    fn (buf) (.to-utf8 buf)
+```
+
+在标注了 `(:open :decode)` 的开放解码边界中，也可以用 `if (buffer? raw)` 将 `Dynamic` 或 `JsObject` 收窄为 `Buffer` 后再调用 `.to-utf8`。
+
+`.to-utf8` 在 Native、JavaScript 与 WASM 上均返回 `Result<String, String>`：合法 UTF-8（保留前导 BOM）返回 `Result :ok`，非法字节序列返回 `Result :err`，不会像 Node `Buffer.prototype.toString("utf8")` 那样静默替换为 `U+FFFD`：
+
+```cirru
+assert= (Result :ok |你好)
+  .to-utf8 $ &buffer |e4 |bd |a0 |e5 |a5 |bd
+assert= true $ .err?
+  .to-utf8 $ &buffer |ff
+```
+
 ## 4. Syntax reference
 
 ### 4.1 Access global values

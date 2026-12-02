@@ -2276,3 +2276,105 @@ fn component_boundary_uses_software_math_without_host_imports() {
   let ok = check_math.call(&mut store, ()).expect("check-math call should succeed");
   assert_eq!(ok, 1, "software sin/cos/pow checks must pass");
 }
+
+#[test]
+fn component_boundary_decodes_buffer_utf8_and_rejects_invalid_bytes() {
+  let source = TestDirectory::create();
+  let snapshot = source.0.join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"{} (:package |comp-buf-utf8)
+  :about "|Verify Buffer .to-utf8 on Component WASM accepts valid UTF-8 and returns Result :err on invalid bytes."
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'comp-buf.main/main!) (:mode :native) (:reload-fn 'comp-buf.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'comp-buf.main
+    %{} 'FileEntry
+      :defs $ {}
+        'decode-utf8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export decode-utf8 (buf) (.to-utf8 buf)
+          :examples $ []
+          :schema $ quote $ Fn Buffer
+            -> $ Result String String
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns comp-buf.main
+"#,
+  )
+  .expect("write component buffer utf8 snapshot");
+
+  let emit_dir = TestDirectory::create();
+  let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot)
+    .args(["wasm", "--boundary", "component", "--emit-path"])
+    .arg(&emit_dir.0)
+    .output()
+    .expect("compile Component Buffer .to-utf8 snapshot");
+  assert!(
+    compile.status.success(),
+    "Component Buffer .to-utf8 compile failed:\n{}",
+    String::from_utf8_lossy(&compile.stderr)
+  );
+
+  let contract_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot)
+    .args(["ffi", "export", "--boundary", "component"])
+    .output()
+    .expect("export Component Buffer .to-utf8 contract");
+  assert!(
+    contract_out.status.success(),
+    "Component contract export failed:\n{}",
+    String::from_utf8_lossy(&contract_out.stderr)
+  );
+  let contract_path = emit_dir.0.join("interface.cirru");
+  fs::write(&contract_path, contract_out.stdout).expect("write contract");
+  let contract = calcit_bindgen::load_contract(&contract_path).expect("load contract");
+  let generated = emit_dir.0.join("generated");
+  calcit_bindgen::generate_contract_directory(&contract, Some(&emit_dir.0.join("program.wasm")), &generated, &[])
+    .expect("package Component Buffer .to-utf8");
+
+  let engine = Engine::default();
+  let component = Component::from_file(&engine, generated.join(COMPONENT_FILE)).expect("load Component");
+  let linker = Linker::new(&engine);
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &component).expect("instantiate Component");
+  let decode_utf8 = instance.get_func(&mut store, "decode-utf8").expect("decode-utf8 export");
+
+  let call_decode = |store: &mut Store<()>, input: Vec<u8>| -> Result<String, String> {
+    let bytes = input.into_iter().map(Val::U8).collect::<Vec<_>>();
+    let mut results = [Val::Bool(false)];
+    decode_utf8
+      .call(&mut *store, &[Val::List(bytes)], &mut results)
+      .expect("decode-utf8 call should execute");
+    match &results[0] {
+      Val::Result(Ok(Some(value))) => match value.as_ref() {
+        Val::String(text) => Ok(text.clone()),
+        other => panic!("expected String payload in Ok, got {other:?}"),
+      },
+      Val::Result(Err(Some(value))) => match value.as_ref() {
+        Val::String(text) => Err(text.clone()),
+        other => panic!("expected String payload in Err, got {other:?}"),
+      },
+      other => panic!("expected Result<String, String>, got {other:?}"),
+    }
+  };
+
+  assert_eq!(call_decode(&mut store, "你好".as_bytes().to_vec()), Ok(String::from("你好")));
+  assert_eq!(call_decode(&mut store, Vec::new()), Ok(String::new()));
+  assert_eq!(call_decode(&mut store, vec![0xef, 0xbb, 0xbf, b'a']), Ok(String::from("\u{feff}a")));
+  assert!(call_decode(&mut store, vec![0xff, 0xfe]).is_err());
+  assert!(call_decode(&mut store, vec![0xed, 0xa0, 0x80]).is_err());
+}
