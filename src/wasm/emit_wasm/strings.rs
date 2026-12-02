@@ -510,6 +510,12 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       emit_expr(ctx, &args[0])?;
       return Ok(());
     }
+    Some(CalcitTypeAnnotation::Buffer) => {
+      let buf_ptr = emit_ptr_to_i32(ctx, &args[0])?;
+      ctx.emit(Instruction::LocalGet(buf_ptr));
+      ctx.call_rt("__rt_buffer_to_str");
+      return Ok(());
+    }
     Some(CalcitTypeAnnotation::BufList) => {
       emit_expr(ctx, &args[0])?;
       let buf_local = ctx.alloc_local();
@@ -673,6 +679,17 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       ctx.emit(Instruction::I32Eq);
       ctx.begin_block_if();
       ctx.emit(f64_const(fn_ptr as f64));
+      ctx.emit(Instruction::LocalSet(result));
+      ctx.emit(Instruction::End);
+    }
+    if let Some(buffer_tag) = ctx.tag_index.get("buffer").copied() {
+      ctx.emit(Instruction::LocalGet(raw_base));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(buffer_tag as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::LocalGet(v_i32));
+      ctx.call_rt("__rt_buffer_to_str");
       ctx.emit(Instruction::LocalSet(result));
       ctx.emit(Instruction::End);
     }

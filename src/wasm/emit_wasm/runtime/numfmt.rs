@@ -344,6 +344,92 @@ pub(in crate::wasm::emit_wasm) fn build_rt_f64_to_str(string_tag: i32, ryu_forma
   }
 }
 
+/// `__rt_number_format(value: f64, decimals: f64) -> f64`
+///
+/// Formats `value` with `decimals` (integer `0..=100`) decimal places using exact
+/// IEEE-754 half-away-from-zero rounding, matching native `&number:format`.
+pub(in crate::wasm::emit_wasm) fn build_rt_number_format(
+  string_tag: i32,
+  format_f64_fixed_idx: u32,
+  arena_alloc_idx: u32,
+) -> CompiledFn {
+  // params: 0=value(f64), 1=decimals(f64)
+  // locals: 2=dec_i32(i32), 3=len(i32), 4=padded(i32), 5=alloc_size(i32),
+  //         6=raw_base(i32), 7=str_ptr(i32)
+  let instructions = vec![
+    // Validate decimals is an integer in 0..=100; trap otherwise.
+    Instruction::LocalGet(1),
+    Instruction::F64Const(Ieee64::from(0.0f64)),
+    Instruction::F64Ge,
+    Instruction::LocalGet(1),
+    Instruction::F64Const(Ieee64::from(100.0f64)),
+    Instruction::F64Le,
+    Instruction::I32And,
+    Instruction::LocalGet(1),
+    Instruction::F64Trunc,
+    Instruction::LocalGet(1),
+    Instruction::F64Eq,
+    Instruction::I32And,
+    Instruction::I32Eqz,
+    Instruction::If(BlockType::Empty),
+    Instruction::Unreachable,
+    Instruction::End,
+    Instruction::LocalGet(1),
+    Instruction::I32TruncF64S,
+    Instruction::LocalSet(2),
+    Instruction::LocalGet(0),
+    Instruction::LocalGet(2),
+    Instruction::I32Const(number_format::NUMBER_SCRATCH),
+    Instruction::Call(format_f64_fixed_idx),
+    Instruction::LocalTee(3),
+    Instruction::I32Const(number_format::NUMBER_SCRATCH_LIMIT),
+    Instruction::I32GtU,
+    Instruction::If(BlockType::Empty),
+    Instruction::Unreachable,
+    Instruction::End,
+    Instruction::LocalGet(3),
+    Instruction::I32Const(7),
+    Instruction::I32Add,
+    Instruction::I32Const(-8),
+    Instruction::I32And,
+    Instruction::LocalSet(4),
+    Instruction::I32Const(16),
+    Instruction::LocalGet(4),
+    Instruction::I32Add,
+    Instruction::LocalTee(5),
+    Instruction::Call(arena_alloc_idx),
+    Instruction::LocalSet(6),
+    Instruction::LocalGet(6),
+    Instruction::I32Const(HEAP_MAGIC),
+    Instruction::I32Store(mem_arg_i32(0)),
+    Instruction::LocalGet(6),
+    Instruction::I32Const(string_tag),
+    Instruction::I32Store(mem_arg_i32(4)),
+    Instruction::LocalGet(6),
+    Instruction::I32Const(8),
+    Instruction::I32Add,
+    Instruction::LocalTee(7),
+    Instruction::LocalGet(3),
+    Instruction::F64ConvertI32U,
+    Instruction::F64Store(mem_arg_f64(0)),
+    Instruction::LocalGet(7),
+    Instruction::I32Const(8),
+    Instruction::I32Add,
+    Instruction::I32Const(number_format::NUMBER_SCRATCH),
+    Instruction::LocalGet(3),
+    Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 },
+    Instruction::LocalGet(7),
+    Instruction::F64ConvertI32U,
+  ];
+  CompiledFn {
+    export_name: None,
+    params: vec![ValType::F64, ValType::F64],
+    results: vec![ValType::F64],
+    locals: vec![ValType::I32; 6],
+    instructions,
+  }
+}
+
 /// `__rt_display_by(value: f64, radix: f64) -> f64`
 ///
 /// Converts `value` (a non-negative safe integer) to a string in radix 2, 8 or 16,

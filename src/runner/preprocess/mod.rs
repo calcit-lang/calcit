@@ -51,7 +51,9 @@ pub use self::method_resolution::{
   StaticMethodContract, StaticMethodDescriptor, core_function_accepts_receiver, static_method_contract, static_method_contracts,
   static_method_descriptors,
 };
-pub(crate) use self::method_resolution::{find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable};
+pub(crate) use self::method_resolution::{
+  find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable, type_statically_implements_trait,
+};
 pub(crate) use self::nominal_checks::{
   check_enum_construction, gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types,
   lift_option_field_payload,

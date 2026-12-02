@@ -531,9 +531,11 @@ pub(super) fn build_runtime_fns(
   let none_tag = require_tag("none");
   let some_tag = require_tag("some");
   let mut fn_index = HashMap::new();
-  let (mut fns, _) = number_format::load_number_functions(base_index, global_layout.number_stack)?;
-  let number_format_fn_count = fns.len() as u32;
-  fn_index.insert(String::from("__rt_ryu_format"), base_index);
+  let (number_fns, _) = number_format::load_number_functions(base_index, global_layout.number_stack)?;
+  let number_format_fn_count = number_fns.fns.len() as u32;
+  let mut fns = number_fns.fns;
+  fn_index.insert(String::from("__rt_ryu_format"), number_fns.format_f64_idx);
+  fn_index.insert(String::from("__rt_ryu_format_fixed"), number_fns.format_f64_fixed_idx);
 
   let math_ops_base = base_index + number_format_fn_count;
   let math_loaded = math_ops::load_math_functions(math_ops_base, global_layout.number_stack)?;
@@ -1132,6 +1134,15 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_f64_to_str"), f64_to_str_idx);
   fns.push(build_rt_f64_to_str(string_tag, fn_index["__rt_ryu_format"]));
 
+  // Fixed-decimal formatting: __rt_number_format(value: f64, decimals: f64) → f64 (string ptr)
+  let number_format_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_number_format"), number_format_idx);
+  fns.push(build_rt_number_format(
+    string_tag,
+    fn_index["__rt_ryu_format_fixed"],
+    arena_alloc_idx,
+  ));
+
   // Radix display: __rt_display_by(value: f64, radix: f64) → f64 (string logical ptr as f64)
   let display_by_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_display_by"), display_by_idx);
@@ -1286,6 +1297,28 @@ pub(super) fn build_runtime_fns(
   let str_split_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_str_split"), str_split_idx);
   fns.push(build_rt_str_split(string_tag, list_tag, str_find_from_idx, utf8_char_len_idx));
+
+  let buffer_number_to_u8_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_buffer_number_to_u8"), buffer_number_to_u8_idx);
+  fns.push(build_rt_buffer_number_to_u8());
+
+  let parse_hex_byte_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_parse_hex_byte"), parse_hex_byte_idx);
+  fns.push(build_rt_parse_hex_byte());
+
+  let buffer_arg_to_u8_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_buffer_arg_to_u8"), buffer_arg_to_u8_idx);
+  fns.push(build_rt_buffer_arg_to_u8(
+    string_tag,
+    number_tag,
+    is_heap_ptr_idx,
+    buffer_number_to_u8_idx,
+    parse_hex_byte_idx,
+  ));
+
+  let buffer_to_str_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_buffer_to_str"), buffer_to_str_idx);
+  fns.push(build_rt_buffer_to_str(string_tag));
 
   // Option niche & compact struct/enum field codecs
   let option_from_niche_ptr_idx = base_index + fns.len() as u32;

@@ -2851,3 +2851,426 @@ pub(super) fn build_rt_str_split(string_tag: i32, list_tag: i32, find_from_idx: 
   b.emit(Instruction::LocalGet(list_ptr));
   b.finish(vec![ValType::I32, ValType::I32], vec![ValType::I32])
 }
+
+/// `__rt_buffer_number_to_u8(value: f64) -> i32`
+///
+/// Rounds `value` half-away-from-zero and saturates to `0..=255` (NaN maps to 0),
+/// matching Rust's `n.round() as u8` and JS's `Math.min(255, Math.max(0, Math.round(n)))`.
+pub(super) fn build_rt_buffer_number_to_u8() -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: value (f64)
+  let trunc = b.alloc_f64();
+  let int_val = b.alloc_i32();
+
+  // If !(value > 0.0) (covers <= 0.0 and NaN) -> 0
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::F64Const(Ieee64::from(0.0f64)));
+  b.emit(Instruction::F64Gt);
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+
+  // If value >= 255.0 -> 255
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::F64Const(Ieee64::from(255.0f64)));
+  b.emit(Instruction::F64Ge);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(255));
+  b.emit(Instruction::Return);
+  b.emit(Instruction::End);
+
+  // 0.0 < value < 255.0: trunc + (value - trunc >= 0.5 ? 1 : 0)
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::F64Trunc);
+  b.emit(Instruction::LocalTee(trunc));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalSet(int_val));
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(trunc));
+  b.emit(Instruction::F64Sub);
+  b.emit(Instruction::F64Const(Ieee64::from(0.5f64)));
+  b.emit(Instruction::F64Ge);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::LocalGet(int_val));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(int_val));
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(int_val));
+  b.finish(vec![ValType::F64], vec![ValType::I32])
+}
+
+/// `__rt_parse_hex_byte(str_ptr: i32) -> i32`
+///
+/// Parses a 2-character ASCII hex string (`[0-9a-fA-F]{2}`) into `0..=255`. Traps otherwise.
+pub(super) fn build_rt_parse_hex_byte() -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: str_ptr (i32)
+  let ch = b.alloc_i32();
+  let hi = b.alloc_i32();
+  let lo = b.alloc_i32();
+
+  // Require exact 2-byte length.
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::F64Const(Ieee64::from(2.0f64)));
+  b.emit(Instruction::F64Ne);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  let emit_parse_nibble = |b: &mut RuntimeFnBuilder, byte_offset: u64, out_local: u32| {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::I32Load8U(mem_arg_byte(byte_offset)));
+    b.emit(Instruction::LocalTee(ch));
+    b.emit(Instruction::I32Const(b'0' as i32));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::I32Const(9));
+    b.emit(Instruction::I32LeU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(ch));
+    b.emit(Instruction::I32Const(b'0' as i32));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::LocalSet(out_local));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(ch));
+    b.emit(Instruction::I32Const(b'a' as i32));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::I32Const(5));
+    b.emit(Instruction::I32LeU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(ch));
+    b.emit(Instruction::I32Const(b'a' as i32 - 10));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::LocalSet(out_local));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(ch));
+    b.emit(Instruction::I32Const(b'A' as i32));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::I32Const(5));
+    b.emit(Instruction::I32LeU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(ch));
+    b.emit(Instruction::I32Const(b'A' as i32 - 10));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::LocalSet(out_local));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::Unreachable);
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
+  };
+
+  emit_parse_nibble(&mut b, 8, hi);
+  emit_parse_nibble(&mut b, 9, lo);
+
+  b.emit(Instruction::LocalGet(hi));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Shl);
+  b.emit(Instruction::LocalGet(lo));
+  b.emit(Instruction::I32Or);
+  b.finish(vec![ValType::I32], vec![ValType::I32])
+}
+
+/// `__rt_buffer_arg_to_u8(val: f64) -> i32`
+///
+/// Converts an open/Dynamic `&buffer` operand (either a Number scalar or a 2-char hex String)
+/// to a byte `0..=255`. Other heap values trap.
+pub(super) fn build_rt_buffer_arg_to_u8(
+  string_tag: i32,
+  number_tag: i32,
+  is_heap_ptr_idx: u32,
+  number_to_u8_idx: u32,
+  parse_hex_byte_idx: u32,
+) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: val (f64)
+  let ptr = b.alloc_i32();
+  let tag = b.alloc_i32();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::I32TruncF64U);
+    b.emit(Instruction::LocalTee(ptr));
+    b.emit(Instruction::I32Const(4));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::I32Load(mem_arg_i32(0)));
+    b.emit(Instruction::LocalTee(tag));
+    b.emit(Instruction::I32Const(string_tag));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(ptr));
+    b.emit(Instruction::Call(parse_hex_byte_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(tag));
+    b.emit(Instruction::I32Const(number_tag));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(ptr));
+    b.emit(Instruction::F64Load(mem_arg_f64(0)));
+    b.emit(Instruction::Call(number_to_u8_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::Unreachable);
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
+  }
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::Call(number_to_u8_idx));
+  b.emit(Instruction::End);
+
+  b.finish(vec![ValType::F64], vec![ValType::I32])
+}
+
+/// `__rt_buffer_to_str(buf_ptr: i32) -> f64`
+///
+/// Formats a Buffer as `(&buffer xx yy ..+N)` matching native `Calcit::Buffer` Display and JS `toString`.
+pub(super) fn build_rt_buffer_to_str(string_tag: i32) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: buf_ptr (i32)
+  let byte_len = b.alloc_i32();
+  let shown = b.alloc_i32();
+  let extra = b.alloc_i32();
+  let extra_digits = b.alloc_i32();
+  let tmp = b.alloc_i32();
+  let out_len = b.alloc_i32();
+  let padded = b.alloc_i32();
+  let alloc_size = b.alloc_i32();
+  let str_ptr = b.alloc_i32();
+  let cursor = b.alloc_i32();
+  let i = b.alloc_i32();
+  let byte_val = b.alloc_i32();
+  let nib = b.alloc_i32();
+  let pos = b.alloc_i32();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(byte_len));
+
+  // shown = min(byte_len, 8), extra = max(0, byte_len - 8)
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32GtU);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::LocalSet(shown));
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::LocalTee(extra));
+  b.emit(Instruction::LocalSet(tmp));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(extra_digits));
+  b.emit(Instruction::Block(BlockType::Empty));
+  b.emit(Instruction::Loop(BlockType::Empty));
+  b.emit(Instruction::LocalGet(tmp));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::BrIf(1));
+  b.emit(Instruction::LocalGet(extra_digits));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(extra_digits));
+  b.emit(Instruction::LocalGet(tmp));
+  b.emit(Instruction::I32Const(10));
+  b.emit(Instruction::I32DivU);
+  b.emit(Instruction::LocalSet(tmp));
+  b.emit(Instruction::Br(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+  b.emit(Instruction::Else);
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::LocalSet(shown));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(extra));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(extra_digits));
+  b.emit(Instruction::End);
+
+  // out_len = 8 ("(&buffer") + shown * 3 + (extra > 0 ? 4 + extra_digits : 0) + 1 (")")
+  b.emit(Instruction::I32Const(9));
+  b.emit(Instruction::LocalGet(shown));
+  b.emit(Instruction::I32Const(3));
+  b.emit(Instruction::I32Mul);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(extra));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32GtU);
+  b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::LocalGet(extra_digits));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::Else);
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(out_len));
+
+  // padded = (out_len + 7) & -8; alloc_size = 8 + padded
+  b.emit(Instruction::I32Const(7));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Const(-8));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(padded));
+  b.emit(Instruction::LocalGet(padded));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(alloc_size));
+
+  let req_bytes = b.alloc_i32();
+  b.emit(Instruction::LocalGet(alloc_size));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(req_bytes));
+  rt_emit_ensure_heap_capacity(&mut b, req_bytes);
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  rt_emit_alloc_dynamic(&mut b, alloc_size, str_ptr, string_tag);
+  b.emit(Instruction::LocalGet(str_ptr));
+  b.emit(Instruction::LocalGet(out_len));
+  b.emit(Instruction::F64ConvertI32U);
+  b.emit(Instruction::F64Store(mem_arg_f64(0)));
+
+  b.emit(Instruction::LocalGet(str_ptr));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(cursor));
+
+  // Write "(&buffer"
+  for (idx, ch) in b"(&buffer".iter().enumerate() {
+    b.emit(Instruction::LocalGet(cursor));
+    b.emit(Instruction::I32Const(i32::from(*ch)));
+    b.emit(Instruction::I32Store8(mem_arg_byte(idx as u64)));
+  }
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(cursor));
+
+  let emit_hex_nibble = |b: &mut RuntimeFnBuilder, dest_offset: u64| {
+    b.emit(Instruction::LocalGet(cursor));
+    b.emit(Instruction::LocalGet(nib));
+    b.emit(Instruction::I32Const(10));
+    b.emit(Instruction::I32LtU);
+    b.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    b.emit(Instruction::LocalGet(nib));
+    b.emit(Instruction::I32Const(b'0' as i32));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(nib));
+    b.emit(Instruction::I32Const(b'a' as i32 - 10));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::End);
+    b.emit(Instruction::I32Store8(mem_arg_byte(dest_offset)));
+  };
+
+  // Loop i = 0..shown writing " xx"
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::LocalSet(i));
+  b.emit(Instruction::Block(BlockType::Empty));
+  b.emit(Instruction::Loop(BlockType::Empty));
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::LocalGet(shown));
+  b.emit(Instruction::I32GeU);
+  b.emit(Instruction::BrIf(1));
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Load8U(mem_arg_byte(8)));
+  b.emit(Instruction::LocalSet(byte_val));
+
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::I32Const(b' ' as i32));
+  b.emit(Instruction::I32Store8(mem_arg_byte(0)));
+
+  b.emit(Instruction::LocalGet(byte_val));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32ShrU);
+  b.emit(Instruction::LocalSet(nib));
+  emit_hex_nibble(&mut b, 1);
+
+  b.emit(Instruction::LocalGet(byte_val));
+  b.emit(Instruction::I32Const(0x0f));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(nib));
+  emit_hex_nibble(&mut b, 2);
+
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::I32Const(3));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(cursor));
+  b.emit(Instruction::LocalGet(i));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(i));
+  b.emit(Instruction::Br(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+
+  // If extra > 0: write " ..+" + decimal(extra)
+  b.emit(Instruction::LocalGet(extra));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32GtU);
+  b.emit(Instruction::If(BlockType::Empty));
+  for (idx, ch) in b" ..+".iter().enumerate() {
+    b.emit(Instruction::LocalGet(cursor));
+    b.emit(Instruction::I32Const(i32::from(*ch)));
+    b.emit(Instruction::I32Store8(mem_arg_byte(idx as u64)));
+  }
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(cursor));
+
+  b.emit(Instruction::LocalGet(extra_digits));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::LocalSet(pos));
+  b.emit(Instruction::LocalGet(extra));
+  b.emit(Instruction::LocalSet(tmp));
+  b.emit(Instruction::Block(BlockType::Empty));
+  b.emit(Instruction::Loop(BlockType::Empty));
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::LocalGet(pos));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(tmp));
+  b.emit(Instruction::I32Const(10));
+  b.emit(Instruction::I32RemU);
+  b.emit(Instruction::I32Const(b'0' as i32));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::I32Store8(mem_arg_byte(0)));
+  b.emit(Instruction::LocalGet(tmp));
+  b.emit(Instruction::I32Const(10));
+  b.emit(Instruction::I32DivU);
+  b.emit(Instruction::LocalTee(tmp));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::BrIf(1));
+  b.emit(Instruction::LocalGet(pos));
+  b.emit(Instruction::I32Const(1));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::LocalSet(pos));
+  b.emit(Instruction::Br(0));
+  b.emit(Instruction::End);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::LocalGet(extra_digits));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(cursor));
+  b.emit(Instruction::End);
+
+  // Closing ")"
+  b.emit(Instruction::LocalGet(cursor));
+  b.emit(Instruction::I32Const(b')' as i32));
+  b.emit(Instruction::I32Store8(mem_arg_byte(0)));
+
+  b.emit(Instruction::LocalGet(str_ptr));
+  b.emit(Instruction::F64ConvertI32U);
+  b.finish(vec![ValType::I32], vec![ValType::F64])
+}
