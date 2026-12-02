@@ -202,6 +202,16 @@ pub(super) fn emit_method_invoke(ctx: &mut WasmGenCtx, name: &str, args: &[Calci
       ctx.call_rt("__rt_display_by");
       Ok(())
     }
+    // .format decimals — fixed-decimal number formatting; delegates to &number:format runtime.
+    "format" => {
+      if extra_locals.len() != 1 {
+        return Err("method .format expects 1 argument (decimals)".into());
+      }
+      ctx.emit(Instruction::LocalGet(receiver)); // value
+      ctx.emit(Instruction::LocalGet(extra_locals[0])); // decimals
+      ctx.call_rt("__rt_number_format");
+      Ok(())
+    }
     // .blank? — true if all chars are whitespace
     "blank?" => {
       if !extra_locals.is_empty() {

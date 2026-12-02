@@ -3550,7 +3550,6 @@ try {
         ["runtime-quote", ["quote", ["+", "1", "2"]], /unsupported runtime quote value in WASM/],
         ["runtime-quasiquote", ["quasiquote", ["+", "1", "2"]], /unsupported runtime quasiquote value in WASM/],
         ["runtime-format", ["format-to-lisp", "42"], /unsupported runtime format-to-lisp in WASM/],
-        ["number-format", ["&number:format", "1.5", "2"], /unsupported proc in WASM: &number:format/],
         ["value-print", ["to-lispy-string", "42"], /unsupported proc in WASM: to-lispy-string/],
         ["host-os", ["&get-os"], /unsupported proc in WASM: &get-os/],
         ["runtime-backend", ["&get-calcit-backend"], /unsupported proc in WASM: &get-calcit-backend/],

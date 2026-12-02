@@ -3665,3 +3665,272 @@ fn non_colliding_union_equality_works_and_check_only_catches_colliding_unions() 
     }
   }
 }
+
+fn read_wasm_heap_string(store: &mut Store<StoreLimits>, instance: &Instance, ptr: f64) -> String {
+  let memory = instance.get_memory(&mut *store, "memory").expect("memory export");
+  let str_ptr = ptr as usize;
+  let mem = memory.data(&*store);
+  let len = f64::from_le_bytes(mem[str_ptr..str_ptr + 8].try_into().unwrap()) as usize;
+  std::str::from_utf8(&mem[str_ptr + 8..str_ptr + 8 + len])
+    .expect("valid UTF-8 WASM string")
+    .to_owned()
+}
+
+#[test]
+fn wasm_buffer_runtime_args_clamping_debug_and_traps() {
+  let dir = TestDirectory::create("wasm-buffer-runtime");
+  let snapshot = r#"
+{}
+  :about "|WASM runtime &buffer construction and debug formatting test"
+  :package |buf-rt
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'buf-rt.main/main!) (:mode :native) (:reload-fn 'buf-rt.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'buf-rt.main
+    %{} 'FileEntry
+      :defs $ {}
+        'dyn-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn dyn-buf (a b)
+            hint-fn $ Fn Dynamic Dynamic (-> Buffer) (:open :decode)
+            &buffer a b
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Dynamic (-> Buffer) (:open :decode)
+        'make-runtime-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export make-runtime-buf (x hex)
+            let
+                *step $ ref 0
+                b $ &buffer
+                  do (reset! *step (+ @*step 1)) 0.5
+                  do (reset! *step (+ @*step 1)) 2.5
+                  do (reset! *step (+ @*step 1)) -3
+                  do (reset! *step (+ @*step 1)) 300
+                  , x
+                  , hex
+              assert= 4 @*step
+              assert= b (dyn-buf 1 (&buffer 3) )
+              , b
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> Buffer)
+        'debug-runtime $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export debug-runtime (x hex)
+            let
+                b $ &buffer 0.5 2.5 -3 300 x hex
+              b .debug
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> String)
+        'debug-long $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export debug-long (x)
+            let
+                b $ &buffer 0 1 2 3 4 5 6 7 8 x
+              str b
+          :examples $ []
+          :schema $ quote $ Fn Number (-> String)
+        'eq-runtime $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export eq-runtime (x hex)
+            if (= (&buffer x hex) (&buffer 10 255)) 1 0
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> Number)
+        'dyn-pair-debug $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export dyn-pair-debug (x hex)
+            let
+                b $ dyn-buf x hex
+              b .debug
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> String)
+        'bad-hex $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export bad-hex (s)
+            &buffer s
+          :examples $ []
+          :schema $ quote $ Fn String (-> Buffer)
+        'bad-literal-hex $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export bad-literal-hex ()
+            &buffer |+f
+          :examples $ []
+          :schema $ quote $ Fn (-> Buffer)
+        'bad-dyn-arg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export bad-dyn-arg ()
+            dyn-buf ([] 1) |0a
+          :examples $ []
+          :schema $ quote $ Fn (-> Buffer)
+        'empty-buf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export empty-buf ()
+            &buffer
+          :examples $ []
+          :schema $ quote $ Fn (-> Buffer)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns buf-rt.main
+"#;
+  // Note: fix `make-runtime-buf` line `assert= b (dyn-buf ...)` below — keep clean valid assertion:
+  let snapshot = snapshot.replace("assert= b (dyn-buf 1 (&buffer 3) )", "assert= (&buffer 1 3 0 255 10 255) b");
+  let wasm_path = compile_wasm_with_boundary(&dir, &snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+
+  let str_new = instance
+    .get_typed_func::<(i32, i32), f64>(&mut store, "__str_new")
+    .expect("__str_new export");
+  let alloc_wasm_str = |store: &mut Store<StoreLimits>, text: &str| -> f64 {
+    let top = instance
+      .get_global(&mut *store, "__heap_ptr")
+      .expect("__heap_ptr")
+      .get(&mut *store)
+      .i32()
+      .expect("i32 heap ptr");
+    let mem = instance.get_memory(&mut *store, "memory").expect("memory");
+    let src = top as usize + 16;
+    mem.data_mut(&mut *store)[src..src + text.len()].copy_from_slice(text.as_bytes());
+    str_new.call(&mut *store, (src as i32, text.len() as i32)).expect("__str_new")
+  };
+
+  let hex_ff = alloc_wasm_str(&mut store, "fF");
+  let debug_runtime = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "debug-runtime")
+    .expect("debug-runtime");
+  let dbg_ptr = debug_runtime.call(&mut store, (10.0, hex_ff)).expect("debug-runtime call");
+  assert_eq!(read_wasm_heap_string(&mut store, &instance, dbg_ptr), "(&buffer 01 03 00 ff 0a ff)");
+
+  let make_rt = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "make-runtime-buf")
+    .expect("make-runtime-buf");
+  let buf_ptr = make_rt.call(&mut store, (10.0, hex_ff)).expect("make-runtime-buf call") as usize;
+  let memory = instance.get_memory(&mut store, "memory").expect("memory");
+  let mem = memory.data(&store);
+  let buf_len = f64::from_le_bytes(mem[buf_ptr..buf_ptr + 8].try_into().unwrap()) as usize;
+  assert_eq!(buf_len, 6);
+  assert_eq!(&mem[buf_ptr + 8..buf_ptr + 14], &[1, 3, 0, 255, 10, 255]);
+
+  let debug_long = instance.get_typed_func::<f64, f64>(&mut store, "debug-long").expect("debug-long");
+  let long_ptr = debug_long.call(&mut store, 9.0).expect("debug-long call");
+  assert_eq!(
+    read_wasm_heap_string(&mut store, &instance, long_ptr),
+    "(&buffer 00 01 02 03 04 05 06 07 ..+2)"
+  );
+
+  let eq_rt = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "eq-runtime")
+    .expect("eq-runtime");
+  let hex_0a = alloc_wasm_str(&mut store, "0A");
+  assert_eq!(eq_rt.call(&mut store, (10.0, hex_ff)).expect("eq true"), 1.0);
+  assert_eq!(eq_rt.call(&mut store, (10.0, hex_0a)).expect("eq false"), 0.0);
+
+  let dyn_pair_debug = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "dyn-pair-debug")
+    .expect("dyn-pair-debug");
+  let dyn_ptr = dyn_pair_debug.call(&mut store, (228.0, hex_0a)).expect("dyn-pair-debug call");
+  assert_eq!(read_wasm_heap_string(&mut store, &instance, dyn_ptr), "(&buffer e4 0a)");
+
+  let bad_hex = instance.get_typed_func::<f64, f64>(&mut store, "bad-hex").expect("bad-hex");
+  for bad in ["zz", "1", "123", "", "+f"] {
+    let s = alloc_wasm_str(&mut store, bad);
+    assert!(bad_hex.call(&mut store, s).is_err(), "invalid hex {bad:?} must trap");
+  }
+
+  let bad_literal_hex = instance
+    .get_typed_func::<(), f64>(&mut store, "bad-literal-hex")
+    .expect("bad-literal-hex");
+  assert!(bad_literal_hex.call(&mut store, ()).is_err(), "invalid literal '+f' must trap");
+
+  let bad_dyn_arg = instance.get_typed_func::<(), f64>(&mut store, "bad-dyn-arg").expect("bad-dyn-arg");
+  assert!(bad_dyn_arg.call(&mut store, ()).is_err(), "list arg in &buffer must trap");
+
+  let empty_buf = instance.get_typed_func::<(), f64>(&mut store, "empty-buf").expect("empty-buf");
+  assert!(
+    empty_buf.call(&mut store, ()).is_err(),
+    "empty &buffer must trap on native boundary"
+  );
+}
+
+#[test]
+fn wasm_number_format_edge_cases_and_domain_traps() {
+  let dir = TestDirectory::create("wasm-number-format-edges");
+  let snapshot = r#"
+{}
+  :about "|WASM &number:format edge cases and domain traps"
+  :package |num-fmt
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'num-fmt.main/main!) (:mode :native) (:reload-fn 'num-fmt.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'num-fmt.main
+    %{} 'FileEntry
+      :defs $ {}
+        'fmt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export fmt (x d)
+            &number:format x d
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> String)
+        'fmt-method $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export fmt-method (x d)
+            x .format d
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns num-fmt.main
+"#;
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  let fmt = instance.get_typed_func::<(f64, f64), f64>(&mut store, "fmt").expect("fmt");
+  let fmt_method = instance
+    .get_typed_func::<(f64, f64), f64>(&mut store, "fmt-method")
+    .expect("fmt-method");
+
+  let cases: &[(f64, f64, &str)] = &[
+    (0.0, 0.0, "0"),
+    (0.0, 3.0, "0.000"),
+    (-0.0, 2.0, "-0.00"),
+    (-0.001, 2.0, "-0.00"),
+    (2.5, 0.0, "3"),
+    (-2.5, 0.0, "-3"),
+    (0.5, 0.0, "1"),
+    (-0.5, 0.0, "-1"),
+    (0.125, 2.0, "0.13"),
+    (-0.125, 2.0, "-0.13"),
+    (1.005, 2.0, "1.00"),
+    (2.675, 2.0, "2.67"),
+    (9.995, 2.0, "9.99"),
+    (9.996, 2.0, "10.00"),
+    (1e-300, 2.0, "0.00"),
+    (f64::NAN, 2.0, "NaN"),
+    (f64::INFINITY, 2.0, "inf"),
+    (f64::NEG_INFINITY, 2.0, "-inf"),
+    (1e25, 2.0, "10000000000000000905969664.00"),
+    (
+      0.5,
+      100.0,
+      "0.5000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    ),
+  ];
+
+  for &(val, dec, expected) in cases {
+    let ptr = fmt.call(&mut store, (val, dec)).expect("fmt call");
+    assert_eq!(read_wasm_heap_string(&mut store, &instance, ptr), expected, "fmt({val}, {dec})");
+    let mptr = fmt_method.call(&mut store, (val, dec)).expect("fmt-method call");
+    assert_eq!(
+      read_wasm_heap_string(&mut store, &instance, mptr),
+      expected,
+      "fmt-method({val}, {dec})"
+    );
+  }
+
+  for bad_dec in [-1.0, 101.0, 1.5, f64::NAN, f64::INFINITY] {
+    assert!(fmt.call(&mut store, (1.0, bad_dec)).is_err(), "decimals {bad_dec} must trap");
+  }
+}
