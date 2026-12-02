@@ -2298,6 +2298,27 @@ fn component_boundary_decodes_buffer_utf8_and_rejects_invalid_bytes() {
           :examples $ []
           :schema $ quote $ Fn Buffer
             -> $ Result String String
+        'decode-utf8-eval-order $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export decode-utf8-eval-order (buf)
+            let
+                *step $ ref 0
+                *first $ ref 0
+                *second $ ref 0
+                decoded $ &buffer:to-utf8
+                  do
+                    reset! *step $ + @*step 1
+                    reset! *first @*step
+                    , Result
+                  do
+                    reset! *step $ + @*step 1
+                    reset! *second @*step
+                    , buf
+              if (and (= @*first 1) (= @*second 2))
+                , decoded
+                Result :err |eval-order-mismatch
+          :examples $ []
+          :schema $ quote $ Fn Buffer
+            -> $ Result String String
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
@@ -2352,11 +2373,14 @@ fn component_boundary_decodes_buffer_utf8_and_rejects_invalid_bytes() {
   let mut store = Store::new(&engine, ());
   let instance = linker.instantiate(&mut store, &component).expect("instantiate Component");
   let decode_utf8 = instance.get_func(&mut store, "decode-utf8").expect("decode-utf8 export");
+  let decode_utf8_eval_order = instance
+    .get_func(&mut store, "decode-utf8-eval-order")
+    .expect("decode-utf8-eval-order export");
 
-  let call_decode = |store: &mut Store<()>, input: Vec<u8>| -> Result<String, String> {
+  let call_decode = |store: &mut Store<()>, func: &wasmtime::component::Func, input: Vec<u8>| -> Result<String, String> {
     let bytes = input.into_iter().map(Val::U8).collect::<Vec<_>>();
     let mut results = [Val::Bool(false)];
-    decode_utf8
+    func
       .call(&mut *store, &[Val::List(bytes)], &mut results)
       .expect("decode-utf8 call should execute");
     match &results[0] {
@@ -2372,9 +2396,19 @@ fn component_boundary_decodes_buffer_utf8_and_rejects_invalid_bytes() {
     }
   };
 
-  assert_eq!(call_decode(&mut store, "你好".as_bytes().to_vec()), Ok(String::from("你好")));
-  assert_eq!(call_decode(&mut store, Vec::new()), Ok(String::new()));
-  assert_eq!(call_decode(&mut store, vec![0xef, 0xbb, 0xbf, b'a']), Ok(String::from("\u{feff}a")));
-  assert!(call_decode(&mut store, vec![0xff, 0xfe]).is_err());
-  assert!(call_decode(&mut store, vec![0xed, 0xa0, 0x80]).is_err());
+  assert_eq!(
+    call_decode(&mut store, &decode_utf8, "你好".as_bytes().to_vec()),
+    Ok(String::from("你好"))
+  );
+  assert_eq!(
+    call_decode(&mut store, &decode_utf8_eval_order, "你好".as_bytes().to_vec()),
+    Ok(String::from("你好"))
+  );
+  assert_eq!(call_decode(&mut store, &decode_utf8, Vec::new()), Ok(String::new()));
+  assert_eq!(
+    call_decode(&mut store, &decode_utf8, vec![0xef, 0xbb, 0xbf, b'a']),
+    Ok(String::from("\u{feff}a"))
+  );
+  assert!(call_decode(&mut store, &decode_utf8, vec![0xff, 0xfe]).is_err());
+  assert!(call_decode(&mut store, &decode_utf8, vec![0xed, 0xa0, 0x80]).is_err());
 }

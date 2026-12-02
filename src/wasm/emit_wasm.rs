@@ -8114,6 +8114,8 @@ fn expr_uses_buffer_to_utf8(expr: &Calcit) -> bool {
 
 fn emit_buffer_to_utf8(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&buffer:to-utf8")?;
+  emit_expr(ctx, &args[0])?;
+  ctx.emit(Instruction::Drop);
   let buf_ptr = ctx.alloc_local_typed(ValType::I32);
   emit_expr(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
