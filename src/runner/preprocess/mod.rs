@@ -1097,6 +1097,20 @@ pub fn set_project_namespaces(namespaces: &HashSet<String>) {
   });
 }
 
+/// Return true when `file_ns` belongs to the explicitly configured project namespaces.
+pub fn is_project_namespace(file_ns: &str) -> bool {
+  #[cfg(not(test))]
+  {
+    let namespaces = PROJECT_NAMESPACES.read().expect("read project namespaces");
+    !namespaces.is_empty() && namespaces.contains(file_ns)
+  }
+  #[cfg(test)]
+  TEST_PROJECT_NAMESPACES.with(|namespaces| {
+    let namespaces = namespaces.borrow();
+    !namespaces.is_empty() && namespaces.contains(file_ns)
+  })
+}
+
 /// Records a non-failing diagnostic; the same call site reached twice is kept once.
 pub fn push_advisory(advisory: LocatedWarning) {
   let mut list = ADVISORIES.lock().expect("lock advisories");
@@ -4001,10 +4015,12 @@ fn evaluate_macro_expansion(
             runner::evaluate_lines(&info.body.to_vec(), &body_scope, ctx.file_ns, ctx.call_stack)
           })
         };
-        let evaluated = runner::macro_capability::with_macro_context(
+        let macro_call_location =
+          preferred_source_call_location(ctx.call_location.clone(), ctx.call_stack).or_else(|| ctx.call_location.clone());
+        let evaluated = runner::macro_capability::with_compile_time_macro_context(
           Arc::from(macro_name),
           info.signature.capabilities.clone(),
-          ctx.call_location.clone(),
+          macro_call_location,
           evaluate_body,
         )?;
         evaluator_gensym_end = Some(builtins::meta::current_gensym_index(ctx.file_ns));

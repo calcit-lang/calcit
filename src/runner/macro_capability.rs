@@ -10,6 +10,14 @@ struct MacroExecutionContext {
   macro_name: Arc<str>,
   declared: Arc<HashSet<MacroCapability>>,
   call_location: Option<NodeLocation>,
+  compile_time: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveMacroContext {
+  pub macro_name: Arc<str>,
+  pub call_location: Option<NodeLocation>,
+  pub compile_time: bool,
 }
 
 thread_local! {
@@ -26,13 +34,11 @@ impl Drop for ContextGuard {
   }
 }
 
-/// Execute a strict macro body under its declared compile-time capability
-/// policy. A thread-local stack makes calls through arbitrary helper functions
-/// auditable without adding policy parameters to every evaluator function.
-pub fn with_macro_context<T>(
+fn with_macro_context_mode<T>(
   macro_name: Arc<str>,
   declared: Arc<HashSet<MacroCapability>>,
   call_location: Option<NodeLocation>,
+  compile_time: bool,
   f: impl FnOnce() -> Result<T, CalcitErr>,
 ) -> Result<T, CalcitErr> {
   MACRO_EXECUTION_STACK.with(|stack| {
@@ -40,10 +46,44 @@ pub fn with_macro_context<T>(
       macro_name,
       declared,
       call_location,
+      compile_time,
     });
   });
   let _guard = ContextGuard;
   f()
+}
+
+/// Execute a runtime macro body under its declared capability policy.
+pub fn with_macro_context<T>(
+  macro_name: Arc<str>,
+  declared: Arc<HashSet<MacroCapability>>,
+  call_location: Option<NodeLocation>,
+  f: impl FnOnce() -> Result<T, CalcitErr>,
+) -> Result<T, CalcitErr> {
+  with_macro_context_mode(macro_name, declared, call_location, false, f)
+}
+
+/// Execute a strict compile-time macro body under its declared capability
+/// policy. A thread-local stack makes calls through arbitrary helper functions
+/// auditable without adding policy parameters to every evaluator function.
+pub fn with_compile_time_macro_context<T>(
+  macro_name: Arc<str>,
+  declared: Arc<HashSet<MacroCapability>>,
+  call_location: Option<NodeLocation>,
+  f: impl FnOnce() -> Result<T, CalcitErr>,
+) -> Result<T, CalcitErr> {
+  with_macro_context_mode(macro_name, declared, call_location, true, f)
+}
+
+/// Return the innermost active macro execution frame on this thread, if any.
+pub fn current_macro_context() -> Option<ActiveMacroContext> {
+  MACRO_EXECUTION_STACK.with(|stack| {
+    stack.borrow().last().map(|context| ActiveMacroContext {
+      macro_name: Arc::clone(&context.macro_name),
+      call_location: context.call_location.clone(),
+      compile_time: context.compile_time,
+    })
+  })
 }
 
 #[derive(Debug, Clone, Copy)]
