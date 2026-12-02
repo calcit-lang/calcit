@@ -275,7 +275,7 @@ pub(super) fn is_proven_number_pair(ctx: &WasmGenCtx, left_expr: &Calcit, right_
   let is_proven_num = |expr: &Calcit| {
     let ev = infer_wasm_evidence(ctx, expr);
     let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
-    proven_scalar_kind(&ty) == Some("number")
+    ev.storage != OpenStorage::Boxed && proven_scalar_kind(&ty) == Some("number")
   };
   is_proven_num(left_expr) && is_proven_num(right_expr)
 }
@@ -1074,10 +1074,12 @@ fn equality_boxed_operand_coercions_for_evidences(
         return (Some(OpenStorage::ListOf(Box::new(OpenStorage::Boxed))), None);
       }
     }
-    return (None, None);
+    if !left_forced_boxed && !right_forced_boxed && left_ev.storage != OpenStorage::Boxed && right_ev.storage != OpenStorage::Boxed {
+      return (None, None);
+    }
   }
-  let right_open_boxed = right_ev.storage == OpenStorage::Boxed && (right_forced_boxed || nil_type_evidence_is_open(&right_type));
-  let left_open_boxed = left_ev.storage == OpenStorage::Boxed && (left_forced_boxed || nil_type_evidence_is_open(&left_type));
+  let right_open_boxed = right_ev.storage == OpenStorage::Boxed;
+  let left_open_boxed = left_ev.storage == OpenStorage::Boxed;
   let left_coerce = (right_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&left_ev.storage)
     && (proven_scalar_kind(&left_type).is_some()
@@ -1634,14 +1636,16 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   }
   ctx.emit(Instruction::LocalSet(b));
 
-  if is_proven_number_pair(ctx, &args[0], &args[1]) {
+  if left_coerce.is_none() && right_coerce.is_none() && is_proven_number_pair(ctx, &args[0], &args[1]) {
     ctx.emit(Instruction::LocalGet(a));
     ctx.emit(Instruction::LocalGet(b));
     emit_f64_value_eq(ctx);
     return Ok(());
   }
 
-  emit_normalize_proven_scalar_pair(ctx, &args[0], &args[1], a, b);
+  if left_coerce.is_none() && right_coerce.is_none() {
+    emit_normalize_proven_scalar_pair(ctx, &args[0], &args[1], a, b);
+  }
 
   ctx.emit(Instruction::LocalGet(a));
   ctx.emit(Instruction::LocalGet(b));

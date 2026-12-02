@@ -6320,6 +6320,20 @@ fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_k
       !eq_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Eq)),
       "variadic equality with a boxed operand must not compare raw f64 vs boxed pointer"
     );
+    assert_eq!(
+      eq_ctx
+        .instructions
+        .iter()
+        .filter(|ins| matches!(ins, Instruction::I32Const(v) if *v == super::HEAP_MAGIC))
+        .count(),
+      2,
+      "variadic equality with a boxed operand must bump-box both unboxed number operands"
+    );
+    assert_eq!(
+      eq_ctx.instructions.iter().filter(|ins| matches!(ins, Instruction::Call(6))).count(),
+      2,
+      "variadic equality with a boxed operand must compare both pairs via __rt_value_equal"
+    );
   }
 
   // 2. emit_box_map_entries loads map keys as f64 without truncating non-Tag keys with I32TruncF64U.
@@ -6350,9 +6364,14 @@ fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_k
   let tuple_storage = OpenStorage::List(vec![OpenStorage::Boxed, OpenStorage::Unspecified].into());
   emit_box_f64_by_type_with_hint(&mut tuple_ctx, tuple_local, &tuple_ty, &tuple_storage, None)
     .expect("tuple with pre-boxed slot succeeds");
-  assert!(
-    !tuple_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::Call(2))),
-    "already-boxed tuple slot must not invoke __rt_box_scalar again"
+  assert_eq!(
+    tuple_ctx
+      .instructions
+      .iter()
+      .filter(|ins| matches!(ins, Instruction::I32Const(v) if *v == super::HEAP_MAGIC))
+      .count(),
+    1,
+    "only the outer typed list container should allocate, without re-boxing already-boxed slots"
   );
 
   // 4. emit_ref_reset into an OpenStorage::Boxed ref atom records is_heap = 1.
