@@ -2642,6 +2642,12 @@ pub(super) fn preprocess_known_function_call(
     ys = ys.push(form);
   }
   let processed_call_args = CalcitList::from(ys.drop_left());
+  let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
+  let expanded_predicate_args = if is_public_predicate && has_spread {
+    type_inference::expand_literal_call_arguments(&processed_call_args).ok()
+  } else {
+    None
+  };
   if has_spread {
     reject_known_non_list_spreads(&processed_call_args, scope_types, call_stack, call_location.clone())?;
     type_checking::check_fn_call_arity(
@@ -2664,7 +2670,7 @@ pub(super) fn preprocess_known_function_call(
     check_user_fn_arg_types(
       info.as_ref(),
       &head_form,
-      &processed_call_args,
+      expanded_predicate_args.as_ref().unwrap_or(&processed_call_args),
       scope_types,
       call_info,
       check_warnings,
@@ -2827,87 +2833,103 @@ pub(super) fn preprocess_known_function_call(
     check_user_fn_arg_types(info.as_ref(), &head_form, &current_args, scope_types, call_info, check_warnings);
     call_has_type_warnings = check_warnings.borrow().len() > warnings_before_call_check;
   }
+  // A spread retains its source evaluation path, even when its literal
+  // elements provide all the evidence needed for the call-site checks.
+  if !has_spread && let Calcit::Import(CalcitImport { ns, def, .. }) = &head_form {
+    let current_args = CalcitList::from(ys.drop_left());
+    if !call_has_type_warnings
+      && matches!(def.as_ref(), "get-in" | "&get-in" | "assoc-in" | "dissoc-in" | "update-in")
+      && let Some(expanded) = try_expand_typed_literal_path_call(&head_form, &current_args, scope_types, file_ns, call_stack)?
+    {
+      return preprocess_generated_specialization(&expanded, scope_defs, scope_types, file_ns, call_stack);
+    }
+    if !call_has_type_warnings
+      && matches!(def.as_ref(), "get" | "nth" | "first" | "last")
+      && let Some(expanded) = try_expand_typed_optional_access_call(ns, def, &current_args, scope_types, file_ns, call_stack)?
+    {
+      return preprocess_recorded_lowering(
+        post_lowering::RewriteOrigin::TypedAccess,
+        || {
+          let mut call = vec![head_form.clone()];
+          call.extend(current_args.iter().cloned());
+          Calcit::from(call)
+        },
+        &expanded,
+        scope_defs,
+        scope_types,
+        file_ns,
+        call_stack,
+      );
+    }
+    if ns.as_ref() == calcit::CORE_NS
+      && (!bundled_predicate_guards().contains_key(def.as_ref()) || program::has_bundled_core_source())
+      && let Some(specialized) = try_specialize_polymorphic_call(ns, def, &current_args, scope_types, file_ns)
+    {
+      let specialized = check_and_lower_specialized_struct_update(specialized, scope_types, file_ns, call_stack)?;
+      if call_has_type_warnings {
+        // Keep a rejected call's checked source head, while still running
+        // mandatory nominal-write proof before skipping optimization.
+        return Ok(Calcit::from(CalcitList::from(ys)));
+      }
+      return Ok(specialized);
+    }
+  }
+  // Check canonical calls and aliases against the same effective arguments.
+  if is_public_predicate && !call_has_type_warnings && (!has_spread || expanded_predicate_args.is_some()) {
+    let current_args = expanded_predicate_args.unwrap_or_else(|| CalcitList::from(ys.drop_left()));
+    let def = &info.name;
+    if matches!((def.as_ref(), current_args.len()), ("empty?", 1) | ("contains?", 2))
+      && let Some(receiver) = current_args.first()
+      && let Some(receiver_type) =
+        resolve_type_value(receiver, scope_types).map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
+      && let Some(dispatch) = public_predicate_dispatch(receiver, receiver_type.as_ref(), def, file_ns, scope_types)
+      && let Some(selected) = checked_predicate_method(
+        &receiver_type,
+        &dispatch,
+        def,
+        &current_args,
+        scope_types,
+        call_stack,
+        call_location.clone(),
+      )?
+      && !has_spread
+      && matches!(&head_form, Calcit::Import(import) if import.ns == info.def_ns && import.def == info.name)
+    {
+      let expanded = match selected {
+        PredicateTarget::Interface => {
+          Calcit::from(current_args.push_left(Calcit::Method(def.clone(), calcit::MethodKind::Invoke(receiver_type.clone()))))
+        }
+        PredicateTarget::Implementation(selected) => {
+          let proven = type_inference::infer_type_from_expr(selected.entry, scope_types)
+            .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
+            .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
+            && type_inference::fixed_call_arguments_are_proven(selected.entry, &current_args.to_vec());
+          if !proven {
+            return Ok(Calcit::from(CalcitList::from(ys)));
+          }
+          let Some(callable) =
+            pick_callable_from_method_entry(selected.entry, selected.impl_value, &receiver_type, def, file_ns, call_stack)?
+          else {
+            return Ok(Calcit::from(CalcitList::from(ys)));
+          };
+          build_inlined_call(callable, &current_args, scope_types, file_ns)
+        }
+      };
+      return preprocess_recorded_lowering(
+        post_lowering::RewriteOrigin::MethodInline,
+        || Calcit::from(CalcitList::from(ys)),
+        &expanded,
+        scope_defs,
+        scope_types,
+        file_ns,
+        call_stack,
+      );
+    }
+  }
   if has_spread {
     ys = ys.prepend(Calcit::Syntax(CalcitSyntax::CallSpread, info.def_ns.to_owned()));
-    Ok(Calcit::from(CalcitList::from(ys)))
-  } else {
-    // Try to specialize polymorphic calls when receiver type is known
-    if let Calcit::Import(CalcitImport { ns, def, .. }) = &head_form {
-      let current_args = CalcitList::from(ys.drop_left());
-      if !call_has_type_warnings
-        && matches!(def.as_ref(), "get-in" | "&get-in" | "assoc-in" | "dissoc-in" | "update-in")
-        && let Some(expanded) = try_expand_typed_literal_path_call(&head_form, &current_args, scope_types, file_ns, call_stack)?
-      {
-        return preprocess_generated_specialization(&expanded, scope_defs, scope_types, file_ns, call_stack);
-      }
-      if !call_has_type_warnings
-        && matches!(def.as_ref(), "get" | "nth" | "first" | "last")
-        && let Some(expanded) = try_expand_typed_optional_access_call(ns, def, &current_args, scope_types, file_ns, call_stack)?
-      {
-        return preprocess_recorded_lowering(
-          post_lowering::RewriteOrigin::TypedAccess,
-          || {
-            let mut call = vec![head_form.clone()];
-            call.extend(current_args.iter().cloned());
-            Calcit::from(call)
-          },
-          &expanded,
-          scope_defs,
-          scope_types,
-          file_ns,
-          call_stack,
-        );
-      }
-      if ns.as_ref() == calcit::CORE_NS
-        && (!bundled_predicate_guards().contains_key(def.as_ref()) || program::has_bundled_core_source())
-        && let Some(specialized) = try_specialize_polymorphic_call(ns, def, &current_args, scope_types, file_ns)
-      {
-        let specialized = check_and_lower_specialized_struct_update(specialized, scope_types, file_ns, call_stack)?;
-        if call_has_type_warnings {
-          // Keep a rejected call's checked source head, while still running
-          // mandatory nominal-write proof before skipping optimization.
-          return Ok(Calcit::from(CalcitList::from(ys)));
-        }
-        return Ok(specialized);
-      }
-      // `empty?`, and `contains?` on receivers outside its List/String/Map/Set
-      // branches, forward to the receiver's method and check its Bool result.
-      // Preserve that selected implementation instead of erasing its contract
-      // through the generic dispatcher. An unproven result keeps the runtime check.
-      if !call_has_type_warnings
-        && ns.as_ref() == calcit::CORE_NS
-        && matches!((def.as_ref(), current_args.len()), ("empty?", 1) | ("contains?", 2))
-        && let Some(receiver_type) = current_args.first().and_then(|receiver| resolve_type_value(receiver, scope_types))
-        && (def.as_ref() == "empty?" || public_contains_reaches_method(receiver_type.as_ref()))
-        && let Some(impls) = get_impls_from_type(receiver_type.as_ref())
-        && let ImplMethodResolution::Selected(selected) = resolve_impl_method(receiver_type.as_ref(), &impls, def.as_ref())
-        && type_inference::infer_type_from_expr(selected.entry, scope_types)
-          .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
-          .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
-        && type_inference::fixed_call_arguments_are_proven(selected.entry, &current_args.to_vec())
-        && let Some(callable) = pick_callable_from_method_entry(
-          selected.entry,
-          selected.impl_value,
-          receiver_type.as_ref(),
-          def.as_ref(),
-          file_ns,
-          call_stack,
-        )?
-      {
-        let expanded = build_inlined_call(callable, &current_args, scope_types, file_ns);
-        return preprocess_recorded_lowering(
-          post_lowering::RewriteOrigin::MethodInline,
-          || Calcit::from(CalcitList::from(ys)),
-          &expanded,
-          scope_defs,
-          scope_types,
-          file_ns,
-          call_stack,
-        );
-      }
-    }
-    Ok(Calcit::from(CalcitList::from(ys)))
   }
+  Ok(Calcit::from(CalcitList::from(ys)))
 }
 
 pub(super) fn source_callable_name(value: &Calcit) -> Option<&str> {

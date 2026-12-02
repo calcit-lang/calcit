@@ -565,16 +565,11 @@ fn specialize_core_expected_types_inner(
   match fn_info.name.as_ref() {
     "contains?" => {
       let mut specialized = expected_types.to_vec();
-      specialized[1] = match receiver_type.as_ref() {
-        CalcitTypeAnnotation::Map(key_type, _) => key_type.clone(),
-        CalcitTypeAnnotation::Set(item_type) => item_type.clone(),
-        CalcitTypeAnnotation::List(_)
-        | CalcitTypeAnnotation::String
-        | CalcitTypeAnnotation::EnumValue(_)
-        | CalcitTypeAnnotation::AnonymousEnum => Arc::new(CalcitTypeAnnotation::Number),
-        value if value.resolve_to_enum().is_some() => Arc::new(CalcitTypeAnnotation::Number),
-        _ => return None,
-      };
+      specialized[1] = super::public_contains_key_type(
+        receiver,
+        &CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type),
+        scope_types,
+      )?;
       Some(specialized)
     }
     "assoc" => specialize_assoc_expected_types(args, receiver_type.as_ref(), scope_types, expected_types),
@@ -3812,9 +3807,10 @@ mod tests {
       make_local("result", Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
       Calcit::Tag(EdnTag::new("bad")),
     ]);
-    let enum_specialized = specialize_core_expected_types(&fn_info, &enum_args, &ScopeTypes::new(), &fn_info.arg_types)
-      .expect("enum index lookup should specialize");
-    assert!(matches!(enum_specialized[1].as_ref(), CalcitTypeAnnotation::Number));
+    assert!(
+      specialize_core_expected_types(&fn_info, &enum_args, &ScopeTypes::new(), &fn_info.arg_types).is_none(),
+      "an open Enum can carry a custom key contract"
+    );
   }
 
   #[test]

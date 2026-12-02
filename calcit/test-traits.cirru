@@ -881,6 +881,15 @@
                 , :y $ + (:y self) delta
           :examples $ []
           :schema $ quote Impl
+        'TagKeyProbe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum TagKeyProbe (:item Tag) (:impls CustomContains)
+          :examples $ []
+          :schema $ quote EnumDef
+        'TagKeyProbeImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl TagKeyProbe CustomContains
+            .contains? $ fn (self key) (&= key :virtual)
+          :examples $ []
+          :schema $ quote Impl
         'add-with-trait $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn add-with-trait (a b) (a .add b)
           :examples $ []
@@ -1236,18 +1245,28 @@
                 assert= 3 $ deref seen
               :tags $ #{} :empty-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |empty-rejects-non-bool-and-nil)
-              :code $ quote $ do
-                assert= true $ throws? $ empty? (EmptyProbe :item 1)
-                assert= true $ throws? $ empty? nil
+              :code $ quote $ let
+                  from-open $ fn (value)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    empty? value
+                assert= true $ from-open $ []
+                assert= true $ throws? $ from-open (EmptyProbe :item 1)
+                assert= true $ throws? $ from-open nil
               :tags $ #{} :empty-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-rejects-non-bool-and-open-key)
               :code $ quote $ let
                   has-open-index $ fn (value key)
                     hint-fn $ Fn AnyEnum Dynamic $ -> Bool
                     contains? value key
-                assert= true $ throws? $ contains? (ContainsProbe :item 1) 0
+                  from-open $ fn (value key)
+                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
+                    contains? value key
+                assert= true $ from-open
+                  {} $ :a 1
+                  , :a
+                assert= true $ throws? $ from-open (ContainsProbe :item 1) 0
                 assert= true $ throws? $ has-open-index (Some 1) |bad-key
-                assert= true $ throws? $ contains? nil 0
+                assert= true $ throws? $ from-open nil 0
               :tags $ #{} :contains-dispatch-boundary :trait :unit
             %{} 'TestEntry (:name |contains-keeps-argument-errors)
               :code $ quote $ let
@@ -1321,6 +1340,38 @@
                 assert= true $ has-index? e 0
                 assert= false $ has-index? e 9
               :tags $ #{} :trait :unit
+            %{} 'TestEntry (:name |public-predicate-contracts)
+              :code $ quote $ let
+                  box $ ContainsBox :value :real
+                  tagged $ TagKeyProbe :item :real
+                assert= true $ contains? tagged :virtual
+                assert= false $ contains? tagged :real
+                assert= true $ contains? box :virtual
+                assert= false $ contains? box :value
+                assert= false $ empty? $ [] 1
+                assert= true $ contains? ([] 40 50) 1
+                assert= false $ contains? ([] 40 50) 50
+                assert= true $ contains? |abc 2
+                assert= true $ contains?
+                  {} $ :a 1
+                  , :a
+                assert= true $ contains? (#{} :a :b) :b
+              :tags $ #{} :predicate-receiver :trait :unit
+            %{} 'TestEntry (:name |boxed-predicate-receiver)
+              :code $ quote $ let
+                  receiver $ dyn:box (ContainsBox :value :real) CustomContains
+                assert= true $ contains? receiver :virtual
+                assert= false $ contains? receiver :value
+              :tags $ #{} :boxed-predicate-receiver :trait :unit
+            %{} 'TestEntry (:name |predicate-alias-and-literal-spread)
+              :code $ quote $ let
+                  pred contains?
+                  person $ Person0 :name |Ada
+                assert= true $ pred person :name
+                assert= false $ pred person :missing
+                assert= true $ empty? & $ [] ([])
+                assert= true $ contains? & $ [] person :name
+              :tags $ #{} :predicate-call-forms :trait :unit
         'test-compare-trait $ %{} 'CodeEntry (:doc "|Test Compare trait")
           :code $ quote $ defn test-compare-trait () (println "|Testing Compare trait...") (; Number comparison)
             assert= true $ < 1 2
