@@ -2792,14 +2792,6 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       "E_WASM_REF_TYPE_EVIDENCE",
     ),
     (
-      "let ((xs $ assert-type ([] 1 true) (List Dynamic))) (&= (&list:nth xs 0) 1)",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
-      "let ((xs $ assert-type ([] 0 false nil) (List Dynamic))) (&= (&list:nth xs 0) nil)",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
       "let ((xs $ assert-type ([] 1) (List Dynamic))) (json-stringify (&list:nth xs 0))",
       "E_WASM_EDN_TYPE",
     ),
@@ -2817,15 +2809,6 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     ("&= (&{} :a 0) (&{} :a false)", "E_WASM_NIL_TYPE_EVIDENCE"),
-    ("&= (&{} :a 0 :b |x) (&{} :a false :b |x)", "E_WASM_NIL_TYPE_EVIDENCE"),
-    (
-      "let ((m $ assert-type (&{} :a false) (Map Tag Dynamic))) (&= m (&{} :a 0))",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
-      "let ((xs $ assert-type ([] false) (List Dynamic))) (&= xs ([] 0))",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
     ("&= (json-parse \"|[1,2]\") ([] 1 2)", "E_WASM_NIL_TYPE_EVIDENCE"),
     (
       "let ((d $ assert-type (&{} :a 1) Dynamic)) (&= d (&{} :a :b))",
@@ -2840,11 +2823,7 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
     (
-      "let ((d $ assert-type (&{} :a 0) (Map Tag Dynamic))) (&= (merge (&{} :a false) d) (&{} :a false))",
-      "E_WASM_NIL_TYPE_EVIDENCE",
-    ),
-    (
-      "let ((combine $ fn (xs) (hint-fn $ Fn (List Dynamic) (-> (List Dynamic))) (&list:concat xs ([] false)))) (&= (combine ([] 0)) ([] 0 false))",
+      "let ((x $ if (&> 1 0) (assert-type 0 Dynamic) (assert-type false Dynamic))) (&= x 0)",
       "E_WASM_NIL_TYPE_EVIDENCE",
     ),
   ] {
@@ -2859,6 +2838,278 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
       assert!(stderr.contains(expected_code), "{target} ({expression}): {stderr}");
       assert!(!emit.join("program.wasm").exists(), "{target} emitted an invalid result");
     }
+  }
+}
+
+#[test]
+fn wasm_and_wasi_boxed_open_scalar_equality_matches_native() {
+  use wasmtime::component::Component;
+  use wasmtime::{Config, Engine, Func, Linker, Module, Store, StoreLimitsBuilder, Val};
+
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+
+  let checks: &[(&str, &str)] = &[
+    (
+      "check-list-dyn-nth-scalar",
+      concat!(
+        "quote $ defn check-list-dyn-nth-scalar ()\n",
+        "  let\n",
+        "      xs $ assert-type ([] 1 true) (List Dynamic)\n",
+        "    if (and (&= (&list:nth xs 0) 1) (not (&= (&list:nth xs 0) true)) (not (&= (&list:nth xs 1) 1)) (&= (&list:nth xs 1) true)) 1 0",
+      ),
+    ),
+    (
+      "check-list-dyn-zero-false-nil",
+      concat!(
+        "quote $ defn check-list-dyn-zero-false-nil ()\n",
+        "  let\n",
+        "      xs $ assert-type ([] 0 false nil) (List Dynamic)\n",
+        "      ok? $ and\n",
+        "        &= (&list:nth xs 0) 0\n",
+        "        not (&= (&list:nth xs 0) false)\n",
+        "        not (&= (&list:nth xs 0) nil)\n",
+        "        not (&= (&list:nth xs 1) 0)\n",
+        "        &= (&list:nth xs 1) false\n",
+        "        not (&= (&list:nth xs 1) nil)\n",
+        "        not (&= (&list:nth xs 2) 0)\n",
+        "        not (&= (&list:nth xs 2) false)\n",
+        "        &= (&list:nth xs 2) nil\n",
+        "        &= 0 (&list:nth xs 0)\n",
+        "        not (&= false (&list:nth xs 0))\n",
+        "        not (&= nil (&list:nth xs 0))\n",
+        "        identical? (&list:nth xs 0) 0\n",
+        "        not (identical? (&list:nth xs 0) false)\n",
+        "        not (identical? (&list:nth xs 0) nil)\n",
+        "        not (identical? (&list:nth xs 0) (&list:nth xs 1))\n",
+        "        not (identical? (&list:nth xs 0) (&list:nth xs 2))\n",
+        "        not (identical? (&list:nth xs 1) (&list:nth xs 2))\n",
+        "    if ok? 1 0",
+      ),
+    ),
+    (
+      "check-raw-zero-ne-false",
+      concat!(
+        "quote $ defn check-raw-zero-ne-false ()\n",
+        "  let\n",
+        "      xs $ assert-type ([] 0 false nil) (List Dynamic)\n",
+        "    if (&= (&list:nth xs 0) false) 1 0",
+      ),
+    ),
+    (
+      "check-mixed-map-literal-equality",
+      concat!(
+        "quote $ defn check-mixed-map-literal-equality ()\n",
+        "  let\n",
+        "      ok? $ and\n",
+        "        &= (&{} :a 0 :b |x) (&{} :a 0 :b |x)\n",
+        "        not (&= (&{} :a 0 :b |x) (&{} :a false :b |x))\n",
+        "        not (&= (&{} :a 0 :b |x) (&{} :a nil :b |x))\n",
+        "        not (&= (&{} :a false :b |x) (&{} :a nil :b |x))\n",
+        "        &= (&{} :a false :b |x) (&{} :a false :b |x)\n",
+        "        &= (&{} :a nil :b |x) (&{} :a nil :b |x)\n",
+        "    if ok? 1 0",
+      ),
+    ),
+    (
+      "check-map-tag-dynamic-equality",
+      concat!(
+        "quote $ defn check-map-tag-dynamic-equality ()\n",
+        "  let\n",
+        "      mf $ assert-type (&{} :a false) (Map Tag Dynamic)\n",
+        "      m0 $ assert-type (&{} :a 0) (Map Tag Dynamic)\n",
+        "      mn $ assert-type (&{} :a nil) (Map Tag Dynamic)\n",
+        "      ok? $ and\n",
+        "        not (&= mf (&{} :a 0))\n",
+        "        not (&= mf (&{} :a nil))\n",
+        "        &= mf (&{} :a false)\n",
+        "        &= m0 (&{} :a 0)\n",
+        "        not (&= (&{} :a 0) mf)\n",
+        "        not (&= mn (&{} :a 0))\n",
+        "        not (&= mn (&{} :a false))\n",
+        "        &= mn (&{} :a nil)\n",
+        "    if ok? 1 0",
+      ),
+    ),
+    (
+      "check-list-dynamic-equality",
+      concat!(
+        "quote $ defn check-list-dynamic-equality ()\n",
+        "  let\n",
+        "      xf $ assert-type ([] false) (List Dynamic)\n",
+        "      x0 $ assert-type ([] 0) (List Dynamic)\n",
+        "      xn $ assert-type ([] nil) (List Dynamic)\n",
+        "      ok? $ and\n",
+        "        not (&= xf ([] 0))\n",
+        "        not (&= xf ([] nil))\n",
+        "        &= xf ([] false)\n",
+        "        &= x0 ([] 0)\n",
+        "        not (&= ([] 0) xf)\n",
+        "        not (&= xn ([] 0))\n",
+        "        not (&= xn ([] false))\n",
+        "        &= xn ([] nil)\n",
+        "    if ok? 1 0",
+      ),
+    ),
+    (
+      "check-map-merge-dynamic-equality",
+      concat!(
+        "quote $ defn check-map-merge-dynamic-equality ()\n",
+        "  let\n",
+        "      d0 $ assert-type (&{} :a 0) (Map Tag Dynamic)\n",
+        "      dn $ assert-type (&{} :a nil) (Map Tag Dynamic)\n",
+        "      ok? $ and\n",
+        "        not (&= (merge (&{} :a false) d0) (&{} :a false))\n",
+        "        &= (merge (&{} :a false) d0) (&{} :a 0)\n",
+        "        not (&= (merge (&{} :a false) dn) (&{} :a false))\n",
+        "        &= (merge (&{} :a false) dn) (&{} :a nil)\n",
+        "    if ok? 1 0",
+      ),
+    ),
+    (
+      "check-concat-list-dynamic-equality",
+      concat!(
+        "quote $ defn check-concat-list-dynamic-equality ()\n",
+        "  let\n",
+        "      combine $ fn (xs) (hint-fn $ Fn (List Dynamic) (-> (List Dynamic))) (&list:concat xs ([] false))\n",
+        "      ok? $ and\n",
+        "        &= (combine ([] 0)) ([] 0 false)\n",
+        "        not (&= (combine ([] 0)) ([] false false))\n",
+        "        not (&= (combine ([] 0)) ([] 0 nil))\n",
+        "    if ok? 1 0",
+      ),
+    ),
+  ];
+
+  for (name, code) in checks {
+    edit_definition(&snapshot, name, code, false);
+    edit_schema(&snapshot, name, "Number");
+  }
+
+  let main_code = concat!(
+    "quote $ defn main! ()\n",
+    "  let\n",
+    "      ok? $ and\n",
+    "        &= (check-list-dyn-nth-scalar) 1\n",
+    "        &= (check-list-dyn-zero-false-nil) 1\n",
+    "        &= (check-raw-zero-ne-false) 0\n",
+    "        &= (check-mixed-map-literal-equality) 1\n",
+    "        &= (check-map-tag-dynamic-equality) 1\n",
+    "        &= (check-list-dynamic-equality) 1\n",
+    "        &= (check-map-merge-dynamic-equality) 1\n",
+    "        &= (check-concat-list-dynamic-equality) 1\n",
+    "    println $ if ok? |PASS |FAIL",
+  );
+  edit_definition(&snapshot, "main!", main_code, true);
+  set_schema(&snapshot, "main!", "quote $ Fn (-> Unit) (:features :io)");
+
+  let native_out = run_calcit(&snapshot, &[]);
+  assert_success(&native_out, "native run of boxed open scalar equality checks");
+  let native_stdout = String::from_utf8_lossy(&native_out.stdout);
+  assert!(
+    native_stdout.lines().any(|line| line.trim() == "PASS"),
+    "native output should report PASS: {native_stdout}"
+  );
+
+  let wasi_dir = directory.0.join("wasi-boxed-eq");
+  assert_success(
+    &run_calcit(&snapshot, &["wasi", "--emit-path", wasi_dir.to_str().unwrap()]),
+    "compile wasi component for boxed open scalar equality checks",
+  );
+  let wasi_bytes = fs::read(wasi_dir.join("program.wasm")).expect("compiled wasi program.wasm should exist");
+  let mut wasi_config = Config::new();
+  wasi_config.wasm_component_model_async(true);
+  wasi_config.wasm_component_model_async_stackful(true);
+  wasi_config.wasm_component_model_more_async_builtins(true);
+  let wasi_engine = Engine::new(&wasi_config).expect("wasmtime component engine");
+  let _component = Component::new(&wasi_engine, &wasi_bytes).expect("wasi component should validate");
+
+  let wasmtime_bin = std::env::var_os("WASMTIME_CLI").map(PathBuf::from).or_else(|| {
+    Command::new("wasmtime")
+      .arg("--version")
+      .output()
+      .ok()
+      .filter(|out| out.status.success())
+      .map(|_| PathBuf::from("wasmtime"))
+  });
+  if let Some(cli) = wasmtime_bin {
+    let wasi_run = Command::new(cli)
+      .args([
+        "run",
+        "-S",
+        "p3",
+        "-W",
+        "component-model-more-async-builtins=y",
+        "-W",
+        "component-model-async-stackful=y",
+      ])
+      .arg(wasi_dir.join("program.wasm"))
+      .output()
+      .expect("wasmtime CLI should execute WASI 0.3 component");
+    assert!(
+      wasi_run.status.success(),
+      "wasi component execution failed: {}",
+      String::from_utf8_lossy(&wasi_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&wasi_run.stdout).trim(), "PASS");
+  }
+
+  for (name, code) in checks {
+    let exported = code.replacen("quote $ defn ", "quote $ defwasm-export ", 1);
+    edit_definition(&snapshot, name, &exported, true);
+  }
+
+  let wasm_dir = directory.0.join("wasm-boxed-eq");
+  assert_success(
+    &run_calcit(&snapshot, &["wasm", "--emit-path", wasm_dir.to_str().unwrap()]),
+    "compile wasm module for boxed open scalar equality checks",
+  );
+  let wasm_bytes = fs::read(wasm_dir.join("program.wasm")).expect("compiled program.wasm should exist");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("program.wasm should compile in wasmtime");
+  let mut store = Store::new(&engine, StoreLimitsBuilder::new().build());
+  store.limiter(|lim| lim);
+  let mut linker = Linker::new(&engine);
+  for import in module.imports() {
+    let func_ty = import
+      .ty()
+      .func()
+      .expect("core wasm module imports are expected to be functions")
+      .clone();
+    let func = Func::new(&mut store, func_ty.clone(), move |_caller, _params, results| {
+      for (slot, res_ty) in results.iter_mut().zip(func_ty.results()) {
+        *slot = match res_ty {
+          wasmtime::ValType::I32 => Val::I32(0),
+          wasmtime::ValType::I64 => Val::I64(0),
+          wasmtime::ValType::F32 => Val::F32(0),
+          wasmtime::ValType::F64 => Val::F64(0.0f64.to_bits()),
+          _ => Val::I32(0),
+        };
+      }
+      Ok(())
+    });
+    linker
+      .define(&store, import.module(), import.name(), func)
+      .expect("host stub import should register");
+  }
+  let instance = linker.instantiate(&mut store, &module).expect("module should instantiate");
+  for (name, expected) in [
+    ("check-list-dyn-nth-scalar", 1.0),
+    ("check-list-dyn-zero-false-nil", 1.0),
+    ("check-raw-zero-ne-false", 0.0),
+    ("check-mixed-map-literal-equality", 1.0),
+    ("check-map-tag-dynamic-equality", 1.0),
+    ("check-list-dynamic-equality", 1.0),
+    ("check-map-merge-dynamic-equality", 1.0),
+    ("check-concat-list-dynamic-equality", 1.0),
+  ] {
+    let actual = instance
+      .get_typed_func::<(), f64>(&mut store, name)
+      .unwrap_or_else(|e| panic!("missing export {name}: {e}"))
+      .call(&mut store, ())
+      .unwrap_or_else(|e| panic!("calling export {name} failed: {e}"));
+    assert_eq!(actual, expected, "{name} runtime mismatch in wasmtime");
   }
 }
 
