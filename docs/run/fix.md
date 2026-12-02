@@ -389,7 +389,7 @@ calcit calcit.cirru fix --workflow strict --verify --format edn
 
 只需要判断是否通过时，使用 `calcit calcit.cirru fix --workflow strict --verify --summary-only --format edn`。
 摘要列出 preflight 诊断、各入口和 profile 的状态、失败位置及待应用的安全改写，并保留验证失败的退出码。
-此模式省略迁移候选和通过的定义，静默程序宏的打印；要审阅完整证据，移除 `--summary-only`。
+此模式省略迁移候选和通过的定义，静默普通程序输出；可定位的编译期项目宏诊断（项目宏在有源码调用位置下通过 `println`/`eprintln`/`echo` 发出的日志）仍按原次数执行并聚合到 `:data :workflow :macro-diagnostics`（JSON 为 `macro_diagnostics`），保留原始文本、调用位置和重复次数，相同文本来自不同宏或调用位置时分别保留。要审阅完整证据和完整 stderr 回放，移除 `--summary-only`。
 需要 JSON 的调用方可显式指定 `--format json`。
 
 `:data :workflow` 是可保存、可重复生成的 `strict-v1` manifest。它按稳定顺序列出所有 entry 及 type slots、

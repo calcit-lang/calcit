@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -484,6 +484,65 @@ fn strict_verification_exit(failed: bool) -> Result<(), String> {
   }
 }
 
+#[derive(Debug, Serialize)]
+struct StrictWorkflowMacroDiagnosticLocation {
+  ns: String,
+  def: String,
+  coord: Vec<u16>,
+}
+
+#[derive(Debug, Serialize)]
+struct StrictWorkflowMacroDiagnostic {
+  r#macro: String,
+  definition: String,
+  path: String,
+  location: StrictWorkflowMacroDiagnosticLocation,
+  message: String,
+  count: usize,
+}
+
+/// Deduplicate locatable compile-time project macro diagnostics by
+/// `(macro, location, message)` in first-seen order while preserving exact text
+/// and occurrence counts.
+fn summarize_macro_diagnostics(captured: Vec<crate::injection::CapturedMacroDiagnostic>) -> Vec<StrictWorkflowMacroDiagnostic> {
+  let mut entries = Vec::<StrictWorkflowMacroDiagnostic>::new();
+  let mut indices = HashMap::<(String, String, String, Vec<u16>, String), usize>::new();
+  for item in captured {
+    let ns = item.location.ns.to_string();
+    let def = item.location.def.to_string();
+    let coord = item.location.coord.to_vec();
+    let key = (
+      item.macro_name.clone(),
+      ns.clone(),
+      def.clone(),
+      coord.clone(),
+      item.message.clone(),
+    );
+    if let Some(&idx) = indices.get(&key) {
+      entries[idx].count += 1;
+    } else {
+      let path = if coord.is_empty() {
+        "code".to_owned()
+      } else {
+        let path_indices = coord.iter().copied().map(usize::from).collect::<Vec<_>>();
+        format!("code{}", format_path(&path_indices))
+      };
+      let definition = format!("{ns}/{def}");
+      let idx = entries.len();
+      entries.push(StrictWorkflowMacroDiagnostic {
+        r#macro: item.macro_name,
+        definition,
+        path,
+        location: StrictWorkflowMacroDiagnosticLocation { ns, def, coord },
+        message: item.message,
+        count: 1,
+      });
+      indices.insert(key, idx);
+    }
+  }
+  entries
+}
+
 fn strict_verification_summary(result: &StrictWorkflowVerificationResult) -> Value {
   let mut summary = serde_json::json!({"scope": result.scope, "status": result.status});
   if result.status == "failed" {
@@ -515,6 +574,7 @@ pub(crate) fn handle_fix_command(
     return Err("fix --summary-only requires --workflow strict --verify".to_owned());
   }
   let _output_guard = crate::ProgramOutputGuard::new(true, options.summary_only);
+  let _macro_diagnostic_guard = options.summary_only.then(crate::injection::MacroDiagnosticCaptureGuard::new);
   if options.pattern.is_some() || options.replacement.is_some() {
     return structural_rewrite::handle_pattern_rewrite(options, compiled_snapshot, project_namespaces, snapshot_file);
   }
@@ -936,10 +996,12 @@ pub(crate) fn handle_fix_command(
         })
         .collect();
       let scopes: Vec<_> = results.iter().map(strict_verification_summary).collect();
+      let macro_diagnostics = summarize_macro_diagnostics(crate::injection::take_captured_macro_diagnostics());
       let summary = serde_json::json!({
         "schema_version": 1, "command": "fix", "revision": revision,
         "data": {"workflow": {"status": if workflow_failed { "failed" } else { "passed" },
-          "preflight": preflight.summary(), "verification": {"results": scopes}, "pending_fixes": fixes}},
+          "preflight": preflight.summary(), "verification": {"results": scopes}, "pending_fixes": fixes,
+          "macro_diagnostics": macro_diagnostics}},
         "diagnostics": boundary_diagnostics
       });
       match StructuredOutputFormat::parse(&options.format, "fix")? {
@@ -6604,5 +6666,78 @@ defn demo (when)
     assert!(candidates[1].inside_unproven_macro, "capture macro arg must stay guarded");
     assert!(candidates[2].position.allows_unit_rewrite(), "&let non-tail is Discarded");
     assert!(!candidates[3].position.allows_unit_rewrite(), "tail before comment is Value");
+  }
+
+  #[test]
+  fn macro_diagnostic_capture_distinguishes_project_compile_time_logs_and_deduplicates_by_source() {
+    use calcit::calcit::{Calcit, GENERATED_DEF, NodeLocation};
+    use calcit::call_stack::CallStackList;
+    use calcit::runner::macro_capability::{with_compile_time_macro_context, with_macro_context};
+    use calcit::runner::preprocess::set_project_namespaces;
+    use std::collections::HashSet;
+
+    let _lock = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    set_project_namespaces(&HashSet::from(["app.main".to_owned()]));
+    let loc_a = NodeLocation::new(Arc::from("app.main"), Arc::from("caller-a"), Arc::from(vec![1_u16]));
+    let loc_b = NodeLocation::new(Arc::from("app.main"), Arc::from("caller-b"), Arc::from(vec![2_u16]));
+    let loc_generated = NodeLocation::new(Arc::from("app.main"), Arc::from(GENERATED_DEF), Arc::from(vec![0_u16]));
+    let declared = Arc::new(HashSet::new());
+
+    let _output_guard = crate::ProgramOutputGuard::new(true, true);
+    let _capture_guard = crate::injection::MacroDiagnosticCaptureGuard::new();
+
+    // 1. General program output outside any macro is silenced, not captured.
+    crate::injection::stdout_println(vec![Calcit::Str("general-output".into())], &CallStackList::default()).unwrap();
+
+    // 2. Runtime macro fallback (compile_time = false) is not captured.
+    with_macro_context(Arc::from("app.main/m"), declared.clone(), Some(loc_a.clone()), || {
+      crate::injection::stdout_println(vec![Calcit::Str("runtime-macro".into())], &CallStackList::default())
+    })
+    .unwrap();
+
+    // 3. Non-project macro (dependency or core) is not captured.
+    with_compile_time_macro_context(Arc::from("dep.macros/m"), declared.clone(), Some(loc_a.clone()), || {
+      crate::injection::stderr_println(vec![Calcit::Str("dep-macro".into())], &CallStackList::default())
+    })
+    .unwrap();
+
+    // 4. Unlocatable macro (None or GENERATED_DEF) is not captured.
+    with_compile_time_macro_context(Arc::from("app.main/m"), declared.clone(), None, || {
+      crate::injection::stdout_println(vec![Calcit::Str("no-loc".into())], &CallStackList::default())
+    })
+    .unwrap();
+    with_compile_time_macro_context(Arc::from("app.main/m"), declared.clone(), Some(loc_generated), || {
+      crate::injection::stdout_println(vec![Calcit::Str("gen-loc".into())], &CallStackList::default())
+    })
+    .unwrap();
+
+    // 5. Locatable compile-time project macro diagnostics are captured and deduplicated by (macro, location, message).
+    for _ in 0..3 {
+      with_compile_time_macro_context(Arc::from("app.main/m1"), declared.clone(), Some(loc_a.clone()), || {
+        crate::injection::stdout_println(vec![Calcit::Str("same-msg".into())], &CallStackList::default())
+      })
+      .unwrap();
+    }
+    with_compile_time_macro_context(Arc::from("app.main/m1"), declared.clone(), Some(loc_b), || {
+      crate::injection::stderr_println(vec![Calcit::Str("same-msg".into())], &CallStackList::default())
+    })
+    .unwrap();
+    with_compile_time_macro_context(Arc::from("app.main/m2"), declared, Some(loc_a), || {
+      crate::injection::stdout_println(vec![Calcit::Str("same-msg".into())], &CallStackList::default())
+    })
+    .unwrap();
+
+    let summary = super::summarize_macro_diagnostics(crate::injection::take_captured_macro_diagnostics());
+    assert_eq!(summary.len(), 3);
+    assert_eq!(summary[0].r#macro, "app.main/m1");
+    assert_eq!(summary[0].definition, "app.main/caller-a");
+    assert_eq!(summary[0].path, "code@1");
+    assert_eq!(summary[0].message, "same-msg");
+    assert_eq!(summary[0].count, 3);
+    assert_eq!(summary[1].definition, "app.main/caller-b");
+    assert_eq!(summary[1].count, 1);
+    assert_eq!(summary[2].r#macro, "app.main/m2");
+    assert_eq!(summary[2].definition, "app.main/caller-a");
+    assert_eq!(summary[2].count, 1);
   }
 }
