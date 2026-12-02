@@ -198,6 +198,12 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 **迁移**：原先用 `try` 或 `throws?` 捕获已知错误调用的测试，应改为断言严格检查的诊断。真实的开放输入仍会在运行时分派并检查 Bool 结果，调用者可以继续捕获失败。
 
+### 集合遍历与 `filter` / `includes?` 的接收者
+
+- **`any?` / `every?` / `each`**：运行时只接受 `List`、`Set`、`Map`（以及同为底层 List 的 `Tuple`）。对已知不属于集合家族的封闭类型（例如 `Number`、`String`、`nil`、名义 `Struct`/`Enum` 或 `(Dyn Trait)`）会在调用点报 `E_CALL_ARGUMENT_MISMATCH`。合法集合继续按元素或 `Tuple K V` 键值对检查回调参数、短路、`Bool` 返回（`any?` / `every?`）与 `:pass` 效果；空列表 `[]` 的 `any?` / `every?` 仍分别返回 `false` / `true`。
+- **`filter` / `includes?`**：除内建集合分支外（`includes?` 亦支持 `String` 子串匹配），在运行时会通过 `.filter` / `.includes?` 进行方法派发。缺少对应方法的已知封闭接收者（如 `filter 42 ...`、`filter |text ...`、`includes? 42 :x`）在调用点报 `E_UNKNOWN_METHOD`；提供合法自定义 `.filter` 或 `.includes?` 方法的名义 `Struct`/`Enum` 与 `(Dyn Trait)` 仍按各自方法签名检查参数、元数及返回值（`includes?` 仍要求返回 `Bool`）。
+- **显式开放边界**：标注为 `Dynamic`（如 `Fn Dynamic (-> Bool) (:open :reflect)`）的接收者继续保留运行时分派与失败行为，不因未命中某个 `:cases` 分支而一律拒绝。
+
 ### `pairs-map` 的输入合同
 
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：

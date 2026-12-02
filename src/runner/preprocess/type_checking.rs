@@ -408,12 +408,39 @@ pub(crate) struct CallTypeCheckInfo<'a> {
 
 /// Contracts for functions that invoke a callback, not functions that merely
 /// accept a callable as stored data (for example a Struct field in `assoc`).
+fn custom_collection_method_expected_types(
+  fn_info: &CalcitFn,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  expected_types: &[Arc<CalcitTypeAnnotation>],
+) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() != calcit::CORE_NS || !matches!(fn_info.name.as_ref(), "includes?" | "filter") {
+    return None;
+  }
+  if expected_types.len() < 2 || args.len() != 2 {
+    return None;
+  }
+  let receiver = args.first()?;
+  let receiver_type = resolve_type_value(receiver, scope_types)?;
+  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
+  let arg_type = super::public_collection_method_arg_type(receiver, &expanded_receiver, fn_info.name.as_ref(), scope_types)?;
+  let mut specialized = expected_types.to_vec();
+  specialized[1] = arg_type;
+  Some(specialized)
+}
+
 pub(super) fn specialize_core_callback_expected_types(
   fn_info: &CalcitFn,
   args: &CalcitList,
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && fn_info.name.as_ref() == "filter"
+    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
+  {
+    return Some(specialized);
+  }
   let specialized = specialize_core_callback_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }
@@ -425,6 +452,7 @@ pub(super) fn core_callback_refresh_arity(fn_info: &CalcitFn) -> Option<usize> {
     return None;
   }
   match fn_info.name.as_ref() {
+    "filter" => Some(2),
     "fold" | "foldl" | "reduce" => Some(3),
     _ => None,
   }
@@ -479,6 +507,11 @@ pub(super) fn specialize_core_expected_types(
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
+  {
+    return Some(specialized);
+  }
   let specialized = specialize_core_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }

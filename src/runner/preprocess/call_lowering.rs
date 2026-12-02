@@ -2680,8 +2680,10 @@ pub(super) fn preprocess_known_function_call(
   }
   let processed_call_args = CalcitList::from(ys.drop_left());
   let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
-  let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
-  let expanded_special_args = if (is_public_predicate || is_core_pairs_map) && has_spread {
+  let is_core_fold_traversal = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "any?" | "every?" | "each");
+  let is_public_predicate =
+    info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?" | "includes?" | "filter");
+  let expanded_special_args = if (is_public_predicate || is_core_pairs_map || is_core_fold_traversal) && has_spread {
     type_inference::expand_literal_call_arguments(&processed_call_args).ok()
   } else {
     None
@@ -2693,6 +2695,19 @@ pub(super) fn preprocess_known_function_call(
       && expanded.len() == 1
     {
       reject_strict_malformed_pairs_map_input(&head_form, &expanded[0], scope_types, file_ns, call_stack, call_location.clone())?;
+    }
+    if is_core_fold_traversal
+      && let Some(expanded) = &expanded_special_args
+      && expanded.len() == 2
+    {
+      reject_strict_unsupported_fold_collection_receiver(
+        &head_form,
+        &expanded[0],
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?;
     }
     reject_known_non_list_spreads(&processed_call_args, scope_types, call_stack, call_location.clone())?;
     type_checking::check_fn_call_arity(
@@ -2730,6 +2745,16 @@ pub(super) fn preprocess_known_function_call(
     let mut current_args = processed_call_args;
     if is_core_pairs_map && current_args.len() == 1 {
       reject_strict_malformed_pairs_map_input(
+        &head_form,
+        &current_args[0],
+        scope_types,
+        file_ns,
+        call_stack,
+        call_location.clone(),
+      )?;
+    }
+    if is_core_fold_traversal && current_args.len() == 2 {
+      reject_strict_unsupported_fold_collection_receiver(
         &head_form,
         &current_args[0],
         scope_types,
@@ -2933,8 +2958,11 @@ pub(super) fn preprocess_known_function_call(
   if is_public_predicate && !call_has_type_warnings && (!has_spread || expanded_predicate_args.is_some()) {
     let current_args = expanded_predicate_args.unwrap_or_else(|| CalcitList::from(ys.drop_left()));
     let def = &info.name;
-    if matches!((def.as_ref(), current_args.len()), ("empty?", 1) | ("contains?", 2))
-      && let Some(receiver) = current_args.first()
+    let requires_bool_return = def.as_ref() != "filter";
+    if matches!(
+      (def.as_ref(), current_args.len()),
+      ("empty?", 1) | ("contains?" | "includes?" | "filter", 2)
+    ) && let Some(receiver) = current_args.first()
       && let Some(receiver_type) =
         resolve_type_value(receiver, scope_types).map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
       && let Some(dispatch) = public_predicate_dispatch(receiver, receiver_type.as_ref(), def, file_ns, scope_types)
@@ -2955,9 +2983,10 @@ pub(super) fn preprocess_known_function_call(
           Calcit::from(current_args.push_left(Calcit::Method(def.clone(), calcit::MethodKind::Invoke(receiver_type.clone()))))
         }
         PredicateTarget::Implementation(selected) => {
-          let proven = type_inference::infer_type_from_expr(selected.entry, scope_types)
-            .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
-            .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
+          let proven = (!requires_bool_return
+            || type_inference::infer_type_from_expr(selected.entry, scope_types)
+              .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
+              .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool)))
             && type_inference::fixed_call_arguments_are_proven(selected.entry, &current_args.to_vec());
           if !proven {
             return Ok(Calcit::from(CalcitList::from(ys)));

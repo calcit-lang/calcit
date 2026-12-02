@@ -538,6 +538,18 @@
             .contains? $ Fn Self Tag $ -> Bool
           :examples $ []
           :schema $ quote Trait
+        'CustomFilter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait CustomFilter
+            .filter $ Fn Self
+              Fn Number $ -> Bool
+              -> $ List Number
+          :examples $ []
+          :schema $ quote Trait
+        'CustomIncludes $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait CustomIncludes
+            .includes? $ Fn Self Tag $ -> Bool
+          :examples $ []
+          :schema $ quote Trait
         'Demo0 $ %{} 'CodeEntry (:doc "|Enum prototype for tuple trait tests")
           :code $ quote $ defenum Demo (:demo Dynamic)
           :examples $ []
@@ -628,6 +640,18 @@
           :code $ quote $ defstruct EmptyStructProbe
           :examples $ []
           :schema $ quote StructDef
+        'FilterBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct FilterBox
+            :items $ List Number
+            :impls CustomFilter
+          :examples $ []
+          :schema $ quote StructDef
+        'FilterBoxImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl FilterBox CustomFilter
+            .filter $ fn (self pred)
+              filter (:items self) pred
+          :examples $ []
+          :schema $ quote Impl
         'Greeter $ %{} 'CodeEntry
           :doc "|Struct carrying both a required trait impl and its child"
           :code $ quote $ defstruct Greeter (:name String) (:impls Labeled Greeting)
@@ -657,6 +681,32 @@
                 raise "|GreetingImpl requires Greeter"
           :examples $ []
           :schema $ quote Impl
+        'IncludesBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct IncludesBox (:value Tag) (:impls CustomIncludes)
+          :examples $ []
+          :schema $ quote StructDef
+        'IncludesBoxImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IncludesBox CustomIncludes
+            .includes? $ fn (self key)
+              &= key $ :value self
+          :examples $ []
+          :schema $ quote Impl
+        'IncludesProbe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum IncludesProbe (:item Number) (:impls IncludesProbeOps)
+          :examples $ []
+          :schema $ quote EnumDef
+        'IncludesProbeImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl IncludesProbe IncludesProbeOps
+            .includes? $ fn (self key)
+              hint-fn $ Fn AnyEnum Number $ -> Number
+              , 1
+          :examples $ []
+          :schema $ quote Impl
+        'IncludesProbeOps $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait IncludesProbeOps
+            .includes? $ Fn AnyEnum Number $ -> Number
+          :examples $ []
+          :schema $ quote Trait
         'Labeled $ %{} 'CodeEntry (:doc "|Parent trait required by Greeting")
           :code $ quote $ deftrait Labeled
             .label $ Fn Self $ -> String
@@ -835,6 +885,25 @@
             .contains? $ Fn AnyEnum Number $ -> Bool
           :examples $ []
           :schema $ quote Trait
+        'SelfFilter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait SelfFilter
+            .filter $ Fn Self
+              Fn Number $ -> Bool
+              -> Self
+          :examples $ []
+          :schema $ quote Trait
+        'SelfFilterBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct SelfFilterBox
+            :items $ List Number
+            :impls SelfFilter
+          :examples $ []
+          :schema $ quote StructDef
+        'SelfFilterBoxImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl SelfFilterBox SelfFilter
+            .filter $ fn (self pred)
+              SelfFilterBox :items $ filter (:items self) pred
+          :examples $ []
+          :schema $ quote Impl
         'SelfInferredEnum $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defenum SelfInferredEnum (:num Number) (:impls SelfInferredOps)
           :examples $ []
@@ -1372,6 +1441,140 @@
                 assert= true $ empty? & $ [] ([])
                 assert= true $ contains? & $ [] person :name
               :tags $ #{} :predicate-call-forms :trait :unit
+            %{} 'TestEntry (:name |custom-filter-and-includes-contracts)
+              :code $ quote $ let
+                  box $ FilterBox :items $ [] 1 2 3 4
+                  filtered $ filter box $ fn (n) (> n 2)
+                  boxed-filter $ dyn:box box CustomFilter
+                  self-box $ SelfFilterBox :items $ [] 1 2 3 4
+                  self-filtered $ filter self-box $ fn (n) (> n 2)
+                  ibox $ IncludesBox :value :real
+                  boxed-includes $ dyn:box ibox CustomIncludes
+                assert-type filtered $ List Number
+                assert= ([] 3 4) filtered
+                assert= ([] 3 4)
+                  filter boxed-filter $ fn (n) (> n 2)
+                assert-type self-filtered SelfFilterBox
+                assert=
+                  SelfFilterBox :items $ [] 3 4
+                  , self-filtered
+                assert= true $ includes? ibox :real
+                assert= false $ includes? ibox :other
+                assert= true $ includes? boxed-includes :real
+                assert= false $ includes? boxed-includes :other
+              :tags $ #{} :trait :traversal-receiver :unit
+            %{} 'TestEntry
+              :name |traversal-preserves-contracts-counts-and-effects
+              :code $ quote $ let
+                  calls $ ref 0
+                  bump! $ fn (ok)
+                    hint-fn $ Fn Bool (-> Bool) (:features :state)
+                    reset! calls $ &+ (deref calls) 1
+                    , ok
+                  homog $ assert-type ([] 2 4) (Tuple Number Number)
+                  hetero $ assert-type ([] 2 |x) (Tuple Number String)
+                assert= false $ any? ([])
+                  fn (_x) (bump! true)
+                assert= true $ every? ([])
+                  fn (_x) (bump! false)
+                assert= &unit $ each ([])
+                  fn (_x) (bump! true)
+                assert= ([])
+                  filter ([])
+                    fn (_x) (bump! true)
+                assert= false $ includes? ([]) :x
+                assert= 0 $ deref calls
+                assert= true $ any? ([] 1 2 3)
+                  fn (x)
+                    bump! $ > x 0
+                assert= 1 $ deref calls
+                reset! calls 0
+                assert= false $ every? (#{} 1 2 3)
+                  fn (x)
+                    bump! $ > x 10
+                assert= 1 $ deref calls
+                reset! calls 0
+                assert= &unit $ each
+                  {} (:a 1) (:b 2)
+                  fn (pair)
+                    let[] (_k v) pair $ bump! $ > v 0
+                assert= 2 $ deref calls
+                assert= true $ any?
+                  {} (:a 1) (:b 2)
+                  fn (pair)
+                    let[] (_k v) pair $ > v 1
+                assert= false $ every?
+                  {} (:a 1) (:b 2)
+                  fn (pair)
+                    let[] (_k v) pair $ > v 1
+                assert= ([] 2 4)
+                  filter homog $ fn (x) (> x 0)
+                assert= true $ every? homog $ fn (x) (> x 0)
+                assert= true $ includes? hetero |x
+                assert= true $ includes? |abc |b
+                assert= false $ includes? |abc |z
+              :tags $ #{} :trait :traversal-receiver :unit
+            %{} 'TestEntry (:name |traversal-open-reflect-boundary)
+              :code $ quote $ let
+                  open-any $ fn (value)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    any? value $ fn (_x) true
+                  open-every $ fn (value)
+                    hint-fn $ Fn Dynamic (-> Bool) (:open :reflect)
+                    every? value $ fn (_x) true
+                  open-each $ fn (value)
+                    hint-fn $ Fn Dynamic (-> Unit) (:open :reflect)
+                    each value $ fn (_x) &unit
+                  open-filter $ fn (value)
+                    hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)
+                    filter value $ fn (_x) true
+                  open-includes $ fn (value key)
+                    hint-fn $ Fn Dynamic Dynamic (-> Bool) (:open :reflect)
+                    includes? value key
+                assert= true $ open-any $ [] 1 2
+                assert= true $ open-every $ [] 1 2
+                assert= &unit $ open-each $ [] 1 2
+                assert= ([] 1 2)
+                  open-filter $ [] 1 2
+                assert= true $ open-includes ([] 1 2) 2
+                assert= true $ throws? $ open-any 42
+                assert= true $ throws? $ open-every 42
+                assert= true $ throws? $ open-each 42
+                assert= true $ throws? $ open-filter 42
+                assert= true $ throws? $ open-includes 42 :x
+                assert= true $ throws? $ open-includes (IncludesProbe :item 1) 0
+              :tags $ #{} :trait :traversal-receiver :unit
+            %{} 'TestEntry (:name |traversal-alias-and-literal-spread)
+              :code $ quote $ let
+                  a any?
+                  ev every?
+                  ea each
+                  flt filter
+                  inc? includes?
+                  box $ SelfFilterBox :items $ [] 1 2 3
+                  ibox $ IncludesBox :value :ok
+                assert= true $ a ([] 1 2)
+                  fn (x) (> x 1)
+                assert= true $ ev (#{} 2 4)
+                  fn (x) (> x 1)
+                assert= &unit $ ea
+                  {} $ :a 1
+                  fn (_pair) &unit
+                assert=
+                  SelfFilterBox :items $ [] 2 3
+                  flt box $ fn (x) (> x 1)
+                assert= true $ inc? ibox :ok
+                assert= true $ any? & $ [] ([] 1 2)
+                  fn (x) (> x 1)
+                assert= true $ every? & $ [] ([] 2 3)
+                  fn (x) (> x 1)
+                assert= &unit $ each & $ [] ([] 1 2)
+                  fn (_x) &unit
+                assert= ([] 2 3)
+                  filter & $ [] ([] 1 2 3)
+                    fn (x) (> x 1)
+                assert= true $ includes? & $ [] ibox :ok
+              :tags $ #{} :trait :traversal-receiver :unit
         'test-compare-trait $ %{} 'CodeEntry (:doc "|Test Compare trait")
           :code $ quote $ defn test-compare-trait () (println "|Testing Compare trait...") (; Number comparison)
             assert= true $ < 1 2

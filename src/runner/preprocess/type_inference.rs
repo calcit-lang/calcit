@@ -1245,6 +1245,20 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     {
       return Some(contract.return_type);
     }
+    if def == "filter"
+      && args.len() == 2
+      && let Some(receiver) = args.first()
+      && let Some(receiver_type) = resolve_type_value(receiver, scope_types)
+      && let Some(return_type) = super::public_collection_method_return_type(
+        receiver,
+        &CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type),
+        "filter",
+        scope_types,
+      )
+      && contract_return_captures_only_inputs(&return_type, args.iter(), scope_types)
+    {
+      return Some(return_type);
+    }
   }
   if ns == calcit::CORE_NS
     && def == "apply"

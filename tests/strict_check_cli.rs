@@ -3337,6 +3337,127 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
 }
 
 #[test]
+fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preserve_open_boundaries() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  let target = "test-traits.main/test-qualified-contains-boundary";
+  for (expr, code) in [
+    ("any? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each 42 (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter 42 (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? 42 :x", "E_UNKNOWN_METHOD"),
+    ("any? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each |text (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter |text (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? |text 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("any? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each nil (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter nil (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? nil :x", "E_UNKNOWN_METHOD"),
+    ("any? (Person0 :name |Ada) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? (Some 1) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each (Some 1) (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter (Person0 :name |Ada) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (Person0 :name |Ada) :Ada", "E_UNKNOWN_METHOD"),
+    ("filter (Some 1) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (Some 1) 1", "E_UNKNOWN_METHOD"),
+    ("any? (dyn:box ([] 1) Debug) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter (dyn:box 42 Debug) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (dyn:box 42 Debug) :x", "E_UNKNOWN_METHOD"),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    ("let ((pred any?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred every?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred each)) (pred 42 (fn (x) &unit))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred filter)) (pred 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
+    ("let ((pred includes?)) (pred 42 :x)", "E_UNKNOWN_METHOD"),
+    ("any? & ([] 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter & ([] 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
+    ("includes? & ([] 42 :x)", "E_UNKNOWN_METHOD"),
+    ("filter (FilterBox :items ([] 1 2)) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "filter (dyn:box (FilterBox :items ([] 1 2)) CustomFilter) inc",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("includes? (IncludesBox :value :real) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "includes? (dyn:box (IncludesBox :value :real) CustomIncludes) 42",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("includes? (IncludesProbe :item 1) 0", "E_FN_RETURN_TYPE_MISMATCH"),
+    ("any? ([] 1 2) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? (&{} :a 1) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each ([] |a |b) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("filter ([] 1 2) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("includes? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set invalid traversal/predicate call",
+    );
+    let result = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        target,
+        "--reload-fn",
+        target,
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!result.status.success(), "{expr}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == target)
+      .unwrap();
+    let diagnostic = &row["diagnostics"][0];
+    assert_eq!(diagnostic["code"], code, "{expr}: {row}");
+    assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+  }
+
+  // Positive contracts and explicit (:open :reflect) boundaries remain accepted.
+  for expr in [
+    "any? ([]) (fn (_x) true)",
+    "every? ([]) (fn (_x) false)",
+    "includes? |abc |b",
+    "let ((filtered (filter (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= (SelfFilterBox :items ([] 2 3)) filtered)",
+    "includes? (IncludesBox :value :real) :real",
+    "let ((open-any (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (any? xs (fn (_x) true))))) (and (open-any ([] 1)) (try (do (open-any 42) false) (fn (_e) true)))",
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set valid traversal/predicate call",
+    );
+    assert_success(
+      &run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]),
+      expr,
+    );
+  }
+}
+
+#[test]
 fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
