@@ -3280,6 +3280,38 @@ fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
       .unwrap();
     assert_eq!(row["diagnostics"][0]["code"], code, "{body}: {row}");
   }
+  // A macro can duplicate one value use into calls with different arguments.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "demo.main/call-twice",
+        "--code",
+        "quote $ defmacro call-twice (f) $ quasiquote $ do (~f 1) (~f |two)",
+      ],
+    ),
+    "create macro",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        target,
+        "--overwrite",
+        "--code",
+        "quote $ defn direct-call () $ let ((f (fn (v) 42))) (call-twice f)",
+      ],
+    ),
+    "pass the local as a value",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "both generated calls must check",
+  );
 }
 
 #[test]

@@ -157,6 +157,8 @@ pub(super) fn recheck_let_lambda_call(
 
 /// A `&let`-bound lambda literal used once, compiled at that use (#2637).
 pub(super) struct DeferredLetLambda {
+  // A macro receiving the function as a value may generate multiple distinct calls.
+  pub(super) direct_call: bool,
   pub(super) sym: Arc<str>,
   pub(super) placeholder: Arc<CalcitTypeAnnotation>,
   pub(super) lambda: Arc<explicit_open::LetLambda>,
@@ -177,10 +179,16 @@ pub(super) struct DeferredLetLambdaGuard {
 }
 
 impl DeferredLetLambdaGuard {
-  pub(super) fn push(sym: Arc<str>, placeholder: Arc<CalcitTypeAnnotation>, lambda: Arc<explicit_open::LetLambda>) -> Self {
+  pub(super) fn push(
+    sym: Arc<str>,
+    placeholder: Arc<CalcitTypeAnnotation>,
+    lambda: Arc<explicit_open::LetLambda>,
+    direct_call: bool,
+  ) -> Self {
     let index = DEFERRED_LET_LAMBDAS.with(|stack| {
       let mut stack = stack.borrow_mut();
       stack.push(DeferredLetLambda {
+        direct_call,
         sym,
         placeholder,
         lambda,
@@ -403,6 +411,7 @@ pub fn preprocess_core_let(
           sym.to_owned(),
           placeholder.clone(),
           Arc::new(let_lambda.take().unwrap_or_else(|| capture(arity))),
+          called,
         ));
         let name = Calcit::Local(CalcitLocal {
           idx: CalcitLocal::track_sym(sym),

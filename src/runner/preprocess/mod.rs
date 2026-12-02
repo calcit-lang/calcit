@@ -3872,8 +3872,11 @@ fn preprocess_immediate_call_context(
       let Some(index) = deferred_let_lambda_index(sym, scope_types) else {
         return Ok(None);
       };
-      let arity = DEFERRED_LET_LAMBDAS.with(|stack| stack.borrow()[index].lambda.arity);
-      if arity != xs.len() - 1 || matches!(xs.get(1), Some(Calcit::Method(..))) {
+      let matches_call = DEFERRED_LET_LAMBDAS.with(|stack| {
+        let entry = &stack.borrow()[index];
+        entry.direct_call && entry.lambda.arity == xs.len() - 1
+      });
+      if !matches_call || matches!(xs.get(1), Some(Calcit::Method(..))) {
         return Ok(None);
       }
       Some(sym)
