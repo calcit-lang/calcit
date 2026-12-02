@@ -147,6 +147,7 @@ calcit docs agents --contract
 
 完整步骤、命令示例与成果 Discussion 写法见 [发布流程](docs/installation/release-process.md)，部分上传失败见 [发布恢复](docs/installation/release-recovery.md)。硬性规则：
 
+- 正式版本以最近已发布的正式版为基准，按本次改动对应的发布级别顺序递增。里程碑编号只用于规划。需要跳号时，先说明当前版本、建议版本及原因，取得维护者明确确认后再修改版本文件或打 tag。
 - `Cargo.toml` 与 `package.json` 版本保持一致，执行 `cargo update --workspace` 后检查 lockfile diff。
 - 功能改动先经 PR 合并到 `main`；纯版本号提交 `chore: release <version>` 可直接推送已验证的 `main`。
 - 打 tag 前把 `main` HEAD 记为 `VERIFIED_SHA`，该 SHA 的所有 required workflow 必须 `completed/success`；annotated tag 不带 `v` 前缀且 peel 后等于 `VERIFIED_SHA`，再创建 GitHub Release 触发 `publish.yaml`。
