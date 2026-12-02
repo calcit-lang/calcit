@@ -136,7 +136,12 @@ pub(super) fn try_specialize_polymorphic_call(
     // contains?
     ("contains?", T::Map(_, _)) => NativeMapContains,
     ("contains?", T::Set(_)) => NativeSetIncludes,
-    ("contains?", T::StructValue(def)) if !def.impls.iter().any(|imp| imp.get("contains?").is_some()) => NativeStructContains,
+    ("contains?", T::StructValue(def))
+      if !def.impls.iter().any(|imp| imp.get("contains?").is_some())
+        && type_inference::expr_has_complete_impls(receiver, &receiver_type, scope_types) =>
+    {
+      NativeStructContains
+    }
     // rest
     ("rest", T::List(_)) => NativeListRest,
     // assoc
@@ -2617,9 +2622,20 @@ pub fn static_method_descriptors(type_value: &CalcitTypeAnnotation) -> Option<Ve
   }
 }
 
+pub(super) enum PredicateDispatch {
+  Implementations(Vec<Arc<CalcitImpl>>),
+  Interface(Arc<CalcitTrait>),
+}
+
 /// Public collection branches precede method dispatch. A nominal receiver's
 /// attached methods take precedence over the core fallback, as in invoke_method.
-pub(super) fn public_predicate_impls(receiver: &CalcitTypeAnnotation, name: &str) -> Option<Vec<Arc<CalcitImpl>>> {
+pub(super) fn public_predicate_dispatch(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  name: &str,
+  file_ns: &str,
+  scope: &ScopeTypes,
+) -> Option<PredicateDispatch> {
   use CalcitTypeAnnotation as T;
   if receiver.open_family_name() == Some("AnyStruct")
     || matches!(
@@ -2629,81 +2645,149 @@ pub(super) fn public_predicate_impls(receiver: &CalcitTypeAnnotation, name: &str
   {
     return None;
   }
-  if let Some((core, attached)) = nominal_impl_tables(receiver) {
-    if attached.iter().any(|imp| imp.get(name).is_some()) {
-      return Some(attached);
-    }
-    return resolve_core_impls(core);
+  if let T::DynTrait(trait_def) = receiver {
+    return super::object_safety::resolve_dyn_trait_definition(trait_def, file_ns, Some(scope))
+      .ok()
+      .flatten()
+      .map(PredicateDispatch::Interface);
   }
-  get_impls_from_type(receiver)
+  let impls = if let Some((core, attached)) = nominal_impl_tables(receiver) {
+    if !type_inference::expr_has_complete_impls(value, receiver, scope) {
+      return None;
+    }
+    if attached.iter().any(|imp| imp.get(name).is_some()) {
+      attached
+    } else {
+      resolve_core_impls(core)?
+    }
+  } else if matches!(receiver, T::FfiResource) {
+    Vec::new()
+  } else {
+    get_impls_from_type(receiver)?
+  };
+  Some(PredicateDispatch::Implementations(impls))
+}
+
+pub(super) enum PredicateTarget<'a> {
+  Implementation(ImplMethodCandidate<'a>),
+  Interface,
 }
 
 pub(super) fn checked_predicate_method<'a>(
   receiver: &CalcitTypeAnnotation,
-  impls: &'a [Arc<CalcitImpl>],
+  dispatch: &'a PredicateDispatch,
   name: &str,
   args: &CalcitList,
   scope_types: &ScopeTypes,
   call_stack: &CallStackList,
   location: Option<NodeLocation>,
-) -> Result<Option<ImplMethodCandidate<'a>>, CalcitErr> {
-  let selected = match resolve_impl_method(receiver, impls, name) {
-    ImplMethodResolution::Selected(selected) => selected,
-    ImplMethodResolution::Ambiguous(candidates) if strict_types_enabled() => {
-      return Err(ambiguous_impl_method_error(name, &candidates, call_stack, location));
-    }
-    ImplMethodResolution::Missing if strict_types_enabled() => {
-      return Err(CalcitErr::use_msg_stack_location_with_code(
-        CalcitErrKind::Type,
-        format!(
-          "`{name}` needs a receiver with method `.{name}`; {} has no such method",
-          receiver.describe()
-        ),
-        "E_UNKNOWN_METHOD",
-        call_stack,
-        location,
-      ));
-    }
-    _ => return Ok(None),
+) -> Result<Option<PredicateTarget<'a>>, CalcitErr> {
+  let strict = strict_types_enabled();
+  let missing = || {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "`{name}` needs a receiver with method `.{name}`; {} has no such method",
+        receiver.describe()
+      ),
+      "E_UNKNOWN_METHOD",
+      call_stack,
+      location.clone(),
+    )
   };
-  if strict_types_enabled() {
-    if let Some(signature) =
-      type_inference::infer_type_from_expr(selected.entry, scope_types).and_then(|ty| ty.resolve_to_nonoptional_fn())
-    {
-      let arity = signature.call_arity();
-      if args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max) {
-        return Err(CalcitErr::use_msg_stack_location_with_code(
-          CalcitErrKind::Arity,
-          format!(
-            "`.{name}` on {} cannot accept the {} arguments supplied by `{name}` (including the receiver)",
-            receiver.describe(),
-            args.len()
-          ),
-          "E_METHOD_ARITY",
-          call_stack,
-          location,
-        ));
+  let (selected, signature, result) = match dispatch {
+    PredicateDispatch::Implementations(impls) => {
+      let selected = match resolve_impl_method(receiver, impls, name) {
+        ImplMethodResolution::Selected(selected) => selected,
+        ImplMethodResolution::Ambiguous(candidates) if strict => {
+          return Err(ambiguous_impl_method_error(name, &candidates, call_stack, location));
+        }
+        ImplMethodResolution::Missing if strict => return Err(missing()),
+        _ => return Ok(None),
+      };
+      if !strict {
+        return Ok(Some(PredicateTarget::Implementation(selected)));
       }
+      let signature = type_inference::infer_type_from_expr(selected.entry, scope_types).and_then(|ty| ty.resolve_to_nonoptional_fn());
+      let result = static_method_contract_with_impls(receiver, name, None, Some(impls), Some(scope_types)).return_type;
+      (Some(PredicateTarget::Implementation(selected)), signature, result)
     }
-    let contract = static_method_contract_with_impls(receiver, name, None, Some(impls), Some(scope_types));
-    if let Some(result) = contract.return_type
-      && !matches!(result.as_ref(), CalcitTypeAnnotation::Never)
-      && !CalcitTypeAnnotation::Bool.is_compatible_with(&result)
-    {
+    PredicateDispatch::Interface(trait_def) if strict => {
+      // The vtable supplies the concrete receiver. Only its exposed arguments
+      // and result belong to the public predicate call.
+      let signature = match resolve_trait_method(std::slice::from_ref(trait_def), name) {
+        TraitMethodResolution::Selected(candidate) => candidate.method_type.resolve_to_nonoptional_fn(),
+        TraitMethodResolution::Missing => return Err(missing()),
+        TraitMethodResolution::Invalid(reason) => {
+          return Err(CalcitErr::use_msg_stack_location_with_code(
+            CalcitErrKind::Type,
+            reason,
+            "E_INVALID_TRAIT_SCHEMA",
+            call_stack,
+            location,
+          ));
+        }
+        TraitMethodResolution::Ambiguous(_) => {
+          return Err(CalcitErr::use_msg_stack_location_with_code(
+            CalcitErrKind::Type,
+            format!("ambiguous trait method `.{name}` on {}", receiver.describe()),
+            "E_AMBIGUOUS_TRAIT_METHOD",
+            call_stack,
+            location,
+          ));
+        }
+      };
+      let result = signature.as_ref().map(|sig| sig.return_type.clone());
+      let target = signature
+        .as_ref()
+        .filter(|sig| {
+          matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Bool)
+            && args.iter().enumerate().skip(1).all(|(i, arg)| {
+              sig
+                .arg_types
+                .get(i)
+                .or(sig.rest_type.as_ref())
+                .is_some_and(|expected| resolve_type_value(arg, scope_types).is_some_and(|actual| actual.is_proven_for(expected)))
+            })
+        })
+        .map(|_| PredicateTarget::Interface);
+      (target, signature, result)
+    }
+    PredicateDispatch::Interface(_) => return Ok(None),
+  };
+  if let Some(signature) = signature {
+    let arity = signature.call_arity();
+    if args.len() < arity.min || arity.max.is_some_and(|max| args.len() > max) {
       return Err(CalcitErr::use_msg_stack_location_with_code(
-        CalcitErrKind::Type,
+        CalcitErrKind::Arity,
         format!(
-          "`{name}` requires a Bool result, but `.{name}` on {} returns {}",
+          "`.{name}` on {} cannot accept the {} arguments supplied by `{name}` (including the receiver)",
           receiver.describe(),
-          result.describe()
+          args.len()
         ),
-        "E_FN_RETURN_TYPE_MISMATCH",
+        "E_METHOD_ARITY",
         call_stack,
         location,
       ));
     }
   }
-  Ok(Some(selected))
+  if let Some(result) = result
+    && !matches!(result.as_ref(), CalcitTypeAnnotation::Never)
+    && !CalcitTypeAnnotation::Bool.is_compatible_with(&result)
+  {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "`{name}` requires a Bool result, but `.{name}` on {} returns {}",
+        receiver.describe(),
+        result.describe()
+      ),
+      "E_FN_RETURN_TYPE_MISMATCH",
+      call_stack,
+      location,
+    ));
+  }
+  Ok(selected)
 }
 
 pub(super) fn public_contains_key_type(
@@ -2718,16 +2802,22 @@ pub(super) fn public_contains_key_type(
     return Some(Arc::new(T::Number));
   }
   match receiver {
+    T::DynTrait(trait_def) => {
+      let method = selected_trait_method(std::slice::from_ref(trait_def), "contains?")?;
+      let signature = method.method_type.resolve_to_nonoptional_fn()?;
+      signature.arg_types.get(1).or(signature.rest_type.as_ref()).cloned()
+    }
     T::Map(k, _) | T::Set(k) => Some(k.clone()),
     T::List(_) | T::Tuple(_) | T::String => Some(Arc::new(T::Number)),
     _ if receiver.open_family_name().is_some() || matches!(receiver, T::AnonymousEnum | T::Nullable(..)) => None,
     _ => {
       let (core, attached) = nominal_impl_tables(receiver)?;
+      if !type_inference::expr_has_complete_impls(value, receiver, scope) {
+        return None;
+      }
       if attached.iter().any(|imp| imp.get("contains?").is_some()) {
-        static_method_contract_with_impls(receiver, "contains?", None, Some(&attached), Some(scope))
-          .arg_types?
-          .first()
-          .cloned()
+        let contract = static_method_contract_with_impls(receiver, "contains?", None, Some(&attached), Some(scope));
+        contract.arg_types?.into_iter().next().or(contract.rest_type)
       } else {
         (core == "&core-enum-impls").then(|| Arc::new(T::Number))
       }

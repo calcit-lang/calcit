@@ -2879,14 +2879,13 @@ pub(super) fn preprocess_known_function_call(
     {
       let current_args = CalcitList::from(ys.drop_left());
       let def = &info.name;
-      if let Some(receiver_type) = current_args
-        .first()
-        .and_then(|receiver| resolve_type_value(receiver, scope_types))
-        .map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
-        && let Some(impls) = public_predicate_impls(receiver_type.as_ref(), def)
+      if let Some(receiver) = current_args.first()
+        && let Some(receiver_type) =
+          resolve_type_value(receiver, scope_types).map(|ty| CalcitTypeAnnotation::expand_value_type_aliases(&ty))
+        && let Some(dispatch) = public_predicate_dispatch(receiver, receiver_type.as_ref(), def, file_ns, scope_types)
         && let Some(selected) = checked_predicate_method(
           &receiver_type,
-          &impls,
+          &dispatch,
           def,
           &current_args,
           scope_types,
@@ -2894,20 +2893,27 @@ pub(super) fn preprocess_known_function_call(
           call_location.clone(),
         )?
         && matches!(&head_form, Calcit::Import(import) if import.ns == info.def_ns && import.def == info.name)
-        && type_inference::infer_type_from_expr(selected.entry, scope_types)
-          .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
-          .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
-        && type_inference::fixed_call_arguments_are_proven(selected.entry, &current_args.to_vec())
-        && let Some(callable) = pick_callable_from_method_entry(
-          selected.entry,
-          selected.impl_value,
-          receiver_type.as_ref(),
-          def.as_ref(),
-          file_ns,
-          call_stack,
-        )?
       {
-        let expanded = build_inlined_call(callable, &current_args, scope_types, file_ns);
+        let expanded = match selected {
+          PredicateTarget::Interface => {
+            Calcit::from(current_args.push_left(Calcit::Method(def.clone(), calcit::MethodKind::Invoke(receiver_type.clone()))))
+          }
+          PredicateTarget::Implementation(selected) => {
+            let proven = type_inference::infer_type_from_expr(selected.entry, scope_types)
+              .and_then(|annotation| annotation.resolve_to_nonoptional_fn())
+              .is_some_and(|signature| matches!(signature.return_type.as_ref(), CalcitTypeAnnotation::Bool))
+              && type_inference::fixed_call_arguments_are_proven(selected.entry, &current_args.to_vec());
+            if !proven {
+              return Ok(Calcit::from(CalcitList::from(ys)));
+            }
+            let Some(callable) =
+              pick_callable_from_method_entry(selected.entry, selected.impl_value, &receiver_type, def, file_ns, call_stack)?
+            else {
+              return Ok(Calcit::from(CalcitList::from(ys)));
+            };
+            build_inlined_call(callable, &current_args, scope_types, file_ns)
+          }
+        };
         return preprocess_recorded_lowering(
           post_lowering::RewriteOrigin::MethodInline,
           || Calcit::from(CalcitList::from(ys)),

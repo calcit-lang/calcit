@@ -1357,6 +1357,12 @@
                   , :a
                 assert= true $ contains? (#{} :a :b) :b
               :tags $ #{} :predicate-receiver :trait :unit
+            %{} 'TestEntry (:name |boxed-predicate-receiver)
+              :code $ quote $ let
+                  receiver $ dyn:box (ContainsBox :value :real) CustomContains
+                assert= true $ contains? receiver :virtual
+                assert= false $ contains? receiver :value
+              :tags $ #{} :boxed-predicate-receiver :trait :unit
         'test-compare-trait $ %{} 'CodeEntry (:doc "|Test Compare trait")
           :code $ quote $ defn test-compare-trait () (println "|Testing Compare trait...") (; Number comparison)
             assert= true $ < 1 2

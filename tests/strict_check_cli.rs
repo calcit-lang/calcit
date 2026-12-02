@@ -3245,6 +3245,16 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
     ("contains? 42 :x", "E_UNKNOWN_METHOD"),
     ("let ((pred empty?)) (pred 42)", "E_UNKNOWN_METHOD"),
     ("let ((pred contains?)) (pred 42 :key)", "E_UNKNOWN_METHOD"),
+    ("empty? (dyn:box 42 Debug)", "E_UNKNOWN_METHOD"),
+    ("contains? (dyn:box 42 Debug) 0", "E_UNKNOWN_METHOD"),
+    (
+      "contains? (dyn:box (ContainsBox :value :real) CustomContains) 42",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (empty? x)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
     ("empty? nil", "E_UNKNOWN_METHOD"),
     ("contains? nil 0", "E_UNKNOWN_METHOD"),
     ("contains? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
@@ -3285,6 +3295,41 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
     let diagnostic = &row["diagnostics"][0];
     assert_eq!(diagnostic["code"], code, "{expr}: {row}");
     assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+  }
+  for (name, code) in [
+    (
+      "CustomContains",
+      "deftrait CustomContains $ .contains? $ Fn Self (& Number) (-> Bool)",
+    ),
+    (
+      "ContainsBoxImpl",
+      "defimpl ContainsBox CustomContains $ .contains? $ fn (self & probes) true",
+    ),
+  ] {
+    let target = format!("test-traits.main/{name}");
+    assert_success(
+      &run_calcit(
+        &snapshot,
+        &["edit", "def", &target, "--overwrite", "--code", &format!("quote $ {code}")],
+      ),
+      "set variadic method contract",
+    );
+  }
+  for (key, valid) in [("42", true), (":bad", false)] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ contains? (ContainsBox :value :real) {key}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set variadic predicate call",
+    );
+    let result = run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]);
+    if valid {
+      assert_success(&result, "numeric rest key");
+    } else {
+      assert!(
+        !result.status.success() && String::from_utf8_lossy(&result.stderr).contains("E_FN_ARG_TYPE_MISMATCH"),
+        "{result:?}"
+      );
+    }
   }
 }
 

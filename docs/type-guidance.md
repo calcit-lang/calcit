@@ -194,7 +194,7 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 ### `empty?` 与 `contains?` 的接收者
 
-对已知接收者，公开谓词会检查实际要调用的方法。`empty? 42` 和 `contains? 42 :x` 在调用处报 `E_UNKNOWN_METHOD`。List 和 String 的 `contains?` 检查数字索引，Map 检查键，Set 检查成员。自定义 Enum 或 Struct 可以提供自己的方法：其键类型按该实现检查；如果方法声明返回 Number，公开谓词会报 `E_FN_RETURN_TYPE_MISMATCH`。
+对已知接收者，公开谓词会检查实际要调用的方法。`empty? 42` 和 `contains? 42 :x` 在调用处报 `E_UNKNOWN_METHOD`。List 和 String 的 `contains?` 检查数字索引，Map 检查键，Set 检查成员。自定义 Enum 或 Struct 可以提供自己的方法：其键类型按该实现检查；如果方法声明返回 Number，公开谓词会报 `E_FN_RETURN_TYPE_MISMATCH`。对于 `(Dyn Trait)`，接口必须公开对应的方法，键和返回值按该接口的签名检查。
 
 **迁移**：原先用 `try` 或 `throws?` 捕获已知错误调用的测试，应改为断言严格检查的诊断。真实的开放输入仍会在运行时分派并检查 Bool 结果，调用者可以继续捕获失败。
 
