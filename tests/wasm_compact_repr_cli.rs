@@ -3744,6 +3744,11 @@ fn wasm_buffer_runtime_args_clamping_debug_and_traps() {
             &buffer s
           :examples $ []
           :schema $ quote $ Fn String (-> Buffer)
+        'bad-literal-hex $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export bad-literal-hex ()
+            &buffer |+f
+          :examples $ []
+          :schema $ quote $ Fn (-> Buffer)
         'bad-dyn-arg $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export bad-dyn-arg ()
             dyn-buf ([] 1) |0a
@@ -3824,10 +3829,15 @@ fn wasm_buffer_runtime_args_clamping_debug_and_traps() {
   assert_eq!(read_wasm_heap_string(&mut store, &instance, dyn_ptr), "(&buffer e4 0a)");
 
   let bad_hex = instance.get_typed_func::<f64, f64>(&mut store, "bad-hex").expect("bad-hex");
-  for bad in ["zz", "1", "123", ""] {
+  for bad in ["zz", "1", "123", "", "+f"] {
     let s = alloc_wasm_str(&mut store, bad);
     assert!(bad_hex.call(&mut store, s).is_err(), "invalid hex {bad:?} must trap");
   }
+
+  let bad_literal_hex = instance
+    .get_typed_func::<(), f64>(&mut store, "bad-literal-hex")
+    .expect("bad-literal-hex");
+  assert!(bad_literal_hex.call(&mut store, ()).is_err(), "invalid literal '+f' must trap");
 
   let bad_dyn_arg = instance.get_typed_func::<(), f64>(&mut store, "bad-dyn-arg").expect("bad-dyn-arg");
   assert!(bad_dyn_arg.call(&mut store, ()).is_err(), "list arg in &buffer must trap");

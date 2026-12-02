@@ -1649,7 +1649,7 @@ pub(super) fn buffer_literal_bytes(value: &Calcit) -> Result<Option<Vec<u8>>, St
   for item in items.iter().skip(1) {
     match item {
       Calcit::Number(value) => bytes.push(value.round() as u8),
-      Calcit::Str(value) if value.len() == 2 => {
+      Calcit::Str(value) if value.len() == 2 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {
         let Ok(byte) = u8::from_str_radix(value, 16) else {
           return Ok(None);
         };

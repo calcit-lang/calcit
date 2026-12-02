@@ -1697,9 +1697,10 @@ pub(super) fn resolve_core_impls(symbol: &str) -> Option<Vec<Arc<CalcitImpl>>> {
   resolve_program_value_for_preprocess(calcit::CORE_NS, symbol, None).and_then(|v| collect_impls_from_value(&v))
 }
 
-/// Returns `Some(true)` if `receiver_type` is concrete and implements `trait_def`,
-/// `Some(false)` if concrete and proven not to implement `trait_def`, or `None` if open.
-pub(crate) fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, trait_def: &CalcitTrait) -> Option<bool> {
+/// Returns `true` only when `receiver_type` is concrete and its static impls prove `trait_def`.
+/// Missing entries return `false` rather than asserting runtime absence, since a nominal
+/// annotation need not enumerate every impl carried by a runtime value.
+pub(crate) fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotation, trait_def: &CalcitTrait) -> bool {
   if matches!(
     receiver_type,
     CalcitTypeAnnotation::Dynamic
@@ -1711,14 +1712,14 @@ pub(crate) fn type_statically_implements_trait(receiver_type: &CalcitTypeAnnotat
       | CalcitTypeAnnotation::Nullable(_, _)
   ) || receiver_type.contains_type_var()
   {
-    return None;
+    return false;
   }
   if let CalcitTypeAnnotation::DynTrait(dyn_trait) = receiver_type {
-    let reachable = dyn_trait.normalized_reachable_traits().ok()?;
-    return Some(reachable.iter().any(|t| t.as_ref() == trait_def));
+    return dyn_trait
+      .normalized_reachable_traits()
+      .is_ok_and(|reachable| reachable.iter().any(|t| t.as_ref() == trait_def));
   }
-  let impls = get_impls_from_type(receiver_type)?;
-  Some(impls.iter().any(|imp| imp.implements_trait(trait_def)))
+  get_impls_from_type(receiver_type).is_some_and(|impls| impls.iter().any(|imp| imp.implements_trait(trait_def)))
 }
 
 pub(super) fn trait_list_from_type(type_value: &CalcitTypeAnnotation) -> Option<Vec<Arc<CalcitTrait>>> {

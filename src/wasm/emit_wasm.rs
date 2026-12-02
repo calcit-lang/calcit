@@ -8134,18 +8134,10 @@ fn emit_assert_traits(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Strin
       "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
     );
   };
-  match type_statically_implements_trait(receiver_ty.as_ref(), trait_def.as_ref()) {
-    Some(true) => emit_expr(ctx, &args[0]),
-    Some(false) => {
-      emit_expr(ctx, &args[0])?;
-      ctx.emit(Instruction::Drop);
-      ctx.emit(Instruction::Unreachable);
-      ctx.emit(f64_const(0.0));
-      Ok(())
-    }
-    None => Err(
-      "runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into(),
-    ),
+  if type_statically_implements_trait(receiver_ty.as_ref(), trait_def.as_ref()) {
+    emit_expr(ctx, &args[0])
+  } else {
+    Err("runtime trait assertions are not supported by the internal WASM backend; make the receiver type statically resolvable".into())
   }
 }
 
@@ -8173,6 +8165,7 @@ fn emit_buffer_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> 
       }
       Calcit::Str(s) => {
         if s.len() == 2
+          && s.bytes().all(|b| b.is_ascii_hexdigit())
           && let Ok(byte) = u8::from_str_radix(s, 16)
         {
           byte_locals.push(ctx.alloc_i32(i32::from(byte)));

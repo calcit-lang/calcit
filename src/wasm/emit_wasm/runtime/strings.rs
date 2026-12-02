@@ -3120,6 +3120,17 @@ pub(super) fn build_rt_buffer_to_str(string_tag: i32) -> CompiledFn {
   b.emit(Instruction::I32Add);
   b.emit(Instruction::LocalSet(alloc_size));
 
+  let req_bytes = b.alloc_i32();
+  b.emit(Instruction::LocalGet(alloc_size));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalSet(req_bytes));
+  rt_emit_ensure_heap_capacity(&mut b, req_bytes);
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
   rt_emit_alloc_dynamic(&mut b, alloc_size, str_ptr, string_tag);
   b.emit(Instruction::LocalGet(str_ptr));
   b.emit(Instruction::LocalGet(out_len));
