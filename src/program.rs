@@ -941,6 +941,9 @@ fn register_program_def_ids(program_data: &ProgramCodeData) {
   }
 }
 
+/// Diagnostic code for retired `[]` list markers in `:require` / `:refer` rules.
+pub const LEGACY_REQUIRE_LIST_ERROR: &str = "E_LEGACY_REQUIRE_LIST";
+
 /// Parse one `:require` rule into its local bindings without printing warnings.
 pub fn extract_import_rule(nodes: &Cirru) -> Result<Vec<ImportMapPair>, String> {
   match nodes {
@@ -948,13 +951,15 @@ pub fn extract_import_rule(nodes: &Cirru) -> Result<Vec<ImportMapPair>, String> 
       "expected an import rule list, got {nodes}; expected `(namespace :as alias)`, `(namespace :refer (definition ...))`, or `(module :default alias)`"
     )),
     Cirru::List(rule_nodes) => {
-      let xs = match rule_nodes.first() {
-        // strip leading `[]` symbols
-        Some(Cirru::Leaf(s)) if &**s == "[]" => &rule_nodes[1..],
-        // allow using comment
-        Some(Cirru::Leaf(s)) if &**s == ";" => return Ok(vec![]),
-        _ => rule_nodes.as_slice(),
-      };
+      if rule_nodes.first().is_some_and(|head| head.eq_leaf(";")) {
+        return Ok(vec![]);
+      }
+      if rule_nodes.first().is_some_and(|head| head.eq_leaf("[]")) {
+        return Err(format!(
+          "[{LEGACY_REQUIRE_LIST_ERROR}] legacy `[]` prefix in :require rule `{nodes}`; import rules are already syntax lists, write `respo.cursor :as cursor` or `respo.core :refer $ render! clear-cache!` without `[]`, or run `calcit <snapshot> edit format` to migrate"
+        ));
+      }
+      let xs = rule_nodes.as_slice();
       if xs.len() != 3 {
         return Err(format!(
           "expected import rule to contain exactly 3 items, got {} in {nodes}; expected `(namespace :as alias)`, `(namespace :refer (definition ...))`, or `(module :default alias)`",
@@ -974,7 +979,11 @@ pub fn extract_import_rule(nodes: &Cirru) -> Result<Vec<ImportMapPair>, String> 
           let mut rules: Vec<(Arc<str>, Arc<ImportRule>)> = Vec::with_capacity(ys.len());
           for y in ys {
             match y {
-              Cirru::Leaf(s) if &**s == "[]" => (), // `[]` symbol are ignored
+              Cirru::Leaf(s) if &**s == "[]" => {
+                return Err(format!(
+                  "[{LEGACY_REQUIRE_LIST_ERROR}] legacy `[]` in :refer list of `{nodes}`; :refer names are already a syntax list, write `respo.core :refer $ render! clear-cache!` without `[]`, or run `calcit <snapshot> edit format` to migrate"
+                ));
+              }
               Cirru::Leaf(s) => rules.push((
                 (*s.to_owned()).into(),
                 Arc::new(ImportRule::NsReferDef((*ns.to_owned()).into(), (*s.to_owned()).into())),
@@ -999,29 +1008,12 @@ pub fn extract_import_rule(nodes: &Cirru) -> Result<Vec<ImportMapPair>, String> 
 }
 
 /// Validate import rules before they are persisted or loaded into a program.
-/// Malformed rules return an error; redundant list markers and duplicate bindings return advisory warnings.
+/// Malformed rules and legacy `[]` markers return an error; duplicate bindings return advisory warnings.
 pub fn validate_import_rules(rules: &[Cirru]) -> Result<Vec<String>, String> {
   let mut bindings: HashMap<Arc<str>, usize> = HashMap::new();
   let mut warnings = vec![];
-  let mut redundant_markers = vec![];
   for (index, rule) in rules.iter().enumerate() {
     let imports = extract_import_rule(rule).map_err(|error| format!("import rule {}: {error}", index + 1))?;
-    if let Cirru::List(items) = rule {
-      let has_prefix = items.first().is_some_and(|head| head.eq_leaf("[]"));
-      let items = if has_prefix { &items[1..] } else { items.as_slice() };
-      // Comments are not import rules; their contents must remain uninterpreted.
-      if !items.first().is_some_and(|head| head.eq_leaf(";")) {
-        if has_prefix {
-          redundant_markers.push(format!("rule {} prefix", index + 1));
-        }
-        if let [_, kind, Cirru::List(names)] = items
-          && kind.eq_leaf(":refer")
-          && names.iter().any(|name| name.eq_leaf("[]"))
-        {
-          redundant_markers.push(format!("rule {} :refer list", index + 1));
-        }
-      }
-    }
     for (binding, _) in imports {
       if let Some(previous_index) = bindings.insert(binding.clone(), index) {
         if previous_index == index {
@@ -1039,12 +1031,6 @@ pub fn validate_import_rules(rules: &[Cirru]) -> Result<Vec<String>, String> {
         }
       }
     }
-  }
-  if !redundant_markers.is_empty() {
-    warnings.push(format!(
-      "redundant `[]` in :require ({}); import rules and :refer names are already syntax lists; write `respo.core :refer $ render! clear-cache!` or `respo.cursor :as cursor` without `[]`. Legacy markers remain accepted; use `edit imports` or `edit add-import --overwrite` to remove them",
-      redundant_markers.join(", ")
-    ));
   }
   Ok(warnings)
 }

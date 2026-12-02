@@ -248,6 +248,39 @@ pub(super) enum NilBranchPolicy {
   AllowNilJoinOnly,
 }
 
+/// Enforce value-position nil-branch rules on a function body return expression.
+/// Explicit `-> Dynamic` returns still allow explicit `nil` joins (`if cond val nil`)
+/// via `AllowNilJoinOnly`, while rejecting 2-arg `if` (`MissingElse -> &unit`).
+pub(super) fn check_function_return_nil_branch(
+  body: &[Calcit],
+  return_type: &CalcitTypeAnnotation,
+  explicit_dynamic_return: bool,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if matches!(return_type, CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)) {
+    return Ok(());
+  }
+  let policy = if matches!(return_type, CalcitTypeAnnotation::Dynamic) {
+    if !explicit_dynamic_return {
+      NilBranchPolicy::RejectAll
+    } else {
+      NilBranchPolicy::AllowNilJoinOnly
+    }
+  } else {
+    NilBranchPolicy::RejectAll
+  };
+  let Some(returned_expr) = body
+    .iter()
+    .rev()
+    .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
+  else {
+    return Ok(());
+  };
+  check_value_position_nil_branch(returned_expr, "function return", policy, scope_types, file_ns, call_stack, None)
+}
+
 /// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; internal compatibility/analysis
 /// modes (`strict_types_enabled() == false`) only note `W_IMPLICIT_NIL_BRANCH`.
 pub(super) fn check_value_position_nil_branch(
@@ -990,24 +1023,14 @@ pub(super) fn verify_defn_cases(
           ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
         )?;
       }
-      if !matches!(
+      check_function_return_nil_branch(
+        &case_processed_body,
         case_return_type.as_ref(),
-        CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nullable(_, _)
-      ) && let Some(returned_expr) = case_processed_body
-        .iter()
-        .rev()
-        .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
-      {
-        check_value_position_nil_branch(
-          returned_expr,
-          "function return",
-          NilBranchPolicy::RejectAll,
-          &case_body_types,
-          ctx.file_ns,
-          ctx.call_stack,
-          None,
-        )?;
-      }
+        matches!(case_return_type.as_ref(), CalcitTypeAnnotation::Dynamic),
+        &case_body_types,
+        ctx.file_ns,
+        ctx.call_stack,
+      )?;
       reject_strict_nil_for_unit_return(
         &case_processed_body,
         &case_return_type,
@@ -1307,13 +1330,14 @@ pub fn preprocess_defn(
           ctx.call_stack,
           body_fn_hint_location.clone(),
         )?;
-        value_type_aliases::note_value_type_aliases(
+        value_type_aliases::reject_value_type_aliases(
           &format!("{}/{}", ctx.file_ns, def_name),
           "hint-fn",
           &Arc::new(CalcitTypeAnnotation::Fn(signature.clone())),
           ctx.file_ns,
+          ctx.call_stack,
           body_fn_hint_location.clone(),
-        );
+        )?;
         trait_type_names::reject_trait_type_names(
           &format!("{}/{}", ctx.file_ns, def_name),
           "hint-fn",
@@ -1403,13 +1427,14 @@ pub fn preprocess_defn(
           ctx.call_stack,
           Some(definition_location.clone()),
         )?;
-        value_type_aliases::note_value_type_aliases(
+        value_type_aliases::reject_value_type_aliases(
           &format!("{}/{}", ctx.file_ns, def_name),
           "schema",
           &def_schema,
           ctx.file_ns,
+          ctx.call_stack,
           Some(definition_location.clone()),
-        );
+        )?;
         trait_type_names::reject_trait_type_names(
           &format!("{}/{}", ctx.file_ns, def_name),
           "schema",
@@ -2291,30 +2316,18 @@ pub fn preprocess_defn(
             ctx.call_location.clone().or_else(|| Some(definition_location.clone())),
           )?;
         }
-        // A declared nullable return (`JsNullish<T>`, legacy `Optional<T>`) or
-        // explicit `-> Dynamic` return admits the branch, while an unannotated
-        // lambda returning an else-less `if` value is still reported.
+        // A declared `-> Dynamic` return admits explicit `nil` joins (`if cond val nil`),
+        // while 2-arg `if` (`MissingElse -> &unit`) and unannotated lambdas are rejected.
         let explicit_dynamic_return = matches!(return_type_hint.as_ref(), CalcitTypeAnnotation::Dynamic)
           && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
-        if !matches!(
+        check_function_return_nil_branch(
+          &processed_body,
           return_type_hint.as_ref(),
-          CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
-        ) && !explicit_dynamic_return
-          && let Some(returned_expr) = processed_body
-            .iter()
-            .rev()
-            .find(|form| !crate::builtins::syntax::is_function_metadata_hint(form))
-        {
-          check_value_position_nil_branch(
-            returned_expr,
-            "function return",
-            NilBranchPolicy::RejectAll,
-            &body_types,
-            ctx.file_ns,
-            ctx.call_stack,
-            None,
-          )?;
-        }
+          explicit_dynamic_return,
+          &body_types,
+          ctx.file_ns,
+          ctx.call_stack,
+        )?;
         reject_strict_nil_for_unit_return(
           &processed_body,
           &return_type_hint,

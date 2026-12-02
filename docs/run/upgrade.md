@@ -24,6 +24,28 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.60.0 收紧残余动态逃生口（#3144）
+
+### 本版本的用户可见变化
+
+- **`:require` / `:refer` 中的遗留 `[]` 标记升级为加载与编辑错误 `E_LEGACY_REQUIRE_LIST`**：
+  - 导入规则前缀或 `:refer` 名称列表中的 `[]`（如 `[] respo.cursor :refer $ [] update-state-tree`）不再只打印 warning，而是直接被 `extract_import_rule` / `validate_import_rules` 及 `edit imports` / `edit add-import` / `edit ns` 拒绝（`;` 注释行除外）。
+  - 请直接写成 `respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
+- **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口**：
+  - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_IMPLICIT_NIL_BRANCH`。
+  - 仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
+- **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_VALUE_TYPE_ALIAS`**：
+  - 在 `schema`、`hint-fn` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
+  - 请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
+
+### 迁移与验证命令
+
+```bash
+calcit <entry.cirru> edit format
+calcit <entry.cirru> --check-only --all-defs
+calcit <entry.cirru> test --all --require-match
+```
+
 ## 0.53.0 CLI 命令面收敛与单分支 `if` 严格边界（#2096, #3044）
 
 ### 本版本的用户可见变化
@@ -375,7 +397,7 @@ deftype Vec3 $ Tuple Number Number Number
 deftype Pair (:generics A B) (Tuple A B)
 ```
 
-原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）仍然可以用，但在 schema 或 `hint-fn` 里引用时会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`，消息里带有替换用的 `deftype` 写法，检查仍通过。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name>` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。值式别名会在之后的非 patch 版本退役。
+原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.60.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name>` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
 
 带泛型的别名必须给齐类型参数，写成 `(Pair Number String)`；个数不对时报 `E_TYPE_ALIAS_ARITY`。
 

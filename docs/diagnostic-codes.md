@@ -12,7 +12,7 @@
 
 同名的 `E_` / `W_` 成对编码表示同一检查在不同策略下的两种结果（例如 feature policy 为 `:error` 与 `:warn`）。消息正文在源码中，本表只列出编码及其所在文件，方便按编码搜索。
 
-## `E_`（331）
+## `E_`（332）
 
 | 编码 | 源文件 |
 | --- | --- |
@@ -294,6 +294,7 @@
 | `E_UNSCOPED_UNSAFE_COERCE` | `src/bin/cli_handlers/fix.rs`<br>`src/runner/preprocess/special_forms.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_UNSUPPORTED_INDEXED_RECEIVER` | `src/runner/preprocess/path_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_UNTYPED_JS_OBJECT_ACCESS` | `src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
+| `E_VALUE_TYPE_ALIAS` | `src/runner/preprocess/value_type_aliases.rs` |
 | `E_VAR` | `src/bin/cli_handlers/query.rs` |
 | `E_VERIFY_CONFIG` | `src/bin/verification.rs` |
 | `E_VERIFY_PREPROCESS` | `src/bin/verification.rs` |
@@ -348,7 +349,7 @@
 | `E_WITH_TYPE_SLOT_VALUE` | `src/runner/preprocess/mod.rs` |
 | `E_WORKFLOW_OUTPUT` | `src/bin/cli_handlers/fix.rs` |
 
-## `W_`（32）
+## `W_`（31）
 
 | 编码 | 源文件 |
 | --- | --- |
@@ -382,7 +383,6 @@
 | `W_TYPE_COVERAGE_GAPS` | `src/bin/type_coverage.rs` |
 | `W_TYPE_COVERAGE_NONE` | `src/bin/cli_handlers/query.rs` |
 | `W_UNRESOLVED_TYPE_SLOT` | `src/bin/type_coverage.rs` |
-| `W_VALUE_TYPE_ALIAS` | `src/runner/preprocess/value_type_aliases.rs` |
 | `W_VERIFY_PREPROCESS` | `src/bin/verification.rs` |
 
 ## `I_`（9）

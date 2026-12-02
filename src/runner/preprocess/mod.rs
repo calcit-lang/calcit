@@ -2289,11 +2289,14 @@ fn ensure_annotation_slot_representatives(
         CalcitTypeAnnotation::TypeSlot(name) => {
           names.insert(name.clone());
         }
-        CalcitTypeAnnotation::TypeRef(name, _) => {
+        CalcitTypeAnnotation::TypeRef(name, args) => {
           if let Some((alias_ns, alias_def)) = program::resolve_type_name_in_ns(&ns, name)
             && visited_aliases.insert((alias_ns.clone(), alias_def.clone()))
           {
-            pending.push((alias_ns.to_string(), program::lookup_def_schema(&alias_ns, &alias_def)));
+            let target_schema = crate::calcit::type_alias_declaration(&format!("{alias_ns}/{alias_def}"))
+              .map(|alias| alias.expand(&alias_ns, args))
+              .unwrap_or_else(|| program::lookup_def_schema(&alias_ns, &alias_def));
+            pending.push((alias_ns.to_string(), target_schema));
           }
         }
         _ => {}
@@ -2449,6 +2452,14 @@ fn check_top_level_value_schema(
     call_stack,
     Some(schema_location.clone()),
   )?;
+  value_type_aliases::reject_value_type_aliases(
+    &format!("{ns}/{def}"),
+    "schema",
+    &declared,
+    ns,
+    call_stack,
+    Some(schema_location.clone()),
+  )?;
   trait_type_names::reject_trait_type_names(
     &format!("{ns}/{def}"),
     "schema",
@@ -2464,9 +2475,27 @@ fn check_top_level_value_schema(
     ns,
     Some(scope_types),
     call_stack,
-    Some(schema_location),
+    Some(schema_location.clone()),
   )?;
   let expected = type_inference::definition_value_schema(ns, def, declared);
+  if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "def")
+    && !matches!(expected.as_ref(), CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _))
+  {
+    let nil_policy = if matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      defn_lowering::NilBranchPolicy::AllowNilJoinOnly
+    } else {
+      defn_lowering::NilBranchPolicy::RejectAll
+    };
+    defn_lowering::check_value_position_nil_branch(
+      resolved,
+      "def initializer",
+      nil_policy,
+      scope_types,
+      ns,
+      call_stack,
+      Some(&schema_location),
+    )?;
+  }
   let Some(actual) = resolve_type_value(resolved, scope_types) else {
     return Ok(());
   };

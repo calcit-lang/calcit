@@ -120,9 +120,13 @@
             fn (value) &unit
           :examples $ []
           :schema $ quote $ Fn Number (-> Unit)
+        'NullableEventHandler $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NullableEventHandler
+            Fn Number $ -> Unit
+          :examples $ []
         'NullableEventStore $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NullableEventStore
-            :handlers $ :: Map Tag $ :: JsNullish test-struct.main/NullableEvent
+            :handlers $ :: Map Tag $ :: JsNullish test-struct.main/NullableEventHandler
           :examples $ []
           :schema $ quote StructDef
           :tests $ []
@@ -250,7 +254,9 @@
                 assert= (Some |b)
                   :label $ OptionFields :label |b
                 assert= (Some 4)
-                  :count $ let ((Shape OptionFields)) (%{} Shape (:count 4) (:label None))
+                  :count $ let
+                      Shape OptionFields
+                    %{} Shape (:count 4) (:label None)
               :tags $ #{} :option-fields :unit
             %{} 'TestEntry (:name |some-none-shorthand-equals-long-form)
               :code $ quote $ let
@@ -580,7 +586,7 @@
           :code $ quote $ defn nullable-callback-choice (present?) (if present? NullableEvent nil)
           :examples $ []
           :schema $ quote $ Fn Bool
-            -> $ JsNullish NullableEvent
+            -> $ JsNullish NullableEventHandler
           :tests $ [] $ %{} 'TestEntry (:name |nullable-exit-evidence)
             :code $ quote $ let ()
               assert= NullableEvent $ nullable-callback-choice true
@@ -977,12 +983,14 @@
               :code $ quote $ assert= 1 (test-struct-complete-construction)
               :tags $ #{} :struct-shape :unit
             %{} 'TestEntry (:name |string-field-names)
-              :code $ quote $ let ((Shape Point2D))
+              :code $ quote $ let
+                  Shape Point2D
                 assert= (Point2D :x 1 :y 2)
                   %{} Shape (|x 1) (|y 2)
               :tags $ #{} :struct-field-names :unit
             %{} 'TestEntry (:name |symbol-field-names)
-              :code $ quote $ let ((Shape Point2D))
+              :code $ quote $ let
+                  Shape Point2D
                 assert= (Point2D :x 1 :y 2)
                   %{} Shape ('x 1) ('y 2)
               :tags $ #{} :struct-field-names :unit

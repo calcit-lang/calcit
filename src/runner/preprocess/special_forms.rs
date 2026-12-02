@@ -895,6 +895,16 @@ pub(super) fn preprocess_assert_type_with_obligation(
     ctx.call_stack,
     assertion_location.clone(),
   )?;
+  value_type_aliases::reject_value_type_aliases(
+    &assertion_location
+      .as_ref()
+      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
+    "assert-type",
+    &asserted_type,
+    ctx.file_ns,
+    ctx.call_stack,
+    assertion_location.clone(),
+  )?;
   trait_type_names::reject_trait_type_names(
     &assertion_location
       .as_ref()

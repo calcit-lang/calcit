@@ -1015,6 +1015,55 @@ pub(super) fn unquote_declared_type(node: &Cirru) -> Option<Cirru> {
   }
 }
 
+/// Rewrite legacy `[]` markers in `:require` import rules and `:refer` name lists.
+/// Used by `calcit edit format` to migrate existing snapshots to canonical syntax lists.
+pub fn canonicalize_snapshot_require_lists(snapshot: &mut Snapshot) -> usize {
+  let mut changed = 0;
+  for file in snapshot.files.values_mut() {
+    let Cirru::List(ns_items) = &mut file.ns.code else {
+      continue;
+    };
+    if !ns_items.first().is_some_and(|head| head.eq_leaf("ns")) {
+      continue;
+    }
+    for clause in ns_items.iter_mut().skip(2) {
+      let Cirru::List(require_items) = clause else {
+        continue;
+      };
+      if !require_items.first().is_some_and(|head| head.eq_leaf(":require")) {
+        continue;
+      }
+      for rule in require_items.iter_mut().skip(1) {
+        let Cirru::List(rule_items) = rule else {
+          continue;
+        };
+        if rule_items.first().is_some_and(|head| head.eq_leaf(";")) {
+          continue;
+        }
+        let mut rule_changed = false;
+        if rule_items.first().is_some_and(|head| head.eq_leaf("[]")) {
+          rule_items.remove(0);
+          rule_changed = true;
+        }
+        if rule_items.len() == 3
+          && rule_items[1].eq_leaf(":refer")
+          && let Cirru::List(names) = &mut rule_items[2]
+        {
+          let before = names.len();
+          names.retain(|name| !name.eq_leaf("[]"));
+          if names.len() != before {
+            rule_changed = true;
+          }
+        }
+        if rule_changed {
+          changed += 1;
+        }
+      }
+    }
+  }
+  changed
+}
+
 /// Rewrite legacy tag-based type syntax in code type positions. This is intentionally
 /// called by `calcit edit format`, not by unrelated structural edits: old snapshots stay
 /// compatible until users explicitly request canonical formatting.
@@ -1337,7 +1386,10 @@ pub fn load_historical_snapshot_data(data: &Edn, path: &str) -> Result<(Snapshot
     Ok(snapshot) => return Ok((snapshot, false)),
     Err(error) => error,
   };
-  if !(strict_error.contains(LEGACY_TYPE_SYNTAX_CODE) || strict_error.contains(LEGACY_OPTIONAL_TYPE_CODE)) {
+  if !(strict_error.contains(LEGACY_TYPE_SYNTAX_CODE)
+    || strict_error.contains(LEGACY_OPTIONAL_TYPE_CODE)
+    || strict_error.contains(crate::program::LEGACY_REQUIRE_LIST_ERROR))
+  {
     return Err(strict_error);
   }
   let unsupported = |detail: String| {
@@ -1351,6 +1403,7 @@ pub fn load_historical_snapshot_data(data: &Edn, path: &str) -> Result<(Snapshot
     message
   };
   let (mut snapshot, _migration) = load_snapshot_data_for_format(data, path).map_err(unsupported)?;
+  canonicalize_snapshot_require_lists(&mut snapshot);
   canonicalize_snapshot_type_syntax(&mut snapshot);
   let mut rendered = render_snapshot_content(&snapshot).map_err(unsupported)?;
   crate::util::string::strip_shebang(&mut rendered);

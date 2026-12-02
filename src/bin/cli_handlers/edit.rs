@@ -285,6 +285,7 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   let (mut snapshot, legacy_migration) =
     snapshot::load_snapshot_data_for_format(&original_edn, snapshot_file).map_err(|e| format!("Failed to load snapshot: {e}"))?;
   let advisories = collect_format_advisories(snapshot_file, &original_edn, &snapshot);
+  let stripped_require_lists = snapshot::canonicalize_snapshot_require_lists(&mut snapshot);
   let canonicalized_type_forms = snapshot::canonicalize_snapshot_type_syntax(&mut snapshot);
   let shortened_options = snapshot::shorten_snapshot_option_constructors(&mut snapshot);
   let dependency_namespaces = load_dependency_namespaces(&snapshot, snapshot_file);
@@ -296,6 +297,12 @@ fn handle_format(opts: &EditFormatCommand, snapshot_file: &str) -> Result<(), St
   } else {
     calcit::util::atomic_write::write_snapshot(snapshot_file, formatted_content.as_bytes())?;
     println!("{} Formatted snapshot file '{}'", "✓".green(), snapshot_file.cyan());
+  }
+  if stripped_require_lists > 0 {
+    println!(
+      "{} Stripped legacy `[]` marker(s) from {stripped_require_lists} `:require` rule(s)",
+      "✓".green()
+    );
   }
   if canonicalized_type_forms > 0 {
     println!(

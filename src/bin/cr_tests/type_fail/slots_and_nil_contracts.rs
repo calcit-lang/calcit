@@ -530,9 +530,9 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("let-bound-ok-arg", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("let-bound-fn-literal", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("let-bound-list", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("let-cross-def", false, true, None),
+  ("let-cross-def", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("let-cross-def2", false, true, None),
-  ("direct-cross-def", false, true, None),
+  ("direct-cross-def", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("let-bound-nilq", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("let-bound-plus", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("ret-bool-ok", true, true, Some("E_IMPLICIT_NIL_BRANCH")),
@@ -569,7 +569,7 @@ const NIL_BRANCH_CONTRACT_CASES: &[(&str, bool, bool, Option<&str>)] = &[
   ("n3-jsnullish-ret", false, true, None),
   ("n3-jsnullish-ret-join", false, false, None),
   ("n3-jsnullish-arg", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
-  ("n3-dynamic-ret", false, false, None),
+  ("n3-dynamic-ret", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("n3-let-value", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
   ("n3-statement", false, false, None),
   ("n3-nil-option", false, true, Some("E_IMPLICIT_NIL_BRANCH")),
@@ -713,6 +713,61 @@ fn nil_option_rejects_missing_else_and_allows_nil_join() {
         value.to_string().contains(":some 1") && value.to_string().contains(":none"),
         "{label}: {value}"
       );
+    }
+  });
+}
+
+#[test]
+fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_nil_join() {
+  run_with_large_stack(|| {
+    injection::inject_platform_apis();
+    let _strict = StrictTypesReset::enabled();
+    for (label, snippet, target_def) in [
+      (
+        "dynamic-return-missing-else",
+        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag 1\n\ndefn main! () (probe true)",
+        "probe",
+      ),
+      (
+        "def-initializer-missing-else",
+        "def bad-val $ if (> 2 1) 1\n\ndefn main! () bad-val",
+        "bad-val",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, target_def, &warnings, &CallStackList::default())
+        .expect_err(&format!("{label} must reject 2-arg if in value position"));
+      assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{label}: {err:?}");
+    }
+
+    for (label, snippet, target_def) in [
+      (
+        "dynamic-return-explicit-nil-join",
+        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag 1 nil\n\ndefn main! () (probe true)",
+        "probe",
+      ),
+      (
+        "dynamic-return-unit-only-if",
+        "defn probe (flag)\n  hint-fn $ Fn Bool (-> Dynamic)\n  if flag $ println |ok\n\ndefn main! () (probe true)",
+        "probe",
+      ),
+      (
+        "def-initializer-explicit-else",
+        "def ok-val $ if (> 2 1) 1 0\n\ndefn main! () ok-val",
+        "ok-val",
+      ),
+      (
+        "def-initializer-unit-when",
+        "def ok-unit $ when (> 2 1) (println |ok)\n\ndefn main! () ok-unit",
+        "ok-unit",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, target_def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|err| panic!("{label} should remain valid: {err:?}"));
+      assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
     }
   });
 }
