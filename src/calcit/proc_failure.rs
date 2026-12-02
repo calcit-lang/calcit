@@ -163,6 +163,9 @@ impl CalcitProc {
       NativeStrContains => Raises("the index is not a non-negative integer"),
       NativeStrNth => Result("`Option :none` when the index is out of range; raises when it is not a non-negative integer"),
       NativeStrPadLeft | NativeStrPadRight => Raises("the pattern is empty, or the length is past 536870888"),
+      NativeJsStrCheck | NativeJsStrToUpperCase | NativeJsStrToLowerCase | NativeJsStrReplace | NativeJsStrReplaceRegex => {
+        Raises("the target is not JavaScript, or a runtime argument violates the JS string/RegExp contract")
+      }
 
       // lists
       List | Append | Prepend | Butlast | NativeListReverse | NativeListConcat | NativeListCount | NativeListEmpty

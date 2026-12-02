@@ -425,3 +425,338 @@ assert.throws(
     .expect("node command should run");
   assert_success(&node_run, "Node Buffer UTF-8 boundary execution");
 }
+
+#[test]
+fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  let emit_dir = directory.path().join("js-out");
+
+  let snapshot_source = r#"
+{}
+  :about "|test snapshot for #3126 js-string boundary"
+  :package |js-string-demo
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'StringHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal StringHost
+            :target :node
+            .replace $ Fn StringHost String String (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'replace-first-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn replace-first-js (text pattern replacement)
+            hint-fn $ Fn String String String (-> String) (:features :js-ffi)
+            .replace (js-string text) pattern replacement
+          :examples $ []
+          :schema $ quote $ Fn String String String (-> String) (:features :js-ffi)
+        'replace-regex-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn replace-regex-js (text regex callback)
+            hint-fn $ Fn String JsObject (Fn String (-> String)) (-> String) (:features :js-ffi)
+            .replace-regex (js-string text) regex callback
+          :examples $ []
+          :schema $ quote $ Fn String JsObject (Fn String (-> String)) (-> String) (:features :js-ffi)
+        'camel-case-kebab $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn camel-case-kebab (text)
+            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            .replace-regex (js-string text) (new js/RegExp |-[a-z] |g) $ fn (matched)
+              .to-upper-case $ js-string (&str:rest matched)
+          :examples $ []
+          :schema $ quote $ Fn String (-> String) (:features :js-ffi)
+        'to-upper-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-upper-js (text)
+            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            .to-upper-case (js-string text)
+          :examples $ []
+          :schema $ quote $ Fn String (-> String) (:features :js-ffi)
+        'to-lower-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-lower-js (text)
+            hint-fn $ Fn String (-> String) (:features :js-ffi)
+            .to-lower-case (js-string text)
+          :examples $ []
+          :schema $ quote $ Fn String (-> String) (:features :js-ffi)
+        'format-pure-caller $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn format-pure-caller (text)
+            hint-fn $ Fn String (-> String)
+            to-upper-js $ replace-first-js text |a |x
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'try-cast-string-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-cast-string-host (raw)
+            hint-fn $ Fn Dynamic (-> app.main/StringHost) (:features :js-ffi)
+            js-cast raw 'StringHost
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> app.main/StringHost) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= |xa $ replace-first-js |aa |a |x
+            assert= |xx $ &str:replace |aa |a |x
+            assert= |fooBarBaz $ camel-case-kebab |foo-bar-baz
+            assert= |HELLO-WORLD $ to-upper-js |hello-World
+            assert= |hello-world $ to-lower-js |HELLO-World
+            assert= |XA $ format-pure-caller |aa
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#;
+  fs::write(&snapshot, snapshot_source).expect("snapshot should write");
+
+  // 1. Clean strict check-only and --deny-migration-warnings without unsafe-coerce.
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "js-string --check-only");
+  assert_success(
+    &run_calcit(&snapshot, &["--deny-migration-warnings", "--check-only", "--ns", "app.main"]),
+    "js-string --deny-migration-warnings",
+  );
+  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-string js --check-only");
+
+  // 2. Negative compile-time checks: missing :js-ffi feature, non-String arg, :target :native, and WASM rejection.
+  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
+  fs::write(
+    &missing_feature_snapshot,
+    r#"
+{}
+  :about "|missing :js-ffi negative check"
+  :package |js-string-missing-feature
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> String)
+            .to-upper-case (js-string |aa)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("missing-feature snapshot should write");
+  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
+  assert!(!missing_feature.status.success(), "js-string without :js-ffi must fail");
+  let missing_feature_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&missing_feature.stdout),
+    String::from_utf8_lossy(&missing_feature.stderr)
+  );
+  assert!(
+    missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_output}"
+  );
+
+  let bad_arg_snapshot = directory.path().join("bad-arg.cirru");
+  fs::write(
+    &bad_arg_snapshot,
+    r#"
+{}
+  :about "|non-string js-string negative check"
+  :package |js-string-bad-arg
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> String) (:features :js-ffi)
+            .to-upper-case (js-string 123)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("bad-arg snapshot should write");
+  let bad_arg = run_calcit(&bad_arg_snapshot, &["--check-only"]);
+  assert!(!bad_arg.status.success(), "js-string on Number must fail static check");
+  let bad_arg_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&bad_arg.stdout),
+    String::from_utf8_lossy(&bad_arg.stderr)
+  );
+  assert!(
+    bad_arg_output.contains("E_FN_ARG_TYPE_MISMATCH") || bad_arg_output.contains("E_CALL_ARGUMENT_MISMATCH"),
+    "expected argument mismatch error, got:\n{bad_arg_output}"
+  );
+
+  let native_target_snapshot = directory.path().join("native-target.cirru");
+  fs::write(
+    &native_target_snapshot,
+    r#"
+{}
+  :about "|native target js-string negative check"
+  :package |js-string-native-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> String) (:features :js-ffi)
+            .to-upper-case (js-string |aa)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("native-target snapshot should write");
+  let native_target = run_calcit(&native_target_snapshot, &["--check-only"]);
+  assert!(!native_target.status.success(), "js-string under :target :native must fail");
+  let native_target_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_target.stdout),
+    String::from_utf8_lossy(&native_target.stderr)
+  );
+  assert!(
+    native_target_output.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_output}"
+  );
+
+  let wasm_target_snapshot = directory.path().join("wasm-target.cirru");
+  fs::write(
+    &wasm_target_snapshot,
+    r#"
+{}
+  :about "|wasm target js-string negative check"
+  :package |js-string-wasm-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= |AA $ .to-upper-case (js-string |aa)
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Dynamic
+"#,
+  )
+  .expect("wasm-target snapshot should write");
+  let wasm_emit = run_calcit(
+    &wasm_target_snapshot,
+    &["wasm", "--emit-path", directory.path().join("out.wasm").to_str().unwrap()],
+  );
+  assert!(!wasm_emit.status.success(), "calcit wasm must reject js-string");
+  let wasm_stderr = String::from_utf8_lossy(&wasm_emit.stderr);
+  assert!(
+    wasm_stderr.contains("E_WASM_UNSUPPORTED_JS_FFI") || wasm_stderr.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected WASM rejection for js-string, got:\n{wasm_stderr}"
+  );
+
+  // 3. Emit JS and execute in Node.js against real @calcit/procs.
+  let emit_js = run_calcit(&snapshot, &["--emit-path", emit_dir.to_str().unwrap(), "js"]);
+  assert_success(&emit_js, "calcit js");
+
+  let script = r#"
+import assert from "node:assert/strict";
+import { mkdir, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const projectPath = process.env.CALCIT_JS_PROJECT_PATH;
+const emitPath = process.env.CALCIT_JS_EMIT_PATH;
+const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
+const packageScope = join(projectPath, "node_modules", "@calcit");
+await mkdir(packageScope, { recursive: true });
+await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
+const { js_cast, _$n_js_str_$o_check } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
+const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
+await generated.main_$x_();
+
+// Positive Pointed Prompt cases via typed js-string adapters.
+assert.equal(generated.replace_first_js("aa", "a", "x"), "xa");
+assert.equal(generated.replace_first_js("a-b-c", "-", "_"), "a_b-c");
+assert.equal(generated.replace_first_js("abc", "z", "x"), "abc");
+
+// Regex callback replace: includes capture groups in regex so JS passes (match, g1, g2, offset, whole)
+// while the fixed-arity Calcit callback `Fn String (-> String)` still receives only `match`.
+assert.equal(
+  generated.replace_regex_js("item-1 item-22", /([a-z]+)-([0-9]+)/g, (m) => `[${m.toUpperCase()}]`),
+  "[ITEM-1] [ITEM-22]"
+);
+assert.equal(generated.camel_case_kebab("hello-world-case"), "helloWorldCase");
+assert.equal(generated.to_upper_js("straße"), "STRASSE");
+assert.equal(generated.to_lower_js("Hello-WORLD"), "hello-world");
+
+// Negative: js_cast must STILL reject string primitives and general non-objects.
+assert.throws(
+  () => js_cast("a-b", "StringHost", [], ["replace"]),
+  /js-cast StringHost: expected a JavaScript host object/
+);
+assert.throws(
+  () => generated.try_cast_string_host("a-b"),
+  /js-cast app\.main\/StringHost: expected a JavaScript host object/
+);
+for (const nonHost of [42, true, null, undefined, new Uint8Array([1, 2]), Buffer.from("ab")]) {
+  assert.throws(
+    () => js_cast(nonHost, "StringHost", [], ["replace"]),
+    /js-cast StringHost: expected a JavaScript host object/
+  );
+}
+
+// Negative: js-string runtime check rejects non-strings, and .replace-regex rejects non-RegExp or non-string callback returns.
+for (const nonString of [42, {}, null, undefined, ["a"]]) {
+  assert.throws(
+    () => _$n_js_str_$o_check(nonString),
+    /js-string expected a JavaScript string primitive/
+  );
+}
+assert.throws(
+  () => generated.replace_regex_js("abc", "a", (m) => m),
+  /&js-str:replace-regex expected a JavaScript RegExp/
+);
+assert.throws(
+  () => generated.replace_regex_js("abc", /a/, () => 123),
+  /&js-str:replace-regex callback return expected a JavaScript string primitive/
+);
+"#;
+  let node_run = Command::new("node")
+    .current_dir(env!("CARGO_MANIFEST_DIR"))
+    .arg("--input-type=module")
+    .arg("--eval")
+    .arg(script)
+    .env("CALCIT_JS_PROJECT_PATH", directory.path())
+    .env("CALCIT_JS_EMIT_PATH", &emit_dir)
+    .env("CALCIT_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
+    .output()
+    .expect("node command should run");
+  assert_success(&node_run, "Node js-string boundary execution");
+}

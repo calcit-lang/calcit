@@ -155,7 +155,7 @@
 | `E_JS_FFI_NULLABLE_DEREF` | `src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_JS_FFI_NULLABLE_PREDICATE` | `src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_JS_FFI_SOURCE_INVALID` | `src/runner/preprocess/defn_lowering.rs` |
-| `E_JS_FFI_TARGET_MISMATCH` | `src/bin/public_api_check.rs`<br>`src/runner/preprocess/js_ffi.rs` |
+| `E_JS_FFI_TARGET_MISMATCH` | `src/bin/public_api_check.rs`<br>`src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_JS_FFI_UNKNOWN_FIELD` | `src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_LEGACY_DEFIMPL_NAME` | `src/runner/preprocess/migration_checks.rs` |
 | `E_LEGACY_DYNAMIC_STYLE` | `src/snapshot/diagnostics.rs` |

@@ -6085,3 +6085,22 @@ fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_gr
   let err = rejected.expect("growing generic mutual recursion must remain rejected");
   assert!(err.starts_with("E_WASM_CALL_SPECIALIZATION:"), "{err}");
 }
+
+#[test]
+fn validate_wasm_target_rejects_js_string_primitives() {
+  for proc in [
+    CalcitProc::NativeJsStrCheck,
+    CalcitProc::NativeJsStrToUpperCase,
+    CalcitProc::NativeJsStrToLowerCase,
+    CalcitProc::NativeJsStrReplace,
+    CalcitProc::NativeJsStrReplaceRegex,
+  ] {
+    let expr = Calcit::from(vec![Calcit::Proc(proc), Calcit::new_str("abc")]);
+    let err = super::validation::find_unsupported_wasm_runtime_construct(&expr, "app.main/demo")
+      .expect("WASM validation must reject JS string primitive");
+    assert!(
+      err.starts_with("E_WASM_UNSUPPORTED_JS_FFI:"),
+      "expected E_WASM_UNSUPPORTED_JS_FFI, got: {err}"
+    );
+  }
+}

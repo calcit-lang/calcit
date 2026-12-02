@@ -2814,6 +2814,36 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic Tag (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :internal
+        '&js-str:check $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for checking a String value at the js-string boundary.\nSyntax: (&js-str:check s)\nParams: s (string)\nReturns: string"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+          :tags $ #{} :builtin :internal
+        '&js-str:replace $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for calling String.prototype.replace(pattern, replacement) with single-match string semantics.\nSyntax: (&js-str:replace s pattern replacement)\nParams: s (string), pattern (string), replacement (string)\nReturns: string"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String String String (-> String)
+          :tags $ #{} :builtin :internal
+        '&js-str:replace-regex $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for calling String.prototype.replace(regex, callback) with a RegExp and 1-argument string callback.\nSyntax: (&js-str:replace-regex s regex callback)\nParams: s (string), regex (JsObject RegExp), callback (Fn String (-> String))\nReturns: string"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String JsObject (Fn String (-> String)) (-> String)
+          :tags $ #{} :builtin :internal
+        '&js-str:to-lower-case $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for calling String.prototype.toLowerCase() on a validated string.\nSyntax: (&js-str:to-lower-case s)\nParams: s (string)\nReturns: string"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+          :tags $ #{} :builtin :internal
+        '&js-str:to-upper-case $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for calling String.prototype.toUpperCase() on a validated string.\nSyntax: (&js-str:to-upper-case s)\nParams: s (string)\nReturns: string"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+          :tags $ #{} :builtin :internal
         '&json:pretty-at $ %{} 'CodeEntry
           :doc "|Internal recursive pretty-printer for closed JsonValue with 2-space indentation."
           :code $ quote $ defn &json:pretty-at (value depth)
@@ -6110,6 +6140,30 @@
               assert= 1 $ count $ :headers resp
               assert= (HttpBody :empty) (:body resp)
             :tags $ #{} :core :unit
+        'JsString $ %{} 'CodeEntry
+          :doc "|Typed JavaScript string interop boundary view. Construct from a statically known String via `js-string` inside a `:js-ffi` adapter; exposes JS `String.prototype` methods without weakening `js-cast`."
+          :code $ quote $ def JsString
+            defstruct JsString (:value String) (:impls JsStringOps)
+          :examples $ []
+          :schema $ quote StructDef
+          :tags $ #{} :core :data :interop
+        'JsStringOps $ %{} 'CodeEntry
+          :doc "|Internal method contract for JsString JavaScript interop views."
+          :code $ quote $ deftrait JsStringOps
+            .to-upper-case $ Fn JsString $ -> String
+            .to-lower-case $ Fn JsString $ -> String
+            .replace $ Fn JsString String String $ -> String
+            .replace-regex $ Fn JsString JsObject
+              Fn String $ -> String
+              -> String
+          :examples $ []
+          :schema $ quote Trait
+          :tags $ #{} :internal :trait
+        'JsStringOpsImpl $ %{} 'CodeEntry (:doc "|Internal JsString method implementation.")
+          :code $ quote $ defimpl JsString JsStringOps (.to-upper-case js-string:to-upper-case) (.to-lower-case js-string:to-lower-case) (.replace js-string:replace) (.replace-regex js-string:replace-regex)
+          :examples $ []
+          :schema $ quote Impl
+          :tags $ #{} :internal :trait-impl
         'JsonValue $ %{} 'CodeEntry
           :doc "|Closed recursive nominal JSON value ADT across Native, JS, and WASM/WASI without Dynamic. Variants: :null, :bool Bool, :number Number, :string String, :array (List JsonValue), :object (Map String JsonValue). Use `json:parse` to parse JSON text into `Result JsonValue String`, and `.to-json` / `.to-json-pretty` (or `json:stringify` / `json:pretty`) to format."
           :code $ quote $ def JsonValue
@@ -13008,6 +13062,44 @@
             quote $ assert= false $ js-present? &unit
           :schema $ quote $ Fn (JsNullish T) (-> Bool) (:generics T) (:features :js-ffi)
           :tags $ #{} :interop
+        'js-string $ %{} 'CodeEntry
+          :doc "|Checked JavaScript string boundary from a statically known String to a JsString view inside a `:js-ffi` adapter. Validates a JS string primitive at runtime without relaxing `js-cast`."
+          :code $ quote $ defn js-string (s)
+            JsString :value $ &js-str:check s
+          :examples $ []
+          :schema $ quote $ Fn String (-> JsString) (:features :js-ffi)
+          :tags $ #{} :interop
+        'js-string:replace $ %{} 'CodeEntry
+          :doc "|Internal JsString method implementation for JS String.prototype.replace(pattern, replacement) preserving single-match string semantics. Public callers should use `.replace` on `(js-string s)`."
+          :code $ quote $ defn js-string:replace (self pattern replacement)
+            &js-str:replace (:value self) pattern replacement
+          :examples $ []
+          :schema $ quote $ Fn JsString String String (-> String) (:features :js-ffi)
+          :tags $ #{} :internal :interop
+        'js-string:replace-regex $ %{} 'CodeEntry
+          :doc "|Internal JsString method implementation for JS String.prototype.replace(regex, callback). Public callers should use `.replace-regex` on `(js-string s)`."
+          :code $ quote $ defn js-string:replace-regex (self regex callback)
+            &js-str:replace-regex (:value self) regex callback
+          :examples $ []
+          :schema $ quote $ Fn JsString JsObject
+            Fn String $ -> String
+            -> String
+            :features :js-ffi
+          :tags $ #{} :internal :interop
+        'js-string:to-lower-case $ %{} 'CodeEntry
+          :doc "|Internal JsString method implementation for JS String.prototype.toLowerCase(). Public callers should use `.to-lower-case` on `(js-string s)`."
+          :code $ quote $ defn js-string:to-lower-case (self)
+            &js-str:to-lower-case $ :value self
+          :examples $ []
+          :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
+          :tags $ #{} :internal :interop
+        'js-string:to-upper-case $ %{} 'CodeEntry
+          :doc "|Internal JsString method implementation for JS String.prototype.toUpperCase(). Public callers should use `.to-upper-case` on `(js-string s)`."
+          :code $ quote $ defn js-string:to-upper-case (self)
+            &js-str:to-upper-case $ :value self
+          :examples $ []
+          :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
+          :tags $ #{} :internal :interop
         'json-parse $ %{} 'CodeEntry
           :doc "|internal function for parsing JSON text\nSyntax: (json-parse text)\nParams: text (string)\nReturns: Calcit data\nParses JSON text into Calcit values. JSON object keys become tags, arrays become lists, and null becomes nil"
           :code $ quote &runtime-implementation

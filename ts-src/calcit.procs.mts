@@ -3963,6 +3963,73 @@ export let _$n_buffer_$o_to_utf8 = function (resultType: CalcitEnumDef, buf: Cal
   }
 };
 
+const assertJsStringValue = (value: unknown, op: string): string => {
+  if (typeof value !== "string") {
+    throw new TypeError(`${op} expected a JavaScript string primitive, got: ${toString(value as CalcitValue, true)}`);
+  }
+  return value;
+};
+
+/** Validate a primitive JavaScript string at the checked js-string boundary without relaxing js_cast. */
+export let _$n_js_str_$o_check = function (s: CalcitValue): string {
+  if (arguments.length !== 1) {
+    throw new Error("&js-str:check takes 1 argument");
+  }
+  return assertJsStringValue(s, "js-string");
+};
+
+/** Invoke JavaScript String.prototype.toUpperCase() on a validated string primitive. */
+export let _$n_js_str_$o_to_upper_case = function (s: CalcitValue): string {
+  if (arguments.length !== 1) {
+    throw new Error("&js-str:to-upper-case takes 1 argument");
+  }
+  return assertJsStringValue(s, "&js-str:to-upper-case").toUpperCase();
+};
+
+/** Invoke JavaScript String.prototype.toLowerCase() on a validated string primitive. */
+export let _$n_js_str_$o_to_lower_case = function (s: CalcitValue): string {
+  if (arguments.length !== 1) {
+    throw new Error("&js-str:to-lower-case takes 1 argument");
+  }
+  return assertJsStringValue(s, "&js-str:to-lower-case").toLowerCase();
+};
+
+/** Invoke JavaScript String.prototype.replace(pattern, replacement) preserving single-match JS semantics. */
+export let _$n_js_str_$o_replace = function (s: CalcitValue, pattern: CalcitValue, replacement: CalcitValue): string {
+  if (arguments.length !== 3) {
+    throw new Error("&js-str:replace takes 3 arguments");
+  }
+  const base = assertJsStringValue(s, "&js-str:replace");
+  const pat = assertJsStringValue(pattern, "&js-str:replace");
+  const rep = assertJsStringValue(replacement, "&js-str:replace");
+  return base.replace(pat, rep);
+};
+
+/**
+ * Invoke JavaScript String.prototype.replace(regex, callback) while adapting JS's
+ * `(match, ...groups, offset, whole)` callback arguments to Calcit's 1-arg `Fn String (-> String)`.
+ */
+export let _$n_js_str_$o_replace_regex = function (
+  s: CalcitValue,
+  regex: CalcitValue,
+  callback: CalcitValue,
+): string {
+  if (arguments.length !== 3) {
+    throw new Error("&js-str:replace-regex takes 3 arguments");
+  }
+  const base = assertJsStringValue(s, "&js-str:replace-regex");
+  if (!(regex instanceof RegExp)) {
+    throw new TypeError(`&js-str:replace-regex expected a JavaScript RegExp, got: ${toString(regex, true)}`);
+  }
+  if (typeof callback !== "function") {
+    throw new TypeError(`&js-str:replace-regex expected a callback function, got: ${toString(callback, true)}`);
+  }
+  return base.replace(regex, (matched: string) => {
+    const out = callback(matched);
+    return assertJsStringValue(out, "&js-str:replace-regex callback return");
+  });
+};
+
 export let _$n_cirru_nth = (xs: CalcitCirruQuote, idx: number) => {
   if (xs instanceof CalcitCirruQuote) {
     return xs.nth(idx);
