@@ -165,7 +165,7 @@
 | `E_LEGACY_OPTIONAL_PARAM` | `src/runner/preprocess/defn_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_LEGACY_OPTIONAL_TYPE` | `src/snapshot/diagnostics.rs` |
 | `E_LEGACY_TRAIT_METHOD_KEY` | `src/runner/preprocess/migration_checks.rs`<br>`src/runner/preprocess/tests.rs` |
-| `E_LEGACY_TYPE_SYNTAX` | `src/bin/cli_handlers/query.rs`<br>`src/snapshot/diagnostics.rs` |
+| `E_LEGACY_TYPE_SYNTAX` | `src/bin/cli_handlers/query.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/snapshot/diagnostics.rs` |
 | `E_LET_BINDING_SHAPE` | `src/runner/preprocess/special_forms.rs` |
 | `E_LOCAL_FN_ARG_TYPE_MISMATCH` | `src/runner/preprocess/type_checking.rs` |
 | `E_MACRO_CAPABILITY_DISALLOWED` | `src/runner/macro_capability.rs` |
