@@ -522,7 +522,7 @@ pub(crate) fn handle_fix_command(
   // A whole-project plan covers definitions from every named entry, so it has
   // no single host target. Entry-scoped checks still enforce their own target.
   let _target_scope = FixTargetScope::new(options.ns.is_none());
-  let _type_slot_scope = EntryTypeSlotScope::new(options.ns.is_none(), compiled_snapshot)?;
+  let _type_slot_scope = EntryTypeSlotScope::new(options.ns.is_none(), compiled_snapshot, project_namespaces)?;
   let selected_rules = selected_rule_ids(options);
   let source_snapshot = load_snapshot(snapshot_file)?;
   let source_content = fs::read_to_string(snapshot_file).map_err(|error| format!("Failed to read {snapshot_file}: {error}"))?;
@@ -1154,7 +1154,7 @@ struct EntryTypeSlotScope(std::collections::HashMap<Arc<str>, Arc<CalcitTypeAnno
 
 impl EntryTypeSlotScope {
   /// Install a per-definition plan for a whole-project run with several entries.
-  fn new(whole_project: bool, snapshot: &Snapshot) -> Result<Option<Self>, String> {
+  fn new(whole_project: bool, snapshot: &Snapshot, project_namespaces: &HashSet<String>) -> Result<Option<Self>, String> {
     if !whole_project || snapshot.entries.len() < 2 {
       return Ok(None);
     }
@@ -1162,6 +1162,7 @@ impl EntryTypeSlotScope {
     names.sort_by_key(|name| (name != calcit::snapshot::DEFAULT_ENTRY_NAME, name.clone()));
     let mut bindings = Vec::with_capacity(names.len());
     let mut owners = std::collections::HashMap::new();
+    let mut reachable_entries: std::collections::HashMap<(String, String), HashSet<usize>> = std::collections::HashMap::new();
     for (index, name) in names.iter().enumerate() {
       let entry = &snapshot.entries[name];
       for (slot, type_path) in &entry.type_slots {
@@ -1180,9 +1181,39 @@ impl EntryTypeSlotScope {
         }
       }
       for definition in calcit::call_tree::reachable_definitions(&roots) {
-        owners.entry(definition).or_insert(index);
+        owners.entry(definition.clone()).or_insert(index);
+        reachable_entries.entry(definition).or_default().insert(index);
       }
       bindings.push(entry.type_slots.clone());
+    }
+    // A project definition may be absent from every entry's call tree while
+    // depending on entry-specific code (for example a nominal type alias).
+    // Use a context only when all reachable entry-owned dependencies have one
+    // common entry. Shared dependencies must not force an arbitrary owner;
+    // conflicting or ambiguous evidence keeps the existing default context.
+    for ns in project_namespaces {
+      let Some(file) = snapshot.files.get(ns) else { continue };
+      for def in file.defs.keys() {
+        let root = (ns.to_owned(), def.to_owned());
+        if owners.contains_key(&root) {
+          continue;
+        }
+        let mut candidates: Option<HashSet<usize>> = None;
+        for dependency in calcit::call_tree::reachable_definitions(std::slice::from_ref(&root)) {
+          if let Some(entries) = reachable_entries.get(&dependency) {
+            match &mut candidates {
+              Some(current) => current.retain(|index| entries.contains(index)),
+              None => candidates = Some(entries.clone()),
+            }
+          }
+        }
+        if let Some(entries) = candidates
+          && entries.len() == 1
+          && let Some(owner) = entries.into_iter().next()
+        {
+          owners.insert(root, owner);
+        }
+      }
     }
     let scope = Self(calcit::calcit::entry_type_slots());
     // Reject malformed bindings before any definition depends on them.

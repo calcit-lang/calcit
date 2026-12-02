@@ -5638,3 +5638,450 @@ fn assert_type_erased_dynamic_and_colliding_closed_containers_stay_rejected() {
 
   let _ = dyn_local;
 }
+
+#[test]
+fn reachable_recur_and_callable_inference_prune_folded_nil_and_empty_destruct_list() {
+  use super::type_evidence::{has_reachable_recur, infer_wasm_callable_result};
+  use super::{CalcitFnArgs, OpenStorage};
+  use crate::wasm::host::calcit::{CalcitFn, CalcitFnCallShape, CalcitFnUsageMeta};
+  use std::collections::HashSet;
+
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::new(),
+    fn_arity: HashMap::new(),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::new(),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs: HashMap::new(),
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+  let ctx = WasmGenCtx::new(1, env);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("apply-many"),
+  });
+  let local = |name: &str, ty: Arc<CalcitTypeAnnotation>| {
+    Calcit::Local(CalcitLocal {
+      idx: CalcitLocal::track_sym(&Arc::from(name)),
+      sym: Arc::from(name),
+      info: info.clone(),
+      location: None,
+      type_info: ty,
+    })
+  };
+  let list_destruct_proto = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef {
+      field_defaults: Default::default(),
+      definition_ref: Some(Arc::from("calcit.core/ListDestruct")),
+      name: EdnTag::new("ListDestruct"),
+      fields: Arc::new(vec![EdnTag::new("none"), EdnTag::new("some")]),
+      field_types: Arc::new(vec![crate::wasm::host::calcit::DYNAMIC_TYPE.clone(); 2]),
+      generics: Arc::new(vec![Arc::from("T")]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    }),
+    vec![
+      Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
+      Calcit::List(Arc::new(CalcitList::Vector(vec![
+        CalcitTypeAnnotation::TypeVar(Arc::from("T")).to_calcit(),
+        CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))).to_calcit(),
+      ]))),
+    ],
+  );
+  let list_destruct = Arc::new(CalcitEnumDef::from_struct(list_destruct_proto).expect("valid ListDestruct enum"));
+
+  let base_local = local("base", super::DYNAMIC_TYPE.clone());
+  let texts_type = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String)));
+  let texts_local = local("texts", texts_type.clone());
+  let text_local = local("text", Arc::new(CalcitTypeAnnotation::String));
+  let rest_local = local("rest", texts_type.clone());
+  let destruct_call = Calcit::from(vec![
+    Calcit::Import(CalcitImport {
+      ns: Arc::from(crate::wasm::host::calcit::CORE_NS),
+      def: Arc::from("destruct-list"),
+      info: Arc::new(ImportInfo::SameFile {
+        at_def: Arc::from("apply-many"),
+      }),
+      def_id: None,
+    }),
+    texts_local,
+  ]);
+  let match_form = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::Match, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+    destruct_call,
+    Calcit::EnumDef(list_destruct),
+    Calcit::from(vec![
+      Calcit::from(vec![Calcit::from(vec![Calcit::tag("none")]), base_local.clone()]),
+      Calcit::from(vec![
+        Calcit::from(vec![Calcit::tag("some"), text_local, rest_local.clone()]),
+        Calcit::from(vec![
+          Calcit::Proc(CalcitProc::Recur),
+          local("text", Arc::new(CalcitTypeAnnotation::String)),
+          rest_local,
+        ]),
+      ]),
+      Calcit::Nil,
+    ]),
+  ]);
+  let body_form = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::If, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::NilQuestion), base_local.clone()]),
+    base_local,
+    match_form,
+  ]);
+  let body = vec![body_form];
+
+  let empty_list = Calcit::from(vec![Calcit::Proc(CalcitProc::List)]);
+  let nonempty_list = Calcit::from(vec![Calcit::Proc(CalcitProc::List), Calcit::new_str("hi")]);
+  let empty_ev = super::infer_wasm_evidence(&ctx, &empty_list);
+  let runtime_list_ev = WasmTypeEvidence::contract(texts_type.clone());
+
+  // Folded `(if (nil? base) base ...)` and folded empty `destruct-list` keep `has_reachable_recur` false.
+  let scope_num_empty = HashMap::from([
+    (
+      "base".to_owned(),
+      WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    ),
+    ("texts".to_owned(), empty_ev),
+  ]);
+  assert!(!has_reachable_recur(
+    &ctx,
+    &body,
+    &scope_num_empty,
+    &HashMap::new(),
+    &mut HashSet::new()
+  ));
+
+  let scope_nil_runtime = HashMap::from([
+    ("base".to_owned(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Nil))),
+    ("texts".to_owned(), runtime_list_ev),
+  ]);
+  assert!(!has_reachable_recur(
+    &ctx,
+    &body,
+    &scope_nil_runtime,
+    &HashMap::new(),
+    &mut HashSet::new()
+  ));
+
+  let apply_many_fn = Calcit::Fn {
+    id: Arc::from("apply-many"),
+    info: Arc::new(CalcitFn {
+      name: Arc::from("apply-many"),
+      def_ns: Arc::from("app.main"),
+      def_ref: None,
+      usage: CalcitFnUsageMeta::default(),
+      scope: Default::default(),
+      args: Arc::new(CalcitFnArgs::Args(vec![
+        CalcitLocal::track_sym(&Arc::from("base")),
+        CalcitLocal::track_sym(&Arc::from("texts")),
+      ])),
+      call_shape: CalcitFnCallShape::fixed(2),
+      body,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      return_type: super::DYNAMIC_TYPE.clone(),
+      arg_types: vec![super::DYNAMIC_TYPE.clone(), texts_type.clone()],
+      rest_type: None,
+    }),
+  };
+
+  let mut caller_locals = HashMap::new();
+  caller_locals.insert("xs".to_owned(), WasmTypeEvidence::contract(texts_type));
+  let runtime_texts_arg = local("xs", Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))));
+
+  let call_num_empty = Calcit::from(vec![apply_many_fn.clone(), Calcit::Number(1.0), empty_list.clone()]);
+  let ev_num_empty = infer_wasm_callable_result(
+    &ctx,
+    &call_num_empty,
+    &[Calcit::Number(1.0), empty_list.clone()],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Number and empty list");
+  assert_eq!(ev_num_empty.annotation.as_ref(), &CalcitTypeAnnotation::Number);
+  assert_eq!(ev_num_empty.storage, OpenStorage::Unspecified);
+
+  let call_false_empty = Calcit::from(vec![apply_many_fn.clone(), Calcit::Bool(false), empty_list.clone()]);
+  let ev_false_empty = infer_wasm_callable_result(
+    &ctx,
+    &call_false_empty,
+    &[Calcit::Bool(false), empty_list],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Bool and empty list");
+  assert_eq!(ev_false_empty.annotation.as_ref(), &CalcitTypeAnnotation::Bool);
+  assert_eq!(ev_false_empty.storage, OpenStorage::Unspecified);
+
+  let call_nil_nonempty = Calcit::from(vec![apply_many_fn.clone(), Calcit::Nil, nonempty_list.clone()]);
+  let ev_nil_nonempty = infer_wasm_callable_result(
+    &ctx,
+    &call_nil_nonempty,
+    &[Calcit::Nil, nonempty_list.clone()],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Nil and non-empty list");
+  assert_eq!(ev_nil_nonempty.annotation.as_ref(), &CalcitTypeAnnotation::Nil);
+  assert_eq!(ev_nil_nonempty.storage, OpenStorage::Unspecified);
+
+  let call_nil_runtime = Calcit::from(vec![apply_many_fn.clone(), Calcit::Nil, runtime_texts_arg.clone()]);
+  let ev_nil_runtime = infer_wasm_callable_result(
+    &ctx,
+    &call_nil_runtime,
+    &[Calcit::Nil, runtime_texts_arg.clone()],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Nil and runtime list");
+  assert_eq!(ev_nil_runtime.annotation.as_ref(), &CalcitTypeAnnotation::Nil);
+  assert_eq!(ev_nil_runtime.storage, OpenStorage::Unspecified);
+
+  let call_num_nonempty = Calcit::from(vec![apply_many_fn.clone(), Calcit::Number(1.0), nonempty_list.clone()]);
+  let ev_num_nonempty = infer_wasm_callable_result(
+    &ctx,
+    &call_num_nonempty,
+    &[Calcit::Number(1.0), nonempty_list],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Number and non-empty list");
+  assert_eq!(ev_num_nonempty.annotation.as_ref(), &CalcitTypeAnnotation::Dynamic);
+  assert_eq!(ev_num_nonempty.storage, OpenStorage::Boxed);
+
+  let call_zero_runtime = Calcit::from(vec![apply_many_fn, Calcit::Number(0.0), runtime_texts_arg.clone()]);
+  let ev_zero_runtime = infer_wasm_callable_result(
+    &ctx,
+    &call_zero_runtime,
+    &[Calcit::Number(0.0), runtime_texts_arg],
+    &caller_locals,
+    &HashMap::new(),
+    &mut HashSet::new(),
+  )
+  .expect("apply-many on Number 0 and runtime list");
+  assert_eq!(ev_zero_runtime.annotation.as_ref(), &CalcitTypeAnnotation::Dynamic);
+  assert_eq!(ev_zero_runtime.storage, OpenStorage::Boxed);
+}
+
+#[test]
+fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_growth() {
+  let type_var_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("walk"),
+  });
+  let local = |name: &str, ty: Arc<CalcitTypeAnnotation>| {
+    Calcit::Local(CalcitLocal {
+      idx: CalcitLocal::track_sym(&Arc::from(name)),
+      sym: Arc::from(name),
+      info: info.clone(),
+      location: None,
+      type_info: ty,
+    })
+  };
+  let hop_ref = CalcitImport {
+    ns: Arc::from("app.main"),
+    def: Arc::from("hop"),
+    info: Arc::new(ImportInfo::SameFile { at_def: Arc::from("walk") }),
+    def_id: None,
+  };
+  let walk_ref = CalcitImport {
+    ns: Arc::from("app.main"),
+    def: Arc::from("walk"),
+    info: Arc::new(ImportInfo::SameFile { at_def: Arc::from("hop") }),
+    def_id: None,
+  };
+  let walk_body = vec![Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::If, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+    Calcit::from(vec![Calcit::Proc(CalcitProc::NilQuestion), local("x", type_var_t.clone())]),
+    Calcit::Number(10.0),
+    Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::If, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+      Calcit::from(vec![
+        Calcit::Proc(CalcitProc::NativeLessThan),
+        local("n", num_ty.clone()),
+        Calcit::Number(1.0),
+      ]),
+      Calcit::Number(20.0),
+      Calcit::from(vec![
+        Calcit::Import(hop_ref),
+        local("x", type_var_t.clone()),
+        Calcit::from(vec![
+          Calcit::Proc(CalcitProc::NativeMinus),
+          local("n", num_ty.clone()),
+          Calcit::Number(1.0),
+        ]),
+      ]),
+    ]),
+  ])];
+  let hop_body = vec![Calcit::from(vec![
+    Calcit::Import(walk_ref),
+    local("x", type_var_t.clone()),
+    local("n", num_ty.clone()),
+  ])];
+  let static_fn_defs = HashMap::from([
+    (
+      "app.main/walk".to_owned(),
+      Arc::new(StaticFnDef {
+        recursive_name: Some("app.main/walk".to_owned()),
+        params: vec!["x".to_owned(), "n".to_owned()],
+        body: walk_body,
+        arg_types: vec![type_var_t.clone(), num_ty.clone()],
+        callback_arities: HashMap::new(),
+        fixed_arity: true,
+        nil_sensitive: true,
+        trait_sensitive: false,
+        method_sensitive: false,
+        open_dynamic_cycle: false,
+      }),
+    ),
+    (
+      "app.main/hop".to_owned(),
+      Arc::new(StaticFnDef {
+        recursive_name: Some("app.main/hop".to_owned()),
+        params: vec!["x".to_owned(), "n".to_owned()],
+        body: hop_body,
+        arg_types: vec![type_var_t.clone(), num_ty.clone()],
+        callback_arities: HashMap::new(),
+        fixed_arity: true,
+        nil_sensitive: true,
+        trait_sensitive: false,
+        method_sensitive: false,
+        open_dynamic_cycle: false,
+      }),
+    ),
+  ]);
+  let env = WasmCompileEnv {
+    instances: Default::default(),
+    function_value_dependencies: Default::default(),
+    dyn_traits: Default::default(),
+    fn_index: HashMap::from([("app.main/walk".to_owned(), 0), ("app.main/hop".to_owned(), 1)]),
+    fn_arity: HashMap::from([("app.main/walk".to_owned(), 2), ("app.main/hop".to_owned(), 2)]),
+    fn_has_rest: HashMap::new(),
+    fn_signatures: HashMap::new(),
+    has_boxed_json_scalars: true,
+    runtime_fn_index: HashMap::new(),
+    tag_index: HashMap::from([("nil".to_owned(), 0), ("bool".to_owned(), 1), ("number".to_owned(), 2)]),
+    struct_layouts: Default::default(),
+    enum_layouts: Default::default(),
+    string_pool: HashMap::new(),
+    atom_globals: HashMap::new(),
+    atom_is_scalar: HashMap::new(),
+    value_imports: HashMap::new(),
+    static_fn_defs,
+    closures: Default::default(),
+    host_imports: HashMap::new(),
+    target: WasmTarget::Core,
+    boundary: WasmBoundary::Native,
+    world: WasiWorld::Command,
+    any_type_table: Default::default(),
+  };
+
+  let mut caller = WasmGenCtx::new(0, env.clone());
+  for scalar in [Calcit::Number(0.0), Calcit::Bool(false), Calcit::Nil] {
+    assert!(
+      super::emit_specialized_static_call(&mut caller, "app.main/walk", &[scalar, Calcit::Number(2.0)])
+        .expect("walk specializes scalar argument cleanly")
+    );
+  }
+  let initial_count = env.instances.borrow().entries.len();
+  assert_eq!(initial_count, 3, "0, false, and nil must reserve 3 distinct instances");
+  let mut cursor = 0;
+  while cursor < env.instances.borrow().entries.len() {
+    let instance = env.instances.borrow().entries[cursor].clone();
+    cursor += 1;
+    let compiled = super::specialization::compile_instance(&instance, &env)
+      .expect("generic mutual recursion walk/hop must reuse its own instance without E_WASM_CALL_SPECIALIZATION");
+    if instance.qualified == "app.main/walk" {
+      let expected_const = if matches!(instance.types[0].annotation.as_ref(), CalcitTypeAnnotation::Nil) {
+        10.0
+      } else {
+        20.0
+      };
+      assert!(
+        compiled
+          .instructions
+          .iter()
+          .any(|instr| matches!(instr, Instruction::F64Const(v) if f64::from(*v) == expected_const)),
+        "expected {expected_const} in walk instance for {}",
+        instance.types[0].annotation.to_brief_string()
+      );
+    } else {
+      assert!(
+        compiled.instructions.iter().any(|instr| matches!(instr, Instruction::Call(_))),
+        "hop instance must call specialized walk"
+      );
+    }
+  }
+  assert_eq!(
+    env.instances.borrow().entries.len(),
+    5,
+    "walk reserves 3 instances (0, false, nil) and folded nil elides hop(nil)"
+  );
+
+  // Growing generic type across the mutual cycle must still fail with E_WASM_CALL_SPECIALIZATION.
+  let mut growing_env = env;
+  growing_env.instances = Default::default();
+  growing_env.static_fn_defs.insert(
+    "app.main/hop".to_owned(),
+    Arc::new(StaticFnDef {
+      recursive_name: Some("app.main/hop".to_owned()),
+      params: vec!["x".to_owned(), "n".to_owned()],
+      body: vec![Calcit::from(vec![
+        Calcit::Import(CalcitImport {
+          ns: Arc::from("app.main"),
+          def: Arc::from("walk"),
+          info: Arc::new(ImportInfo::SameFile { at_def: Arc::from("hop") }),
+          def_id: None,
+        }),
+        Calcit::from(vec![Calcit::Proc(CalcitProc::List), local("x", type_var_t.clone())]),
+        local("n", num_ty.clone()),
+      ])],
+      arg_types: vec![type_var_t, num_ty],
+      callback_arities: HashMap::new(),
+      fixed_arity: true,
+      nil_sensitive: true,
+      trait_sensitive: false,
+      method_sensitive: false,
+      open_dynamic_cycle: false,
+    }),
+  );
+  let mut growing_caller = WasmGenCtx::new(0, growing_env.clone());
+  super::emit_specialized_static_call(&mut growing_caller, "app.main/walk", &[Calcit::Number(0.0), Calcit::Number(2.0)])
+    .expect("initial walk call reserves instance");
+  let mut g_cursor = 0;
+  let mut rejected = None;
+  while g_cursor < growing_env.instances.borrow().entries.len() {
+    let instance = growing_env.instances.borrow().entries[g_cursor].clone();
+    g_cursor += 1;
+    if let Err(err) = super::specialization::compile_instance(&instance, &growing_env) {
+      rejected = Some(err);
+      break;
+    }
+  }
+  let err = rejected.expect("growing generic mutual recursion must remain rejected");
+  assert!(err.starts_with("E_WASM_CALL_SPECIALIZATION:"), "{err}");
+}

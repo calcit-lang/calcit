@@ -1,5 +1,18 @@
 use super::*;
 
+fn literal_invocation_args(form: &Calcit, scope_defs: &HashSet<Arc<str>>) -> Option<CalcitList> {
+  if matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if scope_defs.contains(sym))) {
+    return None;
+  }
+  let items = extract_literal_list_items(form)?;
+  if items.iter().any(|item| {
+    matches!(item, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) || matches!(item, Calcit::Symbol { sym, .. } if sym.as_ref() == "&")
+  }) {
+    return None;
+  }
+  Some(CalcitList::from(items.into_iter().cloned().collect::<Vec<_>>().as_slice()))
+}
+
 fn has_bound_generic_callback_input(
   annotation: &CalcitTypeAnnotation,
   bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
@@ -47,13 +60,49 @@ pub(super) fn preprocess_list_call(
       },
     );
   }
-  let (head_form, args) = match preprocess_immediate_call_context(xs, scope_defs, scope_types, file_ns, check_warnings, call_stack)? {
-    Some(call) => call,
-    None => (
-      preprocess_expr(head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?,
-      xs.drop_left(),
-    ),
+  let (mut head_form, mut args) =
+    match preprocess_immediate_call_context(xs, scope_defs, scope_types, file_ns, check_warnings, call_stack)? {
+      Some(call) => call,
+      None => (
+        preprocess_expr(head, scope_defs, scope_types, file_ns, check_warnings, call_stack)?,
+        xs.drop_left(),
+      ),
+    };
+  // A function's built-in invocation methods call the receiver itself. Keep
+  // the actual callee in head position so ordinary argument and return proofs,
+  // including generic and effect checks, run before the wrapper erases them.
+  let mut prepared_receiver = None;
+  let mut direct_method_call = false;
+  let method = match (&head_form, args.first()) {
+    (Calcit::Method(name, calcit::MethodKind::Invoke(_)), Some(_)) => Some((name, true)),
+    (_, Some(Calcit::Method(name, calcit::MethodKind::Invoke(_)))) => Some((name, false)),
+    _ => None,
   };
+  if let Some((method, prefix)) = method {
+    let direct_args = match method.as_ref() {
+      "call" => Some(args.drop_left()),
+      "call-args" if args.len() == 2 => literal_invocation_args(&args[1], scope_defs),
+      _ => None,
+    };
+    if let Some(direct_args) = direct_args
+      && !matches!(args.first(), Some(Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+    {
+      let receiver = if prefix {
+        preprocess_expr(&args[0], scope_defs, scope_types, file_ns, check_warnings, call_stack)?
+      } else {
+        head_form.clone()
+      };
+      if resolve_type_value(&receiver, scope_types).is_some_and(|ty| ty.resolve_to_nonoptional_fn().is_some()) {
+        direct_method_call = true;
+        head_form = receiver;
+        args = direct_args;
+      } else if prefix {
+        // Ordinary nominal or host methods keep their dispatch path. Reuse
+        // the receiver so macros and scope effects are processed only once.
+        prepared_receiver = Some(receiver);
+      }
+    }
+  }
   let args = if matches!(&head_form, Calcit::Proc(CalcitProc::NativeStructNew)) {
     let ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
     desugar_struct_field_types(&args, &ctx)?
@@ -79,15 +128,10 @@ pub(super) fn preprocess_list_call(
       || matches!(&args[0], Calcit::List(definition) if
         matches!(definition.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)))
           || matches!(definition.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" || sym.as_ref() == "defn")))
-    && let Some(items) = extract_literal_list_items(&args[1])
-    && !items.iter().any(|item| {
-      matches!(item, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) || matches!(item, Calcit::Symbol { sym, .. } if sym.as_ref() == "&")
-    })
+    && let Some(items) = literal_invocation_args(&args[1], scope_defs)
   {
-    let mut call = vec![args[0].clone()];
-    call.extend(items.into_iter().cloned());
     return preprocess_list_call(
-      &Arc::new(CalcitList::from(call.as_slice())),
+      &Arc::new(items.push_left(args[0].clone())),
       scope_defs,
       scope_types,
       file_ns,
@@ -97,6 +141,11 @@ pub(super) fn preprocess_list_call(
   }
   let mut def_name = grab_def_name(head);
   if def_name.as_ref() == "??"
+    && direct_method_call
+    && let Some(location) = &call_location
+  {
+    def_name = location.def.clone();
+  } else if def_name.as_ref() == "??"
     && let Some(receiver) = args.first()
   {
     def_name = grab_def_name(receiver);
@@ -218,7 +267,7 @@ pub(super) fn preprocess_list_call(
     return preprocess_expr(&rewritten, scope_defs, scope_types, file_ns, check_warnings, call_stack);
   }
 
-  if !args.is_empty() {
+  if !direct_method_call && !args.is_empty() {
     let first_arg = &args[0];
     match first_arg {
       Calcit::Tag(field_tag) if args.len() == 1 => {
@@ -1259,7 +1308,9 @@ pub(super) fn preprocess_list_call(
               _ if callable_contract.is_some() => Some(Cow::Borrowed("argument of a local function")),
               _ => None,
             };
-            let result = if has_callback_contract {
+            let result = if let Some(receiver) = prepared_receiver.take() {
+              Ok(receiver)
+            } else if has_callback_contract {
               let callee_generics = method_generics
                 .as_deref()
                 .or_else(|| callable_contract.as_ref().map(|signature| signature.generics.as_slice()))

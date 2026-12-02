@@ -166,6 +166,42 @@
                 assert= true $ apply-changes
                   {} $ :a 1
                   [] (Change :replace nil) (Change :replace true)
+        'apply-many $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-many (base texts)
+            if (nil? base) base $ match (destruct-list texts)
+              (:none) base
+              (:some text rest) (recur text rest)
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (List String) (-> Dynamic) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry
+            :name |replaces-and-preserves-scalars-across-empty-and-nonempty
+            :code $ quote $ do
+              assert= true $ is-text? $ apply-many 1 ([] |hi)
+              assert= |hi $ apply-many 1 $ [] |hi
+              assert= |there $ apply-many 1 $ [] |hi |there
+              assert= |hi $ apply-many 0 $ [] |hi
+              assert= |hi $ apply-many false $ [] |hi
+              assert= true $ identical? 1 $ apply-many 1 ([])
+              assert= true $ identical? 0 $ apply-many 0 ([])
+              assert= true $ identical? false $ apply-many false ([])
+              assert= false $ identical? false $ apply-many 0 ([])
+              assert= false $ identical? 0 $ apply-many false ([])
+              assert= true $ identical? nil $ apply-many nil ([])
+              assert= true $ identical? nil $ apply-many nil ([] |hi)
+              assert= true $ identical? nil $ apply-many nil (maybe-texts false)
+              assert= true $ identical? nil $ apply-many nil (maybe-texts true)
+              assert= true $ identical? 1 $ apply-many 1 (maybe-texts false)
+              assert= true $ identical? 0 $ apply-many 0 (maybe-texts false)
+              assert= true $ identical? false $ apply-many false (maybe-texts false)
+              assert= false $ identical? nil $ apply-many 0 (maybe-texts false)
+              assert= false $ identical? nil $ apply-many false (maybe-texts false)
+              assert= |there $ apply-many 0 $ maybe-texts true
+              assert= |there $ apply-many false $ maybe-texts true
+              assert= true $ identical? 0 $ apply-many (indexed-value 2) (maybe-texts false)
+              assert= true $ identical? false $ apply-many (indexed-value 3) (maybe-texts false)
+              assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts false)
+              assert= true $ identical? nil $ apply-many (indexed-value 4) (maybe-texts true)
+              assert= |there $ apply-many (indexed-value 2) (maybe-texts true)
         'check-repacked! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn check-repacked! ()
             let
@@ -223,6 +259,35 @@
                         do (assert= :score key) (assert= 3 value)
                       _ $ assert |expected-association false
                 (:none) (assert |expected-operations false)
+        'concat-single-boxed-nil? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn concat-single-boxed-nil? ()
+            let
+                xs $ concat $ [] (indexed-value 4) (indexed-value 3)
+                ys $ concat $ [] (indexed-value 4) |text
+              []
+                nil? $ &list:nth xs 0
+                nil? $ &list:nth xs 1
+                nil? $ &list:nth ys 0
+          :examples $ []
+          :schema $ quote $ Fn
+            -> $ List Bool
+            :open :reflect
+          :tests $ [] $ %{} 'TestEntry (:name |preserves-boxed-slot-storage)
+            :code $ quote $ assert= ([] true false true) (concat-single-boxed-nil?)
+        'destruct-boxed-head-nil? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn destruct-boxed-head-nil? (xs idx)
+            &= nil $ match (destruct-list xs)
+              (:none) nil
+              (:some _ _)
+                &list:nth ([] nil |text) idx
+          :examples $ []
+          :schema $ quote $ Fn (List Number) Number (-> Bool)
+          :tests $ [] $ %{} 'TestEntry (:name |boxes-fast-path-none-arm)
+            :code $ quote $ assert= ([] true true false)
+              []
+                destruct-boxed-head-nil? ([]) 0
+                destruct-boxed-head-nil? ([] 1) 0
+                destruct-boxed-head-nil? ([] 1) 1
         'finish-operation $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn finish-operation (op)
             match op
@@ -277,6 +342,24 @@
             if go? (recur v false) v
           :examples $ []
           :schema $ quote $ Fn Dynamic Bool (-> Dynamic) (:open :reflect)
+        'hop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hop (x n) (walk x n)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T)
+        'hop-descend $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hop-descend (xs)
+            match (destruct-list xs)
+              (:none) 0
+              (:some head _) (walk-descend head)
+          :examples $ []
+          :schema $ quote $ Fn (List T) (-> Number) (:generics T)
+        'hop-open $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn hop-open (x n)
+            walk-open
+              if (&= n 1) (indexed-value 4) x
+              , n
+          :examples $ []
+          :schema $ quote $ Fn Dynamic Number (-> Number) (:open :reflect)
         'indexed-value $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn indexed-value (idx)
             let
@@ -362,9 +445,17 @@
                 assert= true $ includes? (assert-type added Dynamic) false
                 assert= false $ includes? (assert-type added Dynamic) 0
                 assert= false $ &map:includes? (assert-type added Dynamic) nil
-                assert= false $ includes? (assert-type ({} (:a 1) (:b 2)) Dynamic) false
-                assert= true $ &map:includes? ({} (:a 0) (:b 2)) (indexed-value 2)
-                assert= false $ &map:includes? ({} (:a 0) (:b 2)) (indexed-value 3)
+                assert= false $ includes?
+                  assert-type
+                    {} (:a 1) (:b 2)
+                    , Dynamic
+                  , false
+                assert= true $ &map:includes?
+                  {} (:a 0) (:b 2)
+                  indexed-value 2
+                assert= false $ &map:includes?
+                  {} (:a 0) (:b 2)
+                  indexed-value 3
             %{} 'TestEntry (:name |merge-open-map-values-in-both-orders)
               :code $ quote $ let
                   old $ {} (nil nil) (:x 1)
@@ -378,6 +469,10 @@
                 assert= true $ identical? nil $ .unwrap (get left nil)
                 assert= true $ identical? 3 $ .unwrap (get many :tail)
                 assert= true $ identical? nil $ .unwrap (get many nil)
+        'is-text? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn is-text? (v) (string? v)
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= ([] 1 2)
@@ -436,6 +531,12 @@
                 match (maybe-map false)
                   (:some _) (assert |expected-none false)
                   (:none) (assert |absent true)
+        'maybe-texts $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn maybe-texts (nonempty?)
+            if nonempty? ([] |hi |there) ([])
+          :examples $ []
+          :schema $ quote $ Fn Bool
+            -> $ List String
         'missing-at? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn missing-at? (idx)
             nil? $ indexed-value idx
@@ -832,6 +933,59 @@
               assert= :assoc $ switch-list
                 [] $ Change :replace 1
                 , true
+        'walk $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk (x n)
+            if (nil? x) 10 $ if (&<= n 0) 20 $ hop x (&- n 1)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |preserves-scalar-and-boxed-distinction)
+            :code $ quote $ do
+              assert= ([] 20 20 10)
+                [] (walk 0 2) (walk false 2) (walk nil 2)
+              assert= ([] 20 20 10)
+                []
+                  walk (indexed-value 2) 2
+                  walk (indexed-value 3) 2
+                  walk (indexed-value 4) 2
+        'walk-descend $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk-descend (x)
+            if (nil? x) 10 $ if (list? x) (hop-descend x) 20
+          :examples $ []
+          :schema $ quote $ Fn T (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |descends-closed-and-open-instances)
+            :code $ quote $ do
+              assert= ([] 20 20 10)
+                []
+                  walk-descend $ [] $ [] 0
+                  walk-descend $ [] $ [] false
+                  walk-descend $ [] $ [] nil
+              assert= ([] 20 20 10)
+                []
+                  walk-descend $ [] $ indexed-value 2
+                  walk-descend $ [] $ indexed-value 3
+                  walk-descend $ [] $ indexed-value 4
+        'walk-open $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk-open (x n)
+            if (nil? x) 10 $ if (&<= n 0) 20 $ hop-open x (&- n 1)
+          :examples $ []
+          :schema $ quote $ Fn T Number (-> Number) (:generics T) (:open :reflect)
+          :tests $ [] $ %{} 'TestEntry (:name |switches-open-value-across-mutual-recursion)
+            :code $ quote $ assert= ([] 20 10 20 10)
+              []
+                walk-open (indexed-value 2) 0
+                walk-open (indexed-value 2) 2
+                walk-open (indexed-value 3) 0
+                walk-open (indexed-value 4) 0
+        'walk-raw-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn walk-raw-map (n m)
+            if (<= n 0)
+              if (&map:contains? m :a) 7 0
+              walk-raw-map (- n 1) m
+          :examples $ []
+          :schema $ quote $ Fn Number (Map Tag Number) (-> Number)
+          :tests $ [] $ %{} 'TestEntry (:name |recursive-raw-scalar-map)
+            :code $ quote $ assert= 7
+              walk-raw-map 2 $ {} (:a 7) (:b 9)
         'zero-after-step? $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn zero-after-step? (e advance?)
             if advance?
@@ -844,42 +998,5 @@
               []
                 zero-after-step? (:: :start 0) false
                 zero-after-step? (:: :start 0) true
-        'concat-single-boxed-nil? $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn concat-single-boxed-nil? ()
-            let
-                xs $ concat $ [] (indexed-value 4) (indexed-value 3)
-                ys $ concat $ [] (indexed-value 4) |text
-              []
-                nil? $ &list:nth xs 0
-                nil? $ &list:nth xs 1
-                nil? $ &list:nth ys 0
-          :examples $ []
-          :schema $ quote $ Fn (-> (List Bool)) (:open :reflect)
-          :tests $ [] $ %{} 'TestEntry (:name |preserves-boxed-slot-storage)
-            :code $ quote $ assert= ([] true false true)
-              concat-single-boxed-nil?
-        'destruct-boxed-head-nil? $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn destruct-boxed-head-nil? (xs idx)
-            &= nil $ match (destruct-list xs)
-              (:none) nil
-              (:some _ _) (&list:nth ([] nil |text) idx)
-          :examples $ []
-          :schema $ quote $ Fn (List Number) Number (-> Bool)
-          :tests $ [] $ %{} 'TestEntry (:name |boxes-fast-path-none-arm)
-            :code $ quote $ assert= ([] true true false)
-              []
-                destruct-boxed-head-nil? ([]) 0
-                destruct-boxed-head-nil? ([] 1) 0
-                destruct-boxed-head-nil? ([] 1) 1
-        'walk-raw-map $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn walk-raw-map (n m)
-            if (<= n 0)
-              if (&map:contains? m :a) 7 0
-              walk-raw-map (- n 1) m
-          :examples $ []
-          :schema $ quote $ Fn Number (Map Tag Number) (-> Number)
-          :tests $ [] $ %{} 'TestEntry (:name |recursive-raw-scalar-map)
-            :code $ quote $ assert= 7
-              walk-raw-map 2 $ {} (:a 7) (:b 9)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main (:require)

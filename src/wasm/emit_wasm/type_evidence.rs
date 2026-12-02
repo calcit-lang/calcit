@@ -551,6 +551,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
         local_types,
         closures,
         &control_flow::PredicateScope::default(),
+        visiting,
       ) {
         return if taken {
           infer_wasm_evidence_in_scope(ctx, items.get(2)?, local_types, closures, visiting)
@@ -2710,6 +2711,201 @@ pub(super) fn find_first_recur_args(expr: &Calcit) -> Option<Vec<Calcit>> {
   xs.iter().find_map(find_first_recur_args)
 }
 
+fn destruct_list_branch_bindings(
+  ctx: &WasmGenCtx,
+  shape: &crate::wasm::host::codegen::DestructListMatch<'_>,
+  scope: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> HashMap<String, WasmTypeEvidence> {
+  let mut branch_scope = scope.clone();
+  let subject_ev = infer_wasm_evidence_in_scope(ctx, shape.subject, scope, closures, visiting);
+  if let Some(head_name) = shape.head {
+    let elem_ev = subject_ev.as_ref().and_then(|ev| {
+      if let Some(element) = ev.known_list_element() {
+        return Some(element);
+      }
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation);
+      match expanded.as_ref() {
+        CalcitTypeAnnotation::List(elem) => Some(WasmTypeEvidence {
+          storage: ev.storage.item(&Calcit::Number(0.0)),
+          set_member_types: ev.set_member_types.clone(),
+          ..WasmTypeEvidence::contract(elem.clone())
+        }),
+        _ => None,
+      }
+    });
+    if let Some(ev) = elem_ev {
+      branch_scope.insert(head_name.to_string(), ev);
+    } else {
+      branch_scope.remove(head_name.as_ref());
+    }
+  }
+  if let Some(tail_name) = shape.tail {
+    if let Some(ev) = subject_ev {
+      let rest_ty = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
+        match expand_wasm_value_type(ty).as_ref() {
+          CalcitTypeAnnotation::Tuple(slots) => {
+            if slots.len() > 1 {
+              Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots[1..].to_vec())))
+            } else {
+              Arc::new(CalcitTypeAnnotation::List(
+                crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone(),
+              ))
+            }
+          }
+          _ => ty.clone(),
+        }
+      };
+      let tail_ev = WasmTypeEvidence {
+        storage: match &ev.storage {
+          OpenStorage::List(items) => OpenStorage::List(items.get(1..).unwrap_or_default().into()),
+          other => other.clone(),
+        },
+        element_constructor: match &ev.element_constructor {
+          Some(ListConstructors::AtIndex(i, inner)) => i.checked_sub(1).map(|n| ListConstructors::AtIndex(n, inner.clone())),
+          Some(ListConstructors::Row(_)) => None,
+          fact => fact.clone(),
+        },
+        annotation: rest_ty(&ev.annotation),
+        codec_hint: ev.codec_hint.as_ref().map(rest_ty),
+        ..ev
+      };
+      branch_scope.insert(tail_name.to_string(), tail_ev);
+    } else {
+      branch_scope.remove(tail_name.as_ref());
+    }
+  }
+  branch_scope
+}
+
+fn any_reachable_recur<F>(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  scope: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+  predicate: &mut F,
+) -> bool
+where
+  F: FnMut(&[Calcit], &HashMap<String, WasmTypeEvidence>, &HashMap<String, Arc<InlineClosure>>, &mut HashSet<String>) -> bool,
+{
+  let Calcit::List(items) = expr else {
+    return false;
+  };
+  let Some(head) = items.first() else {
+    return false;
+  };
+  if matches!(head, Calcit::Proc(CalcitProc::Recur)) {
+    return predicate(&items.drop_left().to_vec(), scope, closures, visiting);
+  }
+  if matches!(head, Calcit::Syntax(CalcitSyntax::Defn, _) | Calcit::Fn { .. }) {
+    return false;
+  }
+  if matches!(head, Calcit::Syntax(CalcitSyntax::If, _)) && (3..=4).contains(&items.len()) {
+    if any_reachable_recur(ctx, &items[1], scope, closures, visiting, predicate) {
+      return true;
+    }
+    if let Some(taken) = control_flow::static_predicate_condition_outcome_in_scope(
+      ctx,
+      &items[1],
+      false,
+      scope,
+      closures,
+      &control_flow::PredicateScope::default(),
+      visiting,
+    ) {
+      return if taken {
+        any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate)
+      } else {
+        items
+          .get(3)
+          .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate))
+      };
+    }
+    return any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate)
+      || items
+        .get(3)
+        .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate));
+  }
+  if matches!(head, Calcit::Syntax(CalcitSyntax::Match, _)) && items.len() >= 3 {
+    if any_reachable_recur(ctx, &items[1], scope, closures, visiting, predicate) {
+      return true;
+    }
+    let args = items.drop_left().to_vec();
+    if let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(&args) {
+      if shape.subject_is_known_empty(scope) {
+        return any_reachable_recur(ctx, shape.none_body, scope, closures, visiting, predicate);
+      }
+      if any_reachable_recur(ctx, shape.none_body, scope, closures, visiting, predicate) {
+        return true;
+      }
+      let branch_scope = destruct_list_branch_bindings(ctx, &shape, scope, closures, visiting);
+      return any_reachable_recur(ctx, shape.some_body, &branch_scope, closures, visiting, predicate);
+    }
+    let mut branches = control_flow::match_branches(items.iter().skip(2));
+    let subject_ev = infer_wasm_evidence_in_scope(ctx, &items[1], scope, closures, visiting);
+    if let Some(shape) = subject_ev.as_ref().and_then(|ev| ev.enum_slots.as_ref()) {
+      shape.retain_branches(&mut branches);
+    }
+    return branches.into_iter().any(|branch| {
+      let Calcit::List(pair) = branch else {
+        return false;
+      };
+      let Some(body) = pair.get(1) else {
+        return false;
+      };
+      let mut branch_scope = scope.clone();
+      if let Some(Calcit::List(pat_xs)) = pair.first() {
+        for binding in pat_xs.iter().skip(1) {
+          if let Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } = binding {
+            branch_scope.remove(sym.as_ref());
+          }
+        }
+      }
+      any_reachable_recur(ctx, body, &branch_scope, closures, visiting, predicate)
+    });
+  }
+  if matches!(head, Calcit::Syntax(CalcitSyntax::CoreLet, _))
+    && items.len() >= 3
+    && let Some(Calcit::List(pair)) = items.get(1)
+  {
+    if pair.is_empty() {
+      return items
+        .iter()
+        .skip(2)
+        .any(|item| any_reachable_recur(ctx, item, scope, closures, visiting, predicate));
+    }
+    if pair.len() == 2 {
+      if any_reachable_recur(ctx, &pair[1], scope, closures, visiting, predicate) {
+        return true;
+      }
+      let name = match &pair[0] {
+        Calcit::Local(local) => local.sym.as_ref(),
+        Calcit::Symbol { sym, .. } => sym.as_ref(),
+        _ => return false,
+      };
+      let rhs_ev = infer_wasm_evidence_in_scope(ctx, &pair[1], scope, closures, visiting)
+        .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()));
+      let mut body_scope = scope.clone();
+      body_scope.insert(name.to_owned(), rhs_ev);
+      let mut body_closures = closures.clone();
+      if let Some(closure) = resolve_inline_closure_in_scope(ctx, &pair[1], scope, closures) {
+        body_closures.insert(name.to_owned(), closure);
+      } else {
+        body_closures.remove(name);
+      }
+      return items
+        .iter()
+        .skip(2)
+        .any(|item| any_reachable_recur(ctx, item, &body_scope, &body_closures, visiting, predicate));
+    }
+  }
+  items
+    .iter()
+    .any(|item| any_reachable_recur(ctx, item, scope, closures, visiting, predicate))
+}
+
 fn any_recur_arg_widens_to_boxed(
   ctx: &WasmGenCtx,
   expr: &Calcit,
@@ -2719,22 +2915,23 @@ fn any_recur_arg_widens_to_boxed(
   closures: &HashMap<String, Arc<InlineClosure>>,
   visiting: &mut HashSet<String>,
 ) -> bool {
-  let Calcit::List(xs) = expr else { return false };
-  if matches!(xs.first(), Some(Calcit::Proc(CalcitProc::Recur))) {
-    let Some(arg_expr) = xs.get(param_idx + 1) else {
-      return false;
-    };
-    let next_ev = infer_wasm_evidence_in_scope(ctx, arg_expr, scope, closures, visiting);
-    return match next_ev {
-      None => true,
-      Some(ev) => !ev.annotation.is_proven_for(&entry_ev.annotation) || ev.storage == OpenStorage::Boxed,
-    };
-  }
-  if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _) | Calcit::Fn { .. })) {
-    return false;
-  }
-  xs.iter()
-    .any(|item| any_recur_arg_widens_to_boxed(ctx, item, param_idx, entry_ev, scope, closures, visiting))
+  any_reachable_recur(
+    ctx,
+    expr,
+    scope,
+    closures,
+    visiting,
+    &mut |args, branch_scope, branch_closures, visiting| {
+      let Some(arg_expr) = args.get(param_idx) else {
+        return false;
+      };
+      let next_ev = infer_wasm_evidence_in_scope(ctx, arg_expr, branch_scope, branch_closures, visiting);
+      match next_ev {
+        None => true,
+        Some(ev) => !ev.annotation.is_proven_for(&entry_ev.annotation) || ev.storage == OpenStorage::Boxed,
+      }
+    },
+  )
 }
 
 impl crate::wasm::host::codegen::DestructListMatch<'_> {
@@ -2744,37 +2941,33 @@ impl crate::wasm::host::codegen::DestructListMatch<'_> {
   }
 }
 
-/// A match on an unchanged parameter can eliminate every back edge from this invocation.
-fn has_reachable_recur(body: &[Calcit], scope: &HashMap<String, WasmTypeEvidence>) -> bool {
-  body.iter().any(|form| {
-    if let Calcit::List(items) = form
-      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _)))
-      && let Some(shape) = crate::wasm::host::codegen::destruct_list_match_shape(&items.drop_left().to_vec())
-      && shape.subject_is_known_empty(scope)
-    {
-      find_first_recur_args(shape.none_body).is_some()
-    } else if let Calcit::List(items) = form
-      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _)))
-      && let Some(Calcit::Local(local)) = items.get(1)
-      && let Some(shape) = scope.get(local.sym.as_ref()).and_then(|ev| ev.enum_slots.as_ref())
-    {
-      let mut branches = control_flow::match_branches(items.iter().skip(2));
-      shape.retain_branches(&mut branches);
-      branches.iter().any(|branch| find_first_recur_args(branch).is_some())
-    } else {
-      find_first_recur_args(form).is_some()
-    }
-  })
+/// Static branch folding on an unchanged parameter can eliminate every back edge from this invocation.
+pub(super) fn has_reachable_recur(
+  ctx: &WasmGenCtx,
+  body: &[Calcit],
+  scope: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> bool {
+  body
+    .iter()
+    .any(|form| any_reachable_recur(ctx, form, scope, closures, visiting, &mut |_, _, _, _| true))
 }
 
 // A call argument describes the first iteration only. The loop emitter validates
 // back edges separately, so return inference cannot export that initial layout.
-fn forget_recurrent_enum_layouts(closure: &InlineClosure, types: &mut HashMap<String, WasmTypeEvidence>) {
+fn forget_recurrent_enum_layouts(
+  ctx: &WasmGenCtx,
+  closure: &InlineClosure,
+  types: &mut HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) {
   if closure.params.iter().any(|param| {
     types.get(param).is_some_and(|ev| {
       ev.element_constructor.is_some() || ev.literal_fields.is_some() || ev.enum_slots.is_some() || ev.has_nominal_enum_type()
     })
-  }) && has_reachable_recur(&closure.body, types)
+  }) && has_reachable_recur(ctx, &closure.body, types, closures, visiting)
   {
     for param in &closure.params {
       if let Some(ev) = types.get_mut(param) {
@@ -2827,7 +3020,7 @@ pub(super) fn infer_inline_closure_result_with_evidences(
       WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone()))),
     );
   }
-  forget_recurrent_enum_layouts(closure, &mut body_types);
+  forget_recurrent_enum_layouts(ctx, closure, &mut body_types, &body_closures, visiting);
   let executable = closure
     .body
     .iter()
@@ -2907,7 +3100,7 @@ pub(super) fn infer_inline_closure_result(
       body_types.insert(param, ev);
     }
   }
-  forget_recurrent_enum_layouts(closure, &mut body_types);
+  forget_recurrent_enum_layouts(ctx, closure, &mut body_types, &body_closures, visiting);
   let executable = closure
     .body
     .iter()
@@ -3219,22 +3412,29 @@ pub(super) fn infer_wasm_callable_result(
     return boxed_fallback();
   }
   let mut body_closures = HashMap::new();
-  let scope = (|| {
-    let mut bindings = TypeBindings::new();
-    let mut scope = HashMap::with_capacity(params.len());
-    for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
-      let actual = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)?;
-      if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
-        return None;
-      }
-      scope.insert(name.clone(), actual);
+  let mut initial_scope = HashMap::with_capacity(params.len());
+  let mut bindings = TypeBindings::new();
+  let mut args_matched = true;
+  for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
+    let Some(actual) = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting) else {
+      args_matched = false;
+      break;
+    };
+    if !prove_wasm_arg_bindings(&actual.annotation, expected, &mut bindings) {
+      args_matched = false;
+      break;
     }
-    let has_recur = has_reachable_recur(&body, &scope);
+    initial_scope.insert(name.clone(), actual);
+  }
+  if !args_matched {
+    return boxed_fallback();
+  }
+  visiting.insert(key.clone());
+  let scope = (|| {
+    let mut scope = initial_scope;
+    let has_recur = has_reachable_recur(ctx, &body, &scope, &body_closures, visiting);
     let invariant = if has_recur && scope.values().any(|ev| ev.element_constructor.is_some()) {
-      visiting.insert(key.clone());
-      let result = list_fold_invariant(ctx, &body, &params, &scope, visiting);
-      visiting.remove(&key);
-      result
+      list_fold_invariant(ctx, &body, &params, &scope, visiting)
     } else {
       None
     };
@@ -3266,14 +3466,11 @@ pub(super) fn infer_wasm_callable_result(
         let entry_boxable = actual.storage == OpenStorage::Boxed
           || proven_scalar_kind(&entry_ty).is_some()
           || ContainerSlotKind::from_type_annotation(&entry_ty) == ContainerSlotKind::ExactHeapPtr;
-        let widens_to_boxed = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic) && entry_boxable && {
-          visiting.insert(key.clone());
-          let result = body
+        let widens_to_boxed = matches!(parameter_type.as_ref(), CalcitTypeAnnotation::Dynamic)
+          && entry_boxable
+          && body
             .iter()
             .any(|form| any_recur_arg_widens_to_boxed(ctx, form, param_idx, actual, &original_scope, &body_closures, visiting));
-          visiting.remove(&key);
-          result
-        };
         let mut widened = WasmTypeEvidence::contract(parameter_type);
         widened.storage = if widens_to_boxed {
           OpenStorage::Boxed
@@ -3288,9 +3485,9 @@ pub(super) fn infer_wasm_callable_result(
     Some(scope)
   })();
   let Some(scope) = scope else {
+    visiting.remove(&key);
     return boxed_fallback();
   };
-  visiting.insert(key.clone());
   let inferred = body
     .iter()
     .rfind(|form| !crate::wasm::host::builtins::syntax::is_function_metadata_hint(form))
