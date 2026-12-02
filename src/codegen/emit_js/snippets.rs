@@ -115,7 +115,7 @@ pub fn tmpl_tail_recursion(
 pub fn tmpl_import_procs(name: String) -> String {
   format!(
     "
-import {{init_tags, arrayToList, listToArray, CalcitSliceList, CalcitSymbol, CalcitRecur}} from {name};
+import {{init_tags, arrayToList, listToArray, CalcitSliceList, CalcitSymbol, CalcitRecur, CalcitCirruQuote}} from {name};
 import * as $procs from {name};
 export * from {name};
 ",

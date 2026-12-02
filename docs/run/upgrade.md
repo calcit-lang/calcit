@@ -198,7 +198,7 @@ assert= 5 $ (\ + 2 %) 3
   - 若原本在值位置依赖双参数 `if` 在假分支返回 `nil`，请显式补齐三参数 `else` 分支（如 `if cond val nil`），或改用 `Option :some` / `Option :none`。
   - `trim` 双参数模式与 JS `&compare` 统一按 Unicode 标量语义与码点顺序比较（例如 `U+E000` 小于 `U+1F600` `"😀"`）。
 - **核心 `Hash` Trait 与 `Eq`/`Hash` 泛型收紧（#2942、#2950、#2958）**：新增核心 `Hash` trait 并补齐 `Buffer` / `BufList` / `Unit` / `Numeric` / `Method` 等内建 `Eq`/`Compare`/`Hash`/`Debug` 实现；`=`, `not=`, `/=`, `&list:includes?`, `includes?` 与 `distinct-values` 要求相应泛型参数满足 `:where $ T Eq`（或 `Eq` + `Hash`）；跨端统一 `identical?`（Native `DynTrait` 与 `Fn` 按指针/引用身份比较、`String` 在 WASM 按内容比较），请避免对 `JsObject`、`Fn` 或开放 `Dynamic` 直接调用 `=`。
-  - 若历史状态对比（`Dynamic` 与 `false`、`nil` 或异构值比较）触发 `E_GENERIC_WHERE_BOUND_MISMATCH`：优先收窄后再用 `=`（例如 `(and (bool? value) (= value false))`、`(nil? value)` 或 `decode-map-as`）；若业务确实需要在未收窄的开放边界上做值比较，改用 `&=`（深比较）。仅当需要引用身份语义时使用 `identical?`：它对列表、映射、集合、结构体、枚举值（含 `Option`）与引用按引用比较，独立构造的相等容器结果为 `false`；标量（`nil`、布尔、数字、字符串、标签）仍按值比较，例如 `identical? value false`。
+  - 若历史状态对比（`Dynamic` 与 `false`、`nil` 或异构值比较）触发 `E_GENERIC_WHERE_BOUND_MISMATCH`：优先收窄后再用 `=`（例如 `(and (bool? value) (= value false))`、`(nil? value)` 或 `decode-map-as`）；若业务确实需要在未收窄的开放边界上做值比较（如持久化补丁对比含额外元数据与 `CirruQuote` 的开放 `Struct`/`Map`），使用受支持且已去掉 `:internal` 标记的二元深比较 `&=`。`&=` 在 Native 与 JS 上按结构深度比较，在 WASM 上保留 `E_WASM_NIL_TYPE_EVIDENCE` 标量碰撞守卫，且三端均以 `E_HOST_VALUE_EQUALITY` 拒绝宿主句柄（宿主对象改用 `identical?`）。仅当需要引用身份语义时使用 `identical?`：它对列表、映射、集合、结构体、枚举值（含 `Option`）与引用按引用比较，独立构造的相等容器结果为 `false`；标量（`nil`、布尔、数字、字符串、标签）仍按值比较，例如 `identical? value false`。需要保留原值的异构 Cirru EDN 去重与排序见[类型指南](../type-guidance.md#异构-edn-集合去重)的 `edn:distinct` 与 `edn:sort`。
   - 与 JavaScript 宿主 `undefined` / `null` 判等时，改用 `js-nullish?` / `js-present?`（仅当确实需要按引用语义比对宿主对象身份时使用 `identical?`），避免直接对 `JsObject` / `JsNullish` 调用 `=`。
 
 ```cirru
@@ -3560,8 +3560,7 @@ pattern match。
 - 只是判断类别：使用 `string?`、`number?`、`tag?` 等类型谓词；
 - 比较 Option/Result 或其他 nominal enum：先使用对应 predicate/method 或 pattern match，再比较 payload。
 
-不要把业务调用改成底层 `&=` 来绕过检查。`&=` 和 `&compare` 保留跨类型运行时语义，只供经过审计的
-core/runtime 边界使用，后续会作为独立的 internal runtime-polymorphic contract 继续跟踪。
+不要在应通过类型收窄或名义建模解决的业务代码中盲目用 `&=` 掩盖真实类型错误。`calcit.core/&=` 作为唯一经过审计的跨后端开放深比较入口，已正式去掉 `:internal` 标记并在 Native / JS / WASM（非碰撞或装箱操作数）上提供一致的结构比较合同（宿主句柄仍由 `E_HOST_VALUE_EQUALITY` 拒绝）；`&compare` 继续保留内部跨类型全序语义，开放 Cirru EDN 排序应优先使用受检入口 `edn:sort`。
 
 ### 3.7 format 的边界
 

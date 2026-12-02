@@ -60,6 +60,7 @@ enum PseudoTypeIndex {
   symbol,
   tag,
   string,
+  cirru_quote,
   ref,
   enum_value,
   buffer,
@@ -75,7 +76,6 @@ enum PseudoTypeIndex {
   dyn_trait,
   impl,
   fn,
-  cirru_quote,
   any_box,
 }
 

@@ -1074,6 +1074,18 @@ defn main! ()
         "unconstrained generic capture in empty group-by rejected",
         "ns app.main\ndefn bad (y)\n  hint-fn $ Fn T (-> Dynamic) (:generics T)\n  group-by ([]) (fn (_x) y)\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , bad\n  , &unit",
       ),
+      (
+        "distinct rejects List Dynamic even under open reflect",
+        "ns app.main\ndefn repro-distinct (xs)\n  hint-fn $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  distinct xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-distinct\n  , &unit",
+      ),
+      (
+        "distinct-values rejects Map String Dynamic even under open reflect",
+        "ns app.main\ndefn repro-distinct-values (m)\n  hint-fn $ Fn (Map String Dynamic) (-> (Set Dynamic)) (:open :reflect)\n  distinct-values m\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-distinct-values\n  , &unit",
+      ),
+      (
+        "1-arg sort rejects List Dynamic even under open reflect",
+        "ns app.main\ndefn repro-sort (xs)\n  hint-fn $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)\n  sort xs\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , repro-sort\n  , &unit",
+      ),
     ] {
       let (_res, warnings, _entries) = run_app(bad_code);
       assert!(
