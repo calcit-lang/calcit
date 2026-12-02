@@ -1408,6 +1408,226 @@ fn strict_workflow_checks_each_definition_with_its_entry_type_slots() {
 }
 
 #[test]
+fn strict_workflow_uses_unique_dependency_entry_for_unowned_alias() {
+  // #3104: the alias is not reachable from either entry, but its nominal
+  // definition and implementation are reachable only from downloader.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  let before = fs::read(&snapshot).unwrap();
+  let args = ["--workflow", "strict", "--verify", "--format", "json"];
+  for entry in ["default", "downloader"] {
+    let output = run_fix_with_entry(&snapshot, entry, &args);
+    assert_success(&output, "unowned alias must use its unique dependency entry");
+    let report = parse_stdout(&output);
+    assert_eq!(report["data"]["workflow"]["status"], "passed");
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+  }
+  assert_eq!(fs::read(&snapshot).unwrap(), before, "verification must stay read-only");
+}
+
+#[test]
+fn strict_workflow_still_rejects_invalid_callback_in_inferred_entry() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  let edit = run_calcit(
+    &snapshot,
+    &[
+      "tree",
+      "replace",
+      "app.dl.jobs/HandlerImpl",
+      "--path",
+      "3.1.3.2.1.1",
+      "--input-format",
+      "cirru",
+      "--expect",
+      "quote callback",
+      "--code",
+      "quote true",
+    ],
+  );
+  assert_success(&edit, "install invalid callback fixture");
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!output.status.success(), "real callable mismatch must remain rejected");
+  let report = parse_stdout(&output);
+  assert!(
+    report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|diagnostic| diagnostic["code"] == "E_CALL_ARGUMENT_MISMATCH"),
+    "{report}"
+  );
+}
+
+#[test]
+fn strict_workflow_ignores_shared_dependencies_when_inferring_an_entry() {
+  // Both entries call `shared`, while only downloader reaches Handler. The
+  // unowned alias references both and must retain the downloader context.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/shared", "--input-format", "cirru", "--code", "quote $ defn shared () &unit"],
+    ["edit", "schema", "app.dl.jobs/shared", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+    ["edit", "add-import", "app.main", "--input-format", "cirru", "--code", "quote $ app.dl.jobs :as jobs"],
+    ["edit", "def", "app.main/main!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn main! () (send! $ Op :inc) (jobs/shared) &unit"],
+    ["edit", "def", "app.dl/main!", "--overwrite", "--input-format", "cirru", "--code", "quote $ defn main! () (jobs/run-job! (jobs/Job :fetch)) (jobs/shared) jobs/Handler &unit"],
+    ["edit", "def", "app.dl.jobs/HandlerAlias", "--overwrite", "--input-format", "cirru", "--code", "quote $ def HandlerAlias $ let ((_ $ shared)) Handler"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install shared dependency fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "a shared dependency must not obscure the unique context");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "passed");
+  assert_eq!(report["diagnostics"], serde_json::json!([]));
+
+  // A different unowned definition depends only on the shared function, so
+  // it has no unique entry; an unbound slot must still be rejected.
+  let ambiguous = serde_json::json!([
+    [
+      "edit",
+      "def",
+      "app.dl.jobs/unknown-context",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ defn unknown-context (job) (shared) &unit"
+    ],
+    [
+      "edit",
+      "schema",
+      "app.dl.jobs/unknown-context",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ Fn *job-op (-> Unit)"
+    ]
+  ])
+  .to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &ambiguous]),
+    "install ambiguous fixture",
+  );
+  let rejected = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!rejected.status.success(), "an ambiguous unbound slot must remain rejected");
+  let rejected_report = parse_stdout(&rejected);
+  assert!(
+    rejected_report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["code"] == "E_UNBOUND_TYPE_SLOT")
+  );
+}
+
+#[test]
+fn strict_workflow_keeps_conflicting_dependency_contexts_conservative() {
+  // This unowned alias depends on definitions exclusive to different
+  // entries. Choosing either context as a proof would discard contrary
+  // evidence; it must not turn the workflow green.
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "add-import", "app.dl.jobs", "--input-format", "cirru", "--code", "quote $ app.main :as main"],
+    ["edit", "def", "app.dl.jobs/ConflictingAlias", "--input-format", "cirru", "--code", "quote $ def ConflictingAlias $ let ((_ $ main/send! $ main/Op :inc)) Handler"],
+    ["edit", "schema", "app.dl.jobs/ConflictingAlias", "--input-format", "cirru", "--code", "quote EnumDef"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install conflicting dependency fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(!output.status.success(), "conflicting entry contexts must not pass");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "failed");
+  assert!(
+    report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|diagnostic| { diagnostic["code"] == "E_CALL_ARGUMENT_UNPROVEN" && diagnostic["definition"] == "app.dl.jobs/HandlerImpl" })
+  );
+}
+
+#[test]
+fn strict_workflow_handles_unowned_dependency_cycles() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/cycle-a", "--input-format", "cirru", "--code", "quote $ defn cycle-a () (cycle-b) &unit"],
+    ["edit", "schema", "app.dl.jobs/cycle-a", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"],
+    ["edit", "def", "app.dl.jobs/cycle-b", "--input-format", "cirru", "--code", "quote $ defn cycle-b () (cycle-a) Handler &unit"],
+    ["edit", "schema", "app.dl.jobs/cycle-b", "--input-format", "cirru", "--code", "quote $ Fn (-> Unit)"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install recursive fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "dependency cycles must terminate and use their unique context");
+  assert_eq!(parse_stdout(&output)["data"]["workflow"]["status"], "passed");
+
+  // A cycle with no exclusive entry dependencies (nor conflicting ones) must
+  // terminate and remain on the conservative default context.
+  #[rustfmt::skip]
+  let conservative_cycle = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/unbound-cycle-a", "--input-format", "cirru", "--code", "quote $ defn unbound-cycle-a (job) (unbound-cycle-b job) &unit"],
+    ["edit", "schema", "app.dl.jobs/unbound-cycle-a", "--input-format", "cirru", "--code", "quote $ Fn *job-op (-> Unit)"],
+    ["edit", "def", "app.dl.jobs/unbound-cycle-b", "--input-format", "cirru", "--code", "quote $ defn unbound-cycle-b (job) (unbound-cycle-a job) &unit"],
+    ["edit", "schema", "app.dl.jobs/unbound-cycle-b", "--input-format", "cirru", "--code", "quote $ Fn *job-op (-> Unit)"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &conservative_cycle]),
+    "install conservative recursive fixture",
+  );
+  let rejected = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert!(
+    !rejected.status.success(),
+    "ambiguous unowned cycle must stay on the conservative default context"
+  );
+  let rejected_report = parse_stdout(&rejected);
+  assert!(
+    rejected_report["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|d| d["code"] == "E_UNBOUND_TYPE_SLOT"),
+    "{rejected_report}"
+  );
+}
+
+#[test]
+fn strict_workflow_infers_entry_across_transitive_unowned_chain() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/fix-entry-unowned.cirru", &snapshot).unwrap();
+  #[rustfmt::skip]
+  let edits = serde_json::json!([
+    ["edit", "def", "app.dl.jobs/OuterHandlerAlias", "--input-format", "cirru", "--code", "quote $ def OuterHandlerAlias HandlerAlias"],
+    ["edit", "schema", "app.dl.jobs/OuterHandlerAlias", "--input-format", "cirru", "--code", "quote EnumDef"]
+  ]).to_string();
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "transaction", "--code", &edits]),
+    "install transitive unowned alias fixture",
+  );
+  let output = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
+  assert_success(&output, "transitive unowned alias chain must adopt its unique dependency entry");
+  let report = parse_stdout(&output);
+  assert_eq!(report["data"]["workflow"]["status"], "passed");
+  assert_eq!(report["diagnostics"], serde_json::json!([]));
+}
+
+#[test]
 fn strict_workflow_applies_safe_fixes_without_claiming_unproven_contracts() {
   let directory = TestDirectory::create();
   let snapshot = directory.path().join("calcit.cirru");
