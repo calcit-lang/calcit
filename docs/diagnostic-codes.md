@@ -131,7 +131,7 @@
 | `E_FFI_IR_UNSUPPORTED_TYPE` | `src/wasm/ffi_interface_ir.rs` |
 | `E_FN_ARG_TYPE_MISMATCH` | `src/runner/preprocess/call_lowering.rs`<br>`src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
 | `E_FN_ARITY` | `src/runner/preprocess/call_lowering.rs` |
-| `E_FN_RETURN_TYPE_MISMATCH` | `src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
+| `E_FN_RETURN_TYPE_MISMATCH` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
 | `E_FN_RETURN_UNPROVEN` | `src/bin/cli_handlers/fix.rs`<br>`src/bin/cli_handlers/fix/compiler_review.rs`<br>`src/runner/preprocess/type_checking.rs` |
 | `E_GENERIC_WHERE_BOUND_MISMATCH` | `src/runner/preprocess/type_checking.rs` |
 | `E_HINT_FN_ARITY` | `src/runner/preprocess/special_forms.rs` |
@@ -186,7 +186,7 @@
 | `E_MATCH_SHAPE` | `src/runner/preprocess/control_flow.rs` |
 | `E_MATCH_WILDCARD_NOT_LAST` | `src/runner/preprocess/control_flow.rs` |
 | `E_METHOD_ARG_TYPE_MISMATCH` | `src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/type_checking.rs` |
-| `E_METHOD_ARITY` | `src/runner/preprocess/nominal_checks.rs` |
+| `E_METHOD_ARITY` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/nominal_checks.rs` |
 | `E_METHOD_RECEIVER_LOAD_FAILED` | `src/runner/preprocess/method_resolution.rs` |
 | `E_MISSING_TRAIT_IMPL` | `src/program/impl_attach.rs`<br>`src/program/tests.rs` |
 | `E_NIL_FOR_UNIT` | `src/runner/preprocess/defn_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
