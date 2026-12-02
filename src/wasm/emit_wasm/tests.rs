@@ -7043,17 +7043,36 @@ fn review_fixes_rest_recur_enum_assoc_lifted_number_and_closed_map_merge() {
   );
   super::structs::emit_enum_assoc(&mut enum_ctx, &[enum_local, Calcit::Number(1.5), Calcit::Number(2.0)])
     .expect("emit_enum_assoc emits validation");
-  let trunc_pos = enum_ctx
+  let trunc_cmp_pos = enum_ctx
     .instructions
-    .iter()
-    .position(|ins| matches!(ins, Instruction::F64Trunc))
-    .expect("enum_assoc emits F64Trunc");
+    .windows(3)
+    .position(|w| matches!(w, [Instruction::F64Trunc, Instruction::F64Eq, Instruction::I32And]))
+    .expect("enum_assoc emits F64Trunc -> F64Eq -> I32And comparison");
+  let trap_guard_pos = enum_ctx.instructions[trunc_cmp_pos + 3..]
+    .windows(5)
+    .position(|w| {
+      matches!(
+        w,
+        [
+          Instruction::I32And,
+          Instruction::I32Eqz,
+          Instruction::If(wasm_encoder::BlockType::Empty),
+          Instruction::Unreachable,
+          Instruction::End
+        ]
+      )
+    })
+    .map(|offset| trunc_cmp_pos + 3 + offset)
+    .expect("fractional index comparison must gate an Unreachable trap block");
   let conv_pos = enum_ctx
     .instructions
     .iter()
     .rposition(|ins| matches!(ins, Instruction::I32TruncF64U))
     .expect("enum_assoc emits I32TruncF64U");
-  assert!(trunc_pos < conv_pos, "fractional index check must precede I32TruncF64U");
+  assert!(
+    trap_guard_pos + 5 <= conv_pos,
+    "fractional index trap guard must precede I32TruncF64U"
+  );
 
   // 3. compile_closure_body unboxes a Number-declared lifted callback returning a Boxed(Number) tail.
   let boxed_cap = Calcit::Local(CalcitLocal {
@@ -7187,4 +7206,146 @@ fn review_fixes_rest_recur_enum_assoc_lifted_number_and_closed_map_merge() {
     OpenStorage::Unspecified,
     "assoc with non-boxable Dynamic replacement must not inherit boxed receiver storage"
   );
+}
+
+#[test]
+fn followup_3133_optional_recur_mixed_number_map_and_self_closure_unbox() {
+  use super::closure::ClosureParamShape;
+  use super::heap::{
+    ContainerSlotKind, ELEM_SCALAR_TAG_SHIFT, ELEM_STRICT_BOXED_FLAG, SLOT_KIND_MASK, ScalarKindTag, pack_map_kv_header, pack_slot_desc,
+  };
+  use super::{OpenStorage, emit_expr};
+
+  let mut env = empty_test_wasm_env();
+  env.runtime_fn_index.insert("__rt_map_root_from_flat".to_owned(), 7);
+  env.tag_index.insert("a".to_owned(), 100);
+  env.tag_index.insert("b".to_owned(), 101);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("followup_3133"),
+  });
+
+  // 1. Omitted optional positional `recur` normalizes `nil` identically to explicit `nil`.
+  let mk_opt_recur_ctx = || {
+    let mut ctx = WasmGenCtx::new(2, env.clone());
+    ctx.arg_indices = vec![0, 1];
+    ctx.block_depth = 0;
+    ctx.recur_shape = Some((1, false));
+    ctx.recur_evidence = Some(vec![
+      WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+      WasmTypeEvidence {
+        storage: OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone())
+      },
+    ]);
+    ctx
+  };
+  let mut omitted_ctx = mk_opt_recur_ctx();
+  emit_proc_call(&mut omitted_ctx, &CalcitProc::Recur, &[Calcit::Number(0.0)]).expect("omitted optional recur emits");
+  let mut explicit_ctx = mk_opt_recur_ctx();
+  emit_proc_call(&mut explicit_ctx, &CalcitProc::Recur, &[Calcit::Number(0.0), Calcit::Nil])
+    .expect("explicit nil optional recur emits");
+  let nil_tag = *env.tag_index.get("nil").unwrap() as i32;
+  assert!(
+    omitted_ctx
+      .instructions
+      .iter()
+      .any(|ins| matches!(ins, Instruction::I32Const(tag) if *tag == nil_tag))
+      && omitted_ctx
+        .instructions
+        .iter()
+        .any(|ins| matches!(ins, Instruction::I32Const(magic) if *magic == super::HEAP_MAGIC)),
+    "omitted optional recur must allocate boxed nil into Boxed recur slot"
+  );
+  assert_eq!(
+    format!("{:?}", omitted_ctx.instructions),
+    format!("{:?}", explicit_ctx.instructions),
+    "omitted optional recur must lower identically to explicit nil"
+  );
+
+  // 2. Mixed `{:a boxed_num, :b 7}` unboxes boxed scalar and keeps PureScalar(Number) header.
+  let boxed_num = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("boxed_num")),
+    sym: Arc::from("boxed_num"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let mut map_ctx = WasmGenCtx::new(1, env.clone());
+  map_ctx.locals.insert("boxed_num".to_owned(), 0);
+  map_ctx.local_types.insert(
+    "boxed_num".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+    },
+  );
+  super::maps::emit_map_new(
+    &mut map_ctx,
+    &[Calcit::tag("a"), boxed_num.clone(), Calcit::tag("b"), Calcit::Number(7.0)],
+  )
+  .expect("mixed boxed/raw closed Number map emits");
+  assert!(
+    map_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Load(_))),
+    "mixed closed Number map must unbox Boxed scalar entry"
+  );
+  let expected_kv_header = pack_map_kv_header(
+    pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Tag),
+    pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Number),
+  ) as i32;
+  assert!(
+    map_ctx
+      .instructions
+      .iter()
+      .any(|ins| matches!(ins, Instruction::I32Const(c) if *c == expected_kv_header)),
+    "mixed closed Number map header must mark values as PureScalar(Number), not unstrict DynamicBoxed"
+  );
+  let wrong_unstrict_header = pack_map_kv_header(
+    pack_slot_desc(ContainerSlotKind::PureScalar, false, ScalarKindTag::Tag),
+    ContainerSlotKind::DynamicBoxed as u32,
+  ) as i32;
+  assert!(
+    !map_ctx
+      .instructions
+      .iter()
+      .any(|ins| matches!(ins, Instruction::I32Const(c) if *c == wrong_unstrict_header)),
+    "mixed closed Number map must never emit DynamicBoxed with cleared ELEM_STRICT_BOXED_FLAG"
+  );
+  let _ = (ELEM_SCALAR_TAG_SHIFT, ELEM_STRICT_BOXED_FLAG, SLOT_KIND_MASK);
+
+  // 3. emit_self_closure_call unboxes Boxed(Number) argument when target param expects closed Number.
+  let mut self_ctx = WasmGenCtx::new(2, env);
+  self_ctx.locals.insert("boxed_num".to_owned(), 1);
+  self_ctx.local_types.insert(
+    "boxed_num".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+    },
+  );
+  let shape = ClosureParamShape {
+    params: vec!["x".to_owned()],
+    required: 1,
+    rest: false,
+    option_types: vec![],
+  };
+  let arg_types = vec![Arc::new(CalcitTypeAnnotation::Number)];
+  super::closure::emit_self_closure_call(&mut self_ctx, 99, &shape, &arg_types, std::slice::from_ref(&boxed_num))
+    .expect("emit_self_closure_call succeeds");
+  assert!(
+    self_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Load(_))),
+    "emit_self_closure_call must unbox Boxed(Number) arg for closed Number parameter"
+  );
+  // Sanity: confirm plain emit_expr of boxed_num without unboxing would NOT load F64Load.
+  let mut plain_ctx = WasmGenCtx::new(2, empty_test_wasm_env());
+  plain_ctx.locals.insert("boxed_num".to_owned(), 1);
+  plain_ctx.local_types.insert(
+    "boxed_num".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+    },
+  );
+  emit_expr(&mut plain_ctx, &boxed_num).expect("plain emit_expr");
+  assert!(!plain_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Load(_))));
 }

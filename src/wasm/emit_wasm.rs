@@ -2441,8 +2441,15 @@ impl OpenStorage {
     }
     // Named Tag-keyed records without colliding scalar kinds (`nil`/`bool`/`unit`
     // or multiple scalar families) stay unboxed to match `encode-map-as` field
-    // equality, while colliding scalar/open maps box values.
-    if named_fields && !multiple_scalar_kinds && !has_nil_bool_unit {
+    // equality, while colliding scalar/open maps or un-unboxable Boxed values box all entries.
+    if named_fields
+      && !multiple_scalar_kinds
+      && !has_nil_bool_unit
+      && !values.iter().any(|v| {
+        v.storage == Self::Boxed
+          && proven_scalar_kind(&expand_wasm_value_type(v.scalar_origin.as_ref().unwrap_or(&v.annotation))).is_none()
+      })
+    {
       return Some(Self::Unspecified);
     }
     if heterogeneous && scalar_kind.is_some() {
@@ -2980,6 +2987,8 @@ struct WasmGenCtx {
   closures: Rc<RefCell<closure::ClosureRegistry>>,
   /// Self-binding for the lifted recursive closure currently being compiled: `(name, body_fn_idx, shape)`.
   self_closure: Option<(String, u32, closure::ClosureParamShape)>,
+  /// Resolved positional parameter type contracts for `self_closure`.
+  self_closure_arg_types: Vec<Arc<CalcitTypeAnnotation>>,
   /// Target-approved host imports keyed by `(module, field)`.
   host_imports: HashMap<(String, String), u32>,
   /// Selected output ABI. Surface Calcit calls stay target-independent.
@@ -3099,6 +3108,7 @@ impl WasmGenCtx {
       dyn_traits: env.dyn_traits,
       closures: env.closures,
       self_closure: None,
+      self_closure_arg_types: Vec::new(),
       host_imports: env.host_imports,
       target: env.target,
       boundary: env.boundary,
@@ -6831,7 +6841,8 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       if let Some((ref self_name, body_fn_idx, ref shape)) = ctx.self_closure.clone()
         && self_name == name
       {
-        return closure::emit_self_closure_call(ctx, body_fn_idx, shape, &args_list);
+        let arg_types = ctx.self_closure_arg_types.clone();
+        return closure::emit_self_closure_call(ctx, body_fn_idx, shape, &arg_types, &args_list);
       }
       if let Some(Calcit::Proc(proc)) = ctx.value_imports.get(&qualified).cloned() {
         return emit_proc_call(ctx, &proc, &args_list);
@@ -6986,7 +6997,8 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &crate::wasm::host::calcit::CalcitLi
       if let Some((ref self_name, body_fn_idx, ref shape)) = ctx.self_closure.clone()
         && self_name == &local_name
       {
-        return closure::emit_self_closure_call(ctx, body_fn_idx, shape, &args_list);
+        let arg_types = ctx.self_closure_arg_types.clone();
+        return closure::emit_self_closure_call(ctx, body_fn_idx, shape, &arg_types, &args_list);
       }
       Err(format!("undefined local used as function: {}", local.sym))
     }
@@ -8283,8 +8295,10 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
         } else {
           OpenStorage::Unspecified
         };
-        let mut temps = Vec::new();
-        for (i, arg) in args.iter().enumerate() {
+        let mut temps = Vec::with_capacity(positional);
+        let loop_end = args.len().max(positional);
+        for i in 0..loop_end {
+          let arg = args.get(i).unwrap_or(&Calcit::Nil);
           let target_repr = if i < positional {
             ctx.arg_indices.get(i).map_or(NativeValRepr::F64, |&idx| ctx.local_repr(idx))
           } else {
@@ -8310,12 +8324,6 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
         } else {
           vec![]
         };
-        while temps.len() < positional {
-          let nil = ctx.alloc_local();
-          ctx.emit(f64_const(0.0));
-          ctx.emit(Instruction::LocalSet(nil));
-          temps.push(nil);
-        }
         if rest {
           let list = if rest_elem_storage == OpenStorage::Boxed {
             lists::emit_list_from_locals_desc(ctx, &trailing, strict_boxed_slot_desc())

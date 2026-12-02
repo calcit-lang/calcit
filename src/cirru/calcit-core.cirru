@@ -5745,6 +5745,13 @@
                   &enum:assoc (Data :bool true) 1 boxed
                   , 1
               :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |updates-payload-at-index-1)
+              :code $ quote $ let
+                  source $ Data :other 9
+                  updated $ &enum:assoc source 1 42
+                assert= :other $ &enum:nth updated 0
+                assert= 42 $ &enum:nth updated 1
+              :tags $ #{} :core :unit
         'Debug $ %{} 'CodeEntry
           :doc "|Core trait: Debug. All built-in Calcit values implement this diagnostic representation."
           :code $ quote $ deftrait Debug
@@ -13868,6 +13875,17 @@
                       {} $ :a 3
                 assert= ({})
                   ({}) .merge $ {}
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |combines-closed-number-and-boxed-maps)
+              :code $ quote $ let
+                  closed $ {} (:a 41) (:b 7)
+                  boxed $ {} (:c |hi) (:d true)
+                  merged $ merge closed boxed
+                assert= (Some 41) (&map:get closed :a)
+                assert= (Some 7) (&map:get closed :b)
+                assert= (Some 41) (get merged :a)
+                assert= (Some 7) (get merged :b)
+                assert= (Some true) (get merged :d)
               :tags $ #{} :core :unit
         'min $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn min (xs)

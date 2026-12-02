@@ -1304,32 +1304,62 @@ pub(super) fn emit_closure_call_from_locals(ctx: &mut WasmGenCtx, fn_local: u32,
   Ok(())
 }
 
+fn emit_unbox_boxed_scalar_into_local(ctx: &mut WasmGenCtx, local: u32, kind: &str) {
+  match kind {
+    "number" => {
+      super::equality::emit_unbox_boxed_number_local(ctx, local);
+      ctx.emit(Instruction::LocalSet(local));
+    }
+    "bool" | "tag" => super::equality::emit_unbox_scalar_if_tag(ctx, local, kind, false),
+    "nil" | "unit" => super::equality::emit_unbox_scalar_if_tag(ctx, local, kind, true),
+    _ => {}
+  }
+}
+
 /// Emits a direct self-recursive call to the current lifted closure's `__closure_body_<id>`
 /// without going through `__closure_call_<arity>`.
 pub(super) fn emit_self_closure_call(
   ctx: &mut WasmGenCtx,
   body_fn_idx: u32,
   shape: &ClosureParamShape,
+  arg_types: &[Arc<CalcitTypeAnnotation>],
   args_list: &[Calcit],
 ) -> Result<(), String> {
   if !shape.accepts(args_list.len()) {
     ctx.emit(Instruction::Unreachable);
     return Ok(());
   }
+  let positional = shape.positional();
+  let option_start = positional.saturating_sub(shape.option_types.len());
   let mut arg_locals = Vec::with_capacity(args_list.len());
-  for arg in args_list {
+  for (i, arg) in args_list.iter().enumerate() {
     let local = ctx.alloc_local();
     emit_expr(ctx, arg)?;
     ctx.emit(Instruction::LocalSet(local));
+    if i < positional {
+      let param_ty = arg_types.get(i).cloned().or_else(|| {
+        (!shape.rest && i >= option_start)
+          .then(|| shape.option_types.get(i - option_start).cloned())
+          .flatten()
+      });
+      if let Some(param_ty) = param_ty {
+        let exp_param = expand_wasm_value_type(&param_ty);
+        if !exp_param.contains_type_var()
+          && let Some(kind) = proven_scalar_kind(&exp_param)
+          && infer_wasm_evidence(ctx, arg).storage == OpenStorage::Boxed
+        {
+          emit_unbox_boxed_scalar_into_local(ctx, local, kind);
+        }
+      }
+    }
     arg_locals.push(local);
   }
-  let positional = shape.positional();
   ctx.emit(Instruction::LocalGet(0)); // env_ptr
   for &arg_local in arg_locals.iter().take(positional) {
     ctx.emit(Instruction::LocalGet(arg_local));
   }
   for i in arg_locals.len()..positional {
-    if i >= positional - shape.option_types.len() {
+    if i >= option_start {
       let none = nominal_option_none_expression()?;
       emit_expr(ctx, &none)?;
     } else {
@@ -1384,6 +1414,7 @@ pub(super) fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEn
     && !spec.shape.params.iter().any(|p| p == sname)
   {
     ctx.self_closure = Some((sname.clone(), spec.body_fn_idx, spec.shape.clone()));
+    ctx.self_closure_arg_types.clone_from(&spec.arg_types);
   }
 
   for (cap_idx, cap) in spec.captures.iter().enumerate() {
@@ -1424,18 +1455,8 @@ pub(super) fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEn
     {
       let ret_local = ctx.alloc_local();
       ctx.emit(Instruction::LocalSet(ret_local));
-      match kind {
-        "number" => super::equality::emit_unbox_boxed_number_local(&mut ctx, ret_local),
-        "bool" | "tag" => {
-          super::equality::emit_unbox_scalar_if_tag(&mut ctx, ret_local, kind, false);
-          ctx.emit(Instruction::LocalGet(ret_local));
-        }
-        "nil" | "unit" => {
-          super::equality::emit_unbox_scalar_if_tag(&mut ctx, ret_local, kind, true);
-          ctx.emit(Instruction::LocalGet(ret_local));
-        }
-        _ => ctx.emit(Instruction::LocalGet(ret_local)),
-      }
+      emit_unbox_boxed_scalar_into_local(&mut ctx, ret_local, kind);
+      ctx.emit(Instruction::LocalGet(ret_local));
     }
   }
 

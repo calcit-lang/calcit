@@ -289,14 +289,7 @@ fn emit_map_new_with_mode(ctx: &mut WasmGenCtx, args: &[Calcit], force_strict_bo
   let k_descs: Vec<u32> = (0..count)
     .map(|i| ContainerSlotKind::infer_expr_slot_desc(ctx, &args[i * 2]))
     .collect();
-  let v_descs: Vec<u32> = (0..count)
-    .map(|i| ContainerSlotKind::infer_expr_slot_desc(ctx, &args[i * 2 + 1]))
-    .collect();
   let k_desc = k_descs
-    .iter()
-    .copied()
-    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
-  let v_desc = v_descs
     .iter()
     .copied()
     .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
@@ -316,13 +309,35 @@ fn emit_map_new_with_mode(ctx: &mut WasmGenCtx, args: &[Calcit], force_strict_bo
     )
     .ok_or("E_WASM_NIL_TYPE_EVIDENCE: incompatible map value representations")?
   };
+  let unboxed_scalar_tags: Vec<Option<heap::ScalarKindTag>> = if force_strict_boxed || storage == OpenStorage::Boxed {
+    vec![None; count]
+  } else {
+    values
+      .iter()
+      .map(|ev| heap::closed_scalar_tag_for_unboxed_container(ctx, ev))
+      .collect()
+  };
+  let v_descs: Vec<u32> = (0..count)
+    .map(|i| match unboxed_scalar_tags[i] {
+      Some(scalar_tag) => heap::pack_slot_desc(ContainerSlotKind::PureScalar, false, scalar_tag),
+      None => ContainerSlotKind::infer_expr_slot_desc(ctx, &args[i * 2 + 1]),
+    })
+    .collect();
+  let v_desc = v_descs
+    .iter()
+    .copied()
+    .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+  let has_strict_boxed_entry = v_descs.iter().any(|&d| (d & heap::ELEM_STRICT_BOXED_FLAG) != 0);
   let has_unboxed_scalar_val = storage != OpenStorage::Boxed
     && v_descs
       .iter()
       .any(|&d| (d & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32);
-  let v_desc = if storage == OpenStorage::Boxed {
+  let effective_boxed = force_strict_boxed || storage == OpenStorage::Boxed || (has_strict_boxed_entry && has_unboxed_scalar_val);
+  let v_desc = if effective_boxed {
     heap::pack_slot_desc(ContainerSlotKind::DynamicBoxed, true, heap::ScalarKindTag::Unknown)
   } else if (v_desc & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed_scalar_val {
+    // Only non-strict PureScalar + ExactHeapPtr joins drop the joined flag;
+    // any actual `ELEM_STRICT_BOXED_FLAG` entry triggers `effective_boxed` above.
     ContainerSlotKind::DynamicBoxed as u32
   } else {
     v_desc
@@ -357,8 +372,14 @@ fn emit_map_new_with_mode(ctx: &mut WasmGenCtx, args: &[Calcit], force_strict_bo
     ctx.emit(Instruction::F64Store(mem_arg_f64((8 + i * 16) as u64)));
     // value at offset 16 + i*16
     ctx.emit(Instruction::LocalGet(root));
-    if force_strict_boxed {
+    if effective_boxed {
       emit_storage_value(ctx, &args[i * 2 + 1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+    } else if let Some(scalar_tag) = unboxed_scalar_tags[i] {
+      let val_local = ctx.alloc_local();
+      emit_expr(ctx, &args[i * 2 + 1])?;
+      ctx.emit(Instruction::LocalSet(val_local));
+      heap::emit_unbox_local_by_scalar_tag(ctx, val_local, scalar_tag);
+      ctx.emit(Instruction::LocalGet(val_local));
     } else {
       emit_map_value(ctx, &args[i * 2 + 1], &values[i], &storage)?;
     }
@@ -513,7 +534,8 @@ pub(super) fn emit_map_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
     } else {
       emit_expr(ctx, value_expr)?;
       ctx.emit(Instruction::LocalSet(val));
-      heap::emit_normalize_expr_slot_desc(ctx, value_expr, val)
+      heap::emit_unbox_closed_scalar_slot(ctx, value_expr, val)
+        .unwrap_or_else(|| heap::emit_normalize_expr_slot_desc(ctx, value_expr, val))
     };
     let add_kv_header = heap::pack_map_kv_header(add_k_desc, add_v_desc);
     ctx.emit(Instruction::LocalGet(accumulator));

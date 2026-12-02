@@ -1337,6 +1337,11 @@ fn enum_nth_rejects_invalid_literal_overflow_and_out_of_bounds_indices() {
             assert-type (&enum:nth (Boxed :One 42) idx) Number
           :examples $ []
           :schema $ quote $ Fn Number (-> Number)
+        'dyn-assoc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export dyn-assoc (idx)
+            &= (&enum:assoc (Boxed :One 42) idx 99) (Boxed :One 99)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () 0
           :examples $ []
@@ -1384,6 +1389,11 @@ fn enum_nth_rejects_invalid_literal_overflow_and_out_of_bounds_indices() {
   assert_eq!(dyn_nth.call(&mut store, 1.0).expect("dyn idx 1"), 42.0);
   for bad in [-1.0, 0.5, 2.0, f64::NAN, f64::INFINITY] {
     assert!(dyn_nth.call(&mut store, bad).is_err(), "dyn-nth({bad}) must trap");
+  }
+  let dyn_assoc = instance.get_typed_func::<f64, f64>(&mut store, "dyn-assoc").expect("dyn-assoc");
+  assert_eq!(dyn_assoc.call(&mut store, 1.0).expect("dyn-assoc idx 1"), 1.0);
+  for bad in [-1.0, 0.5, 1.5, 2.0, f64::NAN, f64::INFINITY] {
+    assert!(dyn_assoc.call(&mut store, bad).is_err(), "dyn-assoc({bad}) must trap");
   }
 }
 
@@ -4013,4 +4023,171 @@ fn variadic_boxed_dynamic_equality_matches_in_all_operand_orders() {
     .get_typed_func::<f64, f64>(&mut store, "eq-boxed-tail-mismatch")
     .expect("missing eq-boxed-tail-mismatch");
   assert_eq!(tail_mismatch.call(&mut store, 0.0).expect("tail mismatch"), 0.0);
+}
+
+#[test]
+fn followup_3133_wasmtime_behavioral_regressions() {
+  let dir = TestDirectory::create("followup-3133-behavioral");
+  let snapshot = r#"
+{} (:package |followup-3133)
+  :about "|Behavioral regressions for #3133 follow-up fixes"
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'followup-3133.main/main!) (:mode :native) (:reload-fn 'followup-3133.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'followup-3133.main
+    %{} 'FileEntry
+      :defs $ {}
+        'BoxedNum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BoxedNum (:Empty) (:One Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'opt-recur $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-recur (step opt)
+            hint-fn $ Fn Number (Option Number) (-> Number)
+            if (<= step 0)
+              match opt
+                (:some v) (+ v 1)
+                (:none) 100
+              recur (dec step) None
+          :examples $ []
+          :schema $ quote $ Fn Number (Option Number) (-> Number)
+        'opt-rest-recur $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn opt-rest-recur (step & opt)
+            hint-fn $ Fn Number (& Number) (-> Number)
+            if (<= step 0)
+              if (empty? opt) 100 (+ (&list:nth opt 0) 1)
+              recur (dec step)
+          :examples $ []
+          :schema $ quote $ Fn Number (& Number) (-> Number)
+        'apply-num-cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-num-cb (n f)
+            hint-fn $ Fn Number (Fn Number (-> Number)) (-> Number)
+            f n
+          :examples $ []
+          :schema $ quote $ Fn Number (Fn Number (-> Number)) (-> Number)
+        'check-opt-recur-zero $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-opt-recur-zero ()
+            opt-recur 0 (Some 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'check-opt-recur-omitted $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-opt-recur-omitted ()
+            opt-recur 1 (Some 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'check-opt-recur-explicit $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-opt-recur-explicit ()
+            opt-rest-recur 1 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'check-opt-rest-zero $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-opt-rest-zero ()
+            opt-rest-recur 0 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'check-mixed-map-merge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-mixed-map-merge (idx)
+            let
+                boxed-src $ &enum:assoc (BoxedNum :One 41) idx 41
+                boxed-num $ match boxed-src
+                  (:One v) (if (number? v) v -9)
+                  (:Empty) -9
+                closed $ {} (:a boxed-num) (:b 7)
+                boxed $ {} (:c |hi) (:d true)
+                merged $ merge closed boxed
+                read-num $ fn (m k)
+                  hint-fn $ Fn Dynamic Tag (-> Number) (:open :reflect)
+                  match (&map:get m k)
+                    (:some v)
+                      let
+                          is-n? $ number? v
+                        if is-n?
+                          if (&= v 41) 41 (if (&= v 7) 7 -5)
+                          , -1
+                    (:none) -2
+                a-before $ match (&map:get closed :a) ((:some v) v) ((:none) -1)
+                b-before $ match (&map:get closed :b) ((:some v) v) ((:none) -1)
+                a-after $ read-num merged :a
+                b-after $ read-num merged :b
+              and (&= a-before 41) (&= b-before 7) (&= a-after 41) (&= b-after 7)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool) (:open :reflect)
+        'check-self-cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export check-self-cb (idx)
+            let
+                boxed-src $ &enum:assoc (BoxedNum :One 3) idx 3
+                boxed-three $ match boxed-src
+                  (:One v)
+                    if (number? v) v -9
+                  (:Empty) -9
+                step $ defn step (k)
+                  hint-fn $ Fn Number (-> Number)
+                  if (<= k 0) 0
+                    if (&= k 4) (+ k (step boxed-three)) (+ k (step (- k 1)))
+              apply-num-cb 4 step
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number) (:open :reflect)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns followup-3133.main
+"#;
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "check-opt-recur-zero")
+      .expect("check-opt-recur-zero")
+      .call(&mut store, ())
+      .expect("call"),
+    1.0
+  );
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "check-opt-recur-omitted")
+      .expect("check-opt-recur-omitted")
+      .call(&mut store, ())
+      .expect("call"),
+    100.0
+  );
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "check-opt-recur-explicit")
+      .expect("check-opt-recur-explicit")
+      .call(&mut store, ())
+      .expect("call"),
+    100.0
+  );
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "check-opt-rest-zero")
+      .expect("check-opt-rest-zero")
+      .call(&mut store, ())
+      .expect("call"),
+    1.0
+  );
+  assert_eq!(
+    instance
+      .get_typed_func::<f64, f64>(&mut store, "check-mixed-map-merge")
+      .expect("check-mixed-map-merge")
+      .call(&mut store, 1.0)
+      .expect("call"),
+    1.0
+  );
+  assert_eq!(
+    instance
+      .get_typed_func::<f64, f64>(&mut store, "check-self-cb")
+      .expect("check-self-cb")
+      .call(&mut store, 1.0)
+      .expect("call"),
+    10.0
+  );
 }

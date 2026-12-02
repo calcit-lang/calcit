@@ -512,6 +512,25 @@ pub(super) fn emit_unbox_local_by_scalar_tag(ctx: &mut WasmGenCtx, local: u32, s
   true
 }
 
+/// Returns the `ScalarKindTag` for a `Boxed` closed-scalar value whose tag can be unboxed
+/// via `emit_unbox_local_by_scalar_tag` when storing into an unboxed container slot.
+pub(super) fn closed_scalar_tag_for_unboxed_container(ctx: &WasmGenCtx, ev: &WasmTypeEvidence) -> Option<ScalarKindTag> {
+  if ev.storage != OpenStorage::Boxed {
+    return None;
+  }
+  let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+  let kind = proven_scalar_kind(&ty)?;
+  let scalar_tag = ScalarKindTag::from_type_annotation(&ty);
+  (scalar_tag != ScalarKindTag::Unknown && ctx.tag_index.contains_key(kind)).then_some(scalar_tag)
+}
+
+/// Unbox a `Boxed` closed-scalar `local` before storing into a non-strict-boxed container slot.
+pub(super) fn emit_unbox_closed_scalar_slot(ctx: &mut WasmGenCtx, expr: &Calcit, local: u32) -> Option<u32> {
+  let ev = infer_wasm_evidence(ctx, expr);
+  let scalar_tag = closed_scalar_tag_for_unboxed_container(ctx, &ev)?;
+  emit_unbox_local_by_scalar_tag(ctx, local, scalar_tag).then(|| pack_slot_desc(ContainerSlotKind::PureScalar, false, scalar_tag))
+}
+
 /// Normalize a proven scalar `local` that may hold a JSON-boxed wrapper in mixed modules
 /// so lookup/assoc/set-find helpers can treat it as an unboxed `PureScalar(tag)` descriptor.
 pub(super) fn emit_normalize_expr_slot_desc(ctx: &mut WasmGenCtx, expr: &Calcit, local: u32) -> u32 {
