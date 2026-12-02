@@ -8065,34 +8065,60 @@
               {} $ :profile $ {} (:name |calcit)
               [] :profile :missing
           :schema $ quote $ Fn Dynamic (List K) (-> Bool) (:generics K) (:open :intrinsic)
-          :tests $ [] $ %{} 'TestEntry (:name |traverses-maps-lists-tags-and-enums)
-            :code $ quote $ do
-              assert= true $ contains-in?
-                &{} :a $ [] 1 2 3
-                [] :a 1
-              assert= false $ contains-in?
-                &{} :a $ [] 1 2 3
-                [] :a 3
-              assert= false $ contains-in?
-                &{} :a $ [] 1 2 3
-                [] :b 1
-              assert= true $ contains-in?
-                [] 1 2 $ [] 3 4
-                [] 2 1
-              assert= false $ contains-in?
-                [] 1 2 $ [] 3 4
-                [] 2 2
-              assert= false $ contains-in?
-                [] 1 2 $ [] 3 4
-                [] 3 2
-              assert= true $ contains-in?
-                &{} :a $ :: 'quote 1
-                [] :a 1
-              assert= true $ contains-in?
-                :: :a :b $ [] 1 2 3
-                [] 2 2
-              assert= true $ contains-in? (&{}) ([])
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |traverses-maps-lists-tags-and-enums)
+              :code $ quote $ do
+                assert= true $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :a 1
+                assert= false $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :a 3
+                assert= false $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :b 1
+                assert= true $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 2 1
+                assert= false $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 2 2
+                assert= false $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 3 2
+                assert= true $ contains-in?
+                  &{} :a $ :: 'quote 1
+                  [] :a 1
+                assert= true $ contains-in?
+                  :: :a :b $ [] 1 2 3
+                  [] 2 2
+                assert= true $ contains-in? (&{}) ([])
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |traverses-maps-lists-tags-and-enums-portable)
+              :code $ quote $ do
+                assert= true $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :a 1
+                assert= false $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :a 3
+                assert= false $ contains-in?
+                  &{} :a $ [] 1 2 3
+                  [] :b 1
+                assert= true $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 2 1
+                assert= false $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 2 2
+                assert= false $ contains-in?
+                  [] 1 2 $ [] 3 4
+                  [] 3 2
+                assert= true $ contains-in?
+                  :: :a :b $ [] 1 2 3
+                  [] 2 2
+                assert= true $ contains-in? (&{}) ([])
+              :tags $ #{} :core :unit
         'contains-index? $ %{} 'CodeEntry
           :doc "|检查 Enum 的有效位置（tag 为 0，payload 自 1 起）：仅非负、有限整数且小于 count 时返回 true；负数、小数、非有限或越界返回 false。旧 .contains? 的小数行为不同，不能无条件迁移。"
           :code $ quote $ defn contains-index? (value index)

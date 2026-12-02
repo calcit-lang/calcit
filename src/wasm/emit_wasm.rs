@@ -4078,13 +4078,29 @@ fn validate_recur_evidence(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<Vec<
   let Some(expected) = ctx.recur_evidence.clone() else {
     return Ok(vec![]);
   };
-  if args.len() != expected.len() || args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
+  let total = expected.len();
+  let (required, rest) = ctx.recur_shape.unwrap_or((total, false));
+  let positional = total - usize::from(rest);
+  if args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+    || args.len() < required
+    || (!rest && args.len() > positional)
+  {
     return Err("E_WASM_CALL_SPECIALIZATION: specialized recur requires a fixed proven argument list".into());
   }
-  let mut assignments = Vec::with_capacity(args.len());
+  let mut effective_args = Vec::with_capacity(total);
+  for index in 0..positional {
+    effective_args.push(args.get(index).cloned().unwrap_or(Calcit::Nil));
+  }
+  if rest {
+    let mut packed = Vec::with_capacity(1 + args.len().saturating_sub(positional));
+    packed.push(Calcit::Proc(CalcitProc::List));
+    packed.extend(args[positional..].iter().cloned());
+    effective_args.push(Calcit::from(packed));
+  }
+  let mut assignments = Vec::with_capacity(effective_args.len());
   let mut changed = None;
   let mut changed_evidence = None;
-  for (index, (arg, expected)) in args.iter().zip(&expected).enumerate() {
+  for (index, (arg, expected)) in effective_args.iter().zip(&expected).enumerate() {
     let actual = infer_wasm_value_evidence(ctx, arg).ok_or_else(|| {
       format!(
         "E_WASM_CALL_SPECIALIZATION: recur argument {} has no loop-carried type evidence",
@@ -4251,6 +4267,18 @@ fn emit_selected_recur_loop(
   body: &[Calcit],
   declared: &[Arc<CalcitTypeAnnotation>],
 ) -> Result<(), String> {
+  emit_selected_recur_loop_with_shape(ctx, params, parameter_locals, argument_types, body, declared, None)
+}
+
+fn emit_selected_recur_loop_with_shape(
+  ctx: &mut WasmGenCtx,
+  params: &[String],
+  parameter_locals: Vec<u32>,
+  argument_types: Vec<WasmTypeEvidence>,
+  body: &[Calcit],
+  declared: &[Arc<CalcitTypeAnnotation>],
+  shape: Option<(usize, bool)>,
+) -> Result<(), String> {
   let initial_types = argument_types;
   let mut effective_types = initial_types.clone();
   let mut alternatives: Vec<Vec<WasmTypeEvidence>> = effective_types.iter().map(|evidence| vec![evidence.clone()]).collect();
@@ -4301,7 +4329,7 @@ fn emit_selected_recur_loop(
     let old_missing = std::mem::take(&mut ctx.recur_missing);
     let old_losses = std::mem::take(&mut ctx.recur_lost_evidence);
     let old_in_selected = std::mem::replace(&mut ctx.in_selected_recur_loop, true);
-    let result = emit_recur_loop(ctx, parameter_locals.clone(), None, Some(effective_types.clone()), body);
+    let result = emit_recur_loop(ctx, parameter_locals.clone(), shape, Some(effective_types.clone()), body);
     ctx.in_selected_recur_loop = old_in_selected;
     let missing = std::mem::replace(&mut ctx.recur_missing, old_missing);
     let losses = std::mem::replace(&mut ctx.recur_lost_evidence, old_losses);
@@ -8241,6 +8269,20 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
           return Err(format!("recur arity mismatch: expected {expected}, got {}", args.len()));
         }
         // Evaluate all args into temp locals matching each parameter's native repr
+        let rest_elem_storage = if rest {
+          match ctx
+            .recur_evidence
+            .as_ref()
+            .and_then(|types| types.get(positional))
+            .map(|ev| &ev.storage)
+          {
+            Some(OpenStorage::Boxed) => OpenStorage::Boxed,
+            Some(OpenStorage::ListOf(inner)) => (**inner).clone(),
+            _ => OpenStorage::Unspecified,
+          }
+        } else {
+          OpenStorage::Unspecified
+        };
         let mut temps = Vec::new();
         for (i, arg) in args.iter().enumerate() {
           let target_repr = if i < positional {
@@ -8249,12 +8291,16 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
             NativeValRepr::F64
           };
           let tmp = ctx.alloc_local_typed(target_repr.val_type());
-          let storage = ctx
-            .recur_evidence
-            .as_ref()
-            .and_then(|types| types.get(i))
-            .map(|ev| ev.storage.clone())
-            .unwrap_or_default();
+          let storage = if i < positional {
+            ctx
+              .recur_evidence
+              .as_ref()
+              .and_then(|types| types.get(i))
+              .map(|ev| ev.storage.clone())
+              .unwrap_or_default()
+          } else {
+            rest_elem_storage.clone()
+          };
           emit_storage_value(ctx, arg, target_repr, &storage)?;
           ctx.emit(Instruction::LocalSet(tmp));
           temps.push(tmp);
@@ -8271,7 +8317,27 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
           temps.push(nil);
         }
         if rest {
-          let list = emit_list_from_locals(ctx, &trailing);
+          let list = if rest_elem_storage == OpenStorage::Boxed {
+            lists::emit_list_from_locals_desc(ctx, &trailing, strict_boxed_slot_desc())
+          } else {
+            let elem_descs: Vec<u32> = args[positional..]
+              .iter()
+              .map(|arg| ContainerSlotKind::infer_expr_slot_desc(ctx, arg))
+              .collect();
+            let joined = elem_descs
+              .iter()
+              .copied()
+              .fold(ContainerSlotKind::EmptyUntyped as u32, heap::join_slot_desc_const);
+            let has_unboxed = elem_descs
+              .iter()
+              .any(|&d| (d & heap::SLOT_KIND_MASK) == ContainerSlotKind::PureScalar as u32);
+            let elem_desc = if (joined & heap::ELEM_STRICT_BOXED_FLAG) != 0 && has_unboxed {
+              ContainerSlotKind::DynamicBoxed as u32
+            } else {
+              joined
+            };
+            lists::emit_list_from_locals_desc(ctx, &trailing, elem_desc)
+          };
           temps.push(list);
         }
         // Copy temps back to arg locals

@@ -940,22 +940,55 @@ pub(super) fn emit_map_merge(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<()
   emit_merged_maps(ctx, args)
 }
 
-fn merged_value_box_kind(value: &WasmTypeEvidence) -> Result<Option<&'static str>, String> {
+#[derive(Clone, Copy)]
+enum MergeBoxMode {
+  None,
+  Always(&'static str),
+  IfNotStrictBoxed(&'static str),
+}
+
+fn merged_value_box_kind(value: &WasmTypeEvidence) -> Result<MergeBoxMode, String> {
   if value.storage.map_has_boxed_values() || value.storage == OpenStorage::Boxed {
-    return Ok(None);
+    return Ok(MergeBoxMode::None);
   }
   if let CalcitTypeAnnotation::Map(_, item) = expand_wasm_value_type(&value.annotation).as_ref() {
     let item = expand_wasm_value_type(item);
     if matches!(*item, CalcitTypeAnnotation::Never) || is_proven_non_scalar_heap_type(&item) {
-      return Ok(None);
+      return Ok(MergeBoxMode::None);
     }
-    if matches!(&value.storage, OpenStorage::MapValues(s) if **s == OpenStorage::RawScalar)
-      && let Some(kind) = proven_scalar_kind(&item)
-    {
-      return Ok(Some(kind));
+    if let Some(kind) = proven_scalar_kind(&item) {
+      return match &value.storage {
+        OpenStorage::MapValues(s) if **s == OpenStorage::RawScalar => Ok(MergeBoxMode::Always(kind)),
+        // Closed scalar maps with `Unspecified` storage (such as parameters) hold raw
+        // scalars unless their runtime header carries `ELEM_STRICT_BOXED_FLAG`.
+        OpenStorage::Unspecified => Ok(MergeBoxMode::IfNotStrictBoxed(kind)),
+        _ => Err("E_WASM_NIL_TYPE_EVIDENCE: cannot merge open Map values without a proven input representation".into()),
+      };
     }
   }
   Err("E_WASM_NIL_TYPE_EVIDENCE: cannot merge open Map values without a proven input representation".into())
+}
+
+fn emit_merge_box_entry_val(ctx: &mut WasmGenCtx, val_local: u32, src_v_kind: u32, out_v: u32, mode: MergeBoxMode) {
+  match mode {
+    MergeBoxMode::Always(kind) => {
+      lists::box_open_scalar(ctx, val_local, kind);
+      ctx.emit(Instruction::LocalSet(val_local));
+    }
+    MergeBoxMode::IfNotStrictBoxed(kind) => {
+      ctx.emit(Instruction::LocalGet(src_v_kind));
+      ctx.emit(Instruction::I32Const(heap::ELEM_STRICT_BOXED_FLAG as i32));
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::I32Eqz);
+      ctx.begin_block_if();
+      lists::box_open_scalar(ctx, val_local, kind);
+      ctx.emit(Instruction::LocalSet(val_local));
+      ctx.emit(Instruction::End);
+    }
+    MergeBoxMode::None => {
+      heap::emit_maybe_box_elem_for_target_desc(ctx, val_local, src_v_kind, out_v);
+    }
+  }
 }
 
 fn emit_merged_maps(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
@@ -963,19 +996,25 @@ fn emit_merged_maps(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String>
   let boxed = values
     .iter()
     .any(|v| v.storage.map_has_boxed_values() || v.storage == OpenStorage::Boxed);
-  let box_kind = |value: &WasmTypeEvidence| if boxed { merged_value_box_kind(value) } else { Ok(None) };
+  let box_kind = |value: &WasmTypeEvidence| {
+    if boxed {
+      merged_value_box_kind(value)
+    } else {
+      Ok(MergeBoxMode::None)
+    }
+  };
   let mut acc = emit_ptr_to_i32(ctx, &args[0])?;
   let mut left = box_kind(&values[0])?;
   for (arg, value) in args[1..].iter().zip(&values[1..]) {
     let rhs = emit_ptr_to_i32(ctx, arg)?;
     acc = emit_map_merge_from_ptrs(ctx, acc, rhs, boxed, left, box_kind(value)?);
-    left = None;
+    left = MergeBoxMode::None;
   }
   ctx.ptr_to_f64(acc);
   Ok(())
 }
 
-fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, left: Option<&str>, right: Option<&str>) -> u32 {
+fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, left: MergeBoxMode, right: MergeBoxMode) -> u32 {
   let a_count = emit_load_container_count_i32(ctx, a);
   let a_kv = emit_load_container_kind_i32(ctx, a);
   let a_flat = emit_runtime_lookup_i32_to_i32(ctx, "__rt_map_linearize", a);
@@ -1033,12 +1072,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   ctx.emit(Instruction::LocalGet(a_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(av));
-  if let Some(kind) = left {
-    lists::box_open_scalar(ctx, av, kind);
-    ctx.emit(Instruction::LocalSet(av));
-  } else {
-    heap::emit_maybe_box_elem_for_target_desc(ctx, av, av_kind, out_v);
-  }
+  emit_merge_box_entry_val(ctx, av, av_kind, out_v, left);
   heap::emit_maybe_box_elem_for_target_desc(ctx, ak, ak_kind, out_k);
 
   let out_addr = ctx.alloc_local_typed(ValType::I32);
@@ -1086,12 +1120,7 @@ fn emit_map_merge_from_ptrs(ctx: &mut WasmGenCtx, a: u32, b: u32, boxed: bool, l
   ctx.emit(Instruction::LocalGet(b_addr));
   ctx.emit(Instruction::F64Load(mem_arg_f64(8)));
   ctx.emit(Instruction::LocalSet(bv));
-  if let Some(kind) = right {
-    lists::box_open_scalar(ctx, bv, kind);
-    ctx.emit(Instruction::LocalSet(bv));
-  } else {
-    heap::emit_maybe_box_elem_for_target_desc(ctx, bv, bv_kind, out_v);
-  }
+  emit_merge_box_entry_val(ctx, bv, bv_kind, out_v, right);
   heap::emit_maybe_box_elem_for_target_desc(ctx, bk, bk_kind, out_k);
 
   let found = ctx.alloc_i32(0);

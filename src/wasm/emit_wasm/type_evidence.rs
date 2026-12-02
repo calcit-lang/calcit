@@ -1608,7 +1608,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             {
               ev.annotation = base_ev.annotation;
             }
-            if matches!(def_name, Some("dissoc" | "assoc")) && ev.storage == OpenStorage::Unspecified {
+            if def_name == Some("dissoc") && ev.storage == OpenStorage::Unspecified {
               ev.storage = base_ev.storage;
             }
             ev.set_member_types = Some(combined);

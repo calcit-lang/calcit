@@ -6994,3 +6994,197 @@ fn raw_number_equality_and_unknown_dynamic_callable_preserve_unboxed_storage() {
   .expect("local fn call returns Dynamic evidence");
   assert_eq!(result_ev.storage, OpenStorage::Unspecified);
 }
+
+#[test]
+fn review_fixes_rest_recur_enum_assoc_lifted_number_and_closed_map_merge() {
+  use super::closure::{CaptureSpec, ClosureParamShape, LiftedClosureSpec};
+  use super::{OpenStorage, infer_wasm_evidence};
+
+  let mut env = empty_test_wasm_env();
+  env.runtime_fn_index.insert("__rt_enum_assoc".to_owned(), 7);
+  env.runtime_fn_index.insert("__rt_map_pair_key_equal".to_owned(), 8);
+  env.runtime_fn_index.insert("__rt_map_root_from_flat".to_owned(), 9);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("app.main"),
+    at_def: Arc::from("review_probe"),
+  });
+
+  // 1. validate_recur_evidence accepts 0 and 2+ trailing args for rest recur shapes.
+  let mut rest_ctx = WasmGenCtx::new(2, env.clone());
+  rest_ctx.recur_shape = Some((1, true));
+  rest_ctx.recur_evidence = Some(vec![
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    WasmTypeEvidence {
+      storage: OpenStorage::ListOf(Box::new(OpenStorage::Boxed)),
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(super::DYNAMIC_TYPE.clone())))
+    },
+  ]);
+  assert!(
+    validate_recur_evidence(&mut rest_ctx, &[]).is_err(),
+    "rest recur rejects missing required positional argument"
+  );
+  validate_recur_evidence(&mut rest_ctx, &[Calcit::Number(1.0)]).expect("rest recur accepts 0 trailing args");
+  validate_recur_evidence(&mut rest_ctx, &[Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)])
+    .expect("rest recur accepts 2+ trailing args");
+
+  // 2. emit_enum_assoc emits fractional check (F64Trunc + F64Eq) before I32TruncF64U.
+  let mut enum_ctx = WasmGenCtx::new(1, env.clone());
+  let enum_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("ev")),
+    sym: Arc::from("ev"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+  });
+  enum_ctx.locals.insert("ev".to_owned(), 0);
+  enum_ctx.local_types.insert(
+    "ev".to_owned(),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
+  );
+  super::structs::emit_enum_assoc(&mut enum_ctx, &[enum_local, Calcit::Number(1.5), Calcit::Number(2.0)])
+    .expect("emit_enum_assoc emits validation");
+  let trunc_pos = enum_ctx
+    .instructions
+    .iter()
+    .position(|ins| matches!(ins, Instruction::F64Trunc))
+    .expect("enum_assoc emits F64Trunc");
+  let conv_pos = enum_ctx
+    .instructions
+    .iter()
+    .rposition(|ins| matches!(ins, Instruction::I32TruncF64U))
+    .expect("enum_assoc emits I32TruncF64U");
+  assert!(trunc_pos < conv_pos, "fractional index check must precede I32TruncF64U");
+
+  // 3. compile_closure_body unboxes a Number-declared lifted callback returning a Boxed(Number) tail.
+  let boxed_cap = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("cap_n")),
+    sym: Arc::from("cap_n"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let spec = LiftedClosureSpec {
+    id: 0,
+    body_fn_idx: 1,
+    enclosing_instance: None,
+    name: "app.main/ret_num".to_owned(),
+    shape: ClosureParamShape {
+      params: vec![],
+      required: 0,
+      rest: false,
+      option_types: vec![],
+    },
+    arg_types: vec![],
+    return_type: Some(Arc::new(CalcitTypeAnnotation::Number)),
+    body: vec![boxed_cap],
+    captures: vec![CaptureSpec {
+      name: "cap_n".to_owned(),
+      is_heap: true,
+      evidence: Some(WasmTypeEvidence {
+        storage: OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number))
+      }),
+    }],
+    self_name: None,
+    source_ns: "app.main".to_owned(),
+  };
+  let mut body_env = env.clone();
+  body_env.tag_index.insert("number".to_owned(), 2);
+  let compiled = super::closure::compile_closure_body(&spec, &body_env).expect("compile_closure_body succeeds");
+  assert!(
+    compiled
+      .instructions
+      .iter()
+      .filter(|ins| matches!(ins, Instruction::F64Load(_)))
+      .count()
+      >= 2,
+    "Number-declared lifted callback must unbox Boxed(Number) tail after loading capture"
+  );
+
+  // 4. Merging a closed Map<Tag, Number> (Unspecified storage) with an OpenStorage::Boxed map compiles and guards STRICT_BOXED.
+  let mut merge_ctx = WasmGenCtx::new(2, env.clone());
+  let closed_map = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("closed_m")),
+    sym: Arc::from("closed_m"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Number),
+    )),
+  });
+  let boxed_map = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("boxed_m")),
+    sym: Arc::from("boxed_m"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      super::DYNAMIC_TYPE.clone(),
+    )),
+  });
+  merge_ctx.locals.insert("closed_m".to_owned(), 0);
+  merge_ctx.local_types.insert(
+    "closed_m".to_owned(),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Number),
+    ))),
+  );
+  merge_ctx.locals.insert("boxed_m".to_owned(), 1);
+  merge_ctx.local_types.insert(
+    "boxed_m".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        super::DYNAMIC_TYPE.clone(),
+      )))
+    },
+  );
+  super::maps::emit_map_merge(&mut merge_ctx, &[closed_map, boxed_map]).expect("merging closed scalar map with boxed map compiles");
+
+  // 5. assoc with a non-boxable Dynamic replacement does not inherit receiver Boxed storage.
+  let mut assoc_ctx = WasmGenCtx::new(2, env);
+  let xs_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("xs_boxed")),
+    sym: Arc::from("xs_boxed"),
+    info: info.clone(),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::List(super::DYNAMIC_TYPE.clone())),
+  });
+  let dyn_val = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("dyn_raw")),
+    sym: Arc::from("dyn_raw"),
+    info,
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  assoc_ctx.locals.insert("xs_boxed".to_owned(), 0);
+  assoc_ctx.local_types.insert(
+    "xs_boxed".to_owned(),
+    WasmTypeEvidence {
+      storage: OpenStorage::ListOf(Box::new(OpenStorage::Boxed)),
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(super::DYNAMIC_TYPE.clone())))
+    },
+  );
+  assoc_ctx.locals.insert("dyn_raw".to_owned(), 1);
+  assoc_ctx
+    .local_types
+    .insert("dyn_raw".to_owned(), WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone()));
+  let assoc_import = Calcit::Import(CalcitImport {
+    ns: Arc::from("calcit.core"),
+    def: Arc::from("assoc"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("app.main"),
+    }),
+    def_id: None,
+  });
+  let assoc_expr = Calcit::from(CalcitList::from(&[assoc_import, xs_local, Calcit::Number(0.0), dyn_val][..]));
+  let assoc_ev = infer_wasm_evidence(&assoc_ctx, &assoc_expr);
+  assert_eq!(
+    assoc_ev.storage,
+    OpenStorage::Unspecified,
+    "assoc with non-boxable Dynamic replacement must not inherit boxed receiver storage"
+  );
+}

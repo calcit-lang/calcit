@@ -1224,7 +1224,16 @@ pub(super) fn emit_inline_closure_loop(
     }
   }
   scoped_inline_closure(ctx, closure, bindings, |ctx| {
-    emit_selected_recur_loop(ctx, &closure.params, parameter_locals, argument_types, &closure.body, &[])
+    let closure_shape = (closure.rest || closure.required != closure.params.len()).then_some((closure.required, closure.rest));
+    emit_selected_recur_loop_with_shape(
+      ctx,
+      &closure.params,
+      parameter_locals,
+      argument_types,
+      &closure.body,
+      &[],
+      closure_shape,
+    )
   })
 }
 
@@ -2305,11 +2314,14 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       let needs_materialization =
         closure::closure_name_may_escape(param_name, &definition.body) || closure::inline_closure_requires_materialization(&closure);
       if needs_materialization {
-        let override_arg_types = argument_types
-          .get(index)
-          .and_then(|ev| ev.annotation.resolve_to_fn())
-          .map(|sig| sig.arg_types.clone());
-        let local = closure::emit_materialize_inline_closure_with_arg_types(ctx, &closure, Some(tail), override_arg_types.as_deref())?;
+        let override_sig = argument_types.get(index).and_then(|ev| ev.annotation.resolve_to_fn());
+        let local = closure::emit_materialize_inline_closure_with_sig(
+          ctx,
+          &closure,
+          Some(tail),
+          override_sig.as_deref().map(|sig| sig.arg_types.as_slice()),
+          override_sig.as_deref().map(|sig| sig.return_type.clone()),
+        )?;
         let mut materialized = (*closure).clone();
         materialized.materialized_local = Some(local);
         bindings.push(InlineArgument::Closure(Arc::new(materialized), Some(local)));
@@ -2367,14 +2379,22 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   }
   ctx.specialization_stack.push(qualified.to_owned());
   let result = if uses_recur {
+    let def_shape = if let Some(fixed) = definition.rest_arity {
+      Some((fixed, true))
+    } else if optional > 0 {
+      Some((definition.params.len() - optional, false))
+    } else {
+      None
+    };
     reject_non_tail_recur(&definition.body, qualified).and_then(|()| {
-      emit_selected_recur_loop(
+      emit_selected_recur_loop_with_shape(
         ctx,
         &definition.params,
         parameter_locals,
         argument_types,
         &definition.body,
         &definition.arg_types,
+        def_shape,
       )
     })
   } else {

@@ -2362,6 +2362,28 @@ fn emit_enum_head(ctx: &mut WasmGenCtx, ptr: u32, erased: bool, boxed_tag: bool,
   }
 }
 
+/// Reject NaN, negative, fractional, or out-of-range (> payload count) enum indices.
+fn emit_validate_enum_index_f64(ctx: &mut WasmGenCtx, ptr: u32, idx_f64: u32) {
+  ctx.emit(Instruction::LocalGet(idx_f64));
+  ctx.emit(f64_const(0.0));
+  ctx.emit(Instruction::F64Ge);
+  ctx.emit(Instruction::LocalGet(idx_f64));
+  ctx.emit(Instruction::LocalGet(idx_f64));
+  ctx.emit(Instruction::F64Trunc);
+  ctx.emit(Instruction::F64Eq);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::LocalGet(idx_f64));
+  ctx.emit(Instruction::LocalGet(ptr));
+  ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::F64Le);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::I32Eqz);
+  ctx.begin_block_if();
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+}
+
 /// Emit `&enum:nth enum_value idx` in the requested representation.
 ///
 /// Header layout: `[count:u16 @ 0][layout_id:u16 @ 2][tag:u32 @ 4]`.
@@ -2443,25 +2465,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
   equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(idx_f64));
 
-  // Reject NaN, negative, fractional, or out-of-range (> payload count) indices.
-  ctx.emit(Instruction::LocalGet(idx_f64));
-  ctx.emit(f64_const(0.0));
-  ctx.emit(Instruction::F64Ge);
-  ctx.emit(Instruction::LocalGet(idx_f64));
-  ctx.emit(Instruction::LocalGet(idx_f64));
-  ctx.emit(Instruction::F64Trunc);
-  ctx.emit(Instruction::F64Eq);
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::LocalGet(idx_f64));
-  ctx.emit(Instruction::LocalGet(ptr));
-  ctx.emit(Instruction::I32Load16U(mem_arg_i16(0)));
-  ctx.emit(Instruction::F64ConvertI32U);
-  ctx.emit(Instruction::F64Le);
-  ctx.emit(Instruction::I32And);
-  ctx.emit(Instruction::I32Eqz);
-  ctx.begin_block_if();
-  ctx.emit(Instruction::Unreachable);
-  ctx.emit(Instruction::End);
+  emit_validate_enum_index_f64(ctx, ptr, idx_f64);
 
   let idx_local = ctx.alloc_local_typed(ValType::I32);
   ctx.emit(Instruction::LocalGet(idx_f64));
@@ -2623,8 +2627,12 @@ fn enum_value_is_bool(ctx: &WasmGenCtx, value: &Calcit) -> bool {
 pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(3, args, "&enum:assoc expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
-  let idx = ctx.alloc_local_typed(ValType::I32);
+  let idx_f64 = ctx.alloc_local();
   equality::emit_number_expr_unboxed(ctx, &args[1])?;
+  ctx.emit(Instruction::LocalSet(idx_f64));
+  emit_validate_enum_index_f64(ctx, src, idx_f64);
+  let idx = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::LocalGet(idx_f64));
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();
