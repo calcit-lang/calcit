@@ -1195,6 +1195,15 @@ pub(super) fn emit_materialize_inline_closure(
   closure: &InlineClosure,
   expr_hint: Option<&Calcit>,
 ) -> Result<u32, String> {
+  emit_materialize_inline_closure_with_arg_types(ctx, closure, expr_hint, None)
+}
+
+pub(super) fn emit_materialize_inline_closure_with_arg_types(
+  ctx: &mut WasmGenCtx,
+  closure: &InlineClosure,
+  expr_hint: Option<&Calcit>,
+  arg_types_override: Option<&[Arc<CalcitTypeAnnotation>]>,
+) -> Result<u32, String> {
   if let Some(existing) = closure.materialized_local {
     return Ok(existing);
   }
@@ -1204,10 +1213,14 @@ pub(super) fn emit_materialize_inline_closure(
     rest: closure.rest,
     option_types: closure.option_types.clone(),
   };
-  let arg_types = expr_hint
-    .and_then(|e| infer_wasm_static_type(ctx, e))
-    .and_then(|t| t.resolve_to_fn())
-    .map(|sig| sig.arg_types.clone())
+  let arg_types = arg_types_override
+    .map(|types| types.to_vec())
+    .or_else(|| {
+      expr_hint
+        .and_then(|e| infer_wasm_static_type(ctx, e))
+        .and_then(|t| t.resolve_to_fn())
+        .map(|sig| sig.arg_types.clone())
+    })
     .unwrap_or_default();
   emit_lift_and_alloc_closure(
     ctx,
@@ -1326,9 +1339,21 @@ fn compile_closure_body(spec: &LiftedClosureSpec, env: &WasmCompileEnv) -> Resul
     ctx.locals.insert(pname.clone(), local_idx);
     ctx.arg_indices.push(local_idx);
     if i < spec.arg_types.len() {
-      ctx
-        .local_types
-        .insert(pname.clone(), WasmTypeEvidence::contract(spec.arg_types[i].clone()));
+      let param_ty = spec.arg_types[i].clone();
+      let storage = if !matches!(expand_wasm_value_type(&param_ty).as_ref(), CalcitTypeAnnotation::Dynamic)
+        && type_evidence::contains_open_dynamic(&param_ty)
+      {
+        OpenStorage::Boxed
+      } else {
+        OpenStorage::Unspecified
+      };
+      ctx.local_types.insert(
+        pname.clone(),
+        WasmTypeEvidence {
+          storage,
+          ..WasmTypeEvidence::contract(param_ty)
+        },
+      );
     } else if !spec.shape.rest && i >= option_start {
       let opt_idx = i - option_start;
       ctx

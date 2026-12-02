@@ -1442,6 +1442,13 @@ fn trailing_option_sugar_requires_a_core_option_reference() {
     vec![Calcit::from(vec![symbol("T")]), Calcit::Nil],
   ))
   .expect("valid user Option enum");
+  let core_resolved_option = CalcitTypeAnnotation::Enum(
+    Arc::new(user_option.clone().with_definition_ref("calcit.core", "Option")),
+    Arc::new(vec![number.clone()]),
+  );
+  assert!(core_resolved_option.is_option_type());
+  assert_eq!(core_resolved_option.option_payload().as_deref(), Some(number.as_ref()));
+
   let resolved_user_option = CalcitTypeAnnotation::Enum(Arc::new(user_option), Arc::new(vec![number]));
   assert!(!resolved_user_option.is_option_type());
 }

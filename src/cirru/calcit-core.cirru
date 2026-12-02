@@ -8050,8 +8050,10 @@
                   raise "|contains-in? does not traverse Struct fields; end the path before the Struct and use (:field value)"
                 (enum? xs)
                   if
-                    and (&>= p0 0)
-                      &< p0 $ &enum:count xs
+                    if (number? p0)
+                      and (&>= p0 0)
+                        &< p0 $ &enum:count xs
+                      raise "|expects numbers for &>="
                     recur (&enum:nth xs p0) ps
                     , false
                 true false

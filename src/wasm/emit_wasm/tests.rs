@@ -377,6 +377,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
       arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
       callback_arities: HashMap::new(),
       fixed_arity: true,
+      rest_arity: None,
       nil_sensitive: true,
       trait_sensitive: false,
       method_sensitive: false,
@@ -468,6 +469,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
       arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
       callback_arities: HashMap::new(),
       fixed_arity: true,
+      rest_arity: None,
       nil_sensitive: true,
       trait_sensitive: false,
       method_sensitive: false,
@@ -3156,6 +3158,7 @@ fn enum_identity_and_collection_helper_guards_preserve_type_evidence() {
           arg_types: vec![list_dyn, crate::wasm::host::calcit::DYNAMIC_TYPE.clone()],
           callback_arities: HashMap::new(),
           fixed_arity: true,
+          rest_arity: None,
           body: vec![Calcit::from(vec![
             Calcit::Symbol {
               sym: Arc::from("map"),
@@ -5952,6 +5955,7 @@ fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_gr
         arg_types: vec![type_var_t.clone(), num_ty.clone()],
         callback_arities: HashMap::new(),
         fixed_arity: true,
+        rest_arity: None,
         nil_sensitive: true,
         trait_sensitive: false,
         method_sensitive: false,
@@ -5967,6 +5971,7 @@ fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_gr
         arg_types: vec![type_var_t.clone(), num_ty.clone()],
         callback_arities: HashMap::new(),
         fixed_arity: true,
+        rest_arity: None,
         nil_sensitive: true,
         trait_sensitive: false,
         method_sensitive: false,
@@ -6063,6 +6068,7 @@ fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_gr
       arg_types: vec![type_var_t, num_ty],
       callback_arities: HashMap::new(),
       fixed_arity: true,
+      rest_arity: None,
       nil_sensitive: true,
       trait_sensitive: false,
       method_sensitive: false,
@@ -6103,4 +6109,34 @@ fn validate_wasm_target_rejects_js_string_primitives() {
       "expected E_WASM_UNSUPPORTED_JS_FFI, got: {err}"
     );
   }
+}
+
+#[test]
+fn heterogeneous_literal_map_with_scalars_boxes_values_while_homogeneous_stays_raw() {
+  use super::OpenStorage;
+  let mixed = vec![
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Nil)),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Bool)),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::String)),
+  ];
+  assert_eq!(OpenStorage::map_value_storage(&mixed, false, true), Some(OpenStorage::Boxed));
+
+  let homogeneous_numbers = vec![
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Number)),
+  ];
+  assert_eq!(
+    OpenStorage::map_value_storage(&homogeneous_numbers, true, true),
+    Some(OpenStorage::RawScalar)
+  );
+
+  let all_strings = vec![
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::String)),
+    WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::String)),
+  ];
+  assert_eq!(
+    OpenStorage::map_value_storage(&all_strings, false, true),
+    Some(OpenStorage::Unspecified)
+  );
 }

@@ -1449,6 +1449,7 @@ pub(super) fn emit_struct_nth(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
 pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   expect_arity(2, args, "&struct:get requires 2 args (struct_value, tag)")?;
 
+  let boxed_result = infer_wasm_evidence(ctx, &args[0]).storage == OpenStorage::Boxed;
   let record_ptr = emit_ptr_to_i32(ctx, &args[0])?;
 
   let struct_tag_local = ctx.alloc_local_typed(ValType::I32);
@@ -1480,7 +1481,40 @@ pub(super) fn emit_struct_get(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
       ctx.emit(Instruction::I32Const(*field_tag_id as i32));
       ctx.emit(Instruction::I32Eq);
       ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
-      emit_load_struct_field_as_repr(ctx, record_ptr, layout.fields[field_idx], NativeValRepr::F64);
+      let field = layout.fields[field_idx];
+      emit_load_struct_field_as_repr(ctx, record_ptr, field, NativeValRepr::F64);
+      if boxed_result {
+        let box_kind = match field.kind {
+          StructFieldKind::ScalarF64
+          | StructFieldKind::Int8
+          | StructFieldKind::UInt8
+          | StructFieldKind::Int16
+          | StructFieldKind::UInt16
+          | StructFieldKind::Int32
+          | StructFieldKind::UInt32
+          | StructFieldKind::Int64
+          | StructFieldKind::UInt64 => Some("number"),
+          StructFieldKind::BoolU8 => Some("bool"),
+          StructFieldKind::TagU32 => Some("tag"),
+          StructFieldKind::UnitZero => Some("unit"),
+          StructFieldKind::BoxedF64 | StructFieldKind::HeapPtrI32 | StructFieldKind::OptionHeapPtrI32 => None,
+        };
+        if let Some(kind) = box_kind {
+          let raw = ctx.alloc_local();
+          ctx.emit(Instruction::LocalSet(raw));
+          lists::box_open_scalar(ctx, raw, kind);
+        } else if field.kind == StructFieldKind::BoxedF64 && ctx.tag_index.contains_key("nil") {
+          let raw = ctx.alloc_local();
+          ctx.emit(Instruction::LocalSet(raw));
+          let is_heap = equality::emit_is_heap_value(ctx, raw);
+          ctx.emit(Instruction::LocalGet(is_heap));
+          ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+          ctx.emit(Instruction::LocalGet(raw));
+          ctx.emit(Instruction::Else);
+          lists::box_open_scalar(ctx, raw, "nil");
+          ctx.emit(Instruction::End);
+        }
+      }
       ctx.emit(Instruction::Else);
     }
     ctx.emit(Instruction::Unreachable);
@@ -2285,7 +2319,7 @@ pub(super) fn emit_enum_nth_as_repr(ctx: &mut WasmGenCtx, args: &[Calcit], dst_r
 
   let ptr = emit_ptr_to_i32(ctx, &args[0])?;
   let idx_f64 = ctx.alloc_local();
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::LocalSet(idx_f64));
 
   // Reject NaN, negative, fractional, or out-of-range (> payload count) indices.
@@ -2469,7 +2503,7 @@ pub(super) fn emit_enum_assoc(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(
   expect_arity(3, args, "&enum:assoc expects 3 args")?;
   let src = emit_ptr_to_i32(ctx, &args[0])?;
   let idx = ctx.alloc_local_typed(ValType::I32);
-  emit_expr(ctx, &args[1])?;
+  equality::emit_number_expr_unboxed(ctx, &args[1])?;
   ctx.emit(Instruction::I32TruncF64U);
   ctx.emit(Instruction::LocalSet(idx));
   let val = ctx.alloc_local();

@@ -647,17 +647,39 @@ pub(super) fn resolve_static_specialization_types(
     .iter()
     .zip(definition.arg_types.iter())
     .map(|(arg, expected)| {
-      let actual = infer_wasm_value_evidence(ctx, arg)?;
+      let mut actual = infer_wasm_value_evidence(ctx, arg)?;
       if let Some(expected_fn) = expected.resolve_to_fn()
         && let Some(closure) = resolve_inline_closure(ctx, inline_closure_tail(arg).1)
       {
         let param_evs = expected_fn
           .arg_types
           .iter()
-          .map(|t| WasmTypeEvidence::contract(replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))))
+          .map(|t| {
+            let sub = replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings));
+            WasmTypeEvidence {
+              storage: if type_evidence::contains_open_dynamic(&sub) {
+                OpenStorage::Boxed
+              } else {
+                OpenStorage::Unspecified
+              },
+              ..WasmTypeEvidence::contract(sub)
+            }
+          })
           .collect::<Vec<_>>();
         if let Some(ret_ev) = infer_inline_closure_result_with_evidences(ctx, &closure, &param_evs, &mut HashSet::new()) {
           let _ = ret_ev.annotation.prove_available_bindings(&expected_fn.return_type, &mut bindings);
+          let resolved_fn = crate::wasm::host::calcit::CalcitFnTypeAnnotation {
+            arg_types: param_evs.iter().map(|ev| ev.annotation.clone()).collect(),
+            return_type: ret_ev.annotation,
+            rest_type: expected_fn
+              .rest_type
+              .as_ref()
+              .map(|t| replace_unbound_type_vars_with_never(&t.substitute_type_vars(&bindings))),
+            generics: Arc::new(vec![]),
+            where_bounds: Arc::new(vec![]),
+            ..(*expected_fn).clone()
+          };
+          actual.annotation = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(resolved_fn)));
         }
         return Some(actual);
       }
@@ -1200,6 +1222,12 @@ fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
     }
     T::List(inner) | T::Set(inner) | T::Ref(inner) => is_closed_instance_type(inner),
     T::Map(key, value) => is_closed_instance_type(key) && is_closed_instance_type(value),
+    T::Fn(sig) => {
+      !ty.contains_type_var()
+        && sig.arg_types.iter().all(|arg| is_closed_instance_type(arg))
+        && is_closed_instance_type(&sig.return_type)
+        && sig.rest_type.as_deref().is_none_or(is_closed_instance_type)
+    }
     T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
     _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
   }
@@ -1208,13 +1236,19 @@ fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
 fn is_canonical_boxed_type(ty: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
   match ty {
-    T::Dynamic => true,
+    T::Dynamic | T::DynFn => true,
     T::Tuple(items) => items.iter().all(|item| is_canonical_boxed_type(item)),
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
       args.iter().all(|arg| is_canonical_boxed_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
     }
     T::List(inner) | T::Set(inner) | T::Ref(inner) => is_canonical_boxed_type(inner),
     T::Map(key, value) => is_canonical_boxed_type(key) && is_canonical_boxed_type(value),
+    T::Fn(sig) => {
+      !ty.contains_type_var()
+        && sig.arg_types.iter().all(|arg| is_canonical_boxed_type(arg))
+        && is_canonical_boxed_type(&sig.return_type)
+        && sig.rest_type.as_deref().is_none_or(is_canonical_boxed_type)
+    }
     T::Number | T::Numeric(_) | T::Bool | T::Nil | T::Unit | T::String | T::Tag | T::Symbol => true,
     _ => !ty.contains_type_var() && nominal_type_def_ref(ty).is_some(),
   }
@@ -1260,6 +1294,14 @@ fn canonicalize_boxed_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
     T::Set(inner) => Arc::new(T::Set(canonicalize_boxed_annotation(inner))),
     T::Map(k, v) => Arc::new(T::Map(canonicalize_boxed_annotation(k), canonicalize_boxed_annotation(v))),
     T::Tuple(slots) => Arc::new(T::Tuple(Arc::new(slots.iter().map(canonicalize_boxed_annotation).collect()))),
+    T::Fn(sig) => Arc::new(T::Fn(Arc::new(crate::wasm::host::calcit::CalcitFnTypeAnnotation {
+      arg_types: sig.arg_types.iter().map(canonicalize_boxed_annotation).collect(),
+      return_type: canonicalize_boxed_annotation(&sig.return_type),
+      rest_type: sig.rest_type.as_ref().map(canonicalize_boxed_annotation),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      ..(**sig).clone()
+    }))),
     T::Enum(def, args) => Arc::new(T::Enum(
       def.clone(),
       Arc::new(args.iter().map(canonicalize_boxed_annotation).collect()),
@@ -1287,6 +1329,17 @@ fn canonical_boxed_arg_evidence(
   actual: &WasmTypeEvidence,
   widen_type_vars: bool,
 ) -> WasmTypeEvidence {
+  let exp_ty = expand_wasm_value_type(expected);
+  let act_ty = expand_wasm_value_type(&actual.annotation);
+  if matches!(exp_ty.as_ref(), CalcitTypeAnnotation::List(_)) && matches!(act_ty.as_ref(), CalcitTypeAnnotation::Tuple(_)) {
+    return WasmTypeEvidence {
+      storage: OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())))
+    };
+  }
+  if matches!(act_ty.as_ref(), CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn) && !act_ty.contains_type_var() {
+    return WasmTypeEvidence::contract(canonicalize_boxed_annotation(&act_ty));
+  }
   if type_evidence::contains_open_dynamic(expected) || (widen_type_vars && expected.contains_type_var()) {
     WasmTypeEvidence {
       storage: OpenStorage::Boxed,
@@ -1341,7 +1394,22 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     }
     return Ok(false);
   }
-  let args = completed_args.as_deref().unwrap_or(args);
+  let packed_rest_args = if !definition.fixed_arity
+    && let Some(fixed) = definition.rest_arity
+    && args.len() >= fixed
+    && !args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+  {
+    let mut packed = args[..fixed].to_vec();
+    let mut rest_list = Vec::with_capacity(args.len() - fixed + 1);
+    rest_list.push(Calcit::Proc(CalcitProc::List));
+    rest_list.extend_from_slice(&args[fixed..]);
+    packed.push(Calcit::from(rest_list));
+    Some(packed)
+  } else {
+    None
+  };
+  let arity_ok = definition.fixed_arity || packed_rest_args.is_some();
+  let args = packed_rest_args.as_deref().or(completed_args.as_deref()).unwrap_or(args);
 
   let known_enum_shape = enum_shape_parameters(&definition).any(|index| {
     args
@@ -1349,10 +1417,19 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       .and_then(|arg| infer_wasm_value_evidence(ctx, arg))
       .is_some_and(|value| value.enum_slots.is_some() || value.has_nominal_enum_type())
   });
-  let carries_open_storage = definition.fixed_arity
+  let carries_open_storage = arity_ok
     && args.iter().any(|arg| {
       infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| {
         ev.storage != OpenStorage::Unspecified || ev.enum_slots.as_ref().is_some_and(EnumConstructorShape::has_boxed_scalar)
+      })
+    });
+  let instantiates_open_nominal_generic = arity_ok
+    && definition.recursive_name.is_none()
+    && definition.arg_types.iter().any(|ty| ty.contains_type_var())
+    && args.iter().any(|arg| {
+      infer_wasm_value_evidence(ctx, arg).is_some_and(|ev| {
+        (ev.annotation.resolve_to_enum().is_some() || ev.annotation.resolve_to_struct().is_some())
+          && type_evidence::contains_open_dynamic(&ev.annotation)
       })
     });
   let def_has_open_dynamic_param =
@@ -1360,6 +1437,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   let needs_nil_specialization = definition_requires_nil_specialization(&definition)
     || known_enum_shape
     || carries_open_storage
+    || instantiates_open_nominal_generic
     || (definition.recursive_name.is_some() && def_has_open_dynamic_param);
   let needs_trait_specialization = definition_requires_trait_specialization(&definition);
   let nil_argument_types = if needs_nil_specialization {
@@ -1379,7 +1457,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   // A nominal data contract alone does not identify its attached impls for non-coherent types.
   // Preserve the actual argument's identity only when needed.
   let method_argument_types = if (definition.method_sensitive || definition.trait_sensitive)
-    && definition.fixed_arity
+    && arity_ok
     && (definition.recursive_name.is_some() || !ctx.specialization_stack.iter().any(|active| active == qualified))
     && nil_argument_types.is_none()
     && trait_argument_types.is_none()
@@ -1399,7 +1477,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
 
   let uses_recur = definition.body.iter().any(check_uses_recur);
   let can_inline_callbacks = !uses_recur
-    && definition.fixed_arity
+    && arity_ok
     && definition.params.len() == args.len()
     && !ctx.specialization_stack.iter().any(|active| active == qualified);
   let closure_args = args
@@ -1418,7 +1496,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
   // A known callback also needs call-site specialization when no scalar or
   // trait proof requires it. Its signature alone cannot identify the target.
   let known_callback = !uses_recur
-    && definition.fixed_arity
+    && arity_ok
     && definition.params.len() == args.len()
     && !ctx.specialization_stack.iter().any(|active| active == qualified)
     && definition
@@ -1443,7 +1521,7 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
     emit_direct_fn_call(ctx, function, completed.len() as u32, None, completed, NativeValRepr::F64)?;
     return Ok(true);
   }
-  if !definition.fixed_arity || definition.params.len() != args.len() {
+  if !arity_ok || definition.params.len() != args.len() {
     return Err(format!(
       "E_WASM_CALL_SPECIALIZATION: `{qualified}` requires a fixed known arity for call-site specialization"
     ));
@@ -1478,7 +1556,12 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
             .literal_fields
             .as_ref()
             .is_some_and(|fields| fields.values().all(is_closed_literal_field))
-          || (value.storage.has_boxed_slots() && is_canonical_boxed_type(&value.annotation))
+          || ((value.storage.has_boxed_slots()
+            || matches!(
+              expand_wasm_value_type(&value.annotation).as_ref(),
+              CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn
+            ))
+            && is_canonical_boxed_type(&value.annotation))
       }) {
         let index = ctx
           .instances
@@ -1534,7 +1617,11 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
       let needs_materialization =
         closure::closure_name_may_escape(param_name, &definition.body) || closure::inline_closure_requires_materialization(&closure);
       if needs_materialization {
-        let local = closure::emit_materialize_inline_closure(ctx, &closure, Some(tail))?;
+        let override_arg_types = argument_types
+          .get(index)
+          .and_then(|ev| ev.annotation.resolve_to_fn())
+          .map(|sig| sig.arg_types.clone());
+        let local = closure::emit_materialize_inline_closure_with_arg_types(ctx, &closure, Some(tail), override_arg_types.as_deref())?;
         let mut materialized = (*closure).clone();
         materialized.materialized_local = Some(local);
         bindings.push(InlineArgument::Closure(Arc::new(materialized), Some(local)));
@@ -1583,6 +1670,9 @@ pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str
         }
         if let Some(local) = materialized {
           ctx.locals.insert(param.clone(), local);
+          if let Some(annotation) = argument_types.get(index) {
+            ctx.local_types.insert(param.clone(), annotation.clone());
+          }
         }
       }
     }

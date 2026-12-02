@@ -486,7 +486,14 @@ pub(super) fn infer_local_call_result(
     return infer_wasm_evidence_in_scope(ctx, &Calcit::from(direct), local_types, closures, visiting);
   }
   let fn_sig = bound.annotation.resolve_to_fn()?;
-  (!fn_sig.return_type.contains_type_var()).then(|| WasmTypeEvidence::contract(fn_sig.return_type.clone()))
+  (!fn_sig.return_type.contains_type_var()).then(|| WasmTypeEvidence {
+    storage: if contains_open_dynamic(&fn_sig.return_type) {
+      OpenStorage::Boxed
+    } else {
+      OpenStorage::Unspecified
+    },
+    ..WasmTypeEvidence::contract(fn_sig.return_type.clone())
+  })
 }
 
 pub(super) fn local_narrows_open_bound(bound: &WasmTypeEvidence, local: &CalcitLocal) -> bool {
@@ -1088,16 +1095,30 @@ pub(super) fn infer_wasm_evidence_in_scope(
         }
         Calcit::Method(name, MethodKind::Invoke(_)) => {
           let receiver = infer_wasm_evidence_in_scope(ctx, items.get(1)?, local_types, closures, visiting)?;
-          let callable = resolve_runtime_method_callable(
+          if let Some(callable) = resolve_runtime_method_callable(
             &receiver.annotation,
             has_effective_exact_impls(ctx, &receiver),
             name,
             &ctx.source_ns,
           )
-          .ok()??;
-          let mut direct = vec![callable];
-          direct.extend(items.iter().skip(1).cloned());
-          infer_wasm_evidence_in_scope(ctx, &Calcit::from(direct), local_types, closures, visiting)
+          .ok()
+          .flatten()
+          {
+            let mut direct = vec![callable];
+            direct.extend(items.iter().skip(1).cloned());
+            infer_wasm_evidence_in_scope(ctx, &Calcit::from(direct), local_types, closures, visiting)
+          } else if name.as_ref() == "assoc"
+            && (receiver.storage == OpenStorage::Boxed
+              || receiver.storage.map_has_boxed_values()
+              || matches!(&receiver.storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
+          {
+            Some(WasmTypeEvidence {
+              storage: receiver.storage,
+              ..WasmTypeEvidence::contract(infer_static_type_from_expr(expr).unwrap_or_else(|| DYNAMIC_TYPE.clone()))
+            })
+          } else {
+            None
+          }
         }
         Calcit::Local(local) => infer_local_call_result(ctx, local.sym.as_ref(), items, local_types, closures, visiting),
         Calcit::Symbol { sym, .. } if closures.contains_key(sym.as_ref()) || local_types.contains_key(sym.as_ref()) => {
@@ -1246,9 +1267,20 @@ pub(super) fn infer_wasm_evidence_in_scope(
             if arg_ev.codec_hint.is_some() {
               ev.codec_hint = arg_ev.codec_hint;
             }
+            let payload_tag = if def_name == Some("result:unwrap-or") { "ok" } else { "some" };
+            let fallback_ev = items
+              .get(2)
+              .and_then(|arg1| infer_wasm_evidence_in_scope(ctx, arg1, local_types, closures, visiting));
             if nil_type_evidence_is_open(&ev.annotation)
-              && let Some(arg1) = items.get(2)
-              && let Some(fallback_ev) = infer_wasm_evidence_in_scope(ctx, arg1, local_types, closures, visiting)
+              && ev.storage == OpenStorage::Unspecified
+              && (arg_ev.storage == OpenStorage::Boxed
+                || arg_ev.storage.field(payload_tag, 0) == OpenStorage::Boxed
+                || fallback_ev.as_ref().is_some_and(|fb| fb.storage == OpenStorage::Boxed))
+            {
+              ev.storage = OpenStorage::Boxed;
+            }
+            if nil_type_evidence_is_open(&ev.annotation)
+              && let Some(fallback_ev) = fallback_ev
             {
               let expanded_arg0 = expand_wasm_value_type(&arg_ev.annotation);
               if let CalcitTypeAnnotation::Enum(_, type_args) | CalcitTypeAnnotation::TypeRef(_, type_args) = expanded_arg0.as_ref()
@@ -1324,7 +1356,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             {
               ev.annotation = base_ev.annotation;
             }
-            if def_name == Some("dissoc") && ev.storage == OpenStorage::Unspecified {
+            if matches!(def_name, Some("dissoc" | "assoc")) && ev.storage == OpenStorage::Unspecified {
               ev.storage = base_ev.storage;
             }
             ev.set_member_types = Some(combined);
@@ -2260,19 +2292,29 @@ pub(super) fn infer_wasm_evidence_in_scope(
             proc,
             CalcitProc::NativeSetToList
               | CalcitProc::NativeMapToList
+              | CalcitProc::NativeStructGet
               | CalcitProc::NativeListSlice
               | CalcitProc::NativeListRest
               | CalcitProc::NativeListAppend
               | CalcitProc::NativeListPrepend
               | CalcitProc::NativeListAssoc
+              | CalcitProc::NativeListDissoc
+              | CalcitProc::NativeEnumAssoc
           ) && (base_storage == OpenStorage::Boxed
             || base_storage.map_has_boxed_values()
             || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
           {
             OpenStorage::Boxed
-          } else if matches!(proc, CalcitProc::NativeListFirst | CalcitProc::NativeListLast)
-            && (base_storage == OpenStorage::Boxed
-              || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
+          } else if matches!(
+            proc,
+            CalcitProc::NativeListFirst
+              | CalcitProc::NativeListLast
+              | CalcitProc::NativeListNth
+              | CalcitProc::NativeEnumNth
+              | CalcitProc::NativeMapGet
+          ) && (base_storage == OpenStorage::Boxed
+            || base_storage.map_has_boxed_values()
+            || matches!(&base_storage, OpenStorage::ListOf(inner) if matches!(inner.as_ref(), OpenStorage::Boxed)))
           {
             OpenStorage::variant("some", vec![OpenStorage::Boxed])
           } else if matches!(

@@ -227,7 +227,7 @@ fn emit_str_index(ctx: &mut WasmGenCtx, value: u32) -> u32 {
 
 fn emit_str_index_value(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<u32, String> {
   let value = ctx.alloc_local();
-  emit_expr(ctx, expr)?;
+  equality::emit_number_expr_unboxed(ctx, expr)?;
   ctx.emit(Instruction::LocalSet(value));
   Ok(value)
 }
@@ -691,6 +691,83 @@ pub(super) fn emit_turn_string(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<
       ctx.emit(Instruction::LocalGet(v_i32));
       ctx.call_rt("__rt_buffer_to_str");
       ctx.emit(Instruction::LocalSet(result));
+      ctx.emit(Instruction::End);
+    }
+    if let Some(number_tag) = ctx.tag_index.get("number").copied() {
+      ctx.emit(Instruction::LocalGet(raw_base));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(number_tag as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::LocalGet(v_i32));
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::Call(f64_to_str_idx));
+      ctx.emit(Instruction::LocalSet(result));
+      ctx.emit(Instruction::End);
+    }
+    if let (Some(bool_tag), Some(&false_ptr), Some(&true_ptr)) = (
+      ctx.tag_index.get("bool").copied(),
+      ctx.string_pool.get("false"),
+      ctx.string_pool.get("true"),
+    ) {
+      ctx.emit(Instruction::LocalGet(raw_base));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(bool_tag as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      ctx.emit(Instruction::LocalGet(v_i32));
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Ne);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      ctx.emit(f64_const(true_ptr as f64));
+      ctx.emit(Instruction::Else);
+      ctx.emit(f64_const(false_ptr as f64));
+      ctx.emit(Instruction::End);
+      ctx.emit(Instruction::LocalSet(result));
+      ctx.emit(Instruction::End);
+    }
+    for scalar_name in ["nil", "unit"] {
+      if let Some(scalar_tag) = ctx.tag_index.get(scalar_name).copied() {
+        ctx.emit(Instruction::LocalGet(raw_base));
+        ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+        ctx.emit(Instruction::I32Const(scalar_tag as i32));
+        ctx.emit(Instruction::I32Eq);
+        ctx.begin_block_if();
+        let empty_str_ptr = ctx.alloc_local_typed(ValType::I32);
+        heap::emit_bump_alloc(ctx, 8, empty_str_ptr, "string");
+        ctx.emit(Instruction::LocalGet(empty_str_ptr));
+        ctx.emit(Instruction::F64Const(wasm_encoder::Ieee64::from(0.0f64)));
+        ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+        ctx.emit(Instruction::LocalGet(empty_str_ptr));
+        ctx.emit(Instruction::F64ConvertI32U);
+        ctx.emit(Instruction::LocalSet(result));
+        ctx.emit(Instruction::End);
+      }
+    }
+    if let Some(tag_box_tag) = ctx.tag_index.get("tag").copied() {
+      ctx.emit(Instruction::LocalGet(raw_base));
+      ctx.emit(Instruction::I32Load(mem_arg_i32(0)));
+      ctx.emit(Instruction::I32Const(tag_box_tag as i32));
+      ctx.emit(Instruction::I32Eq);
+      ctx.begin_block_if();
+      let tag_payload = ctx.alloc_local();
+      ctx.emit(Instruction::LocalGet(v_i32));
+      ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+      ctx.emit(Instruction::LocalSet(tag_payload));
+      let mut tags: Vec<_> = ctx.tag_index.iter().map(|(name, id)| (name.clone(), *id)).collect();
+      tags.sort_by_key(|(_, id)| *id);
+      for (name, id) in tags {
+        if let Some(&ptr) = ctx.string_pool.get(&name) {
+          ctx.emit(Instruction::LocalGet(tag_payload));
+          ctx.emit(f64_const(id as f64));
+          ctx.emit(Instruction::F64Eq);
+          ctx.begin_block_if();
+          ctx.emit(f64_const(ptr as f64));
+          ctx.emit(Instruction::LocalSet(result));
+          ctx.emit(Instruction::End);
+        }
+      }
       ctx.emit(Instruction::End);
     }
   }

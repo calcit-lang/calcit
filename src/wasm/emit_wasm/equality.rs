@@ -1,9 +1,31 @@
 use super::*;
 
-pub(super) fn emit_binary(ctx: &mut WasmGenCtx, instr: Instruction<'static>, args: &[Calcit]) -> Result<(), String> {
-  if args.len() != 2 {
-    return Err(format!("{instr:?} expects 2 args, got {}", args.len()));
+/// Evaluate numeric `expr` as an unboxed f64, unboxing `Boxed(Number)` with a runtime tag check.
+pub(super) fn emit_number_expr_unboxed(ctx: &mut WasmGenCtx, expr: &Calcit) -> Result<(), String> {
+  if infer_wasm_evidence(ctx, expr).storage == OpenStorage::Boxed {
+    let local = ctx.alloc_local();
+    emit_expr(ctx, expr)?;
+    ctx.emit(Instruction::LocalSet(local));
+    emit_unbox_boxed_number_local(ctx, local);
+    Ok(())
+  } else {
+    emit_expr(ctx, expr)
   }
+}
+
+pub(super) fn emit_unbox_boxed_number_local(ctx: &mut WasmGenCtx, local: u32) {
+  let number = emit_has_heap_tag(ctx, local, "number");
+  ctx.emit(Instruction::LocalGet(number));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.begin_block_if();
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::LocalGet(local));
+  ctx.emit(Instruction::I32TruncF64U);
+  ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+}
+
+fn emit_unbox_number_operands(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
   let boxed = [&args[0], &args[1]].map(|arg| infer_wasm_evidence(ctx, arg).storage == OpenStorage::Boxed);
   if boxed.iter().any(|known| *known) {
     // Native evaluates both operands before checking their kinds.
@@ -12,17 +34,9 @@ pub(super) fn emit_binary(ctx: &mut WasmGenCtx, instr: Instruction<'static>, arg
       emit_expr(ctx, expr)?;
       ctx.emit(Instruction::LocalSet(local));
     }
-    for (local, boxed) in values.into_iter().zip(boxed) {
-      if boxed {
-        let number = emit_has_heap_tag(ctx, local, "number");
-        ctx.emit(Instruction::LocalGet(number));
-        ctx.emit(Instruction::I32Eqz);
-        ctx.begin_block_if();
-        ctx.emit(Instruction::Unreachable);
-        ctx.emit(Instruction::End);
-        ctx.emit(Instruction::LocalGet(local));
-        ctx.emit(Instruction::I32TruncF64U);
-        ctx.emit(Instruction::F64Load(mem_arg_f64(0)));
+    for (local, is_boxed) in values.into_iter().zip(boxed) {
+      if is_boxed {
+        emit_unbox_boxed_number_local(ctx, local);
       } else {
         ctx.emit(Instruction::LocalGet(local));
       }
@@ -31,6 +45,14 @@ pub(super) fn emit_binary(ctx: &mut WasmGenCtx, instr: Instruction<'static>, arg
     emit_expr(ctx, &args[0])?;
     emit_expr(ctx, &args[1])?;
   }
+  Ok(())
+}
+
+pub(super) fn emit_binary(ctx: &mut WasmGenCtx, instr: Instruction<'static>, args: &[Calcit]) -> Result<(), String> {
+  if args.len() != 2 {
+    return Err(format!("{instr:?} expects 2 args, got {}", args.len()));
+  }
+  emit_unbox_number_operands(ctx, args)?;
   ctx.emit(instr);
   Ok(())
 }
@@ -42,8 +64,7 @@ pub(super) fn emit_cmp(ctx: &mut WasmGenCtx, instr: Instruction<'static>, args: 
   // select (f64.const 1) (f64.const 0) (cmp a b)
   ctx.emit(f64_const(1.0));
   ctx.emit(f64_const(0.0));
-  emit_expr(ctx, &args[0])?;
-  emit_expr(ctx, &args[1])?;
+  emit_unbox_number_operands(ctx, args)?;
   ctx.emit(instr);
   ctx.emit(Instruction::Select);
   Ok(())
@@ -237,37 +258,67 @@ pub(super) fn type_may_hold_bool(ty: &Arc<CalcitTypeAnnotation>) -> bool {
     })
 }
 
+fn expr_may_hold_boxed_scalar(ctx: &WasmGenCtx, expr: &Calcit, ev: &WasmTypeEvidence) -> bool {
+  ev.storage == OpenStorage::Boxed
+    || !expr_is_guaranteed_unboxed_scalar(ctx, expr)
+    || (type_evidence::contains_open_dynamic(&ev.annotation)
+      && ev.storage != OpenStorage::RawScalar
+      && !matches!(
+        expr,
+        Calcit::Number(_) | Calcit::Bool(_) | Calcit::Nil | Calcit::Unit | Calcit::Tag(_)
+      ))
+}
+
 pub(super) fn emit_normalize_proven_scalar_pair(ctx: &mut WasmGenCtx, left_expr: &Calcit, right_expr: &Calcit, a: u32, b: u32) {
   let left_ev = infer_wasm_evidence(ctx, left_expr);
   let right_ev = infer_wasm_evidence(ctx, right_expr);
   let left_type = expand_wasm_value_type(left_ev.scalar_origin.as_ref().unwrap_or(&left_ev.annotation));
   let right_type = expand_wasm_value_type(right_ev.scalar_origin.as_ref().unwrap_or(&right_ev.annotation));
+  let left_boxed = expr_may_hold_boxed_scalar(ctx, left_expr, &left_ev);
+  let right_boxed = expr_may_hold_boxed_scalar(ctx, right_expr, &right_ev);
   match (proven_scalar_kind(&left_type), proven_scalar_kind(&right_type)) {
     (Some("bool"), Some("bool")) => {
-      if !expr_is_guaranteed_unboxed_scalar(ctx, left_expr) {
+      if left_boxed {
         emit_unbox_scalar_if_tag(ctx, a, "bool", false);
       }
-      if !expr_is_guaranteed_unboxed_scalar(ctx, right_expr) {
+      if right_boxed {
         emit_unbox_scalar_if_tag(ctx, b, "bool", false);
       }
     }
     (Some("nil"), Some("nil")) => {
-      if !expr_is_guaranteed_unboxed_scalar(ctx, left_expr) {
+      if left_boxed {
         emit_unbox_scalar_if_tag(ctx, a, "nil", true);
       }
-      if !expr_is_guaranteed_unboxed_scalar(ctx, right_expr) {
+      if right_boxed {
         emit_unbox_scalar_if_tag(ctx, b, "nil", true);
       }
     }
+    (Some(kind), _) if !left_boxed && right_boxed => {
+      emit_unbox_scalar_if_tag(ctx, b, kind, matches!(kind, "nil" | "unit"));
+    }
+    (_, Some(kind)) if !right_boxed && left_boxed => {
+      emit_unbox_scalar_if_tag(ctx, a, kind, matches!(kind, "nil" | "unit"));
+    }
     _ if type_may_hold_bool(&left_type) && type_may_hold_bool(&right_type) => {
-      if !expr_is_guaranteed_unboxed_scalar(ctx, left_expr) {
+      if left_boxed {
         emit_unbox_scalar_if_tag(ctx, a, "bool", false);
       }
-      if !expr_is_guaranteed_unboxed_scalar(ctx, right_expr) {
+      if right_boxed {
         emit_unbox_scalar_if_tag(ctx, b, "bool", false);
       }
     }
     _ => {}
+  }
+}
+
+pub(super) fn emit_normalize_proven_number_pair(ctx: &mut WasmGenCtx, left_expr: &Calcit, right_expr: &Calcit, a: u32, b: u32) {
+  let left_ev = infer_wasm_evidence(ctx, left_expr);
+  let right_ev = infer_wasm_evidence(ctx, right_expr);
+  if expr_may_hold_boxed_scalar(ctx, left_expr, &left_ev) {
+    emit_unbox_scalar_if_tag(ctx, a, "number", false);
+  }
+  if expr_may_hold_boxed_scalar(ctx, right_expr, &right_ev) {
+    emit_unbox_scalar_if_tag(ctx, b, "number", false);
   }
 }
 
@@ -1206,8 +1257,7 @@ pub(super) fn emit_numeric_cmp_as_i32(ctx: &mut WasmGenCtx, is_lt: bool, args: &
       ctx.emit(if is_lt { Instruction::I64LtU } else { Instruction::I64GtU });
     }
     _ => {
-      emit_expr(ctx, &args[0])?;
-      emit_expr(ctx, &args[1])?;
+      emit_unbox_number_operands(ctx, args)?;
       ctx.emit(if is_lt { Instruction::F64Lt } else { Instruction::F64Gt });
     }
   }
@@ -1488,13 +1538,17 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
         ctx.emit(Instruction::End);
         return Ok(());
       }
-      (CalcitTypeAnnotation::Bool, CalcitTypeAnnotation::Bool) => {
+      (CalcitTypeAnnotation::Bool, CalcitTypeAnnotation::Bool)
+        if expr_is_guaranteed_unboxed_scalar(ctx, &args[0]) && expr_is_guaranteed_unboxed_scalar(ctx, &args[1]) =>
+      {
         emit_expr_as_repr(ctx, &args[0], NativeValRepr::BoolI32)?;
         emit_expr_as_repr(ctx, &args[1], NativeValRepr::BoolI32)?;
         ctx.emit(Instruction::I32Eq);
         return Ok(());
       }
-      (CalcitTypeAnnotation::Tag, CalcitTypeAnnotation::Tag) => {
+      (CalcitTypeAnnotation::Tag, CalcitTypeAnnotation::Tag)
+        if expr_is_guaranteed_unboxed_scalar(ctx, &args[0]) && expr_is_guaranteed_unboxed_scalar(ctx, &args[1]) =>
+      {
         emit_expr_as_repr(ctx, &args[0], NativeValRepr::TagI32)?;
         emit_expr_as_repr(ctx, &args[1], NativeValRepr::TagI32)?;
         ctx.emit(Instruction::I32Eq);
@@ -1548,6 +1602,7 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   ctx.emit(Instruction::LocalSet(b));
 
   if is_proven_number_pair(ctx, &args[0], &args[1]) {
+    emit_normalize_proven_number_pair(ctx, &args[0], &args[1], a, b);
     ctx.emit(Instruction::LocalGet(a));
     ctx.emit(Instruction::LocalGet(b));
     emit_f64_value_eq(ctx);
@@ -1599,6 +1654,7 @@ pub(super) fn emit_variadic_equals(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Res
   let pair_eq = ctx.alloc_local_typed(ValType::I32);
   for idx in 0..locals.len().saturating_sub(1) {
     if is_proven_number_pair(ctx, &args[idx], &args[idx + 1]) {
+      emit_normalize_proven_number_pair(ctx, &args[idx], &args[idx + 1], locals[idx], locals[idx + 1]);
       ctx.emit(Instruction::LocalGet(locals[idx]));
       ctx.emit(Instruction::LocalGet(locals[idx + 1]));
       emit_f64_value_eq(ctx);

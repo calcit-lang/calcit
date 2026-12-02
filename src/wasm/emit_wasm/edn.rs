@@ -663,6 +663,17 @@ fn resolved_encoded_struct_fields(
   Ok(out)
 }
 
+fn emit_unbox_literal_map_field(ctx: &mut WasmGenCtx, item_value: u32, field_ty: &Arc<CalcitTypeAnnotation>) -> u32 {
+  let Some(kind) = super::proven_scalar_kind(&super::expand_wasm_value_type(field_ty)) else {
+    return item_value;
+  };
+  let unboxed = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(item_value));
+  ctx.emit(Instruction::LocalSet(unboxed));
+  super::equality::emit_unbox_scalar_if_tag(ctx, unboxed, kind, matches!(kind, "nil" | "unit"));
+  unboxed
+}
+
 fn emit_edn_map(
   ctx: &mut WasmGenCtx,
   value: u32,
@@ -793,7 +804,12 @@ fn emit_edn_map(
       ctx.emit(f64_const(tag_id as f64));
       ctx.emit(Instruction::F64Eq);
       ctx.begin_block_if();
-      let candidate = emit_edn_value(ctx, item_value, field_ty, depth + 1, true)?;
+      let field_val = if nominal.name.ref_str() == "__wasm_literal_map__" {
+        emit_unbox_literal_map_field(ctx, item_value, field_ty)
+      } else {
+        item_value
+      };
+      let candidate = emit_edn_value(ctx, field_val, field_ty, depth + 1, true)?;
       ctx.emit(Instruction::LocalGet(candidate));
       ctx.emit(Instruction::LocalSet(fv));
       ctx.emit(Instruction::End);
@@ -1979,7 +1995,12 @@ fn emit_json_map(
       ctx.emit(f64_const(tag_id as f64));
       ctx.emit(Instruction::F64Eq);
       ctx.begin_block_if();
-      let candidate = emit_json_value(ctx, item_value, field_ty, depth + 1, pretty, op_name)?;
+      let field_val = if nominal.name.ref_str() == "__wasm_literal_map__" {
+        emit_unbox_literal_map_field(ctx, item_value, field_ty)
+      } else {
+        item_value
+      };
+      let candidate = emit_json_value(ctx, field_val, field_ty, depth + 1, pretty, op_name)?;
       ctx.emit(Instruction::LocalGet(candidate));
       ctx.emit(Instruction::LocalSet(fv));
       ctx.emit(Instruction::End);
