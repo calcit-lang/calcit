@@ -163,6 +163,61 @@ fn dynamic_methods_preserves_union_evidence_in_generic_callbacks() {
   }
 }
 
+#[test]
+fn incremental_entry_checks_replay_macros_with_external_inputs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let label = directory.0.join("label");
+  let source = r#"{}
+  :package |scan
+  :entries $ {} $ :default
+    {} (:init-fn 'scan.main/main!) (:reload-fn 'scan.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {} $ 'scan.main
+    %{} 'FileEntry
+      :ns $ %{} 'NsEntry
+        :code $ quote $ ns scan.main
+      :defs $ {}
+        'read-label $ %{} 'CodeEntry
+          :code $ quote $ defmacro read-label ()
+            if (&= (read-file EXTERNAL_LABEL_PATH) |ok)
+              quote 1
+              raise "|bad external label"
+          :schema $ quote $ Macro (-> (Expr Number)) (:capabilities :fs-read)
+        'main! $ %{} 'CodeEntry
+          :code $ quote $ defn main! () (read-label)
+          :schema $ quote $ Fn (-> Number)"#;
+  let literal = serde_json::to_string(&format!("|{}", label.display())).unwrap();
+  fs::write(&snapshot, source.replace("EXTERNAL_LABEL_PATH", &literal)).unwrap();
+  fs::write(&label, "ok").unwrap();
+  let report = dynamic_report(&snapshot, true);
+  assert_eq!(report["data"]["cache"]["reason"], "effectful-macro:scan.main/read-label");
+  let strict = incremental_check(&snapshot);
+  assert_success(&strict, "incremental check of a file-reading macro");
+  assert!(String::from_utf8_lossy(&strict.stdout).contains("status=bypassed"));
+  fs::write(label, "bad").unwrap();
+  for args in [
+    &[
+      "analyze",
+      "weak-types",
+      "--only",
+      "dynamic-method",
+      "--incremental",
+      "--format",
+      "json",
+    ][..],
+    &["--check-only", "--incremental"],
+  ] {
+    let output = run_calcit(&snapshot, args);
+    assert!(!output.status.success(), "a changed macro input must be rechecked");
+    assert!(
+      String::from_utf8_lossy(&output.stderr).contains("bad external label"),
+      "{}",
+      String::from_utf8_lossy(&output.stderr)
+    );
+  }
+}
+
 fn incremental_check(snapshot: &Path) -> Output {
   run_calcit(snapshot, &["--check-only", "--incremental"])
 }

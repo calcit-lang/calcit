@@ -84,6 +84,7 @@ resolver call-site 证据，并列出重复匿名 Map shape 与 `match` tag disp
 warning/error 不缓存。reachable definition/schema、namespace import、entry type-slot、policy、编译器或 core input 变化都会冷启动；闭包证据
 缺失或含 unresolved dependency，以及 module load 失败时会执行普通检查或明确 bypass，均不会复用或更新旧的成功标记。`--keep-going`
 需要逐 definition 重新收集结构化诊断，因此不能与该成功缓存组合。
+两个入口的增量检查都会查看可达宏的能力声明。如果宏读取文件、环境变量或具有其他不适合缓存的编译期效果，即使 Snapshot 未改也会重新预处理入口，报告 `status=bypassed` 与 `effectful-macro:<namespace>/<definition>`。因此只改宏读取的 Markdown 文件也能看到新结果。
 单个模块的传递输入变化只重载该模块，其他模块和未变化 definition 的结果仍可命中。
 input cache 头损坏或版本不一致时会从源码重载主 Snapshot 和 modules；单个缓存单元失效时只重载该单元，有效的 definition 缓存仍可命中。
 input cache 写入失败时本次分析继续，但不会更新该缓存；definition cache 缺失、不可读，或因 schema、编译器版本、context revision

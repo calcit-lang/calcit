@@ -926,7 +926,11 @@ fn collect_dependency_index(
   Ok(stats)
 }
 
-fn dependency_closure_revision(cache: &AnalysisCache, entries: &ProgramEntries) -> Result<String, String> {
+fn dependency_closure_revision(
+  cache: &AnalysisCache,
+  entries: &ProgramEntries,
+  snapshot: &snapshot::Snapshot,
+) -> Result<String, String> {
   let roots = [
     format!("{}/{}", entries.init_ns, entries.init_def),
     format!("{}/{}", entries.reload_ns, entries.reload_def),
@@ -949,6 +953,13 @@ fn dependency_closure_revision(cache: &AnalysisCache, entries: &ProgramEntries) 
       closure.push((id, "external".to_owned(), String::new(), BTreeSet::new()));
       continue;
     };
+    // A source revision cannot fingerprint files, environment, or effects observed during expansion.
+    let definition = id.split_once('/').and_then(|(ns, name)| snapshot.files.get(ns)?.defs.get(name));
+    if definition
+      .is_some_and(|entry| matches!(entry.schema.as_ref(), CalcitTypeAnnotation::Macro(signature) if !signature.is_cache_eligible()))
+    {
+      return Err(format!("effectful-macro:{id}"));
+    }
     if !record.ready {
       return Err(format!("dependency-unresolved:{id}"));
     }
@@ -1002,7 +1013,7 @@ pub(crate) fn collect_dynamic_methods(
   // Compile the reporting roots from the same state as an uncached scan.
   let dependency_index =
     runner::preprocess::with_restored_compiled_program(|| collect_dependency_index(&mut cache, snapshot, None, None, true))?;
-  let closure_revision = dependency_closure_revision(&cache, entries);
+  let closure_revision = dependency_closure_revision(&cache, entries, snapshot);
   let core_revision = calcit::core_snapshot_revision();
 
   let (findings, status, preprocessing_cached, reason) = match closure_revision {
@@ -1068,7 +1079,7 @@ pub(crate) fn run_incremental_strict_check(
   let path = cache_path(snapshot_file);
   let (mut cache, global_reason) = load_cache(&path, &context);
   let dependency_index = collect_dependency_index(&mut cache, snapshot, None, None, true)?;
-  let closure_revision = dependency_closure_revision(&cache, entries);
+  let closure_revision = dependency_closure_revision(&cache, entries, snapshot);
   let core_revision = calcit::core_snapshot_revision();
   let strict_types = runner::preprocess::is_strict_types_enabled();
   let warn_dynamic_methods = runner::preprocess::is_warn_dyn_method_enabled();
