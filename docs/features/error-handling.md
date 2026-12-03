@@ -20,7 +20,9 @@ Calcit 将错误明确分为两层：**可恢复的业务/解析/IO 失败使用
 ## 速览
 
 - **返回可恢复失败**：`Result :ok value` / `Result :err error`
-- **分支处理与链式组合**：`match`、`.map`、`.map-err`、`.and-then`、`.or-else`、`.unwrap-or`
+- **早返回流水线宏**：`let?`（串联 `Result<T, E>`，零分配展开）、`let-some?`（串联 `Option<T>`）
+- **分支处理与链式组合**：`match`、`.map`、`.map-err`、`.and-then`、`.or-else`、`.unwrap-or`、`.unwrap-or-else`、`.unwrap`
+- **Option / Result 双向桥接**：`Option` 提供 `.ok-or` / `.ok-or-else` / `.unwrap-or-else`；`Result` 提供 `.ok` / `.err`
 - **自定义结构化错误**：定义领域错误 `defenum`，并作为 `Result T MyError` 的错误类型参数
 - **不可恢复缺陷**：`raise |reason`、`unreachable! "|why impossible"`、`todo! "|pending work"`
 - **WASI/WASM 边界**：不使用 `try` 恢复异常，统一传递 `Result<T, E>`；不可恢复失败直接 trap
@@ -62,6 +64,33 @@ let
   assert= (Result :ok 40) (parse-positive-int |4)
   assert= true $ .err? (parse-positive-int |-2)
   assert= 0 $ .unwrap-or (parse-positive-int |bad) 0
+```
+
+配合 `let?` / `let-some?` 以及 `Option` ↔ `Result` 桥接方法（`.ok-or`、`.ok-or-else`、`.unwrap-or-else`、`.ok`、`.err`），可以无闭包、线性地组织多步校验流水线：
+
+```cirru
+let
+    lookup-port $ fn (cfg)
+      hint-fn $ Fn (Map Tag String) $ -> (Result Number String)
+      let?
+          raw $ (cfg .get :port) .ok-or |missing-port
+          parsed $ parse-float raw
+          _ $ if (> parsed 0) (Result :ok true) (Result :err |non-positive-port)
+        Result :ok parsed
+    extract-port $ fn (cfg)
+      hint-fn $ Fn (Map Tag String) $ -> (Option Number)
+      let-some?
+          p $ (lookup-port cfg) .ok
+          _ $ if (< p 65536) (Some true) None
+        Some p
+  assert= (Result :ok 8080)
+    lookup-port $ {} (:port |8080)
+  assert= (Result :err |missing-port)
+    lookup-port $ {} (:host |localhost)
+  assert= (Some 8080)
+    extract-port $ {} (:port |8080)
+  assert= 42
+    (assert-type None $ Option Number) .unwrap-or-else $ fn () 42
 ```
 
 需要区分错误类别以便上层分流（如 HTTP 状态码映射或重试策略）时，应定义名义错误枚举而不是把一切错误编码成非结构化字符串：
