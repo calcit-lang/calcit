@@ -19,149 +19,46 @@ requires:
   - core/docs/indexing
 ---
 
-# Documentation Retrieval Validation
+# 文档检索验证清单 (Documentation Retrieval Validation)
 
-This page contains executable validation cases for `calcit docs search` and `calcit docs read` (including `--start` / `--lines` line ranges).
+修改文档 Frontmatter、搜索权重或路由逻辑后，运行以下可执行命令集验证 `calcit docs` 检索与读取行为。
 
-Use it when changing:
-
-- frontmatter fields and conventions
-- ranking weights
-- resolver behavior
-- scope/module routing
-
-## New File Checks
+## 1. 核心关键词与 `--summary` 摘要检索
 
 ```bash
-# New split files should be searchable by alias and content
-calcit docs search quick-start
-calcit docs search project-structure
-calcit docs search structural-strategies
-calcit docs search debugging
-
-# Summary mode on new files
-calcit docs search "project structure" --summary
-calcit docs search debugging --summary
-calcit docs search structural --summary
-```
-
-```bash
+calcit docs search "core language" --summary
+calcit docs search "wasi microservice" --summary
 calcit docs search polymorphism
-calcit docs search edit-tree --filename run.md
 calcit docs search search-replace
-calcit docs search watch mode
-calcit docs search calcit.cirru
+calcit docs search "calcit eval"
+calcit docs search "add-import"
 ```
 
-## Summary Mode Checks
+## 2. 知识图谱与小节定位检查
 
 ```bash
-# --summary should show only title + summary, no content snippets
-calcit docs search eval --summary
-calcit docs search cirru --summary
+# 按核心函数反查入口章节
+calcit docs search "calcit.core/nth" --summary
+calcit docs search "calcit.core/append" --summary
+calcit query context calcit.core/nth --format edn
 
-# Should still work when no summary field exists
-calcit docs search scopes --summary
+# 按标题别名与小节名精准跳转
+calcit docs read "Documentation Indexing Spec" "Knowledge graph fields"
+calcit docs read "List" "Quick Recipes"
+calcit docs read cirru-syntax.md "Common Mistakes"
+```
 
-# Summary mode with module filter
+## 3. 行区间读取与 Agent 契约检查
+
+```bash
+calcit docs agents --contract
+calcit docs read search-replace --start 1 --lines 20
 calcit docs search render --module respo.calcit --summary
 ```
 
-## Hub Marking Checks
+## 4. 全量代码块格式与可执行校验
 
 ```bash
-# Results should show [Hub] marker on hub-type documents
-calcit docs search features
-calcit docs search calcit.cirru
+calcit docs format-md --check docs/core-language.md
+bash scripts/check-docs-md.sh
 ```
-
-## Module Search Checks
-
-```bash
-calcit docs search render --module respo.calcit
-calcit docs search clear-cache --module respo.calcit
-calcit docs search defstyle --module respo.calcit
-calcit docs search hook --module respo.calcit
-```
-
-## Ranking Checks
-
-```bash
-# A topical page should beat an examples/spec page that only mentions the term
-calcit docs search polymorphism
-
-# Alias-only queries should still find the right page
-calcit docs search search-replace
-calcit docs search hot reload
-
-# Command-oriented phrases should point at the operational guide
-calcit docs search "calcit eval"
-calcit docs search "add-import"
-
-# Filename/path hits should stay useful when several pages mention the same term
-calcit docs search traits
-calcit docs search docs
-```
-
-## Knowledge Navigation Checks
-
-```bash
-# A definition name should resolve to the structure-level entry document.
-calcit docs search "calcit.core/nth" --summary
-calcit docs search "calcit.core/append" --summary
-
-# The structured relationship section should be addressable by heading.
-calcit docs read "Documentation Indexing Spec" "Knowledge graph fields"
-
-# A structure page should expose its operation-oriented sections.
-calcit docs read "List" "Quick Recipes"
-
-# Inspect definition context & related docs via query context.
-calcit query context calcit.core/nth --format edn
-```
-
-## Agents and Module Checks
-
-```bash
-# Agents frontmatter should not leak into output
-calcit docs agents
-
-# Compact mutation contract should print a version, digest, and bounded rules
-calcit docs agents --contract
-
-# Module Agents and module docs should both participate in ranking
-calcit docs search render --module respo.calcit
-calcit docs search clear-cache --module respo.calcit
-```
-
-## Read Checks
-
-```bash
-# Metadata should not leak into read output
-calcit docs read polymorphism.md
-calcit docs read edit-tree.md search-replace
-
-# Resolver should work with aliases, titles, and command phrases
-calcit docs read search-replace
-calcit docs read "CLI Code Editing"
-calcit docs read "calcit eval --dep"
-calcit docs read "calcit edit add-import"
-calcit docs read "query ns"
-calcit docs read "reload fn"
-calcit docs read "indentation based syntax"
-```
-
-## Line-Range Checks
-
-```bash
-calcit docs read search-replace --start 48 --lines 8
-calcit docs read Respo-Agent --module respo.calcit --start 1 --lines 8
-```
-
-## Update Rule
-
-When behavior changes:
-
-1. Update [docs/docs-indexing.md](docs/docs-indexing.md) if the rule changed.
-2. Update this file if the expected observable behavior changed.
-3. Re-run the relevant commands above.

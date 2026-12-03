@@ -12,287 +12,124 @@ aliases:
   - "string literals"
   - "quote code data boundary"
   - "empty collection constructor"
+  - "语法基础"
 entry_for:
   - "calcit cirru parse"
   - "calcit cirru format"
 ---
 
-## Cirru Syntax Essentials
+# Cirru 语法精要 (Cirru Syntax Essentials)
 
-### 1. Indentation and Parentheses Build the AST
+Cirru 用 **2 空格缩进** 构造语法树（AST 仅由字符串叶子与嵌套数组组成，严禁使用 Tab）。
 
-Cirru uses **2-space indentation** to represent nested structures. Do not use tabs. A line is already an expression; parentheses are only for creating an inline child expression:
+## 1. 行即调用列表，括号仅用于行内子表达式
 
-```cirru
-defn add (a b)
+每一行默认就是一个列表调用，首元素是操作符；行外再套一层括号会产生**多余调用层**：
+
+```text
+defn add (a b)    => ["defn", "add", ["a", "b"], ["&+", "a", "b"]]
   &+ a b
+
+range 3           => ["range", "3"]        ; 正确：调用 range
+(range 3)         => [["range", "3"]]      ; 错误：把返回值再当函数调用
 ```
 
-Equivalent JSON:
+## 2. `$`（同行右结合单子列表）与 `,`（行首拼接叶子）
 
-```json
-["defn", "add", ["a", "b"], ["&+", "a", "b"]]
-```
-
-Keep these shapes in mind:
-
-```text
-a b c          => ["a", "b", "c"]
-a (b c) d      => ["a", ["b", "c"], "d"]
-range 3        => ["range", "3"]
-(range 3)      => [["range", "3"]]  # extra call layer, usually wrong
-```
-
-Calcit evaluates a non-special list by treating its first child as the operator. Therefore, an extra outer pair of parentheses is not decorative: it can call the result of the inner expression.
-
-### 2. The `$` Operator (Single-Child Expand)
-
-`$` creates a **single nested expression** from everything to its right on the same line. Chained `$` associates from right to left:
-
-```cirru
-do
-  ; Without $: explicit nesting
-  let
-      x 1
-    str x
-  ; Multiple $ chain right-to-left
-  str $ &+ 1 2
-  ; Equivalent to: (str (&+ 1 2))
-```
-
-**Rule**: `a $ b c` → `["a", ["b", "c"]]`
-
-```text
-a $ b $ c d    => ["a", ["b", ["c", "d"]]]
-x (f a)        => ["x", ["f", "a"]]
-x $ (f a)      => ["x", [["f", "a"]]]  # extra layer, usually wrong
-```
-
-Do not add `$` immediately before an already-parenthesized expression unless the extra list is intentional.
-
-### 3. The `|` Prefix (String Literals)
-
-`|` marks a **string literal**:
-
-```cirru
-println |hello
-println |hello-world
-println "|hello world with spaces"
-```
-
-- `|hello` → `"hello"` (string, not symbol)
-- Without `|`: `hello` is a symbol/identifier
-- For strings with spaces: `"|hello world"`
-- Double quotes only keep a token together; they do not make it a Calcit string by themselves. `"hello"` is still the symbol `hello`.
-- Keep multiline text in one token with escapes such as `"|line 1\nline 2"`; do not continue a string across source lines.
-
-### 4. The `,` Operator (Splice Values into the Parent)
-
-An indented line normally becomes a child list. A leading `,` splices the rest of that line into the parent instead. This is how a standalone value remains a leaf rather than becoming a zero-argument call:
-
-```text
-a
-  b c
-  , d
-
-=> ["a", ["b", "c"], "d"]
-```
-
-Without the comma, the final line would produce `["d"]`. The same rule matters when a function or `let` body returns a local value:
-
-```cirru.no-check
-fn (x)
-  , x
-```
-
-### 5. Collection Constructors Are Operators
-
-`[]`, `{}`, and `#{}` are Calcit constructor symbols rather than delimiters around source text. As a same-line argument, bare `[]` is the constructor function, not an empty list value:
-
-```text
-type-of []       => :fn
-type-of $ []     => :list
-```
-
-For an empty collection argument, call the constructor explicitly with `([])`, or bind it first:
-
-```cirru.no-check
-let
-    init $ []
-  foldl xs init $ fn (acc x)
-    , acc
-```
-
-Calcit collection functions use collection-first order: `map xs f`, `filter xs pred`, and `foldl xs init f`.
-
-### 6. Quasiquote, Unquote, Unquote-Splicing
-
-For macros:
-
-- `quasiquote` or backtick: template
-- `~` (unquote): insert evaluated value
-- `~@` (unquote-splicing): splice list contents
-
-```cirru.no-check
-defmacro when-not (cond & body)
-  quasiquote $ if (not ~cond)
-    do ~@body
-```
-
-JSON equivalent:
-
-```json
-["defmacro", "when-not", ["cond", "&", "body"], ["quasiquote", ["if", ["not", "~cond"], ["do", "~@body"]]]]
-```
-
-## LLM Guidance & Optimization
-
-To ensure high-quality code generation for Calcit, follow these rules:
-
-### 1. Mandatory `|` Prefix for Strings
-
-LLMs often forget the `|` prefix. **Always** use `|` for string literals, even short ones.
-
-- ❌ `println "hello"`
-- ✅ `println |hello`
-- ✅ `println "|hello with spaces"`
-
-### 2. Functional `let` Binding
-
-`let` bindings must be a list of pairs `((name value))`. Single brackets `(name value)` are invalid.
-
-- ❌ `let (x 1) x`
-- ✅ `let ((x 1)) x`
-- ✅ **Preferred**: Use multi-line for clarity:
-
-```cirru.no-run
-let
-    x 1
-    y 2
-  + x y
-```
-
-### 3. Parse Success Is Not Semantic Success
-
-`calcit cirru parse -e --validate '<expr>'` verifies Cirru tokens and shows the AST shape. It does not prove that Calcit will accept the resulting call structure. Forms such as `(range 3)`, `x $ (f a)`, `let (x 1) ...`, or a bare indented return value can parse successfully and still be wrong.
-
-After inspecting the JSON shape, use `calcit eval`, `calcit --check-only`, or the project's tests to verify semantics.
-
-### 4. Arity Awareness
-
-Calcit uses strict arity checking. Many core functions like `+`, `-`, `*`, `/` have native counterparts `&+`, `&-`, `&*`, `&/` which are binaries (2 arguments). The standard versions are often variadic macros.
-
-- Use `&+`, `&-`, etc. in tight loops or when 2 args are guaranteed.
-
-### 5. No Inline Types in Parameters
-
-Calcit keeps parameter lists structural and declares types in function schemas rather than inline parameter metadata.
-
-- ❌ `defn add (a :number) ...`
-- ✅ Use function schema for parameter types (`:schema` on top-level defs, `hint-fn` for local `fn`).
-- ✅ Return types can be specified with `hint-fn` or a **trailing label** after parameters:
+- `$` 将同行右侧整体打包为一个子列表（右结合），**不要**紧跟在已有括号前（`x $ (f a)` 会多套一层调用）。
+- `,` 放在缩进行行首，将该行元素直接拼入父列表，避免独立返回值被当成无参函数调用。
 
 ```cirru
 let
-    ; hint-fn only: declare arg and return types
+    pick-or-zero $ fn (flag x)
+      hint-fn $ Fn Bool Number $ -> Number
+      if flag x 0
+    keep-self $ fn (v)
+      hint-fn $ Fn Number $ -> Number
+      , v
+  assert= 9 $ pick-or-zero true $ &+ 4 5
+  assert= 9 $ keep-self 9
+```
+
+## 3. 字符串字面量（强制 `|` 前缀）、Tag 与 Symbol
+
+双引号仅用于在含空格时包裹单个词法 token，**决定字符串类型的是前导 `|`**（`"hello"` 仍是符号 `hello`！）：
+
+```cirru
+let
+    short-str |hello
+    spaced-str "|hello calcit\nline 2"
+    field-tag :status
+    code-sym 'app.main/run
+  assert= 5 $ short-str .len
+  assert= true $ spaced-str .includes? "|line 2"
+  assert= :status field-tag
+  assert= 'app.main/run code-sym
+```
+
+## 4. 集合构造符是函数而非定界符
+
+`[]`、`{}`、`#{}` 本身是构造函数符号；作为同行参数传递空集合时必须写 `([])`、`({})`、`(#{})` 或先在 `let` 中绑定：
+
+```cirru
+let
+    xs $ [] 1 2 3
+    doubled $ foldl xs ([])
+      fn (acc item)
+        append acc $ &* item 2
+  assert= ([] 2 4 6) doubled
+```
+
+注意 Calcit 集合高阶函数采用 **集合在前（collection-first）** 参数顺序：`map xs f`、`filter xs pred`、`foldl xs init f`。
+
+## 5. 函数参数保持纯结构，类型写在签名上
+
+参数列表内不内联类型标注；局部函数使用 `hint-fn` 精简类型表达式，顶层 Snapshot 定义使用 `:schema`：
+
+```cirru
+let
     square $ fn (n)
-      hint-fn $ Fn Number (-> Number)
+      hint-fn $ Fn Number $ -> Number
       &* n n
-    ; trailing return type label
-    get-pi $ fn () 'Number
-      , 3.14159
-    ; mixed: hint-fn for args, trailing label for return
-    add $ fn (a b) 'Number
-      hint-fn $ {} (:args ([] 'Number 'Number))
-      + a b
-  do
-    assert= 25 $ square 5
-    assert= 3.14159 $ get-pi
-    assert= 7 $ add 3 4
+    add $ fn (a b)
+      hint-fn $ Fn Number Number $ -> Number
+      &+ a b
+  assert= 25 $ square 5
+  assert= 7 $ add 3 4
 ```
 
-For namespace-level definitions, attach schema separately, for example:
-
-```cirru
-defn square (n)
-  &* n n
-
-quote $ Fn Number (-> Number)
-```
-
-### 6. `$` and `,` Usage
-
-- Use `$` to avoid parentheses on the same line.
-- Use `, value` when an indented value must be spliced into its parent instead of becoming a one-child call list. Do not use it to delimit `cond` or `case` pairs; those branches must remain child lists.
-
-### 7. Common Patterns
-
-#### Function Definition
+顶层 `:schema` 元数据写法：
 
 ```cirru.no-check
-defn function-name (arg1 arg2)
-  body-expression
+; CodeEntry :schema "字段保留外层" quote
+
+quote $ Fn Number Number $ -> Number
 ```
 
-#### Let Binding
-
-```cirru
-let
-    x 1
-    y $ &+ x 2
-  &* x y
-```
-
-#### Conditional
+## 6. 准引用与宏模板（`quasiquote` / `~` / `~@`）
 
 ```cirru.no-check
-if condition
-  then-branch
-  else-branch
+defmacro unless (cond-expr & body)
+  quasiquote $ if ~cond-expr &unit $ do ~@body
 ```
 
-#### Multi-branch Cond
+## 7. CLI 编辑与 JSON AST 边界
 
-```cirru.no-check
-cond
-  (test1) result1
-  (test2) result2
-  true default-result
-```
+- `calcit edit` / `calcit tree` 的 Cirru 代码输入使用单包裹 `quote` 作为代码与数据边界：
+  - 符号叶子：`quote new-name`
+  - 含空格字符串：`quote "|hello world"`
+  - 复合表达式：`quote $ println |hello`
+  - 空列表 / 空字典：`quote $ []` / `quote $ {}`
+- JSON AST 输入必须全由数组和字符串组成（数字也写字符串，如 `["&+", "1", "2"]`，不能包含 JSON `{}` 对象）。
+- `calcit cirru parse -e --validate '<expr>'` 只验证词法与树形，语义和类型请用 `calcit --check-only` 验证。
 
-## JSON Input Format
+## 常见误写 (Common Mistakes)
 
-Input is automatically detected as JSON when it starts with `[` (Cirru JSON is always arrays, never objects). No flags needed.
-
-For `calcit edit`, `calcit tree`, and cursor mutation commands, the primary Cirru EDN form uses `quote` as a code/data boundary. It must wrap exactly one AST node and is removed before writing source:
-
-```text
-symbol leaf:    quote new-name
-string leaf:    quote |hello
-spaced string:  quote "|hello world"
-expression:     quote $ println |hello
-empty list/map: quote $ []    /    quote $ {}
-```
-
-`quote println |hello` is invalid because it supplies two payloads. Use `quote $ println |hello` or `quote (println |hello)`.
-
-When providing JSON:
-
-1. **Everything is arrays or strings**: `["defn", "name", ["args"], ["body"]]`
-2. **Numbers as strings**: `["&+", "1", "2"]` not `["&+", 1, 2]`
-3. **Preserve prefixes**: `"|string"`, `"~var"`, `"~@list"`
-4. **No objects**: JSON `{}` cannot be converted to Cirru
-
-## Common Mistakes
-
-- Wrong `println hello` or `println "hello"`; correct `println |hello`. Without the `|`, the argument is a symbol.
-- Wrong top-level `(range 3)`; correct `range 3`. The former has an extra call layer.
-- Wrong `x $ (f a)`; correct `x $ f a` or `x (f a)`. Do not combine `$` with redundant parentheses.
-- Wrong bare indented return `x`; correct `, x`. The bare line is a one-child call list.
-- Wrong `let (x 1) ...`; correct `let ((x 1)) ...`, or use the documented multiline binding indentation.
-- Wrong empty-list argument `foldl xs [] f`; correct `foldl xs ([]) f`, or bind `init $ []` first.
-- Wrong collection order `map f xs`; correct Calcit order `map xs f`.
-- Wrong `$ a b c` at the beginning of a line; correct `a b c`. A line is already an expression.
-- Wrong `a$b`; correct `a $ b`. Operators require token-separating spaces.
-- Wrong JSON AST `["&+", 1, 2]`; correct `["&+", "1", "2"]`. AST leaves are strings.
-- Wrong tabs for indentation; use 2 spaces.
+- 错误 `println "hello"` 或 `println hello` → 正确 `println |hello`（缺少 `|` 会变成符号）。
+- 错误顶层 `(range 3)` → 正确 `range 3`（外层括号会触发二次调用）。
+- 错误 `x $ (f a)` 或 `s0 $ (Store)` → 正确 `x $ f a` 或 `s0 (Store)`（`$` 与括号叠加会产生多余调用层）。
+- 错误缩进裸返回 `x` → 正确 `, x`（缩进裸行会被求值为 `(x)` 调用）。
+- 错误 `let (x 1) x` → 正确 `let ((x 1)) x` 或标准多行双层缩进绑定。
+- 错误空集合实参 `foldl xs [] f` → 正确 `foldl xs ([]) f`（裸 `[]` 是函数本身）。
+- 错误参数顺序 `map f xs` → 正确 `map xs f`（集合永远在第一个参数）。
+- 错误行首 `$ a b` 或粘连 `a$b` → 正确 `a b` 与 `a $ b`（操作符两侧必须留空格）。

@@ -1,5 +1,6 @@
 ---
 title: "Structural Editor"
+summary: "Cirru 结构化语法树背景说明与向 CLI / Agent 原子编辑工作流的演进"
 scope: "core"
 kind: "reference"
 category: "tools"
@@ -10,40 +11,32 @@ aliases:
   - "structural editing"
 id: core/structural-editor
 ---
-# Structural Editor
 
-> **Deprecated:** As Calcit shifts toward LLM-generated code workflows, command-line operations and type annotations have become more important. The structural editor approach is no longer recommended. Agent interfaces are preferred over direct user interaction.
+# 结构化编辑演进说明 (Structural Editor)
 
-As demonstrated in [Cirru Project](http://cirru.org/), it's for higher goals of auto-layout code editor. [Calcit Editor](https://github.com/calcit-lang/editor) was incubated in Cirru.
+> **演进提示**：图形化 Web 结构编辑器（[Calcit Editor](https://github.com/calcit-lang/editor)）已不再作为推荐日常工作流。当前开发与 AI Agent 协作统一采用**命令行原子语法树接口（`calcit query` / `calcit edit` / `calcit tree`）**配合静态类型检查。
 
-Structural editing follows directly from Calcit's canonical syntax-tree source model: definitions and internal nodes can be queried, validated, and changed without treating source as unstructured text.
+## 为什么保留 `calcit.cirru` 树形 Snapshot
 
-Calcit Editor uses `calcit.cirru` as the canonical snapshot file. The retired `compact.cirru` filename must be migrated before current tools can load it.
-Example of a `calcit.cirru` file is more readable:
+`calcit.cirru` 直接以 Cirru EDN 保存整个项目的命名空间、定义 AST、函数 `:schema`、内联 `:examples` 与 `:ffi` 元数据，使工具链无需反复文本解析即可按路径精确定位与事务性修改任意定义：
 
-```cirru.no-check
-{} (:package |app) (:version |0.0.1)
+```cirru.edn
+{} (:package |app) (:version |0.1.0)
   :entries $ {}
-    :default $ {} (:mode :native) (:init-fn 'app.main/main!) (:reload-fn 'app.main/reload!)
+    :default $ {} (:mode :native) (:init-fn |app.main/main!) (:reload-fn |app.main/reload!)
       :modules $ []
   :files $ {}
     |app.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |)
+        :code $ quote (ns app.main)
+        :examples $ []
+        :schema nil
       :defs $ {}
         |main! $ %{} :CodeEntry (:doc |)
           :code $ quote
-            defn main! () (+ 1 2)
+            defn main! () (println |ok)
           :examples $ []
-        |reload! $ %{} :CodeEntry (:doc |)
-          :code $ quote
-            defn reload! ()
-          :examples $ []
-      :ns $ %{} :NsEntry (:doc |)
-        :code $ quote
-        ns app.main $ :require
+          :schema $ quote $ Fn (-> Unit) (:features :io)
 ```
 
-![Calcit Editor](https://cos-sh.tiye.me/cos-up/07eb872cbbe9826474bb1343d8757c39/image.png)
-
-Also [Hovenia Editor](https://github.com/Cirru/hovenia-editor) is another experiment rendering S-Expressions into Canvas.
-
-![Hovernia Editor](https://cos-sh.tiye.me/cos-up/bb9cf76c519fa03d52cb64856761afc6/image.png)
+现行推荐编辑命令详见 [CLI AST 结构化编辑](run/edit-tree.md) 与 [查询定义](run/query.md)。

@@ -1,0 +1,245 @@
+---
+title: "Core Language 规范（静态核心）"
+summary: "跨 Native、JavaScript 与 WASI 通用的静态可移植核心语言定义：语法、类型、数据结构、Trait、编解码与效应边界"
+scope: "core"
+kind: "spec"
+category: "features"
+aliases:
+  - "core language"
+  - "static core"
+  - "portable core"
+  - "核心语言"
+  - "静态核心"
+entry_for:
+  - "defstruct"
+  - "defenum"
+  - "deftrait"
+  - "defimpl"
+  - "deftype"
+  - "defunion"
+id: core/features/core-language
+parent: core/features
+related:
+  - core/features/type-guidance
+  - core/features/structs
+  - core/features/enums
+  - core/features/traits
+  - core/features/effects
+  - core/targets/js-wasi
+---
+
+# Core Language 规范（静态核心）
+
+`Core Language` 是 Calcit 跨 **Native（Rust）**、**JavaScript（ESM）** 与 **WASI / WASM** 三端共享的静态可移植子集。业务领域模型、纯数据转换与前后端共享契约应限制在本规范内，宿主动态能力一律隔离在显式 FFI 边界。
+
+## 1. 语言分层边界
+
+| 层级 | 包含能力 | 目标后端支持 | 边界约束 |
+| --- | --- | --- | --- |
+| **Core Language（静态核心）** | `defn`/`fn`/`let`/`loop`+`recur`、严格 `Bool` 条件、`Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、静态连贯 Trait、`(Dyn Trait)`、`Any`、不可变集合、`JsonValue`/`EdnValue`、闭合编解码 | Native / JS / WASI | 默认严格类型证明，无隐式 `nil` 真值或异常依赖 |
+| **Compile-time Macro（编译期宏）** | `defmacro`、`quasiquote`、`~`、`~@`、`gensym` | 编译期展开（产物跨三端） | 展开后生成的代码须通过静态核心类型检查 |
+| **State & Host Effects（受控效应）** | `defref`/`swap!`/`reset!`（`:state`）、`println`/`FsPath`/`wait-ms`（`:io`） | Native / JS / WASI Command | 函数签名显式标注 `:features`，受入口 `:feature-policy` 门禁约束 |
+| **JS FFI 边界** | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-await`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
+| **WASM / WASI Component 边界** | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`--world http` | 仅 WASM / WASI | 仅允许闭合单态类型与明确数值宽度跨越 Canonical ABI |
+| **Native Dylib FFI 边界** | `&call-dylib-edn`、`FfiTask`、`FfiResponse` | 仅 Native | 通过 `calcit_native_ffi` 版本化 C ABI 通信 |
+
+## 2. 函数、词法绑定与尾递归
+
+顶层函数通过 `:schema` 声明精简类型表达式，局部匿名函数按上下文推导或用 `hint-fn` 标注；循环统一使用 `loop` + `recur`：
+
+```cirru
+let
+    add $ fn (a b)
+      hint-fn $ Fn Number Number $ -> Number
+      &+ a b
+    sum-to $ fn (limit)
+      hint-fn $ Fn Number $ -> Number
+      loop
+          i 1
+          acc 0
+        if (> i limit) acc $ recur (&+ i 1) (&+ acc i)
+  assert= 7 $ add 3 4
+  assert= 55 $ sum-to 10
+```
+
+## 3. 严格布尔控制流
+
+`if`、`when`、`cond`、`and`、`or` 仅接受静态证明为 `Bool` 的条件（拒绝 `nil`、`0`、空字符串或集合充当条件）：
+
+```cirru
+let
+    classify $ fn (score)
+      hint-fn $ Fn Number $ -> Tag
+      cond
+          >= score 90
+          , :excellent
+        (and (>= score 60) (< score 90))
+          , :pass
+        true :retry
+  assert= :excellent $ classify 95
+  assert= :pass $ classify 72
+  assert= :retry $ classify 40
+```
+
+## 4. 名义代数数据类型（`Struct` / `Enum` / `Union` / `Tuple`）
+
+```cirru
+let
+    User $ defstruct User (:id Number) (:name String)
+      :nickname $ Option String
+      :active? Bool true
+    OrderState $ defenum OrderState (:created Number) (:paid Number String) (:cancelled String)
+    u1 $ User :id 1 :name |Ada
+    u2 $ User :id 2 :name |Lin :nickname |lin-dev :active? false
+    pair $ assert-type ([] :id 1) (Tuple Tag Number)
+    describe-order $ fn (state)
+      hint-fn $ Fn OrderState $ -> String
+      match state
+        (:created amount) (str |created: amount)
+        (:paid amount tx) (str |paid: amount |@ tx)
+        (:cancelled reason) (str |cancelled: reason)
+  let{} (id name nickname active?) u1 (assert= 1 id) (assert= |Ada name) (assert= None nickname) (assert= true active?)
+  assert= (Some |lin-dev) (:nickname u2)
+  let[] (k v) pair (assert= :id k) (assert= 1 v)
+  assert= |paid:99@tx-1 $ describe-order $ OrderState :paid 99 |tx-1
+```
+
+顶层 Snapshot 定义还提供封闭无标签联合 `defunion` 与零开销类型别名 `deftype`：
+
+```cirru.no-check
+defunion MetricValue Number String
+
+defn format-metric (v)
+  hint-fn $ Fn MetricValue $ -> String
+  match v
+    (Number n) (.to-string n)
+    (String s) s
+
+deftype Point2D $ Tuple Number Number
+
+deftype Handler (:generics Req Resp)
+  Fn Req $ -> $ Result Resp String
+```
+
+## 5. 缺失值（`Option`）与可恢复错误（`Result`）
+
+Core Language 用 `Option<T>` 表达缺失、用 `Result<T, E>` 表达可恢复失败，不依赖裸 `nil` 或 `try` 捕获业务错误：
+
+```cirru
+let
+    default-port $ match (number->uint16 8080)
+      (:ok p) p
+      (:err msg) (raise msg)
+    parse-port $ fn (raw)
+      hint-fn $ Fn String $ -> (Result UInt16 String)
+      .and-then (.parse-float raw)
+        fn (n) (number->uint16 n)
+    resolve-port $ fn (env-map)
+      hint-fn $ Fn (Map Tag String) (-> UInt16)
+      match (env-map .get :port)
+        (:some text)
+          .unwrap-or (parse-port text) default-port
+        (:none) default-port
+  assert= (Result :ok 3000) (parse-port |3000)
+  assert= true $ .err? $ parse-port |70000
+  assert= 9000 $ resolve-port $ {} (:port |9000)
+  assert= 8080 $ resolve-port $ {}
+```
+
+## 6. 静态连贯 Trait、存在类型 `(Dyn Trait)` 与 `Any`
+
+顶层 `defstruct` / `defenum` 通过 `(:impls ...)` 绑定 `defimpl`（全程序唯一实现，支持跨三端静态单态化）；异构集合分发使用对象安全的 `(Dyn Trait)` 或封闭单态 `Any`：
+
+```cirru.no-check
+deftrait RenderText $ .render $ Fn Self (-> String)
+
+defstruct Badge (:label String) (:impls RenderText)
+
+defimpl Badge RenderText $ .render $ fn (self)
+  str |# $ :label self
+
+defn render-all (items)
+  hint-fn $ Fn (List T)
+    -> $ List String
+    :generics T
+    :where $ T RenderText
+  map items $ fn (x) (.render x)
+```
+
+`(Dyn Trait)` 与 `Any` 运行时可验证示例：
+
+```cirru
+let
+    items $ [] (dyn:box 42 ToString) (dyn:box |ok ToString) (dyn:box true ToString)
+    slot $ any:box 100
+  assert= ([] |42 |ok |true)
+    map items $ fn (x) (.to-string x)
+  assert= (Some 100) (any:downcast slot Number)
+  assert= None $ any:downcast slot String
+```
+
+## 7. 不可变集合与受检数据编解码
+
+集合操作默认纯函数式并返回新值，跨端协议边界使用封闭 `JsonValue`、`EdnValue` 或编译期派生的 `DataShapeGraph`（`try-parse-cirru-edn-as` / `try-decode-map-as` / `encode-map-as`）：
+
+```cirru
+let
+    nums $ -> ([] 1 2 3 4 5)
+      .filter $ fn (x) (> x 2)
+      .map $ fn (x) (* x 10)
+    scores $ filter-map-kv
+      {} (:a 1) (:b 5) (:c 9)
+      fn (k v)
+        if (>= v 5)
+          MapEntryDecision :keep k $ * v 2
+          MapEntryDecision :drop
+    tags $
+      #{} :core :wasm
+      , .include :js
+    json-res $ json:parse "|{\"service\":\"api\",\"ok\":true}"
+    edn-res $ try-parse-cirru-edn-as "|[] 10 20 30" $ List Number
+  assert= ([] 30 40 50) nums
+  assert=
+    {} (:b 10) (:c 18)
+    , scores
+  assert= true $ tags.includes? :js
+  assert= true $ json-res.ok?
+  assert=
+    Result :ok $ [] 10 20 30
+    , edn-res
+```
+
+## 8. 效应标注与开放边界理由
+
+凡涉及状态读写、宿主 I/O 或开放类型的函数签名，均须在 `Fn` 类型上显式声明：
+
+```cirru.no-check
+; "状态与" I/O "效应标注，高阶透传使用" :pass
+
+:schema $ quote $ Fn (Ref Number) (-> Unit) (:features :state :io)
+
+:schema $ quote $ Fn (List T)
+  Fn T (-> U) (:features :pass)
+  -> $ List U
+  :generics T U
+  :features :pass
+
+; "显式开放边界必须附带" :decode / :reflect / :host "理由之一"
+
+:schema $ quote $ Fn Dynamic
+  -> $ Result User String
+  :open :decode
+
+:schema $ quote $ Fn AnyEnum (-> String) (:open :reflect)
+
+:schema $ quote $ Fn JsObject
+  -> $ Option String
+  :features :js-ffi
+  :open :host
+```
+
+## 限制
+
+- 手写顶层或局部 `impl-traits`、匿名 `%{} _`、部分填充 `%{}?` 与旧 `?` 可选参数均已从 Core Language 移除。
+- `to-tag`、`to-symbol`、运行时 `quote`、`edn:from-dynamic`、`edn:distinct` 与 `edn:sort` 依赖动态运行时表或开放值检查，仅用于 Native/JS，不属于 WASI 可移植核心。
+- 精确整数/浮点类型（`Int8`..`UInt64`、`Float32`、`Float64`）在运行时仍承载于 `Number`，须通过 `number->uint16` 等受检转换构造并在 ABI 边界严格校验。

@@ -1,66 +1,138 @@
+---
+title: "WASI HTTP 客户端与服务端"
+summary: "基于 WASI Component 模型的有界 HTTP 客户端、--world http 微型服务、固定上游出站与流式响应指南"
+scope: "core"
+kind: "guide"
+category: "installation"
+aliases:
+  - "wasi http"
+  - "http server"
+  - "http client"
+  - "wasmtime serve"
+  - "http 微服务"
+entry_for:
+  - "calcit wasi"
+id: core/wasm/http
+parent: core/ffi
+related:
+  - core/targets/js-wasi
+  - core/wasm/component-boundary
+---
+
 # WASI HTTP 客户端与服务端
 
-## 有界类型化客户端
+Calcit 在 WASI 路径将底层 `wasi:http` 的 resource、pollable 与传输细节收敛在宿主适配器中，向业务代码暴露**闭合名义类型契约**，可直接用于轻量 API 微型服务、边缘网关与受控出站客户端。
 
-Calcit 的首个 WASI HTTP client 以闭合、完整缓冲的 request/response contract 为边界，
-面向简单业务调用，不把标准 `wasi:http` 的 resource、stream、pollable 或 transport
-对象暴露到表层语言。
+## 1. 核心 HTTP 名义契约
 
-首批 contract 包含：
+| 类型 | 结构说明 | 设计目的 |
+| --- | --- | --- |
+| `HttpMethod` | `:get`、`:post`、`:put`、`:delete`、`:patch`、`:head`、`:options` | 闭合标准请求方法 |
+| `HttpHeader` | `(:name String)`、`(:value Buffer)` | 保留原始字节，防止非 UTF-8 头被静默篡改 |
+| `HttpBody` | `(:empty)`、`(:text String)`、`(:bytes Buffer)` | 明确区分空载荷、UTF-8 文本与二进制流 |
+| `HttpRequest` | method、path/URL、headers、body、`max-response-bytes` | 强制读取前声明响应字节上限 |
+| `HttpResponse` | `(:status UInt16)`、`(:headers (List HttpHeader))`、`(:body HttpBody)` | 严格 16 位状态码与闭合响应体 |
+| `HttpError` | `:capability-denied`、`:invalid-request`、`:response-too-large`、`:transport` 等 | 全部传输与权限错误显式进入 `Result :err` |
 
-- `HttpMethod`：闭合的常用 HTTP method；
-- `HttpHeader`：String 名称与 Buffer 值，避免把非 UTF-8 header 静默改写为文本；
-- `HttpBody`：明确区分 empty、UTF-8 text 与任意 bytes；
-- `HttpRequest`：method、URL、headers、body 与必填的 `max-response-bytes`；
-- `HttpResponse`：`UInt16` status、headers 与 body；
-- `HttpError`：capability denied、unsupported runtime、invalid request、transport failure
-  与 response-too-large 等闭合错误。
+## 2. WASI HTTP 微型服务（`--world http`）
 
-Component 侧通过一个 async `request` import 使用该 contract。它是 Calcit 与宿主 adapter
-之间的稳定接缝，不是对标准 `wasi:http` resource API 的重命名。后续由 component adapter
-把这个有界调用桥接到标准 outgoing handler、body stream 与 resource 生命周期；JavaScript
-adapter 使用同一组 Calcit 类型和错误语义。
+配置 Snapshot `:entries` 中的服务入口函数签名为 `Fn HttpRequest (-> (Result HttpResponse String))`，执行 `calcit wasi --world http` 生成 `wasi:http/incoming-handler@0.2.12` 组件：
 
-响应必须在读取前声明上限。宿主未授予网络 capability、运行时不支持 HTTP、响应超过上限
-或协议失败时，adapter 返回对应的 typed error，不能返回伪造的空 response。首批不包含
-streaming body、HTTP server、socket/TLS 细节和主动取消；这些能力不会通过增加顶层命令绕过
-当前 contract。
+```cirru.no-check
+defn handle-request (req)
+  hint-fn $ Fn HttpRequest $ -> (Result HttpResponse String)
+  match (:path req)
+    |/health $ Result :ok $ HttpResponse (:status 200)
+      :headers $ []
+      :body $ HttpBody :text |ok
+    |/api/echo $ let
+        body-text $ match (:body req)
+          (:text s) s
+          _ |{}
+      match (json:parse body-text)
+        (:ok doc)
+          Result :ok $ HttpResponse (:status 200)
+            :headers $ []
+            :body $ HttpBody :text $ .to-json doc
+        (:err msg)
+          Result :ok $ HttpResponse (:status 400)
+            :headers $ []
+            :body $ HttpBody :text msg
+    _ $ Result :ok $ HttpResponse (:status 404)
+      :headers $ []
+      :body $ HttpBody :text |not-found
+```
 
-可复制路径与版本组合见 [`examples/wasi-http-client/`](../../examples/wasi-http-client/)：
-`calcit wasm --boundary component` + `calcit ffi export --boundary component` + `calcit-bindgen 0.1.7`。
-此版本组合的宿主 adapter 使用 Wasmtime 47 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，
-Calcit-facing contract 保持 WASI 0.3 原生 async；这一客户端示例的出站传输使用上述 Preview 2 接口。
+编译并直接用 `wasmtime serve` 启动：
 
-`calcit-bindgen generate` 会同时生成 runnable Component 与默认拒绝的 Wasmtime host。host 只读取
-一个 Cirru EDN capability 文件：其中显式列出 Component 路径、导出入口、严格类型的 `:arguments`、
-允许的 origin、响应上限和 preopen。结果仍以 Cirru EDN 输出；JSON 仅供显式选择的 consumer 使用。
-应用无需复制 Canonical ABI 或 include adapter 的 Rust 代码，CI 可用同一组输入执行
-`calcit-bindgen check` 检测生成物过期。完整命令、最小配置和成功/拒绝/超限验证见上述示例。
-0.1.6 起会把 generated host 内精确的 `Cargo.lock` 与 `target/` 识别为可丢弃运行产物，允许
-真实运行后继续 check 或安全再生成；其他未知文件仍会阻止覆盖。
-0.1.7 在同一 capability 文件中增加 preopen-backed `:arguments-file` 与 `:result-file`：参数文件保存
-完整的严格 Cirru EDN 参数列表，结果文件与 stdout 保持同一规范格式；路径越界、symlink 逃逸、错误权限
-和 JSON fallback 都会被拒绝。生成 host 用 `0`、`2`–`6` 区分成功、输入、权限、transport、响应超限与
-unsupported，其他内部失败为 `1`。发布版业务闭环由
-`scripts/test-published-wasi-http-business.sh` 持续验证。
+```bash
+calcit wasi calcit.cirru --entry http --world http --emit-path out
+wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
+```
 
-## 从缓冲服务过渡到流式服务
+## 3. 服务内调用受控上游（`calcit:http/upstream@0.1.0`）
 
-已有 HTTP 服务继续使用有显式 schema 的 HTTP entry。运行 `calcit wasi calcit.cirru --entry http --world http`，得到实现 `wasi:http/incoming-handler@0.2.12` 的组件。有 SQL/KV 导入时，宿主还须提供并授权相应的数据库接口。服务入口、类型和运行命令见 [WASI HTTP proxy](../run/cli-options.md#wasi-http-proxy---world-http)。
+当微服务需要转发或聚合固定上游时，用 `defwasm-import` 导入同步有界 `send` 接口（CLI 仅在入口可达 `send` 时自动组合出站适配器，请求与响应上限各 4 MiB）：
 
-要验证“请求尚未传完，调用方就能读到第一段响应”，可以从仓库根目录运行 `bash profiling/wasi-http-stream/run.sh`。这个开发示例组合 Calcit 的业务组件与 WASI 0.3.2 HTTP 适配器，导出 `wasi:http/handler@0.3.2`。业务可先复用路由和字节转换函数，再接入存储和宿主权限。带数据库的示例用单独的宿主执行，命令与版本要求见[流式服务验收](../../profiling/wasi-http-stream/README.md)。
+```cirru.no-check
+defenum UpstreamMethod (:get) (:post)
 
-升级时分别验证状态码、正文内容、首块到达时机和数据库授权。纯 HTTP 示例通过真实客户端验证分块收发，数据库示例核对完整响应与存储副作用。当前稳定 CLI 的 `--world http` 仍生成 Preview 2 组件，Preview 3 路径需按示例单独构建。
+defstruct UpstreamHeader (:name String) (:value Buffer)
 
-### 固定上游的出站请求
+defstruct UpstreamResp (:body Buffer)
+  :headers $ List UpstreamHeader
+  :status UInt16
 
-服务入口可用 `defwasm-import` 声明 `calcit:http/upstream@0.1.0` 的同步 `send` 函数。完整的类型声明和 handler 见仓库的 `wasm-runtime/http-outgoing/examples/calcit/calcit.cirru`。调用时传入 GET 或 POST、以单个斜线开头的路径、Buffer 正文、超时毫秒数和响应字节上限。返回的 Result 在成功分支保留上游状态码、响应头列表和 Buffer 正文，超时进入错误分支。请求和响应正文各限 4 MiB。
+defenum UpstreamErr (:capability-denied) (:deadline) (:invalid-limit) (:invalid-target) (:request-too-large) (:response-too-large) (:transport String)
 
-在示例目录执行以下命令即可编译和启动服务。示例 handler 将响应正文限制为 100 字节，超过这个值就返回 HTTP 502。切换上游时，请按业务需要调整传给 `send` 的响应上限，并使用实际的 HTTP 或 HTTPS 来源替换回环地址。
+defwasm-import send-upstream (method path body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send
+
+; :schema $ quote $ Fn UpstreamMethod String Buffer UInt32 UInt32
+  -> $ Result UpstreamResp UpstreamErr
+```
+
+通过环境变量授予唯一上游地址：
 
 ```bash
 calcit wasi --entry http --world http --emit-path out
 wasmtime serve -Scli=y --env CALCIT_HTTP_UPSTREAM=http://127.0.0.1:8081 out/program.wasm
 ```
 
-CLI 只为能从入口调用到 `send` 的服务组合出站组件。纯入站入口可照常运行。配置缺失时出站调用返回 capability-denied，无效来源或无效路径返回 invalid-target。
+未配置 `CALCIT_HTTP_UPSTREAM` 时确定性返回 `:capability-denied`，越界响应返回 `:response-too-large`（完整示例见 `wasm-runtime/http-outgoing/examples/calcit/calcit.cirru`）。
+
+## 4. 有界 HTTP 客户端组件与 `calcit-bindgen` 宿主
+
+独立客户端组件通过 `calcit wasm --boundary component` + `calcit-bindgen` 生成默认拒绝的 Wasmtime 宿主（参考 [`examples/wasi-http-client/`](../../examples/wasi-http-client/)）：
+
+```bash
+calcit calcit.cirru wasm --boundary component --emit-path target/core
+calcit calcit.cirru ffi export --boundary component > target/interface.cirru
+calcit-bindgen generate target/interface.cirru --core-module target/core/program.wasm --out target/host
+calcit-bindgen check target/interface.cirru --core-module target/core/program.wasm --out target/host
+```
+
+生成的宿主通过单个 Cirru EDN capability 配置文件白名单授权允许访问的域名、响应字节上限及可选 `:arguments-file` / `:result-file`：
+
+```cirru.edn
+{}
+  :component |target/host/component.wasm
+  :entry |fetch-status
+  :allowed-origins $ [] |https://api.example.com
+  :max-response-bytes 65536
+  :arguments $ [] |https://api.example.com/v1/ping
+```
+
+## 5. WASI 0.3 流式 HTTP 演进验证
+
+若需验证“请求流尚未发完即可边算边回传首段响应”，可运行仓库内的 WASI 0.3.2 `wasi:http/handler@0.3.2` 组合示例：
+
+```bash
+bash profiling/wasi-http-stream/run.sh
+```
+
+完整数据库联动与流式验收标准见 [`profiling/wasi-http-stream/README.md`](../../profiling/wasi-http-stream/README.md)。
+
+## 限制
+
+- 默认 `calcit wasi --world http` 当前产出 WASI Preview 2 `incoming-handler@0.2.12` 组件以兼容主流宿主；WASI 0.3 原生流式服务通过独立组件组合路径交付。
+- 有界出站接口不支持任意动态域名跳转、裸 Socket 或跳过 `max-response-bytes` 上限。
