@@ -13,7 +13,7 @@ workflow、构建源码与发布脚本均来自同一 annotated tag。流程要�
 - tag 对应的精确提交在发布分支上触发的 Test、GitHub 默认 CodeQL 都成功；通常为 main /「Push on main」，0.30.1 的新预发布和稳定版使用获批的 release/0.30.1 /「Push on release/0.30.1」。版本决定分支，不提供绕过参数；tag 或 PR 上的检查不替代这些记录。
 - 原始 `GITHUB_REF` 必须为该 tag，`GITHUB_SHA` 必须等于实际 checkout；main 或其他 ref 在预检阶段拒绝。
 - 原测试、文档验证、标准与无 WASM 资产构建继续执行；没有只发布 npm 的跳过门禁入口。
-- registry 已存在的版本必须属于同一 Git SHA。crate 还须通过 registry checksum 校验，且其 VCS metadata 不得标记 dirty；无法证明时停止，不覆盖。
+- registry 已存在的版本必须属于同一 Git SHA。crate 按 `calcit-core` -> `calcit-js`、`calcit-wasm`、`calcit-cli` -> `calcit` 拓扑顺序逐个检查与发布：已发布且 sparse index checksum 与源码 Git SHA（非 dirty）一致的 crate 会安全跳过，仅补发尚未公开的后续 crate；无法证明时停止，不覆盖。
 - npm 预发布写入 `next`，稳定版写入 `latest`，不允许恢复旧版本时回退已有 channel。已存在且源码一致的版本不重新发布，也不重置 dist-tag。
 
 npm 使用 OIDC 身份进行 trusted publishing，并生成 provenance（见 [npm 官方说明](https://docs.npmjs.com/trusted-publishers/)）。

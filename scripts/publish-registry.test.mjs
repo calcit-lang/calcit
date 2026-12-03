@@ -4,7 +4,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { existingCrate, existingNpm, publicationBranch, validateWorkflowSource, validateRelease, verifyPublishedSource, versionLessThan, waitForBranchCI, waitForPublished } from "./publish-registry.mjs";
+import {
+  WORKSPACE_CRATES, crateSparseIndexUrl, existingCrate, existingNpm, publicationBranch, validateWorkflowSource, validateRelease,
+  validateWorkspaceCrates, verifyPublishedSource, versionLessThan, waitForBranchCI, waitForPublished,
+} from "./publish-registry.mjs";
 
 const tag = "0.29.0-alpha.21";
 const sha = "a".repeat(40);
@@ -29,7 +32,7 @@ test("publication runs only after every parallel release gate and never repeats 
     assert.match(jobs[gate], /^    needs: verify_source$/m, `${gate} must start from the verified tag`);
   }
   assert.match(jobs.branch_ci, /publish-registry\.mjs ci "\$RELEASE_TAG"/);
-  assert.match(jobs.package_dry_run, /cargo publish --dry-run --locked/);
+  assert.match(jobs.package_dry_run, /cargo publish --workspace --dry-run --locked/);
   // Branch Test already ran these on the exact commit; the gates must not run them again.
   assert.doesNotMatch(workflow.replace(/^\s*#.*$/gm, ""), /cargo test|check-all|check-docs-md|run-core-tests/);
   // Only the final job may write releases or mint registry identities.
@@ -183,10 +186,33 @@ test("registry lookup distinguishes missing versions from failed lookups", async
   await assert.rejects(existingCrate(tag, sha), /HTTP 503/);
   await assert.rejects(existingNpm(tag, sha), /HTTP 503/);
   globalThis.fetch.mock.mockImplementation(async () => new Response("Not found", { status: 404 }));
-  await assert.rejects(existingCrate(tag, sha), /HTTP 404/);
+  assert.equal(await existingCrate(tag, sha, "calcit-core"), false);
   assert.equal(await existingNpm(tag, sha), false);
+  globalThis.fetch.mock.mockImplementation(async url => String(url).startsWith("https://index.crates.io/")
+    ? new Response(JSON.stringify({ vers: tag, yanked: false, cksum: "0".repeat(64) }))
+    : new Response("Not found", { status: 404 }));
+  await assert.rejects(existingCrate(tag, sha), /HTTP 404/);
   globalThis.fetch.mock.mockImplementation(async () => new Response(JSON.stringify({ vers: "0.28.1", yanked: false })));
   assert.equal(await existingCrate(tag, sha), false);
+});
+
+test("workspace crate publish order, sparse index URLs, and version pin checks", () => {
+  assert.deepEqual(WORKSPACE_CRATES, ["calcit-core", "calcit-js", "calcit-wasm", "calcit-cli", "calcit"]);
+  assert.equal(crateSparseIndexUrl("calcit"), "https://index.crates.io/ca/lc/calcit");
+  assert.equal(crateSparseIndexUrl("calcit-core"), "https://index.crates.io/ca/lc/calcit-core");
+  assert.equal(crateSparseIndexUrl("abc"), "https://index.crates.io/3/a/abc");
+  assert.equal(crateSparseIndexUrl("ab"), "https://index.crates.io/2/ab");
+  assert.equal(crateSparseIndexUrl("a"), "https://index.crates.io/1/a");
+
+  const valid = WORKSPACE_CRATES.map(name => ({
+    name,
+    version: tag,
+    dependencies: name === "calcit-core" ? [] : [{ name: "calcit-core", req: `=${tag}` }],
+  }));
+  validateWorkspaceCrates(valid, tag);
+  assert.throws(() => validateWorkspaceCrates(valid.slice(1), tag), /missing crate calcit-core/i);
+  assert.throws(() => validateWorkspaceCrates(valid.map(p => p.name === "calcit-js" ? { ...p, version: "0.29.0" } : p), tag), /must match release tag/);
+  assert.throws(() => validateWorkspaceCrates(valid.map(p => p.name === "calcit" ? { ...p, dependencies: [{ name: "calcit-core", req: `^${tag}` }] } : p), tag), /must be pinned to/);
 });
 
 test("published npm identity and crate integrity fail closed", async (t) => {
@@ -196,9 +222,9 @@ test("published npm identity and crate integrity fail closed", async (t) => {
   await assert.rejects(existingNpm(tag, sha));
   globalThis.fetch.mock.mockImplementation(async () => new Response(JSON.stringify({ vers: tag, yanked: true })));
   await assert.rejects(existingCrate(tag, sha), /yanked/);
-  globalThis.fetch.mock.mockImplementation(async url => new Response(String(url) === "https://index.crates.io/ca/lc/calcit"
+  globalThis.fetch.mock.mockImplementation(async url => new Response(String(url) === "https://index.crates.io/ca/lc/calcit-core"
     ? JSON.stringify({ vers: tag, yanked: false, cksum: "invalid" }) : "invalid archive"));
-  await assert.rejects(existingCrate(tag, sha), /checksum mismatch/);
+  await assert.rejects(existingCrate(tag, sha, "calcit-core"), /checksum mismatch/);
 });
 
 test("accepted uploads return immediately when verified without sleeping", async () => {
