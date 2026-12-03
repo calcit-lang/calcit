@@ -4060,14 +4060,13 @@ pub(super) fn infer_wasm_callable_result(
   visiting.remove(&key);
   inferred
     .filter(|actual| {
-      (!actual.annotation.contains_type_var() || declared.contains_type_var())
-        && ((static_declared.is_none() && !inferred_from_signature)
-          || actual.annotation.is_proven_for(&declared)
-          || matches!(
-            (actual.annotation.as_ref(), declared.as_ref()),
-            (CalcitTypeAnnotation::Tuple(slots), CalcitTypeAnnotation::List(inner))
-              if slots.iter().all(|slot| slot.is_proven_for(inner))
-          ))
+      (static_declared.is_none() && !inferred_from_signature)
+        || actual.annotation.is_proven_for(&declared)
+        || matches!(
+          (actual.annotation.as_ref(), declared.as_ref()),
+          (CalcitTypeAnnotation::Tuple(slots), CalcitTypeAnnotation::List(inner))
+            if slots.iter().all(|slot| slot.is_proven_for(inner))
+        )
     })
     .map(|mut actual| {
       // A list of operations may grow or change constructor on a back edge.
