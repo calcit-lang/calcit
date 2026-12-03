@@ -1,0 +1,27 @@
+[package]
+name = "calcit-js"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "JavaScript code generator for Calcit"
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+calcit-core.workspace = true
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+finger_vec.workspace = true
+hex.workspace = true
+md-5.workspace = true
+rpds.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

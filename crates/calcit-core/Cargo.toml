@@ -14,13 +14,9 @@ exclude = [
 ]
 
 [dependencies]
-argh.workspace = true
-base64.workspace = true
-bisection_key.workspace = true
 calcit_native_ffi.workspace = true
 cirru_edn.workspace = true
 cirru_parser.workspace = true
-colored.workspace = true
 finger_vec.workspace = true
 foldhash.workspace = true
 hex.workspace = true

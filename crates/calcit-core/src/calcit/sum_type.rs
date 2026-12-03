@@ -99,7 +99,7 @@ impl CalcitEnumDef {
 
   /// Whether two local (`definition_ref == None`) enum descriptors share the
   /// exact underlying definition allocations across `impl-traits` decoration.
-  pub(crate) fn shares_local_definition_storage(&self, other: &Self) -> bool {
+  pub fn shares_local_definition_storage(&self, other: &Self) -> bool {
     self.definition_ref.is_none()
       && other.definition_ref.is_none()
       && self.name == other.name

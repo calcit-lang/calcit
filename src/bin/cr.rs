@@ -9,25 +9,14 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(not(target_arch = "wasm32"))]
-mod injection;
-
-mod analysis_cache;
-mod cli_handlers;
-mod deprecated_api;
-mod public_api_check;
-mod strict_check;
-mod type_coverage;
-mod verification;
+use calcit_cli::injection;
 
 #[cfg(test)]
-static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// Tests load the same embedded core snapshot hundreds of times. Decode it once
-/// per test process and let each test clone the files it needs.
-#[cfg(test)]
-fn cached_core_snapshot() -> &'static snapshot::Snapshot {
-  calcit::core_snapshot().expect("core snapshot should load")
-}
+use calcit_cli::{GLOBAL_TEST_LOCK, cached_core_snapshot};
+use calcit_cli::{
+  ProgramOutputGuard, analysis_cache, apply_strict_feature_policy_defaults, attach_missing_core_namespaces, cli_handlers,
+  deprecated_api, preprocess_dynamic_method_entries, public_api_check, strict_check, type_coverage, verification,
+};
 
 #[cfg(test)]
 #[path = "cr_tests/type_fail.rs"]
@@ -267,15 +256,6 @@ fn collect_dynamic_method_findings(
   unique.into_values().collect()
 }
 
-/// Compile both entry points with the normal type context, collecting open dispatches.
-fn preprocess_dynamic_method_entries(entries: &ProgramEntries) -> Result<Vec<LocatedWarning>, String> {
-  let warnings = RefCell::new(Vec::new());
-  for (ns, def) in [(&entries.init_ns, &entries.init_def), (&entries.reload_ns, &entries.reload_def)] {
-    runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).map_err(|failure| failure.to_string())?;
-  }
-  Ok(warnings.into_inner())
-}
-
 fn run_dynamic_methods(
   options: &DynamicMethodsCommand,
   entries: &ProgramEntries,
@@ -374,12 +354,6 @@ fn run_dynamic_methods(
   Ok(())
 }
 
-fn attach_missing_core_namespaces(snapshot: &mut snapshot::Snapshot, core_snapshot: snapshot::Snapshot) {
-  for (namespace, file) in core_snapshot.files {
-    snapshot.files.entry(namespace).or_insert(file);
-  }
-}
-
 fn analysis_program_entries(
   snapshot: &snapshot::Snapshot,
   init_override: Option<&str>,
@@ -463,6 +437,7 @@ fn run_public_check(
 }
 
 fn run_cli() -> Result<(), String> {
+  calcit_cli::set_embedded_agents_doc(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/CalcitAgent.md")));
   // deep non-tail recursion should surface as a Calcit error, not a native stack overflow abort
   calcit::runner::arm_stack_guard(CLI_STACK_SIZE);
   // `args_os` never panics; a non-UTF-8 argument is still reported by argh below.
@@ -1228,37 +1203,6 @@ struct TestReport {
   tests: Vec<TestReportRow>,
 }
 
-struct ProgramOutputGuard {
-  redirect_stdout: bool,
-  silence_program_output: bool,
-}
-
-impl ProgramOutputGuard {
-  fn new(redirect_stdout: bool, silence_program_output: bool) -> Self {
-    if redirect_stdout {
-      injection::set_stdout_to_stderr(true);
-    }
-    if silence_program_output {
-      injection::set_program_output_silenced(true);
-    }
-    Self {
-      redirect_stdout,
-      silence_program_output,
-    }
-  }
-}
-
-impl Drop for ProgramOutputGuard {
-  fn drop(&mut self) {
-    if self.redirect_stdout {
-      injection::set_stdout_to_stderr(false);
-    }
-    if self.silence_program_output {
-      injection::set_program_output_silenced(false);
-    }
-  }
-}
-
 fn emit_test_report(format: cli_handlers::StructuredOutputFormat, report: &TestReport) {
   let json = serde_json::to_string(report).expect("test report should serialize");
   if let Err(error) = format.print_json_text(&json) {
@@ -1733,22 +1677,6 @@ fn compiled_test_depends_on(
 
 fn should_emit_js(subcommand: &Option<CalcitCommand>, configured_run_mode: snapshot::SnapshotRunMode) -> bool {
   matches!(subcommand, Some(CalcitCommand::EmitJs(_))) || (subcommand.is_none() && configured_run_mode == snapshot::SnapshotRunMode::Js)
-}
-
-/// Strict diagnostics are the default, so a missing JS FFI policy becomes an
-/// in-memory error default without rewriting an existing Snapshot.
-/// An entry that deliberately declares allow/warn/error keeps that choice.
-fn apply_strict_feature_policy_defaults(snapshot: &mut snapshot::Snapshot) -> Result<(), String> {
-  let entry_name = snapshot.active_entry_name().to_owned();
-  let entry = snapshot
-    .entries
-    .get_mut(&entry_name)
-    .ok_or_else(|| format!("Entry '{entry_name}' not found"))?;
-  entry
-    .feature_policy
-    .entry("js-ffi".to_owned())
-    .or_insert(snapshot::FeaturePolicy::Error);
-  Ok(())
 }
 
 fn collect_js_ffi_watch_files(

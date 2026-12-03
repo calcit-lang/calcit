@@ -600,7 +600,7 @@ impl CalcitTypeAnnotation {
 
   /// Return whether a `hint-fn` schema marks the surrounding function as async.
   /// This is the checked invocation contract shared with JavaScript lowering.
-  pub(crate) fn hint_form_marks_async(form: &Calcit) -> bool {
+  pub fn hint_form_marks_async(form: &Calcit) -> bool {
     let Some(items) = Self::get_surrounding_hint_fn_items(form) else {
       return false;
     };

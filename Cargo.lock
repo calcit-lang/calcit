@@ -254,7 +254,9 @@ dependencies = [
  "argh",
  "base64",
  "calcit-bindgen",
+ "calcit-cli",
  "calcit-core",
+ "calcit-js",
  "calcit-wasm",
  "calcit_native_ffi",
  "cirru_edn",
@@ -310,16 +312,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "calcit-core"
+name = "calcit-cli"
 version = "0.58.0"
 dependencies = [
  "argh",
- "base64",
  "bisection_key",
- "calcit_native_ffi",
+ "calcit-core",
  "cirru_edn",
  "cirru_parser",
  "colored",
+ "ctrlc",
+ "hex",
+ "libloading",
+ "md-5",
+ "regex",
+ "rmp-serde",
+ "rpds",
+ "semver",
+ "serde",
+ "serde_json",
+ "strum",
+ "tempfile",
+ "ureq",
+ "walkdir",
+]
+
+[[package]]
+name = "calcit-core"
+version = "0.58.0"
+dependencies = [
+ "calcit_native_ffi",
+ "cirru_edn",
+ "cirru_parser",
  "finger_vec",
  "foldhash",
  "getrandom 0.3.3",
@@ -338,10 +362,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "calcit-wasm"
+name = "calcit-js"
 version = "0.58.0"
 dependencies = [
  "base64",
+ "calcit-core",
+ "cirru_edn",
+ "cirru_parser",
+ "finger_vec",
+ "hex",
+ "md-5",
+ "rpds",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "calcit-wasm"
+version = "0.58.0"
+dependencies = [
  "calcit-bindgen",
  "calcit-core",
  "cirru_edn",
