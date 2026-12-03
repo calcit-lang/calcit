@@ -1246,13 +1246,16 @@ fn wasi_command_closure_edge_cases_and_defref_dependency_tracking() {
     'bad-defref.helper
       %{} 'FileEntry
         :defs $ {}
+          '*cell $ %{} 'CodeEntry (:doc |)
+            :code $ quote $ defref *cell 0
+            :examples $ []
+            :schema $ quote $ Ref Number
           'bad-fn $ %{} 'CodeEntry (:doc |)
             :code $ quote $ defn bad-fn (x)
-              let ((cell (ref x)))
-                remove-watch! cell :missing
-                deref cell
+              remove-watch! *cell :missing
+              , x
             :examples $ []
-            :schema $ quote $ Fn Number (-> Number)
+            :schema $ quote $ Fn Number (-> Number) (:features :state)
         :ns $ %{} 'NsEntry (:doc |)
           :code $ quote $ ns bad-defref.helper
     'bad-defref.main
@@ -2072,4 +2075,266 @@ fn recursive_instances_preserve_values_and_reject_growing_calls() {
       "{error}"
     );
   }
+}
+
+#[test]
+fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
+  let dir = tempfile::tempdir().expect("temp directory");
+  let output = dir.path().join("emit");
+  fs::create_dir_all(&output).expect("emit directory");
+
+  let edit = |snapshot: &Path, target: &str, code: &str, schema: &str| {
+    let mut def_cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    def_cmd.env("NO_COLOR", "1").args([
+      "--tips-level",
+      "none",
+      snapshot.to_str().expect("utf8 snapshot"),
+      "edit",
+      "def",
+      target,
+      "--overwrite",
+      "--input-format",
+      "cirru",
+      "--code",
+      code,
+    ]);
+    let def_res = def_cmd.output().expect("edit def");
+    assert!(def_res.status.success(), "{}", String::from_utf8_lossy(&def_res.stderr));
+
+    let mut schema_cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    schema_cmd.env("NO_COLOR", "1").args([
+      "--tips-level",
+      "none",
+      snapshot.to_str().expect("utf8 snapshot"),
+      "edit",
+      "schema",
+      target,
+      "--input-format",
+      "cirru",
+      "--code",
+      schema,
+    ]);
+    let schema_res = schema_cmd.output().expect("edit schema");
+    assert!(schema_res.status.success(), "{}", String::from_utf8_lossy(&schema_res.stderr));
+  };
+
+  let cases: [(&str, &str, &str, &[&str]); 9] = [
+    (
+      "local-ref",
+      "quote $ defn main! () (let ((cell (ref 1))) (reset! cell 2) &unit)",
+      "quote $ Fn (-> Unit) (:features :state)",
+      &["E_WASM_TARGET", "local mutable `ref`", "defref"],
+    ),
+    (
+      "local-defstruct",
+      "quote $ defn main! () (let ((LocalBox (defstruct LocalBox (:n Number)))) (let ((_b (LocalBox :n 1))) &unit))",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+    ),
+    (
+      "local-defenum",
+      "quote $ defn main! () (let ((LocalChoice (defenum LocalChoice (:ok Number) (:none)))) (let ((_c (LocalChoice :none))) &unit))",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+    ),
+    (
+      "local-defunion",
+      "quote $ defn main! () (let ((_u (defunion LocalUnion String Number))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+    ),
+    (
+      "local-deftrait",
+      "quote $ defn main! () (let ((_t (deftrait LocalTrait (.m (Fn Self (-> Number)))))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+    ),
+    (
+      "local-defimpl",
+      "quote $ defn main! () (let ((_i (defimpl app.main/ValidBox app.main/Show (.show (fn (self) |ok))))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "dynamic type or trait creation", "top-level"],
+    ),
+    (
+      "runtime-quote",
+      "quote $ defn main! () (let ((q (quote (a b)))) (println q) &unit)",
+      "quote $ Fn (-> Unit) (:features :io)",
+      &["E_WASM_TARGET", "unsupported runtime quote value in WASM", "defmacro"],
+    ),
+    (
+      "cirru-ast-parse",
+      "quote $ defn main! () (let ((_parsed (|a .parse-cirru))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
+    ),
+    (
+      "local-impl-traits",
+      "quote $ defn main! () (let ((_x (impl-traits app.main/ValidBox app.main/ValidBox-Show))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_REMOVED_CORE_FUNCTION", "(:impls"],
+    ),
+  ];
+
+  // Valid top-level nominal definitions + (:impls ...) + defref + macro must pass WASI check-only.
+  let base_snapshot = dir.path().join("base.cirru");
+  fs::copy("tests/fixtures/wasi-command-03.cirru", &base_snapshot).expect("copy wasi fixture");
+  for add_def_args in [
+    vec![
+      "edit",
+      "def",
+      "app.main/Show",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ deftrait Show (.show (Fn Self (-> String)))",
+    ],
+    vec![
+      "edit",
+      "def",
+      "app.main/ValidBox",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ defstruct ValidBox (:n Number) (:impls Show)",
+    ],
+    vec![
+      "edit",
+      "def",
+      "app.main/ValidBox-Show",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ defimpl ValidBox Show (.show (fn (self) (hint-fn $ Fn ValidBox (-> String)) (str (:n self))))",
+    ],
+    vec![
+      "edit",
+      "def",
+      "app.main/*counter",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ defref *counter 0",
+    ],
+  ] {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+    cmd
+      .env("NO_COLOR", "1")
+      .args(["--tips-level", "none", base_snapshot.to_str().expect("utf8 snapshot")])
+      .args(&add_def_args);
+    let res = cmd.output().expect("add nominal setup def");
+    assert!(res.status.success(), "{}", String::from_utf8_lossy(&res.stderr));
+  }
+  let mut counter_schema = Command::new(env!("CARGO_BIN_EXE_calcit"));
+  counter_schema.env("NO_COLOR", "1").args([
+    "--tips-level",
+    "none",
+    base_snapshot.to_str().expect("utf8 snapshot"),
+    "edit",
+    "schema",
+    "app.main/*counter",
+    "--input-format",
+    "cirru",
+    "--code",
+    "quote $ Ref Number",
+  ]);
+  let counter_schema_res = counter_schema.output().expect("set *counter schema");
+  assert!(
+    counter_schema_res.status.success(),
+    "{}",
+    String::from_utf8_lossy(&counter_schema_res.stderr)
+  );
+  edit(
+    &base_snapshot,
+    "app.main/main!",
+    "quote $ defn main! () (let ((box (ValidBox :n @*counter))) (println (box .show)) &unit)",
+    "quote $ Fn (-> Unit) (:features :io :state)",
+  );
+  for boundary in ["component", "native"] {
+    let valid_out = calcit(
+      &[
+        base_snapshot.to_str().expect("utf8 path"),
+        "wasi",
+        "--boundary",
+        boundary,
+        "--check-only",
+      ],
+      &output,
+    );
+    assert!(
+      valid_out.status.success(),
+      "top-level nominal defs + (:impls) + defref must pass WASI --boundary {boundary}: {}",
+      String::from_utf8_lossy(&valid_out.stderr)
+    );
+  }
+
+  for (name, code, schema, expected_substrings) in cases {
+    let case_snapshot = dir.path().join(format!("{name}.cirru"));
+    fs::copy(&base_snapshot, &case_snapshot).expect("copy base snapshot");
+    edit(&case_snapshot, "app.main/main!", code, schema);
+
+    for boundary in ["component", "native"] {
+      let run_a = calcit(
+        &[
+          case_snapshot.to_str().expect("utf8 path"),
+          "wasi",
+          "--boundary",
+          boundary,
+          "--check-only",
+        ],
+        &output,
+      );
+      let run_b = calcit(
+        &[
+          case_snapshot.to_str().expect("utf8 path"),
+          "wasi",
+          "--boundary",
+          boundary,
+          "--check-only",
+        ],
+        &output,
+      );
+      assert!(!run_a.status.success(), "{name} on --boundary {boundary} must fail");
+      let stderr_a = String::from_utf8_lossy(&run_a.stderr);
+      let stderr_b = String::from_utf8_lossy(&run_b.stderr);
+      assert_eq!(
+        stderr_a, stderr_b,
+        "{name} diagnostic must be deterministic on --boundary {boundary}"
+      );
+      for expected in expected_substrings {
+        assert!(
+          stderr_a.contains(expected),
+          "{name} (--boundary {boundary}) expected `{expected}` in stderr:\n{stderr_a}"
+        );
+      }
+      assert!(!output.join("program.wasm").exists());
+    }
+  }
+
+  // Verify `--world http --boundary component --check-only` also enforces the WASI profile.
+  let http_snapshot = dir.path().join("http-profile.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &http_snapshot).expect("copy http fixture");
+  edit(
+    &http_snapshot,
+    "app.main/bump-hits!",
+    "quote $ defn bump-hits! () (let ((cell (ref 1))) (reset! cell 2) @cell)",
+    "quote $ Fn (-> Number) (:features :state)",
+  );
+  let http_err = calcit(
+    &[
+      http_snapshot.to_str().expect("utf8 path"),
+      "wasi",
+      "--world",
+      "http",
+      "--boundary",
+      "component",
+      "--check-only",
+    ],
+    &output,
+  );
+  assert!(!http_err.status.success(), "WASI HTTP must reject reachable local mutable ref");
+  let http_stderr = String::from_utf8_lossy(&http_err.stderr);
+  assert!(
+    http_stderr.contains("E_WASI_COMMAND_DEPENDENCY") && http_stderr.contains("local mutable `ref`"),
+    "{http_stderr}"
+  );
 }
