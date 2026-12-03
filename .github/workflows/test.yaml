@@ -344,7 +344,9 @@ jobs:
           chmod +x target/ci/calcit
           export PATH="$PWD/target/ci:$PATH"
           bash profiling/wasi-http-stream/run.sh
-          bash profiling/wasi-http-stream/db/run.sh bindgen
+          rm -rf "$RUNNER_TEMP/bindgen"
+          cp -a bindgen "$RUNNER_TEMP/bindgen"
+          bash profiling/wasi-http-stream/db/run.sh "$RUNNER_TEMP/bindgen"
 
   macos_main_thread:
     needs: plan
