@@ -415,7 +415,7 @@ fn classify_schema_boundary(annotation: &CalcitTypeAnnotation, visited: &mut Has
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, _)
     | CalcitTypeAnnotation::Variadic(inner) => classify_schema_boundary(inner.as_ref(), visited),
     CalcitTypeAnnotation::Map(k, v) => {
@@ -1178,7 +1178,7 @@ pub(super) fn check_js_ffi_operation(
   ))
 }
 
-fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> Option<String> {
+pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> Option<String> {
   if let Some(family) = annotation.open_family_name() {
     return Some(format!("open family type `{family}`"));
   }
@@ -1213,9 +1213,14 @@ fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation, visited: 
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
     | CalcitTypeAnnotation::Nullable(inner, _)
     | CalcitTypeAnnotation::Variadic(inner) => find_non_static_core_type_reason(inner.as_ref(), visited),
+    CalcitTypeAnnotation::Ref(inner, open_reason) => {
+      if let Some(reason) = open_reason.0 {
+        return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
+      }
+      find_non_static_core_type_reason(inner.as_ref(), visited)
+    }
     CalcitTypeAnnotation::Map(k, v) => {
       find_non_static_core_type_reason(k.as_ref(), visited).or_else(|| find_non_static_core_type_reason(v.as_ref(), visited))
     }

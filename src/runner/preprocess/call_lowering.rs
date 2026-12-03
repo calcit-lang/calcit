@@ -31,6 +31,269 @@ fn has_bound_generic_callback_input(
   })
 }
 
+fn expand_offered_container_target(annotation: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(annotation);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Nullable(inner, _) => CalcitTypeAnnotation::expand_value_type_aliases(inner),
+    _ => expanded,
+  }
+}
+
+fn resolve_offered_struct_hint(
+  offered: Option<&Arc<CalcitTypeAnnotation>>,
+) -> Option<(calcit::CalcitStructDef, Arc<CalcitTypeAnnotation>)> {
+  let expanded = expand_offered_container_target(offered?);
+  expanded.resolve_to_struct_with_ref().map(|(definition, _)| (definition, expanded))
+}
+
+pub(super) fn resolve_offered_map_hint(
+  offered: Option<&Arc<CalcitTypeAnnotation>>,
+) -> Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
+  let expanded = expand_offered_container_target(offered?);
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Map(key, value) => Some((key.clone(), value.clone())),
+    _ => None,
+  }
+}
+
+pub(super) fn contextual_enum_payload_type(
+  offered: Option<&Arc<CalcitTypeAnnotation>>,
+  enum_def: &calcit::CalcitEnumDef,
+  tag_name: &str,
+  payload_index: usize,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let variant = enum_def.find_variant_by_name(tag_name)?;
+  let payload = variant.payload_types().get(payload_index)?.clone();
+  let mut expected = type_inference::resolve_enum_payload_type(enum_def, payload);
+  if expected.contains_type_var()
+    && let Some(offered_annotation) = offered
+  {
+    let expanded = expand_offered_container_target(offered_annotation);
+    let offered_args = match expanded.as_ref() {
+      CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => Some(args.as_slice()),
+      _ => None,
+    };
+    if let Some((offered_def, _)) = expanded.resolve_to_enum_with_ref()
+      && offered_def.same_nominal_definition(enum_def)
+      && let Some(args) = offered_args
+      && args.len() == enum_def.generics().len()
+    {
+      let bindings = enum_def
+        .generics()
+        .iter()
+        .cloned()
+        .zip(args.iter().cloned())
+        .collect::<HashMap<_, _>>();
+      let substituted = expected.substitute_type_vars(&bindings);
+      if !matches!(substituted.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        expected = substituted;
+      }
+    }
+  }
+  if !expected.contains_type_var() {
+    return Some(expected);
+  }
+  let CalcitTypeAnnotation::Fn(signature) = expected.as_ref() else {
+    return None;
+  };
+  let concrete_inputs = signature.arg_types.iter().all(|arg| !arg.contains_type_var())
+    && signature.rest_type.as_ref().is_none_or(|rest| !rest.contains_type_var());
+  concrete_inputs.then(|| {
+    let mut open_result = signature.as_ref().clone();
+    open_result.return_type = calcit::DYNAMIC_TYPE.clone();
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(open_result)))
+  })
+}
+
+fn substitute_fn_inputs_only(
+  signature: &CalcitFnTypeAnnotation,
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> Option<Arc<CalcitFnTypeAnnotation>> {
+  let mut updated = signature.clone();
+  let mut changed = false;
+  for arg in &mut updated.arg_types {
+    if arg.contains_type_var() {
+      let next = arg.substitute_type_vars(bindings);
+      if next != *arg {
+        *arg = next;
+        changed = true;
+      }
+    }
+  }
+  if let Some(rest) = &mut updated.rest_type
+    && rest.contains_type_var()
+  {
+    let next = rest.substitute_type_vars(bindings);
+    if next != *rest {
+      *rest = next;
+      changed = true;
+    }
+  }
+  changed.then(|| Arc::new(updated))
+}
+
+/// Fill callback input types from `offered_bindings` without modifying the
+/// callee's return contract, keeping strict return checks and proofs intact.
+pub(super) fn offered_callback_inputs(
+  bindings: Option<&HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>>,
+  expected: Option<&Arc<CalcitTypeAnnotation>>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let bindings = bindings?;
+  let expected = expected?;
+  if let CalcitTypeAnnotation::Fn(signature) = expected.as_ref() {
+    return substitute_fn_inputs_only(signature, bindings).map(|updated| Arc::new(CalcitTypeAnnotation::Fn(updated)));
+  }
+  if let Some(payload) = expected.option_payload()
+    && let CalcitTypeAnnotation::Fn(signature) = payload.as_ref()
+    && let Some(updated) = substitute_fn_inputs_only(signature, bindings)
+  {
+    let inner = Arc::new(CalcitTypeAnnotation::Fn(updated));
+    return Some(match expected.as_ref() {
+      CalcitTypeAnnotation::Enum(def, _) => Arc::new(CalcitTypeAnnotation::Enum(def.clone(), Arc::new(vec![inner]))),
+      CalcitTypeAnnotation::TypeRef(name, _) => Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(vec![inner]))),
+      _ => return None,
+    });
+  }
+  None
+}
+
+type TypeArgPair<'a> = (&'a [Arc<CalcitTypeAnnotation>], &'a [Arc<CalcitTypeAnnotation>]);
+
+fn nominal_pair_args<'a>(actual: &'a Arc<CalcitTypeAnnotation>, expected: &'a Arc<CalcitTypeAnnotation>) -> Option<TypeArgPair<'a>> {
+  let a = expand_offered_container_target(actual);
+  let e = expand_offered_container_target(expected);
+  let slice = |ann: &CalcitTypeAnnotation| match ann {
+    CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      Some(args.len())
+    }
+    _ => None,
+  };
+  let (Some(a_len), Some(e_len)) = (slice(a.as_ref()), slice(e.as_ref())) else {
+    return None;
+  };
+  if a_len != e_len {
+    return None;
+  }
+  let matches_nominal = if let (Some((ad, _)), Some((ed, _))) = (a.resolve_to_enum_with_ref(), e.resolve_to_enum_with_ref()) {
+    ad.same_nominal_definition(&ed)
+  } else if let (Some((ad, _)), Some((ed, _))) = (a.resolve_to_struct_with_ref(), e.resolve_to_struct_with_ref()) {
+    ad.same_nominal_definition(&ed)
+  } else if let (CalcitTypeAnnotation::TypeRef(an, _), CalcitTypeAnnotation::TypeRef(en, _)) = (a.as_ref(), e.as_ref()) {
+    an.trim_start_matches('\'') == en.trim_start_matches('\'')
+  } else {
+    false
+  };
+  if !matches_nominal {
+    return None;
+  }
+  let raw_args = |ann: &'a CalcitTypeAnnotation| -> Option<&'a [Arc<CalcitTypeAnnotation>]> {
+    match ann {
+      CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+        Some(args.as_slice())
+      }
+      _ => None,
+    }
+  };
+  match (raw_args(actual.as_ref()), raw_args(expected.as_ref())) {
+    (Some(aa), Some(ea)) if aa.len() == ea.len() => Some((aa, ea)),
+    _ => None,
+  }
+}
+
+fn stage_contextual_bindings(
+  offered: &Arc<CalcitTypeAnnotation>,
+  pattern: &Arc<CalcitTypeAnnotation>,
+  bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) -> bool {
+  match (offered.as_ref(), pattern.as_ref()) {
+    (_, CalcitTypeAnnotation::TypeVar(name)) => {
+      if offered.contains_type_var() || contains_dynamic_type(offered.as_ref()) {
+        return true;
+      }
+      if let Some(prev) = bindings.get(name) {
+        return prev == offered;
+      }
+      bindings.insert(name.clone(), offered.clone());
+      true
+    }
+    (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(p))
+    | (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(p))
+    | (CalcitTypeAnnotation::Ref(a, _), CalcitTypeAnnotation::Ref(p, _))
+    | (CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(p, _)) => stage_contextual_bindings(a, p, bindings),
+    (CalcitTypeAnnotation::Map(ak, av), CalcitTypeAnnotation::Map(pk, pv)) => {
+      stage_contextual_bindings(ak, pk, bindings) && stage_contextual_bindings(av, pv, bindings)
+    }
+    (CalcitTypeAnnotation::Tuple(aa), CalcitTypeAnnotation::Tuple(pa)) if aa.len() == pa.len() => {
+      aa.iter().zip(pa.iter()).all(|(a, p)| stage_contextual_bindings(a, p, bindings))
+    }
+    (CalcitTypeAnnotation::Fn(a), CalcitTypeAnnotation::Fn(p)) if a.arg_types.len() == p.arg_types.len() => {
+      let rest_ok = match (&a.rest_type, &p.rest_type) {
+        (Some(a_rest), Some(p_rest)) => stage_contextual_bindings(a_rest, p_rest, bindings),
+        (None, None) => true,
+        _ => false,
+      };
+      a.arg_types
+        .iter()
+        .zip(p.arg_types.iter())
+        .all(|(a_arg, p_arg)| stage_contextual_bindings(a_arg, p_arg, bindings))
+        && rest_ok
+        && stage_contextual_bindings(&a.return_type, &p.return_type, bindings)
+    }
+    _ => {
+      if let Some((aa, pa)) = nominal_pair_args(offered, pattern) {
+        aa.iter().zip(pa.iter()).all(|(a, p)| stage_contextual_bindings(a, p, bindings))
+      } else {
+        offered == pattern || !pattern.contains_type_var()
+      }
+    }
+  }
+}
+
+fn contextual_offered_result_bindings(
+  offered: Option<&Arc<CalcitTypeAnnotation>>,
+  pattern: &Arc<CalcitTypeAnnotation>,
+) -> Option<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>> {
+  let offered = offered?;
+  if !pattern.contains_type_var() {
+    return None;
+  }
+  if let Some(bindings) = offered_result_bindings(Some(offered), pattern) {
+    return Some(bindings);
+  }
+  let mut staged = HashMap::new();
+  (stage_contextual_bindings(offered, pattern, &mut staged) && !staged.is_empty()).then_some(staged)
+}
+
+/// Include generics shared between wrapped callback parameters (`Option<Fn>`,
+/// `List<Fn>`, `Map<K, Fn>`, `Result<Fn, E>`) and later ordinary arguments.
+fn pregathered_call_generics(
+  generics: &[Arc<str>],
+  arguments: &[Arc<CalcitTypeAnnotation>],
+  rest: Option<&Arc<CalcitTypeAnnotation>>,
+) -> HashSet<Arc<str>> {
+  let mut pregathered = pregathered_callback_generics(generics, arguments, rest);
+  let names = |annotation: &Arc<CalcitTypeAnnotation>| {
+    crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(annotation))
+      .into_iter()
+      .filter(|name| generics.contains(name))
+      .collect::<Vec<_>>()
+  };
+  let with_rest = arguments.iter().chain(rest).collect::<Vec<_>>();
+  for (index, argument) in with_rest.iter().enumerate() {
+    if !argument.any_component(|part| part.resolve_to_nonoptional_fn().is_some()) {
+      continue;
+    }
+    let later = with_rest
+      .iter()
+      .skip(index + 1)
+      .filter(|later| !later.any_component(|part| part.resolve_to_nonoptional_fn().is_some()))
+      .flat_map(|later| names(later))
+      .collect::<HashSet<_>>();
+    pregathered.extend(names(argument).into_iter().filter(|name| later.contains(name)));
+  }
+  pregathered
+}
+
 pub(super) fn preprocess_list_call(
   xs: &Arc<CalcitList>,
   scope_defs: &HashSet<Arc<str>>,
@@ -1007,21 +1270,18 @@ fn preprocess_list_call_at(
         let mut has_spread = false;
 
         // The type this call's own position expects names the Struct whose
-        // fields a `{}` / struct literal fills, and the payload of an
-        // `Option T` that `Some x` / `Option :some x` builds (D4, #2733).
+        // fields a `{}` / struct literal fills, map entries under `Map K V`,
+        // and payloads of generic enum constructors like `Some` / `Result` (D4, #2733, #3152).
         let offered = tail_context::peek_for_current().map(|expected| expected.annotation);
         let struct_hint = offered
           .as_ref()
           .filter(|_| matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap | CalcitProc::NativeStruct)))
-          .and_then(|annotation| {
-            annotation
-              .resolve_to_struct_with_ref()
-              .map(|(definition, _)| (definition, annotation.clone()))
-          });
-        let option_payload_hint = offered
-          .as_ref()
-          .filter(|_| matches!(&head_form, Calcit::Proc(CalcitProc::NativeNamedEnumNew)))
-          .and_then(|annotation| annotation.option_payload());
+          .and_then(|annotation| resolve_offered_struct_hint(Some(annotation)));
+        let map_hint = if struct_hint.is_none() && matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap)) {
+          resolve_offered_map_hint(offered.as_ref())
+        } else {
+          None
+        };
 
         if matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap))
           && let Some((ref struct_def, ref annotation)) = struct_hint
@@ -1040,7 +1300,10 @@ fn preprocess_list_call_at(
               && let Some(Calcit::Tag(key_tag)) = items.get(i - 1)
               && let Some(field_idx) = struct_def.fields.iter().position(|f| f == key_tag)
             {
-              resolve_struct_field_type_by_index(annotation, field_idx)
+              resolve_struct_field_type_by_index(annotation, field_idx).map(|field_ty| match field_ty.as_ref() {
+                CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
+                _ => field_ty,
+              })
             } else {
               None
             };
@@ -1056,6 +1319,36 @@ fn preprocess_list_call_at(
 
             ys = ys.push(form);
           }
+        } else if matches!(&head_form, Calcit::Proc(CalcitProc::NativeMap))
+          && let Some((ref key_type, ref val_type)) = map_hint
+        {
+          // Map-aware literal preprocessing under `(Map K V)` (supplying contextual types to entries).
+          let items: Vec<&Calcit> = args.iter().collect();
+          for (i, item) in items.iter().enumerate() {
+            if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = item {
+              has_spread = true;
+              ys = ys.push((*item).to_owned());
+              continue;
+            }
+            let expected = if !has_spread {
+              let slot = if i % 2 == 0 { key_type } else { val_type };
+              (!matches!(slot.as_ref(), CalcitTypeAnnotation::Dynamic)).then(|| slot.clone())
+            } else {
+              None
+            };
+            HostSinkFrame::set_current_arg_host_nullish(expected.as_ref().is_some_and(is_js_nullish_param));
+            let form = preprocess_argument_with_context(
+              item,
+              expected.as_ref().map(|annotation| (annotation, false, &[][..])),
+              scope_defs,
+              scope_types,
+              file_ns,
+              check_warnings,
+              call_stack,
+            );
+            HostSinkFrame::set_current_arg_host_nullish(false);
+            ys = ys.push(form?);
+          }
         } else {
           let callable_contract = resolve_type_value(&head_form, scope_types).and_then(|annotation| annotation.resolve_to_fn());
           let mut callable_bindings = HashMap::new();
@@ -1065,15 +1358,17 @@ fn preprocess_list_call_at(
           // context so the callback body cannot choose T by source order.
           if let Some(signature) = callable_contract.as_ref()
             && !signature.generics.is_empty()
-            && !pregathered_callback_generics(&signature.generics, &signature.arg_types, signature.rest_type.as_ref()).is_empty()
+            && !pregathered_call_generics(&signature.generics, &signature.arg_types, signature.rest_type.as_ref()).is_empty()
             && !args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
           {
-            let output_only = pregathered_callback_generics(&signature.generics, &signature.arg_types, signature.rest_type.as_ref());
+            let output_only = pregathered_call_generics(&signature.generics, &signature.arg_types, signature.rest_type.as_ref());
             for (index, arg) in args.iter().enumerate() {
               let Some(expected) = signature.arg_types.get(index).or(signature.rest_type.as_ref()) else {
                 continue;
               };
-              if expected.resolve_to_nonoptional_fn().is_some() || empty_container_has_no_type_evidence(arg, expected.as_ref()) {
+              if expected.any_component(|part| part.resolve_to_nonoptional_fn().is_some())
+                || empty_container_has_no_type_evidence(arg, expected.as_ref())
+              {
                 continue;
               }
               let Some(actual) = resolve_type_value(arg, scope_types) else {
@@ -1172,7 +1467,15 @@ fn preprocess_list_call_at(
                   .as_ref()
                   .filter(|(definition, _)| value.struct_ref.same_nominal_definition(definition))
                   .and_then(|(_, annotation)| resolve_struct_field_type_by_index(annotation, index))
-                  .or_else(|| value.struct_ref.field_types.get(index).cloned())?;
+                  .or_else(|| {
+                    let field_type = value.struct_ref.field_types.get(index)?.clone();
+                    Some(
+                      match value.struct_ref.definition_ref.as_deref().and_then(|name| name.rsplit_once('/')) {
+                        Some((declaring_ns, _)) => resolve_namespace_type_refs_for_body(field_type, declaring_ns),
+                        None => field_type,
+                      },
+                    )
+                  })?;
                 let expected = match expected.as_ref() {
                   CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => inner.clone(),
                   _ => expected,
@@ -1191,36 +1494,10 @@ fn preprocess_list_call_at(
             {
               // A variant payload declares its type like a Struct field or a
               // function input, so an inline lambda there gets it too (#2644).
-              // Payloads bound through the enum's own parameters stay open;
-              // a callback keeps its concrete inputs with only the result open.
-              type_inference::resolve_enum_value(enum_arg, scope_types).and_then(|enum_def| {
-                let variant = enum_def.find_variant_by_name(tag.ref_str())?;
-                let payload = variant.payload_types().get(ys.len() - 3)?.clone();
-                // `Some x` in an `Option T` slot takes `T` from that slot (D4).
-                let expected = match option_payload_hint.as_ref() {
-                  Some(hint)
-                    if ys.len() == 3
-                      && tag.ref_str() == "some"
-                      && enum_def.definition_ref().is_some_and(|name| name.as_ref() == "calcit.core/Option") =>
-                  {
-                    hint.clone()
-                  }
-                  _ => type_inference::resolve_enum_payload_type(&enum_def, payload),
-                };
-                if !expected.contains_type_var() {
-                  return Some(expected);
-                }
-                let CalcitTypeAnnotation::Fn(signature) = expected.as_ref() else {
-                  return None;
-                };
-                let concrete_inputs = signature.arg_types.iter().all(|arg| !arg.contains_type_var())
-                  && signature.rest_type.as_ref().is_none_or(|rest| !rest.contains_type_var());
-                concrete_inputs.then(|| {
-                  let mut open_result = signature.as_ref().clone();
-                  open_result.return_type = calcit::DYNAMIC_TYPE.clone();
-                  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(open_result)))
-                })
-              })
+              // Generic enum constructors (Some / Result / custom enums) also
+              // instantiate their payload from the offered expected enum type (#3152).
+              type_inference::resolve_enum_value(enum_arg, scope_types)
+                .and_then(|enum_def| contextual_enum_payload_type(offered.as_ref(), &enum_def, tag.ref_str(), ys.len() - 3))
             } else if !has_spread
               && let Calcit::Method(name, calcit::MethodKind::Invoke(_)) = &head_form
               && let Some(receiver) = ys.get(1)
@@ -1369,11 +1646,16 @@ fn preprocess_list_call_at(
               // names sees that result in its return position (#2733).
               let offered_bindings = result_pattern
                 .as_ref()
-                .and_then(|pattern| offered_result_bindings(offered_call_result().as_ref(), pattern));
+                .and_then(|pattern| contextual_offered_result_bindings(offered_call_result().as_ref(), pattern));
+              let offered_slot =
+                offered_value_slot(offered_bindings.as_ref(), expected_type.as_ref()).filter(|_| !matches!(a, Calcit::Tag(_)));
+              let offered_fn_inputs = offered_callback_inputs(offered_bindings.as_ref(), expected_type.as_ref());
               preprocess_argument_with_offered_return(
                 a,
-                expected_type
+                offered_slot
                   .as_ref()
+                  .or(offered_fn_inputs.as_ref())
+                  .or(expected_type.as_ref())
                   .map(|annotation| (annotation, member_inputs, callee_generics)),
                 offered_callback_return(offered_bindings.as_ref(), expected_type.as_ref()),
                 direct_tag_position.map(|position| (position, call_location.clone())),
@@ -2360,7 +2642,7 @@ pub(super) fn preprocess_known_function_call(
   // returned by an earlier callback (for example `Fn() -> T, T`). Gather that
   // evidence before constructing callback context so the callback body cannot
   // choose the caller's T just because it appears first in source order.
-  let pregathered = pregathered_callback_generics(&info.generics, &info.arg_types, info.rest_type.as_ref());
+  let pregathered = pregathered_call_generics(&info.generics, &info.arg_types, info.rest_type.as_ref());
   if contextual_generic_typing_enabled()
     && !info.generics.is_empty()
     && !pregathered.is_empty()
@@ -2371,7 +2653,9 @@ pub(super) fn preprocess_known_function_call(
       let Some(expected) = info.arg_types.get(arg_idx).or(info.rest_type.as_ref()) else {
         continue;
       };
-      if expected.resolve_to_nonoptional_fn().is_some() || empty_container_has_no_type_evidence(arg, expected.as_ref()) {
+      if expected.any_component(|part| part.resolve_to_nonoptional_fn().is_some())
+        || empty_container_has_no_type_evidence(arg, expected.as_ref())
+      {
         continue;
       }
       let Some(actual) = resolve_type_value(arg, scope_types) else {
@@ -2540,7 +2824,7 @@ pub(super) fn preprocess_known_function_call(
       staged.extend(args.iter().skip(arg_idx).cloned());
       type_checking::specialize_core_expected_types(&info, &CalcitList::from(staged.as_slice()), scope_types, &info.arg_types)
         .and_then(|specialized| specialized.get(arg_idx).cloned())
-        .filter(|expected| !expected.contains_type_var() && contextual_literal_type(a, expected).is_some())
+        .filter(|expected| !expected.contains_type_var() && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic))
     } else {
       None
     };
@@ -2558,11 +2842,12 @@ pub(super) fn preprocess_known_function_call(
         .or_else(|| refreshed_case.as_ref().map(|(case, _)| &case.return_type))
         .unwrap_or(&info.return_type);
       let pattern = resolve_namespace_type_refs_for_body(pattern.substitute_type_vars(&preprocessing_type_bindings), &info.def_ns);
-      offered_result_bindings(offered_result.as_ref(), &pattern)
+      contextual_offered_result_bindings(offered_result.as_ref(), &pattern)
     };
     let offered_slot = offered_value_slot(offered_bindings.as_ref(), expected_type.as_ref());
+    let offered_fn_inputs = offered_callback_inputs(offered_bindings.as_ref(), expected_type.as_ref());
     let offered_return = offered_callback_return(offered_bindings.as_ref(), expected_type.as_ref());
-    let receiver_fixed = receiver_fixed.or_else(|| offered_slot.clone().filter(|slot| contextual_literal_type(a, slot).is_some()));
+    let receiver_fixed = receiver_fixed.or_else(|| offered_slot.clone().filter(|_| !matches!(a, Calcit::Tag(_))));
     // A bare tag at a definite enum parameter names its zero-payload variant (#2701).
     // A generic or untyped core parameter counts once the receiver fixes it, as
     // `assoc` on a struct fixes the value to the field type (#2722).
@@ -2607,6 +2892,7 @@ pub(super) fn preprocess_known_function_call(
       tag_expected
         .as_ref()
         .or(receiver_fixed.as_ref())
+        .or(offered_fn_inputs.as_ref())
         .or(expected_type.as_ref())
         .map(|annotation| (annotation, member_inputs, callback_output_binders.as_slice())),
       offered_return,

@@ -127,6 +127,8 @@ calcit analyze weak-types --ffi-evidence --format edn
 calcit calcit.cirru query context app.browser/update-banner! --format edn
 ```
 
+框架层若需要保留异构 `defref` 运行时缓存（如组件实例缓存或跨宿主桥接表），可将 `:schema` 显式写为 `quote $ Ref Dynamic (:open :cache)`，或对透传宿主句柄的函数签名附加 `(:open :host)`；`analyze weak-types` 会将其计为 `intentional-open` 且不触发弱类型未解决门禁（而 `--static-core` 仍会拒绝开放 `Ref`）。
+
 | 诊断编号 | 触发原因 | 修复方式 |
 | --- | --- | --- |
 | `E_JS_FFI_FEATURE_REQUIRED` | 在未标注 `:js-ffi` 的函数体内执行宿主操作 | 下沉到带 `:features :js-ffi` 的小型适配器函数 |

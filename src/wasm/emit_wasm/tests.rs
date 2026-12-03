@@ -6389,7 +6389,7 @@ fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_k
     sym: Arc::from("boxed_ref"),
     info,
     location: None,
-    type_info: Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone())),
+    type_info: Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone(), Default::default())),
   });
   let mut ref_ctx = WasmGenCtx::new(1, env.clone());
   ref_ctx.locals.insert("boxed_ref".into(), 0);
@@ -6397,7 +6397,7 @@ fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_k
     "boxed_ref".into(),
     WasmTypeEvidence {
       storage: OpenStorage::Boxed,
-      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone())))
+      ..WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Ref(super::DYNAMIC_TYPE.clone(), Default::default())))
     },
   );
   emit_ref_reset(&mut ref_ctx, &ref_local, &Calcit::Number(42.0)).expect("emit_ref_reset on boxed atom succeeds");

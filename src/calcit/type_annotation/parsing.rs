@@ -1470,6 +1470,46 @@ impl CalcitTypeAnnotation {
     Self::parse_type_annotation_form_inner(form, generics, true)
   }
 
+  fn parse_ref_open_reason(form: Option<&Calcit>) -> FnOpenReasonNote {
+    let Some(form) = form else {
+      return FnOpenReasonNote(None);
+    };
+    let reason = match form {
+      Calcit::Map(map) if map.size() == 1 => {
+        match map.get(&Calcit::tag("open")).or_else(|| map.get(&Calcit::Str(Arc::from(":open")))) {
+          Some(Calcit::Tag(tag)) => FnOpenReason::parse(tag.ref_str()),
+          Some(Calcit::Symbol { sym, .. }) => FnOpenReason::parse(sym),
+          Some(Calcit::Str(text)) if text.starts_with(':') => FnOpenReason::parse(text),
+          Some(Calcit::CirruQuote(cirru_parser::Cirru::Leaf(leaf))) => FnOpenReason::parse(leaf),
+          _ => None,
+        }
+      }
+      Calcit::List(xs) if xs.len() == 2 => {
+        let is_map_head = matches!(
+          xs.first(),
+          Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "{}" | "&{}")
+        ) || matches!(xs.first(), Some(Calcit::Proc(crate::calcit::CalcitProc::NativeMap)));
+        if !is_map_head {
+          return FnOpenReasonNote(None);
+        }
+        let Some(Calcit::List(pair)) = xs.get(1) else {
+          return FnOpenReasonNote(None);
+        };
+        if pair.len() != 2 || !matches!(pair.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "open") {
+          return FnOpenReasonNote(None);
+        }
+        match pair.get(1) {
+          Some(Calcit::Tag(tag)) => FnOpenReason::parse(tag.ref_str()),
+          Some(Calcit::Symbol { sym, .. }) => FnOpenReason::parse(sym),
+          Some(Calcit::CirruQuote(cirru_parser::Cirru::Leaf(leaf))) => FnOpenReason::parse(leaf),
+          _ => None,
+        }
+      }
+      _ => None,
+    };
+    FnOpenReasonNote(reason)
+  }
+
   pub(super) fn parse_type_annotation_form_inner(
     form: &Calcit,
     generics: &[Arc<str>],
@@ -1613,13 +1653,14 @@ impl CalcitTypeAnnotation {
           return Arc::new(CalcitTypeAnnotation::Set(DYNAMIC_TYPE.clone()));
         }
         if is_ref_tag(tag) {
-          if enum_value.extra.len() > 1 {
-            eprintln!("[Warn] :ref expects at most 1 argument, got {}", enum_value.extra.len());
+          if enum_value.extra.len() > 2 {
+            eprintln!("[Warn] :ref expects at most 2 arguments, got {}", enum_value.extra.len());
           }
+          let open_reason = Self::parse_ref_open_reason(enum_value.extra.get(1));
           if let Some(inner_form) = enum_value.extra.first() {
-            return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form)));
+            return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form), open_reason));
           }
-          return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone()));
+          return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), open_reason));
         }
         if tag.ref_str().trim_start_matches(':') == "fn" {
           if let Some(schema_form) = enum_value.extra.first()
@@ -1636,6 +1677,17 @@ impl CalcitTypeAnnotation {
       }
 
       let base_name = Self::canonical_type_form_name(enum_value.tag.as_ref());
+      if base_name == Some("Ref") {
+        let inner = enum_value.extra.first().map(&parse_nested).unwrap_or_else(|| DYNAMIC_TYPE.clone());
+        let open_reason = Self::parse_ref_open_reason(enum_value.extra.get(1));
+        if enum_value.extra.len() > 2 || (enum_value.extra.len() == 2 && open_reason.0.is_none()) {
+          eprintln!(
+            "[Warn] Ref expects 1 inner type and optional (:open <reason>), got {}",
+            enum_value.extra.len()
+          );
+        }
+        return Arc::new(CalcitTypeAnnotation::Ref(inner, open_reason));
+      }
       let base = Self::parse_type_annotation_form_inner(enum_value.tag.as_ref(), generics, strict_named_refs);
       let args = enum_value.extra.iter().map(parse_nested).collect::<Vec<_>>();
       if args.is_empty() && matches!(base.as_ref(), CalcitTypeAnnotation::Numeric(_)) {
@@ -1703,8 +1755,10 @@ impl CalcitTypeAnnotation {
             ));
           }
           "Ref" => {
+            let open_reason = Self::parse_ref_open_reason(enum_value.extra.get(1));
             return Arc::new(CalcitTypeAnnotation::Ref(
               args.first().cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+              open_reason,
             ));
           }
           "Fn" => {
@@ -1763,13 +1817,14 @@ impl CalcitTypeAnnotation {
           return Arc::new(CalcitTypeAnnotation::Set(DYNAMIC_TYPE.clone()));
         }
         if is_ref_tag(tag) {
-          if xs.len() > 2 {
-            eprintln!("[Warn] :ref expects at most 1 argument, got {}", xs.len() as i64 - 1);
+          if xs.len() > 3 {
+            eprintln!("[Warn] :ref expects at most 2 arguments, got {}", xs.len() as i64 - 1);
           }
+          let open_reason = Self::parse_ref_open_reason(xs.get(2));
           if let Some(inner_form) = xs.get(1) {
-            return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form)));
+            return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form), open_reason));
           }
-          return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone()));
+          return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), open_reason));
         }
         if tag_name == "fn" {
           if let Some(schema_form) = xs.get(1)
@@ -1833,10 +1888,11 @@ impl CalcitTypeAnnotation {
             return Arc::new(CalcitTypeAnnotation::Set(DYNAMIC_TYPE.clone()));
           }
           if tag_name == "ref" {
+            let open_reason = Self::parse_ref_open_reason(xs.get(3));
             if let Some(inner_form) = xs.get(2) {
-              return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form)));
+              return Arc::new(CalcitTypeAnnotation::Ref(parse_nested(inner_form), open_reason));
             }
-            return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone()));
+            return Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), open_reason));
           }
           if tag_name == "fn" {
             if let Some(schema_form) = xs.get(2)
@@ -1854,6 +1910,17 @@ impl CalcitTypeAnnotation {
 
         if let Some(base_form) = xs.get(1) {
           let base_name = Self::canonical_type_form_name(base_form);
+          if base_name == Some("Ref") {
+            let inner = xs.get(2).map(parse_nested).unwrap_or_else(|| DYNAMIC_TYPE.clone());
+            let open_reason = Self::parse_ref_open_reason(xs.get(3));
+            if xs.len() > 4 || (xs.len() == 4 && open_reason.0.is_none()) {
+              eprintln!(
+                "[Warn] Ref expects 1 inner type and optional (:open <reason>), got {}",
+                xs.len().saturating_sub(2)
+              );
+            }
+            return Arc::new(CalcitTypeAnnotation::Ref(inner, open_reason));
+          }
           let base = Self::parse_type_annotation_form_inner(base_form, generics, strict_named_refs);
           let args = xs
             .iter()
@@ -1927,8 +1994,10 @@ impl CalcitTypeAnnotation {
                 ));
               }
               "Ref" => {
+                let open_reason = Self::parse_ref_open_reason(xs.get(3));
                 return Arc::new(CalcitTypeAnnotation::Ref(
                   args.first().cloned().unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+                  open_reason,
                 ));
               }
               "Fn" => {

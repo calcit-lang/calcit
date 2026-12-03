@@ -290,9 +290,59 @@ fn desugar_leaf(name: &str) -> Result<Cirru, String> {
 fn builtin_constructor_arity(head: &str) -> Option<usize> {
   match head {
     "Any" => Some(0),
-    "List" | "Set" | "Ref" | "Option" | "JsNullish" | "Optional" | "Dyn" => Some(1),
+    "List" | "Set" | "Option" | "JsNullish" | "Optional" | "Dyn" => Some(1),
     "Map" | "Result" => Some(2),
     _ => None,
+  }
+}
+
+fn desugar_ref(items: &[Cirru], scope: &[String]) -> Result<Cirru, String> {
+  match items {
+    [] => Err(String::from(
+      "type application `(Ref)` has no arguments; write `Ref` without parentheses",
+    )),
+    [inner] => {
+      if matches!(inner, Cirru::List(xs) if matches!(xs.first(), Some(Cirru::Leaf(head)) if head.as_ref() == ":open")) {
+        return Err(String::from(
+          "`Ref` requires an inner type argument before `(:open ...)`, e.g. `Ref Dynamic (:open :cache)`",
+        ));
+      }
+      Ok(Cirru::List(vec![Cirru::leaf("::"), quoted("Ref"), desugar_type(inner, scope)?]))
+    }
+    [inner, clause] => {
+      let Cirru::List(clause_items) = clause else {
+        return Err(format!("`Ref` clause `{}` must be `(:open <reason>)`", describe(clause)));
+      };
+      let Some((Cirru::Leaf(tag), body)) = clause_items.split_first() else {
+        return Err(format!("`Ref` clause `{}` must be `(:open <reason>)`", describe(clause)));
+      };
+      if tag.as_ref() != ":open" {
+        return Err(format!(
+          "`Ref` only accepts an optional `(:open <reason>)` clause after its type argument, got `{tag}`"
+        ));
+      }
+      match body {
+        [Cirru::Leaf(reason)] if reason.starts_with(':') && crate::calcit::FnOpenReason::parse(reason).is_some() => {
+          let meta = Cirru::List(vec![
+            Cirru::leaf("{}"),
+            Cirru::List(vec![Cirru::leaf(":open"), Cirru::Leaf(reason.to_owned())]),
+          ]);
+          Ok(Cirru::List(vec![
+            Cirru::leaf("::"),
+            quoted("Ref"),
+            desugar_type(inner, scope)?,
+            meta,
+          ]))
+        }
+        _ => Err(String::from(
+          "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`; `(:open :intrinsic)` is reserved for calcit.core",
+        )),
+      }
+    }
+    _ => Err(format!(
+      "`Ref` takes 1 type argument and optional `(:open <reason>)`, got {}",
+      items.len()
+    )),
   }
 }
 
@@ -310,6 +360,7 @@ fn desugar_type(node: &Cirru, scope: &[String]) -> Result<Cirru, String> {
       match head {
         "Fn" => desugar_fn(&items[1..], scope, Kind::Fn),
         "Macro" => desugar_fn(&items[1..], scope, Kind::Macro),
+        "Ref" => desugar_ref(&items[1..], scope),
         _ if is_type_name(head) => {
           if items.len() == 1 {
             return Err(format!(
@@ -534,7 +585,7 @@ fn desugar_fn_inner(items: &[Cirru], outer_scope: &[String], kind: Kind, is_case
           }
           _ => {
             return Err(String::from(
-              "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)` or `(:open :host)`; `(:open :intrinsic)` is reserved for calcit.core",
+              "`:open` takes one reason: `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`; `(:open :intrinsic)` is reserved for calcit.core",
             ));
           }
         }
@@ -774,6 +825,18 @@ fn print_type_in_scope(edn: &Edn, never_is_bound: bool) -> Result<Cirru, String>
     Edn::Enum(view) if view.type_name.is_none() && view.variant.as_ref() == "Macro" => match view.extra.as_slice() {
       [Edn::Map(map)] => print_macro(map, never_is_bound),
       _ => Err(format!("unexpected Macro payload {edn}")),
+    },
+    Edn::Enum(view) if view.type_name.is_none() && view.variant.as_ref() == "Ref" => match view.extra.as_slice() {
+      [inner] => Ok(Cirru::List(vec![Cirru::leaf("Ref"), print_type_in_scope(inner, never_is_bound)?])),
+      [inner, Edn::Map(meta)] if meta.0.len() == 1 => match meta.tag_get("open") {
+        Some(Edn::Tag(reason)) if crate::calcit::FnOpenReason::parse(reason.ref_str()).is_some() => Ok(Cirru::List(vec![
+          Cirru::leaf("Ref"),
+          print_type_in_scope(inner, never_is_bound)?,
+          Cirru::List(vec![Cirru::leaf(":open"), Cirru::leaf(format!(":{}", reason.ref_str()))]),
+        ])),
+        _ => Err(format!("unexpected Ref metadata {edn}")),
+      },
+      _ => Err(format!("unexpected Ref payload {edn}")),
     },
     Edn::Enum(view) if view.type_name.is_none() => {
       let mut out = vec![Cirru::Leaf(view.variant.clone())];

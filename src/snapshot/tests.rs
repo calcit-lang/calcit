@@ -225,7 +225,10 @@ fn code_entry_json_round_trip_preserves_nested_function_schema() {
     tests: vec![],
     tags: HashSet::new(),
     code: Cirru::leaf("nil"),
-    schema: Arc::new(CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Fn(fn_schema)))),
+    schema: Arc::new(CalcitTypeAnnotation::Ref(
+      Arc::new(CalcitTypeAnnotation::Fn(fn_schema)),
+      Default::default(),
+    )),
     ffi: None,
   };
 
@@ -1001,6 +1004,80 @@ fn fn_open_reason_round_trips_and_leaves_the_type_unchanged() {
 }
 
 #[test]
+fn ref_open_cache_round_trips_and_audits_without_weakening_type_proof() {
+  let _guard = crate::program::lock_program_test_state();
+  let marked = parse_one("Ref Dynamic (:open :cache)");
+  let canonical = crate::calcit::type_expr::desugar_type_expr(&marked).expect("compact ref schema desugars");
+  validate_schema_for_write(&canonical).expect("canonical open ref schema validates");
+  assert_eq!(
+    crate::calcit::type_expr::print_type_compact(&schema_cirru_to_edn(canonical)).expect("compact prints"),
+    marked
+  );
+
+  // Unknown reasons, missing inner type, and surplus clauses are rejected cleanly.
+  assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref (:open :cache)")).is_err());
+  assert!(crate::calcit::type_expr::desugar_type_expr(&parse_one("Ref Dynamic (:open :bogus)")).is_err());
+  let bogus_canonical = parse_one(":: 'Ref 'Dynamic ({} (:open :bogus))");
+  assert!(validate_schema_for_write(&bogus_canonical).is_err());
+
+  let annotation = parse_schema_annotation_for_write(&marked).expect("open ref schema parses");
+  assert!(matches!(
+    annotation.as_ref(),
+    CalcitTypeAnnotation::Ref(inner, open_reason)
+      if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+        && open_reason.0 == Some(crate::calcit::FnOpenReason::Cache)
+  ));
+  let plain = parse_schema_annotation_for_write(&parse_one("Ref Dynamic")).expect("plain dynamic ref parses");
+  assert_ne!(annotation, plain, "the open reason is preserved on the persisted Ref schema");
+  assert_eq!(crate::calcit::type_refs::without_open_reasons(annotation.clone()), plain);
+
+  let stored = schema_annotation_to_storage_edn(annotation.as_ref());
+  assert_eq!(stored, Edn::Quote(marked));
+  let reloaded = parse_loaded_schema_annotation(&stored, "app.main/*cache").expect("stored open ref loads");
+  assert_eq!(reloaded, annotation);
+  let canonical_edn = schema_annotation_to_edn(annotation.as_ref());
+  assert_eq!(
+    parse_loaded_schema_annotation(&canonical_edn, "app.main/*cache").expect("canonical open ref loads"),
+    annotation,
+    "canonical_edn={canonical_edn:?}"
+  );
+
+  let mut entry = CodeEntry::from_code(Cirru::leaf("nil"));
+  entry.schema = annotation.clone();
+  let encoded = rmp_serde::to_vec(&entry).expect("open ref entry serializes");
+  let decoded: CodeEntry = rmp_serde::from_slice(&encoded).expect("open ref entry deserializes");
+  assert_eq!(decoded.schema, annotation);
+
+  let mut snapshot = Snapshot::default();
+  let mut defs = HashMap::new();
+  defs.insert("*cache".to_owned(), entry);
+  let mut intrinsic_entry = CodeEntry::from_code(Cirru::leaf("nil"));
+  intrinsic_entry.schema = parse_schema_annotation_for_write(&parse_one("Ref Dynamic (:open :intrinsic)")).expect("parses");
+  defs.insert("*reserved".to_owned(), intrinsic_entry);
+  let mut any_entry = CodeEntry::from_code(Cirru::leaf("nil"));
+  any_entry.schema = parse_schema_annotation_for_write(&parse_one("Ref (Map Tag AnyFn) (:open :cache)")).expect("parses");
+  defs.insert("*fn-registry".to_owned(), any_entry);
+  snapshot.files.insert(
+    "app.main".to_owned(),
+    FileInSnapShot {
+      ns: NsEntry {
+        doc: String::new(),
+        code: Cirru::List(vec![Cirru::leaf("ns"), Cirru::leaf("app.main")]),
+      },
+      defs,
+    },
+  );
+  let count = collect_open_family_count(&snapshot, &HashSet::from(["app.main".to_owned()]));
+  assert_eq!((count.any_enum, count.any_fn, count.any_struct, count.dynamic), (0, 0, 0, 1));
+  assert_eq!(count.first, Some(("app.main".to_owned(), "*reserved".to_owned())));
+
+  let hits = collect_open_without_reason_hits(&snapshot, &HashSet::from(["app.main".to_owned()]));
+  assert_eq!(hits.len(), 1);
+  assert_eq!(hits[0].def, "*reserved");
+  assert!(hits[0].reserved_intrinsic);
+}
+
+#[test]
 fn fn_rest_spelling_hits_find_bare_rest_markers_in_schemas_only() {
   let data = cirru_edn::parse(
     r#"{} (:package |app)
@@ -1122,7 +1199,7 @@ fn standalone_value_schema_round_trips_without_becoming_dynamic() {
 
   assert!(matches!(
     annotation.as_ref(),
-    CalcitTypeAnnotation::Ref(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Bool)
+    CalcitTypeAnnotation::Ref(inner, _) if matches!(inner.as_ref(), CalcitTypeAnnotation::Bool)
   ));
   assert_eq!(
     schema_annotation_to_edn(annotation.as_ref()),
@@ -1135,7 +1212,7 @@ fn standalone_value_schema_round_trips_without_becoming_dynamic() {
   let decoded: CodeEntry = rmp_serde::from_slice(&encoded).expect("value schema should deserialize from binary snapshot data");
   assert!(matches!(
     decoded.schema.as_ref(),
-    CalcitTypeAnnotation::Ref(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Bool)
+    CalcitTypeAnnotation::Ref(inner, _) if matches!(inner.as_ref(), CalcitTypeAnnotation::Bool)
   ));
 
   let nominal_edn = Edn::Symbol(Arc::from("app.schema/Store"));
@@ -2812,7 +2889,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "swap!" => assert!(matches!(
         signature.required_inputs.as_slice(),
         [crate::calcit::MacroSyntaxType::Expr(reference), crate::calcit::MacroSyntaxType::Expr(function)]
-          if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(value) if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic))
+          if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(value, _) if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic))
             && matches!(function.as_ref(), CalcitTypeAnnotation::DynFn)
       )),
       _ => unreachable!(),

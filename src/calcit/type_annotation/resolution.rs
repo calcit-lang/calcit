@@ -13,7 +13,7 @@ impl CalcitTypeAnnotation {
     }
     *remaining -= 1;
     // Collection tags describe the runtime kind, not their generic contract.
-    if !matches!(self, Self::List(_) | Self::Map(_, _) | Self::Set(_) | Self::Ref(_))
+    if !matches!(self, Self::List(_) | Self::Map(_, _) | Self::Set(_) | Self::Ref(_, _))
       && let Some(tag) = self.builtin_tag_name()
     {
       return format!(":{tag}");
@@ -29,7 +29,7 @@ impl CalcitTypeAnnotation {
         v.to_brief_string_bounded(depth + 1, remaining)
       ),
       Self::Set(inner) => format!("set<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
-      Self::Ref(inner) => format!("ref<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
+      Self::Ref(inner, _) => format!("ref<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
       Self::Tuple(items) => {
         let rendered = render_bounded_type_list(items, depth + 1, remaining, CalcitTypeAnnotation::to_brief_string_bounded);
         format!("tuple<{rendered}>")
@@ -93,7 +93,7 @@ impl CalcitTypeAnnotation {
     enum Unary {
       List,
       Set,
-      Ref,
+      Ref(FnOpenReasonNote),
       Nullable(NullableOrigin),
       Variadic,
     }
@@ -138,8 +138,8 @@ impl CalcitTypeAnnotation {
               tasks.push(Task::BuildUnary(Unary::Set));
               tasks.push(Task::Visit(inner, scope));
             }
-            Self::Ref(inner) => {
-              tasks.push(Task::BuildUnary(Unary::Ref));
+            Self::Ref(inner, open_reason) => {
+              tasks.push(Task::BuildUnary(Unary::Ref(*open_reason)));
               tasks.push(Task::Visit(inner, scope));
             }
             Self::Nullable(inner, origin) => {
@@ -203,7 +203,7 @@ impl CalcitTypeAnnotation {
           values.push(Arc::new(match kind {
             Unary::List => Self::List(inner),
             Unary::Set => Self::Set(inner),
-            Unary::Ref => Self::Ref(inner),
+            Unary::Ref(open_reason) => Self::Ref(inner, open_reason),
             Unary::Nullable(origin) => Self::Nullable(inner, origin),
             Unary::Variadic => Self::Variadic(inner),
           }));
@@ -285,7 +285,7 @@ impl CalcitTypeAnnotation {
         Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
           pending.extend(args.iter().map(Arc::as_ref));
         }
-        Self::List(inner) | Self::Set(inner) | Self::Ref(inner) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+        Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
           pending.push(inner)
         }
         Self::Map(key, value) => {
@@ -324,7 +324,7 @@ impl CalcitTypeAnnotation {
       Self::TypeRef(_, args) | Self::Struct(_, args) | Self::Enum(_, args) | Self::Tuple(args) => {
         args.iter().for_each(|arg| arg.walk_components(visit))
       }
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Nullable(inner, _) | Self::Variadic(inner) => {
         inner.walk_components(visit)
       }
       Self::Map(key, value) => {
@@ -419,7 +419,7 @@ impl CalcitTypeAnnotation {
         | CalcitTypeAnnotation::Tuple(args) => args.iter().any(|arg| walk(arg, name, bindings, visiting)),
         CalcitTypeAnnotation::List(inner)
         | CalcitTypeAnnotation::Set(inner)
-        | CalcitTypeAnnotation::Ref(inner)
+        | CalcitTypeAnnotation::Ref(inner, _)
         | CalcitTypeAnnotation::Nullable(inner, _)
         | CalcitTypeAnnotation::Variadic(inner) => walk(inner, name, bindings, visiting),
         CalcitTypeAnnotation::Map(key, value) => walk(key, name, bindings, visiting) || walk(value, name, bindings, visiting),
@@ -935,7 +935,7 @@ impl CalcitTypeAnnotation {
     let result = match expanded.as_ref() {
       Self::List(inner) => Arc::new(Self::List(norm(inner))),
       Self::Set(inner) => Arc::new(Self::Set(norm(inner))),
-      Self::Ref(inner) => Arc::new(Self::Ref(norm(inner))),
+      Self::Ref(inner, open_reason) => Arc::new(Self::Ref(norm(inner), *open_reason)),
       Self::Nullable(inner, origin) => Arc::new(Self::Nullable(norm(inner), *origin)),
       Self::Tuple(items) => Arc::new(Self::Tuple(Arc::new(items.iter().map(&mut norm).collect()))),
       Self::Map(k, v) => Arc::new(Self::Map(norm(k), norm(v))),

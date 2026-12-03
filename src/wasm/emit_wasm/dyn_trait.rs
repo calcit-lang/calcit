@@ -278,7 +278,7 @@ pub(super) fn dyn_concrete_type_key(ty: &Arc<CalcitTypeAnnotation>) -> Result<St
     }
     CalcitTypeAnnotation::List(inner) => Ok(format!("list<{}>", dyn_concrete_type_key(inner)?)),
     CalcitTypeAnnotation::Set(inner) => Ok(format!("set<{}>", dyn_concrete_type_key(inner)?)),
-    CalcitTypeAnnotation::Ref(inner) => Ok(format!("ref<{}>", dyn_concrete_type_key(inner)?)),
+    CalcitTypeAnnotation::Ref(inner, _) => Ok(format!("ref<{}>", dyn_concrete_type_key(inner)?)),
     CalcitTypeAnnotation::Map(k, v) => Ok(format!("map<{},{}>", dyn_concrete_type_key(k)?, dyn_concrete_type_key(v)?)),
     CalcitTypeAnnotation::Tuple(slots) => {
       let slot_keys = slots.iter().map(dyn_concrete_type_key).collect::<Result<Vec<_>, _>>()?;

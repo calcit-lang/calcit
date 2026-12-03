@@ -75,7 +75,7 @@ pub(super) fn diagnostic_type_string(annotation: &CalcitTypeAnnotation) -> Strin
     | CalcitTypeAnnotation::Tuple(_)
     | CalcitTypeAnnotation::Map(_, _)
     | CalcitTypeAnnotation::Set(_)
-    | CalcitTypeAnnotation::Ref(_) => annotation.describe(),
+    | CalcitTypeAnnotation::Ref(_, _) => annotation.describe(),
     _ => annotation.to_brief_string(),
   }
 }
@@ -219,7 +219,7 @@ fn never_at_type_var(actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotat
     (a, CalcitTypeAnnotation::TypeVar(name)) if name.as_ref() == target_var => Some(matches!(a, CalcitTypeAnnotation::Never)),
     (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(e))
     | (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(e))
-    | (CalcitTypeAnnotation::Ref(a), CalcitTypeAnnotation::Ref(e))
+    | (CalcitTypeAnnotation::Ref(a, _), CalcitTypeAnnotation::Ref(e, _))
     | (CalcitTypeAnnotation::Nullable(a, _), CalcitTypeAnnotation::Nullable(e, _))
     | (CalcitTypeAnnotation::Variadic(a), CalcitTypeAnnotation::Variadic(e)) => never_at_type_var(a.as_ref(), e.as_ref(), target_var),
     (CalcitTypeAnnotation::Map(ak, av), CalcitTypeAnnotation::Map(ek, ev)) => merge(
@@ -1658,7 +1658,7 @@ fn reset_type_erases_contract(actual: &CalcitTypeAnnotation, expected: &CalcitTy
     (T::Dynamic | T::DynFn, _) => true,
     (T::List(a), T::List(e))
     | (T::Set(a), T::Set(e))
-    | (T::Ref(a), T::Ref(e))
+    | (T::Ref(a, _), T::Ref(e, _))
     | (T::Nullable(a, NullableOrigin::Inferred), T::Nullable(e, NullableOrigin::Inferred))
     | (T::Nullable(a, NullableOrigin::JsHost), T::Nullable(e, NullableOrigin::JsHost))
     | (T::Variadic(a), T::Variadic(e)) => reset_type_erases_contract(a, e),
@@ -1740,14 +1740,17 @@ pub(super) fn check_reset_arg_types(
 ) {
   let payload = args.first().and_then(|target| resolve_type_value(target, scope_types));
   let payload = match payload.as_deref() {
-    Some(CalcitTypeAnnotation::Ref(inner)) => inner.clone(),
+    Some(CalcitTypeAnnotation::Ref(inner, _)) => inner.clone(),
     _ => calcit::DYNAMIC_TYPE.clone(),
   };
   // A payload-free initializer (e.g. `ref (Option :none)`) fixes the slot to
   // Never. References are invariant, so later writes never widen it; point the
   // user at the initializer instead of the write.
   let fixed_by_empty_initializer = payload.contains_never();
-  let expected_types = [Arc::new(CalcitTypeAnnotation::Ref(payload.clone())), payload];
+  let expected_types = [
+    Arc::new(CalcitTypeAnnotation::Ref(payload.clone(), calcit::FnOpenReasonNote(None))),
+    payload,
+  ];
   let ctx = CheckContext {
     head_form,
     args,
@@ -2215,7 +2218,7 @@ fn collection_literal_matches(
     (Some(Calcit::Proc(CalcitProc::List)), CalcitTypeAnnotation::Tuple(slots)) => {
       Some(items.len() - 1 == slots.len() && items.iter().skip(1).zip(slots.iter()).all(|(value, slot)| matches(value, slot)))
     }
-    (Some(Calcit::Proc(CalcitProc::Ref)), CalcitTypeAnnotation::Ref(inner)) if items.len() == 2 => {
+    (Some(Calcit::Proc(CalcitProc::Ref)), CalcitTypeAnnotation::Ref(inner, _)) if items.len() == 2 => {
       Some(matches(items.get(1).unwrap(), inner))
     }
     (Some(Calcit::Proc(CalcitProc::NativeMap)), CalcitTypeAnnotation::Map(key, value)) if (items.len() - 1).is_multiple_of(2) => Some(

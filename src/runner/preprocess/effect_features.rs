@@ -811,7 +811,7 @@ impl Checker<'_> {
       .and_then(|receiver| super::type_inference::resolve_type_value(receiver, &self.scope_types))
       .filter(|resolved| !matches!(resolved.as_ref(), CalcitTypeAnnotation::Dynamic))
       .unwrap_or_else(|| receiver_hint.clone());
-    if method_name == "deref" && matches!(receiver_type.as_ref(), CalcitTypeAnnotation::Ref(_)) {
+    if method_name == "deref" && matches!(receiver_type.as_ref(), CalcitTypeAnnotation::Ref(_, _)) {
       self.check_ref_target(args.first().copied(), ".deref", scope, near);
       return true;
     }

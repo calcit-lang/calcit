@@ -29,7 +29,7 @@ pub(in crate::runner) fn find_schema_annotation_with<T>(
     return None;
   }
   match annotation.as_ref() {
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner) => {
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner, _) => {
       find_schema_annotation_with(inner, &format!("{path}.item"), predicate, skip_descend)
     }
     CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::Nullable(inner, _) => {
@@ -123,8 +123,10 @@ pub(super) fn find_bare_container_schema(annotation: &Arc<CalcitTypeAnnotation>,
     {
       Some((format!("{candidate_path}.item"), "Set"))
     }
-    CalcitTypeAnnotation::Ref(inner)
-      if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) && Arc::ptr_eq(inner, &calcit::DYNAMIC_TYPE) =>
+    CalcitTypeAnnotation::Ref(inner, open_reason)
+      if open_reason.0.is_none()
+        && matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+        && Arc::ptr_eq(inner, &calcit::DYNAMIC_TYPE) =>
     {
       Some((format!("{candidate_path}.item"), "Ref"))
     }
@@ -1076,7 +1078,7 @@ pub(super) fn contains_nominal_contract(annotation: &CalcitTypeAnnotation) -> bo
     match annotation {
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
-      | CalcitTypeAnnotation::Ref(inner)
+      | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Nullable(inner, _)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner.as_ref(), resolving_slots),
       CalcitTypeAnnotation::Map(key, value) => walk(key.as_ref(), resolving_slots) || walk(value.as_ref(), resolving_slots),
@@ -1103,7 +1105,7 @@ pub(super) fn dynamic_erases_nominal_contract(actual: &CalcitTypeAnnotation, exp
   match (actual, expected) {
     (CalcitTypeAnnotation::List(actual), CalcitTypeAnnotation::List(expected))
     | (CalcitTypeAnnotation::Set(actual), CalcitTypeAnnotation::Set(expected))
-    | (CalcitTypeAnnotation::Ref(actual), CalcitTypeAnnotation::Ref(expected))
+    | (CalcitTypeAnnotation::Ref(actual, _), CalcitTypeAnnotation::Ref(expected, _))
     | (
       CalcitTypeAnnotation::Nullable(actual, NullableOrigin::Inferred),
       CalcitTypeAnnotation::Nullable(expected, NullableOrigin::Inferred),
@@ -1170,7 +1172,7 @@ pub fn contains_dynamic_type(annotation: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, _)
     | CalcitTypeAnnotation::Variadic(inner) => contains_dynamic_type(inner.as_ref()),
     CalcitTypeAnnotation::Map(key, value) => contains_dynamic_type(key.as_ref()) || contains_dynamic_type(value.as_ref()),
@@ -1380,7 +1382,7 @@ pub(super) fn type_contains_dynamic_resolving_aliases(
     CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, _)
     | CalcitTypeAnnotation::Variadic(inner) => type_contains_dynamic_resolving_aliases(inner, visited),
     CalcitTypeAnnotation::Map(key, value) => {

@@ -164,7 +164,7 @@ fn canonical_type_key_inner(
       let inner = canonical_type_key_inner(elem.as_ref(), visiting, visited_aliases, depth + 1)?;
       Ok(format!("set<{inner}>"))
     }
-    CalcitTypeAnnotation::Ref(inner) => {
+    CalcitTypeAnnotation::Ref(inner, _) => {
       let inner_key = canonical_type_key_inner(inner.as_ref(), visiting, visited_aliases, depth + 1)?;
       Ok(format!("ref<{inner_key}>"))
     }

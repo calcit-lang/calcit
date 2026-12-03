@@ -961,15 +961,19 @@ fn scan_schema_dynamic_annotation(
         path.to_owned(),
       ),
     },
+    CalcitTypeAnnotation::Ref(inner, open_reason) => {
+      let nested_detail = extend_schema_dynamic_detail(detail, "ref-item");
+      let occurrence_start = occurrences.len();
+      scan_schema_dynamic_annotation(inner, &format!("{path}.item"), &nested_detail, occurrences);
+      apply_fn_open_reason(&mut occurrences[occurrence_start..], open_reason.0);
+    }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
     | CalcitTypeAnnotation::Variadic(inner)
     | CalcitTypeAnnotation::Nullable(inner, _) => {
       let segment = match annotation {
         CalcitTypeAnnotation::List(_) => "list-item",
         CalcitTypeAnnotation::Set(_) => "set-item",
-        CalcitTypeAnnotation::Ref(_) => "ref-item",
         CalcitTypeAnnotation::Variadic(_) => "variadic-item",
         CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => "nil-join-item",
         CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => "js-nullish-item",
@@ -1181,7 +1185,7 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
     return "Bind this slot in the selected entry with `calcit config set-type-slot <slot> <namespace/definition>`; a `Dynamic` binding does not count as bound.";
   }
   if occurrence.kind == WeakTypeKind::SchemaOpen {
-    return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, or `(:open :host)`.";
+    return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, `(:open :host)`, or `(:open :cache)`.";
   }
   if occurrence.kind == WeakTypeKind::CodeDynamic {
     return "Replace this `Dynamic` with a concrete type; use a declared type variable when input and output types are related, or a trait plus `:where` when only a capability is required. Keep `Dynamic` only at a documented boundary.";
@@ -3452,6 +3456,7 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
     }
     let mut dynamic_parts = vec![];
     scan_schema_dynamic_annotation(annotation, "schema", "root", &mut dynamic_parts);
+    dynamic_parts.retain(|occurrence| occurrence.intent != WeakTypeIntent::IntentionalOpen);
     let level = if dynamic_parts.is_empty() {
       CoverageLevel::Full
     } else {
@@ -4752,5 +4757,48 @@ mod tests {
     );
     let external_cov = super::analyze_code_entry("app.main", "DomHost", &external_entry);
     assert_eq!(external_cov.level, super::CoverageLevel::Full);
+  }
+
+  #[test]
+  fn ref_open_cache_boundary_has_intentional_open_intent_and_full_coverage() {
+    let schema = |text: &str| {
+      let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+      calcit::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+    };
+    let mut cached_entry =
+      calcit::snapshot::CodeEntry::from_code(cirru_parser::parse("defref *cache $ {}").expect("parse defref").remove(0));
+    cached_entry.schema = schema("Ref Dynamic (:open :cache)");
+
+    let cached_cov = super::analyze_code_entry("app.main", "*cache", &cached_entry);
+    assert_eq!(cached_cov.level, super::CoverageLevel::Full);
+    assert!(
+      cached_cov.schema_issues.is_empty(),
+      "reviewed Ref cache must not fail schema audit: {:?}",
+      cached_cov.schema_issues
+    );
+
+    let cached_row = super::analyze_weak_types_entry("app.main", "*cache", &cached_entry, &WeakTypeKind::all())
+      .expect("open ref still surfaces under explicit weak-types query");
+    assert!(
+      cached_row
+        .occurrences
+        .iter()
+        .all(|occ| occ.intent == WeakTypeIntent::IntentionalOpen),
+      "got: {:?}",
+      cached_row.occurrences
+    );
+
+    let mut plain_entry =
+      calcit::snapshot::CodeEntry::from_code(cirru_parser::parse("defref *plain $ {}").expect("parse defref").remove(0));
+    plain_entry.schema = schema("Ref Dynamic");
+    let plain_cov = super::analyze_code_entry("app.main", "*plain", &plain_entry);
+    assert_eq!(plain_cov.level, super::CoverageLevel::Partial);
+    let plain_row =
+      super::analyze_weak_types_entry("app.main", "*plain", &plain_entry, &WeakTypeKind::all()).expect("unmarked Ref Dynamic");
+    assert!(
+      plain_row.occurrences.iter().all(|occ| occ.intent == WeakTypeIntent::Unresolved),
+      "got: {:?}",
+      plain_row.occurrences
+    );
   }
 }

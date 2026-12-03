@@ -158,7 +158,7 @@ impl CalcitTypeAnnotation {
       | Self::Macro(_)
       | Self::Syntax(_)
       | Self::Set(_)
-      | Self::Ref(_)
+      | Self::Ref(_, _)
       | Self::Buffer
       | Self::BufList
       | Self::CirruQuote

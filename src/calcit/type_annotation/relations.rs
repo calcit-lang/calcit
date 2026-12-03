@@ -138,7 +138,7 @@ pub(super) fn mentions_dynamic(annotation: &CalcitTypeAnnotation) -> bool {
     | CalcitTypeAnnotation::Tuple(args) => args.iter().any(|arg| mentions_dynamic(arg)),
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, _)
     | CalcitTypeAnnotation::Variadic(inner) => mentions_dynamic(inner),
     CalcitTypeAnnotation::Map(key, value) => mentions_dynamic(key) || mentions_dynamic(value),
@@ -205,7 +205,7 @@ pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], f
       }
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
-      | CalcitTypeAnnotation::Ref(inner)
+      | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Nullable(inner, _)
       | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
       CalcitTypeAnnotation::Map(key, value) => {
@@ -589,7 +589,7 @@ impl CallTypeProof {
     // References do not erase the callback's input evidence. Seed only fresh
     // callee variables, then prove the original reference in both directions.
     let (mut input_actual, mut input_expected) = (actual, expected.as_ref());
-    while let (CalcitTypeAnnotation::Ref(actual), CalcitTypeAnnotation::Ref(expected)) = (input_actual, input_expected) {
+    while let (CalcitTypeAnnotation::Ref(actual, _), CalcitTypeAnnotation::Ref(expected, _)) = (input_actual, input_expected) {
       (input_actual, input_expected) = (actual.as_ref(), expected.as_ref());
     }
     if let (CalcitTypeAnnotation::Fn(actual), CalcitTypeAnnotation::Fn(expected)) = (input_actual, input_expected) {
@@ -938,7 +938,7 @@ pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, 
     let matches = match (actual, expected) {
       (Type::List(actual), Type::List(expected))
       | (Type::Set(actual), Type::Set(expected))
-      | (Type::Ref(actual), Type::Ref(expected))
+      | (Type::Ref(actual, _), Type::Ref(expected, _))
       | (Type::Variadic(actual), Type::Variadic(expected))
       | (Type::Nullable(actual, NullableOrigin::Inferred), Type::Nullable(expected, NullableOrigin::Inferred))
       | (Type::Nullable(actual, NullableOrigin::JsHost), Type::Nullable(expected, NullableOrigin::JsHost)) => {
@@ -1173,7 +1173,7 @@ pub(super) fn bounded_plain_type_relation<'a>(
         | CalcitTypeAnnotation::Tuple(_)
         | CalcitTypeAnnotation::Map(_, _)
         | CalcitTypeAnnotation::Set(_)
-        | CalcitTypeAnnotation::Ref(_)
+        | CalcitTypeAnnotation::Ref(_, _)
         | CalcitTypeAnnotation::Variadic(_)
     )
   }
@@ -1225,7 +1225,7 @@ pub(super) fn bounded_plain_type_relation<'a>(
       | (Type::Nullable(left, NullableOrigin::JsHost), Type::Nullable(right, NullableOrigin::JsHost)) => {
         push_pair(&mut worklist, left, right, depth)
       }
-      (Type::Ref(left), Type::Ref(right)) => {
+      (Type::Ref(left, _), Type::Ref(right, _)) => {
         push_pair(&mut worklist, left, right, depth);
         if matches!(mode, PlainRelationMode::Proof) {
           worklist.push((right.as_ref(), left.as_ref(), depth + 1));

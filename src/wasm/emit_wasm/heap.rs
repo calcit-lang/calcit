@@ -440,7 +440,7 @@ impl ContainerSlotKind {
       | CalcitTypeAnnotation::AnonymousEnum
       | CalcitTypeAnnotation::BufList
       | CalcitTypeAnnotation::Fn(_)
-      | CalcitTypeAnnotation::Ref(_)
+      | CalcitTypeAnnotation::Ref(_, _)
       | CalcitTypeAnnotation::DynFn
       | CalcitTypeAnnotation::DynTrait(_)
       | CalcitTypeAnnotation::Any => Self::ExactHeapPtr,
