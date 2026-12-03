@@ -1565,14 +1565,20 @@
                   flt box $ fn (x) (> x 1)
                 assert= true $ inc? ibox :ok
                 assert= true $ any? & $ [] ([] 1 2)
-                  fn (x) (> x 1)
+                  fn (x)
+                    hint-fn $ Fn Number (-> Bool)
+                    > x 1
                 assert= true $ every? & $ [] ([] 2 3)
-                  fn (x) (> x 1)
+                  fn (x)
+                    hint-fn $ Fn Number (-> Bool)
+                    > x 1
                 assert= &unit $ each & $ [] ([] 1 2)
                   fn (_x) &unit
                 assert= ([] 2 3)
                   filter & $ [] ([] 1 2 3)
-                    fn (x) (> x 1)
+                    fn (x)
+                      hint-fn $ Fn Number (-> Bool)
+                      > x 1
                 assert= true $ includes? & $ [] ibox :ok
               :tags $ #{} :trait :traversal-receiver :unit
         'test-compare-trait $ %{} 'CodeEntry (:doc "|Test Compare trait")
