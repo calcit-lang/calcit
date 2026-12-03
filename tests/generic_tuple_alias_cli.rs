@@ -69,23 +69,48 @@ fn tuple_alias_slots_are_still_checked() {
 }
 
 #[test]
-fn value_style_alias_gets_a_deftype_note() {
-  let source = fs::read_to_string(FIXTURE).unwrap();
-  // Notes are listed by the whole-entry check, not the `--ns` report.
-  let (ok, text) = check_with(&source, "note", &["--check-only"]);
-  assert!(ok, "{text}");
-  assert!(text.contains("W_VALUE_TYPE_ALIAS"), "{text}");
-  assert!(text.contains("deftype Vec3 $ Tuple Number Number Number"), "{text}");
+fn value_style_alias_is_rejected_with_e_value_type_alias() {
+  let legacy = replaced(
+    "          :code $ quote $ deftype Vec3 $ Tuple Number Number Number",
+    "          :code $ quote $ def Vec3 ([] 0 0 0)\n          :schema $ quote $ Tuple Number Number Number",
+  );
+  for args in [vec!["--check-only"], vec!["--check-only", "--ns", "demo.main"]] {
+    let (ok, text) = check_with(&legacy, "value-alias-rejected", &args);
+    assert!(!ok, "{args:?}:\n{text}");
+    assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{args:?}:\n{text}");
+    assert!(text.contains("deftype Vec3 $ Tuple Number Number Number"), "{args:?}:\n{text}");
+  }
+
+  let mut hint_fn_legacy = legacy;
+  for (from, to) in [
+    (
+      "          :schema $ quote $ Fn demo.main/Vec3 demo.main/Vec3 (-> demo.main/Vec3)",
+      "          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic)",
+    ),
+    (
+      "          :schema $ quote $ Fn demo.main/Vec3 (-> Number)",
+      "          :schema $ quote $ Fn Dynamic (-> Number)",
+    ),
+    (
+      "          :code $ quote $ defn v-count (a) (count a)",
+      "          :code $ quote $ defn v-count (a) (hint-fn $ Fn demo.main/Vec3 (-> Number)) (count a)",
+    ),
+  ] {
+    assert!(hint_fn_legacy.contains(from), "missing fixture target: {from}");
+    hint_fn_legacy = hint_fn_legacy.replace(from, to);
+  }
+  let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
+  assert!(!ok, "{text}");
+  assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(text.contains("v-count") && text.contains("hint-fn"), "{text}");
 }
 
 #[test]
 fn deftype_alias_checks_like_the_value_alias() {
-  let from = "          :code $ quote $ def Vec3 ([] 0 0 0)\n          :schema $ quote $ Tuple Number Number Number";
-  let to = "          :code $ quote $ deftype Vec3 $ Tuple Number Number Number";
-  let source = replaced(from, to);
+  let source = fs::read_to_string(FIXTURE).unwrap();
   let (ok, text) = check(&source, "deftype");
   assert!(ok, "{text}");
-  assert!(!text.contains("W_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(!text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
   for def in ["v-add", "v-len2", "v-count"] {
     assert!(text.contains(&format!("[passed] demo.main/{def} (fn)")), "{def}:\n{text}");
   }

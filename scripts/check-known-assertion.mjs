@@ -2924,7 +2924,7 @@ try {
       run(...contextualEntry, "--emit-path", contextualOutput, "js");
       (await import(pathToFileURL(join(contextualOutput, "test-struct.main.mjs")).href)).contextual_replay();
       const nullableNumber = ":: 'JsNullish 'Number";
-      const nullableCallback = ":: 'JsNullish 'test-struct.main/NullableEvent";
+      const nullableCallback = ":: 'JsNullish 'test-struct.main/NullableEventHandler";
       for (const [label, parameters, argumentTypes, body, resultType, definite, diagnostic = /E_FN_RETURN_TYPE_MISMATCH/] of [
         ["wrong-live-payload", [], "[]", "if flag |bad nil", nullableNumber, true],
         ["wrong-reversed-payload", [], "[]", "if flag nil |bad", nullableNumber, true],

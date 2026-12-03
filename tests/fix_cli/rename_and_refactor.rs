@@ -34,7 +34,7 @@ fn semantic_rename_updates_only_compiler_resolved_usages_atomically() {
         "imports",
         "fix-command.other",
         "--code",
-        "quote $ [] (fix-command.main :refer $ [] rename-old) (fix-command.main :as m)",
+        "quote $ [] (fix-command.main :refer $ rename-old) (fix-command.main :as m)",
       ],
       "create consumer imports",
     ),

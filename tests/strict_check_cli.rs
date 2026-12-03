@@ -328,7 +328,14 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     "reference the value alias in a schema",
   );
   let legacy = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
-  assert_success(&legacy, "the original representative binding remains valid");
+  assert!(!legacy.status.success(), "the value alias must be rejected with E_VALUE_TYPE_ALIAS");
+  let legacy_text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&legacy.stdout),
+    String::from_utf8_lossy(&legacy.stderr)
+  );
+  assert!(legacy_text.contains("E_VALUE_TYPE_ALIAS"), "{legacy_text}");
+  assert!(legacy_text.contains("deftype ViewDispatch $ AnyEnum"), "{legacy_text}");
   assert_success(
     &run_calcit(
       &snapshot,
@@ -345,13 +352,14 @@ fn deftype_enum_slot_preserves_open_enum_calls() {
     ),
     "reach the value alias from the entry",
   );
-  let advisory = run_calcit(&snapshot, &["--check-only"]);
-  assert_success(&advisory, "the value alias advisory does not reject valid code");
+  let rejected = run_calcit(&snapshot, &["--check-only"]);
+  assert!(!rejected.status.success(), "entry check must also reject value-style alias");
   let text = format!(
     "{}{}",
-    String::from_utf8_lossy(&advisory.stdout),
-    String::from_utf8_lossy(&advisory.stderr)
+    String::from_utf8_lossy(&rejected.stdout),
+    String::from_utf8_lossy(&rejected.stderr)
   );
+  assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
   assert!(text.contains("deftype ViewDispatch $ AnyEnum"), "{text}");
   for args in [
     vec![
@@ -872,22 +880,7 @@ fn entry_slot_preparation_respects_scope_dependencies_and_snapshot_reuse() {
       "bind representative dependency",
     );
   }
-  edit("app.main/SlotAlias", "quote $ defn SlotAlias (op) &unit");
-  assert_success(
-    &run_calcit(
-      &snapshot,
-      &[
-        "edit",
-        "schema",
-        "app.main/SlotAlias",
-        "--input-format",
-        "cirru",
-        "--code",
-        "quote $ Fn *a-dependent (-> Unit)",
-      ],
-    ),
-    "slot inside a named schema alias",
-  );
+  edit("app.main/SlotAlias", "quote $ deftype SlotAlias $ Fn *a-dependent (-> Unit)");
   edit(
     "app.main/require-dependent",
     "quote $ defn require-dependent (callback) $ callback (:: :sample)",
@@ -1691,8 +1684,7 @@ fn methods_on_a_schema_alias_dispatch_through_the_aliased_type() {
       "edit schema",
     );
   };
-  edit_definition(&snapshot, "Coord", "quote $ def Coord $ []", false);
-  set_schema("Coord", "quote $ List Number");
+  edit_definition(&snapshot, "Coord", "quote $ deftype Coord $ List Number", false);
   edit_definition(
     &snapshot,
     "drain",

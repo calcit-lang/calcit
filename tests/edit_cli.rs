@@ -1530,16 +1530,36 @@ fn edit_def_accepts_source_macros_and_bounds_the_unknown_head_override() {
 }
 
 #[test]
-fn import_edits_recognize_legacy_list_prefixed_rules() {
+fn import_edits_reject_legacy_list_prefixed_rules_and_migrate_via_format() {
   let directory = TestDirectory::create();
   let snapshot = prepare_minimal_snapshot(&directory);
-  let imports = "quote $ [] ([] calcit.core :refer $ [] inc) ([] app.other :as other) (app.keep :as keep)";
+  let legacy_imports = "quote $ [] ([] calcit.core :refer $ [] inc) ([] app.other :as other) (app.keep :as keep)";
+  let rejected = run_calcit(
+    &snapshot,
+    &["edit", "imports", "app.main", "--input-format", "cirru", "--code", legacy_imports],
+  );
+  assert!(!rejected.status.success(), "edit imports must reject legacy `[]` markers");
+  assert!(
+    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    "{}",
+    String::from_utf8_lossy(&rejected.stderr)
+  );
+
+  let canonical_imports = "quote $ [] (calcit.core :refer $ inc) (app.other :as other) (app.keep :as keep)";
   assert_success(
     &run_calcit(
       &snapshot,
-      &["edit", "imports", "app.main", "--input-format", "cirru", "--code", imports],
+      &[
+        "edit",
+        "imports",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        canonical_imports,
+      ],
     ),
-    "install mixed legacy and modern imports",
+    "install canonical imports",
   );
   let read_ns = || {
     let source = fs::read_to_string(&snapshot).unwrap();
@@ -1550,7 +1570,7 @@ fn import_edits_recognize_legacy_list_prefixed_rules() {
   let original = read_ns();
   assert_success(
     &run_calcit(&snapshot, &["edit", "rm-import", "app.main", "calcit.core"]),
-    "remove legacy refer import",
+    "remove refer import",
   );
   let mut expected = original;
   let cirru_parser::Cirru::List(ns) = &mut expected else {
@@ -1567,6 +1587,26 @@ fn import_edits_recognize_legacy_list_prefixed_rules() {
   assert!(!missing.status.success());
   assert_eq!(fs::read(&snapshot).unwrap(), before_missing, "missing imports must not write");
 
+  let rejected_add = run_calcit(
+    &snapshot,
+    &[
+      "edit",
+      "add-import",
+      "app.main",
+      "--overwrite",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ [] app.other :as renamed",
+    ],
+  );
+  assert!(!rejected_add.status.success(), "add-import must reject legacy `[]` prefix");
+  assert!(
+    String::from_utf8_lossy(&rejected_add.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    "{}",
+    String::from_utf8_lossy(&rejected_add.stderr)
+  );
+
   assert_success(
     &run_calcit(
       &snapshot,
@@ -1581,15 +1621,23 @@ fn import_edits_recognize_legacy_list_prefixed_rules() {
         "quote $ app.other :as renamed",
       ],
     ),
-    "overwrite an existing legacy alias rather than append a duplicate",
+    "overwrite an existing alias with canonical syntax",
   );
   let rendered = read_ns().to_string();
   assert_eq!(rendered.matches("app.other").count(), 1);
   assert!(rendered.contains("renamed"));
   assert_success(
     &run_calcit(&snapshot, &["edit", "rm-import", "app.main", "app.keep"]),
-    "remove modern alias import",
+    "remove alias import",
   );
+
+  // Inject legacy `[]` directly on disk and verify `edit format` strips it cleanly.
+  let disk_text = fs::read_to_string(&snapshot).unwrap();
+  let injected = disk_text.replace("app.other :as renamed", "[] app.other :as renamed");
+  assert_ne!(injected, disk_text, "snapshot should contain app.other alias:\n{disk_text}");
+  fs::write(&snapshot, injected).unwrap();
+  assert_success(&run_calcit(&snapshot, &["edit", "format"]), "edit format strips legacy `[]`");
+  assert!(!read_ns().to_string().contains("[]"), "ns:\n{}", read_ns());
 }
 
 fn create_macro(snapshot: &Path, name: &str, code: &str) {

@@ -1317,48 +1317,33 @@ fn named_callback_schema_rejects_wrong_arguments_and_non_callable_aliases() {
       })))
     };
 
-    let generic_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-      open_reason: Default::default(),
-      cases: Default::default(),
-      guard: None,
-      runtime_arity: None,
-      generics: Arc::new(vec![Arc::from("T")]),
-      where_bounds: Arc::new(vec![]),
-      arg_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
-      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
-      fn_kind: SchemaKind::Fn,
-      rest_type: None,
-      features: Arc::new(HashSet::new()),
-    })));
-
-    for (alias_schema, applied_args, expected_message) in [
+    for (alias_def, applied_args, expected_message) in [
       (
-        fn_schema(vec![Arc::new(CalcitTypeAnnotation::String)], CalcitTypeAnnotation::Number),
+        "deftype NamedCallback $ Fn String (-> Number)",
         vec![],
         "calling `callback` arg 1 expects type",
       ),
       (
-        generic_schema,
+        "deftype NamedCallback (:generics T) $ Fn T (-> T)",
         vec![Arc::new(CalcitTypeAnnotation::String)],
         "calling `callback` arg 1 expects type",
       ),
-      (Arc::new(CalcitTypeAnnotation::Number), vec![], "non-function type"),
-      (
-        Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("app.main/NamedCallback"), Arc::new(vec![]))),
-        vec![],
-        "non-function type",
-      ),
+      ("deftype NamedCallback Number", vec![], "non-function type"),
+      ("deftype NamedCallback app.main/NamedCallback", vec![], "non-function type"),
     ] {
       builtins::effects::init_effects_states();
       let mut snapshot = snapshot::Snapshot::default();
       let generic_case = !applied_args.is_empty();
       let snippet = if generic_case {
-        "def NamedCallback &unit\n\ndefn invoke (callback) (callback 42)\n\ndefn main! () $ invoke $ fn (text) text\n\ndefn reload! () &unit"
+        format!(
+          "{alias_def}\n\ndefn invoke (callback) (callback 42)\n\ndefn main! () $ invoke $ fn (text) text\n\ndefn reload! () &unit"
+        )
       } else {
-        "def NamedCallback &unit\n\ndefn invoke (callback) (callback 42)\n\ndefn main! () $ invoke $ fn (text) $ count text\n\ndefn reload! () &unit"
+        format!(
+          "{alias_def}\n\ndefn invoke (callback) (callback 42)\n\ndefn main! () $ invoke $ fn (text) $ count text\n\ndefn reload! () &unit"
+        )
       };
-      let mut file = snapshot::create_file_from_snippet(snippet).expect("named callback snippet should parse");
-      file.defs.get_mut("NamedCallback").expect("alias definition").schema = alias_schema;
+      let mut file = snapshot::create_file_from_snippet(&snippet).expect("named callback snippet should parse");
       file.defs.get_mut("invoke").expect("callback definition").schema = fn_schema(
         vec![Arc::new(CalcitTypeAnnotation::TypeRef(
           Arc::from("app.main/NamedCallback"),
@@ -1387,11 +1372,6 @@ fn named_callback_schema_rejects_wrong_arguments_and_non_callable_aliases() {
         assert_eq!(resolved.arg_types, vec![Arc::new(CalcitTypeAnnotation::String)]);
         assert_eq!(resolved.return_type, Arc::new(CalcitTypeAnnotation::String));
         assert!(resolved.generics.is_empty());
-        let missing = CalcitTypeAnnotation::TypeRef(Arc::from("app.main/NamedCallback"), Arc::new(vec![]));
-        assert!(
-          missing.resolve_to_fn().is_none(),
-          "generic callback application requires its type argument"
-        );
       }
       let _strict = StrictTypesReset::enabled();
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -1430,29 +1410,21 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         Arc::new(vec![]),
       ))
     };
-    // Each alias is consumed only as a type, as in `calcit/test-types.cirru`.
-    // Ordinary loading never reaches the alias value; `--all-defs` does, so
-    // the alias body must be a real inhabitant rather than a `&unit` stub.
-    for (callback_alias, items_alias, accepted) in [
+    // Value definitions must inhabit their declared schema under `--all-defs`,
+    // while `deftype` declares type aliases without value-alias escapes.
+    for (callback_def, items_def, accepted) in [
       ("defn NamedCallback (text) (count text)", "def Items $ [] 1 2", true),
       ("def NamedCallback &unit", "def Items $ [] 1 2", false),
       ("defn NamedCallback (text) (count text)", "def Items &unit", false),
     ] {
-      let snippet = format!(
-        "{callback_alias}\n\n{items_alias}\n\ndefn invoke (callback text) (callback text)\n\ndefn total (items) (count items)\n\ndefn main! () $ &+ (invoke (fn (t) (count t)) |abc) (total $ [] 1 2)\n\ndefn reload! () &unit"
-      );
+      let snippet = format!("{callback_def}\n\n{items_def}\n\ndefn main! () 1\n\ndefn reload! () &unit");
       let mut snapshot = snapshot::Snapshot::default();
       builtins::effects::init_effects_states();
       let mut file = snapshot::create_file_from_snippet(&snippet).expect("alias snippet should parse");
-      file.defs.get_mut("NamedCallback").expect("callback alias").schema =
+      file.defs.get_mut("NamedCallback").expect("callback def").schema =
         fn_schema(vec![Arc::new(CalcitTypeAnnotation::String)], CalcitTypeAnnotation::Number);
-      file.defs.get_mut("Items").expect("list alias").schema =
+      file.defs.get_mut("Items").expect("list def").schema =
         Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
-      file.defs.get_mut("invoke").expect("invoke").schema = fn_schema(
-        vec![alias_ref("NamedCallback"), Arc::new(CalcitTypeAnnotation::String)],
-        CalcitTypeAnnotation::Number,
-      );
-      file.defs.get_mut("total").expect("total").schema = fn_schema(vec![alias_ref("Items")], CalcitTypeAnnotation::Number);
       file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
       file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
       snapshot.files.insert("app.main".to_owned(), file);
@@ -1460,8 +1432,8 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
       let _strict = StrictTypesReset::enabled();
       let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
       runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-        .expect("entry-reachable code only uses the aliases as types");
-      let failures: Vec<String> = ["NamedCallback", "Items", "invoke", "total"]
+        .expect("entry-reachable value calls should pass");
+      let failures: Vec<String> = ["NamedCallback", "Items"]
         .into_iter()
         .filter_map(|def| {
           runner::preprocess::ensure_ns_def_compiled("app.main", def, &warnings, &CallStackList::default())
@@ -1470,13 +1442,98 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         })
         .collect();
       if accepted {
-        assert!(failures.is_empty(), "inhabited aliases should pass all-defs checks: {failures:?}");
+        assert!(
+          failures.is_empty(),
+          "inhabited definitions should pass all-defs checks: {failures:?}"
+        );
       } else {
-        assert_eq!(failures.len(), 1, "only the placeholder alias should fail: {failures:?}");
+        assert_eq!(failures.len(), 1, "only the placeholder definition should fail: {failures:?}");
         assert!(
           failures[0].contains("E_SCHEMA_DEF_MISMATCH") && failures[0].contains("replace the `&unit` placeholder"),
-          "placeholder alias should report a guided schema mismatch: {failures:?}"
+          "placeholder definition should report a guided schema mismatch: {failures:?}"
         );
+      }
+    }
+
+    // Referencing a value definition as a type alias in another schema (including `:cases`)
+    // is rejected with E_VALUE_TYPE_ALIAS, whereas `deftype` passes cleanly.
+    for (alias_decl, should_pass) in [
+      ("deftype NamedCallback $ Fn String (-> Number)", true),
+      ("defn NamedCallback (text) (count text)", false),
+    ] {
+      let snippet = format!(
+        "{alias_decl}\n\ndefn invoke (callback text) (callback text)\n\ndefn main! () $ invoke (fn (t) (count t)) |abc\n\ndefn reload! () &unit"
+      );
+      let mut snapshot = snapshot::Snapshot::default();
+      builtins::effects::init_effects_states();
+      let mut file = snapshot::create_file_from_snippet(&snippet).expect("alias usage snippet should parse");
+      if !should_pass {
+        file.defs.get_mut("NamedCallback").expect("callback alias").schema =
+          fn_schema(vec![Arc::new(CalcitTypeAnnotation::String)], CalcitTypeAnnotation::Number);
+      }
+      file.defs.get_mut("invoke").expect("invoke").schema = fn_schema(
+        vec![alias_ref("NamedCallback"), Arc::new(CalcitTypeAnnotation::String)],
+        CalcitTypeAnnotation::Number,
+      );
+      file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
+      file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
+      snapshot.files.insert("app.main".to_owned(), file);
+      let _entries = prepare_snapshot_entries(snapshot);
+      let _strict = StrictTypesReset::enabled();
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let result = runner::preprocess::ensure_ns_def_compiled("app.main", "invoke", &warnings, &CallStackList::default());
+      if should_pass {
+        result.expect("deftype alias should compile cleanly");
+        assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+      } else {
+        let err = result.expect_err("value-style alias must be rejected");
+        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+      }
+    }
+
+    for (alias_decl, should_pass) in [("deftype Legacy Number", true), ("def Legacy 0", false)] {
+      let snippet = format!("{alias_decl}\n\ndefn overloaded (x) 1\n\ndefn main! () (overloaded 1)\n\ndefn reload! () &unit");
+      let mut snapshot = snapshot::Snapshot::default();
+      builtins::effects::init_effects_states();
+      let mut file = snapshot::create_file_from_snippet(&snippet).expect("cases alias snippet should parse");
+      if !should_pass {
+        file.defs.get_mut("Legacy").expect("Legacy").schema = Arc::new(CalcitTypeAnnotation::Number);
+      }
+      let base_case = CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      };
+      let case_sig = CalcitFnTypeAnnotation {
+        arg_types: vec![alias_ref("Legacy")],
+        ..base_case.clone()
+      };
+      file.defs.get_mut("overloaded").expect("overloaded").schema =
+        Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+          cases: Arc::new(vec![Arc::new(case_sig)]),
+          ..base_case
+        })));
+      file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
+      file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
+      snapshot.files.insert("app.main".to_owned(), file);
+      let _entries = prepare_snapshot_entries(snapshot);
+      let _strict = StrictTypesReset::enabled();
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let result = runner::preprocess::ensure_ns_def_compiled("app.main", "overloaded", &warnings, &CallStackList::default());
+      if should_pass {
+        result.expect("deftype inside :cases must compile cleanly");
+        assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+      } else {
+        let err = result.expect_err("value-style alias inside :cases must be rejected");
+        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
       }
     }
   });

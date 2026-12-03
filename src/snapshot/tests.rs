@@ -1872,6 +1872,43 @@ fn historical_load_normalizes_retired_type_storage_like_format() {
   let strict = load_snapshot_data(&broken, "mini.cirru").expect_err("missing entries is invalid");
   let err = load_historical_snapshot_data(&broken, "mini.cirru").expect_err("missing entries stays invalid");
   assert_eq!(err, strict);
+
+  // Legacy `[]` require markers alone still pass `load_snapshot_data`, so
+  // `load_historical_snapshot_data` must still normalize them and report `true`.
+  let legacy_require = cirru_edn::parse(
+    r#"{} (:package |mini)
+  :version |0.0.1
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |mini/main!) (:reload-fn |mini/main!)
+      :modules $ []
+  :files $ {}
+    |mini $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns mini $ :require $ [] demo.lib :refer $ [] foo
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote (defn main! () (foo))
+          :examples $ []
+          :schema $ quote $ Fn (-> Dynamic)
+"#,
+  )
+  .expect("legacy require snapshot parses");
+  let (mut formatted_require, _) = load_historical_snapshot_data(&legacy_require, "mini.cirru").expect("historical require loads");
+  assert_eq!(
+    canonicalize_snapshot_require_lists(&mut formatted_require),
+    0,
+    "historical loader must already strip legacy `[]` markers"
+  );
+  let (_, normalized_require) = load_historical_snapshot_data(&legacy_require, "mini.cirru").expect("historical require loads");
+  assert!(normalized_require, "stripping legacy `[]` must mark snapshot normalized");
+  let canonical_require_edn = cirru_edn::parse(
+    render_snapshot_content(&formatted_require)
+      .expect("canonical require snapshot renders")
+      .trim_start_matches("#! /usr/bin/env calcit\n"),
+  )
+  .expect("canonical require snapshot parses");
+  let (_, normalized_canonical) = load_historical_snapshot_data(&canonical_require_edn, "mini.cirru").expect("canonical require loads");
+  assert!(!normalized_canonical, "canonical snapshots must stay untouched");
 }
 
 #[test]

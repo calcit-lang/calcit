@@ -1,19 +1,20 @@
-//! `W_VALUE_TYPE_ALIAS`: a type position that names a plain value definition.
+//! `E_VALUE_TYPE_ALIAS`: a type position that names a plain value definition.
 //!
 //! Before `deftype`, a type alias was written as a value `def` whose schema
 //! carried the type (`def Vec3 ([] 0 0 0)` with `:schema (Tuple Number ...)`,
 //! or a `defn` whose `Fn` schema named a callback shape).
-//! That spelling still resolves, but this advisory points at the `deftype`
-//! form that replaces it.
+//! Value-style aliases are now retired; this error points at the `deftype`
+//! form that replaces them.
 
 use std::sync::Arc;
 
-use crate::calcit::{Calcit, CalcitTypeAnnotation, LocatedWarning, NodeLocation};
+use crate::calcit::{Calcit, CalcitErr, CalcitErrKind, CalcitTypeAnnotation, NodeLocation};
+use crate::call_stack::CallStackList;
 use crate::program;
 
-use super::{GENERATED_DEF, push_advisory, should_emit_project_source_lint};
+use super::{GENERATED_DEF, should_emit_project_source_lint};
 
-pub(crate) const VALUE_TYPE_ALIAS_WARNING: &str = "W_VALUE_TYPE_ALIAS";
+pub(crate) const VALUE_TYPE_ALIAS_ERROR: &str = "E_VALUE_TYPE_ALIAS";
 
 /// The `(ns, def, schema)` of a value definition used as a type alias.
 fn value_alias_target(
@@ -41,30 +42,34 @@ fn value_alias_target(
   }
 }
 
-/// Note the first value-style alias in `annotation`, with the `deftype` that replaces it.
-pub(super) fn note_value_type_aliases(
+/// Reject the first value-style alias in `annotation`, with the `deftype` that replaces it.
+pub(super) fn reject_value_type_aliases(
   owner: &str,
   position: &str,
   annotation: &Arc<CalcitTypeAnnotation>,
   file_ns: &str,
+  call_stack: &CallStackList,
   location: Option<NodeLocation>,
-) {
+) -> Result<(), CalcitErr> {
   if !should_emit_project_source_lint(file_ns) {
-    return;
+    return Ok(());
   }
-  let found = super::find_schema_annotation(annotation, "root", &mut |candidate, _| value_alias_target(file_ns, candidate));
-  if let Some((ns, def, schema)) = found {
-    let location = location.unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(GENERATED_DEF), Arc::new(vec![])));
-    push_advisory(LocatedWarning::new_with_detail(
-      format!(
-        "[Warn] {owner} uses value definition `{ns}/{def}` as a type in {position}; declare it as `deftype {def} $ {}` instead, value-style aliases will be retired",
-        compact_type_text(&schema)
-      ),
-      location,
-      Some(VALUE_TYPE_ALIAS_WARNING.to_owned()),
-      None,
-    ));
-  }
+  let Some((ns, def, schema)) =
+    super::find_schema_annotation(annotation, "root", &mut |candidate, _| value_alias_target(file_ns, candidate))
+  else {
+    return Ok(());
+  };
+  let location = location.unwrap_or_else(|| NodeLocation::new(Arc::from(file_ns), Arc::from(GENERATED_DEF), Arc::new(vec![])));
+  Err(CalcitErr::use_msg_stack_location_with_code(
+    CalcitErrKind::Type,
+    format!(
+      "{owner} uses value definition `{ns}/{def}` as a type in {position}; declare it as `deftype {def} $ {}` instead (value-style type aliases are retired)",
+      compact_type_text(&schema)
+    ),
+    VALUE_TYPE_ALIAS_ERROR,
+    call_stack,
+    Some(location),
+  ))
 }
 
 /// The schema in compact type syntax, falling back to the brief form.

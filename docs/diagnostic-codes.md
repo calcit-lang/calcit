@@ -143,7 +143,7 @@
 | `E_IMPL_CALLABLE_GENERATED_COLLISION` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_IMPL_CALLABLE_SYMBOL_COLLISION` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_IMPL_MISSING_REQUIRED_TRAIT` | `src/builtins/meta.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_inference.rs` |
-| `E_IMPLICIT_NIL_BRANCH` | `src/runner/preprocess/defn_lowering.rs` |
+| `E_IMPLICIT_NIL_BRANCH` | `src/runner/preprocess/defn_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_INSPECT_TYPE_DYNAMIC` | `src/runner/preprocess/call_lowering.rs` |
 | `E_INVALID_DEFINITION_ID` | `src/bin/strict_check.rs` |
 | `E_INVALID_TRAIT_SCHEMA` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |
@@ -298,6 +298,7 @@
 | `E_UNSCOPED_UNSAFE_COERCE` | `src/bin/cli_handlers/fix.rs`<br>`src/runner/preprocess/special_forms.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_UNSUPPORTED_INDEXED_RECEIVER` | `src/runner/preprocess/path_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_UNTYPED_JS_OBJECT_ACCESS` | `src/runner/preprocess/js_ffi.rs`<br>`src/runner/preprocess/tests.rs` |
+| `E_VALUE_TYPE_ALIAS` | `src/runner/preprocess/value_type_aliases.rs` |
 | `E_VAR` | `src/bin/cli_handlers/query.rs` |
 | `E_VERIFY_CONFIG` | `src/bin/verification.rs` |
 | `E_VERIFY_PREPROCESS` | `src/bin/verification.rs` |
@@ -352,7 +353,7 @@
 | `E_WITH_TYPE_SLOT_VALUE` | `src/runner/preprocess/mod.rs` |
 | `E_WORKFLOW_OUTPUT` | `src/bin/cli_handlers/fix.rs` |
 
-## `W_`（30）
+## `W_`（29）
 
 | 编码 | 源文件 |
 | --- | --- |
@@ -384,7 +385,6 @@
 | `W_TYPE_COVERAGE_GAPS` | `src/bin/type_coverage.rs` |
 | `W_TYPE_COVERAGE_NONE` | `src/bin/cli_handlers/query.rs` |
 | `W_UNRESOLVED_TYPE_SLOT` | `src/bin/type_coverage.rs` |
-| `W_VALUE_TYPE_ALIAS` | `src/runner/preprocess/value_type_aliases.rs` |
 | `W_VERIFY_PREPROCESS` | `src/bin/verification.rs` |
 
 ## `I_`（9）
