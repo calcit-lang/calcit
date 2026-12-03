@@ -876,7 +876,12 @@ fn map_value_shape_mixed_or_open(ev: &WasmTypeEvidence) -> bool {
       let types = fm.values().collect::<Vec<_>>();
       slot_types_mixed_or_open(&types)
     }
-    MapValueShape::Uniform(u) => list_element_types_have_scalar_collision(&u, &u, 0),
+    MapValueShape::Uniform(u) => {
+      list_element_types_have_scalar_collision(&u, &u, 0)
+        || (u.resolve_to_union().is_some()
+          && ContainerSlotKind::from_type_annotation(&u) == ContainerSlotKind::DynamicBoxed
+          && super::elem_needs_recursive_boxing(&u))
+    }
   }
 }
 
@@ -888,7 +893,17 @@ fn list_evidence_mixed_or_open(ev: &WasmTypeEvidence, ty: &Arc<CalcitTypeAnnotat
     let refs = elems.iter().collect::<Vec<_>>();
     return slot_types_mixed_or_open(&refs);
   }
-  list_element_types_have_scalar_collision(ty, ty, 0)
+  if list_element_types_have_scalar_collision(ty, ty, 0) {
+    return true;
+  }
+  let expanded = expand_wasm_value_type(ty);
+  matches!(
+    expanded.as_ref(),
+    CalcitTypeAnnotation::List(elem)
+      if expand_wasm_value_type(elem).resolve_to_union().is_some()
+        && ContainerSlotKind::from_type_annotation(elem) == ContainerSlotKind::DynamicBoxed
+        && super::elem_needs_recursive_boxing(elem)
+  )
 }
 
 fn enum_payloads_boxed_or_safe_inner(ty: &Arc<CalcitTypeAnnotation>, depth: usize, visited: &mut HashSet<String>) -> bool {
@@ -1158,7 +1173,8 @@ fn equality_boxed_operand_coercions_for_evidences(
   let left_coerce = (right_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&left_ev.storage)
     && (is_boxable_scalar_type(&left_type)
-      || matches!(left_type.as_ref(), CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)))
+      || matches!(left_type.as_ref(), CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _))
+      || (left_type.resolve_to_union().is_some() && super::type_is_boxable_closed(&left_type)))
     && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev))
   .then_some(OpenStorage::Boxed);
   let right_coerce = (left_open_boxed
@@ -1167,7 +1183,8 @@ fn equality_boxed_operand_coercions_for_evidences(
       || matches!(
         right_type.as_ref(),
         CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)
-      ))
+      )
+      || (right_type.resolve_to_union().is_some() && super::type_is_boxable_closed(&right_type)))
     && super::expr_and_evidence_boxable_as_boxed(ctx, right_expr, right_ev))
   .then_some(OpenStorage::Boxed);
   (left_coerce, right_coerce)
@@ -1491,6 +1508,26 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
     return Err("E_WASM_REF_TYPE_EVIDENCE: identical? needs the other operand's kind to compare a Ref with an open value".into());
   }
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
+    if (type_contains_union(l) || type_contains_union(r))
+      && !nil_type_evidence_is_open(l)
+      && !nil_type_evidence_is_open(r)
+      && let (Some(left_members), Some(right_members)) = (expand_closed_union_members(l), expand_closed_union_members(r))
+      && left_members.iter().all(|lm| {
+        right_members.iter().all(|rm| {
+          matches!(
+            (proven_disjoint_value_kind(lm), proven_disjoint_value_kind(rm)),
+            (Some(lk), Some(rk)) if lk != rk
+          )
+        })
+      })
+    {
+      emit_expr(ctx, &args[0])?;
+      ctx.emit(Instruction::Drop);
+      emit_expr(ctx, &args[1])?;
+      ctx.emit(Instruction::Drop);
+      ctx.emit(Instruction::I32Const(0));
+      return Ok(());
+    }
     if !matches!(l.as_ref(), CalcitTypeAnnotation::Never)
       && !matches!(r.as_ref(), CalcitTypeAnnotation::Never)
       && (left_kind.is_none() || right_kind.is_none())

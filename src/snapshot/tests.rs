@@ -2632,9 +2632,49 @@ fn bundled_core_defmacros_require_phase_aware_contracts() {
     "bundled macros must declare phase-aware contracts instead of legacy whole-Dynamic schemas: {legacy_macros:?}"
   );
   assert_eq!(
-    macro_count, 54,
+    macro_count, 56,
     "update the audited bundled macro inventory when core macros change"
   );
+
+  let core_defs = &snapshot.files["calcit.core"].defs;
+  for (macro_name, expected_generics, expected_enum) in [("let?", &["T", "E"][..], "Result"), ("let-some?", &["T"][..], "Option")] {
+    let entry = core_defs
+      .get(macro_name)
+      .unwrap_or_else(|| panic!("missing core macro {macro_name}"));
+    let CalcitTypeAnnotation::Macro(signature) = entry.schema.as_ref() else {
+      panic!("calcit.core/{macro_name} should load as MacroSignature");
+    };
+    assert!(signature.is_strict(), "{macro_name} should use a phase-aware contract");
+    assert!(signature.capabilities.is_empty(), "{macro_name} should be compile-time pure");
+    assert_eq!(
+      signature.generics.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+      expected_generics,
+      "{macro_name} generics"
+    );
+    assert_eq!(
+      signature.required_inputs.as_slice(),
+      &[crate::calcit::MacroSyntaxType::SyntaxList],
+      "{macro_name} required inputs"
+    );
+    assert_eq!(
+      signature.rest_input,
+      Some(crate::calcit::MacroSyntaxType::Syntax),
+      "{macro_name} rest input"
+    );
+    assert!(
+      matches!(
+        &signature.expansion,
+        crate::calcit::MacroExpansionType::Expr(inner)
+          if matches!(
+            inner.as_ref(),
+            CalcitTypeAnnotation::TypeRef(name, _)
+              if name.as_ref() == expected_enum || name.as_ref() == format!("calcit.core/{expected_enum}")
+          )
+      ),
+      "{macro_name} expansion should target {expected_enum}, got {:?}",
+      signature.expansion
+    );
+  }
 }
 
 #[test]

@@ -19,6 +19,7 @@ id: core/targets/js-wasi
 parent: core/ffi
 related:
   - core/features/core-language
+  - core/features/static-portable-core
   - core/wasm/component-boundary
 ---
 
@@ -234,7 +235,140 @@ calcit-bindgen validate target/interface.cirru --wit ./wit
 calcit-bindgen generate target/interface.cirru --core-module target/core/program.wasm --out target/component
 ```
 
+## 5. 浏览器与 WASI 共享契约闭环（Static Core 全栈模式）
+
+当浏览器页面（`calcit js`）与 WASI 微型服务（`calcit wasi`）位于同一 Snapshot 时，推荐按三层命名空间组织全栈契约，确保“单次类型修改、双端同步拦截”：
+
+| 命名空间 | 架构层级 | 职责与检查命令 |
+| --- | --- | --- |
+| `app.contract` | `static-core`（零宿主效应） | 承载请求/响应 `Struct`（含 `Option` 与精确整数类型）、领域错误 `Enum`、线协议封装 `Struct` 与纯校验逻辑；通过 `calcit calcit.cirru --check-only --static-core --ns app.contract` 验证 |
+| `app.browser` | `js-ffi-boundary` + 闭合 UI 逻辑 | 用 `defexternal` / `js-cast` / `js-await` 隔离异步传输，调用 `encode-map-as` / `json-stringify` 与 `try-parse-json` / `try-decode-map-as` 返回闭合 `Result<Resp, AppError>`；通过 `calcit --entry browser calcit.cirru js --check-only` 验证 |
+| `app.service` | `wasi-host-boundary` + 闭合业务处理 | 在 WASI 入口（如 `read-stdin-text` 或 `--world http`）复用同一份 `app.contract` 类型完成请求解码、领域计算与响应编码；通过 `calcit calcit.cirru wasi --entry service --check-only` 验证 |
+
+### 5.1 对称 `DataShapeGraph` 编解码与线协议封套
+
+在跨端 JSON 传输边界，`Struct`（含 `Option` 字段：存在时输出字段值、为 `None` 时省略键）配合 `encode-map-as` / `json-stringify` 与 `try-parse-json` / `try-decode-map-as` 可在 Native、JS 与 WASI 三端产生一致的解码结果；对于 `Result<Resp, AppError>` 等需要跨 JSON 还原的枚举返回值，可在 `app.contract` 中定义扁平的线协议 `Struct`（如 `OrderResultWire`）完成确定性转换：
+
+```cirru.no-check
+; app.contract（纯静态核心，零宿主效应）
+
+defstruct CreateOrderReq (:title String) (:quantity UInt16)
+  :note $ Option String
+
+defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32)
+  :note $ Option String
+
+defenum AppError (:empty-title) (:invalid-quantity String) (:codec-error String) (:transport-error String)
+
+defstruct ErrorWire (:kind String)
+  :detail $ Option String
+
+defstruct OrderResultWire (:ok? Bool)
+  :order $ Option app.contract/OrderResp
+  :error $ Option app.contract/ErrorWire
+
+; app.browser（calcit js 适配器，返回 Result<OrderResp, AppError>，不泄漏 Dynamic）
+
+defn submit-order (raw-client req)
+  hint-fn $ Fn JsObject app.contract/CreateOrderReq
+    -> $ Result app.contract/OrderResp app.contract/AppError
+    :async
+    :features :js-ffi
+  let
+      payload-json $ encode-order-req req
+      wire-res $ js-await $ post-order-json raw-client |/orders payload-json
+    match wire-res
+      (:err err) (Result :err err)
+      (:ok body-text) (decode-order-result body-text)
+
+; app.service（calcit wasi 微服务入口，复用同一份 CreateOrderReq / OrderResultWire）
+
+defn handle-order-json (raw)
+  hint-fn $ Fn String (-> String) (:open :decode)
+  let
+      outcome $ match (decode-order-req raw)
+        (:err err) (Result :err err)
+        (:ok req) (contract/fulfill-order req)
+      wire $ contract/result->wire outcome
+    json-stringify $ encode-map-as wire contract/OrderResultWire
+```
+
+纯静态契约逻辑（请求校验、可选 `Option` 字段与错误枚举分支）可在同一单块内直接验证：
+
+```cirru
+let
+    CreateOrderReq $ defstruct CreateOrderReq (:title String) (:quantity UInt16)
+      :note $ Option String
+    OrderResp $ defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32)
+      :note $ Option String
+    AppError $ defenum AppError (:empty-title) (:invalid-quantity String)
+    fulfill-order $ fn (req)
+      hint-fn $ Fn CreateOrderReq $ -> (Result OrderResp AppError)
+      let
+          title $ .trim (:title req)
+          qty $ :quantity req
+        if (.blank? title)
+          Result :err $ AppError :empty-title
+          if
+            and (>= qty 1) (<= qty 100)
+            match (number->uint32 (* qty 250))
+              (:err msg)
+                Result :err $ AppError :invalid-quantity msg
+              (:ok total)
+                Result :ok $ OrderResp :order-id (str |ord- qty) :title title :quantity qty :total-cents total :note (:note req)
+            Result :err $ AppError :invalid-quantity |quantity-must-be-between-1-and-100
+    qty $ match (number->uint16 3)
+      (:ok n) n
+      (:err msg) (raise msg)
+    qty-zero $ match (number->uint16 0)
+      (:ok n) n
+      (:err msg) (raise msg)
+    qty-over $ match (number->uint16 101)
+      (:ok n) n
+      (:err msg) (raise msg)
+    ok-res $ fulfill-order
+      CreateOrderReq :title "|  Notebook  " :quantity qty :note (Some |rush)
+    err-res $ fulfill-order
+      CreateOrderReq :title "|   " :quantity qty :note None
+    err-zero $ fulfill-order
+      CreateOrderReq :title |Pen :quantity qty-zero :note None
+    err-over $ fulfill-order
+      CreateOrderReq :title |Pen :quantity qty-over :note None
+  match ok-res
+    (:err _) (raise |unexpected-error)
+    (:ok resp)
+      do
+        assert= |ord-3 $ :order-id resp
+        assert= |Notebook $ :title resp
+        assert= 750 $ :total-cents resp
+        assert= (Some |rush) (:note resp)
+  assert= (Result :err (AppError :empty-title)) err-res
+  assert= true $ .err? err-zero
+  assert= true $ .err? err-over
+```
+
+### 5.2 三端同步验证命令
+
+在日常开发或 CI 中按以下顺序验证共享契约：
+
+```bash
+# 1. 验证纯静态契约命名空间（零宿主依赖、无 Dynamic）与分层归属
+calcit calcit.cirru --check-only --static-core --ns app.contract
+calcit calcit.cirru query def app.contract/CreateOrderReq --format edn
+
+# 2. 验证浏览器端类型与 js-ffi 边界，并生成 ES Modules
+calcit --entry browser calcit.cirru js --check-only
+calcit --entry browser --emit-path dist/js calcit.cirru js
+
+# 3. 验证 WASI 微服务端，并构建 WASI 0.3 Component
+calcit calcit.cirru wasi --entry service --check-only
+calcit calcit.cirru wasi --entry service --emit-path target/wasi-service
+```
+
+当 `app.contract` 中的字段改名、数值精度变化或 `Option` 可空性调整后，上述 `js --check-only` 与 `wasi --check-only` 会同步在预处理阶段报错拦截。完整可运行参考夹具与端到端测试见 `tests/fixtures/fullstack-shared-contract.cirru` 与 `tests/fullstack_shared_contract_cli.rs`。
+
 ## 限制
 
 - JS 端定义若包含 `:js-ffi` 或 `:ffi :js`，在 `native` 与 `wasi` 目标检查时会确定性拒绝；共享模块请保持零宿主效应。
 - WASI Component 同步边界不传递函数闭包、`Ref`、`Dynamic` 或未单态化泛型；跨组件数据请使用闭合 `Struct`、`Enum`、`List`、`Buffer`、精确宽度数值或 `JsonValue`/`EdnValue` 文本。
+- `try-parse-json` 与 `try-decode-map-as` 属于 `:open :decode` 边界，须在各自目标（`app.browser` / `app.service`）的编解码适配器中完成收窄，不要直接放在 `--static-core` 契约命名空间内。
