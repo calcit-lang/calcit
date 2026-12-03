@@ -56,8 +56,10 @@ pub(super) fn check_union_declaration(
     }
   }
   fn is_static_member_arg(form: &Calcit) -> bool {
-    matches!(form, Calcit::Tag(_) | Calcit::Symbol { .. })
-      || matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(calcit::CalcitSyntax::Quote, _))))
+    matches!(
+      form,
+      Calcit::Nil | Calcit::Unit | Calcit::Bool(_) | Calcit::Number(_) | Calcit::Str(_) | Calcit::Tag(_) | Calcit::Symbol { .. }
+    ) || matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(calcit::CalcitSyntax::Quote, _))))
   }
   // The macro passes `(turn-tag name)` or a literal tag, then quoted member forms.
   // When the union name comes from a runtime binding/expression, still validate any
@@ -87,12 +89,16 @@ pub(super) fn check_union_declaration(
       all_members_static = false;
     }
   }
-  if !all_members_static {
-    return Ok(());
-  }
   let display_name = static_name.as_deref().unwrap_or("<dynamic>");
   let union_def = CalcitUnionDef::new(cirru_edn::EdnTag::from(display_name), members).with_definition_ref(file_ns, display_name);
-  union_def.checked_members().map(|_| ()).map_err(|message| {
+  let check_result = if all_members_static {
+    union_def.checked_members()
+  } else if !union_def.member_forms.is_empty() {
+    union_def.checked_partial_members()
+  } else {
+    return Ok(());
+  };
+  check_result.map(|_| ()).map_err(|message| {
     CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_UNION_MEMBER_INVALID", call_stack, None)
   })
 }

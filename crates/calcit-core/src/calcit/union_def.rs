@@ -142,9 +142,19 @@ impl CalcitUnionDef {
   /// Check every member and return them in declaration order. Errors name
   /// the offending member and the rule it breaks.
   pub fn checked_members(&self) -> Result<Vec<UnionMember>, String> {
+    self.checked_members_impl(true)
+  }
+
+  /// Check statically known members and pairwise overlaps when other member
+  /// forms are still dynamic, skipping only the two-member completeness check.
+  pub fn checked_partial_members(&self) -> Result<Vec<UnionMember>, String> {
+    self.checked_members_impl(false)
+  }
+
+  fn checked_members_impl(&self, require_complete: bool) -> Result<Vec<UnionMember>, String> {
     let mut visiting = vec![self.display_name()];
     let members = self.collect_members(&mut visiting, None)?;
-    if members.len() < 2 {
+    if require_complete && members.len() < 2 {
       return Err(format!("defunion {} needs at least two member types", self.display_name()));
     }
     for (index, member) in members.iter().enumerate() {

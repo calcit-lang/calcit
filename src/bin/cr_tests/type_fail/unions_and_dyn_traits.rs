@@ -310,6 +310,43 @@ deftrait OrdinaryTrait
 }
 
 #[test]
+fn union_def_new_validates_literal_and_partial_dynamic_members() {
+  run_with_large_stack(|| {
+    injection::inject_platform_apis();
+    let _strict = StrictTypesReset::enabled();
+    let _no_audit = ProofAuditReset::disabled();
+
+    for (label, snippet) in [
+      (
+        "static literal member alongside Int8",
+        "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  &union-def:new :Bad (quote Number) (quote Int8) 1\n  , &unit",
+      ),
+      (
+        "dynamic member parameter alongside Number and Int8",
+        "ns app.main\n\ndefn make-bad (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Int8)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-bad (quote String)\n  , &unit",
+      ),
+      (
+        "dynamic member parameter with duplicate static Number members",
+        "ns app.main\n\ndefn make-dup (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Number)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-dup (quote String)\n  , &unit",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let err = run_check_only(&entries).expect_err(label);
+      assert!(
+        err.contains("E_UNION_MEMBER_INVALID"),
+        "{label} should report E_UNION_MEMBER_INVALID: {err}"
+      );
+    }
+
+    // One dynamic member alongside one valid static member must stay accepted.
+    let ok_entries = load_snippet_entries(
+      "ns app.main\n\ndefn make-ok (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
+    );
+    run_check_only(&ok_entries).expect("partial dynamic &union-def:new with valid static String should pass");
+  });
+}
+
+#[test]
 fn union_ffi_resource_enforces_static_safety_boundaries() {
   run_with_large_stack(|| {
     injection::inject_platform_apis();
