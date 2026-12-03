@@ -20,144 +20,44 @@ entry_for:
   - "ns :require"
 ---
 
-# Imports
+# 命名空间与模块导入 (Imports)
 
-Calcit loads namespaces from `calcit.cirru`. Dependencies are installed into the project module view under `.calcit/modules/`.
+每个命名空间在 `:ns` 条目顶部通过 `ns` 与 `:require` 声明依赖，`calcit.core` 标准库自动全局导入，严禁循环依赖。
 
-## Quick Recipes
+## 1. `:require` 导入规则速查
 
-- **Alias**: `:require (app.lib :as lib)`
-- **Refer**: `:require (app.lib :refer $ f1 f2)`
-- **Core**: `calcit.core` is auto-imported
-- **CLI Add**: `calcit edit add-import app.main --code 'quote (app.lib :refer $ f1)'`
-
-## The `ns` Form
-
-Every source file declares its namespace at the top with `ns`:
+| 规则形式 | 适用目标 | 作用与调用方式 |
+| --- | --- | --- |
+| `app.model :as model` | 全后端通用 | 命名空间别名导入，通过 `model/User`、`model/load` 访问 |
+| `app.util :refer $ f1 f2` | 全后端通用 | 按名称直接引入当前作用域 |
+| `"|chalk" :default chalk` | 仅 JS ESM | 生成 `import chalk from "chalk";`（注意包名带 `|` 字符串前缀） |
+| `"|node:path" :refer $ join` | 仅 JS ESM | 生成 `import { join } from "node:path";` |
 
 ```cirru.no-check
-ns app.demo
-  :require
-    app.lib :as lib
-    app.lib :refer $ f1 f2
-    app.util :refer $ helper
+ns app.service $ :require (app.schema :as schema)
+  app.validator :refer $ check-email check-port
 ```
 
-The `:require` block accepts two kinds of rules:
+> **双端隔离提示**：共享核心命名空间只导入纯 Calcit 命名空间；带 `"|npm-pkg"` 的字符串模块导入仅放在浏览器 / Node 适配层命名空间中。
 
-| Form                        | Effect                                              |
-| --------------------------- | --------------------------------------------------- |
-| `mod.ns :as alias`          | Imports namespace as `alias`; access via `alias/fn` |
-| `mod.ns :refer $ sym1 sym2` | Imports symbols directly into scope                 |
+## 2. CLI 原子管理导入与死代码检查
 
-## Aliased Import
-
-Use `:as` to import an entire namespace under a local alias:
-
-```cirru.no-check
-ns app.main
-  :require
-    app.model :as model
-    app.util :as util
-
-; Then use as:
-; model/make-user
-; util/format-date
-```
-
-## Direct Symbol Import
-
-Use `:refer` to bring specific names into the current namespace:
-
-```cirru.no-check
-ns app.main
-  :require
-    app.math :refer $ add subtract multiply
-    app.string :refer $ capitalize trim-whitespace
-```
-
-## `calcit.core` — Auto-Imported
-
-All standard library functions (`map`, `filter`, `reduce`, `+`, `println`, `defn`, `let`, etc.) come from `calcit.core` and are available automatically without an explicit import. You do **not** need to require `calcit.core`.
-
-## JavaScript Interop Imports
-
-When compiling to JavaScript, Calcit generates ES module import syntax. The NS form supports additional rules for JS:
-
-```cirru.no-check
-ns app.demo
-  :require
-    ; Regular Calcit module
-    app.lib :as lib
-
-    ; NPM package with default export
-    |chalk :default chalk
-
-    ; NPM package with named exports
-    |path :refer $ join dirname
-```
-
-Generated JS output:
-
-```js
-import * as $app_DOT_lib from "./app.lib.mjs";
-import chalk from "chalk";
-import { join, dirname } from "path";
-```
-
-Note the `|` prefix on npm package names — this indicates a string literal (the module specifier) vs a Calcit namespace path.
-
-## Validation and Dead-Code Analysis
-
-Import rules are validated both when a snapshot is loaded and before `calcit edit add-import` or `calcit edit imports` saves it. A rule must:
-
-- contain exactly three items;
-- use one of `:as`, `:refer`, or `:default`;
-- use a namespace/module leaf and symbol bindings in the positions required by that rule.
-
-Malformed rules report their rule index; errors found while loading also identify the namespace. They no longer fail with an internal panic. Import editing is atomic: validation errors leave the snapshot unchanged.
-
-Duplicate local aliases or referred symbols are recoverable. Calcit writes a warning to stderr and continues with the later rule taking precedence. This preserves existing program execution while making accidental shadowing visible.
-
-To find definitions that are not reachable from the configured entry function, run:
+不要手改 `calcit.cirru` 文本，使用 `calcit edit` 原子校验并写入导入规则：
 
 ```bash
+# 新增单条导入规则
+calcit calcit.cirru edit add-import app.service --code 'quote (app.util :refer $ trim-id)'
+
+# 覆盖更新已有同源导入规则
+calcit calcit.cirru edit add-import app.service --code 'quote (app.util :refer $ trim-id parse-id)' --overwrite
+
+# 静态检查从当前入口不可达的定义
 calcit calcit.cirru analyze call-graph --show-unused
 ```
 
-This is an entry-relative static analysis, not a proof that every reported definition is dead. Public functions, alternate entry points, and definitions invoked externally can appear in the report. It currently reports unreachable definitions rather than unused import declarations.
-
-## Avoiding Circular Imports
-
-Circular dependencies (A imports B, B imports A) will cause a compilation error. Structure your code with:
-
-- Core data types and pure functions in low-level namespaces
-- Side-effectful and orchestration code at higher levels
-
-## Using `calcit edit` for Import Management
-
-The `calcit edit` CLI commands help manage imports safely:
+导入前不确定目标函数签名或用法时，先用 `calcit query` 检索：
 
 ```bash
-# Add a new import to a namespace
-calcit app.cirru edit add-import app.demo --code 'quote (app.util :refer $ helper)'
-
-# Override an existing import (same source namespace)
-calcit app.cirru edit add-import app.demo --code 'quote (app.util :refer $ helper new-fn)' --overwrite
-```
-
-See `calcit edit --help` for all available operations.
-
-## Checking Imports
-
-Use `calcit docs search` to look up what's available in a namespace before importing:
-
-```bash
-calcit app.cirru docs search my-function
-```
-
-or query the examples for a specific definition:
-
-```bash
-calcit app.cirru query def calcit.core/map --only examples
+calcit calcit.cirru query defs app.util
+calcit calcit.cirru query def calcit.core/filter-map-kv --only examples
 ```

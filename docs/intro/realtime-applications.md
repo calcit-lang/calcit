@@ -1,5 +1,6 @@
 ---
 title: "Real-time Application Model"
+summary: "基于名义状态树、纯函数 Updater 与增量投影的实时前端与协同应用模型"
 scope: "core"
 kind: "guide"
 category: "intro"
@@ -9,43 +10,54 @@ aliases:
   - "websocket diff patch"
   - "incremental synchronization"
 ---
-# Real-time Application Model
 
-Calcit's primary web-application model is a stateful real-time system rather than a collection of unrelated framework conventions. [Calcium Workflow](https://github.com/Cumulo/calcium-workflow) is the reference template for this design.
+# 实时应用状态模型
 
-## One deterministic state transition path
+Calcit 面向浏览器页面（[Respo](https://github.com/Respo/respo.calcit) + Reel）与实时协同服务（[Calcium Workflow](https://github.com/Cumulo/calcium-workflow)）采用统一的**单向确定性状态机模型**。
 
-The server receives a typed operation and applies it through one serial updater. Business state transitions stay synchronous and deterministic. Timers, WebSocket transport, filesystem access, HTTP, and other asynchronous capabilities deliver events back to that path instead of mutating application state concurrently.
+## 核心数据流代码原型
 
-## Typed protocol boundaries
+所有状态变更统一建模为闭合的 `Op` 枚举，由纯函数 `updater` 计算新 `Store`，再投影为前端视图或增量同步补丁：
 
-Untrusted WebSocket EDN is decoded once into nominal client/server message enums. Revisions, operations, snapshots, patch batches, and recoverable decode failures remain typed after that boundary. Dynamic is appropriate at host and wire boundaries, not throughout updater or projection code.
+```cirru
+let
+    Todo $ defstruct Todo (:id String) (:title String) (:done? Bool false)
+    Store $ defstruct Store (:revision Number 0)
+      :todos (Map String Todo) ({})
+    Op $ defenum Op (:add String String) (:toggle String) (:clear-done)
+    updater $ fn (store op)
+      hint-fn $ Fn Store Op $ -> Store
+      let
+          next-rev $ &+ (:revision store) 1
+          todos $ :todos store
+        match op
+          (:add id title)
+            struct-with store (:revision next-rev)
+              :todos $ assoc todos id $ Todo :id id :title title
+          (:toggle id)
+            match (todos .get id)
+              (:some item)
+                struct-with store (:revision next-rev)
+                  :todos $ assoc todos id $ assoc item :done?
+                    not $ :done? item
+              (:none) store
+          (:clear-done)
+            struct-with store (:revision next-rev)
+              :todos $ filter-map-kv todos $ fn (k item)
+                if (:done? item) (MapEntryDecision :drop) (MapEntryDecision :keep k item)
+    s0 $ Store
+    s1 $ updater s0 $ Op :add |t1 "|Write Core Docs"
+    s2 $ updater s1 $ Op :toggle |t1
+    s3 $ updater s2 $ Op :clear-done
+  assert= 1 $ .len $ :todos s1
+  assert= 2 $ :revision s2
+  assert= 0 $ .len $ :todos s3
+```
 
-## Projection before transport
+## 五条架构约束
 
-The server derives a client-visible projection from authoritative state. Respo renders the browser view, while Recollect provides structural diff/patch operations for incremental synchronization. Projection functions and memoization must remain pure and deterministic so unchanged state does not produce artificial patches.
-
-## Revision, acknowledgement, and resynchronization
-
-Every snapshot and patch belongs to a monotonic revision. A patch states its base revision; the client applies it only when that base matches local state and acknowledges successful advancement. Missing, invalid, reordered, or oversized patches trigger a full snapshot rather than allowing silent divergence.
-
-## Bounded asynchronous work
-
-Ordinary dispatches coalesce briefly so rapid operations produce one incremental update. Backpressure retries use a separate, slower schedule. Native async FFI queues are bounded and cancellable, and transport outcomes are typed so accepted, backpressured, oversized, and closed sends cannot be confused.
-
-## Observable convergence
-
-Application metrics should cover diff latency, patch bytes, pending acknowledgements, resyncs, and slow-client state. Transport metrics should cover queue depth, queued bytes, age, retries, and disconnect causes. Fault-injection tests should verify skipped patches, reconnects, background recovery, and slow readers converge to the latest snapshot.
-
-## Design consistency
-
-When adding a language or ecosystem feature for this model:
-
-- strengthen nominal types and traits before adding ad hoc syntax;
-- expose reusable capabilities primarily as methods;
-- preserve one deterministic business-state path;
-- keep host effects and Dynamic values at documented boundaries;
-- prefer revisioned, testable protocols over implicit timing assumptions;
-- validate changes in Calcium Workflow and at least one real application such as TopixIM or Timegrass.
-
-These principles also guide Calcit core, Respo, Recollect, `calcit-wss`, `ws-edn.calcit`, `cumulo-util.calcit`, and related native modules. Each project owns a specific layer, but the combined application model should remain coherent.
+1. **串行确定性更新**：`updater` 保持纯同步无副作用，定时器、网络与 DOM 事件只派发 `Op`，不直接并发改写状态。
+2. **协议边界一次解码**：外部 JSON / WebSocket EDN 在入口用 `try-parse-cirru-edn-as`、`try-decode-map-as` 或 `json:parse` 解码为名义类型，不让 `Dynamic` 流入 `updater`。
+3. **投影与视图纯函数化**：Respo 组件与服务端视图投影保持纯函数，配合 `memof` 按引用相等跳过未变化子树。
+4. **版本号与重同步**：每次快照与补丁携带单调递增 `revision`，失序或丢包时自动回退全量快照保证最终一致。
+5. **热重载保留状态**：状态存放在顶层 `defref *store` 中，`calcit js -w` 热替换代码时直接基于现有状态重渲染。

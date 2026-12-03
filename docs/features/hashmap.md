@@ -1,5 +1,6 @@
 ---
 title: "HashMap"
+summary: "Calcit Map 持久化键值字典的读取、深层路径访问、类型保留转换与聚合模式"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -7,281 +8,112 @@ aliases:
   - "hash map"
   - "map"
   - "key value"
+  - "字典"
 id: core/features/hashmap
 parent: core/features
 ---
-# HashMap
 
-Calcit HashMap is a persistent, immutable hash map. In Rust it uses [rpds::HashTrieMap](https://docs.rs/rpds/0.10.0/rpds/#hashtriemap). In JavaScript it is built on `TernaryTreeMap` from [ternary-tree.ts](https://github.com/calcit-lang/ternary-tree.ts).
+# HashMap（持久化键值映射）
 
-All map operations return new maps — the original is never mutated.
+`Map<K, V>` 是不可变持久化哈希映射（Rust 端基于 `rpds::HashTrieMap`，JS 端基于 `TernaryTreeMap`）。键与值的类型关系在编译期完整保留。
 
-## Quick Recipes
+## 快速速查 (Quick Recipes)
 
-- **Create**: `{} (:a 1) (:b 2)`
-- **Access**: `m.get :a`, `m.contains-key? :a`
-- **Modify**: `assoc m :c 3`, `dissoc m :a`, `update m :a inc`
-- **Transform**: `map-kv m f`, `filter-map-kv m f`, `merge m1 m2`
-- **Keys/Values**: `keys m`, `distinct-values m`, `to-pairs m`
+- **构造**：`{} (:a 1) (:b 2)`、`pairs-map pairs`
+- **读取与判定**：`m .get k`（返回 `Option<V>`）、`get-in m path`（返回 `Result<Dynamic, PathError>`）、`m .contains-key? k`、`m .contains-value? v`
+- **不可变更新**：`assoc m k v`、`dissoc m k`、`merge m1 m2`、`assoc-in`、`update-in`
+- **保类型转换**：`filter-map-kv`（返回新 `Map`）、`map-list-kv`（返回 `List<U>`）、`keys`、`distinct-values`、`to-pairs`
 
-## Creating Maps
+## 1. 构造、单键读取与默认值终点
 
-`{}` is a macro that takes key-value pairs:
+`.get` 返回 `Option<V>`；需要默认值时接 `.unwrap-or`，需要区分缺失时用 `match` 或 `if-let`：
 
 ```cirru
 let
-    m $ {}
-      :a 1
-      :b 2
-      :c 3
-  println m
-  ; => ({} (:a 1) (:b 2) (:c 3))
+    cfg $ {} (:host |127.0.0.1) (:port 8080)
+    cfg2 $ merge cfg $ {} (:port 9000) (:tls 1)
+    cfg3 $ dissoc cfg2 :tls
+  assert= (Some 8080) (cfg .get :port)
+  assert= None $ cfg .get :missing
+  assert= 3000 $ .unwrap-or (cfg .get :timeout) 3000
+  assert= true $ cfg .contains-key? :host
+  assert= true $ cfg .contains-value? 8080
+  assert= 9000 $ .unwrap-or (cfg3 .get :port) 0
+  assert= false $ cfg3 .contains-key? :tls
 ```
 
-Inline form:
+## 2. 嵌套路径访问（`get-in` / `assoc-in` / `update-in`）
+
+`get-in` 返回 `Result<Dynamic, PathError>`，用 `:missing` 区分键不存在、用 `:shape` 区分中间节点非容器；完整类型嵌套 `Map` 的非空字面量路径在编译期直接降级为单次求值访问链：
 
 ```cirru
 let
-    m $ {} (:x 10) (:y 20)
-  println m
+    state $ {} $ :server
+      {} (:port 8080) (:workers 4)
+    next-state $ update-in state ([] :server :workers)
+      fn (opt)
+        &+ (.unwrap-or opt 0) 2
+    bad-lookup $ match
+      get-in state $ [] :server :port :invalid
+      (:ok _) :unexpected
+      (:err err)
+        match err
+          (:missing) :missing
+          (:shape _) :bad-shape
+  assert= (Result :ok 8080)
+    get-in state $ [] :server :port
+  assert= (Result :ok 6)
+    get-in next-state $ [] :server :workers
+  assert= :bad-shape bad-lookup
 ```
 
-The low-level primitive `&{}` takes flat key-value pairs:
+## 3. 保类型键值转换（`filter-map-kv` 与 `map-list-kv`）
 
-```cirru
-&{} :a 1 :b 2
-```
-
-## Reading Values
-
-```cirru
-let
-    m $ {} (:a 1) (:b 2) (:c 3)
-  println $ get m :a
-  ; => (Option :some 1)
-  println $ get m :missing
-  ; => (Option :none)
-  println $ contains? m :b
-  ; => true
-  println $ count m
-  ; => 3
-  println $ empty? m
-  ; => false
-```
-
-`.get` is the public typed lookup form and returns `Option<V>`. When `m` has a
-known `Map<K,V>` type, preprocessing checks the receiver family and lowers the
-lookup to the Option-returning `&map:get` primitive; the key and receiver are
-each evaluated once. The prefix form `get m key` has the same contract and lowering.
-Dynamic receivers keep the compatibility implementation with runtime type
-tests, so business code should preserve the concrete Map type instead of
-erasing it to `Dynamic`.
-
-### Nested access with `get-in`
+- 结果仍为 `Map<K2, V2>` 时使用 `filter-map-kv`（回调返回 `MapEntryDecision :keep k2 v2` 或 `MapEntryDecision :drop`，旧 `map-kv` 已移除）。
+- 结果收集为 `List<U>` 时使用 `map-list-kv`（迭代顺序不作语义承诺，展示时请 `sort`）。
 
 ```cirru
 let
-    nested $ {} (:user $ {} (:name |Alice) (:age 30))
-  println $ get-in nested $ [] :user :name
-  ; => (Result :ok |Alice)
-```
-
-`get-in` 返回 `Result<Dynamic, PathError>`：查到值对应 `Result :ok value`；缺失路径或遍历时遇到
-`nil` 对应 `Result :err (PathError :missing)`；中间值不是 Map、List、String 或 Enum 时对应
-`Result :err (PathError :shape message)`，不会抛异常。只需要默认值时用 `.unwrap-or`，需要区分两种失败时用原生 `match`：
-
-```cirru
-let
-    m $ {} (:a 1)
-  match (get-in m $ [] :a :b)
-    (:ok v) v
-    (:err e) $ match e
-      (:missing) 0
-      (:shape _message) -1
-```
-
-## Modifying Maps
-
-All operations return a new map:
-
-```cirru
-let
-    m $ {} (:a 1) (:b 2)
-    m2 $ assoc m :c 3
-    m3 $ dissoc m2 :b
-    m4 $ merge m $ {} (:d 4) (:e 5)
-  println m2
-  ; => ({} (:a 1) (:b 2) (:c 3))
-  println m3
-  ; => ({} (:a 1) (:c 3))
-  println m4
-  ; => ({} (:a 1) (:b 2) (:d 4) (:e 5))
-```
-
-### Nested update with `assoc-in`
-
-```cirru.no-check
-; update a deeply nested value
-assoc-in config $ [] :server :port $ 8080
-```
-
-## Iterating & Transforming
-
-`map-kv` was removed in 0.41.0. Use `filter-map-kv`, whose callback returns
-`MapEntryDecision :keep key value` or `MapEntryDecision :drop`, when the result
-stays a Map; use `map-list-kv` to collect a `List<U>`.
-
-### `map-list-kv` — collect typed entry results
-
-`map-list-kv` calls a two-argument callback for every entry and collects its
-results in a list. Its contract preserves all three related types:
-`Map<K,V>`, `Fn(K,V)->U`, and `List<U>`.
-
-```cirru
-let
-    options $ {} (:color |red) (:size |large)
-    lines $ map-list-kv options $ fn (key value)
-      str (to-string key) |= value
-  join-string (sort lines) |\n
-```
-
-Map iteration order is not an ordering contract; sort the returned list when
-deterministic rendered output is needed. Unlike `.to-list` followed by `.map`,
-the callback receives `K` and `V` directly, so neither side is erased to
-`Dynamic`.
-
-### `filter-map-kv` — typed transform and filter
-
-`filter-map-kv` requires the callback to return a
-`MapEntryDecision<OutputKey, OutputValue>`. Return `:keep` with the transformed
-key and value, or `:drop` without a payload:
-
-```cirru
-let
-    m $ {} (:a 1) (:b 2) (:c 13)
-    filtered $ filter-map-kv m $ fn (k v)
-      if (> v 10)
+    scores $ {} (:alice 92) (:bob 58) (:carol 85)
+    passed $ filter-map-kv scores $ fn (name score)
+      if (>= score 60)
+        MapEntryDecision :keep name $ &+ score 5
         MapEntryDecision :drop
-        MapEntryDecision :keep k v
-  println filtered
-  ; => ({} (:a 1) (:b 2))
+    lines $ sort $ map-list-kv passed
+      fn (name score)
+        str (to-string name) |= score
+  assert=
+    {} (:alice 97) (:carol 90)
+    , passed
+  assert= ([] |alice=97 |carol=90) lines
 ```
 
-The method form is also available as `.filter-map-kv`. Use it when the result
-must remain a map or entries may be dropped; its nominal decision lets the
-compiler relate callback payloads to the resulting map's key and value types.
+## 4. 键值对互转与词频统计
 
-### 保留键和值的类型
-
-`map-list-kv`、`map-entries`、`.filter-kv` 与 `.filter-map-kv` 直接保留
-`Map<K,V>` 的键值关系；回调可使用具体的键类型与值的名义字段，无需先把
-entry 转成 `List<Dynamic>` 再读取两个槽位。泛型函数也保留外层 `K`、`V`
-以及输出类型之间的关系，不需要在内部回调重新声明同名泛型。
-
-原有调用方式不变。每个 entry 调用一次回调，空 Map 不调用回调，错误仍然
-向调用者传播。Map 的迭代顺序不是稳定排序承诺；展示时需要确定顺序，应显式排序。
-
-### `to-pairs` — convert to set of pairs
+`pairs-map` 将 `List<Tuple<K, V>>` 直接构造为 `Map<K, V>`（重复键保留最后一项）：
 
 ```cirru
 let
-    m $ {} (:a 1) (:b 2)
-  println $ to-pairs m
-  ; => (#{} ([] :a 1) ([] :b 2))
+    pairs $ []
+      assert-type ([] :a 1) (Tuple Tag Number)
+      assert-type ([] :b 2) (Tuple Tag Number)
+      assert-type ([] :a 9) (Tuple Tag Number)
+    built $ pairs-map pairs
+    words $ [] :go :rust :go :calcit :go
+    freq $ foldl words ({})
+      fn (acc w)
+        assoc acc w $ inc $ .unwrap-or (acc .get w) 0
+  assert=
+    {} (:a 9) (:b 2)
+    , built
+  assert= (#{} :a :b) (keys built)
+  assert= (#{} 9 2) (distinct-values built)
+  assert=
+    {} (:go 3) (:rust 1) (:calcit 1)
+    , freq
 ```
-
-### `keys` and `distinct-values`
-
-```cirru
-let
-    m $ {} (:x 10) (:y 20)
-  println $ keys m
-  ; => (#{} :x :y)
-  println $ distinct-values m
-  ; => (#{} 10 20)
-```
-
-### `each-kv` — side-effect iteration
-
-```cirru.no-check
-each-kv config $ fn (k v)
-  println $ str k |: v
-```
-
-## Querying
-
-```cirru
-let
-    m $ {} (:a 1) (:b 2) (:c 3)
-  println $ includes? m 2
-  ; => true  (checks values)
-  println $ contains? m :a
-  ; => true  (checks keys)
-```
-
-## Building from Other Structures
-
-```cirru.no-check
-; from a list of pairs
-; each pair is [key value]
-foldl my-pairs ({}) $ fn (acc pair)
-  assoc acc (nth pair 0) (nth pair 1)
-```
-
-Using thread macro to build up a map (inserting as first arg to each step):
-
-```cirru
-let
-    base $ {} (:a 1) (:b 2)
-    result $ merge base $ {} (:c 3) (:d 4)
-  println result
-```
-
-## Common Patterns
-
-### Default value on missing key
-
-```cirru
-let
-    m $ {} (:a :one) (:b :two)
-    val $ (get m :missing) .unwrap-or :default
-  , val
-  ; => :default
-```
-
-`.unwrap-or` 是 `Option` 的类型安全默认值终点；payload 类型可推断时，fallback 必须
-兼容该类型。需要区分 key 存在与缺失时仍使用 `get`，再以 `if-let` 或 `match` 处理
-完整 `Option`。
-
-### Counting occurrences
-
-```cirru
-let
-    words $ [] :a :b :a :c :a :b
-    init $ {}
-    freq $ foldl words init $ fn (acc w)
-      let
-          n $ -> (get acc w) (.unwrap-or 0)
-        assoc acc w (inc n)
-  println freq
-  ; ({} (:a 3) (:b 2) (:c 1))
-```
-
-### Merging with override
-
-```cirru
-let
-    defaults $ {} (:host |localhost) (:port 3000) (:debug false)
-    overrides $ {} (:port 8080) (:debug true)
-  merge defaults overrides
-  ; => ({} (:host |localhost) (:port 8080) (:debug true))
-```
-
-## Implementation Notes
-
-HashMap key iteration order is not guaranteed. Use `to-pairs` + `sort` if you need stable order. Tags (`:kw`) are the most common key type; string keys also work but tags are faster for equality checks.
 
 ## 限制
 
-- 显式 `Dynamic` 内容仍需 decode 或 narrow，不能靠回调类型标注将其变成具体类型。
-- 内部键值 fold 不是新增的应用入口，应用代码继续使用上述 API。
+- `Map` 适合动态键集合（如实体 ID 索引表）；固定字段业务记录请使用 `defstruct` 而非裸 `Map`。
+- `Map` 遍历顺序不作为稳定顺序契约；需要确定顺序输出时请调用 `sort`。

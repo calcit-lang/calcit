@@ -1,6 +1,6 @@
 ---
 title: "Documentation Indexing Spec"
-summary: "calcit docs 使用的 Markdown frontmatter、知识节点关系和增量缓存约定"
+summary: "calcit docs 使用的 Markdown frontmatter、分类注册表与知识节点图关系规范"
 scope: "core"
 kind: "spec"
 category: "docs"
@@ -22,232 +22,82 @@ leads_to:
   - core/run/edit-tree
 ---
 
-# Documentation Indexing Spec
+# 文档索引规范 (Documentation Indexing Spec)
 
-This page defines the documentation layout expected by `calcit docs`.
+本规范定义 `calcit docs` 读取的文档作用域、YAML Frontmatter 字段及知识图谱元数据约定。
 
-The goal is to keep docs git-friendly and readable while still giving the CLI enough structure for fast lookup.
+## 1. 文档作用域（Scope）
 
-## Scope Layout
+| 作用域 | 目录位置 | 职责边界 |
+| --- | --- | --- |
+| `core` | 内嵌核心文档或 `~/.config/calcit/docs/` | Calcit 语言核心语义、类型系统、CLI 工作流与后端契约 |
+| `module` | `<project>/.calcit/modules/<mod>/Agents.md` 及 `docs/` | 第三方模块专属 API、约定与领域示例 |
 
-There are 2 documentation scopes:
-
-- `core`:
-  - `~/.config/calcit/Agents.md`
-  - `~/.config/calcit/docs/`
-- `module`:
-  - `~/.config/calcit/modules/<module>/Agents.md`
-  - `~/.config/calcit/modules/<module>/docs/`
-
-`core` docs explain the Calcit toolchain itself.
-`module` docs explain APIs and workflows that belong to a specific installed module.
-
-## Responsibilities
-
-Core docs should cover:
-
-- Cirru syntax
-- CLI behavior
-- query/edit/run workflows
-- language/runtime semantics
-
-Module docs should cover:
-
-- module APIs
-- module-specific workflows
-- module-specific conventions
-- domain examples that do not belong in Calcit core docs
-
-## Minimal File Rules
-
-For module-aware lookup to work well:
-
-- every module should provide `Agents.md` as the module entry page when practical
-- module markdown files should live under `docs/`
-- file names should stay stable and descriptive
-- headings should prefer task-oriented wording over abstract labels
-
-## Frontmatter Schema
-
-Each markdown file under `docs/` should provide a small frontmatter block.
-
-The same schema is also supported for:
-
-- core `Agents.md`
-- module `Agents.md`
-- module markdown files under `~/.config/calcit/modules/<module>/docs/`
-
-Required fields:
-
-- `title`: user-facing page title (required)
-- `summary`: one-sentence description for quick scanning (recommended)
-- `scope`: `core` or `module`
-- `kind`: one of `hub`, `guide`, `reference`, `spec`, `agent`
-- `category`: one value from the category registry below
-
-### Category Registry
-
-Use these categories for core docs unless there is a strong reason not to:
-
-- `run`: CLI execution, eval, query, edit-tree, docs commands, upgrade workflow, quick-start, project-structure, structural-strategies
-- `features`: language features such as traits, macros, structs, enums, collections
-- `installation`: installation, modules directory, CI setup, runtime bindings
-- `data`: data literals and data structures, such as strings, EDN, persistent collections
-- `intro`: onboarding and conceptual overview pages
-- `syntax`: Cirru syntax and `calcit.cirru`/indentation-oriented structure docs
-- `tools`: deprecated or auxiliary tooling docs, such as editor-oriented pages
-- `ecosystem`: library landscape and surrounding projects
-- `reference`: cross-cutting lookup pages such as cheatsheets
-- `docs`: documentation system specs and indexing conventions themselves
-
-Category selection rules:
-
-- prefer an existing category over inventing a new one
-- choose by the page's primary retrieval intent, not by one incidental section
-- use `reference` only for genuinely cross-cutting lookup material; do not use it as a fallback for every technical page
-- use `docs` only for pages about the documentation system itself
-- introduce a new category only when several pages clearly form a stable family
-
-Optional fields:
-
-- `aliases`: extra phrases that users are likely to search for
-- `entry_for`: commands, APIs, or task phrases that should point to this page
-
-### Knowledge graph fields
-
-Knowledge graph fields are optional and can be introduced incrementally:
-
-```yaml
-id: api/list/nth
-code_refs:
-  - calcit.core/nth
-parent: structure/list
-related:
-  - api/list/get
-requires:
-  - concept/indexing
-leads_to:
-  - example/list-access
-```
-
-These fields describe stable navigation relationships and are parsed
-in memory alongside the legacy search metadata, so older documents keep the same
-search behavior (`docs graph` and its `~/.config/calcit/docs-cache/` disk cache
-were removed in 0.53.0).
-
-Recommended shape:
+## 2. Frontmatter 必填与选填字段
 
 ```yaml
 ---
 title: "CLI Code Editing"
+summary: "使用 calcit tree 与 calcit edit 按路径和内容原子修改 AST 节点"
 scope: "core"
 kind: "guide"
 category: "run"
 aliases:
   - "edit tree"
   - "search-replace"
-  - "imports"
 entry_for:
   - "calcit tree search-replace"
   - "calcit edit add-import"
 ---
 ```
 
-Notes:
+- `title`（必填）：页面主标题。
+- `summary`（推荐）：单句摘要，用于 `calcit docs search <kw> --summary` 排序与快速预览。
+- `scope`：`core` 或 `module`。
+- `kind`：`hub`、`guide`、`reference`、`spec`、`agent` 之一。
+- `category`（必填，未知分类在加载期直接报错）：仅限以下注册值：
+  - `intro`：入门概览与心智模型
+  - `syntax`：Cirru 语法与缩进树结构
+  - `features`：核心语言特性、类型系统、集合、宏
+  - `data`：标量字面量、持久化结构、EDN 编解码
+  - `installation`：工具链安装、CI、FFI、WASM/WASI 边界
+  - `run`：CLI 执行、配置、依赖、查询、结构化编辑、升级
+  - `reference`：跨主题全局速查表
+  - `ecosystem`：周边框架与包生态
+  - `tools`：辅助工具与历史编辑器说明
+  - `docs`：文档系统自身规范
 
-- frontmatter should stay short and retrieval-oriented
-- `aliases` should use phrases people actually type, not every possible synonym
-- `entry_for` is best for commands, APIs, and exact task wording
-- `scope` is authored explicitly even if it can be inferred from directory layout
-- `Agents.md` can use the same schema; `calcit docs agents` will strip frontmatter before rendering
-- unknown `category` values are rejected during doc loading so the registry stays stable
+## 3. 知识图谱关系字段 (Knowledge graph fields)
 
-Examples:
-
-- `docs/api.md`
-- `docs/guide/hot-swapping.md`
-- `docs/apis/render!.md`
-
-## Search Behavior
-
-`calcit docs search` defaults to built-in `calcit` docs and supports narrowing to one installed module:
-
-```bash
-calcit docs search render --module respo.calcit
-```
-
-- `calcit docs search <keyword>` — searches doc body + frontmatter metadata (title, aliases, entry_for, summary)
-- `calcit docs search <keyword> --summary` — shows only doc title + summary (no content snippets), ideal for LLM first-pass filtering
-- `calcit docs search <keyword> --filename <filename>` — filter by filename
-- `calcit docs search <keyword> --module <name>` — search module docs instead of core
-
-### `summary` field (recommended)
-
-A one-sentence description of the document's purpose and content. Used by `--summary` mode and search ranking.
+可选图谱字段用于在内存中建立页面间导航与代码定义关联：
 
 ```yaml
-summary: "How to use calcit tree commands to show, replace, delete, and restructure AST nodes by path or content"
+id: core/features/list
+code_refs:
+  - calcit.core/nth
+parent: core/features
+related:
+  - core/features/hashmap
+requires:
+  - core/features
+leads_to:
+  - core/run/query
 ```
 
-Search scoring: exact match 200, contains match 130.
+> 全仓库内所有文档的 `id` 必须全局唯一（重复 `id` 会在定义关联查询时直接报错）。
 
-## Read Behavior
+## 4. 搜索与读取解析规则
 
-`calcit docs list` lists files in the current doc scope.
-
-`calcit docs sections <file>` lists headings in one file.
-
-`calcit docs read` uses the same document resolver style as `search`.
-
-`calcit docs read <file> --start <n> --lines <n>` reads a line range with the same resolver.
-
-It can resolve a page by:
-
-- filename
-- relative path fragment
-- frontmatter `title`
-- frontmatter `aliases`
-- frontmatter `entry_for`
-
-It also supports narrowing to one module with `--module <name>`.
-
-Examples:
+`calcit docs search` 与 `calcit docs read` 支持按文件名、相对路径片段、`title`、`aliases` 及 `entry_for` 解析目标文档：
 
 ```bash
 calcit docs scopes
 calcit docs list
-calcit docs sections search-replace
-calcit docs read search-replace
-calcit docs read "CLI Code Editing"
-calcit docs read Respo-Agent --module respo.calcit
-calcit docs read search-replace --start 48 --lines 8
-calcit docs read Respo-Agent --module respo.calcit --start 1 --lines 8
+calcit docs search "Core Language" --summary
+calcit docs sections core-language.md
+calcit docs read core-language.md "缺失值"
+calcit docs read search-replace --start 1 --lines 40
+calcit docs search render --module respo.calcit
 ```
 
-## Recommended Authoring Style
-
-To improve CLI recall without introducing heavy metadata:
-
-- keep one topic per file when possible
-- use clear headings such as `Quick start`, `Hot swapping`, `Common patterns`
-- repeat important API names and command names in prose near the heading
-- use `Agents.md` as a curated entry page instead of duplicating full docs
-- keep frontmatter aligned with actual body content; do not use metadata to paper over weak headings
-- prefer `aliases` for alternate wording, and reserve `entry_for` for explicit command/API entry points
-
-## Validation
-
-Keep executable retrieval checks in a separate validation document so this file stays normative.
-
-Use [docs/docs-validation.md](docs/docs-validation.md) for:
-
-- search ranking checks
-- alias and `entry_for` checks
-- `read` resolver checks, including `--start` / `--lines` line ranges
-- module-scope regression checks
-
-When changing retrieval logic or frontmatter conventions:
-
-- update this file if the rules changed
-- update the validation document if the expected behavior changed
-- rerun the validation commands from the validation document
+检索回归测试命令见 [docs-validation.md](docs-validation.md)。

@@ -1,5 +1,6 @@
 ---
 title: "Load Dependencies"
+summary: "deps.cirru 依赖清单与 caps 包管理器：递归解析、项目本地模块视图、版本管理与完整性校验"
 scope: "core"
 kind: "reference"
 category: "run"
@@ -8,211 +9,60 @@ aliases:
   - "deps.cirru"
   - "caps"
 ---
-# Load Dependencies
 
-`caps` command is used for downloading dependencies declared in `deps.cirru`. The name "caps" stands for "Calcit Dependencies".
+# 模块依赖管理 (`deps.cirru` 与 `caps`)
 
-`deps.cirru` declares dependencies, which correspond to repositories on GitHub. Specify a branch or a tag:
+`caps`（Calcit Dependencies）负责递归解析 `deps.cirru` 声明的 GitHub 模块，将其按不可变 commit 缓存在 `~/.config/calcit/module-caches/`，并在当前项目下生成受控本地视图 `.calcit/modules/`。
+
+## 1. `deps.cirru` 清单与 Snapshot 模块挂载
 
 ```cirru
-{}
-  :version |0.1.0
-  :calcit-version |0.9.18
-  :dependencies $ {}
-    |calcit-lang/memof |0.0.11
-    |calcit-lang/lilac |main
-  :dev-dependencies $ {}
-    |calcit-lang/calcit-test |0.1.0
+{} (:version |0.2.0) (:calcit-version |0.57.0)
+  :dependencies $ {} (|calcit-lang/memof |0.0.21) (|Respo/respo.calcit |0.16.30)
+  :dev-dependencies $ {} $ |calcit-lang/lilac |0.5.0
 ```
 
-Use `:dependencies` for modules required by consumers at runtime or compile time. Use
-`:dev-dependencies` only for the current project's tests, examples, documentation checks, and
-maintenance tasks. `caps` installs both groups for the root project, but recursive resolution reads
-only each dependency's `:dependencies`; a dependency's own `:dev-dependencies` never leaks into the
-consumer. Conflicting references for the same repository in both root groups are rejected.
-
-Run `caps` to recursively resolve and install the graph. Sources are stored by resolved commit under
-`~/.config/calcit/module-caches/`. The project gets a local module view in `.calcit/modules/`, with
-`caps-state.cirru`, temporary files, and other generated state kept under `.calcit/`.
-Package-style module paths resolve only through that project view. Explicit relative paths still resolve
-from the snapshot directory, and absolute paths resolve directly.
-
-SemVer tags are the recommended dependency refs. Branches are supported for development, but every
-resolution warns and prints the current commit. Conflicting SemVer tags select the highest version actually
-requested by the graph and emit a warning that lists the request sources.
-
-Manage development dependencies explicitly:
-
-```bash
-caps add --dev calcit-lang/calcit-test@0.1.0
-caps remove --dev calcit-lang/calcit-test
-```
-
-`caps outdated` and `caps upgrade --all` inspect both root groups and preserve each declaration's
-group.
-
-To load modules, use `:modules` configuration in `calcit.cirru`:
+- `:dependencies`：运行期与下游消费者必需依赖（递归解析传递依赖）。
+- `:dev-dependencies`：仅根项目测试、示例与文档校验使用，不会传染给下游依赖方。
+- 安装后还须在 `calcit.cirru` 对应入口的 `:modules` 中显式列出需要加载的模块路径（以 `/` 结尾自动补全 `calcit.cirru`）：
 
 ```cirru.edn
 {}
   :entries $ {}
     :default $ {}
-      :modules $ [] |memof/calcit.cirru |lilac/
+      :modules $ [] |memof/ |respo.calcit/
 ```
 
-Paths defined in `:modules` are loaded only through `<project>/.calcit/modules/`. `caps` creates
-this project view as links to the matching immutable revisions in the global store; it is therefore
-an error to run a project before its dependencies have been installed with `caps`.
-
-Modules that end with `/` are automatically suffixed with `calcit.cirru`. A module that only contains `compact.cirru` is rejected with migration guidance.
-
-### Dependency graph
+## 2. `caps` 常用命令速查
 
 ```bash
+# 解析并安装依赖（CI 环境推荐 --ci --strict，拒绝分支漂移与版本冲突告警）
+caps
+caps --ci --strict
+
+# 增删生产或开发依赖
+caps add calcit-lang/memof@0.0.21
+caps add --dev calcit-lang/lilac@0.5.0
+caps remove --dev calcit-lang/lilac
+
+# 依赖图追踪、过期检查与一键升级
 caps tree
 caps why calcit-lang/memof
+caps outdated
+caps upgrade --all
+
+# 校验缓存完整性、工具链版本对齐（JS 项目对比 @calcit/procs）与重建软链
 caps status
-caps verify
+caps verify --toolchain
+caps reset
 caps clean
-```
 
-`tree` displays selected recursive revisions, while `why` prints one shortest path from every root
-dependency and all direct version requests. `status` checks project links; `verify` also checks immutable
-store commits, local source modifications, and native realization receipts. `clean` is global: it retains
-the newest materialized revision of each module under `module-caches/`, plus any revision still linked by
-a registered project view, and removes the remaining older ones.
-
-### Auditing dependency intent
-
-Use the dependency manifest together with the graph, rather than treating installation as proof that an
-application entry uses a module:
-
-```bash
-# Inspect the two root groups in deps.cirru, then resolve the graph and one module's path.
-caps tree
-caps why calcit-lang/memof
-
-# Inspect the module list for each relevant executable entry.
-calcit calcit.cirru config modules
-calcit calcit.cirru config modules --entry test
-calcit calcit.cirru config modules --entry test --format edn
-
-# Validate the reachable paths for those entries.
-calcit calcit.cirru --check-only
-calcit calcit.cirru --entry test --check-only
-```
-
-`caps tree` and `caps why` explain resolver reachability: why a repository is installed and which
-transitive dependency requests selected its revision. They do not inspect Calcit calls, macros, test
-metadata, or Markdown snippets. They also currently merge root `:dependencies` and
-`:dev-dependencies` in their display, so use `deps.cirru` as the authority for a root module's declared
-group. An installed module is therefore not automatically a runtime dependency: it can be a development
-module, a module configured only for another entry, or a module retained for a documentation check.
-
-Calcit 自有自动化优先显式选择 `--format edn`：单一版本化 envelope 包含完整的具名入口与确定顺序的模块列表，
-并区分已加载的 `loaded` 路径和未解析的 `failed` 路径。只有对接 JSON-only 工具时才显式选择
-`--format json`；两种结构化格式保留相同字段语义。
-
-具名入口不会继承默认入口的模块；CI 或发布支持的每个入口都要单独核对。
-检查 Markdown 代码时，`calcit docs check-md` 默认使用 `calcit.cirru` Snapshot 与其默认入口的模块；
-项目使用其他 Snapshot 文件时传 `--snapshot <file>`，仅供文档示例使用的额外模块可重复传入
-`--dep <module-path>`。旧 `docs check-md --entry` 已停用，不能用于选择 Snapshot。
-这些检查只证明所选路径的静态依赖，不保证动态加载或仓库外消费者的行为。
-
-The positional input may point to a standalone dependency file. Its parent directory becomes the project
-root even when no `calcit.cirru` exists:
-
-```bash
-caps ./demo/deps.cirru
-```
-
-New projects may keep their package version in `deps.cirru` and manage it with:
-
-```bash
+# 管理包版本号（存储在 deps.cirru :version）
 caps version get
-caps version set 1.2.3
+caps version set 0.3.0
 caps version bump patch
 ```
 
-The project version belongs in `deps.cirru :version`. If it is missing, `caps` invocations that read the file print a
-migration warning; initialize it with `caps version set <version>`. `caps version get` and `caps version bump` fail when the
-field is missing, even if a legacy `calcit.cirru :version` field exists. `calcit config version` was removed in 0.31.0 and
-`calcit config set version` is rejected — use `caps version` instead.
+## 限制
 
-### Outdated
-
-To check outdated modules, run:
-
-```bash
-caps outdated
-```
-
-To update `deps.cirru` directly without confirmation:
-
-```bash
-caps upgrade --all
-```
-
-### Module status and local changes
-
-Check that every project link points to the revision selected from `deps.cirru` with:
-
-```bash
-caps status
-```
-
-Use `caps verify` for the stronger immutable-store and native-receipt checks. For JavaScript projects,
-run `caps verify --toolchain` after `yarn install` to require that `:calcit-version`, the installed `calcit`,
-the `package.json` `@calcit/procs` declaration, and the installed runtime package agree exactly.
-The independently versioned caps release reports the comparison but is not itself expected to share the Calcit version. Shared
-store revisions should not be edited directly; reinstall a damaged revision instead. `caps` overwrites
-`~/.config/calcit/module-caches/AGENTS.md` on every invocation with the workflow for changing a dependency:
-use its Git repository, commit the change, publish a new tag, then update `deps.cirru` and reinstall.
-
-`caps reset` rebuilds the current project's `.calcit/modules/` links from the resolved immutable
-store entries:
-
-```bash
-caps reset
-```
-
-It never runs `git reset` inside shared store revisions. A damaged or edited store entry is
-reported as an error and should be moved aside before reinstalling.
-
-### CLI Options
-
-```
-caps --help
-Usage: caps [<input>] [-v] [--pull-branch] [--ci] [--local-debug] [--strict] [<command>] [<args>]
-
-Top-level command.
-
-Positional Arguments:
-  input             input file
-
-Options:
-  -v, --verbose     verbose mode
-  --pull-branch     deprecated compatibility flag; branch refs resolve remotely
-  --ci              CI mode loads shallow repo via HTTPS
-  --local-debug     debug mode, clone to test-modules/
-  --strict          reject branch and version-conflict warnings
-  --help, help      display usage information
-
-Commands:
-  outdated          show outdated versions
-  upgrade           upgrade dependencies
-  download          download named packages with org/repo@branch
-  add               add dependencies to deps.cirru then install
-  remove            remove dependencies from deps.cirru then install
-  tree              show the resolved recursive dependency graph
-  why               explain why a module is present in the resolved graph
-  status            check installed module versions and local modifications
-  verify            verify store contents, project links, and native receipts
-  reset             rebuild project links from immutable store entries
-  clean             remove old immutable revisions from the global module cache
-  version           read or update the package version in deps.cirru
-```
-
-- `--pull-branch` is retained for CLI compatibility. Recursive resolution always checks
-  the current remote commit for branch refs.
-- "ci" does not support `git@` protocol, only `https://` protocol.
+- 禁止直接手改 `~/.config/calcit/module-caches/` 内的共享模块缓存；修改第三方模块请在其独立仓库提交并发布新 SemVer 标签后再升级。

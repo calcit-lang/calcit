@@ -1,5 +1,6 @@
 ---
 title: "Documentation & Libraries"
+summary: "内置文档检索（calcit docs）、已安装模块文档阅读、远程包索引查询与 check-md 代码块验证"
 scope: "core"
 kind: "reference"
 category: "run"
@@ -15,150 +16,54 @@ entry_for:
   - "calcit docs remote-libs scan-md"
 ---
 
-# Documentation & Libraries
+# 内置文档与类库检索 (`calcit docs`)
 
-Calcit includes built-in commands to navigate the language guidebook, installed module docs, and discover community libraries.
+`calcit docs` 采用**渐进式展开（作用域 → 章节列表 → 小节标题 → 精确内容）**设计，同时支持检索内置语言手册、已安装模块文档（`--module`）与远端官方注册表（`remote-libs`）。
 
-## Guidebook Access (`docs`)
-
-The `docs` subcommand uses a progressive disclosure flow: scope -> file -> sections -> content. Scope is either built-in `calcit` docs or one installed module selected with `--module`.
-
-### Reading Chapters
+## 1. 语言手册与已安装模块文档导航
 
 ```bash
-# List available documentation scopes first
+# 1) 查看可用文档作用域（calcit 核心与当前项目已安装模块）及章节列表
 calcit docs scopes
-
-# List all chapters in the built-in calcit guidebook
 calcit docs list
-
-# List docs from one installed module
 calcit docs list --module respo.calcit
 
-# Read the local Agent guide (frontmatter, if present, is hidden automatically)
-calcit docs agents
-
-# Read a specific file (fuzzy matching supported)
-calcit docs read run.md
-
-# Read by title/alias instead of exact filename
-calcit docs read search-replace
-calcit docs read "CLI Code Editing"
-
-# List headings in a file (best first step before narrowing)
-calcit docs sections run.md
-
-# Jump by heading keyword(s)
-calcit docs read run.md quick start
-
-# Search for keywords across all chapters
-calcit docs search "polymorphism"
-
-# Search installed module docs only
-calcit docs search render --module respo.calcit
-
-# Read a specific installed module doc directly
-calcit docs read Respo-Agent --module respo.calcit
-```
-
-### Advanced Navigation (`read`)
-
-`calcit docs read` supports fuzzy heading matching to jump straight to a section, while `calcit docs sections` is the dedicated heading discovery step:
-
-```bash
-# Display the "Quick start" section of run.md
-calcit docs read run.md "Quick start"
-
-# Exclude subheadings from the output
-calcit docs read run.md "Quick start" --no-subheadings
-```
-
-### Precision Reading (`--start` / `--lines`)
-
-Use `docs read` with `--start` and `--lines` for large files where you need a specific range. `--start` skips that many lines (default 0) and `--lines` sets the range length (default 80):
-
-```bash
-# Read 50 lines starting from line 100 of common-patterns.md
-calcit docs read common-patterns.md --start 100 --lines 50
-
-# Resolve by alias/title first, then read a specific range
-calcit docs read search-replace --start 48 --lines 8
-
-# Read a module document by title/alias with the same resolver
-calcit docs read Respo-Agent --module respo.calcit --start 1 --lines 8
-
-# Discover headings first, then narrow
-calcit docs sections query.md
-calcit docs read query.md usages
-```
-
-### Pattern 2: Search globally, then open exact chapter
-
-```bash
-calcit docs search trait
-calcit docs read traits.md
-```
-
-### Pattern 3: Search by documentation scope
-
-```bash
-# Search one installed module directly
+# 2) 全局或指定模块关键词搜索
+calcit docs search "Core Language"
 calcit docs search defstyle --module respo.calcit
 
-# Search module Agent/docs together and let ranking pick the better hit
-calcit docs search render --module respo.calcit
-
-# Read one module document directly with the same resolver
+# 3) 先列出章节小节标题，再按小节关键词或行号区间精准读取
+calcit docs sections core-language.md
+calcit docs read core-language.md "缺失值"
+calcit docs read common-patterns.md --start 1 --lines 45
 calcit docs read Respo-Agent --module respo.calcit
 ```
 
-## Library Discovery (`docs remote-libs`)
+## 2. 远端包注册表检索（`docs remote-libs`）
 
-通过 `calcit docs remote-libs` 查询类库索引和远端 README；查询 Calcit 或已安装模块的文档时，继续使用 `calcit docs ...`。旧顶层入口 `calcit libs` 已移除，迁移时只需在 `libs` 前加上 `docs remote-`，其子命令和参数不变。
-
-### Searching Registry
+无需本地安装即可检索包注册表并阅读包内 Markdown 文档：
 
 ```bash
-# Search for libraries related to "web"
 calcit docs remote-libs search web
+calcit docs remote-libs readme respo.calcit
+calcit docs remote-libs readme respo.calcit --file Agents.md
 ```
 
-### Reading Readmes
+## 3. Markdown 代码块格式化与可执行验证
 
-You can read the documentation of any official library, even if not installed locally:
+编写或更新文档后，使用 `format-md` 统一 Cirru 缩进，并用 `check-md` 实际编译/执行代码块：
 
 ```bash
-# Show README of 'respo' module
-calcit docs remote-libs readme respo
-
-# Read a specific markdown file inside package
-calcit docs remote-libs readme respo --file Skills.md
+calcit docs format-md docs/core-language.md
+calcit docs format-md --check docs/core-language.md
+calcit docs check-md README.md --snapshot calcit.cirru
 ```
 
-### Low-Level File Listing
+代码块围栏标签语义：
 
-```bash
-# Prefer `calcit docs list --module memof` for installed module docs
-calcit docs list --module memof
-
-# `calcit docs remote-libs scan-md` remains available as a low-level compatibility shortcut
-calcit docs remote-libs scan-md memof
-```
-
-## Collaborative validation (`check-md`)
-
-`docs check-md` is used to verify that code blocks in your markdown documentation are correct and runnable:
-
-```bash
-calcit docs check-md README.md
-```
-
-默认使用 `calcit.cirru` Snapshot；项目使用其他 Snapshot 文件时，显式传入 `--snapshot <file>`，
-例如 `calcit docs check-md README.md --snapshot docs-example.cirru`。
-旧 `docs check-md --entry` 已停用；顶层和 `config` 命令的 `--entry` 才选择 Snapshot 内的具名入口。
-
-It supports specific block types:
-
-- `cirru`: Run and validate.
-- `cirru.no-run`: Validate syntax and preprocessing without running.
-- `cirru.no-check`: Skip checking (illustrative).
+| 围栏标签 | 验证行为 |
+| --- | --- |
+| ```` ```cirru ```` | 解析、静态类型检查并实际求值运行（推荐配 `assert=` 断言） |
+| ```` ```cirru.no-run ```` | 解析并运行预处理/类型检查，不求值运行（适合含宿主副作用片段） |
+| ```` ```cirru.edn ```` | 按严格 Cirru EDN 数据格式解析验证（不格式化改写） |
+| ```` ```cirru.no-check ```` | 仅校验 Cirru 词法与缩进格式，跳过求值（适合跨命名空间顶层声明示意） |
