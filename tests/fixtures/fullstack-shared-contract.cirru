@@ -201,6 +201,13 @@
             :error $ Option app.contract/ErrorWire
           :examples $ []
           :schema $ quote StructDef
+        'contract-ws? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn contract-ws? (ch)
+            let
+                code $ get-char-code ch
+              or (= code 9) (= code 10) (= code 13) (= code 32) (= code 160)
+          :examples $ []
+          :schema $ quote $ Fn String (-> Bool)
         'error->wire $ %{} 'CodeEntry
           :doc "|Convert nominal AppError enum to ErrorWire struct."
           :code $ quote $ defn error->wire (err)
@@ -255,10 +262,24 @@
                   qty-zero $ match (number->uint16 0)
                     (:ok n) n
                     (:err msg) (raise msg)
+                  nbsp $ char-from-code 160
                 assert=
                   Result :err $ AppError :empty-title
                   fulfill-order $ CreateOrderReq :title "|   " :quantity qty-ok :note None
+                assert=
+                  Result :err $ AppError :empty-title
+                  fulfill-order $ CreateOrderReq :title nbsp :quantity qty-ok :note None
                 assert= true $ .err? $ fulfill-order (CreateOrderReq :title |Pen :quantity qty-zero :note None)
+                match
+                  fulfill-order $ CreateOrderReq :title "| Pen " :quantity qty-ok :note None
+                  (:err _e) (raise |unexpected-error)
+                  (:ok resp)
+                    assert= |Pen $ :title resp
+                match
+                  fulfill-order $ CreateOrderReq :title (str nbsp "| Pen " nbsp) :quantity qty-ok :note None
+                  (:err _e) (raise |unexpected-error)
+                  (:ok resp)
+                    assert= |Pen $ :title resp
               :tags $ #{} :static-core :unit
         'render-order-summary $ %{} 'CodeEntry
           :doc "|Format OrderResp cleanly using Option note field."
@@ -280,17 +301,43 @@
                 OrderResultWire :ok? false :order None :error $ Some $ error->wire err
           :examples $ []
           :schema $ quote $ Fn (Result OrderResp AppError) (-> OrderResultWire)
+        'trim-contract-ws $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn trim-contract-ws (text)
+            let
+                total $ count text
+                start $ loop
+                    idx 0
+                  if (>= idx total) total $ match (&str:nth text idx)
+                    (:none) total
+                    (:some ch)
+                      if (contract-ws? ch)
+                        recur $ &+ idx 1
+                        , idx
+                end $ loop
+                    idx total
+                  if (<= idx start) start $ match
+                    &str:nth text $ &- idx 1
+                    (:none) start
+                    (:some ch)
+                      if (contract-ws? ch)
+                        recur $ &- idx 1
+                        , idx
+              &str:slice text start end
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
         'validate-order-req $ %{} 'CodeEntry
           :doc "|Pure validation and normalization for CreateOrderReq."
           :code $ quote $ defn validate-order-req (req)
             let
-                trimmed $ .trim $ :title req
+                trimmed $ trim-contract-ws $ :title req
                 qty $ :quantity req
                 clean-note $ match (:note req)
                   (:some text)
-                    if (.blank? text) None $ Some $ .trim text
+                    let
+                        trimmed-note $ trim-contract-ws text
+                      if (= trimmed-note |) None $ Some trimmed-note
                   (:none) None
-              if (.blank? trimmed)
+              if (= trimmed |)
                 Result :err $ AppError :empty-title
                 if
                   and (>= qty 1) (<= qty 100)

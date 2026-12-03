@@ -83,8 +83,8 @@ fn contract_namespace_passes_static_core_and_query_layer_classification() {
   assert_eq!(check_report["command"], "analyze.check-public");
   assert_eq!(check_report["data"]["target"], "static-core");
   assert_eq!(check_report["data"]["summary"]["passed"], true);
-  assert_eq!(check_report["data"]["summary"]["definitions_checked"], 12);
-  assert_eq!(check_report["data"]["summary"]["definitions_passed"], 12);
+  assert_eq!(check_report["data"]["summary"]["definitions_checked"], 14);
+  assert_eq!(check_report["data"]["summary"]["definitions_passed"], 14);
 
   let unit_tests = calcit_raw(&[FIXTURE, "test", "--require-match"]);
   assert!(
@@ -109,6 +109,8 @@ fn contract_namespace_passes_static_core_and_query_layer_classification() {
     "app.contract/AppError",
     "app.contract/OrderResultWire",
     "app.contract/validate-order-req",
+    "app.contract/contract-ws?",
+    "app.contract/trim-contract-ws",
     "app.contract/fulfill-order",
     "app.contract/render-order-summary",
   ] {
@@ -212,6 +214,20 @@ const rejectedTextClient = {
 };
 const textRejectErr = await mod.run_order_roundtrip(rejectedTextClient, "Pen", 2, false, "");
 assert.equal(textRejectErr, "err:transport-error:stream-aborted");
+
+const localClient = mod.make_local_transport();
+assert.equal(
+  await mod.run_order_roundtrip(localClient, " Pen ", 1, false, ""),
+  "ok:ord-1:Penx1=250",
+);
+assert.equal(
+  await mod.run_order_roundtrip(localClient, "\u00a0", 1, false, ""),
+  "err:empty-title",
+);
+assert.equal(
+  await mod.run_order_roundtrip(localClient, "\u00a0 Pen \u00a0", 1, false, ""),
+  "ok:ord-1:Penx1=250",
+);
 "#;
 
   let node = Command::new("node")
@@ -346,6 +362,40 @@ fn wasi_service_passes_check_only_compiles_deterministically_and_runs_e2e_with_b
     })
   );
 
+  let err_nbsp = run_wasmtime_command(&wasmtime_cli, &wasm_path, "{\"title\":\"\u{00a0}\",\"quantity\":1}".as_bytes());
+  assert_eq!(err_nbsp.status.code(), Some(0), "{}", String::from_utf8_lossy(&err_nbsp.stderr));
+  let err_nbsp_json: Value = serde_json::from_slice(&err_nbsp.stdout).expect("parse err_nbsp JSON");
+  assert_eq!(
+    err_nbsp_json,
+    serde_json::json!({
+      "ok?": false,
+      "error": {
+        "kind": "empty-title"
+      }
+    })
+  );
+
+  let ok_pen_control = run_wasmtime_command(&wasmtime_cli, &wasm_path, br#"{"title":" Pen ","quantity":1}"#);
+  assert_eq!(
+    ok_pen_control.status.code(),
+    Some(0),
+    "{}",
+    String::from_utf8_lossy(&ok_pen_control.stderr)
+  );
+  let ok_pen_json: Value = serde_json::from_slice(&ok_pen_control.stdout).expect("parse ok_pen JSON");
+  assert_eq!(
+    ok_pen_json,
+    serde_json::json!({
+      "ok?": true,
+      "order": {
+        "order-id": "ord-1",
+        "title": "Pen",
+        "quantity": 1,
+        "total-cents": 250
+      }
+    })
+  );
+
   let err_codec = run_wasmtime_command(&wasmtime_cli, &wasm_path, br#"{"title":123,"quantity":1}"#);
   assert_eq!(err_codec.status.code(), Some(0), "{}", String::from_utf8_lossy(&err_codec.stderr));
   let err_codec_json: Value = serde_json::from_slice(&err_codec.stdout).expect("parse err_codec JSON");
@@ -416,6 +466,18 @@ assert.equal(
   "err:empty-title",
 );
 assert.equal(
+  await mod.run_order_roundtrip(wasiTransport, "\u00a0", 1, false, ""),
+  "err:empty-title",
+);
+assert.equal(
+  await mod.run_order_roundtrip(wasiTransport, " Pen ", 1, false, ""),
+  "ok:ord-1:Penx1=250",
+);
+assert.equal(
+  await mod.run_order_roundtrip(wasiTransport, "\u00a0 Pen \u00a0", 1, false, ""),
+  "ok:ord-1:Penx1=250",
+);
+assert.equal(
   await mod.run_order_roundtrip(wasiTransport, "Pen", 0, false, ""),
   "err:invalid-quantity:quantity-must-be-between-1-and-100",
 );
@@ -451,7 +513,7 @@ fn contract_drift_fails_static_check_on_both_browser_and_wasi() {
       "remove-option-optionality",
       "app.contract/CreateOrderReq",
       "quote $ defstruct CreateOrderReq (:title String) (:quantity UInt16) (:note String)",
-      "E_DYNAMIC_METHOD_DISPATCH",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
     (
       "change-quantity-field-type",
