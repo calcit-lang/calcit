@@ -3434,6 +3434,7 @@ fn direct_scalar_type_test(expr: &Calcit) -> bool {
         }),
         Some(Calcit::Proc(
           CalcitProc::NativeEquals
+          | CalcitProc::Identical
           | CalcitProc::Set
           | CalcitProc::NativeInclude
           | CalcitProc::NativeExclude

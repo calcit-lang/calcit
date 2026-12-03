@@ -176,11 +176,116 @@ pub(super) fn join_merge_map_operand(
   true
 }
 
+fn nominal_enum_slot_args<'a>(ty: &'a Arc<CalcitTypeAnnotation>, expected_id: &str) -> Option<&'a [Arc<CalcitTypeAnnotation>]> {
+  let def = ty.resolve_to_enum()?;
+  if enum_identity_tag(&def) != expected_id {
+    return None;
+  }
+  match ty.as_ref() {
+    CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => Some(args.as_slice()),
+    _ => None,
+  }
+}
+
+fn nominal_struct_slot_args<'a>(
+  ty: &'a Arc<CalcitTypeAnnotation>,
+  expected_def: &CalcitStructDef,
+) -> Option<&'a [Arc<CalcitTypeAnnotation>]> {
+  let def = ty.resolve_to_struct()?;
+  let same_struct = match (def.definition_ref.as_deref(), expected_def.definition_ref.as_deref()) {
+    (Some(a), Some(b)) => a == b,
+    _ => def.name == expected_def.name && def.fields == expected_def.fields,
+  };
+  if !same_struct {
+    return None;
+  }
+  match ty.as_ref() {
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => Some(args.as_slice()),
+    _ => None,
+  }
+}
+
+fn effective_nominal_branch_slot(
+  slot: &Arc<CalcitTypeAnnotation>,
+  hint_slot: Option<&Arc<CalcitTypeAnnotation>>,
+) -> Arc<CalcitTypeAnnotation> {
+  if slot.contains_type_var() && hint_slot.is_some_and(|h| matches!(expand_wasm_value_type(h).as_ref(), CalcitTypeAnnotation::Never)) {
+    crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone()
+  } else {
+    slot.clone()
+  }
+}
+
 pub(super) fn join_collection_branch_evidences(left: &WasmTypeEvidence, right: &WasmTypeEvidence) -> Option<WasmTypeEvidence> {
   let l_exp = CalcitTypeAnnotation::expand_schema_alias(&left.annotation);
   let r_exp = CalcitTypeAnnotation::expand_schema_alias(&right.annotation);
   let l_empty = left.set_member_types.as_deref() == Some(&[]);
   let r_empty = right.set_member_types.as_deref() == Some(&[]);
+  if let (Some(l_def), Some(r_def)) = (l_exp.resolve_to_enum(), r_exp.resolve_to_enum()) {
+    let expected_id = enum_identity_tag(&l_def);
+    if enum_identity_tag(&r_def) == expected_id
+      && let (Some(l_args), Some(r_args)) = (
+        nominal_enum_slot_args(&l_exp, &expected_id),
+        nominal_enum_slot_args(&r_exp, &expected_id),
+      )
+      && l_args.len() == r_args.len()
+      && !l_args.is_empty()
+    {
+      let l_hint = left.codec_hint.as_ref().map(expand_wasm_value_type).and_then(|h| match h.as_ref() {
+        CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args)
+          if h.resolve_to_enum().is_some_and(|d| enum_identity_tag(&d) == expected_id) =>
+        {
+          Some(args.clone())
+        }
+        _ => None,
+      });
+      let r_hint = right
+        .codec_hint
+        .as_ref()
+        .map(expand_wasm_value_type)
+        .and_then(|h| match h.as_ref() {
+          CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args)
+            if h.resolve_to_enum().is_some_and(|d| enum_identity_tag(&d) == expected_id) =>
+          {
+            Some(args.clone())
+          }
+          _ => None,
+        });
+      let joined_args = l_args
+        .iter()
+        .zip(r_args.iter())
+        .enumerate()
+        .map(|(idx, (la, ra))| {
+          join_collection_slot_type(
+            &effective_nominal_branch_slot(la, l_hint.as_deref().and_then(|args| args.get(idx))),
+            &effective_nominal_branch_slot(ra, r_hint.as_deref().and_then(|args| args.get(idx))),
+          )
+        })
+        .collect();
+      return Some(WasmTypeEvidence {
+        annotation: Arc::new(CalcitTypeAnnotation::Enum(Arc::new(l_def), Arc::new(joined_args))),
+        exact_impls: left.exact_impls && right.exact_impls,
+        ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+      });
+    }
+  }
+  if let (Some(l_def), Some(r_def)) = (l_exp.resolve_to_struct(), r_exp.resolve_to_struct())
+    && let (Some(l_args), Some(r_args)) = (nominal_struct_slot_args(&l_exp, &l_def), nominal_struct_slot_args(&r_exp, &l_def))
+    && nominal_struct_slot_args(&r_exp, &r_def).is_some()
+    && l_args.len() == r_args.len()
+    && !l_args.is_empty()
+  {
+    let joined_args = l_args
+      .iter()
+      .zip(r_args.iter())
+      .map(|(la, ra)| join_collection_slot_type(la, ra))
+      .collect();
+    return Some(WasmTypeEvidence {
+      annotation: Arc::new(CalcitTypeAnnotation::Struct(Arc::new(l_def), Arc::new(joined_args))),
+      exact_impls: left.exact_impls && right.exact_impls,
+      ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+    });
+  }
   let annotation = match (l_exp.as_ref(), r_exp.as_ref()) {
     (CalcitTypeAnnotation::Map(lk, lv), CalcitTypeAnnotation::Map(rk, rv)) => Arc::new(CalcitTypeAnnotation::Map(
       join_collection_slot_type(&effective_collection_slot(lk, l_empty), &effective_collection_slot(rk, r_empty)),
@@ -2965,19 +3070,97 @@ pub(super) fn infer_encoded_codec_hint(annotation: &Arc<CalcitTypeAnnotation>) -
 /// A declared data result is not a witness for value-carried implementations.
 /// Recover that witness from the checked body with the actual argument evidence.
 pub(super) fn replace_unbound_type_vars_with_never(annotation: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  replace_unbound_type_vars_with_never_in_scope(annotation, &HashSet::new())
+}
+
+fn replace_fn_unbound_type_vars(
+  sig: &crate::wasm::host::calcit::CalcitFnTypeAnnotation,
+  bound: &HashSet<Arc<str>>,
+) -> Arc<crate::wasm::host::calcit::CalcitFnTypeAnnotation> {
+  let mut inner_bound = bound.clone();
+  for g in sig.generics.iter() {
+    inner_bound.insert(g.clone());
+  }
+  Arc::new(crate::wasm::host::calcit::CalcitFnTypeAnnotation {
+    arg_types: sig
+      .arg_types
+      .iter()
+      .map(|a| replace_unbound_type_vars_with_never_in_scope(a, &inner_bound))
+      .collect(),
+    return_type: replace_unbound_type_vars_with_never_in_scope(&sig.return_type, &inner_bound),
+    rest_type: sig
+      .rest_type
+      .as_ref()
+      .map(|r| replace_unbound_type_vars_with_never_in_scope(r, &inner_bound)),
+    guard: sig
+      .guard
+      .as_ref()
+      .map(|g| replace_unbound_type_vars_with_never_in_scope(g, &inner_bound)),
+    cases: Arc::new(
+      sig
+        .cases
+        .iter()
+        .map(|case| replace_fn_unbound_type_vars(case, &inner_bound))
+        .collect(),
+    ),
+    ..sig.clone()
+  })
+}
+
+fn replace_unbound_type_vars_with_never_in_scope(
+  annotation: &Arc<CalcitTypeAnnotation>,
+  bound: &HashSet<Arc<str>>,
+) -> Arc<CalcitTypeAnnotation> {
+  use CalcitTypeAnnotation as T;
   if !annotation.contains_type_var() {
     return annotation.clone();
   }
   match annotation.as_ref() {
-    CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_) => {
-      crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone()
-    }
-    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(replace_unbound_type_vars_with_never(inner))),
-    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(replace_unbound_type_vars_with_never(inner))),
-    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
-      replace_unbound_type_vars_with_never(k),
-      replace_unbound_type_vars_with_never(v),
+    T::TypeVar(name) if !bound.contains(name) => crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone(),
+    T::TypeSlot(_) => crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone(),
+    T::List(inner) => Arc::new(T::List(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
+    T::Set(inner) => Arc::new(T::Set(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
+    T::Ref(inner) => Arc::new(T::Ref(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
+    T::Nullable(inner, origin) => Arc::new(T::Nullable(replace_unbound_type_vars_with_never_in_scope(inner, bound), *origin)),
+    T::Variadic(inner) => Arc::new(T::Variadic(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
+    T::Map(k, v) => Arc::new(T::Map(
+      replace_unbound_type_vars_with_never_in_scope(k, bound),
+      replace_unbound_type_vars_with_never_in_scope(v, bound),
     )),
+    T::Tuple(slots) => Arc::new(T::Tuple(Arc::new(
+      slots
+        .iter()
+        .map(|slot| replace_unbound_type_vars_with_never_in_scope(slot, bound))
+        .collect(),
+    ))),
+    T::TypeRef(name, args) => Arc::new(T::TypeRef(
+      name.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| replace_unbound_type_vars_with_never_in_scope(arg, bound))
+          .collect(),
+      ),
+    )),
+    T::Struct(def, args) => Arc::new(T::Struct(
+      def.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| replace_unbound_type_vars_with_never_in_scope(arg, bound))
+          .collect(),
+      ),
+    )),
+    T::Enum(def, args) => Arc::new(T::Enum(
+      def.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| replace_unbound_type_vars_with_never_in_scope(arg, bound))
+          .collect(),
+      ),
+    )),
+    T::Fn(sig) => Arc::new(T::Fn(replace_fn_unbound_type_vars(sig, bound))),
     _ => annotation.clone(),
   }
 }

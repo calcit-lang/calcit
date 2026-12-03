@@ -962,6 +962,7 @@ pub(super) fn build_runtime_fns(
   fns.push(build_rt_identical_boxed(
     str_compare_idx,
     (nil_tag, unit_tag, bool_tag, number_tag, require_tag("tag"), string_tag),
+    [require_tag("enum-def"), require_tag("struct-def")],
   ));
 
   let map_key_hash_idx = base_index + fns.len() as u32;
@@ -2007,6 +2008,7 @@ fn build_rt_eq_scalar_vs_boxed(
 fn build_rt_identical_boxed(
   str_compare_idx: u32,
   (nil_tag, unit_tag, bool_tag, number_tag, tag_tag, string_tag): (i32, i32, i32, i32, i32, i32),
+  definition_tags: [i32; 2],
 ) -> CompiledFn {
   // params: 0 = a (f64 heap ptr), 1 = b (f64 heap ptr) -> i32
   let mut b = RuntimeFnBuilder::new(2);
@@ -2075,6 +2077,12 @@ fn build_rt_identical_boxed(
   b.emit(Instruction::I32Const(tag_tag));
   b.emit(Instruction::I32Eq);
   b.emit(Instruction::I32Or);
+  for def_tag in definition_tags {
+    b.emit(Instruction::LocalGet(tag_a));
+    b.emit(Instruction::I32Const(def_tag));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::I32Or);
+  }
   b.emit(Instruction::If(BlockType::Empty));
   b.emit(Instruction::LocalGet(ptr_a));
   b.emit(Instruction::F64Load(mem_arg_f64(0)));
