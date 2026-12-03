@@ -377,7 +377,10 @@ fn brief_diagnostics_preserve_nested_collection_arguments() {
     CalcitTypeAnnotation::Set(Arc::new(CalcitTypeAnnotation::String)).to_brief_string(),
     "set<:string>"
   );
-  assert_eq!(CalcitTypeAnnotation::Ref(number).to_brief_string(), "ref<:number>");
+  assert_eq!(
+    CalcitTypeAnnotation::Ref(number, FnOpenReasonNote(None)).to_brief_string(),
+    "ref<:number>"
+  );
   assert_eq!(
     CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![list.clone()])).to_brief_string(),
     "'calcit.core/Option<list<:number>>"
@@ -683,7 +686,7 @@ fn bootstrap_core_trait_names_match_core_impl_definitions() {
     (CalcitTypeAnnotation::List(dynamic.clone()), "&core-list-impls"),
     (CalcitTypeAnnotation::Map(dynamic.clone(), dynamic.clone()), "&core-map-impls"),
     (CalcitTypeAnnotation::Set(dynamic.clone()), "&core-set-impls"),
-    (CalcitTypeAnnotation::Ref(dynamic), "&core-ref-impls"),
+    (CalcitTypeAnnotation::Ref(dynamic, FnOpenReasonNote(None)), "&core-ref-impls"),
     (CalcitTypeAnnotation::String, "&core-string-impls"),
     (CalcitTypeAnnotation::Number, "&core-number-impls"),
     (CalcitTypeAnnotation::DynFn, "&core-fn-impls"),
@@ -1668,8 +1671,8 @@ fn inferred_never_keeps_generic_bindings_and_ref_invariance_sound() {
   assert!(CalcitTypeAnnotation::Never.is_proven_for(&number));
   assert!(!number.is_proven_for(&CalcitTypeAnnotation::Never));
   assert!(!DYNAMIC_TYPE.is_proven_for(&number));
-  let empty_ref = CalcitTypeAnnotation::Ref(NEVER_TYPE.clone());
-  let live_ref = CalcitTypeAnnotation::Ref(number);
+  let empty_ref = CalcitTypeAnnotation::Ref(NEVER_TYPE.clone(), FnOpenReasonNote(None));
+  let live_ref = CalcitTypeAnnotation::Ref(number, FnOpenReasonNote(None));
   assert!(!empty_ref.is_proven_for(&live_ref));
   assert!(!live_ref.is_proven_for(&empty_ref));
   let mut ref_proof = CallTypeProof::new(&[Arc::from("T")], std::slice::from_ref(&variable), &[]);
@@ -1739,10 +1742,10 @@ fn call_type_proof_does_not_keep_concrete_precision_after_dynamic_transport() {
     assert!(actual.iter().any(|actual| !proof.prove(actual, &t).is_proven()));
     assert!(proof.result(&t).is_none());
   }
-  let invariant = Arc::new(CalcitTypeAnnotation::Ref(t.clone()));
+  let invariant = Arc::new(CalcitTypeAnnotation::Ref(t.clone(), FnOpenReasonNote(None)));
   let actual = [
-    Arc::new(CalcitTypeAnnotation::Ref(number.clone())),
-    Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone())),
+    Arc::new(CalcitTypeAnnotation::Ref(number.clone(), FnOpenReasonNote(None))),
+    Arc::new(CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
   ];
   let mut proof = CallTypeProof::new(&[Arc::from("T")], std::slice::from_ref(&invariant), &actual);
   proof.prepare_inputs(actual.iter().map(|actual| (actual.as_ref(), invariant.as_ref())));
@@ -1856,7 +1859,7 @@ fn callback_input_instantiation_keeps_output_proof_and_caller_rigidity() {
 #[test]
 fn call_type_proof_resolves_invariant_evidence_without_rebinding_the_caller() {
   let t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-  let reference = Arc::new(CalcitTypeAnnotation::Ref(t.clone()));
+  let reference = Arc::new(CalcitTypeAnnotation::Ref(t.clone(), FnOpenReasonNote(None)));
   let mut proof = CallTypeProof::new(
     &[Arc::from("T")],
     std::slice::from_ref(&reference),
@@ -1864,7 +1867,7 @@ fn call_type_proof_resolves_invariant_evidence_without_rebinding_the_caller() {
   );
   assert!(proof.prove(&reference, &reference).is_proven());
   assert_eq!(proof.result(&t), Some(t));
-  let concrete = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Number));
+  let concrete = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Number), FnOpenReasonNote(None));
   assert!(!proof.prove(&concrete, &reference).is_proven());
 
   let a = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("A")));
@@ -3304,10 +3307,13 @@ fn bound_type_var_matches_whole_nullable_type() {
 #[test]
 fn callee_generic_binds_to_caller_variable_inside_ref_callback() {
   let callback = |input: CalcitTypeAnnotation| {
-    Arc::new(CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::from_function_parts(
-      vec![Arc::new(input)],
-      Arc::new(CalcitTypeAnnotation::Unit),
-    ))))
+    Arc::new(CalcitTypeAnnotation::Ref(
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(input)],
+        Arc::new(CalcitTypeAnnotation::Unit),
+      )),
+      FnOpenReasonNote(None),
+    ))
   };
   let callee: Arc<str> = Arc::from("Op");
   let caller = CalcitTypeAnnotation::TypeVar(Arc::from("P"));
@@ -3361,8 +3367,8 @@ fn proof_is_transactional_and_does_not_synthesize_optional_bindings() {
 #[test]
 fn proof_rejects_dynamic_inside_ref_and_erased_applied_arguments() {
   let mut bindings = TypeBindings::new();
-  let dynamic_ref = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Dynamic));
-  let number_ref = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Number));
+  let dynamic_ref = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Dynamic), FnOpenReasonNote(None));
+  let number_ref = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Number), FnOpenReasonNote(None));
   assert_eq!(
     dynamic_ref.prove_with_bindings(&number_ref, &mut bindings),
     TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
@@ -3372,10 +3378,13 @@ fn proof_rejects_dynamic_inside_ref_and_erased_applied_arguments() {
     TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
   );
 
-  let optional_number_ref = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Nullable(
-    Arc::new(CalcitTypeAnnotation::Number),
-    NullableOrigin::Inferred,
-  )));
+  let optional_number_ref = CalcitTypeAnnotation::Ref(
+    Arc::new(CalcitTypeAnnotation::Nullable(
+      Arc::new(CalcitTypeAnnotation::Number),
+      NullableOrigin::Inferred,
+    )),
+    FnOpenReasonNote(None),
+  );
   assert!(!number_ref.prove_with_bindings(&optional_number_ref, &mut bindings).is_proven());
 
   let bare = CalcitTypeAnnotation::TypeRef(Arc::from("app/Box"), Arc::new(vec![]));
@@ -3943,7 +3952,7 @@ fn runtime_container_checks_walk_their_elements() {
   let wrong_key = Calcit::Map(rpds::HashTrieMap::new_sync().insert(Calcit::Number(1.0), Calcit::Number(1.0)));
   assert!(!value_matches_type_annotation(&wrong_key, &tag_numbers));
 
-  let number_ref = T::Ref(Arc::new(T::Number));
+  let number_ref = T::Ref(Arc::new(T::Number), FnOpenReasonNote(None));
   let cell = |value: Calcit| Calcit::Ref(Arc::from("deep-check"), Arc::new(std::sync::Mutex::new((value, HashMap::new()))));
   assert!(value_matches_type_annotation(&cell(Calcit::Number(1.0)), &number_ref));
   assert!(!value_matches_type_annotation(&cell(Calcit::Str("x".into())), &number_ref));

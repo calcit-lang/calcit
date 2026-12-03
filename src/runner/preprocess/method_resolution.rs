@@ -1842,7 +1842,7 @@ pub(super) fn annotation_dynamic_weight(type_value: &CalcitTypeAnnotation) -> us
     CalcitTypeAnnotation::DynFn => 100,
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
     | CalcitTypeAnnotation::Variadic(inner) => annotation_dynamic_weight(inner),
     CalcitTypeAnnotation::Map(key, value) => annotation_dynamic_weight(key) + annotation_dynamic_weight(value),

@@ -673,7 +673,7 @@ fn dyn_box_nested_open_type_reason_inner(
         })
         .or_else(|| dyn_box_nested_open_type_reason_inner(&sig.return_type, visiting_slots, depth + 1))
     }
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner) => {
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner, _) => {
       dyn_box_nested_open_type_reason_inner(inner, visiting_slots, depth + 1)
     }
     CalcitTypeAnnotation::Map(k, v) => dyn_box_nested_open_type_reason_inner(k, visiting_slots, depth + 1)

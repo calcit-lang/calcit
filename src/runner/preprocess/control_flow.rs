@@ -249,7 +249,7 @@ pub(super) fn static_runtime_type_kind(ty: &CalcitTypeAnnotation) -> Option<&'st
     T::Macro(_) => Some("macro"),
     T::Nil => Some("nil"),
     T::Unit => Some("unit"),
-    T::Ref(_) => Some("ref"),
+    T::Ref(_, _) => Some("ref"),
     T::Buffer => Some("buffer"),
     T::BufList => Some("buf-list"),
     T::CirruQuote => Some("cirru-quote"),

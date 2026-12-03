@@ -594,7 +594,7 @@ pub(super) fn is_concrete_non_nullable_type_inner(ty: &CalcitTypeAnnotation, vis
     | CalcitTypeAnnotation::Buffer
     | CalcitTypeAnnotation::BufList
     | CalcitTypeAnnotation::CirruQuote
-    | CalcitTypeAnnotation::Ref(_)
+    | CalcitTypeAnnotation::Ref(_, _)
     | CalcitTypeAnnotation::StructValue(_)
     | CalcitTypeAnnotation::Struct(_, _)
     | CalcitTypeAnnotation::StructDef(_)

@@ -107,13 +107,10 @@ where
       resolve_dyn_trait,
       strip_open,
     ))),
-    CalcitTypeAnnotation::Ref(inner) => Arc::new(CalcitTypeAnnotation::Ref(map_type_and_trait_references(
-      inner.clone(),
-      resolve_type_ref,
-      resolve_trait_bound,
-      resolve_dyn_trait,
-      strip_open,
-    ))),
+    CalcitTypeAnnotation::Ref(inner, open_reason) => Arc::new(CalcitTypeAnnotation::Ref(
+      map_type_and_trait_references(inner.clone(), resolve_type_ref, resolve_trait_bound, resolve_dyn_trait, strip_open),
+      if strip_open { super::FnOpenReasonNote(None) } else { *open_reason },
+    )),
     CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
       map_type_and_trait_references(inner.clone(), resolve_type_ref, resolve_trait_bound, resolve_dyn_trait, strip_open),
       *origin,

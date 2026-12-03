@@ -134,7 +134,7 @@ impl CalcitSyntax {
       let any_t = Arc::new(CalcitTypeAnnotation::Any);
       let list_dyn = Arc::new(CalcitTypeAnnotation::List(Arc::clone(&dyn_t)));
       let value_t = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
-      let ref_value_t = Arc::new(CalcitTypeAnnotation::Ref(Arc::clone(&value_t)));
+      let ref_value_t = Arc::new(CalcitTypeAnnotation::Ref(Arc::clone(&value_t), super::FnOpenReasonNote(None)));
 
       let mut map = HashMap::with_hasher(foldhash::fast::FixedState::default());
       for syntax in CalcitSyntax::iter() {
@@ -254,7 +254,7 @@ mod tests {
   #[test]
   fn reset_signature_preserves_the_ref_value_type() {
     let signature = CalcitSyntax::Reset.get_type_signature().expect("reset! signature");
-    let CalcitTypeAnnotation::Ref(inner) = signature.param_types[0].as_ref() else {
+    let CalcitTypeAnnotation::Ref(inner, _) = signature.param_types[0].as_ref() else {
       panic!("reset! first parameter must be Ref<T>");
     };
     assert_eq!(inner, &signature.param_types[1]);

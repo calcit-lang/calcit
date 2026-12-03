@@ -316,7 +316,7 @@ impl<'a> ReachabilityState<'a> {
     match annotation.as_ref() {
       CalcitTypeAnnotation::List(inner)
       | CalcitTypeAnnotation::Set(inner)
-      | CalcitTypeAnnotation::Ref(inner)
+      | CalcitTypeAnnotation::Ref(inner, _)
       | CalcitTypeAnnotation::Variadic(inner)
       | CalcitTypeAnnotation::Nullable(inner, _) => {
         self.visit_annotation(inner, current_ns);
@@ -1522,7 +1522,7 @@ fn collect_dyn_trait_strings_from_annotation(
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
     | CalcitTypeAnnotation::Nullable(inner, _) => {
       collect_dyn_trait_strings_from_annotation(inner, strings, seen);

@@ -118,7 +118,7 @@ fn mentions_dynamic(annotation: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
   match annotation {
     T::Dynamic | T::DynFn | T::AnonymousEnum | T::Custom(_) | T::JsObject => true,
-    T::List(inner) | T::Set(inner) | T::Ref(inner) | T::Nullable(inner, _) | T::Variadic(inner) => mentions_dynamic(inner),
+    T::List(inner) | T::Set(inner) | T::Ref(inner, _) | T::Nullable(inner, _) | T::Variadic(inner) => mentions_dynamic(inner),
     T::Map(key, value) => mentions_dynamic(key) || mentions_dynamic(value),
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) | T::Tuple(args) => args.iter().any(|arg| mentions_dynamic(arg)),
     T::Fn(signature) => {
@@ -232,7 +232,7 @@ impl CalcitUnionDef {
       T::Map(_, _) => builtin(UnionMemberKind::Map, "Map"),
       T::Set(_) => builtin(UnionMemberKind::Set, "Set"),
       T::Fn(_) => builtin(UnionMemberKind::Fn, "Fn"),
-      T::Ref(_) => builtin(UnionMemberKind::Ref, "Ref"),
+      T::Ref(_, _) => builtin(UnionMemberKind::Ref, "Ref"),
       T::Buffer => builtin(UnionMemberKind::Buffer, "Buffer"),
       T::CirruQuote => builtin(UnionMemberKind::CirruQuote, "CirruQuote"),
       T::FfiResource => builtin(UnionMemberKind::FfiResource, "FfiResource"),

@@ -628,6 +628,37 @@ pub(super) fn validate_standalone_type_schema(schema: &Cirru) -> Result<(), Stri
     ));
   }
 
+  if let Cirru::List(items) = schema
+    && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "::")
+    && items.get(1).and_then(canonical_schema_symbol_from_cirru) == Some("Ref")
+  {
+    match items.len() {
+      3 => {}
+      4 => {
+        let Cirru::List(meta_items) = &items[3] else {
+          return Err("`Ref` metadata clause must be `({} (:open <reason>))`".to_owned());
+        };
+        let [Cirru::Leaf(head), Cirru::List(pair)] = meta_items.as_slice() else {
+          return Err("`Ref` metadata clause must be `({} (:open <reason>))`".to_owned());
+        };
+        if head.as_ref() != "{}" || pair.len() != 2 || !matches!(&pair[0], Cirru::Leaf(key) if key.as_ref() == ":open") {
+          return Err("`Ref` metadata clause only supports `(:open <reason>)`".to_owned());
+        }
+        if !matches!(&pair[1], Cirru::Leaf(value) if value.starts_with(':') && crate::calcit::FnOpenReason::parse(value).is_some()) {
+          return Err(
+            "`:open` must be `:reflect`, `:decode`, `:host` or `:cache` (`:intrinsic` is reserved for calcit.core)".to_owned(),
+          );
+        }
+      }
+      _ => {
+        return Err(format!(
+          "`Ref` expects 1 type argument and optional `(:open <reason>)`, got {}",
+          items.len().saturating_sub(2)
+        ));
+      }
+    }
+  }
+
   let schema_edn = schema_cirru_to_edn(schema.clone());
   if matches!(schema_edn, Edn::Nil) {
     return Err("Failed to convert standalone type schema into EDN".to_owned());
@@ -993,7 +1024,7 @@ pub fn validate_schema_for_write(schema: &Cirru) -> Result<(), String> {
   if let Some(open) = open_node
     && !matches!(open, Cirru::Leaf(value) if value.starts_with(':') && crate::calcit::FnOpenReason::parse(value).is_some())
   {
-    return Err("`:open` must be `:reflect`, `:decode` or `:host` (`:intrinsic` is reserved for calcit.core)".to_owned());
+    return Err("`:open` must be `:reflect`, `:decode`, `:host` or `:cache` (`:intrinsic` is reserved for calcit.core)".to_owned());
   }
 
   if let Some(async_value) = async_node

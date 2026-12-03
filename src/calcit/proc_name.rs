@@ -908,7 +908,7 @@ mod tests {
     let atom = CalcitProc::Ref.get_type_signature().expect("ref signature");
     assert!(matches!(
       atom.return_type.as_ref(),
-      CalcitTypeAnnotation::Ref(inner)
+      CalcitTypeAnnotation::Ref(inner, _)
         if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
     ));
     assert!(matches!(
@@ -920,7 +920,7 @@ mod tests {
     assert!(matches!(
       add_watch.arg_types.as_slice(),
       [reference, key, callback]
-        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner)
+        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner, _)
           if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
           && matches!(key.as_ref(), CalcitTypeAnnotation::Tag)
           && matches!(callback.as_ref(), CalcitTypeAnnotation::Fn(signature)
@@ -934,7 +934,7 @@ mod tests {
     assert!(matches!(
       remove_watch.arg_types.as_slice(),
       [reference, key]
-        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner)
+        if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(inner, _)
           if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
           && matches!(key.as_ref(), CalcitTypeAnnotation::Tag)
     ));

@@ -10508,3 +10508,83 @@ fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
   )
   .expect("unlocated explicit nil join in explicit -> Dynamic return must stay allowed");
 }
+
+#[test]
+fn static_core_rejects_open_ref_cache_annotations() {
+  let _guard = lock_preprocess_test_state();
+  let marked = cirru_parser::parse("Ref Dynamic (:open :cache)").expect("parse schema").remove(0);
+  let schema = crate::snapshot::parse_schema_annotation_for_write(&marked).expect("open ref schema parses");
+  let reason = static_core::find_non_static_core_type_reason(schema.as_ref(), &mut HashSet::new())
+    .expect("--static-core must reject open Ref boundary annotations");
+  assert!(reason.contains("(:open cache)"), "unexpected reason: {reason}");
+}
+
+#[test]
+fn contextual_enum_and_map_and_callback_input_helpers_preserve_contracts() {
+  let _guard = lock_preprocess_test_state();
+  let number = Arc::new(CalcitTypeAnnotation::Number);
+  let string = Arc::new(CalcitTypeAnnotation::String);
+  let tag = Arc::new(CalcitTypeAnnotation::Tag);
+  let handler = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![number.clone()], string.clone()));
+  let sym = |name: &str| Calcit::Symbol {
+    sym: Arc::from(name),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("calcit.core"),
+      at_def: Arc::from("Result"),
+    }),
+    location: None,
+  };
+  let result_def = crate::calcit::CalcitEnumDef::from_struct(crate::calcit::CalcitStructValue::from_values(
+    Arc::new(crate::calcit::CalcitStructDef {
+      field_defaults: Default::default(),
+      definition_ref: Some(Arc::from("calcit.core/Result")),
+      name: EdnTag::new("Result"),
+      fields: Arc::new(vec![EdnTag::new("ok"), EdnTag::new("err")]),
+      field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 2]),
+      generics: Arc::new(vec![Arc::from("T"), Arc::from("E")]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    }),
+    vec![
+      Calcit::List(Arc::new(CalcitList::from(&[sym("T")] as &[Calcit]))),
+      Calcit::List(Arc::new(CalcitList::from(&[sym("E")] as &[Calcit]))),
+    ],
+  ))
+  .expect("valid Result enum")
+  .with_definition_ref("calcit.core", "Result");
+  let expected_result = Arc::new(CalcitTypeAnnotation::Enum(
+    Arc::new(result_def.clone()),
+    Arc::new(vec![handler.clone(), string]),
+  ));
+
+  let ok_payload = call_lowering::contextual_enum_payload_type(Some(&expected_result), &result_def, "ok", 0)
+    .expect("Result :ok payload should instantiate from offered Result");
+  assert_eq!(ok_payload, handler);
+
+  let err_expected = Arc::new(CalcitTypeAnnotation::Enum(
+    Arc::new(result_def.clone()),
+    Arc::new(vec![number.clone(), handler.clone()]),
+  ));
+  let err_payload = call_lowering::contextual_enum_payload_type(Some(&err_expected), &result_def, "err", 0)
+    .expect("Result :err payload should instantiate from offered Result");
+  assert_eq!(err_payload, handler);
+
+  let offered_map = Arc::new(CalcitTypeAnnotation::Map(tag.clone(), handler.clone()));
+  assert_eq!(call_lowering::resolve_offered_map_hint(Some(&offered_map)), Some((tag, handler)));
+
+  let generic_fn = Arc::new(CalcitTypeAnnotation::from_function_parts(
+    vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("A")))],
+    Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("B"))),
+  ));
+  let bindings = HashMap::from([(Arc::from("A"), number.clone())]);
+  let filled = call_lowering::offered_callback_inputs(Some(&bindings), Some(&generic_fn))
+    .expect("offered bindings fill callback input generics while preserving return pattern");
+  let CalcitTypeAnnotation::Fn(filled_sig) = filled.as_ref() else {
+    panic!("expected Fn");
+  };
+  assert_eq!(filled_sig.arg_types, vec![number]);
+  assert!(
+    matches!(filled_sig.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "B"),
+    "return contract must stay untouched so strict return proofs are not weakened"
+  );
+}

@@ -661,6 +661,11 @@ pub fn collect_open_family_count(snapshot: &Snapshot, namespaces: &HashSet<Strin
         {
           return false;
         }
+        if let CalcitTypeAnnotation::Ref(_, open_reason) = annotation
+          && ref_project_open_reason(*open_reason).is_some()
+        {
+          return false;
+        }
         match annotation.open_family_name() {
           Some("AnyEnum") => count.any_enum += 1,
           Some("AnyFn") => count.any_fn += 1,
@@ -697,7 +702,7 @@ impl OpenWithoutReasonHit {
   pub fn message(&self) -> String {
     if self.reserved_intrinsic {
       return String::from(
-        "[Error] `(:open :intrinsic)` is reserved for calcit.core functions whose types the checker decides with a built-in rule; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
+        "[Error] `(:open :intrinsic)` is reserved for calcit.core functions whose types the checker decides with a built-in rule; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`",
       );
     }
     let mut unique: Vec<&str> = vec![];
@@ -707,7 +712,7 @@ impl OpenWithoutReasonHit {
       }
     }
     format!(
-      "[Error] the `:schema` of this definition uses {} inside a `Fn` without an `(:open …)` reason; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)` or `(:open :host)`",
+      "[Error] the `:schema` of this definition uses {} inside a `Fn` without an `(:open …)` reason; write the concrete type, or mark the reviewed signature with `(:open :reflect)`, `(:open :decode)`, `(:open :host)` or `(:open :cache)`",
       unique.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
     )
   }
@@ -722,14 +727,15 @@ impl OpenWithoutReasonHit {
 /// function types.
 /// The reason a project signature gives for its open types. Project code
 /// cannot rely on a checker built-in rule, so `:intrinsic` counts as none.
-pub(super) fn project_open_reason(signature: &crate::calcit::CalcitFnTypeAnnotation) -> Option<crate::calcit::FnOpenReason> {
-  signature
-    .open_reason
-    .0
-    .filter(|reason| *reason != crate::calcit::FnOpenReason::Intrinsic)
+pub(super) fn ref_project_open_reason(open_reason: crate::calcit::FnOpenReasonNote) -> Option<crate::calcit::FnOpenReason> {
+  open_reason.0.filter(|reason| *reason != crate::calcit::FnOpenReason::Intrinsic)
 }
 
-/// Whether any signature in the schema writes `(:open :intrinsic)`.
+pub(super) fn project_open_reason(signature: &crate::calcit::CalcitFnTypeAnnotation) -> Option<crate::calcit::FnOpenReason> {
+  ref_project_open_reason(signature.open_reason)
+}
+
+/// Whether any signature or Ref annotation in the schema writes `(:open :intrinsic)`.
 pub fn schema_uses_intrinsic_reason(annotation: &CalcitTypeAnnotation) -> bool {
   let mut found = false;
   annotation.walk_components(&mut |annotation| {
@@ -739,6 +745,11 @@ pub fn schema_uses_intrinsic_reason(annotation: &CalcitTypeAnnotation) -> bool {
           .cases
           .iter()
           .any(|case| case.open_reason.0 == Some(crate::calcit::FnOpenReason::Intrinsic)))
+    {
+      found = true;
+    }
+    if let CalcitTypeAnnotation::Ref(_, open_reason) = annotation
+      && open_reason.0 == Some(crate::calcit::FnOpenReason::Intrinsic)
     {
       found = true;
     }
@@ -755,12 +766,14 @@ pub fn schema_uses_intrinsic_reason(annotation: &CalcitTypeAnnotation) -> bool {
 
 pub(super) fn collect_unreasoned_open_families(annotation: &CalcitTypeAnnotation, families: &mut Vec<&'static str>) {
   annotation.walk_components(&mut |annotation| match annotation {
+    CalcitTypeAnnotation::Ref(_, open_reason) if ref_project_open_reason(*open_reason).is_some() => false,
     CalcitTypeAnnotation::Fn(signature) => {
       if project_open_reason(signature).is_none() {
         // Count everything below this unreasoned signature once, skipping
         // nested signatures that give their own reason.
         annotation.walk_components(&mut |inner| match inner {
           CalcitTypeAnnotation::Fn(inner_signature) if project_open_reason(inner_signature).is_some() => false,
+          CalcitTypeAnnotation::Ref(_, open_reason) if ref_project_open_reason(*open_reason).is_some() => false,
           CalcitTypeAnnotation::Macro(_) => {
             collect_unreasoned_open_families(inner, families);
             false

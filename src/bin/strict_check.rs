@@ -410,7 +410,7 @@ fn collect_schema_declared_targets(
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
     | CalcitTypeAnnotation::Nullable(inner, _) => {
       collect_schema_declared_targets(current_ns, inner, declared_targets, out);

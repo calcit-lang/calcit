@@ -27,7 +27,7 @@ fn normalize_inferred_schema(annotation: &CalcitTypeAnnotation) -> std::sync::Ar
     Type::List(inner) => Type::List(normalize_inferred_schema(inner)),
     Type::Map(key, value) => Type::Map(normalize_inferred_schema(key), normalize_inferred_schema(value)),
     Type::Set(inner) => Type::Set(normalize_inferred_schema(inner)),
-    Type::Ref(inner) => Type::Ref(normalize_inferred_schema(inner)),
+    Type::Ref(inner, open_reason) => Type::Ref(normalize_inferred_schema(inner), *open_reason),
     Type::Nullable(inner, origin) => Type::Nullable(normalize_inferred_schema(inner), *origin),
     Type::Variadic(inner) => Type::Variadic(normalize_inferred_schema(inner)),
     Type::Fn(signature) => {
@@ -70,7 +70,7 @@ fn refine_schema_holes(
         .collect(),
     )),
     (Type::Set(current), Type::Set(candidate)) => Type::Set(refine_schema_holes(current, candidate)),
-    (Type::Ref(current), Type::Ref(candidate)) => Type::Ref(refine_schema_holes(current, candidate)),
+    (Type::Ref(current, current_open), Type::Ref(candidate, _)) => Type::Ref(refine_schema_holes(current, candidate), *current_open),
     (Type::Nullable(current, NullableOrigin::Inferred), Type::Nullable(candidate, NullableOrigin::Inferred)) => {
       Type::Nullable(refine_schema_holes(current, candidate), NullableOrigin::Inferred)
     }
@@ -126,7 +126,7 @@ fn collect_dynamic_schema_paths(annotation: &CalcitTypeAnnotation, path: &str, p
   match annotation {
     // No schema spells an inferred nil join; the author picks Option, JsNullish or Result.
     Type::Dynamic | Type::DynFn | Type::Nullable(_, NullableOrigin::Inferred) => paths.push(path.to_owned()),
-    Type::List(inner) | Type::Set(inner) | Type::Ref(inner) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
+    Type::List(inner) | Type::Set(inner) | Type::Ref(inner, _) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
       collect_dynamic_schema_paths(inner, &format!("{path}.item"), paths)
     }
     Type::Map(key, value) => {
@@ -166,7 +166,7 @@ fn collect_unbound_schema_paths(
   match annotation {
     Type::TypeVar(name) if !bound_generics.contains(name) => paths.push(path.to_owned()),
     Type::TypeSlot(_) => paths.push(path.to_owned()),
-    Type::List(inner) | Type::Set(inner) | Type::Ref(inner) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
+    Type::List(inner) | Type::Set(inner) | Type::Ref(inner, _) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
       collect_unbound_schema_paths(inner, &format!("{path}.item"), bound_generics, paths)
     }
     Type::Map(key, value) => {
@@ -208,7 +208,7 @@ fn collect_compiled_refinement_evidence(
   if matches!(declared, Type::Dynamic | Type::DynFn) {
     match inferred {
       Type::Dynamic | Type::DynFn => {}
-      Type::List(inner) | Type::Set(inner) | Type::Ref(inner) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
+      Type::List(inner) | Type::Set(inner) | Type::Ref(inner, _) | Type::Nullable(inner, _) | Type::Variadic(inner) => {
         collect_compiled_refinement_evidence(&Type::Dynamic, inner, &format!("{path}.item"), evidence)
       }
       Type::Map(key, value) => {
@@ -241,7 +241,7 @@ fn collect_compiled_refinement_evidence(
   match (declared, inferred) {
     (Type::List(current), Type::List(candidate))
     | (Type::Set(current), Type::Set(candidate))
-    | (Type::Ref(current), Type::Ref(candidate))
+    | (Type::Ref(current, _), Type::Ref(candidate, _))
     | (Type::Nullable(current, NullableOrigin::Inferred), Type::Nullable(candidate, NullableOrigin::Inferred))
     | (Type::Nullable(current, NullableOrigin::JsHost), Type::Nullable(candidate, NullableOrigin::JsHost))
     | (Type::Variadic(current), Type::Variadic(candidate)) => {
@@ -604,7 +604,7 @@ fn schema_candidate_for_definition(
   // later, so Nil there says nothing about the value the definition holds.
   let nil_placeholder = match candidate.as_ref() {
     CalcitTypeAnnotation::Nil => Some("schema"),
-    CalcitTypeAnnotation::Ref(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Nil) => Some("schema.item"),
+    CalcitTypeAnnotation::Ref(inner, _) if matches!(inner.as_ref(), CalcitTypeAnnotation::Nil) => Some("schema.item"),
     _ => None,
   };
   if let Some(slot) = nil_placeholder {

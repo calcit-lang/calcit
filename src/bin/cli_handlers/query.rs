@@ -1489,12 +1489,15 @@ mod type_query_tests {
     );
     let list_type = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
     assert_eq!(format_type_query_annotation(&list_type).expect("list should format"), "List Number");
-    assert_eq!(format_query_schema(&CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone()), true), "Ref");
+    assert_eq!(
+      format_query_schema(&CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), Default::default()), true),
+      "Ref"
+    );
   }
 
   #[test]
   fn schema_json_is_a_versioned_machine_readable_envelope() {
-    let annotation = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Bool));
+    let annotation = CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Bool), Default::default());
     let output = format_schema_query_json("app.main/*enabled?", "local", &annotation, "revision-1".to_owned(), None)
       .expect("schema JSON should format");
     let value: serde_json::Value = serde_json::from_str(&output).expect("schema output should be valid JSON");
@@ -1505,7 +1508,7 @@ mod type_query_tests {
     assert_eq!(value["data"]["canonical_schema"], "Ref Bool");
     assert_eq!(value["data"]["tree"], serde_json::json!(["Ref", "Bool"]));
 
-    let broad_ref = CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone());
+    let broad_ref = CalcitTypeAnnotation::Ref(DYNAMIC_TYPE.clone(), Default::default());
     let output = format_schema_query_json("app.main/*cache", "local", &broad_ref, "revision-2".to_owned(), None)
       .expect("broad ref JSON should format");
     let value: serde_json::Value = serde_json::from_str(&output).expect("schema output should be valid JSON");

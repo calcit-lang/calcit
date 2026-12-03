@@ -5838,3 +5838,251 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     }
   }
 }
+
+#[test]
+fn open_ref_cache_passes_weak_type_gates_and_fails_static_core() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {}
+        |*cache $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *cache $ {}
+          :schema $ quote $ Ref Dynamic (:open :cache)
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write open ref cache snapshot");
+
+  let check = run_calcit(&snapshot, &["--check-only"]);
+  assert_success(&check, "check-only on open defref cache");
+  let combined = format!(
+    "{}{}",
+    String::from_utf8_lossy(&check.stdout),
+    String::from_utf8_lossy(&check.stderr)
+  );
+  assert!(
+    !combined.contains("W_OPEN_FAMILY"),
+    "reviewed Ref (:open :cache) must not trigger W_OPEN_FAMILY:\n{combined}"
+  );
+
+  let weak = run_calcit(&snapshot, &["analyze", "weak-types", "--ns", "app.main", "--format", "json"]);
+  assert_success(&weak, "analyze weak-types on open defref cache");
+  let weak_json: serde_json::Value = serde_json::from_slice(&weak.stdout).expect("parse weak-types json");
+  assert_eq!(weak_json["data"]["summary"]["intents"]["unresolved"].as_u64(), Some(0));
+  assert_eq!(weak_json["data"]["summary"]["intents"]["intentional-open"].as_u64(), Some(1));
+
+  let coverage = run_calcit(
+    &snapshot,
+    &[
+      "analyze",
+      "weak-types",
+      "--only",
+      "coverage",
+      "--ns",
+      "app.main",
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&coverage, "analyze weak-types --only coverage on open defref cache");
+  let cov_json: serde_json::Value = serde_json::from_slice(&coverage.stdout).expect("parse coverage json");
+  assert_eq!(cov_json["data"]["summary"]["levels"]["partial"].as_u64(), Some(0));
+  assert_eq!(cov_json["data"]["summary"]["levels"]["full"].as_u64(), Some(2));
+  let cache_row = cov_json["data"]["definitions"]
+    .as_array()
+    .expect("definitions")
+    .iter()
+    .find(|row| row["id"] == "app.main/*cache")
+    .expect("*cache coverage row");
+  assert_eq!(cache_row["coverage"], "full");
+  assert_eq!(cache_row["data_type"], "ref<dynamic (:open :cache)>");
+
+  let static_core = run_calcit(&snapshot, &["--check-only", "--ns", "app.main", "--static-core"]);
+  assert!(
+    !static_core.status.success(),
+    "--static-core must still reject open Ref (:open :cache)"
+  );
+  let static_core_text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&static_core.stdout),
+    String::from_utf8_lossy(&static_core.stderr)
+  );
+  assert!(
+    static_core_text.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY in:\n{static_core_text}"
+  );
+}
+
+#[test]
+fn contextual_fn_parameters_infer_in_struct_map_enum_and_generic_calls() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {}
+        |HandlerBox $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct HandlerBox
+            :cb $ Fn Number (-> Number)
+          :schema $ quote StructDef
+        |make-struct-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn make-struct-handler ()
+            HandlerBox :cb $ fn (x) (+ x 1)
+          :schema $ quote $ Fn (-> HandlerBox)
+        |assoc-struct-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn assoc-struct-handler (box)
+            assoc box :cb $ fn (x) (+ x 2)
+          :schema $ quote $ Fn HandlerBox (-> HandlerBox)
+        |make-map-handlers $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn make-map-handlers ()
+            {}
+              :inc $ fn (x) (+ x 1)
+          :schema $ quote $ Fn (-> (Map Tag (Fn Number (-> Number))))
+        |make-some-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn make-some-handler ()
+            Some $ fn (x) (+ x 1)
+          :schema $ quote $ Fn (-> (Option (Fn Number (-> Number))))
+        |make-ok-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn make-ok-handler ()
+            Result :ok $ fn (x) (+ x 1)
+          :schema $ quote $ Fn (-> (Result (Fn Number (-> Number)) String))
+        |make-err-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn make-err-handler ()
+            Result :err $ fn (msg) (&str:count msg)
+          :schema $ quote $ Fn (-> (Result Number (Fn String (-> Number))))
+        |wrap-fn-result $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn wrap-fn-result (f)
+            Result :ok f
+          :schema $ quote $ Fn (Fn A (-> B)) (-> (Result (Fn A (-> B)) String)) (:generics A B)
+        |use-generic-wrap $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-generic-wrap ()
+            wrap-fn-result $ fn (x) (+ x 1)
+          :schema $ quote $ Fn (-> (Result (Fn Number (-> Number)) String))
+        |apply-later $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn apply-later (f x)
+            f x
+          :schema $ quote $ Fn (Fn A (-> B)) A (-> B) (:generics A B)
+        |use-apply-later $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-apply-later ()
+            apply-later (fn (x) (+ x 1)) 10
+          :schema $ quote $ Fn (-> Number)
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                box $ make-struct-handler
+                updated $ assoc-struct-handler box
+                handlers $ make-map-handlers
+                opt-handler $ make-some-handler
+                ok-handler $ make-ok-handler
+                err-handler $ make-err-handler
+                wrapped $ use-generic-wrap
+              assert= 2 $ (:cb box) 1
+              assert= 3 $ (:cb updated) 1
+              assert= 11 $ use-apply-later
+              assert= 6 $ (.unwrap-or (&map:get handlers :inc) (fn (n) n)) 5
+              assert= 6 $ (.unwrap-or opt-handler (fn (n) n)) 5
+              assert= 6 $ (.unwrap-or ok-handler (fn (n) n)) 5
+              match err-handler
+                (:err f) (assert= 3 $ f |hey)
+                (:ok _) (assert= true false)
+              assert= 6 $ (.unwrap-or wrapped (fn (n) n)) 5
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write positive contextual fn snapshot");
+
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "positive contextual fn check");
+  let run = run_calcit(&snapshot, &[]);
+  assert_success(&run, "positive contextual fn run");
+
+  // Negative cases: contextual parameters are strictly typed as Number / String, so
+  // incompatible operations inside those inferred callbacks must still fail cleanly.
+  let bad_snapshot = directory.snapshot();
+  fs::write(
+    &bad_snapshot,
+    r#"{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {}
+        |HandlerBox $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct HandlerBox
+            :cb $ Fn Number (-> Number)
+          :schema $ quote StructDef
+        |bad-struct-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-struct-handler ()
+            HandlerBox :cb $ fn (x) (&str:count x)
+          :schema $ quote $ Fn (-> HandlerBox)
+        |bad-map-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-map-handler ()
+            {}
+              :inc $ fn (x) (&str:count x)
+          :schema $ quote $ Fn (-> (Map Tag (Fn Number (-> Number))))
+        |bad-result-handler $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-result-handler ()
+            Result :ok $ fn (x) (&str:count x)
+          :schema $ quote $ Fn (-> (Result (Fn Number (-> Number)) String))
+        |wrap-fn-result $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn wrap-fn-result (f)
+            Result :ok f
+          :schema $ quote $ Fn (Fn A (-> B)) (-> (Result (Fn A (-> B)) String)) (:generics A B)
+        |bad-generic-wrap $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-generic-wrap ()
+            wrap-fn-result $ fn (x) (&str:count x)
+          :schema $ quote $ Fn (-> (Result (Fn Number (-> Number)) String))
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write negative contextual fn snapshot");
+
+  let bad_check = run_calcit(&bad_snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert!(
+    !bad_check.status.success(),
+    "mismatched contextual callback bodies must fail strict check"
+  );
+  let report: serde_json::Value = serde_json::from_slice(&bad_check.stdout).expect("parse negative check json");
+  let defs = report["data"]["definitions"].as_array().expect("definitions array");
+  for name in [
+    "app.main/bad-struct-handler",
+    "app.main/bad-map-handler",
+    "app.main/bad-result-handler",
+    "app.main/bad-generic-wrap",
+  ] {
+    let row = defs
+      .iter()
+      .find(|row| row["definition"] == name)
+      .unwrap_or_else(|| panic!("missing definition row for {name}: {report}"));
+    assert_eq!(row["status"], "failed", "{name} should fail strict check: {row}");
+  }
+}

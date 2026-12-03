@@ -695,7 +695,7 @@ pub(super) fn annotation_contains_pass_callback_inner(annotation: &CalcitTypeAnn
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Variadic(inner)
     | CalcitTypeAnnotation::Nullable(inner, _) => annotation_contains_pass_callback_inner(inner.as_ref(), file_ns, depth + 1),
     CalcitTypeAnnotation::Map(key, value) => {

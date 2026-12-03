@@ -361,7 +361,7 @@ pub(super) fn proven_disjoint_value_kind(annotation: &CalcitTypeAnnotation) -> O
     return Some(scalar);
   }
   match annotation {
-    CalcitTypeAnnotation::Ref(_) => Some("ref"),
+    CalcitTypeAnnotation::Ref(_, _) => Some("ref"),
     CalcitTypeAnnotation::String => Some("string"),
     CalcitTypeAnnotation::Buffer => Some("buffer"),
     CalcitTypeAnnotation::Any => Some("any-box"),
@@ -1525,7 +1525,7 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
     }
     if matches!(
       (l.as_ref(), r.as_ref()),
-      (CalcitTypeAnnotation::Ref(_), CalcitTypeAnnotation::Ref(_))
+      (CalcitTypeAnnotation::Ref(_, _), CalcitTypeAnnotation::Ref(_, _))
     ) {
       emit_ref_identity(ctx, args)?;
       return Ok(());
@@ -1669,7 +1669,7 @@ pub(super) fn emit_equals_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Resul
   let operands = [&args[0], &args[1]].map(|arg| infer_wasm_value_evidence(ctx, arg));
   if operands.iter().all(|ev| {
     ev.as_ref()
-      .is_some_and(|ev| matches!(equality_operand_type(ev).as_ref(), CalcitTypeAnnotation::Ref(_)))
+      .is_some_and(|ev| matches!(equality_operand_type(ev).as_ref(), CalcitTypeAnnotation::Ref(_, _)))
   }) {
     return emit_ref_identity(ctx, args);
   }

@@ -755,11 +755,11 @@ fn emit_wasm_impl(
         let expanded_schema = CalcitTypeAnnotation::expand_schema_alias(&compiled.schema);
         let is_scalar = matches!(
           expanded_schema.as_ref(),
-          CalcitTypeAnnotation::Ref(inner) if proven_scalar_kind(&expand_wasm_value_type(inner)).is_some()
+          CalcitTypeAnnotation::Ref(inner, _) if proven_scalar_kind(&expand_wasm_value_type(inner)).is_some()
         );
         let schema_is_fn = matches!(
           expanded_schema.as_ref(),
-          CalcitTypeAnnotation::Ref(inner) if matches!(expand_wasm_value_type(inner).as_ref(), CalcitTypeAnnotation::Fn(_))
+          CalcitTypeAnnotation::Ref(inner, _) if matches!(expand_wasm_value_type(inner).as_ref(), CalcitTypeAnnotation::Fn(_))
         );
         let init_expr = xs.get(2).cloned();
         let init_is_fn = schema_is_fn
@@ -4935,7 +4935,8 @@ fn emit_atom_global_load(ctx: &mut WasmGenCtx, qualified: &str, global_idx: u32)
 }
 
 fn emit_local_ref_ptr(ctx: &mut WasmGenCtx, target: &Calcit) -> Result<u32, String> {
-  if !infer_wasm_static_type(ctx, target).is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Ref(_)))
+  if !infer_wasm_static_type(ctx, target)
+    .is_some_and(|ty| matches!(expand_wasm_value_type(&ty).as_ref(), CalcitTypeAnnotation::Ref(_, _)))
   {
     return Err("E_WASM_REF_TYPE_EVIDENCE: local ref access needs a proven Ref".into());
   }
@@ -7941,7 +7942,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
           | CalcitTypeAnnotation::Method
           | CalcitTypeAnnotation::DynTrait(_)
           | CalcitTypeAnnotation::Any
-          | CalcitTypeAnnotation::Ref(_)
+          | CalcitTypeAnnotation::Ref(_, _)
           | CalcitTypeAnnotation::Buffer
           | CalcitTypeAnnotation::BufList
           | CalcitTypeAnnotation::CirruQuote

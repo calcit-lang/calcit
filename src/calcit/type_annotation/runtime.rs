@@ -49,7 +49,7 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
       _ => false,
     },
     // A Ref is checked by its current content, like decoders and JS validators do.
-    CalcitTypeAnnotation::Ref(item) => match value {
+    CalcitTypeAnnotation::Ref(item, _) => match value {
       Calcit::Ref(_, cell) => {
         if runtime_walk_skips(item) {
           return true;
@@ -319,7 +319,10 @@ pub fn infer_runtime_value_type(value: &Calcit) -> Arc<CalcitTypeAnnotation> {
       crate::calcit::DYNAMIC_TYPE.clone(),
     )),
     Calcit::Set(_) => Arc::new(CalcitTypeAnnotation::Set(crate::calcit::DYNAMIC_TYPE.clone())),
-    Calcit::Ref(..) => Arc::new(CalcitTypeAnnotation::Ref(crate::calcit::DYNAMIC_TYPE.clone())),
+    Calcit::Ref(..) => Arc::new(CalcitTypeAnnotation::Ref(
+      crate::calcit::DYNAMIC_TYPE.clone(),
+      crate::calcit::FnOpenReasonNote(None),
+    )),
     Calcit::Buffer(_) => Arc::new(CalcitTypeAnnotation::Buffer),
     Calcit::BufList(_) => Arc::new(CalcitTypeAnnotation::BufList),
     Calcit::CirruQuote(_) => Arc::new(CalcitTypeAnnotation::CirruQuote),

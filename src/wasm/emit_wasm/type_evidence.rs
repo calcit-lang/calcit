@@ -598,7 +598,10 @@ pub(super) fn data_shape_node_to_annotation(graph: &DataShapeGraph, node_id: usi
       data_shape_node_to_annotation(graph, *key, depth + 1),
       data_shape_node_to_annotation(graph, *value, depth + 1),
     )),
-    DataShapeNode::Ref(inner) => Arc::new(CalcitTypeAnnotation::Ref(data_shape_node_to_annotation(graph, *inner, depth + 1))),
+    DataShapeNode::Ref(inner) => Arc::new(CalcitTypeAnnotation::Ref(
+      data_shape_node_to_annotation(graph, *inner, depth + 1),
+      crate::calcit::FnOpenReasonNote(None),
+    )),
     DataShapeNode::MapOption { nominal, inner, .. } => Arc::new(CalcitTypeAnnotation::Enum(
       nominal.clone(),
       Arc::new(vec![data_shape_node_to_annotation(graph, *inner, depth + 1)]),
@@ -3120,7 +3123,7 @@ fn replace_unbound_type_vars_with_never_in_scope(
     T::TypeSlot(_) => crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone(),
     T::List(inner) => Arc::new(T::List(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
     T::Set(inner) => Arc::new(T::Set(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
-    T::Ref(inner) => Arc::new(T::Ref(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
+    T::Ref(inner, open_reason) => Arc::new(T::Ref(replace_unbound_type_vars_with_never_in_scope(inner, bound), *open_reason)),
     T::Nullable(inner, origin) => Arc::new(T::Nullable(replace_unbound_type_vars_with_never_in_scope(inner, bound), *origin)),
     T::Variadic(inner) => Arc::new(T::Variadic(replace_unbound_type_vars_with_never_in_scope(inner, bound))),
     T::Map(k, v) => Arc::new(T::Map(

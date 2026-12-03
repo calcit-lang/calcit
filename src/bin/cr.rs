@@ -3679,11 +3679,11 @@ mod tests {
   fn type_coverage_recognizes_ref_value_schemas() {
     let dynamic_ref = code_entry(
       list(vec![leaf("defref"), leaf("*cache"), list(vec![leaf("{}")])]),
-      CalcitTypeAnnotation::Ref(calcit::calcit::DYNAMIC_TYPE.clone()),
+      CalcitTypeAnnotation::Ref(calcit::calcit::DYNAMIC_TYPE.clone(), Default::default()),
     );
     let typed_ref = code_entry(
       list(vec![leaf("defref"), leaf("*enabled?"), leaf("false")]),
-      CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Bool)),
+      CalcitTypeAnnotation::Ref(Arc::new(CalcitTypeAnnotation::Bool), Default::default()),
     );
 
     let dynamic_row = type_coverage::analyze_code_entry("app.main", "*cache", &dynamic_ref);

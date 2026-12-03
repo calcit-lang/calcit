@@ -122,7 +122,7 @@ fn needs_deep_field_check(target: &CalcitTypeAnnotation) -> bool {
       | CalcitTypeAnnotation::Tuple(_)
       | CalcitTypeAnnotation::Map(_, _)
       | CalcitTypeAnnotation::Set(_)
-      | CalcitTypeAnnotation::Ref(_)
+      | CalcitTypeAnnotation::Ref(_, _)
       | CalcitTypeAnnotation::TypeRef(..)
       | CalcitTypeAnnotation::Struct(..)
       | CalcitTypeAnnotation::StructValue(_)
@@ -736,7 +736,7 @@ impl GraphBuilder {
         let value = self.build_type(value, default_ns)?;
         Ok(self.push(DataShapeNode::Map { key, value }))
       }
-      CalcitTypeAnnotation::Ref(inner) => {
+      CalcitTypeAnnotation::Ref(inner, _) => {
         let inner = self.build_type(inner, default_ns)?;
         Ok(self.push(DataShapeNode::Ref(inner)))
       }

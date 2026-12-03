@@ -1897,7 +1897,7 @@ fn is_closed_instance_type(ty: &CalcitTypeAnnotation) -> bool {
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
       args.iter().all(|arg| is_closed_instance_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
     }
-    T::List(inner) | T::Set(inner) | T::Ref(inner) => is_closed_instance_type(inner),
+    T::List(inner) | T::Set(inner) | T::Ref(inner, _) => is_closed_instance_type(inner),
     T::Map(key, value) => is_closed_instance_type(key) && is_closed_instance_type(value),
     T::Fn(sig) => {
       !ty.contains_type_var()
@@ -1918,7 +1918,7 @@ fn is_canonical_boxed_type(ty: &CalcitTypeAnnotation) -> bool {
     T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) => {
       args.iter().all(|arg| is_canonical_boxed_type(arg)) && !ty.contains_type_var() && nominal_type_def_ref(ty).is_some()
     }
-    T::List(inner) | T::Set(inner) | T::Ref(inner) => is_canonical_boxed_type(inner),
+    T::List(inner) | T::Set(inner) | T::Ref(inner, _) => is_canonical_boxed_type(inner),
     T::Map(key, value) => is_canonical_boxed_type(key) && is_canonical_boxed_type(value),
     T::Fn(sig) => {
       !ty.contains_type_var()
@@ -1939,7 +1939,7 @@ fn canonicalize_nominal_annotation(ty: &Arc<CalcitTypeAnnotation>) -> Arc<Calcit
     T::Set(inner) => Arc::new(T::Set(canonicalize_nominal_annotation(inner))),
     T::Map(k, v) => Arc::new(T::Map(canonicalize_nominal_annotation(k), canonicalize_nominal_annotation(v))),
     T::Tuple(slots) => Arc::new(T::Tuple(Arc::new(slots.iter().map(canonicalize_nominal_annotation).collect()))),
-    T::Ref(inner) => Arc::new(T::Ref(canonicalize_nominal_annotation(inner))),
+    T::Ref(inner, open_reason) => Arc::new(T::Ref(canonicalize_nominal_annotation(inner), *open_reason)),
     T::Enum(def, args) => Arc::new(T::Enum(
       def.clone(),
       Arc::new(args.iter().map(canonicalize_nominal_annotation).collect()),
@@ -2415,9 +2415,12 @@ mod instance_tests {
   #[test]
   fn recursive_ref_arguments_require_a_closed_payload() {
     use CalcitTypeAnnotation as T;
-    assert!(is_closed_instance_type(&T::Ref(Arc::new(T::Number))));
-    assert!(!is_closed_instance_type(&T::Ref(Arc::new(T::Dynamic))));
-    assert!(!is_closed_instance_type(&T::Ref(Arc::new(T::List(Arc::new(T::Dynamic))))));
+    assert!(is_closed_instance_type(&T::Ref(Arc::new(T::Number), Default::default())));
+    assert!(!is_closed_instance_type(&T::Ref(Arc::new(T::Dynamic), Default::default())));
+    assert!(!is_closed_instance_type(&T::Ref(
+      Arc::new(T::List(Arc::new(T::Dynamic))),
+      Default::default()
+    )));
   }
 
   #[test]

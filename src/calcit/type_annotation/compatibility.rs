@@ -7,7 +7,7 @@ impl CalcitTypeAnnotation {
       Self::String => Some("&core-string-impls"),
       Self::Map(_, _) => Some("&core-map-impls"),
       Self::Set(_) => Some("&core-set-impls"),
-      Self::Ref(_) => Some("&core-ref-impls"),
+      Self::Ref(_, _) => Some("&core-ref-impls"),
       Self::Buffer => Some("&core-buffer-impls"),
       Self::BufList => Some("&core-buf-list-impls"),
       Self::Number => Some("&core-number-impls"),
@@ -429,7 +429,7 @@ impl CalcitTypeAnnotation {
       match (actual, expected) {
         (Self::List(actual), Self::List(expected))
         | (Self::Set(actual), Self::Set(expected))
-        | (Self::Ref(actual), Self::Ref(expected))
+        | (Self::Ref(actual, _), Self::Ref(expected, _))
         | (Self::Variadic(actual), Self::Variadic(expected))
         | (Self::Nullable(actual, NullableOrigin::Inferred), Self::Nullable(expected, NullableOrigin::Inferred))
         | (Self::Nullable(actual, NullableOrigin::JsHost), Self::Nullable(expected, NullableOrigin::JsHost)) => {
@@ -600,7 +600,7 @@ impl CalcitTypeAnnotation {
       (Self::Tuple(a), Self::List(b)) => Self::homogeneous_tuple_item(a).is_some_and(|item| item.compatible_with_bindings(b, bindings)),
       (Self::Map(ak, av), Self::Map(bk, bv)) => ak.compatible_with_bindings(bk, bindings) && av.compatible_with_bindings(bv, bindings),
       (Self::Set(a), Self::Set(b)) => a.compatible_with_bindings(b, bindings),
-      (Self::Ref(a), Self::Ref(b)) => a.compatible_with_bindings(b, bindings),
+      (Self::Ref(a, _), Self::Ref(b, _)) => a.compatible_with_bindings(b, bindings),
       (Self::TypeRef(name, args), Self::Struct(base, other_args)) | (Self::Struct(base, other_args), Self::TypeRef(name, args)) => {
         let nominal_matches = Self::type_ref_matches_struct_definition(name, base).unwrap_or_else(|| {
           Self::type_ref_name_matches(name, base.name.ref_str()) || Self::type_ref_resolves_to_struct_name(name, base.name.ref_str())
@@ -1125,7 +1125,7 @@ impl CalcitTypeAnnotation {
         Some(item) => item.prove_with_staged_bindings_in_fresh(expected, bindings, bind_never_vars),
         None => TypeProof::Mismatch,
       },
-      (Self::Ref(actual), Self::Ref(expected)) => {
+      (Self::Ref(actual, _), Self::Ref(expected, _)) => {
         let mut invariant_bindings = bindings.clone();
         let result = actual
           .prove_with_staged_bindings_in_fresh(expected, &mut invariant_bindings, bind_never_vars)

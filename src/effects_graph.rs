@@ -1296,7 +1296,7 @@ fn format_schema_annotation(schema: &std::sync::Arc<CalcitTypeAnnotation>, conte
   }
   match schema.as_ref() {
     CalcitTypeAnnotation::Dynamic => None,
-    CalcitTypeAnnotation::Ref(inner) => format_schema_annotation(inner, context_ns, depth - 1),
+    CalcitTypeAnnotation::Ref(inner, _) => format_schema_annotation(inner, context_ns, depth - 1),
     CalcitTypeAnnotation::TypeRef(name, _) => {
       let stripped = name.trim_start_matches('\'').trim_start_matches(':');
       expand_type_ref_path(stripped, context_ns, depth - 1)

@@ -540,7 +540,7 @@ fn find_inline_union(annotation: &CalcitTypeAnnotation) -> bool {
       let name = name.trim_start_matches('\'');
       matches!(name, "Union" | "calcit.core/Union") || args.iter().any(|arg| find_inline_union(arg))
     }
-    T::List(inner) | T::Set(inner) | T::Ref(inner) | T::Nullable(inner, _) | T::Variadic(inner) => find_inline_union(inner),
+    T::List(inner) | T::Set(inner) | T::Ref(inner, _) | T::Nullable(inner, _) | T::Variadic(inner) => find_inline_union(inner),
     T::Map(key, value) => find_inline_union(key) || find_inline_union(value),
     T::Struct(_, args) | T::Enum(_, args) | T::Tuple(args) => args.iter().any(|arg| find_inline_union(arg)),
     T::Fn(signature) => {

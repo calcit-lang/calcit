@@ -161,7 +161,7 @@ fn contains_open_or_unproven_type(ty: &CalcitTypeAnnotation) -> bool {
     | CalcitTypeAnnotation::AnonymousEnum
     | CalcitTypeAnnotation::Any
     | CalcitTypeAnnotation::TypeSlot(_) => true,
-    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner) => {
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Ref(inner, _) => {
       contains_open_or_unproven_type(inner.as_ref())
     }
     CalcitTypeAnnotation::Variadic(inner) => contains_open_or_unproven_type(inner.as_ref()),
@@ -298,6 +298,7 @@ fn classify_closed_equality(lhs: &Calcit, rhs: &Calcit) -> Option<ClosedEquality
       && same_struct_def(&ls, &rs)
       && ls.definition_ref.is_some()
       && ls.fields.len() <= MAX_UNROLLED_EQ_SLOTS
+      && ls.field_types.len() == ls.fields.len()
       && struct_fields_are_canonical(&ls)
       && let Some(field_kinds) = ls
         .field_types
@@ -684,11 +685,13 @@ fn struct_fields_require_no_runtime_validation(struct_def: &CalcitStructDef, ord
   })
 }
 
+const JS_MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
 fn non_negative_literal_index(expr: &Calcit) -> Option<usize> {
   let Calcit::Number(n) = expr else {
     return None;
   };
-  if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= (usize::MAX as f64) {
+  if n.is_finite() && n.fract() == 0.0 && *n >= 0.0 && *n <= JS_MAX_SAFE_INTEGER && *n <= (usize::MAX as f64) {
     Some(*n as usize)
   } else {
     None
@@ -929,6 +932,9 @@ pub(super) fn try_emit_closed_proc_js(proc: CalcitProc, body: &CalcitList, ctx: 
       let Some(struct_def) = ty.resolve_to_struct() else {
         return Ok(None);
       };
+      if !struct_fields_are_canonical(&struct_def) {
+        return Ok(None);
+      }
       let Some(idx) = struct_def.index_of(field_name) else {
         return Ok(None);
       };
@@ -1468,6 +1474,64 @@ mod tests {
         &["s1", "s2"]
       ),
       "s1.includes(s2)"
+    );
+  }
+
+  #[test]
+  fn defensive_guards_reject_non_canonical_mismatched_struct_and_unsafe_int_index() {
+    // 1. Non-canonical (unsorted) struct fields must fall back to generic runtime get.
+    let mut non_canonical_def = CalcitStructDef::from_fields(EdnTag::from("Unsorted"), vec![EdnTag::from("y"), EdnTag::from("x")]);
+    non_canonical_def.definition_ref = Some(Arc::from("tests.closed/Unsorted"));
+    non_canonical_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::Number)]);
+    let non_canonical_val = typed_local(
+      "u1",
+      Arc::new(CalcitTypeAnnotation::Struct(Arc::new(non_canonical_def), Arc::new(vec![]))),
+    );
+    let get_code = emit_expr(
+      &Calcit::from(vec![
+        Calcit::Proc(CalcitProc::NativeStructGet),
+        non_canonical_val,
+        Calcit::Tag(EdnTag::from("x")),
+      ]),
+      &["u1"],
+    );
+    assert!(
+      !get_code.contains(".nthAt("),
+      "non-canonical struct must not emit nthAt: {get_code}"
+    );
+
+    // 2. Mismatched `field_types.len() != fields.len()` must fall back to generic equality.
+    let mut mismatched_def = CalcitStructDef::from_fields(EdnTag::from("Broken"), vec![EdnTag::from("x"), EdnTag::from("y")]);
+    mismatched_def.definition_ref = Some(Arc::from("tests.closed/Broken"));
+    mismatched_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]);
+    let mismatched_arc = Arc::new(mismatched_def);
+    let b1 = typed_local(
+      "b1",
+      Arc::new(CalcitTypeAnnotation::Struct(mismatched_arc.clone(), Arc::new(vec![]))),
+    );
+    let b2 = typed_local("b2", Arc::new(CalcitTypeAnnotation::Struct(mismatched_arc, Arc::new(vec![]))));
+    let eq_code = emit_expr(&Calcit::from(vec![core_import("="), b1, b2]), &["b1", "b2"]);
+    assert_eq!(eq_code, "$clt._$e_(b1, b2)");
+
+    // 3. Indices above JS MAX_SAFE_INTEGER (2^53 - 1) must not specialize.
+    assert_eq!(
+      non_negative_literal_index(&Calcit::Number(JS_MAX_SAFE_INTEGER)),
+      Some(9_007_199_254_740_991)
+    );
+    assert_eq!(non_negative_literal_index(&Calcit::Number(JS_MAX_SAFE_INTEGER + 1.0)), None);
+    let list_val = typed_local("xs", Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))));
+    let assoc_unsafe = emit_expr(
+      &Calcit::from(vec![
+        Calcit::Proc(CalcitProc::NativeListAssoc),
+        list_val,
+        Calcit::Number(JS_MAX_SAFE_INTEGER + 1.0),
+        Calcit::Number(1.0),
+      ]),
+      &["xs"],
+    );
+    assert!(
+      !assoc_unsafe.contains(".assoc("),
+      "unsafe JS index must not emit .assoc(): {assoc_unsafe}"
     );
   }
 }

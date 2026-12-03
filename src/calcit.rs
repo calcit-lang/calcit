@@ -933,7 +933,7 @@ pub fn decode_boundary_shape_error(annotation: &CalcitTypeAnnotation) -> Option<
     use CalcitTypeAnnotation as T;
     match annotation {
       T::Dynamic | T::DynFn => true,
-      T::List(inner) | T::Set(inner) | T::Ref(inner) | T::Nullable(inner, _) | T::Variadic(inner) => contains_dynamic(inner),
+      T::List(inner) | T::Set(inner) | T::Ref(inner, _) | T::Nullable(inner, _) | T::Variadic(inner) => contains_dynamic(inner),
       T::Map(key, value) => contains_dynamic(key) || contains_dynamic(value),
       T::Struct(_, args) | T::Enum(_, args) | T::TypeRef(_, args) | T::Tuple(args) => args.iter().any(|arg| contains_dynamic(arg)),
       T::Fn(signature) => {

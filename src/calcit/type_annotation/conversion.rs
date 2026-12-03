@@ -54,7 +54,7 @@ impl CalcitTypeAnnotation {
           Self::Dynamic
         }
       }
-      Calcit::Ref(_, _) => Self::Ref(DYNAMIC_TYPE.clone()),
+      Calcit::Ref(_, _) => Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None)),
       Calcit::Symbol { .. } => Self::Symbol,
       Calcit::Buffer(_) => Self::Buffer,
       Calcit::BufList(_) => Self::BufList,
@@ -329,7 +329,7 @@ impl CalcitTypeAnnotation {
       Self::Tuple(items) => Self::Tuple(arguments(items)),
       Self::Map(key, value) => Self::Map(mapped(key), mapped(value)),
       Self::Set(inner) => Self::Set(mapped(inner)),
-      Self::Ref(inner) => Self::Ref(mapped(inner)),
+      Self::Ref(inner, open_reason) => Self::Ref(mapped(inner), *open_reason),
       Self::Nullable(inner, origin) => Self::Nullable(mapped(inner), *origin),
       Self::Variadic(inner) => Self::Variadic(mapped(inner)),
       Self::Fn(signature) => {
@@ -421,8 +421,12 @@ impl CalcitTypeAnnotation {
           Edn::enum_value("Set", vec![inner.to_type_edn()])
         }
       }
-      Self::Ref(inner) => {
-        if Arc::ptr_eq(inner, &DYNAMIC_TYPE) {
+      Self::Ref(inner, open_reason) => {
+        if let Some(reason) = open_reason.0 {
+          let mut meta = EdnMapView::default();
+          meta.0.insert(Edn::tag("open"), Edn::tag(reason.as_str()));
+          Edn::enum_value("Ref", vec![inner.to_type_edn(), Edn::Map(meta)])
+        } else if Arc::ptr_eq(inner, &DYNAMIC_TYPE) {
           Edn::Symbol(Arc::from("Ref"))
         } else {
           Edn::enum_value("Ref", vec![inner.to_type_edn()])
@@ -578,7 +582,10 @@ impl CalcitTypeAnnotation {
         }
         return format!("set<{}>", inner.describe_bounded(depth + 1, remaining));
       }
-      Self::Ref(inner) => {
+      Self::Ref(inner, open_reason) => {
+        if let Some(reason) = open_reason.0 {
+          return format!("ref<{} (:open :{})>", inner.describe_bounded(depth + 1, remaining), reason.as_str());
+        }
         if matches!(inner.as_ref(), Self::Dynamic) {
           return "ref".to_string();
         }
@@ -656,7 +663,7 @@ impl CalcitTypeAnnotation {
       Self::List(_) => 7,
       Self::Map(_, _) => 8,
       Self::DynFn => 9,
-      Self::Ref(_) => 10,
+      Self::Ref(_, _) => 10,
       Self::Buffer => 11,
       Self::BufList => 39,
       Self::Method => 40,

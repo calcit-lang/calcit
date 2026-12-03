@@ -2134,7 +2134,10 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
     // existing annotation representation for first-class runtime metadata;
     // keeping the concrete value here is strictly more precise than `:impl`.
     Calcit::Impl(impl_def) => Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(impl_def.to_owned()))))),
-    Calcit::Ref(..) => Some(Arc::new(CalcitTypeAnnotation::Ref(calcit::DYNAMIC_TYPE.clone()))),
+    Calcit::Ref(..) => Some(Arc::new(CalcitTypeAnnotation::Ref(
+      calcit::DYNAMIC_TYPE.clone(),
+      calcit::FnOpenReasonNote(None),
+    ))),
     Calcit::Buffer(_) => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
     Calcit::BufList(_) => Some(Arc::new(CalcitTypeAnnotation::BufList)),
     Calcit::CirruQuote(_) => Some(Arc::new(CalcitTypeAnnotation::CirruQuote)),
@@ -2286,7 +2289,7 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
         Calcit::Syntax(CalcitSyntax::Defref, _) => xs
           .get(2)
           .and_then(|initial_value| infer_type_from_expr(initial_value, scope_types))
-          .map(|initial_type| Arc::new(CalcitTypeAnnotation::Ref(initial_type))),
+          .map(|initial_type| Arc::new(CalcitTypeAnnotation::Ref(initial_type, calcit::FnOpenReasonNote(None)))),
 
         // reset! evaluates the target first and returns the assigned value,
         // not Unit or the target's declared payload. Resolve the input through
@@ -3965,7 +3968,7 @@ fn infer_proc_call_return_type(proc: &CalcitProc, xs: &CalcitList, scope_types: 
     && let Some(initial_value) = xs.get(1)
     && let Some(initial_type) = resolve_type_value(initial_value, scope_types)
   {
-    return Some(Arc::new(CalcitTypeAnnotation::Ref(initial_type)));
+    return Some(Arc::new(CalcitTypeAnnotation::Ref(initial_type, calcit::FnOpenReasonNote(None))));
   }
   if matches!(proc, CalcitProc::FoldrShortcut | CalcitProc::NativeListFoldlShortcut)
     && let Some(return_type) = infer_shortcut_fold_return(xs, scope_types)
@@ -4602,7 +4605,7 @@ pub fn infer_compiled_definition_implementation_type(ns: &str, def: &str) -> Opt
     Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => items
       .get(2)
       .and_then(|initializer| resolve_type_value(initializer, &ScopeTypes::new()))
-      .map(|inner| Arc::new(CalcitTypeAnnotation::Ref(inner))),
+      .map(|inner| Arc::new(CalcitTypeAnnotation::Ref(inner, calcit::FnOpenReasonNote(None)))),
     // `def` expands to its value, so any other list is the value expression
     // itself, e.g. a map literal, not a form whose last item is the value.
     _ => resolve_type_value(&compiled.preprocessed_code, &ScopeTypes::new()),
@@ -6441,7 +6444,7 @@ mod tests {
     ));
     assert!(matches!(
       infer_static_type_from_expr(&atom).as_deref(),
-      Some(CalcitTypeAnnotation::Ref(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::Number)
+      Some(CalcitTypeAnnotation::Ref(inner, _)) if matches!(inner.as_ref(), CalcitTypeAnnotation::Number)
     ));
   }
 
@@ -6455,7 +6458,7 @@ mod tests {
 
     assert!(matches!(
       infer_static_type_from_expr(&expression).as_deref(),
-      Some(CalcitTypeAnnotation::Ref(inner)) if matches!(inner.as_ref(), CalcitTypeAnnotation::Number)
+      Some(CalcitTypeAnnotation::Ref(inner, _)) if matches!(inner.as_ref(), CalcitTypeAnnotation::Number)
     ));
   }
 

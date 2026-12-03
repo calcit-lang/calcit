@@ -626,7 +626,7 @@ pub enum CalcitTypeAnnotation {
   Syntax(Arc<MacroSyntaxType>),
   /// Hashset type
   Set(Arc<CalcitTypeAnnotation>),
-  Ref(Arc<CalcitTypeAnnotation>),
+  Ref(Arc<CalcitTypeAnnotation>, FnOpenReasonNote),
   Buffer,
   BufList,
   CirruQuote,
@@ -1006,7 +1006,7 @@ impl CalcitTypeAnnotation {
 
   pub(crate) fn validate_applied_type_args(&self) -> Result<(), String> {
     match self {
-      Self::List(inner) | Self::Set(inner) | Self::Ref(inner) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
+      Self::List(inner) | Self::Set(inner) | Self::Ref(inner, _) | Self::Variadic(inner) | Self::Nullable(inner, _) => {
         inner.validate_applied_type_args()
       }
       Self::Map(key, value) => {
@@ -1170,7 +1170,7 @@ impl CalcitTypeAnnotation {
       "tuple" | "enum" => Some(Self::AnonymousEnum),
       "fn" => Some(Self::DynFn),
       "method" => Some(Self::Method),
-      "ref" => Some(Self::Ref(DYNAMIC_TYPE.clone())),
+      "ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "buffer" => Some(Self::Buffer),
       "buf-list" => Some(Self::BufList),
       "cirru-quote" => Some(Self::CirruQuote),
@@ -1198,7 +1198,7 @@ impl CalcitTypeAnnotation {
       Self::Method => Some("method"),
       Self::Set(_) => Some("set"),
       Self::AnonymousEnum => Some("enum"),
-      Self::Ref(_) => Some("ref"),
+      Self::Ref(_, _) => Some("ref"),
       Self::Buffer => Some("buffer"),
       Self::BufList => Some("buf-list"),
       Self::CirruQuote => Some("cirru-quote"),
@@ -1311,7 +1311,7 @@ impl CalcitTypeAnnotation {
       "Set" => Some(Self::Set(DYNAMIC_TYPE.clone())),
       "Fn" | "Macro" => Some(Self::DynFn),
       "Enum" => Some(Self::AnonymousEnum),
-      "Ref" => Some(Self::Ref(DYNAMIC_TYPE.clone())),
+      "Ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "Buffer" => Some(Self::Buffer),
       "BufList" => Some(Self::BufList),
       "CirruQuote" => Some(Self::CirruQuote),
