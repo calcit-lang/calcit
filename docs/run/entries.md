@@ -67,7 +67,7 @@ calcit config set-type-slot :dispatch-op app.schema/ClientOp
 ```bash
 calcit calcit.cirru --check-only
 calcit --entry http calcit.cirru --check-only
-calcit --entry default calcit.cirru js --emit-path dist/browser
+calcit --emit-path dist/browser --entry default calcit.cirru js
 calcit wasi calcit.cirru --entry http --world http --emit-path dist/wasi
 ```
 

@@ -24,12 +24,12 @@ entry_for:
 
 ```bash
 # 运行与单行求值
-calcit calcit.cirru -1
+calcit calcit.cirru
 calcit eval "assert= 3 (&+ 1 2)"
 calcit calcit.cirru --check-only
 
 # 浏览器 / Node ESM 编译（带 Source Map）
-calcit --entry browser calcit.cirru js --emit-path dist/js
+calcit --emit-path dist/js --entry browser calcit.cirru js
 
 # WASI 0.3 CLI 组件与 HTTP 微服务组件
 calcit wasi calcit.cirru --emit-path target/cli
@@ -118,7 +118,7 @@ let
 | **`List<T>`** | `[] 1 2`、`range 5` | `.get i`、`.first`、`.last`、`.len`、`.contains-index? i`、`.includes? v` | `.append v`、`prepend`、`assoc`、`.concat`、`.map`、`.filter`、`.fold`、`zip-with` |
 | **`Map<K,V>`** | `{} (:a 1)` | `.get k`、`get-in m path`、`.contains-key? k`、`.contains-value? v` | `assoc`、`dissoc`、`merge`、`filter-map-kv`、`map-list-kv`、`pairs-map`、`keys` |
 | **`Set<T>`** | `#{} :a :b` | `.includes? v`、`.len`、`.empty?`、`destruct-set` | `.include v`、`.exclude v`、`union`、`intersection`、`difference`、`&set:filter` |
-| **`String`** | `|abc`、`"|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
+| **`String`** | `\|abc`、`"\|a b"` | `.len`、`&str:utf8-byte-count`、`.includes? sub`、`.find-index sub` | `str`、`.trim`、`.split`、`&str:slice`、`&str:replace`、`.parse-float` |
 | **`Ref<T>`** | `ref v`、`defref` | `deref r`、`ref? r` | `swap! r f`、`reset! r v`、`add-watch! r k cb`、`remove-watch! r k` |
 
 ```cirru

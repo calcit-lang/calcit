@@ -20,7 +20,7 @@ entry_for:
 
 # Cirru 语法精要 (Cirru Syntax Essentials)
 
-Cirru 用 **2 空格缩进** 构造二元语法树（AST 仅由字符串叶子与嵌套数组组成，严禁使用 Tab）。
+Cirru 用 **2 空格缩进** 构造语法树（AST 仅由字符串叶子与嵌套数组组成，严禁使用 Tab）。
 
 ## 1. 行即调用列表，括号仅用于行内子表达式
 

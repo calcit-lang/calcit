@@ -64,7 +64,7 @@ calcit eval 'map ([] 1 2 3) (fn (x) (* x 10))'
 
 # 严格类型检查 / 编译到 JS / 编译到 WASI HTTP 服务
 calcit calcit.cirru --check-only
-calcit calcit.cirru js --emit-path dist/
+calcit --emit-path dist/ calcit.cirru js
 calcit wasi calcit.cirru --entry http --world http --emit-path target/http
 ```
 

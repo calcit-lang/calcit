@@ -57,7 +57,7 @@ let
 ## 五条架构约束
 
 1. **串行确定性更新**：`updater` 保持纯同步无副作用，定时器、网络与 DOM 事件只派发 `Op`，不直接并发改写状态。
-2. **协议边界一次解码**：外部 JSON / WebSocket EDN 在入口用 `try-parse-cirru-edn-as`、`try-decode-map-as` 或 `json:parse` 解码为名义类型，不让 `Dynamic` 流入 `updater`。
+2. **协议边界一次解码**：外部 WebSocket Cirru EDN 与已求值 Map 在入口分别用 `try-parse-cirru-edn-as` 与 `try-decode-map-as` 解码为名义类型 `Op`；若需解析 JSON 文本，`json:parse` 返回的是 `Result JsonValue String`（而非 `Op`），需显式匹配构造或转码为名义类型后再进入 `updater`，不让 `Dynamic` 流入状态更新器。
 3. **投影与视图纯函数化**：Respo 组件与服务端视图投影保持纯函数，配合 `memof` 按引用相等跳过未变化子树。
 4. **版本号与重同步**：每次快照与补丁携带单调递增 `revision`，失序或丢包时自动回退全量快照保证最终一致。
 5. **热重载保留状态**：状态存放在顶层 `defref *store` 中，`calcit js -w` 热替换代码时直接基于现有状态重渲染。

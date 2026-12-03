@@ -108,7 +108,7 @@ wasmtime serve -Scli=y --env CALCIT_HTTP_UPSTREAM=http://127.0.0.1:8081 out/prog
 calcit calcit.cirru wasm --boundary component --emit-path target/core
 calcit calcit.cirru ffi export --boundary component > target/interface.cirru
 calcit-bindgen generate target/interface.cirru --core-module target/core/program.wasm --out target/host
-calcit-bindgen check target/interface.cirru --out target/host
+calcit-bindgen check target/interface.cirru --core-module target/core/program.wasm --out target/host
 ```
 
 生成的宿主通过单个 Cirru EDN capability 配置文件白名单授权允许访问的域名、响应字节上限及可选 `:arguments-file` / `:result-file`：
@@ -116,7 +116,7 @@ calcit-bindgen check target/interface.cirru --out target/host
 ```cirru.edn
 {}
   :component |target/host/component.wasm
-  :export |fetch-status
+  :entry |fetch-status
   :allowed-origins $ [] |https://api.example.com
   :max-response-bytes 65536
   :arguments $ [] |https://api.example.com/v1/ping

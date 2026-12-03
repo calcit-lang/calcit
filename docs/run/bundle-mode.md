@@ -21,12 +21,12 @@ BUNDLE_OUT=calcit.cirru \
 calcit /path/to/calcit/calcit/scripts/bundle-calcit.cirru
 ```
 
-若需将历史遗留的 `compact.cirru` 同步回完整 `calcit.cirru`（需安装 `bisection-key >= 0.0.18`）：
+若需将历史遗留的 `compact.cirru` 迁移为标准 `calcit.cirru`：该迁移为单向写回，请先备份原 `compact.cirru`，再运行 `edit format` 并通过 `config show` 核对配置与入口：
 
 ```bash
-SYNC_COMPACT=compact.cirru \
-SYNC_CALCIT=calcit.cirru \
-calcit /path/to/calcit/calcit/scripts/sync-calcit.cirru
+cp compact.cirru compact.cirru.bak
+calcit compact.cirru edit format
+calcit calcit.cirru config show
 ```
 
 日常开发与项目脚手架请优先使用 `calcit.cirru` 直接工作流（参考 [minimal-calcit](https://github.com/calcit-lang/minimal-calcit)）。

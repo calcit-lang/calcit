@@ -48,7 +48,7 @@ let
 | --- | --- | --- |
 | `Bool` | `true`、`false` | 唯一合法条件类型；Canonical ABI 对应严格 `0`/`1` |
 | `Number` 及宽度细化 | `42`、`3.14`、`number->int32` 等 | 运行时 `f64`，`Int8`..`UInt64`/`Float32` 携带受检范围证明 |
-| `String` | `|hello`、`"|with spaces"` | `.len` 计 Unicode 标量数，`&str:utf8-byte-count` 计 UTF-8 字节数 |
+| `String` | `\|hello`、`"\|with spaces"` | `.len` 计 Unicode 标量数，`&str:utf8-byte-count` 计 UTF-8 字节数 |
 | `Tag` / `Symbol` | `:status`、`'name` | `Tag` 常作字段名与分支标记；`Symbol` 表达代码标识符 |
 | `Buffer` | `&buffer 0x01 0x02` | 不可变字节序列，`.to-utf8` 返回受检 `Result String String` |
 | `Unit` / `Nil` | `&unit`、`nil` | 无返回值用 `Unit`（`&unit`）；缺失业务值用 `Option<T>` 而非 `nil` |

@@ -27,19 +27,23 @@ parent: core/features
 
 ## 1. 字段声明、默认值与 `Option` 自动包装
 
-字段格式为 `(:name Type [literal-default])`。声明为 `Option<T>` 的字段在构造时可省略（自动填入 `None`），传入 `T` 类型值时自动包装为 `Some`：
+字段格式为 `(:name Type [literal-default])`。声明为 `Option<T>` 的字段在构造时可省略（自动填入 `None`）；当字段为具体类型 `Option<T>` 且实参为具体 `T` 值（排除泛型 `Option<T>` 字段、以及 `Dynamic` 与 `Nil` 实参）时，构造器会自动包装为 `Some`；泛型 `Option<T>` 字段请显式传入 `Some v` 或 `None`：
 
 ```cirru
 let
     ServerCfg $ defstruct ServerCfg (:host String) (:port Number 8080) (:tls? Bool false)
       :token $ Option String
       :origins (List String) ([])
+    OptBox $ defstruct OptBox (:generics T)
+      :item $ Option T
     c1 $ ServerCfg :host |127.0.0.1
     c2 $ ServerCfg :host |0.0.0.0 :port 443 :tls? true :token |sec-key
+    b1 $ OptBox :item $ Some |hello
   assert= 8080 $ :port c1
   assert= None $ :token c1
   assert= ([]) (:origins c1)
   assert= (Some |sec-key) (:token c2)
+  assert= (Some |hello) (:item b1)
 ```
 
 > 默认值仅限字面量（数字、字符串、Tag、Bool 及空容器 `([])`、`({})`、`(#{})`）。`Option` 自动包装仅发生在构造处，`assoc` 与普通函数传参不做隐式包装。

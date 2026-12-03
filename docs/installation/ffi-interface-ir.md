@@ -45,13 +45,16 @@ calcit calcit.cirru ffi export --boundary component
 
 > 注：`:kind :external-object`（`defexternal`）属于 JS 静态成员检查契约而非可导出函数绑定，请用 `calcit query def <ns>/<Name> --format edn` 查看。
 
-## 3. 与 `calcit-bindgen` 协同流水线
+## 3. 与 `calcit-bindgen` 协同现状
 
 ```bash
 calcit calcit.cirru ffi export --format json --ns app.hash > target/ffi.json
-calcit-bindgen validate target/ffi.json
-calcit-bindgen generate target/ffi.json --out src/generated
-calcit-bindgen check target/ffi.json --out src/generated
+# calcit-bindgen 0.1.12 目前仅支持 Native IR v2 / v3：
+# calcit-bindgen validate target/ffi.json
+# calcit-bindgen generate target/ffi.json --out src/generated
+# calcit-bindgen check target/ffi.json --out src/generated
 ```
+
+> **版本兼容性说明**：当前 `calcit ffi export` 导出的是 **Native Interface IR v4**，而外部发布版 `calcit-bindgen 0.1.12` 仅接受 Native IR v2 与 v3，因此对上述原生导出 JSON 执行 `calcit-bindgen validate target/ffi.json` 会因版本不匹配直接失败，原生 `bindgen` 生成链路在支持 IR v4 的新版本发布前暂不可用；WASM Component 边界请参见 [WASI HTTP 与 Bindgen](wasi-http.md)。
 
 当导出定义含 `FfiTask`、`FfiResponse` 或回调参数时（如 [calcit-fetch 异步请求](https://github.com/calcit-lang/calcit-fetch/blob/main/docs/async-fetch.md)），IR 将其标记为 `status: unsupported` 并保留诊断码，提示由手写 Calcit 薄适配层使用 `ffi:task` / `ffi:response` 封装生命周期（详见 [异步 FFI 任务协议](ffi-async-protocol.md)）。

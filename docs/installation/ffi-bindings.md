@@ -55,10 +55,25 @@ pub unsafe extern "C" fn sha256_hex_calcit_ffi_v1(
   req_len: usize,
   out: *mut CalcitFfiBuffer,
 ) -> i32 {
-  // 解析 UTF-8 Cirru EDN 参数列表，写出单个 Cirru EDN 返回值
+  // 示意片段：解析 UTF-8 Cirru EDN 请求列表（如 [&str]），并把有效 Cirru EDN 返回值写入 *out
+  if out.is_null() {
+    return 1;
+  }
+  let req_bytes = if req_ptr.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(req_ptr, req_len) } };
+  let digest_edn = format!("|{}", compute_sha256_hex_stub(req_bytes)); // 实际实现应返回 EDN 字符串字面量
+  let mut bytes = std::mem::ManuallyDrop::new(digest_edn.into_bytes());
+  unsafe {
+    *out = CalcitFfiBuffer {
+      ptr: bytes.as_mut_ptr(),
+      len: bytes.len(),
+      cap: bytes.capacity(),
+    };
+  }
   0
 }
 ```
+
+> 注：以上 Rust 函数为示意骨架（`compute_sha256_hex_stub` 需替换为真实的 Cirru EDN 参数解析与 SHA-256 摘要实现），成功返回 `0` 时必须向 `*out` 写入可通过 `calcit_ffi_buffer_free` 释放的有效 UTF-8 Cirru EDN 字节缓冲；完整宿主编解码实现可参考仓库 [`src/wasm/ffi_abi.rs`](../../src/wasm/ffi_abi.rs) 或使用 `calcit_native_ffi` crate。
 
 Calcit 侧调用（动态库实例按路径自动缓存）：
 

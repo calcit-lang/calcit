@@ -18,9 +18,9 @@ aliases:
 
 | 维度 | Clojure / ClojureScript 习惯 | 现代 Calcit 规范写法 |
 | --- | --- | --- |
-| **语法与字面量** | `"text"`、`[1 2]`、`{:a 1}` 定界符 | `|text`（字符串）、`[] 1 2`、`{} (:a 1)` 构造符 |
+| **语法与字面量** | `"text"`、`[1 2]`、`{:a 1}` 定界符 | `\|text`（字符串）、`[] 1 2`、`{} (:a 1)` 构造符 |
 | **集合参数顺序** | `(map f xs)`（函数在前） | `map xs f` 或 `xs .map f`（集合在前） |
-| **条件真值** | `nil` / `false` 为假，其余皆真 | 仅接受 `Bool`（非布尔条件报 `E_NON_BOOL_CONDITION`） |
+| **条件真值** | `nil` / `false` 为假，其余皆真 | 仅接受 `Bool`（数字常报 `E_CONSTANT_TRUTHY_CONDITION`、`Option` 可报 `E_OPTION_NIL_CHECK` / `E_NOMINAL_ENUM_LEGACY_USE`、其余非布尔条件报 `E_NON_BOOL_CONDITION`） |
 | **缺失值与异常** | 裸 `nil` 透传、`try`/`catch` | 名义 `Option<T>`（`Some`/`None`）与 `Result<T, E>` |
 | **领域数据** | 开放 HashMap + `:keyword` 约定 | `defstruct` / `defenum` + 编译期字段/分支校验 |
 | **多态扩展** | `defprotocol` / `reify` | `deftrait` + 顶层 `(:impls ...)` + `defimpl` / `(Dyn Trait)` |

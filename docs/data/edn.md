@@ -23,9 +23,11 @@ Cirru EDN 是 Calcit 原生的带身份数据交换格式。跨系统协议与�
 | --- | --- | --- | --- |
 | **直接将 EDN 文本解析为闭合类型** | `try-parse-cirru-edn-as text T` | `Result T String` | Native / JS / WASI |
 | **将运行时开放 Map 解码为名义类型** | `try-decode-map-as val T` | `Result T String` | Native / JS |
-| **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状） | Native / JS / WASI |
-| **操作未知结构的任意 JSON** | `json:parse text` / `.to-json v` | `Result JsonValue String` | Native / JS / WASI |
-| **操作未知结构的任意 EDN** | `edn:parse text` / `.to-edn v` | `Result EdnValue String` | Native / JS / WASI |
+| **将名义类型编码为开放传输结构** | `encode-map-as val T` | `Dynamic`（WASI 支持闭合形状；含 `Symbol` 的闭合形状暂不支持，WASM 拒绝 `Union`、`Ref`、`Buffer` 与 `CirruQuote` 节点） | Native / JS / WASI |
+| **解析未知结构的任意 JSON** | `json:parse text` | `Result JsonValue String` | Native / JS / WASI |
+| **将任意 JSON 格式化为文本** | `.to-json v` | `String` | Native / JS / WASI |
+| **解析未知结构的任意 EDN** | `edn:parse text` | `Result EdnValue String` | Native / JS / WASI |
+| **将任意 EDN 格式化为文本** | `.to-edn v` | `String` | Native / JS / WASI |
 | **解析 Cirru 代码树** | `text .parse-cirru` / `.parse-cirru-list` | `Result CirruQuote String` / `Result (List CirruNode) String` | Native / JS |
 
 ## 2. 封闭外部值：`EdnValue` 与 `JsonValue`

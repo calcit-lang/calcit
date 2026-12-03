@@ -23,7 +23,7 @@ id: core/run
 
 ```bash
 # 运行默认入口（单次执行 / 监听热重载）
-calcit calcit.cirru -1
+calcit calcit.cirru
 calcit calcit.cirru -w
 
 # 单行求值与纯静态类型检查
@@ -31,7 +31,7 @@ calcit eval 'println "|Hello Calcit"'
 calcit calcit.cirru --check-only
 
 # 编译输出 JavaScript ESM 或 WASI 组件
-calcit --entry browser calcit.cirru js --emit-path dist/js
+calcit --emit-path dist/js --entry browser calcit.cirru js
 calcit wasi calcit.cirru --emit-path target/cli
 ```
 

@@ -13,7 +13,7 @@ aliases:
 
 # 编译期宏与布尔控制流 (Macros)
 
-Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，**展开后的代码同样接受完整的静态类型检查**，因此宏产物可直接编译到 Native、JS 与 WASI。
+Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，**展开后的代码同样接受完整的静态类型检查**；但各目标后端自身的限制仍然适用（例如 WASI / Native / JS 对宿主 FFI 与动态边界的约束），因此并非所有合法宏展开都能不加改动地同时编译到 Native、JS 与 WASI。
 
 ## 快速速查 (Quick Recipes)
 
@@ -24,9 +24,9 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 
 ## 1. 严格布尔条件与短路求值
 
-`if`、`when`、`when-not`、`if-not`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字、字符串、`nil`、`Option` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION` 或 `E_CONSTANT_TRUTHY_CONDITION`）：
+`if`、`when`、`when-not`、`if-not`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字常量或数字条件会报 `E_CONSTANT_TRUTHY_CONDITION` 或 `E_NON_BOOL_CONDITION`，传 `Option` 条件可能报 `Option` nil 检查诊断 `E_OPTION_NIL_CHECK`、`E_NOMINAL_ENUM_LEGACY_USE` 或 `E_NON_BOOL_CONDITION`，传字符串、`nil` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION`）：
 
-- 两参数 `if cond then`、`when`、`when-not` 始终返回 `&unit`（`Unit`）；需要可选值请显式返回 `Option`。
+- 两参数 `if cond then` 当 `cond` 为 `true` 时返回 `then` 分支值，当 `cond` 为 `false` 且缺少 `else` 分支时返回 `&unit`；`when` 与 `when-not` 则为语句形式，仅在需要可选业务值时请显式构造并统一分支返回 `Option`。
 - 默认值回退请使用 `Option .unwrap-or` 或 `match`，不要用 `or` 拼接非布尔值。
 
 ```cirru

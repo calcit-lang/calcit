@@ -123,7 +123,7 @@ defn fetch-json-value (url)
 
 ```bash
 calcit --entry browser calcit.cirru --check-only
-calcit --entry browser calcit.cirru js --emit-path dist/js
+calcit --emit-path dist/js --entry browser calcit.cirru js
 ```
 
 ## 4. WASI 微型服务与 CLI 路线（`calcit wasi`）

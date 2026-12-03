@@ -30,7 +30,7 @@ leads_to:
 
 | 作用域 | 目录位置 | 职责边界 |
 | --- | --- | --- |
-| `core` | 内嵌核心文档或 `~/.config/calcit/docs/` | Calcit 语言核心语义、类型系统、CLI 工作流与后端契约 |
+| `core` | `~/.config/calcit/docs/`（需用户自行安装文档目录） | Calcit 语言核心语义、类型系统、CLI 工作流与后端契约（`docs search`/`docs read` 直接读取该目录，不使用内嵌核心页；内嵌 Agent 指南请用 `calcit docs agents`） |
 | `module` | `<project>/.calcit/modules/<mod>/Agents.md` 及 `docs/` | 第三方模块专属 API、约定与领域示例 |
 
 ## 2. Frontmatter 必填与选填字段
@@ -88,7 +88,7 @@ leads_to:
 
 ## 4. 搜索与读取解析规则
 
-`calcit docs search` 与 `calcit docs read` 支持按文件名、相对路径片段、`title`、`aliases` 及 `entry_for` 解析目标文档：
+`calcit docs read` 按文件名、相对路径片段、`title`、`aliases` 或 `entry_for` 定位目标文档；`calcit docs search` 则在文档正文与元数据中进行检索匹配：
 
 ```bash
 calcit docs scopes

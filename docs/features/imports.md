@@ -30,8 +30,8 @@ entry_for:
 | --- | --- | --- |
 | `app.model :as model` | 全后端通用 | 命名空间别名导入，通过 `model/User`、`model/load` 访问 |
 | `app.util :refer $ f1 f2` | 全后端通用 | 按名称直接引入当前作用域 |
-| `"|chalk" :default chalk` | 仅 JS ESM | 生成 `import chalk from "chalk";`（注意包名带 `|` 字符串前缀） |
-| `"|node:path" :refer $ join` | 仅 JS ESM | 生成 `import { join } from "node:path";` |
+| `"\|chalk" :default chalk` | 仅 JS ESM | 生成 `import chalk from "chalk";`（注意包名带 `\|` 字符串前缀） |
+| `"\|node:path" :refer $ join` | 仅 JS ESM | 生成 `import { join } from "node:path";` |
 
 ```cirru.no-check
 ns app.service $ :require (app.schema :as schema)
