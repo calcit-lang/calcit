@@ -5,7 +5,7 @@ authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Core runtime, Cirru snapshot model, preprocessor, and JS codegen for Calcit"
+description = "Core runtime, Cirru snapshot model, and preprocessor for Calcit"
 homepage.workspace = true
 repository.workspace = true
 

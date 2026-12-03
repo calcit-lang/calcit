@@ -73,6 +73,8 @@ jobs:
   cli_build:
     name: Build shared CI CLI
     runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -80,6 +82,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0
+      - name: Install mold linker
+        uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: mold@3.0.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -145,6 +151,8 @@ jobs:
     if: needs.plan.outputs.wasi == 'true'
     name: WASI 0.3 Rust tests
     runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -153,6 +161,10 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
+      - name: Install mold linker
+        uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: mold@3.0.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -167,8 +179,8 @@ jobs:
       - name: Run WASI 0.3 Rust tests (--profile ci)
         run: |
           export WASMTIME_CLI="$(command -v wasmtime)"
-          cargo test --profile ci --test wasi_command_component_cli --test wasi_http_proxy_cli
-          cargo test --profile ci --lib -- \
+          cargo test --locked --profile ci --test wasi_command_component_cli --test wasi_http_proxy_cli
+          cargo test --locked --profile ci --lib -- \
             wasi_03_select_preopen_runs_with_real_wasmtime_host \
             wasi_03_async_open_at_runs_with_real_wasmtime_host \
             wasi_03_read_stream_runs_with_real_wasmtime_host \
@@ -417,6 +429,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.rust == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -427,12 +441,17 @@ jobs:
           toolchain: 1.100.0
           targets: wasm32-unknown-unknown
 
+      - name: Install cargo-nextest and mold
+        uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: nextest@0.9.152, mold@3.0.0
+
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: cargo test --profile ci --lib --bins
-        run: cargo test --profile ci --lib --bins
+      - name: cargo nextest run --locked --cargo-profile ci --lib --bins
+        run: cargo nextest run --locked --cargo-profile ci --lib --bins
         env:
           RUST_MIN_STACK: "16777216"
 
@@ -444,13 +463,15 @@ jobs:
           cargo check --locked --manifest-path wasm-runtime/http-outgoing/Cargo.toml --target wasm32-unknown-unknown
 
       - name: "check wasm32 library dependency boundary"
-        run: cargo check --lib --target wasm32-unknown-unknown
+        run: cargo check --locked --lib --target wasm32-unknown-unknown
 
   rust_integration_tests:
     name: Rust integration tests
     needs: plan
     if: needs.plan.outputs.rust_integration == 'true'
     runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -459,6 +480,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0
+
+      - name: Install mold linker
+        uses: taiki-e/install-action@v2.90.12
+        with:
+          tool: mold@3.0.0
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -483,11 +509,11 @@ jobs:
         run: |
           if [[ "$FULL" == "true" ]]; then
             # Only tests/*.rs; the Rust unit tests job already runs the lib and bin tests.
-            cargo test --profile ci --test '*'
+            cargo test --locked --profile ci --test '*'
           else
             echo "light run: integration tests [${RUST_TESTS}]"
             # shellcheck disable=SC2086
-            cargo test --profile ci $RUST_TESTS
+            cargo test --locked --profile ci $RUST_TESTS
           fi
         env:
           FULL: ${{ needs.plan.outputs.full }}
