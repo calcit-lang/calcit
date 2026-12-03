@@ -1145,6 +1145,22 @@ const scenarios = [
       }
     },
   },
+  ...[
+    ["calcit.core/range", "static-core"],
+    ["calcit.core/to-js-data", "js-ffi-boundary"],
+    ["calcit.core/defstruct", "compile-time-macro"],
+    ["calcit.core/read-stdin-text", "wasi-host-boundary"],
+    ["calcit.core/ffi:task", "native-ffi-boundary"],
+  ].flatMap(([defId, expectedLayer]) =>
+    ["def", "context"].map((command) => ({
+      name: `query ${command} exposes explicit layer ${expectedLayer} for ${defId}`,
+      args: ["src/cirru/calcit-core.cirru", "query", command, defId, "--format", "json"],
+      check(result) {
+        assert.equal(result.command, `query.${command}`);
+        assert.equal(result.data.layer, expectedLayer);
+      },
+    })),
+  ),
 ];
 
 for (const [definition, method, legacy] of [

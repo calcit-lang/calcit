@@ -125,6 +125,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     ));
   }
 
+  let _static_core = options.static_core.then(runner::preprocess::StaticCoreModeGuard::enabled);
   let started = Instant::now();
   let requested_namespaces = options.ns.iter().cloned().collect::<BTreeSet<_>>();
   let active_target = snapshot.active_entry()?.target;
@@ -139,7 +140,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
       "message": "check-public requires at least one --ns namespace.",
     }));
   }
-  if active_target.is_none() {
+  if !options.static_core && active_target.is_none() {
     diagnostics.push(json!({
       "code": "E_PUBLIC_CHECK_TARGET_REQUIRED",
       "phase": "selection",
@@ -200,7 +201,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let mut checked_definition_ids = Vec::<String>::new();
   let mut prepared = Vec::<PreparedDefinition>::new();
 
-  if let Some(target) = active_target {
+  if options.static_core || active_target.is_some() {
     for (namespace, definition, entry) in selected {
       let id = format!("{namespace}/{definition}");
       let kind = type_coverage::analyze_code_entry(&namespace, &definition, entry).kind.as_str();
@@ -226,7 +227,30 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
           continue;
         }
       };
-      if let Some(expected) = declared_target
+      if options.static_core
+        && let Some(expected) = declared_target
+      {
+        diagnostics.push(json!({
+          "code": runner::preprocess::STATIC_CORE_BOUNDARY_ERROR,
+          "phase": "target",
+          "severity": "error",
+          "definition": id,
+          "message": format!("Definition `{id}` declares host `:ffi :target :{}`, which is not allowed in portable Static Core.", expected.as_str()),
+        }));
+        prepared.push(PreparedDefinition {
+          id,
+          namespace,
+          definition,
+          kind,
+          declared_target,
+          rejected: true,
+          runtime_intrinsic: false,
+        });
+        continue;
+      }
+      if !options.static_core
+        && let Some(target) = active_target
+        && let Some(expected) = declared_target
         && expected != target
       {
         diagnostics.push(json!({
@@ -264,7 +288,8 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   // Validate the complete selected scope before any selected definition is
   // preprocessed. A partial run could otherwise make a target-invalid report
   // look as though some of its public surface had been checked successfully.
-  let preflight_ready = selection_complete && active_target.is_some() && prepared.iter().all(|row| !row.rejected);
+  let preflight_ready =
+    selection_complete && (options.static_core || active_target.is_some()) && prepared.iter().all(|row| !row.rejected);
 
   for row in prepared {
     if preflight_ready {
@@ -441,6 +466,11 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   }
   let duration_ms = started.elapsed().as_secs_f64() * 1000.0;
 
+  let target_label = if options.static_core {
+    Some("static-core")
+  } else {
+    active_target.map(SnapshotTarget::as_str)
+  };
   match options.format.as_str() {
     format @ ("json" | "edn") => {
       let envelope = json!({
@@ -449,11 +479,12 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
         "revision": revision,
         "data": {
           "entry": snapshot.active_entry_name(),
-          "target": active_target.map(SnapshotTarget::as_str),
+          "target": target_label,
           "filters": {
             "namespaces": requested_namespaces,
             "include_dependencies": options.deps,
             "summary_only": options.summary_only,
+            "static_core": options.static_core,
           },
           "summary": {
             "definitions_selected": selected_count,
@@ -479,7 +510,7 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
     "human" | "text" => {
       println!("Public definition check");
       println!("- entry: {}", snapshot.active_entry_name());
-      println!("- target: {}", active_target.map(SnapshotTarget::as_str).unwrap_or("missing"));
+      println!("- target: {}", target_label.unwrap_or("missing"));
       println!(
         "- namespaces: {}",
         requested_namespaces.iter().cloned().collect::<Vec<_>>().join(", ")

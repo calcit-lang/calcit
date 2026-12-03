@@ -231,8 +231,9 @@ calcit calcit/test.cirru query context 'calcit.core/&list:contains?' --format ed
 calcit calcit/test.cirru config show --format edn
 ```
 
-`query def` 的 `data` 包含 `id`、`doc`、`tags`、`examples`、`tests`、`code`、
-`schema`、`ffi` 和 `ffi_edn`。`--format edn` 的 `:ffi` 保留原生 Cirru EDN Map/Tag；
+`query def` 的 `data` 包含 `id`、`layer`、`doc`、`tags`、`examples`、`tests`、`code`、
+`schema`、`ffi` 和 `ffi_edn`。其中 `layer`（EDN 为 `:layer`）标明该定义的架构分层：
+`static-core`、`js-ffi-boundary`、`wasi-host-boundary`、`compile-time-macro` 或 `native-ffi-boundary`（`--summary` 与 `query context` 同样包含该字段，human 输出显示 `- Layer: ...`）。`--format edn` 的 `:ffi` 保留原生 Cirru EDN Map/Tag；
 `--format json` 的 `ffi` 才使用互操作编码：tag 键保留 `:`，tag 值使用
 `{"__edn_tag":"js"}`，set 使用 `{"__edn_set":[...]}`。`ffi_edn` 是完整可解析的
 Cirru EDN 文本；缺失时为 `nil`／`null`，两者均不是 preview。有源码定义带内容

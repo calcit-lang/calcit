@@ -544,6 +544,14 @@ fn run_cli() -> Result<(), String> {
         .to_owned(),
     );
   }
+  if cli_args.static_core && (!cli_args.check_only || cli_args.subcommand.is_some()) {
+    return Err("Top-level `--static-core` is only available with direct `--check-only`.".to_owned());
+  }
+  if cli_args.static_core && cli_args.incremental {
+    return Err(
+      "`--check-only --static-core` does not support `--incremental`; portable Static Core checking always runs cold.".to_owned(),
+    );
+  }
   if cli_args.format != "human" && !(cli_args.check_only && (keep_going || public_check_scope)) {
     return Err(
       "Top-level `--format` is only available with `--check-only --keep-going` or `--check-only --ns`; for a subcommand, put `--format` after the subcommand (for example `calcit query def <target> --format edn`)."
@@ -1027,12 +1035,15 @@ fn run_cli() -> Result<(), String> {
     run_entry_proof_preflight(&entries, use_configured_js_mode.then_some(cli_args.emit_path.as_str()))?;
   }
 
+  let _static_core = (check_only && cli_args.static_core).then(runner::preprocess::StaticCoreModeGuard::enabled);
+
   let task = if check_only && public_check_scope {
     let options = cli_args::CheckPublicCommand {
       ns: cli_args.ns.clone(),
       format: cli_args.format.clone(),
       deps: cli_args.deps,
       summary_only: cli_args.summary_only,
+      static_core: cli_args.static_core,
     };
     run_public_check(&options, &snapshot, &project_namespaces)
   } else if check_only {

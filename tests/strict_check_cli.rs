@@ -5539,3 +5539,142 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
     }
   }
 }
+
+#[test]
+fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  let portable_snapshot = r#"
+{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+        'Choice $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum Choice (:left Number) (:right String)
+        'Value $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defunion Value Number Point
+        'CountAlias $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftype CountAlias 'Number
+        'sum-point $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn sum-point (p)
+            hint-fn $ Fn Point (-> Number)
+            + (:x p) (:y p)
+        'show-value $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn show-value (v)
+            hint-fn $ Fn Value (-> Number)
+            match v
+              (Number n) n
+              (Point p) (sum-point p)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> CountAlias)
+            show-value (Point :x 1 :y 2)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&snapshot, portable_snapshot).expect("write portable snapshot");
+
+  let ns_check = run_calcit(
+    &snapshot,
+    &["--check-only", "--ns", "app.main", "--static-core", "--format", "json"],
+  );
+  assert_success(&ns_check, "--check-only --ns app.main --static-core");
+  let ns_report: serde_json::Value = serde_json::from_slice(&ns_check.stdout).expect("parse ns static-core json");
+  assert_eq!(ns_report["command"], "analyze.check-public");
+  assert_eq!(ns_report["data"]["target"], "static-core");
+  assert_eq!(ns_report["data"]["filters"]["static_core"], true);
+  assert_eq!(ns_report["data"]["summary"]["passed"], true);
+
+  let all_defs_check = run_calcit(&snapshot, &["--check-only", "--all-defs", "--static-core"]);
+  assert_success(&all_defs_check, "--check-only --all-defs --static-core");
+
+  let invalid_flags = run_calcit(&snapshot, &["--static-core"]);
+  assert!(!invalid_flags.status.success(), "--static-core without --check-only must fail");
+
+  let incompatible_inc = run_calcit(&snapshot, &["--check-only", "--incremental", "--static-core"]);
+  assert!(!incompatible_inc.status.success(), "--static-core with --incremental must fail");
+
+  let non_portable_snapshot = r#"
+{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-js $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js (x)
+            hint-fn $ Fn String (-> Unit)
+            .!log js/console x
+        'bad-wasi $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-wasi ()
+            hint-fn $ Fn (-> String)
+            let ((p $ FsPath :value |demo.txt))
+              match (.read-text p)
+                (:ok s) s
+                (:err e) e
+        'bad-dynamic $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-dynamic (x)
+            hint-fn $ Fn Dynamic (-> String)
+            , |dyn
+        'bad-reflect $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-reflect (x)
+            hint-fn $ Fn (List Number) (-> Bool) (:open :reflect)
+            list? x
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit)
+            , nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&snapshot, non_portable_snapshot).expect("write non-portable snapshot");
+
+  let ns_fail = run_calcit(
+    &snapshot,
+    &["--check-only", "--ns", "app.main", "--static-core", "--format", "json"],
+  );
+  assert_eq!(ns_fail.status.code(), Some(1), "non-portable namespace must fail static-core");
+  let fail_report: serde_json::Value = serde_json::from_slice(&ns_fail.stdout).expect("parse failing static-core json");
+  assert_eq!(fail_report["data"]["summary"]["passed"], false);
+  let failed_defs = fail_report["data"]["definitions"].as_array().unwrap();
+  let diagnostics = fail_report["diagnostics"].as_array().unwrap();
+  for def_name in [
+    "app.main/bad-js",
+    "app.main/bad-wasi",
+    "app.main/bad-dynamic",
+    "app.main/bad-reflect",
+  ] {
+    let row = failed_defs
+      .iter()
+      .find(|row| row["id"] == def_name)
+      .unwrap_or_else(|| panic!("missing failure row for {def_name}: {fail_report}"));
+    assert_eq!(row["status"], "failed", "{def_name} should fail: {row}");
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d["definition"] == def_name && d["code"] == "E_STATIC_CORE_BOUNDARY"),
+      "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
+    );
+  }
+
+  let all_defs_fail = run_calcit(
+    &snapshot,
+    &["--check-only", "--all-defs", "--static-core", "--keep-going", "--format", "json"],
+  );
+  assert_eq!(all_defs_fail.status.code(), Some(1));
+  let all_defs_report: serde_json::Value =
+    serde_json::from_slice(&all_defs_fail.stdout).expect("parse all-defs failing static-core json");
+  assert_eq!(all_defs_report["command"], "check-only");
+  assert_eq!(all_defs_report["data"]["status"], "failed");
+}

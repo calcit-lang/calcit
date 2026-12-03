@@ -387,7 +387,8 @@ pub(super) fn lower_union_match(
     chain = generated_if(test, body, chain, file_ns);
   }
 
-  let lowered = generated_let(value_local, value_form.to_owned(), chain, file_ns);
+  let lowered = generated_let(value_local.clone(), value_form.to_owned(), chain, file_ns);
+  let _union_guard = super::static_core::AllowUnionMatchTargetGuard::for_local(&value_local);
   preprocess_expr(
     &lowered,
     ctx.scope_defs,

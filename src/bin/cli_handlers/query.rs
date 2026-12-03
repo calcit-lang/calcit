@@ -415,6 +415,7 @@ struct DefinitionContextData {
   uri: String,
   source: String,
   kind: String,
+  layer: &'static str,
   coverage: String,
   doc: Option<String>,
   doc_truncated: bool,
@@ -4105,11 +4106,13 @@ fn build_regular_context(
     None
   };
 
+  let layer = runner::preprocess::classify_code_entry(namespace, definition, entry);
   let data = DefinitionContextData {
     id,
     uri: format!("calcit://definition/{namespace}/{definition}"),
     source: namespace_source(snapshot, namespace),
     kind: coverage.kind.as_str().to_owned(),
+    layer: layer.as_str(),
     coverage: if intentional_ffi && coverage.level == crate::type_coverage::CoverageLevel::None {
       "intentional-dynamic"
     } else {
@@ -4192,11 +4195,13 @@ fn build_special_builtin_context(
   } else {
     None
   };
+  let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags);
   let data = DefinitionContextData {
     id,
     uri: format!("calcit://definition/{namespace}/{definition}"),
     source: "core-builtin".to_owned(),
     kind: "proc".to_owned(),
+    layer: layer.as_str(),
     coverage: if intentional_ffi { "intentional-dynamic" } else { "partial" }.to_owned(),
     doc: Some(doc),
     doc_truncated,
@@ -4257,6 +4262,7 @@ fn render_context_human(envelope: &SemanticQueryEnvelope<DefinitionContextData>)
   let _ = writeln!(&mut out, "- Revision: `{}`", envelope.revision);
   let _ = writeln!(&mut out, "- Source: `{}`", data.source);
   let _ = writeln!(&mut out, "- Kind: `{}`", data.kind);
+  let _ = writeln!(&mut out, "- Layer: `{}`", data.layer);
   let _ = writeln!(&mut out, "- Type coverage: `{}`", data.coverage);
   if let Some(arity) = data.runtime_arity {
     let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
@@ -5230,6 +5236,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .as_function()
         .map(|annot| annot.to_schema_edn())
         .unwrap_or(cirru_edn::Edn::Nil);
+      let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
       let mut data = match opts.only.as_deref() {
         Some("examples") => serde_json::json!({
           "id": format!("{namespace}/{definition}"),
@@ -5254,6 +5261,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
           "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
           "builtin": true,
           "kind": "special-proc",
+          "layer": layer,
         }),
         _ => serde_json::json!({
           "id": format!("{namespace}/{definition}"),
@@ -5266,7 +5274,8 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
           "ffi": null,
           "ffi_edn": null,
           "builtin": true,
-          "kind": "special-proc"
+          "kind": "special-proc",
+          "layer": layer,
         }),
       };
       if let Some(arity) = meta.runtime_arity {
@@ -5274,9 +5283,11 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
       }
       return emit_def_query(data, None, format, None);
     }
+    let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Definition `{namespace}/{definition}`\n");
     let _ = writeln!(&mut out, "- Type: `{}`", meta.expr_preview);
+    let _ = writeln!(&mut out, "- Layer: `{layer}`");
     if let Some(arity) = meta.runtime_arity {
       let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
     }
@@ -5326,8 +5337,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     if opts.summary {
       let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
       tags.sort();
+      let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
       let mut data = serde_json::json!({
         "id": format!("{namespace}/{resolved_definition}"),
+        "layer": layer,
         "doc": code_entry.doc,
         "tags": tags,
         "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
@@ -5344,8 +5357,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
       }
       return emit_def_query(data, revision, format, None);
     }
+    let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
     let mut data = code_entry_to_json(code_entry)?;
     data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
+    data["layer"] = serde_json::json!(layer);
     if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
       data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
     }
@@ -5364,8 +5379,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     return emit_def_query(data, revision, format, code_entry.ffi.as_ref());
   }
 
+  let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
   let mut out = String::new();
   let _ = writeln!(&mut out, "# Definition `{namespace}/{resolved_definition}`\n");
+  let _ = writeln!(&mut out, "- Layer: `{layer}`");
   if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
     let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
   }
@@ -5670,8 +5687,10 @@ fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Optio
   if !file_data.defs.contains_key(definition)
     && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
   {
+    let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Definition preview `{namespace}/{definition}`\n");
+    let _ = writeln!(&mut out, "- Layer: `{layer}`");
     if let Some(arity) = meta.runtime_arity {
       let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
     }
@@ -5697,8 +5716,10 @@ fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Optio
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
+  let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
   let mut out = String::new();
   let _ = writeln!(&mut out, "# Definition preview `{namespace}/{resolved_definition}`\n");
+  let _ = writeln!(&mut out, "- Layer: `{layer}`\n");
 
   if code_entry.doc.is_empty() {
     let _ = writeln!(&mut out, "_No documentation._");
