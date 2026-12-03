@@ -155,6 +155,7 @@ fn prepare_snapshot_entries_with_libraries(
   mut snapshot: snapshot::Snapshot,
   libraries: Vec<(String, snapshot::FileInSnapShot)>,
 ) -> ProgramEntries {
+  injection::inject_platform_apis();
   let project_namespaces: HashSet<String> = snapshot.files.keys().cloned().collect();
   snapshot.files.extend(libraries);
 
