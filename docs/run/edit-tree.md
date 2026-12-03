@@ -395,7 +395,7 @@ calcit edit rm-ns app.util
 
 ### Managing Imports
 
-import rule 的前导 `[]` 和 `:refer` 名称列表里的 `[]` 均已退役（自 0.60.0 起报 `E_LEGACY_REQUIRE_LIST`）。
+import rule 的前导 `[]` 和 `:refer` 名称列表里的 `[]` 均已退役（自 0.58.0 起报 `E_LEGACY_REQUIRE_LIST`）。
 新规则直接写 `respo.core :refer $ div span`；不要把导入规则当成运行时 List 构造。
 已有 Snapshot 中的遗留 `[]` 可通过 `calcit <snapshot> edit format` 统一移除。
 

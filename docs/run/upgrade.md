@@ -24,10 +24,16 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.60.0 物理移除 `:any` 别名、收紧无证明 `&struct:nth`、歧义方法分派与残余动态逃生口（#3143, #3144）
+## 0.58.0 Static Portable Core、双端全栈闭环、严格静态收紧与核心升级（#3143–#3163）
 
 ### 本版本的用户可见变化
 
+- **Static Portable Core 与 Browser JS / WASI 双端共享契约（#3151, #3154, #3156, #3159）**：
+  - 新增 `calcit <entry.cirru> --check-only --static-core`（支持 `--ns <ns>` 与 `--all-defs`），在跨 Native、Browser JS 与 WASI 共享的纯核心命名空间中拦截宿主 FFI、运行时反射与未收口 `Dynamic`（`E_STATIC_CORE_BOUNDARY`）；`query def` / `query context` 输出 `:layer` 分层标识。
+  - 收敛 `calcit wasi` 微型服务静态子集校验（#3156），并在 [Browser JS 与 WASI 双端指南](../targets-js-wasi.md) 与跨端端到端回归（`tests/fixtures/fullstack-shared-contract.cirru`）中打通基于共享 Static Core 的 Respo 浏览器页面与 WASI 微服务双向契约工作流。
+- **`Result`/`Option` 早返回组合与核心桥接方法（#3153）**：
+  - 新增零运行时开销的早返回绑定宏 `let?`（`Result<T, E>` 流水线）与 `let-some?`（`Option<T>` 流水线），展开为卫生 `&let` 与嵌套 `match`，无需额外闭包或 `try`，可直接用于 `--static-core` 与 `calcit wasi`。
+  - 补全 `Option` ↔ `Result` 桥接与惰性解包方法：`Option` 新增 `.ok-or`、`.ok-or-else`、`.unwrap-or-else`；`Result` 新增 `.ok`、`.err`、`.unwrap`、`.unwrap-or-else`。
 - **物理移除遗留 `:any` 类型别名（#3143）**：
   - 不再把类型位置、`:schema`、`query type`、`assert-type`、`unsafe-coerce` 与解码/强转目标中的 `:any`（以及 `'any`）当作 `Dynamic` 解析；所有类型边界统一拒绝并报 `E_LEGACY_TYPE_SYNTAX`（`edit format`、`W_LEGACY_ANY` 与 `W_LEGACY_ANY_ALIAS` 同步移除）。
   - 闭合装箱名义类型 `Any`（`any:box` / `any:downcast` / `:any-box`）与显式 `'Dynamic`（以及 `:dynamic`）保持不变；`defstruct` 字段名、`defenum` 变体名、`deftrait` 成员名、`:features` 标签及普通数据字面量中的 `:any` 标签仍按普通 tag 保留。
@@ -40,19 +46,26 @@ related:
   - **迁移方式**：多个 trait 提供同名方法时，使用 `&trait-call Trait :method receiver ...` 显式指定目标 trait；若 trait 元数据损坏或缺少签名，补全 `deftrait` 方法类型声明。
 - **`:require` / `:refer` 中的遗留 `[]` 标记升级为加载与编辑错误 `E_LEGACY_REQUIRE_LIST`（#3144）**：
   - 导入规则前缀或 `:refer` 名称列表中的 `[]`（如 `[] respo.cursor :refer $ [] update-state-tree`）不再只打印 warning，而是直接被 `extract_import_rule` / `validate_import_rules` 及 `edit imports` / `edit add-import` / `edit ns` 拒绝（`;` 注释行除外）。
-  - **迁移方式**：请直接写成 `respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
+  - **迁移方式**：请直接写成 `respo.core :refer $ render! clear-cache!`、`respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
 - **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口（#3144）**：
   - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_IMPLICIT_NIL_BRANCH`。
   - **迁移方式**：仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
 - **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_VALUE_TYPE_ALIAS`（#3144）**：
   - 在 `schema`、`hint-fn` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
   - **迁移方式**：请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
+- **集合契约收紧、显式 `:open :cache` 与 JS 封闭代码生成特化（#3120, #3125, #3135–#3139, #3152, #3158, #3126, #3110）**：
+  - 收紧集合遍历/更新/谓词与 `pairs-map`、`apply`、索引读取别名展开的静态接收者与实参检查。
+  - 新增显式 `Ref Dynamic (:open :cache)` 边界（允许缓存型 `defref` 通过默认质量门禁同时仍被 `--static-core` 拒绝），扩展高阶函数/构造器上下文中的匿名 `fn` 参数推断（#3152），并对静态封闭类型为 JS codegen 生成直调与字面量特化（#3158）；补齐受检 `JsString`（#3126）与 `Buffer` UTF-8（#3110）宿主边界。
+- **WASM / WASI 封闭语义与核心数据增强（#3048, #3130, #3132, #3133, #3138, #3157）**：
+  - 支持闭合 `defunion` 安全递归装箱进入 `OpenStorage::Boxed`（#3130）、泛型 `Option` / 名义 `TypeVar` 传播与 `identical?` nil 特化（#3157）、开放容器 `STRICT_BOXED` 相等与写入（#3132）、嵌套路径递归特化（#3133），以及 WASM/WASI `&buffer` 构造和 `&number:format`（#3138）。
+  - 规范 `&=` 开放深比较语义，并新增 `edn:distinct` 与 `edn:sort`（#3048）。
 
 ### 迁移与验证命令
 
 ```bash
 calcit <entry.cirru> edit format
 calcit <entry.cirru> query type "'Dynamic" --format edn
+calcit <entry.cirru> --check-only --static-core --ns app.contract
 calcit <entry.cirru> --check-only --all-defs
 calcit <entry.cirru> test --all --require-match
 ```
@@ -408,7 +421,7 @@ deftype Vec3 $ Tuple Number Number Number
 deftype Pair (:generics A B) (Tuple A B)
 ```
 
-原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.60.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name> --clear` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
+原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.58.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name> --clear` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
 
 带泛型的别名必须给齐类型参数，写成 `(Pair Number String)`；个数不对时报 `E_TYPE_ALIAS_ARITY`。
 

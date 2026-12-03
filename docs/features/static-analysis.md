@@ -130,14 +130,14 @@ calcit query type-at app.main/calculate-total --path code@3.2 --format edn
 
 来源只看绑定值本身和 lambda 所在调用的其他实参，是粗分类而不是数据流证明；直接调用的 lambda 按其实参取来源，`&let`、`defn`、`if` 等特殊形式下的 lambda 不从兄弟节点取来源。`data.summary` 给出总数、`by_binding`、`by_source` 、宏重建后没有源码坐标的开放绑定数（`unlocated_bindings`，只计数不列路径，也计入总数和分类）和未能编译的定义数（`uncompiled_definitions`，详情在 `data.uncompiled`），可用于各库“只降不升”门禁；它不接受 `--incremental`、`--intent` 和 evidence 选项，命中不导致非零退出。`weak-types`、各视图和 `query type-at` 都支持 human、EDN 与 JSON；Calcit 自有工作流优先使用 Cirru EDN，对接 JSON-only 工具时再显式选择 JSON。
 
-**统计范围**：`weak-types` 默认只看每个定义自己的 `:schema` 与 `:code` 中的函数签名和代码位置。数据声明（`defstruct` 字段、`defenum` 载荷、`defunion` 成员）里写的 `Dynamic` 不计入默认报告的任何 kind，例如字段 `:style $ quote $ Option (Map Tag Dynamic)` 不会出现在默认报告里。旧写法 `:dynamic`、`:any` 例外：它们在这些位置仍按 `code-dynamic` 计入默认报告和质量预算。要列出这些位置，显式选择独立 kind `data-dynamic`：
+**统计范围**：`weak-types` 默认只看每个定义自己的 `:schema` 与 `:code` 中的函数签名和代码位置。数据声明（`defstruct` 字段、`defenum` 载荷、`defunion` 成员）里写的 `Dynamic` 不计入默认报告的任何 kind，例如字段 `:style $ quote $ Option (Map Tag Dynamic)` 不会出现在默认报告里。旧写法 `:dynamic` 例外：它仍按 `code-dynamic` 计入默认报告和质量预算（更早的 `:any` 别名已于 0.58.0 物理移除并触发 `E_LEGACY_TYPE_SYNTAX`）。要列出这些位置，显式选择独立 kind `data-dynamic`：
 
 ```bash
 calcit analyze weak-types --only data-dynamic
 calcit analyze weak-types --only data-dynamic --summary-only
 ```
 
-每条命中给出成员（`data-dynamic:struct-field:<field>`、`data-dynamic:enum-payload:<tag>`、`data-dynamic:union-member:<index>`）和 `code@...` 路径；泛型参数列表如 `([] T)` 不计入。`data-dynamic` 会列出 `Dynamic`、`'Dynamic`、`:dynamic`、`:any` 所有写法，所以旧写法会同时出现在 `code-dynamic` 和 `data-dynamic` 两个 kind 里。`data-dynamic` 不在默认选择里，`--only` 没有写它时报告、`hits:` 行和旧质量预算的计数都不变（#2553），需要把它加入门禁时请单独设定基线。
+每条命中给出成员（`data-dynamic:struct-field:<field>`、`data-dynamic:enum-payload:<tag>`、`data-dynamic:union-member:<index>`）和 `code@...` 路径；泛型参数列表如 `([] T)` 不计入。`data-dynamic` 会列出 `Dynamic`、`'Dynamic` 与 `:dynamic` 所有写法，所以旧写法 `:dynamic` 会同时出现在 `code-dynamic` 和 `data-dynamic` 两个 kind 里。`data-dynamic` 不在默认选择里，`--only` 没有写它时报告、`hits:` 行和旧质量预算的计数都不变（#2553），需要把它加入门禁时请单独设定基线。
 
 `--only coverage` 会把裸 `:ref`、`:list`、`:map` 等嵌套 Dynamic slot 记为 partial coverage，并在 `schema_issues` 中返回 `[W_SCHEMA_DYNAMIC]`；未绑定的 `*type-slot` 同样记为 partial 并返回 `[W_UNRESOLVED_TYPE_SLOT]`。严格预处理才负责类型正确性：可达项目函数缺少结构化 root schema 或嵌入式 `Fn` hint 时返回 `E_WHOLE_DYNAMIC_PUBLIC_SCHEMA`；通过程序直接注入且没有结构化 root schema 的 macro 也会被拒绝。Snapshot loader 会更早拒绝旧 runtime `Fn` 或 whole-`Dynamic` macro schema。发布审计使用 `--deps` 检查实际解析的 module artifact。`weak-types --format edn` 只提供迁移定位所需的 kind、definition、path、detail、intent、evidence 与 suggestion；unresolved Dynamic、未绑定 slot、nil/Optional 债务分别产生 `W_DYNAMIC_TYPE_DEBT`、`W_UNRESOLVED_TYPE_SLOT`、`W_NIL_TYPE_DEBT`。声明 `:js-ffi` feature 的 definition 仍标记为明确边界，但 analyzer 不据此改变编译语义。
 
@@ -601,7 +601,7 @@ let
 | `'Ref` | Atom / Ref |
 | `'Dynamic` | 用户显式选择的开放 Calcit 值；可保存、传递和包装，读取具体内容时须提供类型证据，不等同于编译器内部 Unknown/Unresolved |
 
-`:any` 是历史别名；旧输入可迁移为 `'Dynamic`，但新代码应显式声明开放边界。不要把编译器无法推断的类型自动改写成 `Dynamic`，也不要因此跳过默认严格检查。
+`:any` 历史类型别名已于 0.58.0 物理移除（触发 `E_LEGACY_TYPE_SYNTAX`）；旧代码应改写为 `'Dynamic`（显式开放边界）、具体类型、`:generics` 类型变量或 trait `:where` 约束，不要把编译器无法推断的类型自动改写成 `Dynamic`，也不要因此跳过默认严格检查。
 
 ### Dynamic 用量审计
 

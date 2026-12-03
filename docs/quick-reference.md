@@ -23,10 +23,11 @@ entry_for:
 ## 1. CLI 核心命令
 
 ```bash
-# 运行与单行求值
+# 运行、静态校验与单行求值
 calcit calcit.cirru
 calcit eval "assert= 3 (&+ 1 2)"
 calcit calcit.cirru --check-only
+calcit calcit.cirru --check-only --static-core --ns app.contract
 
 # 浏览器 / Node ESM 编译（带 Source Map）
 calcit --emit-path dist/js --entry browser calcit.cirru js
@@ -76,7 +77,7 @@ let
 | **名义与复合类型** | `User`、`Option String`、`Result Data Err`、`List T`、`Map Tag Number`、`Tuple Tag Number` | Snapshot `:schema` 外层保留 `quote $ ...`；表达式位置不写 `quote` |
 | **函数、泛型与约束** | `Fn (List T) (Fn T (-> U)) (-> (List U)) (:generics T U) (:where (T ToString))` | 支持泛型类型变量与静态 Trait 约束 |
 | **异构接口与擦除** | `(Dyn ToString)`、`Any` | `dyn:box` 装箱对象安全 Trait；`any:box` / `any:downcast` 擦除还原封闭单态值 |
-| **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放类型理由 |
+| **效应与开放边界** | `(:features :state :io :js-ffi :pass)`、`(:open :decode)` / `:reflect` / `:host` / `:cache` | 显式追踪可变引用、宿主 I/O、JS 互操作及开放边界 / 缓存 `defref` |
 
 ```cirru
 let
@@ -108,6 +109,8 @@ let
     check $ Health :up 15
     , -1
 ```
+
+- **早返回组合与桥接**：`let?` 串联 `Result<T, E>`、`let-some?` 串联 `Option<T>`；`Option` 提供 `.ok-or` / `.ok-or-else` / `.unwrap-or-else`，`Result` 提供 `.ok` / `.err` / `.unwrap` / `.unwrap-or-else`。
 
 - **Trait 绑定**：顶层 `defstruct` / `defenum` 使用 `(:impls TraitA TraitB)` 并配对 `defimpl TypeName TraitA (.method (fn (self ...) ...))`；`defunion` 声明封闭无标签联合，`deftype` 声明零开销类型别名。
 

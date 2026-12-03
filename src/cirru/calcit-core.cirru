@@ -6421,6 +6421,10 @@
             .none? $ Fn (Option T) (-> Bool) (:generics T)
             .unwrap $ Fn (Option T) (-> T) (:generics T)
             .unwrap-or $ Fn (Option T) T (-> T) (:generics T)
+            .unwrap-or-else $ Fn (Option T)
+              Fn (-> T) (:features :pass)
+              -> T
+              :generics T
             .and-then $ Fn (Option T)
               Fn T $ -> $ Option U
               -> $ Option U
@@ -6429,6 +6433,13 @@
               Fn $ -> $ Option T
               -> $ Option T
               :generics T
+            .ok-or $ Fn (Option T) E
+              -> $ Result T E
+              :generics T E
+            .ok-or-else $ Fn (Option T)
+              Fn (-> E) (:features :pass)
+              -> $ Result T E
+              :generics T E
             .fold $ Fn (Option T)
               Fn $ -> U
               Fn T $ -> U
@@ -6438,7 +6449,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'OptionOpsImpl $ %{} 'CodeEntry (:doc "|Internal Option method implementation.")
-          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.and-then option:and-then) (.or-else option:or-else) (.fold option:fold)
+          :code $ quote $ defimpl Option OptionOps (.some? option:some?) (.none? option:none?) (.unwrap option:unwrap) (.unwrap-or option:unwrap-or) (.unwrap-or-else option:unwrap-or-else) (.and-then option:and-then) (.or-else option:or-else) (.ok-or option:ok-or) (.ok-or-else option:ok-or-else) (.fold option:fold)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -6527,7 +6538,18 @@
           :code $ quote $ deftrait ResultOps
             .ok? $ Fn (Result T E) (-> Bool) (:generics T E)
             .err? $ Fn (Result T E) (-> Bool) (:generics T E)
+            .ok $ Fn (Result T E)
+              -> $ Option T
+              :generics T E
+            .err $ Fn (Result T E)
+              -> $ Option E
+              :generics T E
+            .unwrap $ Fn (Result T E) (-> T) (:generics T E)
             .unwrap-or $ Fn (Result T E) T (-> T) (:generics T E)
+            .unwrap-or-else $ Fn (Result T E)
+              Fn E (-> T) (:features :pass)
+              -> T
+              :generics T E
             .and-then $ Fn (Result T E)
               Fn T $ -> $ Result U E
               -> $ Result U E
@@ -6544,7 +6566,7 @@
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'ResultOpsImpl $ %{} 'CodeEntry (:doc "|Internal Result method implementation.")
-          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.unwrap-or result:unwrap-or) (.and-then result:and-then) (.map-err result:map-err) (.or-else result:or-else)
+          :code $ quote $ defimpl Result ResultOps (.ok? result:ok?) (.err? result:err?) (.ok result:ok) (.err result:err) (.unwrap result:unwrap) (.unwrap-or result:unwrap-or) (.unwrap-or-else result:unwrap-or-else) (.and-then result:and-then) (.map-err result:map-err) (.or-else result:or-else)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -14868,6 +14890,62 @@
             assert= true $ None .none?
           :schema $ quote $ Fn (Option T) (-> Bool) (:generics T)
           :tags $ #{} :internal
+        'option:ok-or $ %{} 'CodeEntry
+          :doc "|Converts Option :some to Result :ok, or :none to Result :err using the provided error value. Prefer receiver .ok-or."
+          :code $ quote $ defn option:ok-or (opt err)
+            match opt
+              (:some value) (Result :ok value)
+              (:none) (Result :err err)
+          :examples $ [] $ quote
+            assert= (Result :err |missing) (None .ok-or |missing)
+          :schema $ quote $ Fn (Option T) E
+            -> $ Result T E
+            :generics T E
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-bridges-option-to-result)
+            :code $ quote $ let
+                present $ Some 3
+                absent $ assert-type None $ Option Number
+                parse-port $ fn (m)
+                  hint-fn $ Fn (Map Tag Number)
+                    -> $ Result Number String
+                  let?
+                      p $
+                        m .get :port
+                        , .ok-or |missing-port
+                      _ $ if (> p 0) (Result :ok true) (Result :err |non-positive)
+                    Result :ok p
+              assert= (Result :ok 3) (present .ok-or |missing)
+              assert= (Result :err |missing) (absent .ok-or |missing)
+              assert= (Result :ok 8080)
+                parse-port $ {} $ :port 8080
+              assert= (Result :err |missing-port)
+                parse-port $ {} $ :host 1
+            :tags $ #{} :core :unit
+        'option:ok-or-else $ %{} 'CodeEntry
+          :doc "|Converts Option :some to Result :ok, or lazily computes Result :err via callback when :none. Prefer receiver .ok-or-else."
+          :code $ quote $ defn option:ok-or-else (opt make-err)
+            match opt
+              (:some value) (Result :ok value)
+              (:none)
+                Result :err $ make-err
+          :examples $ [] $ quote
+            assert= (Result :err |missing)
+              None .ok-or-else $ fn () |missing
+          :schema $ quote $ Fn (Option T)
+            Fn (-> E) (:features :pass)
+            -> $ Result T E
+            :generics T E
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-evaluates-error-thunk-only-on-none)
+            :code $ quote $ let
+                present $ Some 3
+                absent $ assert-type None $ Option Number
+              assert= (Result :ok 3)
+                present .ok-or-else $ fn () (raise |unselected-option-ok-or-else) |missing
+              assert= (Result :err |missing)
+                absent .ok-or-else $ fn () |missing
+            :tags $ #{} :core :unit
         'option:or-else $ %{} 'CodeEntry
           :doc "|Return the current Option when it is :some, otherwise evaluate a fallback Option-producing function."
           :code $ quote $ defn option:or-else (opt fallback)
@@ -14955,6 +15033,28 @@
                 check $ assert-type (Some false) (Option Dynamic)
                 check $ assert-type None $ Option Dynamic
               :tags $ #{} :core :unit
+        'option:unwrap-or-else $ %{} 'CodeEntry
+          :doc "|Returns the :some payload, or lazily evaluates the fallback callback for :none. Prefer receiver .unwrap-or-else."
+          :code $ quote $ defn option:unwrap-or-else (opt fallback)
+            match opt
+              (:some value) value
+              (:none) (fallback)
+          :examples $ [] $ quote
+            assert= 42 $
+              assert-type None $ Option Number
+              , .unwrap-or-else $ fn () 42
+          :schema $ quote $ Fn (Option T)
+            Fn (-> T) (:features :pass)
+            -> T
+            :generics T
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-evaluates-fallback-only-on-none)
+            :code $ quote $ let
+                present $ Some 3
+                absent $ assert-type None $ Option Number
+              assert= 3 $ present .unwrap-or-else $ fn () (raise |unselected-option-unwrap-or-else) 9
+              assert= 9 $ absent .unwrap-or-else $ fn () 9
+            :tags $ #{} :core :unit
         'or $ %{} 'CodeEntry
           :doc "|Logical disjunction macro for Bool expressions with left-to-right short-circuit evaluation.\nReturns true on the first true expression and evaluates later forms only while earlier ones are false. For value fallback on Option or nullable values, use `either` or `Option .unwrap-or`."
           :code $ quote $ defmacro or (item & xs)
@@ -15687,6 +15787,28 @@
                     Result :ok $ str value
                     Result String String
             :tags $ #{} :core :unit
+        'result:err $ %{} 'CodeEntry
+          :doc "|Converts Result :err payload to Some error, discarding :ok as None. Prefer receiver .err."
+          :code $ quote $ defn result:err (res)
+            match res
+              (:ok _) None
+              (:err err) (Some err)
+          :examples $ [] $ quote
+            assert= (Some |bad)
+              (Result :err |bad) .err
+          :schema $ quote $ Fn (Result T E)
+            -> $ Option E
+            :generics T E
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-projects-err-to-option)
+            :code $ quote $ let
+                ok $ assert-type (Result :ok 3) (Result Number String)
+                err $ assert-type (Result :err |bad) (Result Number String)
+              assert=
+                assert-type None $ Option String
+                ok .err
+              assert= (Some |bad) (err .err)
+            :tags $ #{} :core :unit
         'result:err? $ %{} 'CodeEntry
           :doc "|判断 Result 是否为 :err；公开代码优先使用 .err?，本辅助函数属于内部兼容入口。"
           :code $ quote $ defn result:err? (res)
@@ -15757,6 +15879,40 @@
                 assert= (Result :ok 3)
                   ok .map-err $ fn (message) (raise |unselected-result-map-err-length) (.len message)
               :tags $ #{} :core :unit
+        'result:ok $ %{} 'CodeEntry
+          :doc "|Converts Result :ok payload to Some value, discarding :err as None. Prefer receiver .ok."
+          :code $ quote $ defn result:ok (res)
+            match res
+              (:ok value) (Some value)
+              (:err _) None
+          :examples $ [] $ quote
+            assert= (Some 3)
+              (Result :ok 3) .ok
+          :schema $ quote $ Fn (Result T E)
+            -> $ Option T
+            :generics T E
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-projects-ok-to-option)
+            :code $ quote $ let
+                ok $ assert-type (Result :ok 3) (Result Number String)
+                err $ assert-type (Result :err |bad) (Result Number String)
+                read-positive $ fn (raw)
+                  hint-fn $ Fn String $ -> (Option Number)
+                  let-some?
+                      n $
+                        parse-float raw
+                        , .ok
+                      _ $ if (> n 0) (Some true) None
+                    Some n
+              assert= (Some 3) (ok .ok)
+              assert=
+                assert-type None $ Option Number
+                err .ok
+              assert= (Some 12) (read-positive |12)
+              assert=
+                assert-type None $ Option Number
+                read-positive |bad
+            :tags $ #{} :core :unit
         'result:ok? $ %{} 'CodeEntry (:doc "|判断 Result 是否为 :ok；公开代码优先使用 .ok?，本辅助函数属于内部兼容入口。")
           :code $ quote $ defn result:ok? (res)
             match res
@@ -15793,6 +15949,23 @@
               assert= (Result :ok 9)
                 err .or-else $ fn () $ assert-type (Result :ok 9) (Result Number String)
             :tags $ #{} :core :unit
+        'result:unwrap $ %{} 'CodeEntry
+          :doc "|Returns the :ok payload or raises on :err. Prefer receiver .unwrap or explicit match / .unwrap-or."
+          :code $ quote $ defn result:unwrap (res)
+            match res
+              (:ok value) value
+              (:err _) (raise |result:unwrap-received-err)
+          :examples $ [] $ quote
+            assert= 3 $
+              Result :ok 3
+              , .unwrap
+          :schema $ quote $ Fn (Result T E) (-> T) (:generics T E)
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-unwraps-ok-value)
+            :code $ quote $ let
+                ok $ assert-type (Result :ok 3) (Result Number String)
+              assert= 3 $ ok .unwrap
+            :tags $ #{} :core :unit
         'result:unwrap-or $ %{} 'CodeEntry
           :doc "|Returns the :ok payload, or the fallback for :err."
           :code $ quote $ defn result:unwrap-or (res fallback)
@@ -15805,6 +15978,28 @@
               , .unwrap-or 0
           :schema $ quote $ Fn (Result T E) T (-> T) (:generics T E)
           :tags $ #{} :internal
+        'result:unwrap-or-else $ %{} 'CodeEntry
+          :doc "|Returns the :ok payload, or lazily computes fallback from the :err value. Prefer receiver .unwrap-or-else."
+          :code $ quote $ defn result:unwrap-or-else (res fallback)
+            match res
+              (:ok value) value
+              (:err err) (fallback err)
+          :examples $ [] $ quote
+            assert= 3 $
+              assert-type (Result :err |abc) (Result Number String)
+              , .unwrap-or-else $ fn (err) (count err)
+          :schema $ quote $ Fn (Result T E)
+            Fn E (-> T) (:features :pass)
+            -> T
+            :generics T E
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |typed-method-evaluates-fallback-only-on-err)
+            :code $ quote $ let
+                ok $ assert-type (Result :ok 3) (Result Number String)
+                err $ assert-type (Result :err |abc) (Result Number String)
+              assert= 3 $ ok .unwrap-or-else $ fn (e) (raise |unselected-result-unwrap-or-else) (count e)
+              assert= 3 $ err .unwrap-or-else $ fn (e) (count e)
+            :tags $ #{} :core :unit
         'reverse $ %{} 'CodeEntry (:doc "|Reverse the order of elements in a list")
           :code $ quote $ defn reverse (x) (&list:reverse x)
           :examples $ []
