@@ -1,0 +1,94 @@
+---
+title: "Static Portable Core（静态可移植核心）"
+summary: "界定跨 Native、Browser JS 与 WASI 通用的静态可移植核心边界、允许/禁止能力、--check-only --static-core 检查与 query layer 分层"
+scope: "core"
+kind: "spec"
+category: "features"
+aliases:
+  - "static core"
+  - "static portable core"
+  - "portable core"
+  - "静态核心"
+  - "静态可移植核心"
+entry_for:
+  - "--static-core"
+  - "E_STATIC_CORE_BOUNDARY"
+id: core/features/static-portable-core
+parent: core/features
+related:
+  - core/features/effects
+  - core/features/api-roles
+  - core/run/query
+---
+
+# Static Portable Core（静态可移植核心）
+
+`Static Portable Core` 是 Calcit 跨 **Native（Rust）**、**Browser / Node JavaScript（`calcit js`）** 与 **WASI / WASM（`calcit wasi` / `calcit wasm`）** 三端通用的纯静态核心子集。将领域模型、协议契约、校验器与纯算法隔离在 Static Core 命名空间中，可以同时满足 Browser JS 与 WASI 目标约束，并在编译期拦截宿主绑定或未收口动态语义。
+
+## 1. 五层架构归属（`layer`）
+
+`calcit query def` 与 `calcit query context` 在 `--format edn`（`:layer`）、`--format json`（`layer`）及 human 输出（`- Layer: ...`）中显式标注每个定义与内建原语的归属层级：
+
+| 层级标识 | 含义 | 代表能力 |
+| --- | --- | --- |
+| `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
+| `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
+| `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
+| `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`hint-fn`、`assert-type`、`assert-traits`、`macroexpand*` |
+| `native-ffi-boundary` | Native Rust C ABI 动态库宿主边界 | `FfiResource`、`FfiTask`、`FfiResponse`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native` |
+
+查询示例：
+
+```bash
+calcit query def calcit.core/Option --format edn
+calcit query context calcit.core/to-js-data --format edn
+calcit query def app.domain/validate-order --summary --format edn
+```
+
+## 2. Static Core 包含集与禁止集
+
+在 Static Core 命名空间中，以下代码可以通过统一静态检查并在三端保持一致语义：
+
+```cirru
+let
+    Currency $ defenum Currency (:usd) (:cny)
+    OrderError $ defenum OrderError $ :non-positive
+    check-amount $ fn (amount currency)
+      hint-fn $ Fn Number Currency $ -> (Result Number OrderError)
+      match currency
+        (:usd)
+          if (> amount 0) (Result :ok amount)
+            Result :err $ OrderError :non-positive
+        (:cny)
+          if (> amount 0) (Result :ok amount)
+            Result :err $ OrderError :non-positive
+  assert= (Result :ok 100)
+    check-amount 100 $ Currency :usd
+  assert=
+    Result :err $ OrderError :non-positive
+    check-amount 0 $ Currency :cny
+```
+
+`--static-core` 会在编译期以 `E_STATIC_CORE_BOUNDARY` 拦截以下构造：
+
+1. **宿主绑定原语与类型**：所有 `js-ffi-boundary`（`js/*`、`js-cast`、`JsObject`、`JsNullish`、`JsString`、`to-js-data`、`to-calcit-data`、`:features :js-ffi`、`:ffi :target :browser/:node`）、`wasi-host-boundary`（`defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm`）以及 `native-ffi-boundary`（`FfiResource`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native`）。
+2. **未收口的 `Dynamic` 与不安全逃生**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`（即使带有 `(:open ...)` 标注），以及返回 `Dynamic` 的开放解析器（`parse-cirru-edn`、`json-parse`、`try-parse-cirru-edn`、`try-parse-json`、`edn:from-dynamic` 等；请改用返回 `EdnValue`/`JsonValue` 的 `edn:parse`/`json:parse` 或闭合类型解码器 `try-parse-cirru-edn-as`/`try-decode-map-as`）。
+3. **运行时反射与跨端差异原语**：`type-of`、`data-view`、`struct-match`、`&inspect-type`、`&inspect-methods`、`&methods-of`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`try`、`eval`、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-cirru*` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`。
+
+## 3. 使用 `--check-only --static-core` 验证共享命名空间
+
+对共享业务/契约命名空间运行可移植静态核心检查时，不需要入口声明 `:target`：
+
+```bash
+# 验证单个共享契约命名空间（同时满足 Browser JS 与 WASI 约束）
+calcit calcit.cirru --check-only --ns app.domain --static-core --format edn
+
+# 验证整个入口或项目全部定义
+calcit calcit.cirru --check-only --static-core
+calcit calcit.cirru --check-only --all-defs --static-core --format edn
+```
+
+## 限制
+
+- `--static-core` 仅作为冷检查提供，不能与 `--incremental` 组合。
+- `calcit.core` 自身内部实现定义不参与 `--static-core` 检查，但在项目代码中调用其宿主、反射或开放 `Dynamic` 入口仍会在调用点被拦截。

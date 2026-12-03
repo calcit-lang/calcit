@@ -25,6 +25,9 @@ pub struct ToplevelCalcit {
   /// with --check-only, check every definition in this public namespace for the active entry target; repeat for shared and target-specific namespaces
   #[argh(option)]
   pub ns: Vec<String>,
+  /// with --check-only, enforce portable Static Core rules across Browser JS and WASI targets
+  #[argh(switch, long = "static-core")]
+  pub static_core: bool,
   /// with --check-only --ns, admit selected namespaces loaded from dependencies or calcit.core
   #[argh(switch)]
   pub deps: bool,
@@ -415,6 +418,8 @@ pub struct CheckPublicCommand {
   pub deps: bool,
   /// emit aggregate counts without per-definition rows
   pub summary_only: bool,
+  /// enforce portable Static Core rules without requiring an entry :target
+  pub static_core: bool,
 }
 
 /// Options of the type-coverage view that `analyze weak-types --only coverage` runs.

@@ -20,6 +20,13 @@ pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut Pre
       String::from("js-cast expects a value and an external-object trait"),
     ));
   }
+  super::static_core::check_js_ffi_operation(
+    "`js-cast`",
+    ctx.file_ns,
+    &super::current_compiling_def_name(ctx.file_ns),
+    location.clone(),
+    ctx.call_stack,
+  )?;
   if !current_function_has_js_ffi_feature() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
@@ -329,6 +336,7 @@ pub(super) fn require_js_ffi_feature_for_operation(
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
   if let Some(operation) = js_ffi_operation_name(head) {
+    super::static_core::check_js_ffi_operation(operation, file_ns, def_name, head.get_location(), call_stack)?;
     if is_js_string_boundary_head(head) {
       validate_js_backend_target(operation, head.get_location(), file_ns, def_name, call_stack)?;
     }

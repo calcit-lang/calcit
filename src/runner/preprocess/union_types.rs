@@ -105,6 +105,11 @@ fn definition_ref_node(ns: &Arc<str>, def: &Arc<str>, file_ns: &str, def_name: &
 /// so the tests never observe the union type itself.
 fn member_test(member: &UnionMember, value: &Calcit, file_ns: &str, def_name: &str) -> Calcit {
   let proc_test = |proc: CalcitProc| generated_call(vec![Calcit::Proc(proc), value.to_owned()]);
+  let core_predicate_test = |pred: &str| {
+    let import = core_import(pred, file_ns);
+    super::static_core::register_lowered_union_predicate_import(&import);
+    generated_call(vec![import, value.to_owned()])
+  };
   match &member.kind {
     UnionMemberKind::Bool => proc_test(CalcitProc::BoolQuestion),
     UnionMemberKind::Number => proc_test(CalcitProc::NumberQuestion),
@@ -115,9 +120,9 @@ fn member_test(member: &UnionMember, value: &Calcit, file_ns: &str, def_name: &s
     UnionMemberKind::Map => proc_test(CalcitProc::MapQuestion),
     UnionMemberKind::Set => proc_test(CalcitProc::SetQuestion),
     UnionMemberKind::Fn => proc_test(CalcitProc::FnQuestion),
-    UnionMemberKind::Ref => generated_call(vec![core_import("ref?", file_ns), value.to_owned()]),
-    UnionMemberKind::Buffer => generated_call(vec![core_import("buffer?", file_ns), value.to_owned()]),
-    UnionMemberKind::CirruQuote => generated_call(vec![core_import("cirru-quote?", file_ns), value.to_owned()]),
+    UnionMemberKind::Ref => core_predicate_test("ref?"),
+    UnionMemberKind::Buffer => core_predicate_test("buffer?"),
+    UnionMemberKind::CirruQuote => core_predicate_test("cirru-quote?"),
     UnionMemberKind::Struct(_) => {
       let (ns, def) = member.definition.as_ref().expect("checked struct member has a definition");
       generated_if(
@@ -387,7 +392,8 @@ pub(super) fn lower_union_match(
     chain = generated_if(test, body, chain, file_ns);
   }
 
-  let lowered = generated_let(value_local, value_form.to_owned(), chain, file_ns);
+  let lowered = generated_let(value_local.clone(), value_form.to_owned(), chain, file_ns);
+  let _union_guard = super::static_core::AllowUnionMatchTargetGuard::for_local(&value_local);
   preprocess_expr(
     &lowered,
     ctx.scope_defs,

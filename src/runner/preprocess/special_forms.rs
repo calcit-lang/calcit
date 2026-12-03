@@ -1177,6 +1177,14 @@ pub fn preprocess_unsafe_coerce(
     );
   }
 
+  super::static_core::check_unsafe_coerce(
+    head_ns,
+    ctx.file_ns,
+    &super::current_compiling_def_name(ctx.file_ns),
+    args.first().and_then(Calcit::get_location),
+    ctx.call_stack,
+  )?;
+
   if strict_types_enabled()
     && should_emit_project_source_lint(ctx.file_ns)
     && ctx.file_ns != calcit::CORE_NS
