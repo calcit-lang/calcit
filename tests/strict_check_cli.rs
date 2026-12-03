@@ -2778,9 +2778,14 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  edit_definition(&snapshot, "*cell", "quote $ defref *cell 1", false);
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "schema", "app.main/*cell", "--code", "quote $ Ref Number"]),
+    "edit *cell schema",
+  );
   for (expression, expected_code) in [
     (
-      "let ((xs $ assert-type ([] 1 true) (List Dynamic))) (identical? (ref 1) (&list:nth xs 0))",
+      "let ((xs $ assert-type ([] 1 true) (List Dynamic))) (identical? *cell (&list:nth xs 0))",
       "E_WASM_REF_TYPE_EVIDENCE",
     ),
     (
