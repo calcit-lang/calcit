@@ -4328,3 +4328,78 @@ fn option_normalized_open_map_fields_pass_through_erased_cache_boundary_preservi
     255.0
   );
 }
+
+#[test]
+fn wasm_identical_boxed_dynamic_vs_conditional_scalars_with_try_parse_json() {
+  let dir = TestDirectory::create("wasm_identical_boxed_vs_cond_scalar");
+  let snapshot = r#"
+{} (:package |identical-cond)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'identical-cond.main/main!) (:mode :native) (:reload-fn 'identical-cond.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'identical-cond.main
+    %{} 'FileEntry
+      :defs $ {}
+        'probe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export probe (flag)
+            let
+                parsed $ &try-parse-json Result "|1"
+                num-boxed $ .unwrap (get (assert-type ({} (:k 1)) (Map Tag Dynamic)) :k)
+                bool-boxed $ .unwrap (get (assert-type ({} (:k true)) (Map Tag Dynamic)) :k)
+                tag-boxed $ .unwrap (get (assert-type ({} (:k :alpha)) (Map Tag Dynamic)) :k)
+                nil-boxed $ .unwrap (get (assert-type ({} (:k nil)) (Map Tag Dynamic)) :k)
+                cond-num $ if flag 1 2
+                cond-bool $ if flag true false
+                cond-tag $ if flag :alpha :beta
+              and
+                match parsed
+                  (:ok _) true
+                  (:err _) false
+                identical? num-boxed cond-num
+                identical? cond-num num-boxed
+                identical? bool-boxed cond-bool
+                identical? cond-bool bool-boxed
+                identical? tag-boxed cond-tag
+                identical? cond-tag tag-boxed
+                identical? nil-boxed nil
+                not $ identical? nil-boxed cond-num
+                &= num-boxed cond-num
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Bool) (:open :reflect)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (if (probe true) 1 0)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns identical-cond.main
+"#;
+  let snapshot_path = dir.0.join("calcit.cirru");
+  fs::write(&snapshot_path, snapshot).expect("test snapshot should write");
+  let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["wasm", "--check-only"])
+    .output()
+    .expect("WASM check-only command should run");
+  assert!(
+    check_only.status.success(),
+    "calcit wasm --check-only failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_only.stdout),
+    String::from_utf8_lossy(&check_only.stderr)
+  );
+
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let bytes = fs::read(&wasm_path).expect("wasm bytes should read");
+  let _ = parse_wasm_module(&bytes);
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  let probe = instance.get_typed_func::<f64, f64>(&mut store, "probe").expect("probe export");
+  assert_eq!(probe.call(&mut store, 1.0).expect("probe(true)"), 1.0);
+  assert_eq!(probe.call(&mut store, 0.0).expect("probe(false)"), 0.0);
+}

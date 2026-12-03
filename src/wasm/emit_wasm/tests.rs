@@ -7462,3 +7462,90 @@ fn identical_rejects_unboxed_colliding_open_nil_and_marks_direct_scalar_test() {
     "identical? against open/generic operand must mark enclosing fn nil-sensitive"
   );
 }
+
+#[test]
+fn identical_boxes_unspecified_scalar_against_boxed_dynamic_when_json_boxed() {
+  use super::equality::emit_identical_as_i32;
+  use wasm_encoder::Instruction;
+
+  let mut env = empty_test_wasm_env();
+  env.has_boxed_json_scalars = true;
+  env.runtime_fn_index.insert("__rt_identical_boxed".to_owned(), 7);
+  env.tag_index.insert("alpha".to_owned(), 20);
+  let info = Arc::new(CalcitSymbolInfo {
+    at_ns: Arc::from("tests.identical"),
+    at_def: Arc::from("probe"),
+  });
+  let boxed_dyn = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("boxed_dyn")),
+    sym: Arc::from("boxed_dyn"),
+    info: info.clone(),
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  let flag_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("flag")),
+    sym: Arc::from("flag"),
+    info,
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Bool),
+  });
+  let if_num = Calcit::from(CalcitList::from(
+    &[
+      Calcit::Syntax(CalcitSyntax::If, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+      flag_local.clone(),
+      Calcit::Number(1.0),
+      Calcit::Number(2.0),
+    ][..],
+  ));
+  let if_nullable_tag = Calcit::from(CalcitList::from(
+    &[
+      Calcit::Syntax(CalcitSyntax::If, Arc::from(crate::wasm::host::calcit::CORE_NS)),
+      flag_local,
+      Calcit::Tag(EdnTag::new("alpha")),
+      Calcit::Nil,
+    ][..],
+  ));
+
+  for args in [
+    [boxed_dyn.clone(), if_num.clone()],
+    [if_num, boxed_dyn.clone()],
+    [boxed_dyn.clone(), if_nullable_tag.clone()],
+    [if_nullable_tag, boxed_dyn.clone()],
+  ] {
+    let mut ctx = WasmGenCtx::new(2, env.clone());
+    ctx.locals.insert("boxed_dyn".to_owned(), 0);
+    ctx.locals.insert("flag".to_owned(), 1);
+    ctx.local_types.insert(
+      "boxed_dyn".to_owned(),
+      WasmTypeEvidence {
+        storage: super::OpenStorage::Boxed,
+        ..WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone())
+      },
+    );
+    ctx
+      .local_types
+      .insert("flag".to_owned(), WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Bool)));
+    emit_identical_as_i32(&mut ctx, &args).expect("boxed vs unspecified scalar identical? must compile");
+    assert!(
+      matches!(ctx.instructions.last(), Some(Instruction::Call(7))),
+      "boxed vs unspecified scalar identical? must delegate to __rt_identical_boxed instead of trailing F64Eq"
+    );
+  }
+
+  // Guaranteed-unboxed nil still uses the non-allocating tag check specialization.
+  let mut nil_ctx = WasmGenCtx::new(1, env);
+  nil_ctx.locals.insert("boxed_dyn".to_owned(), 0);
+  nil_ctx.local_types.insert(
+    "boxed_dyn".to_owned(),
+    WasmTypeEvidence {
+      storage: super::OpenStorage::Boxed,
+      ..WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone())
+    },
+  );
+  emit_identical_as_i32(&mut nil_ctx, &[boxed_dyn, Calcit::Nil]).expect("boxed vs nil identical? must compile");
+  assert!(
+    !nil_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::Call(7))),
+    "boxed vs nil identical? should keep inline tag check without boxing nil"
+  );
+}

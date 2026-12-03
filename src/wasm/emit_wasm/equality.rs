@@ -1103,6 +1103,18 @@ pub(super) fn expand_closed_union_members(ty: &Arc<CalcitTypeAnnotation>) -> Opt
   }
 }
 
+fn is_boxable_scalar_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  proven_scalar_kind(ty).is_some() || heap::ScalarKindTag::from_type_annotation(ty) == heap::ScalarKindTag::NilOrTag
+}
+
+fn is_boxable_scalar_for_boxed_comparison(ctx: &WasmGenCtx, expr: &Calcit, ev: &WasmTypeEvidence) -> bool {
+  if super::storage_already_boxed_for_boxed_slot(&ev.storage) {
+    return false;
+  }
+  let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+  is_boxable_scalar_type(&ty) && super::expr_and_evidence_boxable_as_boxed(ctx, expr, ev)
+}
+
 fn equality_boxed_operand_coercions_for_evidences(
   ctx: &WasmGenCtx,
   left_expr: &Calcit,
@@ -1145,13 +1157,13 @@ fn equality_boxed_operand_coercions_for_evidences(
   let left_open_boxed = left_ev.storage == OpenStorage::Boxed;
   let left_coerce = (right_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&left_ev.storage)
-    && (proven_scalar_kind(&left_type).is_some()
+    && (is_boxable_scalar_type(&left_type)
       || matches!(left_type.as_ref(), CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)))
     && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev))
   .then_some(OpenStorage::Boxed);
   let right_coerce = (left_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&right_ev.storage)
-    && (proven_scalar_kind(&right_type).is_some()
+    && (is_boxable_scalar_type(&right_type)
       || matches!(
         right_type.as_ref(),
         CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)
@@ -1536,6 +1548,24 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
       ctx.emit(f64_const(0.0));
       ctx.emit(Instruction::F64Eq);
       ctx.emit(Instruction::End);
+      return Ok(());
+    }
+    let left_box_scalar = right_ev.storage == OpenStorage::Boxed && is_boxable_scalar_for_boxed_comparison(ctx, &args[0], &left_ev);
+    let right_box_scalar = left_ev.storage == OpenStorage::Boxed && is_boxable_scalar_for_boxed_comparison(ctx, &args[1], &right_ev);
+    if left_box_scalar || right_box_scalar {
+      // Preserve left-to-right operand evaluation while bringing a proven
+      // unboxed/unspecified scalar onto the canonical Boxed transport.
+      if left_box_scalar {
+        emit_storage_value(ctx, &args[0], NativeValRepr::F64, &OpenStorage::Boxed)?;
+      } else {
+        emit_expr(ctx, &args[0])?;
+      }
+      if right_box_scalar {
+        emit_storage_value(ctx, &args[1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+      } else {
+        emit_expr(ctx, &args[1])?;
+      }
+      ctx.call_rt("__rt_identical_boxed");
       return Ok(());
     }
     let lr = NativeValRepr::from_type_annotation(l);
