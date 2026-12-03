@@ -33,7 +33,7 @@ related:
 | --- | --- | --- |
 | `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
 | `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
-| `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`:ffi :target :wasm` |
+| `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
 | `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`hint-fn`、`assert-type`、`assert-traits`、`macroexpand*` |
 | `native-ffi-boundary` | Native Rust C ABI 动态库宿主边界 | `FfiResource`、`FfiTask`、`FfiResponse`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native` |
 
@@ -52,19 +52,26 @@ calcit query def app.domain/validate-order --summary --format edn
 ```cirru
 let
     Currency $ defenum Currency (:usd) (:cny)
-    OrderError $ defenum OrderError (:non-positive)
+    OrderError $ defenum OrderError $ :non-positive
     check-amount $ fn (amount currency)
       hint-fn $ Fn Number Currency $ -> (Result Number OrderError)
       match currency
-        (:usd) $ if (> amount 0) (Result :ok amount) (Result :err $ OrderError :non-positive)
-        (:cny) $ if (> amount 0) (Result :ok amount) (Result :err $ OrderError :non-positive)
-  assert= (Result :ok 100) (check-amount 100 $ Currency :usd)
-  assert= (Result :err $ OrderError :non-positive) (check-amount 0 $ Currency :cny)
+        (:usd)
+          if (> amount 0) (Result :ok amount)
+            Result :err $ OrderError :non-positive
+        (:cny)
+          if (> amount 0) (Result :ok amount)
+            Result :err $ OrderError :non-positive
+  assert= (Result :ok 100)
+    check-amount 100 $ Currency :usd
+  assert=
+    Result :err $ OrderError :non-positive
+    check-amount 0 $ Currency :cny
 ```
 
 `--static-core` 会在编译期以 `E_STATIC_CORE_BOUNDARY` 拦截以下构造：
 
-1. **宿主绑定原语与类型**：所有 `js-ffi-boundary`（`js/*`、`js-cast`、`JsObject`、`JsNullish`、`JsString`、`to-js-data`、`to-calcit-data`、`:features :js-ffi`、`:ffi :target :browser/:node`）、`wasi-host-boundary`（`defwasm-import`、`defwasm-export`、`ReadableByteStream`、`:ffi :target :wasm`）以及 `native-ffi-boundary`（`FfiResource`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native`）。
+1. **宿主绑定原语与类型**：所有 `js-ffi-boundary`（`js/*`、`js-cast`、`JsObject`、`JsNullish`、`JsString`、`to-js-data`、`to-calcit-data`、`:features :js-ffi`、`:ffi :target :browser/:node`）、`wasi-host-boundary`（`defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm`）以及 `native-ffi-boundary`（`FfiResource`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native`）。
 2. **未收口的 `Dynamic` 与不安全逃生**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`（即使带有 `(:open ...)` 标注），以及返回 `Dynamic` 的开放解析器（`parse-cirru-edn`、`json-parse`、`try-parse-cirru-edn`、`try-parse-json`、`edn:from-dynamic` 等；请改用返回 `EdnValue`/`JsonValue` 的 `edn:parse`/`json:parse` 或闭合类型解码器 `try-parse-cirru-edn-as`/`try-decode-map-as`）。
 3. **运行时反射与跨端差异原语**：`type-of`、`data-view`、`struct-match`、`&inspect-type`、`&inspect-methods`、`&methods-of`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`try`、`eval`、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-cirru*` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`。
 

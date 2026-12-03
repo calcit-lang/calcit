@@ -1150,7 +1150,10 @@ const scenarios = [
     ["calcit.core/to-js-data", "js-ffi-boundary"],
     ["calcit.core/defstruct", "compile-time-macro"],
     ["calcit.core/read-stdin-text", "wasi-host-boundary"],
+    ["calcit.core/read-dir", "wasi-host-boundary"],
+    ["calcit.core/FsPath", "wasi-host-boundary"],
     ["calcit.core/ffi:task", "native-ffi-boundary"],
+    ["calcit.core/ffi-task:cancel", "native-ffi-boundary"],
   ].flatMap(([defId, expectedLayer]) =>
     ["def", "context"].map((command) => ({
       name: `query ${command} exposes explicit layer ${expectedLayer} for ${defId}`,

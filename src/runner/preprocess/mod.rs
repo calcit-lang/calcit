@@ -2379,6 +2379,7 @@ fn ensure_ns_def_preprocessed(
       let mut scope_types = ScopeTypes::new();
       let context_label = format!("{ns}/{def}");
       let lowering_scope = post_lowering::Scope::enter();
+      let _union_pred_scope = static_core::LoweredUnionPredicateScope::enter();
       let compile = || {
         builtins::meta::with_compiling_def(ns, def, || {
           calcit::with_type_annotation_warning_context(context_label, || {
@@ -3488,42 +3489,43 @@ fn preprocess_expr_unguarded(
               return Ok(expr.clone());
             }
             if let Some(proc) = resolved_core_proc(&target_ns, &def_part) {
-              return Ok(Calcit::Proc(proc));
-            }
-            // make sure the target is preprocessed
-            ensure_ns_def_compiled(&target_ns, &def_part, check_warnings, call_stack)?;
+              Ok(Calcit::Proc(proc))
+            } else {
+              // make sure the target is preprocessed
+              ensure_ns_def_compiled(&target_ns, &def_part, check_warnings, call_stack)?;
 
-            let form = Calcit::Import(CalcitImport {
-              ns: target_ns.to_owned(),
-              def: def_part.to_owned(),
-              info: Arc::new(ImportInfo::NsAs {
-                alias: ns_alias.to_owned(),
-                at_def: info.at_def.to_owned(),
-                at_ns: ns_alias,
-              }),
-              def_id: Some(program::ensure_def_id(&target_ns, &def_part).0),
-            });
-            Ok(retain_resolved_source_usage(form, expr, call_stack))
+              let form = Calcit::Import(CalcitImport {
+                ns: target_ns.to_owned(),
+                def: def_part.to_owned(),
+                info: Arc::new(ImportInfo::NsAs {
+                  alias: ns_alias.to_owned(),
+                  at_def: info.at_def.to_owned(),
+                  at_ns: ns_alias,
+                }),
+                def_id: Some(program::ensure_def_id(&target_ns, &def_part).0),
+              });
+              Ok(retain_resolved_source_usage(form, expr, call_stack))
+            }
           } else if program::has_def_code(&ns_alias, &def_part) {
             // refer to namespace/def directly for some usages
             if let Some(proc) = resolved_core_proc(&ns_alias, &def_part) {
-              return Ok(Calcit::Proc(proc));
+              Ok(Calcit::Proc(proc))
+            } else {
+              // make sure the target is preprocessed
+              ensure_ns_def_compiled(&ns_alias, &def_part, check_warnings, call_stack)?;
+
+              let form = Calcit::Import(CalcitImport {
+                ns: ns_alias.to_owned(),
+                def: def_part.to_owned(),
+                info: Arc::new(ImportInfo::NsReferDef {
+                  at_ns: info.at_ns.to_owned(),
+                  at_def: info.at_def.to_owned(),
+                }),
+                def_id: Some(program::ensure_def_id(&ns_alias, &def_part).0),
+              });
+
+              Ok(retain_resolved_source_usage(form, expr, call_stack))
             }
-
-            // make sure the target is preprocessed
-            ensure_ns_def_compiled(&ns_alias, &def_part, check_warnings, call_stack)?;
-
-            let form = Calcit::Import(CalcitImport {
-              ns: ns_alias.to_owned(),
-              def: def_part.to_owned(),
-              info: Arc::new(ImportInfo::NsReferDef {
-                at_ns: info.at_ns.to_owned(),
-                at_def: info.at_def.to_owned(),
-              }),
-              def_id: Some(program::ensure_def_id(&ns_alias, &def_part).0),
-            });
-
-            Ok(retain_resolved_source_usage(form, expr, call_stack))
           } else if warn_on_retired_core_import(&ns_alias, &def_part, expr, check_warnings) {
             Ok(expr.clone())
           } else {

@@ -5314,6 +5314,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
+  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+    let _ = prepare_program_for_type_query(&snapshot);
+  }
+
   if structured {
     let revision = Some(snapshot::definition_revision(code_entry)?);
     if opts.only.as_deref() == Some("examples") {

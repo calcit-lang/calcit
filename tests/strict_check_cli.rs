@@ -5670,3 +5670,166 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
   assert_eq!(all_defs_report["command"], "check-only");
   assert_eq!(all_defs_report["data"]["status"], "failed");
 }
+
+#[test]
+fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_and_query_layers() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  let portable_union_snapshot = r#"
+{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'BufOrNum $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defunion BufOrNum Number Buffer
+        'RefOrNum $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defunion RefOrNum Number (Ref Number)
+        'read-buf $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn read-buf (v)
+            hint-fn $ Fn BufOrNum (-> Number)
+            match v
+              (Number n) n
+              (Buffer _b) 0
+        'read-ref $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn read-ref (v)
+            hint-fn $ Fn RefOrNum (-> Number)
+            match v
+              (Number n) n
+              (Ref r) @r
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Number)
+            + (read-buf 1) (read-ref 2)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&snapshot, portable_union_snapshot).expect("write portable union snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--ns", "app.main", "--static-core"]),
+    "defunion match on Buffer and Ref under --static-core",
+  );
+
+  let non_portable_snapshot = r#"
+{} (:package |app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.host $ %{} 'FileEntry
+      :defs $ {}
+        'CounterHost $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftrait CounterHost (.inc $ Fn Self (-> Number))
+          :ffi $ {} (:kind :external-object) (:target :browser)
+        'use-counter-host $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-counter-host (host)
+            hint-fn $ Fn CounterHost (-> Number)
+            .inc host
+          :schema $ quote $ Fn app.host/CounterHost (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.host
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-nested-dyn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-nested-dyn ()
+            hint-fn $ Fn (-> Unit)
+            let ((f $ fn (x)
+                hint-fn $ Fn Dynamic (-> String)
+                , |ok))
+              , &unit
+        'bad-nested-js-ffi $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-nested-js-ffi ()
+            hint-fn $ Fn (-> Unit)
+            let ((f $ fn (x)
+                hint-fn $ Fn String (-> String) (:features :js-ffi)
+                , x))
+              , &unit
+        'bad-unix-time $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-unix-time ()
+            hint-fn $ Fn (-> Number)
+            unix-time-ms
+        'bad-qualified-list? $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-qualified-list? (xs)
+            hint-fn $ Fn (List Number) (-> Bool)
+            calcit.core/list? xs
+        'bad-fs-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-fs-exists (p)
+            hint-fn $ Fn String (-> Bool)
+            fs/existsSync p
+        'bad-buffer-pred $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-buffer-pred (b)
+            hint-fn $ Fn Buffer (-> Bool)
+            buffer? b
+        'use-fspath $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-fspath ()
+            hint-fn $ Fn (-> String)
+            let ((p $ FsPath :value |demo.txt))
+              match (.read-text p)
+                (:ok s) s
+                (:err e) e
+        'use-stdin $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn use-stdin ()
+            hint-fn $ Fn (-> (Result String String))
+            read-stdin-text
+        'shadowed-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn shadowed-exists (exists?)
+            hint-fn $ Fn Bool (-> Bool)
+            , exists?
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit)
+            , &unit
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            |fs :as fs
+"#;
+  fs::write(&snapshot, non_portable_snapshot).expect("write non-portable static-core snapshot");
+
+  let ns_fail = run_calcit(
+    &snapshot,
+    &["--check-only", "--ns", "app.main", "--static-core", "--format", "json"],
+  );
+  assert_eq!(ns_fail.status.code(), Some(1), "non-portable namespace must fail static-core");
+  let fail_report: serde_json::Value = serde_json::from_slice(&ns_fail.stdout).expect("parse failing static-core json");
+  let diagnostics = fail_report["diagnostics"].as_array().unwrap();
+  for def_name in [
+    "app.main/bad-nested-dyn",
+    "app.main/bad-nested-js-ffi",
+    "app.main/bad-unix-time",
+    "app.main/bad-qualified-list?",
+    "app.main/bad-fs-exists",
+    "app.main/bad-buffer-pred",
+  ] {
+    assert!(
+      diagnostics
+        .iter()
+        .any(|d| d["definition"] == def_name && d["code"] == "E_STATIC_CORE_BOUNDARY"),
+      "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
+    );
+  }
+
+  for (def_id, expected_layer) in [
+    ("app.main/use-fspath", "wasi-host-boundary"),
+    ("app.main/use-stdin", "wasi-host-boundary"),
+    ("app.host/use-counter-host", "js-ffi-boundary"),
+    ("app.main/shadowed-exists", "static-core"),
+  ] {
+    for command in ["def", "context"] {
+      let query_out = run_calcit(&snapshot, &["query", command, def_id, "--format", "json"]);
+      assert_success(&query_out, &format!("query {command} {def_id}"));
+      let report: serde_json::Value = serde_json::from_slice(&query_out.stdout).expect("parse query json");
+      assert_eq!(
+        report["data"]["layer"], expected_layer,
+        "query {command} {def_id} layer mismatch: {report}"
+      );
+    }
+  }
+}
