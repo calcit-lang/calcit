@@ -4191,3 +4191,140 @@ fn followup_3133_wasmtime_behavioral_regressions() {
     10.0
   );
 }
+
+#[test]
+fn option_normalized_open_map_fields_pass_through_erased_cache_boundary_preserving_nil_false_zero() {
+  let dir = TestDirectory::create("option-erased-cache-3130");
+  let snapshot = r#"
+{} (:package |opt-erased)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'opt-erased.main/main!) (:mode :native) (:reload-fn 'opt-erased.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'opt-erased.main
+    %{} 'FileEntry
+      :defs $ {}
+        'erased-call2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn erased-call2 (key f a b)
+            f a b
+          :examples $ []
+          :schema $ quote $ Fn Dynamic
+            Fn Dynamic Dynamic $ -> Dynamic
+            , Dynamic Dynamic $ -> Dynamic
+        'memo-twig-by2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn memo-twig-by2 (key f a b)
+            unsafe-coerce (erased-call2 key f a b) 'R
+          :examples $ []
+          :schema $ quote $ Fn K
+            Fn A B $ -> R
+            , A B $ -> R
+            :generics K A B R
+            :features :erased-cache :state
+        'normalize-field $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn normalize-field (field)
+            match field
+              (:none) None
+              (:some value)
+                if (identical? value nil) None $ Some value
+          :examples $ []
+          :schema $ quote $ Fn (Option T)
+            -> $ Option T
+            :generics T
+        'twig-card $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn twig-card (user date)
+            let
+                with-field $ fn (m k field)
+                  hint-fn $ Fn (Map Tag Dynamic) Tag (Option T)
+                    -> $ Map Tag Dynamic
+                    :generics T
+                  match field
+                    (:some value)
+                      if (identical? value nil) m $ .assoc m k value
+                    (:none) m
+              -> ({}) (with-field :user user) (with-field :date date)
+          :examples $ []
+          :schema $ quote $ Fn (Option User) (Option Date)
+            -> $ Map Tag Dynamic
+            :generics User Date
+        'twig-container $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn twig-container (store)
+            merge store $ {} $ :card
+              memo-twig-by2 :card twig-card
+                normalize-field $ get store :user
+                normalize-field $ get store :date
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Dynamic)
+            -> $ Map Tag Dynamic
+            :features :state
+        'inspect-card-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn inspect-card-case (store expect-user? expect-date?)
+            let
+                twig $ twig-container store
+                card $ decode-map-as (.unwrap (get twig :card)) (Map Tag Dynamic)
+              and
+                &= expect-user? $ .contains-key? card :user
+                &= expect-date? $ .contains-key? card :date
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag Dynamic) Bool Bool
+            -> Bool
+            :features :state
+        'verify-all-cases $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export verify-all-cases ()
+            let
+                absent-ok $ inspect-card-case (assert-type ({}) (Map Tag Dynamic)) false false
+                nil-ok $ inspect-card-case (assert-type ({} (:user nil) (:date nil)) (Map Tag Dynamic)) false false
+                false-zero-ok $ inspect-card-case (assert-type ({} (:user false) (:date 0)) (Map Tag Dynamic)) true true
+                empty-str-ok $ inspect-card-case (assert-type ({} (:user |)) (Map Tag Dynamic)) true false
+                closed-num $ match (normalize-field (Some 0)) ((:some n) (&= n 0)) ((:none) false)
+                closed-false $ match (normalize-field (Some false)) ((:some b) (&= b false)) ((:none) false)
+                closed-nil $ match (normalize-field (Some nil)) ((:some _) false) ((:none) true)
+                closed-str $ match (normalize-field (Some |)) ((:some s) (&= s |)) ((:none) false)
+              + (if absent-ok 1 0)
+                + (if nil-ok 2 0)
+                  + (if false-zero-ok 4 0)
+                    + (if empty-str-ok 8 0)
+                      + (if closed-num 16 0)
+                        + (if closed-str 32 0)
+                          + (if closed-false 64 0)
+                            if closed-nil 128 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state) (:open :reflect)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns opt-erased.main
+"#;
+  let snapshot_path = dir.0.join("calcit.cirru");
+  fs::write(&snapshot_path, snapshot).expect("test snapshot should write");
+  let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["wasm", "--check-only"])
+    .output()
+    .expect("WASM check-only command should run");
+  assert!(
+    check_only.status.success(),
+    "calcit wasm --check-only failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_only.stdout),
+    String::from_utf8_lossy(&check_only.stderr)
+  );
+
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  assert_eq!(
+    instance
+      .get_typed_func::<(), f64>(&mut store, "verify-all-cases")
+      .expect("verify-all-cases")
+      .call(&mut store, ())
+      .expect("call"),
+    255.0
+  );
+}

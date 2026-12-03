@@ -1171,6 +1171,27 @@ fn equality_boxed_operand_coercions(
   equality_boxed_operand_coercions_for_evidences(ctx, left_expr, &left_ev, false, right_expr, &right_ev, false)
 }
 
+fn is_nullable_nonzero_number_pair(
+  ctx: &WasmGenCtx,
+  left_ty: &CalcitTypeAnnotation,
+  right_ty: &CalcitTypeAnnotation,
+  left_expr: &Calcit,
+  right_expr: &Calcit,
+) -> bool {
+  let matches_side = |nullable_ty: &CalcitTypeAnnotation, num_ty: &CalcitTypeAnnotation, num_expr: &Calcit| {
+    matches!(
+      nullable_ty,
+      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
+        if matches!(
+          expand_wasm_value_type(inner).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        )
+    ) && matches!(num_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
+      && is_non_nil_colliding_number_literal(ctx, num_expr)
+  };
+  matches_side(left_ty, right_ty, right_expr) || matches_side(right_ty, left_ty, left_expr)
+}
+
 pub(super) fn validate_wasm_equality_operands(
   ctx: &mut WasmGenCtx,
   left_expr: &Calcit,
@@ -1263,18 +1284,7 @@ pub(super) fn validate_wasm_equality_operands(
     return Ok(None);
   }
 
-  let is_nullable_number_pair = |nullable_ty: &CalcitTypeAnnotation, num_ty: &CalcitTypeAnnotation, num_expr: &Calcit| {
-    matches!(
-      nullable_ty,
-      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
-        if matches!(
-          expand_wasm_value_type(inner).as_ref(),
-          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
-        )
-    ) && matches!(num_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-      && is_non_nil_colliding_number_literal(ctx, num_expr)
-  };
-  if is_nullable_number_pair(&left_type, &right_type, right_expr) || is_nullable_number_pair(&right_type, &left_type, left_expr) {
+  if is_nullable_nonzero_number_pair(ctx, &left_type, &right_type, left_expr, right_expr) {
     return Ok(None);
   }
 
@@ -1458,8 +1468,10 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   if try_emit_boxed_scalar_comparison(ctx, args, true)? {
     return Ok(());
   }
-  let left_ty = infer_wasm_value_evidence(ctx, &args[0]).as_ref().map(equality_operand_type);
-  let right_ty = infer_wasm_value_evidence(ctx, &args[1]).as_ref().map(equality_operand_type);
+  let left_ev = infer_wasm_evidence(ctx, &args[0]);
+  let right_ev = infer_wasm_evidence(ctx, &args[1]);
+  let left_ty = Some(equality_operand_type(&left_ev));
+  let right_ty = Some(equality_operand_type(&right_ev));
   let left_kind = left_ty.as_deref().and_then(proven_disjoint_value_kind);
   let right_kind = right_ty.as_deref().and_then(proven_disjoint_value_kind);
   // A raw Dynamic number can have exactly the same bits as a Ref address.
@@ -1467,6 +1479,27 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
     return Err("E_WASM_REF_TYPE_EVIDENCE: identical? needs the other operand's kind to compare a Ref with an open value".into());
   }
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
+    if !matches!(l.as_ref(), CalcitTypeAnnotation::Never)
+      && !matches!(r.as_ref(), CalcitTypeAnnotation::Never)
+      && (left_kind.is_none() || right_kind.is_none())
+    {
+      let safe_closed_union = (type_contains_union(l) || type_contains_union(r))
+        && !nil_type_evidence_is_open(l)
+        && !nil_type_evidence_is_open(r)
+        && !sets::set_comparison_can_erase_kind(l, r, 0);
+      let safe_nullable = is_nullable_nonzero_equality_pair(l, r) || is_nullable_nonzero_number_pair(ctx, l, r, &args[0], &args[1]);
+      let safe_boxed_open = (left_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&right_ev, r))
+        || (right_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&left_ev, l))
+        || (left_ev.storage == OpenStorage::Boxed && is_safe_heap_type_against_open_dynamic(r, 0))
+        || (right_ev.storage == OpenStorage::Boxed && is_safe_heap_type_against_open_dynamic(l, 0));
+      if !(safe_closed_union || safe_nullable || safe_boxed_open) {
+        return Err(format!(
+          "E_WASM_NIL_TYPE_EVIDENCE: identical? requires statically non-colliding scalar types in the current scalar ABI, found `{}` and `{}`",
+          l.to_brief_string(),
+          r.to_brief_string()
+        ));
+      }
+    }
     if let (Some(left), Some(right)) = (left_kind, right_kind)
       && left != right
     {

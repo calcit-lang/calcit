@@ -7349,3 +7349,116 @@ fn followup_3133_optional_recur_mixed_number_map_and_self_closure_unbox() {
   emit_expr(&mut plain_ctx, &boxed_num).expect("plain emit_expr");
   assert!(!plain_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::F64Load(_))));
 }
+
+#[test]
+fn generic_nominal_type_var_replacement_and_branch_join_do_not_leak_unbound_vars() {
+  use super::type_evidence::{join_collection_branch_evidences, replace_unbound_type_vars_with_never};
+
+  let never = crate::wasm::host::calcit::type_annotation::NEVER_TYPE.clone();
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let u_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("U")));
+  let option_def = enum_definition(
+    "Option",
+    vec![Arc::from("T")],
+    vec![("none", vec![]), ("some", vec![CalcitTypeAnnotation::TypeVar(Arc::from("T"))])],
+  );
+
+  let unbound_enum = Arc::new(CalcitTypeAnnotation::Enum(option_def.clone(), Arc::new(vec![t_var.clone()])));
+  let replaced_enum = replace_unbound_type_vars_with_never(&unbound_enum);
+  assert_eq!(
+    replaced_enum,
+    Arc::new(CalcitTypeAnnotation::Enum(option_def.clone(), Arc::new(vec![never.clone()])))
+  );
+
+  let unbound_ref = Arc::new(CalcitTypeAnnotation::TypeRef(
+    Arc::from("calcit.core/Option"),
+    Arc::new(vec![t_var.clone()]),
+  ));
+  assert_eq!(
+    replace_unbound_type_vars_with_never(&unbound_ref),
+    Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![never.clone()]),
+    ))
+  );
+
+  let fn_with_inner_generic = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    generics: Arc::new(vec![Arc::from("U")]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![u_var.clone()],
+    return_type: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![u_var.clone(), t_var]))),
+    fn_kind: SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(Default::default()),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(vec![]),
+  })));
+  let replaced_fn = replace_unbound_type_vars_with_never(&fn_with_inner_generic);
+  let CalcitTypeAnnotation::Fn(sig) = replaced_fn.as_ref() else {
+    panic!("expected Fn annotation");
+  };
+  assert_eq!(sig.arg_types, vec![u_var.clone()], "bound inner generic U must stay intact");
+  assert_eq!(
+    sig.return_type,
+    Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![u_var, never.clone()]))),
+    "free outer generic T inside Tuple must lower to Never"
+  );
+
+  // Joining `None` (`Option<'T>` with `codec_hint: Option<Never>`) with `Option<Dynamic>`
+  // or `Option<Number>` must yield `Option<Dynamic>` / `Option<Number>`, never `Option<'T>`.
+  let none_ev = WasmTypeEvidence {
+    codec_hint: Some(Arc::new(CalcitTypeAnnotation::Enum(option_def.clone(), Arc::new(vec![never])))),
+    ..WasmTypeEvidence::contract(unbound_enum)
+  };
+  let opt_dynamic = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Enum(
+    option_def.clone(),
+    Arc::new(vec![super::DYNAMIC_TYPE.clone()]),
+  )));
+  let joined_dynamic = join_collection_branch_evidences(&none_ev, &opt_dynamic).expect("Option<Never> joins with Option<Dynamic>");
+  assert_eq!(joined_dynamic.annotation, opt_dynamic.annotation);
+  assert!(!joined_dynamic.annotation.contains_type_var());
+
+  let opt_number = WasmTypeEvidence::contract(Arc::new(CalcitTypeAnnotation::Enum(
+    option_def,
+    Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+  )));
+  let joined_number = join_collection_branch_evidences(&none_ev, &opt_number).expect("Option<Never> joins with Option<Number>");
+  assert_eq!(joined_number.annotation, opt_number.annotation);
+}
+
+#[test]
+fn identical_rejects_unboxed_colliding_open_nil_and_marks_direct_scalar_test() {
+  use super::equality::emit_identical_as_i32;
+
+  let mut env = empty_test_wasm_env();
+  env.tag_index.insert("nil".to_owned(), 21);
+  let mut ctx = WasmGenCtx::new(1, env);
+  let open_local = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("x")),
+    sym: Arc::from("x"),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.identical"),
+      at_def: Arc::from("probe"),
+    }),
+    location: None,
+    type_info: super::DYNAMIC_TYPE.clone(),
+  });
+  ctx.locals.insert("x".to_owned(), 0);
+  ctx
+    .local_types
+    .insert("x".to_owned(), WasmTypeEvidence::contract(super::DYNAMIC_TYPE.clone()));
+
+  let err = emit_identical_as_i32(&mut ctx, &[open_local.clone(), Calcit::Nil])
+    .expect_err("unboxed Dynamic identical? nil must fail with E_WASM_NIL_TYPE_EVIDENCE");
+  assert!(err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:"), "{err}");
+
+  let identical_expr = Calcit::from(CalcitList::from(
+    &[Calcit::Proc(CalcitProc::Identical), open_local, Calcit::Nil][..],
+  ));
+  assert!(
+    super::direct_scalar_type_test(&identical_expr),
+    "identical? against open/generic operand must mark enclosing fn nil-sensitive"
+  );
+}
