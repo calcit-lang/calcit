@@ -86,7 +86,7 @@ Snapshot 是结构化数据。理解程序时先选与任务对应的视图，�
 | 阅读任务 | 视图 |
 | --- | --- |
 | 了解一个模块 | `query ns <ns>` 看 imports；`query defs <ns> --signatures` 看每个定义的签名与 doc 首行 |
-| 理解一个定义 | `query schema`、`query def --only examples`、`query def --only tests`、`query def --summary`；需要依赖、用法与诊断时用 `query context --format edn` |
+| 理解一个定义 | `query schema`、`query def --only examples`（加 `--format cirru` 仅看可写回 Cirru、省去重复 JSON AST）、`query def --only tests`、`query def --summary`；需要依赖、用法与诊断时用 `query context --format edn` |
 | 修改前评估影响 | `query usages <ns/def>`；跨定义调用链用 `analyze call-graph` |
 | 排查类型问题 | `query type-at <ns/def> --path code@...` 与诊断里的 evidence；接收者方法用 `query type` |
 | 定位要改的节点 | `query search` / `query find` 给出路径，再 `tree show` 看真实 subtree |

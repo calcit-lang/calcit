@@ -2489,6 +2489,67 @@ fn query_def_cirru_view_writes_back_byte_identically() {
   assert!(missing.stdout.is_empty(), "failed view must not print partial source");
 }
 
+/// `query def --only examples --format cirru` output is accepted by `edit meta --examples` and preserves Snapshot bytes.
+#[test]
+fn query_examples_cirru_view_writes_back_byte_identically() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/test.cirru", &snapshot).unwrap();
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "meta",
+        "app.main/main!",
+        "--examples",
+        "--code",
+        "quote $ + 1 2\nquote CounterOps\nquote $ println |hello",
+      ],
+    ),
+    "seed multiple examples including leaf",
+  );
+  let original = fs::read(&snapshot).unwrap();
+  let view = run_calcit(
+    &snapshot,
+    &["query", "def", "app.main/main!", "--only", "examples", "--format", "cirru"],
+  );
+  assert_success(&view, "cirru examples view");
+  let text = String::from_utf8(view.stdout).unwrap();
+  assert!(!text.contains("JSON AST"), "{text}");
+  assert!(!text.contains("```"), "{text}");
+  assert!(text.contains("quote "), "{text}");
+
+  let examples_file = directory.0.join("examples.cirru");
+  fs::write(&examples_file, &text).unwrap();
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "meta",
+        "app.main/main!",
+        "--examples",
+        "--file",
+        examples_file.to_str().unwrap(),
+      ],
+    ),
+    "write back cirru examples",
+  );
+  assert_eq!(fs::read(&snapshot).unwrap(), original, "writing back examples changed Snapshot");
+
+  assert_success(
+    &run_calcit(&snapshot, &["edit", "meta", "app.main/main!", "--clear-examples"]),
+    "clear examples",
+  );
+  let empty_view = run_calcit(
+    &snapshot,
+    &["query", "def", "app.main/main!", "--only", "examples", "--format", "cirru"],
+  );
+  assert_success(&empty_view, "empty cirru examples view");
+  assert!(empty_view.stdout.is_empty(), "empty examples should print nothing");
+}
+
 fn query_ns_view(snapshot: &Path, namespace: &str) -> String {
   let output = run_calcit(snapshot, &["query", "ns", namespace, "--format", "cirru"]);
   assert_success(&output, &format!("FileEntry data of namespace {namespace}"));
