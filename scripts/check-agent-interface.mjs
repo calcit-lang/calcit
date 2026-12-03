@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1777,6 +1777,42 @@ try {
       }
       assert.deepEqual(readFileSync(fixture), beforeRead, `${name} ${format} must leave the Snapshot unchanged`);
     }
+  }
+  const retiredAnySnapshot = join(fixtureDir, "retired-any.cirru");
+  writeFileSync(
+    retiredAnySnapshot,
+    [
+      "{} (:package |mini)",
+      "  :version |0.0.0",
+      "  :entries $ {}",
+      "    :default $ {} (:mode :native) (:init-fn |mini/main!) (:reload-fn |mini/main!)",
+      "      :modules $ []",
+      "  :files $ {}",
+      "    |mini $ %{} :FileEntry",
+      "      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)",
+      "      :defs $ {}",
+      "        |main! $ %{} :CodeEntry (:doc |)",
+      "          :code $ quote (def main! 1)",
+      "          :examples $ []",
+      "          :schema :any",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  for (const format of ["edn", "json"]) {
+    const contextFailure = spawnSync(binary, [retiredAnySnapshot, "query", "context", "mini/main!", "--format", format], {
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(contextFailure.status, 1, `retired :any snapshot ${format} must fail:\n${contextFailure.stderr}`);
+    const envelope = format === "edn"
+      ? parseEdnRaw(contextFailure.stdout, `retired :any context ${format}`)
+      : JSON.parse(contextFailure.stdout);
+    assert.equal(
+      envelope[format === "edn" ? ":diagnostics" : "diagnostics"]?.[0]?.[format === "edn" ? ":code" : "code"],
+      "E_LEGACY_TYPE_SYNTAX",
+      `retired :any snapshot ${format} lost E_LEGACY_TYPE_SYNTAX`,
+    );
   }
 } finally {
   rmSync(fixtureDir, { recursive: true, force: true });

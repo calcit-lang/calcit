@@ -1011,7 +1011,8 @@ fn structured_query_request(cmd: &QueryCommand) -> Option<(QueryRenderFormat, &'
 }
 
 fn query_failure_code(command: &str, error: &str) -> &'static str {
-  if error.starts_with(&format!("[{}]", snapshot::LEGACY_TYPE_SYNTAX_CODE)) {
+  let legacy_tag = format!("[{}]", snapshot::LEGACY_TYPE_SYNTAX_CODE);
+  if error.starts_with(&legacy_tag) || (error.starts_with("Failed to load Snapshot ") && error.contains(&legacy_tag)) {
     snapshot::LEGACY_TYPE_SYNTAX_CODE
   } else if command == "query.type" && (error.starts_with("Unknown builtin type") || error.contains("Failed to parse type")) {
     "E_QUERY_INVALID_TYPE"
@@ -1026,28 +1027,32 @@ fn query_failure_code(command: &str, error: &str) -> &'static str {
   }
 }
 
+fn query_failure_envelope(command: &str, target: &str, error: &str) -> serde_json::Value {
+  serde_json::json!({
+    "schema_version": if command == "query.type-at" { TYPE_AT_SCHEMA_VERSION } else { 1 },
+    "command": command,
+    "revision": null,
+    "data": null,
+    "diagnostics": [{
+      "code": query_failure_code(command, error),
+      "phase": "query",
+      "severity": "error",
+      "message": error,
+      "path": null,
+      "intent": null,
+      "provenance": [],
+      "target": target,
+    }],
+    "next": [],
+  })
+}
+
 pub fn handle_query_command(cmd: &QueryCommand, input_path: &str, entry: Option<&str>) -> Result<(), String> {
   let result = handle_query_command_inner(cmd, input_path, entry);
   if let Err(error) = &result
     && let Some((format, command, target)) = structured_query_request(cmd)
   {
-    let envelope = serde_json::json!({
-      "schema_version": if command == "query.type-at" { TYPE_AT_SCHEMA_VERSION } else { 1 },
-      "command": command,
-      "revision": null,
-      "data": null,
-      "diagnostics": [{
-        "code": query_failure_code(command, error),
-        "phase": "query",
-        "severity": "error",
-        "message": error,
-        "path": null,
-        "intent": null,
-        "provenance": [],
-        "target": target,
-      }],
-      "next": [],
-    });
+    let envelope = query_failure_envelope(command, target, error);
     emit_query_structured(&envelope, format, "query failure")?;
   }
   result
@@ -1408,11 +1413,8 @@ mod type_query_tests {
     for target in [":any", "any", "'any", "List :any"] {
       let error = parse_type_annotation_query(target).expect_err(&format!("{target} must be rejected"));
       assert!(error.contains("E_LEGACY_TYPE_SYNTAX"), "{target}: {error}");
-      assert_eq!(
-        query_failure_code("query.type", &error),
-        "E_LEGACY_TYPE_SYNTAX",
-        "{target}: {error}"
-      );
+      let envelope = query_failure_envelope("query.type", target, &error);
+      assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_TYPE_SYNTAX", "{target}: {error}");
     }
     for target in ["Dynamic", ":dynamic", "'Dynamic"] {
       let annotation = parse_type_annotation_query(target).expect("Dynamic should parse");
@@ -1420,6 +1422,47 @@ mod type_query_tests {
     }
     let boxed = parse_type_annotation_query("Any").expect("Any should parse");
     assert!(matches!(boxed.as_ref(), CalcitTypeAnnotation::Any));
+  }
+
+  #[test]
+  fn context_query_failure_preserves_legacy_type_syntax_code_on_snapshot_load() {
+    let project = TestProject::from_fixture();
+    fs::write(
+      &project.path,
+      r#"{} (:package |mini)
+  :version |0.0.0
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |mini/main!) (:reload-fn |mini/main!)
+      :modules $ []
+  :files $ {}
+    |mini $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote (def main! 1)
+          :examples $ []
+          :schema :any
+"#,
+    )
+    .expect("write fixture");
+    let error = handle_context(
+      project.path.to_str().expect("utf-8 fixture path"),
+      &QueryContextCommand {
+        target: "mini/main!".to_owned(),
+        budget: 2400,
+        format: "json".to_owned(),
+        deps: false,
+        dependency_limit: 12,
+        usage_limit: 8,
+        example_limit: 3,
+        test_limit: 3,
+        include_core: false,
+      },
+      None,
+    )
+    .expect_err("snapshot with :schema :any must fail");
+    let envelope = query_failure_envelope("query.context", "mini/main!", &error);
+    assert_eq!(envelope["diagnostics"][0]["code"], "E_LEGACY_TYPE_SYNTAX", "{error}");
   }
 
   #[test]
