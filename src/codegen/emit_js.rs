@@ -1,4 +1,5 @@
 mod args;
+mod closed_types;
 mod deps;
 pub mod gen_stack;
 mod helpers;
@@ -877,6 +878,20 @@ struct DirectCallContext<'a> {
 }
 
 fn try_emit_direct_callable_js(callable: &Calcit, args: &CalcitList, ctx: &DirectCallContext<'_>) -> Result<Option<String>, String> {
+  if let Some(specialized) = closed_types::try_emit_core_callable_specialized_js(
+    callable,
+    args,
+    &closed_types::ClosedEmitCtx {
+      ns: ctx.ns,
+      local_defs: ctx.local_defs,
+      file_imports: ctx.file_imports,
+      tags: ctx.tags,
+      return_label: ctx.return_label,
+      inline_all: ctx.inline_all,
+    },
+  )? {
+    return Ok(Some(specialized));
+  }
   if !is_js_emittable_direct_callable(callable, ctx.ns, ctx.local_defs) {
     return Ok(None);
   }
@@ -1333,7 +1348,7 @@ fn gen_call_code(
       let expr = format!("({} === {})", arg_codes[0], arg_codes[1]);
       Ok(wrap_call_with_prelude(prelude, expr, return_label, detect_await(&body)))
     }
-    Calcit::Proc(CalcitProc::Not) if body.len() == 1 && !has_spread_arg(&body) && is_guaranteed_js_bool_expr(&body[0]) => {
+    Calcit::Proc(CalcitProc::Not) if body.len() == 1 && !has_spread_arg(&body) && is_guaranteed_js_bool_expr(&body[0], ns) => {
       let args_slice = [body[0].clone()];
       let (prelude, arg_codes) =
         gen_fixed_args_with_temps(&args_slice, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
@@ -1368,7 +1383,21 @@ fn gen_call_code(
       let call_code = format!("{callee}({args_code})");
       Ok(wrap_call_with_prelude(prelude, call_code, return_label, detect_await(&body)))
     }
-    Calcit::Proc(_) => {
+    Calcit::Proc(proc) => {
+      if let Some(specialized) = closed_types::try_emit_closed_proc_js(
+        *proc,
+        &body,
+        &closed_types::ClosedEmitCtx {
+          ns,
+          local_defs,
+          file_imports,
+          tags,
+          return_label,
+          inline_all,
+        },
+      )? {
+        return Ok(specialized);
+      }
       let (prelude, args_code) =
         gen_call_args_with_temps(&body, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
       // `to_js_code(NativeMap)` evaluates a bare map. In call position we need
@@ -1635,6 +1664,22 @@ fn gen_call_code(
       }
     },
     _ => {
+      if let Calcit::Import(_) = &head
+        && let Some(specialized) = closed_types::try_emit_core_callable_specialized_js(
+          &head,
+          &body,
+          &closed_types::ClosedEmitCtx {
+            ns,
+            local_defs,
+            file_imports,
+            tags,
+            return_label,
+            inline_all,
+          },
+        )?
+      {
+        return Ok(specialized);
+      }
       let (mut prelude, args_code) =
         gen_call_args_with_temps(&body, ns, local_defs, file_imports, tags, return_label.is_some(), inline_all)?;
       let mut callee = if is_native_map_reference(&head) {
@@ -2057,14 +2102,22 @@ fn gen_match_code(
     return Err("match expected value and branches".to_owned());
   }
 
-  if let (Some(Calcit::EnumDef(_)), Some(Calcit::List(table))) = (body.get(1), body.get(2)) {
+  if let (Some(Calcit::EnumDef(enum_def)), Some(Calcit::List(table))) = (body.get(1), body.get(2)) {
     let args = body.to_vec();
     if let Some(shape) = crate::codegen::destruct_list_match_shape(&args)
       && js_destruct_list_binders_are_distinct(&shape)
     {
       return gen_destruct_list_match_code(&shape, local_defs, ns, file_imports, tags, base_return_label);
     }
-    return gen_indexed_match_code(&body[0], table, local_defs, ns, file_imports, tags, base_return_label);
+    let ctx = closed_types::ClosedEmitCtx {
+      ns,
+      local_defs,
+      file_imports,
+      tags,
+      return_label: base_return_label,
+      inline_all: false,
+    };
+    return gen_indexed_match_code_with_enum(&body[0], Some(enum_def), table, &ctx);
   }
 
   let has_await = detect_await(body);
@@ -2262,6 +2315,7 @@ fn binder_rebound_later(binders: &[Calcit], idx: usize) -> Result<bool, String> 
   Ok(rebound)
 }
 
+#[cfg(test)]
 fn gen_indexed_match_code(
   value: &Calcit,
   table: &CalcitList,
@@ -2271,23 +2325,42 @@ fn gen_indexed_match_code(
   tags: &RefCell<HashSet<EdnTag>>,
   base_return_label: Option<&str>,
 ) -> Result<String, String> {
+  let ctx = closed_types::ClosedEmitCtx {
+    ns,
+    local_defs,
+    file_imports,
+    tags,
+    return_label: base_return_label,
+    inline_all: false,
+  };
+  gen_indexed_match_code_with_enum(value, None, table, &ctx)
+}
+
+fn gen_indexed_match_code_with_enum(
+  value: &Calcit,
+  expected_enum: Option<&crate::calcit::CalcitEnumDef>,
+  table: &CalcitList,
+  ctx: &closed_types::ClosedEmitCtx<'_>,
+) -> Result<String, String> {
   let Some(wildcard_idx) = table.len().checked_sub(1) else {
     return Err("indexed match table has invalid length".to_owned());
   };
 
   let has_await = detect_await_node(value) || detect_await(table);
   let return_label = "return ";
-  let proc_prefix = get_proc_prefix(ns);
-  let value_code = to_js_code(value, ns, local_defs, file_imports, tags, None)?;
+  let proc_prefix = get_proc_prefix(ctx.ns);
+  let value_code = to_js_code(value, ctx.ns, ctx.local_defs, ctx.file_imports, ctx.tags, None)?;
   let val_var = js_gensym("match_v");
   let tag_var = js_gensym("match_t");
   let mut chunk = String::new();
   writeln!(chunk, "let {val_var} = {value_code};").expect("write");
-  writeln!(
-    chunk,
-    "if (!({val_var} instanceof {proc_prefix}CalcitEnumValue)) {{ throw new Error(\"match expected an enum value\"); }}"
-  )
-  .expect("write");
+  if !expected_enum.is_some_and(|enum_def| closed_types::expr_is_proven_enum_def(value, enum_def)) {
+    writeln!(
+      chunk,
+      "if (!({val_var} instanceof {proc_prefix}CalcitEnumValue)) {{ throw new Error(\"match expected an enum value\"); }}"
+    )
+    .expect("write");
+  }
   writeln!(chunk, "let {tag_var} = {val_var}.tag;").expect("write");
   writeln!(chunk, "switch ({tag_var}.idx) {{").expect("write");
 
@@ -2307,13 +2380,13 @@ fn gen_indexed_match_code(
     let Some(Calcit::Tag(tag)) = pattern.first() else {
       return Err(format!("indexed match pattern expected a tag, got: {}", pair[0]));
     };
-    tags.borrow_mut().insert(tag.to_owned());
+    ctx.tags.borrow_mut().insert(tag.to_owned());
     let tag_code = tags::tag_access(tag.ref_str());
     let payload_arity = pattern.len() - 1;
     writeln!(chunk, "case {tag_code}.idx:").expect("write");
     writeln!(chunk, "if ({val_var}.extra.length === {payload_arity}) {{").expect("write");
 
-    let mut scoped_defs = local_defs.to_owned();
+    let mut scoped_defs = ctx.local_defs.to_owned();
     let binders = pattern.to_vec();
     for (idx, binding) in pattern.iter().skip(1).enumerate() {
       if matches!(binding, Calcit::Local(CalcitLocal { sym, .. }) | Calcit::Symbol { sym, .. } if sym.as_ref() == "_") {
@@ -2331,7 +2404,7 @@ fn gen_indexed_match_code(
       };
       writeln!(chunk, "let {bind_name} = {val_var}.extra[{idx}];").expect("write");
     }
-    let body_code = to_js_code(&pair[1], ns, &scoped_defs, file_imports, tags, Some(return_label))?;
+    let body_code = to_js_code(&pair[1], ctx.ns, &scoped_defs, ctx.file_imports, ctx.tags, Some(return_label))?;
     writeln!(chunk, "{body_code}").expect("write");
     // Unit-valued branches may emit a statement without an explicit return.
     // Leave the match here instead of falling through to its fallback.
@@ -2345,26 +2418,29 @@ fn gen_indexed_match_code(
       write!(chunk, "throw new Error(\"match: no matching branch for tag \" + {tag_var});").expect("write");
     }
     Calcit::List(pair) if pair.len() == 2 => {
-      let body_code = to_js_code(&pair[1], ns, local_defs, file_imports, tags, Some(return_label))?;
+      let body_code = to_js_code(&pair[1], ctx.ns, ctx.local_defs, ctx.file_imports, ctx.tags, Some(return_label))?;
       write!(chunk, "{body_code}").expect("write");
     }
     other => return Err(format!("indexed match wildcard slot expected a branch pair, got: {other}")),
   }
 
   let wrapped = make_fn_wrapper(&chunk, has_await);
-  match base_return_label {
+  match ctx.return_label {
     Some(label) => Ok(format!("{label}{wrapped}")),
     None => Ok(wrapped),
   }
 }
 
-fn is_guaranteed_js_bool_expr(condition: &Calcit) -> bool {
+fn is_guaranteed_js_bool_expr(condition: &Calcit, current_ns: &str) -> bool {
   if matches!(condition, Calcit::Bool(_)) {
     return true;
   }
   let Calcit::List(items) = condition else {
     return false;
   };
+  if closed_types::is_closed_guaranteed_js_bool_call(items, current_ns) {
+    return true;
+  }
   matches!(
     items.first(),
     Some(Calcit::Proc(
@@ -2413,7 +2489,7 @@ fn gen_condition_code(
   tags: &RefCell<HashSet<EdnTag>>,
 ) -> Result<String, String> {
   let code = to_js_code(condition, ns, local_defs, file_imports, tags, None)?;
-  if is_guaranteed_js_bool_expr(condition) {
+  if is_guaranteed_js_bool_expr(condition, ns) {
     Ok(code)
   } else {
     Ok(format!("{}assert_bool({code})", get_proc_prefix(ns)))
