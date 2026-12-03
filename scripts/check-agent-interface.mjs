@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -363,14 +363,20 @@ const scenarios = [
     },
   },
   {
-    name: "legacy any alias",
-    args: ["calcit/test.cirru", "query", "type", ":any", "--format", "json"],
+    name: "explicit Dynamic and closed Any stay intact",
+    args: ["calcit/test.cirru", "query", "type", "'Dynamic", "--format", "json"],
     check(result) {
-      if (result.command !== "query.type" || result.data.canonical_type !== "Dynamic") {
-        throw new Error("query.type did not canonicalize legacy :any to Dynamic");
+      if (result.command !== "query.type" || result.data.canonical_type !== "Dynamic" || result.data.methods !== null) {
+        throw new Error("query.type did not preserve explicit Dynamic semantics");
       }
-      if (result.data.methods !== null || result.diagnostics[0]?.code !== "W_LEGACY_ANY_ALIAS") {
-        throw new Error(":any did not preserve dynamic dispatch semantics and migration guidance");
+    },
+  },
+  {
+    name: "closed Any preserves nominal type",
+    args: ["calcit/test.cirru", "query", "type", "'Any", "--format", "json"],
+    check(result) {
+      if (result.command !== "query.type" || result.data.canonical_type !== "Any") {
+        throw new Error("query.type did not preserve closed Any");
       }
     },
   },
@@ -1291,6 +1297,18 @@ for (const { name, base, expectedStatus = 0, check } of [
     check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_INVALID_TYPE"),
   },
   {
+    name: "retired :any type EDN failure",
+    base: ["calcit/test.cirru", "query", "type", ":any"],
+    expectedStatus: 1,
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+  },
+  {
+    name: "retired nested :any type EDN failure",
+    base: ["calcit/test.cirru", "query", "type", "List :any"],
+    expectedStatus: 1,
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+  },
+  {
     name: "invalid expression path EDN failure",
     base: ["calcit/test.cirru", "query", "type-at", "test-struct.main/sum-point", "--path", "code@999"],
     expectedStatus: 1,
@@ -1401,6 +1419,13 @@ assert.ifError(fullAgentGuide.error);
 assert.equal(fullAgentGuide.status, 0, fullAgentGuide.stderr);
 assert.match(fullAgentGuide.stdout, /测试函数的返回值不参与通过判定/);
 assert.match(fullAgentGuide.stdout, /features\/testing\.md 通过条件与显式断言/);
+
+const retiredAnyQuery = spawnSync(binary, ["calcit/test.cirru", "query", "type", ":any", "--format", "json"], {
+  encoding: "utf8",
+  maxBuffer: 64 * 1024,
+});
+assert.notEqual(retiredAnyQuery.status, 0, "query type :any must fail");
+assert.match(retiredAnyQuery.stderr, /E_LEGACY_TYPE_SYNTAX/, "query type :any must report E_LEGACY_TYPE_SYNTAX");
 
 const apiTypeQuery = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "type", ":: 'Option 'Number"], {
   encoding: "utf8",
@@ -1752,6 +1777,42 @@ try {
       }
       assert.deepEqual(readFileSync(fixture), beforeRead, `${name} ${format} must leave the Snapshot unchanged`);
     }
+  }
+  const retiredAnySnapshot = join(fixtureDir, "retired-any.cirru");
+  writeFileSync(
+    retiredAnySnapshot,
+    [
+      "{} (:package |mini)",
+      "  :version |0.0.0",
+      "  :entries $ {}",
+      "    :default $ {} (:mode :native) (:init-fn |mini/main!) (:reload-fn |mini/main!)",
+      "      :modules $ []",
+      "  :files $ {}",
+      "    |mini $ %{} :FileEntry",
+      "      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)",
+      "      :defs $ {}",
+      "        |main! $ %{} :CodeEntry (:doc |)",
+      "          :code $ quote (def main! 1)",
+      "          :examples $ []",
+      "          :schema :any",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  for (const format of ["edn", "json"]) {
+    const contextFailure = spawnSync(binary, [retiredAnySnapshot, "query", "context", "mini/main!", "--format", format], {
+      encoding: "utf8",
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    assert.equal(contextFailure.status, 1, `retired :any snapshot ${format} must fail:\n${contextFailure.stderr}`);
+    const envelope = format === "edn"
+      ? parseEdnRaw(contextFailure.stdout, `retired :any context ${format}`)
+      : JSON.parse(contextFailure.stdout);
+    assert.equal(
+      envelope[format === "edn" ? ":diagnostics" : "diagnostics"]?.[0]?.[format === "edn" ? ":code" : "code"],
+      "E_LEGACY_TYPE_SYNTAX",
+      `retired :any snapshot ${format} lost E_LEGACY_TYPE_SYNTAX`,
+    );
   }
 } finally {
   rmSync(fixtureDir, { recursive: true, force: true });

@@ -8,6 +8,7 @@ pub(super) fn load_snapshot_data_inner(data: &Edn, path: &str, strict_macros: bo
   }
   let pkg: Arc<str> = data.get_or_nil("package").try_into()?;
   legacy_optional_type_error(&collect_raw_legacy_optional_hits(&data.get_or_nil("files")), path)?;
+  legacy_any_type_error(&collect_raw_legacy_any_hits(&data.get_or_nil("files")), path)?;
   check_raw_schema_syntax(&data.get_or_nil("files"), path)?;
   let mut files: HashMap<String, FileInSnapShot> = parse_files_with_context(&data.get_or_nil("files"))?;
   check_snapshot_code_type_syntax(&files, path)?;

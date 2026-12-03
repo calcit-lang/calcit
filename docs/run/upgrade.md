@@ -24,24 +24,35 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.60.0 收紧残余动态逃生口（#3144）
+## 0.60.0 物理移除 `:any` 别名、收紧无证明 `&struct:nth`、歧义方法分派与残余动态逃生口（#3143, #3144）
 
 ### 本版本的用户可见变化
 
-- **`:require` / `:refer` 中的遗留 `[]` 标记升级为加载与编辑错误 `E_LEGACY_REQUIRE_LIST`**：
+- **物理移除遗留 `:any` 类型别名（#3143）**：
+  - 不再把类型位置、`:schema`、`query type`、`assert-type`、`unsafe-coerce` 与解码/强转目标中的 `:any`（以及 `'any`）当作 `Dynamic` 解析；所有类型边界统一拒绝并报 `E_LEGACY_TYPE_SYNTAX`（`edit format`、`W_LEGACY_ANY` 与 `W_LEGACY_ANY_ALIAS` 同步移除）。
+  - 闭合装箱名义类型 `Any`（`any:box` / `any:downcast` / `:any-box`）与显式 `'Dynamic`（以及 `:dynamic`）保持不变；`defstruct` 字段名、`defenum` 变体名、`deftrait` 成员名、`:features` 标签及普通数据字面量中的 `:any` 标签仍按普通 tag 保留。
+  - **迁移方式**：若边界确实需要开放类型，显式写 `'Dynamic`（并配合 `(:open ...)` 或解码器）；若参数与返回值共享类型或依赖能力，改用具体类型、`:generics` 类型变量或 trait `:where` 约束。
+- **缺少匹配名义布局证明的 `&struct:nth` 升级为默认阻断错误 `E_STRUCT_INDEX_RAW_ACCESS`（#3143）**：
+  - 原仅在 `--warn-dyn-method` 下报告的 `W_STRUCT_INDEX_RAW_ACCESS` 升级为默认严格错误 `E_STRUCT_INDEX_RAW_ACCESS`，不再需要显式开关；由编译器从 `(:field value)` / `value.:field` 降级且具备匹配名义 Struct 布局与字段标签证据的 IR 仍允许通过。
+  - **迁移方式**：应用源码不要手写 `&struct:nth`（或在泛型/动态接收者上硬编码字段索引）；统一改用 `(:field value)` / `value.:field`，泛型辅助函数请使用具名 trait 方法或保留 Map 边界。
+- **歧义方法分派与无效 trait 元数据升级为默认阻断错误（#3143）**：
+  - 原 `--warn-dyn-method` 通道下的 `P_METHOD_ORIGIN_AMBIGUOUS` 与 `P_TRAIT_METADATA_INVALID` 升级为默认严格错误 `E_AMBIGUOUS_METHOD_DISPATCH` 与 `E_TRAIT_METADATA_INVALID`；方法解析与检查不再保留非 strict 兼容回退或静默选取候选 0（`E_AMBIGUOUS_TRAIT_METHOD` / `E_INVALID_TRAIT_SCHEMA` 在所有检查路径下同样直接拒绝）。
+  - **迁移方式**：多个 trait 提供同名方法时，使用 `&trait-call Trait :method receiver ...` 显式指定目标 trait；若 trait 元数据损坏或缺少签名，补全 `deftrait` 方法类型声明。
+- **`:require` / `:refer` 中的遗留 `[]` 标记升级为加载与编辑错误 `E_LEGACY_REQUIRE_LIST`（#3144）**：
   - 导入规则前缀或 `:refer` 名称列表中的 `[]`（如 `[] respo.cursor :refer $ [] update-state-tree`）不再只打印 warning，而是直接被 `extract_import_rule` / `validate_import_rules` 及 `edit imports` / `edit add-import` / `edit ns` 拒绝（`;` 注释行除外）。
-  - 请直接写成 `respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
-- **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口**：
+  - **迁移方式**：请直接写成 `respo.cursor :refer $ update-state-tree`；已有 Snapshot 可一键执行 `calcit <entry.cirru> edit format` 自动剥离全部遗留 `[]`。
+- **封堵 `-> Dynamic` 返回与顶层 `def` 初始化中的单分支 `if`（`&unit` 混入值位置）逃生口（#3144）**：
   - 即使函数显式声明了 `-> Dynamic` 返回类型（含 `:cases` 与 `hint-fn`），也不再允许缺少 else 分支的单分支 `(if cond val)`（隐式在 false 时返回 `&unit`）逃逸；顶层 `(def name (if cond val))` 同样在值位置被阻断，报 `E_IMPLICIT_NIL_BRANCH`。
-  - 仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
-- **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_VALUE_TYPE_ALIAS`**：
+  - **迁移方式**：仅执行副作用的 `Unit` 分支（如 `(if flag (println |ok))`）或 `(when flag ...)` 仍保留；在 `-> Dynamic` 中明确需要 `nil` 时，请改用 `(if cond val nil)`、`(Option :some val)` / `None` 或显式 `else` 分支。
+- **值式类型别名从提示 `W_VALUE_TYPE_ALIAS` 升级为阻断错误 `E_VALUE_TYPE_ALIAS`（#3144）**：
   - 在 `schema`、`hint-fn` 或 `assert-type` 中引用带非 `Dynamic` schema 的 `def` / `defn`（例如 `def Vec3 ([] 0 0 0)` 配合 `:schema $ Tuple Number Number Number`）将直接阻断检查与运行。
-  - 请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
+  - **迁移方式**：请改为 `deftype Vec3 $ Tuple Number Number Number` 并清理原定义上的旧 `:schema`（详见下方 [0.43.0 类型别名用 `deftype` 声明](#0430-类型别名用-deftype-声明2725)）。
 
 ### 迁移与验证命令
 
 ```bash
 calcit <entry.cirru> edit format
+calcit <entry.cirru> query type "'Dynamic" --format edn
 calcit <entry.cirru> --check-only --all-defs
 calcit <entry.cirru> test --all --require-match
 ```

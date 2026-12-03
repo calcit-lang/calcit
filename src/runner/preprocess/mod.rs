@@ -98,7 +98,7 @@ use crate::{
 use crate::calcit::type_annotation::{TypeBoundaryReason, TypeProof};
 use checked_call_contract::{
   CheckedCallLowering, checked_call_contract_arity, instantiate_fn_case_expected_types, reject_strict_malformed_pairs_map_input,
-  resolve_bound_type_slot_chain, resolve_checked_call_contract, select_fn_case,
+  reject_strict_unsupported_fold_collection_receiver, resolve_bound_type_slot_chain, resolve_checked_call_contract, select_fn_case,
 };
 use type_checking::{
   CallTypeCheckInfo, check_core_fn_arg_types, check_function_return_type, check_local_fn_call_arg_types, check_proc_arg_types,
@@ -1168,6 +1168,9 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | crate::snapshot::LEGACY_DYNAMIC_STYLE_ERROR
         | crate::snapshot::LEGACY_TYPE_SYNTAX_CODE
         | crate::snapshot::RUNTIME_TYPE_PREDICATE_ERROR
+        | "E_STRUCT_INDEX_RAW_ACCESS"
+        | "E_AMBIGUOUS_METHOD_DISPATCH"
+        | "E_TRAIT_METADATA_INVALID"
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)
@@ -4260,6 +4263,20 @@ fn process_macro_source(
     && !args.iter().any(|item| matches!(item, Calcit::Tag(tag) if tag.ref_str() == "ffi"))
   {
     trait_type_names::check_deftrait_self_contract(args, ctx.file_ns, ctx.call_stack)?;
+  }
+  if info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "deftype" {
+    let body = match args.get(1) {
+      Some(Calcit::List(clause)) if matches!(clause.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "generics") => args.get(2),
+      other => other,
+    };
+    if let Some(body) = body {
+      special_forms::reject_retired_any_type_form(
+        body,
+        "deftype",
+        ctx.call_stack,
+        body.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
+    }
   }
   if info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "defimpl" && !calcit::is_bundled_core_ns(ctx.file_ns) {
     reject_legacy_defimpl_name(

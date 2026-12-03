@@ -906,27 +906,19 @@ fn format_and_weak_types_distinguish_member_names_from_legacy_type_aliases() {
   );
 
   // The editor rejects the retired `:any` tag, so plant it in the file the way
-  // an older Snapshot carries it; only `edit format` still reads it.
+  // an older Snapshot carries it; strict load and `edit format` both reject it.
   let source = fs::read_to_string(&snapshot).unwrap();
   assert!(source.contains(":any $ Fn $ -> Bool"), "{source}");
   fs::write(&snapshot, source.replacen(":any $ Fn $ -> Bool", ":any :any", 1)).unwrap();
   let rejected = run_calcit(&snapshot, &weak_args);
   assert!(!rejected.status.success(), "strict load must reject the retired tag");
   assert!(String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_TYPE_SYNTAX"));
-  let formatted = run_calcit(&snapshot, &["edit", "format"]);
-  assert_success(&formatted, "format preserves actual type-debt warnings");
-  let messages = format!(
-    "{}{}",
-    String::from_utf8_lossy(&formatted.stdout),
-    String::from_utf8_lossy(&formatted.stderr)
+  let format_rejected = run_calcit(&snapshot, &["edit", "format"]);
+  assert!(
+    !format_rejected.status.success(),
+    "edit format must also reject the retired :any type alias"
   );
-  for code in ["W_LEGACY_ANY", "W_DYNAMIC_TYPE_DEBT"] {
-    assert!(messages.contains(code), "real annotation must still trigger {code}: {messages}");
-  }
-  // Only the type is rewritten; the same-spelled member name stays.
-  let source = fs::read_to_string(&snapshot).unwrap();
-  assert!(source.contains(":any 'Dynamic"), "{source}");
-  assert_success(&run_calcit(&snapshot, &weak_args), "the migrated Snapshot loads again");
+  assert!(String::from_utf8_lossy(&format_rejected.stderr).contains("E_LEGACY_TYPE_SYNTAX"));
 }
 
 #[test]

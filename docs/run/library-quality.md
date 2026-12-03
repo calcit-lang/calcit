@@ -55,7 +55,7 @@ git diff --exit-code -- calcit.cirru
 `edit format` 是可恢复的规范化步骤，不是完整 linter。它会继续完成格式化，同时对以下情况写入 stderr 告警并给出后续命令：
 
 - `compact.cirru` 文件名会被拒绝；先确认它是有效源码并复制/重命名为 `calcit.cirru`。仅 `edit format` 可一次性迁移早期 direct quote 与顶层 `:configs`，并输出迁移计数；普通 loader 仍严格拒绝旧结构。
-- `W_LEGACY_ANY`：schema 中的旧 `:any` 被规范化为 `'Dynamic`；其他旧 type tags 也会在已知类型位置改写为 quoted symbol。
+- 已移除的 `:any` 类型别名会在加载与格式化时以 `E_LEGACY_TYPE_SYNTAX` 直接拒绝（请改写为 `'Dynamic`、具体类型或 `:generics` 类型变量）；其他旧 type tags 会在已知类型位置改写为 quoted symbol。
 - `W_DYNAMIC_TYPE_DEBT`：本地定义仍有 unresolved dynamic；format 不会猜测类型并自动改写语义。
 
 CI 中运行 `edit format` 后必须检查 diff，否则“命令成功”只说明文件可规范化，不说明提交已经采用规范格式。告警不会让 format 失败；需要严格门禁时，继续执行下文的 JSON 静态分析并按项目策略判断。
