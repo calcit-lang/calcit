@@ -1,0 +1,39 @@
+[package]
+name = "calcit-cli"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "CLI command handlers, static analysis, diffing, and native FFI host injection for Calcit"
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+argh.workspace = true
+bisection_key.workspace = true
+calcit-core.workspace = true
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+colored.workspace = true
+hex.workspace = true
+md-5.workspace = true
+regex.workspace = true
+rmp-serde.workspace = true
+rpds.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+strum.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ctrlc.workspace = true
+libloading.workspace = true
+ureq.workspace = true
+walkdir.workspace = true
+
+[lints]
+workspace = true

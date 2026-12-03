@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = [".", "crates/calcit-core", "crates/calcit-wasm"]
-default-members = [".", "crates/calcit-core", "crates/calcit-wasm"]
+members = [".", "crates/calcit-core", "crates/calcit-js", "crates/calcit-wasm", "crates/calcit-cli"]
+default-members = [".", "crates/calcit-core", "crates/calcit-js", "crates/calcit-wasm", "crates/calcit-cli"]
 exclude = [
   "profiling/wasi-http-stream",
   "tests/fixtures/native-async-exit",
@@ -20,7 +20,9 @@ homepage = "http://calcit-lang.org"
 repository = "https://github.com/calcit-lang/calcit"
 
 [workspace.dependencies]
+calcit-cli = { version = "=0.58.0", path = "crates/calcit-cli" }
 calcit-core = { version = "=0.58.0", path = "crates/calcit-core" }
+calcit-js = { version = "=0.58.0", path = "crates/calcit-js" }
 calcit-wasm = { version = "=0.58.0", path = "crates/calcit-wasm" }
 argh = "0.1.19"
 base64 = "0.22.1"
@@ -118,7 +120,9 @@ exclude = [
 [dependencies]
 argh.workspace = true
 base64.workspace = true
+calcit-cli.workspace = true
 calcit-core.workspace = true
+calcit-js.workspace = true
 calcit-wasm = { workspace = true, optional = true }
 cirru_edn.workspace = true
 cirru_parser.workspace = true

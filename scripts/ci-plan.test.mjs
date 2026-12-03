@@ -69,10 +69,10 @@ test("integration tests follow the changed files", () => {
   assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["calcit/test-edit-defmacro.cirru"], sources), ["edit_cli"]);
-  assert.deepEqual(selectIntegrationTests(["src/bin/cli_handlers/query.rs"], sources), ["query_entry_cli", "query_usages_cli"]);
-  assert.deepEqual(selectIntegrationTests(["src/bin/cli_handlers/fix/apply.rs"], sources), ["fix_cli"]);
+  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/query.rs"], sources), ["query_entry_cli", "query_usages_cli"]);
+  assert.deepEqual(selectIntegrationTests(["crates/calcit-cli/src/cli_handlers/fix/apply.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/native-async-exit/src/lib.rs"], sources), ["native_async_exit_cli"]);
-  assert.deepEqual(selectIntegrationTests(["src/lib.rs", "src/bin/cli_handlers/mod.rs"], sources), []);
+  assert.deepEqual(selectIntegrationTests(["src/lib.rs", "crates/calcit-cli/src/cli_handlers/mod.rs"], sources), []);
 });
 
 test("extractPackageVersion reads both [package] and [workspace.package]", () => {

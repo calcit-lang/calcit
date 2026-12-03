@@ -1,13 +1,11 @@
 #[cfg(not(target_arch = "wasm32"))]
-#[allow(dead_code)]
-mod injection;
+#[allow(unused_imports)]
+use calcit_cli::injection;
 
 use std::str::FromStr;
 
 use argh::FromArgs;
 use calcit::builtins;
-#[cfg(not(target_arch = "wasm32"))]
-use calcit::runner;
 use calcit::wasm::{self, WasiWorld, WasmBoundary, WasmCliOptions, WasmTarget};
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]

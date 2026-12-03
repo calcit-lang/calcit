@@ -257,19 +257,19 @@ impl DataShapeGraph {
   /// Builds a decoder shape for a runtime Calcit map. This intentionally
   /// permits explicit Dynamic leaves, native `FfiResource` handles, and lifts
   /// raw option fields.
-  pub(crate) fn build_open(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
+  pub fn build_open(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
     Self::build_with_options(target, default_ns, true, true)
   }
 
   /// Builds an encoder shape for `encode-map-as`. Permits explicit Dynamic
   /// leaves and `MapOption`, but rejects non-serializable `FfiResource` handles.
-  pub(crate) fn build_for_encode(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
+  pub fn build_for_encode(target: &CalcitTypeAnnotation, default_ns: &str) -> Result<Self, DataShapeError> {
     Self::build_with_options(target, default_ns, true, false)
   }
 
   /// Add deep field checks where the legacy scalar matcher is insufficient.
   /// None retains that matcher, not a proof of an arbitrary dynamic write.
-  pub(crate) fn for_field_write(target: &CalcitTypeAnnotation, default_ns: &str) -> Option<Self> {
+  pub fn for_field_write(target: &CalcitTypeAnnotation, default_ns: &str) -> Option<Self> {
     needs_deep_field_check(target)
       .then(|| Self::build_open(target, default_ns).ok())
       .flatten()
@@ -277,7 +277,7 @@ impl DataShapeGraph {
 
   /// A snapshot of mutable contents cannot prove the contract of future writes.
   /// An explicitly open Ref<Dynamic> makes no claim about those contents.
-  pub(crate) fn proves_dynamic_write(&self) -> bool {
+  pub fn proves_dynamic_write(&self) -> bool {
     self.nodes.iter().all(|node| match node {
       DataShapeNode::Ref(inner) => matches!(self.nodes.get(*inner), Some(DataShapeNode::Dynamic)),
       _ => true,
@@ -326,11 +326,11 @@ impl DataShapeGraph {
     Ok(Self { root, nodes, fingerprint })
   }
 
-  pub(crate) fn fingerprint(&self) -> &str {
+  pub fn fingerprint(&self) -> &str {
     &self.fingerprint
   }
 
-  pub(crate) fn abi_version(&self) -> u16 {
+  pub fn abi_version(&self) -> u16 {
     DATA_SHAPE_ABI_VERSION
   }
 

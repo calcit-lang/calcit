@@ -10,7 +10,6 @@ homepage.workspace = true
 repository.workspace = true
 
 [dependencies]
-base64.workspace = true
 calcit-bindgen.workspace = true
 calcit-core.workspace = true
 cirru_edn.workspace = true

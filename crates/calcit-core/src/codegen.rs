@@ -5,7 +5,6 @@ use cirru_edn::EdnTag;
 
 use crate::calcit::{self, Calcit, CalcitImport, CalcitLocal};
 
-pub mod emit_js;
 pub mod gen_ir;
 pub mod ir_sources;
 

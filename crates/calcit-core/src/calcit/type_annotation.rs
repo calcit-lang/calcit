@@ -972,7 +972,7 @@ impl CalcitTypeAnnotation {
 
   /// Returns the payload annotation of an option-shaped type, covering both the
   /// internal `Optional` wrapper and `calcit.core/Option<T>`. Non-option types return `None`.
-  pub(crate) fn option_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
+  pub fn option_payload(&self) -> Option<Arc<CalcitTypeAnnotation>> {
     match self {
       Self::Nullable(inner, NullableOrigin::Inferred) => Some(inner.clone()),
       Self::TypeRef(name, args) => {
@@ -1396,7 +1396,7 @@ impl CalcitTypeAnnotation {
     Arc::from(name.trim_start_matches('\''))
   }
 
-  pub(crate) fn extract_type_ref_name(form: &Calcit) -> Option<Arc<str>> {
+  pub fn extract_type_ref_name(form: &Calcit) -> Option<Arc<str>> {
     match form {
       Calcit::Symbol { sym, info, .. } => {
         let normalized = Self::normalize_type_ref_name(sym);

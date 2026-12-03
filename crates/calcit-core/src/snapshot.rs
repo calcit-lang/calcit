@@ -111,7 +111,7 @@ fn format_edn_preview(value: &Edn) -> String {
   format_edn_display(value)
 }
 
-pub(crate) fn parse_snapshot_identifier_key(value: &Edn, owner: &str) -> Result<String, String> {
+pub fn parse_snapshot_identifier_key(value: &Edn, owner: &str) -> Result<String, String> {
   match value {
     Edn::Str(text) | Edn::Symbol(text) if !text.is_empty() => Ok(text.to_string()),
     Edn::Str(_) | Edn::Symbol(_) => Err(format!("{owner}: snapshot identifier key cannot be empty")),
@@ -122,12 +122,7 @@ pub(crate) fn parse_snapshot_identifier_key(value: &Edn, owner: &str) -> Result<
   }
 }
 
-pub(crate) fn insert_snapshot_identifier<T>(
-  target: &mut HashMap<String, T>,
-  name: String,
-  value: T,
-  owner: &str,
-) -> Result<(), String> {
+pub fn insert_snapshot_identifier<T>(target: &mut HashMap<String, T>, name: String, value: T, owner: &str) -> Result<(), String> {
   if target.insert(name.clone(), value).is_some() {
     return Err(format!(
       "{owner}: duplicate snapshot identifier `{name}` after normalizing String/Symbol keys"

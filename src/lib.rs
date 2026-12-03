@@ -5,10 +5,11 @@ pub use calcit_core::{
   run_program_with_docs, set_quiet_tool_output, validate_snapshot_path,
 };
 
+pub use calcit_cli::{call_graph_diff, call_tree, cli_args, def_diff, detailed_snapshot, effects_graph, program_diff};
 pub use calcit_core::{
   Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, JsNamespaceSource, ProcArity,
-  ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_graph_diff, call_stack, call_tree, cli_args, data, def_diff,
-  detailed_snapshot, effects_graph, ffi_boundary, js_ffi_source, program, program_diff, project_state, runner, snapshot, util,
+  ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_stack, data, ffi_boundary, js_ffi_source, program, project_state,
+  runner, snapshot, util,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,6 +22,7 @@ pub use calcit_wasm::wasm_cli;
 
 pub mod codegen {
   pub use calcit_core::codegen::*;
+  pub use calcit_js::emit_js;
   #[cfg(feature = "wasm")]
   pub use calcit_wasm::emit_wasm;
 }
