@@ -1044,9 +1044,7 @@ pub(super) fn generated_optional_last_access(
   )))
 }
 
-/// Lower Option-returning access once the receiver type selects one concrete
-/// collection family. Generated temporaries preserve the source call's
-/// left-to-right, exactly-once argument evaluation.
+#[cfg(test)]
 pub(super) fn try_expand_typed_optional_access_call(
   fn_ns: &str,
   fn_def: &str,
@@ -1054,6 +1052,21 @@ pub(super) fn try_expand_typed_optional_access_call(
   scope_types: &ScopeTypes,
   file_ns: &str,
   call_stack: &CallStackList,
+) -> Result<Option<Calcit>, CalcitErr> {
+  try_expand_typed_optional_access_call_at(fn_ns, fn_def, args, scope_types, file_ns, call_stack, None)
+}
+
+/// Lower Option-returning access once the receiver type selects one concrete
+/// collection family. Generated temporaries preserve the source call's
+/// left-to-right, exactly-once argument evaluation.
+pub(super) fn try_expand_typed_optional_access_call_at(
+  fn_ns: &str,
+  fn_def: &str,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  call_location: Option<NodeLocation>,
 ) -> Result<Option<Calcit>, CalcitErr> {
   use CalcitTypeAnnotation as T;
 
@@ -1108,7 +1121,7 @@ pub(super) fn try_expand_typed_optional_access_call(
         ),
         "E_TUPLE_INDEX",
         call_stack,
-        args[1].get_location().or_else(|| receiver_expr.get_location()),
+        args[1].get_location().or_else(|| receiver_expr.get_location()).or(call_location),
       )),
     },
     ("get", 2, T::Map(_, _)) if matches!(checked_lowering, Some(CheckedCallLowering::TypedOptionalAccess)) => {
@@ -1169,7 +1182,7 @@ pub(super) fn try_expand_typed_optional_access_call(
         ),
         "E_STRUCT_FIELD_OPTIONAL_LOOKUP",
         call_stack,
-        receiver_expr.get_location(),
+        receiver_expr.get_location().or(call_location),
       ))
     }
     _ if strict_types_enabled()
@@ -1199,7 +1212,7 @@ pub(super) fn try_expand_typed_optional_access_call(
         ),
         "E_UNSUPPORTED_INDEXED_RECEIVER",
         call_stack,
-        receiver_expr.get_location(),
+        receiver_expr.get_location().or(call_location),
       ))
     }
     _ => Ok(None),
@@ -1228,6 +1241,7 @@ pub(super) fn try_expand_inlined_typed_optional_access(
   scope_types: &ScopeTypes,
   file_ns: &str,
   call_stack: &CallStackList,
+  call_location: Option<NodeLocation>,
 ) -> Result<Option<Calcit>, CalcitErr> {
   let Calcit::List(items) = call else {
     return Ok(None);
@@ -1238,5 +1252,5 @@ pub(super) fn try_expand_inlined_typed_optional_access(
   if ns.as_ref() != calcit::CORE_NS || !matches!(def.as_ref(), "get" | "nth" | "first" | "last") {
     return Ok(None);
   }
-  try_expand_typed_optional_access_call(ns, def, &items.drop_left(), scope_types, file_ns, call_stack)
+  try_expand_typed_optional_access_call_at(ns, def, &items.drop_left(), scope_types, file_ns, call_stack, call_location)
 }
