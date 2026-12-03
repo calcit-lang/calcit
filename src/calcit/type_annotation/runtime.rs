@@ -162,7 +162,6 @@ pub fn value_matches_type_annotation(value: &Calcit, expected: &CalcitTypeAnnota
     },
     CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
       Calcit::Tag(tag) => match tag.ref_str() {
-        "any" => true,
         "nil" => matches!(value, Calcit::Nil),
         "record" | "struct" => matches!(value, Calcit::Struct(_)),
         "tuple" | "enum" => matches!(value, Calcit::Enum(_)),

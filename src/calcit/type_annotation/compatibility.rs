@@ -493,10 +493,6 @@ impl CalcitTypeAnnotation {
       (_, Self::Never) => false,
       (Self::Macro(actual), Self::Macro(expected)) => actual == expected,
       (Self::Syntax(actual), Self::Syntax(expected)) => actual == expected,
-      // Compatibility for annotations constructed by older embedders before
-      // `:any` was normalized during parsing. Alias semantics are symmetric.
-      (_, Self::Custom(expected)) if Self::custom_keyword_matches(expected, "any") => true,
-      (Self::Custom(actual), _) if Self::custom_keyword_matches(actual, "any") => true,
       (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => true,
       // Macro-expanded callback hints may carry an outer generic as an
       // unresolved zero-argument TypeRef because the generated local function
@@ -948,8 +944,6 @@ impl CalcitTypeAnnotation {
     }
 
     match (self, expected) {
-      (_, Self::Custom(value)) if Self::custom_keyword_matches(value, "any") => NeedsBoundary(Boundary::LegacyAny),
-      (Self::Custom(value), _) if Self::custom_keyword_matches(value, "any") => NeedsBoundary(Boundary::LegacyAny),
       (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => Proven,
       // Invariant and contravariant relations can revisit an inferred variable
       // as actual evidence. Resolve it before binding an expected variable.

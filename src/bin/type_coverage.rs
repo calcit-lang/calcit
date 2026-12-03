@@ -1055,7 +1055,7 @@ fn scan_schema_dynamic_annotation(
 }
 
 fn is_dynamic_type_leaf(text: &str) -> bool {
-  matches!(text, "Dynamic" | "'Dynamic" | ":dynamic" | ":any")
+  matches!(text, "Dynamic" | "'Dynamic" | ":dynamic")
 }
 
 fn collect_dynamic_leaves(node: &Cirru, path: &mut Vec<usize>, found: &mut Vec<Vec<usize>>) {
@@ -1182,9 +1182,6 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
   }
   if occurrence.kind == WeakTypeKind::SchemaOpen {
     return "Replace `AnyFn` / `AnyStruct` / `AnyEnum` with a concrete type, a `:generics` type parameter, or a trait `:where` bound; if this signature is intentionally open, document why with `(:open :reflect)`, `(:open :decode)`, or `(:open :host)`.";
-  }
-  if occurrence.detail.contains("legacy-any") {
-    return "Migrate legacy `:any` to `Dynamic`, then narrow it with a concrete type, a declared type variable, or a named enum when the value participates in typed code.";
   }
   if occurrence.kind == WeakTypeKind::CodeDynamic {
     return "Replace this `Dynamic` with a concrete type; use a declared type variable when input and output types are related, or a trait plus `:where` when only a capability is required. Keep `Dynamic` only at a documented boundary.";
@@ -1503,13 +1500,12 @@ fn scan_cirru_weak_types(
 ) {
   match node {
     Cirru::Leaf(text) => {
-      let is_dynamic = matches!(text.as_ref(), ":dynamic" | ":any");
-      let detail_prefix = if text.as_ref() == ":any" { "legacy-any" } else { "raw-schema" };
+      let is_dynamic = text.as_ref() == ":dynamic";
       if is_dynamic && root == "schema" && selected.contains(&WeakTypeKind::SchemaDynamic) {
         push_weak_type_occurrence(
           occurrences,
           WeakTypeKind::SchemaDynamic,
-          weak_type_detail(WeakTypeKind::SchemaDynamic, detail_prefix),
+          weak_type_detail(WeakTypeKind::SchemaDynamic, "raw-schema"),
           format_cirru_path(root, path),
         );
       } else if is_dynamic
@@ -1518,11 +1514,7 @@ fn scan_cirru_weak_types(
         && selected.contains(&WeakTypeKind::CodeDynamic)
         && !state.quote_context.is_quoted()
       {
-        let detail = if text.as_ref() == ":any" {
-          format!("legacy-any:{}", classify_code_dynamic(parent))
-        } else {
-          classify_code_dynamic(parent).to_owned()
-        };
+        let detail = classify_code_dynamic(parent).to_owned();
         push_weak_type_occurrence(
           occurrences,
           WeakTypeKind::CodeDynamic,
@@ -3344,7 +3336,7 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
 
   fn type_form_contains_dynamic(form: &Cirru) -> bool {
     match form {
-      Cirru::Leaf(value) => matches!(value.as_ref(), ":dynamic" | ":any"),
+      Cirru::Leaf(value) => value.as_ref() == ":dynamic",
       Cirru::List(items) => items.iter().any(type_form_contains_dynamic),
     }
   }

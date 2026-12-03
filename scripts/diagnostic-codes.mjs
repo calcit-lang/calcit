@@ -73,7 +73,7 @@ for (const file of rustFiles(sourceRoot)) {
 
 const channels = [
   ["E_", "Error：阻断检查、运行、测试与 codegen"],
-  ["W_", "Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--warn-dyn-method` 打开的 `W_`（如 `W_STRUCT_INDEX_RAW_ACCESS`、`W_JS_FFI_UNTYPED_ACCESS`）在该模式下会让检查失败"],
+  ["W_", "Warning：默认列在 `Notes:` 或分析报告中，检查仍通过；`--warn-dyn-method` 打开的 `W_`（如 `W_JS_FFI_UNTYPED_ACCESS`）在该模式下会让检查失败"],
   ["I_", "Info：报告与证据，不影响检查结果"],
   ["P_", "按需分析：只在 `--warn-dyn-method` 或 `analyze weak-types --only dynamic-method` 下报告"],
 ];

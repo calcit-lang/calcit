@@ -3195,12 +3195,14 @@ fn strict_trait_set_rejects_same_short_name_from_distinct_origins() {
 }
 
 #[test]
-fn compatibility_trait_set_keeps_historical_last_wins_order() {
+fn ambiguous_trait_set_returns_none_without_picking_candidate_zero() {
   let left = source_trait("app.a", "Show", "render");
   let right = source_trait("app.b", "Show", "render");
   let traits = vec![left, right];
-  let candidate = selected_trait_method(&traits, "render").expect("compatibility candidate");
-  assert_eq!(candidate.trait_def.origin_label(), "app.b/Show");
+  assert!(
+    selected_trait_method(&traits, "render").is_none(),
+    "ambiguous trait method must never silently pick candidate 0"
+  );
 }
 
 #[test]
@@ -3418,10 +3420,10 @@ fn typed_builtin_method_precedence_stays_static_without_weakening_nominal_dispat
 }
 
 #[test]
-fn compatibility_dispatch_keeps_precedence_and_warns_with_full_origins() {
+fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
   let _guard = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(false);
-  let _warn = WarnDynMethodGuard::new(true);
+  let _warn = WarnDynMethodGuard::new(false);
   let left = source_trait("app.a", "Show", "render");
   let right = source_trait("app.b", "Show", "render");
   let make_impl = |name: &str, origin: Arc<CalcitTrait>| {
@@ -3429,30 +3431,158 @@ fn compatibility_dispatch_keeps_precedence_and_warns_with_full_origins() {
       name: EdnTag::new(name),
       origin: Some(origin),
       fields: Arc::new(vec![EdnTag::new("render")]),
-      values: Arc::new(vec![Calcit::Str(Arc::from(name))]),
+      values: Arc::new(vec![Calcit::Nil]),
     })
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
-  nominal.impls = vec![make_impl("LeftShow", left), make_impl("RightShow", right)];
+  nominal.impls = vec![make_impl("LeftShow", left.clone()), make_impl("RightShow", right.clone())];
   let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(receiver_type.clone()));
   let args = CalcitList::from(&[receiver][..]);
 
-  validate_method_call(&head, &args, &ScopeTypes::new(), "tests.trait-origin", &CallStackList::default())
-    .expect("compatibility mode retains last-wins dispatch");
+  let err = validate_method_call(&head, &args, &ScopeTypes::new(), "tests.trait-origin", &CallStackList::default())
+    .expect_err("ambiguous method dispatch must fail even when strict_types is false");
+  assert_eq!(err.code(), Some("E_AMBIGUOUS_TRAIT_METHOD"));
   let impls = get_impls_from_type(receiver_type.as_ref()).expect("nominal impls");
-  let ImplMethodResolution::Ambiguous(candidates) = resolve_impl_method(receiver_type.as_ref(), &impls, "render") else {
-    panic!("two trait origins must remain visible")
-  };
-  assert_eq!(impl_candidate_origin(&candidates[0]), "app.b/Show");
+  assert!(find_method_entry_for_type(receiver_type.as_ref(), &impls, "render").is_none());
 
   let warnings = RefCell::new(vec![]);
   warn_on_method_name_conflict(&head, &args, &ScopeTypes::new(), "tests.trait-origin", "demo", &warnings);
+  assert_eq!(warnings.borrow().len(), 1, "warnings: {warnings:?}");
+  assert_eq!(warnings.borrow()[0].code(), Some("E_AMBIGUOUS_METHOD_DISPATCH"));
+  assert!(is_blocking_advisory(&warnings.borrow()[0]));
   let message = warnings.borrow()[0].to_string();
-  assert!(message.contains("app.a/Show"), "warning: {message}");
-  assert!(message.contains("app.b/Show"), "warning: {message}");
-  assert!(message.contains("compatibility dispatch picks `app.b/Show`"), "warning: {message}");
+  assert!(message.contains("app.a/Show"), "error: {message}");
+  assert!(message.contains("app.b/Show"), "error: {message}");
+  assert!(message.contains("&trait-call"), "error: {message}");
+
+  let mut broken = CalcitTrait::new(
+    EdnTag::new("Broken"),
+    vec![EdnTag::new("render")],
+    vec![Arc::new(CalcitTypeAnnotation::DynFn)],
+  )
+  .with_definition_ref("tests.trait-origin", "Broken");
+  broken.method_types = Arc::new(vec![]);
+  let invalid_trait = Arc::new(broken);
+  let trait_receiver_type = Arc::new(CalcitTypeAnnotation::Trait(invalid_trait));
+  let trait_receiver = method_test_receiver(trait_receiver_type.clone());
+  let trait_head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(trait_receiver_type));
+  let trait_args = CalcitList::from(&[trait_receiver][..]);
+  let trait_err = validate_method_call(
+    &trait_head,
+    &trait_args,
+    &ScopeTypes::new(),
+    "tests.trait-origin",
+    &CallStackList::default(),
+  )
+  .expect_err("invalid trait metadata must fail even when strict_types is false");
+  assert_eq!(trait_err.code(), Some("E_INVALID_TRAIT_SCHEMA"));
+
+  let invalid_warnings = RefCell::new(vec![]);
+  warn_on_method_name_conflict(
+    &trait_head,
+    &trait_args,
+    &ScopeTypes::new(),
+    "tests.trait-origin",
+    "demo",
+    &invalid_warnings,
+  );
+  assert_eq!(invalid_warnings.borrow().len(), 1);
+  assert_eq!(invalid_warnings.borrow()[0].code(), Some("E_TRAIT_METADATA_INVALID"));
+  assert!(is_blocking_advisory(&invalid_warnings.borrow()[0]));
+
+  let trait_set_type = Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(vec![left, right])));
+  let mut scope_types = ScopeTypes::from([(Arc::from("x"), trait_set_type)]);
+  let scope_defs = HashSet::from([Arc::from("x")]);
+  let expr = cirru_parser::parse("x .render").expect("parse postfix call").remove(0);
+  let call = code_to_calcit(&expr, "tests.trait-origin", "demo", vec![]).expect("code_to_calcit");
+  let postfix_warnings = RefCell::new(vec![]);
+  preprocess_expr(
+    &call,
+    &scope_defs,
+    &mut scope_types,
+    "tests.trait-origin",
+    &postfix_warnings,
+    &CallStackList::default(),
+  )
+  .expect("blocking diagnostic is recorded in check_warnings");
+  assert!(
+    postfix_warnings
+      .borrow()
+      .iter()
+      .any(|warning| warning.code() == Some("E_AMBIGUOUS_METHOD_DISPATCH") && is_blocking_advisory(warning)),
+    "postfix trait-set .render must emit blocking E_AMBIGUOUS_METHOD_DISPATCH even in non-strict mode: {postfix_warnings:?}"
+  );
+}
+
+#[test]
+fn rejects_retired_any_type_alias_in_special_forms_while_keeping_any_box_and_dynamic() {
+  let _guard = lock_preprocess_test_state();
+  let _strict = StrictTypesGuard::new(true);
+  let _features = CurrentFnFeaturesGuard::js_ffi();
+
+  for source in [
+    "assert-type x :any",
+    "assert-type x $ List :any",
+    "unsafe-coerce x :any",
+    "decode-map-as x :any",
+  ] {
+    let expr = cirru_parser::parse(source).expect("parse").remove(0);
+    let code = code_to_calcit(&expr, "tests.retired-any", "demo", vec![]).expect("code_to_calcit");
+    let scope_defs = HashSet::from([Arc::from("x")]);
+    let mut scope_types = ScopeTypes::from([(Arc::from("x"), Arc::new(CalcitTypeAnnotation::Dynamic))]);
+    let warnings = RefCell::new(vec![]);
+    let err = preprocess_expr(
+      &code,
+      &scope_defs,
+      &mut scope_types,
+      "tests.retired-any",
+      &warnings,
+      &CallStackList::default(),
+    )
+    .expect_err(&format!("{source} must reject retired :any"));
+    assert_eq!(err.code(), Some("E_LEGACY_TYPE_SYNTAX"), "{source}: {err}");
+    assert!(
+      !err.msg.contains("[E_LEGACY_TYPE_SYNTAX] [E_LEGACY_TYPE_SYNTAX]"),
+      "{source} must not duplicate error code prefix: {err}"
+    );
+  }
+
+  for source in ["deftype Foo :any", "deftype Foo (:generics T) (List :any)"] {
+    let expr = cirru_parser::parse(source).expect("parse").remove(0);
+    let code = code_to_calcit(&expr, "tests.retired-any", "Foo", vec![]).expect("code_to_calcit");
+    let scope_types = ScopeTypes::new();
+    let err = object_safety::reject_non_object_safe_dyn_traits_in_deftype(
+      "tests.retired-any",
+      "Foo",
+      &code,
+      &scope_types,
+      &CallStackList::default(),
+    )
+    .expect_err(&format!("{source} must reject retired :any"));
+    assert_eq!(err.code(), Some("E_LEGACY_TYPE_SYNTAX"), "{source}: {err}");
+  }
+
+  for source in ["assert-type x Dynamic", "assert-type b Any"] {
+    let expr = cirru_parser::parse(source).expect("parse").remove(0);
+    let code = code_to_calcit(&expr, "tests.retired-any", "demo", vec![]).expect("code_to_calcit");
+    let scope_defs = HashSet::from([Arc::from("x"), Arc::from("b")]);
+    let mut scope_types = ScopeTypes::from([
+      (Arc::from("x"), Arc::new(CalcitTypeAnnotation::Dynamic)),
+      (Arc::from("b"), Arc::new(CalcitTypeAnnotation::Any)),
+    ]);
+    let warnings = RefCell::new(vec![]);
+    preprocess_expr(
+      &code,
+      &scope_defs,
+      &mut scope_types,
+      "tests.retired-any",
+      &warnings,
+      &CallStackList::default(),
+    )
+    .unwrap_or_else(|err| panic!("{source} must remain valid: {err}"));
+  }
 }
 
 #[test]
@@ -5484,7 +5614,8 @@ fn strict_raw_policy_accepts_public_or_evidence_complete_struct_constructors() {
 
 #[test]
 fn rejects_source_struct_index_access_in_generic_helpers() {
-  let _guard = WarnDynMethodGuard::new(true);
+  let _lock = lock_preprocess_test_state();
+  let _warn = WarnDynMethodGuard::new(false);
   let expr = Cirru::List(vec![
     Cirru::leaf("&struct:nth"),
     Cirru::leaf("store"),
@@ -5509,8 +5640,10 @@ fn rejects_source_struct_index_access_in_generic_helpers() {
 
   let warnings = warnings.borrow();
   assert!(
-    warnings.iter().any(|warning| warning.code() == Some("W_STRUCT_INDEX_RAW_ACCESS")),
-    "raw source index must not be published from a generic helper: {warnings:?}"
+    warnings
+      .iter()
+      .any(|warning| warning.code() == Some("E_STRUCT_INDEX_RAW_ACCESS") && is_blocking_advisory(warning)),
+    "raw source index must error by default without --warn-dyn-method: {warnings:?}"
   );
   assert!(warnings.iter().any(|warning| warning.message().contains("matching type evidence")));
 }
@@ -5519,7 +5652,7 @@ fn rejects_source_struct_index_access_in_generic_helpers() {
 fn accepts_persisted_struct_index_ir_with_matching_nominal_layout() {
   let _lock = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);
-  let _guard = WarnDynMethodGuard::new(true);
+  let _guard = WarnDynMethodGuard::new(false);
   let expr = Cirru::List(vec![
     Cirru::leaf("&struct:nth"),
     Cirru::leaf("store"),
@@ -5553,7 +5686,7 @@ fn accepts_persisted_struct_index_ir_with_matching_nominal_layout() {
     warnings
       .borrow()
       .iter()
-      .all(|warning| warning.code() != Some("W_STRUCT_INDEX_RAW_ACCESS")),
+      .all(|warning| warning.code() != Some("E_STRUCT_INDEX_RAW_ACCESS")),
     "matching typed Snapshot IR must not be treated as hand-written unsafe access"
   );
 }

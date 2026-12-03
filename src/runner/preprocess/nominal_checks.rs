@@ -515,8 +515,7 @@ pub(super) fn warn_on_raw_struct_index_access(
   call_stack: &CallStackList,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
-  if !warn_dyn_method_enabled()
-    || !should_emit_project_source_lint(file_ns)
+  if !should_emit_project_source_lint(file_ns)
     || file_ns == calcit::CORE_NS
     || call_stack
       .0
@@ -545,12 +544,12 @@ pub(super) fn warn_on_raw_struct_index_access(
     None => ("<missing field tag>".to_owned(), "(:field value)".to_owned()),
   };
   let message = format!(
-    "[Warn] `&struct:nth` for {field_text} at index {} in {file_ns} has no matching concrete nominal Struct layout. A hard-coded index is unsafe in reusable or generic code. Use `{field_access_hint}` on a concrete typed Struct so the compiler derives the index; generic helpers must use a typed trait/accessor or keep a Map boundary. `&struct:nth` is valid only as compiler/runtime IR backed by matching type evidence",
+    "[Error] `&struct:nth` for {field_text} at index {} in {file_ns} has no matching concrete nominal Struct layout. A hard-coded index is unsafe in reusable or generic code. Use `{field_access_hint}` on a concrete typed Struct so the compiler derives the index; generic helpers must use a typed trait/accessor or keep a Map boundary. `&struct:nth` is valid only as compiler/runtime IR backed by matching type evidence",
     index.lisp_str()
   );
   gen_check_warning_code_at(
     message,
-    "W_STRUCT_INDEX_RAW_ACCESS",
+    "E_STRUCT_INDEX_RAW_ACCESS",
     file_ns,
     field
       .and_then(Calcit::get_location)

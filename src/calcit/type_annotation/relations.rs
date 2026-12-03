@@ -1044,7 +1044,6 @@ pub(crate) enum TypeProof {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeBoundaryReason {
   Dynamic,
-  LegacyAny,
   UnknownCallable,
   TagCallable,
   UnresolvedTypeSlot,
