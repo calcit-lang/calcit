@@ -22,9 +22,8 @@
           :code $ quote $ deftype New (Map Dynamic Dynamic)
           :examples $ []
         'Old $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Old ({})
+          :code $ quote $ deftype Old (Map Dynamic Dynamic)
           :examples $ []
-          :schema $ quote $ Map Dynamic Dynamic
         'consume $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn consume (x) &unit
           :examples $ []

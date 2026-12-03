@@ -3815,8 +3815,8 @@ fn context_usages(
   definition: &str,
   include_deps: bool,
   limit: usize,
-) -> ContextCollection<ContextUsage> {
-  let mut usages = collect_usages_from_snapshot(snapshot, namespace, definition, true)
+) -> Result<ContextCollection<ContextUsage>, String> {
+  let mut usages = collect_usages_from_snapshot(snapshot, namespace, definition, true)?
     .into_iter()
     .filter_map(|(usage_ns, usage_def, _context, coords, area)| {
       let source = namespace_source(snapshot, &usage_ns);
@@ -3834,7 +3834,7 @@ fn context_usages(
   usages.sort_by(|left, right| (&left.id, &left.area).cmp(&(&right.id, &right.area)));
   let total = usages.len();
   usages.truncate(limit);
-  ContextCollection::new(total, usages)
+  Ok(ContextCollection::new(total, usages))
 }
 
 fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> ContextCollection<ContextDocLink> {
@@ -4095,7 +4095,7 @@ fn build_regular_context(
   let code = build_context_code(&entry.code, (opts.budget / 3).clamp(320, 2600))?;
   let examples = build_context_examples(&entry.examples, opts.example_limit, opts.budget / 4)?;
   let tests = build_context_tests(&entry.tests, opts.test_limit, opts.budget / 4)?;
-  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit);
+  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit)?;
   let id = format!("{namespace}/{definition}");
   let docs = context_docs(&id, &mut diagnostics);
   let effective_schema = inferred_schema.as_deref().unwrap_or_else(|| entry.schema.as_ref());
@@ -4180,7 +4180,7 @@ fn build_special_builtin_context(
   let tags = meta.semantic_tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<_>>();
   let intentional_ffi = meta.semantic_tags.contains(&"js-ffi");
   let (doc, doc_truncated) = truncate_chars(meta.doc, (opts.budget / 6).clamp(160, 1200));
-  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit);
+  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit)?;
   let examples = build_context_examples(&meta.examples, opts.example_limit, opts.budget / 4)?;
   let id = format!("{namespace}/{definition}");
   let mut diagnostics = vec![];
@@ -5971,7 +5971,12 @@ fn handle_find(input_path: &str, symbol: &str, include_deps: bool, detail_offset
   Ok(())
 }
 
-fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, target_def: &str, include_deps: bool) -> RefResults {
+fn collect_usages_from_snapshot(
+  snapshot: &snapshot::Snapshot,
+  target_ns: &str,
+  target_def: &str,
+  include_deps: bool,
+) -> Result<RefResults, String> {
   let mut usages: RefResults = vec![]; // (ns, def, context, coords, source)
 
   for (ns_name, file_data) in &snapshot.files {
@@ -5980,24 +5985,24 @@ fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, 
     }
 
     let defines_target_name = ns_name != target_ns && file_data.defs.contains_key(target_def);
-    let symbols = target_reference_symbols(ns_name, &file_data.ns.code, defines_target_name, target_ns, target_def);
-    let core_heads = SOURCE_SCOPE_HEADS
-      .iter()
-      .flat_map(|head| {
-        let mut spellings = target_reference_symbols(
-          ns_name,
-          &file_data.ns.code,
-          file_data.defs.contains_key(*head),
-          calcit::calcit::CORE_NS,
-          head,
-        );
-        // Intrinsic syntax precedes module imports/defs, but not locals.
-        if CalcitSyntax::is_valid(head) {
-          spellings.push((*head).to_owned());
-        }
-        spellings.into_iter().map(|spelling| (spelling, (*head).to_owned()))
-      })
-      .collect::<BTreeMap<_, _>>();
+    let symbols = target_reference_symbols(ns_name, &file_data.ns.code, defines_target_name, target_ns, target_def)?;
+    let mut core_heads = BTreeMap::new();
+    for head in SOURCE_SCOPE_HEADS {
+      let mut spellings = target_reference_symbols(
+        ns_name,
+        &file_data.ns.code,
+        file_data.defs.contains_key(*head),
+        calcit::calcit::CORE_NS,
+        head,
+      )?;
+      // Intrinsic syntax precedes module imports/defs, but not locals.
+      if CalcitSyntax::is_valid(head) {
+        spellings.push((*head).to_owned());
+      }
+      for spelling in spellings {
+        core_heads.insert(spelling, (*head).to_owned());
+      }
+    }
 
     for (def_name, code_entry) in &file_data.defs {
       if ns_name == target_ns && def_name == target_def {
@@ -6028,7 +6033,7 @@ fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, 
   }
 
   usages.sort_by(|left, right| (&left.0, &left.1, left.4).cmp(&(&right.0, &right.1, right.4)));
-  usages
+  Ok(usages)
 }
 
 /// Find usages of a specific definition
@@ -6058,7 +6063,7 @@ fn handle_usages(
     .get(resolved_target_def.as_str())
     .expect("resolved definition exists");
 
-  let usages = collect_usages_from_snapshot(&snapshot, target_ns, &resolved_target_def, include_deps);
+  let usages = collect_usages_from_snapshot(&snapshot, target_ns, &resolved_target_def, include_deps)?;
 
   let mut out = String::new();
   let _ = writeln!(&mut out, "{} {}", "Usages:".bold(), usages.len());
@@ -6209,13 +6214,12 @@ fn target_reference_symbols(
   defines_target_name: bool,
   target_ns: &str,
   target_def: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
   let mut bindings: BTreeMap<Arc<str>, Arc<program::ImportRule>> = BTreeMap::new();
-  for rule in super::edit::extract_require_rules(ns_code) {
-    // Malformed rules are reported by loading and checking; usages only needs the valid bindings.
-    if let Ok(pairs) = program::extract_import_rule(&rule) {
-      bindings.extend(pairs);
-    }
+  for (index, rule) in super::edit::extract_require_rules(ns_code).into_iter().enumerate() {
+    let pairs =
+      program::extract_import_rule(&rule).map_err(|error| format!("in namespace '{ns_name}' import rule {}: {error}", index + 1))?;
+    bindings.extend(pairs);
   }
   let mut symbols = vec![];
   let qualified_is_rebound = bindings
@@ -6243,7 +6247,7 @@ fn target_reference_symbols(
   }
   symbols.sort();
   symbols.dedup();
-  symbols
+  Ok(symbols)
 }
 
 /// Schema leaves name types as quoted symbols (`'Story`, `'schema/Story`); compare them unquoted.
@@ -7178,6 +7182,17 @@ mod usage_symbol_tests {
   fn symbols_for(ns_source: &str, defines_target_name: bool, target: (&str, &str)) -> Vec<String> {
     let ns_code = cirru_parser::parse(ns_source).expect("ns form should parse").remove(0);
     target_reference_symbols("app.caller", &ns_code, defines_target_name, target.0, target.1)
+      .expect("canonical require rules should resolve")
+  }
+
+  #[test]
+  fn legacy_require_list_is_rejected_for_usages() {
+    let ns_code = cirru_parser::parse("ns app.caller $ :require $ [] app.schema :as s")
+      .expect("ns form should parse")
+      .remove(0);
+    let err = target_reference_symbols("app.caller", &ns_code, false, "app.schema", "decode")
+      .expect_err("legacy `[]` require list must be rejected");
+    assert!(err.contains(crate::program::LEGACY_REQUIRE_LIST_ERROR), "{err}");
   }
 
   #[test]
