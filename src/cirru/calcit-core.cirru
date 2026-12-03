@@ -9930,12 +9930,12 @@
                 assert= ([] 1 3)
                   dissoc ([] 1 2 3) 1
                 assert= |rejected $ try
-                  dissoc ([] 1 2 3) 0 1
+                  dissoc (assert-type ([] 1 2 3) Dynamic) 0 1
                   fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-unsupported-receiver)
               :code $ quote $ assert= |rejected
-                try (dissoc 1 :a)
+                try (dissoc (assert-type 1 Dynamic) :a)
                   fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |method-spread-keeps-fixed-and-tail-keys)
@@ -9972,6 +9972,25 @@
             %{} 'TestEntry (:name |removes-list-index)
               :code $ quote $ assert= ([] 1 3)
                 dissoc ([] 1 2 3) 1
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |evaluates-arguments-once-in-order)
+              :code $ quote $ let
+                  calls $ ref 0
+                  make-map $ fn () (assert= 0 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
+                  make-k1 $ fn () (assert= 1 @calls) (swap! calls inc) :a
+                  make-k2 $ fn () (assert= 2 @calls) (swap! calls inc) :b
+                  result $ dissoc (make-map) (make-k1) (make-k2)
+                assert-type result $ Map Tag Number
+                assert= ({} (:c 3)) result
+                assert= 3 @calls
+                let
+                    list-calls $ ref 0
+                    make-list $ fn () (assert= 0 @list-calls) (swap! list-calls inc) ([] 10 20 30)
+                    make-idx $ fn () (assert= 1 @list-calls) (swap! list-calls inc) 1
+                    list-result $ dissoc (make-list) (make-idx)
+                  assert-type list-result $ List Number
+                  assert= ([] 10 30) list-result
+                  assert= 2 @list-calls
               :tags $ #{} :core :unit
         'dissoc-in $ %{} 'CodeEntry
           :doc "|Remove a nested key or index. An empty path leaves the input unchanged."
@@ -17009,6 +17028,24 @@
                 update
                   {} $ :n 1
                   , :missing $ fn (x) (raise |unexpected-callback)
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |evaluates-arguments-once-in-order)
+              :code $ quote $ let
+                  calls $ ref 0
+                  make-map $ fn () (assert= 0 @calls) (swap! calls inc) ({} (:a 1))
+                  make-key $ fn () (assert= 1 @calls) (swap! calls inc) :a
+                  make-fn $ fn ()
+                    assert= 2 @calls
+                    swap! calls inc
+                    fn (v)
+                      hint-fn $ Fn Number $ -> Number
+                      assert= 3 @calls
+                      swap! calls inc
+                      + v 10
+                  result $ update (make-map) (make-key) (make-fn)
+                assert-type result $ Map Tag Number
+                assert= ({} (:a 11)) result
+                assert= 4 @calls
               :tags $ #{} :core :unit
         'update-in $ %{} 'CodeEntry
           :doc "|Walk a collection path and update its leaf. An open or unknown path supplies Option<Dynamic>; decode or narrow the payload before concrete use. A proven nonempty homogeneous Map path requires Option<Leaf> input and Leaf output, retaining the Map type. Callback output is independent for open paths and literal empty paths; an empty path supplies the receiver itself. Missing intermediate containers are created as maps."

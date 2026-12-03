@@ -2713,13 +2713,16 @@ pub(super) fn preprocess_known_function_call(
   let is_core_pairs_map = info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "pairs-map";
   let is_public_predicate = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "empty?" | "contains?");
   let is_indexed_access = info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "get" | "nth" | "first" | "last");
-  let expanded_special_args = if (is_public_predicate || is_core_pairs_map || is_indexed_access) && has_spread {
-    type_inference::expand_literal_call_arguments(&processed_call_args).ok()
-  } else {
-    None
-  };
+  let is_core_collection_update =
+    info.def_ns.as_ref() == calcit::CORE_NS && matches!(info.name.as_ref(), "assoc" | "update" | "dissoc");
+  let expanded_special_args =
+    if (is_public_predicate || is_core_pairs_map || is_indexed_access || is_core_collection_update) && has_spread {
+      type_inference::expand_literal_call_arguments(&processed_call_args).ok()
+    } else {
+      None
+    };
   let expanded_predicate_args = if is_public_predicate { expanded_special_args.clone() } else { None };
-  let expanded_check_args = if is_public_predicate || is_indexed_access {
+  let expanded_check_args = if is_public_predicate || is_indexed_access || is_core_collection_update {
     expanded_special_args.as_ref()
   } else {
     None

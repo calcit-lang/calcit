@@ -210,6 +210,22 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 **迁移**：原先在 `try` 中直接传入 `([] 1)`、`([] ([] :a))`、`([] ([] :a 1 2))` 等静态字面量错误输入的测试，应改为断言调用点编译诊断；开放边界的逐项失败测试应传入类型标注为 `List Dynamic` 或 `List (List T)` 的值。
 
+### `assoc` / `update` / `dissoc` 的接收者与参数边界
+
+`assoc`、`update` 与 `dissoc` 按已知接收者的静态类型检查允许的操作、键/值类型与参数数目，保留容器类型与元素关系、受支持的 `Struct`/`Enum` 写入、回调输入/返回检查及参数单次求值语义：
+
+- **允许的静态接收者与参数合同**：
+  - `assoc`（3 个参数）与 `update`（3 个参数）支持 `List<T>`（含按 `List<T>` 读取的同构 `Tuple`）、`Map<K,V>`、`Struct` 与 `Enum`。`List` 要求 `Number` 索引与 `T` 值 / `T -> T` 回调；`Map` 要求 `K` 键与 `V` 值 / `V -> V` 回调；`Struct` 在 `assoc` 中要求存在的 `Tag`/`String` 字段及匹配字段类型的值（保留字段类型检查与 `E_UNKNOWN_STRUCT_FIELD`），在 `update` 中要求 `Tag` 字段键并在已知字段上按 `Field -> Field` 检查回调（缺失字段 `Tag` 仍按运行时语义原样跳过）；`Enum` 要求 `Number` 索引。
+  - `dissoc` 仅支持 `List<T>`（含同构 `Tuple`）与 `Map<K,V>`：`List` 必须传入**恰好 1 个** `Number` 索引（2 个参数，含接收者）；`Map` 必须传入**至少 1 个** `K` 键（`>= 2` 个参数，含接收者），允许多键连续删除。
+- **静态拒绝的已知非法输入**：
+  - 对非集合/非受支持封闭接收者（如 `Number`、`String`、`Bool`、`Nil`、`Set`、异构 `Tuple`、`Any`、`(Dyn Trait)`、或 `dissoc` 上的 `Struct`/`Enum`）调用 `assoc`、`update` 或 `dissoc`，直接在调用点报 `E_FN_ARG_TYPE_MISMATCH`（方法形式 `.assoc` / `.update` / `.dissoc` 报 `E_UNKNOWN_METHOD`）。
+  - `dissoc` 对 `List` 传入 0 个或多个索引（如 `dissoc ([] 5 9)`、`dissoc ([] 5 9) 0 1`、或字面量展开后参数不为 2 个）或对 `Map` 传入 0 个键（如 `dissoc ({} (:a 1))` 或 `& ([])`）时，在调用点报 `E_FN_ARITY`。
+  - `Struct` 上 `assoc` 传入非 `Tag`/`String` 键、`update` 传入非 `Tag` 键、`Enum` 上 `update` 传入非 `Number` 索引，均报 `E_FN_ARG_TYPE_MISMATCH`。
+- **开放值的运行时可捕获错误**：
+  - 接收者本身为显式 `Dynamic`（如解码前输入 `parse-cirru-edn` 或 `assert-type ... Dynamic`）、未特化的泛型 `TypeVar`、以及 `dissoc` 中无法静态展开长度的开放列表展开（如 `dissoc m & keys`）保持兼容路径，其失败仍由运行期抛出并可被 `try` 捕获；`List` 越界索引或 `Map` 空集合/缺失键的运行期语义不变。
+
+**迁移**：原先在 `try` 中直接传入 `42` 等封闭非法接收者，或直接传入 `dissoc ([] 1 2) 0 1` / `dissoc ({} (:a 1))` 来测试运行期报错的用例，应改为断言严格检查诊断；若要测试开放边界上的运行期错误恢复，应先将接收者标注为 `Dynamic`（或使用 `parse-cirru-edn` 等开放来源）。
+
 ## 局部类型断言不能覆盖已知矛盾
 
 `assert-type` 不是值转换。已有局部类型与目标类型确定不兼容时，编译器在断言处报告

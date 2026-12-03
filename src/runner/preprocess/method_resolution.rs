@@ -56,7 +56,7 @@ pub(super) fn try_specialize_polymorphic_call(
 
   // Get receiver (first argument) and its type
   let receiver = processed_args.first()?;
-  let receiver_type = resolve_type_value(receiver, scope_types)?;
+  let receiver_type = CalcitTypeAnnotation::expand_value_type_aliases(&resolve_type_value(receiver, scope_types)?);
 
   // --- Type predicate folding: when the receiver's static type is known, we
   // can replace `(list? x)` / `(map? x)` / ... with a known Bool result. The
@@ -146,6 +146,7 @@ pub(super) fn try_specialize_polymorphic_call(
     ("rest", T::List(_)) => NativeListRest,
     // assoc
     ("assoc", T::List(_)) => NativeListAssoc,
+    ("assoc", T::Tuple(slots)) if T::homogeneous_tuple_item(slots).is_some() => NativeListAssoc,
     ("assoc", T::Map(_, _)) => NativeMapAssoc,
     ("assoc", T::EnumValue(_) | T::AnonymousEnum) => NativeEnumAssoc,
     ("assoc", T::StructValue(_)) => NativeStructAssoc,
@@ -158,6 +159,16 @@ pub(super) fn try_specialize_polymorphic_call(
     ("dissoc", T::Map(_, _)) if processed_args.len() >= 2 => NativeMapDissoc,
     ("dissoc", T::List(_))
       if processed_args.len() == 2
+        && processed_args
+          .get(1)
+          .and_then(|index| resolve_type_value(index, scope_types))
+          .is_some_and(|index_type| matches!(index_type.as_ref(), T::Number)) =>
+    {
+      NativeListDissoc
+    }
+    ("dissoc", T::Tuple(slots))
+      if T::homogeneous_tuple_item(slots).is_some()
+        && processed_args.len() == 2
         && processed_args
           .get(1)
           .and_then(|index| resolve_type_value(index, scope_types))
