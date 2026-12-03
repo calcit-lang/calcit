@@ -76,18 +76,37 @@ await generated.main_$x_();
 }
 
 #[test]
-fn redundant_require_markers_are_advisory_and_keep_structured_stdout_clean() {
+fn legacy_require_list_markers_are_rejected_and_migrated_by_edit_format() {
   // Import syntax and stderr/stdout routing are loader/CLI boundaries, not definition semantics.
   let directory = TestDirectory::create();
   let snapshot = directory.path().join("calcit.cirru");
   fs::copy("calcit/fibo.cirru", &snapshot).unwrap();
   let legacy_rules = r#"["[]",["[]","calcit.core",":refer",["[]","range"]]]"#;
-  let edit = run_calcit(
+  let rejected_edit = run_calcit(
     &snapshot,
     &["edit", "imports", "app.main", "--input-format", "json-ast", "--code", legacy_rules],
   );
-  assert_success(&edit, "compatible legacy import edit");
-  assert!(String::from_utf8_lossy(&edit.stderr).contains("redundant `[]` in :require"));
+  assert!(!rejected_edit.status.success(), "legacy `[]` in edit imports must fail");
+  let edit_stderr = String::from_utf8_lossy(&rejected_edit.stderr);
+  assert!(edit_stderr.contains("E_LEGACY_REQUIRE_LIST"), "stderr:\n{edit_stderr}");
+
+  // Install canonical import first, update main!, then inject legacy `[]` directly on disk
+  // to verify loader rejection and `edit format` migration.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "imports",
+        "app.main",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ [] (calcit.core :refer $ range)",
+      ],
+    ),
+    "canonical import edit",
+  );
   assert_success(
     &run_calcit(
       &snapshot,
@@ -104,40 +123,66 @@ fn redundant_require_markers_are_advisory_and_keep_structured_stdout_clean() {
     ),
     "imported range reference",
   );
+  let original_text = fs::read_to_string(&snapshot).unwrap();
+  let legacy_text = original_text.replace("(calcit.core :refer (range))", "([] calcit.core :refer ([] range))");
+  let legacy_text = if legacy_text == original_text {
+    original_text.replace("calcit.core :refer $ range", "[] calcit.core :refer $ [] range")
+  } else {
+    legacy_text
+  };
+  assert_ne!(
+    legacy_text, original_text,
+    "test fixture should inject legacy `[]` markers:\n{original_text}"
+  );
+  fs::write(&snapshot, &legacy_text).unwrap();
+
   let query = run_calcit(&snapshot, &["query", "ns", "app.main", "--format", "json"]);
-  assert_success(&query, "JSON query with advisory warning");
-  let json: serde_json::Value = serde_json::from_slice(&query.stdout).expect("stdout remains one JSON document");
-  assert_eq!(json["data"]["ns_code"][2][1][0], "[]", "read-only queries preserve source");
-  let edn = run_calcit(&snapshot, &["query", "ns", "app.main", "--format", "edn"]);
-  assert_success(&edn, "Cirru EDN query with advisory warning");
-  cirru_edn::parse(&String::from_utf8_lossy(&edn.stdout)).expect("stdout remains one Cirru EDN document");
-  let checked = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
-  assert_success(&checked, "strict preprocessing keeps legacy imports accepted");
-  serde_json::from_slice::<serde_json::Value>(&checked.stdout).expect("warning does not contaminate structured check stdout");
-  assert!(String::from_utf8_lossy(&checked.stderr).contains("redundant `[]` in :require"));
-  assert_success(&run_calcit(&snapshot, &[]), "native legacy import execution");
+  assert_success(&query, "read-only JSON query still inspects legacy snapshot");
+  serde_json::from_slice::<serde_json::Value>(&query.stdout).expect("stdout remains one JSON document");
+
+  let checked_json = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);
+  assert!(
+    !checked_json.status.success(),
+    "check-only --keep-going --format json must reject legacy `[]` in :require"
+  );
+  let combined_checked = format!(
+    "{}{}",
+    String::from_utf8_lossy(&checked_json.stdout),
+    String::from_utf8_lossy(&checked_json.stderr)
+  );
+  assert!(combined_checked.contains("E_LEGACY_REQUIRE_LIST"), "output:\n{combined_checked}");
+  let checked_human = run_calcit(&snapshot, &["--check-only"]);
+  assert!(!checked_human.status.success(), "check-only must reject legacy `[]` in :require");
+  assert!(
+    String::from_utf8_lossy(&checked_human.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    "stderr:\n{}",
+    String::from_utf8_lossy(&checked_human.stderr)
+  );
+  let native_run = run_calcit(&snapshot, &[]);
+  assert!(!native_run.status.success(), "native run must reject legacy `[]` in :require");
+  assert!(String::from_utf8_lossy(&native_run.stderr).contains("E_LEGACY_REQUIRE_LIST"));
   let emit_path = directory.path().join("js-out");
+  let js_run = run_calcit(&snapshot, &["--emit-path", emit_path.to_str().unwrap(), "js"]);
+  assert!(!js_run.status.success(), "JS generation must reject legacy `[]` in :require");
+  assert!(String::from_utf8_lossy(&js_run.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+
+  let formatted = run_calcit(&snapshot, &["edit", "format"]);
+  assert_success(&formatted, "edit format migrates legacy `[]` in :require");
+  assert!(
+    String::from_utf8_lossy(&formatted.stdout).contains("Stripped legacy `[]` marker(s)"),
+    "stdout:\n{}",
+    String::from_utf8_lossy(&formatted.stdout)
+  );
+
+  let checked = run_calcit(&snapshot, &["--check-only"]);
+  assert_success(&checked, "canonical import strict check after edit format");
+  assert!(!String::from_utf8_lossy(&checked.stderr).contains("E_LEGACY_REQUIRE_LIST"));
+  assert_success(&run_calcit(&snapshot, &[]), "native execution after edit format");
   assert_success(
     &run_calcit(&snapshot, &["--emit-path", emit_path.to_str().unwrap(), "js"]),
-    "legacy import JS generation",
+    "JS generation after edit format",
   );
   assert_generated_js_runs(directory.path(), &emit_path);
-  let canonical = run_calcit(
-    &snapshot,
-    &[
-      "edit",
-      "imports",
-      "app.main",
-      "--input-format",
-      "cirru",
-      "--code",
-      "quote $ [] (calcit.core :refer $ range)",
-    ],
-  );
-  assert_success(&canonical, "canonical import edit");
-  let checked = run_calcit(&snapshot, &["--check-only"]);
-  assert_success(&checked, "canonical import strict check");
-  assert!(!String::from_utf8_lossy(&checked.stderr).contains("redundant `[]` in :require"));
 }
 
 #[test]

@@ -383,7 +383,7 @@ fn import_rule_validation_accepts_supported_rule_kinds() {
 }
 
 #[test]
-fn redundant_import_markers_warn_without_changing_resolution() {
+fn redundant_import_markers_are_rejected_with_e_legacy_require_list() {
   // Namespace syntax is parsed before definition tests; verify the parser boundary here.
   let canonical = [
     import_rule("audit.math", ":refer", cirru_list(vec![cirru_leaf("add"), cirru_leaf("subtract")])),
@@ -393,6 +393,11 @@ fn redundant_import_markers_warn_without_changing_resolution() {
   let legacy = [
     cirru_list(vec![
       cirru_leaf("[]"),
+      cirru_leaf("audit.math"),
+      cirru_leaf(":refer"),
+      cirru_list(vec![cirru_leaf("add"), cirru_leaf("subtract")]),
+    ]),
+    cirru_list(vec![
       cirru_leaf("audit.math"),
       cirru_leaf(":refer"),
       cirru_list(vec![cirru_leaf("[]"), cirru_leaf("add"), cirru_leaf("[]"), cirru_leaf("subtract")]),
@@ -411,15 +416,12 @@ fn redundant_import_markers_warn_without_changing_resolution() {
     ]),
   ];
   assert!(validate_import_rules(&canonical).unwrap().is_empty());
-  let warnings = validate_import_rules(&legacy).unwrap();
-  assert_eq!(warnings.len(), 1, "coalesce syntax advice rather than flooding each namespace");
-  assert!(warnings[0].contains("rule 1 prefix"));
-  assert!(warnings[0].contains("rule 1 :refer list"));
-  assert!(warnings[0].contains("rule 2 prefix"));
-  assert!(warnings[0].contains("rule 3 prefix"));
-  assert!(warnings[0].contains("respo.core :refer $ render! clear-cache!"));
-  for (canonical, legacy) in canonical.iter().zip(&legacy) {
-    assert_eq!(extract_import_rule(canonical).unwrap(), extract_import_rule(legacy).unwrap());
+  for rule in &legacy {
+    let direct_err = extract_import_rule(rule).expect_err("legacy `[]` in :require/:refer must be rejected");
+    assert!(direct_err.contains(LEGACY_REQUIRE_LIST_ERROR), "error: {direct_err}");
+    let rule_err = validate_import_rules(std::slice::from_ref(rule)).expect_err("validate_import_rules must reject legacy `[]`");
+    assert!(rule_err.contains(LEGACY_REQUIRE_LIST_ERROR), "error: {rule_err}");
+    assert!(rule_err.contains("respo.core :refer $ render! clear-cache!"), "error: {rule_err}");
   }
   let comment = cirru_list(vec![cirru_leaf(";"), cirru_leaf("[]"), cirru_list(vec![cirru_leaf("[]")])]);
   assert!(validate_import_rules(&[comment]).unwrap().is_empty());

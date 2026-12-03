@@ -143,63 +143,62 @@ fn ffi_evidence_uses_import_origin_without_classifying_calcit_calls_as_host_boun
 }
 
 #[test]
-fn ffi_evidence_coalesces_import_advice_per_selected_namespace() {
+fn ffi_evidence_rejects_legacy_require_lists_and_succeeds_after_format() {
   let directory = tempfile::tempdir().expect("temporary fixture directory");
   let snapshot = directory.path().join("calcit.cirru");
   std::fs::copy("tests/fixtures/ffi-boundary-evidence.cirru", &snapshot).expect("copy canonical fixture");
   let canonical = run_calcit(&snapshot, &["analyze", "weak-types", "--ffi-evidence", "--format", "json"]);
   assert_success(&canonical);
-  assert!(!String::from_utf8_lossy(&canonical.stderr).contains("redundant `[]` in :require"));
+  assert!(!String::from_utf8_lossy(&canonical.stderr).contains("E_LEGACY_REQUIRE_LIST"));
   let canonical: serde_json::Value = serde_json::from_slice(&canonical.stdout).unwrap();
 
-  let namespaces = ["ffi-evidence.main", "ffi-evidence.pure"];
-  let mut operations = vec![];
-  for namespace in namespaces {
-    let queried = run_calcit(&snapshot, &["query", "ns", namespace, "--format", "json"]);
-    assert_success(&queried);
-    let queried: serde_json::Value = serde_json::from_slice(&queried.stdout).unwrap();
-    assert!(queried["data"]["definition_count"].as_u64().unwrap() > 1);
-    let mut rules = queried["data"]["ns_code"][2].as_array().unwrap()[1..].to_vec();
-    // Deliberately exercise accepted legacy syntax only in this temporary compatibility fixture.
-    rules[0].as_array_mut().unwrap().insert(0, "[]".into());
-    rules.last_mut().unwrap()[2].as_array_mut().unwrap().insert(0, "[]".into());
-    rules.insert(0, "[]".into());
-    operations.push(serde_json::json!([
-      "edit",
-      "imports",
-      namespace,
-      "--input-format",
-      "json-ast",
-      "--code",
-      serde_json::to_string(&rules).unwrap()
-    ]));
-  }
-  let operations = serde_json::to_string(&operations).unwrap();
-  let preview = run_calcit(
-    &snapshot,
-    &["edit", "transaction", "--code", &operations, "--dry-run", "--format", "json"],
-  );
-  assert_success(&preview);
-  let preview: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
-  let applied = run_calcit(
+  let queried = run_calcit(&snapshot, &["query", "ns", "ffi-evidence.main", "--format", "json"]);
+  assert_success(&queried);
+  let queried: serde_json::Value = serde_json::from_slice(&queried.stdout).unwrap();
+  let mut rules = queried["data"]["ns_code"][2].as_array().unwrap()[1..].to_vec();
+  rules[0].as_array_mut().unwrap().insert(0, "[]".into());
+  rules.insert(0, "[]".into());
+  let rejected = run_calcit(
     &snapshot,
     &[
       "edit",
-      "transaction",
+      "imports",
+      "ffi-evidence.main",
+      "--input-format",
+      "json-ast",
       "--code",
-      &operations,
-      "--expect-revision",
-      preview["scoped_revision"].as_str().unwrap(),
-      "--format",
-      "json",
+      &serde_json::to_string(&rules).unwrap(),
     ],
   );
-  assert_success(&applied);
+  assert!(!rejected.status.success(), "edit imports must reject legacy `[]`");
+  assert!(
+    String::from_utf8_lossy(&rejected.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    "{}",
+    String::from_utf8_lossy(&rejected.stderr)
+  );
+
+  // Inject legacy `[]` directly on disk to verify `analyze weak-types` rejects it
+  // and `edit format` migrates it back to canonical evidence output.
+  let original = std::fs::read_to_string(&snapshot).unwrap();
+  let legacy = original.replace("(ffi-evidence.lib :as lib)", "([] ffi-evidence.lib :as lib)");
+  assert_ne!(legacy, original, "fixture should contain `(ffi-evidence.lib :as lib)`");
+  std::fs::write(&snapshot, &legacy).unwrap();
+
+  let analyze_err = run_calcit(&snapshot, &["analyze", "weak-types", "--ffi-evidence", "--format", "json"]);
+  assert!(!analyze_err.status.success(), "analyze must reject legacy `[]`");
+  assert!(
+    String::from_utf8_lossy(&analyze_err.stderr).contains("E_LEGACY_REQUIRE_LIST"),
+    "{}",
+    String::from_utf8_lossy(&analyze_err.stderr)
+  );
+
+  let formatted = run_calcit(&snapshot, &["edit", "format"]);
+  assert_success(&formatted);
 
   for scope in [
     vec![],
-    vec!["--ns", namespaces[0]],
-    vec!["--ns", namespaces[1]],
+    vec!["--ns", "ffi-evidence.main"],
+    vec!["--ns", "ffi-evidence.pure"],
     vec!["--ns-prefix", "ffi-evidence."],
     vec!["--ns-prefix", "ffi-evidence.ma"],
   ] {
@@ -208,22 +207,6 @@ fn ffi_evidence_coalesces_import_advice_per_selected_namespace() {
       args.extend_from_slice(&scope);
       let output = run_calcit(&snapshot, &args);
       assert_success(&output);
-      let stderr = String::from_utf8_lossy(&output.stderr);
-      for (namespace, last_rule) in namespaces.into_iter().zip([4, 2]) {
-        let expected = format!(
-          "[Warn] in namespace '{namespace}': redundant `[]` in :require (rule 1 prefix, rule {last_rule} :refer list); import rules and :refer names are already syntax lists; write `respo.core :refer $ render! clear-cache!` or `respo.cursor :as cursor` without `[]`. Legacy markers remain accepted; use `edit imports` or `edit add-import --overwrite` to remove them"
-        );
-        let selected = match scope.first() {
-          Some(&"--ns") => scope[1] == namespace,
-          Some(&"--ns-prefix") => namespace.starts_with(scope[1]),
-          _ => true,
-        };
-        assert_eq!(
-          stderr.lines().filter(|line| *line == expected).count(),
-          usize::from(selected),
-          "{scope:?}: {stderr}"
-        );
-      }
       if format == "edn" {
         assert!(matches!(
           cirru_edn::parse(String::from_utf8_lossy(&output.stdout).as_ref()).unwrap(),
@@ -233,7 +216,7 @@ fn ffi_evidence_coalesces_import_advice_per_selected_namespace() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
         if scope.is_empty() || scope == ["--ns-prefix", "ffi-evidence."] {
           assert_eq!(report["data"]["evidence"], canonical["data"]["evidence"]);
-        } else if scope[1] == namespaces[1] {
+        } else if scope[1] == "ffi-evidence.pure" {
           assert_eq!(report["data"]["evidence"]["ffi_boundaries"], serde_json::json!([]));
         }
       }

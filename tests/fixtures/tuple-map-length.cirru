@@ -14,8 +14,7 @@
             , &unit
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'Vec3 $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Vec3 ([] 0 0 0)
-          :schema $ quote $ Tuple Number Number Number
+          :code $ quote $ deftype Vec3 $ Tuple Number Number Number
         'v-scale $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn v-scale (a k) (map a (fn (x) (&* x k)))
           :schema $ quote $ Fn (Tuple Number Number Number) Number (-> (Tuple Number Number Number))

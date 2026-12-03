@@ -57,13 +57,11 @@
           :examples $ []
           :schema $ quote StructDef
         'NamedEntries $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def NamedEntries ({})
+          :code $ quote $ deftype NamedEntries (Map Tag String)
           :examples $ []
-          :schema $ quote $ Map Tag String
         'NamedLabels $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def NamedLabels ([])
+          :code $ quote $ deftype NamedLabels (List String)
           :examples $ []
-          :schema $ quote $ List String
         'NominalAbsenceFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct NominalAbsenceFields
             :number $ Option Number
