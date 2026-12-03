@@ -25,7 +25,7 @@ related:
 
 `Static Portable Core` 是 Calcit 跨 **Native（Rust）**、**Browser / Node JavaScript（`calcit js`）** 与 **WASI / WASM（`calcit wasi` / `calcit wasm`）** 三端通用的纯静态核心子集。将领域模型、协议契约、校验器与纯算法隔离在 Static Core 命名空间中，可以同时满足 Browser JS 与 WASI 目标约束，并在编译期拦截宿主绑定或未收口动态语义。
 
-## 1. 四层架构归属（`layer`）
+## 1. 五层架构归属（`layer`）
 
 `calcit query def` 与 `calcit query context` 在 `--format edn`（`:layer`）、`--format json`（`layer`）及 human 输出（`- Layer: ...`）中显式标注每个定义与内建原语的归属层级：
 

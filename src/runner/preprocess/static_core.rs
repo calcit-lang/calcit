@@ -439,6 +439,9 @@ fn classify_schema_boundary(annotation: &CalcitTypeAnnotation, visited: &mut Has
 }
 
 fn is_js_postfix_method_token(token: &str) -> bool {
+  if token.starts_with('|') || token.starts_with('"') || token.starts_with(':') {
+    return false;
+  }
   token.starts_with(".-")
     || token.starts_with(".!")
     || token.starts_with(".?-")
@@ -455,6 +458,9 @@ fn classify_source_cirru_boundary(node: &Cirru, quoted: bool) -> Option<ApiLayer
       let text = token.as_ref();
       if quoted {
         return classify_type_ref_name(text);
+      }
+      if text.starts_with('|') || text.starts_with('"') || text.starts_with(':') {
+        return None;
       }
       if text.starts_with("js/")
         || is_js_syntax_procs(text)
@@ -1695,6 +1701,10 @@ mod tests {
       app_ns,
       &[
         ("pure-add", "defn pure-add (a b)\n  hint-fn $ Fn Number Number (-> Number)\n  + a b"),
+        (
+          "pure-string-literal",
+          "defn pure-string-literal ()\n  hint-fn $ Fn (-> String)\n  , |hello.!",
+        ),
         ("double-expr", "defmacro double-expr (x)\n  quasiquote $ + ~x ~x"),
         ("use-js", "defn use-js (x)\n  hint-fn $ Fn JsObject (-> Unit)\n  .!log js/console x"),
         (
@@ -1710,6 +1720,10 @@ mod tests {
     let file = snap.files.get(app_ns).expect("app file");
     assert_eq!(
       classify_code_entry(app_ns, "pure-add", file.defs.get("pure-add").unwrap()),
+      ApiLayer::StaticCore
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "pure-string-literal", file.defs.get("pure-string-literal").unwrap()),
       ApiLayer::StaticCore
     );
     assert_eq!(
