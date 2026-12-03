@@ -1536,6 +1536,45 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
       }
     }
+
+    // Bare family `AnyStruct` value-style aliases are rejected just like `AnyEnum` (#2762),
+    // while nominal struct re-exports (`def PointAlias Point`) continue to pass.
+    for (family_name, should_pass) in [("AnyStruct", false), ("AnyEnum", false)] {
+      let snippet = "defstruct Wrapper (:value Number)\n\ndef Old $ Wrapper :value 1\n\ndefn consume (x) 1\n\ndefn main! () (consume $ Wrapper :value 1)\n\ndefn reload! () &unit";
+      let mut snapshot = snapshot::Snapshot::default();
+      builtins::effects::init_effects_states();
+      let mut file = snapshot::create_file_from_snippet(snippet).expect("family alias snippet should parse");
+      file.defs.get_mut("Old").expect("Old").schema =
+        snapshot::parse_schema_annotation_for_write(&cirru_parser::Cirru::Leaf(Arc::from(family_name)))
+          .expect("open family schema should parse");
+      file.defs.get_mut("consume").expect("consume").schema = fn_schema(vec![alias_ref("Old")], CalcitTypeAnnotation::Number);
+      file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
+      file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
+      snapshot.files.insert("app.main".to_owned(), file);
+      let _entries = prepare_snapshot_entries(snapshot);
+      let _strict = StrictTypesReset::enabled();
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let result = runner::preprocess::ensure_ns_def_compiled("app.main", "consume", &warnings, &CallStackList::default());
+      if !should_pass {
+        let err = result.expect_err(&format!("value-style {family_name} alias must be rejected"));
+        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+        assert!(err.msg.contains(family_name), "{err:?}");
+      }
+    }
+
+    let nominal_reexport_snippet = "defstruct Point (:x Number) (:y Number)\n\ndef PointAlias Point\n\ndefn read-x (p) 1\n\ndefn main! () (read-x $ Point :x 1 :y 2)\n\ndefn reload! () &unit";
+    let mut snapshot = snapshot::Snapshot::default();
+    builtins::effects::init_effects_states();
+    let mut file = snapshot::create_file_from_snippet(nominal_reexport_snippet).expect("nominal re-export snippet should parse");
+    file.defs.get_mut("read-x").expect("read-x").schema = fn_schema(vec![alias_ref("PointAlias")], CalcitTypeAnnotation::Number);
+    file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
+    file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
+    snapshot.files.insert("app.main".to_owned(), file);
+    let _entries = prepare_snapshot_entries(snapshot);
+    let _strict = StrictTypesReset::enabled();
+    let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+    runner::preprocess::ensure_ns_def_compiled("app.main", "read-x", &warnings, &CallStackList::default())
+      .expect("nominal struct re-export must still pass");
   });
 }
 

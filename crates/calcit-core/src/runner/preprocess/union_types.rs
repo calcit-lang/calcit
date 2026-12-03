@@ -44,6 +44,9 @@ pub(super) fn check_union_declaration(
   if !matches!(head, Calcit::Proc(CalcitProc::NativeUnionNew)) {
     return Ok(());
   }
+  if args.is_empty() {
+    return Ok(());
+  }
   fn unquote(form: &Calcit) -> &Calcit {
     match form {
       Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(calcit::CalcitSyntax::Quote, _))) => {
@@ -52,23 +55,50 @@ pub(super) fn check_union_declaration(
       _ => form,
     }
   }
-  // The macro passes `(turn-tag name)` or a literal tag, then quoted member forms.
-  let name = match args.first().map(unquote) {
-    Some(Calcit::Tag(tag)) => tag.ref_str().to_owned(),
-    Some(Calcit::Symbol { sym, .. }) => sym.to_string(),
-    Some(Calcit::List(items)) => match items.get(1).map(unquote) {
-      Some(Calcit::Tag(tag)) => tag.ref_str().to_owned(),
-      Some(Calcit::Symbol { sym, .. }) => sym.to_string(),
-      _ => return Ok(()),
-    },
-    _ => return Ok(()),
-  };
-  let members: Vec<Calcit> = args.iter().skip(1).map(|form| unquote(form).to_owned()).collect();
-  for member in &members {
-    super::special_forms::reject_retired_any_type_form(member, "defunion member", call_stack, member.get_location())?;
+  fn is_static_member_arg(form: &Calcit) -> bool {
+    matches!(
+      form,
+      Calcit::Nil | Calcit::Unit | Calcit::Bool(_) | Calcit::Number(_) | Calcit::Str(_) | Calcit::Tag(_) | Calcit::Symbol { .. }
+    ) || matches!(form, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(calcit::CalcitSyntax::Quote, _))))
   }
-  let union_def = CalcitUnionDef::new(cirru_edn::EdnTag::from(name.as_str()), members).with_definition_ref(file_ns, &name);
-  union_def.checked_members().map(|_| ()).map_err(|message| {
+  // The macro passes `(turn-tag name)` or a literal tag, then quoted member forms.
+  // When the union name comes from a runtime binding/expression, still validate any
+  // statically supplied member forms (#2762).
+  let static_name = match args.first().map(unquote) {
+    Some(Calcit::Tag(tag)) => Some(tag.ref_str().to_owned()),
+    Some(Calcit::Symbol { sym, .. }) => Some(sym.to_string()),
+    Some(Calcit::List(items)) => match items.get(1).map(unquote) {
+      Some(Calcit::Tag(tag)) => Some(tag.ref_str().to_owned()),
+      Some(Calcit::Symbol { sym, .. }) => Some(sym.to_string()),
+      _ => None,
+    },
+    _ => None,
+  };
+  let mut members = Vec::with_capacity(args.len().saturating_sub(1));
+  if static_name.is_none() && args.len() < 3 {
+    // Let proc arity checking report `E_PROC_ARITY` when a dynamic-name call lacks two members.
+    return Ok(());
+  }
+  let mut all_members_static = true;
+  for form in args.iter().skip(1) {
+    if is_static_member_arg(form) {
+      let member = unquote(form).to_owned();
+      super::special_forms::reject_retired_any_type_form(&member, "defunion member", call_stack, member.get_location())?;
+      members.push(member);
+    } else {
+      all_members_static = false;
+    }
+  }
+  let display_name = static_name.as_deref().unwrap_or("<dynamic>");
+  let union_def = CalcitUnionDef::new(cirru_edn::EdnTag::from(display_name), members).with_definition_ref(file_ns, display_name);
+  let check_result = if all_members_static {
+    union_def.checked_members()
+  } else if !union_def.member_forms.is_empty() {
+    union_def.checked_partial_members()
+  } else {
+    return Ok(());
+  };
+  check_result.map(|_| ()).map_err(|message| {
     CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_UNION_MEMBER_INVALID", call_stack, None)
   })
 }

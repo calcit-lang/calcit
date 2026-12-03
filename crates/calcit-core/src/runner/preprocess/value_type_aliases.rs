@@ -31,13 +31,14 @@ fn value_alias_target(
     return None;
   }
   let schema = program::lookup_def_schema(&ns, &def);
-  // Nominal re-exports (`def PointAlias Point`) and open schemas are not aliases.
+  // Nominal re-exports (`def PointAlias Point`) and open schemas are not aliases,
+  // while bare family names (`AnyStruct`, `AnyEnum`, `AnyFn`) are checked as aliases.
   match schema.as_ref() {
     CalcitTypeAnnotation::Dynamic
-    | CalcitTypeAnnotation::Custom(_)
     | CalcitTypeAnnotation::StructDef(_)
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::Trait(_) => None,
+    CalcitTypeAnnotation::Custom(_) if schema.open_family_name().is_none() => None,
     _ => Some((ns, def, schema)),
   }
 }

@@ -290,6 +290,59 @@ deftrait OrdinaryTrait
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn same? (a b)\n  hint-fn $ Fn UploadFile UploadFile (-> Bool)\n  = a b\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
       "E_HOST_VALUE_EQUALITY",
     );
+
+    // 8. `&union-def:new` still validates quoted members when its name is a binding (#2762).
+    check_case(
+      "dynamic-name &union-def:new overlapping number kinds",
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote Number) (quote Int8)\n  , &unit",
+      "E_UNION_MEMBER_INVALID",
+    );
+    check_case(
+      "dynamic-name &union-def:new retired :any member",
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
+      "E_LEGACY_TYPE_SYNTAX",
+    );
+    let ok_entries = load_snippet_entries(
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
+    );
+    run_check_only(&ok_entries).expect("valid dynamic-name &union-def:new should pass");
+  });
+}
+
+#[test]
+fn union_def_new_validates_literal_and_partial_dynamic_members() {
+  run_with_large_stack(|| {
+    injection::inject_platform_apis();
+    let _strict = StrictTypesReset::enabled();
+    let _no_audit = ProofAuditReset::disabled();
+
+    for (label, snippet) in [
+      (
+        "static literal member alongside Int8",
+        "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  &union-def:new :Bad (quote Number) (quote Int8) 1\n  , &unit",
+      ),
+      (
+        "dynamic member parameter alongside Number and Int8",
+        "ns app.main\n\ndefn make-bad (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Int8)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-bad (quote String)\n  , &unit",
+      ),
+      (
+        "dynamic member parameter with duplicate static Number members",
+        "ns app.main\n\ndefn make-dup (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Bad member (quote Number) (quote Number)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-dup (quote String)\n  , &unit",
+      ),
+    ] {
+      let entries = load_snippet_entries(snippet);
+      let err = run_check_only(&entries).expect_err(label);
+      assert!(
+        err.contains("E_UNION_MEMBER_INVALID"),
+        "{label} should report E_UNION_MEMBER_INVALID: {err}"
+      );
+    }
+
+    // One dynamic member alongside one valid static member must stay accepted.
+    let ok_entries = load_snippet_entries(
+      "ns app.main\n\ndefn make-ok (member)\n  hint-fn $ Fn Dynamic (-> Unit) (:open :decode)\n  &union-def:new :Ok member (quote String)\n  , &unit\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  make-ok (quote Number)\n  , &unit",
+    );
+    run_check_only(&ok_entries).expect("partial dynamic &union-def:new with valid static String should pass");
   });
 }
 
