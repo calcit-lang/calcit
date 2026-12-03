@@ -11,5 +11,5 @@ cargo rustc \
   -C link-arg=--global-base=12288 \
   -C link-arg=-zstack-size=2048
 cp "$TARGET_DIR/wasm32-unknown-unknown/release/calcit_wasm_math_ops.wasm" \
-  src/wasm/emit_wasm/math-ops.wasm
-chmod -x src/wasm/emit_wasm/math-ops.wasm
+  crates/calcit-wasm/src/emit_wasm/math-ops.wasm
+chmod -x crates/calcit-wasm/src/emit_wasm/math-ops.wasm

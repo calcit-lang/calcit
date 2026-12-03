@@ -1,16 +1,89 @@
+[workspace]
+resolver = "2"
+members = [".", "crates/calcit-core", "crates/calcit-wasm"]
+default-members = [".", "crates/calcit-core", "crates/calcit-wasm"]
+exclude = [
+  "profiling/wasi-http-stream",
+  "tests/fixtures/native-async-exit",
+  "wasm-runtime/http-outgoing",
+  "wasm-runtime/math-ops",
+  "wasm-runtime/number-format",
+]
 
-[package]
-name = "calcit"
-autobins = false
+[workspace.package]
 version = "0.58.0"
 authors = ["jiyinyiyong <jiyinyiyong@gmail.com>"]
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT"
-description = "Interpreter and JavaScript/WebAssembly codegen for Calcit"
 homepage = "http://calcit-lang.org"
-documentation = "https://docs.rs/crate/calcit/"
 repository = "https://github.com/calcit-lang/calcit"
+
+[workspace.dependencies]
+calcit-core = { version = "=0.58.0", path = "crates/calcit-core" }
+calcit-wasm = { version = "=0.58.0", path = "crates/calcit-wasm" }
+argh = "0.1.19"
+base64 = "0.22.1"
+bisection_key = "0.0.1"
+calcit-bindgen = "=0.1.12"
+calcit_native_ffi = { version = "0.1.3", default-features = false }
+cirru_edn = "0.8.2"
+cirru_parser = "=0.2.17"
+colored = "3.1.1"
+ctrlc = "3.5.2"
+finger_vec = "0.1.0"
+foldhash = "0.2.0"
+getrandom = "0.3.3"
+hex = "0.4.3"
+http = "1"
+libloading = "0.9.0"
+md-5 = "0.11.0"
+notify = "8.0.0"
+notify-debouncer-mini = "0.7.0"
+regex = "1.13.1"
+rmp-serde = "1.3.0"
+rpds = "1.2.1"
+ryu = "=1.0.23"
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+strum = "0.25"
+strum_macros = "0.25"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+ureq = "3.3.0"
+walkdir = "2.5.0"
+wasm-compose = "=0.258.0"
+wasm-encoder = { version = "=0.258.0", default-features = false, features = ["wasmparser"] }
+wasmparser = { version = "=0.258.0", default-features = false }
+wasmtime = { version = "=48.0.7", default-features = false, features = ["component-model", "component-model-async", "cranelift", "runtime", "std"] }
+wit-component = "=0.258.0"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+assigning_clones = "warn"
+dbg_macro = "warn"
+manual_is_variant_and = "warn"
+manual_let_else = "warn"
+or_fun_call = "warn"
+rc_buffer = "warn"
+redundant_clone = "warn"
+uninlined_format_args = "warn"
+
+[package]
+name = "calcit"
+autobins = false
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Interpreter and JavaScript/WebAssembly codegen for Calcit"
+homepage.workspace = true
+documentation = "https://docs.rs/crate/calcit/"
+repository.workspace = true
 readme = "README.md"
 exclude = [
   ".github/*",
@@ -24,6 +97,7 @@ exclude = [
   "RFCs/*",
   "calcit/*",
   "config/*",
+  "crates/*",
   "docs/*",
   "!docs/CalcitAgent.md",
   "editing-history/*",
@@ -41,66 +115,44 @@ exclude = [
   "yarn.lock",
 ]
 
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [dependencies]
-# cirru_edn = { path = "/Users/chenyong/repo/cirru/edn.rs" }
-# cirru_parser = { path = "/Users/chenyong/repo/cirru/parser.rs" }
-argh = "0.1.19"
-base64 = "0.22.1"
-hex = "0.4.3"
-md-5 = "0.11.0"
-rpds = "1.2.1"
-foldhash = "0.2.0"
-finger_vec = "0.1.0"
-# finger_vec = { path = "../finger-vec.rs" }
-colored = "3.1.1"
-strum = "0.25"
-strum_macros = "0.25"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
-cirru_edn = "0.8.2"
-cirru_parser = "=0.2.17"
-bisection_key = "0.0.1"
-calcit_native_ffi = { version = "0.1.3", default-features = false }
-rmp-serde = "1.3.0"
-semver = "1.0.28"
-regex = "1.13.1"
-ryu = "=1.0.23"
-wasm-encoder = { version = "=0.258.0", default-features = false, features = ["wasmparser"], optional = true }
-wasmparser = { version = "=0.258.0", default-features = false, optional = true }
-calcit-bindgen = { version = "=0.1.12", optional = true }
-
-wasm-compose = { version = "=0.258.0", optional = true }
-wit-component = { version = "=0.258.0", optional = true }
-
-[build-dependencies]
-cirru_edn = "0.8.2"
-rmp-serde = "1.3.0"
-serde = { version = "1.0.229", features = ["derive"] }
-cirru_parser = "=0.2.17"
+argh.workspace = true
+base64.workspace = true
+calcit-core.workspace = true
+calcit-wasm = { workspace = true, optional = true }
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+colored.workspace = true
+hex.workspace = true
+md-5.workspace = true
+regex.workspace = true
+rmp-serde.workspace = true
+rpds.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-tempfile = "3"
-calcit-bindgen = { version = "=0.1.12", features = ["wasmtime-http", "wasmtime-db"] }
-http = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-wasmtime = { version = "=48.0.7", default-features = false, features = ["component-model", "component-model-async", "cranelift", "runtime", "std"] }
+calcit-bindgen = { workspace = true, features = ["wasmtime-http", "wasmtime-db"] }
+calcit_native_ffi.workspace = true
+http.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wasmparser.workspace = true
+wasmtime.workspace = true
 
 [features]
 default = ["wasm"]
-wasm = ["dep:wasm-compose", "dep:wit-component", "dep:wasm-encoder", "dep:wasmparser", "dep:calcit-bindgen"]
+wasm = ["dep:calcit-wasm"]
 internal-wasi-preprocess-harness = ["wasm"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-getrandom = "0.3.3"
-notify = "8.0.0"
-notify-debouncer-mini = "0.7.0"
-ureq = "3.3.0"
-walkdir = "2.5.0"
-libloading = "0.9.0"
-ctrlc = "3.5.2"
+ctrlc.workspace = true
+libloading.workspace = true
+notify.workspace = true
+notify-debouncer-mini.workspace = true
+ureq.workspace = true
+walkdir.workspace = true
 
 [lib]
 name = "calcit"
@@ -134,15 +186,5 @@ codegen-units = 16
 panic = "unwind"
 strip = "debuginfo"
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "deny"
-
-[lints.clippy]
-assigning_clones = "warn"
-dbg_macro = "warn"
-manual_is_variant_and = "warn"
-manual_let_else = "warn"
-or_fun_call = "warn"
-rc_buffer = "warn"
-redundant_clone = "warn"
-uninlined_format_args = "warn"
+[lints]
+workspace = true

@@ -303,7 +303,7 @@ fn spread_fix_preserves_rest_and_unknown_macro_boundaries() {
 #[test]
 fn diary_core_rest_and_cancel_boundaries_have_independent_proof() {
   // CLI audit regression for Diary #69; runtime semantics remain in core :tests.
-  let snapshot = Path::new("src/cirru/calcit-core.cirru");
+  let snapshot = Path::new("crates/calcit-core/cirru/calcit-core.cirru");
   let before = fs::read(snapshot).unwrap();
   for (rule, definition) in [
     ("callable-contract-proof-v1", "concat"),
@@ -331,7 +331,7 @@ fn diary_core_rest_and_cancel_boundaries_have_independent_proof() {
 #[test]
 fn typed_map_helpers_have_independent_key_value_and_return_proof() {
   // CLI protocol coverage; ordinary callback/effect semantics remain in core :tests.
-  let snapshot = Path::new("src/cirru/calcit-core.cirru");
+  let snapshot = Path::new("crates/calcit-core/cirru/calcit-core.cirru");
   let before = fs::read(snapshot).unwrap();
   for definition in ["map-list-kv", "filter-map-kv", "&map:filter-kv", "map-entries"] {
     for rule in ["callable-contract-proof-v1", "concrete-return-proof-v1"] {

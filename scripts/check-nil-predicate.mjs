@@ -9,7 +9,7 @@ const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
 const run = (...args) => execFileSync(binary, args, {
   encoding: "utf8", stdio: "pipe", timeout: 60000, maxBuffer: 16 * 1024 * 1024,
 });
-const corePath = resolve("src/cirru/calcit-core.cirru");
+const corePath = resolve("crates/calcit-core/cirru/calcit-core.cirru");
 const core = JSON.parse(run("cirru", "parse-edn", "--file", corePath));
 assert.equal(core[":files"]["'calcit.core"].defs["'some?"], undefined, "`some?` was removed in 0.29.0");
 const canonicalTests = core[":files"]["'calcit.core"].defs["'non-nil?"].tests;

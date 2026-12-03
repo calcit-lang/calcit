@@ -52,7 +52,7 @@ try {
   const runtime = await import(pathToFileURL(resolve("lib/calcit.procs.mjs")).href);
 
   // Execute the same attached method assertions on native and generated JS.
-  const coreSource = resolve("src/cirru/calcit-core.cirru");
+  const coreSource = resolve("crates/calcit-core/cirru/calcit-core.cirru");
   const source = JSON.parse(execFileSync(binary, ["cirru", "parse-edn", "--file", coreSource], {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
   }));

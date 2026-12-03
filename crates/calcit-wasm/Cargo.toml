@@ -1,0 +1,33 @@
+[package]
+name = "calcit-wasm"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "WebAssembly and WASI code generator for Calcit"
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+calcit-bindgen.workspace = true
+calcit-core.workspace = true
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+colored.workspace = true
+wasm-compose.workspace = true
+wasm-encoder.workspace = true
+wasmparser.workspace = true
+wit-component.workspace = true
+
+[dev-dependencies]
+calcit-bindgen = { workspace = true, features = ["wasmtime-http", "wasmtime-db"] }
+http.workspace = true
+rpds.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wasmtime.workspace = true
+
+[lints]
+workspace = true

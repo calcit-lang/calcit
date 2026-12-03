@@ -253,16 +253,14 @@ version = "0.58.0"
 dependencies = [
  "argh",
  "base64",
- "bisection_key",
  "calcit-bindgen",
+ "calcit-core",
+ "calcit-wasm",
  "calcit_native_ffi",
  "cirru_edn",
  "cirru_parser",
  "colored",
  "ctrlc",
- "finger_vec",
- "foldhash",
- "getrandom 0.3.3",
  "hex",
  "http",
  "libloading",
@@ -272,21 +270,15 @@ dependencies = [
  "regex",
  "rmp-serde",
  "rpds",
- "ryu",
  "semver",
  "serde",
  "serde_json",
- "strum",
- "strum_macros",
  "tempfile",
  "tokio",
  "ureq",
  "walkdir",
- "wasm-compose",
- "wasm-encoder 0.258.0",
  "wasmparser 0.258.0",
  "wasmtime",
- "wit-component 0.258.0",
 ]
 
 [[package]]
@@ -315,6 +307,55 @@ dependencies = [
  "wasmtime-wasi-http",
  "wit-component 0.258.0",
  "wit-parser 0.258.0",
+]
+
+[[package]]
+name = "calcit-core"
+version = "0.58.0"
+dependencies = [
+ "argh",
+ "base64",
+ "bisection_key",
+ "calcit_native_ffi",
+ "cirru_edn",
+ "cirru_parser",
+ "colored",
+ "finger_vec",
+ "foldhash",
+ "getrandom 0.3.3",
+ "hex",
+ "libloading",
+ "md-5",
+ "rmp-serde",
+ "rpds",
+ "ryu",
+ "semver",
+ "serde",
+ "serde_json",
+ "strum",
+ "strum_macros",
+ "tempfile",
+]
+
+[[package]]
+name = "calcit-wasm"
+version = "0.58.0"
+dependencies = [
+ "base64",
+ "calcit-bindgen",
+ "calcit-core",
+ "cirru_edn",
+ "cirru_parser",
+ "colored",
+ "http",
+ "rpds",
+ "tempfile",
+ "tokio",
+ "wasm-compose",
+ "wasm-encoder 0.258.0",
+ "wasmparser 0.258.0",
+ "wasmtime",
+ "wit-component 0.258.0",
 ]
 
 [[package]]

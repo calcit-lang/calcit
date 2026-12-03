@@ -136,7 +136,7 @@ for (const [name, pools, kind] of primitives) {
 // --- replay -------------------------------------------------------------------
 
 const HOST = "&calcit:fuzz-cases";
-const corePath = resolve("src/cirru/calcit-core.cirru");
+const corePath = resolve("crates/calcit-core/cirru/calcit-core.cirru");
 const coreText = await readFile(corePath, "utf8");
 const defsHeader = "\n    'calcit.core $ %{} 'FileEntry\n      :defs $ {}\n";
 if (!coreText.includes(defsHeader)) throw new Error("unexpected core Snapshot layout");

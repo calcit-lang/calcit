@@ -10,11 +10,18 @@ if (mode !== "--write" && mode !== "--check") {
 }
 
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const sourceRoot = join(repository, "src");
+const cratesRoot = join(repository, "crates");
+const sourceRoots = [
+  join(repository, "src"),
+  ...readdirSync(cratesRoot)
+    .sort()
+    .map((entry) => join(cratesRoot, entry, "src"))
+    .filter((path) => statSync(path).isDirectory()),
+];
 const outputPath = join(repository, "docs/diagnostic-codes.md");
 
 // Test-only sources assert on codes but do not emit them.
-const skippedDirectories = new Set([join(sourceRoot, "bin/cr_tests")]);
+const skippedDirectories = new Set([join(repository, "src/bin/cr_tests")]);
 
 function rustFiles(directory) {
   const files = [];
@@ -29,6 +36,8 @@ function rustFiles(directory) {
   return files;
 }
 
+const allRustFiles = sourceRoots.flatMap((root) => rustFiles(root));
+
 // Drop inline `#[cfg(test)]` modules, which conventionally close each file.
 function productionSource(text) {
   const marker = text.search(/^#\[cfg\(test\)\]\s*\n\s*mod \w+/m);
@@ -39,7 +48,7 @@ function productionSource(text) {
 // ("E_FOO: ..."); both start right after an opening quote.
 const codePattern = /"([EWIP]_[A-Z][A-Z0-9_]*[A-Z0-9])(?=["]|: )/g;
 const codes = new Map();
-for (const file of rustFiles(sourceRoot)) {
+for (const file of allRustFiles) {
   const source = productionSource(readFileSync(file, "utf8"));
   const path = relative(repository, file).split(sep).join("/");
   for (const match of source.matchAll(codePattern)) {
@@ -54,14 +63,15 @@ for (const file of rustFiles(sourceRoot)) {
 // `format!("E_{}", error.kind…)` producing `E_SYNTAX`; index one code per
 // `CalcitErrKind` variant at each such site.
 const kindFallbackPattern = /format!\("E_\{\}",\s*[\w.]*kind\b/;
-const kindEnum = readFileSync(join(sourceRoot, "calcit.rs"), "utf8").match(/pub enum CalcitErrKind \{([^}]*)\}/);
-if (!kindEnum) throw new Error("CalcitErrKind enum not found in src/calcit.rs");
+const kindEnumPath = join(repository, "crates/calcit-core/src/calcit.rs");
+const kindEnum = readFileSync(kindEnumPath, "utf8").match(/pub enum CalcitErrKind \{([^}]*)\}/);
+if (!kindEnum) throw new Error("CalcitErrKind enum not found in crates/calcit-core/src/calcit.rs");
 const kindCodes = kindEnum[1]
   .split(",")
   .map((variant) => variant.trim())
   .filter(Boolean)
   .map((variant) => `E_${variant.toUpperCase()}`);
-for (const file of rustFiles(sourceRoot)) {
+for (const file of allRustFiles) {
   if (!kindFallbackPattern.test(productionSource(readFileSync(file, "utf8")))) continue;
   const path = relative(repository, file).split(sep).join("/");
   for (const code of kindCodes) {

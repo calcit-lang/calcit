@@ -36,7 +36,7 @@
     "check-core-tests": "node --test scripts/core-test-protocol.test.mjs && cargo build --bin calcit && node scripts/run-core-tests.mjs --list scripts/core-test-runs.txt",
     "check-agent-interface": "cargo build --bin calcit && node scripts/check-agent-interface.mjs",
     "try-all": "yarn check-all",
-    "try-core-tests": "cargo run --bin calcit -- src/cirru/calcit-core.cirru test --tag unit --summary-only --require-match",
+    "try-core-tests": "cargo run --bin calcit -- crates/calcit-core/cirru/calcit-core.cirru test --tag unit --summary-only --require-match",
     "generate-core-dynamic-classification": "node scripts/core-dynamic-classification.mjs --write",
     "check-core-dynamic-classification": "node scripts/core-dynamic-classification.mjs --check",
     "generate-diagnostic-codes": "node scripts/diagnostic-codes.mjs --write",

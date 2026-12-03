@@ -3840,9 +3840,10 @@ mod tests {
 
   #[test]
   fn validate_core_include_schema_matches_code() {
-    let core_file_content = fs::read_to_string("src/cirru/calcit-core.cirru").expect("Failed to read calcit-core.cirru");
+    let core_file_content = fs::read_to_string("crates/calcit-core/cirru/calcit-core.cirru").expect("Failed to read calcit-core.cirru");
     let edn_data = cirru_edn::parse(&core_file_content).expect("Failed to parse cirru content as EDN");
-    let snapshot = snapshot::load_snapshot_data(&edn_data, "src/cirru/calcit-core.cirru").expect("Failed to parse snapshot");
+    let snapshot =
+      snapshot::load_snapshot_data(&edn_data, "crates/calcit-core/cirru/calcit-core.cirru").expect("Failed to parse snapshot");
     let core_file = snapshot.files.get("calcit.core").expect("calcit.core file should exist");
     let entry = core_file.defs.get("include").expect("include should exist");
 

@@ -1,0 +1,913 @@
+pub mod data;
+
+pub mod builtins;
+pub mod calcit;
+pub mod call_graph_diff;
+pub mod call_stack;
+pub mod call_tree;
+pub mod cli_args;
+pub mod codegen;
+pub mod def_diff;
+pub mod detailed_snapshot;
+pub mod effects_graph;
+pub mod ffi_boundary;
+pub mod js_ffi_source;
+pub mod program;
+pub mod program_diff;
+pub mod project_state;
+pub mod runner;
+pub mod snapshot;
+pub mod util;
+pub mod wasm;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use wasm::ffi_abi;
+#[cfg(not(target_arch = "wasm32"))]
+pub use wasm::ffi_async;
+pub use wasm::ffi_interface_ir;
+
+use calcit::{CalcitErrKind, LocatedWarning};
+use call_stack::CallStackList;
+use cirru_edn::Edn;
+use md5::{Digest, Md5};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use calcit::{
+  Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, ProcArity, ProcTypeSignature,
+  SyntaxTypeSignature,
+};
+
+use crate::util::string::strip_shebang;
+
+pub const DEFAULT_SNAPSHOT_FILE: &str = "calcit.cirru";
+pub const LEGACY_SNAPSHOT_FILE: &str = "compact.cirru";
+static QUIET_TOOL_OUTPUT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_quiet_tool_output(v: bool) {
+  QUIET_TOOL_OUTPUT.store(v, Ordering::Relaxed);
+}
+
+pub fn quiet_tool_output() -> bool {
+  QUIET_TOOL_OUTPUT.load(Ordering::Relaxed)
+}
+
+/// Read the package version from the module manifest, which owns versions for
+/// both project roots and installed modules. Old modules without a manifest may
+/// still use their Snapshot compatibility version.
+pub fn module_manifest_version(root: &Path) -> Result<Option<String>, String> {
+  let deps_path = root.join("deps.cirru");
+  if !deps_path.exists() {
+    return Ok(None);
+  }
+  let content = fs::read_to_string(&deps_path).map_err(|error| format!("Failed to read {}: {error}", deps_path.display()))?;
+  let data = cirru_edn::parse(&content).map_err(|error| format!("Failed to parse {}: {error}", deps_path.display()))?;
+  let deps = data
+    .view_map()
+    .map_err(|error| format!("Invalid dependency manifest {}: {error}", deps_path.display()))?;
+  match deps.get_or_nil("version") {
+    Edn::Str(version) if version.trim().is_empty() || version.as_ref() == "|" => Ok(None),
+    Edn::Str(version) => Ok(Some(version.to_string())),
+    Edn::Nil => Ok(None),
+    value => Err(format!(
+      "Invalid :version in {}: expected a string, got {value}",
+      deps_path.display()
+    )),
+  }
+}
+
+#[cfg(test)]
+mod module_manifest_version_tests {
+  use super::module_manifest_version;
+  use std::fs;
+
+  #[test]
+  fn reads_version_from_deps_instead_of_snapshot_compatibility_value() {
+    let root = tempfile::tempdir().expect("temporary module root");
+    assert_eq!(module_manifest_version(root.path()).unwrap(), None);
+    fs::write(root.path().join("deps.cirru"), "{} (:version |0.22.0-alpha.1)\n").unwrap();
+    assert_eq!(module_manifest_version(root.path()).unwrap().as_deref(), Some("0.22.0-alpha.1"));
+  }
+
+  #[test]
+  fn rejects_invalid_manifest_version() {
+    let root = tempfile::tempdir().expect("temporary module root");
+    fs::write(root.path().join("deps.cirru"), "{} (:version 42)\n").unwrap();
+    assert!(module_manifest_version(root.path()).unwrap_err().contains("expected a string"));
+  }
+}
+
+pub fn core_snapshot() -> Result<&'static snapshot::Snapshot, String> {
+  static CORE_SNAPSHOT: std::sync::LazyLock<Result<snapshot::Snapshot, String>> = std::sync::LazyLock::new(|| {
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core.rmp"));
+    let mut snapshot = snapshot::decode_binary_snapshot(bytes).map_err(|e| {
+      eprintln!("\n{e}");
+      "Failed to deserialize core snapshot".to_string()
+    })?;
+    let path = "calcit-internal://calcit-core.cirru";
+    let meta_ns = format!("{}.$meta", snapshot.package);
+    let meta_file = snapshot::gen_meta_ns(&meta_ns, path);
+    snapshot.files.insert(meta_ns, meta_file);
+    Ok(snapshot)
+  });
+
+  CORE_SNAPSHOT.as_ref().map_err(Clone::clone)
+}
+
+pub fn load_core_snapshot() -> Result<snapshot::Snapshot, String> {
+  core_snapshot().cloned()
+}
+
+pub fn core_snapshot_revision() -> String {
+  static CORE_REVISION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/calcit-core.rmp"));
+    let mut hasher = Md5::new();
+    hasher.update(bytes);
+    format!("md5:{}", hex::encode(hasher.finalize()))
+  });
+
+  CORE_REVISION.clone()
+}
+
+#[cfg(test)]
+mod core_snapshot_tests {
+  use super::*;
+
+  #[test]
+  fn optional_proc_schemas_preserve_argument_types_and_arity() {
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let core = &snapshot.files["calcit.core"];
+    for (proc, required) in [(CalcitProc::Trim, 1), (CalcitProc::ParseCirruEdn, 1), (CalcitProc::GenerateId, 0)] {
+      let schema = core.defs[proc.as_ref()].schema.as_function().expect("callable core schema");
+      let runtime = proc.get_type_signature().expect("runtime signature");
+      assert_eq!(schema.arg_types, runtime.arg_types, "{proc}");
+      assert_eq!(schema.return_type, runtime.return_type, "{proc}");
+      assert!(schema.rest_type.is_none(), "{proc}");
+      assert_eq!(
+        proc.arity(),
+        Some(calcit::ProcArity {
+          min: required,
+          max: Some(2)
+        }),
+        "{proc}"
+      );
+    }
+  }
+
+  #[test]
+  fn generated_struct_name_schema_matches_runtime_signature() {
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let entry = &snapshot.files["calcit.core"].defs["&struct:get-name"];
+    let CalcitTypeAnnotation::Fn(schema) = entry.schema.as_ref() else {
+      panic!("struct name query should retain its callable schema");
+    };
+    let runtime = CalcitProc::NativeStructGetName.get_type_signature().expect("runtime signature");
+    assert_eq!(
+      schema.arg_types, runtime.arg_types,
+      "query parameters must match the actual Proc contract"
+    );
+    assert_eq!(
+      schema.return_type, runtime.return_type,
+      "query return type must match the actual Proc contract"
+    );
+  }
+
+  #[test]
+  fn generated_core_snapshot_preserves_generic_function_schemas() {
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let map_entry = snapshot
+      .files
+      .get("calcit.core")
+      .and_then(|file| file.defs.get("map"))
+      .expect("calcit.core/map should exist");
+    let CalcitTypeAnnotation::Fn(signature) = map_entry.schema.as_ref() else {
+      panic!("calcit.core/map should retain its function schema");
+    };
+
+    assert_eq!(signature.generics.as_ref(), &[Arc::from("C"), Arc::from("T"), Arc::from("U")]);
+    assert_eq!(signature.where_bounds.len(), 1);
+    assert_eq!(signature.where_bounds[0].name.as_ref(), "C");
+    assert_eq!(signature.where_bounds[0].traits.len(), 1);
+    assert_eq!(signature.where_bounds[0].traits[0].name.ref_str(), "Mappable");
+
+    let Some(nested_mapper) = signature.arg_types.get(1) else {
+      panic!("calcit.core/map should retain its mapper argument");
+    };
+    let CalcitTypeAnnotation::Fn(mapper_signature) = nested_mapper.as_ref() else {
+      panic!("calcit.core/map mapper argument should retain its nested function schema");
+    };
+    assert!(
+      matches!(mapper_signature.arg_types.as_slice(), [arg] if matches!(arg.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
+    );
+    assert!(matches!(mapper_signature.return_type.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "U"));
+  }
+
+  #[test]
+  fn generated_core_snapshot_proc_schemas_agree_with_proc_kind_arguments() {
+    use strum::IntoEnumIterator;
+
+    // Kinds that both sides can state concretely. Element types, type variables and rest markers
+    // are refinements or arity metadata and are not compared here.
+    fn concrete_kind(t: &CalcitTypeAnnotation) -> Option<String> {
+      match t {
+        CalcitTypeAnnotation::Bool
+        | CalcitTypeAnnotation::Number
+        | CalcitTypeAnnotation::String
+        | CalcitTypeAnnotation::Symbol
+        | CalcitTypeAnnotation::Tag
+        | CalcitTypeAnnotation::Buffer
+        | CalcitTypeAnnotation::CirruQuote
+        | CalcitTypeAnnotation::AnonymousEnum
+        | CalcitTypeAnnotation::Custom(_) => Some(format!("{t:?}")),
+        CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) => Some("List".to_owned()),
+        CalcitTypeAnnotation::Map(..) => Some("Map".to_owned()),
+        CalcitTypeAnnotation::Set(_) => Some("Set".to_owned()),
+        _ => None,
+      }
+    }
+
+    // A schema contradicts the proc when both name different kinds, when it puts a type variable
+    // where the proc requires a concrete kind (e.g. swapped arguments), or when it names a scalar
+    // kind where the proc accepts or returns any value. Collection procs may take Dynamic while
+    // their schema documents the list contract, so collections are compared only against collections.
+    fn contradiction(expected: &CalcitTypeAnnotation, shown: &CalcitTypeAnnotation) -> Option<String> {
+      if let (Some(expected_kind), CalcitTypeAnnotation::TypeVar(name)) = (concrete_kind(expected), shown) {
+        return Some(format!("proc {expected_kind}, schema '{name}"));
+      }
+      let shown_kind = concrete_kind(shown)?;
+      let shown_is_collection = matches!(
+        shown,
+        CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(..) | CalcitTypeAnnotation::Set(_)
+      );
+      match (expected, concrete_kind(expected)) {
+        (CalcitTypeAnnotation::Dynamic, _) if !shown_is_collection => Some(format!("proc Dynamic, schema {shown_kind}")),
+        (_, Some(expected_kind)) if expected_kind != shown_kind => Some(format!("proc {expected_kind}, schema {shown_kind}")),
+        _ => None,
+      }
+    }
+
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let core = snapshot.files.get("calcit.core").expect("calcit.core should exist");
+    let mut mismatches = vec![];
+    for proc in calcit::CalcitProc::iter() {
+      let Some(signature) = proc.get_type_signature() else {
+        continue;
+      };
+      let Some(CalcitTypeAnnotation::Fn(schema)) = core.defs.get(proc.as_ref()).map(|entry| entry.schema.as_ref()) else {
+        continue;
+      };
+      for (idx, (expected, shown)) in signature.arg_types.iter().zip(schema.arg_types.iter()).enumerate() {
+        if let Some(detail) = contradiction(expected, shown) {
+          mismatches.push(format!("{} arg {idx}: {detail}", proc.as_ref()));
+        }
+      }
+      if let Some(detail) = contradiction(&signature.return_type, &schema.return_type) {
+        mismatches.push(format!("{} return: {detail}", proc.as_ref()));
+      }
+    }
+    assert!(
+      mismatches.is_empty(),
+      "core :schema must not contradict the checked proc signature: {mismatches:?}"
+    );
+  }
+
+  #[test]
+  fn buffer_list_snapshot_schema_matches_runtime() {
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let proc = calcit::CalcitProc::NativeBufListToList;
+    let entry = &snapshot.files["calcit.core"].defs[proc.as_ref()];
+    let schema = entry.schema.as_function().expect("buffer-list snapshot is callable");
+    let runtime = proc.get_type_signature().expect("buffer-list runtime signature");
+    assert_eq!(schema.arg_types, runtime.arg_types);
+    assert!(schema.rest_type.is_none());
+    assert_eq!(schema.return_type, runtime.return_type);
+  }
+
+  #[test]
+  fn generated_core_snapshot_preserves_strict_macro_schemas() {
+    let snapshot = load_core_snapshot().expect("load generated core snapshot");
+    let let_entry = snapshot
+      .files
+      .get("calcit.core")
+      .and_then(|file| file.defs.get("let"))
+      .expect("calcit.core/let should exist");
+    let CalcitTypeAnnotation::Macro(signature) = let_entry.schema.as_ref() else {
+      panic!("calcit.core/let should retain its strict macro schema");
+    };
+
+    assert!(signature.is_strict());
+    assert_eq!(signature.required_inputs.len(), 1);
+    assert!(signature.optional_inputs.is_empty());
+    assert!(signature.rest_input.is_some());
+    assert!(signature.capabilities.is_empty());
+  }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProgramEntries {
+  pub init_fn: Arc<str>,
+  pub init_ns: Arc<str>,
+  pub init_def: Arc<str>,
+  pub reload_fn: Arc<str>,
+  pub reload_ns: Arc<str>,
+  pub reload_def: Arc<str>,
+}
+
+pub fn run_program(init_ns: Arc<str>, init_def: Arc<str>, params: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  run_program_with_docs(init_ns, init_def, params)
+}
+
+/// Reject retired Snapshot inputs without silently resolving them as aliases.
+///
+/// A missing canonical path still checks for a sibling `compact.cirru` solely
+/// to report the actionable migration error instead of a generic not-found
+/// message. The retired path is never returned to a caller for loading.
+pub fn validate_snapshot_path(path: &Path) -> Result<(), String> {
+  if let Some(error) = snapshot::retired_snapshot_migration_error(path) {
+    return Err(error);
+  }
+  if !path.exists() && path.file_name().and_then(|name| name.to_str()) == Some(DEFAULT_SNAPSHOT_FILE) {
+    let retired_path = path.with_file_name(LEGACY_SNAPSHOT_FILE);
+    if retired_path.is_file()
+      && let Some(error) = snapshot::retired_snapshot_migration_error(&retired_path)
+    {
+      return Err(error);
+    }
+  }
+  Ok(())
+}
+
+fn module_path_candidates(path: &str) -> Vec<String> {
+  if path.ends_with('/') {
+    vec![format!("{path}{DEFAULT_SNAPSHOT_FILE}")]
+  } else {
+    vec![path.to_string()]
+  }
+}
+
+fn materialize_module_path(file_path: &str, base_dir: &Path, module_folder: &Path) -> PathBuf {
+  if file_path.starts_with("./") {
+    base_dir.join(file_path)
+  } else if Path::new(file_path).is_absolute() {
+    Path::new(file_path).to_owned()
+  } else {
+    module_folder.join(file_path)
+  }
+}
+
+/// The module view installed for the project that owns a snapshot.
+///
+/// `caps` materializes this directory with links into its immutable global store. Runtime
+/// module loading must use this view rather than reaching into the store directly, so every
+/// project uses the revisions it resolved.
+pub fn project_module_folder(base_dir: &Path) -> PathBuf {
+  base_dir.join(".calcit/modules")
+}
+
+fn module_candidate_display_path(file_path: &str, fullpath: &Path, module_folder: &Path) -> String {
+  if file_path.starts_with("./") {
+    file_path.to_string()
+  } else if Path::new(file_path).is_absolute() {
+    if let Ok(stripped) = fullpath.strip_prefix(module_folder) {
+      format!("<mods>/{}", stripped.display())
+    } else {
+      file_path.to_string()
+    }
+  } else {
+    format!("<mods>/{file_path}")
+  }
+}
+
+pub fn resolve_module_snapshot_candidates(path: &str, base_dir: &Path, module_folder: &Path) -> Vec<(String, PathBuf, String)> {
+  let candidates = module_path_candidates(path);
+  let mut items = candidates
+    .iter()
+    .map(|candidate| {
+      let fullpath = materialize_module_path(candidate, base_dir, module_folder);
+      let display_path = module_candidate_display_path(candidate, &fullpath, module_folder);
+      (candidate.clone(), fullpath, display_path)
+    })
+    .collect::<Vec<_>>();
+
+  if !items.iter().any(|(_, fullpath, _)| fullpath.exists())
+    && let Some((file_path, fullpath, display_path)) = items.first().cloned()
+  {
+    return vec![(file_path, fullpath, display_path)];
+  }
+
+  items.retain(|(_, fullpath, _)| fullpath.exists());
+  items
+}
+
+pub fn resolve_module_snapshot_path(path: &str, base_dir: &Path, module_folder: &Path) -> (String, PathBuf, String) {
+  resolve_module_snapshot_candidates(path, base_dir, module_folder)
+    .into_iter()
+    .next()
+    .unwrap_or_else(|| {
+      let fullpath = materialize_module_path(path, base_dir, module_folder);
+      let display_path = module_candidate_display_path(path, &fullpath, module_folder);
+      (path.to_string(), fullpath, display_path)
+    })
+}
+
+pub fn run_program_with_docs(init_ns: Arc<str>, init_def: Arc<str>, params: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  let check_warnings = RefCell::new(LocatedWarning::default_list());
+
+  match runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &check_warnings, &CallStackList::default()) {
+    Ok(()) => {}
+    Err(failure) => {
+      eprintln!("\nfailed preprocessing, {failure}");
+      let headline = failure.headline();
+      call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref())?;
+      return CalcitErr::err_str(failure.kind, headline);
+    }
+  };
+
+  let warnings = check_warnings.borrow();
+  if !warnings.is_empty() {
+    return Err(CalcitErr {
+      kind: CalcitErrKind::Unexpected,
+      msg: format!("Found {} errors, runner blocked", warnings.len()),
+      code: None,
+      warnings: Box::new(warnings.to_owned()),
+      stack: CallStackList::default(),
+      location: None,
+      hint: None,
+      provenance: Box::default(),
+    });
+  }
+
+  match runner::evaluate_symbol_from_program(&init_def, &init_ns, None, &CallStackList::default()) {
+    Ok(entry) => match entry {
+      Calcit::Fn { info, .. } => {
+        let result = runner::run_fn(params, &info, &CallStackList::default());
+        match result {
+          Ok(v) => Ok(v),
+          Err(failure) => {
+            call_stack::display_stack_with_docs(&failure.msg, &failure.stack, failure.location.as_ref(), failure.hint.as_deref())?;
+            Err(failure)
+          }
+        }
+      }
+      _ => CalcitErr::err_str(CalcitErrKind::Type, format!("expected function entry, got: {entry}")),
+    },
+    Err(failure) => {
+      call_stack::display_stack_with_docs(&failure.msg, &failure.stack, failure.location.as_ref(), failure.hint.as_deref())?;
+      Err(failure)
+    }
+  }
+}
+
+pub fn load_module(path: &str, base_dir: &Path, module_folder: &Path) -> Result<snapshot::Snapshot, String> {
+  load_module_with_sources(path, base_dir, module_folder).map(|loaded| loaded.snapshot)
+}
+
+pub struct LoadedModuleSnapshot {
+  pub snapshot: snapshot::Snapshot,
+  pub source_paths: HashSet<PathBuf>,
+  pub module_resolutions: HashMap<String, PathBuf>,
+  pub namespace_sources: HashMap<String, JsNamespaceSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsNamespaceSource {
+  pub module: String,
+  pub version: String,
+  pub root: PathBuf,
+}
+
+/// Load a module and report every Snapshot file and request resolution visited through its transitive module graph.
+pub fn load_module_with_sources(path: &str, base_dir: &Path, module_folder: &Path) -> Result<LoadedModuleSnapshot, String> {
+  let mut loaded = HashSet::new();
+  let mut resolutions = HashMap::new();
+  let mut namespace_sources = HashMap::new();
+  let snapshot = load_module_recursive(path, base_dir, module_folder, &mut loaded, &mut resolutions, &mut namespace_sources)?;
+  Ok(LoadedModuleSnapshot {
+    snapshot,
+    source_paths: loaded,
+    module_resolutions: resolutions,
+    namespace_sources,
+  })
+}
+
+fn load_module_recursive(
+  path: &str,
+  base_dir: &Path,
+  module_folder: &Path,
+  loaded: &mut HashSet<PathBuf>,
+  resolutions: &mut HashMap<String, PathBuf>,
+  namespace_sources: &mut HashMap<String, JsNamespaceSource>,
+) -> Result<snapshot::Snapshot, String> {
+  let candidates = resolve_module_snapshot_candidates(path, base_dir, module_folder);
+  let mut last_error: Option<String> = None;
+
+  if let Some((_, canonical_path, _)) = candidates.first()
+    && !canonical_path.exists()
+    && canonical_path.file_name().and_then(|name| name.to_str()) == Some(DEFAULT_SNAPSHOT_FILE)
+  {
+    let retired_path = canonical_path.with_file_name(LEGACY_SNAPSHOT_FILE);
+    if retired_path.is_file()
+      && let Some(error) = snapshot::retired_snapshot_migration_error(&retired_path)
+    {
+      return Err(format!("Failed to load snapshot '{}': {error}", retired_path.display()));
+    }
+  }
+
+  for (_, fullpath, display_path) in candidates {
+    resolutions.insert(path.to_owned(), fullpath.clone());
+    if loaded.contains(&fullpath) {
+      return Ok(snapshot::Snapshot {
+        package: String::new(),
+        about: None,
+        version: String::new(),
+        entries: HashMap::new(),
+        verification: snapshot::VerificationConfig::default(),
+        files: HashMap::new(),
+        active_entry: snapshot::DEFAULT_ENTRY_NAME.to_owned(),
+      });
+    }
+    let mut content = match fs::read_to_string(&fullpath) {
+      Ok(content) => content,
+      Err(e) => {
+        last_error = Some(format!("Failed to read {}: {e}", fullpath.display()));
+        continue;
+      }
+    };
+
+    strip_shebang(&mut content);
+    let data = match cirru_edn::parse(&content) {
+      Ok(data) => data,
+      Err(e) => {
+        last_error = Some(format!("Failed to parse file '{}': {e}", fullpath.display()));
+        continue;
+      }
+    };
+
+    match snapshot::load_snapshot_data(&data, &fullpath.display().to_string()) {
+      Ok(mut snapshot) => {
+        if !loaded.insert(fullpath.clone()) {
+          return Ok(snapshot);
+        }
+
+        let root = fullpath
+          .parent()
+          .ok_or_else(|| format!("module snapshot has no parent: {}", fullpath.display()))?;
+        for (namespace, file) in &snapshot.files {
+          if !file.defs.values().any(|entry| {
+            entry
+              .ffi
+              .as_ref()
+              .is_some_and(|ffi| crate::js_ffi_source::parse_js_source(ffi).ok().flatten().is_some())
+          }) {
+            continue;
+          }
+          let source = JsNamespaceSource {
+            module: snapshot.package.clone(),
+            version: module_manifest_version(root)?.unwrap_or_else(|| snapshot.version.clone()),
+            root: root.to_path_buf(),
+          };
+          if let Some(previous) = namespace_sources.insert(namespace.clone(), source.clone())
+            && previous != source
+          {
+            return Err(format!(
+              "namespace `{namespace}` has multiple JS resource owners: {previous:?} and {source:?}"
+            ));
+          }
+        }
+
+        let dependencies = snapshot.active_entry()?.modules.clone();
+        for dependency in dependencies {
+          let dependency_snapshot =
+            load_module_recursive(&dependency, base_dir, module_folder, loaded, resolutions, namespace_sources)?;
+          merge_module_files(&mut snapshot, &dependency_snapshot, &dependency)?;
+        }
+
+        if !quiet_tool_output() {
+          println!("loading: {display_path}");
+        }
+        return Ok(snapshot);
+      }
+      Err(e) => {
+        last_error = Some(format!("Failed to load snapshot '{}': {e}", fullpath.display()));
+      }
+    }
+  }
+
+  Err(last_error.unwrap_or_else(|| format!("expected Cirru snapshot for module path: {path}")))
+}
+
+/// Merge a module and its transitive dependencies while tolerating the same
+/// namespace being listed both directly and transitively. Same-package
+/// namespaces are preserved when a cycle revisits them; different content
+/// under a cross-package namespace remains an error because it indicates an
+/// invalid module graph or a mismatched dependency resolution.
+pub fn merge_module_files(target: &mut snapshot::Snapshot, module: &snapshot::Snapshot, module_path: &str) -> Result<(), String> {
+  let target_namespace_prefix = format!("{}.", target.package);
+  for (namespace, file) in &module.files {
+    if module.package == target.package
+      && target.files.contains_key(namespace)
+      && (namespace == &target.package || namespace.starts_with(&target_namespace_prefix))
+    {
+      continue;
+    }
+    if let Some(existing) = target.files.get(namespace) {
+      if existing == file {
+        continue;
+      }
+      return Err(format!(
+        "namespace `{namespace}` conflicts with existing content when loading module `{module_path}`"
+      ));
+    }
+    target.files.insert(namespace.to_owned(), file.to_owned());
+  }
+  Ok(())
+}
+
+/// Merge a direct dependency into a project snapshot.
+///
+/// A library's development graph can revisit that library through a transitive
+/// dependency (for example, a documentation UI that renders Markdown). The
+/// project source is authoritative for its own package namespaces, so discard
+/// those transitive copies before applying the normal, strict module merge.
+pub fn merge_project_module_files(
+  target: &mut snapshot::Snapshot,
+  module: &snapshot::Snapshot,
+  module_path: &str,
+) -> Result<(), String> {
+  if target.package.is_empty() {
+    return merge_module_files(target, module, module_path);
+  }
+
+  let namespace_prefix = format!("{}.", target.package);
+  if !module
+    .files
+    .keys()
+    .any(|namespace| namespace == &target.package || namespace.starts_with(&namespace_prefix))
+  {
+    return merge_module_files(target, module, module_path);
+  }
+
+  let mut filtered_module = module.clone();
+  filtered_module
+    .files
+    .retain(|namespace, _| namespace != &target.package && !namespace.starts_with(&namespace_prefix));
+  merge_module_files(target, &filtered_module, module_path)
+}
+
+#[cfg(test)]
+mod module_resolution_tests {
+  use super::{
+    load_module, merge_module_files, merge_project_module_files, project_module_folder, resolve_module_snapshot_candidates,
+    validate_snapshot_path,
+  };
+  use std::fs;
+  use std::path::{Path, PathBuf};
+
+  fn temp_root(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("calcit-module-resolution-{label}-{}", std::process::id()))
+  }
+
+  fn write_module(root: &Path, name: &str, dependencies: &[&str], namespace: &str) {
+    let module_dir = root.join(".calcit/modules").join(name);
+    fs::create_dir_all(&module_dir).unwrap();
+    let modules = if dependencies.is_empty() {
+      "[]".to_owned()
+    } else {
+      format!(
+        "[] {}",
+        dependencies.iter().map(|dep| format!("|{dep}/")).collect::<Vec<_>>().join(" ")
+      )
+    };
+    let content = format!(
+      "{} (:package |{name})\n  :version |0.0.0\n  :entries $ {{}}\n    :default $ {{}} (:mode :native) (:init-fn |{namespace}/main!) (:reload-fn |{namespace}/main!)\n      :modules $ {modules}\n  :files $ {{}}\n    |{namespace} $ %{{}} :FileEntry\n      :ns $ %{{}} :CodeEntry (:doc |) (:code $ quote (ns {namespace})) (:examples $ []) (:schema nil)\n      :defs $ {{}}\n        |main! $ %{{}} :CodeEntry (:doc |) (:code $ quote (defn main! () nil)) (:examples $ []) (:schema nil)\n",
+      "{}"
+    );
+    fs::write(module_dir.join("calcit.cirru"), content).unwrap();
+  }
+
+  #[test]
+  fn project_module_view_is_the_only_root_for_named_modules() {
+    let root = temp_root("project-first");
+    let project = root.join("project");
+    let global = root.join("global");
+    fs::create_dir_all(project.join(".calcit/modules/demo")).unwrap();
+    fs::create_dir_all(global.join("demo")).unwrap();
+    fs::write(project.join(".calcit/modules/demo/compact.cirru"), "project").unwrap();
+    fs::write(global.join("demo/calcit.cirru"), "global").unwrap();
+
+    let module_folder = project_module_folder(&project);
+    let candidates = resolve_module_snapshot_candidates("demo/", &project, &module_folder);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].1, project.join(".calcit/modules/demo/calcit.cirru"));
+    assert_eq!(candidates[0].2, "<mods>/demo/calcit.cirru");
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn canonical_path_does_not_alias_retired_sibling() {
+    let root = temp_root("retired-top-level-compact");
+    fs::create_dir_all(&root).unwrap();
+    let canonical = root.join("calcit.cirru");
+    let retired = root.join("compact.cirru");
+    fs::write(&retired, "retired").unwrap();
+
+    let error = validate_snapshot_path(&canonical).expect_err("retired sibling must be rejected, not loaded as an alias");
+    assert!(error.contains("filename `compact.cirru` is retired"), "error: {error}");
+    assert!(error.contains(&canonical.display().to_string()), "error: {error}");
+    assert!(!canonical.exists(), "validation must not materialize or alias the canonical path");
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn compact_only_module_is_rejected_with_migration_guidance() {
+    let root = temp_root("retired-compact-module");
+    let project = root.join("project");
+    let module_dir = project.join(".calcit/modules/demo");
+    fs::create_dir_all(&module_dir).unwrap();
+    fs::write(
+      module_dir.join("compact.cirru"),
+      "{} (:package |demo)\n  :entries $ {}\n    :default $ {} (:mode :native) (:init-fn 'demo/main!) (:reload-fn 'demo/main!)\n      :modules $ []\n  :files $ {}\n",
+    )
+    .unwrap();
+
+    let module_folder = project_module_folder(&project);
+    let error = load_module("demo/", &project, &module_folder).expect_err("compact-only module should be rejected");
+    assert!(error.contains("filename `compact.cirru` is retired"), "error: {error}");
+    assert!(
+      error.contains(&format!("calcit {} edit format", module_dir.join("calcit.cirru").display())),
+      "error: {error}"
+    );
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn named_modules_do_not_fall_back_to_the_global_store() {
+    let root = temp_root("no-global-fallback");
+    let project = root.join("project");
+    let global = root.join("global");
+    fs::create_dir_all(&project).unwrap();
+    fs::create_dir_all(global.join("demo")).unwrap();
+    fs::write(global.join("demo/calcit.cirru"), "global").unwrap();
+
+    let module_folder = project_module_folder(&project);
+    let candidates = resolve_module_snapshot_candidates("demo/", &project, &module_folder);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].1, project.join(".calcit/modules/demo/calcit.cirru"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn load_module_includes_transitive_dependencies_and_terminates_cycles() {
+    let root = temp_root("transitive");
+    write_module(&root, "a", &["b"], "a");
+    write_module(&root, "b", &["c"], "b");
+    write_module(&root, "c", &[], "c");
+    let module_folder = project_module_folder(&root);
+    let snapshot = load_module("a/", &root, &module_folder).unwrap();
+    assert!(snapshot.files.contains_key("a"));
+    assert!(snapshot.files.contains_key("b"));
+    assert!(snapshot.files.contains_key("c"));
+
+    write_module(&root, "cycle-a", &["cycle-b"], "cycle-a");
+    write_module(&root, "cycle-b", &["cycle-a"], "cycle-b");
+    let cycle = load_module("cycle-a/", &root, &module_folder).unwrap();
+    assert!(cycle.files.contains_key("cycle-a"));
+    assert!(cycle.files.contains_key("cycle-b"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn merge_module_files_rejects_conflicting_namespaces() {
+    let root = temp_root("conflict");
+    write_module(&root, "one", &[], "shared");
+    write_module(&root, "two", &[], "shared");
+    let second_path = root.join(".calcit/modules/two/calcit.cirru");
+    let second = fs::read_to_string(&second_path)
+      .unwrap()
+      .replace("(defn main! () nil)", "(defn main! (x) x)");
+    fs::write(second_path, second).unwrap();
+    let module_folder = project_module_folder(&root);
+    let mut target = load_module("one/", &root, &module_folder).unwrap();
+    let other = load_module("two/", &root, &module_folder).unwrap();
+    let error = merge_module_files(&mut target, &other, "two/").unwrap_err();
+    assert!(error.contains("namespace `shared` conflicts with existing content"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn merge_module_files_reuses_namespaces_for_same_package_modules() {
+    let root = temp_root("same-package-meta");
+    write_module(&root, "one", &[], "one");
+    write_module(&root, "two", &[], "two");
+    let module_folder = project_module_folder(&root);
+    let mut target = load_module("one/", &root, &module_folder).unwrap();
+    let original_meta = target.files.get("one.$meta").unwrap().clone();
+    let original_file = target.files.get("one").unwrap().clone();
+    let mut dependency = load_module("two/", &root, &module_folder).unwrap();
+    dependency.package = target.package.clone();
+    dependency.files.remove("two.$meta");
+    dependency.files.insert(
+      "one.$meta".to_owned(),
+      super::snapshot::gen_meta_ns("one.$meta", "dependency/calcit.cirru"),
+    );
+    dependency
+      .files
+      .insert("one".to_owned(), super::snapshot::gen_meta_ns("one", "dependency/calcit.cirru"));
+    dependency.files.insert(
+      "one.extra".to_owned(),
+      super::snapshot::gen_meta_ns("one.extra", "dependency/calcit.cirru"),
+    );
+    merge_module_files(&mut target, &dependency, "two/").unwrap();
+    assert_eq!(target.files.get("one.$meta").unwrap(), &original_meta);
+    assert_eq!(target.files.get("one").unwrap(), &original_file);
+    assert!(target.files.contains_key("one.extra"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn merge_module_files_rejects_cross_package_target_namespaces() {
+    let root = temp_root("cross-package-target-namespace");
+    write_module(&root, "one", &[], "one");
+    write_module(&root, "two", &[], "two");
+    let module_folder = project_module_folder(&root);
+    let mut target = load_module("one/", &root, &module_folder).unwrap();
+    let mut dependency = load_module("two/", &root, &module_folder).unwrap();
+    dependency
+      .files
+      .insert("one".to_owned(), super::snapshot::gen_meta_ns("one", "dependency/calcit.cirru"));
+    let error = merge_module_files(&mut target, &dependency, "two/").unwrap_err();
+    assert!(error.contains("namespace `one` conflicts with existing content"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn project_merge_keeps_project_namespaces_over_transitive_copies() {
+    let root = temp_root("project-self-dependency");
+    write_module(&root, "one", &[], "one");
+    write_module(&root, "two", &[], "two");
+    let module_folder = project_module_folder(&root);
+    let mut target = load_module("one/", &root, &module_folder).unwrap();
+    let original = target.files.get("one").unwrap().clone();
+    let original_extra = super::snapshot::gen_meta_ns("one.extra", "project/calcit.cirru");
+    target.files.insert("one.extra".to_owned(), original_extra.clone());
+    let mut dependency = load_module("two/", &root, &module_folder).unwrap();
+    dependency
+      .files
+      .insert("one".to_owned(), super::snapshot::gen_meta_ns("one", "dependency/calcit.cirru"));
+    dependency.files.insert(
+      "one.extra".to_owned(),
+      super::snapshot::gen_meta_ns("one.extra", "dependency/calcit.cirru"),
+    );
+    dependency.files.insert(
+      "two.extra".to_owned(),
+      super::snapshot::gen_meta_ns("two.extra", "dependency/calcit.cirru"),
+    );
+
+    merge_project_module_files(&mut target, &dependency, "two/").unwrap();
+    assert_eq!(target.files.get("one").unwrap(), &original);
+    assert_eq!(target.files.get("one.extra").unwrap(), &original_extra);
+    assert!(target.files.contains_key("two.extra"));
+
+    let mut conflicting_target = load_module("one/", &root, &module_folder).unwrap();
+    conflicting_target.files.insert(
+      "two.extra".to_owned(),
+      super::snapshot::gen_meta_ns("two.extra", "project/calcit.cirru"),
+    );
+    let error = merge_project_module_files(&mut conflicting_target, &dependency, "two/").unwrap_err();
+    assert!(error.contains("namespace `two.extra` conflicts with existing content"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn explicit_relative_modules_do_not_use_project_module_view() {
+    let root = temp_root("relative");
+    let project = root.join("project");
+    let global = root.join("global");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("util.cirru"), "relative").unwrap();
+
+    let candidates = resolve_module_snapshot_candidates("./util.cirru", &project, &global);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].1, project.join("./util.cirru"));
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn absolute_module_paths_do_not_use_project_module_view() {
+    let root = temp_root("absolute");
+    let project = root.join("project");
+    let global = root.join("global");
+    let module = root.join("external.cirru");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(&module, "absolute").unwrap();
+
+    let candidates = resolve_module_snapshot_candidates(module.to_str().unwrap(), &project, &global);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].1, module);
+    fs::remove_dir_all(root).unwrap();
+  }
+}

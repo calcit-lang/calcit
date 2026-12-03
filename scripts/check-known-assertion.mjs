@@ -138,7 +138,7 @@ try {
   // Rebuilds the snapshot state after the scalar WASM replay ("scalar") or after the
   // nominal write checks ("nominal"), returning the values later checks reuse.
   const replayEvidence = async (stage) => {
-    await copyFile("src/cirru/calcit-core.cirru", snapshot);
+    await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
     const definitionTests = (target, tag) => JSON.parse(run("query", "def", target, "--format", "json"))
       .data.tests.filter(test => test.tags.includes(tag));
     const scalar = definitionTests("calcit.core/assert-type", "assert-boundary")
@@ -253,7 +253,7 @@ try {
       }
       // #2310: prove the actual core caller against the homogeneous shortcut
       // fold contract. Runtime tests alone miss errors suppressed in core lint.
-      const reverseSource = "src/cirru/calcit-core.cirru";
+      const reverseSource = "crates/calcit-core/cirru/calcit-core.cirru";
       const reverseOriginal = await readFile(reverseSource);
       const reverseDefinition = JSON.parse(execFileSync(binary, [reverseSource, "query", "def",
         "calcit.core/&list:find-last-index", "--format", "json"], options)).data;
@@ -410,7 +410,7 @@ try {
       for (const [source, definition, target] of [
         ["calcit/test-types-inference.cirru", "test-types-inference.main/map-through-callback", "map-through-callback"],
         ["calcit/test-types-inference.cirru", "test-types-inference.main/map-through-method", "map-through-method"],
-        ["src/cirru/calcit-core.cirru", "calcit.core/&list:apply", "apply-list"],
+        ["crates/calcit-core/cirru/calcit-core.cirru", "calcit.core/&list:apply", "apply-list"],
       ]) {
         const data = JSON.parse(execFileSync(binary, [source, "query", "def", definition, "--format", "json"], options)).data;
         const code = structuredClone(data.code);
@@ -1290,7 +1290,7 @@ try {
         assert.notEqual(rejected.status, 0, `${name}: do not borrow a concrete return declaration`);
         assert.match(rejected.stdout + rejected.stderr, /E_FN_RETURN_UNPROVEN|E_FN_RETURN_TYPE_MISMATCH/);
       }
-      execFileSync(binary, ["src/cirru/calcit-core.cirru", "test", "calcit.core/fs:path", "--tag", "native", "--tag", "file", "--require-match"], options);
+      execFileSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/fs:path", "--tag", "native", "--tag", "file", "--require-match"], options);
 
       // #2148: the public match keeps both its runtime guard and nominal proof
       // around the selected body; a declared return must not prove an open input.
@@ -1434,7 +1434,7 @@ try {
       assert.match(nativeLog.stdout, /^unit-echo-probe$/m);
       assert.doesNotMatch(nativeLog.stdout, /^unit-stderr-probe$/m);
       assert.match(nativeLog.stderr, /^unit-stderr-probe$/m);
-      const silent = spawnSync(binary, ["src/cirru/calcit-core.cirru", "test", "calcit.core/dbg",
+      const silent = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/dbg",
         "--tag", "log", "--summary-only", "--require-match", "--format", "json"], options);
       assert.equal(silent.status, 0, `${silent.stdout}\n${silent.stderr}`);
       const silentSummary = JSON.parse(silent.stdout);
@@ -2075,7 +2075,7 @@ try {
 
       // These are shared surface contracts, not JavaScript coercion rules. Replay
       // the exact attached ASTs before testing compiler rejection boundaries.
-      const truthinessCore = "src/cirru/calcit-core.cirru";
+      const truthinessCore = "crates/calcit-core/cirru/calcit-core.cirru";
       const truthinessOriginal = await readFile(truthinessCore);
       const truthinessRun = (...args) => execFileSync(binary, [truthinessCore, ...args], options);
       const truthinessReport = JSON.parse(truthinessRun("test", "--tag", "truthiness", "--summary-only", "--require-match", "--format", "json"));
@@ -2270,7 +2270,7 @@ try {
       assert.match(effectsRejected.stdout + effectsRejected.stderr, /E_CONSTANT_TRUTHY_CONDITION/);
     },
     async () => {
-      const truthinessCore = "src/cirru/calcit-core.cirru";
+      const truthinessCore = "crates/calcit-core/cirru/calcit-core.cirru";
       const scalarSnapshot = join(project, "truthiness-scalars.cirru");
       await copyFile(truthinessCore, scalarSnapshot);
       const scalarNs = "calcit.core-truthiness-scalars";
@@ -2355,7 +2355,7 @@ try {
       assert.deepEqual(await readFile(scalarSnapshot), scalarPositive);
     },
     async () => {
-      const truthinessCore = "src/cirru/calcit-core.cirru";
+      const truthinessCore = "crates/calcit-core/cirru/calcit-core.cirru";
       const truthinessRun = (...args) => execFileSync(binary, [truthinessCore, ...args], options);
       // Replay the stored language contracts; nullability introduction must not
       // authorize elimination, mutable widening, or unproved callback signatures.
@@ -3020,7 +3020,7 @@ try {
           if (mode[0] === "js") await assertRejectedArtifacts(output, label, /E_FN_ARG_TYPE_MISMATCH/, true);
         }
       }
-      await copyFile("src/cirru/calcit-core.cirru", snapshot);
+      await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
       // Replay the attached open-value view contracts without inventing deep proof.
       run("test", "calcit.core/data-view", "--tag", "data-view", "--require-match");
       const dataView = JSON.parse(run("query", "def", "calcit.core/data-view", "--format", "json"));
@@ -3069,7 +3069,7 @@ try {
           if (mode[0] === "js") await assertRejectedArtifacts(output, label, diagnostic, true);
         }
       }
-      await copyFile("src/cirru/calcit-core.cirru", snapshot);
+      await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
       // Open update implementation contracts must preserve precise receiver checks.
       run("edit", "add-ns", "calcit.update-proof");
       for (const [label, body] of [
@@ -3107,7 +3107,7 @@ try {
       assert.deepEqual(await readFile(snapshot), updateBefore);
     },
     async () => {
-      await copyFile("src/cirru/calcit-core.cirru", snapshot);
+      await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
       const coreOriginal = await readFile(snapshot);
       run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.core", "--def", "every?", "--format", "edn");
       run("fix", "--rule", "concrete-return-proof-v1", "--ns", "calcit.core", "--def", "foldl-compare", "--format", "edn");
@@ -4835,7 +4835,7 @@ try {
       // A project may supply calcit.core instead of the embedded namespace.
       // Its source-defined guards must not gain proofs from the namespace name.
       for (const [name, answer, guardedBranch] of [["js-present?", "true", 1], ["js-nullish?", "false", 2]]) {
-        await copyFile("src/cirru/calcit-core.cirru", snapshot);
+        await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
         run("edit", "def", `calcit.core/${name}`, "--overwrite", "--input-format", "cirru", "--code", `quote $ defn ${name} (value) ${answer}`);
         run("edit", "add-ns", "calcit.predicate-origin");
         run("edit", "def", "calcit.predicate-origin/consume-present", "--input-format", "cirru", "--code",

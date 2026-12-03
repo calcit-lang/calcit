@@ -2661,7 +2661,7 @@ fn query_ns_file_entry_data_writes_back_byte_identically() {
     ("calcit/test-struct.cirru", "test-struct.main"),
     // Its stored `ns` form names `test-algebra`; unchanged data is accepted.
     ("calcit/test-algebra.cirru", "test-algebra.main"),
-    ("src/cirru/calcit-core.cirru", "calcit.core"),
+    ("crates/calcit-core/cirru/calcit-core.cirru", "calcit.core"),
   ] {
     let directory = TestDirectory::create();
     let snapshot = directory.snapshot();

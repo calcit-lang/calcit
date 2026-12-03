@@ -91,7 +91,7 @@ let
 显式返回证明审计会保留开放参数证据；普通入口的全面收紧仍以真实消费者迁移为前提。
 
 ```bash
-calcit src/cirru/calcit-core.cirru test 'calcit.core/&list:foldl-shortcut' --tag open-fold-proof --require-match
+calcit crates/calcit-core/cirru/calcit-core.cirru test 'calcit.core/&list:foldl-shortcut' --tag open-fold-proof --require-match
 ```
 
 分支合并中，只要一个可达分支仍是根级 `Dynamic`，结果就不能仅凭另一个分支的
@@ -113,7 +113,7 @@ Map/List 形状变具体。需要在开放输入处 decode 或通过真实的运
 ```bash
 calcit tests/fixtures/def-value-schema.cirru query def app.main/verify-login-decode --format edn
 calcit tests/fixtures/def-value-schema.cirru test --tag diary-boundary --require-match
-calcit src/cirru/calcit-core.cirru test calcit.core/try-decode-map-as --tag ref-alias-boundary --require-match
+calcit crates/calcit-core/cirru/calcit-core.cirru test calcit.core/try-decode-map-as --tag ref-alias-boundary --require-match
 yarn check-strict-default
 ```
 

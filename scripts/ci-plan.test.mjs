@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { needsRustIntegration, planRun, selectIntegrationTests } from "./ci-plan.mjs";
+import { extractPackageVersion, needsRustIntegration, planRun, selectIntegrationTests } from "./ci-plan.mjs";
 
 const pr = (changed, extra = {}) => planRun({ event: "pull_request", ref: "refs/pull/1/merge", headRef: "fix/x", title: "fix: x", changed, ...extra });
 const sources = {
@@ -36,12 +36,12 @@ test("light pull requests pick jobs by path", () => {
   const docs = pr(["docs/intro.md", "README.md"]);
   assert.equal(docs.rust, false);
   assert.equal(docs.wasi, false);
-  const core = pr(["src/runner/preprocess.rs"], { testSources: sources });
+  const core = pr(["crates/calcit-core/src/runner/preprocess.rs"], { testSources: sources });
   assert.deepEqual([core.rust, core.wasi, core.platform], [true, false, false]);
-  assert.equal(pr(["src/wasm/emit_wasm.rs"]).wasi, true);
+  assert.equal(pr(["crates/calcit-wasm/src/emit_wasm.rs"]).wasi, true);
   assert.equal(pr(["wasm-runtime/http-outgoing/examples/verify.py"]).wasi, true);
   assert.equal(pr(["scripts/test-wasi-stdin.mjs"]).wasi, true);
-  for (const path of ["calcit/test-traits.cirru", "tests/fixtures/def-value-schema.cirru", "src/cirru/calcit-core.cirru", "scripts/run-core-tests.mjs"]) {
+  for (const path of ["calcit/test-traits.cirru", "tests/fixtures/def-value-schema.cirru", "crates/calcit-core/cirru/calcit-core.cirru", "scripts/run-core-tests.mjs"]) {
     assert.equal(pr([path]).wasi, true, path);
   }
   const workflow = pr([".github/workflows/test.yaml"]);
@@ -51,7 +51,7 @@ test("light pull requests pick jobs by path", () => {
 });
 
 test("the streaming business replay runs for its inputs and full checks", () => {
-  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "src/wasm/emit_wasm/component_abi.rs", ".github/workflows/test.yaml"]) {
+  for (const path of ["profiling/wasi-http-stream/db/verify.rs", "crates/calcit-wasm/src/emit_wasm/component_abi.rs", ".github/workflows/test.yaml"]) {
     assert.equal(pr([path]).stream, true, path);
   }
   assert.equal(pr(["docs/intro.md"]).stream, false);
@@ -60,11 +60,11 @@ test("the streaming business replay runs for its inputs and full checks", () => 
 });
 
 test("integration tests follow the changed files", () => {
-  assert.ok(selectIntegrationTests(["src/wasm/emit_wasm.rs"], sources).includes("wasi_http_db_cli"));
+  assert.ok(selectIntegrationTests(["crates/calcit-wasm/src/emit_wasm.rs"], sources).includes("wasi_http_db_cli"));
   for (const module of ["component", "component_abi", "edn_parse", "http_proxy"]) {
-    assert.ok(selectIntegrationTests([`src/wasm/emit_wasm/${module}.rs`], sources).includes("wasi_http_db_cli"));
+    assert.ok(selectIntegrationTests([`crates/calcit-wasm/src/emit_wasm/${module}.rs`], sources).includes("wasi_http_db_cli"));
   }
-  assert.ok(!selectIntegrationTests(["src/wasm/emit_wasm/memory.rs"], sources).includes("wasi_http_db_cli"));
+  assert.ok(!selectIntegrationTests(["crates/calcit-wasm/src/emit_wasm/memory.rs"], sources).includes("wasi_http_db_cli"));
   assert.deepEqual(selectIntegrationTests(["tests/edit_cli.rs"], sources), ["edit_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fix_cli/schema_synthesis.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/fix-command.cirru"], sources), ["fix_cli"]);
@@ -73,6 +73,11 @@ test("integration tests follow the changed files", () => {
   assert.deepEqual(selectIntegrationTests(["src/bin/cli_handlers/fix/apply.rs"], sources), ["fix_cli"]);
   assert.deepEqual(selectIntegrationTests(["tests/fixtures/native-async-exit/src/lib.rs"], sources), ["native_async_exit_cli"]);
   assert.deepEqual(selectIntegrationTests(["src/lib.rs", "src/bin/cli_handlers/mod.rs"], sources), []);
+});
+
+test("extractPackageVersion reads both [package] and [workspace.package]", () => {
+  assert.equal(extractPackageVersion('[package]\nname = "calcit"\nversion = "0.58.0"\n'), "0.58.0");
+  assert.equal(extractPackageVersion('[workspace.package]\nversion = "0.58.1"\n\n[package]\nname = "calcit"\nversion.workspace = true\n'), "0.58.1");
 });
 
 test("needsRustIntegration skips integration job unless full or tests selected", () => {

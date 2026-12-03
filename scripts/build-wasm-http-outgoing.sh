@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
-dest=src/wasm/emit_wasm
+dest=crates/calcit-wasm/src/emit_wasm
 runtime=wasm-runtime/http-outgoing
 cargo metadata --locked --format-version 1 > "$out/packages.json"
 bindgen="$(python3 - "$out/packages.json" <<'PY'

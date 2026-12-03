@@ -86,7 +86,7 @@ try {
       }
     }
   }
-  await copyFile("src/cirru/calcit-core.cirru", snapshot);
+  await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
   await symlink(resolve("node_modules"), join(project, "node_modules"), "dir");
   run("test", "--tag", "spread-boundary", "--require-match");
   run("test", "--tag", "spread-proof", "--require-match");

@@ -343,7 +343,7 @@ For a core function, macro, or builtin whose behavior can be expressed in one
 namespace, attach the test directly to that definition in `calcit-core.cirru`:
 
 ```bash
-calcit src/cirru/calcit-core.cirru edit add-test calcit.core/range creates-half-open-range \
+calcit crates/calcit-core/cirru/calcit-core.cirru edit add-test calcit.core/range creates-half-open-range \
   --tags unit,core \
   --code 'quote $ assert= ([] 2 3 4) (range 2 5)'
 ```
@@ -397,7 +397,7 @@ CALCIT_BIN=target/ci/calcit bash scripts/check-docs-md.sh
 CI 的 Core and CLI checks 还统计 core Snapshot 中未归类的弱类型位置，数量只能持平或下降：
 
 ```bash
-calcit src/cirru/calcit-core.cirru analyze weak-types --summary-only --format json \
+calcit crates/calcit-core/cirru/calcit-core.cirru analyze weak-types --summary-only --format json \
   | jq '.data.summary.intents.unresolved'
 ```
 
