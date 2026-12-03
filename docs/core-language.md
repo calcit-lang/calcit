@@ -146,6 +146,34 @@ let
   assert= 8080 $ resolve-port $ {}
 ```
 
+多步 `Result` 或 `Option` 流水线应优先使用零运行时开销的早返回绑定宏 `let?` 与 `let-some?`，避免深层嵌套 `match`：
+
+- `let?`：`((x expr1) (_ expr2) ...) body...`，按顺序求值各绑定右侧表达式；遇 `:ok` 绑定载荷（`_` 表示忽略载荷仅校验成功），遇 `:err e` 立即短路返回 `(Result :err e)`。
+- `let-some?`：同形语法作用于 `Option<T>`，遇 `:some` 绑定载荷，遇 `:none` 立即短路返回 `None`。
+
+```cirru
+let
+    parse-sum $ fn (a b)
+      hint-fn $ Fn String String $ -> (Result Number String)
+      let?
+          x $ parse-float a
+          _ $ if (> x 0) (Result :ok true) (Result :err |non-positive)
+          y $ parse-float b
+        Result :ok $ &+ x y
+    lookup-sum $ fn (cfg)
+      hint-fn $ Fn (Map Tag Number) $ -> (Option Number)
+      let-some?
+          x $ cfg .get :x
+          y $ cfg .get :y
+        Some $ &+ x y
+  assert= (Result :ok 7) (parse-sum |3 |4)
+  assert= (Result :err |non-positive) (parse-sum |-1 "|not-evaluated")
+  assert= (Some 30)
+    lookup-sum $ {} (:x 10) (:y 20)
+  assert= None
+    lookup-sum $ {} (:x 10)
+```
+
 ## 6. 静态连贯 Trait、存在类型 `(Dyn Trait)` 与 `Any`
 
 顶层 `defstruct` / `defenum` 通过 `(:impls ...)` 绑定 `defimpl`（全程序唯一实现，支持跨三端静态单态化）；异构集合分发使用对象安全的 `(Dyn Trait)` 或封闭单态 `Any`：
