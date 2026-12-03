@@ -290,6 +290,22 @@ deftrait OrdinaryTrait
       "ns app.main\n  :require\n    js-ffi.browser :refer $ BlobHost\n\ndefunion UploadFile String BlobHost\n\ndefn same? (a b)\n  hint-fn $ Fn UploadFile UploadFile (-> Bool)\n  = a b\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  , same?\n  , &unit",
       "E_HOST_VALUE_EQUALITY",
     );
+
+    // 8. `&union-def:new` still validates quoted members when its name is a binding (#2762).
+    check_case(
+      "dynamic-name &union-def:new overlapping number kinds",
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote Number) (quote Int8)\n  , &unit",
+      "E_UNION_MEMBER_INVALID",
+    );
+    check_case(
+      "dynamic-name &union-def:new retired :any member",
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote :any) (quote Number)\n  , &unit",
+      "E_LEGACY_TYPE_SYNTAX",
+    );
+    let ok_entries = load_snippet_entries(
+      "ns app.main\n\ndefn main! ()\n  hint-fn $ Fn (-> Unit)\n  let\n      name :CssValue\n    &union-def:new name (quote String) (quote Number)\n  , &unit",
+    );
+    run_check_only(&ok_entries).expect("valid dynamic-name &union-def:new should pass");
   });
 }
 
