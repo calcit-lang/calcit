@@ -32,9 +32,9 @@ fn has_bound_generic_callback_input(
 }
 
 fn expand_offered_container_target(annotation: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  let expanded = CalcitTypeAnnotation::expand_schema_alias(annotation);
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(annotation);
   match expanded.as_ref() {
-    CalcitTypeAnnotation::Nullable(inner, _) => CalcitTypeAnnotation::expand_schema_alias(inner),
+    CalcitTypeAnnotation::Nullable(inner, _) => CalcitTypeAnnotation::expand_value_type_aliases(inner),
     _ => expanded,
   }
 }

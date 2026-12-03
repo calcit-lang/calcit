@@ -600,7 +600,7 @@ pub(super) fn data_shape_node_to_annotation(graph: &DataShapeGraph, node_id: usi
     )),
     DataShapeNode::Ref(inner) => Arc::new(CalcitTypeAnnotation::Ref(
       data_shape_node_to_annotation(graph, *inner, depth + 1),
-      crate::calcit::FnOpenReasonNote(None),
+      Default::default(),
     )),
     DataShapeNode::MapOption { nominal, inner, .. } => Arc::new(CalcitTypeAnnotation::Enum(
       nominal.clone(),
