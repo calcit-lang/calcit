@@ -15961,11 +15961,20 @@
               , .unwrap
           :schema $ quote $ Fn (Result T E) (-> T) (:generics T E)
           :tags $ #{} :internal
-          :tests $ [] $ %{} 'TestEntry (:name |typed-method-unwraps-ok-value)
-            :code $ quote $ let
-                ok $ assert-type (Result :ok 3) (Result Number String)
-              assert= 3 $ ok .unwrap
-            :tags $ #{} :core :unit
+          :tests $ []
+            %{} 'TestEntry (:name |typed-method-unwraps-ok-value)
+              :code $ quote $ let
+                  ok $ assert-type (Result :ok 3) (Result Number String)
+                assert= 3 $ ok .unwrap
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |typed-method-raises-on-err)
+              :code $ quote $ let
+                  err $ assert-type (Result :err |bad) (Result Number String)
+                  caught $ try
+                    do (err .unwrap) |returned-normally
+                    fn (message) message
+                assert= true $ caught .includes? |result:unwrap-received-err
+              :tags $ #{} :core :unit
         'result:unwrap-or $ %{} 'CodeEntry
           :doc "|Returns the :ok payload, or the fallback for :err."
           :code $ quote $ defn result:unwrap-or (res fallback)
