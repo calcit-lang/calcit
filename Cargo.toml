@@ -128,9 +128,9 @@ debug-assertions = true
 overflow-checks = true
 
 [profile.release]
-lto = true
+lto = "thin"
 opt-level = "s"
-codegen-units = 1
+codegen-units = 16
 panic = "unwind"
 strip = "debuginfo"
 
