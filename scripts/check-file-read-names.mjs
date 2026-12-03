@@ -10,7 +10,7 @@ const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
 const run = (...args) => execFileSync(binary, args, {
   encoding: "utf8", stdio: "pipe", timeout: 60000, maxBuffer: 16 * 1024 * 1024,
 });
-const source = resolve("src/cirru/calcit-core.cirru");
+const source = resolve("crates/calcit-core/cirru/calcit-core.cirru");
 const core = JSON.parse(run("cirru", "parse-edn", "--file", source));
 const tests = ["read-file", "read-dir"].flatMap(name => core[":files"]["'calcit.core"].defs[`'${name}`].tests);
 assert.equal(tests.length, 4);

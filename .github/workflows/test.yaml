@@ -344,7 +344,9 @@ jobs:
           chmod +x target/ci/calcit
           export PATH="$PWD/target/ci:$PATH"
           bash profiling/wasi-http-stream/run.sh
-          bash profiling/wasi-http-stream/db/run.sh bindgen
+          rm -rf "$RUNNER_TEMP/bindgen"
+          cp -a bindgen "$RUNNER_TEMP/bindgen"
+          bash profiling/wasi-http-stream/db/run.sh "$RUNNER_TEMP/bindgen"
 
   macos_main_thread:
     needs: plan
@@ -385,7 +387,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Verify no-WASM normal dependency graph
         run: |
-          if cargo tree --locked --no-default-features --edges normal | grep -E ' (wasm-encoder|calcit-bindgen|wasmtime) v'; then
+          if cargo tree -p calcit --locked --no-default-features --edges normal | grep -E ' (wasm-encoder|calcit-bindgen|wasmtime) v'; then
             echo 'WASM dependencies leaked into the no-WASM build' >&2
             exit 1
           fi
@@ -546,7 +548,7 @@ jobs:
           UNRESOLVED_LIMIT: "0"
         run: |
           set -euo pipefail
-          actual="$("$CALCIT_BIN" src/cirru/calcit-core.cirru analyze weak-types --summary-only --format json | jq -e '.data.summary.intents.unresolved')"
+          actual="$("$CALCIT_BIN" crates/calcit-core/cirru/calcit-core.cirru analyze weak-types --summary-only --format json | jq -e '.data.summary.intents.unresolved')"
           echo "unresolved weak types in core: ${actual} (limit ${UNRESOLVED_LIMIT})"
           if (( actual > UNRESOLVED_LIMIT )); then
             echo "::error title=Unresolved weak types grew::${actual} > ${UNRESOLVED_LIMIT}. Give the new core positions concrete types; list intentional open boundaries with the existing intent classes."

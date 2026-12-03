@@ -49,7 +49,7 @@ const scenarios = [
   },
   {
     name: "Option helper context recommends receiver method",
-    args: ["src/cirru/calcit-core.cirru", "query", "context", "calcit.core/option:some?", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", "calcit.core/option:some?", "--format", "json"],
     check(result) {
       assert.equal(result.data.id, "calcit.core/option:some?");
       assert.match(result.data.doc, /\.some\?/);
@@ -58,7 +58,7 @@ const scenarios = [
   },
   ...["def", "schema", "context"].map(command => ({
     name: `to-calcit-data ${command} preserves the optional Bool contract`,
-    args: ["src/cirru/calcit-core.cirru", "query", command, "calcit.core/to-calcit-data", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", command, "calcit.core/to-calcit-data", "--format", "json"],
     check(result) {
       assert.deepEqual(result.data.runtime_arity, { min: 1, max: 2 });
       const schema = JSON.stringify(result.data.schema ?? result.data.canonical_schema);
@@ -72,7 +72,7 @@ const scenarios = [
   })),
   ...["def", "context"].map(command => ({
     name: `read-dir ${command} preserves Proc omission evidence`,
-    args: ["src/cirru/calcit-core.cirru", "query", command, "calcit.core/read-dir", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", command, "calcit.core/read-dir", "--format", "json"],
     check(result) {
       assert.deepEqual(result.data.runtime_arity, { min: 1, max: 2 });
       assert.equal(result.data.id, "calcit.core/read-dir");
@@ -95,7 +95,7 @@ const scenarios = [
   })),
   {
     name: "non-nil predicate context distinguishes Option variants",
-    args: ["src/cirru/calcit-core.cirru", "query", "context", "calcit.core/non-nil?", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", "calcit.core/non-nil?", "--format", "json"],
     check(result) {
       assert.equal(result.data.id, "calcit.core/non-nil?");
       assert.match(result.data.doc, /Option variant/);
@@ -105,7 +105,7 @@ const scenarios = [
   },
   {
     name: "Result helper context recommends receiver method",
-    args: ["src/cirru/calcit-core.cirru", "query", "context", "calcit.core/result:ok?", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", "calcit.core/result:ok?", "--format", "json"],
     check(result) {
       assert.equal(result.data.id, "calcit.core/result:ok?");
       assert.match(result.data.doc, /\.ok\?/);
@@ -131,7 +131,7 @@ const scenarios = [
     ["result:unwrap-or-else", "Result", ".unwrap-or-else", 1],
   ].map(([helper, constructor, method, count]) => ({
     name: `${helper} examples use nominal constructors and receiver methods`,
-    args: ["src/cirru/calcit-core.cirru", "query", "context", `calcit.core/${helper}`, "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", `calcit.core/${helper}`, "--format", "json"],
     check(result) {
       assert.equal(result.data.id, `calcit.core/${helper}`);
       assert.equal(result.data.examples.total, count);
@@ -199,7 +199,7 @@ const scenarios = [
   },
   ...["Number", "Dynamic"].map(payload => ({
     name: `Option ${payload} map retains implementation callback evidence`,
-    args: ["src/cirru/calcit-core.cirru", "query", "type", `:: 'Option '${payload}`, "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type", `:: 'Option '${payload}`, "--format", "json"],
     check(result) {
       const method = result.data.methods.find(method => method.name === ".map");
       assert.equal(method.status, payload === "Number" ? "proven" : "open");
@@ -216,7 +216,7 @@ const scenarios = [
   })),
   {
     name: "checked Result map declares its unbound output variable",
-    args: ["src/cirru/calcit-core.cirru", "query", "type", ":: 'Result 'Number 'String", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type", ":: 'Result 'Number 'String", "--format", "json"],
     check(result) {
       const method = result.data.methods.find(method => method.name === ".map");
       assert.equal(method.status, "proven");
@@ -265,7 +265,7 @@ const scenarios = [
   },
   {
     name: "FsPath write definition example uses the preferred method",
-    args: ["src/cirru/calcit-core.cirru", "query", "context", "calcit.core/fs-path:write-text", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", "calcit.core/fs-path:write-text", "--format", "json"],
     check(result) {
       assert.equal(result.data.examples.total, 1);
       assert.match(result.data.examples.items[0]?.cirru, /\.write-text!/);
@@ -507,7 +507,7 @@ const scenarios = [
   },
   {
     name: "lexical collection query keeps source generic names",
-    args: ["src/cirru/calcit-core.cirru", "query", "type-at", "calcit.core/interleave", "--path", "code@3.3.2", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type-at", "calcit.core/interleave", "--path", "code@3.3.2", "--format", "json"],
     check(result) {
       assert.deepEqual(result.diagnostics, []);
       assert.equal(result.data.inferred_type, "List T");
@@ -663,7 +663,7 @@ const scenarios = [
   },
   {
     name: "core library config inventory",
-    args: ["src/cirru/calcit-core.cirru", "config", "show", "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "config", "show", "--format", "json"],
     check(result) {
       const entry = result.data?.entries?.[0];
       if (result.command !== "config.show" || result.data?.package !== "calcit" || entry?.name !== "default") {
@@ -1164,7 +1164,7 @@ const scenarios = [
   ].flatMap(([defId, expectedLayer]) =>
     ["def", "context"].map((command) => ({
       name: `query ${command} exposes explicit layer ${expectedLayer} for ${defId}`,
-      args: ["src/cirru/calcit-core.cirru", "query", command, defId, "--format", "json"],
+      args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", command, defId, "--format", "json"],
       check(result) {
         assert.equal(result.command, `query.${command}`);
         assert.equal(result.data.layer, expectedLayer);
@@ -1182,7 +1182,7 @@ for (const [definition, method, legacy] of [
 ]) {
   scenarios.push({
     name: `${definition} offers a canonical receiver example`,
-    args: ["src/cirru/calcit-core.cirru", "query", "context", `calcit.core/${definition}`, "--format", "json"],
+    args: ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", `calcit.core/${definition}`, "--format", "json"],
     check(result) {
       const example = result.data.examples.items[0]?.cirru;
       assert.equal(result.data.id, `calcit.core/${definition}`);
@@ -1405,7 +1405,7 @@ for (const { name, base, expectedStatus = 0, check } of [
 }
 assert.deepEqual(readFileSync("calcit/test.cirru"), querySnapshotBefore, "query and config reads must not mutate the Snapshot");
 
-const lexicalHuman = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "type-at", "calcit.core/interleave", "--path", "code@3.3.2"], {
+const lexicalHuman = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type-at", "calcit.core/interleave", "--path", "code@3.3.2"], {
   encoding: "utf8", maxBuffer: 4 * 1024 * 1024, env: { ...process.env, NO_COLOR: "1" },
 });
 assert.ifError(lexicalHuman.error);
@@ -1453,7 +1453,7 @@ const retiredAnyQuery = spawnSync(binary, ["calcit/test.cirru", "query", "type",
 assert.notEqual(retiredAnyQuery.status, 0, "query type :any must fail");
 assert.match(retiredAnyQuery.stderr, /E_LEGACY_TYPE_SYNTAX/, "query type :any must report E_LEGACY_TYPE_SYNTAX");
 
-const apiTypeQuery = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "type", ":: 'Option 'Number"], {
+const apiTypeQuery = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "type", ":: 'Option 'Number"], {
   encoding: "utf8",
   maxBuffer: 4 * 1024 * 1024,
   env: { ...process.env, NO_COLOR: "1" },
@@ -1492,7 +1492,7 @@ for (const target of [":: 'List 'Number", ":: 'Map 'Tag 'Number", ":: 'Set 'Numb
   }
 }
 for (const [definition, role] of [["option:unwrap", "internal"], ["&str:includes?", "internal"]]) {
-  const queried = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "def", `calcit.core/${definition}`, "--format", "json"], {
+  const queried = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", `calcit.core/${definition}`, "--format", "json"], {
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, NO_COLOR: "1" },
@@ -1501,7 +1501,7 @@ for (const [definition, role] of [["option:unwrap", "internal"], ["&str:includes
   assert.ok(JSON.parse(queried.stdout).data.tags.includes(role), `${definition} lost its ${role} role`);
 }
 
-const directOptionQuery = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "def", "calcit.core/Option", "--format", "json"], {
+const directOptionQuery = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", "calcit.core/Option", "--format", "json"], {
   encoding: "utf8",
   maxBuffer: 4 * 1024 * 1024,
   env: { ...process.env, NO_COLOR: "1" },
@@ -1511,7 +1511,7 @@ assert.match(JSON.parse(directOptionQuery.stdout).data.doc, /Option :some value/
 
 // Public data constructors and numeric functions must not look like implementation helpers.
 for (const definition of ["Option", "Result", "cos", "sin", "sqrt", "floor", "ceil", "round", "pow"]) {
-  const queried = spawnSync(binary, ["src/cirru/calcit-core.cirru", "query", "context", `calcit.core/${definition}`, "--format", "json"], {
+  const queried = spawnSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", "context", `calcit.core/${definition}`, "--format", "json"], {
     encoding: "utf8",
     maxBuffer: 4 * 1024 * 1024,
     env: { ...process.env, NO_COLOR: "1" },
@@ -1600,7 +1600,7 @@ try {
   // Execute the queried examples through the real JS compiler, not a second
   // hand-written copy of their source or a host-only conversion assertion.
   const conversionSnapshot = join(fixtureDir, "conversion.cirru");
-  copyFileSync("src/cirru/calcit-core.cirru", conversionSnapshot);
+  copyFileSync("crates/calcit-core/cirru/calcit-core.cirru", conversionSnapshot);
   symlinkSync(resolve("node_modules"), join(fixtureDir, "node_modules"), "dir");
   const conversionRun = (...args) => {
     const child = spawnSync(namingBinary, [conversionSnapshot, ...args], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
@@ -1861,13 +1861,13 @@ for (const rule of ["tag-match-to-match-v1", "required-struct-field-v1"]) {
 const viewTasks = [
   {
     task: "JS text conversion: optional string-preserving argument",
-    snapshot: "src/cirru/calcit-core.cirru",
+    snapshot: "crates/calcit-core/cirru/calcit-core.cirru",
     args: ["query", "schema", "calcit.core/to-calcit-data"],
     answer: /Runtime Proc arity: `1\.\.=2`[\s\S]*Fn Dynamic Bool/,
   },
   {
     task: "JS text conversion: executable string-preserving example",
-    snapshot: "src/cirru/calcit-core.cirru",
+    snapshot: "crates/calcit-core/cirru/calcit-core.cirru",
     args: ["query", "def", "calcit.core/to-calcit-data", "--only", "examples"],
     answer: /assert= \(\[\] \|:keyword\)\n  to-calcit-data \(js-array \|:keyword\) true/,
   },
@@ -1885,7 +1885,7 @@ const viewTasks = [
   },
   {
     task: "one definition: option:some? usage example",
-    snapshot: "src/cirru/calcit-core.cirru",
+    snapshot: "crates/calcit-core/cirru/calcit-core.cirru",
     args: ["query", "def", "calcit.core/option:some?", "--only", "examples"],
     answer: /Some 1\n\s+, \.some\?/,
   },

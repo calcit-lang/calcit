@@ -175,22 +175,18 @@ WASM 后端与 FFI ABI 的实现集中在 `src/wasm/`，对外公开路径保持
 
 | 文件 | 公开路径 | 需要 `wasm` feature |
 | --- | --- | --- |
-| `src/wasm/emit_wasm.rs` 及 `emit_wasm/` | `calcit::codegen::emit_wasm` | 是 |
-| `src/wasm/wasm_cli.rs` | `calcit::wasm_cli` | 是 |
-| `src/wasm/ffi_abi.rs`、`ffi_async.rs` | `calcit::ffi_abi`、`calcit::ffi_async` | 否（仅非 wasm32 目标才编译；不需要 wasm feature） |
-| `src/wasm/ffi_interface_ir.rs` | `calcit::ffi_interface_ir` | 否 |
+| `crates/calcit-wasm/src/emit_wasm.rs` 及 `emit_wasm/` | `calcit::codegen::emit_wasm` | 是 |
+| `crates/calcit-wasm/src/wasm_cli.rs` | `calcit::wasm_cli` | 是 |
+| `crates/calcit-core/src/wasm/ffi_abi.rs`、`ffi_async.rs` | `calcit::ffi_abi`、`calcit::ffi_async` | 否（仅非 wasm32 目标才编译；不需要 wasm feature） |
+| `crates/calcit-core/src/wasm/ffi_interface_ir.rs` | `calcit::ffi_interface_ir` | 否 |
 
-`src/wasm/mod.rs` 是统一入口 `calcit::wasm`：按上表的 feature 条件重新导出 `WasmTarget`、`WasmBoundary`、`emit_wasm`、`validate_wasm_target`、`validate_wasm_boundary`、`check_wasm_command_component`、`WasmCliOptions`、`run`，以及三个 FFI 模块。这些模块仍通过 `src/lib.rs` 与 `src/codegen.rs` 里的 `#[path]` 声明挂载，所以 FFI 模块不会被 `wasm` feature 门控。
+根 crate 的 `calcit::wasm` 与独立 crate `calcit-wasm` 一起提供上述入口：FFI 模块留在 `calcit-core` 中以保证不开启 `wasm` feature 时依然可用；WASM/WASI codegen 与 `wasm_cli` 隔离在独立的 Cargo workspace 成员 `crates/calcit-wasm` 中，由编译器直接强制边界，不逆向依赖 `calcit`、JS backend 或 CLI 分析模块。
 
-本仓库内 `src/wasm/` 之外的调用方（`src/bin/`、`tests/` 等）统一通过 `calcit::wasm` 使用这些条目，例如 `calcit::wasm::WasmCliOptions`、`calcit::wasm::run`、`calcit::wasm::ffi_abi::…`。上表中的旧公开路径继续保留为兼容别名，供外部使用者过渡；是否移除属于后续非 patch 版本的决定，patch 版本不删除。
+本仓库内 `crates/calcit-wasm/` 之外的调用方（`src/bin/`、`tests/` 等）继续通过 `calcit::wasm` 使用这些条目，例如 `calcit::wasm::WasmCliOptions`、`calcit::wasm::run`、`calcit::wasm::ffi_abi::…`。上表中的公开路径继续在根 crate `calcit` 上保留，外部使用者无需改动导入。
 
-`cargo test boundary_tests` 会扫描 `src/`、`tests/` 与 `benches/`，在以下情况失败：直接引用 `src/wasm/` 下的实现文件，或把 `emit_wasm`、`wasm_cli`、`ffi_abi`、`ffi_async`、`ffi_interface_ir` 作为路径段使用而前面不是 `wasm::`。`src/lib.rs` 与 `src/codegen.rs` 的 `#[path]` 挂载是唯一的允许项。新增对外条目时同时更新 `src/wasm/mod.rs` 的重新导出。
+### Core crate 边界
 
-### Host facade
-
-`src/wasm/host.rs` 是该目录依赖主 crate 内部的唯一入口：`calcit`、`data`、`snapshot`、`builtins`、`runner`、`program`、`util`、`call_stack`、`codegen`、`js_ffi_source`，以及 CLI 驱动用到的 `ProgramEntries`、`load_core_snapshot` 等根级条目，都在这里用 `pub(crate) use` 重新导出。`src/wasm/` 下的其他文件只写 `crate::wasm::host::…`，不直接写 `crate::<主 crate 内部模块>`，例如 `use crate::wasm::host::calcit::Calcit;`、`crate::wasm::host::runner::preprocess::infer_static_type_from_expr`。没有 `wasm` feature 时只导出 FFI interface IR 需要的 `calcit`、`data`、`snapshot`，其余条目按 feature 门控。
-
-`wasm::boundary_tests` 中的 `wasm_dir_reaches_main_crate_only_through_host` 会扫描 `src/wasm/` 下所有 `.rs` 文件（忽略注释与字符串，展开多行 `use crate::{…}`），除 `host.rs` 外（`mod.rs` 也不例外），出现 `crate::` 后接 `wasm`、`wasm_cli`、`ffi_abi`、`ffi_async`、`ffi_interface_ir`、`codegen::emit_wasm` 之外的名字就会失败；裸 `crate::codegen`（含 `use crate::codegen;`、分组与 `as`）同样会失败。需要新的主 crate 条目时，先在 `host.rs` 增加重新导出，再在调用处经由 `crate::wasm::host` 使用。
+`crates/calcit-wasm` 在 `Cargo.toml` 中只依赖 `calcit-core` 与解析/编码库，不依赖根 crate `calcit`。这样 Cargo workspace 本身强制执行单向依赖（`calcit-wasm -> calcit-core`），任何违反边界的逆向引用都会在编译期直接失败。
 
 ## 内存模型与 Arena 回收
 

@@ -25,15 +25,18 @@ const CI = [/^\.github\/workflows\/test\.yaml$/, /^scripts\/ci-(plan|check-all)\
 // Files the WASI jobs build or run directly, including the snapshots and scripts that the
 // WASI 0.3 job replays on the `wasi` backend (keep in sync with .github/workflows/test.yaml).
 const WASI = [
-  ...CI, /^wasm-runtime\/http-outgoing\//, /^src\/wasm\//, /^src\/bin\/wasi_preprocess_harness\.rs$/,
+  ...CI, /^wasm-runtime\/http-outgoing\//, /^crates\/calcit-wasm\//, /^src\/bin\/wasi_preprocess_harness\.rs$/,
   /wasi/i, /^scripts\/.*wasm/, /^tests\/(component_wasm_cli|wasm_support_matrix)\.rs$/,
-  /^tests\/fixtures\/component-/, /^Cargo\.(toml|lock)$/, /^rust-toolchain/,
-  /^src\/cirru\/calcit-core\.cirru$/, /^calcit\/test-(types-inference|traits)\.cirru$/,
+  /^tests\/fixtures\/component-/, /^(crates\/[^/]+\/)?Cargo\.toml$/, /^Cargo\.lock$/, /^rust-toolchain/,
+  /^crates\/calcit-core\/cirru\/calcit-core\.cirru$/, /^calcit\/test-(types-inference|traits)\.cirru$/,
   /^tests\/fixtures\/def-value-schema\.cirru$/,
   /^scripts\/(run-core-tests|check-nil-predicate|check-wasi-number-text|test-published-wasi-http-business)\./,
 ];
 // Files that decide what the macOS and Ubuntu 22.04 no-WASM binaries link and how they start.
-const PLATFORM = [...CI, /^Cargo\.(toml|lock)$/, /^build\.rs$/, /^rust-toolchain/, /^\.cargo\//, /^src\/bin\/cr\.rs$/];
+const PLATFORM = [
+  ...CI, /^(crates\/[^/]+\/)?Cargo\.toml$/, /^Cargo\.lock$/, /^(crates\/calcit-core\/)?build\.rs$/, /^rust-toolchain/, /^\.cargo\//,
+  /^src\/bin\/cr\.rs$/,
+];
 // Path segments too generic to pick an integration test by name.
 const GENERIC_SEGMENTS = new Set(["src", "bin", "lib", "mod", "main", "cli", "cli_handlers", "common", "util", "tests", "fixtures"]);
 
@@ -75,7 +78,7 @@ export function planRun({ event, ref, headRef = "", title = "", headMessage = ""
     rust: !docsOnly,
     rustTests: docsOnly ? [] : selectIntegrationTests(changed, testSources),
     wasi: matches(WASI),
-    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^src\/wasm\/emit_wasm\/(component|component_abi)\.rs$/]),
+    stream: matches([...CI, /^profiling\/wasi-http-stream\//, /^crates\/calcit-wasm\/src\/emit_wasm\/(component|component_abi)\.rs$/]),
     platform: matches(PLATFORM),
   };
 }
@@ -92,7 +95,7 @@ export function selectIntegrationTests(changed, testSources) {
   const picked = new Set();
   for (const path of changed) {
     // The HTTP+DB suite runs SQL results through the Component ABI and the typed EDN encoder.
-    if (/^src\/wasm\/emit_wasm(?:\/(?:component|component_abi|edn_parse|http_proxy))?\.rs$/.test(path) && names.includes("wasi_http_db_cli")) {
+    if (/^crates\/calcit-wasm\/src\/emit_wasm(?:\/(?:component|component_abi|edn_parse|http_proxy))?\.rs$/.test(path) && names.includes("wasi_http_db_cli")) {
       picked.add("wasi_http_db_cli");
     }
     const own = /^tests\/([\w-]+)(?:\.rs|\/.*\.rs)$/.exec(path);
@@ -104,8 +107,9 @@ export function selectIntegrationTests(changed, testSources) {
     for (const name of names) {
       if (needles.some((needle) => testSources[name].includes(needle))) picked.add(name);
     }
-    if (path.startsWith("src/") && path.endsWith(".rs")) {
-      const segments = [...dirname(path).split("/"), basename(path, ".rs")].filter((segment) => !GENERIC_SEGMENTS.has(segment));
+    const srcPath = path.startsWith("crates/") ? path.replace(/^crates\/[^/]+\//, "") : path;
+    if (srcPath.startsWith("src/") && srcPath.endsWith(".rs")) {
+      const segments = [...dirname(srcPath).split("/"), basename(srcPath, ".rs")].filter((segment) => !GENERIC_SEGMENTS.has(segment));
       for (const segment of segments) {
         for (const name of names) if (name === segment || name.startsWith(`${segment}_`)) picked.add(name);
       }
@@ -133,10 +137,15 @@ function hasFullEvidence(repo, tree) {
   return false;
 }
 
-// The [package] version of Cargo.toml at a revision (needs the parent commit fetched).
+// Extract the version from either a `[package]` or `[workspace.package]` section of Cargo.toml.
+export function extractPackageVersion(manifest) {
+  return /^\[(?:workspace\.)?package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+}
+
+// The [package] or [workspace.package] version of Cargo.toml at a revision (needs the parent commit fetched).
 function packageVersion(revision) {
   const manifest = sh("git", ["show", `${revision}:Cargo.toml`]);
-  return /^\[package\][^[]*?^version\s*=\s*"([^"]+)"/m.exec(manifest)?.[1];
+  return extractPackageVersion(manifest);
 }
 
 function main() {

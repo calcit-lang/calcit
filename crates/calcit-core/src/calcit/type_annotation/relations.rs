@@ -1,0 +1,1451 @@
+use super::*;
+
+/// #2611: `:where (T AnyEnum)` and `:where (T AnyStruct)` are family bounds.
+/// They parse as bare trait references named after the family; this names the
+/// family such a reference stands for.
+pub(crate) fn family_of_bound_trait(trait_def: &CalcitTrait) -> Option<&'static str> {
+  if trait_def.runtime_id.is_some() || trait_def.definition_ref.is_some() || !trait_def.methods.is_empty() {
+    return None;
+  }
+  match trait_def.name.ref_str() {
+    "AnyEnum" => Some("AnyEnum"),
+    "AnyStruct" => Some("AnyStruct"),
+    _ => None,
+  }
+}
+
+pub(super) fn capability_has_family(capability: &CalcitTypeAnnotation, family: &str) -> bool {
+  match capability {
+    CalcitTypeAnnotation::Trait(trait_def) => family_of_bound_trait(trait_def) == Some(family),
+    CalcitTypeAnnotation::TraitSet(traits) => traits.iter().any(|trait_def| family_of_bound_trait(trait_def) == Some(family)),
+    _ => false,
+  }
+}
+
+/// A family bound admits only a named member: a concrete enum (or struct), or
+/// a type variable carrying the same bound. The family itself and `Dynamic`
+/// are not members, so the caller's concrete type is never lost.
+pub(super) fn is_family_member(actual: &CalcitTypeAnnotation, family: &str, capabilities: Option<&TypeBindings>) -> bool {
+  if let CalcitTypeAnnotation::TypeVar(name) = actual {
+    return capabilities
+      .and_then(|items| items.get(name))
+      .is_some_and(|capability| capability_has_family(capability, family));
+  }
+  if actual.open_family_name().is_some()
+    || matches!(
+      actual,
+      CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Custom(_)
+    )
+  {
+    return false;
+  }
+  CalcitTypeAnnotation::open_family_type(family).is_some_and(|node| actual.is_proven_for(&node))
+}
+
+/// `Some` when `required` involves a family bound: at a call site the bound
+/// itself (possibly beside traits), or inside the function body the family
+/// type that a bounded type variable is passed to.
+pub(super) fn family_bound_proof(
+  actual: &CalcitTypeAnnotation,
+  required: &CalcitTypeAnnotation,
+  capabilities: Option<&TypeBindings>,
+) -> Option<bool> {
+  let required_traits: &[Arc<CalcitTrait>] = match required {
+    CalcitTypeAnnotation::Trait(trait_def) => std::slice::from_ref(trait_def),
+    CalcitTypeAnnotation::TraitSet(traits) => traits.as_slice(),
+    _ => {
+      // Substitution rebuilds nodes, so match the family by shape, not identity.
+      let family = match required {
+        CalcitTypeAnnotation::AnonymousEnum => "AnyEnum",
+        _ if required == ANY_STRUCT_TYPE.as_ref() => "AnyStruct",
+        _ => return None,
+      };
+      let CalcitTypeAnnotation::TypeVar(name) = actual else {
+        return None;
+      };
+      let capability = capabilities?.get(name)?;
+      return capability_has_family(capability, family).then_some(true);
+    }
+  };
+  if !required_traits.iter().any(|trait_def| family_of_bound_trait(trait_def).is_some()) {
+    return None;
+  }
+  Some(required_traits.iter().all(|trait_def| match family_of_bound_trait(trait_def) {
+    Some(family) => is_family_member(actual, family, capabilities),
+    None => proves_trait_bound(actual, &CalcitTypeAnnotation::Trait(trait_def.clone()), capabilities),
+  }))
+}
+
+/// Capability evidence proves only a trait obligation, never value identity.
+pub(crate) fn proves_trait_bound(
+  actual: &CalcitTypeAnnotation,
+  required: &CalcitTypeAnnotation,
+  capabilities: Option<&TypeBindings>,
+) -> bool {
+  if let Some(proven) = family_bound_proof(actual, required, capabilities) {
+    return proven;
+  }
+  let capability = match actual {
+    CalcitTypeAnnotation::TypeVar(name) => capabilities.and_then(|items| items.get(name)).map(AsRef::as_ref),
+    _ => None,
+  };
+  let Some(capability) = capability else {
+    return actual.is_proven_for(required);
+  };
+  let provided = match capability {
+    CalcitTypeAnnotation::Trait(trait_def) => std::slice::from_ref(trait_def),
+    CalcitTypeAnnotation::TraitSet(traits) => traits.as_slice(),
+    _ => return false,
+  };
+  match required {
+    CalcitTypeAnnotation::Trait(required) => provided
+      .iter()
+      .any(|actual| CalcitTypeAnnotation::trait_annotation_proves(actual, required)),
+    CalcitTypeAnnotation::TraitSet(required) => required.iter().all(|required| {
+      provided
+        .iter()
+        .any(|actual| CalcitTypeAnnotation::trait_annotation_proves(actual, required))
+    }),
+    CalcitTypeAnnotation::TypeRef(reference, args) if args.is_empty() => provided.iter().any(|actual| {
+      actual.validate_reachable_method_schemas().is_ok() && CalcitTypeAnnotation::trait_upcasts_to_type_ref(actual, reference)
+    }),
+    _ => false,
+  }
+}
+
+/// One call's inference variables are distinct from the caller's rigid variables.
+/// Source annotations and diagnostics keep their original names.
+#[derive(Clone, Default)]
+pub(crate) struct CallTypeProof {
+  pub(super) renaming: TypeBindings,
+  pub(super) bindings: TypeBindings,
+  pub(super) fresh_names: HashSet<Arc<str>>,
+  pub(super) prepared_input_names: HashSet<Arc<str>>,
+  pub(super) unresolved_inputs: HashSet<Arc<str>>,
+  /// Fresh variables whose prepared binding is a peer upper bound strictly
+  /// wider than some contributor, such as `Scalar` from `Number` and `Scalar`.
+  pub(super) widened_inputs: HashSet<Arc<str>>,
+  pub(super) caller_capabilities: Option<Arc<TypeBindings>>,
+}
+
+/// Whether `Dynamic` (or an untyped callable) appears anywhere in the type.
+pub(super) fn mentions_dynamic(annotation: &CalcitTypeAnnotation) -> bool {
+  match annotation {
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::DynFn => true,
+    CalcitTypeAnnotation::TypeRef(_, args)
+    | CalcitTypeAnnotation::Struct(_, args)
+    | CalcitTypeAnnotation::Enum(_, args)
+    | CalcitTypeAnnotation::Tuple(args) => args.iter().any(|arg| mentions_dynamic(arg)),
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner) => mentions_dynamic(inner),
+    CalcitTypeAnnotation::Map(key, value) => mentions_dynamic(key) || mentions_dynamic(value),
+    CalcitTypeAnnotation::Fn(signature) => {
+      signature.arg_types.iter().any(|arg| mentions_dynamic(arg))
+        || mentions_dynamic(&signature.return_type)
+        || signature.rest_type.as_deref().is_some_and(mentions_dynamic)
+    }
+    _ => false,
+  }
+}
+
+pub(super) fn type_variable_names(types: &[Arc<CalcitTypeAnnotation>]) -> HashSet<Arc<str>> {
+  collect_type_variable_names(types, false)
+}
+
+pub(crate) fn free_type_variable_names(types: &[Arc<CalcitTypeAnnotation>]) -> Vec<Arc<str>> {
+  let mut names = collect_type_variable_names(types, true).into_iter().collect::<Vec<_>>();
+  names.sort();
+  names
+}
+
+/// Recover lexical variables from checked locals, including captures of zero-argument closures.
+/// Nested definitions own their parameter scopes and must not contribute binder names.
+pub(crate) fn lexical_type_variables_in_forms<'a>(forms: impl IntoIterator<Item = &'a Calcit>) -> Vec<Arc<str>> {
+  let mut pending = forms.into_iter().collect::<Vec<_>>();
+  let mut types = vec![];
+  while let Some(form) = pending.pop() {
+    match form {
+      Calcit::Local(local) => types.push(local.type_info.clone()),
+      Calcit::List(items) => {
+        if matches!(
+          items.first(),
+          Some(Calcit::Syntax(
+            CalcitSyntax::Defn | CalcitSyntax::Defmacro | CalcitSyntax::DefWasmExport | CalcitSyntax::DefWasmImport,
+            _
+          ))
+        ) {
+          continue;
+        }
+        pending.extend(items.iter());
+      }
+      _ => {}
+    }
+  }
+  free_type_variable_names(&types)
+}
+
+pub(super) fn collect_type_variable_names(types: &[Arc<CalcitTypeAnnotation>], free_only: bool) -> HashSet<Arc<str>> {
+  fn walk(annotation: &CalcitTypeAnnotation, free_only: bool, bound: &HashSet<Arc<str>>, names: &mut HashSet<Arc<str>>) {
+    match annotation {
+      CalcitTypeAnnotation::TypeVar(name) => {
+        if !bound.contains(name) {
+          names.insert(Arc::clone(name));
+        }
+      }
+      CalcitTypeAnnotation::TypeRef(_, args)
+      | CalcitTypeAnnotation::Struct(_, args)
+      | CalcitTypeAnnotation::Enum(_, args)
+      | CalcitTypeAnnotation::Tuple(args) => {
+        for ty in args.iter() {
+          walk(ty, free_only, bound, names);
+        }
+      }
+      CalcitTypeAnnotation::List(inner)
+      | CalcitTypeAnnotation::Set(inner)
+      | CalcitTypeAnnotation::Ref(inner, _)
+      | CalcitTypeAnnotation::Nullable(inner, _)
+      | CalcitTypeAnnotation::Variadic(inner) => walk(inner, free_only, bound, names),
+      CalcitTypeAnnotation::Map(key, value) => {
+        walk(key, free_only, bound, names);
+        walk(value, free_only, bound, names);
+      }
+      CalcitTypeAnnotation::Fn(signature) => {
+        let mut owned_bound;
+        let active_bound = if free_only && !signature.generics.is_empty() {
+          owned_bound = bound.clone();
+          owned_bound.extend(signature.generics.iter().cloned());
+          &owned_bound
+        } else {
+          bound
+        };
+        for ty in signature.arg_types.iter() {
+          walk(ty, free_only, active_bound, names);
+        }
+        walk(&signature.return_type, free_only, active_bound, names);
+        if let Some(guard) = &signature.guard {
+          walk(guard, free_only, active_bound, names);
+        }
+        if let Some(rest) = &signature.rest_type {
+          walk(rest, free_only, active_bound, names);
+        }
+        for case in signature.cases.iter() {
+          walk(&CalcitTypeAnnotation::Fn(case.clone()), free_only, bound, names);
+        }
+      }
+      _ => {}
+    }
+  }
+
+  let mut names = HashSet::new();
+  let empty_bound = HashSet::new();
+  for ty in types {
+    walk(ty, free_only, &empty_bound, &mut names);
+  }
+  names
+}
+
+impl CallTypeProof {
+  /// Starts a proof for one call: each callee generic is renamed to a fresh
+  /// variable so caller variables with the same name stay distinct and rigid.
+  pub(crate) fn new(generics: &[Arc<str>], expected: &[Arc<CalcitTypeAnnotation>], actual: &[Arc<CalcitTypeAnnotation>]) -> Self {
+    if generics.is_empty() {
+      return Self::default();
+    }
+    let mut occupied = type_variable_names(actual);
+    occupied.extend(type_variable_names(expected));
+    let mut ordered = generics.to_vec();
+    ordered.sort();
+    ordered.dedup();
+    let mut renaming = TypeBindings::new();
+    let mut fresh_names = HashSet::new();
+    let mut index = 0;
+    for name in ordered {
+      let fresh = loop {
+        let candidate: Arc<str> = Arc::from(format!("#call-type:{index}"));
+        index += 1;
+        if occupied.insert(candidate.clone()) {
+          break candidate;
+        }
+      };
+      fresh_names.insert(fresh.clone());
+      renaming.insert(name, Arc::new(CalcitTypeAnnotation::TypeVar(fresh)));
+    }
+    Self {
+      renaming,
+      bindings: TypeBindings::new(),
+      fresh_names,
+      prepared_input_names: HashSet::new(),
+      unresolved_inputs: HashSet::new(),
+      widened_inputs: HashSet::new(),
+      caller_capabilities: None,
+    }
+  }
+
+  pub(crate) fn with_caller_capabilities(mut self, capabilities: Option<Arc<TypeBindings>>) -> Self {
+    self.caller_capabilities = capabilities;
+    self
+  }
+
+  pub(super) fn collect_prepared_constraints<'a>(
+    &self,
+    inputs: impl IntoIterator<Item = (&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation)>,
+  ) -> HashMap<Arc<str>, Vec<Arc<CalcitTypeAnnotation>>> {
+    let mut constraints: HashMap<Arc<str>, Vec<Arc<CalcitTypeAnnotation>>> = HashMap::new();
+    for (actual, expected) in inputs {
+      // A polymorphic callback owns its quantifiers. Its existing contextual
+      // instantiation below must run before its output can become evidence.
+      if matches!((actual, expected), (CalcitTypeAnnotation::Fn(actual), CalcitTypeAnnotation::Fn(_))
+        if !actual.generics.is_empty())
+      {
+        continue;
+      }
+      let expected = expected.substitute_type_vars(&self.renaming);
+      let mut independent = TypeBindings::new();
+      if actual
+        .prove_available_bindings_for_fresh(&expected, &mut independent, &self.fresh_names)
+        .is_mismatch()
+        || independent.keys().any(|name| !self.fresh_names.contains(name))
+      {
+        continue;
+      }
+      for (name, evidence) in independent {
+        constraints.entry(name).or_default().push(evidence);
+      }
+    }
+    constraints
+  }
+
+  /// Returns the closed meta-type annotation shared by all entries when every
+  /// peer describes the same runtime definition kind (`StructDef`, `EnumDef`,
+  /// `Trait`, or `Impl`), without ever widening across unrelated kinds.
+  pub(super) fn closed_definition_supertype(evidence: &[Arc<CalcitTypeAnnotation>]) -> Option<Arc<CalcitTypeAnnotation>> {
+    let kind_of = |annotation: &CalcitTypeAnnotation| -> Option<&'static str> {
+      match annotation {
+        CalcitTypeAnnotation::StructDef(_) => Some("struct-def"),
+        CalcitTypeAnnotation::EnumDef(_) => Some("enum-def"),
+        CalcitTypeAnnotation::Custom(value) => match value.as_ref() {
+          Calcit::Trait(_) => Some("trait"),
+          Calcit::Impl(_) => Some("impl"),
+          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "struct-def") => Some("struct-def"),
+          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "enum-def") => Some("enum-def"),
+          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "trait") => Some("trait"),
+          _ if CalcitTypeAnnotation::custom_keyword_matches(value, "impl") => Some("impl"),
+          _ => None,
+        },
+        _ => None,
+      }
+    };
+    let first_kind = kind_of(evidence.first()?.as_ref())?;
+    if evidence.iter().all(|item| kind_of(item.as_ref()) == Some(first_kind)) {
+      Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag(first_kind)))))
+    } else {
+      None
+    }
+  }
+
+  pub(super) fn reconcile_prepared_constraints(&mut self, constraints: HashMap<Arc<str>, Vec<Arc<CalcitTypeAnnotation>>>) {
+    let rigidly_proves = |actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotation| {
+      Self::default()
+        .with_caller_capabilities(self.caller_capabilities.clone())
+        .prove(actual, expected)
+        .is_proven()
+    };
+    for (name, evidence) in constraints {
+      // A single non-reflexive producer needs no peer reconciliation. Leave
+      // its first bind to argument proof: storing a nominal trait value in T
+      // is not a claim that it implements that same trait as a capability.
+      if evidence.len() == 1 && !rigidly_proves(&evidence[0], &evidence[0]) {
+        continue;
+      }
+      // A possible upper bound can replace the previous candidate only when
+      // it accepts it. Checking all contributors at the end is linear and also
+      // handles an explicit open producer appearing after incompatible peers.
+      let mut candidate = evidence[0].clone();
+      for actual in evidence.iter().skip(1) {
+        if rigidly_proves(&candidate, actual) {
+          candidate = actual.clone();
+        }
+      }
+      let definition_evidence: Vec<_> = evidence
+        .iter()
+        .filter(|actual| !matches!(actual.as_ref(), CalcitTypeAnnotation::Never))
+        .cloned()
+        .collect();
+      if evidence.iter().all(|actual| rigidly_proves(actual, &candidate)) {
+        // Only a closed common bound may widen an earlier argument: an open
+        // peer such as `Map Tag Dynamic` must not relax a narrower contract.
+        if !mentions_dynamic(&candidate) && evidence.iter().any(|actual| !rigidly_proves(&candidate, actual)) {
+          self.widened_inputs.insert(name.clone());
+        }
+        self.bindings.insert(name, candidate);
+      } else if let Some(supertype) = Self::closed_definition_supertype(&definition_evidence)
+        && evidence.iter().all(|actual| rigidly_proves(actual, &supertype))
+      {
+        // Distinct definition values (`StructDef`, `EnumDef`, `Trait`, `Impl`)
+        // share their closed meta-type contract (`&core-def-impls`) when compared
+        // or merged across two definitions.
+        self.widened_inputs.insert(name.clone());
+        self.bindings.insert(name, supertype);
+      } else {
+        // Keep unrelated projections available, but no later speculative
+        // argument match may expose a conflicted narrow binding as a result.
+        self.unresolved_inputs.insert(name);
+      }
+    }
+  }
+
+  /// Prepare one invocation from independent input evidence before checking it.
+  /// A common bound must be one of the actual annotations and accept every
+  /// contributor under rigid proof; incompatible peers never invent Dynamic.
+  /// Argument proof still checks variance, invariant references and bounds.
+  pub(crate) fn prepare_inputs<'a>(&mut self, inputs: impl IntoIterator<Item = (&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation)>) {
+    if self.fresh_names.is_empty() {
+      return;
+    }
+    let constraints = self.collect_prepared_constraints(inputs);
+    self.prepared_input_names.extend(constraints.keys().cloned());
+    self.reconcile_prepared_constraints(constraints);
+  }
+
+  /// Prepare deferred fallback evidence (such as output-only callback returns)
+  /// only for callee variables that received no primary input evidence.
+  pub(crate) fn prepare_deferred_inputs<'a>(
+    &mut self,
+    inputs: impl IntoIterator<Item = (&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation)>,
+  ) {
+    if self.fresh_names.is_empty() {
+      return;
+    }
+    let mut constraints = self.collect_prepared_constraints(inputs);
+    constraints.retain(|name, _| {
+      let only_never = self
+        .bindings
+        .get(name)
+        .is_some_and(|bound| matches!(bound.as_ref(), CalcitTypeAnnotation::Never));
+      ((!self.prepared_input_names.contains(name) && !self.bindings.contains_key(name)) || only_never)
+        && !self.unresolved_inputs.contains(name)
+    });
+    self.reconcile_prepared_constraints(constraints);
+  }
+
+  /// Proves one argument against its expected contract, binding only fresh
+  /// callee variables; a binding that would specialize a caller variable needs
+  /// a boundary. Bindings are kept only when the argument is not a mismatch.
+  pub(crate) fn prove(&mut self, actual: &CalcitTypeAnnotation, expected: &CalcitTypeAnnotation) -> TypeProof {
+    if let CalcitTypeAnnotation::TypeVar(name) = expected
+      && let Some(fresh) = self.renaming.get(name)
+      && let CalcitTypeAnnotation::TypeVar(fresh_name) = fresh.as_ref()
+    {
+      // A payload-free argument can transport bottom through a generic call.
+      // It supplies no constraint on later peers and never binds caller slots.
+      if matches!(actual, CalcitTypeAnnotation::Never) {
+        self.bindings.entry(fresh_name.clone()).or_insert_with(|| NEVER_TYPE.clone());
+        return TypeProof::Proven;
+      }
+      if self
+        .bindings
+        .get(fresh_name)
+        .is_some_and(|bound| matches!(bound.as_ref(), CalcitTypeAnnotation::Never))
+      {
+        self.bindings.remove(fresh_name);
+      }
+    }
+    // A direct, callee-owned generic can transport an explicitly open value.
+    // Do not retain a concrete result inferred from an earlier peer argument.
+    // Captured caller variables and nested concrete contracts are not transport.
+    if matches!(actual, CalcitTypeAnnotation::Dynamic)
+      && let CalcitTypeAnnotation::TypeVar(name) = expected
+      && let Some(fresh) = self.renaming.get(name)
+      && let CalcitTypeAnnotation::TypeVar(fresh_name) = fresh.as_ref()
+    {
+      // Keep a relation to a caller variable recorded by an earlier argument;
+      // the open value transports through it without erasing that relation.
+      let captured_caller = self
+        .bindings
+        .get(fresh_name)
+        .is_some_and(|bound| matches!(bound.as_ref(), CalcitTypeAnnotation::TypeVar(name) if !self.fresh_names.contains(name)));
+      if !captured_caller {
+        self.bindings.insert(fresh_name.clone(), DYNAMIC_TYPE.clone());
+      }
+      return TypeProof::Proven;
+    }
+    let requires_universal_callback = matches!(
+      (actual, expected),
+      (CalcitTypeAnnotation::Fn(actual), CalcitTypeAnnotation::Fn(expected))
+        if actual.generics.is_empty() && !expected.generics.is_empty()
+    );
+    let expected = if requires_universal_callback && let CalcitTypeAnnotation::Fn(signature) = expected {
+      CalcitTypeAnnotation::Fn(Arc::new(signature.with_lexical_binders())).substitute_free_type_vars(&self.renaming)
+    } else {
+      expected.substitute_free_type_vars(&self.renaming)
+    };
+    if matches!(actual, CalcitTypeAnnotation::TypeVar(name)
+      if self.caller_capabilities.as_deref().is_some_and(|items| items.contains_key(name)))
+    {
+      let required = expected.substitute_type_vars(&self.bindings);
+      // A bound provides an interface, not a replacement for the caller's
+      // identity. Only trait obligations may consume this evidence.
+      if proves_trait_bound(actual, &required, self.caller_capabilities.as_deref()) {
+        return TypeProof::Proven;
+      }
+    }
+    let instantiated_actual;
+    let actual = if let (CalcitTypeAnnotation::Fn(actual_signature), CalcitTypeAnnotation::Fn(expected_signature)) =
+      (actual, expected.as_ref())
+      && !actual_signature.generics.is_empty()
+    {
+      let expected_inputs = expected_signature
+        .arg_types
+        .iter()
+        .map(|input| input.substitute_type_vars(&self.bindings))
+        .collect::<Vec<_>>();
+      let mut owned_types = actual_signature.arg_types.clone();
+      owned_types.push(actual_signature.return_type.clone());
+      owned_types.extend(actual_signature.rest_type.iter().cloned());
+      let mut contextual_types = expected_inputs.clone();
+      contextual_types.extend(
+        expected_signature
+          .rest_type
+          .iter()
+          .map(|rest| rest.substitute_type_vars(&self.bindings)),
+      );
+      if !expected_signature.generics.is_empty() {
+        contextual_types.push(expected_signature.return_type.substitute_type_vars(&self.bindings));
+      }
+      let mut callback_proof = Self::new(&actual_signature.generics, &owned_types, &contextual_types)
+        .with_caller_capabilities(self.caller_capabilities.clone());
+      for (index, input) in expected_inputs.iter().enumerate() {
+        let Some(parameter) = actual_signature.arg_types.get(index).or(actual_signature.rest_type.as_ref()) else {
+          return TypeProof::Mismatch;
+        };
+        let proof = callback_proof.prove(input, parameter);
+        if !proof.is_proven() {
+          return proof;
+        }
+      }
+      if let Some(expected_rest) = &expected_signature.rest_type {
+        let expected_rest = expected_rest.substitute_type_vars(&self.bindings);
+        match &actual_signature.rest_type {
+          Some(actual_rest) => {
+            let proof = callback_proof.prove(&expected_rest, actual_rest);
+            if !proof.is_proven() {
+              return proof;
+            }
+          }
+          // #2612: a fixed-arity callable takes the rest values in its extra parameters.
+          None => {
+            for parameter in actual_signature.arg_types.iter().skip(expected_inputs.len()) {
+              let proof = callback_proof.prove(&expected_rest, parameter);
+              if !proof.is_proven() {
+                return proof;
+              }
+            }
+          }
+        }
+      }
+      if !expected_signature.generics.is_empty() {
+        // A universally quantified contract is not a single callback invocation.
+        // Its rigid result variables can relate return-only binders without
+        // erasing them to Dynamic. The final covariant result proof still runs;
+        // a failed reverse constraint must not reject bottom or commit bindings.
+        let mut result_proof = callback_proof.clone();
+        if result_proof
+          .prove(
+            &expected_signature.return_type.substitute_type_vars(&self.bindings),
+            &actual_signature.return_type,
+          )
+          .is_proven()
+        {
+          callback_proof = result_proof;
+        }
+      }
+      let bound_proof = callback_proof.prove_where_bounds(&actual_signature.where_bounds, Some(&self.fresh_names));
+      if !bound_proof.is_proven() {
+        return bound_proof;
+      }
+      // Only this invocation loses its quantifiers; source metadata is unchanged.
+      let mut signature = actual_signature.as_ref().clone();
+      signature.generics = Arc::new(vec![]);
+      signature.where_bounds = Arc::new(vec![]);
+      signature.arg_types = signature
+        .arg_types
+        .iter()
+        .map(|input| callback_proof.result_or_open(input))
+        .collect();
+      signature.return_type = callback_proof.result_or_open(&signature.return_type);
+      signature.rest_type = signature.rest_type.as_ref().map(|rest| callback_proof.result_or_open(rest));
+      instantiated_actual = CalcitTypeAnnotation::Fn(Arc::new(signature));
+      &instantiated_actual
+    } else {
+      actual
+    };
+    let mut staged = self.bindings.clone();
+    // Instantiate callee variables from a callback's input contract before
+    // checking contravariance. Caller variables remain rigid, and the complete
+    // callback (including its output) must still independently satisfy the call.
+    // References do not erase the callback's input evidence. Seed only fresh
+    // callee variables, then prove the original reference in both directions.
+    let (mut input_actual, mut input_expected) = (actual, expected.as_ref());
+    while let (CalcitTypeAnnotation::Ref(actual, _), CalcitTypeAnnotation::Ref(expected, _)) = (input_actual, input_expected) {
+      (input_actual, input_expected) = (actual.as_ref(), expected.as_ref());
+    }
+    if let (CalcitTypeAnnotation::Fn(actual), CalcitTypeAnnotation::Fn(expected)) = (input_actual, input_expected) {
+      for (actual_parameter, expected_parameter) in actual.arg_types.iter().zip(&expected.arg_types) {
+        let mut candidate = staged.clone();
+        if actual_parameter
+          .prove_with_bindings_for_fresh(expected_parameter, &mut candidate, &self.fresh_names)
+          .is_proven()
+          && candidate.keys().all(|name| self.fresh_names.contains(name))
+        {
+          staged = candidate;
+        }
+      }
+    }
+    let proof = actual.prove_available_bindings_for_fresh(&expected, &mut staged, &self.fresh_names);
+    if requires_universal_callback
+      && let CalcitTypeAnnotation::Fn(signature) = expected.as_ref()
+      && (matches!(proof, TypeProof::NeedsBoundary(TypeBoundaryReason::UnboundTypeVariable))
+        || signature.generics.iter().any(|name| staged.contains_key(name)))
+    {
+      // A caller cannot instantiate the universal variables of the required callback.
+      return TypeProof::Mismatch;
+    }
+    self.orient_variable_bindings(&mut staged);
+    // A later argument cannot specialize a lexical caller variable merely
+    // because the callee's fresh variable was previously bound to it.
+    if staged.keys().any(|name| !self.fresh_names.contains(name)) {
+      return TypeProof::NeedsBoundary(TypeBoundaryReason::UnboundTypeVariable);
+    }
+    if !proof.is_mismatch() {
+      self.bindings = staged;
+    }
+    proof
+  }
+
+  /// Check obligations after input evidence has instantiated this invocation.
+  pub(crate) fn prove_where_bounds(&self, bounds: &[CalcitGenericBound], pending: Option<&HashSet<Arc<str>>>) -> TypeProof {
+    for bound in bounds {
+      let variable = CalcitTypeAnnotation::TypeVar(bound.name.clone());
+      let Some(resolved) = self.result(&variable) else {
+        return TypeProof::NeedsBoundary(TypeBoundaryReason::UnboundTypeVariable);
+      };
+      if !proves_trait_bound(&resolved, &bound.as_type_annotation(), self.caller_capabilities.as_deref()) {
+        return match resolved.as_ref() {
+          CalcitTypeAnnotation::TypeVar(name) if pending.is_some_and(|names| names.contains(name)) => {
+            TypeProof::NeedsBoundary(TypeBoundaryReason::UnboundTypeVariable)
+          }
+          CalcitTypeAnnotation::Dynamic => TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic),
+          _ => TypeProof::Mismatch,
+        };
+      }
+    }
+    TypeProof::Proven
+  }
+
+  /// A contravariant position (a callback parameter, possibly nested in an
+  /// invariant `Ref`) proves in the reverse direction and records a caller
+  /// variable as bound to a fresh callee variable. That only equates the two;
+  /// record it on the callee side so the caller variable stays rigid.
+  pub(super) fn orient_variable_bindings(&self, staged: &mut TypeBindings) {
+    let reversed = staged
+      .iter()
+      .filter(|(name, _)| !self.fresh_names.contains(*name))
+      .filter_map(|(name, value)| match value.as_ref() {
+        CalcitTypeAnnotation::TypeVar(fresh) if self.fresh_names.contains(fresh) => Some((name.clone(), fresh.clone())),
+        _ => None,
+      })
+      .collect::<Vec<_>>();
+    for (caller, fresh) in reversed {
+      let caller_type = Arc::new(CalcitTypeAnnotation::TypeVar(caller.clone()));
+      match staged.get(&fresh) {
+        Some(existing) if existing.as_ref() != caller_type.as_ref() => continue,
+        _ => {}
+      }
+      staged.remove(&caller);
+      staged.insert(fresh, caller_type);
+    }
+  }
+
+  /// The prepared binding of a callee generic when peer inputs widened it
+  /// past an earlier, narrower argument (#2608). Argument-order checks seed
+  /// it so the first argument does not fix the variable to its own type.
+  pub(crate) fn widened_input_binding(&self, name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+    let CalcitTypeAnnotation::TypeVar(fresh) = self.renaming.get(name)?.as_ref() else {
+      return None;
+    };
+    if !self.widened_inputs.contains(fresh) || self.unresolved_inputs.contains(fresh) {
+      return None;
+    }
+    self.bindings.get(fresh).cloned()
+  }
+
+  pub(crate) fn result(&self, expected: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
+    let available;
+    let bindings = if self.unresolved_inputs.is_empty() {
+      &self.bindings
+    } else {
+      available = self
+        .bindings
+        .iter()
+        .filter(|(name, _)| !self.unresolved_inputs.contains(*name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+      &available
+    };
+    let resolved = expected.substitute_type_vars(&self.renaming).substitute_type_vars(bindings);
+    if self.fresh_names.iter().any(|name| resolved.contains_type_var_named(name)) {
+      None
+    } else {
+      Some(resolved)
+    }
+  }
+
+  /// Ordinary inference retains its existing open-payload fallback; proof
+  /// consumers use `result` when all callee variables must have evidence.
+  pub(crate) fn result_or_open(&self, expected: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation> {
+    let mut bindings = self.bindings.clone();
+    for name in &self.fresh_names {
+      if self.unresolved_inputs.contains(name) {
+        bindings.insert(name.clone(), DYNAMIC_TYPE.clone());
+      } else {
+        bindings.entry(name.clone()).or_insert_with(|| DYNAMIC_TYPE.clone());
+      }
+    }
+    expected.substitute_type_vars(&self.renaming).substitute_type_vars(&bindings)
+  }
+}
+
+pub(super) const TYPE_DIAGNOSTIC_DEPTH_LIMIT: usize = 32;
+
+pub(super) struct CompatibilityRelationGuard {
+  pub(super) owns_context: bool,
+}
+
+impl Drop for CompatibilityRelationGuard {
+  fn drop(&mut self) {
+    if self.owns_context {
+      COMPATIBILITY_RELATION_VISITS.with(|visits| visits.set(None));
+    }
+  }
+}
+
+pub(super) fn enter_compatibility_relation() -> CompatibilityRelationGuard {
+  let owns_context = COMPATIBILITY_RELATION_VISITS.with(|visits| {
+    if visits.get().is_none() {
+      visits.set(Some(0));
+      true
+    } else {
+      false
+    }
+  });
+  CompatibilityRelationGuard { owns_context }
+}
+
+pub(super) fn consume_compatibility_relation_visit() -> bool {
+  COMPATIBILITY_RELATION_VISITS.with(|visits| {
+    let next = visits.get().unwrap_or(0).saturating_add(1);
+    visits.set(Some(next));
+    next <= TYPE_RELATION_NODE_LIMIT
+  })
+}
+
+pub(super) fn with_type_relation_symbol<T>(
+  stack: &'static std::thread::LocalKey<RefCell<HashSet<Arc<str>>>>,
+  name: &str,
+  f: impl FnOnce() -> T,
+) -> Option<T> {
+  struct SymbolGuard {
+    stack: &'static std::thread::LocalKey<RefCell<HashSet<Arc<str>>>>,
+    key: Arc<str>,
+  }
+
+  impl Drop for SymbolGuard {
+    fn drop(&mut self) {
+      self.stack.with(|active| {
+        active.borrow_mut().remove(&self.key);
+      });
+    }
+  }
+
+  let key: Arc<str> = Arc::from(name.trim_start_matches('\'').trim_start_matches(':'));
+  let entered = stack.with(|active| active.borrow_mut().insert(key.clone()));
+  if !entered {
+    return None;
+  }
+  let _guard = SymbolGuard { stack, key };
+  Some(f())
+}
+
+/// `(actual union, expected union, proof mode)`.
+pub(super) type UnionRelationKey = (Arc<str>, Arc<str>, bool);
+
+pub(super) struct UnionRelationAssumption {
+  pub(super) key: UnionRelationKey,
+}
+
+impl Drop for UnionRelationAssumption {
+  fn drop(&mut self) {
+    UNION_RELATION_ASSUMPTIONS.with(|active| {
+      active.borrow_mut().remove(&self.key);
+    });
+  }
+}
+
+pub(super) fn union_relation_identity(union_def: &CalcitUnionDef) -> Arc<str> {
+  match union_def.definition_ref() {
+    Some(reference) => reference.clone(),
+    None => Arc::from(union_def.name.ref_str()),
+  }
+}
+
+/// Record that `actual` is being related to `expected`. Returns `None` when
+/// the same pair is already being related further up the stack: the caller
+/// then treats the pair as holding, which is the coinductive reading of a
+/// recursive union. The guard removes the pair once that check finishes, so
+/// sibling and later relations are unaffected.
+pub(super) fn enter_union_relation_assumption(
+  actual: &CalcitUnionDef,
+  expected: &CalcitUnionDef,
+  mode: PlainRelationMode,
+) -> Option<UnionRelationAssumption> {
+  let key = (
+    union_relation_identity(actual),
+    union_relation_identity(expected),
+    matches!(mode, PlainRelationMode::Proof),
+  );
+  let entered = UNION_RELATION_ASSUMPTIONS.with(|active| active.borrow_mut().insert(key.clone()));
+  // `then`, not `then_some`: building a guard for a pair that is already
+  // active would drop it at once and remove the outer caller's entry.
+  entered.then(|| UnionRelationAssumption { key })
+}
+
+pub(super) type UnionTraitKey = (Arc<str>, Option<u64>, Option<Arc<str>>, Arc<str>);
+
+pub(super) struct UnionTraitAssumption {
+  pub(super) key: UnionTraitKey,
+}
+
+impl Drop for UnionTraitAssumption {
+  fn drop(&mut self) {
+    UNION_TRAIT_ASSUMPTIONS.with(|active| {
+      active.borrow_mut().remove(&self.key);
+    });
+  }
+}
+
+pub(super) fn enter_union_trait_assumption(union_def: &CalcitUnionDef, expected_trait: &CalcitTrait) -> Option<UnionTraitAssumption> {
+  let key = (
+    union_relation_identity(union_def),
+    expected_trait.runtime_id,
+    expected_trait.definition_ref.clone(),
+    Arc::from(expected_trait.name.ref_str()),
+  );
+  let entered = UNION_TRAIT_ASSUMPTIONS.with(|active| active.borrow_mut().insert(key.clone()));
+  entered.then(|| UnionTraitAssumption { key })
+}
+
+pub(super) fn type_ref_arity_resolution_key(name: &str) -> Arc<str> {
+  let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+  if stripped.contains('/') {
+    Arc::from(stripped)
+  } else if let Some(namespace) = current_type_annotation_namespace() {
+    Arc::from(format!("{namespace}/{stripped}"))
+  } else {
+    Arc::from(stripped)
+  }
+}
+
+/// Compare the static data-schema identity of annotations without allowing
+/// attached struct/enum impls to change nominal identity. Unlike the display
+/// EDN form, this preserves qualified nested nominal definitions. Traversal is
+/// iterative and pair-memoized so deep schemas and shared subgraphs are finite.
+pub(crate) fn same_data_schema_annotation<'a>(actual: &'a CalcitTypeAnnotation, expected: &'a CalcitTypeAnnotation) -> bool {
+  use CalcitTypeAnnotation as Type;
+
+  fn push_slices<'a>(worklist: &mut Vec<(&'a Type, &'a Type)>, actual: &'a [Arc<Type>], expected: &'a [Arc<Type>]) -> bool {
+    if actual.len() != expected.len() {
+      return false;
+    }
+    worklist.extend(
+      actual
+        .iter()
+        .zip(expected.iter())
+        .map(|(actual, expected)| (actual.as_ref(), expected.as_ref())),
+    );
+    true
+  }
+
+  fn push_struct<'a>(worklist: &mut Vec<(&'a Type, &'a Type)>, actual: &'a CalcitStructDef, expected: &'a CalcitStructDef) -> bool {
+    if actual.definition_ref.is_none()
+      || actual.definition_ref != expected.definition_ref
+      || actual.name != expected.name
+      || actual.fields != expected.fields
+      || actual.generics != expected.generics
+      || actual.where_bounds != expected.where_bounds
+    {
+      return false;
+    }
+    push_slices(worklist, actual.field_types.as_ref(), expected.field_types.as_ref())
+  }
+
+  fn push_enum<'a>(worklist: &mut Vec<(&'a Type, &'a Type)>, actual: &'a CalcitEnumDef, expected: &'a CalcitEnumDef) -> bool {
+    if actual.definition_ref().is_none()
+      || actual.definition_ref() != expected.definition_ref()
+      || actual.name() != expected.name()
+      || actual.generics() != expected.generics()
+      || actual.where_bounds() != expected.where_bounds()
+      || actual.variants().len() != expected.variants().len()
+    {
+      return false;
+    }
+    for (actual, expected) in actual.variants().iter().zip(expected.variants().iter()) {
+      if actual.tag != expected.tag || !push_slices(worklist, actual.payload_types(), expected.payload_types()) {
+        return false;
+      }
+    }
+    true
+  }
+
+  fn push_macro_syntax<'a>(
+    worklist: &mut Vec<(&'a Type, &'a Type)>,
+    actual: &'a MacroSyntaxType,
+    expected: &'a MacroSyntaxType,
+  ) -> bool {
+    match (actual, expected) {
+      (MacroSyntaxType::Expr(actual), MacroSyntaxType::Expr(expected)) => {
+        worklist.push((actual.as_ref(), expected.as_ref()));
+        true
+      }
+      _ => actual == expected,
+    }
+  }
+
+  let mut worklist = vec![(actual, expected)];
+  let mut visited = HashSet::new();
+  let mut visits = 0usize;
+  while let Some((actual, expected)) = worklist.pop() {
+    if !visited.insert((actual as *const Type as usize, expected as *const Type as usize)) {
+      continue;
+    }
+    visits += 1;
+    if visits > TYPE_RELATION_NODE_LIMIT {
+      return false;
+    }
+
+    let matches = match (actual, expected) {
+      (Type::List(actual), Type::List(expected))
+      | (Type::Set(actual), Type::Set(expected))
+      | (Type::Ref(actual, _), Type::Ref(expected, _))
+      | (Type::Variadic(actual), Type::Variadic(expected))
+      | (Type::Nullable(actual, NullableOrigin::Inferred), Type::Nullable(expected, NullableOrigin::Inferred))
+      | (Type::Nullable(actual, NullableOrigin::JsHost), Type::Nullable(expected, NullableOrigin::JsHost)) => {
+        worklist.push((actual.as_ref(), expected.as_ref()));
+        true
+      }
+      (Type::Map(actual_key, actual_value), Type::Map(expected_key, expected_value)) => {
+        worklist.push((actual_key.as_ref(), expected_key.as_ref()));
+        worklist.push((actual_value.as_ref(), expected_value.as_ref()));
+        true
+      }
+      (Type::Tuple(actual), Type::Tuple(expected)) => push_slices(&mut worklist, actual, expected),
+      (Type::Struct(actual, actual_args), Type::Struct(expected, expected_args)) => {
+        push_struct(&mut worklist, actual, expected) && push_slices(&mut worklist, actual_args, expected_args)
+      }
+      (Type::Enum(actual, actual_args), Type::Enum(expected, expected_args)) => {
+        push_enum(&mut worklist, actual, expected) && push_slices(&mut worklist, actual_args, expected_args)
+      }
+      (Type::StructValue(actual), Type::StructValue(expected)) | (Type::StructDef(actual), Type::StructDef(expected)) => {
+        push_struct(&mut worklist, actual, expected)
+      }
+      (Type::EnumValue(actual), Type::EnumValue(expected)) | (Type::EnumDef(actual), Type::EnumDef(expected)) => {
+        push_enum(&mut worklist, actual, expected)
+      }
+      (Type::TypeRef(actual_name, actual_args), Type::TypeRef(expected_name, expected_args)) => {
+        actual_name == expected_name && push_slices(&mut worklist, actual_args, expected_args)
+      }
+      (Type::Fn(actual), Type::Fn(expected)) => {
+        actual.generics == expected.generics
+          && actual.where_bounds == expected.where_bounds
+          && actual.fn_kind == expected.fn_kind
+          && actual.features == expected.features
+          && push_slices(&mut worklist, &actual.arg_types, &expected.arg_types)
+          && match (&actual.rest_type, &expected.rest_type) {
+            (Some(actual), Some(expected)) => {
+              worklist.push((actual.as_ref(), expected.as_ref()));
+              true
+            }
+            (None, None) => true,
+            _ => false,
+          }
+          && {
+            worklist.push((actual.return_type.as_ref(), expected.return_type.as_ref()));
+            true
+          }
+      }
+      (Type::Macro(actual), Type::Macro(expected)) => {
+        if actual.generics != expected.generics
+          || actual.where_bounds != expected.where_bounds
+          || actual.capabilities != expected.capabilities
+          || actual.features != expected.features
+          || actual.required_inputs.len() != expected.required_inputs.len()
+          || actual.optional_inputs.len() != expected.optional_inputs.len()
+        {
+          false
+        } else {
+          let required_match = actual
+            .required_inputs
+            .iter()
+            .zip(expected.required_inputs.iter())
+            .all(|(actual, expected)| push_macro_syntax(&mut worklist, actual, expected));
+          let optional_match = actual
+            .optional_inputs
+            .iter()
+            .zip(expected.optional_inputs.iter())
+            .all(|(actual, expected)| push_macro_syntax(&mut worklist, actual, expected));
+          let rest_match = match (&actual.rest_input, &expected.rest_input) {
+            (Some(actual), Some(expected)) => push_macro_syntax(&mut worklist, actual, expected),
+            (None, None) => true,
+            _ => false,
+          };
+          let expansion_match = match (&actual.expansion, &expected.expansion) {
+            (MacroExpansionType::Expr(actual), MacroExpansionType::Expr(expected))
+            | (MacroExpansionType::Definition(actual), MacroExpansionType::Definition(expected)) => {
+              worklist.push((actual.as_ref(), expected.as_ref()));
+              true
+            }
+            (actual, expected) => actual == expected,
+          };
+          required_match && optional_match && rest_match && expansion_match
+        }
+      }
+      (Type::Syntax(actual), Type::Syntax(expected)) => push_macro_syntax(&mut worklist, actual, expected),
+      _ => actual == expected,
+    };
+    if !matches {
+      return false;
+    }
+  }
+  true
+}
+
+/// Result of asking whether an annotation is strong enough to authorize
+/// static inference or unchecked lowering. Compatibility may still accept a
+/// boundary that proof deliberately refuses to cross.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeProof {
+  Proven,
+  NeedsBoundary(TypeBoundaryReason),
+  Mismatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeBoundaryReason {
+  Dynamic,
+  UnknownCallable,
+  TagCallable,
+  UnresolvedTypeSlot,
+  UnboundTypeVariable,
+  /// A nullable value flows into a position that does not accept nil, either a
+  /// plain type or a nullable of a different origin (Calcit vs JS host). The
+  /// proof needs a checked nil elimination at the boundary.
+  NullableElimination,
+  ErasedTypeArguments,
+  RecursiveTypeVariable,
+  RecursiveTypeAlias,
+  RecursiveTypeSlot,
+  UnresolvedNominalIdentity,
+  TypeComplexityLimit,
+  NumericRefinement,
+  SyntaxValue,
+}
+
+pub(super) const TYPE_RELATION_NODE_LIMIT: usize = 16_384;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct TypeRelationStats {
+  pub(super) node_visits: usize,
+  pub(super) memo_hits: usize,
+  pub(super) max_worklist: usize,
+  pub(super) max_depth: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum PlainRelationMode {
+  Compatibility,
+  Proof,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AliasRelationKey {
+  pub(super) alias: Arc<str>,
+  pub(super) other: usize,
+  pub(super) alias_on_actual_side: bool,
+  pub(super) proof: bool,
+}
+
+thread_local! {
+  pub(super) static TYPE_ALIAS_RELATION_STACK: RefCell<Vec<AliasRelationKey>> = const { RefCell::new(vec![]) };
+}
+
+pub(super) struct AliasRelationGuard;
+
+impl Drop for AliasRelationGuard {
+  fn drop(&mut self) {
+    TYPE_ALIAS_RELATION_STACK.with(|stack| {
+      stack.borrow_mut().pop();
+    });
+  }
+}
+
+/// Guard schema-alias expansion within one relation. The key includes relation
+/// direction and the other type node, so legitimate repeated aliases in
+/// sibling branches remain independent while pure expansion cycles terminate.
+pub(super) fn enter_alias_relation(
+  alias: &Arc<str>,
+  other: &CalcitTypeAnnotation,
+  alias_on_actual_side: bool,
+  proof: bool,
+) -> Result<AliasRelationGuard, TypeBoundaryReason> {
+  let key = AliasRelationKey {
+    alias: alias.clone(),
+    other: other as *const CalcitTypeAnnotation as usize,
+    alias_on_actual_side,
+    proof,
+  };
+  TYPE_ALIAS_RELATION_STACK.with(|stack| {
+    let mut stack = stack.borrow_mut();
+    if stack.contains(&key) {
+      return Err(TypeBoundaryReason::RecursiveTypeAlias);
+    }
+    if stack.len() >= 256 {
+      return Err(TypeBoundaryReason::TypeComplexityLimit);
+    }
+    stack.push(key);
+    Ok(AliasRelationGuard)
+  })
+}
+
+/// Iterative fast path for the high-volume structural part of type relations.
+///
+/// Returning `None` hands uncommon semantic cases (traits, callable variance,
+/// aliases, and generic binding) to the existing matcher. Supported shapes use
+/// a per-relation pair memo and a hard node budget, so deep container/nominal
+/// arguments and shared DAGs do not consume the Rust call stack.
+pub(super) fn bounded_plain_type_relation<'a>(
+  actual: &'a CalcitTypeAnnotation,
+  expected: &'a CalcitTypeAnnotation,
+  mode: PlainRelationMode,
+) -> Result<Option<(TypeProof, TypeRelationStats)>, TypeRelationStats> {
+  use CalcitTypeAnnotation as Type;
+  use TypeBoundaryReason as Boundary;
+  use TypeProof::{Mismatch, NeedsBoundary, Proven};
+
+  fn push_pair<'a>(
+    worklist: &mut Vec<(&'a CalcitTypeAnnotation, &'a CalcitTypeAnnotation, usize)>,
+    left: &'a Arc<CalcitTypeAnnotation>,
+    right: &'a Arc<CalcitTypeAnnotation>,
+    depth: usize,
+  ) {
+    worklist.push((left.as_ref(), right.as_ref(), depth + 1));
+  }
+
+  fn is_plain_mismatch_node(value: &CalcitTypeAnnotation) -> bool {
+    matches!(
+      value,
+      CalcitTypeAnnotation::Bool
+        | CalcitTypeAnnotation::Number
+        | CalcitTypeAnnotation::Numeric(_)
+        | CalcitTypeAnnotation::String
+        | CalcitTypeAnnotation::Symbol
+        | CalcitTypeAnnotation::Buffer
+        | CalcitTypeAnnotation::BufList
+        | CalcitTypeAnnotation::CirruQuote
+        | CalcitTypeAnnotation::Method
+        | CalcitTypeAnnotation::JsObject
+        | CalcitTypeAnnotation::FfiResource
+        | CalcitTypeAnnotation::Any
+        | CalcitTypeAnnotation::Nil
+        | CalcitTypeAnnotation::Unit
+        | CalcitTypeAnnotation::List(_)
+        | CalcitTypeAnnotation::Tuple(_)
+        | CalcitTypeAnnotation::Map(_, _)
+        | CalcitTypeAnnotation::Set(_)
+        | CalcitTypeAnnotation::Ref(_, _)
+        | CalcitTypeAnnotation::Variadic(_)
+    )
+  }
+
+  let mut worklist = vec![(actual, expected, 0usize)];
+  let mut visited: HashSet<(usize, usize)> = HashSet::new();
+  let mut result = Proven;
+  let mut stats = TypeRelationStats {
+    max_worklist: 1,
+    ..TypeRelationStats::default()
+  };
+
+  while let Some((actual, expected, depth)) = worklist.pop() {
+    stats.max_depth = stats.max_depth.max(depth);
+    let key = (actual as *const Type as usize, expected as *const Type as usize);
+    if !visited.insert(key) {
+      stats.memo_hits += 1;
+      continue;
+    }
+    stats.node_visits += 1;
+    if stats.node_visits > TYPE_RELATION_NODE_LIMIT {
+      return Err(stats);
+    }
+    if matches!(mode, PlainRelationMode::Compatibility) && !consume_compatibility_relation_visit() {
+      return Err(stats);
+    }
+
+    match (actual, expected) {
+      // No inhabitant satisfies any concrete target, while a TypeVar still needs
+      // the binding-aware path so fresh call generics retain `Never` (#2942).
+      (Type::Never, expected) if !matches!(expected, Type::TypeVar(_)) => {}
+      (Type::TypeVar(left), Type::TypeVar(right)) if left == right => {}
+      // Other generic-variable relations need the binding-aware path below,
+      // including when their exact inferred value is Dynamic.
+      (Type::TypeVar(_), _) | (_, Type::TypeVar(_)) => return Ok(None),
+      (_, Type::Never) => return Ok(Some((Mismatch, stats))),
+      (_, Type::Dynamic) => {}
+      (Type::Dynamic, _) => {
+        if matches!(mode, PlainRelationMode::Proof) {
+          result = result.and(NeedsBoundary(Boundary::Dynamic));
+        }
+      }
+      // Union membership needs the member list; the full matcher owns it.
+      _ if !Type::same_zero_arg_type_ref(actual, expected) && (actual.names_union() || expected.names_union()) => return Ok(None),
+      (Type::List(left), Type::List(right))
+      | (Type::Set(left), Type::Set(right))
+      | (Type::Variadic(left), Type::Variadic(right))
+      | (Type::Nullable(left, NullableOrigin::Inferred), Type::Nullable(right, NullableOrigin::Inferred))
+      | (Type::Nullable(left, NullableOrigin::JsHost), Type::Nullable(right, NullableOrigin::JsHost)) => {
+        push_pair(&mut worklist, left, right, depth)
+      }
+      (Type::Ref(left, _), Type::Ref(right, _)) => {
+        push_pair(&mut worklist, left, right, depth);
+        if matches!(mode, PlainRelationMode::Proof) {
+          worklist.push((right.as_ref(), left.as_ref(), depth + 1));
+        }
+      }
+      (Type::Map(actual_key, actual_value), Type::Map(expected_key, expected_value)) => {
+        push_pair(&mut worklist, actual_key, expected_key, depth);
+        push_pair(&mut worklist, actual_value, expected_value, depth);
+      }
+      // Positions are fixed: lengths must agree and each slot relates independently.
+      (Type::Tuple(left), Type::Tuple(right)) => {
+        if left.len() != right.len() {
+          return Ok(Some((Mismatch, stats)));
+        }
+        for (left, right) in left.iter().zip(right.iter()) {
+          push_pair(&mut worklist, left, right, depth);
+        }
+      }
+      // Only a homogeneous tuple is also a `List T`; a heterogeneous one never
+      // widens to a List, not even `List Dynamic`. A List never narrows to a
+      // tuple either: its length is unproven.
+      (Type::Tuple(left), Type::List(right)) => match Type::homogeneous_tuple_item(left) {
+        Some(item) => push_pair(&mut worklist, item, right, depth),
+        None => return Ok(Some((Mismatch, stats))),
+      },
+      (Type::TypeRef(actual_name, actual_args), Type::TypeRef(expected_name, expected_args)) => {
+        if actual_name != expected_name
+          && let (Some(actual_alias), Some(expected_alias)) = (actual.resolve_schema_alias(), expected.resolve_schema_alias())
+          && !matches!(actual_alias.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_))
+          && !matches!(expected_alias.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_))
+        {
+          // Let the guarded alias-aware relation compare the expanded shapes.
+          return Ok(None);
+        }
+        if matches!(mode, PlainRelationMode::Compatibility) && !expected_args.is_empty() && expected.resolve_to_struct().is_some() {
+          return Ok(None);
+        }
+        match Type::type_ref_nominal_match(actual_name, expected_name) {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
+        }
+        if actual_args.is_empty() != expected_args.is_empty() {
+          match mode {
+            PlainRelationMode::Compatibility => continue,
+            PlainRelationMode::Proof => {
+              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
+              continue;
+            }
+          }
+        }
+        if actual_args.len() != expected_args.len() {
+          return Ok(Some((Mismatch, stats)));
+        }
+        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
+          push_pair(&mut worklist, left, right, depth);
+        }
+      }
+      (Type::Struct(actual_def, actual_args), Type::Struct(expected_def, expected_args)) => {
+        if matches!(mode, PlainRelationMode::Compatibility) && !expected_args.is_empty() {
+          return Ok(None);
+        }
+        let nominal_match = if Arc::ptr_eq(actual_def, expected_def) {
+          Some(true)
+        } else {
+          Type::struct_nominal_match(actual_def, expected_def)
+        };
+        match nominal_match {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
+        }
+        if actual_args.is_empty() != expected_args.is_empty() {
+          match mode {
+            PlainRelationMode::Compatibility => return Ok(None),
+            PlainRelationMode::Proof => {
+              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
+              continue;
+            }
+          }
+        }
+        if actual_args.len() != expected_args.len() {
+          return Ok(Some((Mismatch, stats)));
+        }
+        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
+          push_pair(&mut worklist, left, right, depth);
+        }
+      }
+      (Type::Enum(actual_def, actual_args), Type::Enum(expected_def, expected_args)) => {
+        let nominal_match = if Arc::ptr_eq(actual_def, expected_def) {
+          Some(true)
+        } else {
+          Type::enum_nominal_match(actual_def, expected_def)
+        };
+        match nominal_match {
+          Some(true) => {}
+          Some(false) => return Ok(Some((Mismatch, stats))),
+          None => return Ok(None),
+        }
+        if actual_args.is_empty() != expected_args.is_empty() {
+          match mode {
+            PlainRelationMode::Compatibility => continue,
+            PlainRelationMode::Proof => {
+              result = result.and(NeedsBoundary(Boundary::ErasedTypeArguments));
+              continue;
+            }
+          }
+        }
+        if actual_args.len() != expected_args.len() {
+          return Ok(Some((Mismatch, stats)));
+        }
+        for (left, right) in actual_args.iter().zip(expected_args.iter()) {
+          push_pair(&mut worklist, left, right, depth);
+        }
+      }
+      (Type::Bool, Type::Bool)
+      | (Type::Number, Type::Number)
+      | (Type::String, Type::String)
+      | (Type::Symbol, Type::Symbol)
+      | (Type::Tag, Type::Tag)
+      | (Type::DynFn, Type::DynFn)
+      | (Type::Buffer, Type::Buffer)
+      | (Type::BufList, Type::BufList)
+      | (Type::CirruQuote, Type::CirruQuote)
+      | (Type::Method, Type::Method)
+      | (Type::JsObject, Type::JsObject)
+      | (Type::FfiResource, Type::FfiResource)
+      | (Type::Any, Type::Any)
+      | (Type::AnonymousEnum, Type::AnonymousEnum)
+      | (Type::Nil, Type::Nil)
+      | (Type::Unit, Type::Unit) => {}
+      (Type::Numeric(actual), Type::Numeric(expected)) if actual == expected => {}
+      (Type::Numeric(_), Type::Number) => {}
+      (Type::Number | Type::Numeric(_), Type::Numeric(_)) => {
+        if matches!(mode, PlainRelationMode::Proof) {
+          result = result.and(NeedsBoundary(Boundary::NumericRefinement));
+        } else {
+          return Ok(Some((Mismatch, stats)));
+        }
+      }
+      // Introducing nullability preserves the payload evidence. Only
+      // elimination requires a checked boundary; containers recurse here too.
+      (Type::Nil, Type::Nullable(_, _)) => {}
+      (plain, Type::Nullable(inner, _)) if !matches!(plain, Type::Nullable(_, _)) => {
+        worklist.push((plain, inner.as_ref(), depth + 1));
+      }
+      (Type::Nullable(inner, _), plain) if !matches!(plain, Type::Nullable(_, _)) => {
+        if matches!(mode, PlainRelationMode::Proof) {
+          result = result.and(NeedsBoundary(Boundary::NullableElimination));
+          worklist.push((inner.as_ref(), plain, depth + 1));
+        } else {
+          return Ok(Some((Mismatch, stats)));
+        }
+      }
+      (Type::Fn(_), _)
+      | (_, Type::Fn(_))
+      | (Type::Macro(_), _)
+      | (_, Type::Macro(_))
+      | (Type::Syntax(_), _)
+      | (_, Type::Syntax(_))
+      | (Type::Custom(_), _)
+      | (_, Type::Custom(_))
+      | (Type::Trait(_), _)
+      | (_, Type::Trait(_))
+      | (Type::DynTrait(_), _)
+      | (_, Type::DynTrait(_))
+      | (Type::TraitSet(_), _)
+      | (_, Type::TraitSet(_))
+      | (Type::TypeSlot(_), _)
+      | (_, Type::TypeSlot(_))
+      | (Type::StructDef(_), _)
+      | (_, Type::StructDef(_))
+      | (Type::EnumDef(_), _)
+      | (_, Type::EnumDef(_))
+      | (Type::StructValue(_), _)
+      | (_, Type::StructValue(_))
+      | (Type::EnumValue(_), _)
+      | (_, Type::EnumValue(_))
+      | (Type::TypeRef(_, _), _)
+      | (_, Type::TypeRef(_, _)) => return Ok(None),
+      _ if is_plain_mismatch_node(actual) && is_plain_mismatch_node(expected) => return Ok(Some((Mismatch, stats))),
+      _ => return Ok(None),
+    }
+    stats.max_worklist = stats.max_worklist.max(worklist.len());
+  }
+
+  Ok(Some((result, stats)))
+}
+
+pub(super) fn render_bounded_type_list(
+  types: &[Arc<CalcitTypeAnnotation>],
+  depth: usize,
+  remaining: &mut usize,
+  render: fn(&CalcitTypeAnnotation, usize, &mut usize) -> String,
+) -> String {
+  let mut parts = vec![];
+  for annotation in types {
+    if *remaining == 0 {
+      parts.push("…".to_owned());
+      break;
+    }
+    parts.push(render(annotation.as_ref(), depth, remaining));
+  }
+  parts.join(", ")
+}
+
+impl TypeProof {
+  pub fn is_proven(self) -> bool {
+    matches!(self, Self::Proven)
+  }
+
+  pub fn is_mismatch(self) -> bool {
+    matches!(self, Self::Mismatch)
+  }
+
+  pub(super) fn and(self, other: Self) -> Self {
+    match (self, other) {
+      (Self::Mismatch, _) | (_, Self::Mismatch) => Self::Mismatch,
+      (Self::NeedsBoundary(reason), _) | (_, Self::NeedsBoundary(reason)) => Self::NeedsBoundary(reason),
+      (Self::Proven, Self::Proven) => Self::Proven,
+    }
+  }
+}

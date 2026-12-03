@@ -355,7 +355,7 @@ expectStatus(directionalProof, 1, "the default proof audit rejects a directional
 assert.match(directionalProof.stdout + directionalProof.stderr, /E_CALL_ARGUMENT_UNPROVEN/);
 expectStatus(run(["calcit/type-fail/directional-default-p21.cirru", "--check-only", "--no-proof-audit"]), 0, "--no-proof-audit skips the proof audit");
 expectStatus(
-  run(["src/cirru/calcit-core.cirru", "--init-fn", "calcit.core/map", "--reload-fn", "calcit.core/map", "--check-only", "--all-defs", "--no-proof-audit"]),
+  run(["crates/calcit-core/cirru/calcit-core.cirru", "--init-fn", "calcit.core/map", "--reload-fn", "calcit.core/map", "--check-only", "--all-defs", "--no-proof-audit"]),
   0,
   "all-defs check of calcit.core",
 );
@@ -366,7 +366,7 @@ for (const [namespace, definition] of [
   ["calcit.internal", "&core-contains-enum-impl"],
   ["calcit.core", "&core-struct-methods"],
 ]) {
-  const proof = run(["src/cirru/calcit-core.cirru", "fix", "--rule", "callable-contract-proof-v1",
+  const proof = run(["crates/calcit-core/cirru/calcit-core.cirru", "fix", "--rule", "callable-contract-proof-v1",
     "--ns", namespace, "--def", definition, "--format", "json"]);
   expectStatus(proof, 0, `${namespace}/${definition} independently proves its callback inputs`);
   assert.deepEqual(JSON.parse(proof.stdout).diagnostics, [], "core impl input proof retains no hidden findings");
@@ -550,7 +550,7 @@ const asyncWatcher = run(["eval", `fn (counter)
 expectStatus(asyncWatcher, 1, "an explicitly async watcher still violates the synchronous callback contract");
 assert.match(asyncWatcher.stderr, /got `async fn\(:number, :number\) -> :unit`/);
 
-const asyncDefinition = run(["src/cirru/calcit-core.cirru", "query", "def", "calcit.core/fn", "--format", "json"]);
+const asyncDefinition = run(["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", "calcit.core/fn", "--format", "json"]);
 expectStatus(asyncDefinition, 0, "read the definition-attached async scope contract");
 const asyncTest = JSON.parse(asyncDefinition.stdout).data.tests.find(test => test.name === "async-scope-keeps-local-callbacks-sync");
 assert.ok(asyncTest, "the shared async scope contract must exist");
@@ -576,7 +576,7 @@ try {
     assert.match(invalid.stderr, /E_LEGACY_HINT_FN_TARGET/);
   }
   const snapshot = join(asyncFixture, "calcit.cirru");
-  await copyFile("src/cirru/calcit-core.cirru", snapshot);
+  await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
   await symlink(resolve("node_modules"), join(asyncFixture, "node_modules"), "dir");
   expectStatus(run([snapshot, "edit", "def", "calcit.core/async-scope-replay", "--input-format", "json-ast",
     "--code", JSON.stringify(["defn", "async-scope-replay", [], asyncTest.code, "1"])]), 0,
@@ -587,7 +587,7 @@ try {
   expectStatus(run([snapshot, ...selection, "--emit-path", output, "js"]), 0, "JS async scope generation");
   const generated = await import(pathToFileURL(join(output, "calcit.core.mjs")).href);
   assert.equal(generated.async_scope_replay(), 1, "JS preserves the shared async scope contract");
-  const hintDefinition = run(["src/cirru/calcit-core.cirru", "query", "def", "calcit.core/hint-fn", "--format", "json"]);
+  const hintDefinition = run(["crates/calcit-core/cirru/calcit-core.cirru", "query", "def", "calcit.core/hint-fn", "--format", "json"]);
   expectStatus(hintDefinition, 0, "read source-hint recheck contract");
   const hintTests = JSON.parse(hintDefinition.stdout).data.tests.filter(test => test.tags.includes("parameter-recheck"));
   assert.equal(hintTests.length, 1);
@@ -598,7 +598,7 @@ try {
     "--code", "quote $ Fn (-> Number)"]), 0,
     "declare the replay entry contract without annotating inferred loop parameters");
   const hintSelection = ["--init-fn", "calcit.core/parameter-recheck-replay", "--reload-fn", "calcit.core/parameter-recheck-replay"];
-  expectStatus(run(["src/cirru/calcit-core.cirru", "test", "calcit.core/hint-fn", "--tag", "parameter-recheck", "--require-match"]), 0,
+  expectStatus(run(["crates/calcit-core/cirru/calcit-core.cirru", "test", "calcit.core/hint-fn", "--tag", "parameter-recheck", "--require-match"]), 0,
     "source-hint attached test");
   expectStatus(run([snapshot, ...hintSelection]), 0, "source-hint native replay");
   const hintOutput = join(asyncFixture, "hint-recheck");
@@ -643,7 +643,7 @@ const spreadFixture = await mkdtemp(join(tmpdir(), "calcit-strict-spread-"));
 try {
   const snapshot = join(spreadFixture, "calcit.cirru");
   const project = spreadFixture;
-  await copyFile("src/cirru/calcit-core.cirru", snapshot);
+  await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
   await symlink(resolve("node_modules"), join(project, "node_modules"), "dir");
   const inFixture = (...args) => {
     const result = run([snapshot, ...args]);

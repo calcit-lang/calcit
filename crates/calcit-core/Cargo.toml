@@ -1,0 +1,51 @@
+[package]
+name = "calcit-core"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Core runtime, Cirru snapshot model, preprocessor, and JS codegen for Calcit"
+homepage.workspace = true
+repository.workspace = true
+
+exclude = [
+  "cirru/.calcit/*",
+]
+
+[dependencies]
+argh.workspace = true
+base64.workspace = true
+bisection_key.workspace = true
+calcit_native_ffi.workspace = true
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+colored.workspace = true
+finger_vec.workspace = true
+foldhash.workspace = true
+hex.workspace = true
+md-5.workspace = true
+rmp-serde.workspace = true
+rpds.workspace = true
+ryu.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strum.workspace = true
+strum_macros.workspace = true
+
+[build-dependencies]
+cirru_edn.workspace = true
+cirru_parser.workspace = true
+rmp-serde.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
+libloading.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+//! WebAssembly and WASI code generation backend for Calcit.
+
+pub mod emit_wasm;
+pub mod wasm_cli;
+
+pub use emit_wasm::{
+  WasiWorld, WasmBoundary, WasmTarget, check_wasi_component, check_wasm_command_component, emit_wasm, emit_wasm_with_world,
+  validate_wasm_boundary, validate_wasm_boundary_with_world, validate_wasm_target, validate_wasm_target_with_world,
+};
+pub use wasm_cli::{WasmCliOptions, run};

@@ -63,7 +63,7 @@ try {
     console.error = originalError;
   }
 
-  await copyFile("src/cirru/calcit-core.cirru", snapshot);
+  await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
   await symlink(resolve("node_modules"), join(project, "node_modules"), "dir");
   // The optional layout flag is Bool even when the formatter is a local value.
   const original = await readFile(snapshot);

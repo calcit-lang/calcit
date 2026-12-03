@@ -35,7 +35,7 @@ const DEFAULT_BACKENDS = ["native", "js", "wasm"];
 const parseArgs = (argv) => {
   const options = {
     backends: [...DEFAULT_BACKENDS], tags: [], excludeTags: [], names: [], targets: [],
-    snapshot: "src/cirru/calcit-core.cirru", entry: undefined, exclusions: "scripts/core-tests-exclusions.cirru",
+    snapshot: "crates/calcit-core/cirru/calcit-core.cirru", entry: undefined, exclusions: "scripts/core-tests-exclusions.cirru",
     supportMatrix: "docs/installation/wasm-support.md",
     reportUnexpectedPass: false, resultsJson: undefined,
   };

@@ -13,7 +13,7 @@ const calcit = resolve(process.env.CALCIT_BIN ?? resolve(repository, "target/deb
 const outputPath = resolve(repository, "docs/core-dynamic-classification.md");
 const result = spawnSync(
   calcit,
-  ["src/cirru/calcit-core.cirru", "analyze", "weak-types", "--only", "schema-dynamic", "--format", "json"],
+  ["crates/calcit-core/cirru/calcit-core.cirru", "analyze", "weak-types", "--only", "schema-dynamic", "--format", "json"],
   { cwd: repository, encoding: "utf8" },
 );
 if (result.error) {

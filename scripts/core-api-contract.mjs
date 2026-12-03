@@ -327,7 +327,7 @@ export function check() {
   const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
   const scope = readEdn(readFileSync(scopePath, "utf8"));
   const query = (kind, target) => {
-    const response = JSON.parse(execFileSync(binary, ["src/cirru/calcit-core.cirru", "query", kind, target, "--format", "json"], {
+    const response = JSON.parse(execFileSync(binary, ["crates/calcit-core/cirru/calcit-core.cirru", "query", kind, target, "--format", "json"], {
       encoding: "utf8", stdio: "pipe", timeout: 60000, maxBuffer: 16 * 1024 * 1024,
     }));
     assert.deepEqual(response.diagnostics, [], `query diagnostics: ${target}`);
