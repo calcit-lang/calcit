@@ -134,16 +134,22 @@
                   dyn-tag $ assert-type :k Dynamic
                   dyn-str $ assert-type |k Dynamic
                   dyn-list $ assert-type ([] :a |b) Dynamic
-                  dyn-map-a $ assert-type ({} (:a |one) (:b |two)) Dynamic
-                  dyn-map-b $ assert-type ({} (:b |two) (:a |one)) Dynamic
+                  dyn-map-a $ assert-type
+                    {} (:a |one) (:b |two)
+                    , Dynamic
+                  dyn-map-b $ assert-type
+                    {} (:b |two) (:a |one)
+                    , Dynamic
                 do
                   assert= true $ &= 0 -0
                   assert= false $ &= :k |k
                   assert= false $ &= dyn-tag dyn-str
                   assert= true $ &= dyn-tag :k
-                  assert= true $ &= dyn-list ([] :a |b)
+                  assert= true $ &= dyn-list $ [] :a |b
                   assert= true $ &= dyn-map-a dyn-map-b
-                  assert= true $ &= (:: :entry 1 ([] :x)) (:: :entry 1 ([] :x))
+                  assert= true $ &=
+                    :: :entry 1 $ [] :x
+                    :: :entry 1 $ [] :x
                   assert= false $ &= (:: :entry 1) (:: :entry 2)
                   assert= false $ &= (:: :entry 1) ([] :entry 1)
               :tags $ #{} :core :unit
@@ -151,15 +157,25 @@
               :code $ quote $ let
                   MockCodeEntry $ defstruct MockCodeEntry (:doc String) (:code CirruQuote)
                   MockFileEntry $ defstruct MockFileEntry (:ns Dynamic) (:defs Dynamic)
-                  q1 $ cirru-quote (+ 1 2)
-                  q2 $ cirru-quote (+ 1 2)
-                  q3 $ cirru-quote (+ 1 3)
+                  q1 $ cirru-quote $ + 1 2
+                  q2 $ cirru-quote $ + 1 2
+                  q3 $ cirru-quote $ + 1 3
                   c1 $ MockCodeEntry :doc |ok :code q1
                   c2 $ MockCodeEntry :doc |ok :code q2
                   c3 $ MockCodeEntry :doc |changed :code q2
-                  f1 $ MockFileEntry :ns ({} (:doc |ns) (:code (cirru-quote (ns app.main)))) :defs (&{} 'main! c1)
-                  f2 $ MockFileEntry :ns ({} (:code (cirru-quote (ns app.main))) (:doc |ns)) :defs (&{} 'main! c2)
-                  f3 $ MockFileEntry :ns ({} (:doc |ns) (:code (cirru-quote (ns app.main)))) :defs (&{} 'main! c3)
+                  f1 $ MockFileEntry :ns
+                    {} (:doc |ns)
+                      :code $ cirru-quote $ ns app.main
+                    , :defs $ &{} 'main! c1
+                  f2 $ MockFileEntry :ns
+                    {}
+                      :code $ cirru-quote $ ns app.main
+                      :doc |ns
+                    , :defs $ &{} 'main! c2
+                  f3 $ MockFileEntry :ns
+                    {} (:doc |ns)
+                      :code $ cirru-quote $ ns app.main
+                    , :defs $ &{} 'main! c3
                   not-a-number $ &/ 0 0
                 do
                   assert= true $ &= q1 q2
@@ -704,7 +720,7 @@
         '&core-buffer-methods $ %{} 'CodeEntry
           :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>。"
           :code $ quote $ def &core-buffer-methods
-            &impl::new :&core-buffer-methods (:: :to-utf8 buffer:to-utf8)
+            &impl::new :&core-buffer-methods $ :: :to-utf8 buffer:to-utf8
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -1427,8 +1443,7 @@
         '&edn:distinct-loop $ %{} 'CodeEntry
           :doc "|Internal helper: validate open Cirru EDN elements and deduplicate in first-occurrence order using hash-indexed Set Dynamic."
           :code $ quote $ defn &edn:distinct-loop (xs idx total seen acc)
-            if (&>= idx total)
-              Result :ok acc
+            if (&>= idx total) (Result :ok acc)
               let
                   item $ &list:nth xs idx
                 match (&edn:validate-dynamic-at item 0)
@@ -1842,30 +1857,23 @@
         '&edn:validate-dynamic-at $ %{} 'CodeEntry
           :doc "|Internal helper: recursively validate a runtime Dynamic value as open Cirru EDN (scalars, List, Set, Map, anonymous :: tuple, CirruQuote) up to depth limit."
           :code $ quote $ defn &edn:validate-dynamic-at (value depth)
-            if (&> depth 256)
-              Result :err "|Cirru EDN value nesting exceeds depth limit"
+            if (&> depth 256) (Result :err "|Cirru EDN value nesting exceeds depth limit")
               cond
                   nil? value
                   Result :ok &unit
-                (bool? value)
-                  Result :ok &unit
+                (bool? value) (Result :ok &unit)
                 (number? value)
                   if
                     &= 0 $ &- value value
                     Result :ok &unit
                     Result :err $ str "|Cirru EDN expected finite number, got: " value
-                (string? value)
-                  Result :ok &unit
-                (tag? value)
-                  Result :ok &unit
-                (symbol? value)
-                  Result :ok &unit
-                (cirru-quote? value)
-                  Result :ok &unit
+                (string? value) (Result :ok &unit)
+                (tag? value) (Result :ok &unit)
+                (symbol? value) (Result :ok &unit)
+                (cirru-quote? value) (Result :ok &unit)
                 (enum? value)
                   match (&enum:definition value)
-                    (:some _)
-                      Result :err "|Cirru EDN boundary rejects nominal Enum values"
+                    (:some _) (Result :err "|Cirru EDN boundary rejects nominal Enum values")
                     (:none)
                       match
                         &edn:validate-dynamic-at (&enum:nth value 0) (&+ depth 1)
@@ -1893,8 +1901,7 @@
         '&edn:validate-list $ %{} 'CodeEntry
           :doc "|Internal helper: validate every element in a Dynamic List as open Cirru EDN."
           :code $ quote $ defn &edn:validate-list (xs idx total depth)
-            if (&>= idx total)
-              Result :ok &unit
+            if (&>= idx total) (Result :ok &unit)
               match
                 &edn:validate-dynamic-at (&list:nth xs idx) depth
                 (:err msg) (Result :err msg)
@@ -1908,8 +1915,7 @@
         '&edn:validate-map $ %{} 'CodeEntry
           :doc "|Internal helper: validate every key/value pair in a Dynamic Map as open Cirru EDN."
           :code $ quote $ defn &edn:validate-map (entries idx total depth)
-            if (&>= idx total)
-              Result :ok &unit
+            if (&>= idx total) (Result :ok &unit)
               let[] (k v) (&list:nth entries idx)
                 match (&edn:validate-dynamic-at k depth)
                   (:err msg) (Result :err msg)
@@ -2523,18 +2529,18 @@
                       , 1
                     fn (message) message
               :tags $ #{} :core :unit
-        '&fs-read-dir $ %{} 'CodeEntry
-          :doc "|内部目录枚举原语。根据传入的 enum 定义包装结果，用传入的 struct 定义构造每个子路径，可选第 5 个 Bool 参数控制是否递归（默认 false）。已知构造器时，检查器从定义推断返回类型；否则结果保持开放。公开的 FsPath .read-dir / .walk-dir 返回 Result<List<FsPath>, String>。"
-          :code $ quote &runtime-implementation
-          :examples $ []
-          :schema $ quote $ Fn EnumDef StructDef String String Bool (-> Dynamic) (:open :intrinsic)
-          :tags $ #{} :builtin :file :internal :io
         '&fs-read-bytes $ %{} 'CodeEntry
           :doc "|内部 二进制 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn EnumDef String String
             -> $ Result Buffer String
+          :tags $ #{} :builtin :file :internal :io
+        '&fs-read-dir $ %{} 'CodeEntry
+          :doc "|内部目录枚举原语。根据传入的 enum 定义包装结果，用传入的 struct 定义构造每个子路径，可选第 5 个 Bool 参数控制是否递归（默认 false）。已知构造器时，检查器从定义推断返回类型；否则结果保持开放。公开的 FsPath .read-dir / .walk-dir 返回 Result<List<FsPath>, String>。"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn EnumDef StructDef String String Bool (-> Dynamic) (:open :intrinsic)
           :tags $ #{} :builtin :file :internal :io
         '&fs-read-text $ %{} 'CodeEntry
           :doc "|内部 UTF-8 文件读取边界；显式接收 Result 原型和宿主错误前缀，供 FsPath wrapper 与 backend lowering 使用。"
@@ -2830,7 +2836,9 @@
           :doc "|internal JavaScript primitive for calling String.prototype.replace(regex, callback) with a RegExp and 1-argument string callback.\nSyntax: (&js-str:replace-regex s regex callback)\nParams: s (string), regex (JsObject RegExp), callback (Fn String (-> String))\nReturns: string"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote $ Fn String JsObject (Fn String (-> String)) (-> String)
+          :schema $ quote $ Fn String JsObject
+            Fn String $ -> String
+            -> String
           :tags $ #{} :builtin :internal
         '&js-str:to-lower-case $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for calling String.prototype.toLowerCase() on a validated string.\nSyntax: (&js-str:to-lower-case s)\nParams: s (string)\nReturns: string"
@@ -7503,26 +7511,25 @@
         'buffer:to-utf8 $ %{} 'CodeEntry
           :doc "|Buffer 的内部方法实现；公开代码使用 .to-utf8。严格按 UTF-8 解码 Buffer，合法字节返回 Result :ok String，非法 UTF-8 序列返回 Result :err String 而不静默替换为 U+FFFD。"
           :code $ quote $ defn buffer:to-utf8 (buf) (&buffer:to-utf8 Result buf)
-          :examples $ []
-            quote $ .to-utf8 $ &buffer |e4 |b8 |ad
+          :examples $ [] $ quote
+            .to-utf8 $ &buffer |e4 |b8 |ad
           :schema $ quote $ Fn Buffer
             -> $ Result String String
           :tags $ #{} :internal
-          :tests $ []
-            %{} 'TestEntry (:name |decodes-valid-utf8-and-rejects-invalid-bytes)
-              :code $ quote $ do
-                assert= (Result :ok |你好)
-                  .to-utf8 $ &buffer 228 189 160 229 165 189
-                assert= (Result :ok |😀)
-                  .to-utf8 $ &buffer |f0 |9f |98 |80
-                assert=
-                  Result :ok $ str (char-from-code 0xfeff) |a
-                  .to-utf8 $ &buffer |ef |bb |bf |61
-                assert= true $ result:err? $ .to-utf8 (&buffer |ff)
-                assert= true $ result:err? $ .to-utf8 (&buffer |e4 |b8)
-                assert= true $ result:err? $ .to-utf8 (&buffer |c0 |af)
-                assert= true $ result:err? $ .to-utf8 (&buffer |ed |a0 |80)
-              :tags $ #{} :core :unit
+          :tests $ [] $ %{} 'TestEntry (:name |decodes-valid-utf8-and-rejects-invalid-bytes)
+            :code $ quote $ do
+              assert= (Result :ok "|你好")
+                .to-utf8 $ &buffer 228 189 160 229 165 189
+              assert= (Result :ok "|😀")
+                .to-utf8 $ &buffer |f0 |9f |98 |80
+              assert=
+                Result :ok $ str (char-from-code 0xfeff) |a
+                .to-utf8 $ &buffer |ef |bb |bf |61
+              assert= true $ result:err? $ .to-utf8 (&buffer |ff)
+              assert= true $ result:err? $ .to-utf8 (&buffer |e4 |b8)
+              assert= true $ result:err? $ .to-utf8 (&buffer |c0 |af)
+              assert= true $ result:err? $ .to-utf8 (&buffer |ed |a0 |80)
+            :tags $ #{} :core :unit
         'buffer? $ %{} 'CodeEntry (:doc "|checks if value is a Buffer")
           :code $ quote $ defn buffer? (x)
             &= (type-of x) :buffer
@@ -7531,14 +7538,13 @@
           :tests $ [] $ %{} 'TestEntry (:name |narrows-checked-buffer)
             :code $ quote $ let
                 accept-buffer $ fn (value)
-                  hint-fn $ Fn Dynamic (-> (Result String String)) (:open :decode)
-                  if (buffer? value)
-                    .to-utf8 value
-                    Result :err |not-buffer
-              assert= (Result :ok |你好)
+                  hint-fn $ Fn Dynamic
+                    -> $ Result String String
+                    :open :decode
+                  if (buffer? value) (.to-utf8 value) (Result :err |not-buffer)
+              assert= (Result :ok "|你好")
                 accept-buffer $ &buffer 228 189 160 229 165 189
-              assert= (Result :err |not-buffer)
-                accept-buffer |not-a-buffer
+              assert= (Result :err |not-buffer) (accept-buffer |not-a-buffer)
               assert= true $ result:err? $ accept-buffer (&buffer |ff)
             :tags $ #{} :core :unit
         'butlast $ %{} 'CodeEntry
@@ -9930,12 +9936,15 @@
                 assert= ([] 1 3)
                   dissoc ([] 1 2 3) 1
                 assert= |rejected $ try
-                  dissoc (assert-type ([] 1 2 3) Dynamic) 0 1
+                  dissoc
+                    assert-type ([] 1 2 3) Dynamic
+                    , 0 1
                   fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-unsupported-receiver)
               :code $ quote $ assert= |rejected
-                try (dissoc (assert-type 1 Dynamic) :a)
+                try
+                  dissoc (assert-type 1 Dynamic) :a
                   fn (message) |rejected
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |method-spread-keeps-fixed-and-tail-keys)
@@ -9976,12 +9985,15 @@
             %{} 'TestEntry (:name |evaluates-arguments-once-in-order)
               :code $ quote $ let
                   calls $ ref 0
-                  make-map $ fn () (assert= 0 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
+                  make-map $ fn () (assert= 0 @calls) (swap! calls inc)
+                    {} (:a 1) (:b 2) (:c 3)
                   make-k1 $ fn () (assert= 1 @calls) (swap! calls inc) :a
                   make-k2 $ fn () (assert= 2 @calls) (swap! calls inc) :b
                   result $ dissoc (make-map) (make-k1) (make-k2)
                 assert-type result $ Map Tag Number
-                assert= ({} (:c 3)) result
+                assert=
+                  {} $ :c 3
+                  , result
                 assert= 3 @calls
                 let
                     list-calls $ ref 0
@@ -10142,60 +10154,101 @@
         'edn:distinct $ %{} 'CodeEntry
           :doc "|Validate and deduplicate a `List Dynamic` of heterogeneous Cirru EDN values (including `nil`, `Bool`, finite `Number`, `String`, `Tag`, `Symbol`, `List`, `Set`, `Map`, anonymous `::` tuples, and `CirruQuote`), preserving the original elements and first-occurrence order. Non-EDN values (Fn, Ref, BufList, Struct, nominal Enum, Unit, host objects, non-finite numbers) return `Result :err String`. Supported on Native and JS targets."
           :code $ quote $ defn edn:distinct (xs)
-            &edn:distinct-loop xs 0 (&list:count xs) (assert-type (#{}) (Set Dynamic)) (assert-type ([]) (List Dynamic))
+            &edn:distinct-loop xs 0 (&list:count xs)
+              assert-type (#{}) (Set Dynamic)
+              assert-type ([]) (List Dynamic)
           :examples $ []
-            quote $ edn:distinct $ [] :k |k :k (:: :entry 1) (:: :entry 1) (cirru-quote (+ 1 2)) (cirru-quote (+ 1 2))
-            quote $ edn:distinct $ &map:vals ({} (:a (:: :entry 1)) (:b (:: :entry 1)))
+            quote $ edn:distinct $ [] :k |k :k (:: :entry 1) (:: :entry 1)
+              cirru-quote $ + 1 2
+              cirru-quote $ + 1 2
+            quote $ edn:distinct $ &map:vals
+              {}
+                :a $ :: :entry 1
+                :b $ :: :entry 1
           :schema $ quote $ Fn (List Dynamic)
             -> $ Result (List Dynamic) String
             :open :decode
           :tags $ #{} :core :data
           :tests $ []
-            %{} 'TestEntry (:name |deduplicates-heterogeneous-edn-tuples-and-cirru-quotes)
+            %{} 'TestEntry
+              :name |deduplicates-heterogeneous-edn-tuples-and-cirru-quotes
               :code $ quote $ let
-                  q1 $ cirru-quote (+ 1 2)
-                  q2 $ cirru-quote (+ 1 2)
-                  q3 $ cirru-quote (+ 1 3)
-                  t1 $ :: :entry 1 ([] :x q1)
-                  t2 $ :: :entry 1 ([] :x q2)
+                  q1 $ cirru-quote $ + 1 2
+                  q2 $ cirru-quote $ + 1 2
+                  q3 $ cirru-quote $ + 1 3
+                  t1 $ :: :entry 1 $ [] :x q1
+                  t2 $ :: :entry 1 $ [] :x q2
                   t3 $ :: :entry 2
-                  m1 $ {} (:doc |fn) (:code q1) (:tags (#{} :unit :core)) (:meta ({} (:a 1) (:b 2)))
-                  m2 $ {} (:meta ({} (:b 2) (:a 1))) (:tags (#{} :core :unit)) (:code q2) (:doc |fn)
+                  m1 $ {} (:doc |fn) (:code q1)
+                    :tags $ #{} :unit :core
+                    :meta $ {} (:a 1) (:b 2)
+                  m2 $ {}
+                    :meta $ {} (:b 2) (:a 1)
+                    :tags $ #{} :core :unit
+                    :code q2
+                    :doc |fn
                   raw $ [] nil true false 0 -0 :k |k 'k :k t1 t2 t3 q1 q2 q3 m1 m2
                   expected $ [] nil true false 0 :k |k 'k t1 t3 q1 q3 m1
                 assert= (Result :ok expected) (edn:distinct raw)
               :tags $ #{} :core :unit
-            %{} 'TestEntry (:name |deduplicates-open-map-values-preserving-originals)
+            %{} 'TestEntry
+              :name |deduplicates-open-map-values-preserving-originals
               :code $ quote $ let
-                  cfg-a $ {} (:init-fn 'app.main/main!) (:meta (:: :entry 1)) (:code (cirru-quote (defn main! ())))
-                  cfg-b $ {} (:code (cirru-quote (defn main! ()))) (:meta (:: :entry 1)) (:init-fn 'app.main/main!)
-                  cfg-c $ {} (:init-fn 'app.main/main!) (:meta (:: :entry 2)) (:code (cirru-quote (defn main! ())))
-                  configs $ assert-type ({} (:first cfg-a) (:second cfg-b) (:third cfg-c)) (Map Tag Dynamic)
-                match (edn:distinct (&map:vals configs))
+                  cfg-a $ {} (:init-fn 'app.main/main!)
+                    :meta $ :: :entry 1
+                    :code $ cirru-quote $ defn main! ()
+                  cfg-b $ {}
+                    :code $ cirru-quote $ defn main! ()
+                    :meta $ :: :entry 1
+                    :init-fn 'app.main/main!
+                  cfg-c $ {} (:init-fn 'app.main/main!)
+                    :meta $ :: :entry 2
+                    :code $ cirru-quote $ defn main! ()
+                  configs $ assert-type
+                    {} (:first cfg-a) (:second cfg-b) (:third cfg-c)
+                    Map Tag Dynamic
+                match
+                  edn:distinct $ &map:vals configs
                   (:err msg) (raise msg)
                   (:ok deduped)
                     do
                       assert= 2 $ &list:count deduped
-                      assert= true $ any? deduped (fn (item) (&= (Some (:: :entry 1)) (get item :meta)))
-                      assert= true $ any? deduped (fn (item) (&= (Some (:: :entry 2)) (get item :meta)))
-                      assert= true $ any? deduped (fn (item) (&= item cfg-a))
-                      assert= true $ any? deduped (fn (item) (&= item cfg-c))
-                      assert= (Result :ok ([] cfg-a cfg-c)) (edn:distinct ([] cfg-a cfg-b cfg-c))
+                      assert= true $ any? deduped $ fn (item)
+                        &=
+                          Some $ :: :entry 1
+                          get item :meta
+                      assert= true $ any? deduped $ fn (item)
+                        &=
+                          Some $ :: :entry 2
+                          get item :meta
+                      assert= true $ any? deduped $ fn (item) (&= item cfg-a)
+                      assert= true $ any? deduped $ fn (item) (&= item cfg-c)
+                      assert=
+                        Result :ok $ [] cfg-a cfg-c
+                        edn:distinct $ [] cfg-a cfg-b cfg-c
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-non-edn-and-nominal-values)
               :code $ quote $ let
                   box $ FsPath :value |a
                 do
-                  assert= true $ .err? $ edn:distinct $ [] (fn (x) x)
-                  assert= true $ .err? $ edn:distinct $ [] (ref 1)
-                  assert= true $ .err? $ edn:distinct $ [] (&buf-list:new)
-                  assert= true $ .err? $ edn:distinct $ [] &unit
-                  assert= true $ .err? $ edn:distinct $ [] (&/ 1 0)
-                  assert= true $ .err? $ edn:distinct $ [] (&/ 0 0)
-                  assert= true $ .err? $ edn:distinct $ [] box
-                  assert= true $ .err? $ edn:distinct $ [] (Some 1)
-                  assert= true $ .err? $ edn:distinct $ [] (:: :nested (fn (x) x))
-                  assert= true $ .err? $ edn:distinct $ [] ({} (:bad (ref 1)))
+                  assert= true $ .err? $ edn:distinct
+                    [] $ fn (x) x
+                  assert= true $ .err? $ edn:distinct
+                    [] $ ref 1
+                  assert= true $ .err? $ edn:distinct
+                    [] $ &buf-list:new
+                  assert= true $ .err? $ edn:distinct ([] &unit)
+                  assert= true $ .err? $ edn:distinct
+                    [] $ &/ 1 0
+                  assert= true $ .err? $ edn:distinct
+                    [] $ &/ 0 0
+                  assert= true $ .err? $ edn:distinct ([] box)
+                  assert= true $ .err? $ edn:distinct
+                    [] $ Some 1
+                  assert= true $ .err? $ edn:distinct
+                    [] $ :: :nested $ fn (x) x
+                  assert= true $ .err? $ edn:distinct
+                    [] $ {} $ :bad (ref 1)
               :tags $ #{} :core :unit
         'edn:format $ %{} 'CodeEntry
           :doc "|Format a closed `EdnValue` into Cirru EDN text. User code can also call `.to-edn` on `EdnValue`."
@@ -10309,12 +10362,14 @@
         'edn:sort $ %{} 'CodeEntry
           :doc "|Validate and sort a `List Dynamic` of heterogeneous Cirru EDN values (including `nil`, `Bool`, finite `Number`, `String`, `Tag`, `Symbol`, `List`, `Set`, `Map`, anonymous `::` tuples, and `CirruQuote`) using `&compare` total order, preserving the original elements. Non-EDN values return `Result :err String`. Supported on Native and JS targets."
           :code $ quote $ defn edn:sort (xs)
-            match (&edn:validate-list xs 0 (&list:count xs) 0)
+            match
+              &edn:validate-list xs 0 (&list:count xs) 0
               (:err msg) (Result :err msg)
               (:ok _)
-                Result :ok $ sort xs (fn (a b) (&compare a b))
-          :examples $ []
-            quote $ edn:sort $ [] :b 2 |a (:: :entry 1) (cirru-quote (+ 1 2))
+                Result :ok $ sort xs $ fn (a b) (&compare a b)
+          :examples $ [] $ quote
+            edn:sort $ [] :b 2 |a (:: :entry 1)
+              cirru-quote $ + 1 2
           :schema $ quote $ Fn (List Dynamic)
             -> $ Result (List Dynamic) String
             :open :decode
@@ -10323,22 +10378,23 @@
             %{} 'TestEntry (:name |sorts-heterogeneous-edn-tuples-and-cirru-quotes)
               :code $ quote $ let
                   q1 $ cirru-quote a
-                  q2 $ cirru-quote (+ 1 2)
+                  q2 $ cirru-quote $ + 1 2
                   t1 $ :: :a 1
                   t2 $ :: :b 0
                   l1 $ [] 1
                   s1 $ #{} :x
-                  m1 $ {} (:a 1)
+                  m1 $ {} $ :a 1
                   raw $ [] m1 s1 l1 t2 t1 q2 q1 |a :a 'a 2 -1 true false nil
                   expected $ [] nil false true -1 2 'a :a |a q1 q2 t1 t2 l1 s1 m1
                 assert= (Result :ok expected) (edn:sort raw)
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |composes-formatter-dedup-and-sort-on-parsed-edn)
-              :code $ quote $ match (try-parse-cirru-edn "|[] ({} (:b 2) (:a 1)) (:: :entry 1) (quote (+ 1 2)) ({} (:a 1) (:b 2)) (:: :entry 1) (quote (+ 1 2)) :z |a 1")
+              :code $ quote $ match
+                try-parse-cirru-edn "|[] ({} (:b 2) (:a 1)) (:: :entry 1) (quote (+ 1 2)) ({} (:a 1) (:b 2)) (:: :entry 1) (quote (+ 1 2)) :z |a 1"
                 (:err msg) (raise msg)
                 (:ok parsed)
                   let
-                      items $ if (list? parsed) parsed (raise "|expected list")
+                      items $ if (list? parsed) parsed $ raise "|expected list"
                     match (edn:distinct items)
                       (:err msg) (raise msg)
                       (:ok unique-items)
@@ -10346,20 +10402,29 @@
                           (:err msg) (raise msg)
                           (:ok sorted)
                             assert=
-                              [] 1 :z |a (cirru-quote (+ 1 2)) (:: :entry 1) ({} (:a 1) (:b 2))
+                              [] 1 :z |a
+                                cirru-quote $ + 1 2
+                                :: :entry 1
+                                {} (:a 1) (:b 2)
                               , sorted
               :tags $ #{} :core :unit
             %{} 'TestEntry (:name |rejects-non-edn-values)
               :code $ quote $ let
                   box $ FsPath :value |a
                 do
-                  assert= true $ .err? $ edn:sort $ [] (fn (x) x)
-                  assert= true $ .err? $ edn:sort $ [] (ref 1)
-                  assert= true $ .err? $ edn:sort $ [] (&buf-list:new)
-                  assert= true $ .err? $ edn:sort $ [] (&/ 0 0)
-                  assert= true $ .err? $ edn:sort $ [] box
-                  assert= true $ .err? $ edn:sort $ [] (Some 1)
-                  assert= true $ .err? $ edn:sort $ [] (:: :bad (ref 1))
+                  assert= true $ .err? $ edn:sort
+                    [] $ fn (x) x
+                  assert= true $ .err? $ edn:sort
+                    [] $ ref 1
+                  assert= true $ .err? $ edn:sort
+                    [] $ &buf-list:new
+                  assert= true $ .err? $ edn:sort
+                    [] $ &/ 0 0
+                  assert= true $ .err? $ edn:sort ([] box)
+                  assert= true $ .err? $ edn:sort
+                    [] $ Some 1
+                  assert= true $ .err? $ edn:sort
+                    [] $ :: :bad $ ref 1
               :tags $ #{} :core :unit
         'empty $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn empty (x) (.empty x)
@@ -11644,14 +11709,6 @@
               assert= (&{})
                 frequencies $ []
             :tags $ #{} :core :unit
-        'fs-path:read-dir $ %{} 'CodeEntry
-          :doc "|枚举 FsPath 的即时子项，并以确定顺序返回 Result<List<FsPath>,String>。"
-          :code $ quote $ defn fs-path:read-dir (self)
-            &fs-read-dir Result FsPath (:value self) "|fs-path:read-dir failed"
-          :examples $ []
-          :schema $ quote $ Fn FsPath
-            -> $ Result (List FsPath) String
-          :tags $ #{} :file :internal :io
         'fs-path:read-bytes $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的原始字节并返回 Result<Buffer,String>；WASI 只访问 host 显式授予的 preopen。"
           :code $ quote $ defn fs-path:read-bytes (self)
@@ -11659,6 +11716,14 @@
           :examples $ []
           :schema $ quote $ Fn FsPath
             -> $ Result Buffer String
+          :tags $ #{} :file :internal :io
+        'fs-path:read-dir $ %{} 'CodeEntry
+          :doc "|枚举 FsPath 的即时子项，并以确定顺序返回 Result<List<FsPath>,String>。"
+          :code $ quote $ defn fs-path:read-dir (self)
+            &fs-read-dir Result FsPath (:value self) "|fs-path:read-dir failed"
+          :examples $ []
+          :schema $ quote $ Fn FsPath
+            -> $ Result (List FsPath) String
           :tags $ #{} :file :internal :io
         'fs-path:read-text $ %{} 'CodeEntry
           :doc "|读取 FsPath 指向的 UTF-8 文本并返回 Result<String,String>；WASI 只访问 host 显式授予的 preopen。"
@@ -13427,6 +13492,207 @@
                   transform 10
                 assert= 13 $ transform 10
               :tags $ #{} :unit
+        'let-some? $ %{} 'CodeEntry
+          :doc "|Zero-overhead early-return binding macro over Option<T>. Evaluates each binding RHS once sequentially; binds (:some x) into subsequent steps and body, or short-circuits immediately with None on (:none). Supports wildcard `_` bindings as well as empty or multiple body expressions."
+          :code $ quote $ defmacro let-some? (pairs & body)
+            if
+              not $ list? pairs
+              raise $ str-spaced "|let-some? expects binding pairs ((name expr) ...), got:" pairs
+            if (&list:empty? pairs)
+              if
+                &= 1 $ &list:count body
+                &list:nth body 0
+                quasiquote $ &let () ~@body
+              &let
+                pair0 $ &list:nth pairs 0
+                if
+                  not $ and (list? pair0)
+                    &= 2 $ &list:count pair0
+                  raise $ str-spaced "|let-some? expects 2-element binding pair (name expr), got:" pair0
+                  &let
+                    var0 $ &list:nth pair0 0
+                    if
+                      not $ symbol? var0
+                      raise $ str-spaced "|let-some? expects symbol binding name, got:" var0
+                      let
+                          rhs0 $ &list:nth pair0 1
+                          rest-pairs $ &list:rest pairs
+                          bind-var $ if (&= var0 '_) (gensym |_) var0
+                          body-expr $ if
+                            &= 1 $ &list:count body
+                            &list:nth body 0
+                            quasiquote $ &let () ~@body
+                          cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let-some? ~rest-pairs ~@body)
+                        quasiquote $ match ~rhs0
+                          (:some ~bind-var) ~cont
+                          (:none) (Option :none)
+          :examples $ []
+            quote $ let-some?
+                a $ Some 10
+                b $ Some 20
+              Some $ &+ a b
+            quote $ let-some?
+                a $ Some 10
+                _ $ assert-type None $ Option Number
+              Some a
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr $ Option T
+            :generics T
+          :tags $ #{} :macro
+          :tests $ []
+            %{} 'TestEntry
+              :name |chains-some-bindings-and-wildcard-with-typed-payloads
+              :code $ quote $ do
+                assert= (Some 13)
+                  let-some?
+                      x $ first $ [] 10 20
+                      _ $ Some |ok
+                      y $ last $ [] 1 2 3
+                    assert= 10 x
+                    Some $ &+ x y
+                assert= (Some 4)
+                  let-some?
+                      label $
+                        {} $ :name |wasm
+                        , .get :name
+                    Some $ .len label
+                assert= (Some 42)
+                  let-some? () $ Some 42
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |short-circuits-on-none-without-evaluating-later-steps
+              :code $ quote $ do
+                assert= None $ let-some?
+                    _ $ assert-type None $ Option Number
+                    _ $ assert-type (raise |unreached-second-step) (Option Number)
+                  assert-type (raise |unreached-body) (Option Number)
+                assert= None $ let-some?
+                    x $ Some 7
+                    _ $
+                      {} $ :a 1
+                      , .get :missing
+                    _ $ assert-type (raise |unreached-third-step) (Option Number)
+                  Some x
+                assert= (Some 12)
+                  let-some?
+                      x $ Some 3
+                      x $ Some $ &* x 4
+                    Some x
+                assert= (Some 9)
+                  let-some?
+                      a $ Some 4
+                      b $ let-some?
+                          inner $ Some 5
+                        Some inner
+                    Some $ &+ a b
+              :tags $ #{} :core :unit
+        'let? $ %{} 'CodeEntry
+          :doc "|Zero-overhead early-return binding macro over Result<T, E>. Evaluates each binding RHS once sequentially; binds (:ok x) into subsequent steps and body, or short-circuits immediately with (Result :err err) on (:err err). Supports wildcard `_` bindings as well as empty or multiple body expressions."
+          :code $ quote $ defmacro let? (pairs & body)
+            if
+              not $ list? pairs
+              raise $ str-spaced "|let? expects binding pairs ((name expr) ...), got:" pairs
+            if (&list:empty? pairs)
+              if
+                &= 1 $ &list:count body
+                &list:nth body 0
+                quasiquote $ &let () ~@body
+              &let
+                pair0 $ &list:nth pairs 0
+                if
+                  not $ and (list? pair0)
+                    &= 2 $ &list:count pair0
+                  raise $ str-spaced "|let? expects 2-element binding pair (name expr), got:" pair0
+                  &let
+                    var0 $ &list:nth pair0 0
+                    if
+                      not $ symbol? var0
+                      raise $ str-spaced "|let? expects symbol binding name, got:" var0
+                      let
+                          rhs0 $ &list:nth pair0 1
+                          rest-pairs $ &list:rest pairs
+                          err# $ gensym |err
+                          bind-var $ if (&= var0 '_) (gensym |_) var0
+                          body-expr $ if
+                            &= 1 $ &list:count body
+                            &list:nth body 0
+                            quasiquote $ &let () ~@body
+                          cont $ if (&list:empty? rest-pairs) body-expr $ quasiquote (let? ~rest-pairs ~@body)
+                        quasiquote $ match ~rhs0
+                          (:ok ~bind-var) ~cont
+                          (:err ~err#) (Result :err ~err#)
+          :examples $ []
+            quote $ let?
+                a $ Result :ok 10
+                b $ Result :ok 20
+              Result :ok $ &+ a b
+            quote $ let?
+                a $ Result :ok 10
+                _ $ Result :err |failed
+              Result :ok a
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr $ Result T E
+            :generics T E
+          :tags $ #{} :macro
+          :tests $ []
+            %{} 'TestEntry
+              :name |chains-ok-bindings-and-wildcard-with-typed-payloads
+              :code $ quote $ do
+                assert= (Result :ok 20)
+                  let?
+                      a $ parse-float |12
+                      _ $ Result :ok true
+                      b $ Result :ok 8
+                    assert= 12 a
+                    Result :ok $ &+ a b
+                assert= (Result :ok 3)
+                  let?
+                      label $ Result :ok |abc
+                    Result :ok $ .len label
+                assert= (Result :ok 42)
+                  let? () $ Result :ok 42
+              :tags $ #{} :core :unit
+            %{} 'TestEntry
+              :name |short-circuits-on-err-without-evaluating-later-steps
+              :code $ quote $ do
+                assert= (Result :err |bad-input)
+                  let?
+                      _ $ assert-type (Result :err |bad-input) (Result Number String)
+                      _ $ assert-type (raise |unreached-second-step) (Result Number String)
+                    assert-type (raise |unreached-body) (Result Number String)
+                assert= (Result :err :denied)
+                  let?
+                      user $ assert-type (Result :ok |ada) (Result String Tag)
+                      _ $ assert-type (Result :err :denied) (Result Number Tag)
+                      _ $ assert-type (raise |unreached-third-step) (Result Number Tag)
+                    Result :ok $ .len user
+                assert= (Result :err |guard-failed)
+                  let?
+                      x $ Result :ok 1
+                      _ $ Result :err |guard-failed
+                      y $ Result :ok $ raise |unreached-rhs
+                    Result :ok $ &+ x y
+              :tags $ #{} :core :unit
+            %{} 'TestEntry (:name |preserves-lexical-shadowing-and-hygiene)
+              :code $ quote $ let
+                  err |outer-err
+                assert= (Result :ok |outer-err:5)
+                  let?
+                      x $ Result :ok 5
+                    Result :ok $ str err |: x
+                assert= (Result :ok 6)
+                  let?
+                      x $ Result :ok 2
+                      x $ Result :ok $ &* x 3
+                    Result :ok x
+                assert= (Result :ok 15)
+                  let?
+                      a $ Result :ok 10
+                      b $ let?
+                          inner $ Result :ok 5
+                        Result :ok inner
+                    Result :ok $ &+ a b
+              :tags $ #{} :core :unit
         'let[] $ %{} 'CodeEntry
           :doc "|Destructures a sequential value inside `let`, assigning each position to declared names and supporting `&` rest bindings."
           :code $ quote $ defmacro let[] (vars data & body)
@@ -14870,8 +15136,12 @@
                     |a $ [] |x
                     |b $ [] |y |z
                   .pairs-map xs
-                assert= ({} (:a 1) (:b 2)) typed-answer
-                assert= ({} (:a 1) (:b 2)) typed-method-answer
+                assert=
+                  {} (:a 1) (:b 2)
+                  , typed-answer
+                assert=
+                  {} (:a 1) (:b 2)
+                  , typed-method-answer
               :tags $ #{} :core :pairs-map-proof :unit
         'parse-cirru $ %{} 'CodeEntry
           :doc "|internal function for parsing Cirru\nSyntax: (parse-cirru text)\nParams: text (string)\nReturns: list\nParses Cirru syntax text into nested list structure"
@@ -17032,11 +17302,10 @@
             %{} 'TestEntry (:name |evaluates-arguments-once-in-order)
               :code $ quote $ let
                   calls $ ref 0
-                  make-map $ fn () (assert= 0 @calls) (swap! calls inc) ({} (:a 1))
+                  make-map $ fn () (assert= 0 @calls) (swap! calls inc)
+                    {} $ :a 1
                   make-key $ fn () (assert= 1 @calls) (swap! calls inc) :a
-                  make-fn $ fn ()
-                    assert= 2 @calls
-                    swap! calls inc
+                  make-fn $ fn () (assert= 2 @calls) (swap! calls inc)
                     fn (v)
                       hint-fn $ Fn Number $ -> Number
                       assert= 3 @calls
@@ -17044,7 +17313,9 @@
                       + v 10
                   result $ update (make-map) (make-key) (make-fn)
                 assert-type result $ Map Tag Number
-                assert= ({} (:a 11)) result
+                assert=
+                  {} $ :a 11
+                  , result
                 assert= 4 @calls
               :tags $ #{} :core :unit
         'update-in $ %{} 'CodeEntry
