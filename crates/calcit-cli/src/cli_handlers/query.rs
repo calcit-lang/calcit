@@ -582,7 +582,7 @@ fn lookup_special_builtin_query_meta(namespace: &str, definition: &str) -> Resul
     }),
     "js-array" => Some(SpecialBuiltinQueryMeta {
       doc: "build a JS array value in JS interop contexts",
-      schema: special_builtin_dynamic_fn(vec![Arc::new(CalcitTypeAnnotation::Variadic(DYNAMIC_TYPE.clone()))]),
+      schema: runner::preprocess::special_js_intrinsic_signature("js-array").expect("js-array intrinsic signature"),
       runtime_arity: None,
       examples: vec![],
       expr_preview: "builtin proc js-array (JS interop helper)",
@@ -591,7 +591,7 @@ fn lookup_special_builtin_query_meta(namespace: &str, definition: &str) -> Resul
     }),
     "&js-object" => Some(SpecialBuiltinQueryMeta {
       doc: "build a plain JS object value in JS interop contexts",
-      schema: special_builtin_dynamic_fn(vec![Arc::new(CalcitTypeAnnotation::Variadic(DYNAMIC_TYPE.clone()))]),
+      schema: runner::preprocess::special_js_intrinsic_signature("&js-object").expect("&js-object intrinsic signature"),
       runtime_arity: None,
       examples: vec![],
       expr_preview: "builtin proc &js-object (JS interop helper)",
@@ -7377,5 +7377,18 @@ mod examples_cirru_tests {
   fn render_examples_cirru_returns_empty_for_no_examples() {
     let rendered = render_examples_cirru("app.main/empty", &[]).expect("empty examples should succeed");
     assert!(rendered.is_empty(), "{rendered:?}");
+  }
+
+  #[test]
+  fn special_js_intrinsics_share_compiler_signature() {
+    for name in ["js-array", "&js-object"] {
+      let meta = lookup_special_builtin_query_meta(calcit_core::calcit::CORE_NS, name)
+        .expect("query meta lookup should succeed")
+        .expect("intrinsic metadata should exist");
+      let expected = runner::preprocess::special_js_intrinsic_signature(name).expect("compiler signature should exist");
+      assert_eq!(meta.schema, expected, "{name} query schema drifted from compiler");
+      let sig = meta.schema.as_function().expect("schema should be Fn");
+      assert!(matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::JsObject));
+    }
   }
 }

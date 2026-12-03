@@ -1940,6 +1940,19 @@ fn js_nullish_host_value_type() -> Arc<CalcitTypeAnnotation> {
   Arc::new(CalcitTypeAnnotation::Nullable(js_host_value_type(), NullableOrigin::JsHost))
 }
 
+/// Shared compiler signature for variadic JS value-constructor intrinsics whose
+/// return type is always an opaque `JsObject` across fixed calls, spread calls,
+/// and CLI `query` metadata (#1243).
+pub fn special_js_intrinsic_signature(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+  match name {
+    "js-array" | "&js-object" => Some(Arc::new(CalcitTypeAnnotation::from_function_parts(
+      vec![Arc::new(CalcitTypeAnnotation::Variadic(calcit::DYNAMIC_TYPE.clone()))],
+      js_host_value_type(),
+    ))),
+    _ => None,
+  }
+}
+
 fn infer_external_field_type(base_type: &CalcitTypeAnnotation, key_arg: Option<&Calcit>) -> Option<Arc<CalcitTypeAnnotation>> {
   let field_name = key_arg.and_then(extract_field_name)?;
   let traits = trait_list_from_type(base_type)?;
@@ -1974,7 +1987,10 @@ fn infer_js_ffi_call_return_type(name: &str, call_expr: &CalcitList, scope_types
       .and_then(|value| resolve_type_value(value, scope_types))
       .or_else(|| Some(js_host_value_type())),
     "js-delete" | "exists?" | "instance?" => Some(tag_annotation("bool")),
-    "&js-object" | "js-array" | "new" => Some(js_host_value_type()),
+    "&js-object" | "js-array" => special_js_intrinsic_signature(name)
+      .as_deref()
+      .and_then(|annotation| annotation.as_function().map(|sig| sig.return_type.clone())),
+    "new" => Some(js_host_value_type()),
     _ if name.starts_with("js/") => Some(js_nullish_host_value_type()),
     _ => None,
   }
@@ -2208,16 +2224,15 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           ) {
             return infer_type_from_expr(&Calcit::from(arguments.push_left(callable.clone())), scope_types);
           }
-          // The JS array intrinsic has the same opaque result for fixed and
-          // spread calls. Reuse the rest-call proof for the List operand; its
-          // length and members do not establish any stronger host contract.
-          let annotation = if matches!(callable, Calcit::Symbol { sym, .. } if sym.as_ref() == "js-array") {
-            Arc::new(CalcitTypeAnnotation::from_function_parts(
-              vec![Arc::new(CalcitTypeAnnotation::Variadic(calcit::DYNAMIC_TYPE.clone()))],
-              js_host_value_type(),
-            ))
-          } else {
-            resolve_type_value(callable, scope_types)?
+          // Shared variadic JS intrinsics (`js-array`, `&js-object`) have the same opaque
+          // `JsObject` result for fixed and spread calls. Reuse the rest-call proof for
+          // the List operand; its length and members do not establish any stronger host
+          // contract, and shadowed local bindings still hit `_` (`Calcit::Local`).
+          let annotation = match callable {
+            Calcit::Symbol { sym, .. } => {
+              special_js_intrinsic_signature(sym.as_ref()).or_else(|| resolve_type_value(callable, scope_types))?
+            }
+            _ => resolve_type_value(callable, scope_types)?,
           };
           let CalcitTypeAnnotation::Fn(signature) = annotation.as_ref() else {
             return None;
