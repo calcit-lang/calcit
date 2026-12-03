@@ -247,7 +247,8 @@ The schema field remains a Cirru syntax tree, not raw persisted schema data.
 
 `--format cirru` 只输出 `quote $ <定义>` 形式的源码，不带 Markdown 标题、Schema 段或代码围栏，可以直接作为
 `edit def --overwrite --input-format cirru` 的输入。读出的视图未经修改写回时，Snapshot 字节保持不变；
-schema、doc、examples 与 tests 不在该视图中，写回代码时保持原值。`--raw` 是不分块的 Markdown 输出。
+schema、doc、examples 与 tests 不在该视图中，写回代码时保持原值。配合 `--only examples` 时只输出每个示例顶层的
+`quote $ <示例>` Cirru 源码，去掉 `### JSON AST` 重复块以节省上下文，并可直接传给 `edit meta <ns/def> --examples`。`--raw` 是不分块的 Markdown 输出。
 
 ```bash
 calcit query def app.main/main! --format cirru > .calcit/snippets/main.cirru
@@ -270,6 +271,9 @@ calcit query def calcit.core/map --summary
 # Extract only the examples or tests section
 calcit query def calcit.core/let --only examples
 calcit query def calcit.core/let --only tests
+
+# Extract only Cirru examples without duplicate JSON AST blocks
+calcit query def calcit.core/let --only examples --format cirru
 
 # Builtin helpers can also expose curated examples when available
 calcit query def calcit.core/to-js-data --only examples

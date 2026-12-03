@@ -5223,8 +5223,22 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
       "Unsupported `query def --only` value '{only}'. Expected `examples` or `tests`."
     ));
   }
-  if (opts.summary || opts.only.is_some()) && (opts.format == "cirru" || opts.raw) {
-    return Err("`query def --summary` and `--only` cannot be combined with `--format cirru` or `--raw`.".to_owned());
+  if opts.summary && (opts.format == "cirru" || opts.raw) {
+    return Err("`query def --summary` cannot be combined with `--format cirru` or `--raw`.".to_owned());
+  }
+  if let Some(only) = opts.only.as_deref() {
+    if opts.raw {
+      return Err("`query def --only` cannot be combined with `--raw`.".to_owned());
+    }
+    if opts.format == "cirru" {
+      return match only {
+        "examples" => handle_examples_cirru_view(input_path, namespace, definition, entry),
+        _ => Err(
+          "`query def --only tests` cannot be combined with `--format cirru`; default human output already renders Cirru without JSON AST."
+            .to_owned(),
+        ),
+      };
+    }
   }
 
   if opts.format == "cirru" {
@@ -5602,6 +5616,51 @@ fn format_example_node(example: &Cirru) -> String {
       .map(|text| text.trim().to_owned())
       .unwrap_or_else(|_| format!("{example:?}")),
   }
+}
+
+fn render_examples_cirru(target: &str, examples: &[Cirru]) -> Result<String, String> {
+  if examples.is_empty() {
+    return Ok(String::new());
+  }
+  let quoted: Vec<Cirru> = examples
+    .iter()
+    .map(|example| Cirru::List(vec![Cirru::Leaf(Arc::from("quote")), example.clone()]))
+    .collect();
+  // Only print a view that parses back to the stored nodes, so `edit meta --examples` round-trips cleanly.
+  let text = [true, false]
+    .into_iter()
+    .filter_map(|use_inline| cirru_parser::format(&quoted, cirru_parser::CirruWriterOptions { use_inline }).ok())
+    .find(|text| cirru_parser::parse(text).is_ok_and(|parsed| parsed == quoted))
+    .ok_or_else(|| format!("Cannot render `{target}` examples as Cirru text that parses back to the same source"))?;
+  let mut out = text.trim_start_matches('\n').to_owned();
+  if !out.ends_with('\n') {
+    out.push('\n');
+  }
+  Ok(out)
+}
+
+fn handle_examples_cirru_view(input_path: &str, namespace: &str, definition: &str, entry: Option<&str>) -> Result<(), String> {
+  let snapshot = load_snapshot_for_namespace(input_path, namespace, entry)?;
+
+  let file_data = snapshot
+    .files
+    .get(namespace)
+    .ok_or_else(|| format!("Namespace '{namespace}' not found"))?;
+
+  if !file_data.defs.contains_key(definition)
+    && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
+  {
+    let text = render_examples_cirru(&format!("{namespace}/{definition}"), &meta.examples)?;
+    print!("{text}");
+    return Ok(());
+  }
+
+  let lookup = resolve_definition_lookup(namespace, definition, file_data.defs.keys().map(|name| name.as_str()), false)?;
+  let code_entry = file_data.defs.get(lookup.resolved.as_str()).expect("resolved definition exists");
+
+  let text = render_examples_cirru(&format!("{namespace}/{}", lookup.resolved), &code_entry.examples)?;
+  print!("{text}");
+  Ok(())
 }
 
 fn render_examples_human(target: &str, examples: &[Cirru]) -> String {
@@ -7293,5 +7352,30 @@ mod usage_symbol_tests {
       symbols_for("ns app.caller $ :require (app.util :refer $ map)", false, target),
       ["calcit.core/map"]
     );
+  }
+}
+
+#[cfg(test)]
+mod examples_cirru_tests {
+  use super::*;
+
+  #[test]
+  fn render_examples_cirru_round_trips_expressions_and_leaves() {
+    let examples = vec![
+      cirru_parser::parse("+ 1 2").expect("expr should parse").remove(0),
+      Cirru::Leaf(Arc::from("CounterOps")),
+      cirru_parser::parse("let ((x 1)) $ + x 2").expect("let expr should parse").remove(0),
+    ];
+    let rendered = render_examples_cirru("app.main/sample", &examples).expect("should format examples as Cirru");
+    assert!(!rendered.contains("JSON AST"), "{rendered}");
+    assert!(!rendered.contains("```"), "{rendered}");
+    let reparsed = crate::cli_handlers::common::parse_quoted_cirru_nodes(&rendered).expect("rendered Cirru should reparse");
+    assert_eq!(reparsed, examples);
+  }
+
+  #[test]
+  fn render_examples_cirru_returns_empty_for_no_examples() {
+    let rendered = render_examples_cirru("app.main/empty", &[]).expect("empty examples should succeed");
+    assert!(rendered.is_empty(), "{rendered:?}");
   }
 }

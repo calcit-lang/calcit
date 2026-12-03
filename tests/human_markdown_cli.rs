@@ -80,6 +80,30 @@ fn code_bearing_read_commands_use_markdown_fences() {
   assert!(examples.contains("```cirru\n"));
   assert!(examples.contains("### JSON AST\n\n```json\n"));
 
+  let examples_cirru = stdout(&run_calcit(&[
+    "query",
+    "def",
+    "calcit.core/let",
+    "--only",
+    "examples",
+    "--format",
+    "cirru",
+  ]));
+  assert!(!examples_cirru.is_empty());
+  assert!(examples_cirru.len() < examples.len(), "{examples_cirru}");
+  assert!(!examples_cirru.contains("### JSON AST"), "{examples_cirru}");
+  assert!(!examples_cirru.contains("```"), "{examples_cirru}");
+  let parsed = cirru_parser::parse(&examples_cirru).expect("--format cirru examples should parse as Cirru");
+  assert!(!parsed.is_empty());
+  assert!(parsed.iter().all(|node| {
+    matches!(node, cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if &**head == "quote"))
+  }));
+
+  let tests_cirru = run_calcit(&["query", "def", "calcit.core/let", "--only", "tests", "--format", "cirru"]);
+  assert!(!tests_cirru.status.success());
+  let tests_cirru_stderr = String::from_utf8(tests_cirru.stderr).expect("stderr should be UTF-8");
+  assert!(tests_cirru_stderr.contains("--only tests"), "{tests_cirru_stderr}");
+
   let search = stdout(&run_calcit(&[
     "query",
     "search",
