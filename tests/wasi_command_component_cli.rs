@@ -2118,7 +2118,7 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
     assert!(schema_res.status.success(), "{}", String::from_utf8_lossy(&schema_res.stderr));
   };
 
-  let cases: [(&str, &str, &str, &[&str]); 9] = [
+  let cases: [(&str, &str, &str, &[&str]); 11] = [
     (
       "local-ref",
       "quote $ defn main! () (let ((cell (ref 1))) (reset! cell 2) &unit)",
@@ -2168,6 +2168,18 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
       &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
     ),
     (
+      "cirru-ast-parse-deftype-alias",
+      "quote $ defn main! () (let ((s (assert-type |a app.main/TextAlias)) (_parsed (.parse-cirru s))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
+    ),
+    (
+      "cirru-quote-to-list-deftype-alias",
+      "quote $ defn main! () (let ((f (fn (q) (hint-fn $ Fn app.main/QuoteAlias (-> Unit)) (let ((_l (.to-list q))) &unit)))) &unit)",
+      "quote $ Fn (-> Unit)",
+      &["E_WASM_TARGET", "Cirru AST reflection", "try-parse-cirru-edn-as"],
+    ),
+    (
       "local-impl-traits",
       "quote $ defn main! () (let ((_x (impl-traits app.main/ValidBox app.main/ValidBox-Show))) &unit)",
       "quote $ Fn (-> Unit)",
@@ -2179,6 +2191,24 @@ fn wasi_microservice_profile_rejects_out_of_profile_constructs() {
   let base_snapshot = dir.path().join("base.cirru");
   fs::copy("tests/fixtures/wasi-command-03.cirru", &base_snapshot).expect("copy wasi fixture");
   for add_def_args in [
+    vec![
+      "edit",
+      "def",
+      "app.main/TextAlias",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ deftype TextAlias String",
+    ],
+    vec![
+      "edit",
+      "def",
+      "app.main/QuoteAlias",
+      "--input-format",
+      "cirru",
+      "--code",
+      "quote $ deftype QuoteAlias CirruQuote",
+    ],
     vec![
       "edit",
       "def",

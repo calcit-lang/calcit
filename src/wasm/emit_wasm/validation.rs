@@ -535,9 +535,12 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       ))
     }
     Calcit::Method(name, MethodKind::Invoke(receiver))
-      if (matches!(name.as_ref(), "parse-cirru" | "parse-cirru-list") && matches!(receiver.as_ref(), CalcitTypeAnnotation::String))
-        || (matches!(name.as_ref(), "to-list" | "leaf-text" | "list?" | "leaf?")
-          && matches!(receiver.as_ref(), CalcitTypeAnnotation::CirruQuote)) =>
+      if {
+        let expanded = CalcitTypeAnnotation::expand_value_type_aliases(receiver);
+        (matches!(name.as_ref(), "parse-cirru" | "parse-cirru-list") && matches!(expanded.as_ref(), CalcitTypeAnnotation::String))
+          || (matches!(name.as_ref(), "to-list" | "leaf-text" | "list?" | "leaf?")
+            && matches!(expanded.as_ref(), CalcitTypeAnnotation::CirruQuote))
+      } =>
     {
       Some(format!(
         "E_WASM_TARGET: {label} calls Cirru AST reflection method `.{name}`, which is not supported on WASM/WASI; use compile-time macros (`defmacro`) or typed Static Core codecs (`try-parse-cirru-edn-as`, `format-cirru-edn`) instead"
@@ -1355,6 +1358,38 @@ mod tests {
         "unexpected error for {expr}: {err}"
       );
     }
+
+    // 3b. MethodKind::Invoke receiver aliases (via TypeSlot/deftype) are expanded before checking Cirru reflection methods.
+    let str_slot: Arc<str> = Arc::from("__wasi_val_str_alias");
+    let quote_slot: Arc<str> = Arc::from("__wasi_val_quote_alias");
+    crate::wasm::host::calcit::push_type_slot_override(str_slot.clone(), Arc::new(CalcitTypeAnnotation::String));
+    crate::wasm::host::calcit::push_type_slot_override(quote_slot.clone(), Arc::new(CalcitTypeAnnotation::CirruQuote));
+    for expr in [
+      Calcit::from(vec![
+        Calcit::Method(
+          Arc::from("parse-cirru"),
+          MethodKind::Invoke(Arc::new(CalcitTypeAnnotation::TypeSlot(str_slot.clone()))),
+        ),
+        Calcit::new_str("a"),
+      ]),
+      Calcit::from(vec![
+        Calcit::Method(
+          Arc::from("to-list"),
+          MethodKind::Invoke(Arc::new(CalcitTypeAnnotation::TypeSlot(quote_slot.clone()))),
+        ),
+        Calcit::Nil,
+      ]),
+    ] {
+      let prog = main_program(vec![expr.clone()], vec![], vec![]);
+      let err = validate_wasm_target_in_program(&prog, ns, "main!", WasmTarget::Wasi, WasiWorld::Command)
+        .expect_err("WASI must reject Cirru AST reflection method on alias receiver");
+      assert!(
+        err.contains("E_WASM_TARGET") && err.contains("Cirru AST reflection method"),
+        "unexpected error for {expr}: {err}"
+      );
+    }
+    crate::wasm::host::calcit::pop_type_slot_override(&quote_slot);
+    crate::wasm::host::calcit::pop_type_slot_override(&str_slot);
 
     // 4. Local/dynamic type creation and local `impl-traits` are rejected inside functions.
     for proc in [
