@@ -335,8 +335,11 @@ fn download_agents_doc() -> Result<String, String> {
 
 fn load_agents_document(force_refresh: bool) -> Result<AgentsDocument, String> {
   if !force_refresh {
+    let content = crate::embedded_agents_doc().ok_or_else(|| {
+      "Embedded Agents guide is not registered; call calcit_cli::set_embedded_agents_doc(...) first or pass --refresh.".to_owned()
+    })?;
     return Ok(AgentsDocument {
-      content: crate::embedded_agents_doc().to_owned(),
+      content: content.to_owned(),
       display_path: format!("embedded:docs/CalcitAgent.md@{}", env!("CARGO_PKG_VERSION")),
       refreshed: false,
     });

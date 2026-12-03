@@ -30,23 +30,26 @@ pub static GLOBAL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(not(target_arch = "wasm32"))]
 static EMBEDDED_AGENTS_DOC_OVERRIDE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
+/// Register the embedded `docs/CalcitAgent.md` guide used by `calcit docs agents`.
+/// Library callers invoking `cli_handlers::handle_docs_command` without `--refresh`
+/// must call this before loading the embedded guide.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn set_embedded_agents_doc(doc: &'static str) {
   let _ = EMBEDDED_AGENTS_DOC_OVERRIDE.set(doc);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn embedded_agents_doc() -> &'static str {
+pub fn embedded_agents_doc() -> Option<&'static str> {
   if let Some(doc) = EMBEDDED_AGENTS_DOC_OVERRIDE.get() {
-    return doc;
+    return Some(*doc);
   }
   #[cfg(test)]
   {
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/CalcitAgent.md"))
+    Some(include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/CalcitAgent.md")))
   }
   #[cfg(not(test))]
   {
-    ""
+    None
   }
 }
 

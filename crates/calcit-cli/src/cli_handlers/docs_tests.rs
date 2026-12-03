@@ -94,7 +94,7 @@ fn agents_docs_default_to_the_version_matched_embedded_guide() {
 
 #[test]
 fn compact_agent_contract_is_versioned_bounded_and_embedded_in_the_full_guide() {
-  let embedded = crate::embedded_agents_doc();
+  let embedded = crate::embedded_agents_doc().expect("embedded agents doc should be available in tests");
   let contract = extract_agent_mutation_contract(embedded).expect("embedded guide should contain the mutation contract");
   let repeated = extract_agent_mutation_contract(embedded).expect("contract extraction should be deterministic");
 
