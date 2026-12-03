@@ -21,12 +21,15 @@ BUNDLE_OUT=calcit.cirru \
 calcit /path/to/calcit/calcit/scripts/bundle-calcit.cirru
 ```
 
-若需将历史遗留的 `compact.cirru` 迁移为标准 `calcit.cirru`：该迁移为单向写回，请先备份原 `compact.cirru`，再运行 `edit format` 并通过 `config show` 核对配置与入口：
+若需将历史遗留的 `compact.cirru`（含旧 `:configs` 字段）迁移为标准 `calcit.cirru`：`calcit` 已拒绝直接加载或格式化 `compact.cirru` 文件名，且 `edit format` 为单向迁移。请先备份原 `compact.cirru`（若目标 `calcit.cirru` 已存在也请先备份），将其复制为 `calcit.cirru` 后再执行 `edit format`，最后通过 `config show` 与 `--check-only` 核对配置与入口：
 
 ```bash
 cp compact.cirru compact.cirru.bak
-calcit compact.cirru edit format
+# 若当前目录已存在 calcit.cirru，请先另行备份后再覆盖
+cp compact.cirru calcit.cirru
+calcit calcit.cirru edit format
 calcit calcit.cirru config show
+calcit calcit.cirru --check-only
 ```
 
 日常开发与项目脚手架请优先使用 `calcit.cirru` 直接工作流（参考 [minimal-calcit](https://github.com/calcit-lang/minimal-calcit)）。

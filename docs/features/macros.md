@@ -26,7 +26,7 @@ Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，
 
 `if`、`when`、`when-not`、`if-not`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字常量或数字条件会报 `E_CONSTANT_TRUTHY_CONDITION` 或 `E_NON_BOOL_CONDITION`，传 `Option` 条件可能报 `Option` nil 检查诊断 `E_OPTION_NIL_CHECK`、`E_NOMINAL_ENUM_LEGACY_USE` 或 `E_NON_BOOL_CONDITION`，传字符串、`nil` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION`）：
 
-- 两参数 `if cond then` 当 `cond` 为 `true` 时返回 `then` 分支值，当 `cond` 为 `false` 且缺少 `else` 分支时返回 `&unit`；`when` 与 `when-not` 则为语句形式，仅在需要可选业务值时请显式构造并统一分支返回 `Option`。
+- 两参数 `if cond then` 当 `cond` 为 `true` 时返回 `then` 分支值，当 `cond` 为 `false` 且缺少 `else` 分支时返回 `&unit`（用在值位置会报 `E_IMPLICIT_NIL_BRANCH`）；`when` 与 `when-not` 始终返回 `&unit`（`Unit`），需要可选业务值请显式构造并统一分支返回 `Option`。
 - 默认值回退请使用 `Option .unwrap-or` 或 `match`，不要用 `or` 拼接非布尔值。
 
 ```cirru
