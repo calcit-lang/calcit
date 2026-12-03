@@ -54,10 +54,11 @@ pub use self::schema_validation::{
   reject_legacy_schema_input, schema_cirru_to_edn, schema_edn_to_cirru, validate_schema_for_write,
 };
 pub use self::type_syntax::{
-  LegacyQuotedDeclarationHit, canonicalize_snapshot_type_syntax, collect_legacy_quoted_declaration_hits, data_definition_clause_count,
-  load_historical_snapshot_data, migrate_data_definition_clauses, migrate_decoder_type_argument, render_file_entry_content,
-  render_snapshot_content, save_snapshot_to_file, shorten_option_constructors, shorten_snapshot_option_constructors,
-  shorten_snapshot_type_names, unquote_assertion_type_names, unquote_compound_types, unquote_declaration_types,
+  LegacyQuotedDeclarationHit, canonicalize_snapshot_require_lists, canonicalize_snapshot_type_syntax,
+  collect_legacy_quoted_declaration_hits, data_definition_clause_count, load_historical_snapshot_data, migrate_data_definition_clauses,
+  migrate_decoder_type_argument, render_file_entry_content, render_snapshot_content, save_snapshot_to_file,
+  shorten_option_constructors, shorten_snapshot_option_constructors, shorten_snapshot_type_names, unquote_assertion_type_names,
+  unquote_compound_types, unquote_declaration_types,
 };
 
 /// Named declaration heads accepted by the structured definition editor.

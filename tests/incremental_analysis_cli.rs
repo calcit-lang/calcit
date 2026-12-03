@@ -370,7 +370,7 @@ fn incremental_analysis_reuses_unchanged_definitions_and_reports_invalidation() 
       "def",
       "ffi-evidence.main/cache-probe",
       "--code",
-      "quote $ defn cache-probe () 1",
+      "quote $ defn cache-probe () (do (reload!) 1)",
     ],
   );
   assert_success(&edit, "add cache probe definition");
@@ -381,10 +381,10 @@ fn incremental_analysis_reuses_unchanged_definitions_and_reports_invalidation() 
       "schema",
       "ffi-evidence.main/cache-probe",
       "--code",
-      "quote 'ffi-evidence.main/reload!",
+      "quote $ Fn (-> Number)",
     ],
   );
-  assert_success(&edit, "add cache probe dependency schema");
+  assert_success(&edit, "add cache probe schema");
 
   let partial = report(&snapshot, "check-types");
   assert_eq!(partial["data"]["cache"]["status"], "partial");
@@ -409,7 +409,7 @@ fn incremental_analysis_reuses_unchanged_definitions_and_reports_invalidation() 
       "def",
       "ffi-evidence.main/cache-probe",
       "--code",
-      "quote $ defn cache-probe () 2",
+      "quote $ defn cache-probe () (do (reload!) 2)",
       "--overwrite",
     ],
   );

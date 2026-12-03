@@ -850,6 +850,67 @@ fn program_diff_normalizes_legacy_type_storage_in_git_baseline() {
   );
 }
 
+#[test]
+fn program_diff_normalizes_legacy_require_lists_in_git_baseline() {
+  const LEGACY_REQUIRE_BASELINE: &str = r#"{} (:package |app)
+  :version |0.0.0
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |app.main/main!) (:reload-fn |app.main/main!)
+      :modules $ []
+  :files $ {}
+    |app.lib $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns app.lib)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |helper $ %{} :CodeEntry (:doc |)
+          :code $ quote (defn helper (x) x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote $ ns app.main $ :require ([] app.lib :refer $ [] helper)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote (defn main! () (helper 1))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+"#;
+
+  let directory = tempfile::tempdir().expect("isolated program-diff require project");
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::write(&snapshot, LEGACY_REQUIRE_BASELINE).unwrap();
+  let call = |args: &[&str]| run_in(Some(directory.path()), &snapshot, args);
+  let git = |args: &[&str]| {
+    let output = Command::new("git")
+      .current_dir(directory.path())
+      .args([
+        "-c",
+        "user.name=Calcit Fixture",
+        "-c",
+        "user.email=calcit-fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+      ])
+      .arg("-c")
+      .arg(format!("core.hooksPath={}", directory.path().join("no-hooks").display()))
+      .args(args)
+      .output()
+      .expect("fixture git should run");
+    assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
+  };
+  git(&["init", "--quiet"]);
+  git(&["add", "calcit.cirru"]);
+  git(&["commit", "--quiet", "-m", "Legacy require list"]);
+
+  let formatted = call(&["edit", "format"]);
+  assert!(formatted.status.success(), "{}", stderr(&formatted));
+
+  let diff_output = call(&["analyze", "program-diff", "HEAD", "--format", "json", "--fail-on-widening"]);
+  let report = assert_json_document(&diff_output, "legacy require baseline program-diff");
+  let evidence = &report["data"]["evidence"];
+  assert_eq!(evidence["classification"], "canonical-format-only", "{report}");
+  assert_eq!(evidence["semantic_review_required"], false);
+  assert_eq!(evidence["changes"], serde_json::json!([]));
+}
+
 /// #2518: `<package>.$meta` is generated from the Snapshot path, so editors need to tell it apart
 /// from Snapshot source without guessing from the name.
 #[test]

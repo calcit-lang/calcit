@@ -29,11 +29,9 @@ ns app.main $ :require
   respo-ui.router :as router
 ```
 
-旧的 `[] respo.cursor :refer $ [] update-state-tree` 仍按原导入规则解析，但加载与
-import 编辑会在 stderr 给出 warning，标明 namespace、rule 编号和标记位置。
-这是写法提示，不增加类型错误，也不改变 alias、refer、default 或重复绑定的解析语义。
-更新时用 `calcit edit add-import <namespace> --overwrite` 替换已存在的规则，
-多规则修改使用 `edit transaction` 的 dry-run 与 revision 守卫。
+旧的 `[] respo.cursor :refer $ [] update-state-tree` 已在 0.60.0 停止接受：加载、严格检查与
+import 编辑会直接以 `E_LEGACY_REQUIRE_LIST` 报错，标明 namespace 和 rule 编号。
+迁移时运行 `calcit <snapshot> edit format` 自动剥离遗留 `[]`。
 
 ### 内建名称与模块实现
 
