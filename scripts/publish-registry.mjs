@@ -134,14 +134,49 @@ async function fetchChecked(url, allowMissing = false) {
   return response;
 }
 
-export async function existingCrate(version, sha) {
-  const index = await (await fetchChecked("https://index.crates.io/ca/lc/calcit")).text();
+export const WORKSPACE_CRATES = ["calcit-core", "calcit-js", "calcit-wasm", "calcit-cli", "calcit"];
+
+export function crateSparseIndexUrl(crateName) {
+  const lower = crateName.toLowerCase();
+  let prefix;
+  if (lower.length === 1) prefix = "1";
+  else if (lower.length === 2) prefix = "2";
+  else if (lower.length === 3) prefix = `3/${lower[0]}`;
+  else prefix = `${lower.slice(0, 2)}/${lower.slice(2, 4)}`;
+  return `https://index.crates.io/${prefix}/${lower}`;
+}
+
+export function validateWorkspaceCrates(packages, tag) {
+  const internalNames = new Set(WORKSPACE_CRATES);
+  const byName = new Map(packages.map(pkg => [pkg.name, pkg]));
+  for (const crateName of WORKSPACE_CRATES) {
+    const pkg = byName.get(crateName);
+    assert.ok(pkg, `Workspace is missing crate ${crateName}`);
+    assert.equal(pkg.version, tag, `Crate ${crateName} version ${pkg.version} must match release tag ${tag}`);
+    for (const dep of pkg.dependencies ?? []) {
+      if (internalNames.has(dep.name)) {
+        assert.equal(
+          dep.req,
+          `=${tag}`,
+          `Crate ${crateName} internal dependency ${dep.name} must be pinned to =${tag}, got ${dep.req}`,
+        );
+      }
+    }
+  }
+}
+
+export async function existingCrate(version, sha, crateName = "calcit") {
+  const response = await fetchChecked(crateSparseIndexUrl(crateName), true);
+  if (!response) return false;
+  const index = await response.text();
   const entry = index.trim().split("\n").map(line => JSON.parse(line)).find(item => item.vers === version);
   if (!entry) return false;
-  assert.equal(entry.yanked, false, "Do not resume from a yanked crate");
-  const archive = Buffer.from(await (await fetchChecked(`https://static.crates.io/crates/calcit/calcit-${version}.crate`)).arrayBuffer());
-  assert.equal(createHash("sha256").update(archive).digest("hex"), entry.cksum, "Registry crate checksum mismatch");
-  const metadata = JSON.parse(run("tar", ["-xzOf", "-", `calcit-${version}/.cargo_vcs_info.json`], { input: archive }));
+  assert.equal(entry.yanked, false, `Do not resume from a yanked crate (${crateName}@${version})`);
+  const archive = Buffer.from(
+    await (await fetchChecked(`https://static.crates.io/crates/${crateName}/${crateName}-${version}.crate`)).arrayBuffer(),
+  );
+  assert.equal(createHash("sha256").update(archive).digest("hex"), entry.cksum, `Registry crate checksum mismatch (${crateName}@${version})`);
+  const metadata = JSON.parse(run("tar", ["-xzOf", "-", `${crateName}-${version}/.cargo_vcs_info.json`], { input: archive }));
   verifyPublishedSource(metadata, sha, "crate");
   return true;
 }
@@ -182,8 +217,9 @@ async function main() {
   assert.equal(run("git", ["rev-parse", `refs/tags/${tag}^{}`]).trim(), sha, "Checkout must equal the tag commit");
   validateWorkflowSource(process.env, tag, sha);
   const pkg = JSON.parse(await readFile("package.json", "utf8"));
-  const cargo = json("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"])
-    .packages.find(item => item.name === "calcit");
+  const metadata = json("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"]);
+  validateWorkspaceCrates(metadata.packages, tag);
+  const cargo = metadata.packages.find(item => item.name === "calcit");
   assert.equal(pkg.name, "@calcit/procs");
   assert.equal(pkg.version, tag);
   assert.equal(cargo?.version, tag);
@@ -212,23 +248,32 @@ async function main() {
 
   assert.equal(process.env.RELEASE_SHA, sha, "Publication must use the preflight-verified SHA");
   assert.equal(run("git", ["status", "--porcelain"]).trim(), "", "Publication must not include uncommitted source changes");
-  const exists = mode === "crate" ? existingCrate : existingNpm;
-  if (await exists(tag, sha)) {
+  if (mode === "crate") {
+    for (const crateName of WORKSPACE_CRATES) {
+      const exists = (version, sourceSha) => existingCrate(version, sourceSha, crateName);
+      if (await exists(tag, sha)) {
+        console.log(`crate ${crateName}@${tag} already exists at ${sha}; no republish needed`);
+        continue;
+      }
+      run("cargo", ["publish", "-p", crateName, "--locked", "--no-verify"], { stdio: "inherit" });
+      // Wait for the accepted upload so downstream workspace crates can resolve it.
+      await waitForPublished(`crate (${crateName})`, tag, sha, exists);
+    }
+    return;
+  }
+
+  if (await existingNpm(tag, sha)) {
     console.log(`${mode} ${tag} already exists at ${sha}; no republish needed`);
     return;
   }
-  if (mode === "crate") {
-    run("cargo", ["publish", "--locked", "--no-verify"], { stdio: "inherit" });
-  } else {
-    const channel = tag.includes("-") ? "next" : "latest";
-    const distTags = json("npm", ["view", "@calcit/procs", "dist-tags", "--json"]);
-    assert.ok(!distTags[channel] || !versionLessThan(tag, distTags[channel]), `Refusing to roll ${channel} back from ${distTags[channel]} to ${tag}`);
-    run("npm", ["publish", "--provenance", "--access", "public", "--tag", channel], {
-      stdio: "inherit",
-    });
-  }
+  const channel = tag.includes("-") ? "next" : "latest";
+  const distTags = json("npm", ["view", "@calcit/procs", "dist-tags", "--json"]);
+  assert.ok(!distTags[channel] || !versionLessThan(tag, distTags[channel]), `Refusing to roll ${channel} back from ${distTags[channel]} to ${tag}`);
+  run("npm", ["publish", "--provenance", "--access", "public", "--tag", channel], {
+    stdio: "inherit",
+  });
   // Wait for the accepted upload without publishing it a second time.
-  await waitForPublished(mode, tag, sha, exists);
+  await waitForPublished(mode, tag, sha, existingNpm);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

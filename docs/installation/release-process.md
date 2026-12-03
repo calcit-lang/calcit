@@ -8,7 +8,9 @@
 
 里程碑上的版本号是规划标签。如果希望从 `0.54.0` 直接发 `0.57.0`，应在修改版本文件前向维护者说明会跳过 `0.55.0` 和 `0.56.0`，给出理由并取得明确确认。一般性的发版授权只覆盖顺序递增。
 
-`Cargo.toml` 与 `package.json` 的 `version` 字段必须一致，缺一会导致 crates.io 或 npm 发布不一致。修改后执行 `cargo update --workspace` 更新 `Cargo.lock`。
+`Cargo.toml` 的 `[workspace.package].version`、`[workspace.dependencies]` 中内部子 crate 的精确版本约束（`calcit-core`、`calcit-js`、`calcit-wasm`、`calcit-cli` 均为 `= "<version>"`），以及 `package.json` 的 `version` 字段必须一致，缺一会导致 crates.io 或 npm 发布不一致。修改后执行 `cargo update --workspace` 更新 `Cargo.lock`。
+
+发布前通过 `cargo publish --workspace --dry-run --locked` 预演全部 5 个 crate 的打包与本地构建；`publish.yaml` 会按拓扑顺序逐个发布到 crates.io 并等待索引可见后再继续下游 crate：`calcit-core` -> `calcit-js`、`calcit-wasm`、`calcit-cli` -> `calcit`。
 
 ## 步骤
 
