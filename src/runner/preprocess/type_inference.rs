@@ -1245,6 +1245,20 @@ pub(crate) fn infer_return_type_from_compiled_callable(
     {
       return Some(contract.return_type);
     }
+    if def == "filter"
+      && args.len() == 2
+      && let Some(receiver) = args.first()
+      && let Some(receiver_type) = resolve_type_value(receiver, scope_types)
+      && let Some(return_type) = super::public_collection_method_return_type(
+        receiver,
+        &CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type),
+        "filter",
+        scope_types,
+      )
+      && contract_return_captures_only_inputs(&return_type, args.iter(), scope_types)
+    {
+      return Some(return_type);
+    }
   }
   if ns == calcit::CORE_NS
     && def == "apply"
@@ -2385,7 +2399,10 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
         Calcit::Local(local) => {
           if let Some(Calcit::Fn { info, .. }) = super::explicit_open::static_callee(local, scope_types)
             && info.def_ns.as_ref() == calcit::CORE_NS
-            && matches!(info.name.as_ref(), "get" | "nth" | "first" | "last")
+            && matches!(
+              info.name.as_ref(),
+              "get" | "nth" | "first" | "last" | "filter" | "includes?" | "any?" | "every?" | "each" | "assoc" | "update" | "dissoc"
+            )
             && let Some(inferred) = infer_return_type_from_compiled_callable(&info.def_ns, &info.name, xs, scope_types)
           {
             return Some(inferred);

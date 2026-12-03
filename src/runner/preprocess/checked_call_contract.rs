@@ -1137,6 +1137,80 @@ pub(super) fn reject_strict_malformed_pairs_map_input(
   Ok(())
 }
 
+/// Returns an error description when a receiver is statically known not to be
+/// one of the runtime collection types (`List`, `Set`, `Map`, or `Tuple`)
+/// accepted by fold-based traversal helpers (`any?`, `every?`, `each`).
+/// Open receivers (`Dynamic`, `Never`, unbound type variables/slots, etc.)
+/// return `None` so explicit open boundaries retain runtime checks.
+fn fold_collection_receiver_error(receiver_type: &Arc<CalcitTypeAnnotation>) -> Option<String> {
+  use CalcitTypeAnnotation as T;
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(receiver_type);
+  match expanded.as_ref() {
+    T::List(_) | T::Set(_) | T::Map(_, _) | T::Tuple(_) => None,
+    T::Dynamic | T::Never | T::TypeVar(_) | T::TypeSlot(_) | T::Trait(_) | T::TraitSet(_) => None,
+    T::Nullable(inner, _) => fold_collection_receiver_error(inner),
+    T::TypeRef(..) => {
+      if let Some(union_def) = expanded.resolve_to_union() {
+        let Ok(members) = union_def.checked_members() else {
+          return None;
+        };
+        if !members.is_empty()
+          && members
+            .iter()
+            .all(|member| fold_collection_receiver_error(&member.annotation).is_some())
+        {
+          return Some(format!(
+            "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
+            expanded.to_brief_string()
+          ));
+        }
+        None
+      } else if expanded.resolve_to_struct().is_some() || expanded.resolve_to_enum().is_some() {
+        Some(format!(
+          "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
+          expanded.to_brief_string()
+        ))
+      } else {
+        None
+      }
+    }
+    T::Custom(_) if expanded.open_family_name().is_none() => None,
+    T::Macro(_) | T::Syntax(_) | T::Variadic(_) => None,
+    _ => Some(format!(
+      "expects a List, Set, Map, or Tuple collection receiver, but got `{}`",
+      expanded.to_brief_string()
+    )),
+  }
+}
+
+/// Reject `any?` / `every?` / `each` calls whose receiver is provably not a
+/// `List`, `Set`, `Map`, or `Tuple`, while keeping `Dynamic` / open boundaries
+/// on the runtime path.
+pub(super) fn reject_strict_unsupported_fold_collection_receiver(
+  head: &Calcit,
+  arg: &Calcit,
+  scope_types: &ScopeTypes,
+  file_ns: &str,
+  call_stack: &CallStackList,
+  call_location: Option<NodeLocation>,
+) -> Result<(), CalcitErr> {
+  if !(strict_types_enabled() || REQUIRE_ASSERTION_PROOF.with(Cell::get)) || !should_emit_project_source_lint(file_ns) {
+    return Ok(());
+  }
+  if let Some(receiver_ty) = resolve_type_value(arg, scope_types)
+    && let Some(reason) = fold_collection_receiver_error(&receiver_ty)
+  {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!("call to `{head}` {reason}"),
+      "E_CALL_ARGUMENT_MISMATCH",
+      call_stack,
+      arg.get_location().or(call_location),
+    ));
+  }
+  Ok(())
+}
+
 /// Whether a receiver type stays open/polymorphic for public collection update checks.
 fn is_open_collection_update_receiver(receiver_type: &CalcitTypeAnnotation) -> bool {
   use CalcitTypeAnnotation as T;
@@ -1788,6 +1862,65 @@ mod tests {
       ]))))
       .is_some()
     );
+  }
+
+  #[test]
+  fn fold_collection_receiver_error_distinguishes_supported_open_and_closed_types() {
+    let number = Arc::new(CalcitTypeAnnotation::Number);
+    let list_ty = Arc::new(CalcitTypeAnnotation::List(number.clone()));
+    let set_ty = Arc::new(CalcitTypeAnnotation::Set(number.clone()));
+    let map_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), number.clone()));
+    let tuple_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      number.clone(),
+      Arc::new(CalcitTypeAnnotation::String),
+    ])));
+
+    for supported in [&list_ty, &set_ty, &map_ty, &tuple_ty] {
+      assert!(
+        fold_collection_receiver_error(supported).is_none(),
+        "expected supported: {supported}"
+      );
+    }
+
+    for open in [
+      &crate::calcit::DYNAMIC_TYPE,
+      &crate::calcit::type_annotation::NEVER_TYPE,
+      &Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+      &Arc::new(CalcitTypeAnnotation::TypeSlot(Arc::from("unbound-slot"))),
+      &Arc::new(CalcitTypeAnnotation::Nullable(list_ty, crate::calcit::NullableOrigin::Inferred)),
+    ] {
+      assert!(fold_collection_receiver_error(open).is_none(), "expected open: {open}");
+    }
+
+    let any_struct_ty = CalcitTypeAnnotation::parse_type_annotation_form(&symbol("AnyStruct"));
+    let any_enum_ty = CalcitTypeAnnotation::parse_type_annotation_form(&symbol("AnyEnum"));
+    let result_enum_ty = Arc::new(CalcitTypeAnnotation::Enum(
+      result_enum(calcit::CORE_NS),
+      Arc::new(vec![number.clone(), Arc::new(CalcitTypeAnnotation::String)]),
+    ));
+    for unsupported in [
+      &number,
+      &Arc::new(CalcitTypeAnnotation::String),
+      &Arc::new(CalcitTypeAnnotation::Bool),
+      &Arc::new(CalcitTypeAnnotation::Tag),
+      &Arc::new(CalcitTypeAnnotation::Nil),
+      &Arc::new(CalcitTypeAnnotation::Unit),
+      &Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      &Arc::new(CalcitTypeAnnotation::FfiResource),
+      &Arc::new(CalcitTypeAnnotation::JsObject),
+      &any_struct_ty,
+      &any_enum_ty,
+      &result_enum_ty,
+      &Arc::new(CalcitTypeAnnotation::Nullable(
+        number.clone(),
+        crate::calcit::NullableOrigin::Inferred,
+      )),
+    ] {
+      assert!(
+        fold_collection_receiver_error(unsupported).is_some(),
+        "expected unsupported: {unsupported}"
+      );
+    }
   }
 
   #[test]
