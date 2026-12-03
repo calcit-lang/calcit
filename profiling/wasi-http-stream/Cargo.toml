@@ -11,3 +11,5 @@ wasip3 = { version="=0.10.0", features=["async-spawn"] }
 
 [features]
 upstream = []
+
+[workspace]
