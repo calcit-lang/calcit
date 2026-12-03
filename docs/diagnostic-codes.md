@@ -130,8 +130,8 @@
 | `E_FFI_IR_UNSUPPORTED_REST` | `src/wasm/ffi_interface_ir.rs` |
 | `E_FFI_IR_UNSUPPORTED_SCHEMA` | `src/wasm/ffi_interface_ir.rs` |
 | `E_FFI_IR_UNSUPPORTED_TYPE` | `src/wasm/ffi_interface_ir.rs` |
-| `E_FN_ARG_TYPE_MISMATCH` | `src/runner/preprocess/call_lowering.rs`<br>`src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
-| `E_FN_ARITY` | `src/runner/preprocess/call_lowering.rs` |
+| `E_FN_ARG_TYPE_MISMATCH` | `src/runner/preprocess/call_lowering.rs`<br>`src/runner/preprocess/checked_call_contract.rs`<br>`src/runner/preprocess/nominal_checks.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
+| `E_FN_ARITY` | `src/runner/preprocess/call_lowering.rs`<br>`src/runner/preprocess/checked_call_contract.rs` |
 | `E_FN_RETURN_TYPE_MISMATCH` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_checking.rs` |
 | `E_FN_RETURN_UNPROVEN` | `src/bin/cli_handlers/fix.rs`<br>`src/bin/cli_handlers/fix/compiler_review.rs`<br>`src/runner/preprocess/type_checking.rs` |
 | `E_GENERIC_WHERE_BOUND_MISMATCH` | `src/runner/preprocess/type_checking.rs` |

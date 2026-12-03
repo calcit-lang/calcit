@@ -69,7 +69,7 @@ fn append_js_ffi_type_hint(mut message: String, expected_type: &CalcitTypeAnnota
   message
 }
 
-fn diagnostic_type_string(annotation: &CalcitTypeAnnotation) -> String {
+pub(super) fn diagnostic_type_string(annotation: &CalcitTypeAnnotation) -> String {
   match annotation {
     CalcitTypeAnnotation::List(_)
     | CalcitTypeAnnotation::Tuple(_)
@@ -408,12 +408,39 @@ pub(crate) struct CallTypeCheckInfo<'a> {
 
 /// Contracts for functions that invoke a callback, not functions that merely
 /// accept a callable as stored data (for example a Struct field in `assoc`).
+fn custom_collection_method_expected_types(
+  fn_info: &CalcitFn,
+  args: &CalcitList,
+  scope_types: &ScopeTypes,
+  expected_types: &[Arc<CalcitTypeAnnotation>],
+) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() != calcit::CORE_NS || !matches!(fn_info.name.as_ref(), "includes?" | "filter") {
+    return None;
+  }
+  if expected_types.len() < 2 || args.len() != 2 {
+    return None;
+  }
+  let receiver = args.first()?;
+  let receiver_type = resolve_type_value(receiver, scope_types)?;
+  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
+  let arg_type = super::public_collection_method_arg_type(receiver, &expanded_receiver, fn_info.name.as_ref(), scope_types)?;
+  let mut specialized = expected_types.to_vec();
+  specialized[1] = arg_type;
+  Some(specialized)
+}
+
 pub(super) fn specialize_core_callback_expected_types(
   fn_info: &CalcitFn,
   args: &CalcitList,
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && fn_info.name.as_ref() == "filter"
+    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
+  {
+    return Some(specialized);
+  }
   let specialized = specialize_core_callback_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }
@@ -425,6 +452,7 @@ pub(super) fn core_callback_refresh_arity(fn_info: &CalcitFn) -> Option<usize> {
     return None;
   }
   match fn_info.name.as_ref() {
+    "filter" => Some(2),
     "fold" | "foldl" | "reduce" => Some(3),
     _ => None,
   }
@@ -479,6 +507,11 @@ pub(super) fn specialize_core_expected_types(
   scope_types: &ScopeTypes,
   expected_types: &[Arc<CalcitTypeAnnotation>],
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
+  if fn_info.def_ns.as_ref() == calcit::CORE_NS
+    && let Some(specialized) = custom_collection_method_expected_types(fn_info, args, scope_types, expected_types)
+  {
+    return Some(specialized);
+  }
   let specialized = specialize_core_expected_types_inner(fn_info, args, scope_types, expected_types)?;
   Some(carry_callback_slot_features(expected_types, specialized))
 }
@@ -561,19 +594,16 @@ fn specialize_core_expected_types_inner(
   }
   let receiver = args.first()?;
   let receiver_type = resolve_type_value(receiver, scope_types)?;
+  let expanded_receiver = CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type);
 
   match fn_info.name.as_ref() {
     "contains?" => {
       let mut specialized = expected_types.to_vec();
-      specialized[1] = super::public_contains_key_type(
-        receiver,
-        &CalcitTypeAnnotation::expand_value_type_aliases(&receiver_type),
-        scope_types,
-      )?;
+      specialized[1] = super::public_contains_key_type(receiver, &expanded_receiver, scope_types)?;
       Some(specialized)
     }
-    "assoc" => specialize_assoc_expected_types(args, receiver_type.as_ref(), scope_types, expected_types),
-    "update" => specialize_update_expected_types(args, receiver_type.as_ref(), scope_types, expected_types),
+    "assoc" => specialize_assoc_expected_types(args, expanded_receiver.as_ref(), scope_types, expected_types),
+    "update" => specialize_update_expected_types(args, expanded_receiver.as_ref(), scope_types, expected_types),
     _ => None,
   }
 }
@@ -704,9 +734,12 @@ fn specialize_core_rest_type(fn_info: &CalcitFn, args: &CalcitList, scope_types:
     return None;
   }
 
-  let receiver_type = resolve_type_value(args.first()?, scope_types)?;
+  let receiver_type = CalcitTypeAnnotation::expand_value_type_aliases(&resolve_type_value(args.first()?, scope_types)?);
   match receiver_type.as_ref() {
     CalcitTypeAnnotation::List(_) => Some(Arc::new(CalcitTypeAnnotation::Number)),
+    CalcitTypeAnnotation::Tuple(slots) if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() => {
+      Some(Arc::new(CalcitTypeAnnotation::Number))
+    }
     CalcitTypeAnnotation::Map(key_type, _) => Some(key_type.clone()),
     _ => None,
   }
@@ -744,6 +777,11 @@ fn specialize_assoc_expected_types(
   let mut specialized = expected_types.to_vec();
   match receiver_type {
     CalcitTypeAnnotation::List(item_type) => {
+      specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
+      specialized[2] = item_type.clone();
+    }
+    CalcitTypeAnnotation::Tuple(slots) => {
+      let item_type = CalcitTypeAnnotation::homogeneous_tuple_item(slots)?;
       specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
       specialized[2] = item_type.clone();
     }
@@ -790,17 +828,31 @@ fn specialize_update_expected_types(
 ) -> Option<Vec<Arc<CalcitTypeAnnotation>>> {
   let receiver = args.first()?;
   let mut specialized = expected_types.to_vec();
-  if !is_direct_struct_receiver(receiver_type) {
+  if matches!(
+    receiver_type,
+    CalcitTypeAnnotation::EnumValue(_) | CalcitTypeAnnotation::Enum(_, _) | CalcitTypeAnnotation::AnonymousEnum
+  ) || receiver_type.resolve_to_enum().is_some()
+  {
+    specialized[1] = Arc::new(CalcitTypeAnnotation::Number);
+    return Some(specialized);
+  }
+  let is_any_struct = receiver_type.open_family_name() == Some("AnyStruct");
+  if !is_direct_struct_receiver(receiver_type) && !is_any_struct {
     return None;
   }
-  let field_name = match args.get(1)? {
-    Calcit::Tag(tag) => tag.ref_str(),
-    Calcit::Str(text) => text.as_ref(),
-    Calcit::Symbol { sym, .. } => sym.as_ref(),
-    _ => return None,
-  };
-  let value_type = infer_struct_field_type(receiver, field_name, scope_types)?;
-  specialized[2] = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![value_type.clone()], value_type));
+  // `calcit.core/update` requires a Tag field key on Struct receivers via `decode-map-as`.
+  specialized[1] = Arc::new(CalcitTypeAnnotation::Tag);
+  if is_direct_struct_receiver(receiver_type)
+    && let Some(field_name) = match args.get(1) {
+      Some(Calcit::Tag(tag)) => Some(tag.ref_str()),
+      Some(Calcit::Str(text)) => Some(text.as_ref()),
+      Some(Calcit::Symbol { sym, .. }) => Some(sym.as_ref()),
+      _ => None,
+    }
+    && let Some(value_type) = infer_struct_field_type(receiver, field_name, scope_types)
+  {
+    specialized[2] = Arc::new(CalcitTypeAnnotation::from_function_parts(vec![value_type.clone()], value_type));
+  }
   Some(specialized)
 }
 
@@ -1949,6 +2001,9 @@ pub(crate) fn check_user_fn_arg_types(
   call_info: &CallTypeCheckInfo<'_>,
   check_warnings: &RefCell<Vec<LocatedWarning>>,
 ) {
+  if super::checked_call_contract::check_collection_update_call(fn_info, head_form, args, scope_types, call_info, check_warnings) {
+    return;
+  }
   let effective_schema = program::lookup_def_schema(&fn_info.def_ns, &fn_info.name);
   let schema_fn_annot = match effective_schema.as_ref() {
     CalcitTypeAnnotation::Fn(fn_annot) => Some(fn_annot.as_ref()),

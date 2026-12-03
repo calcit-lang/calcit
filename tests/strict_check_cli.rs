@@ -3588,6 +3588,194 @@ fn public_predicates_reject_proven_receiver_key_and_result_mismatches_at_the_cal
 }
 
 #[test]
+fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preserve_open_boundaries() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "test-traits.main/ClosedScalar",
+        "--code",
+        "quote $ defunion ClosedScalar Number Bool",
+      ],
+    ),
+    "add ClosedScalar union",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "test-traits.main/MixedCollection",
+        "--code",
+        "quote $ defunion MixedCollection Number (List Number)",
+      ],
+    ),
+    "add MixedCollection union",
+  );
+  let target = "test-traits.main/test-qualified-contains-boundary";
+  for (expr, code) in [
+    ("any? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each 42 (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter 42 (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? 42 :x", "E_UNKNOWN_METHOD"),
+    ("any? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? |text (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each |text (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter |text (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? |text 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("any? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? nil (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each nil (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter nil (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? nil :x", "E_UNKNOWN_METHOD"),
+    ("any? (Person0 :name |Ada) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("every? (Some 1) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("each (Some 1) (fn (x) &unit)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter (Person0 :name |Ada) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (Person0 :name |Ada) :Ada", "E_UNKNOWN_METHOD"),
+    ("filter (Some 1) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (Some 1) 1", "E_UNKNOWN_METHOD"),
+    ("any? (dyn:box ([] 1) Debug) (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter (dyn:box 42 Debug) (fn (x) true)", "E_UNKNOWN_METHOD"),
+    ("includes? (dyn:box 42 Debug) :x", "E_UNKNOWN_METHOD"),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn FfiResource (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    ("let ((pred any?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred every?)) (pred 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred each)) (pred 42 (fn (x) &unit))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("let ((pred filter)) (pred 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
+    ("let ((pred includes?)) (pred 42 :x)", "E_UNKNOWN_METHOD"),
+    ("any? & ([] 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
+    ("filter & ([] 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
+    ("includes? & ([] 42 :x)", "E_UNKNOWN_METHOD"),
+    ("any? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "each & ([] ([] 1 2) (fn (s) (hint-fn (Fn String (-> Number))) 1))",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "filter (FilterBox :items ([] 1 2)) (fn (_n) (hint-fn (Fn Number (-> Bool) (:features :io))) true)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    ("filter (FilterBox :items ([] 1 2)) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "filter (dyn:box (FilterBox :items ([] 1 2)) CustomFilter) inc",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("includes? (IncludesBox :value :real) 42", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "includes? (dyn:box (IncludesBox :value :real) CustomIncludes) 42",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("includes? (IncludesProbe :item 1) 0", "E_FN_RETURN_TYPE_MISMATCH"),
+    ("any? ([] 1 2) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? (&{} :a 1) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("each ([] |a |b) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("filter ([] 1 2) inc", "E_FN_ARG_TYPE_MISMATCH"),
+    ("includes? ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set invalid traversal/predicate call",
+    );
+    let result = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        target,
+        "--reload-fn",
+        target,
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!result.status.success(), "{expr}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == target)
+      .unwrap();
+    let diagnostic = &row["diagnostics"][0];
+    assert_eq!(diagnostic["code"], code, "{expr}: {row}");
+    assert_eq!(diagnostic["path"][0], 3, "{expr}: {row}");
+  }
+
+  // Positive contracts and explicit (:open :reflect) boundaries remain accepted.
+  for expr in [
+    "any? ([]) (fn (_x) true)",
+    "every? ([]) (fn (_x) false)",
+    "includes? |abc |b",
+    "let ((filtered (filter (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= (SelfFilterBox :items ([] 2 3)) filtered)",
+    "let ((pred filter) (filtered (pred (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= ([] 2 3) (:items filtered))",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
+    "includes? (IncludesBox :value :real) :real",
+    "let ((open-any (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (any? xs (fn (_x) true))))) (and (open-any ([] 1)) (try (do (open-any 42) false) (fn (_e) true)))",
+  ] {
+    let form = format!("quote $ defn test-qualified-contains-boundary () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", target, "--overwrite", "--code", &form]),
+      "set valid traversal/predicate call",
+    );
+    assert_success(
+      &run_calcit(&snapshot, &["--init-fn", target, "--reload-fn", target, "--check-only"]),
+      expr,
+    );
+  }
+}
+
+#[test]
 fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
@@ -4749,5 +4937,605 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
       .find(|row| row["definition"] == "demo.main/probe")
       .unwrap();
     assert_eq!(row["diagnostics"][0]["code"], expected_code, "{expr}: {row}");
+  }
+}
+
+#[test]
+fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spreads() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let initial = r#"
+{} (:about "|indexed access alias and spread test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    |demo.shadow $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil)
+        :code $ quote
+          ns demo.shadow
+            :require
+              demo.shadow :as shadow
+      :defs $ {}
+        |first $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn first (x) x
+          :schema $ quote $ Fn Number (-> Number)
+        |get $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn get (x k) k
+          :schema $ quote $ Fn Number Tag (-> Tag)
+        |run-shadowed $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn run-shadowed ()
+              let
+                  f-alias shadow/first
+                  g-alias shadow/get
+                assert= 42 (shadow/first 42)
+                assert= 42 (f-alias 42)
+                assert= 42 (shadow/first & $ [] 42)
+                assert= :x (shadow/get 42 :x)
+                assert= :x (g-alias 42 :x)
+                assert= :x (shadow/get & $ [] 42 :x)
+                , :shadow-ok
+          :schema $ quote $ Fn (-> Tag)
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil)
+        :code $ quote
+          ns demo.main
+            :require
+              demo.shadow :as shadow
+      :defs $ {}
+        |Item $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defstruct Item (:value Number)
+          :schema $ quote StructDef
+        |*eval-count $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defref *eval-count 0
+          :schema $ quote $ Ref Number
+        |next-list! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn next-list! ()
+              swap! *eval-count inc
+              [] 4 5
+          :schema $ quote $ Fn (-> $ List Number) (:features :state)
+        |next-map! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn next-map! ()
+              swap! *eval-count inc
+              {} (:a 10)
+          :schema $ quote $ Fn (-> $ Map Tag Number) (:features :state)
+        |next-key! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn next-key! ()
+              swap! *eval-count inc
+              , :a
+          :schema $ quote $ Fn (-> Tag) (:features :state)
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              let
+                  f-alias first
+                  f-chain f-alias
+                  l-alias last
+                  n-alias nth
+                  g-alias get
+                  tup $ assert-type ([] 7 |ok) (Tuple Number String)
+                  open-list $ assert-type ([] 4) Dynamic
+                  open-num $ assert-type 42 Dynamic
+                  open-struct $ assert-type (Item :value 99) Dynamic
+                assert-type (f-alias ([] 4)) (Option Number)
+                assert-type (g-alias ({} (:a 1)) :a) (Option Number)
+                assert-type (n-alias tup 0) Number
+                assert-type (nth & $ [] tup 0) Number
+                assert= (Some 4) (f-alias ([] 4))
+                assert= (Some 4) (f-chain ([] 4))
+                assert= (Some 5) (l-alias ([] 4 5))
+                assert= (Some 5) (n-alias ([] 4 5) 1)
+                assert= None (n-alias ([] 4 5) 9)
+                assert= (Some 1) (g-alias ({} (:a 1)) :a)
+                assert= None (g-alias ({} (:a 1)) :missing)
+                assert= (Some |a) (f-alias |abc)
+                assert= (Some |c) (l-alias |abc)
+                assert= (Some |b) (n-alias |abc 1)
+                assert= None (g-alias |abc 5)
+                assert= (Some :tag) (f-alias (:: :tag 8))
+                assert= (Some 8) (l-alias (:: :tag 8))
+                assert= (Some 8) (n-alias (:: :tag 8) 1)
+                assert= (Some 8) (g-alias (:: :tag 8) 1)
+                assert= None (g-alias (:: :tag 8) 5)
+                assert= 7 (n-alias tup 0)
+                assert= 7 (nth & $ [] tup 0)
+                assert= (Some 4) (first & $ [] ([] 4))
+                assert= (Some 5) (last & $ [] ([] 4 5))
+                assert= None (nth & $ [] ([] 4 5) 9)
+                assert= (Some 1) (get & $ [] ({} (:a 1)) :a)
+                assert= None (get & $ [] ({} (:a 1)) :missing)
+                assert= (Some 1) (g-alias & $ [] ({} (:a 1)) :a)
+                assert= (Some 4) (f-alias open-list)
+                assert= (Some 4) (first & $ [] open-list)
+                assert= (Some 99) (g-alias open-struct :value)
+                assert= (Some 99) (get & $ [] open-struct :value)
+                assert= true (try (do (f-alias open-num) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|expected a list")))
+                reset! *eval-count 0
+                assert= (Some 4) (f-alias (next-list!))
+                assert= 1 @*eval-count
+                assert= (Some 4) (first & $ [] (next-list!))
+                assert= 2 @*eval-count
+                assert= (Some 5) (l-alias (next-list!))
+                assert= 3 @*eval-count
+                assert= (Some 4) (n-alias (next-list!) 0)
+                assert= 4 @*eval-count
+                assert= (Some 10) (g-alias (next-map!) (next-key!))
+                assert= 6 @*eval-count
+                assert= (Some 10) (get & $ [] (next-map!) (next-key!))
+                assert= 8 @*eval-count
+                let ((shadowed first))
+                  let ((shadowed (fn (x) (hint-fn (Fn Number (-> Number))) x)))
+                    assert= 42 (shadowed 42)
+                assert= :shadow-ok (shadow/run-shadowed)
+                println |indexed-ok
+                , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :state :io)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        |probe $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn probe () &unit
+          :schema $ quote $ Fn (-> Unit)
+        |probe-arg $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn probe-arg (n)
+              hint-fn $ Fn Number (-> Dynamic)
+              , &unit
+          :schema $ quote $ Fn Number (-> Dynamic)
+"#;
+  fs::write(&snapshot, initial).expect("write indexed access snapshot");
+
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "valid indexed alias, spread, open, shadowed, and eval-count cases must pass strict check",
+  );
+  let native_run = run_calcit(&snapshot, &[]);
+  assert_success(&native_run, "valid indexed cases must pass in native");
+  assert!(
+    String::from_utf8_lossy(&native_run.stdout).contains("indexed-ok"),
+    "{}",
+    String::from_utf8_lossy(&native_run.stdout)
+  );
+
+  let js_out = tempfile::tempdir_in("target").expect("temporary JS output directory");
+  let js_build = run_calcit(&snapshot, &["--emit-path", js_out.path().to_str().unwrap(), "js"]);
+  assert_success(&js_build, "valid indexed cases must compile to JS");
+  let module = fs::canonicalize(js_out.path().join("demo.main.mjs")).expect("generated JS module exists");
+  let node_run = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      "import { pathToFileURL } from 'node:url'; import(pathToFileURL(process.env.INDEXED_TEST_MODULE).href).then(m => m.main_$x_())",
+    ])
+    .env("INDEXED_TEST_MODULE", &module)
+    .output()
+    .expect("node should run");
+  assert!(
+    node_run.status.success(),
+    "JS execution failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&node_run.stdout),
+    String::from_utf8_lossy(&node_run.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_run.stdout).contains("indexed-ok"),
+    "{}",
+    String::from_utf8_lossy(&node_run.stdout)
+  );
+
+  // Dynamic spreads stay on the existing spread proof/runtime boundary rather than failing E_UNSUPPORTED_INDEXED_RECEIVER.
+  let dyn_spread_probe = "quote $ defn probe () $ let ((dyn-good ([] ([] 4))) (dyn-bad ([] 42))) (do (assert= (Some 4) (first & dyn-good)) (assert= true (try (do (first & dyn-bad) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e \"|expected a list\")))) &unit)";
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["edit", "def", "demo.main/probe", "--overwrite", "--code", dyn_spread_probe],
+    ),
+    "set dynamic spread probe",
+  );
+  let dyn_spread_strict = run_calcit(
+    &snapshot,
+    &[
+      "--init-fn",
+      "demo.main/probe",
+      "--reload-fn",
+      "demo.main/reload!",
+      "--check-only",
+      "--keep-going",
+      "--format",
+      "json",
+    ],
+  );
+  assert!(
+    !dyn_spread_strict.status.success(),
+    "dynamic spread in strict mode uses spread proof"
+  );
+  let dyn_spread_report: serde_json::Value = serde_json::from_slice(&dyn_spread_strict.stdout).unwrap_or_else(|err| {
+    panic!(
+      "parse dynamic spread json failed: {err}\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&dyn_spread_strict.stdout),
+      String::from_utf8_lossy(&dyn_spread_strict.stderr)
+    )
+  });
+  let dyn_row = dyn_spread_report["data"]["definitions"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|row| row["definition"] == "demo.main/probe")
+    .unwrap();
+  assert_eq!(dyn_row["diagnostics"][0]["code"], "E_CALL_ARGUMENT_UNPROVEN", "{dyn_row}");
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "--no-proof-audit",
+        "--init-fn",
+        "demo.main/probe",
+        "--reload-fn",
+        "demo.main/reload!",
+      ],
+    ),
+    "dynamic spread runs cleanly without proof audit",
+  );
+
+  for (expr, expected_code, expected_path_prefix) in [
+    ("first 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("last 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("nth 42 0", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("get 42 :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("let ((pred first)) (pred 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("let ((pred last)) (pred 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("let ((pred nth)) (pred 42 0)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("let ((pred get)) (pred 42 :x)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("let ((a first) (b a)) (b 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("first & $ [] 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("last & $ [] 42", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("nth & $ [] 42 0", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("get & $ [] 42 :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("get 42 & $ [] :x", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("first & $ [] & ([] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3]),
+    ("let ((pred first)) (pred & $ [] 42)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    ("let ((pred get)) (pred & $ [] 42 :x)", "E_UNSUPPORTED_INDEXED_RECEIVER", vec![3, 2]),
+    (
+      "let ((pred get)) (pred (Item :value 1) :value)",
+      "E_STRUCT_FIELD_OPTIONAL_LOOKUP",
+      vec![3, 2],
+    ),
+    ("get & $ [] (Item :value 1) :value", "E_STRUCT_FIELD_OPTIONAL_LOOKUP", vec![3]),
+    ("get & $ [] ({} (:a 1)) 123", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    (
+      "let ((k (assert-type :a Dynamic))) (get & $ [] ({} (:a 1)) k)",
+      "E_ERASED_GENERIC_RELATION",
+      vec![3, 2, 2, 2],
+    ),
+    ("nth & $ [] ([] 1 2) :bad", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    (
+      "nth & $ [] (assert-type ([] 1 |a) (Tuple Number String)) 5",
+      "E_TUPLE_INDEX",
+      vec![3],
+    ),
+    ("first & $ [] 42 99", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("get & $ [] 42", "E_FN_ARG_TYPE_MISMATCH", vec![3]),
+    ("let ((pred first)) (do (pred 42 99) &unit)", "E_FN_ARITY", vec![]),
+  ] {
+    let form = format!("quote $ defn probe () $ {expr}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe", "--overwrite", "--code", &form]),
+      &format!("set negative probe for {expr}"),
+    );
+    let rejected = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/probe",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!rejected.status.success(), "{expr} must fail strict check");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse negative probe json");
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == "demo.main/probe")
+      .unwrap();
+    let diagnostic = &row["diagnostics"][0];
+    assert_eq!(diagnostic["code"], expected_code, "{expr}: {row}");
+    let actual_path: Vec<u64> = diagnostic["path"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|item| item.as_u64().unwrap())
+      .collect();
+    assert_eq!(actual_path, expected_path_prefix, "{expr}: {row}");
+  }
+
+  for (body, expected_path) in [
+    ("first n", vec![4, 1]),
+    ("let ((pred first)) (pred n)", vec![4, 2, 1]),
+    ("first & $ [] n", vec![4, 2, 1]),
+  ] {
+    let form = format!("quote $ defn probe-arg (n) (hint-fn $ Fn Number (-> Dynamic)) $ {body}");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe-arg", "--overwrite", "--code", &form]),
+      &format!("set probe-arg for {body}"),
+    );
+    let rejected = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/probe-arg",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!rejected.status.success(), "{body} must fail strict check");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse probe-arg json");
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == "demo.main/probe-arg")
+      .unwrap();
+    let diagnostic = &row["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E_UNSUPPORTED_INDEXED_RECEIVER", "{body}: {row}");
+    let actual_path: Vec<u64> = diagnostic["path"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .map(|item| item.as_u64().unwrap())
+      .collect();
+    assert_eq!(actual_path, expected_path, "{body}: {row}");
+  }
+}
+
+#[test]
+fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_errors() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let initial = r#"
+{} (:about "|assoc/update/dissoc receiver and arity test") (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+  :files $ {}
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
+      :defs $ {}
+        |Point $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Point (:x Number) (:label String)
+          :schema $ quote StructDef
+        |Box $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum Box (:item Number) (:pair Number String)
+          :schema $ quote EnumDef
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn main! ()
+              let
+                  xs $ [] 5 9
+                  xs1 $ assoc xs 0 11
+                  xs2 $ update xs1 1 (fn (n) (+ n 1))
+                  xs3 $ dissoc xs2 0
+                  m $ {} (:a 1) (:b 2) (:c 3)
+                  m1 $ assoc m :d 4
+                  m2 $ update m1 :a (fn (n) (+ n 10))
+                  m3 $ dissoc m2 :b :c
+                  m4 $ dissoc m :missing
+                  tup $ assert-type ([] 1 2) (Tuple Number Number)
+                  tup-assoc $ assoc tup 0 9
+                  tup-dissoc $ dissoc tup 1
+                  p $ Point :x 3 :label |hi
+                  p1 $ assoc p :x 8
+                  p2 $ update p1 :label (fn (s) (&str:concat s |!))
+                  p3 $ update p2 :missing (fn (v) (raise |unexpected))
+                  b $ Box :item 7
+                  b1 $ assoc b 1 20
+                  b2 $ update (:: :item 20) 1 (fn (v) (+ (decode-map-as v Number) 2))
+                  calls $ ref 0
+                  order-assoc $ assoc
+                    do (assert= 0 @calls) (swap! calls inc) ([] 1 2)
+                    do (assert= 1 @calls) (swap! calls inc) 0
+                    do (assert= 2 @calls) (swap! calls inc) 9
+                  order-update $ update
+                    do (assert= 3 @calls) (swap! calls inc) ({} (:k 1))
+                    do (assert= 4 @calls) (swap! calls inc) :k
+                    do
+                      assert= 5 @calls
+                      swap! calls inc
+                      fn (v) (assert= 6 @calls) (swap! calls inc) (+ v 5)
+                  order-dissoc $ dissoc
+                    do (assert= 7 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
+                    do (assert= 8 @calls) (swap! calls inc) :a
+                    do (assert= 9 @calls) (swap! calls inc) :b
+                  dyn-num $ assert-type 42 Dynamic
+                  dyn-map $ assert-type ({} (:a 1)) Dynamic
+                  dyn-list $ assert-type ([] 5 9) Dynamic
+                assert-type xs1 $ List Number
+                assert-type xs2 $ List Number
+                assert-type xs3 $ List Number
+                assert-type m1 $ Map Tag Number
+                assert-type m2 $ Map Tag Number
+                assert-type m3 $ Map Tag Number
+                assert-type tup-assoc $ List Number
+                assert-type tup-dissoc $ List Number
+                assert-type p1 Point
+                assert-type p2 Point
+                assert= ([] 10) xs3
+                assert= ({} (:a 11) (:d 4)) m3
+                assert= m m4
+                assert= ([] 9 2) tup-assoc
+                assert= ([] 1) tup-dissoc
+                assert= 8 (:x p1)
+                assert= |hi! (:label p2)
+                assert= p2 p3
+                assert= (Box :item 20) b1
+                assert= (:: :item 22) b2
+                assert= ([] 9 2) order-assoc
+                assert= ({} (:k 6)) order-update
+                assert= ({} (:c 3)) order-dissoc
+                assert= 10 @calls
+                assert= true $ try (do (assoc dyn-num :x 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|assoc expected a List, Map, Struct or Enum"))
+                assert= true $ try (do (update dyn-num :x (fn (x) x)) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|Cannot update key on item"))
+                assert= true $ try (do (dissoc dyn-num :x) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc expected a List or Map"))
+                assert= true $ try (do (dissoc dyn-map) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a map expected at least one key"))
+                assert= true $ try (do (dissoc dyn-list 0 1) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
+                assert= true $ try (do (dissoc dyn-list) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn reload! () &unit
+          :schema $ quote $ Fn (-> Unit)
+        |probe $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn probe () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  fs::write(&snapshot, initial).expect("write collection update test snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--all-defs"]),
+    "valid collection updates and open runtime checks must pass strict check",
+  );
+  assert_success(&run_calcit(&snapshot, &[]), "valid collection updates must run cleanly on native");
+
+  let js_out = directory.0.join("js-out");
+  assert_success(
+    &run_calcit(&snapshot, &["--emit-path", js_out.to_str().unwrap(), "js"]),
+    "valid collection updates must emit JS cleanly",
+  );
+  let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+  if manifest_dir.join("lib").join("calcit.procs.mjs").exists() {
+    let package_scope = directory.0.join("node_modules").join("@calcit");
+    fs::create_dir_all(&package_scope).expect("create @calcit node_modules scope");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(manifest_dir, package_scope.join("procs")).expect("symlink @calcit/procs");
+    let js_run = Command::new("node")
+      .current_dir(&directory.0)
+      .args([
+        "--input-type=module",
+        "-e",
+        "import { main_$x_ } from './js-out/demo.main.mjs'; main_$x_();",
+      ])
+      .output()
+      .expect("node should execute emitted JS");
+    assert_success(&js_run, "valid collection updates must run cleanly in generated JS");
+  }
+
+  for (expr, expected_code) in [
+    ("assoc 42 :x 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update 42 :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc 42 :x", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ({} (:a 1))", "E_FN_ARITY"),
+    ("dissoc ([] 5 9)", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) 0 1", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) & ([])", "E_FN_ARITY"),
+    ("dissoc ([] 5 9) & ([] 0 1)", "E_FN_ARITY"),
+    ("dissoc ({} (:a 1)) & ([])", "E_FN_ARITY"),
+    ("assoc & ([] 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update & ([] 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc & ([] 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f assoc)) (f 42 :x 1)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f update)) (f 42 :x (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f dissoc)) (f 42 :x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((f dissoc)) (f ([] 5 9) 0 1)", "E_FN_ARITY"),
+    ("let ((f dissoc)) (f ({} (:a 1)))", "E_FN_ARITY"),
+    (".assoc 42 :x 1", "E_UNKNOWN_METHOD"),
+    ("42 .assoc :x 1", "E_UNKNOWN_METHOD"),
+    (".update 42 :x (fn (x) x)", "E_UNKNOWN_METHOD"),
+    (".dissoc 42 :x", "E_UNKNOWN_METHOD"),
+    (".dissoc ([] 5 9)", "E_PROC_ARITY"),
+    (".dissoc ([] 5 9) 0 1", "E_PROC_ARITY"),
+    (".dissoc ({} (:a 1))", "E_PROC_ARITY"),
+    ("assoc |abc 0 |z", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update |abc 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc |abc 0", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (#{} 1) 1 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (#{} 1) 1 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (#{} 1) 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc nil :x 1", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update nil :x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc nil :x", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (any:box 1) :x 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (Box :item 1) 0", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc (Point :x 1 :label |a) :x", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (assoc t 0 9)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (update t 0 (fn (x) x))",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((t (assert-type ([] 1 |a) (Tuple Number String)))) (dissoc t 0)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    ("let ((b (dyn:box ([] 1) Debug))) (assoc b 0 2)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((b (dyn:box ([] 1) Debug))) (update b 0 (fn (x) x))", "E_FN_ARG_TYPE_MISMATCH"),
+    ("let ((b (dyn:box ([] 1) Debug))) (dissoc b 0)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ([] 1 2) :bad 3", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ([] 1 2) 0 :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ({} (:a 1)) |bad 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc ({} (:a 1)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("assoc (Point :x 1 :label |a) 0 2", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) 0 (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) |x (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Point :x 1 :label |a) :x (fn (x) |bad)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("update (Box :item 1) :bad (fn (x) x)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ([] 5 9) :bad", "E_FN_ARG_TYPE_MISMATCH"),
+    ("dissoc ({} (:a 1) (:b 2)) :a |bad", "E_FN_ARG_TYPE_MISMATCH"),
+  ] {
+    let form = format!("quote $ defn probe () ({expr}) &unit");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "def", "demo.main/probe", "--overwrite", "--code", &form]),
+      &format!("set negative probe for {expr}"),
+    );
+    let rejected = run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/probe",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--check-only",
+        "--keep-going",
+        "--format",
+        "json",
+      ],
+    );
+    assert!(!rejected.status.success(), "{expr} must fail strict check");
+    let report: serde_json::Value = serde_json::from_slice(&rejected.stdout).expect("parse negative probe json");
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == "demo.main/probe")
+      .unwrap();
+    let diagnostics = row["diagnostics"].as_array().unwrap();
+    let matched = diagnostics
+      .iter()
+      .find(|d| d["code"] == expected_code)
+      .unwrap_or_else(|| panic!("{expr}: expected {expected_code} in {row}"));
+    if expected_code != "E_UNKNOWN_METHOD" {
+      assert!(
+        !matched["path"].as_array().unwrap().is_empty(),
+        "{expr}: diagnostic must carry call-site path: {row}"
+      );
+    }
   }
 }

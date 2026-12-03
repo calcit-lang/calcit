@@ -56,7 +56,7 @@ pub(super) fn try_specialize_polymorphic_call(
 
   // Get receiver (first argument) and its type
   let receiver = processed_args.first()?;
-  let receiver_type = resolve_type_value(receiver, scope_types)?;
+  let receiver_type = CalcitTypeAnnotation::expand_value_type_aliases(&resolve_type_value(receiver, scope_types)?);
 
   // --- Type predicate folding: when the receiver's static type is known, we
   // can replace `(list? x)` / `(map? x)` / ... with a known Bool result. The
@@ -146,6 +146,7 @@ pub(super) fn try_specialize_polymorphic_call(
     ("rest", T::List(_)) => NativeListRest,
     // assoc
     ("assoc", T::List(_)) => NativeListAssoc,
+    ("assoc", T::Tuple(slots)) if T::homogeneous_tuple_item(slots).is_some() => NativeListAssoc,
     ("assoc", T::Map(_, _)) => NativeMapAssoc,
     ("assoc", T::EnumValue(_) | T::AnonymousEnum) => NativeEnumAssoc,
     ("assoc", T::StructValue(_)) => NativeStructAssoc,
@@ -158,6 +159,16 @@ pub(super) fn try_specialize_polymorphic_call(
     ("dissoc", T::Map(_, _)) if processed_args.len() >= 2 => NativeMapDissoc,
     ("dissoc", T::List(_))
       if processed_args.len() == 2
+        && processed_args
+          .get(1)
+          .and_then(|index| resolve_type_value(index, scope_types))
+          .is_some_and(|index_type| matches!(index_type.as_ref(), T::Number)) =>
+    {
+      NativeListDissoc
+    }
+    ("dissoc", T::Tuple(slots))
+      if T::homogeneous_tuple_item(slots).is_some()
+        && processed_args.len() == 2
         && processed_args
           .get(1)
           .and_then(|index| resolve_type_value(index, scope_types))
@@ -2656,12 +2667,24 @@ pub(super) fn public_predicate_dispatch(
 ) -> Option<PredicateDispatch> {
   use CalcitTypeAnnotation as T;
   if receiver.open_family_name() == Some("AnyStruct")
-    || matches!(
-      receiver,
-      T::AnonymousEnum | T::Nullable(..) | T::List(_) | T::Tuple(_) | T::String | T::Map(..) | T::Set(_)
-    )
+    || matches!(receiver, T::AnonymousEnum | T::List(_) | T::Tuple(_) | T::Map(..) | T::Set(_))
+    || (name != "filter" && matches!(receiver, T::String))
   {
     return None;
+  }
+  if let T::Nullable(inner, _) = receiver {
+    return is_provably_missing_collection_method(value, inner, name, file_ns, scope)
+      .then(|| PredicateDispatch::Implementations(Vec::new()));
+  }
+  if let Some(union_def) = receiver.resolve_to_union() {
+    let Ok(members) = union_def.checked_members() else {
+      return None;
+    };
+    return (!members.is_empty()
+      && members
+        .iter()
+        .all(|member| is_provably_missing_collection_method(value, &member.annotation, name, file_ns, scope)))
+    .then(|| PredicateDispatch::Implementations(Vec::new()));
   }
   if let T::DynTrait(trait_def) = receiver {
     return super::object_safety::resolve_dyn_trait_definition(trait_def, file_ns, Some(scope))
@@ -2692,6 +2715,30 @@ pub(super) fn public_predicate_dispatch(
   Some(PredicateDispatch::Implementations(impls))
 }
 
+/// Returns true only when `receiver` is provably closed and has no implementation
+/// of `.name` (nor belongs to the built-in collection branches for `name`).
+fn is_provably_missing_collection_method(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  name: &str,
+  file_ns: &str,
+  scope: &ScopeTypes,
+) -> bool {
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(receiver.clone()));
+  match public_predicate_dispatch(value, expanded.as_ref(), name, file_ns, scope) {
+    Some(PredicateDispatch::Implementations(impls)) => {
+      matches!(resolve_impl_method(expanded.as_ref(), &impls, name), ImplMethodResolution::Missing)
+    }
+    Some(PredicateDispatch::Interface(trait_def)) => {
+      matches!(
+        resolve_trait_method(std::slice::from_ref(&trait_def), name),
+        TraitMethodResolution::Missing
+      )
+    }
+    None => false,
+  }
+}
+
 pub(super) enum PredicateTarget<'a> {
   Implementation(ImplMethodCandidate<'a>),
   Interface,
@@ -2707,6 +2754,9 @@ pub(super) fn checked_predicate_method<'a>(
   location: Option<NodeLocation>,
 ) -> Result<Option<PredicateTarget<'a>>, CalcitErr> {
   let strict = strict_types_enabled();
+  // `empty?`, `contains?`, and `includes?` enforce a Bool result; `filter`
+  // returns the filtered collection produced by `.filter`.
+  let requires_bool_return = name != "filter";
   let missing = || {
     CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
@@ -2765,7 +2815,7 @@ pub(super) fn checked_predicate_method<'a>(
       let target = signature
         .as_ref()
         .filter(|sig| {
-          matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Bool)
+          (!requires_bool_return || matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Bool))
             && args.iter().enumerate().skip(1).all(|(i, arg)| {
               sig
                 .arg_types
@@ -2795,7 +2845,8 @@ pub(super) fn checked_predicate_method<'a>(
       ));
     }
   }
-  if let Some(result) = result
+  if requires_bool_return
+    && let Some(result) = result
     && !matches!(result.as_ref(), CalcitTypeAnnotation::Never)
     && !CalcitTypeAnnotation::Bool.is_compatible_with(&result)
   {
@@ -2812,6 +2863,58 @@ pub(super) fn checked_predicate_method<'a>(
     ));
   }
   Ok(selected)
+}
+
+fn public_attached_method_contract(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  method_name: &str,
+  scope: &ScopeTypes,
+) -> Option<StaticMethodContract> {
+  use CalcitTypeAnnotation as T;
+  match receiver {
+    T::DynTrait(trait_def) => {
+      let resolved = super::object_safety::resolve_dyn_trait_definition(trait_def, calcit::CORE_NS, Some(scope))
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| trait_def.clone());
+      let contract = static_method_contract_with_impls(receiver, method_name, Some(std::slice::from_ref(&resolved)), None, Some(scope));
+      contract.generics.is_empty().then_some(contract)
+    }
+    _ if receiver.open_family_name().is_some() || matches!(receiver, T::AnonymousEnum | T::Nullable(..)) => None,
+    _ => {
+      let (_, attached) = nominal_impl_tables(receiver)?;
+      if !type_inference::expr_has_complete_impls(value, receiver, scope) {
+        return None;
+      }
+      if attached.iter().any(|imp| imp.get(method_name).is_some()) {
+        let contract = static_method_contract_with_impls(receiver, method_name, None, Some(&attached), Some(scope));
+        contract.generics.is_empty().then_some(contract)
+      } else {
+        None
+      }
+    }
+  }
+}
+
+pub(super) fn public_collection_method_arg_type(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  method_name: &str,
+  scope: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let contract = public_attached_method_contract(value, receiver, method_name, scope)?;
+  contract.arg_types?.into_iter().next().or(contract.rest_type)
+}
+
+pub(super) fn public_collection_method_return_type(
+  value: &Calcit,
+  receiver: &CalcitTypeAnnotation,
+  method_name: &str,
+  scope: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let contract = public_attached_method_contract(value, receiver, method_name, scope)?;
+  contract.return_type
 }
 
 pub(super) fn public_contains_key_type(

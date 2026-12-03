@@ -1451,6 +1451,20 @@ fn strict_types_reject_concrete_unsupported_optional_access_receivers() {
   )
   .expect_err("a bound Number slot should be rejected as a concrete unsupported receiver");
   assert_eq!(bound_number_error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+
+  let call_loc = NodeLocation::new(Arc::from("tests.typed-access"), Arc::from("main"), Arc::from(vec![3]));
+  let literal_error = try_expand_typed_optional_access_call_at(
+    calcit::CORE_NS,
+    "first",
+    &CalcitList::from(&[Calcit::Number(42.0)] as &[Calcit]),
+    &ScopeTypes::new(),
+    "tests.typed-access",
+    &stack,
+    Some(call_loc.clone()),
+  )
+  .expect_err("literal unsupported receiver should use call location fallback");
+  assert_eq!(literal_error.code.as_deref(), Some("E_UNSUPPORTED_INDEXED_RECEIVER"));
+  assert_eq!(literal_error.location.as_deref(), Some(&call_loc));
 }
 
 #[test]

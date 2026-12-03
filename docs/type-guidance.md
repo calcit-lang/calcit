@@ -182,6 +182,8 @@ schema 写 `Fn (List Task) (-> (Set String))` 即可通过，不需要 `assert-t
 
 `(.call-args f ([] x y))` 可以使用列表字面量中各个位置的证据；长度未知的参数包和含展开标记的列表沿用原有分派。接收者是名义对象时，其同名方法仍按对象自己的合同检查。
 
+`apply f ([] x y)` 和能确定指向 core `apply` 的局部别名会按各个实参位置检查已知函数的参数与返回值。对非字面量列表，仍按可取得的元素类型与参数个数推断，运行时组装的列表走原有展开路径。
+
 类型化方法的接收者关系先由实际接收者证明，再用于检查其余参数与推导结果。
 trait 方法中的隐式接收者变量与普通泛型代换复用同一关系，不会因为未写在
 方法的 `:generics` 中就退成 Dynamic；已经从接收者绑定的调用方变量保持刚性，
@@ -198,6 +200,12 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 
 **迁移**：原先用 `try` 或 `throws?` 捕获已知错误调用的测试，应改为断言严格检查的诊断。真实的开放输入仍会在运行时分派并检查 Bool 结果，调用者可以继续捕获失败。
 
+### 集合遍历与 `filter` / `includes?` 的接收者
+
+- **`any?` / `every?` / `each`**：运行时只接受 `List`、`Set`、`Map`（以及同为底层 List 的 `Tuple`）。对已知不属于集合家族的封闭类型（例如 `Number`、`String`、`nil`、名义 `Struct`/`Enum` 或 `(Dyn Trait)`）会在调用点报 `E_CALL_ARGUMENT_MISMATCH`。合法集合继续按元素或 `Tuple K V` 键值对检查回调参数、短路、`Bool` 返回（`any?` / `every?`）与 `:pass` 效果；空列表 `[]` 的 `any?` / `every?` 仍分别返回 `false` / `true`。
+- **`filter` / `includes?`**：除内建集合分支外（`includes?` 亦支持 `String` 子串匹配），在运行时会通过 `.filter` / `.includes?` 进行方法派发。缺少对应方法的已知封闭接收者（如 `filter 42 ...`、`filter |text ...`、`includes? 42 :x`）在调用点报 `E_UNKNOWN_METHOD`；提供合法自定义 `.filter` 或 `.includes?` 方法的名义 `Struct`/`Enum` 与 `(Dyn Trait)` 仍按各自方法签名检查参数、元数及返回值（`includes?` 仍要求返回 `Bool`）。
+- **显式开放边界**：标注为 `Dynamic`（如 `Fn Dynamic (-> Bool) (:open :reflect)`）的接收者继续保留运行时分派与失败行为，不因未命中某个 `:cases` 分支而一律拒绝。
+
 ### `pairs-map` 的输入合同
 
 `pairs-map` 与 `.pairs-map` 对输入区分三类情形：
@@ -207,6 +215,22 @@ trait 方法中的隐式接收者变量与普通泛型代换复用同一关系�
 - **运行前形状未知的开放输入**：普通 `List (List T)` 推导为 `Map T T`（不凭元素类型假定长度为 `2`），`List Dynamic` 与空列表 `[]` 保持 `Map Dynamic Dynamic`；这些调用仍可通过静态检查，并在运行时逐项校验长度（失败报 `expects pair for pairs-map`）。
 
 **迁移**：原先在 `try` 中直接传入 `([] 1)`、`([] ([] :a))`、`([] ([] :a 1 2))` 等静态字面量错误输入的测试，应改为断言调用点编译诊断；开放边界的逐项失败测试应传入类型标注为 `List Dynamic` 或 `List (List T)` 的值。
+
+### `assoc` / `update` / `dissoc` 的接收者与参数边界
+
+`assoc`、`update` 与 `dissoc` 按已知接收者的静态类型检查允许的操作、键/值类型与参数数目，保留容器类型与元素关系、受支持的 `Struct`/`Enum` 写入、回调输入/返回检查及参数单次求值语义：
+
+- **允许的静态接收者与参数合同**：
+  - `assoc`（3 个参数）与 `update`（3 个参数）支持 `List<T>`（含按 `List<T>` 读取的同构 `Tuple`）、`Map<K,V>`、`Struct` 与 `Enum`。`List` 要求 `Number` 索引与 `T` 值 / `T -> T` 回调；`Map` 要求 `K` 键与 `V` 值 / `V -> V` 回调；`Struct` 在 `assoc` 中要求存在的 `Tag`/`String` 字段及匹配字段类型的值（保留字段类型检查与 `E_UNKNOWN_STRUCT_FIELD`），在 `update` 中要求 `Tag` 字段键并在已知字段上按 `Field -> Field` 检查回调（缺失字段 `Tag` 仍按运行时语义原样跳过）；`Enum` 要求 `Number` 索引。
+  - `dissoc` 仅支持 `List<T>`（含同构 `Tuple`）与 `Map<K,V>`：`List` 必须传入**恰好 1 个** `Number` 索引（2 个参数，含接收者）；`Map` 必须传入**至少 1 个** `K` 键（`>= 2` 个参数，含接收者），允许多键连续删除。
+- **静态拒绝的已知非法输入**：
+  - 对非集合/非受支持封闭接收者（如 `Number`、`String`、`Bool`、`Nil`、`Set`、异构 `Tuple`、`Any`、`(Dyn Trait)`、或 `dissoc` 上的 `Struct`/`Enum`）调用 `assoc`、`update` 或 `dissoc`，直接在调用点报 `E_FN_ARG_TYPE_MISMATCH`（方法形式 `.assoc` / `.update` / `.dissoc` 报 `E_UNKNOWN_METHOD`）。
+  - `dissoc` 对 `List` 传入 0 个或多个索引（如 `dissoc ([] 5 9)`、`dissoc ([] 5 9) 0 1`、或字面量展开后参数不为 2 个）或对 `Map` 传入 0 个键（如 `dissoc ({} (:a 1))` 或 `& ([])`）时，在调用点报 `E_FN_ARITY`。
+  - `Struct` 上 `assoc` 传入非 `Tag`/`String` 键、`update` 传入非 `Tag` 键、`Enum` 上 `update` 传入非 `Number` 索引，均报 `E_FN_ARG_TYPE_MISMATCH`。
+- **开放值的运行时可捕获错误**：
+  - 接收者本身为显式 `Dynamic`（如解码前输入 `parse-cirru-edn` 或 `assert-type ... Dynamic`）、未特化的泛型 `TypeVar`、以及 `dissoc` 中无法静态展开长度的开放列表展开（如 `dissoc m & keys`）保持兼容路径，其失败仍由运行期抛出并可被 `try` 捕获；`List` 越界索引或 `Map` 空集合/缺失键的运行期语义不变。
+
+**迁移**：原先在 `try` 中直接传入 `42` 等封闭非法接收者，或直接传入 `dissoc ([] 1 2) 0 1` / `dissoc ({} (:a 1))` 来测试运行期报错的用例，应改为断言严格检查诊断；若要测试开放边界上的运行期错误恢复，应先将接收者标注为 `Dynamic`（或使用 `parse-cirru-edn` 等开放来源）。
 
 ## 局部类型断言不能覆盖已知矛盾
 
@@ -515,7 +539,7 @@ let
 lowering 也保留这些宽度：整数使用 `i32` / `i64`，浮点数使用 `f32` / `f64`；进入统一 `Number`
 表示前后都会检查范围、整数性、符号与精确性，失败直接 trap，不会偷偷降级、截断或舍入。
 
-兼容性的多态 collection facade 可能仍在 core schema 中保留局部 `Dynamic`，或者使用彼此独立、无法表达容器成员关系的泛型，但已知 receiver 会在预处理阶段专门化。例如 `update` 对 `List<T>` 要求 `Number` 索引和 `T -> T` updater，对 `Map<K,V>` 要求 `K` 键和 `V -> V` updater；Struct 则按静态字段类型检查：字段写成 Tag 字面量时，updater 是 `Field -> Field`，inline lambda 的参数直接拿到字段类型（`update t :title $ fn (x) …` 里 `x` 是 String，0.40.0，#2647）。`update-in` 不进入 Struct 字段，仍按已有规则提示改用 `update`。`filter`、`any?` 与 `every?` 对 List/Set 要求 `T -> Bool` predicate，`each` 则约束 callback 输入为 `T`、允许任意返回类型；`map` 对 List/Set 要求 `T -> U` mapper，并把 Set receiver lowering 到 `&set:map`。`foldl` 与 `reduce` 从初始值恢复 accumulator `U`，并要求 reducer 为 `U, T -> U`；原生 `foldl` 只有在 reducer 具有具体且兼容的 `Fn` 签名时才把初始 accumulator 类型保留为返回类型，`DynFn` 仍推断为 `Dynamic`。普通 `apply f args` 只会在 `args` 是非 Dynamic 的同质 `List<T>`、`T` 能满足 `f` 的全部 fixed/rest 输入、且展开长度能证明 callable arity 时恢复 `f` 的具体或泛型返回类型；若参数位置异构、固定参数调用的 list 长度未知、callable 未知，或存在 trait-bounded 泛型，则兼容返回仍为 `Dynamic`，应改为直接调用、先归一化参数，或在审核过的开放边界显式保留 Dynamic。双参数 `sort` 与 `&list:sort` 保留 `List<T>`，并要求 comparator 为 `T, T -> Number`；函数形式的 `&list:sort-by` 要求 selector 为 `T -> K`，同时保留 Tag 字段选择器兼容路径。List 的 `.apply` 要求函数列表中的每一项共享 `T -> U` 契约，并返回 `List<U>`；它的 direct/method 诊断会用 receiver/input 已绑定的 `T` 显示具体 callback 类型，异构输入或函数列表必须先归一化或拆成多次调用。`interleave` 同样只接受两份 `List<T>` 并返回 `List<T>`；异构数据必须先归一化，或在经过审核的开放边界显式声明 `List<Dynamic>`。单参数自然排序不受影响，Syntax collection 继续使用 phase-aware 开放契约。Map callback 接收运行时的异构 `[key value]` pair；迭代、predicate 与 fold 输入只承诺 `List<Dynamic>`，而 `map` 同时要求 callback 返回另一个 `List<Dynamic>` pair，不会把不同的 `K` / `V` 伪装成同一种成员类型。旧 `map-kv` 已在 0.41.0 删除；Map 变换统一用 `filter-map-kv`，以 `MapEntryDecision :keep key value` 或 `:drop` 让输出 key/value 与 callback payload 保持可证明关联。`get` 同样要求 List/String/Enum 的 `Number` 索引或 Map 的 `K` 键，`includes?` 要求 List/Set 的成员 `T`、Map 的值 `V` 或 String substring；`contains?` 要求 List/String/Enum 的 `Number` 索引、Map 的键 `K` 或 Set 的成员 `T`。`assoc` 会同时约束 List 的索引/成员、Map 的键/值、静态 Struct 字段的值类型，以及 Enum 的 `Number` payload index；Enum payload 可以异构，因此新值在没有精确 variant/slot evidence 时仍保持开放。`dissoc` 会检查全部 rest 参数：List 只能接收 `Number` 索引，Map 的每个键都必须是 `K`。用户函数 schema 的 `:rest` 会逐项检查。原生 proc 按运行时契约区分两类 typed variadic：`&map:dissoc`、`&list:concat` 与 `&merge` 会检查每一个 rest 参数，并在容器不匹配时显示完整成员类型；`[]` 与 `#{}` 的 `Variadic<T>` 只用于推断公共成员类型，异构字面量仍有意回退为 `Dynamic`。未标注的 inline callback 若能从函数体恢复返回类型，也会参与这项检查。不要把 receiver 擦除为 `Dynamic` 来绕过这些关系：在 FFI/open-data adapter 中先校验或转换，再进入集合操作。
+兼容性的多态 collection facade 可能仍在 core schema 中保留局部 `Dynamic`，或者使用彼此独立、无法表达容器成员关系的泛型，但已知 receiver 会在预处理阶段专门化。例如 `update` 对 `List<T>` 要求 `Number` 索引和 `T -> T` updater，对 `Map<K,V>` 要求 `K` 键和 `V -> V` updater；Struct 则按静态字段类型检查：字段写成 Tag 字面量时，updater 是 `Field -> Field`，inline lambda 的参数直接拿到字段类型（`update t :title $ fn (x) …` 里 `x` 是 String，0.40.0，#2647）。`update-in` 不进入 Struct 字段，仍按已有规则提示改用 `update`。`filter`、`any?` 与 `every?` 对 List/Set 要求 `T -> Bool` predicate，`each` 则约束 callback 输入为 `T`、允许任意返回类型；`map` 对 List/Set 要求 `T -> U` mapper，并把 Set receiver lowering 到 `&set:map`。`foldl` 与 `reduce` 从初始值恢复 accumulator `U`，并要求 reducer 为 `U, T -> U`；原生 `foldl` 只有在 reducer 具有具体且兼容的 `Fn` 签名时才把初始 accumulator 类型保留为返回类型，`DynFn` 仍推断为 `Dynamic`。已知函数与列表字面量的 `apply` 沿用上文的逐位置检查。对非字面量的 `apply f args`，推断具体返回类型需要同质 `List<T>`、成员 `T` 满足函数的所有固定及 rest 参数，并能证明元数。纯 rest 函数无需已知长度。函数、成员类型、参数个数或泛型约束缺少足够证据时，返回仍为 `Dynamic`。此时可改用直接调用，或在开放边界显式处理结果。双参数 `sort` 与 `&list:sort` 保留 `List<T>`，并要求 comparator 为 `T, T -> Number`；函数形式的 `&list:sort-by` 要求 selector 为 `T -> K`，同时保留 Tag 字段选择器兼容路径。List 的 `.apply` 要求函数列表中的每一项共享 `T -> U` 契约，并返回 `List<U>`；它的 direct/method 诊断会用 receiver/input 已绑定的 `T` 显示具体 callback 类型，异构输入或函数列表必须先归一化或拆成多次调用。`interleave` 同样只接受两份 `List<T>` 并返回 `List<T>`；异构数据必须先归一化，或在经过审核的开放边界显式声明 `List<Dynamic>`。单参数自然排序不受影响，Syntax collection 继续使用 phase-aware 开放契约。Map callback 接收运行时的异构 `[key value]` pair；迭代、predicate 与 fold 输入只承诺 `List<Dynamic>`，而 `map` 同时要求 callback 返回另一个 `List<Dynamic>` pair，不会把不同的 `K` / `V` 伪装成同一种成员类型。旧 `map-kv` 已在 0.41.0 删除；Map 变换统一用 `filter-map-kv`，以 `MapEntryDecision :keep key value` 或 `:drop` 让输出 key/value 与 callback payload 保持可证明关联。`get` 同样要求 List/String/Enum 的 `Number` 索引或 Map 的 `K` 键，`includes?` 要求 List/Set 的成员 `T`、Map 的值 `V` 或 String substring；`contains?` 要求 List/String/Enum 的 `Number` 索引、Map 的键 `K` 或 Set 的成员 `T`。`assoc` 会同时约束 List 的索引/成员、Map 的键/值、静态 Struct 字段的值类型，以及 Enum 的 `Number` payload index；Enum payload 可以异构，因此新值在没有精确 variant/slot evidence 时仍保持开放。`dissoc` 会检查全部 rest 参数：List 只能接收 `Number` 索引，Map 的每个键都必须是 `K`。用户函数 schema 的 `:rest` 会逐项检查。原生 proc 按运行时契约区分两类 typed variadic：`&map:dissoc`、`&list:concat` 与 `&merge` 会检查每一个 rest 参数，并在容器不匹配时显示完整成员类型；`[]` 与 `#{}` 的 `Variadic<T>` 只用于推断公共成员类型，异构字面量仍有意回退为 `Dynamic`。未标注的 inline callback 若能从函数体恢复返回类型，也会参与这项检查。不要把 receiver 擦除为 `Dynamic` 来绕过这些关系：在 FFI/open-data adapter 中先校验或转换，再进入集合操作。
 
 对已知 receiver 的集合调用，成员类型会先进入 inline callback 的参数与函数体，再由同一份 contract 检查调用参数和推断返回值。`any?`、`every?` 与 `each` 因而不需要让 callback 暂存未实例化的泛型，也不需要为使用它们的宏增加例外。
 

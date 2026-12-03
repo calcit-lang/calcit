@@ -1726,6 +1726,26 @@
                   assert= true $ starts-with? error |b
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
+          :tests $ [] $ %{} 'TestEntry (:name |literal-apply-local-and-alias)
+            :code $ quote $ let
+                steps $ ref 0
+                invoke apply
+                add-lengths $ fn (label values)
+                  hint-fn $ Fn String (List Number) (-> Number) (:features :state)
+                  assert= 2 $ deref steps
+                  &+ (.len label) (count values)
+                result $ invoke add-lengths $ []
+                  do
+                    assert= 0 $ deref steps
+                    reset! steps 1
+                    , |text
+                  do
+                    assert= 1 $ deref steps
+                    reset! steps 2
+                    [] 10 20 30
+              assert= 7 result
+              assert= 2 $ deref steps
+            :tags $ #{} :checked-apply :unit
         'test-legacy-optional-inference $ %{} 'CodeEntry
           :doc "|Pins assert-type and inferred types for Option and absence-returning core lookups."
           :code $ quote $ defn test-legacy-optional-inference ()
