@@ -2726,7 +2726,7 @@ pub(super) fn preprocess_known_function_call(
       None
     };
   let expanded_predicate_args = if is_public_predicate { expanded_special_args.clone() } else { None };
-  let expanded_check_args = if is_public_predicate || is_indexed_access || is_core_collection_update {
+  let expanded_check_args = if is_public_predicate || is_core_fold_traversal || is_indexed_access || is_core_collection_update {
     expanded_special_args.as_ref()
   } else {
     None
@@ -2764,7 +2764,7 @@ pub(super) fn preprocess_known_function_call(
     );
     reject_strict_unproven_generic_relation(
       &head_form,
-      &processed_call_args,
+      expanded_check_args.unwrap_or(&processed_call_args),
       effective_user_call_schema(info.as_ref()).as_ref(),
       scope_types,
       file_ns,

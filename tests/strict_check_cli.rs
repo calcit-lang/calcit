@@ -3592,6 +3592,32 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "test-traits.main/ClosedScalar",
+        "--code",
+        "quote $ defunion ClosedScalar Number Bool",
+      ],
+    ),
+    "add ClosedScalar union",
+  );
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "edit",
+        "def",
+        "test-traits.main/MixedCollection",
+        "--code",
+        "quote $ defunion MixedCollection Number (List Number)",
+      ],
+    ),
+    "add MixedCollection union",
+  );
   let target = "test-traits.main/test-qualified-contains-boundary";
   for (expr, code) in [
     ("any? 42 (fn (x) true)", "E_CALL_ARGUMENT_MISMATCH"),
@@ -3639,6 +3665,40 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     ("any? & ([] 42 (fn (x) true))", "E_CALL_ARGUMENT_MISMATCH"),
     ("filter & ([] 42 (fn (x) true))", "E_UNKNOWN_METHOD"),
     ("includes? & ([] 42 :x)", "E_UNKNOWN_METHOD"),
+    ("any? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
+    ("every? & ([] ([] 1 2) inc)", "E_FN_ARG_TYPE_MISMATCH"),
+    (
+      "each & ([] ([] 1 2) (fn (s) (hint-fn (Fn String (-> Number))) 1))",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "filter (FilterBox :items ([] 1 2)) (fn (_n) (hint-fn (Fn Number (-> Bool) (:features :io))) true)",
+      "E_FN_ARG_TYPE_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn ClosedScalar (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (any? x (fn (_y) true))))) true",
+      "E_CALL_ARGUMENT_MISMATCH",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+      "E_UNKNOWN_METHOD",
+    ),
+    (
+      "let ((p (fn (x) (hint-fn (Fn (JsNullish Number) (-> Bool))) (includes? x :k)))) true",
+      "E_UNKNOWN_METHOD",
+    ),
     ("filter (FilterBox :items ([] 1 2)) inc", "E_FN_ARG_TYPE_MISMATCH"),
     (
       "filter (dyn:box (FilterBox :items ([] 1 2)) CustomFilter) inc",
@@ -3693,6 +3753,13 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
     "every? ([]) (fn (_x) false)",
     "includes? |abc |b",
     "let ((filtered (filter (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= (SelfFilterBox :items ([] 2 3)) filtered)",
+    "let ((pred filter) (filtered (pred (SelfFilterBox :items ([] 1 2 3)) (fn (n) (> n 1))))) (= ([] 2 3) (:items filtered))",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (any? x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Dynamic))) (filter x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn MixedCollection (-> Bool))) (includes? x 1)))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (any? x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Dynamic))) (filter x (fn (_y) true))))) true",
+    "let ((p (fn (x) (hint-fn (Fn (JsNullish (List Number)) (-> Bool))) (includes? x 1)))) true",
     "includes? (IncludesBox :value :real) :real",
     "let ((open-any (fn (xs) (hint-fn (Fn Dynamic (-> Bool) (:open :reflect))) (any? xs (fn (_x) true))))) (and (open-any ([] 1)) (try (do (open-any 42) false) (fn (_e) true)))",
   ] {
