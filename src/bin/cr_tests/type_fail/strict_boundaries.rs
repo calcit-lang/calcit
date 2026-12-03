@@ -1455,8 +1455,8 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
       }
     }
 
-    // Referencing a value definition as a type alias in another schema is rejected with E_VALUE_TYPE_ALIAS,
-    // whereas `deftype` passes cleanly.
+    // Referencing a value definition as a type alias in another schema (including `:cases`)
+    // is rejected with E_VALUE_TYPE_ALIAS, whereas `deftype` passes cleanly.
     for (alias_decl, should_pass) in [
       ("deftype NamedCallback $ Fn String (-> Number)", true),
       ("defn NamedCallback (text) (count text)", false),
@@ -1487,6 +1487,52 @@ fn schema_alias_definitions_must_inhabit_their_schema_for_all_defs_checks() {
         assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
       } else {
         let err = result.expect_err("value-style alias must be rejected");
+        assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
+      }
+    }
+
+    for (alias_decl, should_pass) in [("deftype Legacy Number", true), ("def Legacy 0", false)] {
+      let snippet = format!("{alias_decl}\n\ndefn overloaded (x) 1\n\ndefn main! () (overloaded 1)\n\ndefn reload! () &unit");
+      let mut snapshot = snapshot::Snapshot::default();
+      builtins::effects::init_effects_states();
+      let mut file = snapshot::create_file_from_snippet(&snippet).expect("cases alias snippet should parse");
+      if !should_pass {
+        file.defs.get_mut("Legacy").expect("Legacy").schema = Arc::new(CalcitTypeAnnotation::Number);
+      }
+      let base_case = CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![Arc::new(CalcitTypeAnnotation::Dynamic)],
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      };
+      let case_sig = CalcitFnTypeAnnotation {
+        arg_types: vec![alias_ref("Legacy")],
+        ..base_case.clone()
+      };
+      file.defs.get_mut("overloaded").expect("overloaded").schema =
+        Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+          cases: Arc::new(vec![Arc::new(case_sig)]),
+          ..base_case
+        })));
+      file.defs.get_mut("main!").expect("main").schema = fn_schema(vec![], CalcitTypeAnnotation::Number);
+      file.defs.get_mut("reload!").expect("reload").schema = fn_schema(vec![], CalcitTypeAnnotation::Unit);
+      snapshot.files.insert("app.main".to_owned(), file);
+      let _entries = prepare_snapshot_entries(snapshot);
+      let _strict = StrictTypesReset::enabled();
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      let result = runner::preprocess::ensure_ns_def_compiled("app.main", "overloaded", &warnings, &CallStackList::default());
+      if should_pass {
+        result.expect("deftype inside :cases must compile cleanly");
+        assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+      } else {
+        let err = result.expect_err("value-style alias inside :cases must be rejected");
         assert_eq!(err.code.as_deref(), Some("E_VALUE_TYPE_ALIAS"), "{err:?}");
       }
     }

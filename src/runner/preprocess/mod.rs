@@ -2481,10 +2481,17 @@ fn check_top_level_value_schema(
     Some(schema_location.clone()),
   )?;
   let expected = type_inference::definition_value_schema(ns, def, declared);
+  // Expand `deftype` / non-constructor aliases so e.g. `deftype MaybeNumber (JsNullish Number)`
+  // selects the same nil policy as an inline `JsNullish Number`, while keeping `expected`
+  // intact for schema proof diagnostics.
+  let nil_policy_expected = CalcitTypeAnnotation::expand_value_type_aliases(&expected);
   if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "def")
-    && !matches!(expected.as_ref(), CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _))
+    && !matches!(
+      nil_policy_expected.as_ref(),
+      CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+    )
   {
-    let nil_policy = if matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
+    let nil_policy = if matches!(nil_policy_expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
       defn_lowering::NilBranchPolicy::AllowNilJoinOnly
     } else {
       defn_lowering::NilBranchPolicy::RejectAll

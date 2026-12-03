@@ -1383,7 +1383,19 @@ pub(super) fn option_shorthand_names_bound(node: &Cirru) -> bool {
 /// The boolean reports whether normalization was needed.
 pub fn load_historical_snapshot_data(data: &Edn, path: &str) -> Result<(Snapshot, bool), String> {
   let strict_error = match load_snapshot_data(data, path) {
-    Ok(snapshot) => return Ok((snapshot, false)),
+    Ok(mut snapshot) => {
+      // `load_snapshot_data` only validates structure/type storage, so legacy `[]`
+      // `:require` lists can pass initial loading and must still be normalized through
+      // the same render/reload path to keep historical snapshots consistent with `edit format`.
+      if canonicalize_snapshot_require_lists(&mut snapshot) == 0 {
+        return Ok((snapshot, false));
+      }
+      let mut rendered = render_snapshot_content(&snapshot)?;
+      crate::util::string::strip_shebang(&mut rendered);
+      let reparsed = cirru_edn::parse(&rendered).map_err(|error| error.to_string())?;
+      let normalized = load_snapshot_data(&reparsed, path)?;
+      return Ok((normalized, true));
+    }
     Err(error) => error,
   };
   if !(strict_error.contains(LEGACY_TYPE_SYNTAX_CODE)

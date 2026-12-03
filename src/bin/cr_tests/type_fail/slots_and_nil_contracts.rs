@@ -769,6 +769,54 @@ fn dynamic_returns_and_top_level_defs_reject_two_arg_if_while_allowing_unit_and_
         .unwrap_or_else(|err| panic!("{label} should remain valid: {err:?}"));
       assert!(warnings.borrow().is_empty(), "{label}: {:?}", warnings.borrow());
     }
+
+    // `deftype` aliases for `JsNullish` and `Dynamic` must select the same nil policy as
+    // their inline expansions, while keeping the original alias in schema proof diagnostics.
+    {
+      let mut snapshot = snapshot::Snapshot::default();
+      let mut file = snapshot::create_file_from_snippet(
+        "deftype MaybeNumber $ JsNullish Number\ndeftype DynAlias Dynamic\ndef good-maybe $ if (> 1 2) 7 nil\ndef bad-maybe-payload $ if (> 1 2) |bad nil\ndef good-dyn $ if (> 1 2) 7 nil\ndef bad-dyn $ if (> 1 2) 7\n\ndefn main! () good-maybe",
+      )
+      .expect("deftype MaybeNumber snippet should parse");
+      let maybe_schema = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("MaybeNumber"), Arc::new(vec![])));
+      let dyn_schema = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("DynAlias"), Arc::new(vec![])));
+      file.defs.get_mut("good-maybe").expect("good-maybe").schema = maybe_schema.clone();
+      file.defs.get_mut("bad-maybe-payload").expect("bad-maybe-payload").schema = maybe_schema;
+      file.defs.get_mut("good-dyn").expect("good-dyn").schema = dyn_schema.clone();
+      file.defs.get_mut("bad-dyn").expect("bad-dyn").schema = dyn_schema;
+      file.defs.get_mut("main!").expect("main!").schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![],
+        return_type: Arc::new(CalcitTypeAnnotation::Dynamic),
+        fn_kind: calcit::calcit::SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      })));
+      snapshot.files.insert("app.main".to_owned(), file);
+      let entries = prepare_snapshot_entries(snapshot);
+
+      let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
+      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-maybe", &warnings, &CallStackList::default())
+        .expect("deftype MaybeNumber def should allow explicit nil join");
+      assert!(warnings.borrow().is_empty(), "{:?}", warnings.borrow());
+
+      let schema_err =
+        runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-maybe-payload", &warnings, &CallStackList::default())
+          .expect_err("deftype MaybeNumber def must still fail schema proof on mismatched payload");
+      assert_eq!(schema_err.code.as_deref(), Some("E_SCHEMA_DEF_MISMATCH"), "{schema_err:?}");
+
+      runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "good-dyn", &warnings, &CallStackList::default())
+        .expect("deftype DynAlias def should allow explicit nil join");
+
+      let dyn_err = runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, "bad-dyn", &warnings, &CallStackList::default())
+        .expect_err("deftype DynAlias def must reject missing-else 2-arg if");
+      assert_eq!(dyn_err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{dyn_err:?}");
+    }
   });
 }
 

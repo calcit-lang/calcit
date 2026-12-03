@@ -143,7 +143,7 @@
 | `E_IMPL_CALLABLE_GENERATED_COLLISION` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_IMPL_CALLABLE_SYMBOL_COLLISION` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_IMPL_MISSING_REQUIRED_TRAIT` | `src/builtins/meta.rs`<br>`src/runner/preprocess/tests.rs`<br>`src/runner/preprocess/type_inference.rs` |
-| `E_IMPLICIT_NIL_BRANCH` | `src/runner/preprocess/defn_lowering.rs` |
+| `E_IMPLICIT_NIL_BRANCH` | `src/runner/preprocess/defn_lowering.rs`<br>`src/runner/preprocess/tests.rs` |
 | `E_INSPECT_TYPE_DYNAMIC` | `src/runner/preprocess/call_lowering.rs` |
 | `E_INVALID_DEFINITION_ID` | `src/bin/strict_check.rs` |
 | `E_INVALID_TRAIT_SCHEMA` | `src/runner/preprocess/method_resolution.rs`<br>`src/runner/preprocess/tests.rs` |

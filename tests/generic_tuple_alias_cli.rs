@@ -81,18 +81,28 @@ fn value_style_alias_is_rejected_with_e_value_type_alias() {
     assert!(text.contains("deftype Vec3 $ Tuple Number Number Number"), "{args:?}:\n{text}");
   }
 
-  let hint_fn_legacy = legacy
-    .replace(
+  let mut hint_fn_legacy = legacy;
+  for (from, to) in [
+    (
+      "          :schema $ quote $ Fn demo.main/Vec3 demo.main/Vec3 (-> demo.main/Vec3)",
+      "          :schema $ quote $ Fn Dynamic Dynamic (-> Dynamic)",
+    ),
+    (
       "          :schema $ quote $ Fn demo.main/Vec3 (-> Number)",
       "          :schema $ quote $ Fn Dynamic (-> Number)",
-    )
-    .replace(
-      "(defn v-count (a) (count a))",
-      "(defn v-count (a) (hint-fn $ Fn demo.main/Vec3 (-> Number)) (count a))",
-    );
+    ),
+    (
+      "          :code $ quote $ defn v-count (a) (count a)",
+      "          :code $ quote $ defn v-count (a) (hint-fn $ Fn demo.main/Vec3 (-> Number)) (count a)",
+    ),
+  ] {
+    assert!(hint_fn_legacy.contains(from), "missing fixture target: {from}");
+    hint_fn_legacy = hint_fn_legacy.replace(from, to);
+  }
   let (ok, text) = check(&hint_fn_legacy, "hint-fn-value-alias");
   assert!(!ok, "{text}");
   assert!(text.contains("E_VALUE_TYPE_ALIAS"), "{text}");
+  assert!(text.contains("v-count") && text.contains("hint-fn"), "{text}");
 }
 
 #[test]

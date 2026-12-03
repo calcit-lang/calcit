@@ -198,3 +198,58 @@ fn context_uses_the_same_lexical_reference_collection() {
     assert_eq!(usage["area"], "code");
   }
 }
+
+#[test]
+fn usages_and_context_reject_legacy_require_lists() {
+  let directory = tempfile::tempdir().expect("tempdir");
+  let snapshot = directory.path().join("calcit.cirru");
+  std::fs::write(
+    &snapshot,
+    r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/main!) (:mode :native) (:target :native)
+      :modules $ []
+  :files $ {}
+    |demo.lib $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns demo.lib
+      :defs $ {}
+        |helper $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn helper (x) x
+    |demo.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |)
+        :code $ quote $ ns demo.main $ :require
+          [] demo.lib :as lib
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |)
+          :code $ quote $ defn main! () (lib/helper 1)
+"#,
+  )
+  .unwrap();
+
+  for args in [
+    vec!["query", "usages", "demo.lib/helper"],
+    vec!["query", "context", "demo.lib/helper", "--format", "json"],
+  ] {
+    let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("NO_COLOR", "1")
+      .arg("--tips-level")
+      .arg("none")
+      .arg(&snapshot)
+      .args(&args)
+      .output()
+      .expect("calcit command should run");
+    assert!(
+      !output.status.success(),
+      "{args:?} must reject legacy `[]` require list\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    let combined = format!(
+      "{}{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(combined.contains("E_LEGACY_REQUIRE_LIST"), "{args:?}:\n{combined}");
+  }
+}

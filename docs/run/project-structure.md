@@ -31,8 +31,7 @@ ns app.main $ :require
 
 旧的 `[] respo.cursor :refer $ [] update-state-tree` 已在 0.60.0 停止接受：加载、严格检查与
 import 编辑会直接以 `E_LEGACY_REQUIRE_LIST` 报错，标明 namespace 和 rule 编号。
-迁移时可运行 `calcit <snapshot> edit format` 自动剥离遗留 `[]`，或用
-`calcit edit add-import <namespace> --overwrite` / `edit transaction` 替换为无 `[]` 的标准写法。
+迁移时运行 `calcit <snapshot> edit format` 自动剥离遗留 `[]`。
 
 ### 内建名称与模块实现
 

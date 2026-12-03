@@ -258,11 +258,16 @@ pub(super) fn check_function_return_nil_branch(
   scope_types: &ScopeTypes,
   file_ns: &str,
   call_stack: &CallStackList,
+  fallback_location: Option<&NodeLocation>,
 ) -> Result<(), CalcitErr> {
-  if matches!(return_type, CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)) {
+  let expanded_return = CalcitTypeAnnotation::expand_value_type_aliases(&Arc::new(return_type.clone()));
+  if matches!(
+    expanded_return.as_ref(),
+    CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+  ) {
     return Ok(());
   }
-  let policy = if matches!(return_type, CalcitTypeAnnotation::Dynamic) {
+  let policy = if matches!(expanded_return.as_ref(), CalcitTypeAnnotation::Dynamic) {
     if !explicit_dynamic_return {
       NilBranchPolicy::RejectAll
     } else {
@@ -278,7 +283,15 @@ pub(super) fn check_function_return_nil_branch(
   else {
     return Ok(());
   };
-  check_value_position_nil_branch(returned_expr, "function return", policy, scope_types, file_ns, call_stack, None)
+  check_value_position_nil_branch(
+    returned_expr,
+    "function return",
+    policy,
+    scope_types,
+    file_ns,
+    call_stack,
+    fallback_location,
+  )
 }
 
 /// Strict checking reports `E_IMPLICIT_NIL_BRANCH`; internal compatibility/analysis
@@ -1026,10 +1039,14 @@ pub(super) fn verify_defn_cases(
       check_function_return_nil_branch(
         &case_processed_body,
         case_return_type.as_ref(),
-        matches!(case_return_type.as_ref(), CalcitTypeAnnotation::Dynamic),
+        matches!(
+          CalcitTypeAnnotation::expand_value_type_aliases(&case_return_type).as_ref(),
+          CalcitTypeAnnotation::Dynamic
+        ),
         &case_body_types,
         ctx.file_ns,
         ctx.call_stack,
+        Some(definition_location),
       )?;
       reject_strict_nil_for_unit_return(
         &case_processed_body,
@@ -2318,8 +2335,10 @@ pub fn preprocess_defn(
         }
         // A declared `-> Dynamic` return admits explicit `nil` joins (`if cond val nil`),
         // while 2-arg `if` (`MissingElse -> &unit`) and unannotated lambdas are rejected.
-        let explicit_dynamic_return = matches!(return_type_hint.as_ref(), CalcitTypeAnnotation::Dynamic)
-          && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
+        let explicit_dynamic_return = matches!(
+          CalcitTypeAnnotation::expand_value_type_aliases(&return_type_hint).as_ref(),
+          CalcitTypeAnnotation::Dynamic
+        ) && (has_body_fn_hint || (source_top_level_definition && effective_fn_schema.is_some()));
         check_function_return_nil_branch(
           &processed_body,
           return_type_hint.as_ref(),
@@ -2327,6 +2346,7 @@ pub fn preprocess_defn(
           &body_types,
           ctx.file_ns,
           ctx.call_stack,
+          Some(&definition_location),
         )?;
         reject_strict_nil_for_unit_return(
           &processed_body,

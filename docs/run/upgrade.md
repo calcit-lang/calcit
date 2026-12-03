@@ -408,7 +408,7 @@ deftype Vec3 $ Tuple Number Number Number
 deftype Pair (:generics A B) (Tuple A B)
 ```
 
-原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.60.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name>` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
+原来用值定义当别名的写法（`def Vec3 ([] 0 0 0)` 加 `:schema` `Tuple Number Number Number`，或用 `defn` 加 `Fn` schema 表示回调类型）在 0.43.0–0.5x 期间会在 `Notes:` 中给出 `W_VALUE_TYPE_ALIAS`；自 **0.60.0** 起该写法已正式退役并升级为阻断错误 `E_VALUE_TYPE_ALIAS`。迁移时用 `calcit edit def <ns/Name> --overwrite` 换成 `deftype`，再用 `calcit edit schema <ns/Name> --clear` 清掉原来的 schema；如果别名的值在代码里被当作普通值读取，改写前先改掉这些读取。
 
 带泛型的别名必须给齐类型参数，写成 `(Pair Number String)`；个数不对时报 `E_TYPE_ALIAS_ARITY`。
 
