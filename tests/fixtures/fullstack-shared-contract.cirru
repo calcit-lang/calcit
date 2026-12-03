@@ -112,20 +112,23 @@
         'post-order-json $ %{} 'CodeEntry
           :doc "|Send JSON request over typed TransportClientHost and narrow response text."
           :code $ quote $ defn post-order-json (raw-client endpoint body-json)
-            let
-                client $ js-cast raw-client TransportClientHost
-                raw-resp $ js-await $ client .post-json endpoint body-json
-                resp $ js-cast raw-resp TransportResponseHost
-                status $ .-status resp
-                raw-text $ js-await $ resp .text
-              match (try-decode-map-as raw-text String)
-                (:err reason)
-                  Result :err $ contract/AppError :transport-error reason
-                (:ok text)
-                  if
-                    or (< status 200) (>= status 500)
-                    Result :err $ contract/AppError :transport-error text
-                    Result :ok text
+            try
+              let
+                  client $ js-cast raw-client TransportClientHost
+                  raw-resp $ js-await $ client .post-json endpoint body-json
+                  resp $ js-cast raw-resp TransportResponseHost
+                  status $ .-status resp
+                  raw-text $ js-await $ resp .text
+                match (try-decode-map-as raw-text String)
+                  (:err reason)
+                    Result :err $ contract/AppError :transport-error reason
+                  (:ok text)
+                    if
+                      or (< status 200) (>= status 500)
+                      Result :err $ contract/AppError :transport-error text
+                      Result :ok text
+              fn (err-msg)
+                Result :err $ contract/AppError :transport-error err-msg
           :examples $ []
           :schema $ quote $ Fn JsObject String String
             -> $ Result String contract/AppError

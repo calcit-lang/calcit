@@ -197,6 +197,21 @@ const unavailableClient = {
 };
 const transportErr = await mod.run_order_roundtrip(unavailableClient, "Pen", 2, false, "");
 assert.equal(transportErr, "err:transport-error:service-unavailable");
+
+const rejectedPostClient = {
+  postJson: async () => Promise.reject(new Error("network-down")),
+};
+const postRejectErr = await mod.run_order_roundtrip(rejectedPostClient, "Pen", 2, false, "");
+assert.equal(postRejectErr, "err:transport-error:network-down");
+
+const rejectedTextClient = {
+  postJson: async () => ({
+    status: 200,
+    text: async () => Promise.reject(new Error("stream-aborted")),
+  }),
+};
+const textRejectErr = await mod.run_order_roundtrip(rejectedTextClient, "Pen", 2, false, "");
+assert.equal(textRejectErr, "err:transport-error:stream-aborted");
 "#;
 
   let node = Command::new("node")
@@ -430,20 +445,23 @@ fn contract_drift_fails_static_check_on_both_browser_and_wasi() {
       "rename-order-resp-field",
       "app.contract/OrderResp",
       "quote $ defstruct OrderResp (:order-id String) (:title String) (:quantity UInt16) (:total-cents UInt32) (:memo $ Option String)",
+      "E_UNKNOWN_STRUCT_FIELD",
     ),
     (
       "remove-option-optionality",
       "app.contract/CreateOrderReq",
       "quote $ defstruct CreateOrderReq (:title String) (:quantity UInt16) (:note String)",
+      "E_DYNAMIC_METHOD_DISPATCH",
     ),
     (
       "change-quantity-field-type",
       "app.contract/CreateOrderReq",
       "quote $ defstruct CreateOrderReq (:title String) (:quantity String) (:note $ Option String)",
+      "E_FN_ARG_TYPE_MISMATCH",
     ),
   ];
 
-  for (case_name, target_def, mutated_code) in drift_cases {
+  for (case_name, target_def, mutated_code, expected_code) in drift_cases {
     let dir = tempfile::tempdir().expect("temp dir for contract drift case");
     let snapshot = dir.path().join("calcit.cirru");
     fs::copy(FIXTURE, &snapshot).expect("copy shared contract fixture");
@@ -467,15 +485,33 @@ fn contract_drift_fails_static_check_on_both_browser_and_wasi() {
     );
 
     let browser_check = calcit_raw(&["--entry", "browser", snapshot_str, "js", "--check-only"]);
+    let browser_combined = format!(
+      "stdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&browser_check.stdout),
+      String::from_utf8_lossy(&browser_check.stderr)
+    );
     assert!(
       !browser_check.status.success(),
-      "{case_name}: browser js --check-only unexpectedly passed after contract drift"
+      "{case_name}: browser js --check-only unexpectedly passed after contract drift\n{browser_combined}"
+    );
+    assert!(
+      browser_combined.contains(expected_code),
+      "{case_name}: expected `{expected_code}` in browser check output:\n{browser_combined}"
     );
 
     let service_check = calcit_raw(&[snapshot_str, "wasi", "--entry", "service", "--check-only"]);
+    let service_combined = format!(
+      "stdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&service_check.stdout),
+      String::from_utf8_lossy(&service_check.stderr)
+    );
     assert!(
       !service_check.status.success(),
-      "{case_name}: wasi --check-only unexpectedly passed after contract drift"
+      "{case_name}: wasi --check-only unexpectedly passed after contract drift\n{service_combined}"
+    );
+    assert!(
+      service_combined.contains(expected_code),
+      "{case_name}: expected `{expected_code}` in service check output:\n{service_combined}"
     );
   }
 }

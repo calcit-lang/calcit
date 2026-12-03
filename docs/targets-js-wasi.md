@@ -309,18 +309,31 @@ let
           qty $ :quantity req
         if (.blank? title)
           Result :err $ AppError :empty-title
-          match (number->uint32 (* qty 250))
-            (:err msg)
-              Result :err $ AppError :invalid-quantity msg
-            (:ok total)
-              Result :ok $ OrderResp :order-id (str |ord- qty) :title title :quantity qty :total-cents total :note (:note req)
+          if
+            and (>= qty 1) (<= qty 100)
+            match (number->uint32 (* qty 250))
+              (:err msg)
+                Result :err $ AppError :invalid-quantity msg
+              (:ok total)
+                Result :ok $ OrderResp :order-id (str |ord- qty) :title title :quantity qty :total-cents total :note (:note req)
+            Result :err $ AppError :invalid-quantity |quantity-must-be-between-1-and-100
     qty $ match (number->uint16 3)
+      (:ok n) n
+      (:err msg) (raise msg)
+    qty-zero $ match (number->uint16 0)
+      (:ok n) n
+      (:err msg) (raise msg)
+    qty-over $ match (number->uint16 101)
       (:ok n) n
       (:err msg) (raise msg)
     ok-res $ fulfill-order
       CreateOrderReq :title "|  Notebook  " :quantity qty :note (Some |rush)
     err-res $ fulfill-order
       CreateOrderReq :title "|   " :quantity qty :note None
+    err-zero $ fulfill-order
+      CreateOrderReq :title |Pen :quantity qty-zero :note None
+    err-over $ fulfill-order
+      CreateOrderReq :title |Pen :quantity qty-over :note None
   match ok-res
     (:err _) (raise |unexpected-error)
     (:ok resp)
@@ -330,6 +343,8 @@ let
         assert= 750 $ :total-cents resp
         assert= (Some |rush) (:note resp)
   assert= (Result :err (AppError :empty-title)) err-res
+  assert= true $ .err? err-zero
+  assert= true $ .err? err-over
 ```
 
 ### 5.2 三端同步验证命令
