@@ -117,7 +117,7 @@ use type_inference::{
 };
 pub use type_inference::{
   fixed_call_arguments_are_proven, infer_compiled_definition_implementation_type, infer_static_definition_type,
-  infer_static_type_from_expr, resolve_core_nominal_instance_type,
+  infer_static_type_from_expr, resolve_core_nominal_instance_type, special_js_intrinsic_signature,
 };
 use type_rewriting::{
   build_enum_ref_node, build_struct_ref_node, coerce_tag_literal, try_rewrite_enum_args_to_named_enums,

@@ -10588,3 +10588,76 @@ fn contextual_enum_and_map_and_callback_input_helpers_preserve_contracts() {
     "return contract must stay untouched so strict return proofs are not weakened"
   );
 }
+
+#[test]
+fn special_js_intrinsic_signature_and_call_inference_stay_consistent() {
+  assert!(special_js_intrinsic_signature("new").is_none());
+  assert!(special_js_intrinsic_signature("range").is_none());
+
+  let ns = "tests.js-intrinsics";
+  let symbol = |name: &str| Calcit::Symbol {
+    sym: Arc::from(name),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from(ns),
+      at_def: Arc::from("demo"),
+    }),
+    location: None,
+  };
+  let mut scope = ScopeTypes::new();
+  scope.insert(
+    Arc::from("items"),
+    Arc::new(CalcitTypeAnnotation::List(calcit::DYNAMIC_TYPE.clone())),
+  );
+
+  for name in ["js-array", "&js-object"] {
+    let shared = special_js_intrinsic_signature(name).expect("intrinsic signature should exist");
+    let sig = shared.as_function().expect("intrinsic signature should be Fn");
+    assert!(sig.arg_types.is_empty());
+    assert!(matches!(sig.rest_type.as_deref(), Some(CalcitTypeAnnotation::Dynamic)));
+    assert!(matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::JsObject));
+
+    let fixed_call = Calcit::from(vec![symbol(name), Calcit::Number(1.0)]);
+    let fixed_ty = infer_type_from_expr(&fixed_call, &scope).expect("fixed intrinsic call should infer JsObject");
+    assert!(matches!(fixed_ty.as_ref(), CalcitTypeAnnotation::JsObject), "{name}: {fixed_ty:?}");
+
+    let spread_call = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::CallSpread, Arc::from(ns)),
+      symbol(name),
+      Calcit::Syntax(CalcitSyntax::ArgSpread, Arc::from(ns)),
+      symbol("items"),
+    ]);
+    let spread_ty = infer_type_from_expr(&spread_call, &scope).expect("spread intrinsic call should infer JsObject");
+    assert!(
+      matches!(spread_ty.as_ref(), CalcitTypeAnnotation::JsObject),
+      "{name}: {spread_ty:?}"
+    );
+  }
+
+  let number = Arc::new(CalcitTypeAnnotation::Number);
+  scope.insert(
+    Arc::from("js-array"),
+    Arc::new(CalcitTypeAnnotation::from_function_parts(
+      vec![Arc::new(CalcitTypeAnnotation::Variadic(number.clone()))],
+      number.clone(),
+    )),
+  );
+  scope.insert(Arc::from("nums"), Arc::new(CalcitTypeAnnotation::List(number)));
+  let shadowed = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&Arc::from("js-array")),
+    sym: Arc::from("js-array"),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from(ns),
+      at_def: Arc::from("demo"),
+    }),
+    location: None,
+    type_info: calcit::DYNAMIC_TYPE.clone(),
+  });
+  let shadowed_call = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::CallSpread, Arc::from(ns)),
+    shadowed,
+    Calcit::Syntax(CalcitSyntax::ArgSpread, Arc::from(ns)),
+    symbol("nums"),
+  ]);
+  let shadowed_ty = infer_type_from_expr(&shadowed_call, &scope).expect("shadowed local spread should use local contract");
+  assert!(matches!(shadowed_ty.as_ref(), CalcitTypeAnnotation::Number));
+}
