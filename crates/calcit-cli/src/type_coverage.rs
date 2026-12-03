@@ -3396,7 +3396,7 @@ pub fn analyze_code_entry(ns: &str, def_name: &str, entry: &snapshot::CodeEntry)
             dynamic_slots += 1;
             // A structured alias still declares its outer type, even when a
             // nested slot is Dynamic. A bare Dynamic alias has no such coverage.
-            if head == "deftype" && matches!(unwrap_singleton_group(member), Cirru::List(_)) {
+            if head == "deftype" && matches!(unwrap_singleton_group(member), Cirru::List(parts) if parts.len() > 1) {
               typed_slots += 1;
             }
           }
@@ -4736,12 +4736,18 @@ mod tests {
         super::CoverageLevel::Partial
       );
     }
-    let bare_dynamic =
-      calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse("deftype Anything Dynamic").expect("parse bare alias").remove(0));
-    assert_eq!(
-      super::analyze_code_entry("app.main", "Anything", &bare_dynamic).level,
-      super::CoverageLevel::None
-    );
+    for source in [
+      "deftype Anything Dynamic",
+      "deftype Anything (Dynamic)",
+      "deftype Anything ((Dynamic))",
+    ] {
+      let bare_dynamic = calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse(source).expect("parse bare alias").remove(0));
+      assert_eq!(
+        super::analyze_code_entry("app.main", "Anything", &bare_dynamic).level,
+        super::CoverageLevel::None,
+        "{source}"
+      );
+    }
 
     let open_deftype_row = super::analyze_weak_types_entry("app.main", "OpenMap", &open_deftype_entry, &WeakTypeKind::all())
       .expect("deftype containing Dynamic must still report schema-dynamic");
