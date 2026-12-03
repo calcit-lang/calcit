@@ -447,6 +447,18 @@ impl ContainerSlotKind {
       CalcitTypeAnnotation::TypeRef(_, _) if expanded.resolve_to_struct().is_some() || expanded.resolve_to_enum().is_some() => {
         Self::ExactHeapPtr
       }
+      CalcitTypeAnnotation::TypeRef(_, _) if expanded.resolve_to_union().is_some() => {
+        let union_def = expanded.resolve_to_union().expect("checked above");
+        if union_def.checked_members().is_ok_and(|members| {
+          members
+            .iter()
+            .all(|member| Self::from_type_annotation(&member.annotation) == Self::ExactHeapPtr)
+        }) {
+          Self::ExactHeapPtr
+        } else {
+          Self::DynamicBoxed
+        }
+      }
       _ => Self::DynamicBoxed,
     }
   }

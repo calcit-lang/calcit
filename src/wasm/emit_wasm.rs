@@ -5250,16 +5250,58 @@ pub(super) fn type_is_boxable_closed_with_hint(ty: &Arc<CalcitTypeAnnotation>, c
   type_is_boxable_closed(ty)
 }
 
+fn union_cycle_key(union_def: &crate::wasm::host::calcit::CalcitUnionDef) -> String {
+  union_def
+    .definition_ref()
+    .map(|r| r.to_string())
+    .unwrap_or_else(|| union_def.name.ref_str().to_owned())
+}
+
+fn union_scalar_kind(kind: &crate::wasm::host::calcit::UnionMemberKind) -> Option<&'static str> {
+  use crate::wasm::host::calcit::UnionMemberKind;
+  match kind {
+    UnionMemberKind::Bool => Some("bool"),
+    UnionMemberKind::Number => Some("number"),
+    UnionMemberKind::Tag => Some("tag"),
+    _ => None,
+  }
+}
+
 pub(super) fn type_is_boxable_closed(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let mut visited = HashSet::new();
+  type_is_boxable_closed_inner(ty, &mut visited)
+}
+
+fn type_is_boxable_closed_inner(ty: &Arc<CalcitTypeAnnotation>, visited: &mut HashSet<String>) -> bool {
   let expanded = expand_wasm_value_type(ty);
   if proven_scalar_kind(&expanded).is_some() || heap::ScalarKindTag::from_type_annotation(&expanded) == heap::ScalarKindTag::NilOrTag {
     return true;
   }
+  if let Some(union_def) = expanded.resolve_to_union() {
+    let key = union_cycle_key(&union_def);
+    if !visited.insert(key.clone()) {
+      return true;
+    }
+    let ok = union_def.checked_members().is_ok_and(|members| {
+      let mut scalar_kinds = HashSet::new();
+      members.iter().all(|member| {
+        if let Some(sk) = union_scalar_kind(&member.kind) {
+          scalar_kinds.insert(sk);
+          if scalar_kinds.len() >= 2 {
+            return false;
+          }
+        }
+        type_is_boxable_closed_inner(&member.annotation, visited)
+      })
+    });
+    visited.remove(&key);
+    return ok;
+  }
   match expanded.as_ref() {
     CalcitTypeAnnotation::Never => true,
-    CalcitTypeAnnotation::Tuple(slots) => slots.iter().all(type_is_boxable_closed),
-    CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => type_is_boxable_closed(elem),
-    CalcitTypeAnnotation::Map(k, v) => type_is_boxable_closed(k) && type_is_boxable_closed(v),
+    CalcitTypeAnnotation::Tuple(slots) => slots.iter().all(|slot| type_is_boxable_closed_inner(slot, visited)),
+    CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => type_is_boxable_closed_inner(elem, visited),
+    CalcitTypeAnnotation::Map(k, v) => type_is_boxable_closed_inner(k, visited) && type_is_boxable_closed_inner(v, visited),
     CalcitTypeAnnotation::Dynamic
     | CalcitTypeAnnotation::Any
     | CalcitTypeAnnotation::TypeVar(_)
@@ -5269,21 +5311,33 @@ pub(super) fn type_is_boxable_closed(ty: &Arc<CalcitTypeAnnotation>) -> bool {
   }
 }
 
-fn elem_needs_recursive_boxing(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+pub(super) fn elem_needs_recursive_boxing(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  let mut visited = HashSet::new();
+  elem_needs_recursive_boxing_inner(ty, &mut visited)
+}
+
+fn elem_needs_recursive_boxing_inner(ty: &Arc<CalcitTypeAnnotation>, visited: &mut HashSet<String>) -> bool {
   let expanded = expand_wasm_value_type(ty);
   if proven_scalar_kind(&expanded).is_some() || heap::ScalarKindTag::from_type_annotation(&expanded) == heap::ScalarKindTag::NilOrTag {
     return true;
   }
+  if let Some(union_def) = expanded.resolve_to_union() {
+    let key = union_cycle_key(&union_def);
+    if !visited.insert(key.clone()) {
+      return false;
+    }
+    let needs = union_def.checked_members().is_ok_and(|members| {
+      members
+        .iter()
+        .any(|member| elem_needs_recursive_boxing_inner(&member.annotation, visited))
+    });
+    visited.remove(&key);
+    return needs;
+  }
   match expanded.as_ref() {
     CalcitTypeAnnotation::Tuple(_) => true,
-    CalcitTypeAnnotation::List(elem) => {
-      let inner = expand_wasm_value_type(elem);
-      elem_needs_recursive_boxing(&inner)
-    }
-    CalcitTypeAnnotation::Map(_, v) => {
-      let inner_v = expand_wasm_value_type(v);
-      elem_needs_recursive_boxing(&inner_v)
-    }
+    CalcitTypeAnnotation::List(elem) => elem_needs_recursive_boxing_inner(elem, visited),
+    CalcitTypeAnnotation::Map(_, v) => elem_needs_recursive_boxing_inner(v, visited),
     _ => false,
   }
 }
@@ -5496,6 +5550,7 @@ fn emit_box_map_by_synth_struct(
   ctx: &mut WasmGenCtx,
   val_f64_local: u32,
   synth: &Arc<crate::wasm::host::calcit::CalcitStructDef>,
+  visiting_unions: &mut HashSet<String>,
 ) -> Result<(), String> {
   if synth.fields.is_empty() {
     ctx.emit(Instruction::LocalGet(val_f64_local));
@@ -5518,6 +5573,7 @@ fn emit_box_map_by_synth_struct(
         &OpenStorage::Unspecified,
         Some(field_ty),
         Some(was_strict_boxed),
+        visiting_unions,
       )?;
       ctx.emit(Instruction::Else);
       branches += 1;
@@ -5534,6 +5590,7 @@ fn emit_box_map_by_literal_fields(
   ctx: &mut WasmGenCtx,
   val_f64_local: u32,
   fields: &BTreeMap<String, LiteralField>,
+  visiting_unions: &mut HashSet<String>,
 ) -> Result<(), String> {
   if fields.is_empty() {
     ctx.emit(Instruction::LocalGet(val_f64_local));
@@ -5556,7 +5613,7 @@ fn emit_box_map_by_literal_fields(
         .as_ref()
         .filter(|fs| !fs.is_empty() && fs.values().all(LiteralField::is_boxable))
       {
-        emit_box_map_by_literal_fields(ctx, val_raw, sub_fields)?;
+        emit_box_map_by_literal_fields(ctx, val_raw, sub_fields, visiting_unions)?;
       } else {
         emit_box_f64_by_type_with_hint_inner(
           ctx,
@@ -5565,6 +5622,7 @@ fn emit_box_map_by_literal_fields(
           &OpenStorage::Unspecified,
           Some(&field.ty),
           Some(was_strict_boxed),
+          visiting_unions,
         )?;
       }
       ctx.emit(Instruction::Else);
@@ -5596,6 +5654,153 @@ fn emit_box_scalar_if_not_strict_boxed(
   }
 }
 
+fn emit_box_union_heap_member_check(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  kind: &crate::wasm::host::calcit::UnionMemberKind,
+) -> Result<(), String> {
+  use crate::wasm::host::calcit::UnionMemberKind;
+  match kind {
+    UnionMemberKind::String => {
+      let is_str = emit_is_string(ctx, val_f64_local)?;
+      ctx.emit(Instruction::LocalGet(is_str));
+      Ok(())
+    }
+    UnionMemberKind::List => emit_union_heap_tag_match_i32(ctx, val_f64_local, "list"),
+    UnionMemberKind::Map => emit_union_heap_tag_match_i32(ctx, val_f64_local, "map"),
+    UnionMemberKind::Set => emit_union_heap_tag_match_i32(ctx, val_f64_local, "set"),
+    UnionMemberKind::Fn => emit_union_heap_tag_match_i32(ctx, val_f64_local, "closure"),
+    UnionMemberKind::Buffer => emit_union_heap_tag_match_i32(ctx, val_f64_local, "buffer"),
+    UnionMemberKind::Ref => emit_union_heap_tag_match_i32(ctx, val_f64_local, "ref"),
+    UnionMemberKind::Struct(_) => emit_union_heap_tag_match_i32(ctx, val_f64_local, "struct"),
+    UnionMemberKind::Enum(_) => emit_union_heap_tag_match_i32(ctx, val_f64_local, "enum"),
+    other => Err(format!(
+      "E_WASM_NIL_TYPE_EVIDENCE: union member `{}` cannot be boxed in WASM",
+      other.describe()
+    )),
+  }
+}
+
+fn union_heap_tag_bucket(kind: &crate::wasm::host::calcit::UnionMemberKind) -> &'static str {
+  use crate::wasm::host::calcit::UnionMemberKind;
+  match kind {
+    UnionMemberKind::String => "string",
+    UnionMemberKind::List => "list",
+    UnionMemberKind::Map => "map",
+    UnionMemberKind::Set => "set",
+    UnionMemberKind::Fn => "closure",
+    UnionMemberKind::Buffer => "buffer",
+    UnionMemberKind::Ref => "ref",
+    UnionMemberKind::Struct(_) => "struct",
+    UnionMemberKind::Enum(_) => "enum",
+    _ => "other",
+  }
+}
+
+fn emit_box_closed_union(
+  ctx: &mut WasmGenCtx,
+  val_f64_local: u32,
+  union_def: &crate::wasm::host::calcit::CalcitUnionDef,
+  already_boxed_scalars: Option<u32>,
+  visiting_unions: &mut HashSet<String>,
+) -> Result<(), String> {
+  let key = union_cycle_key(union_def);
+  if !visiting_unions.insert(key.clone()) {
+    return Err(format!(
+      "E_WASM_NIL_TYPE_EVIDENCE: recursive union `{key}` requires recursive runtime boxing across cycles"
+    ));
+  }
+  let res = (|| -> Result<(), String> {
+    let members = union_def
+      .checked_members()
+      .map_err(|err| format!("E_WASM_NIL_TYPE_EVIDENCE: {err}"))?;
+    let mut scalar_kinds = std::collections::BTreeSet::new();
+    let mut recursive_heap_members = Vec::new();
+    let mut passthrough_heap_members = Vec::new();
+    let mut seen_passthrough_buckets = HashSet::new();
+
+    for member in members {
+      if let Some(sk) = union_scalar_kind(&member.kind) {
+        scalar_kinds.insert(sk);
+        continue;
+      }
+      if !type_is_boxable_closed(&member.annotation) {
+        return Err(format!(
+          "E_WASM_NIL_TYPE_EVIDENCE: cannot box union `{key}` member `{}` of unproven type",
+          member.annotation.to_brief_string()
+        ));
+      }
+      if elem_needs_recursive_boxing(&member.annotation) {
+        recursive_heap_members.push(member);
+      } else {
+        let bucket = union_heap_tag_bucket(&member.kind);
+        if seen_passthrough_buckets.insert(bucket) {
+          passthrough_heap_members.push(member);
+        }
+      }
+    }
+
+    if scalar_kinds.len() >= 2 {
+      let list = scalar_kinds.into_iter().collect::<Vec<_>>().join(", ");
+      return Err(format!(
+        "E_WASM_NIL_TYPE_EVIDENCE: cannot box union `{key}` with ambiguous unboxed scalar members ({list}) in WASM"
+      ));
+    }
+
+    let mut branches = 0usize;
+    for member in &recursive_heap_members {
+      emit_box_union_heap_member_check(ctx, val_f64_local, &member.kind)?;
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+      emit_box_f64_by_type_with_hint_inner(
+        ctx,
+        val_f64_local,
+        &member.annotation,
+        &OpenStorage::Unspecified,
+        None,
+        None,
+        visiting_unions,
+      )?;
+      ctx.emit(Instruction::Else);
+      branches += 1;
+    }
+
+    if let Some(&scalar_kind) = scalar_kinds.iter().next() {
+      // Distinguish remaining heap members from the single scalar member before boxing it.
+      for member in &passthrough_heap_members {
+        emit_box_union_heap_member_check(ctx, val_f64_local, &member.kind)?;
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+        ctx.emit(Instruction::LocalGet(val_f64_local));
+        ctx.emit(Instruction::Else);
+        branches += 1;
+      }
+      if already_boxed_scalars.is_some() {
+        emit_box_scalar_if_not_strict_boxed(ctx, val_f64_local, already_boxed_scalars, |ctx| {
+          lists::box_open_scalar(ctx, val_f64_local, scalar_kind);
+        });
+      } else if matches!(scalar_kind, "bool" | "tag") && ctx.tag_index.contains_key(scalar_kind) {
+        let already_boxed = equality::emit_has_heap_tag(ctx, val_f64_local, scalar_kind);
+        ctx.emit(Instruction::LocalGet(already_boxed));
+        ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::F64)));
+        ctx.emit(Instruction::LocalGet(val_f64_local));
+        ctx.emit(Instruction::Else);
+        lists::box_open_scalar(ctx, val_f64_local, scalar_kind);
+        ctx.emit(Instruction::End);
+      } else {
+        lists::box_open_scalar(ctx, val_f64_local, scalar_kind);
+      }
+    } else {
+      ctx.emit(Instruction::LocalGet(val_f64_local));
+    }
+
+    for _ in 0..branches {
+      ctx.emit(Instruction::End);
+    }
+    Ok(())
+  })();
+  visiting_unions.remove(&key);
+  res
+}
+
 fn emit_box_f64_by_type_with_hint(
   ctx: &mut WasmGenCtx,
   val_f64_local: u32,
@@ -5603,7 +5808,8 @@ fn emit_box_f64_by_type_with_hint(
   storage: &OpenStorage,
   codec_hint: Option<&Arc<CalcitTypeAnnotation>>,
 ) -> Result<(), String> {
-  emit_box_f64_by_type_with_hint_inner(ctx, val_f64_local, ty, storage, codec_hint, None)
+  let mut visiting_unions = HashSet::new();
+  emit_box_f64_by_type_with_hint_inner(ctx, val_f64_local, ty, storage, codec_hint, None, &mut visiting_unions)
 }
 
 fn emit_box_f64_by_type_with_hint_inner(
@@ -5613,6 +5819,7 @@ fn emit_box_f64_by_type_with_hint_inner(
   storage: &OpenStorage,
   codec_hint: Option<&Arc<CalcitTypeAnnotation>>,
   already_boxed_scalars: Option<u32>,
+  visiting_unions: &mut HashSet<String>,
 ) -> Result<(), String> {
   if storage_already_boxed_for_boxed_slot(storage) {
     ctx.emit(Instruction::LocalGet(val_f64_local));
@@ -5626,7 +5833,7 @@ fn emit_box_f64_by_type_with_hint_inner(
       .iter()
       .all(|field_ty| type_is_boxable_closed_with_hint(field_ty, Some(field_ty)))
   {
-    return emit_box_map_by_synth_struct(ctx, val_f64_local, synth);
+    return emit_box_map_by_synth_struct(ctx, val_f64_local, synth, visiting_unions);
   }
   let expanded = expand_wasm_value_type(ty);
   if let Some(kind) = proven_scalar_kind(&expanded) {
@@ -5642,6 +5849,9 @@ fn emit_box_f64_by_type_with_hint_inner(
       ctx.call_rt("__rt_box_scalar_by_tag");
     });
     return Ok(());
+  }
+  if let Some(union_def) = expanded.resolve_to_union() {
+    return emit_box_closed_union(ctx, val_f64_local, &union_def, already_boxed_scalars, visiting_unions);
   }
   match expanded.as_ref() {
     CalcitTypeAnnotation::Never => {
@@ -5672,7 +5882,15 @@ fn emit_box_f64_by_type_with_hint_inner(
           OpenStorage::Boxed => &OpenStorage::Boxed,
           _ => &OpenStorage::Unspecified,
         };
-        emit_box_f64_by_type_with_hint_inner(ctx, elem_raw, slot_ty, slot_storage, Some(slot_ty), Some(elem_was_strict_boxed))?;
+        emit_box_f64_by_type_with_hint_inner(
+          ctx,
+          elem_raw,
+          slot_ty,
+          slot_storage,
+          Some(slot_ty),
+          Some(elem_was_strict_boxed),
+          visiting_unions,
+        )?;
         ctx.emit(Instruction::LocalSet(boxed));
         boxed_locals.push(boxed);
       }
@@ -5740,7 +5958,15 @@ fn emit_box_f64_by_type_with_hint_inner(
         OpenStorage::Boxed => &OpenStorage::Boxed,
         _ => &OpenStorage::Unspecified,
       };
-      emit_box_f64_by_type_with_hint_inner(ctx, elem_raw, &elem_exp, elem_storage, None, Some(elem_was_strict_boxed))?;
+      emit_box_f64_by_type_with_hint_inner(
+        ctx,
+        elem_raw,
+        &elem_exp,
+        elem_storage,
+        None,
+        Some(elem_was_strict_boxed),
+        visiting_unions,
+      )?;
       ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
       ctx.emit(Instruction::LocalGet(idx));
       ctx.emit(Instruction::I32Const(1));
@@ -5768,7 +5994,7 @@ fn emit_box_f64_by_type_with_hint_inner(
         _ => &OpenStorage::Unspecified,
       };
       emit_box_map_entries(ctx, val_f64_local, |ctx, _key_raw, val_raw, was_strict_boxed| {
-        emit_box_f64_by_type_with_hint_inner(ctx, val_raw, &v_exp, val_storage, None, Some(was_strict_boxed))
+        emit_box_f64_by_type_with_hint_inner(ctx, val_raw, &v_exp, val_storage, None, Some(was_strict_boxed), visiting_unions)
       })
     }
     _ if type_is_boxable_closed(&expanded) => {
@@ -5829,7 +6055,8 @@ fn emit_literal_or_typed_boxed(
     let raw = ctx.alloc_local();
     emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
     ctx.emit(Instruction::LocalSet(raw));
-    emit_box_map_by_literal_fields(ctx, raw, fields)?;
+    let mut visiting_unions = HashSet::new();
+    emit_box_map_by_literal_fields(ctx, raw, fields, &mut visiting_unions)?;
   } else if type_is_boxable_closed_with_hint(&ty, actual.codec_hint.as_ref()) {
     let raw = ctx.alloc_local();
     emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
@@ -5838,7 +6065,8 @@ fn emit_literal_or_typed_boxed(
   } else if !matches!(
     ty.as_ref(),
     CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Tuple(_)
-  ) && ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
+  ) && ty.resolve_to_union().is_none()
+    && ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
   {
     emit_expr_as_repr(ctx, expr, NativeValRepr::F64)?;
   } else {
@@ -5863,7 +6091,8 @@ fn emit_box_local_evidence_for_open_storage(ctx: &mut WasmGenCtx, val_f64_local:
   if literal_fields_are_boxable(actual.literal_fields.as_ref())
     && let Some(fields) = actual.literal_fields.as_ref()
   {
-    emit_box_map_by_literal_fields(ctx, val_f64_local, fields)?;
+    let mut visiting_unions = HashSet::new();
+    emit_box_map_by_literal_fields(ctx, val_f64_local, fields, &mut visiting_unions)?;
     ctx.emit(Instruction::LocalSet(val_f64_local));
     return Ok(());
   }
@@ -5878,7 +6107,8 @@ fn emit_box_local_evidence_for_open_storage(ctx: &mut WasmGenCtx, val_f64_local:
   if !matches!(
     ty.as_ref(),
     CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::Tuple(_)
-  ) && ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
+  ) && ty.resolve_to_union().is_none()
+    && ContainerSlotKind::from_type_annotation(&ty) == ContainerSlotKind::ExactHeapPtr
   {
     return Ok(());
   }

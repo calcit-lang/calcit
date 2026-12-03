@@ -7549,3 +7549,206 @@ fn identical_boxes_unspecified_scalar_against_boxed_dynamic_when_json_boxed() {
     "boxed vs nil identical? should keep inline tag check without boxing nil"
   );
 }
+
+#[test]
+fn closed_defunion_recursive_boxing_handles_containers_scalars_cycles_and_ambiguity() {
+  use super::{ContainerSlotKind, OpenStorage, elem_needs_recursive_boxing, emit_box_f64_by_type_with_hint, type_is_boxable_closed};
+  use crate::wasm::host::calcit::CalcitUnionDef;
+  use cirru_edn::EdnTag;
+  use wasm_encoder::Instruction;
+
+  std::thread::Builder::new()
+    .stack_size(64 * 1024 * 1024)
+    .spawn(|| {
+      let _guard = crate::wasm::host::program::lock_program_test_state();
+      let ns = "tests.wasm_union_box";
+      let info = Arc::new(CalcitSymbolInfo {
+        at_ns: Arc::from(ns),
+        at_def: Arc::from("box-check"),
+      });
+      let sym = |name: &str| Calcit::Symbol {
+        sym: Arc::from(name),
+        info: info.clone(),
+        location: None,
+      };
+      let list = |items: Vec<Calcit>| Calcit::from(items);
+      let mk_union = |name: &str, member_forms: Vec<Calcit>| {
+        let union_def = CalcitUnionDef::new(EdnTag::new(name), member_forms).with_definition_ref(ns, name);
+        crate::wasm::host::program::ProgramDefEntry {
+          code: Calcit::UnionDef(Arc::new(union_def)),
+          schema: super::DYNAMIC_TYPE.clone(),
+          doc: Arc::from(""),
+          examples: vec![],
+          ffi: None,
+          tags: Default::default(),
+        }
+      };
+
+      let mut defs = HashMap::new();
+      defs.insert(
+        Arc::from("ApiSampleField"),
+        mk_union(
+          "ApiSampleField",
+          vec![
+            list(vec![sym("Map"), sym("Tag"), sym("Number")]),
+            list(vec![sym("List"), sym("Number")]),
+            list(vec![sym("Set"), sym("Tag")]),
+          ],
+        ),
+      );
+      defs.insert(
+        Arc::from("NumOrMap"),
+        mk_union("NumOrMap", vec![sym("Number"), list(vec![sym("Map"), sym("Tag"), sym("Number")])]),
+      );
+      defs.insert(
+        Arc::from("BoolOrList"),
+        mk_union("BoolOrList", vec![sym("Bool"), list(vec![sym("List"), sym("Bool")])]),
+      );
+      defs.insert(
+        Arc::from("StrOrSet"),
+        mk_union("StrOrSet", vec![sym("String"), list(vec![sym("Set"), sym("Tag")])]),
+      );
+      defs.insert(
+        Arc::from("TreeHeapOnly"),
+        mk_union(
+          "TreeHeapOnly",
+          vec![
+            list(vec![sym("Map"), sym("Tag"), sym("TreeHeapOnly")]),
+            list(vec![sym("List"), sym("TreeHeapOnly")]),
+            list(vec![sym("Set"), sym("Tag")]),
+            sym("String"),
+          ],
+        ),
+      );
+      defs.insert(
+        Arc::from("BadTreeScalar"),
+        mk_union("BadTreeScalar", vec![list(vec![sym("List"), sym("BadTreeScalar")]), sym("Number")]),
+      );
+      defs.insert(Arc::from("BoolOrNum"), mk_union("BoolOrNum", vec![sym("Bool"), sym("Number")]));
+      defs.insert(Arc::from("NumOrTag"), mk_union("NumOrTag", vec![sym("Number"), sym("Tag")]));
+      defs.insert(Arc::from("BoolOrTag"), mk_union("BoolOrTag", vec![sym("Bool"), sym("Tag")]));
+
+      let core = crate::wasm::host::load_core_snapshot().expect("embedded core");
+      {
+        let mut program_data = crate::wasm::host::program::PROGRAM_CODE_DATA.write().unwrap();
+        program_data.extend(crate::wasm::host::program::extract_program_data(&core).expect("core source"));
+        program_data.insert(
+          Arc::from(ns),
+          crate::wasm::host::program::ProgramFileData {
+            import_map: HashMap::new(),
+            defs,
+          },
+        );
+      }
+
+      let tref = |name: &str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])));
+      let api_field_ty = tref("ApiSampleField");
+      let num_or_map_ty = tref("NumOrMap");
+      let bool_or_list_ty = tref("BoolOrList");
+      let str_or_set_ty = tref("StrOrSet");
+      let tree_heap_ty = tref("TreeHeapOnly");
+      let bad_tree_ty = tref("BadTreeScalar");
+      let bool_or_num_ty = tref("BoolOrNum");
+      let num_or_tag_ty = tref("NumOrTag");
+      let bool_or_tag_ty = tref("BoolOrTag");
+
+      let tag_ty = Arc::new(CalcitTypeAnnotation::Tag);
+      let map_api_ty = Arc::new(CalcitTypeAnnotation::Map(tag_ty.clone(), api_field_ty.clone()));
+      let map_dyn_ty = Arc::new(CalcitTypeAnnotation::Map(tag_ty, super::DYNAMIC_TYPE.clone()));
+
+      assert!(type_is_boxable_closed(&api_field_ty));
+      assert!(type_is_boxable_closed(&map_api_ty));
+      assert!(type_is_boxable_closed(&num_or_map_ty));
+      assert!(type_is_boxable_closed(&bool_or_list_ty));
+      assert!(type_is_boxable_closed(&str_or_set_ty));
+      assert!(type_is_boxable_closed(&tree_heap_ty));
+      assert!(type_is_boxable_closed(&bad_tree_ty));
+
+      assert!(!type_is_boxable_closed(&bool_or_num_ty));
+      assert!(!type_is_boxable_closed(&num_or_tag_ty));
+      assert!(!type_is_boxable_closed(&bool_or_tag_ty));
+      assert!(!type_is_boxable_closed(&map_dyn_ty));
+
+      assert!(elem_needs_recursive_boxing(&api_field_ty));
+      assert!(elem_needs_recursive_boxing(&num_or_map_ty));
+      assert!(elem_needs_recursive_boxing(&bool_or_list_ty));
+      assert!(!elem_needs_recursive_boxing(&str_or_set_ty));
+      assert!(!elem_needs_recursive_boxing(&tree_heap_ty));
+      assert!(elem_needs_recursive_boxing(&bad_tree_ty));
+
+      assert_eq!(
+        ContainerSlotKind::from_type_annotation(&api_field_ty),
+        ContainerSlotKind::ExactHeapPtr
+      );
+      assert_eq!(
+        ContainerSlotKind::from_type_annotation(&str_or_set_ty),
+        ContainerSlotKind::ExactHeapPtr
+      );
+      assert_eq!(
+        ContainerSlotKind::from_type_annotation(&num_or_map_ty),
+        ContainerSlotKind::DynamicBoxed
+      );
+      assert_eq!(
+        ContainerSlotKind::from_type_annotation(&bool_or_list_ty),
+        ContainerSlotKind::DynamicBoxed
+      );
+
+      let mut env = empty_test_wasm_env();
+      env.tag_index.insert("map".to_owned(), 1);
+      env.tag_index.insert("list".to_owned(), 2);
+      env.tag_index.insert("set".to_owned(), 3);
+      env.tag_index.insert("number".to_owned(), 4);
+      env.tag_index.insert("bool".to_owned(), 5);
+      env.tag_index.insert("string".to_owned(), 6);
+      env.runtime_fn_index.insert("__rt_map_linearize".to_owned(), 10);
+      env.runtime_fn_index.insert("__rt_map_from_flat".to_owned(), 11);
+
+      // Map<Tag, ApiSampleField> emits recursive map/list runtime dispatch and upgrades map values.
+      let mut api_ctx = WasmGenCtx::new(1, env.clone());
+      let api_local = api_ctx.alloc_local();
+      emit_box_f64_by_type_with_hint(&mut api_ctx, api_local, &map_api_ty, &OpenStorage::Unspecified, None)
+        .expect("Map<Tag, ApiSampleField> boxing must succeed");
+      assert!(
+        api_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::Call(10))),
+        "Map<Tag, ApiSampleField> boxing must linearize and upgrade nested maps"
+      );
+      assert!(
+        api_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::I32Const(1)))
+          && api_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::I32Const(2))),
+        "ApiSampleField dispatch must check both map and list heap tags"
+      );
+
+      // NumOrMap emits map check and scalar number boxing fallback.
+      let mut num_map_ctx = WasmGenCtx::new(1, env.clone());
+      let num_map_local = num_map_ctx.alloc_local();
+      emit_box_f64_by_type_with_hint(&mut num_map_ctx, num_map_local, &num_or_map_ty, &OpenStorage::Unspecified, None)
+        .expect("NumOrMap boxing must succeed");
+      assert!(
+        num_map_ctx.instructions.iter().any(|ins| matches!(ins, Instruction::I32Const(4))),
+        "NumOrMap dispatch must box fallback Number values with the number heap tag"
+      );
+
+      // Recursive heap-only union passes through cleanly without stack overflow.
+      let mut tree_ctx = WasmGenCtx::new(1, env.clone());
+      let tree_local = tree_ctx.alloc_local();
+      emit_box_f64_by_type_with_hint(&mut tree_ctx, tree_local, &tree_heap_ty, &OpenStorage::Unspecified, None)
+        .expect("recursive heap-only union must pass through");
+
+      // Ambiguous unboxed-scalar union is rejected cleanly.
+      let mut ambig_ctx = WasmGenCtx::new(1, env.clone());
+      let ambig_local = ambig_ctx.alloc_local();
+      let ambig_err = emit_box_f64_by_type_with_hint(&mut ambig_ctx, ambig_local, &bool_or_num_ty, &OpenStorage::Unspecified, None)
+        .expect_err("ambiguous BoolOrNum union must be rejected");
+      assert!(ambig_err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:"), "{ambig_err}");
+
+      // Recursive scalar union cycle is guarded instead of overflowing the stack.
+      let mut cycle_ctx = WasmGenCtx::new(1, env);
+      let cycle_local = cycle_ctx.alloc_local();
+      let cycle_err = emit_box_f64_by_type_with_hint(&mut cycle_ctx, cycle_local, &bad_tree_ty, &OpenStorage::Unspecified, None)
+        .expect_err("recursive scalar union cycle must be rejected cleanly");
+      assert!(cycle_err.starts_with("E_WASM_NIL_TYPE_EVIDENCE:"), "{cycle_err}");
+    })
+    .expect("test thread spawn")
+    .join()
+    .expect("test thread join");
+}

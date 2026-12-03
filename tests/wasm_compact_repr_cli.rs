@@ -4403,3 +4403,297 @@ fn wasm_identical_boxed_dynamic_vs_conditional_scalars_with_try_parse_json() {
   assert_eq!(probe.call(&mut store, 1.0).expect("probe(true)"), 1.0);
   assert_eq!(probe.call(&mut store, 0.0).expect("probe(false)"), 0.0);
 }
+
+#[test]
+fn wasm_closed_defunion_recursive_boxing_in_dynamic_map_and_enum_payload() {
+  let dir = TestDirectory::create("wasm_closed_defunion_recursive_boxing");
+  let snapshot = r#"
+{} (:package |union-box)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'union-box.main/main!) (:mode :native) (:reload-fn 'union-box.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'union-box.main
+    %{} 'FileEntry
+      :defs $ {}
+        'ApiSampleField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ApiSampleField (Map Tag Number) (List Number) (Set Tag)
+          :examples $ []
+          :schema $ quote UnionDef
+        'MixedScalarField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion MixedScalarField Bool (Map Tag Number) (List Bool)
+          :examples $ []
+          :schema $ quote UnionDef
+        'NumOrMapField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion NumOrMapField Number (Map Tag Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'BoxOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BoxOp (:replace Dynamic)
+          :examples $ []
+          :schema $ quote EnumDef
+        'mk-api-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-api-map ()
+            {}
+              :user $ {} (:score 0) (:level 7)
+              :items $ [] 0 4 9
+              :flags $ #{} :a :b
+          :examples $ []
+          :schema $ quote $ Fn (-> (Map Tag ApiSampleField))
+        'mk-mixed-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-mixed-map ()
+            {}
+              :flag false
+              :nums $ {} (:zero 0) (:n 5)
+              :flags $ [] false true
+          :examples $ []
+          :schema $ quote $ Fn (-> (Map Tag MixedScalarField))
+        'mk-num-map $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mk-num-map ()
+            {}
+              :zero 0
+              :nested $ {} (:k 0) (:v 11)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Map Tag NumOrMapField))
+        'box-api-field-into-enum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-api-field-into-enum (v)
+            BoxOp :replace v
+          :examples $ []
+          :schema $ quote $ Fn ApiSampleField (-> BoxOp)
+        'unwrap-box-op $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unwrap-box-op (op)
+            match op
+              (:replace payload) payload
+          :examples $ []
+          :schema $ quote $ Fn BoxOp (-> Dynamic)
+        'expect-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn expect-list (v)
+            if (list? v) v $ raise |expected-list
+          :examples $ []
+          :schema $ quote $ Fn Base (-> (List Dynamic)) (:generics Base) (:open :reflect)
+        'expect-set $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn expect-set (v)
+            if (set? v) v $ raise |expected-set
+          :examples $ []
+          :schema $ quote $ Fn Base (-> (Set Dynamic)) (:generics Base) (:open :reflect)
+        'expect-bool $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn expect-bool (v)
+            if (bool? v) v $ raise |expected-bool
+          :examples $ []
+          :schema $ quote $ Fn Base (-> Bool) (:generics Base) (:open :decode)
+        'probe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export probe ()
+            let
+                api-closed $ mk-api-map
+                api-boxed $ assert-type api-closed (Map Tag Dynamic)
+                user-op $ box-api-field-into-enum (.unwrap (get api-closed :user))
+                items-op $ box-api-field-into-enum (.unwrap (get api-closed :items))
+                flags-op $ box-api-field-into-enum (.unwrap (get api-closed :flags))
+                user-payload $ decode-map-as (unwrap-box-op user-op) (Map Tag Number)
+                items-payload $ expect-list (unwrap-box-op items-op)
+                flags-payload $ expect-set (unwrap-box-op flags-op)
+                boxed-user $ decode-map-as (.unwrap (get api-boxed :user)) (Map Tag Number)
+                boxed-items $ expect-list (.unwrap (get api-boxed :items))
+                boxed-flags $ expect-set (.unwrap (get api-boxed :flags))
+                mixed-boxed $ assert-type (mk-mixed-map) (Map Tag Dynamic)
+                mixed-flag $ .unwrap (get mixed-boxed :flag)
+                mixed-nums $ decode-map-as (.unwrap (get mixed-boxed :nums)) (Map Tag Number)
+                mixed-flags $ expect-list (.unwrap (get mixed-boxed :flags))
+                num-map-closed $ mk-num-map
+                num-map-boxed $ assert-type num-map-closed (Map Tag Dynamic)
+                num-zero $ .unwrap (get num-map-boxed :zero)
+                nested-map $ decode-map-as (.unwrap (get num-map-boxed :nested)) (Map Tag Number)
+                none-dyn $ unwrap-box-op (BoxOp :replace nil)
+                b0 $ if (&= api-closed api-boxed) 1 0
+                b1 $ if (and (&= 0 (.unwrap (get user-payload :score))) (&= 7 (.unwrap (get user-payload :level)))) 2 0
+                b2 $ if (and (&= 0 (decode-map-as (.unwrap (.get items-payload 0)) Number)) (&= 9 (decode-map-as (.unwrap (.get items-payload 2)) Number))) 4 0
+                b3 $ if (.includes? flags-payload :b) 8 0
+                b4 $ if (and (&= 0 (.unwrap (get boxed-user :score))) (&= 4 (decode-map-as (.unwrap (.get boxed-items 1)) Number)) (.includes? boxed-flags :a)) 16 0
+                b5 $ if (and (bool? mixed-flag) (&= false mixed-flag) (not (identical? mixed-flag 0)) (not (identical? mixed-flag nil))) 32 0
+                b6 $ if (and (&= 0 (.unwrap (get mixed-nums :zero))) (&= 5 (.unwrap (get mixed-nums :n))) (&= false (expect-bool (.unwrap (.get mixed-flags 0)))) (&= true (expect-bool (.unwrap (.get mixed-flags 1))))) 64 0
+                b7 $ if (and (number? num-zero) (&= 0 num-zero) (not (identical? num-zero false)) (not (identical? num-zero nil)) (&= 0 (.unwrap (get nested-map :k))) (&= 11 (.unwrap (get nested-map :v))) (identical? none-dyn nil) (&= num-map-closed num-map-boxed)) 128 0
+              + b0 (+ b1 (+ b2 (+ b3 (+ b4 (+ b5 (+ b6 b7))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (probe)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns union-box.main
+"#;
+  let snapshot_path = dir.0.join("calcit.cirru");
+  fs::write(&snapshot_path, snapshot).expect("test snapshot should write");
+  let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["wasm", "--check-only"])
+    .output()
+    .expect("WASM check-only command should run");
+  assert!(
+    check_only.status.success(),
+    "calcit wasm --check-only failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_only.stdout),
+    String::from_utf8_lossy(&check_only.stderr)
+  );
+
+  let wasm_path = compile_wasm_with_boundary(&dir, snapshot, "native");
+  let bytes = fs::read(&wasm_path).expect("wasm bytes should read");
+  let _ = parse_wasm_module(&bytes);
+  let (mut store, instance) = instantiate_core_with_limit(&wasm_path, EIGHT_MIB);
+  let probe = instance.get_typed_func::<(), f64>(&mut store, "probe").expect("probe export");
+  assert_eq!(probe.call(&mut store, ()).expect("probe()"), 255.0);
+}
+
+#[test]
+fn wasm_rejects_ambiguous_scalar_defunion_recursive_cycle_and_open_defref_map() {
+  for (label, snapshot) in [
+    (
+      "ambiguous_scalar_union",
+      r#"
+{} (:package |ambig-union)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'ambig-union.main/main!) (:mode :native) (:reload-fn 'ambig-union.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'ambig-union.main
+    %{} 'FileEntry
+      :defs $ {}
+        'AmbigScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion AmbigScalar Number Bool
+          :examples $ []
+          :schema $ quote UnionDef
+        'BoxOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BoxOp (:replace Dynamic)
+          :examples $ []
+          :schema $ quote EnumDef
+        'to-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-box (x)
+            BoxOp :replace x
+          :examples $ []
+          :schema $ quote $ Fn AmbigScalar (-> BoxOp)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ to-box 0
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns ambig-union.main
+"#,
+    ),
+    (
+      "recursive_scalar_union_cycle",
+      r#"
+{} (:package |rec-union)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'rec-union.main/main!) (:mode :native) (:reload-fn 'rec-union.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'rec-union.main
+    %{} 'FileEntry
+      :defs $ {}
+        'RecTree $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion RecTree Number (List RecTree)
+          :examples $ []
+          :schema $ quote UnionDef
+        'BoxOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BoxOp (:replace Dynamic)
+          :examples $ []
+          :schema $ quote EnumDef
+        'to-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-box (x)
+            BoxOp :replace x
+          :examples $ []
+          :schema $ quote $ Fn RecTree (-> BoxOp)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ to-box ([] 1)
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rec-union.main
+"#,
+    ),
+    (
+      "open_defref_map",
+      r#"
+{} (:package |open-defref)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'open-defref.main/main!) (:mode :native) (:reload-fn 'open-defref.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'open-defref.main
+    %{} 'FileEntry
+      :defs $ {}
+        'store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def store ({} (:states {}))
+          :examples $ []
+          :schema $ quote $ Map Tag Dynamic
+        '*store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *store store
+          :examples $ []
+          :schema $ quote $ Ref (Map Tag Dynamic)
+        'BoxOp $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BoxOp (:replace Dynamic)
+          :examples $ []
+          :schema $ quote EnumDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ BoxOp :replace @*store
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns open-defref.main
+"#,
+    ),
+  ] {
+    let dir = TestDirectory::create(label);
+    let snapshot_path = dir.0.join("calcit.cirru");
+    fs::write(&snapshot_path, snapshot).expect("test snapshot should write");
+    let check_only = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("NO_COLOR", "1")
+      .args(["--tips-level", "none"])
+      .arg(&snapshot_path)
+      .args(["wasm", "--check-only"])
+      .output()
+      .expect("WASM check-only command should run");
+    assert!(
+      !check_only.status.success(),
+      "{label} unexpectedly succeeded:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&check_only.stdout),
+      String::from_utf8_lossy(&check_only.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&check_only.stderr);
+    assert!(
+      stderr.contains("E_WASM_NIL_TYPE_EVIDENCE"),
+      "{label} expected E_WASM_NIL_TYPE_EVIDENCE, got:\n{stderr}"
+    );
+  }
+}
