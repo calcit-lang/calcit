@@ -10459,3 +10459,52 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
     assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
   }
 }
+
+#[test]
+fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
+  let _guard = lock_preprocess_test_state();
+  let _strict = StrictTypesGuard::new(true);
+  let cond = Calcit::from(vec![
+    Calcit::Proc(CalcitProc::NativeGreaterThan),
+    Calcit::Number(1.0),
+    Calcit::Number(2.0),
+  ]);
+  let two_arg_if = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::If, Arc::from("app.main")),
+    cond.clone(),
+    Calcit::Number(7.0),
+  ]);
+  let explicit_nil_join = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::If, Arc::from("app.main")),
+    cond,
+    Calcit::Number(7.0),
+    Calcit::Nil,
+  ]);
+  let owner_loc = NodeLocation::new(Arc::from("app.main"), Arc::from("probe"), Arc::new(vec![3]));
+  let scope_types = ScopeTypes::new();
+  let call_stack = CallStackList::default();
+
+  let err = defn_lowering::check_function_return_nil_branch(
+    &[two_arg_if],
+    &CalcitTypeAnnotation::Dynamic,
+    true,
+    &scope_types,
+    "app.main",
+    &call_stack,
+    Some(&owner_loc),
+  )
+  .expect_err("unlocated 2-arg if in explicit -> Dynamic return must report E_IMPLICIT_NIL_BRANCH");
+  assert_eq!(err.code.as_deref(), Some("E_IMPLICIT_NIL_BRANCH"), "{err:?}");
+  assert_eq!(err.location.as_deref(), Some(&owner_loc));
+
+  defn_lowering::check_function_return_nil_branch(
+    &[explicit_nil_join],
+    &CalcitTypeAnnotation::Dynamic,
+    true,
+    &scope_types,
+    "app.main",
+    &call_stack,
+    Some(&owner_loc),
+  )
+  .expect("unlocated explicit nil join in explicit -> Dynamic return must stay allowed");
+}

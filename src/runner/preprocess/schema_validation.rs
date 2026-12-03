@@ -54,6 +54,16 @@ pub(in crate::runner) fn find_schema_annotation_with<T>(
           .guard
           .as_ref()
           .and_then(|guard| find_schema_annotation_with(guard, &format!("{path}.guard"), predicate, skip_descend))
+      })
+      .or_else(|| {
+        info.cases.iter().enumerate().find_map(|(idx, case)| {
+          find_schema_annotation_with(
+            &Arc::new(CalcitTypeAnnotation::Fn(Arc::clone(case))),
+            &format!("{path}.cases.{idx}"),
+            predicate,
+            skip_descend,
+          )
+        })
       }),
     CalcitTypeAnnotation::Macro(signature) => {
       let mut find_contract = |contract: &MacroSyntaxType, contract_path: String| match contract {

@@ -415,6 +415,7 @@ struct DefinitionContextData {
   uri: String,
   source: String,
   kind: String,
+  layer: &'static str,
   coverage: String,
   doc: Option<String>,
   doc_truncated: bool,
@@ -3815,8 +3816,8 @@ fn context_usages(
   definition: &str,
   include_deps: bool,
   limit: usize,
-) -> ContextCollection<ContextUsage> {
-  let mut usages = collect_usages_from_snapshot(snapshot, namespace, definition, true)
+) -> Result<ContextCollection<ContextUsage>, String> {
+  let mut usages = collect_usages_from_snapshot(snapshot, namespace, definition, true)?
     .into_iter()
     .filter_map(|(usage_ns, usage_def, _context, coords, area)| {
       let source = namespace_source(snapshot, &usage_ns);
@@ -3834,7 +3835,7 @@ fn context_usages(
   usages.sort_by(|left, right| (&left.id, &left.area).cmp(&(&right.id, &right.area)));
   let total = usages.len();
   usages.truncate(limit);
-  ContextCollection::new(total, usages)
+  Ok(ContextCollection::new(total, usages))
 }
 
 fn context_docs(definition: &str, diagnostics: &mut Vec<ContextDiagnostic>) -> ContextCollection<ContextDocLink> {
@@ -4095,7 +4096,7 @@ fn build_regular_context(
   let code = build_context_code(&entry.code, (opts.budget / 3).clamp(320, 2600))?;
   let examples = build_context_examples(&entry.examples, opts.example_limit, opts.budget / 4)?;
   let tests = build_context_tests(&entry.tests, opts.test_limit, opts.budget / 4)?;
-  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit);
+  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit)?;
   let id = format!("{namespace}/{definition}");
   let docs = context_docs(&id, &mut diagnostics);
   let effective_schema = inferred_schema.as_deref().unwrap_or_else(|| entry.schema.as_ref());
@@ -4105,11 +4106,13 @@ fn build_regular_context(
     None
   };
 
+  let layer = runner::preprocess::classify_code_entry(namespace, definition, entry);
   let data = DefinitionContextData {
     id,
     uri: format!("calcit://definition/{namespace}/{definition}"),
     source: namespace_source(snapshot, namespace),
     kind: coverage.kind.as_str().to_owned(),
+    layer: layer.as_str(),
     coverage: if intentional_ffi && coverage.level == crate::type_coverage::CoverageLevel::None {
       "intentional-dynamic"
     } else {
@@ -4180,7 +4183,7 @@ fn build_special_builtin_context(
   let tags = meta.semantic_tags.iter().map(|tag| (*tag).to_owned()).collect::<Vec<_>>();
   let intentional_ffi = meta.semantic_tags.contains(&"js-ffi");
   let (doc, doc_truncated) = truncate_chars(meta.doc, (opts.budget / 6).clamp(160, 1200));
-  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit);
+  let usages = context_usages(snapshot, namespace, definition, opts.deps, opts.usage_limit)?;
   let examples = build_context_examples(&meta.examples, opts.example_limit, opts.budget / 4)?;
   let id = format!("{namespace}/{definition}");
   let mut diagnostics = vec![];
@@ -4192,11 +4195,13 @@ fn build_special_builtin_context(
   } else {
     None
   };
+  let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags);
   let data = DefinitionContextData {
     id,
     uri: format!("calcit://definition/{namespace}/{definition}"),
     source: "core-builtin".to_owned(),
     kind: "proc".to_owned(),
+    layer: layer.as_str(),
     coverage: if intentional_ffi { "intentional-dynamic" } else { "partial" }.to_owned(),
     doc: Some(doc),
     doc_truncated,
@@ -4257,6 +4262,7 @@ fn render_context_human(envelope: &SemanticQueryEnvelope<DefinitionContextData>)
   let _ = writeln!(&mut out, "- Revision: `{}`", envelope.revision);
   let _ = writeln!(&mut out, "- Source: `{}`", data.source);
   let _ = writeln!(&mut out, "- Kind: `{}`", data.kind);
+  let _ = writeln!(&mut out, "- Layer: `{}`", data.layer);
   let _ = writeln!(&mut out, "- Type coverage: `{}`", data.coverage);
   if let Some(arity) = data.runtime_arity {
     let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
@@ -5230,6 +5236,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
         .as_function()
         .map(|annot| annot.to_schema_edn())
         .unwrap_or(cirru_edn::Edn::Nil);
+      let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
       let mut data = match opts.only.as_deref() {
         Some("examples") => serde_json::json!({
           "id": format!("{namespace}/{definition}"),
@@ -5254,6 +5261,7 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
           "checker_rules": intrinsic_checker_rules(namespace, definition, meta.schema.as_ref()),
           "builtin": true,
           "kind": "special-proc",
+          "layer": layer,
         }),
         _ => serde_json::json!({
           "id": format!("{namespace}/{definition}"),
@@ -5266,7 +5274,8 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
           "ffi": null,
           "ffi_edn": null,
           "builtin": true,
-          "kind": "special-proc"
+          "kind": "special-proc",
+          "layer": layer,
         }),
       };
       if let Some(arity) = meta.runtime_arity {
@@ -5274,9 +5283,11 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
       }
       return emit_def_query(data, None, format, None);
     }
+    let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Definition `{namespace}/{definition}`\n");
     let _ = writeln!(&mut out, "- Type: `{}`", meta.expr_preview);
+    let _ = writeln!(&mut out, "- Layer: `{layer}`");
     if let Some(arity) = meta.runtime_arity {
       let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
     }
@@ -5303,6 +5314,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
+  if !structured || !matches!(opts.only.as_deref(), Some("examples" | "tests")) {
+    let _ = prepare_program_for_type_query(&snapshot);
+  }
+
   if structured {
     let revision = Some(snapshot::definition_revision(code_entry)?);
     if opts.only.as_deref() == Some("examples") {
@@ -5326,8 +5341,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     if opts.summary {
       let mut tags: Vec<String> = code_entry.tags.iter().map(|tag| tag.ref_str().to_string()).collect();
       tags.sort();
+      let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
       let mut data = serde_json::json!({
         "id": format!("{namespace}/{resolved_definition}"),
+        "layer": layer,
         "doc": code_entry.doc,
         "tags": tags,
         "schema": definition_schema_cirru(&code_entry.schema, false)?.map(|cirru| cirru_to_json(&cirru)),
@@ -5344,8 +5361,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
       }
       return emit_def_query(data, revision, format, None);
     }
+    let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
     let mut data = code_entry_to_json(code_entry)?;
     data["id"] = serde_json::json!(format!("{namespace}/{resolved_definition}"));
+    data["layer"] = serde_json::json!(layer);
     if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
       data["runtime_arity"] = serde_json::to_value(arity).map_err(|error| format!("Failed to serialize runtime arity: {error}"))?;
     }
@@ -5364,8 +5383,10 @@ fn handle_def(input_path: &str, namespace: &str, definition: &str, opts: &QueryD
     return emit_def_query(data, revision, format, code_entry.ffi.as_ref());
   }
 
+  let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
   let mut out = String::new();
   let _ = writeln!(&mut out, "# Definition `{namespace}/{resolved_definition}`\n");
+  let _ = writeln!(&mut out, "- Layer: `{layer}`");
   if let Some(arity) = core_runtime_call_arity(namespace, &resolved_definition, code_entry) {
     let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
   }
@@ -5670,8 +5691,10 @@ fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Optio
   if !file_data.defs.contains_key(definition)
     && let Some(meta) = lookup_special_builtin_query_meta(namespace, definition)?
   {
+    let layer = runner::preprocess::classify_special_builtin(namespace, definition, meta.semantic_tags).as_str();
     let mut out = String::new();
     let _ = writeln!(&mut out, "# Definition preview `{namespace}/{definition}`\n");
+    let _ = writeln!(&mut out, "- Layer: `{layer}`");
     if let Some(arity) = meta.runtime_arity {
       let _ = writeln!(&mut out, "- Runtime Proc arity: `{}`", render_runtime_call_arity(arity));
     }
@@ -5697,8 +5720,10 @@ fn handle_peek(input_path: &str, namespace: &str, definition: &str, entry: Optio
     .get(resolved_definition.as_str())
     .expect("resolved definition exists");
 
+  let layer = runner::preprocess::classify_code_entry(namespace, &resolved_definition, code_entry).as_str();
   let mut out = String::new();
   let _ = writeln!(&mut out, "# Definition preview `{namespace}/{resolved_definition}`\n");
+  let _ = writeln!(&mut out, "- Layer: `{layer}`\n");
 
   if code_entry.doc.is_empty() {
     let _ = writeln!(&mut out, "_No documentation._");
@@ -5971,7 +5996,12 @@ fn handle_find(input_path: &str, symbol: &str, include_deps: bool, detail_offset
   Ok(())
 }
 
-fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, target_def: &str, include_deps: bool) -> RefResults {
+fn collect_usages_from_snapshot(
+  snapshot: &snapshot::Snapshot,
+  target_ns: &str,
+  target_def: &str,
+  include_deps: bool,
+) -> Result<RefResults, String> {
   let mut usages: RefResults = vec![]; // (ns, def, context, coords, source)
 
   for (ns_name, file_data) in &snapshot.files {
@@ -5980,24 +6010,24 @@ fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, 
     }
 
     let defines_target_name = ns_name != target_ns && file_data.defs.contains_key(target_def);
-    let symbols = target_reference_symbols(ns_name, &file_data.ns.code, defines_target_name, target_ns, target_def);
-    let core_heads = SOURCE_SCOPE_HEADS
-      .iter()
-      .flat_map(|head| {
-        let mut spellings = target_reference_symbols(
-          ns_name,
-          &file_data.ns.code,
-          file_data.defs.contains_key(*head),
-          calcit::calcit::CORE_NS,
-          head,
-        );
-        // Intrinsic syntax precedes module imports/defs, but not locals.
-        if CalcitSyntax::is_valid(head) {
-          spellings.push((*head).to_owned());
-        }
-        spellings.into_iter().map(|spelling| (spelling, (*head).to_owned()))
-      })
-      .collect::<BTreeMap<_, _>>();
+    let symbols = target_reference_symbols(ns_name, &file_data.ns.code, defines_target_name, target_ns, target_def)?;
+    let mut core_heads = BTreeMap::new();
+    for head in SOURCE_SCOPE_HEADS {
+      let mut spellings = target_reference_symbols(
+        ns_name,
+        &file_data.ns.code,
+        file_data.defs.contains_key(*head),
+        calcit::calcit::CORE_NS,
+        head,
+      )?;
+      // Intrinsic syntax precedes module imports/defs, but not locals.
+      if CalcitSyntax::is_valid(head) {
+        spellings.push((*head).to_owned());
+      }
+      for spelling in spellings {
+        core_heads.insert(spelling, (*head).to_owned());
+      }
+    }
 
     for (def_name, code_entry) in &file_data.defs {
       if ns_name == target_ns && def_name == target_def {
@@ -6028,7 +6058,7 @@ fn collect_usages_from_snapshot(snapshot: &snapshot::Snapshot, target_ns: &str, 
   }
 
   usages.sort_by(|left, right| (&left.0, &left.1, left.4).cmp(&(&right.0, &right.1, right.4)));
-  usages
+  Ok(usages)
 }
 
 /// Find usages of a specific definition
@@ -6058,7 +6088,7 @@ fn handle_usages(
     .get(resolved_target_def.as_str())
     .expect("resolved definition exists");
 
-  let usages = collect_usages_from_snapshot(&snapshot, target_ns, &resolved_target_def, include_deps);
+  let usages = collect_usages_from_snapshot(&snapshot, target_ns, &resolved_target_def, include_deps)?;
 
   let mut out = String::new();
   let _ = writeln!(&mut out, "{} {}", "Usages:".bold(), usages.len());
@@ -6209,13 +6239,12 @@ fn target_reference_symbols(
   defines_target_name: bool,
   target_ns: &str,
   target_def: &str,
-) -> Vec<String> {
+) -> Result<Vec<String>, String> {
   let mut bindings: BTreeMap<Arc<str>, Arc<program::ImportRule>> = BTreeMap::new();
-  for rule in super::edit::extract_require_rules(ns_code) {
-    // Malformed rules are reported by loading and checking; usages only needs the valid bindings.
-    if let Ok(pairs) = program::extract_import_rule(&rule) {
-      bindings.extend(pairs);
-    }
+  for (index, rule) in super::edit::extract_require_rules(ns_code).into_iter().enumerate() {
+    let pairs =
+      program::extract_import_rule(&rule).map_err(|error| format!("in namespace '{ns_name}' import rule {}: {error}", index + 1))?;
+    bindings.extend(pairs);
   }
   let mut symbols = vec![];
   let qualified_is_rebound = bindings
@@ -6243,7 +6272,7 @@ fn target_reference_symbols(
   }
   symbols.sort();
   symbols.dedup();
-  symbols
+  Ok(symbols)
 }
 
 /// Schema leaves name types as quoted symbols (`'Story`, `'schema/Story`); compare them unquoted.
@@ -7178,6 +7207,17 @@ mod usage_symbol_tests {
   fn symbols_for(ns_source: &str, defines_target_name: bool, target: (&str, &str)) -> Vec<String> {
     let ns_code = cirru_parser::parse(ns_source).expect("ns form should parse").remove(0);
     target_reference_symbols("app.caller", &ns_code, defines_target_name, target.0, target.1)
+      .expect("canonical require rules should resolve")
+  }
+
+  #[test]
+  fn legacy_require_list_is_rejected_for_usages() {
+    let ns_code = cirru_parser::parse("ns app.caller $ :require $ [] app.schema :as s")
+      .expect("ns form should parse")
+      .remove(0);
+    let err = target_reference_symbols("app.caller", &ns_code, false, "app.schema", "decode")
+      .expect_err("legacy `[]` require list must be rejected");
+    assert!(err.contains(crate::program::LEGACY_REQUIRE_LIST_ERROR), "{err}");
   }
 
   #[test]

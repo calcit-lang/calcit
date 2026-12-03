@@ -1103,6 +1103,18 @@ pub(super) fn expand_closed_union_members(ty: &Arc<CalcitTypeAnnotation>) -> Opt
   }
 }
 
+fn is_boxable_scalar_type(ty: &Arc<CalcitTypeAnnotation>) -> bool {
+  proven_scalar_kind(ty).is_some() || heap::ScalarKindTag::from_type_annotation(ty) == heap::ScalarKindTag::NilOrTag
+}
+
+fn is_boxable_scalar_for_boxed_comparison(ctx: &WasmGenCtx, expr: &Calcit, ev: &WasmTypeEvidence) -> bool {
+  if super::storage_already_boxed_for_boxed_slot(&ev.storage) {
+    return false;
+  }
+  let ty = expand_wasm_value_type(ev.scalar_origin.as_ref().unwrap_or(&ev.annotation));
+  is_boxable_scalar_type(&ty) && super::expr_and_evidence_boxable_as_boxed(ctx, expr, ev)
+}
+
 fn equality_boxed_operand_coercions_for_evidences(
   ctx: &WasmGenCtx,
   left_expr: &Calcit,
@@ -1145,13 +1157,13 @@ fn equality_boxed_operand_coercions_for_evidences(
   let left_open_boxed = left_ev.storage == OpenStorage::Boxed;
   let left_coerce = (right_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&left_ev.storage)
-    && (proven_scalar_kind(&left_type).is_some()
+    && (is_boxable_scalar_type(&left_type)
       || matches!(left_type.as_ref(), CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)))
     && super::expr_and_evidence_boxable_as_boxed(ctx, left_expr, left_ev))
   .then_some(OpenStorage::Boxed);
   let right_coerce = (left_open_boxed
     && !super::storage_already_boxed_for_boxed_slot(&right_ev.storage)
-    && (proven_scalar_kind(&right_type).is_some()
+    && (is_boxable_scalar_type(&right_type)
       || matches!(
         right_type.as_ref(),
         CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Map(_, _)
@@ -1169,6 +1181,27 @@ fn equality_boxed_operand_coercions(
   let left_ev = infer_wasm_evidence(ctx, left_expr);
   let right_ev = infer_wasm_evidence(ctx, right_expr);
   equality_boxed_operand_coercions_for_evidences(ctx, left_expr, &left_ev, false, right_expr, &right_ev, false)
+}
+
+fn is_nullable_nonzero_number_pair(
+  ctx: &WasmGenCtx,
+  left_ty: &CalcitTypeAnnotation,
+  right_ty: &CalcitTypeAnnotation,
+  left_expr: &Calcit,
+  right_expr: &Calcit,
+) -> bool {
+  let matches_side = |nullable_ty: &CalcitTypeAnnotation, num_ty: &CalcitTypeAnnotation, num_expr: &Calcit| {
+    matches!(
+      nullable_ty,
+      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
+        if matches!(
+          expand_wasm_value_type(inner).as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+        )
+    ) && matches!(num_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
+      && is_non_nil_colliding_number_literal(ctx, num_expr)
+  };
+  matches_side(left_ty, right_ty, right_expr) || matches_side(right_ty, left_ty, left_expr)
 }
 
 pub(super) fn validate_wasm_equality_operands(
@@ -1263,18 +1296,7 @@ pub(super) fn validate_wasm_equality_operands(
     return Ok(None);
   }
 
-  let is_nullable_number_pair = |nullable_ty: &CalcitTypeAnnotation, num_ty: &CalcitTypeAnnotation, num_expr: &Calcit| {
-    matches!(
-      nullable_ty,
-      CalcitTypeAnnotation::Nullable(inner, NullableOrigin::Inferred)
-        if matches!(
-          expand_wasm_value_type(inner).as_ref(),
-          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
-        )
-    ) && matches!(num_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
-      && is_non_nil_colliding_number_literal(ctx, num_expr)
-  };
-  if is_nullable_number_pair(&left_type, &right_type, right_expr) || is_nullable_number_pair(&right_type, &left_type, left_expr) {
+  if is_nullable_nonzero_number_pair(ctx, &left_type, &right_type, left_expr, right_expr) {
     return Ok(None);
   }
 
@@ -1458,8 +1480,10 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
   if try_emit_boxed_scalar_comparison(ctx, args, true)? {
     return Ok(());
   }
-  let left_ty = infer_wasm_value_evidence(ctx, &args[0]).as_ref().map(equality_operand_type);
-  let right_ty = infer_wasm_value_evidence(ctx, &args[1]).as_ref().map(equality_operand_type);
+  let left_ev = infer_wasm_evidence(ctx, &args[0]);
+  let right_ev = infer_wasm_evidence(ctx, &args[1]);
+  let left_ty = Some(equality_operand_type(&left_ev));
+  let right_ty = Some(equality_operand_type(&right_ev));
   let left_kind = left_ty.as_deref().and_then(proven_disjoint_value_kind);
   let right_kind = right_ty.as_deref().and_then(proven_disjoint_value_kind);
   // A raw Dynamic number can have exactly the same bits as a Ref address.
@@ -1467,6 +1491,27 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
     return Err("E_WASM_REF_TYPE_EVIDENCE: identical? needs the other operand's kind to compare a Ref with an open value".into());
   }
   if let (Some(l), Some(r)) = (left_ty.as_ref(), right_ty.as_ref()) {
+    if !matches!(l.as_ref(), CalcitTypeAnnotation::Never)
+      && !matches!(r.as_ref(), CalcitTypeAnnotation::Never)
+      && (left_kind.is_none() || right_kind.is_none())
+    {
+      let safe_closed_union = (type_contains_union(l) || type_contains_union(r))
+        && !nil_type_evidence_is_open(l)
+        && !nil_type_evidence_is_open(r)
+        && !sets::set_comparison_can_erase_kind(l, r, 0);
+      let safe_nullable = is_nullable_nonzero_equality_pair(l, r) || is_nullable_nonzero_number_pair(ctx, l, r, &args[0], &args[1]);
+      let safe_boxed_open = (left_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&right_ev, r))
+        || (right_ev.storage == OpenStorage::Boxed && operand_safe_against_open_boxed(&left_ev, l))
+        || (left_ev.storage == OpenStorage::Boxed && is_safe_heap_type_against_open_dynamic(r, 0))
+        || (right_ev.storage == OpenStorage::Boxed && is_safe_heap_type_against_open_dynamic(l, 0));
+      if !(safe_closed_union || safe_nullable || safe_boxed_open) {
+        return Err(format!(
+          "E_WASM_NIL_TYPE_EVIDENCE: identical? requires statically non-colliding scalar types in the current scalar ABI, found `{}` and `{}`",
+          l.to_brief_string(),
+          r.to_brief_string()
+        ));
+      }
+    }
     if let (Some(left), Some(right)) = (left_kind, right_kind)
       && left != right
     {
@@ -1503,6 +1548,24 @@ pub(super) fn emit_identical_as_i32(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
       ctx.emit(f64_const(0.0));
       ctx.emit(Instruction::F64Eq);
       ctx.emit(Instruction::End);
+      return Ok(());
+    }
+    let left_box_scalar = right_ev.storage == OpenStorage::Boxed && is_boxable_scalar_for_boxed_comparison(ctx, &args[0], &left_ev);
+    let right_box_scalar = left_ev.storage == OpenStorage::Boxed && is_boxable_scalar_for_boxed_comparison(ctx, &args[1], &right_ev);
+    if left_box_scalar || right_box_scalar {
+      // Preserve left-to-right operand evaluation while bringing a proven
+      // unboxed/unspecified scalar onto the canonical Boxed transport.
+      if left_box_scalar {
+        emit_storage_value(ctx, &args[0], NativeValRepr::F64, &OpenStorage::Boxed)?;
+      } else {
+        emit_expr(ctx, &args[0])?;
+      }
+      if right_box_scalar {
+        emit_storage_value(ctx, &args[1], NativeValRepr::F64, &OpenStorage::Boxed)?;
+      } else {
+        emit_expr(ctx, &args[1])?;
+      }
+      ctx.call_rt("__rt_identical_boxed");
       return Ok(());
     }
     let lr = NativeValRepr::from_type_annotation(l);

@@ -1,6 +1,6 @@
 ---
 title: "List"
-summary: "Calcit List 的构造、访问、更新、遍历和持久化行为"
+summary: "Calcit List 持久化向量的构造、受检读取、函数式转换、聚合与 Tuple 协同"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -9,6 +9,7 @@ aliases:
   - "range"
   - "append"
   - "nth"
+  - "列表"
 entry_for:
   - "calcit.core/nth"
   - "calcit.core/first"
@@ -31,344 +32,119 @@ requires:
 leads_to:
   - core/run/query
 ---
-# List
 
-Calcit List is a persistent, immutable vector. Both the Rust and JavaScript runtimes store it as a [FingerVec](https://github.com/calcit-lang/finger-vec.rs); JavaScript also has a fast-path `CalcitSliceList` for append-heavy workloads.
+# List（持久化列表）
 
-All list operations return new lists — the original is never mutated.
+`List<T>` 是零索引不可变持久化序列（Rust 端基于 [`finger-vec`](https://github.com/calcit-lang/finger-vec.rs)，JS 端结合 `@calcit/finger-vec` 与追加快路径）。所有操作均返回新列表。
 
-## Quick Recipes
+## 快速速查 (Quick Recipes)
 
-- **Create**: `[] 1 2 3` or `range 5`
-- **Access**: `xs.get 0`, `xs.first`, `xs.last`
-- **Modify**: `append xs 4`, `prepend xs 0`, `assoc xs 1 99`
-- **Transform**: `map xs f`, `filter xs f`, `.fold xs 0 f`
-- **组合**：`concat xs ys`、`slice xs 1 (Option :some 3)`；省略终点表示取到末尾。
+- **构造**：`[] 1 2 3`、`range 5`、`range 2 7`
+- **受检读取**：`xs .get 0`、`xs .first`、`xs .last`（均返回 `Option<T>`）、`xs .len`
+- **判定**：`xs .contains-index? i`（检查下标越界）、`xs .includes? val`（检查成员存在）
+- **更新拼接**：`xs .append v`、`prepend xs v`、`assoc xs i v`、`dissoc xs i`、`xs .concat ys`
+- **转换聚合**：`.map`、`.filter`、`.fold`、`fold-while`、`zip-with`、`group-by`、`&list:sort-by`
 
-## Creating Lists
+## 1. 构造、受检读取与成员判定
+
+`.get`、`.first`、`.last` 返回 `Option<T>`，不会在越界时静默返回 `nil`。区分索引检查 `.contains-index?` 与元素值检查 `.includes?`：
 
 ```cirru
 let
-    empty-list $ []
+    xs $ [] :alpha :beta :gamma
+    seq5 $ range 2 7
+  assert= 3 $ xs .len
+  assert= (Some :beta) (xs .get 1)
+  assert= None $ xs .get 9
+  assert= (Some :alpha) (xs .first)
+  assert= (Some :gamma) (xs .last)
+  assert= true $ xs .contains-index? 2
+  assert= false $ xs .contains-index? 5
+  assert= true $ xs .includes? :beta
+  assert= ([] 2 3 4 5 6) seq5
+```
+
+## 2. 追加、拼接、切片与替换
+
+单元素追加用 `.append`（旧 `.add` 已移除），两列表拼接用 `.concat`；`slice` 终点为 `Option<Number>`（`None` 表示截取到末尾）：
+
+```cirru
+let
+    base $ [] 10 20 30
+    grown $ -> base (.append 40)
+      .concat $ [] 50 60
+    updated $ assoc base 1 99
+    removed $ dissoc base 1
+  assert= ([] 10 20 30 40 50 60) grown
+  assert= ([] 10 99 30) updated
+  assert= ([] 10 30) removed
+  assert= ([] 20 30 40)
+    slice grown 1 $ Some 4
+  assert= ([] 10 20) (take base 2)
+  assert= ([] 30) (drop base 2)
+  assert= ([] 30 20 10) (reverse base)
+```
+
+## 3. 映射、过滤、查找与展开
+
+编译器会从 `List<T>` 自动推导内联回调参数类型 `T`：
+
+```cirru
+let
     nums $ [] 1 2 3 4 5
-    words $ [] |foo |bar |baz
-  println nums
-  ; => $ [] 1 2 3 4 5
+    evens-sq $ -> nums
+      .filter $ fn (x)
+        = 0 $ &number:rem x 2
+      .map $ fn (x) (&* x x)
+    indexed $ map-indexed ([] :a :b)
+      fn (i item) ([] i item)
+    flat $ &list:flatten $ [] ([] 1 2) ([] 3)
+  assert= ([] 4 16) evens-sq
+  assert= (Some 4)
+    find nums $ fn (x) (> x 3)
+  assert= (Some 2) (index-of nums 3)
+  assert=
+    [] ([] 0 :a) ([] 1 :b)
+    , indexed
+  assert= ([] 1 2 3) flat
 ```
 
-`range` generates a sequence:
+## 4. 折叠、提前终止（`fold-while`）、分组与排序
 
 ```cirru
 let
-    r1 $ range 5
-    r2 $ range 2 7
-  println r1
-  ; => $ [] 0 1 2 3 4
-  println r2
-  ; => $ [] 2 3 4 5 6
+    xs $ [] 3 1 4 2 5
+    total $ xs .fold 0 &+
+    capped $ fold-while xs 0 $ fn (acc x)
+      let
+          next $ &+ acc x
+        if (> next 6) (ControlFlow :break acc) (ControlFlow :continue next)
+    grouped $ group-by xs $ fn (x)
+      if (>= x 3) :high :low
+    desc $ &list:sort-by xs $ fn (x) (&- 0 x)
+  assert= 15 total
+  assert= 4 capped
+  assert= ([] 3 4 5)
+    .unwrap-or (grouped .get :high) ([])
+  assert= ([] 5 4 3 2 1) desc
 ```
 
-## Accessing Elements
+## 5. `zip-with`、字符串连接与集合互转
+
+`zip-with` 按位置组合两个列表（对同长度同构 `Tuple` 保留定长元组类型）：
 
 ```cirru
 let
-    xs $ [] 10 20 30 40
-  println $ nth xs 0
-  ; => (Option :some 10)
-  println $ first xs
-  ; => (Option :some 10)
-  println $ last xs
-  ; => (Option :some 40)
-  println $ count xs
-  ; => 4
+    v1 $ assert-type ([] 1 2 3) (Tuple Number Number Number)
+    v2 $ assert-type ([] 10 20 30) (Tuple Number Number Number)
+    sum-vec $ zip-with v1 v2 &+
+    dedup $ &list:to-set $ [] :x :y :x :z
+  assert= ([] 11 22 33) sum-vec
+  assert= |a,b,c $ join-string ([] |a |b |c) |,
+  assert= (#{} :x :y :z) dedup
 ```
 
-`List<T>` 的 `.get` 返回 `Option<T>`（旧 `.nth` 已在 0.29.0 删除）：
+## 复杂度与限制
 
-```cirru
-let
-    xs $ [] :a :b :c
-  println $ xs.get 1
-  ; => (Option :some :b)
-```
-
-已知 `List<T>` 的访问优先使用接收者方法 `.get`、`.first` 和 `.last`，让元素类型随 receiver 进入推断；对应的前缀函数仍可使用，并不是 `.get` 的替代契约。索引不存在时返回 `Option :none`，不要把缺失当作 `nil`。
-
-### 索引范围与元素成员
-
-`xs .contains-index? index` 检查 Number 索引是否在有效范围内；`xs .includes? value` 检查列表中是否有指定的 `T` 元素。两者不是别名：查询元素时不要把值误传给 `.contains-index?`。List 的旧 `.contains?` 方法已在 0.29.0 删除。
-
-```cirru
-let
-    xs $ [] :a :b :c
-  println $ xs.contains-index? 1
-  ; => true
-  println $ xs.contains-index? 3
-  ; => false
-  println $ xs.includes? :b
-  ; => true
-  println $ xs.includes? :d
-  ; => false
-```
-
-## Adding / Removing Elements
-
-单个元素追加使用 `.append`；两组 List 拼接使用 `.concat`，两者均返回新 List。名义 `Add` trait 的 List 组合契约保持不变；迁移旧调用需先按 receiver 与实际方法来源证明，不能按词形全局替换。容器长度使用 `.len`；String 的 `.len` 统计 Unicode 标量，UTF-8 字节数使用显式的 `&str:utf8-byte-count`。
-
-List 的单元素 `.add` 已在 0.31.0 删除，写 `.append`；升级前可用 0.30.x 的 CLI 运行 `core-list-add-v1` 迁移。
-
-```cirru
-do
-  assert= ([] 1 2 3) $ ([] 1 2) .append 3
-  assert= ([] 1 2 3 4) $ ([] 1 2) .concat $ [] 3 4
-  assert= 3 $ ([] 1 2 3) .len
-  assert= 3 $ "|a😀b" .len
-```
-
-```cirru
-let
-    xs $ [] 1 2 3
-  println $ append xs 4
-  ; => $ [] 1 2 3 4
-  println $ prepend xs 0
-  ; => $ [] 0 1 2 3
-  println $ conj xs 4 5
-  ; => $ [] 1 2 3 4 5
-  println $ concat xs ([] 4 5)
-  ; => $ [] 1 2 3 4 5
-```
-
-Update or remove by index:
-
-```cirru
-let
-    xs $ [] 1 2 3
-  println $ assoc xs 1 99
-  ; => $ [] 1 99 3
-  println $ dissoc xs 1
-  ; => $ [] 1 3
-```
-
-## Slicing & Reordering
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ rest xs
-  ; => $ [] 2 3 4 5
-  println $ butlast xs
-  ; => $ [] 1 2 3 4
-  println $ slice xs 1 (Some 3)
-  ; => $ [] 2 3
-  println $ take xs 3
-  ; => $ [] 1 2 3
-  println $ take-last xs 2
-  ; => $ [] 4 5
-  println $ drop xs 2
-  ; => $ [] 3 4 5
-```
-
-Sort (default ascending):
-
-```cirru
-let
-    xs $ [] 3 1 4 1 5
-  println $ sort xs
-  ; => $ [] 1 1 3 4 5
-```
-
-按 key 函数排序：
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ &list:sort-by xs
-    fn (x) (- 0 x)
-  ; => $ [] 5 4 3 2 1
-```
-
-对于 `List<T>`，作为 selector 的函数按 `T -> K` 检查；排序键 `K` 保持泛型。Tag selector 仍可用于读取字段或 Map key，但新代码优先写出可推断的函数。
-
-严格检查会先从列表成员推导 inline `fn` / `defn` 的参数，再检查回调体。直接调用、线程宏、`.sort-by` 方法及来源可静态确认的局部函数别名使用相同的关系；例如 `List<Map<Tag, Number>>` 的回调参数保留 `Map<Tag, Number>`，无需再写断言。`List<Dynamic>` 或含开放字段的 Map 仍需在具体使用处提供类型证据，不能用更窄的回调声明代替证明。
-
-局部别名仅在初始化来源可确认、且绑定合同没有改变时保留原函数关系。若严格检查已经借用该实现关系提供调用上下文，后续 `set!` 会被拒绝，避免闭包或循环继续使用过期证据；需要可变函数时，应提供不依赖初始化实现的完整调用合同。普通参数、同名遮蔽或相似 Fn 签名不代表同一函数实现。
-
-Reverse:
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ reverse xs
-  ; => $ [] 5 4 3 2 1
-```
-
-## Filtering & Finding
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ filter xs
-    fn (x) (> x 3)
-  ; => $ [] 4 5
-  println $ filter-not xs
-    fn (x) (> x 3)
-  ; => $ [] 1 2 3
-  println $ find xs
-    fn (x) (> x 3)
-  ; => (Option :some 4)
-  println $ find-index xs
-    fn (x) (> x 3)
-  ; => (Option :some 3)
-  println $ index-of xs 3
-  ; => (Option :some 2)
-```
-
-`find` 返回 `Option<T>`，`find-index` 和 `index-of` 返回 `Option<Number>`；找不到时为 `Option :none`，使用前应明确处理该分支。
-
-## Transforming
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ map xs
-    fn (x) (* x 2)
-  ; => $ [] 2 4 6 8 10
-  println $ map-indexed xs
-    fn (i x) ([] i x)
-  ; => $ [] ([] 0 1) ([] 1 2) ([] 2 3) ([] 3 4) ([] 4 5)
-```
-
-将嵌套列表展开一层：
-
-```cirru
-let
-    nested $ [] ([] 1 2) ([] 3 4) ([] 5)
-  println $ &list:flatten nested
-  ; => $ [] 1 2 3 4 5
-```
-
-## Aggregating
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ .fold xs 0
-    fn (acc x)
-      hint-fn $ Fn Number Number (-> Number)
-      + acc x
-  ; => 15
-  println $ any? xs
-    fn (x) (> x 4)
-  ; => true
-  println $ every? xs
-    fn (x) (> x 0)
-  ; => true
-```
-
-`group-by` partitions into a map keyed by the return value of the function:
-
-```cirru
-let
-    xs $ [] 1 2 3 4 5
-  println $ group-by xs
-    fn (x)
-      if (> x 3) :big :small
-  ; => $ {}
-    :big $ [] 4 5
-    :small $ [] 1 2 3
-```
-
-## Strings from Lists
-
-```cirru
-let
-    words $ [] |hello |world |foo
-  println $ join-string words |,
-  ; => hello,world,foo
-```
-
-## Converting
-
-```cirru
-let
-    xs $ [] 1 2 2 3 3 3
-  println $ &list:to-set xs
-  ; => $ #{} 1 2 3
-```
-
-## Thread Macro Pipelines
-
-The `->` thread macro is idiomatic for list transformations:
-
-```cirru
-let
-    result $ -> (range 10)
-      filter $ fn (x) (> x 5)
-      map $ fn (x) (* x x)
-  println result
-  ; => $ [] 36 49 64 81
-```
-
-## Common Patterns
-
-### Building lists incrementally
-
-```cirru
-let
-    source $ [] 1 2 3 4 5
-    init $ []
-    result $ foldl source init
-      fn (acc item)
-        if (> item 2)
-          append acc $ * item 10
-          , acc
-  println result
-  ; => $ [] 30 40 50
-```
-
-### 逐位组合两个 List：`zip-with`
-
-`zip-with xs ys f` 按位置把两个 List 交给回调 `(fn (a b) …)`，结果长度取较短的一边。两个长度相同的同构 Tuple（如 `Tuple Number Number Number`，或别名 `Vec3`）组合后仍是同长度的 Tuple，适合向量加法这类运算；其他情况得到 `List U`。
-
-```cirru
-let
-    a $ [] 1 2 3
-    b $ [] 10 20 30
-  println $ zip-with a b &+
-  ; => $ [] 11 22 33
-```
-
-同构 Tuple 上的 `map` / `map-indexed` 同样保持长度，例如 `map v $ fn (x) (&* x k)` 对 `Tuple Number Number Number` 返回 `Tuple Number Number Number`。
-
-### 按索引配对两个 List
-
-`nth` 返回 `Option<T>`，所以第二个 List 较短时仍能表示缺失，不应把结果误写成必有的裸值：
-
-```cirru
-let
-    ks $ [] :a :b :c
-    vs $ [] 1 2 3
-    zipped $ map-indexed ks
-      fn (i k)
-        [] k $ nth vs i
-  println zipped
-  ; => $ [] ([] :a (Option :some 1)) ([] :b (Option :some 2)) ([] :c (Option :some 3))
-```
-
-### Deduplicate
-
-Convert to set (removes duplicates, loses order):
-
-```cirru
-let
-    xs $ [] 1 2 2 3 3 3
-  println $ &list:to-set xs
-  ; => $ #{} 1 2 3
-```
-
-## Implementation Notes
-
-- `nth` and `get` are O(log n) on the ternary tree structure.
-- `append` and `prepend` are amortized O(1) in the Rust implementation.
-- `concat` is O(m) where m is the size of the appended list.
-- Lists are zero-indexed.
+- 随机读取 `.get` / `nth` 为 $O(\log n)$，首尾 `.append` / `prepend` 均摊 $O(1)$，`.concat` 为 $O(m)$。
+- 空列表作为函数同行参数时须写 `([])`，裸 `[]` 表示构造函数本身。

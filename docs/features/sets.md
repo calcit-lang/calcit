@@ -1,5 +1,6 @@
 ---
 title: "Sets"
+summary: "Calcit Set 持久化无序唯一集合的构造、集合代数运算、过滤与模式解构"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -7,159 +8,68 @@ aliases:
   - "hashset"
   - "set operations"
   - "unique values"
+  - "集合"
+id: core/features/sets
+parent: core/features
 ---
-# Sets
 
-Calcit provides HashSet data structure for storing unordered unique elements. In Rust implementation, it uses `rpds::HashTrieSet`, while in JavaScript it uses a custom implementation based on `TernaryTreeMap` from ternary-tree.ts.
+# Sets（持久化唯一集合）
 
-## Quick Recipes
+`Set<T>` 是无序唯一元素的不可变持久化集合（Rust 端基于 `rpds::HashTrieSet`，JS 端基于 `TernaryTreeMap`）。
 
-- **Create**: `#{:a :b :c}`
-- **Add/Remove**: `include s :d`, `exclude s :a`
-- **Check**: `&set:includes? s :a`
-- **Operations**: `union s1 s2`, `difference s1 s2`, `intersection s1 s2`
-- **Convert**: `&set:to-list s`
+## 快速速查 (Quick Recipes)
 
-## Creating Sets
+- **构造**：`#{} :a :b :c`、空集 `(#{})`、`&list:to-set xs`
+- **增删与查询**：`s .include v`、`s .exclude v`、`s .includes? v`、`s .len`、`s .empty?`
+- **集合代数**：`union s1 s2`（并集）、`intersection s1 s2`（交集）、`difference s1 s2`（差集）
+- **转换与解构**：`&set:filter s pred`、`&set:to-list s`、`destruct-set s`
 
-Use `#{}` to create a set:
-
-```cirru
-#{} :a :b :c
-
-#{} 1 2 3 4 5
-```
-
-Create an empty set:
-
-```cirru
-#{}
-```
-
-## Basic Operations
-
-### Adding and Removing Elements
-
-```cirru
-; Add element
-include (#{} :a :b) :c
-; => #{:a :b :c}
-
-; Remove element
-exclude (#{} :a :b :c) :b
-; => #{:a :c}
-```
-
-### Checking Membership
-
-```cirru
-&set:includes? (#{} :a :b :c) :a
-; => true
-
-&set:includes? (#{} :a :b :c) :x
-; => false
-```
-
-### Set Operations
-
-```cirru
-; Union - elements in either set
-union (#{} :a :b) (#{} :b :c)
-; => #{:a :b :c}
-
-; Difference - elements in first but not second
-difference (#{} :a :b :c) (#{} :b :c :d})
-; => #{:a}
-
-; Intersection - elements in both sets
-intersection (#{} :a :b :c) (#{} :b :c :d})
-; => #{:b :c}
-```
-
-## Converting Between Types
-
-```cirru
-; Convert set to list
-&set:to-list (#{} :a :b :c)
-; => ([] :a :b :c)  ; order may vary
-
-; Convert list to set
-&list:to-set ([] :a :b :b :c)
-; => #{:a :b :c}
-```
-
-## Set Properties
-
-```cirru
-; Get element count
-&set:count (#{} :a :b :c)
-; => 3
-
-; Check if empty
-&set:empty? (#{})
-; => true
-```
-
-## Filtering
-
-```cirru
-&set:filter (#{} 1 2 3 4 5)
-  fn (x) (> x 2)
-; => #{3 4 5}
-```
-
-## Pattern Matching with Sets
-
-使用公开 `destruct-set` 匹配成员与剩余集合，两者保留原 Set 的成员类型：
-
-```cirru
-match (destruct-set $ #{} :a :b :c)
-  (:some item remaining-set) $ assert= 2 $ count remaining-set
-  (:none) (raise |expected-member)
-```
-
-空集合返回 `SetDestruct :none`；成员顺序未指定。0.31.0 的内部 `&set:destruct` 也直接
-返回 `SetDestruct<T>`，不再返回 `Option<List>`。
-
-## Common Use Cases
-
-### Removing Duplicates from a List
-
-```cirru
--> ([] :a :b :a :c :b)
-  &list:to-set
-  &set:to-list
-; => ([] :a :b :c)  ; order may vary
-```
-
-### Checking for Unique Elements
-
-```cirru
-= (&set:count (#{} :a :b :c))
-  count ([] :a :b :c)
-; => true if all elements are unique
-```
-
-### Set Membership in Algorithms
+## 1. 构造、增删与成员测试
 
 ```cirru
 let
-    visited $ #{} :page1 :page2
-  if (&set:includes? visited :page3)
-    println "|Already visited"
-    println "|New page found"
+    roles $ #{} :reader :writer
+    with-admin $ roles .include :admin
+    readonly $ roles .exclude :writer
+  assert= 3 $ with-admin .len
+  assert= true $ with-admin .includes? :admin
+  assert= false $ readonly .includes? :writer
+  assert= true $
+    #{}
+    , .empty?
 ```
 
-## Type Annotations
+## 2. 并集、交集、差集与过滤
 
 ```cirru
-defn process-tags (tags)
-  hint-fn $ Fn Set (-> Set)
-  &set:filter tags $ fn (t) (not= t :draft)
+let
+    left $ #{} :a :b :c
+    right $ #{} :b :c :d
+    nums $ #{} 1 2 3 4 5
+    big-nums $ &set:filter nums $ fn (x) (> x 3)
+  assert= (#{} :a :b :c :d) (union left right)
+  assert= (#{} :b :c) (intersection left right)
+  assert= (#{} :a) (difference left right)
+  assert= (#{} 4 5) big-nums
 ```
 
-## Performance Notes
+## 3. 模式解构（`destruct-set`）与列表去重
 
-- Set operations (union, intersection, difference) are efficient due to persistent data structure sharing
-- Membership tests (`&set:includes?`) are O(1) average case
-- Sets are immutable - all operations return new sets
+`destruct-set` 返回名义枚举 `SetDestruct<T>`（`:some item rest-set` 或 `:none`），保留元素静态类型：
+
+```cirru
+let
+    raw $ [] :wasm :js :wasm :native :js
+    uniq $ &list:to-set raw
+    sorted-list $ sort $ &set:to-list uniq
+    rest-count $ match (destruct-set uniq)
+      (:some _item rest-set) (rest-set .len)
+      (:none) 0
+  assert= 3 $ uniq .len
+  assert= ([] :js :native :wasm) sorted-list
+  assert= 2 rest-count
+```
+
+## 限制
+
+- `Set` 不承诺元素枚举顺序；需要稳定顺序时转为 `List` 后显式调用 `sort`。

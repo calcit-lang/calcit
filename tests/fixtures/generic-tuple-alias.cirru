@@ -14,8 +14,7 @@
             , &unit
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'Vec3 $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ def Vec3 ([] 0 0 0)
-          :schema $ quote $ Tuple Number Number Number
+          :code $ quote $ deftype Vec3 $ Tuple Number Number Number
         'pair $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn pair (a b) ([] a b)
           :schema $ quote $ Fn A B (-> (Tuple A B)) (:generics A B)

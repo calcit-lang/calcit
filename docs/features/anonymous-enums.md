@@ -1,5 +1,6 @@
 ---
 title: "Anonymous Enums"
+summary: "轻量级匿名带标签枚举（::）的构造、受检匹配、自动名义改写与旧 tuple API 迁移对照"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -10,92 +11,48 @@ id: core/features/anonymous-enums
 parent: core/features
 ---
 
-# Anonymous Enums
+# Anonymous Enums（匿名枚举与轻量标签值）
 
-Anonymous enums are short-lived tagged values that do not need a named
-`defenum` declaration. Use `::` for anonymous enum construction (`%:: _` is rejected with `E_LEGACY_DYNAMIC_STYLE`):
+匿名枚举用于局部短生命周期的带标签数据（无需预先声明 `defenum`），统一使用 `::` 构造、使用原生 `match` 解构。跨模块协议与核心领域模型请优先声明具名 [Enums](enums.md) 以获得编译期变体与载荷穷尽检查。
 
-```cirru
-let
-    value $ :: :point 10 20
-  println value
-  ; => $ %:: _ :point 10 20
-```
+## 1. 构造、原生 `match` 与边界检查访问
 
-The `_` marker in printed output makes the missing definition explicit. The old “tuple” name and
-`&tuple:*` native APIs have been removed; diagnostics point to their `enum`
-replacements.
-
-## Accessing Values
-
-Use `&enum:nth` when positional access is genuinely appropriate. Index `0` is
-the variant tag and payload values begin at index `1`.
+索引 `0` 为变体 `Tag`，索引 `1..` 为载荷（旧 `%:: _` 写法已升级为阻断错误 `E_LEGACY_DYNAMIC_STYLE`）：
 
 ```cirru
 let
-    value $ :: :point 10 20
-  assert= :point $ &enum:nth value 0
-  assert= 10 $ &enum:nth value 1
-  assert= 3 $ &enum:count value
+    ev $ :: :resize 1280 720
+    area $ match ev
+      (:resize w h) (&* w h)
+      _ 0
+  assert= :resize $ &enum:nth ev 0
+  assert= 1280 $ &enum:nth ev 1
+  assert= 3 $ &enum:count ev
+  assert= 921600 area
 ```
 
-Anonymous enum access remains bounds-checked and reports ordinary diagnostics;
-it never relies on unchecked indexing.
+## 2. 函数参数位置的自动名义化
 
-## Matching
-
-Native `match` can match an anonymous enum even though no definition is
-available for exhaustiveness analysis:
+当目标函数参数静态声明为具名 `defenum`（或唯一含该变体的 `defunion`）时，调用处的 `:: :variant ...` 会在编译期自动改写并按目标 `defenum` 校验载荷类型与数量：
 
 ```cirru
 let
-    value $ :: :point 10 20
-  assert= 30 $ match value
-    (:point x y) (+ x y)
-    _ 0
+    Shape $ defenum Shape (:circle Number) (:rect Number Number)
+    calc-area $ fn (s)
+      hint-fn $ Fn Shape $ -> Number
+      match s
+        (:circle r)
+          &* 3.14 $ &* r r
+        (:rect w h) (&* w h)
+  assert= 50 $ calc-area $ :: :rect 5 10
 ```
 
-从 Calcit 0.14.16 起，`tag-match` 已从表层语言移除；具名与匿名 enum 都直接使用原生
-`match`。旧代码应先使用 Calcit 0.14.15 执行
-`calcit fix --rule tag-match-to-match-v1` 再升级。对于领域数据，仍建议优先使用具名
-enum，让编译器检查 variant、payload arity 与穷尽性：
+## 3. 历史 Tuple 命名迁移对照
 
-```cirru
-let
-    Shape $ defenum Shape (:point Number Number) (:none)
-    value $ Shape :point 10 20
-  assert= 30 $ match value
-    (:point x y) (+ x y)
-    (:none) 0
-```
+早期版本将枚举底层称为 `tuple`，现已与定长异构元组 `Tuple T1 T2` 彻底区分：
 
-## Named Conversion
-
-When the expected function parameter type is a named enum, the preprocessor can
-rewrite `:: :variant ...` to that named definition. A union or bound type
-slot can also supply the context when exactly one member enum has that variant.
-Variant and payload validation then use the target `defenum` declaration;
-overlapping variant names are not resolved by guessing.
-
-## Migration
-
-Use these replacements when upgrading older code:
-
-| Removed spelling | Replacement |
+| 已移除旧名称 | 现行标准 API |
 | --- | --- |
-| tuple value / `:tuple` | enum value / `:enum` |
-| `tuple?` | `enum?` for values, `enum-def?` for definitions |
-| `tuple-enum` | `enum-definition` |
-| `&tuple:nth` | `&enum:nth` |
-| `&tuple:count` | `&enum:count` |
-| `&tuple:assoc` | `&enum:assoc` |
-| `&tuple:*` | corresponding `&enum:*` API |
-
-Compatibility readers may still load historical snapshots, but newly written
-schemas and source should use `Enum`, `EnumDef`, `enum`, and `enum-def` names.
-
-## See Also
-
-- [Enums](enums.md) — named enums declared with `defenum`
-- [Structs](structs.md) — fixed named fields declared with `defstruct`
-- [Static Analysis](static-analysis.md) — enum payload and match checking
+| `tuple?` / `tuple-enum` | `enum?`、`enum-def?`、`enum-definition` |
+| `&tuple:nth` / `&tuple:count` / `&tuple:assoc` | `&enum:nth`、`&enum:count`、`&enum:assoc` |
+| `tag-match` | 原生 `match` |

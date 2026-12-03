@@ -248,7 +248,8 @@ envelope，Calcit 自动化优先使用 Cirru EDN，只有 JSON-only consumer �
 | `--check-only --keep-going` | 同一可达闭包，按依赖顺序逐 definition 收集 | 不检查 |
 | `--check-only --all-defs` | 可达闭包，加上项目命名空间中的全部 definition；依赖库仍只检查被项目 definition 引用到的部分 | 检查 |
 | `calcit test` | 项目命名空间中带 `:tests` 的 definition，只预处理并执行被选中的测试 | 只覆盖有 `:tests` 的定义 |
-| `--check-only --ns <ns>` | 所选命名空间的全部 definition，需要 entry 声明 `:target`；`--deps` 才允许依赖命名空间 | 检查（仅所选命名空间） |
+| `--check-only --ns <ns>` | 所选命名空间的全部 definition，默认需要 entry 声明 `:target`；加 `--static-core` 可跨端检查纯静态核心而无需 entry `:target`；`--deps` 才允许依赖命名空间 | 检查（仅所选命名空间） |
+| `--check-only --static-core` | 在当前检查范围（可达闭包、`--all-defs` 或 `--ns`）内强制执行 Static Portable Core 规则，拦截 JS/WASI/Native 宿主边界、未收口 `Dynamic` 与运行时反射 | 按所选范围检查 |
 | `wasm` / `wasi`（含 `--check-only`） | 入口可达闭包，并预处理 `:init-fn` 所在命名空间的全部 definition | 仅入口所在命名空间 |
 
 随编译器内置的 `calcit.core`、`calcit.internal`、`calcit.test` 不属于项目范围；`calcit.std` 等以 `calcit.` 开头的包按项目或依赖代码处理，

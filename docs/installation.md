@@ -1,5 +1,6 @@
 ---
 title: "Installation"
+summary: "安装 Calcit 与 caps 包管理器，以及查阅 JS/WASI 双端、Component Model 与 Rust C-ABI 扩展边界"
 scope: "core"
 kind: "hub"
 category: "installation"
@@ -7,47 +8,54 @@ aliases:
   - "install calcit"
   - "cargo install"
   - "setup"
+  - "安装与宿主边界"
 ---
-cargo install calcit
 
-# Installation
+# 安装、构建目标与 FFI 边界
 
-To install Calcit, you first need to install Rust. Then, you can install Calcit using Rust's package manager:
+## 1. 安装工具链
+
+先安装 Rust 工具链，再分别安装独立发版的 `calcit`（编译器/运行时）与 `caps`（包管理器）：
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
 
-After installing Rust, install the runtime and package manager from their independent releases:
-
-```bash
 cargo install calcit --bin calcit
 cargo install calcit-caps
 ```
 
-Once installed, Calcit is available as a command-line tool. You can test it with:
+验证安装并试运行片段：
 
 ```bash
-calcit eval "echo |done"
+calcit -v
+calcit eval 'assert= ([] 2 4 6) $ map ([] 1 2 3) (fn (x) (* x 2))'
 ```
 
-### Binaries
+低资源 Linux 机器可使用无 WASM 预编译包或关闭默认 WASM 特性编译，详见 [无 WASM 构建](installation/no-wasm-build.md)；CI 配置见 [GitHub Actions](installation/github-actions.md)。
 
-The two normal user-facing commands are independently versioned:
+## 2. 模块管理（`caps`）
 
-- `calcit`: the main command-line tool for running and compiling Calcit programs, from the `calcit` crate
-- `caps`: downloads and verifies Calcit packages, from the [`calcit-caps`](https://github.com/calcit-lang/caps) crate
+依赖声明在项目根目录 `deps.cirru` 中，运行 `caps` 下载并链接到 `.calcit/modules/`：
 
-Another important command is `ct`, which is the "Calcit Editor" and is available in a separate repository.
+```cirru.edn
+{} (:calcit-version |0.57.0)
+  :dependencies $ {}
+    |calcit-lang/memof |0.0.53
+  :dev-dependencies $ {}
+    |calcit-lang/lilac |main
+```
 
-## Native extensions and host capabilities
+详见 [模块目录与库/Demo 分组](installation/modules.md)。
 
-- [Core, library, and host capability boundary](installation/host-capability-boundary.md)
-- [Rust bindings](installation/ffi-bindings.md)
-- [FFI Interface IR](installation/ffi-interface-ir.md)
-- [WASM 支持矩阵](installation/wasm-support.md)
-- [WASM Component 边界](installation/wasm-component-boundary.md)
-- [WASI HTTP 客户端与服务端](installation/wasi-http.md)（有界出站请求、Preview 2 服务及 Preview 3 流式迁移示例）
-- [FFI async protocol](installation/ffi-async-protocol.md)
-- [FFI resource protocol](installation/ffi-resource-protocol.md)
-- [FFI upgrade guide](installation/ffi-upgrade-guide.md)
+## 3. 双端构建与 FFI 导航
+
+- **双端总览**：[JS 与 WASI 双端能力指南](targets-js-wasi.md) · [核心、库与宿主能力边界](installation/host-capability-boundary.md)
+- **WASM / WASI 微服务路线**：
+  - [WASI HTTP 客户端与微型服务](installation/wasi-http.md)
+  - [WASM Component 边界与 Canonical ABI](installation/wasm-component-boundary.md)
+  - [WASM 支持矩阵与 `E_WASM_*` 诊断表](installation/wasm-support.md)
+- **FFI 契约与 Native Rust 绑定**：
+  - [FFI Interface IR 规范](installation/ffi-interface-ir.md)
+  - [Rust C-ABI 动态库绑定](installation/ffi-bindings.md)
+  - [异步 FFI 任务协议](installation/ffi-async-protocol.md) · [不透明资源协议](installation/ffi-resource-protocol.md) · [FFI 升级指南](installation/ffi-upgrade-guide.md)
+- **维护与发布**：[发版流程](installation/release-process.md) · [发版恢复](installation/release-recovery.md)

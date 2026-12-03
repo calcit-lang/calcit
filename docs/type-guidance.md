@@ -508,7 +508,7 @@ calcit edit def app.schema/Labeler --code 'quote $ deftype Labeler (:generics T)
 
 别名定义的运行时值是 quote 后的类型表达式，例如 `Vec3` 求值为 `(quote $ Tuple Number Number Number)`，只用于查看，不要当作业务数据使用。
 
-旧写法里，带非 Dynamic schema 的值定义也能当别名（`def Items $ []` 加 schema `List Number`，或 `defn` 加 `Fn` schema）。它们仍然按 schema 展开，但在 schema 和 `hint-fn` 里引用时给出 `W_VALUE_TYPE_ALIAS`，提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
+旧写法里用值定义充当类型别名（`def Items $ []` 配 `List Number` 等具体或组合 schema，或 `defn` 配 `Fn` schema；`Dynamic`、`Custom`、`StructDef`、`EnumDef` 和 `Trait` 等开放或名义定义 schema 除外）已于 0.60.0 退役，在项目源码的 `schema`、`hint-fn` 和 `assert-type` 里引用时直接报 `E_VALUE_TYPE_ALIAS` 并提示换成 `deftype`，迁移步骤见[升级指南](run/upgrade.md#0430-类型别名用-deftype-声明2725)。
 
 限制：
 

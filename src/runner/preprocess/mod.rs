@@ -28,6 +28,7 @@ mod schema_validation;
 mod scope_types;
 mod source_replay;
 mod special_forms;
+pub mod static_core;
 mod tail_context;
 mod trait_type_names;
 mod type_checking;
@@ -69,6 +70,10 @@ pub use self::special_forms::{
 
 pub use intrinsic_rules::intrinsic_rule_summary;
 pub use redundant_hint::{RedundantHintSite, clear_redundant_hint_sites, redundant_hint_sites};
+pub use static_core::{
+  ApiLayer, STATIC_CORE_BOUNDARY_ERROR, StaticCoreModeGuard, classify_code_entry, classify_special_builtin, set_static_core_mode,
+  static_core_mode,
+};
 
 use crate::calcit::NullableOrigin;
 pub use broad_type_evidence::push_broad_type_advisory;
@@ -1673,7 +1678,8 @@ impl Drop for FunctionOpenReasonScope {
 }
 
 fn current_function_allows_runtime_type_predicates() -> bool {
-  CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)))
+  !static_core::static_core_mode()
+    && CURRENT_FN_OPEN_REASON.with(|cell| matches!(*cell.borrow(), Some(calcit::FnOpenReason::Reflect | calcit::FnOpenReason::Decode)))
 }
 
 pub fn set_verbose_preprocess(enabled: bool) {
@@ -2292,11 +2298,14 @@ fn ensure_annotation_slot_representatives(
         CalcitTypeAnnotation::TypeSlot(name) => {
           names.insert(name.clone());
         }
-        CalcitTypeAnnotation::TypeRef(name, _) => {
+        CalcitTypeAnnotation::TypeRef(name, args) => {
           if let Some((alias_ns, alias_def)) = program::resolve_type_name_in_ns(&ns, name)
             && visited_aliases.insert((alias_ns.clone(), alias_def.clone()))
           {
-            pending.push((alias_ns.to_string(), program::lookup_def_schema(&alias_ns, &alias_def)));
+            let target_schema = crate::calcit::type_alias_declaration(&format!("{alias_ns}/{alias_def}"))
+              .map(|alias| alias.expand(&alias_ns, args))
+              .unwrap_or_else(|| program::lookup_def_schema(&alias_ns, &alias_def));
+            pending.push((alias_ns.to_string(), target_schema));
           }
         }
         _ => {}
@@ -2370,6 +2379,7 @@ fn ensure_ns_def_preprocessed(
       let mut scope_types = ScopeTypes::new();
       let context_label = format!("{ns}/{def}");
       let lowering_scope = post_lowering::Scope::enter();
+      let _union_pred_scope = static_core::LoweredUnionPredicateScope::enter();
       let compile = || {
         builtins::meta::with_compiling_def(ns, def, || {
           calcit::with_type_annotation_warning_context(context_label, || {
@@ -2398,6 +2408,7 @@ fn ensure_ns_def_preprocessed(
       }
       check_top_level_value_schema(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
+      static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       if ns != calcit::CORE_NS && should_emit_project_source_lint(ns) {
         for advisory in effect_features::check_definition(ns, def, &resolved_code) {
           push_advisory(advisory);
@@ -2452,6 +2463,14 @@ fn check_top_level_value_schema(
     call_stack,
     Some(schema_location.clone()),
   )?;
+  value_type_aliases::reject_value_type_aliases(
+    &format!("{ns}/{def}"),
+    "schema",
+    &declared,
+    ns,
+    call_stack,
+    Some(schema_location.clone()),
+  )?;
   trait_type_names::reject_trait_type_names(
     &format!("{ns}/{def}"),
     "schema",
@@ -2467,9 +2486,34 @@ fn check_top_level_value_schema(
     ns,
     Some(scope_types),
     call_stack,
-    Some(schema_location),
+    Some(schema_location.clone()),
   )?;
   let expected = type_inference::definition_value_schema(ns, def, declared);
+  // Expand `deftype` / non-constructor aliases so e.g. `deftype MaybeNumber (JsNullish Number)`
+  // selects the same nil policy as an inline `JsNullish Number`, while keeping `expected`
+  // intact for schema proof diagnostics.
+  let nil_policy_expected = CalcitTypeAnnotation::expand_value_type_aliases(&expected);
+  if matches!(forms.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "def")
+    && !matches!(
+      nil_policy_expected.as_ref(),
+      CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Nullable(_, _)
+    )
+  {
+    let nil_policy = if matches!(nil_policy_expected.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      defn_lowering::NilBranchPolicy::AllowNilJoinOnly
+    } else {
+      defn_lowering::NilBranchPolicy::RejectAll
+    };
+    defn_lowering::check_value_position_nil_branch(
+      resolved,
+      "def initializer",
+      nil_policy,
+      scope_types,
+      ns,
+      call_stack,
+      Some(&schema_location),
+    )?;
+  }
   let Some(actual) = resolve_type_value(resolved, scope_types) else {
     return Ok(());
   };
@@ -3413,11 +3457,20 @@ fn preprocess_expr_unguarded(
           if def_part.as_ref() == "tag-match" && ns_alias.as_ref() == calcit::CORE_NS {
             Err(removed_tag_match_error(expr, call_stack))
           } else if &*ns_alias == "js" {
+            let js_loc = location
+              .as_ref()
+              .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+            static_core::check_resolved_reference(
+              &Calcit::RawCode(RawCodeType::Js, def_part.clone()),
+              &info.at_ns,
+              file_ns,
+              &info.at_def,
+              js_loc.clone(),
+              call_stack,
+            )?;
             require_js_ffi_feature(
               &format!("raw JavaScript global `js/{def_part}`"),
-              location
-                .as_ref()
-                .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned())),
+              js_loc,
               &info.at_ns,
               &info.at_def,
               check_warnings,
@@ -3436,42 +3489,43 @@ fn preprocess_expr_unguarded(
               return Ok(expr.clone());
             }
             if let Some(proc) = resolved_core_proc(&target_ns, &def_part) {
-              return Ok(Calcit::Proc(proc));
-            }
-            // make sure the target is preprocessed
-            ensure_ns_def_compiled(&target_ns, &def_part, check_warnings, call_stack)?;
+              Ok(Calcit::Proc(proc))
+            } else {
+              // make sure the target is preprocessed
+              ensure_ns_def_compiled(&target_ns, &def_part, check_warnings, call_stack)?;
 
-            let form = Calcit::Import(CalcitImport {
-              ns: target_ns.to_owned(),
-              def: def_part.to_owned(),
-              info: Arc::new(ImportInfo::NsAs {
-                alias: ns_alias.to_owned(),
-                at_def: info.at_def.to_owned(),
-                at_ns: ns_alias,
-              }),
-              def_id: Some(program::ensure_def_id(&target_ns, &def_part).0),
-            });
-            Ok(retain_resolved_source_usage(form, expr, call_stack))
+              let form = Calcit::Import(CalcitImport {
+                ns: target_ns.to_owned(),
+                def: def_part.to_owned(),
+                info: Arc::new(ImportInfo::NsAs {
+                  alias: ns_alias.to_owned(),
+                  at_def: info.at_def.to_owned(),
+                  at_ns: ns_alias,
+                }),
+                def_id: Some(program::ensure_def_id(&target_ns, &def_part).0),
+              });
+              Ok(retain_resolved_source_usage(form, expr, call_stack))
+            }
           } else if program::has_def_code(&ns_alias, &def_part) {
             // refer to namespace/def directly for some usages
             if let Some(proc) = resolved_core_proc(&ns_alias, &def_part) {
-              return Ok(Calcit::Proc(proc));
+              Ok(Calcit::Proc(proc))
+            } else {
+              // make sure the target is preprocessed
+              ensure_ns_def_compiled(&ns_alias, &def_part, check_warnings, call_stack)?;
+
+              let form = Calcit::Import(CalcitImport {
+                ns: ns_alias.to_owned(),
+                def: def_part.to_owned(),
+                info: Arc::new(ImportInfo::NsReferDef {
+                  at_ns: info.at_ns.to_owned(),
+                  at_def: info.at_def.to_owned(),
+                }),
+                def_id: Some(program::ensure_def_id(&ns_alias, &def_part).0),
+              });
+
+              Ok(retain_resolved_source_usage(form, expr, call_stack))
             }
-
-            // make sure the target is preprocessed
-            ensure_ns_def_compiled(&ns_alias, &def_part, check_warnings, call_stack)?;
-
-            let form = Calcit::Import(CalcitImport {
-              ns: ns_alias.to_owned(),
-              def: def_part.to_owned(),
-              info: Arc::new(ImportInfo::NsReferDef {
-                at_ns: info.at_ns.to_owned(),
-                at_def: info.at_def.to_owned(),
-              }),
-              def_id: Some(program::ensure_def_id(&ns_alias, &def_part).0),
-            });
-
-            Ok(retain_resolved_source_usage(form, expr, call_stack))
           } else if warn_on_retired_core_import(&ns_alias, &def_part, expr, check_warnings) {
             Ok(expr.clone())
           } else {
@@ -3616,12 +3670,14 @@ fn preprocess_expr_unguarded(
                 });
                 Ok(retain_resolved_source_usage(form, expr, call_stack))
               }
-              None if codegen::codegen_mode() && is_js_syntax_procs(def) => {
+              None if (codegen::codegen_mode() || static_core::static_core_mode()) && is_js_syntax_procs(def) => {
+                let js_loc = location
+                  .as_ref()
+                  .map(|coord| NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), coord.to_owned()));
+                static_core::check_js_syntax_proc(def, file_ns, at_def, js_loc.clone(), call_stack)?;
                 require_js_ffi_feature(
                   &format!("JavaScript syntax `{def}`"),
-                  location
-                    .as_ref()
-                    .map(|coord| NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), coord.to_owned())),
+                  js_loc,
                   def_ns,
                   at_def,
                   check_warnings,
@@ -3683,6 +3739,7 @@ fn preprocess_expr_unguarded(
       let symbol_location = location
         .as_ref()
         .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+      static_core::check_resolved_reference(&resolved, &info.at_ns, file_ns, &info.at_def, symbol_location.clone(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         &resolved,
         symbol_location,
@@ -3709,6 +3766,7 @@ fn preprocess_expr_unguarded(
           let _tail = tail_context::TailScope::forward();
           preprocess_expr(&call, scope_defs, scope_types, file_ns, check_warnings, call_stack)?
         } else {
+          let _union_pred_guard = static_core::UnionPredicateCallGuard::enter_if_match_test(xs);
           into_executable_call(preprocess_list_call(
             xs,
             scope_defs,
@@ -3764,6 +3822,7 @@ fn preprocess_expr_unguarded(
       let current_def = current_compiling_def_name(file_ns);
       let location = || NodeLocation::new(file_ns.into(), current_def.clone(), Arc::new(vec![]));
       warn_on_invalid_builtin_import(*proc, file_ns, location, check_warnings);
+      static_core::check_proc_reference(*proc, file_ns, &current_def, expr.get_location(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         expr,
         expr.get_location(),
@@ -3777,6 +3836,7 @@ fn preprocess_expr_unguarded(
     Calcit::Syntax(..) => Ok(expr.to_owned()),
     Calcit::Import { .. } => {
       let current_def = current_compiling_def_name(file_ns);
+      static_core::check_resolved_reference(expr, file_ns, file_ns, &current_def, expr.get_location(), call_stack)?;
       js_ffi::require_js_string_boundary_for_resolved_reference(
         expr,
         expr.get_location(),

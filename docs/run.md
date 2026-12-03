@@ -1,5 +1,6 @@
 ---
 title: "Run Calcit"
+summary: "运行、热重载、编译构建、静态分析与结构化编辑 CLI 导航中心"
 scope: "core"
 kind: "hub"
 category: "run"
@@ -13,74 +14,32 @@ entry_for:
   - "calcit js"
 id: core/run
 ---
-# Run Calcit
 
-This page is a quick navigation hub. Detailed topics are split into dedicated chapters under `run/`.
+# 运行、构建与工具链导航 (Run Calcit)
 
-## Quick start
+本页汇总 `calcit` CLI 从本地运行、静态检查、多后端构建到结构化编辑的完整章节入口。
 
-Run local project once (default behavior):
-
-```bash
-calcit
-```
-
-Enable watch mode explicitly:
+## 1. 高频命令速查
 
 ```bash
-calcit -w
+# 运行默认入口（单次执行 / 监听热重载）
+calcit calcit.cirru
+calcit calcit.cirru -w
+
+# 单行求值与纯静态类型检查
+calcit eval 'println "|Hello Calcit"'
+calcit calcit.cirru --check-only
+
+# 编译输出 JavaScript ESM 或 WASI 组件
+calcit --emit-path dist/js --entry browser calcit.cirru js
+calcit wasi calcit.cirru --emit-path target/cli
 ```
 
-Evaluate a snippet:
+## 2. 专题指南地图
 
-```bash
-calcit eval 'println "|Hello world"'
-```
-
-Emit JavaScript once:
-
-```bash
-calcit js
-```
-
-## Run guide map
-
-- [Run in Eval mode](./run/eval.md)
-- [CLI Options](./run/cli-options.md)
-- [CLI 工作流入口收敛](./run/workflow-entrypoints.md)
-- [声明式验证 Profile](./run/verification-profiles.md)
-- [Development Debugging](./run/debugging.md)
-- [Querying definitions](./run/query.md)
-- [Documentation & Libraries](./run/docs-libs.md)
-- [CLI Code Editing](./run/edit-tree.md)
-- [Load Deps](./run/load-deps.md)
-- [Hot Swapping](./run/hot-swapping.md)
-- [Bundle Mode](./run/bundle-mode.md)
-- [Entries](./run/entries.md)
-- [Project Upgrade Playbook](./run/upgrade.md)
-
-## Quick find by keyword
-
-Use these keywords directly with `calcit docs read` for faster section hits:
-
-- `eval`, `snippet`, `dep`, `type-check` → [Run in Eval mode](./run/eval.md)
-- `watch`, `once`, `entry`, `reload-fn` → [CLI Options](./run/cli-options.md)
-- `query`, `find`, `usages`, `search-expr` → [Querying definitions](./run/query.md)
-- `docs`, `line range`, `remote-libs`, `readme` → [Documentation & Libraries](./run/docs-libs.md)
-- `edit`, `tree`, `search-replace`, `imports` → [CLI Code Editing](./run/edit-tree.md)
-- `check-only`, `analyze`, `fix`, `verification` → [CLI 工作流入口收敛](./run/workflow-entrypoints.md)
-
-Typical navigation flow:
-
-```bash
-# 1) List headings in a chapter
-calcit docs read run.md
-
-# 2) Jump by keyword(s)
-calcit docs read run.md quick find
-
-# 3) Open the target chapter and narrow again
-calcit docs read query.md usages
-```
-
-Use this page for orientation, then jump to the specific chapter for complete examples and edge cases.
+| 阶段 | 章节 | 核心内容 |
+| --- | --- | --- |
+| **执行与入口** | [Eval 求值模式](run/eval.md) · [CLI 参数大全](run/cli-options.md) · [Entries 多入口配置](run/entries.md) | 命令行标志、`:entries` 目标隔离与单次执行 |
+| **依赖与热更** | [模块依赖加载](run/load-deps.md) · [增量热替换](run/hot-swapping.md) · [Bundle 同步模式](run/bundle-mode.md) | `caps` 依赖解析、`.compact-inc.cirru` 热更与 `cr_sync` |
+| **查询与编辑** | [定义与类型查询](run/query.md) · [AST 结构化编辑](run/edit-tree.md) · [内置文档与远程库](run/docs-libs.md) | `calcit query`、`calcit edit`/`tree` 原子事务、`calcit docs` |
+| **验证与演进** | [工作流入口收敛](run/workflow-entrypoints.md) · [验证 Profile](run/verification-profiles.md) · [调试](run/debugging.md) · [升级手册](run/upgrade.md) | `--check-only`、`analyze weak-types`、`calcit fix` 受控迁移 |

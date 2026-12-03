@@ -195,7 +195,7 @@ fn is_expr_depth_at_most(x: &Calcit, depth: usize) -> bool {
   }
 }
 
-fn is_complex_syntax(x: &Calcit) -> bool {
+pub(super) fn is_complex_syntax(x: &Calcit) -> bool {
   match x {
     Calcit::List(xs) => match xs.first() {
       Some(Calcit::Syntax(syn, _)) => matches!(

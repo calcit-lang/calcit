@@ -903,6 +903,16 @@ pub(super) fn preprocess_assert_type_with_obligation(
     ctx.call_stack,
     assertion_location.clone(),
   )?;
+  value_type_aliases::reject_value_type_aliases(
+    &assertion_location
+      .as_ref()
+      .map_or_else(|| ctx.file_ns.to_owned(), |location| format!("{}/{}", location.ns, location.def)),
+    "assert-type",
+    &asserted_type,
+    ctx.file_ns,
+    ctx.call_stack,
+    assertion_location.clone(),
+  )?;
   trait_type_names::reject_trait_type_names(
     &assertion_location
       .as_ref()
@@ -1166,6 +1176,14 @@ pub fn preprocess_unsafe_coerce(
       .with_code("E_UNSAFE_COERCE_ARITY"),
     );
   }
+
+  super::static_core::check_unsafe_coerce(
+    head_ns,
+    ctx.file_ns,
+    &super::current_compiling_def_name(ctx.file_ns),
+    args.first().and_then(Calcit::get_location),
+    ctx.call_stack,
+  )?;
 
   if strict_types_enabled()
     && should_emit_project_source_lint(ctx.file_ns)

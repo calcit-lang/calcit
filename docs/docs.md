@@ -15,9 +15,9 @@ leads_to:
   - core/docs/validation
 ---
 
-# Documentation System
+# 文档系统规范 (Documentation System)
 
-This hub collects the rules and executable checks for Calcit documentation.
+本索引页汇总 `calcit docs` 内置知识图谱元数据规范、Markdown Cirru 代码块校验及检索评测基准：
 
-- [Documentation Indexing Spec](docs-indexing.md)
-- [Documentation Retrieval Validation](docs-validation.md)
+- [文档索引与 Frontmatter 规范](docs-indexing.md)：允许的 `category`、`kind` 与图关系字段（`id` / `parent` / `related` / `requires` / `leads_to`）。
+- [文档检索与代码块验证规范](docs-validation.md)：`calcit docs format-md`、`calcit docs check-md` 与检索回归校验。

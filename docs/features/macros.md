@@ -1,5 +1,6 @@
 ---
 title: "Macros"
+summary: "Calcit 编译期宏与严格布尔条件：defmacro、quasiquote、gensym、展开调试与静态检查"
 scope: "core"
 kind: "guide"
 category: "features"
@@ -7,147 +8,66 @@ aliases:
   - "defmacro"
   - "macro expansion"
   - "quote"
+  - "宏"
 ---
-# Macros
 
-Calcit macros extend the language by transforming syntax trees during preprocessing. A `defmacro` block returns lists, symbols, and literals:
+# 编译期宏与布尔控制流 (Macros)
 
-## 条件与短路求值
+Calcit 宏在预处理阶段将 Cirru 语法树转换为核心语言表达式，**展开后的代码同样接受完整的静态类型检查**；但各目标后端自身的限制仍然适用（例如 WASI / Native / JS 对宿主 FFI 与动态边界的约束），因此并非所有合法宏展开都能不加改动地同时编译到 Native、JS 与 WASI。
 
-`if`、`when`、`when-not`、`if-not`、`and`、`or` 的条件在静态检查与运行时都严格要求为 `Bool`；`nil`、`&unit`、`0`、字符串、集合、`Option :none` 与未证明的 `Dynamic` 都会被拒绝（静态报 `E_NON_BOOL_CONDITION`）。
-条件只求值一次，只执行选中的分支：
+## 快速速查 (Quick Recipes)
 
-- `if condition then-expr else-expr`：省略 `else-expr` 时假分支返回 `&unit`（`Unit`，仅允许用于无需值的语句位置；需要值请显式返回 `Option :some` / `Option :none`）。
-- `when`、`when-not` 与两参数 `if-not` 始终返回 `&unit`（`Unit`）；三参数 `if-not` 在条件为 `false` 时求值第二参数、为 `true` 时求值第三参数。
-- `and` 与 `or` 按从左到右短路求值并仅接受和返回 `Bool`。若需做缺省值回退，请使用 `Option .unwrap-or`、`if-let` 或 `match`（旧式 `either` 已标记 `:deprecated`）。
-- 这些规则在 native、JS 与 WASM/WASI 之间一致；JavaScript 生成代码在必要时调用 `assert_bool` 守卫，不使用 JS 自动真假转换。
+- **定义宏**：`defmacro my-macro (a & body) ...`
+- **准引用模板**：`quasiquote`、`~expr`（单节点插值）、`~@xs`（列表展开插值）
+- **卫生临时变量**：`gensym |tmp`、`with-gensyms (a b) ...`
+- **展开调试**：`macroexpand`（单步展开）、`macroexpand-all`（完全展开）
 
-条件的静态类型已证明为 Number、String、List、Map、Set 等非布尔类型时，检查会报告 `E_CONSTANT_TRUTHY_CONDITION` 并提示改写为 `>`、`=`、`empty?` 或 `blank?`。可选值优先使用 `Option<T>`（`.some?` / `.none?` / `match`），仅遗留 `nil` 边界再用 `non-nil?` / `nil?` 转为 `Bool`，`Dynamic` 请先用 `(bool? x)` 或 `(= x true)` 收窄。
+## 1. 严格布尔条件与短路求值
 
-```cirru
-assert= |then $ if true |then |else
-assert= |else $ if false |then |else
-assert= false $ if (&= 0 1) true false
-assert= false $ and (&> 2 3) true
-assert= true $ or false (&= 1 1)
-assert= 7 $ .unwrap-or (assert-type (Option :none) (Option Number)) 7
-assert= |fallback $ .unwrap-or (assert-type (Option :none) (Option String)) |fallback
-```
+`if`、`when`、`when-not`、`if-not`、`and`、`or` 在编译期与运行期均强制要求条件类型为 `Bool`（传数字常量或数字条件会报 `E_CONSTANT_TRUTHY_CONDITION` 或 `E_NON_BOOL_CONDITION`，传 `Option` 条件可能报 `Option` nil 检查诊断 `E_OPTION_NIL_CHECK`、`E_NOMINAL_ENUM_LEGACY_USE` 或 `E_NON_BOOL_CONDITION`，传字符串、`nil` 或 `Dynamic` 报 `E_NON_BOOL_CONDITION`）：
 
-WASM/WASI 依据相同的 `Bool` 静态条件语义生成代码；已知恒真／恒假常量分支仍先求值条件表达式以保留其中的副作用与检查，对开放类型条件直接拒绝编译。
-
-## Quick Recipes
-
-- **Define**: `defmacro my-macro (x) ...`
-- **Template**: `quasiquote $ if ~x ~y ~z`
-- **Splice**: `~@xs` to unpack a list into the template
-- **Fresh Symbols**: `gensym |name` or `with-gensyms (a b) ...`
-- **Local Bindings**: `&let (v ~item) ...`
+- 两参数 `if cond then` 当 `cond` 为 `true` 时返回 `then` 分支值，当 `cond` 为 `false` 且缺少 `else` 分支时返回 `&unit`（用在值位置会报 `E_IMPLICIT_NIL_BRANCH`）；`when` 与 `when-not` 始终返回 `&unit`（`Unit`），需要可选业务值请显式构造并统一分支返回 `Option`。
+- 默认值回退请使用 `Option .unwrap-or` 或 `match`，不要用 `or` 拼接非布尔值。
 
 ```cirru
-defmacro noted (x0 & xs)
-  if (empty? xs) x0
-    last xs
+do
+  assert= |yes $ if true |yes |no
+  assert= false $ and (> 2 5) true
+  assert= true $ or false $ = 1 1
+  assert= 42 $ .unwrap-or
+    assert-type None $ Option Number
+    , 42
 ```
 
-A normal way to use macro is to use `quasiquote` paired with `~x` and `~@xs` to insert one or a span of items. Also notice that `~x` is internally expanded to `(~ x)`, so you can also use `(~ x)` and `(~@ xs)` as well:
+## 2. 编写卫生宏（`quasiquote` + `with-gensyms`）
+
+对宏参数求值结果需要复用多次时，务必使用 `gensym` 或 `with-gensyms` 绑定局部临时变量，防止重复求值与变量名捕获：
 
 ```cirru.no-check
-defmacro if-not (condition true-branch & rest-branches)
-  if (&> (&list:count rest-branches) 1)
-    raise $ str-spaced "|if-not expects (condition then) or (condition then else)" rest-branches
-  if (&list:empty? rest-branches)
-    quasiquote $ if ~condition &unit $ &let () ~true-branch &unit
-    quasiquote $ if ~condition (~ $ &list:nth rest-branches 0) ~true-branch
+defmacro double-eval-safe (expr)
+  with-gensyms (v)
+    quasiquote $ let
+          ~v ~expr
+      &+ ~v ~v
+
+defmacro unless-zero (num-expr & body)
+  with-gensyms (n)
+    quasiquote $ let
+          ~n ~num-expr
+      if (= ~n 0) &unit $ do ~@body
 ```
 
-To create new variables inside macro definitions, use `(gensym)` or `(gensym |name)`:
+宏签名元数据规范详见 [MacroSignature](../MacroSignature.md)。
 
-```cirru
-defmacro twice (item)
-  &let
-    v (gensym |v)
-    quasiquote
-      &let (~v ~item)
-        + ~v ~v
-```
+## 3. CLI 展开调试
 
-For macros that need multiple fresh symbols, use `with-gensyms` from `calcit.core`:
+排查嵌套宏展开链时，用 `macroexpand` 或 `macroexpand-all` 配合 `format-to-cirru` 查看最终 AST：
 
-```cirru
-defmacro swap! (a b)
-  with-gensyms (tmp)
-    quasiquote
-      let ((~tmp ~a))
-        reset! ~a ~b
-        reset! ~b ~tmp
-```
-
-Macros operate on Calcit syntax and values; use Calcit examples and macro-expansion tools rather than assuming forms from another language.
-
-### Macros and Static Analysis
-
-Macros expand before type checking, so generated code is validated:
-
-```cirru.no-check
-defmacro assert-positive (x)
-  quasiquote
-    if (< ~x 0)
-      raise "|Value must be positive"
-      ~x
-
-; After expansion, type checking applies to generated code
-defn process (n)
-  hint-fn $ {} (:args ([] 'Number))
-  assert-positive n  ; Macro expands, then type-checked
-```
-
-**Important**: Macro-generated functions (like loop's `f%`) are automatically excluded from certain static checks (e.g., recur arity) to avoid false positives. Functions with `%`, `$`, or `__` prefix are treated as compiler-generated.
-
-### Best Practices
-
-- **Use gensym for local variables**: Prevents name collision
-- **Keep macros simple**: Complex logic belongs in functions
-- **Document macro behavior**: Include usage examples
-- **Test macro expansion**: Use `macroexpand-all` to verify output
-- **Avoid side effects**: Macros should only transform syntax
-
-### Debug Macros
-
-Use `macroexpand-all` for debugging:
-
-```
-$ calcit eval 'println $ format-to-cirru $ macroexpand-all $ quote $ let ((a 1) (b 2)) (+ a b)'
-
-&let (a 1)
-  &let (b 2)
-    + a b
-
-```
-
-`format-to-cirru` and `format-to-lisp` are 2 custom code formatters:
-
-```
-$ calcit eval 'println $ format-to-lisp $ macroexpand-all $ quote $ let ((a 1) (b 2)) (+ a b)'
-
-(&let (a 1) (&let (b 2) (+ a b)))
-```
-
-`macroexpand`, `macroexpand-1`, and `macroexpand-all` also print the expansion chain on stderr when nested macros are involved (for example `m1 -> m2 -> m3`). This is useful when a call site expands through helper macros before reaching final syntax.
-
-The syntax `macroexpand` only expand syntax tree once:
-
-```
-$ calcit eval 'println $ format-to-cirru $ macroexpand $ quote $ let ((a 1) (b 2)) (+ a b)'
-
-&let (a 1)
-  let
-      b 2
-    + a b
+```bash
+calcit eval 'println $ format-to-cirru $ macroexpand-all $ quote $ let ((a 1) (b 2)) (&+ a b)'
 ```
 
 ## 限制
 
-- `if`、`when`、`when-not`、`if-not`、`and` 与 `or` 仅接受 `Bool` 条件，未收窄的非布尔或 `Dynamic` 条件会被拒绝。
-- WASM 的 `unsafe-coerce` 只支持保持相同类型、已证明的静态提升（如 UInt32 擦除到 Number）或擦除到 Dynamic，未证明的重新标注报告 `E_WASM_UNSUPPORTED_JS_FFI`。
-- WASM 的 `nil?` / `=` 仍要求具体闭合类型以避开开放标量表示碰撞，缺少证据时报告 `E_WASM_NIL_TYPE_EVIDENCE`。
+- 宏仅在编译预处理期运行，不应包含文件写入或网络请求等宿主副作用。
+- 仅用于包装固定值转换的简单逻辑请优先编写带类型签名的 `defn`，保留更直接的调用栈与错误信息。
