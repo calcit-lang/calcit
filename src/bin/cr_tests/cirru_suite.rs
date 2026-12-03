@@ -21,6 +21,8 @@ fn load_and_run_cirru(path: &str) {
   let content = fs::read_to_string(path).unwrap_or_else(|_| panic!("Failed to read: {path}"));
   let data = cirru_edn::parse(&content).unwrap_or_else(|e| panic!("Failed to parse {path}: {e}"));
   let mut snapshot = snapshot::load_snapshot_data(&data, path).unwrap_or_else(|e| panic!("Failed to load {path}: {e}"));
+  let project_namespaces: HashSet<String> = snapshot.files.keys().cloned().collect();
+  runner::preprocess::set_project_namespaces(&project_namespaces);
 
   // load modules (local .cirru files referenced in the snapshot config)
   let base_dir = Path::new(path).parent().expect("extract parent");
