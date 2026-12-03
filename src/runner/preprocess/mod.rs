@@ -4235,6 +4235,20 @@ fn process_macro_source(
   {
     trait_type_names::check_deftrait_self_contract(args, ctx.file_ns, ctx.call_stack)?;
   }
+  if info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "deftype" {
+    let body = match args.get(1) {
+      Some(Calcit::List(clause)) if matches!(clause.first(), Some(Calcit::Tag(tag)) if tag.ref_str() == "generics") => args.get(2),
+      other => other,
+    };
+    if let Some(body) = body {
+      special_forms::reject_retired_any_type_form(
+        body,
+        "deftype",
+        ctx.call_stack,
+        body.get_location().or_else(|| ctx.call_location.clone()),
+      )?;
+    }
+  }
   if info.def_ns.as_ref() == calcit::CORE_NS && info.name.as_ref() == "defimpl" && !calcit::is_bundled_core_ns(ctx.file_ns) {
     reject_legacy_defimpl_name(
       args,

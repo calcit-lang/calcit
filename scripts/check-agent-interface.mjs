@@ -1297,6 +1297,18 @@ for (const { name, base, expectedStatus = 0, check } of [
     check: (result) => assert.equal(result.diagnostics[0].code, "E_QUERY_INVALID_TYPE"),
   },
   {
+    name: "retired :any type EDN failure",
+    base: ["calcit/test.cirru", "query", "type", ":any"],
+    expectedStatus: 1,
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+  },
+  {
+    name: "retired nested :any type EDN failure",
+    base: ["calcit/test.cirru", "query", "type", "List :any"],
+    expectedStatus: 1,
+    check: (result) => assert.equal(result.diagnostics[0].code, "E_LEGACY_TYPE_SYNTAX"),
+  },
+  {
     name: "invalid expression path EDN failure",
     base: ["calcit/test.cirru", "query", "type-at", "test-struct.main/sum-point", "--path", "code@999"],
     expectedStatus: 1,

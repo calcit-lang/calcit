@@ -349,16 +349,17 @@ pub(super) fn reject_non_object_safe_dyn_traits_in_deftype(
   let Some(alias) = crate::calcit::type_annotation::type_alias_from_code(source_code) else {
     return Ok(());
   };
+  let location = alias
+    .body
+    .get_location()
+    .or_else(|| Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]))));
+  super::special_forms::reject_retired_any_type_form(&alias.body, "deftype", call_stack, location.clone())?;
   let generic_vars: Vec<Arc<CalcitTypeAnnotation>> = alias
     .generics
     .iter()
     .map(|g| Arc::new(CalcitTypeAnnotation::TypeVar(g.clone())))
     .collect();
   let expanded = alias.expand(ns, &generic_vars);
-  let location = alias
-    .body
-    .get_location()
-    .or_else(|| Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]))));
   reject_non_object_safe_dyn_traits(
     &format!("{ns}/{def}"),
     "deftype",

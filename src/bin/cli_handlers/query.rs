@@ -1011,7 +1011,9 @@ fn structured_query_request(cmd: &QueryCommand) -> Option<(QueryRenderFormat, &'
 }
 
 fn query_failure_code(command: &str, error: &str) -> &'static str {
-  if command == "query.type" && (error.starts_with("Unknown builtin type") || error.contains("Failed to parse type")) {
+  if error.starts_with(&format!("[{}]", snapshot::LEGACY_TYPE_SYNTAX_CODE)) {
+    snapshot::LEGACY_TYPE_SYNTAX_CODE
+  } else if command == "query.type" && (error.starts_with("Unknown builtin type") || error.contains("Failed to parse type")) {
     "E_QUERY_INVALID_TYPE"
   } else if error.starts_with("Path index") || error.starts_with("Invalid path") || error.starts_with("Invalid start path") {
     "E_QUERY_INVALID_PATH"
@@ -1406,6 +1408,11 @@ mod type_query_tests {
     for target in [":any", "any", "'any", "List :any"] {
       let error = parse_type_annotation_query(target).expect_err(&format!("{target} must be rejected"));
       assert!(error.contains("E_LEGACY_TYPE_SYNTAX"), "{target}: {error}");
+      assert_eq!(
+        query_failure_code("query.type", &error),
+        "E_LEGACY_TYPE_SYNTAX",
+        "{target}: {error}"
+      );
     }
     for target in ["Dynamic", ":dynamic", "'Dynamic"] {
       let annotation = parse_type_annotation_query(target).expect("Dynamic should parse");

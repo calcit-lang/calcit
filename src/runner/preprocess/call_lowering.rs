@@ -528,6 +528,14 @@ fn preprocess_list_call_at(
             );
             warn_on_option_erased_to_nil(&typed_method, &processed_args, scope_types, file_ns, call_stack);
             require_js_ffi_feature_for_operation(&typed_method, file_ns, def_name.as_ref(), check_warnings, call_stack)?;
+            warn_on_method_name_conflict(
+              &typed_method,
+              &processed_args,
+              scope_types,
+              file_ns,
+              def_name.as_ref(),
+              check_warnings,
+            );
 
             if let Some(qualified_call) =
               qualify_trait_bound_method_call(&typed_method, &processed_args, scope_types, file_ns, &def_name)

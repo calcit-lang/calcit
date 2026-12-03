@@ -1929,7 +1929,7 @@ pub(super) fn warn_on_method_name_conflict(
     return;
   }
 
-  let Calcit::Method(method_name, calcit::MethodKind::Invoke(_) | calcit::MethodKind::ExternalInvoke(_)) = head else {
+  let Calcit::Method(method_name, calcit::MethodKind::Invoke(inferred) | calcit::MethodKind::ExternalInvoke(inferred)) = head else {
     return;
   };
 
@@ -1937,7 +1937,9 @@ pub(super) fn warn_on_method_name_conflict(
     return;
   };
 
-  let Some(type_value) = resolve_type_value(receiver, scope_types) else {
+  let Some(type_value) = resolve_type_value(receiver, scope_types)
+    .or_else(|| (!matches!(inferred.as_ref(), calcit::CalcitTypeAnnotation::Dynamic)).then(|| inferred.clone()))
+  else {
     return;
   };
 

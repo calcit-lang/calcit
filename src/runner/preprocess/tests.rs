@@ -3435,7 +3435,7 @@ fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
     })
   };
   let mut nominal = CalcitStructDef::from_fields(EdnTag::new("Card"), vec![]);
-  nominal.impls = vec![make_impl("LeftShow", left), make_impl("RightShow", right)];
+  nominal.impls = vec![make_impl("LeftShow", left.clone()), make_impl("RightShow", right.clone())];
   let receiver_type = Arc::new(CalcitTypeAnnotation::StructValue(Arc::new(nominal)));
   let receiver = method_test_receiver(receiver_type.clone());
   let head = Calcit::Method(Arc::from("render"), calcit::MethodKind::Invoke(receiver_type.clone()));
@@ -3491,6 +3491,29 @@ fn ambiguous_method_dispatch_and_invalid_trait_metadata_error_by_default() {
   assert_eq!(invalid_warnings.borrow().len(), 1);
   assert_eq!(invalid_warnings.borrow()[0].code(), Some("E_TRAIT_METADATA_INVALID"));
   assert!(is_blocking_advisory(&invalid_warnings.borrow()[0]));
+
+  let trait_set_type = Arc::new(CalcitTypeAnnotation::TraitSet(Arc::new(vec![left, right])));
+  let mut scope_types = ScopeTypes::from([(Arc::from("x"), trait_set_type)]);
+  let scope_defs = HashSet::from([Arc::from("x")]);
+  let expr = cirru_parser::parse("x .render").expect("parse postfix call").remove(0);
+  let call = code_to_calcit(&expr, "tests.trait-origin", "demo", vec![]).expect("code_to_calcit");
+  let postfix_warnings = RefCell::new(vec![]);
+  preprocess_expr(
+    &call,
+    &scope_defs,
+    &mut scope_types,
+    "tests.trait-origin",
+    &postfix_warnings,
+    &CallStackList::default(),
+  )
+  .expect("blocking diagnostic is recorded in check_warnings");
+  assert!(
+    postfix_warnings
+      .borrow()
+      .iter()
+      .any(|warning| warning.code() == Some("E_AMBIGUOUS_METHOD_DISPATCH") && is_blocking_advisory(warning)),
+    "postfix trait-set .render must emit blocking E_AMBIGUOUS_METHOD_DISPATCH even in non-strict mode: {postfix_warnings:?}"
+  );
 }
 
 #[test]
@@ -3516,6 +3539,25 @@ fn rejects_retired_any_type_alias_in_special_forms_while_keeping_any_box_and_dyn
       &mut scope_types,
       "tests.retired-any",
       &warnings,
+      &CallStackList::default(),
+    )
+    .expect_err(&format!("{source} must reject retired :any"));
+    assert_eq!(err.code(), Some("E_LEGACY_TYPE_SYNTAX"), "{source}: {err}");
+    assert!(
+      !err.msg.contains("[E_LEGACY_TYPE_SYNTAX] [E_LEGACY_TYPE_SYNTAX]"),
+      "{source} must not duplicate error code prefix: {err}"
+    );
+  }
+
+  for source in ["deftype Foo :any", "deftype Foo (:generics T) (List :any)"] {
+    let expr = cirru_parser::parse(source).expect("parse").remove(0);
+    let code = code_to_calcit(&expr, "tests.retired-any", "Foo", vec![]).expect("code_to_calcit");
+    let scope_types = ScopeTypes::new();
+    let err = object_safety::reject_non_object_safe_dyn_traits_in_deftype(
+      "tests.retired-any",
+      "Foo",
+      &code,
+      &scope_types,
       &CallStackList::default(),
     )
     .expect_err(&format!("{source} must reject retired :any"));

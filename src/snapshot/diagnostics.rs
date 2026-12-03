@@ -294,14 +294,28 @@ pub(super) fn find_legacy_any_in_code(node: &Cirru) -> Option<&Cirru> {
         }
       }
     }
+    Some("deftype") => {
+      let body = match items.get(2) {
+        Some(Cirru::List(clause)) if is_cirru_leaf(clause.first(), ":generics") => items.get(3),
+        other => other,
+      };
+      if let Some(body) = body {
+        type_slots.push(body);
+      }
+    }
     Some("fn" | "defn" | "defmacro" | "defcomp" | "defeffect") => {
       let args_index = if head == Some("fn") { 1 } else { 2 };
       let type_index = args_index + 1;
-      if items.len() > type_index + 1
-        && let Some(type_form) = items.get(type_index)
-        && matches!(type_form, Cirru::Leaf(leaf) if leaf.as_ref() == ":any")
-      {
-        type_slots.push(type_form);
+      if items.len() > type_index + 1 {
+        match items.get(type_index) {
+          Some(type_form @ Cirru::Leaf(leaf)) if leaf.starts_with(['\'', ':']) => {
+            type_slots.push(type_form);
+          }
+          Some(type_form @ Cirru::List(inner)) if is_cirru_leaf(inner.first(), "::") => {
+            type_slots.push(type_form);
+          }
+          _ => {}
+        }
       }
     }
     _ => {}
@@ -322,6 +336,12 @@ pub(super) fn collect_raw_legacy_any_hits(files: &Edn) -> Vec<String> {
     };
     for (def_key, entry) in defs.0.iter() {
       let owner = format!("{}/{}", edn_key_text(file_key), edn_key_text(def_key));
+      if let Edn::Quote(code) = entry {
+        if let Some(form) = find_legacy_any_in_code(code) {
+          hits.push(format!("{owner} `{}`", render_cirru_inline(form)));
+        }
+        continue;
+      }
       if let Some(schema) = ffi_metadata_value(entry, "schema")
         && let Some(hit) = find_legacy_any_in_schema_edn(schema)
       {

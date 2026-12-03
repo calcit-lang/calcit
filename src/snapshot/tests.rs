@@ -1794,18 +1794,22 @@ fn strict_load_rejects_retired_type_syntax_and_points_to_format() {
       "(defn main! (xs) (assert-type xs :any) xs)",
       ":any",
     ),
+    ("nil", "(deftype Foo :any)", ":any"),
+    ("nil", "(deftype Foo (:generics T) (List :any))", ":any"),
+    ("nil", "(defn main! (x) 'any x)", "'any"),
+    ("nil", "(defn main! (x) (:: 'List :any) x)", ":any"),
   ];
   for (schema, code, suggestion) in cases {
     let data = mini_snapshot_with_def(schema, code);
     let err = load_snapshot_data(&data, "mini.cirru").expect_err("retired type syntax should fail strict load");
     assert!(err.contains(LEGACY_TYPE_SYNTAX_CODE), "{schema}: {err}");
     assert!(err.contains(suggestion), "{schema}: expected `{suggestion}` in {err}");
-    if !err.contains(":any") {
-      assert!(err.contains("edit format"), "{schema}: {err}");
-      load_snapshot_data_for_format(&data, "mini.cirru").expect("edit format still reads retired syntax");
-    } else {
+    if matches!(suggestion, ":any" | "'any") {
       let format_err = load_snapshot_data_for_format(&data, "mini.cirru").expect_err("edit format rejects retired :any");
       assert!(format_err.contains(LEGACY_TYPE_SYNTAX_CODE), "{format_err}");
+    } else {
+      assert!(err.contains("edit format"), "{schema}: {err}");
+      load_snapshot_data_for_format(&data, "mini.cirru").expect("edit format still reads retired syntax");
     }
   }
   for (schema, code) in [
@@ -1819,6 +1823,22 @@ fn strict_load_rejects_retired_type_syntax_and_points_to_format() {
   ] {
     load_snapshot_data(&mini_snapshot_with_def(schema, code), "mini.cirru").unwrap_or_else(|err| panic!("{schema} {code}: {err}"));
   }
+
+  let direct_quote_content = r#"{} (:package |mini)
+  :version |0.0.0
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn |mini/f) (:reload-fn |mini/f)
+      :modules $ []
+  :files $ {}
+    |mini $ %{} :FileEntry
+      :ns $ %{} :CodeEntry (:doc |) (:code $ quote (ns mini)) (:examples $ []) (:schema nil)
+      :defs $ {}
+        |f $ quote $ defn f (x) (assert-type x :any) x
+"#;
+  let direct_quote_data = cirru_edn::parse(direct_quote_content).expect("direct quote snapshot parses as EDN");
+  let direct_format_err =
+    load_snapshot_data_for_format(&direct_quote_data, "mini.cirru").expect_err("edit format rejects retired :any in direct-quote def");
+  assert!(direct_format_err.contains(LEGACY_TYPE_SYNTAX_CODE), "{direct_format_err}");
 }
 
 #[test]

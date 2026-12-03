@@ -1216,7 +1216,6 @@ fn is_open_collection_update_receiver(receiver_type: &CalcitTypeAnnotation) -> b
   use CalcitTypeAnnotation as T;
   match receiver_type {
     T::Dynamic | T::Never | T::TypeVar(_) | T::Trait(_) | T::TraitSet(_) | T::TypeSlot(_) => true,
-    T::Custom(value) => CalcitTypeAnnotation::custom_keyword_matches(value, "any"),
     T::TypeRef(..) => {
       receiver_type.resolve_to_struct().is_none()
         && receiver_type.resolve_to_enum().is_none()
