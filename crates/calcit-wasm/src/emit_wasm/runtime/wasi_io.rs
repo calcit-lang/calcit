@@ -4249,7 +4249,7 @@ pub(in crate::emit_wasm) fn build_wasi_get_env_fn(environ_sizes_get_idx: u32, en
   b.finish(vec![ValType::I32], vec![ValType::F64])
 }
 
-/// Lift one value from the WASI 0.3 environment list without exposing its
+/// Lift one value from the WASI 0.2/0.3 environment list without exposing its
 /// Canonical ABI tuple layout to Calcit source code.
 pub(in crate::emit_wasm) fn build_wasi_component_get_env_fn(
   environment_idx: u32,
@@ -4376,10 +4376,16 @@ pub(in crate::emit_wasm) fn build_wasi_component_get_env_fn(
   b.emit(Instruction::LocalSet(entry));
   for (ptr_offset, len_offset) in [(0, 4), (8, 12)] {
     b.emit(Instruction::LocalGet(entry));
+    b.emit(Instruction::I32Load(mem_arg_i32(len_offset)));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32Ne);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(entry));
     b.emit(Instruction::I32Load(mem_arg_i32(ptr_offset)));
     b.emit(Instruction::LocalGet(entry));
     b.emit(Instruction::I32Load(mem_arg_i32(len_offset)));
     b.emit(Instruction::Call(free_idx));
+    b.emit(Instruction::End);
   }
   b.emit(Instruction::LocalGet(index));
   b.emit(Instruction::I32Const(1));
@@ -4388,11 +4394,16 @@ pub(in crate::emit_wasm) fn build_wasi_component_get_env_fn(
   b.emit(Instruction::Br(0));
   b.emit(Instruction::End);
   b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(count));
+  b.emit(Instruction::I32Const(0));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::If(BlockType::Empty));
   b.emit(Instruction::LocalGet(entries));
   b.emit(Instruction::LocalGet(count));
   b.emit(Instruction::I32Const(16));
   b.emit(Instruction::I32Mul);
   b.emit(Instruction::Call(free_idx));
+  b.emit(Instruction::End);
   b.emit(Instruction::LocalGet(result));
   b.emit(Instruction::I32Const(8));
   b.emit(Instruction::Call(free_idx));

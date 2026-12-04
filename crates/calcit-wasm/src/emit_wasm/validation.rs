@@ -1071,6 +1071,16 @@ pub(super) fn expr_uses_wasi_random(expr: &Calcit) -> bool {
   }
 }
 
+pub(super) fn expr_uses_wasi_env(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::List(xs) => xs.iter().any(expr_uses_wasi_env),
+    Calcit::Fn { info, .. } => info.body.iter().any(expr_uses_wasi_env),
+    Calcit::Proc(CalcitProc::GetEnv) => true,
+    Calcit::Import(CalcitImport { ns, def, .. }) => ns.as_ref() == "calcit.core" && def.as_ref() == "get-env",
+    _ => false,
+  }
+}
+
 pub(super) fn validate_stdin_boundary(
   program_data: &program::CompiledProgram,
   init_ns: &str,

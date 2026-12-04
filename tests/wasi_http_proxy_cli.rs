@@ -1,8 +1,9 @@
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -89,6 +90,136 @@ fn find_wasmtime_cli() -> Option<PathBuf> {
   }
   let probe = Command::new("wasmtime").arg("--version").output().ok()?;
   probe.status.success().then(|| PathBuf::from("wasmtime"))
+}
+
+fn require_live_tools_enabled() -> bool {
+  std::env::var("CALCIT_WASI_REQUIRE_LIVE_TOOLS").as_deref() == Ok("1")
+}
+
+fn require_wasmtime_cli() -> Option<PathBuf> {
+  if let Some(cli) = find_wasmtime_cli() {
+    return Some(cli);
+  }
+  let homebrew = PathBuf::from("/opt/homebrew/bin/wasmtime");
+  if homebrew.is_file()
+    && let Ok(probe) = Command::new(&homebrew).arg("--version").output()
+    && probe.status.success()
+  {
+    return Some(homebrew);
+  }
+  if require_live_tools_enabled() {
+    panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 is set, but `wasmtime` CLI was not found");
+  }
+  None
+}
+
+fn require_wasm_tools_cli() -> Option<PathBuf> {
+  if let Some(cli) = std::env::var_os("WASM_TOOLS_CLI") {
+    let path = PathBuf::from(cli);
+    if let Ok(probe) = Command::new(&path).arg("--version").output()
+      && probe.status.success()
+    {
+      return Some(path);
+    }
+  }
+  if let Ok(probe) = Command::new("wasm-tools").arg("--version").output()
+    && probe.status.success()
+  {
+    return Some(PathBuf::from("wasm-tools"));
+  }
+  if require_live_tools_enabled() {
+    panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 is set, but `wasm-tools` CLI was not found");
+  }
+  None
+}
+
+fn parse_serving_addr(stderr_text: &str) -> Option<SocketAddr> {
+  for line in stderr_text.lines() {
+    if let Some(rest) = line.split("Serving HTTP on http://").nth(1) {
+      let addr_str = rest.trim().trim_end_matches('/');
+      if let Ok(addr) = addr_str.parse::<SocketAddr>() {
+        return Some(addr);
+      }
+    }
+  }
+  None
+}
+
+fn spawn_wasmtime_serve_ephemeral(wasmtime_cli: &Path, wasm_path: &Path, extra_args: &[&str]) -> (ChildGuard, SocketAddr) {
+  let mut cmd = Command::new(wasmtime_cli);
+  cmd.arg("serve");
+  cmd.args(extra_args);
+  cmd.args([
+    "--addr",
+    "127.0.0.1:0",
+    "--max-instance-reuse-count",
+    "64",
+    "--idle-instance-timeout",
+    "60s",
+    "-W",
+    "max-memory-size=8388608",
+  ]);
+  cmd.arg(wasm_path);
+  cmd.stdout(Stdio::piped());
+  cmd.stderr(Stdio::piped());
+
+  let mut guard = ChildGuard(cmd.spawn().expect("spawn wasmtime serve"));
+  let stderr = guard.0.stderr.take().expect("piped wasmtime serve stderr");
+  let captured = Arc::new(Mutex::new(String::new()));
+  let captured_reader = Arc::clone(&captured);
+  let (tx, rx) = mpsc::channel::<SocketAddr>();
+  thread::spawn(move || {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    let mut sent = false;
+    loop {
+      line.clear();
+      match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => break,
+        Ok(_) => {
+          if !sent {
+            if let Ok(mut buf) = captured_reader.lock() {
+              buf.push_str(&line);
+            }
+            if let Some(addr) = parse_serving_addr(&line) {
+              let _ = tx.send(addr);
+              sent = true;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  let deadline = Instant::now() + Duration::from_secs(10);
+  let addr = loop {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+      let _ = guard.0.kill();
+      let _ = guard.0.wait();
+      let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+      panic!("timed out waiting for `wasmtime serve --addr 127.0.0.1:0` listening address; stderr:\n{err}");
+    }
+    match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+      Ok(addr) => break addr,
+      Err(mpsc::RecvTimeoutError::Timeout) => {
+        if let Some(status) = guard.0.try_wait().expect("poll wasmtime serve") {
+          let _ = guard.0.kill();
+          let _ = guard.0.wait();
+          let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+          panic!("wasmtime serve exited early ({status}) before reporting listening address; stderr:\n{err}");
+        }
+      }
+      Err(mpsc::RecvTimeoutError::Disconnected) => {
+        let status = guard.0.try_wait().expect("poll wasmtime serve");
+        let _ = guard.0.kill();
+        let _ = guard.0.wait();
+        let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+        panic!("wasmtime serve closed stderr before reporting listening address ({status:?}); stderr:\n{err}");
+      }
+    }
+  };
+  (guard, addr)
 }
 
 fn free_loopback_addr() -> SocketAddr {
@@ -446,10 +577,6 @@ fn http_proxy_cli_and_validator_reject_invalid_worlds_schemas_and_capabilities()
     (
       "get-args",
       "quote $ defn handle (_req) (let ((_a (get-args))) (Result :ok (plain-response 200 |ok)))",
-    ),
-    (
-      "get-env",
-      "quote $ defn handle (_req) (let ((_e (get-env |PATH))) (Result :ok (plain-response 200 |ok)))",
     ),
     (
       "quit",
@@ -1160,4 +1287,272 @@ fn http_proxy_supports_software_math_without_host_imports() {
   let reply = send_http(&mut guard.0, addr, "GET", "/math", &[], b"");
   assert_eq!(reply.status, 200);
   assert_eq!(String::from_utf8_lossy(&reply.body), "math-ok");
+}
+
+#[test]
+fn http_proxy_supports_get_env_with_minimal_imports_and_live_wasmtime_serve() {
+  let engine = Engine::new(&Config::new()).expect("Wasmtime engine");
+  let wasm_tools = require_wasm_tools_cli();
+  let inspect_wit = |wasm_path: &Path| -> Option<String> {
+    let cli = wasm_tools.as_ref()?;
+    let out = Command::new(cli)
+      .args(["component", "wit"])
+      .arg(wasm_path)
+      .output()
+      .expect("run wasm-tools component wit");
+    assert!(
+      out.status.success(),
+      "wasm-tools component wit failed: {}",
+      String::from_utf8_lossy(&out.stderr)
+    );
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+  };
+
+  // 1. Plain HTTP without get-env must omit wasi:cli/environment@0.2.12 and unused DB/upstream imports.
+  let plain_no_env_dir = tempfile::tempdir().expect("plain no-env dir");
+  let built_plain_no_env = calcit(
+    &["tests/fixtures/wasi-http-proxy.cirru", "wasi", "--world", "http"],
+    plain_no_env_dir.path(),
+  );
+  assert!(
+    built_plain_no_env.status.success(),
+    "{}",
+    String::from_utf8_lossy(&built_plain_no_env.stderr)
+  );
+  let plain_no_env_wasm = plain_no_env_dir.path().join("program.wasm");
+  let plain_no_env_bytes = fs::read(&plain_no_env_wasm).expect("read plain-no-env wasm");
+  let plain_no_env_comp = Component::new(&engine, &plain_no_env_bytes).expect("valid plain-no-env Component");
+  let plain_no_env_type = plain_no_env_comp.component_type();
+  let plain_no_env_imports = plain_no_env_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    !plain_no_env_imports
+      .iter()
+      .any(|n| n.starts_with("wasi:cli/environment@") || n.starts_with("calcit:db/") || n.starts_with("wasi:http/outgoing-handler@")),
+    "plain-no-env leaked imports: {plain_no_env_imports:?}"
+  );
+  if let Some(wit) = inspect_wit(&plain_no_env_wasm) {
+    assert!(!wit.contains("wasi:cli/environment@"), "wit leaked env: {wit}");
+    assert!(!wit.contains("calcit:db/"), "wit leaked db: {wit}");
+    assert!(!wit.contains("wasi:http/outgoing-handler@"), "wit leaked outgoing: {wit}");
+  }
+
+  // 2. Plain HTTP with get-env imports wasi:cli/environment@0.2.12 without leaking DB or outgoing-handler.
+  let work_dir = tempfile::tempdir().expect("get-env fixture dir");
+  let plain_env_src = work_dir.path().join("plain-env.cirru");
+  fs::copy("tests/fixtures/wasi-http-proxy.cirru", &plain_env_src).expect("copy proxy fixture");
+  edit_def(
+    &plain_env_src,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  let\n",
+      "      fmt $ fn (opt)\n",
+      "        match opt\n",
+      "          (:some v) (str |some: v)\n",
+      "          (:none) |none\n",
+      "    match (:path req)\n",
+      "      |/mode (Result :ok (plain-response 200 (fmt (get-env |APP_MODE))))\n",
+      "      |/empty (Result :ok (plain-response 200 (fmt (get-env |EMPTY_VAR))))\n",
+      "      |/utf8 (Result :ok (plain-response 200 (fmt (get-env |UTF8_VAL))))\n",
+      "      |/missing (Result :ok (plain-response 200 (fmt (get-env |__CALCIT_HTTP_MISSING_ENV_3193__))))\n",
+      "      _ (Result :ok (plain-response 404 |not-found))",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  );
+
+  let plain_env_dir = tempfile::tempdir().expect("plain+env emit dir");
+  let built_plain_env = calcit(&[plain_env_src.to_str().unwrap(), "wasi", "--world", "http"], plain_env_dir.path());
+  assert!(
+    built_plain_env.status.success(),
+    "{}",
+    String::from_utf8_lossy(&built_plain_env.stderr)
+  );
+  let plain_env_wasm = plain_env_dir.path().join("program.wasm");
+  let plain_env_bytes = fs::read(&plain_env_wasm).expect("read plain+env wasm");
+  let plain_env_comp = Component::new(&engine, &plain_env_bytes).expect("valid plain+env Component");
+  let plain_env_type = plain_env_comp.component_type();
+  let plain_env_imports = plain_env_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    plain_env_imports.contains(&"wasi:cli/environment@0.2.12"),
+    "plain+env missing env import: {plain_env_imports:?}"
+  );
+  assert!(
+    !plain_env_imports.iter().any(|n| {
+      n.starts_with("calcit:db/") || n.starts_with("calcit:http/upstream") || n.starts_with("wasi:http/outgoing-handler@")
+    }),
+    "plain+env leaked unused db/upstream/outgoing imports: {plain_env_imports:?}"
+  );
+  if let Some(wit) = inspect_wit(&plain_env_wasm) {
+    assert!(wit.contains("import wasi:cli/environment@0.2.12;"), "wit missing env: {wit}");
+    assert!(!wit.contains("calcit:db/"), "wit leaked db: {wit}");
+    assert!(!wit.contains("calcit:http/upstream"), "wit leaked upstream: {wit}");
+    assert!(!wit.contains("wasi:http/outgoing-handler@"), "wit leaked outgoing: {wit}");
+  }
+
+  // 3. --emit-core + get-env emits core module importing wasi:cli/environment@0.2.12 get-environment.
+  let core_env_dir = tempfile::tempdir().expect("core+env emit dir");
+  let built_core_env = calcit(
+    &[plain_env_src.to_str().unwrap(), "wasi", "--world", "http", "--emit-core"],
+    core_env_dir.path(),
+  );
+  assert!(
+    built_core_env.status.success(),
+    "{}",
+    String::from_utf8_lossy(&built_core_env.stderr)
+  );
+  if let Some(cli) = wasm_tools.as_ref() {
+    let printed = Command::new(cli)
+      .arg("print")
+      .arg(core_env_dir.path().join("program.wasm"))
+      .output()
+      .expect("run wasm-tools print");
+    assert!(printed.status.success(), "{}", String::from_utf8_lossy(&printed.stderr));
+    let wat = String::from_utf8_lossy(&printed.stdout);
+    assert!(
+      wat.contains("\"wasi:cli/environment@0.2.12\" \"get-environment\""),
+      "core module missing wasi:cli/environment@0.2.12 get-environment import"
+    );
+  }
+
+  // 4. DB + get-env imports wasi:cli/environment@0.2.12 + calcit:db/* without leaking outgoing-handler.
+  let db_env_src = work_dir.path().join("db-env.cirru");
+  fs::copy("tests/fixtures/wasi-http-db.cirru", &db_env_src).expect("copy db fixture");
+  edit_def(
+    &db_env_src,
+    "app.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  let\n",
+      "      mode $ .unwrap-or (get-env |APP_MODE) |default\n",
+      "    if (= (:path req) |/items)\n",
+      "      match (query-as \"|SELECT id, name FROM items ORDER BY id\" ([]) app.main/ItemRow)\n",
+      "        (:err e) (Result :ok (db-error-response e))\n",
+      "        (:ok rows) (Result :ok (plain-response 200 (str mode |: (count rows))))\n",
+      "      Result :ok $ plain-response 404 |not-found",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io :state)",
+  );
+  let db_env_dir = tempfile::tempdir().expect("db+env emit dir");
+  let built_db_env = calcit(&[db_env_src.to_str().unwrap(), "wasi", "--world", "http"], db_env_dir.path());
+  assert!(built_db_env.status.success(), "{}", String::from_utf8_lossy(&built_db_env.stderr));
+  let db_env_wasm = db_env_dir.path().join("program.wasm");
+  let db_env_bytes = fs::read(&db_env_wasm).expect("read db+env wasm");
+  let db_env_comp = Component::new(&engine, &db_env_bytes).expect("valid db+env Component");
+  let db_env_type = db_env_comp.component_type();
+  let db_env_imports = db_env_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    db_env_imports.contains(&"wasi:cli/environment@0.2.12") && db_env_imports.contains(&"calcit:db/sql@0.1.0"),
+    "db+env missing expected imports: {db_env_imports:?}"
+  );
+  assert!(
+    !db_env_imports
+      .iter()
+      .any(|n| n.starts_with("calcit:http/upstream") || n.starts_with("wasi:http/outgoing-handler@")),
+    "db+env leaked upstream/outgoing imports: {db_env_imports:?}"
+  );
+  if let Some(wit) = inspect_wit(&db_env_wasm) {
+    assert!(wit.contains("import wasi:cli/environment@0.2.12;"), "wit missing env: {wit}");
+    assert!(wit.contains("import calcit:db/sql@0.1.0;"), "wit missing db sql: {wit}");
+    assert!(!wit.contains("wasi:http/outgoing-handler@"), "wit leaked outgoing: {wit}");
+  }
+
+  // 5. Upstream + get-env imports wasi:cli/environment@0.2.12 + outgoing-handler without leaking calcit:db/*.
+  let upstream_env_src = work_dir.path().join("upstream-env.cirru");
+  fs::copy("wasm-runtime/http-outgoing/examples/calcit/calcit.cirru", &upstream_env_src).expect("copy upstream fixture");
+  edit_def(
+    &upstream_env_src,
+    "stream-probe.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  match (:path req)\n",
+      "    |/env (Result :ok (HttpResponse :status 200 :headers ([]) :body (HttpBody :text (.unwrap-or (get-env |APP_MODE) |missing))))\n",
+      "    _\n",
+      "      let\n",
+      "          limit $ match (number->uint32 100)\n",
+      "            (:ok n) n\n",
+      "            (:err e) (raise e)\n",
+      "        match (forward false (:path req) (&buffer) limit limit)\n",
+      "          (:ok b) (Result :ok (HttpResponse :status 200 :headers ([]) :body (HttpBody :bytes b)))\n",
+      "          (:err msg) (Result :ok (HttpResponse :status 502 :headers ([]) :body (HttpBody :text msg)))",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  );
+  let health_schema_res = calcit_raw(&[
+    upstream_env_src.to_str().unwrap(),
+    "edit",
+    "schema",
+    "stream-probe.main/health",
+    "--input-format",
+    "cirru",
+    "--code",
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)",
+  ]);
+  assert!(
+    health_schema_res.status.success(),
+    "{}",
+    String::from_utf8_lossy(&health_schema_res.stderr)
+  );
+  let upstream_env_dir = tempfile::tempdir().expect("upstream+env emit dir");
+  let built_upstream_env = calcit(
+    &[upstream_env_src.to_str().unwrap(), "--entry", "http", "wasi", "--world", "http"],
+    upstream_env_dir.path(),
+  );
+  assert!(
+    built_upstream_env.status.success(),
+    "{}",
+    String::from_utf8_lossy(&built_upstream_env.stderr)
+  );
+  let upstream_env_wasm = upstream_env_dir.path().join("program.wasm");
+  let upstream_env_bytes = fs::read(&upstream_env_wasm).expect("read upstream+env wasm");
+  let upstream_env_comp = Component::new(&engine, &upstream_env_bytes).expect("valid upstream+env Component");
+  let upstream_env_type = upstream_env_comp.component_type();
+  let upstream_env_imports = upstream_env_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    upstream_env_imports.contains(&"wasi:cli/environment@0.2.12")
+      && upstream_env_imports.iter().any(|n| n.starts_with("wasi:http/outgoing-handler@")),
+    "upstream+env missing expected imports: {upstream_env_imports:?}"
+  );
+  assert!(
+    !upstream_env_imports
+      .iter()
+      .any(|n| n.starts_with("calcit:db/") || n.starts_with("calcit:http/upstream")),
+    "upstream+env leaked db/upstream imports: {upstream_env_imports:?}"
+  );
+  if let Some(wit) = inspect_wit(&upstream_env_wasm) {
+    assert!(wit.contains("import wasi:cli/environment@0.2.12;"), "wit missing env: {wit}");
+    assert!(
+      wit.contains("import wasi:http/outgoing-handler@0.2.12;"),
+      "wit missing outgoing: {wit}"
+    );
+    assert!(!wit.contains("calcit:db/"), "wit leaked db: {wit}");
+    assert!(!wit.contains("calcit:http/upstream"), "wit leaked upstream: {wit}");
+  }
+
+  // 6. Live `wasmtime serve` E2E: present, empty, UTF-8, missing, plus 24+ turn reuse under 8 MiB cap.
+  let Some(wasmtime_cli) = require_wasmtime_cli() else {
+    return;
+  };
+  let (mut guard, addr) = spawn_wasmtime_serve_ephemeral(
+    &wasmtime_cli,
+    &plain_env_wasm,
+    &["-Scli=y", "--env", "APP_MODE=prod", "--env", "EMPTY_VAR=", "--env", "UTF8_VAL=你好"],
+  );
+
+  let cases = [
+    ("/mode", "some:prod"),
+    ("/empty", "some:"),
+    ("/utf8", "some:你好"),
+    ("/missing", "none"),
+  ];
+  for (path, expected) in cases {
+    let reply = send_http(&mut guard.0, addr, "GET", path, &[], b"");
+    assert_eq!(reply.status, 200, "{path}");
+    assert_eq!(String::from_utf8_lossy(&reply.body), expected, "{path}");
+  }
+  for turn in 0..24 {
+    let (path, expected) = cases[turn % cases.len()];
+    let reply = send_http(&mut guard.0, addr, "GET", path, &[], b"");
+    assert_eq!(reply.status, 200, "reuse turn {turn} ({path})");
+    assert_eq!(String::from_utf8_lossy(&reply.body), expected, "reuse turn {turn} ({path})");
+  }
 }

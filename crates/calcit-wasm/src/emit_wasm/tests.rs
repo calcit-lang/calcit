@@ -15,7 +15,7 @@ use super::{
   build_wasi_component_select_preopen_fn, build_wasm_module, component_abi_type, component_export_needs_post_return,
   component_flat_types, component_import_signature, component_memory_layout, component_task_return_signature, emit_call_expr,
   emit_call_spread, emit_call_spread_args_as_regular, emit_inline_closure_call, emit_proc_call, emit_recur_loop, expr_uses_wasi_clocks,
-  expr_uses_wasi_file, expr_uses_wasi_read_dir, expr_uses_wasi_wait, host_imports_for_target, index_host_imports,
+  expr_uses_wasi_env, expr_uses_wasi_file, expr_uses_wasi_read_dir, expr_uses_wasi_wait, host_imports_for_target, index_host_imports,
   must_reject_extraction_failure, reject_non_tail_recur, reject_reachable_wasi_command_dependencies, validate_component_export_symbols,
   validate_component_flat_parameters, validate_component_import_symbols, validate_recur_evidence, wasi_component_file_imports,
   wasi_component_read_dir_imports, wasm_non_nil_value_is_nonzero,
@@ -1047,6 +1047,50 @@ fn wasi_file_effects_require_stackful_command_for_read_write_and_directory_calls
   assert!(expr_uses_wasi_wait(&Calcit::Proc(CalcitProc::NativeWaitMs)));
   assert!(expr_uses_wasi_clocks(&Calcit::Proc(CalcitProc::UnixTimeMs)));
   assert!(expr_uses_wasi_clocks(&Calcit::Proc(CalcitProc::MonotonicTimeMs)));
+}
+
+#[test]
+fn wasi_http_env_reachability_and_imports_are_selective() {
+  let core_get_env = Calcit::Import(CalcitImport {
+    ns: Arc::from("calcit.core"),
+    def: Arc::from("get-env"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("app.main"),
+    }),
+    def_id: None,
+  });
+  let core_get_args = Calcit::Import(CalcitImport {
+    ns: Arc::from("calcit.core"),
+    def: Arc::from("get-args"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("app.main"),
+    }),
+    def_id: None,
+  });
+  assert!(expr_uses_wasi_env(&Calcit::Proc(CalcitProc::GetEnv)));
+  assert!(expr_uses_wasi_env(&core_get_env));
+  assert!(expr_uses_wasi_env(&Calcit::from(vec![core_get_env, Calcit::new_str("APP_MODE")])));
+  assert!(!expr_uses_wasi_env(&Calcit::Proc(CalcitProc::GetArgs)));
+  assert!(!expr_uses_wasi_env(&core_get_args));
+
+  let without_env = super::http_proxy::wasi_http_proxy_imports(false, false, false, false);
+  assert!(
+    !without_env
+      .iter()
+      .any(|imp| imp.module == "wasi:cli/environment@0.2.12" && imp.name == "get-environment"),
+    "imports without env must omit wasi:cli/environment@0.2.12"
+  );
+
+  let with_env = super::http_proxy::wasi_http_proxy_imports(false, false, false, true);
+  assert!(
+    with_env.iter().any(|imp| {
+      imp.module == "wasi:cli/environment@0.2.12"
+        && imp.name == "get-environment"
+        && imp.params == vec![ValType::I32]
+        && imp.results.is_empty()
+    }),
+    "imports with env must register wasi:cli/environment@0.2.12 get-environment"
+  );
 }
 
 #[test]
