@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,24 +165,60 @@ fn spawn_wasmtime_serve_ephemeral(wasmtime_cli: &Path, wasm_path: &Path, extra_a
 
   let mut guard = ChildGuard(cmd.spawn().expect("spawn wasmtime serve"));
   let stderr = guard.0.stderr.take().expect("piped wasmtime serve stderr");
-  let mut reader = BufReader::new(stderr);
-  let mut captured = String::new();
-  let mut line = String::new();
-  let addr = loop {
-    line.clear();
-    let n = reader.read_line(&mut line).expect("read wasmtime serve stderr");
-    if n == 0 {
-      panic!("wasmtime serve exited before reporting listening address; stderr:\n{captured}");
+  let captured = Arc::new(Mutex::new(String::new()));
+  let captured_reader = Arc::clone(&captured);
+  let (tx, rx) = mpsc::channel::<SocketAddr>();
+  thread::spawn(move || {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    let mut sent = false;
+    loop {
+      line.clear();
+      match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => break,
+        Ok(_) => {
+          if !sent {
+            if let Ok(mut buf) = captured_reader.lock() {
+              buf.push_str(&line);
+            }
+            if let Some(addr) = parse_serving_addr(&line) {
+              let _ = tx.send(addr);
+              sent = true;
+            }
+          }
+        }
+      }
     }
-    captured.push_str(&line);
-    if let Some(addr) = parse_serving_addr(&line) {
-      break addr;
+  });
+
+  let deadline = Instant::now() + Duration::from_secs(10);
+  let addr = loop {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+      let _ = guard.0.kill();
+      let _ = guard.0.wait();
+      let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+      panic!("timed out waiting for `wasmtime serve --addr 127.0.0.1:0` listening address; stderr:\n{err}");
+    }
+    match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+      Ok(addr) => break addr,
+      Err(mpsc::RecvTimeoutError::Timeout) => {
+        if let Some(status) = guard.0.try_wait().expect("poll wasmtime serve") {
+          let _ = guard.0.kill();
+          let _ = guard.0.wait();
+          let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+          panic!("wasmtime serve exited early ({status}) before reporting listening address; stderr:\n{err}");
+        }
+      }
+      Err(mpsc::RecvTimeoutError::Disconnected) => {
+        let status = guard.0.try_wait().expect("poll wasmtime serve");
+        let _ = guard.0.kill();
+        let _ = guard.0.wait();
+        let err = captured.lock().map(|s| s.clone()).unwrap_or_default();
+        panic!("wasmtime serve closed stderr before reporting listening address ({status:?}); stderr:\n{err}");
+      }
     }
   };
-  thread::spawn(move || {
-    let mut discard = [0u8; 4096];
-    while matches!(reader.read(&mut discard), Ok(n) if n > 0) {}
-  });
   (guard, addr)
 }
 

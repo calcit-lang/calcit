@@ -76,7 +76,7 @@ wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 
 ```cirru.no-check
 defn handle-request (req)
-  hint-fn $ Fn HttpRequest $ -> (Result HttpResponse String)
+  hint-fn $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io)
   let
       mode $ .unwrap-or (get-env |APP_MODE) |dev
     Result :ok $ HttpResponse (:status 200)
