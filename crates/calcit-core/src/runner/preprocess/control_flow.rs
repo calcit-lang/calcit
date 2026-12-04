@@ -416,6 +416,30 @@ pub(super) struct PredicateNarrowing {
   pub(super) false_binding: Option<(Arc<str>, Arc<CalcitTypeAnnotation>)>,
 }
 
+/// `&number:fits? value :tag` verifies at runtime that a number fits the given
+/// numeric refinement range (`:int8`..`:float64`). When `:tag` is a known refinement
+/// and the binding is not already proven for it, the true branch narrows to that refinement.
+fn number_fits_binding(
+  target: Option<&Calcit>,
+  tag: Option<&Calcit>,
+  scope_types: &ScopeTypes,
+) -> Option<(Arc<str>, Arc<CalcitTypeAnnotation>)> {
+  let sym = match target? {
+    Calcit::Local(local) => local.sym.to_owned(),
+    Calcit::Symbol { sym, .. } => sym.to_owned(),
+    _ => return None,
+  };
+  let Calcit::Tag(tag) = tag? else {
+    return None;
+  };
+  let refinement = calcit::CalcitNumericRefinement::from_name(tag.ref_str())?;
+  let narrowed = Arc::new(CalcitTypeAnnotation::Numeric(refinement));
+  if scope_types.get(&sym).is_some_and(|current| current.is_proven_for(&narrowed)) {
+    return None;
+  }
+  Some((sym, narrowed))
+}
+
 /// `&struct:matches? value Def` checks a value's runtime Struct origin. When `Def`
 /// is a non-generic top-level StructDef, the true branch holds that nominal type.
 pub(super) fn struct_origin_binding(
@@ -511,6 +535,15 @@ pub(super) fn extract_predicate_bindings_with_literal_equality(
   if items.len() == 3
     && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeStructMatches)))
     && let Some(binding) = struct_origin_binding(items.get(1), items.get(2))
+  {
+    return PredicateNarrowing {
+      true_binding: Some(binding),
+      false_binding: None,
+    };
+  }
+  if items.len() == 3
+    && matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeNumberFits)))
+    && let Some(binding) = number_fits_binding(items.get(1), items.get(2), scope_types)
   {
     return PredicateNarrowing {
       true_binding: Some(binding),

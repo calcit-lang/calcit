@@ -3606,6 +3606,62 @@ fn function_features_scope_restores_parent_after_unwinding() {
 }
 
 #[test]
+fn number_fits_narrows_numeric_refinement_for_core_converters() {
+  let _lock = lock_preprocess_test_state();
+  let core = crate::load_core_snapshot().expect("embedded core");
+  program::PROGRAM_CODE_DATA
+    .write()
+    .unwrap()
+    .extend(program::extract_program_data(&core).expect("core source"));
+  let sym: Arc<str> = Arc::from("value");
+  let value = Calcit::Local(CalcitLocal {
+    idx: CalcitLocal::track_sym(&sym),
+    sym: sym.clone(),
+    info: Arc::new(CalcitSymbolInfo {
+      at_ns: Arc::from("tests.number-fits"),
+      at_def: Arc::from("check"),
+    }),
+    location: None,
+    type_info: Arc::new(CalcitTypeAnnotation::Number),
+  });
+  let predicate = Calcit::from(vec![
+    Calcit::Proc(CalcitProc::NativeNumberFits),
+    value,
+    Calcit::Tag(cirru_edn::EdnTag::new("uint32")),
+  ]);
+  let scope_types = ScopeTypes::from([(sym, Arc::new(CalcitTypeAnnotation::Number))]);
+  let narrowing = extract_predicate_bindings(&predicate, &scope_types);
+  assert!(matches!(
+    narrowing.true_binding,
+    Some((name, inferred))
+      if name.as_ref() == "value"
+        && matches!(inferred.as_ref(), CalcitTypeAnnotation::Numeric(calcit::CalcitNumericRefinement::UInt32))
+  ));
+
+  let warnings = RefCell::new(vec![]);
+  let stack = CallStackList::default();
+  with_assertion_proof(|| {
+    for def in [
+      "number->int8",
+      "number->uint8",
+      "number->int16",
+      "number->uint16",
+      "number->int32",
+      "number->uint32",
+      "number->int64",
+      "number->uint64",
+      "number->float32",
+      "number->float64",
+    ] {
+      ensure_ns_def_compiled(calcit::CORE_NS, def, &warnings, &stack)
+        .unwrap_or_else(|err| panic!("calcit.core/{def} should pass assertion proof: {err}"));
+    }
+    Ok::<(), String>(())
+  })
+  .expect("core numeric refinement converters pass assertion proof");
+}
+
+#[test]
 fn assertion_audit_restores_policy_and_keeps_input_scope_on_failure() {
   let _guard = lock_preprocess_test_state();
   let expr = Cirru::List(vec![Cirru::leaf("assert-type"), Cirru::leaf("x"), Cirru::leaf("Number")]);
