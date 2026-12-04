@@ -19,7 +19,7 @@
 协议与容错行为：
 
 - **上游聚合与部分降级**：主、次上游均返回 `2xx` JSON 时，聚合为 `200` JSON（`degraded: false`）；次上游出现 `:deadline`、`:transport`、`:response-too-large` 或非 `2xx` 时，仍返回 `200`（`degraded: true`），保留主数据并附带 `secondary_error`；主上游失败时将 `:deadline` 映射为 `504 Gateway Timeout`，将 `:transport`、`:response-too-large`、`:capability-denied` 及上游 `4xx`/`5xx` 映射为 `502 Bad Gateway`。
-- **Header 过滤与追踪**：入站保留安全头（`X-Request-Id`、`X-Trace-Id`、`Accept`、`X-Forwarded-For`），剥离敏感头与逐跳头（`Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`Connection`、`Keep-Alive`、`Transfer-Encoding`、`Upgrade` 等）；出站响应仅透传白名单安全上游响应头（`X-Upstream-Version`、`ETag`、`Cache-Control`、`X-Upstream-Source`），剥离 `Set-Cookie`、`Server`、`Connection` 等头。缺少 `X-Request-Id` 时通过 `wasi:random` 自动生成 32 位十六进制 ID。
+- **Header 过滤与追踪**：入站保留安全头（`X-Request-Id`、`X-Trace-Id`、`Accept`、`X-Forwarded-For`），剥离敏感头、逐跳头（`Authorization`、`Cookie`、`Proxy-Authorization`、`X-Api-Key`、`Connection`、`Keep-Alive`、`Transfer-Encoding`、`Upgrade` 等）以及 `Connection` 头中按 RFC 9110 指定的逐跳头名称；出站响应仅透传白名单安全非校验上游响应头（`X-Upstream-Version`、`Cache-Control`、`X-Upstream-Source`），剥离 `ETag`、`Set-Cookie`、`Server`、`Connection` 及 `Connection` 指定的逐跳头。缺少 `X-Request-Id` 时通过 `wasi:random` 自动生成 32 位十六进制 ID。
 
 ### 2. 有界字节流消费（`stream-ingest.cirru`）
 

@@ -166,6 +166,7 @@
                 p-ok $ UpstreamOutcome :ok 200
                   []
                     RawUpstreamHeader :name |X-Upstream-Version :value $ &buffer 0x76 0x32
+                    RawUpstreamHeader :name |ETag :value $ &buffer 0x22 0x70 0x2d 0x34 0x32 0x22
                     RawUpstreamHeader :name |Set-Cookie :value $ &buffer 0x73 0x65 0x63 0x72 0x65 0x74
                     RawUpstreamHeader :name |Server :value $ &buffer 0x69 0x6e 0x74 0x65 0x72 0x6e 0x61 0x6c
                   &buffer 0x7b 0x22 0x6e 0x61 0x6d 0x65 0x22 0x3a 0x22 0x61 0x64 0x61 0x22 0x7d
@@ -187,6 +188,7 @@
               assert= 200 $ :status full-resp
               assert= (Some |v2)
                 find-header (:headers full-resp) |x-upstream-version
+              assert= None $ find-header (:headers full-resp) |etag
               assert= None $ find-header (:headers full-resp) |set-cookie
               assert= None $ find-header (:headers full-resp) |server
               assert= (Some |trace-456)
@@ -205,6 +207,39 @@
               HttpResponse :status 200 :headers hdrs :body $ HttpBody :bytes $ sample-png-bytes
           :examples $ []
           :schema $ quote $ Fn (List HttpHeader) String (-> HttpResponse)
+        'collect-inbound-connection-tokens $ %{} 'CodeEntry
+          :doc "|Collect lowercase header names nominated by inbound Connection headers per RFC 9110."
+          :code $ quote $ defn collect-inbound-connection-tokens (headers)
+            let
+                init-set $ #{}
+              foldl headers init-set $ fn (acc h)
+                if
+                  =
+                    ascii-to-lower $ :name h
+                    , |connection
+                  parse-connection-tokens (:value h) acc
+                  , acc
+          :examples $ []
+          :schema $ quote $ Fn (List HttpHeader)
+            -> $ Set String
+        'collect-upstream-connection-tokens $ %{} 'CodeEntry
+          :doc "|Collect lowercase header names nominated by upstream Connection headers per RFC 9110."
+          :code $ quote $ defn collect-upstream-connection-tokens (headers)
+            let
+                init-set $ #{}
+              foldl headers init-set $ fn (acc h)
+                if
+                  =
+                    ascii-to-lower $ :name h
+                    , |connection
+                  match
+                    .to-utf8 $ :value h
+                    (:ok text) (parse-connection-tokens text acc)
+                    (:err _msg) acc
+                  , acc
+          :examples $ []
+          :schema $ quote $ Fn (List RawUpstreamHeader)
+            -> $ Set String
         'decode-upstream-outcome $ %{} 'CodeEntry
           :doc "|Validate upstream UpstreamOutcome, mapping 4xx/5xx or non-JSON bodies to MappedFailure."
           :code $ quote $ defn decode-upstream-outcome (outcome)
@@ -325,6 +360,16 @@
                   |allow $ JsonValue :string allow-str
           :examples $ []
           :schema $ quote $ Fn (List HttpHeader) String String (-> HttpResponse)
+        'parse-connection-tokens $ %{} 'CodeEntry
+          :doc "|Parse comma-separated RFC 9110 Connection header option tokens into a lowercase Set."
+          :code $ quote $ defn parse-connection-tokens (raw-val acc)
+            foldl (split raw-val |,) acc $ fn (seen part)
+              let
+                  token $ ascii-to-lower $ trim part
+                if (.blank? token) seen $ .include seen token
+          :examples $ []
+          :schema $ quote $ Fn String (Set String)
+            -> $ Set String
         'parse-timeout-loop $ %{} 'CodeEntry
           :doc "|Iterate query key=value pairs looking for timeout_ms."
           :code $ quote $ defn parse-timeout-loop (pairs idx current)
@@ -402,11 +447,10 @@
           :examples $ []
           :schema $ quote $ Fn String (-> Bool)
         'safe-upstream-response-header? $ %{} 'CodeEntry
-          :doc "|Allowlist of safe upstream response headers forwarded to downstream clients."
+          :doc "|Allowlist of safe non-validator upstream response headers forwarded to downstream clients."
           :code $ quote $ defn safe-upstream-response-header? (lower-name)
             or (= lower-name |x-upstream-version)
-              or (= lower-name |etag)
-                or (= lower-name |cache-control) (= lower-name |x-upstream-source)
+              or (= lower-name |cache-control) (= lower-name |x-upstream-source)
           :examples $ []
           :schema $ quote $ Fn String (-> Bool)
         'sample-png-bytes $ %{} 'CodeEntry
@@ -419,11 +463,13 @@
           :doc "|Separate safe inbound forwarding headers from stripped sensitive and hop-by-hop headers."
           :code $ quote $ defn sanitize-inbound-headers (headers)
             let
+                nominated $ collect-inbound-connection-tokens headers
                 init $ SanitizedHeaders :forwarded ([]) :stripped $ []
               foldl headers init $ fn (acc h)
                 let
                     lower $ ascii-to-lower $ :name h
-                  if (sensitive-or-hop-header? lower)
+                  if
+                    or (sensitive-or-hop-header? lower) (.includes? nominated lower)
                     SanitizedHeaders :forwarded (:forwarded acc) :stripped $ append (:stripped acc) lower
                     if (safe-inbound-forward? lower)
                       SanitizedHeaders :forwarded
@@ -436,17 +482,18 @@
           :tests $ [] $ %{} 'TestEntry
             :name |strips-sensitive-and-hop-headers-while-keeping-safe-ones
             :code $ quote $ let
-                hdrs $ [] (HttpHeader :name |Authorization :value "|Bearer top-secret") (HttpHeader :name |Cookie :value |session=abc) (HttpHeader :name |Connection :value |keep-alive) (HttpHeader :name |Transfer-Encoding :value |chunked) (HttpHeader :name |X-Request-Id :value |req-1) (HttpHeader :name |X-Trace-Id :value |trace-9)
+                hdrs $ [] (HttpHeader :name |Authorization :value "|Bearer top-secret") (HttpHeader :name |Cookie :value |session=abc) (HttpHeader :name |Connection :value "|keep-alive, X-Forwarded-For") (HttpHeader :name |X-Forwarded-For :value |10.0.0.1) (HttpHeader :name |Transfer-Encoding :value |chunked) (HttpHeader :name |X-Request-Id :value |req-1) (HttpHeader :name |X-Trace-Id :value |trace-9)
                 res $ sanitize-inbound-headers hdrs
               assert=
                 [] (HttpHeader :name |x-request-id :value |req-1) (HttpHeader :name |x-trace-id :value |trace-9)
                 :forwarded res
-              assert= ([] |authorization |cookie |connection |transfer-encoding) (:stripped res)
+              assert= ([] |authorization |cookie |connection |x-forwarded-for |transfer-encoding) (:stripped res)
             :tags $ #{} :unit
         'sanitize-upstream-headers $ %{} 'CodeEntry
-          :doc "|Filter upstream response headers, keeping only safe UTF-8 allowlisted headers."
+          :doc "|Filter upstream response headers, excluding sensitive, hop-by-hop, and Connection-nominated headers."
           :code $ quote $ defn sanitize-upstream-headers (headers)
             let
+                nominated $ collect-upstream-connection-tokens headers
                 init $ []
               foldl headers init $ fn (acc h)
                 let
@@ -454,7 +501,9 @@
                   if
                     and
                       not $ sensitive-or-hop-header? lower
-                      safe-upstream-response-header? lower
+                      and
+                        not $ .includes? nominated lower
+                        safe-upstream-response-header? lower
                     match
                       .to-utf8 $ :value h
                       (:ok val)
@@ -464,6 +513,20 @@
           :examples $ []
           :schema $ quote $ Fn (List RawUpstreamHeader)
             -> $ List HttpHeader
+          :tests $ [] $ %{} 'TestEntry
+            :name |strips-etag-and-connection-nominated-upstream-headers
+            :code $ quote $ let
+                hdrs $ []
+                  RawUpstreamHeader :name |Connection :value $ &buffer 0x6b 0x65 0x65 0x70 0x2d 0x61 0x6c 0x69 0x76 0x65 0x2c 0x20 0x58 0x2d 0x55 0x70 0x73 0x74 0x72 0x65 0x61 0x6d 0x2d 0x56 0x65 0x72 0x73 0x69 0x6f 0x6e
+                  RawUpstreamHeader :name |X-Upstream-Version :value $ &buffer 0x76 0x32
+                  RawUpstreamHeader :name |X-Upstream-Source :value $ &buffer 0x72 0x65 0x63
+                  RawUpstreamHeader :name |ETag :value $ &buffer 0x22 0x65 0x31 0x22
+                  RawUpstreamHeader :name |Set-Cookie :value $ &buffer 0x73 0x3d 0x31
+                filtered $ sanitize-upstream-headers hdrs
+              assert=
+                [] $ HttpHeader :name |x-upstream-source :value |rec
+                , filtered
+            :tags $ #{} :unit
         'sensitive-or-hop-header? $ %{} 'CodeEntry
           :doc "|Return true if lowercase header name is sensitive or hop-by-hop and must be stripped."
           :code $ quote $ defn sensitive-or-hop-header? (lower-name)
