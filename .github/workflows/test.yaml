@@ -181,7 +181,7 @@ jobs:
           CALCIT_WASI_REQUIRE_LIVE_TOOLS: "1"
         run: |
           export WASMTIME_CLI="$(command -v wasmtime)"
-          cargo test --locked --profile ci --test wasi_command_component_cli --test wasi_http_proxy_cli --test wasi_http_web_api_cli --test wasi_http_compose_cli --test wasi_http_ssr_cli
+          cargo test --locked --profile ci --test wasi_command_component_cli --test wasi_http_proxy_cli --test wasi_http_web_api_cli --test wasi_http_compose_cli --test wasi_http_ssr_cli --test wasi_http_bff_cli
           cargo test --locked --profile ci --lib -- \
             wasi_03_select_preopen_runs_with_real_wasmtime_host \
             wasi_03_async_open_at_runs_with_real_wasmtime_host \
