@@ -297,6 +297,12 @@
           :examples $ []
           :schema $ quote $ Fn (& Dynamic) (-> Buffer) (:open :decode)
           :tags $ #{} :builtin :internal :state
+        '&buffer:from-utf8 $ %{} 'CodeEntry
+          :doc "|internal primitive for encoding a String as UTF-8 bytes into an immutable Buffer; public code should use the String .to-utf8-bytes method.\nSyntax: (&buffer:from-utf8 s)\nParams: s (String)\nReturns: Buffer"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String (-> Buffer)
+          :tags $ #{} :builtin :internal
         '&buffer:to-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for decoding a Buffer as strict UTF-8 text; public code should use the Buffer .to-utf8 method.\nSyntax: (&buffer:to-utf8 Result buf)\nParams: Result (EnumDef), buf (Buffer)\nReturns: Result<String, String>"
           :code $ quote &runtime-implementation
@@ -1127,7 +1133,7 @@
           :tags $ #{} :internal
         '&core-string-methods $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-string-methods
-            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :parse-cirru-edn try-parse-cirru-edn) (:: :parse-json try-parse-json)
+            &impl::new :&core-string-methods (:: :blank? blank?) (:: :utf8-byte-count &str:utf8-byte-count) (:: :empty &str:empty) (:: :ends-with? ends-with?) (:: :get get) (:: :parse-float parse-float) (:: :replace &str:replace) (:: :split split) (:: :split-lines split-lines) (:: :starts-with? starts-with?) (:: :strip-prefix strip-prefix) (:: :strip-suffix strip-suffix) (:: :slice internal/&slice-string) (:: :trim trim) (:: :empty? &str:empty?) (:: :contains-index? &str:contains?) (:: :includes? &str:includes?) (:: :nth nth) (:: :first first) (:: :last last) (:: :rest &str:rest) (:: :pad-left &str:pad-left) (:: :pad-right &str:pad-right) (:: :find-index str-find-index) (:: :get-char-code get-char-code) (:: :escape &str:escape) (:: :mappend &str:concat) (:: :compare &str:compare) (:: :parse-cirru try-parse-cirru) (:: :parse-cirru-list try-parse-cirru-list) (:: :parse-cirru-edn try-parse-cirru-edn) (:: :parse-json try-parse-json) (:: :to-utf8-bytes str:to-utf8-bytes)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal
@@ -16422,6 +16428,29 @@
                 assert= "|A 12 false" $ str-spaced |A nil 12 false
                 assert= | $ str-spaced nil
               :tags $ #{} :core :tail-return-proof :unit
+        'str:to-utf8-bytes $ %{} 'CodeEntry
+          :doc "|String 的内部方法实现；公开代码使用 .to-utf8-bytes。将 String 按 UTF-8 编码为不可变 Buffer。"
+          :code $ quote $ defn str:to-utf8-bytes (s) (&buffer:from-utf8 s)
+          :examples $ [] $ quote (.to-utf8-bytes |abc)
+          :schema $ quote $ Fn String (-> Buffer)
+          :tags $ #{} :internal
+          :tests $ [] $ %{} 'TestEntry (:name |encodes-utf8-bytes-and-round-trips)
+            :code $ quote $ do
+              assert= true $ buffer? $ .to-utf8-bytes |
+              assert= :buffer $ type-of $ .to-utf8-bytes |
+              assert= "|(&buffer)" $ .debug $ .to-utf8-bytes |
+              assert= (Result :ok |)
+                .to-utf8 $ .to-utf8-bytes |
+              assert= (&buffer |61 |62 |63) (.to-utf8-bytes |abc)
+              assert= (&buffer |61 |62 |63) (str:to-utf8-bytes |abc)
+              assert=
+                &buffer |e4 |bd |a0 |e5 |a5 |bd |f0 |9f |9a |80
+                .to-utf8-bytes "|你好🚀"
+              assert= (Result :ok |abc)
+                .to-utf8 $ .to-utf8-bytes |abc
+              assert= (Result :ok "|你好🚀")
+                .to-utf8 $ .to-utf8-bytes "|你好🚀"
+            :tags $ #{} :core :unit
         'string? $ %{} 'CodeEntry (:doc "|checks if value is a string")
           :code $ quote &runtime-implementation
           :examples $ []

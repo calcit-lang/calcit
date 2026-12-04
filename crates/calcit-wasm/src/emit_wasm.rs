@@ -8797,6 +8797,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // ------- String operations -------
     CalcitProc::NativeStrCount => emit_str_count(ctx, args),
     CalcitProc::NativeStrUtf8ByteCount => emit_str_utf8_byte_count(ctx, args),
+    CalcitProc::NativeBufferFromUtf8 => emit_buffer_from_utf8(ctx, args),
     CalcitProc::NativeBufferToUtf8 => emit_buffer_to_utf8(ctx, args),
     CalcitProc::NativeStrEmpty => emit_str_empty(ctx, args),
     CalcitProc::NativeStrConcat => emit_str_concat(ctx, args),
@@ -9339,6 +9340,13 @@ fn emit_buffer_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> 
     ctx.emit(Instruction::I32Store8(mem_arg_byte(8 + idx as u64)));
   }
   ctx.ptr_to_f64(buf_ptr);
+  Ok(())
+}
+
+fn emit_buffer_from_utf8(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  expect_arity(1, args, "&buffer:from-utf8")?;
+  emit_expr(ctx, &args[0])?;
+  ctx.call_rt("__rt_buffer_from_utf8");
   Ok(())
 }
 

@@ -3942,6 +3942,19 @@ export let _$n_buffer = (...xs: CalcitValue[]): Uint8Array => {
   return buf;
 };
 
+const utf8Encoder = new TextEncoder();
+
+/** Encode a String as UTF-8 bytes into an immutable Buffer (Uint8Array). */
+export let _$n_buffer_$o_from_utf8 = function (s: CalcitValue): Uint8Array {
+  if (arguments.length !== 1) {
+    throw new Error("&buffer:from-utf8 takes 1 argument");
+  }
+  if (typeof s !== "string") {
+    throw new TypeError(`&buffer:from-utf8 expected a String, got: ${toString(s, true)}`);
+  }
+  return utf8Encoder.encode(s);
+};
+
 /** Decode a Buffer as strict UTF-8 text and return Result<String, String> without replacing invalid bytes. */
 export let _$n_buffer_$o_to_utf8 = function (resultType: CalcitEnumDef, buf: CalcitValue): CalcitEnumValue {
   if (arguments.length !== 2) {
