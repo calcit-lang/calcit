@@ -1071,71 +1071,59 @@ fn component_abi_compact_struct_and_variant_round_trip() {
     .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "cabi_realloc")
     .expect("cabi_realloc");
 
-  // Component ABI lowering writes the canonical result into retPtr and returns retPtr.
-  // Canonical layout for Mixed (:u Unit, :b Bool, :i8 Int8, :u16 UInt16, :i32 Int32, :u64 UInt64, :label String):
-  // fields sorted/padded by Canonical ABI:
-  // Inspect component_wasm_cli / canonical offsets:
-  // u64@8? Wait: Component record field order follows struct field order!
-  // Let's write canonical fields in declared order:
-  // u (0 bytes, align 1)
-  // b (1 byte, align 1) -> @0
-  // i8 (1 byte, align 1) -> @1
-  // u16 (2 bytes, align 2) -> @2
-  // i32 (4 bytes, align 4) -> @4
-  // u64 (8 bytes, align 8) -> @8
-  // label (ptr:i32 @16, len:i32 @20) -> size 24, align 8.
-  // Alphabetical Mixed fields: (:b Bool), (:i32 Int32), (:i8 Int8), (:label String), (:u Unit), (:u16 UInt16), (:u64 UInt64).
-  // Canonical layout: b@0(u8), i32@4(i32), i8@8(i8), label@12(ptr:i32,len:i32), u16@20(u16), u64@24(u64), size=32.
-  // Flat params for echo-mixed: (b:i32, i32:i32, i8:i32, label_ptr:i32, label_len:i32, u16:i32, u64:i64).
+  // Component ABI record/variant order follows source declaration order:
+  // Mixed fields: (:u Unit), (:b Bool), (:i8 Int8), (:u16 UInt16), (:i32 Int32), (:u64 UInt64), (:label String).
+  // Canonical memory layout: u (0B), b@0(u8), i8@1(i8), u16@2(u16), i32@4(i32), u64@8(u64), label@16(ptr:i32,len:i32), size=24, align=8.
+  // Flat params for echo-mixed: (b:i32, i8:i32, u16:i32, i32:i32, u64:i64, label_ptr:i32, label_len:i32).
   let label_bytes = b"compact";
   let label_ptr = realloc
     .call(&mut store, (0, 0, 1, label_bytes.len() as i32))
     .expect("realloc label");
   memory.write(&mut store, label_ptr as usize, label_bytes).expect("write label");
 
-  // Lowered Action (`defenum Action` variants are sorted alphabetically: 0 = :Apply(Mixed), 1 = :Noop):
-  // discriminant u8@0, Mixed@8..40 (total 40 bytes, align 8).
+  // Lowered Action (`defenum Action` declaration order: 0 = :Noop, 1 = :Apply(Mixed)):
+  // discriminant u8@0, Mixed@8..32 (total 32 bytes, align 8).
   let echo_action = instance
-    .get_typed_func::<(i32, i32, i32, i32, i32, i32, i32, i64), i32>(&mut store, "echo-action")
+    .get_typed_func::<(i32, i32, i32, i32, i32, i64, i32, i32), i32>(&mut store, "echo-action")
     .expect("echo-action export");
   let post_action = instance
     .get_typed_func::<i32, ()>(&mut store, "cabi_post_echo-action")
     .expect("cabi_post_echo-action");
 
-  let ret = echo_action.call(&mut store, (1, 0, 0, 0, 0, 0, 0, 0)).expect("echo-action :Noop");
+  let ret = echo_action.call(&mut store, (0, 0, 0, 0, 0, 0, 0, 0)).expect("echo-action :Noop");
   let mut disc = [0u8; 1];
   memory.read(&store, ret as usize, &mut disc).expect("read :Noop discriminant");
-  assert_eq!(disc[0], 1);
+  assert_eq!(disc[0], 0);
   post_action.call(&mut store, ret).expect("post-return :Noop");
 
   let ret_apply = echo_action
     .call(
       &mut store,
       (
-        0,
         1,
-        123456,
+        1,
         -7,
+        1025,
+        123456,
+        9_007_199_254_740_991i64,
         label_ptr,
         label_bytes.len() as i32,
-        1025,
-        9_007_199_254_740_991i64,
       ),
     )
     .expect("echo-action :Apply");
-  let mut action_buf = [0u8; 40];
+  let mut action_buf = [0u8; 32];
   memory.read(&store, ret_apply as usize, &mut action_buf).expect("read :Apply");
-  assert_eq!(action_buf[0], 0);
+  assert_eq!(action_buf[0], 1);
   assert_eq!(action_buf[8], 1);
+  assert_eq!(action_buf[9] as i8, -7);
+  assert_eq!(u16::from_le_bytes(action_buf[10..12].try_into().unwrap()), 1025);
   assert_eq!(i32::from_le_bytes(action_buf[12..16].try_into().unwrap()), 123456);
-  assert_eq!(action_buf[16] as i8, -7);
-  let act_ptr = u32::from_le_bytes(action_buf[20..24].try_into().unwrap()) as usize;
-  let act_len = u32::from_le_bytes(action_buf[24..28].try_into().unwrap()) as usize;
+  assert_eq!(u64::from_le_bytes(action_buf[16..24].try_into().unwrap()), 9_007_199_254_740_991u64);
+  let act_ptr = u32::from_le_bytes(action_buf[24..28].try_into().unwrap()) as usize;
+  let act_len = u32::from_le_bytes(action_buf[28..32].try_into().unwrap()) as usize;
   let mut act_label = vec![0u8; act_len];
   memory.read(&store, act_ptr, &mut act_label).expect("read action label");
   assert_eq!(act_label, label_bytes);
-  assert_eq!(u16::from_le_bytes(action_buf[28..30].try_into().unwrap()), 1025);
-  assert_eq!(u64::from_le_bytes(action_buf[32..40].try_into().unwrap()), 9_007_199_254_740_991u64);
   post_action.call(&mut store, ret_apply).expect("post-return :Apply");
 
   let label_ptr2 = realloc
@@ -1144,7 +1132,7 @@ fn component_abi_compact_struct_and_variant_round_trip() {
   memory.write(&mut store, label_ptr2 as usize, label_bytes).expect("write label 2");
 
   let echo_mixed = instance
-    .get_typed_func::<(i32, i32, i32, i32, i32, i32, i64), i32>(&mut store, "echo-mixed")
+    .get_typed_func::<(i32, i32, i32, i32, i64, i32, i32), i32>(&mut store, "echo-mixed")
     .expect("echo-mixed export");
   let post_mixed = instance
     .get_typed_func::<i32, ()>(&mut store, "cabi_post_echo-mixed")
@@ -1153,21 +1141,21 @@ fn component_abi_compact_struct_and_variant_round_trip() {
   let mixed_ret = echo_mixed
     .call(
       &mut store,
-      (1, 123456, -7, label_ptr2, label_bytes.len() as i32, 1025, 9_007_199_254_740_991i64),
+      (1, -7, 1025, 123456, 9_007_199_254_740_991i64, label_ptr2, label_bytes.len() as i32),
     )
     .expect("echo-mixed call");
-  let mut buf = [0u8; 32];
+  let mut buf = [0u8; 24];
   memory.read(&store, mixed_ret as usize, &mut buf).expect("read Mixed return");
   assert_eq!(buf[0], 1, "b should be true");
+  assert_eq!(buf[1] as i8, -7, "i8 should be -7");
+  assert_eq!(u16::from_le_bytes(buf[2..4].try_into().unwrap()), 1025);
   assert_eq!(i32::from_le_bytes(buf[4..8].try_into().unwrap()), 123456);
-  assert_eq!(buf[8] as i8, -7, "i8 should be -7");
-  let out_ptr = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
-  let out_len = u32::from_le_bytes(buf[16..20].try_into().unwrap()) as usize;
+  assert_eq!(u64::from_le_bytes(buf[8..16].try_into().unwrap()), 9_007_199_254_740_991u64);
+  let out_ptr = u32::from_le_bytes(buf[16..20].try_into().unwrap()) as usize;
+  let out_len = u32::from_le_bytes(buf[20..24].try_into().unwrap()) as usize;
   let mut out_label = vec![0u8; out_len];
   memory.read(&store, out_ptr, &mut out_label).expect("read out label");
   assert_eq!(out_label, label_bytes);
-  assert_eq!(u16::from_le_bytes(buf[20..22].try_into().unwrap()), 1025);
-  assert_eq!(u64::from_le_bytes(buf[24..32].try_into().unwrap()), 9_007_199_254_740_991u64);
   post_mixed.call(&mut store, mixed_ret).expect("post-return Mixed");
 }
 
@@ -2477,7 +2465,7 @@ fn component_abi_cross_layout_enum_equality_and_hash_parity() {
     .get_typed_func::<(i32, i32, i32, i32), i32>(&mut store, "cabi_realloc")
     .expect("cabi_realloc");
 
-  // Alphabetical variants: 0 = :Apply(UInt16, Option<String>, Bool), 1 = :Noop
+  // Declaration-order variants: 0 = :Noop, 1 = :Apply(UInt16, Option<String>, Bool)
   // Flat params for verify-lifted-parity(Action, UInt8) -> i32:
   // (discriminant:i32, u16_val:i32, opt_disc:i32, str_ptr:i32, str_len:i32, bool_val:i32, expected:i32)
   let verify_lifted = instance
@@ -2491,18 +2479,18 @@ fn component_abi_cross_layout_enum_equality_and_hash_parity() {
   // Lifted :Apply(9, Some("hi"), true) has layout_id == 0, compared against WASM-constructed compact layout_id >= 1.
   assert_eq!(
     verify_lifted
-      .call(&mut store, (0, 9, 1, hi_ptr, 2, 1, 0))
+      .call(&mut store, (1, 9, 1, hi_ptr, 2, 1, 0))
       .expect("call :Apply some"),
     1
   );
   // Lifted :Apply(9, None, false)
-  assert_eq!(verify_lifted.call(&mut store, (0, 9, 0, 0, 0, 0, 1)).expect("call :Apply none"), 1);
+  assert_eq!(verify_lifted.call(&mut store, (1, 9, 0, 0, 0, 0, 1)).expect("call :Apply none"), 1);
   // Lifted :Noop
-  assert_eq!(verify_lifted.call(&mut store, (1, 0, 0, 0, 0, 0, 2)).expect("call :Noop"), 1);
+  assert_eq!(verify_lifted.call(&mut store, (0, 0, 0, 0, 0, 0, 2)).expect("call :Noop"), 1);
   // Mismatched expected variants must be rejected.
   assert_eq!(
     verify_lifted
-      .call(&mut store, (1, 0, 0, 0, 0, 0, 0))
+      .call(&mut store, (0, 0, 0, 0, 0, 0, 0))
       .expect("call :Noop with :Apply some expected"),
     0
   );
@@ -2519,7 +2507,7 @@ fn component_abi_cross_layout_enum_equality_and_hash_parity() {
   // Canonical layout for Action: disc@0 (u8), payload@4: u16@4, opt<string>@8 (disc@8, ptr@12, len@16), bool@20 -> total 24 B.
   let mut buf = [0u8; 24];
   memory.read(&store, ret_some as usize, &mut buf).expect("read ret_some");
-  assert_eq!(buf[0], 0);
+  assert_eq!(buf[0], 1);
   assert_eq!(u16::from_le_bytes(buf[4..6].try_into().unwrap()), 42);
   assert_eq!(buf[8], 1);
   let out_ptr = u32::from_le_bytes(buf[12..16].try_into().unwrap()) as usize;
@@ -2532,7 +2520,7 @@ fn component_abi_cross_layout_enum_equality_and_hash_parity() {
 
   let ret_none = make_compact.call(&mut store, 0).expect("make-compact-action(false)");
   memory.read(&store, ret_none as usize, &mut buf).expect("read ret_none");
-  assert_eq!(buf[0], 0);
+  assert_eq!(buf[0], 1);
   assert_eq!(u16::from_le_bytes(buf[4..6].try_into().unwrap()), 42);
   assert_eq!(buf[8], 0);
   assert_eq!(buf[20], 0);

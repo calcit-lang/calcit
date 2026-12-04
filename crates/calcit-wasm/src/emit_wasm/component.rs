@@ -71,7 +71,7 @@ pub(super) fn component_type_owns_memory(value_type: &ComponentAbiType) -> bool 
     ComponentAbiType::Buffer | ComponentAbiType::String | ComponentAbiType::List(_) => true,
     ComponentAbiType::Option(item) => component_type_owns_memory(item),
     ComponentAbiType::Result(ok, error) => component_type_owns_memory(ok) || component_type_owns_memory(error),
-    ComponentAbiType::Struct(record) => record.fields.iter().any(|(_, field_type)| component_type_owns_memory(field_type)),
+    ComponentAbiType::Struct(record) => record.fields.iter().any(|field| component_type_owns_memory(&field.value_type)),
     ComponentAbiType::Enum(enum_type) => enum_type
       .variants
       .iter()
@@ -92,8 +92,8 @@ fn collect_component_owned_type(
       collect_component_owned_type(error, seen, ordered);
     }
     ComponentAbiType::Struct(record) => {
-      for (_, field_type) in &record.fields {
-        collect_component_owned_type(field_type, seen, ordered);
+      for field in &record.fields {
+        collect_component_owned_type(&field.value_type, seen, ordered);
       }
     }
     ComponentAbiType::Enum(enum_type) => {
@@ -132,7 +132,7 @@ pub(super) fn collect_component_owned_types(
 }
 
 fn component_struct_layout(record: &ComponentStructType) -> (ComponentMemoryLayout, Vec<i32>) {
-  component_fields_layout(record.fields.iter().map(|(_, field_type)| field_type))
+  component_fields_layout(record.fields.iter().map(|field| &field.value_type))
 }
 
 pub(super) fn component_fields_layout<'a>(fields: impl Iterator<Item = &'a ComponentAbiType>) -> (ComponentMemoryLayout, Vec<i32>) {
@@ -317,7 +317,8 @@ fn push_store_flat_payload(
       let (_, offsets) = component_struct_layout(record);
       let mut field_start = flat_start;
       let mut source_offset = 0;
-      for ((_, field_type), field_offset) in record.fields.iter().zip(offsets) {
+      for (field, field_offset) in record.fields.iter().zip(offsets) {
+        let field_type = &field.value_type;
         let field_width = component_flat_types(field_type).len();
         push_store_flat_payload(
           instructions,
@@ -522,7 +523,8 @@ fn push_load_value_flat_slot(
     ComponentAbiType::Struct(record) => {
       let (_, offsets) = component_struct_layout(record);
       let mut remaining = slot;
-      for ((_, field_type), field_offset) in record.fields.iter().zip(offsets) {
+      for (field, field_offset) in record.fields.iter().zip(offsets) {
+        let field_type = &field.value_type;
         let width = component_flat_types(field_type).len();
         if remaining < width {
           push_load_value_flat_slot(
@@ -722,8 +724,8 @@ fn collect_compound_type(value_type: &ComponentAbiType, seen: &mut BTreeSet<Comp
       collect_compound_type(error, seen, ordered);
     }
     ComponentAbiType::Struct(record) => {
-      for (_, field_type) in &record.fields {
-        collect_compound_type(field_type, seen, ordered);
+      for field in &record.fields {
+        collect_compound_type(&field.value_type, seen, ordered);
       }
     }
     ComponentAbiType::Enum(enum_type) => {
@@ -899,8 +901,8 @@ pub(super) fn build_component_drop_fn(
     }
     ComponentAbiType::Struct(record) => {
       let (_, offsets) = component_struct_layout(record);
-      for ((_, field_type), offset) in record.fields.iter().zip(offsets) {
-        push_component_owned_child_drop(&mut instructions, field_type, 0, offset, drop_indices);
+      for (field, offset) in record.fields.iter().zip(offsets) {
+        push_component_owned_child_drop(&mut instructions, &field.value_type, 0, offset, drop_indices);
       }
     }
     ComponentAbiType::Enum(enum_type) => {
@@ -1510,8 +1512,9 @@ pub(super) fn build_component_struct_lift_fn(
     Instruction::I32Const(nominal_tag_id),
     Instruction::I32Store(mem_arg_i32(4)),
   ]);
-  for (index, ((_, field_type), field_offset)) in record.fields.iter().zip(offsets).enumerate() {
-    let compact_field = struct_layout.fields[index];
+  for (field, field_offset) in record.fields.iter().zip(offsets) {
+    let field_type = &field.value_type;
+    let compact_field = struct_layout.fields[field.internal_index];
     if compact_field.kind == StructFieldKind::UnitZero {
       continue;
     }
@@ -1626,8 +1629,9 @@ pub(super) fn build_component_struct_lower_fn(
     Instruction::Unreachable,
     Instruction::End,
   ]);
-  for (index, ((_, field_type), field_offset)) in record.fields.iter().zip(offsets).enumerate() {
-    let compact_field = struct_layout.fields[index];
+  for (field, field_offset) in record.fields.iter().zip(offsets) {
+    let field_type = &field.value_type;
+    let compact_field = struct_layout.fields[field.internal_index];
     if matches!(field_type, ComponentAbiType::Unit) {
       continue;
     }

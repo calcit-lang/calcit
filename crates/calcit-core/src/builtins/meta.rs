@@ -3147,6 +3147,7 @@ mod tests {
         definition_ref: None,
         name: EdnTag::new("ShownMaybe"),
         fields: Arc::new(vec![EdnTag::new("none"), EdnTag::new("some")]),
+        declaration_fields: None,
         field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 2]),
         generics: Arc::new(vec![Arc::from("T")]),
         where_bounds: Arc::new(vec![CalcitGenericBound {

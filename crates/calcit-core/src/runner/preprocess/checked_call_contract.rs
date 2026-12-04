@@ -1408,6 +1408,7 @@ mod tests {
           definition_ref: None,
           name: EdnTag::new("Result"),
           fields: Arc::new(vec![EdnTag::new("err"), EdnTag::new("ok")]),
+          declaration_fields: None,
           field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 2]),
           generics: Arc::new(vec![Arc::from("T"), Arc::from("E")]),
           where_bounds: Arc::new(vec![]),

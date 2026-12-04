@@ -410,10 +410,11 @@ fn validate_db_exec_result<'a>(abi_type: &'a ComponentAbiType, slot: &mut Option
   };
   let matches_shape = matches!(
     record.fields.as_slice(),
-    [(f0, ComponentAbiType::Option(inner)), (f1, ComponentAbiType::Numeric(CalcitNumericRefinement::UInt64))]
-      if f0 == "last-insert-id"
-        && matches!(inner.as_ref(), ComponentAbiType::Numeric(CalcitNumericRefinement::Int64))
-        && f1 == "rows-affected"
+    [f0, f1]
+      if f0.name == "last-insert-id"
+        && matches!(&f0.value_type, ComponentAbiType::Option(inner) if matches!(inner.as_ref(), ComponentAbiType::Numeric(CalcitNumericRefinement::Int64)))
+        && f1.name == "rows-affected"
+        && matches!(f1.value_type, ComponentAbiType::Numeric(CalcitNumericRefinement::UInt64))
   );
   if !matches_shape {
     return Err(format!(
@@ -432,8 +433,11 @@ fn validate_db_query_result<'a>(abi_type: &'a ComponentAbiType, slot: &mut Optio
   };
   let matches_shape = matches!(
     record.fields.as_slice(),
-    [(f0, ComponentAbiType::List(col)), (f1, ComponentAbiType::String)]
-      if f0 == "columns" && matches!(col.as_ref(), ComponentAbiType::String) && f1 == "rows-json"
+    [f0, f1]
+      if f0.name == "columns"
+        && matches!(&f0.value_type, ComponentAbiType::List(col) if matches!(col.as_ref(), ComponentAbiType::String))
+        && f1.name == "rows-json"
+        && matches!(f1.value_type, ComponentAbiType::String)
   );
   if !matches_shape {
     return Err(format!(

@@ -36,7 +36,7 @@ thread_local! {
   static STRUCT_FIELD_INDEX_CACHE: RefCell<HashMap<usize, FieldIndexCacheEntry>> = RefCell::new(HashMap::new());
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct CalcitStructDef {
   /// Qualified source declaration (`namespace/definition`) when known.
   /// Runtime values and static annotations retain this identity across
@@ -44,6 +44,9 @@ pub struct CalcitStructDef {
   pub definition_ref: Option<Arc<str>>,
   pub name: EdnTag,
   pub fields: Arc<Vec<EdnTag>>,
+  /// Original source declaration order of fields, when captured from `defstruct` / `&struct-def:new`.
+  /// Excluded from `PartialEq`/`Eq`/`Hash`/`Ord` so internal runtime equality and hashing stay alphabetical.
+  pub declaration_fields: Option<Arc<Vec<EdnTag>>>,
   pub field_types: Arc<Vec<Arc<CalcitTypeAnnotation>>>,
   pub generics: Arc<Vec<Arc<str>>>,
   pub where_bounds: Arc<Vec<CalcitGenericBound>>,
@@ -52,6 +55,19 @@ pub struct CalcitStructDef {
   pub field_defaults: Arc<Vec<Option<Calcit>>>,
   /// Trait implementations attached to this struct (multiple allowed for composition)
   pub impls: Vec<Arc<CalcitImpl>>,
+}
+
+impl PartialEq for CalcitStructDef {
+  fn eq(&self, other: &Self) -> bool {
+    self.definition_ref == other.definition_ref
+      && self.name == other.name
+      && self.fields == other.fields
+      && self.field_types == other.field_types
+      && self.generics == other.generics
+      && self.where_bounds == other.where_bounds
+      && self.field_defaults == other.field_defaults
+      && self.impls == other.impls
+  }
 }
 
 impl CalcitStructDef {
@@ -63,11 +79,17 @@ impl CalcitStructDef {
       definition_ref: None,
       name,
       fields: Arc::new(fields),
+      declaration_fields: None,
       field_types: Arc::new(field_types),
       generics,
       where_bounds: Arc::new(vec![]),
       impls: vec![],
     }
+  }
+
+  /// Field names in original source declaration order, falling back to alphabetical `fields` when absent.
+  pub fn declaration_fields(&self) -> &[EdnTag] {
+    self.declaration_fields.as_deref().map_or(self.fields.as_slice(), Vec::as_slice)
   }
 
   /// Declared default of the field at `idx`, if any.
@@ -239,6 +261,7 @@ mod tests {
         definition_ref: Some(Arc::from(format!("{namespace}/Item"))),
         name: EdnTag::new("Item"),
         fields: Arc::new(vec![]),
+        declaration_fields: None,
         field_types: Arc::new(vec![]),
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
@@ -254,6 +277,7 @@ mod tests {
       definition_ref: Some(Arc::from("app/Wrapper")),
       name: EdnTag::new("Wrapper"),
       fields: Arc::new(vec![EdnTag::new("item")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![field_type]),
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),

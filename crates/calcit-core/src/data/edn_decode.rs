@@ -754,6 +754,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("Person"),
       fields: Arc::new(vec![EdnTag::new("age"), EdnTag::new("name")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::String)]),
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),
@@ -801,6 +802,7 @@ mod tests {
         definition_ref: None,
         name: EdnTag::new("Option"),
         fields: Arc::new(vec![EdnTag::new("none"), EdnTag::new("some")]),
+        declaration_fields: None,
         field_types: Arc::new(vec![
           Arc::new(CalcitTypeAnnotation::Dynamic),
           Arc::new(CalcitTypeAnnotation::Dynamic),
@@ -824,6 +826,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("Person"),
       fields: Arc::new(vec![EdnTag::new("age"), EdnTag::new("name")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![
         Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
         Arc::new(CalcitTypeAnnotation::String),
@@ -885,6 +888,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("Response"),
       fields: Arc::new(vec![EdnTag::new("code"), EdnTag::new("message"), EdnTag::new("body")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![
         Arc::new(CalcitTypeAnnotation::Number),
         Arc::new(CalcitTypeAnnotation::Dynamic),
@@ -1070,6 +1074,7 @@ mod tests {
         definition_ref: None,
         name: EdnTag::new("ResultText"),
         fields: Arc::new(vec![EdnTag::new("err"), EdnTag::new("ok")]),
+        declaration_fields: None,
         field_types: Arc::new(vec![calcit::DYNAMIC_TYPE.clone(), calcit::DYNAMIC_TYPE.clone()]),
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
