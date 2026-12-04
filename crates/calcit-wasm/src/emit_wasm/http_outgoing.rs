@@ -4,12 +4,12 @@ use wasm_encoder::Section;
 
 pub(super) const MODULE: &str = "calcit:http/upstream@0.1.0";
 
-pub(super) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
+pub(super) fn core_imports_module(core: &[u8], module: &str) -> Result<bool, String> {
   for section in wasmparser::Parser::new(0).parse_all(core) {
     match section.map_err(|e| e.to_string())? {
       wasmparser::Payload::ImportSection(imports) => {
         for import in imports.into_imports() {
-          if import.map_err(|e| e.to_string())?.module == MODULE {
+          if import.map_err(|e| e.to_string())?.module == module {
             return Ok(true);
           }
         }
@@ -22,19 +22,32 @@ pub(super) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
   Ok(false)
 }
 
-pub(super) fn package(mut core: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(super) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
+  core_imports_module(core, MODULE)
+}
+
+fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u8>, String> {
   wasm_encoder::CustomSection {
     name: "component-type".into(),
     data: include_bytes!("http-service.section").as_slice().into(),
   }
   .append_to(&mut core);
-  let err = |e| format!("E_WASI_HTTP_UPSTREAM: {e:#}");
-  let service = wit_component::ComponentEncoder::default()
+  let err = |e| format!("{err_prefix}: {e:#}");
+  wit_component::ComponentEncoder::default()
     .module(&core)
     .map_err(err)?
     .validate(true)
     .encode()
-    .map_err(err)?;
+    .map_err(err)
+}
+
+pub(super) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
+  encode_service_component(core, "E_WASI_HTTP_COMPONENT")
+}
+
+pub(super) fn package(core: Vec<u8>) -> Result<Vec<u8>, String> {
+  let err = |e| format!("E_WASI_HTTP_UPSTREAM: {e:#}");
+  let service = encode_service_component(core, "E_WASI_HTTP_UPSTREAM")?;
   let mut validator = wasmparser::Validator::new();
   let service = Component::from_bytes(&mut validator, "service", service).map_err(err)?;
   let transport = Component::from_bytes(&mut validator, "transport", include_bytes!("http-outgoing.wasm").as_slice()).map_err(err)?;

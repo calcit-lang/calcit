@@ -20,6 +20,7 @@ package calcit:service;
 world outgoing {
   include calcit:db/http-service@0.1.0;
   import calcit:http/upstream@0.1.0;
+  import wasi:cli/environment@0.2.12;
 }
 WIT
 wasm-tools component embed "$out/wit" --only-custom -o "$dest/http-service.section"

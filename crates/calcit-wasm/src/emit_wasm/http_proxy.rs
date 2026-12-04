@@ -37,7 +37,12 @@ pub(super) struct WasiHttpLayoutInfo {
   pub(super) resp_body_idx: usize,
 }
 
-pub(super) fn wasi_http_proxy_imports(include_stdio: bool, include_clocks: bool, include_random: bool) -> Vec<HostImport> {
+pub(super) fn wasi_http_proxy_imports(
+  include_stdio: bool,
+  include_clocks: bool,
+  include_random: bool,
+  include_env: bool,
+) -> Vec<HostImport> {
   let http_types = "wasi:http/types@0.2.12";
   let io_streams = "wasi:io/streams@0.2.12";
   let io_error = "wasi:io/error@0.2.12";
@@ -230,6 +235,14 @@ pub(super) fn wasi_http_proxy_imports(include_stdio: bool, include_clocks: bool,
       module: "wasi:random/random@0.2.12".into(),
       name: "get-random-bytes".into(),
       params: vec![ValType::I64, ValType::I32],
+      results: vec![],
+    });
+  }
+  if include_env {
+    imports.push(HostImport {
+      module: "wasi:cli/environment@0.2.12".into(),
+      name: "get-environment".into(),
+      params: vec![ValType::I32],
       results: vec![],
     });
   }

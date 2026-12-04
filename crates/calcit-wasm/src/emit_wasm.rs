@@ -408,6 +408,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     wasi_http_proxy && (trap_diagnostics || reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_stdio));
   let wasi_http_clocks = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_clocks);
   let wasi_http_random = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_random);
+  let wasi_http_env = wasi_http_proxy && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_env);
   let wasi_command_file = wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_file);
   let wasi_command_read_dir =
     wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_read_dir);
@@ -555,6 +556,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
         wasi_http_stdio,
         wasi_http_clocks,
         wasi_http_random,
+        wasi_http_env,
       ));
     }
     for adapter in &mut component_import_adapters {
@@ -1100,10 +1102,15 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     ));
   }
 
-  if wasi_command_component {
+  if wasi_command_component || (wasi_http_proxy && wasi_http_env) {
+    let env_module = if wasi_http_proxy {
+      "wasi:cli/environment@0.2.12"
+    } else {
+      "wasi:cli/environment@0.3.1"
+    };
     let environment_idx = *index_host_imports(&host_imports)
-      .get(&("wasi:cli/environment@0.3.1".into(), "get-environment".into()))
-      .expect("WASI 0.3 environment import must be registered");
+      .get(&(env_module.into(), "get-environment".into()))
+      .expect("WASI environment import must be registered");
     let get_env_idx = num_imports + compiled_fns.len() as u32;
     runtime_fn_index.insert("__rt_wasi_get_env".into(), get_env_idx);
     compiled_fns.push(build_wasi_component_get_env_fn(
@@ -2214,6 +2221,8 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       WasiWorld::Http => {
         if http_outgoing::core_imports_upstream(&wasm_bytes)? {
           http_outgoing::package(wasm_bytes)?
+        } else if http_outgoing::core_imports_module(&wasm_bytes, "wasi:cli/environment@0.2.12")? {
+          http_outgoing::package_service_component(wasm_bytes)?
         } else if component_import_adapters.is_empty() {
           calcit_bindgen::package_wasi_http_proxy(&wasm_bytes)?
         } else {
@@ -8901,8 +8910,11 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::FormatToLisp => emit_format_to_lisp(ctx, args),
     CalcitProc::GetEnv => {
       expect_arity(1, args, "&get-env")?;
-      if ctx.target == WasmTarget::Wasi && ctx.world == WasiWorld::Http {
-        return Err("E_WASI_HTTP_CAPABILITY: `&get-env` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available".into());
+      if ctx.target == WasmTarget::Wasi
+        && ctx.boundary == WasmBoundary::Component
+        && !ctx.runtime_fn_index.contains_key("__rt_wasi_get_env")
+      {
+        return Err("E_WASI_HTTP_CAPABILITY: `&get-env` needs a reachable WASI environment effect".into());
       }
       emit_expr(ctx, &args[0])?;
       let name = ctx.alloc_local();

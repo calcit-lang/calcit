@@ -70,6 +70,27 @@ calcit wasi calcit.cirru --entry http --world http --emit-path out
 wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 ```
 
+### 2.1 只读运行时配置（`get-env`）
+
+`--world http` 处理器可直接调用 `get-env`（返回 `Option String`）读取宿主注入的只读环境变量；编译器按可达性仅在入口实际调用 `get-env` 时导入 `wasi:cli/environment@0.2.12`，未调用 `get-env` 的服务不会引入环境接口导入：
+
+```cirru.no-check
+defn handle-request (req)
+  hint-fn $ Fn HttpRequest $ -> (Result HttpResponse String)
+  let
+      mode $ .unwrap-or (get-env |APP_MODE) |dev
+    Result :ok $ HttpResponse (:status 200)
+      :headers $ []
+      :body $ HttpBody :text mode
+```
+
+运行 `wasmtime serve` 时通过 `-Scli=y --env KEY=VALUE` 传入只读配置：
+
+```bash
+calcit wasi calcit.cirru --entry http --world http --emit-path out
+wasmtime serve -Scli=y --env APP_MODE=prod --addr 127.0.0.1:8080 out/program.wasm
+```
+
 ## 3. 服务内调用受控上游（`calcit:http/upstream@0.1.0`）
 
 当微服务需要转发或聚合固定上游时，用 `defwasm-import` 导入同步有界 `send` 接口（CLI 仅在入口可达 `send` 时自动组合出站适配器，请求与响应上限各 4 MiB）：
@@ -154,4 +175,5 @@ wasmtime serve --addr 127.0.0.1:8080 target/composed.wasm
 ## 限制
 
 - 默认 `calcit wasi --world http` 当前产出 WASI Preview 2 `incoming-handler@0.2.12` 组件以兼容主流宿主；WASI 0.3 原生流式服务通过独立组件组合路径交付。
+- `--world http` 中的 `get-env` 仅提供只读进程启动环境变量视图（`wasi:cli/environment@0.2.12`），不提供动态刷新键值配置（未来按需扩展 `wasi:config/store`）。
 - 有界出站接口不支持任意动态域名跳转、裸 Socket 或跳过 `max-response-bytes` 上限。
