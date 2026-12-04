@@ -155,7 +155,6 @@ pub fn data_to_calcit(x: &Calcit, ns: &str, at_def: &str) -> Result<Calcit, Stri
     StructDef(struct_def) => {
       let CalcitStructDef {
         name,
-        fields,
         field_types,
         generics,
         where_bounds,
@@ -193,7 +192,13 @@ pub fn data_to_calcit(x: &Calcit, ns: &str, at_def: &str) -> Result<Calcit, Stri
       if let Some(where_form) = where_bounds_to_calcit_form(where_bounds.as_ref(), ns, at_def) {
         ys.push(where_form);
       }
-      for (field, field_type) in fields.iter().zip(field_types.iter()) {
+      for field in struct_def.declaration_fields() {
+        let Some(idx) = struct_def.index_of(field.ref_str()) else {
+          continue;
+        };
+        let Some(field_type) = field_types.get(idx) else {
+          continue;
+        };
         ys.push(Calcit::from(CalcitList::from(&[
           Calcit::tag(field.ref_str()),
           field_type.to_calcit(),
@@ -243,7 +248,7 @@ pub fn data_to_calcit(x: &Calcit, ns: &str, at_def: &str) -> Result<Calcit, Stri
       if let Some(where_form) = where_bounds_to_calcit_form(enum_def.where_bounds(), ns, at_def) {
         ys.push(where_form);
       }
-      for variant in enum_def.variants() {
+      for variant in enum_def.variants_in_declaration_order() {
         let mut variant_form = vec![Calcit::tag(variant.tag.ref_str())];
         for payload_type in variant.payload_types() {
           variant_form.push(payload_type.to_calcit());

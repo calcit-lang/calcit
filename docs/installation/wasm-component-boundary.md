@@ -87,20 +87,20 @@ calcit ffi export --boundary component > "$out/interface.cirru"
 calcit-bindgen validate "$out/interface.cirru" --wit ./wit
 ```
 
-`calcit wasm --boundary component` 按 Calcit schema 生成适配器。单独运行 `calcit-bindgen validate` 只检查导出的接口；加上 `--wit` 才会逐项比对实际使用的函数签名、record 字段顺序和 variant 分支顺序。例如，WASI 系统时钟的字段依次是 `seconds` 和 `nanoseconds`。如果 Calcit 的规范化顺序相反，两边即使都使用指针返回，读取 `seconds` 也可能得到纳秒值。此时应先修正边界再封装。流式服务示例通过 WASI 绑定按名称读取两个字段，将它们作为独立标量传给 Calcit，并用固定时间验证结果。[示例与复现命令](../../profiling/wasi-http-stream/README.md)
+`calcit wasm --boundary component` 与 `calcit ffi export --boundary component` 在 Component ABI 边界（Canonical ABI flat shape、linear-memory 字段偏移与 variant discriminant）保留 `defstruct` 字段与 `defenum` case 的源码声明顺序；当类型缺少源码声明顺序记录时回退为字母序。Calcit 内部（Runtime、JS/Native 相等性与哈希、`--boundary native` 与 WASM 堆布局）仍保持字母序规范化，并在 Component 边界的 lift/lower 过程中自动完成内部槽位与外部 WIT 声明顺序的映射。例如在 Calcit 中按外部 WIT 顺序声明 `(defstruct Datetime (:seconds UInt64) (:nanoseconds UInt32))`，Component 边界就会直接生成先 `seconds` 后 `nanoseconds` 的记录布局，同时不改变 Calcit 内部等值与排序语义。仍建议在 `wasm-tools component embed` 前运行 `calcit-bindgen validate "$out/interface.cirru" --wit ./wit`，逐项比对实际函数签名、record 字段声明顺序与 variant case 声明顺序，及早发现本地 `.cirru` 与外部 `.wit` 的不一致。[示例与复现命令](../../profiling/wasi-http-stream/README.md)
 
 可用 `calcit-bindgen validate --help` 确认本机是否支持 `--wit`。已发布的 0.1.13 缺少该选项，示例文档给出了经过验证的 bindgen 提交。
 
 ## 类型闭包
 
-0.15.1 已加入 monomorphic Struct record 的同步 core adapter：字段名称、顺序与嵌套类型来自规范化后的
-`defstruct` schema，record field layout 复用与 List/Option/Result 相同的递归 value walker；不会从运行时值猜测字段。
+0.15.1 已加入 monomorphic Struct record 的同步 core adapter：record 字段名称与嵌套类型来自单态化后的
+`defstruct` schema，Component ABI 边界顺序保留源码声明顺序（缺省时回退字母序）并与 Calcit 内部字母序槽位映射；record field layout 复用与 List/Option/Result 相同的递归 value walker；不会从运行时值猜测字段。
 Struct 参数按字段 flat shape 展开，多结果返回仍使用 Canonical ABI return area；lift/lower 都验证 canonical memory、
 Calcit 内部 field count 与 nominal struct tag。嵌套 Struct 以及字段中已经受支持的闭合类型共用同一套递归规则，
 generic 必须在边界处已经具体化。同步 direct adapter 会在 schema 阶段拒绝总计超过 16 个 flat values 的参数签名，
 在 indirect parameter lowering 完成前不会生成不符合 Canonical ABI 的 core 函数。
 
-闭合单态 Enum 的 case 顺序来自规范化后的 `defenum` schema，并直接决定从零开始的 discriminant；无 payload、
+闭合单态 Enum 的 case 顺序在 Component ABI 边界来自源码声明顺序（缺省时回退字母序），并直接决定从零开始的外部 WIT discriminant，lift/lower 时按变体名称与内部字母序布局映射；无 payload、
 单 payload 和多 payload case 都使用同一套递归布局，多 payload 在 WIT 中由 consumer 表达为 tuple。payload 可以继续包含
 已支持的闭合类型与 Struct。边界不会根据运行时 tag 猜测 declaration，也不会接受 anonymous/open Enum、generic Enum、
 递归 Enum 或无法解析的声明；无 payload case 应直接省略 payload，显式 `Unit` payload 会给出带 schema path 的错误。
@@ -141,7 +141,7 @@ Canonical ABI 对应的 `i32`、`i64`、`f32` 或 `f64`。Buffer 映射到 WIT
 `list<u8>`，String 映射到 WIT `string`；`List<T>` 只接受闭合、单态且 item type 已受支持的 schema，
 并递归使用对应元素 layout，不把异构值或 `Dynamic` 猜成列表元素。Buffer、String 和 List 的 core 参数
 都展开为 `(ptr,len)`，但 lift 后保持不同的 Calcit 类型。Option/Result 与普通 Enum 使用统一 variant layout
-与 flat join；Struct 按规范化 schema field layout 递归组合相同 value shape，不为每个类型组合增加独立规则。
+与 flat join；Struct 按声明顺序（或回退字母序）的 schema field layout 递归组合相同 value shape，并与内部字母序槽位映射，不为每个类型组合增加独立规则。
 export 对应 `canon lift`，超过同步 Canonical ABI 单结果上限的 flat results 返回指向 return area 的 `i32`
 指针；import 对应 `canon lower`，结果使用 caller 传入的 return area，再复制回对应的 Calcit 值。两者是
 Canonical ABI 针对不同方向规定的函数形状，不是可以互换的自定义约定。core module 只保留显式声明的

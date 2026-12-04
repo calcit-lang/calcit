@@ -533,6 +533,7 @@ fn literal_tag_map_codec_hint(
     definition_ref: None,
     name: cirru_edn::EdnTag::from("__wasm_literal_map__"),
     fields: Arc::new(fields),
+    declaration_fields: None,
     field_types: Arc::new(field_types),
     generics: Arc::new(vec![]),
     where_bounds: Arc::new(vec![]),

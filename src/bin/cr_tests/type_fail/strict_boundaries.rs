@@ -19,6 +19,7 @@ fn strict_type_fail_dynamic_nominal_argument_reports_decoder_migration() {
       definition_ref: None,
       name: cirru_edn::EdnTag::new("Person"),
       fields: Arc::new(vec![cirru_edn::EdnTag::new("name")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]),
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),

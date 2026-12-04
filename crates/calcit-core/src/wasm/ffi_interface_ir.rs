@@ -898,6 +898,7 @@ fn convert_declaration(
   declarations: &LocalTypeDeclarations,
   required: &mut BTreeSet<String>,
   allow_native_extensions: bool,
+  use_declaration_order: bool,
 ) -> Result<FfiTypeDeclarationIr, Vec<FfiInterfaceDiagnostic>> {
   let mut diagnostics = Vec::new();
   let parameters = declaration_type_parameters(source);
@@ -926,8 +927,21 @@ fn convert_declaration(
           "Expose an unbounded transport struct or keep trait-constrained normalization in handwritten Calcit code.",
         ));
       }
-      let mut fields = Vec::with_capacity(nominal.fields.len());
-      for (index, (name, annotation)) in nominal.fields.iter().zip(nominal.field_types.iter()).enumerate() {
+      let ordered_fields: Vec<(&cirru_edn::EdnTag, &std::sync::Arc<CalcitTypeAnnotation>)> = if use_declaration_order {
+        nominal
+          .declaration_fields()
+          .iter()
+          .filter_map(|name| {
+            nominal
+              .index_of(name.ref_str())
+              .and_then(|idx| nominal.field_types.get(idx).map(|annotation| (name, annotation)))
+          })
+          .collect()
+      } else {
+        nominal.fields.iter().zip(nominal.field_types.iter()).collect()
+      };
+      let mut fields = Vec::with_capacity(ordered_fields.len());
+      for (index, (name, annotation)) in ordered_fields.into_iter().enumerate() {
         match convert_type(
           annotation,
           owner_definition,
@@ -967,8 +981,13 @@ fn convert_declaration(
           "Expose an unbounded transport enum or keep trait-constrained normalization in handwritten Calcit code.",
         ));
       }
-      let mut variants = Vec::with_capacity(nominal.variants().len());
-      for (variant_index, variant) in nominal.variants().iter().enumerate() {
+      let ordered_variants = if use_declaration_order {
+        nominal.variants_in_declaration_order()
+      } else {
+        nominal.variants().iter().collect()
+      };
+      let mut variants = Vec::with_capacity(ordered_variants.len());
+      for (variant_index, variant) in ordered_variants.into_iter().enumerate() {
         let mut payload = Vec::with_capacity(variant.payload_types().len());
         for (payload_index, annotation) in variant.payload_types().iter().enumerate() {
           match convert_type(
@@ -1066,6 +1085,7 @@ fn convert_reachable_declarations(
   declarations: &LocalTypeDeclarations,
   required: &mut BTreeSet<String>,
   allow_native_extensions: bool,
+  use_declaration_order: bool,
 ) -> (Vec<FfiTypeDeclarationIr>, Vec<FfiInterfaceDiagnostic>) {
   let mut pending = required.iter().cloned().collect::<VecDeque<_>>();
   let mut visited = BTreeSet::new();
@@ -1119,7 +1139,14 @@ fn convert_reachable_declarations(
       ));
       continue;
     };
-    match convert_declaration(source, owner_definition, declarations, required, allow_native_extensions) {
+    match convert_declaration(
+      source,
+      owner_definition,
+      declarations,
+      required,
+      allow_native_extensions,
+      use_declaration_order,
+    ) {
       Ok(declaration) => {
         converted.insert(declaration.id().to_owned(), declaration);
       }
@@ -1459,7 +1486,8 @@ pub fn export_snapshot(snapshot: &Snapshot, namespace: Option<&str>) -> Result<F
       }
     };
     if signature.is_some() {
-      let (declarations, declaration_diagnostics) = convert_reachable_declarations(&id, &local_declarations, &mut required, true);
+      let (declarations, declaration_diagnostics) =
+        convert_reachable_declarations(&id, &local_declarations, &mut required, true, false);
       if declaration_diagnostics.is_empty() {
         for declaration in declarations {
           interface_declarations.insert(declaration.id().to_owned(), declaration);
@@ -1732,7 +1760,8 @@ pub fn export_component_snapshot(snapshot: &Snapshot, namespace: Option<&str>) -
       }
     }
     if signature.is_some() {
-      let (declarations, declaration_diagnostics) = convert_reachable_declarations(&id, &local_declarations, &mut required, false);
+      let (declarations, declaration_diagnostics) =
+        convert_reachable_declarations(&id, &local_declarations, &mut required, false, true);
       if !declaration_diagnostics.is_empty() {
         diagnostics.extend(declaration_diagnostics.into_iter().map(componentize_diagnostic));
         signature = None;
@@ -3587,5 +3616,267 @@ mod tests {
             ] if t0 == "err" && p0.len() == 1 && t1 == "ok" && p1.len() == 1
           )
     )));
+  }
+
+  #[test]
+  fn component_boundary_preserves_declaration_order_while_native_stays_alphabetical() {
+    let datetime_ref = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("test.ffi/Datetime"), Arc::new(vec![])));
+    let status_ref = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("test.ffi/Status"), Arc::new(vec![])));
+    let snap = snapshot(vec![
+      ("Datetime", data_entry("defstruct Datetime (:seconds UInt64) (:nanoseconds UInt32)")),
+      ("Status", data_entry("defenum Status (:zebra String) (:alpha UInt32) (:middle)")),
+      (
+        "echo-pair",
+        component_function_entry(
+          "defwasm-export echo-pair (dt status) dt",
+          vec![datetime_ref.clone(), status_ref.clone()],
+          datetime_ref,
+        ),
+      ),
+      (
+        "native-pair",
+        function_entry(
+          vec![
+            Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("test.ffi/Datetime"), Arc::new(vec![]))),
+            status_ref,
+          ],
+          Arc::new(CalcitTypeAnnotation::Unit),
+          native_metadata("native_pair"),
+        ),
+      ),
+    ]);
+
+    let component_report = export_component_snapshot(&snap, None).expect("component boundary export");
+    let component_dt_fields: Vec<&str> = component_report
+      .interface
+      .declarations
+      .iter()
+      .find_map(|decl| match decl {
+        FfiTypeDeclarationIr::Struct { id, fields, .. } if id == "test.ffi/Datetime" => {
+          Some(fields.iter().map(|f| f.name.as_str()).collect())
+        }
+        _ => None,
+      })
+      .expect("Datetime in component IR");
+    assert_eq!(component_dt_fields, vec!["seconds", "nanoseconds"]);
+
+    let component_status_variants: Vec<&str> = component_report
+      .interface
+      .declarations
+      .iter()
+      .find_map(|decl| match decl {
+        FfiTypeDeclarationIr::Enum { id, variants, .. } if id == "test.ffi/Status" => {
+          Some(variants.iter().map(|v| v.name.as_str()).collect())
+        }
+        _ => None,
+      })
+      .expect("Status in component IR");
+    assert_eq!(component_status_variants, vec!["zebra", "alpha", "middle"]);
+
+    let native_report = export_snapshot(&snap, None).expect("native boundary export");
+    let native_dt_fields: Vec<&str> = native_report
+      .interface
+      .declarations
+      .iter()
+      .find_map(|decl| match decl {
+        FfiTypeDeclarationIr::Struct { id, fields, .. } if id == "test.ffi/Datetime" => {
+          Some(fields.iter().map(|f| f.name.as_str()).collect())
+        }
+        _ => None,
+      })
+      .expect("Datetime in native IR");
+    assert_eq!(native_dt_fields, vec!["nanoseconds", "seconds"]);
+
+    let native_status_variants: Vec<&str> = native_report
+      .interface
+      .declarations
+      .iter()
+      .find_map(|decl| match decl {
+        FfiTypeDeclarationIr::Enum { id, variants, .. } if id == "test.ffi/Status" => {
+          Some(variants.iter().map(|v| v.name.as_str()).collect())
+        }
+        _ => None,
+      })
+      .expect("Status in native IR");
+    assert_eq!(native_status_variants, vec!["alpha", "middle", "zebra"]);
+
+    let fallback_struct = Arc::new(CalcitStructDef {
+      name: cirru_edn::EdnTag::new("FallbackStruct"),
+      definition_ref: Some(Arc::from("test.ffi/FallbackStruct")),
+      fields: Arc::new(vec![cirru_edn::EdnTag::new("alpha"), cirru_edn::EdnTag::new("zebra")]),
+      declaration_fields: None,
+      field_types: Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt64)),
+      ]),
+      field_defaults: Default::default(),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    });
+    let fallback_enum_proto = crate::calcit::CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef {
+        name: cirru_edn::EdnTag::new("FallbackEnum"),
+        definition_ref: Some(Arc::from("test.ffi/FallbackEnum")),
+        fields: Arc::new(vec![
+          cirru_edn::EdnTag::new("alpha"),
+          cirru_edn::EdnTag::new("middle"),
+          cirru_edn::EdnTag::new("zebra"),
+        ]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 3]),
+        field_defaults: Default::default(),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        impls: vec![],
+      }),
+      vec![
+        Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![
+          CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32).to_calcit(),
+        ]))),
+        Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![]))),
+        Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![
+          CalcitTypeAnnotation::String.to_calcit(),
+        ]))),
+      ],
+    );
+    let fallback_enum = Arc::new(CalcitEnumDef::from_struct(fallback_enum_proto).expect("valid fallback enum"));
+    let empty_decls = LocalTypeDeclarations::default();
+    let mut required = BTreeSet::new();
+    let fallback_struct_ir = convert_declaration(
+      &LocalTypeDeclaration::Struct {
+        id: "test.ffi/FallbackStruct".to_owned(),
+        source_id: "test.ffi/FallbackStruct".to_owned(),
+        namespace: "test.ffi".to_owned(),
+        nominal: (*fallback_struct).clone(),
+      },
+      "test.ffi/use-fallback",
+      &empty_decls,
+      &mut required,
+      false,
+      true,
+    )
+    .expect("fallback struct IR");
+    let FfiTypeDeclarationIr::Struct { fields, .. } = fallback_struct_ir else {
+      panic!("expected Struct IR");
+    };
+    assert_eq!(fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["alpha", "zebra"]);
+
+    let fallback_enum_ir = convert_declaration(
+      &LocalTypeDeclaration::Enum {
+        id: "test.ffi/FallbackEnum".to_owned(),
+        source_id: "test.ffi/FallbackEnum".to_owned(),
+        namespace: "test.ffi".to_owned(),
+        nominal: (*fallback_enum).clone(),
+      },
+      "test.ffi/use-fallback",
+      &empty_decls,
+      &mut required,
+      false,
+      true,
+    )
+    .expect("fallback enum IR");
+    let FfiTypeDeclarationIr::Enum { variants, .. } = fallback_enum_ir else {
+      panic!("expected Enum IR");
+    };
+    assert_eq!(
+      variants.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(),
+      vec!["alpha", "middle", "zebra"]
+    );
+  }
+
+  #[test]
+  fn declaration_order_metadata_does_not_affect_struct_or_enum_equality_or_hash() {
+    use std::cmp::Ordering;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let make_struct = |decl: Option<Vec<&str>>| CalcitStructDef {
+      name: cirru_edn::EdnTag::new("Datetime"),
+      definition_ref: Some(Arc::from("test.ffi/Datetime")),
+      fields: Arc::new(vec![cirru_edn::EdnTag::new("nanoseconds"), cirru_edn::EdnTag::new("seconds")]),
+      declaration_fields: decl.map(|names| Arc::new(names.into_iter().map(cirru_edn::EdnTag::new).collect())),
+      field_types: Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt64)),
+      ]),
+      field_defaults: Default::default(),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    };
+    let s_decl = make_struct(Some(vec!["seconds", "nanoseconds"]));
+    let s_alpha = make_struct(Some(vec!["nanoseconds", "seconds"]));
+    let s_none = make_struct(None);
+
+    assert_eq!(s_decl, s_alpha);
+    assert_eq!(s_decl, s_none);
+
+    let cs_decl = Calcit::StructDef(Arc::new(s_decl.clone()));
+    let cs_alpha = Calcit::StructDef(Arc::new(s_alpha.clone()));
+    let cs_none = Calcit::StructDef(Arc::new(s_none.clone()));
+    assert_eq!(cs_decl, cs_alpha);
+    assert_eq!(cs_decl, cs_none);
+    assert_eq!(cs_decl.cmp(&cs_alpha), Ordering::Equal);
+    assert_eq!(cs_decl.cmp(&cs_none), Ordering::Equal);
+
+    let hash_struct = |s: &CalcitStructDef| {
+      let mut h = DefaultHasher::new();
+      s.hash(&mut h);
+      h.finish()
+    };
+    assert_eq!(hash_struct(&s_decl), hash_struct(&s_alpha));
+    assert_eq!(hash_struct(&s_decl), hash_struct(&s_none));
+
+    let make_enum = |decl: Option<Vec<&str>>| {
+      let proto = crate::calcit::CalcitStructValue::from_values(
+        Arc::new(CalcitStructDef {
+          name: cirru_edn::EdnTag::new("Status"),
+          definition_ref: Some(Arc::from("test.ffi/Status")),
+          fields: Arc::new(vec![
+            cirru_edn::EdnTag::new("alpha"),
+            cirru_edn::EdnTag::new("middle"),
+            cirru_edn::EdnTag::new("zebra"),
+          ]),
+          declaration_fields: decl.map(|names| Arc::new(names.into_iter().map(cirru_edn::EdnTag::new).collect())),
+          field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 3]),
+          field_defaults: Default::default(),
+          generics: Arc::new(vec![]),
+          where_bounds: Arc::new(vec![]),
+          impls: vec![],
+        }),
+        vec![
+          Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![
+            CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32).to_calcit(),
+          ]))),
+          Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![]))),
+          Calcit::List(Arc::new(crate::calcit::CalcitList::Vector(vec![
+            CalcitTypeAnnotation::String.to_calcit(),
+          ]))),
+        ],
+      );
+      CalcitEnumDef::from_struct(proto).expect("valid Status enum")
+    };
+    let e_decl = make_enum(Some(vec!["zebra", "alpha", "middle"]));
+    let e_alpha = make_enum(Some(vec!["alpha", "middle", "zebra"]));
+    let e_none = make_enum(None);
+    assert_eq!(e_decl, e_alpha);
+    assert_eq!(e_decl, e_none);
+
+    let c_decl = Calcit::EnumDef(Arc::new(e_decl));
+    let c_alpha = Calcit::EnumDef(Arc::new(e_alpha));
+    let c_none = Calcit::EnumDef(Arc::new(e_none));
+    assert_eq!(c_decl, c_alpha);
+    assert_eq!(c_decl, c_none);
+    assert_eq!(c_decl.cmp(&c_alpha), Ordering::Equal);
+    assert_eq!(c_decl.cmp(&c_none), Ordering::Equal);
+
+    let hash_calcit = |c: &Calcit| {
+      let mut h = DefaultHasher::new();
+      c.hash(&mut h);
+      h.finish()
+    };
+    assert_eq!(hash_calcit(&c_decl), hash_calcit(&c_alpha));
+    assert_eq!(hash_calcit(&c_decl), hash_calcit(&c_none));
   }
 }

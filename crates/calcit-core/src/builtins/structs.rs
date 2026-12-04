@@ -387,6 +387,7 @@ pub fn new_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     }
   }
 
+  let declaration_fields: Vec<EdnTag> = fields.iter().map(|(name, _, _)| name.to_owned()).collect();
   fields.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
   for idx in 1..fields.len() {
     if fields[idx - 1].0 == fields[idx].0 {
@@ -412,6 +413,7 @@ pub fn new_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     definition_ref: None,
     name: name_id,
     fields: Arc::new(field_names),
+    declaration_fields: Some(Arc::new(declaration_fields)),
     field_types: Arc::new(field_types),
     generics: Arc::new(generics),
     where_bounds: Arc::new(where_bounds),
@@ -537,6 +539,7 @@ pub fn new_enum(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     }
   }
 
+  let declaration_variants: Vec<EdnTag> = variants.iter().map(|(tag, _)| tag.to_owned()).collect();
   variants.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
   for idx in 1..variants.len() {
     if variants[idx - 1].0 == variants[idx].0 {
@@ -551,6 +554,7 @@ pub fn new_enum(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   let values: Vec<Calcit> = variants.iter().map(|(_, value)| value.to_owned()).collect();
 
   let mut struct_ref = CalcitStructDef::from_fields(name_id, fields);
+  struct_ref.declaration_fields = Some(Arc::new(declaration_variants));
   dedup_generic_names(&mut generics);
   struct_ref.generics = Arc::new(generics);
   struct_ref.where_bounds = Arc::new(where_bounds);
@@ -1650,6 +1654,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("RequiredNode"),
       fields: Arc::new(vec![EdnTag::new("next")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("RequiredNode"),
         Arc::new(vec![]),
@@ -1692,6 +1697,7 @@ mod tests {
       definition_ref: Some(Arc::from("tests.struct-alias/Box")),
       name: EdnTag::new("Box"),
       fields: Arc::new(vec![EdnTag::new("items")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("tests.struct-alias/Items"),
         Arc::new(vec![]),
@@ -1826,6 +1832,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("ShownBox"),
       fields: Arc::new(vec![EdnTag::new("value")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![CalcitGenericBound {

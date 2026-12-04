@@ -1325,18 +1325,18 @@ const host = {
     outputMemory.setUint32(retPtr, outputPtr, true);
     outputMemory.setUint32(retPtr + 4, values.length, true);
   },
-  "numeric-scalars": (f32, f64, i16, i32, i64, i8, u16, u32, u64, u8, retPtr) => {
+  "numeric-scalars": (i8, u8, i16, u16, i32, u32, i64, u64, f32, f64, retPtr) => {
     const memory = new DataView(instance.exports.memory.buffer);
-    memory.setFloat32(retPtr, f32, true);
-    memory.setFloat64(retPtr + 8, f64, true);
-    memory.setInt16(retPtr + 16, i16, true);
-    memory.setInt32(retPtr + 20, i32, true);
-    memory.setBigInt64(retPtr + 24, i64, true);
-    memory.setInt8(retPtr + 32, i8);
-    memory.setUint16(retPtr + 34, u16, true);
-    memory.setUint32(retPtr + 36, u32, true);
-    memory.setBigUint64(retPtr + 40, u64, true);
-    memory.setUint8(retPtr + 48, u8);
+    memory.setInt8(retPtr, i8);
+    memory.setUint8(retPtr + 1, u8);
+    memory.setInt16(retPtr + 2, i16, true);
+    memory.setUint16(retPtr + 4, u16, true);
+    memory.setInt32(retPtr + 8, i32, true);
+    memory.setUint32(retPtr + 12, u32, true);
+    memory.setBigInt64(retPtr + 16, i64, true);
+    memory.setBigUint64(retPtr + 24, u64, true);
+    memory.setFloat32(retPtr + 32, f32, true);
+    memory.setFloat64(retPtr + 40, f64, true);
   },
   "option-number": (discriminant, payload, retPtr) => {
     const memory = new DataView(instance.exports.memory.buffer);
@@ -1354,56 +1354,56 @@ const host = {
       memory.setUint32(retPtr + 12, errLen, true);
     }
   },
-  profile: (active, maybeDiscriminant, maybePtr, maybeLen, namePtr, nameLen, outcomeDiscriminant, outcomePtr, outcomeLen, scoresPtr, scoresLen, score, retPtr) => {
+  profile: (active, namePtr, nameLen, scoresPtr, scoresLen, score, maybeDiscriminant, maybePtr, maybeLen, outcomeDiscriminant, outcomePtr, outcomeLen, retPtr) => {
     if (active !== 0 && active !== 1) throw new Error(`host received invalid profile bool ${active}`);
-    const [copyMaybePtr, copyMaybeLen] = maybeDiscriminant === 0 ? [0, 0] : copyGuestBytes(maybePtr, maybeLen, 1);
     const [copyNamePtr, copyNameLen] = copyGuestBytes(namePtr, nameLen, 1);
-    const [copyOutcomePtr] = copyGuestBytes(outcomePtr, outcomeDiscriminant === 0 ? outcomeLen * 8 : outcomeLen, outcomeDiscriminant === 0 ? 8 : 1);
     const [copyScoresPtr] = copyGuestBytes(scoresPtr, scoresLen * 8, 8);
+    const [copyMaybePtr, copyMaybeLen] = maybeDiscriminant === 0 ? [0, 0] : copyGuestBytes(maybePtr, maybeLen, 1);
+    const [copyOutcomePtr] = copyGuestBytes(outcomePtr, outcomeDiscriminant === 0 ? outcomeLen * 8 : outcomeLen, outcomeDiscriminant === 0 ? 8 : 1);
     const memory = new DataView(instance.exports.memory.buffer);
     memory.setUint8(retPtr, active === 0 ? 1 : 0);
-    memory.setUint8(retPtr + 4, maybeDiscriminant);
-    memory.setUint32(retPtr + 8, copyMaybePtr, true);
-    memory.setUint32(retPtr + 12, copyMaybeLen, true);
-    memory.setUint32(retPtr + 16, copyNamePtr, true);
-    memory.setUint32(retPtr + 20, copyNameLen, true);
-    memory.setUint8(retPtr + 24, outcomeDiscriminant);
-    memory.setUint32(retPtr + 28, copyOutcomePtr, true);
-    memory.setUint32(retPtr + 32, outcomeLen, true);
-    memory.setUint32(retPtr + 36, copyScoresPtr, true);
-    memory.setUint32(retPtr + 40, scoresLen, true);
-    memory.setFloat64(retPtr + 48, score + 1, true);
+    memory.setUint32(retPtr + 4, copyNamePtr, true);
+    memory.setUint32(retPtr + 8, copyNameLen, true);
+    memory.setUint32(retPtr + 12, copyScoresPtr, true);
+    memory.setUint32(retPtr + 16, scoresLen, true);
+    memory.setFloat64(retPtr + 24, score + 1, true);
+    memory.setUint8(retPtr + 32, maybeDiscriminant);
+    memory.setUint32(retPtr + 36, copyMaybePtr, true);
+    memory.setUint32(retPtr + 40, copyMaybeLen, true);
+    memory.setUint8(retPtr + 44, outcomeDiscriminant);
+    memory.setUint32(retPtr + 48, copyOutcomePtr, true);
+    memory.setUint32(retPtr + 52, outcomeLen, true);
   },
   event: (discriminant, payload0, payload1, payload2, payload3, payload4, payload5, payload6, payload7, payload8, payload9, payload10, payload11, retPtr) => {
-    if (discriminant === 2) {
+    if (discriminant === 1) {
       const [copyNamePtr, copyNameLen] = copyGuestBytes(Number(payload0), Number(payload1), 1);
       const memory = new DataView(instance.exports.memory.buffer);
       memory.setUint8(retPtr, discriminant);
       memory.setUint32(retPtr + 8, copyNamePtr, true);
       memory.setUint32(retPtr + 12, copyNameLen, true);
     } else if (discriminant === 3) {
-      const [copyMaybePtr, copyMaybeLen] = Number(payload1) === 0 ? [0, 0] : copyGuestBytes(payload2, payload3, 1);
-      const [copyNamePtr, copyNameLen] = copyGuestBytes(payload4, payload5, 1);
-      const [copyOutcomePtr] = copyGuestBytes(payload7, payload6 === 0 ? payload8 * 8 : payload8, payload6 === 0 ? 8 : 1);
-      const [copyScoresPtr] = copyGuestBytes(payload9, payload10 * 8, 8);
+      const [copyNamePtr, copyNameLen] = copyGuestBytes(Number(payload1), payload2, 1);
+      const [copyScoresPtr] = copyGuestBytes(payload3, payload4 * 8, 8);
+      const [copyMaybePtr, copyMaybeLen] = payload6 === 0 ? [0, 0] : copyGuestBytes(payload7, payload8, 1);
+      const [copyOutcomePtr] = copyGuestBytes(payload10, payload9 === 0 ? payload11 * 8 : payload11, payload9 === 0 ? 8 : 1);
       const memory = new DataView(instance.exports.memory.buffer);
       memory.setUint8(retPtr, discriminant);
       memory.setUint8(retPtr + 8, Number(payload0));
-      memory.setUint8(retPtr + 12, Number(payload1));
-      memory.setUint32(retPtr + 16, copyMaybePtr, true);
-      memory.setUint32(retPtr + 20, copyMaybeLen, true);
-      memory.setUint32(retPtr + 24, copyNamePtr, true);
-      memory.setUint32(retPtr + 28, copyNameLen, true);
-      memory.setUint8(retPtr + 32, payload6);
-      memory.setUint32(retPtr + 36, copyOutcomePtr, true);
-      memory.setUint32(retPtr + 40, payload8, true);
-      memory.setUint32(retPtr + 44, copyScoresPtr, true);
-      memory.setUint32(retPtr + 48, payload10, true);
-      memory.setFloat64(retPtr + 56, payload11, true);
+      memory.setUint32(retPtr + 12, copyNamePtr, true);
+      memory.setUint32(retPtr + 16, copyNameLen, true);
+      memory.setUint32(retPtr + 20, copyScoresPtr, true);
+      memory.setUint32(retPtr + 24, payload4, true);
+      memory.setFloat64(retPtr + 32, payload5, true);
+      memory.setUint8(retPtr + 40, payload6);
+      memory.setUint32(retPtr + 44, copyMaybePtr, true);
+      memory.setUint32(retPtr + 48, copyMaybeLen, true);
+      memory.setUint8(retPtr + 52, payload9);
+      memory.setUint32(retPtr + 56, copyOutcomePtr, true);
+      memory.setUint32(retPtr + 60, payload11, true);
     } else {
       const memory = new DataView(instance.exports.memory.buffer);
       memory.setUint8(retPtr, discriminant);
-      if (discriminant === 1) {
+      if (discriminant === 2) {
         memory.setBigUint64(retPtr + 8, payload0, true);
         memory.setBigUint64(retPtr + 16, payload1, true);
       }
@@ -1501,28 +1501,28 @@ WebAssembly.instantiate(module, { host }).then(async result => {
   };
   const readProfile = ret => {
     const memory = new DataView(e.memory.buffer);
-    const namePtr = memory.getUint32(ret + 16, true);
-    const nameLen = memory.getUint32(ret + 20, true);
+    const namePtr = memory.getUint32(ret + 4, true);
+    const nameLen = memory.getUint32(ret + 8, true);
     return {
       name: Buffer.from(e.memory.buffer, namePtr, nameLen).toString("utf8"),
-      stats: { score: memory.getFloat64(ret + 48, true) },
-      maybeName: memory.getUint8(ret + 4) === 0
+      stats: { score: memory.getFloat64(ret + 24, true) },
+      maybeName: memory.getUint8(ret + 32) === 0
         ? null
-        : Buffer.from(e.memory.buffer, memory.getUint32(ret + 8, true), memory.getUint32(ret + 12, true)).toString("utf8"),
-      outcome: memory.getUint8(ret + 24) === 0
+        : Buffer.from(e.memory.buffer, memory.getUint32(ret + 36, true), memory.getUint32(ret + 40, true)).toString("utf8"),
+      outcome: memory.getUint8(ret + 44) === 0
         ? { ok: Array.from(
-            { length: memory.getUint32(ret + 32, true) },
-            (_, index) => memory.getFloat64(memory.getUint32(ret + 28, true) + index * 8, true),
+            { length: memory.getUint32(ret + 52, true) },
+            (_, index) => memory.getFloat64(memory.getUint32(ret + 48, true) + index * 8, true),
           ) }
         : { err: Buffer.from(
             e.memory.buffer,
-            memory.getUint32(ret + 28, true),
-            memory.getUint32(ret + 32, true),
+            memory.getUint32(ret + 48, true),
+            memory.getUint32(ret + 52, true),
           ).toString("utf8") },
       active: memory.getUint8(ret),
       scores: (() => {
-        const ptr = memory.getUint32(ret + 36, true);
-        const len = memory.getUint32(ret + 40, true);
+        const ptr = memory.getUint32(ret + 12, true);
+        const len = memory.getUint32(ret + 16, true);
         return Array.from({ length: len }, (_, index) => memory.getFloat64(ptr + index * 8, true));
       })(),
     };
@@ -1532,13 +1532,13 @@ WebAssembly.instantiate(module, { host }).then(async result => {
     const discriminant = memory.getUint8(ret);
     if (discriminant === 0) return { tag: "idle" };
     if (discriminant === 1) {
-      return { tag: "moved", values: [memory.getFloat64(ret + 8, true), memory.getFloat64(ret + 16, true)] };
-    }
-    if (discriminant === 2) {
       return {
         tag: "named",
         value: Buffer.from(e.memory.buffer, memory.getUint32(ret + 8, true), memory.getUint32(ret + 12, true)).toString("utf8"),
       };
+    }
+    if (discriminant === 2) {
+      return { tag: "moved", values: [memory.getFloat64(ret + 8, true), memory.getFloat64(ret + 16, true)] };
     }
     if (discriminant === 3) return { tag: "profile", value: readProfile(ret + 8) };
     throw new Error(`unexpected Event discriminant ${discriminant}`);
@@ -1546,16 +1546,16 @@ WebAssembly.instantiate(module, { host }).then(async result => {
   const readNumericScalars = ret => {
     const memory = new DataView(e.memory.buffer);
     return [
-      memory.getFloat32(ret, true),
-      memory.getFloat64(ret + 8, true),
-      memory.getInt16(ret + 16, true),
-      memory.getInt32(ret + 20, true),
-      memory.getBigInt64(ret + 24, true),
-      memory.getInt8(ret + 32),
-      memory.getUint16(ret + 34, true),
-      memory.getUint32(ret + 36, true),
-      memory.getBigUint64(ret + 40, true),
-      memory.getUint8(ret + 48),
+      memory.getInt8(ret),
+      memory.getUint8(ret + 1),
+      memory.getInt16(ret + 2, true),
+      memory.getUint16(ret + 4, true),
+      memory.getInt32(ret + 8, true),
+      memory.getUint32(ret + 12, true),
+      memory.getBigInt64(ret + 16, true),
+      memory.getBigUint64(ret + 24, true),
+      memory.getFloat32(ret + 32, true),
+      memory.getFloat64(ret + 40, true),
     ];
   };
   const expectBytes = (actual, expected, label) => {
@@ -1586,7 +1586,7 @@ WebAssembly.instantiate(module, { host }).then(async result => {
     return [discriminant, Buffer.from(e.memory.buffer, itemPtr, itemLen).toString("utf8")];
   };
   if (e["add-one"](41) !== 42) throw new Error("Number adapter did not round-trip");
-  const numericScalars = [1.5, 1.25, -32768, -2147483648, -9007199254740991n, -128, 65535, 4294967295, 9007199254740991n, 255];
+  const numericScalars = [-128, 255, -32768, 65535, -2147483648, 4294967295, -9007199254740991n, 9007199254740991n, 1.5, 1.25];
   for (const name of ["echo-numeric-scalars", "call-host-numeric-scalars"]) {
     const numericRet = e[name](...numericScalars);
     const actual = readNumericScalars(numericRet);
@@ -1596,11 +1596,11 @@ WebAssembly.instantiate(module, { host }).then(async result => {
     e[`cabi_post_${name}`](numericRet);
   }
   for (const invalid of [
-    [Number.NaN, ...numericScalars.slice(1)],
-    [...numericScalars.slice(0, 5), 128, ...numericScalars.slice(6)],
-    [...numericScalars.slice(0, 9), -1],
-    [...numericScalars.slice(0, 4), -9007199254740992n, ...numericScalars.slice(5)],
-    [...numericScalars.slice(0, 8), 9007199254740992n, numericScalars[9]],
+    [...numericScalars.slice(0, 8), Number.NaN, numericScalars[9]],
+    [128, ...numericScalars.slice(1)],
+    [numericScalars[0], -1, ...numericScalars.slice(2)],
+    [...numericScalars.slice(0, 6), -9007199254740992n, ...numericScalars.slice(7)],
+    [...numericScalars.slice(0, 7), 9007199254740992n, ...numericScalars.slice(8)],
   ]) {
     let trapped = false;
     try { te["echo-numeric-scalars"](...invalid); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
@@ -1679,13 +1679,13 @@ WebAssembly.instantiate(module, { host }).then(async result => {
     throw new Error("lifted Struct must share constructor identity, not a same-named foreign definition");
   }
   const makeProfileArgsOn = (exportsObj, active, hasMaybe, errText) => {
-    const [maybePtr, maybeLen] = hasMaybe ? allocateBytesOn(exportsObj, Buffer.from("Ada", "utf8")) : [0, 0];
     const [namePtr, nameLen] = allocateBytesOn(exportsObj, Buffer.from("Ada", "utf8"));
+    const [scoresPtr, scoresLen] = allocateNumberListOn(exportsObj, [1, 2, 3]);
+    const [maybePtr, maybeLen] = hasMaybe ? allocateBytesOn(exportsObj, Buffer.from("Ada", "utf8")) : [0, 0];
     const [outcomePtr, outcomeLen] = errText === null
       ? allocateNumberListOn(exportsObj, [4, 5])
       : allocateBytesOn(exportsObj, Buffer.from(errText, "utf8"));
-    const [scoresPtr, scoresLen] = allocateNumberListOn(exportsObj, [1, 2, 3]);
-    return [active, hasMaybe ? 1 : 0, maybePtr, maybeLen, namePtr, nameLen, errText === null ? 0 : 1, outcomePtr, outcomeLen, scoresPtr, scoresLen, 7.5];
+    return [active, namePtr, nameLen, scoresPtr, scoresLen, 7.5, hasMaybe ? 1 : 0, maybePtr, maybeLen, errText === null ? 0 : 1, outcomePtr, outcomeLen];
   };
   const makeProfileArgs = (active, hasMaybe, errText) => makeProfileArgsOn(e, active, hasMaybe, errText);
   const directProfileRet = e["echo-profile"](...makeProfileArgs(1, true, null));
@@ -1714,14 +1714,14 @@ WebAssembly.instantiate(module, { host }).then(async result => {
   e["cabi_post_call-host-profile"](hostAltProfileRet);
   const makeEventArgs = kind => {
     if (kind === "idle") return [0, 0n, 0n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    if (kind === "moved") return [1, floatBits(3), floatBits(4), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     if (kind === "named") {
       const [namePtr, nameLen] = allocateBytes(Buffer.from("Ada", "utf8"));
-      return [2, BigInt(namePtr), BigInt(nameLen), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+      return [1, BigInt(namePtr), BigInt(nameLen), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     }
-    const [active, maybeDisc, maybePtr, maybeLen, namePtr, nameLen, outcomeDisc, outcomePtr, outcomeLen, scoresPtr, scoresLen, score] =
+    if (kind === "moved") return [2, floatBits(3), floatBits(4), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    const [active, namePtr, nameLen, scoresPtr, scoresLen, score, maybeDisc, maybePtr, maybeLen, outcomeDisc, outcomePtr, outcomeLen] =
       makeProfileArgs(1, true, null);
-    return [3, BigInt(active), BigInt(maybeDisc), maybePtr, maybeLen, namePtr, nameLen, outcomeDisc, outcomePtr, outcomeLen, scoresPtr, scoresLen, score];
+    return [3, BigInt(active), BigInt(namePtr), nameLen, scoresPtr, scoresLen, score, maybeDisc, maybePtr, maybeLen, outcomeDisc, outcomePtr, outcomeLen];
   };
   for (const [kind, expected] of [
     ["idle", { tag: "idle" }],

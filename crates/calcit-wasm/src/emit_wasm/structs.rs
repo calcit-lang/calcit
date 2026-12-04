@@ -2,10 +2,16 @@ use super::*;
 use std::collections::BTreeSet;
 
 pub(super) fn component_struct_identity(record: &ComponentStructType) -> StructIdentity {
+  let mut fields = vec![String::new(); record.fields.len()];
+  for field in &record.fields {
+    if let Some(slot) = fields.get_mut(field.internal_index) {
+      slot.clone_from(&field.name);
+    }
+  }
   StructIdentity {
     name: record.tag.clone(),
     definition: (record.id != record.tag).then(|| record.id.clone()),
-    fields: record.fields.iter().map(|(name, _)| name.clone()).collect(),
+    fields,
   }
 }
 
@@ -665,9 +671,10 @@ pub(super) fn collect_struct_layouts(
     if let ComponentAbiType::Struct(record) = ty {
       let identity = component_struct_identity(record);
       field_kinds.entry(identity).or_insert_with(|| {
-        let mut kinds = Vec::with_capacity(record.fields.len());
-        let mut slot_kinds = Vec::with_capacity(record.fields.len());
-        for (_, field_ty) in &record.fields {
+        let mut kinds = vec![StructFieldKind::BoxedF64; record.fields.len()];
+        let mut slot_kinds = vec![ContainerSlotKind::DynamicBoxed; record.fields.len()];
+        for field in &record.fields {
+          let field_ty = &field.value_type;
           let field_kind = StructFieldKind::from_component_type(field_ty);
           let slot_kind = match field_ty {
             ComponentAbiType::Bool | ComponentAbiType::Unit | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => {
@@ -675,8 +682,8 @@ pub(super) fn collect_struct_layouts(
             }
             _ => ContainerSlotKind::ExactHeapPtr,
           };
-          kinds.push(field_kind);
-          slot_kinds.push(slot_kind);
+          kinds[field.internal_index] = field_kind;
+          slot_kinds[field.internal_index] = slot_kind;
         }
         let boxed_fallbacks = vec![BoxedF64Fallback::None; kinds.len()];
         (kinds, slot_kinds, boxed_fallbacks)
@@ -1217,6 +1224,7 @@ pub(super) fn try_parse_defrecord_form(code: &Calcit) -> Option<CalcitStructDef>
     definition_ref: None,
     name,
     fields: std::sync::Arc::new(fields),
+    declaration_fields: None,
     field_types: std::sync::Arc::new(vec![]),
     generics: std::sync::Arc::new(vec![]),
     where_bounds: std::sync::Arc::new(vec![]),

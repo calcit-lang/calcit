@@ -86,13 +86,21 @@ pub(super) fn validate(adapter: &ComponentImportAdapter) -> Result<(), String> {
   let (Struct(response), Enum(failure)) = (ok.as_ref(), fail.as_ref()) else {
     return Err(error());
   };
-  let [(body, Buffer), (headers, List(items)), (status, Numeric(UInt16))] = response.fields.as_slice() else {
+  let [f0, f1, f2] = response.fields.as_slice() else {
+    return Err(error());
+  };
+  let (body, Buffer, headers, List(items), status, Numeric(UInt16)) =
+    (&f0.name, &f0.value_type, &f1.name, &f1.value_type, &f2.name, &f2.value_type)
+  else {
     return Err(error());
   };
   let Struct(header) = items.as_ref() else {
     return Err(error());
   };
-  let [(name, String), (value, Buffer)] = header.fields.as_slice() else {
+  let [h0, h1] = header.fields.as_slice() else {
+    return Err(error());
+  };
+  let (name, String, value, Buffer) = (&h0.name, &h0.value_type, &h1.name, &h1.value_type) else {
     return Err(error());
   };
   if adapter.symbol != "send"

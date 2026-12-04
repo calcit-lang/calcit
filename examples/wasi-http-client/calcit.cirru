@@ -15,11 +15,11 @@
     %{} 'FileEntry
       :defs $ {}
         'HttpBody $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum HttpBody (:empty) (:text 'String) (:bytes 'Buffer)
+          :code $ quote $ defenum HttpBody (:bytes 'Buffer) (:empty) (:text 'String)
           :examples $ []
           :schema $ :: 'EnumDef
         'HttpError $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum HttpError (:capability-denied 'String) (:unsupported 'String) (:invalid-request 'String) (:transport 'String) (:response-too-large 'UInt64)
+          :code $ quote $ defenum HttpError (:capability-denied 'String) (:invalid-request 'String) (:response-too-large 'UInt64) (:transport 'String) (:unsupported 'String)
           :examples $ []
           :schema $ :: 'EnumDef
         'HttpHeader $ %{} 'CodeEntry (:doc |)
@@ -27,20 +27,23 @@
           :examples $ []
           :schema $ :: 'StructDef
         'HttpMethod $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum HttpMethod (:get) (:head) (:post) (:put) (:patch) (:delete) (:options)
+          :code $ quote $ defenum HttpMethod (:delete) (:get) (:head) (:options) (:patch) (:post) (:put)
           :examples $ []
           :schema $ :: 'EnumDef
         'HttpRequest $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct HttpRequest (:method 'component-wasm-async-import.starter/HttpMethod) (:url 'String)
-            :headers $ :: 'List 'component-wasm-async-import.starter/HttpHeader
+          :code $ quote $ defstruct HttpRequest
             :body 'component-wasm-async-import.starter/HttpBody
+            :headers $ :: 'List 'component-wasm-async-import.starter/HttpHeader
             :max-response-bytes 'UInt64
+            :method 'component-wasm-async-import.starter/HttpMethod
+            :url 'String
           :examples $ []
           :schema $ :: 'StructDef
         'HttpResponse $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defstruct HttpResponse (:status 'UInt16)
-            :headers $ :: 'List 'component-wasm-async-import.starter/HttpHeader
+          :code $ quote $ defstruct HttpResponse
             :body 'component-wasm-async-import.starter/HttpBody
+            :headers $ :: 'List 'component-wasm-async-import.starter/HttpHeader
+            :status 'UInt16
           :examples $ []
           :schema $ :: 'StructDef
         'call-host-http-request $ %{} 'CodeEntry (:doc |)

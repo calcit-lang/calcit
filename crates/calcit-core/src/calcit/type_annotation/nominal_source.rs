@@ -387,6 +387,7 @@ pub(super) fn parse_defstruct_code(items: &CalcitList) -> Option<CalcitStructDef
     fields.push((field_name, field_type, default_value));
   }
 
+  let declaration_fields: Vec<EdnTag> = fields.iter().map(|(name, _, _)| name.to_owned()).collect();
   fields.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
   for idx in 1..fields.len() {
     if fields[idx - 1].0 == fields[idx].0 {
@@ -409,6 +410,7 @@ pub(super) fn parse_defstruct_code(items: &CalcitList) -> Option<CalcitStructDef
     definition_ref,
     name,
     fields: Arc::new(field_names),
+    declaration_fields: Some(Arc::new(declaration_fields)),
     field_types: Arc::new(field_types),
     generics: Arc::new(generics),
     where_bounds: Arc::new(where_bounds),
@@ -431,12 +433,13 @@ pub(super) fn parse_defenum_code(items: &CalcitList) -> Option<CalcitEnumDef> {
     let Calcit::List(variant) = item else {
       return None;
     };
-    if is_impls_clause(variant) {
+    let offset = usize::from(variant.first().is_some_and(is_list_literal_head));
+    if offset == 0 && is_impls_clause(variant) {
       continue;
     }
-    let tag_form = variant.first()?;
+    let tag_form = variant.get(offset)?;
     let tag = parse_type_name(tag_form)?;
-    let payloads: Vec<Calcit> = variant.iter().skip(1).map(|v| v.to_owned()).collect();
+    let payloads: Vec<Calcit> = variant.iter().skip(offset + 1).map(|v| v.to_owned()).collect();
     let payload_value = if payloads.is_empty() {
       Calcit::Nil
     } else {
@@ -445,6 +448,7 @@ pub(super) fn parse_defenum_code(items: &CalcitList) -> Option<CalcitEnumDef> {
     variants.push((tag, payload_value));
   }
 
+  let declaration_variants: Vec<EdnTag> = variants.iter().map(|(tag, _)| tag.to_owned()).collect();
   variants.sort_by(|a, b| a.0.ref_str().cmp(b.0.ref_str()));
   for idx in 1..variants.len() {
     if variants[idx - 1].0 == variants[idx].0 {
@@ -456,6 +460,7 @@ pub(super) fn parse_defenum_code(items: &CalcitList) -> Option<CalcitEnumDef> {
   let values: Vec<Calcit> = variants.iter().map(|(_, value)| value.to_owned()).collect();
   dedup_generic_names(&mut generics);
   let mut struct_ref = CalcitStructDef::from_fields(name, fields);
+  struct_ref.declaration_fields = Some(Arc::new(declaration_variants));
   struct_ref.definition_ref = definition_ref;
   struct_ref.generics = Arc::new(generics);
   struct_ref.where_bounds = Arc::new(where_bounds);

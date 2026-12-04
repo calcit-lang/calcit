@@ -1329,6 +1329,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("PhantomBox"),
       fields: Arc::new(vec![]),
+      declaration_fields: None,
       field_types: Arc::new(vec![]),
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![]),
@@ -1369,6 +1370,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("Box"),
       fields: Arc::new(vec![EdnTag::new("value")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(Vec::<CalcitGenericBound>::new()),
@@ -1452,6 +1454,7 @@ mod tests {
       definition_ref: None,
       name: EdnTag::new("MarkedBox"),
       fields: Arc::new(vec![EdnTag::new("value")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![CalcitGenericBound {
@@ -1502,6 +1505,7 @@ mod tests {
       definition_ref: Some(Arc::from("regex.core/Regex")),
       name: EdnTag::new("Regex"),
       fields: Arc::new(vec![EdnTag::new("source"), EdnTag::new("handle")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![
         Arc::new(CalcitTypeAnnotation::String),
         Arc::new(CalcitTypeAnnotation::FfiResource),

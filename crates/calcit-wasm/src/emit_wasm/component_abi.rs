@@ -19,12 +19,22 @@ pub(super) enum ComponentAbiType {
 pub(super) struct ComponentStructType {
   pub(super) id: String,
   pub(super) tag: String,
-  pub(super) fields: Vec<(String, ComponentAbiType)>,
+  /// Fields in WIT source declaration order (for Canonical ABI flat shape and memory offsets).
+  pub(super) fields: Vec<ComponentStructField>,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct ComponentStructField {
+  pub(super) name: String,
+  pub(super) value_type: ComponentAbiType,
+  /// Slot index in Calcit's internal alphabetical `CalcitStructDef.fields`.
+  pub(super) internal_index: usize,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) struct ComponentEnumType {
   pub(super) id: String,
+  /// Variants in WIT source declaration order (discriminant `0..K-1`).
   pub(super) variants: Vec<ComponentEnumVariant>,
 }
 
@@ -32,6 +42,8 @@ pub(super) struct ComponentEnumType {
 pub(super) struct ComponentEnumVariant {
   pub(super) tag: String,
   pub(super) payload: Vec<ComponentAbiType>,
+  /// Index in Calcit's internal alphabetical `CalcitEnumDef.variants()`.
+  pub(super) internal_index: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -325,6 +337,7 @@ pub(super) fn component_abi_type_inner(
           variants: vec![ComponentEnumVariant {
             tag: "total-limit".into(),
             payload: vec![],
+            internal_index: 0,
           }],
         })),
         ("Option" | "calcit.core/Option", _) => Err(format!(
@@ -375,6 +388,14 @@ pub(super) fn component_abi_type_inner(
           struct_def.field_types.len()
         ));
       }
+      if struct_def.declaration_fields().len() != struct_def.fields.len() {
+        return Err(format!(
+          "E_COMPONENT_ABI_STRUCT_FIELDS: `{definition}` at `{path}` uses `{}` with {} declaration field(s) but {} normalized field(s)",
+          struct_def.name,
+          struct_def.declaration_fields().len(),
+          struct_def.fields.len()
+        ));
+      }
       let id = struct_def
         .definition_ref
         .as_deref()
@@ -401,10 +422,17 @@ pub(super) fn component_abi_type_inner(
         .zip(arguments.iter().cloned())
         .collect::<HashMap<_, _>>();
       let fields = struct_def
-        .fields
+        .declaration_fields()
         .iter()
-        .zip(struct_def.field_types.iter())
-        .map(|(field, field_type)| {
+        .map(|field| {
+          let internal_index = struct_def.index_of(field.ref_str()).ok_or_else(|| {
+            format!(
+              "E_COMPONENT_ABI_STRUCT_FIELDS: `{definition}` at `{path}` uses `{}` with missing internal slot for field `{}`",
+              struct_def.name,
+              field.ref_str()
+            )
+          })?;
+          let field_type = &struct_def.field_types[internal_index];
           let resolved = field_type.substitute_type_vars(&bindings);
           component_abi_type_inner(
             resolved.as_ref(),
@@ -413,7 +441,11 @@ pub(super) fn component_abi_type_inner(
             nominal_stack,
             program_data,
           )
-          .map(|value_type| (field.ref_str().to_owned(), value_type))
+          .map(|value_type| ComponentStructField {
+            name: field.ref_str().to_owned(),
+            value_type,
+            internal_index,
+          })
         })
         .collect::<Result<Vec<_>, _>>();
       nominal_stack.pop();
@@ -447,10 +479,17 @@ pub(super) fn component_abi_type_inner(
       }
       nominal_stack.push(id.clone());
       let variants = enum_def
-        .variants()
-        .iter()
+        .variants_in_declaration_order()
+        .into_iter()
         .enumerate()
         .map(|(variant_index, variant)| {
+          let internal_index = enum_def.variant_index(&variant.tag).ok_or_else(|| {
+            format!(
+              "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{definition}` at `{path}` uses `{}` with missing internal variant `{}`",
+              enum_def.name(),
+              variant.tag.ref_str()
+            )
+          })?;
           let payload = variant
             .payload_types()
             .iter()
@@ -474,6 +513,7 @@ pub(super) fn component_abi_type_inner(
           Ok(ComponentEnumVariant {
             tag: variant.tag.ref_str().to_owned(),
             payload,
+            internal_index,
           })
         })
         .collect::<Result<Vec<_>, String>>();
@@ -686,7 +726,7 @@ pub(super) fn component_flat_types(value_type: &ComponentAbiType) -> Vec<ValType
     ComponentAbiType::Struct(record) => record
       .fields
       .iter()
-      .flat_map(|(_, field_type)| component_flat_types(field_type))
+      .flat_map(|field| component_flat_types(&field.value_type))
       .collect(),
     ComponentAbiType::Enum(enum_type) => {
       let joined = enum_type.variants.iter().fold(Vec::new(), |joined, variant| {

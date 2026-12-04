@@ -7,11 +7,11 @@ use std::sync::Arc;
 use super::component::component_type_owns_memory;
 use super::{
   CompiledFn, ComponentAbiInvocation, ComponentAbiType, ComponentAsyncCanonicalImports, ComponentEnumType, ComponentEnumVariant,
-  ComponentExportAdapter, ComponentExportRuntime, ComponentImportAdapter, ComponentStructType, ComponentValueCodecs, HEAP_BASE,
-  HostImport, InlineClosure, ModuleFunctionLayout, StaticFnDef, WasiComponentReadImports, WasiWorld, WasmBoundary, WasmCompileEnv,
-  WasmGenCtx, WasmGlobalLayout, WasmMemoryLayout, WasmTarget, WasmTypeEvidence, build_cabi_free_fn, build_cabi_realloc_fn,
-  build_component_export_adapter, build_component_import_adapter, build_component_struct_lift_fn, build_string_pool,
-  build_wasi_component_open_at_fn, build_wasi_component_read_bytes_fn, build_wasi_component_route_path_fn,
+  ComponentExportAdapter, ComponentExportRuntime, ComponentImportAdapter, ComponentStructField, ComponentStructType,
+  ComponentValueCodecs, HEAP_BASE, HostImport, InlineClosure, ModuleFunctionLayout, StaticFnDef, WasiComponentReadImports, WasiWorld,
+  WasmBoundary, WasmCompileEnv, WasmGenCtx, WasmGlobalLayout, WasmMemoryLayout, WasmTarget, WasmTypeEvidence, build_cabi_free_fn,
+  build_cabi_realloc_fn, build_component_export_adapter, build_component_import_adapter, build_component_struct_lift_fn,
+  build_string_pool, build_wasi_component_open_at_fn, build_wasi_component_read_bytes_fn, build_wasi_component_route_path_fn,
   build_wasi_component_select_preopen_fn, build_wasm_module, component_abi_type, component_export_needs_post_return,
   component_flat_types, component_import_signature, component_memory_layout, component_task_return_signature, emit_call_expr,
   emit_call_spread, emit_call_spread_args_as_regular, emit_inline_closure_call, emit_proc_call, emit_recur_loop, expr_uses_wasi_clocks,
@@ -945,6 +945,7 @@ fn enum_definition(name: &str, generics: Vec<Arc<str>>, variants: Vec<(&str, Vec
       definition_ref: Some(Arc::from(format!("app.main/{name}"))),
       name: EdnTag::new(name),
       fields: Arc::new(fields),
+      declaration_fields: None,
       field_types: Arc::new(vec![calcit_core::calcit::DYNAMIC_TYPE.clone(); values.len()]),
       generics: Arc::new(generics),
       where_bounds: Arc::new(vec![]),
@@ -970,6 +971,7 @@ fn typed_edn_shape_registers_nominal_struct_tags() {
     definition_ref: Some(Arc::from("app.main/Job")),
     name: EdnTag::new("Job"),
     fields: Arc::new(vec![EdnTag::new("count")]),
+    declaration_fields: None,
     field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Int32))]),
     generics: Arc::new(vec![]),
     where_bounds: Arc::new(vec![]),
@@ -2402,6 +2404,7 @@ fn component_struct_shape_uses_normalized_fields_and_monomorphized_types() {
     definition_ref: Some(Arc::from("app.main/ProfileStats")),
     name: cirru_edn::EdnTag::new("ProfileStats"),
     fields: Arc::new(vec![cirru_edn::EdnTag::new("score")]),
+    declaration_fields: None,
     field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
     generics: Arc::new(vec![]),
     where_bounds: Arc::new(vec![]),
@@ -2416,6 +2419,7 @@ fn component_struct_shape_uses_normalized_fields_and_monomorphized_types() {
       cirru_edn::EdnTag::new("name"),
       cirru_edn::EdnTag::new("stats"),
     ]),
+    declaration_fields: None,
     field_types: Arc::new(vec![
       Arc::new(CalcitTypeAnnotation::Bool),
       Arc::new(CalcitTypeAnnotation::String),
@@ -2443,6 +2447,7 @@ fn component_struct_shape_uses_normalized_fields_and_monomorphized_types() {
     definition_ref: Some(Arc::from("app.main/Box")),
     name: cirru_edn::EdnTag::new("Box"),
     fields: Arc::new(vec![cirru_edn::EdnTag::new("value")]),
+    declaration_fields: None,
     field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
     generics: Arc::new(vec![Arc::from("T")]),
     where_bounds: Arc::new(vec![]),
@@ -2459,7 +2464,13 @@ fn component_struct_shape_uses_normalized_fields_and_monomorphized_types() {
   let wide_record = ComponentAbiType::Struct(ComponentStructType {
     id: "app.main/Wide".into(),
     tag: "Wide".into(),
-    fields: (0..17).map(|index| (format!("field-{index}"), ComponentAbiType::Number)).collect(),
+    fields: (0..17)
+      .map(|index| ComponentStructField {
+        name: format!("field-{index}"),
+        value_type: ComponentAbiType::Number,
+        internal_index: index,
+      })
+      .collect(),
   });
   let error = validate_component_flat_parameters(&[wide_record], "app.main/echo-wide")
     .expect_err("wide Struct parameters must not bypass the Canonical ABI flat-parameter limit");
@@ -2523,6 +2534,7 @@ fn component_enum_shape_joins_payloads_and_rejects_open_shapes() {
         .map(|index| ComponentEnumVariant {
           tag: format!("case-{index}"),
           payload: vec![],
+          internal_index: index,
         })
         .collect(),
     })
@@ -2641,15 +2653,20 @@ fn component_post_return_tracks_nested_ownership_and_indirect_areas() {
   let scalar = ComponentAbiType::Struct(ComponentStructType {
     id: "app.main/Scalar".into(),
     tag: "Scalar".into(),
-    fields: vec![("value".into(), ComponentAbiType::Number)],
+    fields: vec![ComponentStructField {
+      name: "value".into(),
+      value_type: ComponentAbiType::Number,
+      internal_index: 0,
+    }],
   });
   let nested = ComponentAbiType::Struct(ComponentStructType {
     id: "app.main/Nested".into(),
     tag: "Nested".into(),
-    fields: vec![(
-      "value".into(),
-      ComponentAbiType::Option(Box::new(ComponentAbiType::List(Box::new(ComponentAbiType::String)))),
-    )],
+    fields: vec![ComponentStructField {
+      name: "value".into(),
+      value_type: ComponentAbiType::Option(Box::new(ComponentAbiType::List(Box::new(ComponentAbiType::String)))),
+      internal_index: 0,
+    }],
   });
   assert!(!component_type_owns_memory(&scalar));
   assert!(component_type_owns_memory(&nested));
@@ -2672,8 +2689,16 @@ fn component_post_return_tracks_nested_ownership_and_indirect_areas() {
       id: "app.main/Wide".into(),
       tag: "Wide".into(),
       fields: vec![
-        ("left".into(), ComponentAbiType::Number),
-        ("right".into(), ComponentAbiType::Number)
+        ComponentStructField {
+          name: "left".into(),
+          value_type: ComponentAbiType::Number,
+          internal_index: 0,
+        },
+        ComponentStructField {
+          name: "right".into(),
+          value_type: ComponentAbiType::Number,
+          internal_index: 1,
+        },
       ],
     })
   )));
@@ -3620,7 +3645,11 @@ fn component_struct_lift_option_niche_rejects_invalid_discriminant() {
   let struct_type = ComponentAbiType::Struct(ComponentStructType {
     id: "app.main/OptRecord".into(),
     tag: "OptRecord".into(),
-    fields: vec![("label".into(), ComponentAbiType::Option(Box::new(ComponentAbiType::String)))],
+    fields: vec![ComponentStructField {
+      name: "label".into(),
+      value_type: ComponentAbiType::Option(Box::new(ComponentAbiType::String)),
+      internal_index: 0,
+    }],
   });
   let struct_layout = super::StructLayout::compute(&[super::StructFieldKind::OptionHeapPtrI32]).expect("struct layout");
   let list_codecs = BTreeMap::new();
@@ -5520,6 +5549,7 @@ fn turn_string_from_local_propagates_errors_and_compare_rejects_compounds() {
     name: cirru_edn::EdnTag::from("Point"),
     definition_ref: Some(Arc::from("tests.compare/Point")),
     fields: Arc::new(vec![cirru_edn::EdnTag::from("x")]),
+    declaration_fields: None,
     field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
     field_defaults: Arc::new(vec![None]),
     generics: Arc::new(vec![]),
@@ -5740,6 +5770,7 @@ fn reachable_recur_and_callable_inference_prune_folded_nil_and_empty_destruct_li
       definition_ref: Some(Arc::from("calcit.core/ListDestruct")),
       name: EdnTag::new("ListDestruct"),
       fields: Arc::new(vec![EdnTag::new("none"), EdnTag::new("some")]),
+      declaration_fields: None,
       field_types: Arc::new(vec![calcit_core::calcit::DYNAMIC_TYPE.clone(); 2]),
       generics: Arc::new(vec![Arc::from("T")]),
       where_bounds: Arc::new(vec![]),
@@ -6463,6 +6494,7 @@ fn boxed_equality_map_keys_tuple_slots_and_ref_reset_preserve_heap_and_non_tag_k
     definition_ref: None,
     name: cirru_edn::EdnTag::from("__wasm_literal_map__"),
     fields: Arc::new(vec![cirru_edn::EdnTag::from("false")]),
+    declaration_fields: None,
     field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Bool)]),
     generics: Arc::new(vec![]),
     where_bounds: Arc::new(vec![]),
@@ -7795,4 +7827,197 @@ fn closed_defunion_recursive_boxing_handles_containers_scalars_cycles_and_ambigu
     .expect("test thread spawn")
     .join()
     .expect("test thread join");
+}
+
+#[test]
+fn component_struct_and_enum_preserve_declaration_order_and_map_internal_indices() {
+  let datetime = Arc::new(CalcitStructDef {
+    field_defaults: Default::default(),
+    definition_ref: Some(Arc::from("app.main/Datetime")),
+    name: EdnTag::new("Datetime"),
+    fields: Arc::new(vec![EdnTag::new("nanoseconds"), EdnTag::new("seconds")]),
+    declaration_fields: Some(Arc::new(vec![EdnTag::new("seconds"), EdnTag::new("nanoseconds")])),
+    field_types: Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+      Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt64)),
+    ]),
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    impls: vec![],
+  });
+  let dt_type = component_abi_type(
+    &CalcitTypeAnnotation::Struct(datetime, Arc::new(vec![])),
+    "app.main/echo-dt",
+    "logical_schema.result",
+  )
+  .expect("derive non-alphabetical Datetime component shape");
+
+  let ComponentAbiType::Struct(ref dt_struct) = dt_type else {
+    panic!("expected ComponentAbiType::Struct, got {dt_type:?}");
+  };
+  assert_eq!(dt_struct.fields.len(), 2);
+  assert_eq!(dt_struct.fields[0].name, "seconds");
+  assert_eq!(
+    dt_struct.fields[0].value_type,
+    ComponentAbiType::Numeric(CalcitNumericRefinement::UInt64)
+  );
+  assert_eq!(dt_struct.fields[0].internal_index, 1);
+  assert_eq!(dt_struct.fields[1].name, "nanoseconds");
+  assert_eq!(
+    dt_struct.fields[1].value_type,
+    ComponentAbiType::Numeric(CalcitNumericRefinement::UInt32)
+  );
+  assert_eq!(dt_struct.fields[1].internal_index, 0);
+
+  // WIT flat order: [seconds: I64, nanoseconds: I32]
+  assert_eq!(component_flat_types(&dt_type), vec![ValType::I64, ValType::I32]);
+  // WIT memory layout: seconds @ 0 (align 8, size 8), nanoseconds @ 8 (align 4, size 4), total size 16, align 8
+  let dt_layout = component_memory_layout(&dt_type);
+  assert_eq!(dt_layout.size, 16);
+  assert_eq!(dt_layout.alignment, 8);
+
+  // Verify live lift & lower map WIT memory [seconds@0 (u64), nanoseconds@8 (u32)] <->
+  // alphabetical Calcit StructLayout [nanoseconds (UInt32), seconds (UInt64)]
+  let struct_layout =
+    super::StructLayout::compute(&[super::StructFieldKind::UInt32, super::StructFieldKind::UInt64]).expect("struct layout");
+  let list_codecs = BTreeMap::new();
+  let struct_codecs = BTreeMap::new();
+  let variant_codecs = BTreeMap::new();
+  let codecs = ComponentValueCodecs {
+    str_new_index: 0,
+    buffer_new_index: 0,
+    arena_alloc_index: 0,
+    cabi_realloc_index: 0,
+    enum_load_payload_index: 0,
+    option_from_niche_ptr_index: 0,
+    option_to_niche_ptr_index: 0,
+    box_scalar_by_tag_index: None,
+    boxed_extract_scalar_by_tag_index: None,
+    enum_layouts: Box::leak(Box::new(super::EnumLayouts::default())),
+    list_codecs: &list_codecs,
+    struct_codecs: &struct_codecs,
+    variant_codecs: &variant_codecs,
+  };
+  let mut lift_fn = build_component_struct_lift_fn(&dt_type, 11, 1, &struct_layout, &codecs);
+  lift_fn.export_name = Some("lift".into());
+  let mut lower_fn = super::component::build_component_struct_lower_fn(&dt_type, 11, &struct_layout, &codecs);
+  lower_fn.export_name = Some("lower".into());
+  let alloc_fn = CompiledFn {
+    export_name: None,
+    params: vec![ValType::I32],
+    results: vec![ValType::I32],
+    locals: vec![],
+    instructions: vec![Instruction::I32Const(HEAP_BASE + 1024)],
+  };
+  let bytes = build_wasm_module(
+    &[alloc_fn, lift_fn, lower_fn],
+    &[],
+    HEAP_BASE,
+    &[],
+    &[],
+    1,
+    ModuleFunctionLayout {
+      number_format_fn_count: 0,
+      math_ops_fn_count: 0,
+      memory_layout: WasmMemoryLayout::compute(HEAP_BASE, 0),
+      global_layout: WasmGlobalLayout::compute(0, false),
+      function_names: vec![],
+      prune_unused_imports: false,
+    },
+  )
+  .expect("valid component struct lift/lower module");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("compile lift/lower module");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate module");
+  let memory = instance.get_memory(&mut store, "memory").expect("memory export");
+
+  let wit_src_ptr = HEAP_BASE + 256;
+  let seconds_val: u64 = 1_700_000_000_123;
+  let nanos_val: u32 = 987_654_321;
+  memory
+    .write(&mut store, wit_src_ptr as usize, &seconds_val.to_le_bytes())
+    .expect("write seconds");
+  memory
+    .write(&mut store, (wit_src_ptr + 8) as usize, &nanos_val.to_le_bytes())
+    .expect("write nanos");
+
+  let lift = instance.get_typed_func::<i32, f64>(&mut store, "lift").expect("lift export");
+  let heap_ptr = lift.call(&mut store, wit_src_ptr).expect("call lift") as i32;
+  assert_eq!(heap_ptr, HEAP_BASE + 1024 + 8);
+
+  // Calcit heap slot 0 is nanoseconds (UInt32), slot 1 is seconds (UInt64)
+  let mut nano_bytes = [0u8; 4];
+  let mut sec_bytes = [0u8; 8];
+  memory
+    .read(&store, (heap_ptr as u32 + struct_layout.fields[0].offset) as usize, &mut nano_bytes)
+    .expect("read heap nanoseconds");
+  memory
+    .read(&store, (heap_ptr as u32 + struct_layout.fields[1].offset) as usize, &mut sec_bytes)
+    .expect("read heap seconds");
+  assert_eq!(u32::from_le_bytes(nano_bytes), nanos_val);
+  assert_eq!(u64::from_le_bytes(sec_bytes), seconds_val);
+
+  // Lower back into a different WIT buffer at HEAP_BASE + 512 and verify WIT field offsets
+  let wit_dst_ptr = HEAP_BASE + 512;
+  let lower = instance
+    .get_typed_func::<(f64, i32), ()>(&mut store, "lower")
+    .expect("lower export");
+  lower.call(&mut store, (f64::from(heap_ptr), wit_dst_ptr)).expect("call lower");
+
+  let mut out_sec_bytes = [0u8; 8];
+  let mut out_nano_bytes = [0u8; 4];
+  memory
+    .read(&store, wit_dst_ptr as usize, &mut out_sec_bytes)
+    .expect("read out seconds");
+  memory
+    .read(&store, (wit_dst_ptr + 8) as usize, &mut out_nano_bytes)
+    .expect("read out nanos");
+  assert_eq!(u64::from_le_bytes(out_sec_bytes), seconds_val);
+  assert_eq!(u32::from_le_bytes(out_nano_bytes), nanos_val);
+
+  // Non-alphabetical enum: zebra (String) -> 0, alpha (UInt32) -> 1, middle () -> 2
+  let status_proto = CalcitStructValue::from_values(
+    Arc::new(CalcitStructDef {
+      field_defaults: Default::default(),
+      definition_ref: Some(Arc::from("app.main/Status")),
+      name: EdnTag::new("Status"),
+      fields: Arc::new(vec![EdnTag::new("alpha"), EdnTag::new("middle"), EdnTag::new("zebra")]),
+      declaration_fields: Some(Arc::new(vec![EdnTag::new("zebra"), EdnTag::new("alpha"), EdnTag::new("middle")])),
+      field_types: Arc::new(vec![calcit_core::calcit::DYNAMIC_TYPE.clone(); 3]),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      impls: vec![],
+    }),
+    vec![
+      Calcit::List(Arc::new(CalcitList::Vector(vec![
+        CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32).to_calcit(),
+      ]))),
+      Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
+      Calcit::List(Arc::new(CalcitList::Vector(vec![CalcitTypeAnnotation::String.to_calcit()]))),
+    ],
+  );
+  let status_enum = Arc::new(CalcitEnumDef::from_struct(status_proto).expect("valid Status enum"));
+  let status_type = component_abi_type(
+    &CalcitTypeAnnotation::Enum(status_enum, Arc::new(vec![])),
+    "app.main/echo-status",
+    "logical_schema.result",
+  )
+  .expect("derive non-alphabetical Status enum shape");
+
+  let ComponentAbiType::Enum(ref status_enum_ty) = status_type else {
+    panic!("expected ComponentAbiType::Enum, got {status_type:?}");
+  };
+  assert_eq!(
+    status_enum_ty
+      .variants
+      .iter()
+      .map(|v| (v.tag.as_str(), v.internal_index))
+      .collect::<Vec<_>>(),
+    vec![("zebra", 2), ("alpha", 0), ("middle", 1)]
+  );
+  assert_eq!(component_flat_types(&status_type), vec![ValType::I32, ValType::I32, ValType::I32]);
+  let status_layout = component_memory_layout(&status_type);
+  assert_eq!(status_layout.size, 12);
+  assert_eq!(status_layout.alignment, 4);
 }

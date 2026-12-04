@@ -24,17 +24,32 @@ impl EnumVariant {
   }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct CalcitEnumDef {
   definition_ref: Option<Arc<str>>,
   name: EdnTag,
   generics: Arc<[Arc<str>]>,
   where_bounds: Arc<[CalcitGenericBound]>,
   variants: Arc<[EnumVariant]>,
+  /// Original source declaration order of variant tags, when captured from `defenum` / `&enum-def:new`.
+  /// Excluded from `PartialEq`/`Eq`/`Hash`/`Ord` so internal runtime equality stays alphabetical.
+  declaration_variants: Option<Arc<[EdnTag]>>,
   /// Trait implementations attached to this enum (multiple allowed for composition)
   pub impls: Vec<Arc<CalcitImpl>>,
   /// Precomputed index for O(1) lookup by tag name; avoids linear scans on frequent queries.
   variant_index: Arc<HashMap<String, usize>>,
+}
+
+impl PartialEq for CalcitEnumDef {
+  fn eq(&self, other: &Self) -> bool {
+    self.definition_ref == other.definition_ref
+      && self.name == other.name
+      && self.generics == other.generics
+      && self.where_bounds == other.where_bounds
+      && self.variants == other.variants
+      && self.impls == other.impls
+      && self.variant_index == other.variant_index
+  }
 }
 
 impl CalcitEnumDef {
@@ -49,6 +64,11 @@ impl CalcitEnumDef {
     let name = struct_value.name().to_owned();
     let generics = Arc::from(struct_value.struct_ref.generics.as_slice());
     let where_bounds = Arc::from(struct_value.struct_ref.where_bounds.as_slice());
+    let declaration_variants = struct_value
+      .struct_ref
+      .declaration_fields
+      .as_deref()
+      .map(|v| Arc::from(v.as_slice()));
     let impls = struct_value.struct_ref.impls.clone();
     Ok(Self {
       definition_ref: struct_value.struct_ref.definition_ref.clone(),
@@ -56,6 +76,7 @@ impl CalcitEnumDef {
       generics,
       where_bounds,
       variants: Arc::from(variants),
+      declaration_variants,
       impls,
       variant_index: Arc::new(variant_index),
     })
@@ -137,6 +158,7 @@ impl CalcitEnumDef {
       definition_ref: self.definition_ref.clone(),
       name: self.name.clone(),
       fields: Arc::new(fields),
+      declaration_fields: self.declaration_variants.as_deref().map(|v| Arc::new(v.to_vec())),
       field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); values.len()]),
       generics: Arc::new(self.generics.to_vec()),
       where_bounds: Arc::new(self.where_bounds.to_vec()),
@@ -155,6 +177,19 @@ impl CalcitEnumDef {
 
   pub fn variants(&self) -> &[EnumVariant] {
     &self.variants
+  }
+
+  /// Variants ordered by original source declaration order, falling back to alphabetical `variants` when absent.
+  pub fn variants_in_declaration_order(&self) -> Vec<&EnumVariant> {
+    if let Some(tags) = &self.declaration_variants
+      && tags.len() == self.variants.len()
+    {
+      let ordered: Vec<&EnumVariant> = tags.iter().filter_map(|tag| self.find_variant(tag)).collect();
+      if ordered.len() == self.variants.len() {
+        return ordered;
+      }
+    }
+    self.variants.iter().collect()
   }
 
   pub fn find_variant(&self, tag: &EdnTag) -> Option<&EnumVariant> {
@@ -285,6 +320,7 @@ mod tests {
         definition_ref: None,
         name: EdnTag::new("Result"),
         fields: Arc::new(vec![EdnTag::new("err"), EdnTag::new("ok")]),
+        declaration_fields: None,
         field_types: Arc::new(vec![crate::calcit::DYNAMIC_TYPE.clone(); 2]),
         generics: Arc::new(vec![Arc::from("T"), Arc::from("E")]),
         where_bounds: Arc::new(vec![]),
@@ -333,6 +369,7 @@ mod tests {
         definition_ref: Some(Arc::from(format!("{namespace}/Item"))),
         name: EdnTag::new("Item"),
         fields: Arc::new(vec![]),
+        declaration_fields: None,
         field_types: Arc::new(vec![]),
         generics: Arc::new(vec![]),
         where_bounds: Arc::new(vec![]),
@@ -352,6 +389,7 @@ mod tests {
         tag: EdnTag::new("item"),
         payload_types: Arc::new(vec![payload]),
       }]),
+      declaration_variants: None,
       impls: vec![],
       variant_index: Arc::new(HashMap::from([(String::from("item"), 0)])),
     }
