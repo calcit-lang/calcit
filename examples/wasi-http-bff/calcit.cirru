@@ -147,7 +147,8 @@
                         (:ok _st hdrs _body) (sanitize-upstream-headers hdrs)
                         (:err _f) ([])
                       upstream-hdrs $ &list:concat primary-hdrs sec-hdrs
-                      out-hdrs $ response-trace-headers inbound-hdrs request-id upstream-hdrs
+                      with-cc $ append upstream-hdrs $ HttpHeader :name |cache-control :value "|private, no-store"
+                      out-hdrs $ response-trace-headers inbound-hdrs request-id with-cc
                     json-response 200 out-hdrs $ .to-json $ JsonValue :object
                       {}
                         |ok $ JsonValue :bool true
@@ -167,6 +168,7 @@
                   []
                     RawUpstreamHeader :name |X-Upstream-Version :value $ &buffer 0x76 0x32
                     RawUpstreamHeader :name |ETag :value $ &buffer 0x22 0x70 0x2d 0x34 0x32 0x22
+                    RawUpstreamHeader :name |Cache-Control :value $ &buffer 0x70 0x75 0x62 0x6c 0x69 0x63
                     RawUpstreamHeader :name |Set-Cookie :value $ &buffer 0x73 0x65 0x63 0x72 0x65 0x74
                     RawUpstreamHeader :name |Server :value $ &buffer 0x69 0x6e 0x74 0x65 0x72 0x6e 0x61 0x6c
                   &buffer 0x7b 0x22 0x6e 0x61 0x6d 0x65 0x22 0x3a 0x22 0x61 0x64 0x61 0x22 0x7d
@@ -188,6 +190,8 @@
               assert= 200 $ :status full-resp
               assert= (Some |v2)
                 find-header (:headers full-resp) |x-upstream-version
+              assert= (Some "|private, no-store")
+                find-header (:headers full-resp) |cache-control
               assert= None $ find-header (:headers full-resp) |etag
               assert= None $ find-header (:headers full-resp) |set-cookie
               assert= None $ find-header (:headers full-resp) |server
@@ -447,10 +451,9 @@
           :examples $ []
           :schema $ quote $ Fn String (-> Bool)
         'safe-upstream-response-header? $ %{} 'CodeEntry
-          :doc "|Allowlist of safe non-validator upstream response headers forwarded to downstream clients."
+          :doc "|Allowlist of safe non-validator, non-caching upstream metadata headers forwarded to downstream clients."
           :code $ quote $ defn safe-upstream-response-header? (lower-name)
-            or (= lower-name |x-upstream-version)
-              or (= lower-name |cache-control) (= lower-name |x-upstream-source)
+            or (= lower-name |x-upstream-version) (= lower-name |x-upstream-source)
           :examples $ []
           :schema $ quote $ Fn String (-> Bool)
         'sample-png-bytes $ %{} 'CodeEntry

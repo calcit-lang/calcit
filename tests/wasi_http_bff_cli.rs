@@ -468,7 +468,7 @@ fn handle_upstream_conn(mut stream: TcpStream, paths: Arc<Mutex<Vec<String>>>) {
         ("Content-Type", "application/json"),
         ("X-Upstream-Version", "v2"),
         ("ETag", "\"prof-42\""),
-        ("Cache-Control", "private, max-age=60"),
+        ("Cache-Control", "public, max-age=60"),
         ("Set-Cookie", "internal=secret"),
         ("Server", "loopback-secret"),
       ],
@@ -633,7 +633,7 @@ fn bff_serves_upstream_aggregation_fallback_error_mapping_and_binary_files_under
   assert_eq!(agg.header("x-request-id"), Some("req-bff-42"));
   assert_eq!(agg.header("x-trace-id"), Some("trace-bff-99"));
   assert_eq!(agg.header("x-upstream-version"), Some("v2"));
-  assert_eq!(agg.header("cache-control"), Some("private, max-age=60"));
+  assert_eq!(agg.header("cache-control"), Some("private, no-store"));
   assert_eq!(agg.header("x-upstream-source"), Some("rec-svc"));
   assert!(
     agg.header("etag").is_none(),
