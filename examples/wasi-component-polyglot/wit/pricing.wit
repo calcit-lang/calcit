@@ -1,0 +1,42 @@
+package demo:pricing@0.1.0;
+
+world pricing {
+  enum customer-tier {
+    enterprise,
+    pro,
+    standard,
+  }
+
+  record line-item {
+    quantity: f64,
+    sku: string,
+    unit-price-cents: f64,
+  }
+
+  record order-input {
+    coupon: option<string>,
+    items: list<line-item>,
+    order-id: string,
+    tier: customer-tier,
+  }
+
+  record quote {
+    applied-coupon: option<string>,
+    discount-cents: f64,
+    line-count: f64,
+    order-id: string,
+    subtotal-cents: f64,
+    total-cents: f64,
+  }
+
+  variant quote-error {
+    empty-items,
+    invalid-coupon(string),
+    invalid-item(string),
+    invalid-order-id,
+  }
+
+  export evaluate-quote: func(order: order-input) -> result<quote, quote-error>;
+  export format-quote-summary: func(q: quote) -> string;
+  export tier-discount-percent: func(tier: customer-tier) -> f64;
+}
