@@ -1,33 +1,138 @@
 use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::thread;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-struct ChildGuard(Child);
+struct WasmtimeServeGuard {
+  child: Child,
+  stdout_thread: Option<JoinHandle<String>>,
+  stderr_thread: Option<JoinHandle<String>>,
+}
 
-impl ChildGuard {
-  fn kill_and_collect_stderr(&mut self) -> String {
-    let _ = self.0.kill();
-    let _ = self.0.wait();
-    let mut stderr = String::new();
-    if let Some(mut err) = self.0.stderr.take() {
-      let _ = err.read_to_string(&mut stderr);
+impl WasmtimeServeGuard {
+  fn spawn(wasmtime: &Path, component: &Path) -> (Self, SocketAddr) {
+    let mut child = Command::new(wasmtime)
+      .args([
+        "serve",
+        "--addr",
+        "127.0.0.1:0",
+        "--max-instance-reuse-count",
+        "64",
+        "--idle-instance-timeout",
+        "60s",
+        "-W",
+        "max-memory-size=8388608",
+      ])
+      .arg(component)
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
+      .expect("spawn wasmtime serve");
+
+    let (tx, rx) = mpsc::channel::<SocketAddr>();
+    let stdout_thread = child.stdout.take().map(|out| {
+      let tx = tx.clone();
+      thread::spawn(move || drain_serve_stream(out, tx))
+    });
+    let stderr_thread = child.stderr.take().map(|err| thread::spawn(move || drain_serve_stream(err, tx)));
+
+    let mut guard = Self {
+      child,
+      stdout_thread,
+      stderr_thread,
+    };
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+      let remaining = deadline.saturating_duration_since(Instant::now());
+      if remaining.is_zero() {
+        let output = guard.kill_and_collect_output();
+        panic!("timed out waiting for `wasmtime serve --addr 127.0.0.1:0` bound address: {output}");
+      }
+      match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+        Ok(addr) => return (guard, addr),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+          if let Some(status) = guard.child.try_wait().expect("poll wasmtime serve") {
+            let output = guard.kill_and_collect_output();
+            panic!("wasmtime serve exited early ({status}): {output}");
+          }
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+          let status = guard.child.try_wait().expect("poll wasmtime serve");
+          let output = guard.kill_and_collect_output();
+          panic!("wasmtime serve closed stdout/stderr before reporting listening address ({status:?}): {output}");
+        }
+      }
     }
-    stderr
+  }
+
+  fn kill_and_collect_output(&mut self) -> String {
+    let _ = self.child.kill();
+    let _ = self.child.wait();
+    let stdout = self.stdout_thread.take().map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+    let stderr = self.stderr_thread.take().map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+    if stdout.is_empty() {
+      stderr
+    } else if stderr.is_empty() {
+      stdout
+    } else {
+      format!("stdout:\n{stdout}\nstderr:\n{stderr}")
+    }
   }
 }
 
-impl Drop for ChildGuard {
+impl Drop for WasmtimeServeGuard {
   fn drop(&mut self) {
-    let _ = self.0.kill();
-    let _ = self.0.wait();
+    let _ = self.child.kill();
+    let _ = self.child.wait();
+    if let Some(h) = self.stdout_thread.take() {
+      let _ = h.join();
+    }
+    if let Some(h) = self.stderr_thread.take() {
+      let _ = h.join();
+    }
   }
+}
+
+fn parse_serving_http_addr(line: &str) -> Option<SocketAddr> {
+  let (_, rest) = line.split_once("Serving HTTP on ")?;
+  let trimmed = rest.trim();
+  let host_port = trimmed
+    .strip_prefix("http://")
+    .unwrap_or(trimmed)
+    .split('/')
+    .next()
+    .unwrap_or(trimmed)
+    .trim();
+  host_port.parse::<SocketAddr>().ok()
+}
+
+fn drain_serve_stream<R: Read>(stream: R, tx: mpsc::Sender<SocketAddr>) -> String {
+  let mut captured = String::new();
+  let mut reader = BufReader::new(stream);
+  let mut sent = false;
+  let mut line = String::new();
+  loop {
+    line.clear();
+    match reader.read_line(&mut line) {
+      Ok(0) | Err(_) => break,
+      Ok(_) => {
+        if !sent && let Some(addr) = parse_serving_http_addr(&line) {
+          let _ = tx.send(addr);
+          sent = true;
+        }
+        captured.push_str(&line);
+      }
+    }
+  }
+  captured
 }
 
 fn calcit_raw(args: &[&str]) -> Output {
@@ -95,20 +200,12 @@ fn has_wasm32_unknown_unknown_target() -> bool {
     })
 }
 
-fn free_loopback_addr() -> SocketAddr {
-  let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback port");
-  listener.local_addr().expect("ephemeral local addr")
-}
-
-fn connect_with_retry(child: &mut Child, addr: SocketAddr) -> TcpStream {
+fn connect_with_retry(guard: &mut WasmtimeServeGuard, addr: SocketAddr) -> TcpStream {
   let deadline = Instant::now() + Duration::from_secs(10);
   loop {
-    if let Some(status) = child.try_wait().expect("poll wasmtime serve") {
-      let mut stderr = String::new();
-      if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-      }
-      panic!("wasmtime serve exited early ({status}): {stderr}");
+    if let Some(status) = guard.child.try_wait().expect("poll wasmtime serve") {
+      let output = guard.kill_and_collect_output();
+      panic!("wasmtime serve exited early ({status}): {output}");
     }
     match TcpStream::connect_timeout(&addr, Duration::from_millis(100)) {
       Ok(stream) => return stream,
@@ -116,7 +213,7 @@ fn connect_with_retry(child: &mut Child, addr: SocketAddr) -> TcpStream {
         if Instant::now() >= deadline {
           panic!("timed out connecting to wasmtime serve at {addr}: {err}");
         }
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(25));
       }
     }
   }
@@ -158,6 +255,22 @@ fn decode_chunked_bytes(raw: &[u8]) -> Vec<u8> {
     let size = usize::from_str_radix(size_hex, 16).unwrap_or_else(|e| panic!("bad chunk size {size_hex:?}: {e}"));
     rest = &rest[pos + 2..];
     if size == 0 {
+      loop {
+        let line_end = rest
+          .windows(2)
+          .position(|w| w == b"\r\n")
+          .unwrap_or_else(|| panic!("truncated chunked trailer section in {} bytes", raw.len()));
+        if line_end == 0 {
+          rest = &rest[2..];
+          assert!(
+            rest.is_empty(),
+            "unexpected trailing bytes after chunked terminator: {} bytes",
+            rest.len()
+          );
+          break;
+        }
+        rest = &rest[line_end + 2..];
+      }
       break;
     }
     assert!(rest.len() >= size + 2, "truncated chunk of {size} bytes");
@@ -168,7 +281,14 @@ fn decode_chunked_bytes(raw: &[u8]) -> Vec<u8> {
   out
 }
 
-fn send_http(child: &mut Child, addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &[u8])], body: &[u8]) -> HttpReply {
+fn send_http(
+  guard: &mut WasmtimeServeGuard,
+  addr: SocketAddr,
+  method: &str,
+  path: &str,
+  headers: &[(&str, &[u8])],
+  body: &[u8],
+) -> HttpReply {
   let mut req = Vec::new();
   write!(req, "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n").expect("write request line");
   for (name, value) in headers {
@@ -182,7 +302,7 @@ fn send_http(child: &mut Child, addr: SocketAddr, method: &str, path: &str, head
   req.extend_from_slice(b"\r\n");
   req.extend_from_slice(body);
 
-  let mut stream = connect_with_retry(child, addr);
+  let mut stream = connect_with_retry(guard, addr);
   stream.set_read_timeout(Some(Duration::from_secs(10))).expect("set read timeout");
   stream.write_all(&req).expect("write HTTP request");
   stream.flush().expect("flush HTTP request");
@@ -198,7 +318,6 @@ fn send_http(child: &mut Child, addr: SocketAddr, method: &str, path: &str, head
     }
   }
   drop(stream);
-  thread::sleep(Duration::from_millis(20));
 
   let header_end = response.windows(4).position(|w| w == b"\r\n\r\n").expect("HTTP header separator");
   let head_text = std::str::from_utf8(&response[..header_end]).expect("UTF-8 HTTP response head");
@@ -308,6 +427,7 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   assert!(wasmparser::Parser::is_core_wasm(&http_core_bytes), "expected core wasm module");
   let (http_imports, http_exports) = inspect_wasm_imports_and_exports(&http_core_bytes);
   assert!(http_imports.contains(&("demo:crypto/signer@0.1.0".into(), "sha256-bytes".into())));
+  assert!(http_imports.contains(&("demo:crypto/signer@0.1.0".into(), "sha256-raw".into())));
   assert!(http_imports.contains(&("demo:crypto/signer@0.1.0".into(), "sha256-text".into())));
   assert!(http_imports.contains(&("demo:crypto/signer@0.1.0".into(), "hmac-sha256-hex".into())));
   assert!(http_imports.contains(&("demo:crypto/signer@0.1.0".into(), "verify-hmac-sha256".into())));
@@ -450,6 +570,37 @@ fn emit_core_validates_world_constraints_and_emits_composable_core_modules() {
   assert!(!cmd_reserved_err.status.success());
   let cmd_reserved_stderr = String::from_utf8_lossy(&cmd_reserved_err.stderr);
   assert!(cmd_reserved_stderr.contains("E_WASI_COMMAND_IMPORT"), "{cmd_reserved_stderr}");
+
+  let cmd_reserved_export = tmp.path().join("cmd-reserved-export.cirru");
+  fs::write(
+    &cmd_reserved_export,
+    r#"
+{}
+  :about "|test snapshot"
+  :package |app
+  :entries $ {} $ :default
+    {} (:description "|reserved export-side namespace in command") (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'bad-task-ret $ %{} 'CodeEntry (:doc |) (:code $ quote $ defwasm-import bad-task-ret (status) |[export]wasi:cli/run@0.3.1 |[task-return]run) (:examples $ [])
+          :schema $ quote $ Fn UInt32 (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:code $ quote $ defn main! () (match (number->uint32 0) ((:ok n) (bad-task-ret n)) ((:err _e) &unit))) (:examples $ [])
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |) (:code $ quote $ ns app.main)
+"#,
+  )
+  .expect("write cmd-reserved-export snapshot");
+  let cmd_reserved_export_err = calcit_emit(&[cmd_reserved_export.to_str().unwrap(), "wasi", "--emit-core"], tmp.path());
+  assert!(!cmd_reserved_export_err.status.success());
+  let cmd_reserved_export_stderr = String::from_utf8_lossy(&cmd_reserved_export_err.stderr);
+  assert!(
+    cmd_reserved_export_stderr.contains("E_WASI_COMMAND_IMPORT"),
+    "{cmd_reserved_export_stderr}"
+  );
 }
 
 #[test]
@@ -497,10 +648,23 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     String::from_utf8_lossy(&signer_unit.stderr)
   );
 
-  let (Some(wasm_tools), Some(wasmtime)) = (find_wasm_tools_cli(), find_wasmtime_cli()) else {
+  let require_live_tools = std::env::var("CALCIT_WASI_REQUIRE_LIVE_TOOLS").ok().as_deref() == Some("1");
+  let Some(wasm_tools) = find_wasm_tools_cli() else {
+    if require_live_tools {
+      panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires `wasm-tools` CLI to be available");
+    }
+    return;
+  };
+  let Some(wasmtime) = find_wasmtime_cli() else {
+    if require_live_tools {
+      panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires `wasmtime` CLI to be available");
+    }
     return;
   };
   if !has_wasm32_unknown_unknown_target() {
+    if require_live_tools {
+      panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 requires rustup target `wasm32-unknown-unknown`");
+    }
     return;
   }
 
@@ -626,34 +790,34 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     String::from_utf8_lossy(&validate.stderr)
   );
 
-  // 5. Run live `wasmtime serve` under 8 MiB memory cap and verify all routes + multi-turn safety.
-  let addr = free_loopback_addr();
-  let mut guard = ChildGuard(
-    Command::new(wasmtime)
-      .args([
-        "serve",
-        "--addr",
-        &addr.to_string(),
-        "--max-instance-reuse-count",
-        "64",
-        "--idle-instance-timeout",
-        "60s",
-        "-W",
-        "max-memory-size=8388608",
-      ])
-      .arg(&composed_component)
-      .stdout(Stdio::null())
-      .stderr(Stdio::piped())
-      .spawn()
-      .expect("spawn wasmtime serve"),
-  );
+  // 5. Run live `wasmtime serve --addr 127.0.0.1:0` under 8 MiB memory cap and verify all routes + instance reuse.
+  let (mut guard, addr) = WasmtimeServeGuard::spawn(&wasmtime, &composed_component);
 
-  let r_health = send_http(&mut guard.0, addr, "GET", "/health", &[], b"");
+  let mut last_turn = 0u64;
+  let assert_next_turn = |reply: &HttpReply, prev: &mut u64| -> u64 {
+    let raw = reply
+      .header("x-instance-turn")
+      .expect("response must include X-Instance-Turn header");
+    let turn = raw
+      .parse::<u64>()
+      .unwrap_or_else(|e| panic!("invalid X-Instance-Turn {raw:?}: {e}"));
+    assert!(turn > *prev, "expected strictly increasing X-Instance-Turn > {prev}, got {turn}");
+    *prev = turn;
+    turn
+  };
+
+  let r_health = send_http(&mut guard, addr, "GET", "/health", &[], b"");
   assert_eq!(r_health.status, 200);
   assert_eq!(r_health.json()["ok"], Value::Bool(true));
+  assert_next_turn(&r_health, &mut last_turn);
+
+  let r_health_query = send_http(&mut guard, addr, "GET", "/health?probe=1", &[], b"");
+  assert_eq!(r_health_query.status, 200);
+  assert_eq!(r_health_query.json()["ok"], Value::Bool(true));
+  assert_next_turn(&r_health_query, &mut last_turn);
 
   // FIPS 180-4 SHA-256("abc") via String -> DigestInfo struct return.
-  let r_hash_abc = send_http(&mut guard.0, addr, "POST", "/api/hash", &[], b"abc");
+  let r_hash_abc = send_http(&mut guard, addr, "POST", "/api/hash?fmt=json", &[], b"abc");
   assert_eq!(r_hash_abc.status, 200);
   let hash_abc_json = r_hash_abc.json();
   assert_eq!(hash_abc_json["algorithm"], "sha256");
@@ -661,26 +825,46 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     hash_abc_json["hex"],
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
   );
+  assert_next_turn(&r_hash_abc, &mut last_turn);
 
   // Empty body SHA-256("")
-  let r_hash_empty = send_http(&mut guard.0, addr, "POST", "/api/hash", &[], b"");
+  let r_hash_empty = send_http(&mut guard, addr, "POST", "/api/hash", &[], b"");
   assert_eq!(r_hash_empty.status, 200);
   assert_eq!(
     r_hash_empty.json()["hex"],
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
   );
+  assert_next_turn(&r_hash_empty, &mut last_turn);
 
   // Raw non-UTF-8 binary Buffer SHA-256([0x00, 0xff, 0x41]) via Buffer -> DigestInfo struct return.
-  let r_hash_bin = send_http(&mut guard.0, addr, "POST", "/api/hash", &[], &[0x00, 0xff, 0x41]);
+  let r_hash_bin = send_http(&mut guard, addr, "POST", "/api/hash", &[], &[0x00, 0xff, 0x41]);
   assert_eq!(r_hash_bin.status, 200);
   assert_eq!(
     r_hash_bin.json()["hex"],
     "a90a10503fbfc95789ff38a1bb5039cb71869ab9c0eb1cb51c4a9099f2933c6b"
   );
+  assert_next_turn(&r_hash_bin, &mut last_turn);
+
+  // Raw non-UTF-8 binary return across Rust->Calcit component boundary (Buffer -> Buffer -> HttpBody :bytes).
+  let expected_raw_digest: [u8; 32] = [
+    0xa9, 0x0a, 0x10, 0x50, 0x3f, 0xbf, 0xc9, 0x57, 0x89, 0xff, 0x38, 0xa1, 0xbb, 0x50, 0x39, 0xcb, 0x71, 0x86, 0x9a, 0xb9, 0xc0, 0xeb,
+    0x1c, 0xb5, 0x1c, 0x4a, 0x90, 0x99, 0xf2, 0x93, 0x3c, 0x6b,
+  ];
+  let r_hash_raw = send_http(&mut guard, addr, "POST", "/api/hash/raw?mode=raw", &[], &[0x00, 0xff, 0x41]);
+  assert_eq!(r_hash_raw.status, 200);
+  assert_eq!(r_hash_raw.header("content-type"), Some("application/octet-stream"));
+  assert!(std::str::from_utf8(&r_hash_raw.body).is_err(), "expected non-UTF-8 binary digest");
+  assert_eq!(r_hash_raw.body.as_slice(), &expected_raw_digest);
+  assert_next_turn(&r_hash_raw, &mut last_turn);
+
+  let r_hash_raw_text = send_http(&mut guard, addr, "POST", "/api/hash/raw", &[], b"abc");
+  assert_eq!(r_hash_raw_text.status, 400);
+  assert_eq!(r_hash_raw_text.json()["code"], "expected_binary_body");
+  assert_next_turn(&r_hash_raw_text, &mut last_turn);
 
   // RFC 4231 Test Case 2 HMAC-SHA256("Jefe", "what do ya want for nothing?").
   let r_sign = send_http(
-    &mut guard.0,
+    &mut guard,
     addr,
     "POST",
     "/api/webhook/sign",
@@ -694,10 +878,11 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     sign_json["signature"],
     "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
   );
+  assert_next_turn(&r_sign, &mut last_turn);
 
-  // Case-insensitive header verification (valid vs tampered -> 200 vs 401).
+  // Case-insensitive header verification (valid vs tampered -> 200 with verified true vs false).
   let r_verify_ok = send_http(
-    &mut guard.0,
+    &mut guard,
     addr,
     "POST",
     "/api/webhook/verify",
@@ -712,9 +897,10 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
   );
   assert_eq!(r_verify_ok.status, 200);
   assert_eq!(r_verify_ok.json()["verified"], Value::Bool(true));
+  assert_next_turn(&r_verify_ok, &mut last_turn);
 
   let r_verify_bad = send_http(
-    &mut guard.0,
+    &mut guard,
     addr,
     "POST",
     "/api/webhook/verify",
@@ -727,27 +913,33 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     ],
     b"tampered payload",
   );
-  assert_eq!(r_verify_bad.status, 401);
+  assert_eq!(r_verify_bad.status, 200);
   assert_eq!(r_verify_bad.json()["verified"], Value::Bool(false));
+  assert_next_turn(&r_verify_bad, &mut last_turn);
 
   // Missing header -> 400; wrong method -> 405 + Allow; unknown route -> 404.
-  let r_missing_secret = send_http(&mut guard.0, addr, "POST", "/api/webhook/sign", &[], b"hello");
+  let r_missing_secret = send_http(&mut guard, addr, "POST", "/api/webhook/sign", &[], b"hello");
   assert_eq!(r_missing_secret.status, 400);
   assert_eq!(r_missing_secret.json()["code"], "missing_secret");
+  assert_next_turn(&r_missing_secret, &mut last_turn);
 
-  let r_405 = send_http(&mut guard.0, addr, "GET", "/api/hash", &[], b"");
+  let r_405 = send_http(&mut guard, addr, "GET", "/api/hash", &[], b"");
   assert_eq!(r_405.status, 405);
   assert_eq!(r_405.header("allow"), Some("POST"));
+  assert_next_turn(&r_405, &mut last_turn);
 
-  let r_404 = send_http(&mut guard.0, addr, "GET", "/missing", &[], b"");
+  let r_404 = send_http(&mut guard, addr, "GET", "/missing", &[], b"");
   assert_eq!(r_404.status, 404);
   assert_eq!(r_404.json()["code"], "not_found");
+  assert_next_turn(&r_404, &mut last_turn);
 
   // Multi-turn stability across repeated composed cross-component calls under 8 MiB memory cap.
+  // Verify X-Instance-Turn increments strictly on every turn to prove single-instance reuse.
+  let turn_before_loop = last_turn;
   for turn in 0..20 {
     let payload = format!("turn-{turn}-webhook-body");
     let r_turn_sign = send_http(
-      &mut guard.0,
+      &mut guard,
       addr,
       "POST",
       "/api/webhook/sign",
@@ -755,10 +947,11 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
       payload.as_bytes(),
     );
     assert_eq!(r_turn_sign.status, 200);
+    assert_next_turn(&r_turn_sign, &mut last_turn);
     let sig = r_turn_sign.json()["signature"].as_str().expect("hex signature").to_owned();
 
     let r_turn_verify = send_http(
-      &mut guard.0,
+      &mut guard,
       addr,
       "POST",
       "/api/webhook/verify",
@@ -767,7 +960,25 @@ fn composed_rust_signer_and_calcit_http_service_runs_live_on_wasmtime_serve() {
     );
     assert_eq!(r_turn_verify.status, 200);
     assert_eq!(r_turn_verify.json()["verified"], Value::Bool(true));
+    assert_next_turn(&r_turn_verify, &mut last_turn);
   }
+  assert_eq!(
+    last_turn,
+    turn_before_loop + 40,
+    "expected 40 monotonic turns on one reused instance"
+  );
 
-  let _stderr = guard.kill_and_collect_stderr();
+  let _output = guard.kill_and_collect_output();
+}
+
+#[test]
+fn decode_chunked_bytes_accepts_complete_terminator_and_trailers() {
+  assert_eq!(decode_chunked_bytes(b"b\r\n{\"ok\":true}\r\n0\r\n\r\n"), br#"{"ok":true}"#);
+  assert_eq!(decode_chunked_bytes(b"4\r\nping\r\n0\r\nX-Trailer: done\r\n\r\n"), b"ping");
+}
+
+#[test]
+#[should_panic(expected = "truncated chunked trailer section")]
+fn decode_chunked_bytes_rejects_truncated_zero_chunk() {
+  let _ = decode_chunked_bytes(b"b\r\n{\"ok\":true}\r\n0\r\n");
 }

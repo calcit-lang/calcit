@@ -126,13 +126,12 @@ fn constant_time_eq_ascii_ignore_case(expected_lower_hex: &[u8], provided: &[u8]
   diff == 0
 }
 
-fn alloc_string_pair(text: &str) -> (u32, u32) {
-  let bytes = text.as_bytes();
+fn alloc_cabi_bytes(bytes: &[u8]) -> (u32, u32) {
   let len = bytes.len();
   if len == 0 {
     return (0, 0);
   }
-  let layout = Layout::from_size_align(len, 1).expect("valid string layout");
+  let layout = Layout::from_size_align(len, 1).expect("valid byte layout");
   // Safety: `len > 0` checked above and pointer is immediately initialized from `bytes`.
   let ptr = unsafe { alloc(layout) };
   if ptr.is_null() {
@@ -149,23 +148,49 @@ unsafe fn free_cabi_bytes(ptr: u32, len: u32) {
     return;
   }
   let layout = Layout::from_size_align(len as usize, 1).expect("valid allocated byte layout");
-  // Safety: matches `alloc_string_pair` with exact size and 1-byte alignment.
+  // Safety: matches `alloc_cabi_bytes` with exact size and 1-byte alignment.
   unsafe {
     dealloc(ptr as usize as *mut u8, layout);
   }
 }
 
-unsafe fn read_bytes<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
-  if len == 0 {
-    return &[];
+/// RAII guard for nonempty lowered Canonical ABI `string` / `list<u8>` arguments (`align = 1`).
+struct OwnedCabiBytes {
+  ptr: *mut u8,
+  len: usize,
+}
+
+impl OwnedCabiBytes {
+  /// # Safety
+  /// When `len > 0`, `ptr` must have been allocated by `cabi_realloc(..., align=1, len)` and valid for `len` bytes.
+  unsafe fn from_raw(ptr: *const u8, len: usize) -> Self {
+    Self { ptr: ptr.cast_mut(), len }
   }
-  // Safety: Canonical ABI guarantees non-null `ptr` valid for `len` bytes when `len > 0`.
-  unsafe { slice::from_raw_parts(ptr, len) }
+
+  fn as_slice(&self) -> &[u8] {
+    if self.len == 0 {
+      return &[];
+    }
+    // Safety: Canonical ABI guarantees non-null `ptr` valid for `len` bytes when `len > 0`.
+    unsafe { slice::from_raw_parts(self.ptr, self.len) }
+  }
+}
+
+impl Drop for OwnedCabiBytes {
+  fn drop(&mut self) {
+    if self.len > 0 && !self.ptr.is_null() {
+      let layout = Layout::from_size_align(self.len, 1).expect("valid lowered byte layout");
+      // Safety: Canonical ABI transfers ownership of nonempty lowered `string`/`list<u8>` inputs to the callee.
+      unsafe {
+        dealloc(self.ptr, layout);
+      }
+    }
+  }
 }
 
 // Single-threaded Canonical ABI scratch return areas for exported multi-word results.
 static mut DIGEST_RET_AREA: [u32; 4] = [0; 4];
-static mut STRING_RET_AREA: [u32; 2] = [0; 2];
+static mut PAIR_RET_AREA: [u32; 2] = [0; 2];
 
 /// Canonical ABI memory allocator export.
 ///
@@ -204,15 +229,31 @@ pub unsafe extern "C" fn cabi_realloc(old_ptr: *mut u8, old_size: usize, align: 
   ptr
 }
 
-fn sha256_to_ret_area(data: &[u8]) -> *mut u8 {
-  let digest = sha256(data);
+fn digest_to_ret_area(digest: [u8; 32]) -> *mut u8 {
   let hex = encode_hex_lower(&digest);
-  let (alg_ptr, alg_len) = alloc_string_pair("sha256");
-  let (hex_ptr, hex_len) = alloc_string_pair(&hex);
+  let (alg_ptr, alg_len) = alloc_cabi_bytes(b"sha256");
+  let (hex_ptr, hex_len) = alloc_cabi_bytes(hex.as_bytes());
   // Safety: Wasm component execution is single-threaded; return area is read immediately by lift.
   unsafe {
     DIGEST_RET_AREA = [alg_ptr, alg_len, hex_ptr, hex_len];
     (&raw mut DIGEST_RET_AREA).cast::<u8>()
+  }
+}
+
+unsafe fn free_digest_ret_area(ret_ptr: *const u32) {
+  // Safety: `ret_ptr` points to the 4-word `[alg_ptr, alg_len, hex_ptr, hex_len]` tuple.
+  unsafe {
+    let words = slice::from_raw_parts(ret_ptr, 4);
+    free_cabi_bytes(words[0], words[1]);
+    free_cabi_bytes(words[2], words[3]);
+  }
+}
+
+unsafe fn free_pair_ret_area(ret_ptr: *const u32) {
+  // Safety: `ret_ptr` points to the 2-word `[ptr, len]` byte-slice or string tuple.
+  unsafe {
+    let words = slice::from_raw_parts(ret_ptr, 2);
+    free_cabi_bytes(words[0], words[1]);
   }
 }
 
@@ -222,8 +263,10 @@ fn sha256_to_ret_area(data: &[u8]) -> *mut u8 {
 /// `ptr` must be valid for `len` bytes when `len > 0`.
 #[unsafe(export_name = "demo:crypto/signer@0.1.0#sha256-bytes")]
 pub unsafe extern "C" fn export_sha256_bytes(ptr: *const u8, len: usize) -> *mut u8 {
-  let data = unsafe { read_bytes(ptr, len) };
-  sha256_to_ret_area(data)
+  let data = unsafe { OwnedCabiBytes::from_raw(ptr, len) };
+  let digest = sha256(data.as_slice());
+  drop(data);
+  digest_to_ret_area(digest)
 }
 
 /// Canonical ABI post-return cleanup for `sha256-bytes`.
@@ -232,12 +275,33 @@ pub unsafe extern "C" fn export_sha256_bytes(ptr: *const u8, len: usize) -> *mut
 /// `ret_ptr` must point to the 4-word return area produced by `export_sha256_bytes`.
 #[unsafe(export_name = "cabi_post_demo:crypto/signer@0.1.0#sha256-bytes")]
 pub unsafe extern "C" fn post_sha256_bytes(ret_ptr: *const u32) {
-  // Safety: `ret_ptr` points to the 4-word `[alg_ptr, alg_len, hex_ptr, hex_len]` tuple.
+  unsafe { free_digest_ret_area(ret_ptr) };
+}
+
+/// Canonical ABI export for `sha256-raw`.
+///
+/// # Safety
+/// `ptr` must be valid for `len` bytes when `len > 0`.
+#[unsafe(export_name = "demo:crypto/signer@0.1.0#sha256-raw")]
+pub unsafe extern "C" fn export_sha256_raw(ptr: *const u8, len: usize) -> *mut u8 {
+  let data = unsafe { OwnedCabiBytes::from_raw(ptr, len) };
+  let digest = sha256(data.as_slice());
+  drop(data);
+  let (out_ptr, out_len) = alloc_cabi_bytes(&digest);
+  // Safety: single-threaded Wasm guest updates scratch pair before lift consumes it.
   unsafe {
-    let words = slice::from_raw_parts(ret_ptr, 4);
-    free_cabi_bytes(words[0], words[1]);
-    free_cabi_bytes(words[2], words[3]);
+    PAIR_RET_AREA = [out_ptr, out_len];
+    (&raw mut PAIR_RET_AREA).cast::<u8>()
   }
+}
+
+/// Canonical ABI post-return cleanup for `sha256-raw`.
+///
+/// # Safety
+/// `ret_ptr` must point to the 2-word return area produced by `export_sha256_raw`.
+#[unsafe(export_name = "cabi_post_demo:crypto/signer@0.1.0#sha256-raw")]
+pub unsafe extern "C" fn post_sha256_raw(ret_ptr: *const u32) {
+  unsafe { free_pair_ret_area(ret_ptr) };
 }
 
 /// Canonical ABI export for `sha256-text`.
@@ -246,8 +310,10 @@ pub unsafe extern "C" fn post_sha256_bytes(ret_ptr: *const u32) {
 /// `ptr` must point to `len` UTF-8 bytes when `len > 0`.
 #[unsafe(export_name = "demo:crypto/signer@0.1.0#sha256-text")]
 pub unsafe extern "C" fn export_sha256_text(ptr: *const u8, len: usize) -> *mut u8 {
-  let data = unsafe { read_bytes(ptr, len) };
-  sha256_to_ret_area(data)
+  let data = unsafe { OwnedCabiBytes::from_raw(ptr, len) };
+  let digest = sha256(data.as_slice());
+  drop(data);
+  digest_to_ret_area(digest)
 }
 
 /// Canonical ABI post-return cleanup for `sha256-text`.
@@ -256,12 +322,7 @@ pub unsafe extern "C" fn export_sha256_text(ptr: *const u8, len: usize) -> *mut 
 /// `ret_ptr` must point to the 4-word return area produced by `export_sha256_text`.
 #[unsafe(export_name = "cabi_post_demo:crypto/signer@0.1.0#sha256-text")]
 pub unsafe extern "C" fn post_sha256_text(ret_ptr: *const u32) {
-  // Safety: identical return tuple layout as `sha256-bytes`.
-  unsafe {
-    let words = slice::from_raw_parts(ret_ptr, 4);
-    free_cabi_bytes(words[0], words[1]);
-    free_cabi_bytes(words[2], words[3]);
-  }
+  unsafe { free_digest_ret_area(ret_ptr) };
 }
 
 /// Canonical ABI export for `hmac-sha256-hex`.
@@ -270,15 +331,17 @@ pub unsafe extern "C" fn post_sha256_text(ret_ptr: *const u32) {
 /// `sec_ptr`/`sec_len` and `msg_ptr`/`msg_len` must point to valid byte slices when non-empty.
 #[unsafe(export_name = "demo:crypto/signer@0.1.0#hmac-sha256-hex")]
 pub unsafe extern "C" fn export_hmac_sha256_hex(sec_ptr: *const u8, sec_len: usize, msg_ptr: *const u8, msg_len: usize) -> *mut u8 {
-  let secret = unsafe { read_bytes(sec_ptr, sec_len) };
-  let message = unsafe { read_bytes(msg_ptr, msg_len) };
-  let mac = hmac_sha256(secret, message);
+  let secret = unsafe { OwnedCabiBytes::from_raw(sec_ptr, sec_len) };
+  let message = unsafe { OwnedCabiBytes::from_raw(msg_ptr, msg_len) };
+  let mac = hmac_sha256(secret.as_slice(), message.as_slice());
+  drop(secret);
+  drop(message);
   let hex = encode_hex_lower(&mac);
-  let (ptr, len) = alloc_string_pair(&hex);
+  let (ptr, len) = alloc_cabi_bytes(hex.as_bytes());
   // Safety: single-threaded Wasm guest updates scratch pair before lift consumes it.
   unsafe {
-    STRING_RET_AREA = [ptr, len];
-    (&raw mut STRING_RET_AREA).cast::<u8>()
+    PAIR_RET_AREA = [ptr, len];
+    (&raw mut PAIR_RET_AREA).cast::<u8>()
   }
 }
 
@@ -288,11 +351,7 @@ pub unsafe extern "C" fn export_hmac_sha256_hex(sec_ptr: *const u8, sec_len: usi
 /// `ret_ptr` must point to the 2-word return area produced by `export_hmac_sha256_hex`.
 #[unsafe(export_name = "cabi_post_demo:crypto/signer@0.1.0#hmac-sha256-hex")]
 pub unsafe extern "C" fn post_hmac_sha256_hex(ret_ptr: *const u32) {
-  // Safety: `ret_ptr` points to the 2-word `[ptr, len]` string slice.
-  unsafe {
-    let words = slice::from_raw_parts(ret_ptr, 2);
-    free_cabi_bytes(words[0], words[1]);
-  }
+  unsafe { free_pair_ret_area(ret_ptr) };
 }
 
 /// Canonical ABI export for `verify-hmac-sha256`.
@@ -308,16 +367,16 @@ pub unsafe extern "C" fn export_verify_hmac_sha256(
   sig_ptr: *const u8,
   sig_len: usize,
 ) -> i32 {
-  let secret = unsafe { read_bytes(sec_ptr, sec_len) };
-  let message = unsafe { read_bytes(msg_ptr, msg_len) };
-  let sig = unsafe { read_bytes(sig_ptr, sig_len) };
-  let mac = hmac_sha256(secret, message);
+  let secret = unsafe { OwnedCabiBytes::from_raw(sec_ptr, sec_len) };
+  let message = unsafe { OwnedCabiBytes::from_raw(msg_ptr, msg_len) };
+  let sig = unsafe { OwnedCabiBytes::from_raw(sig_ptr, sig_len) };
+  let mac = hmac_sha256(secret.as_slice(), message.as_slice());
   let expected_hex = encode_hex_lower(&mac);
-  if constant_time_eq_ascii_ignore_case(expected_hex.as_bytes(), sig) {
-    1
-  } else {
-    0
-  }
+  let matched = constant_time_eq_ascii_ignore_case(expected_hex.as_bytes(), sig.as_slice());
+  drop(sig);
+  drop(message);
+  drop(secret);
+  i32::from(matched)
 }
 
 #[cfg(test)]
@@ -336,6 +395,11 @@ mod tests {
       encode_hex_lower(&sha256(b"")),
       "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     );
+    // Non-UTF-8 binary payload [0x00, 0xff, 0x41]
+    assert_eq!(
+      encode_hex_lower(&sha256(&[0x00, 0xff, 0x41])),
+      "a90a10503fbfc95789ff38a1bb5039cb71869ab9c0eb1cb51c4a9099f2933c6b"
+    );
     // RFC 4231 Test Case 2
     assert_eq!(
       encode_hex_lower(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")),
@@ -347,5 +411,22 @@ mod tests {
       encode_hex_lower(&hmac_sha256(&long_key, b"Test Using Larger Than Block-Size Key - Hash Key First")),
       "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
     );
+  }
+
+  #[test]
+  fn owned_cabi_bytes_handles_empty_and_nonempty_reallocated_inputs() {
+    unsafe {
+      let empty_ptr = cabi_realloc(std::ptr::null_mut(), 0, 1, 0);
+      let empty = OwnedCabiBytes::from_raw(empty_ptr, 0);
+      assert!(empty.as_slice().is_empty());
+      drop(empty);
+
+      let payload = b"hello-cabi";
+      let ptr = cabi_realloc(std::ptr::null_mut(), 0, 1, payload.len());
+      std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr, payload.len());
+      let owned = OwnedCabiBytes::from_raw(ptr, payload.len());
+      assert_eq!(owned.as_slice(), payload);
+      drop(owned);
+    }
   }
 }

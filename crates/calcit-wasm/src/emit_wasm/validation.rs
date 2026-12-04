@@ -826,9 +826,16 @@ pub(super) fn validate_wasm_target_in_program_with_emit_core(
 }
 
 fn is_reserved_wasi_command_module(module: &str) -> bool {
-  ["wasi:cli/", "wasi:clocks/", "wasi:filesystem/", "wasi:random/", "wasi:sockets/"]
-    .iter()
-    .any(|prefix| module.starts_with(prefix))
+  [
+    "wasi:cli/",
+    "[export]wasi:cli/",
+    "wasi:clocks/",
+    "wasi:filesystem/",
+    "wasi:random/",
+    "wasi:sockets/",
+  ]
+  .iter()
+  .any(|prefix| module.starts_with(prefix))
 }
 
 pub(super) fn validate_wasm_command_component_in_program(

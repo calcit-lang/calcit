@@ -177,6 +177,8 @@ jobs:
         with:
           version: "1.246.2"
       - name: Run WASI 0.3 Rust tests (--profile ci)
+        env:
+          CALCIT_WASI_REQUIRE_LIVE_TOOLS: "1"
         run: |
           export WASMTIME_CLI="$(command -v wasmtime)"
           cargo test --locked --profile ci --test wasi_command_component_cli --test wasi_http_proxy_cli --test wasi_http_web_api_cli --test wasi_http_compose_cli
