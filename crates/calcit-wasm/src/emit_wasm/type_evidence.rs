@@ -1,32 +1,6 @@
 use super::*;
 
-pub(super) fn expr_and_evidence_boxable_as_boxed_in_scope(
-  ctx: &WasmGenCtx,
-  expr: &Calcit,
-  local_types: &HashMap<String, WasmTypeEvidence>,
-  closures: &HashMap<String, Arc<InlineClosure>>,
-  visiting: &mut HashSet<String>,
-) -> bool {
-  if matches!(expr, Calcit::Proc(CalcitProc::List | CalcitProc::NativeMap)) {
-    return true;
-  }
-  if let Calcit::List(items) = expr {
-    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::List))) {
-      return items
-        .iter()
-        .skip(1)
-        .all(|item| expr_and_evidence_boxable_as_boxed_in_scope(ctx, item, local_types, closures, visiting));
-    }
-    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeMap))) && (items.len() - 1).is_multiple_of(2) {
-      return items.iter().skip(1).step_by(2).zip(items.iter().skip(2).step_by(2)).all(|(k, v)| {
-        expr_and_evidence_boxable_as_boxed_in_scope(ctx, k, local_types, closures, visiting)
-          && expr_and_evidence_boxable_as_boxed_in_scope(ctx, v, local_types, closures, visiting)
-      });
-    }
-  }
-  let Some(actual) = infer_wasm_evidence_in_scope(ctx, expr, local_types, closures, visiting) else {
-    return false;
-  };
+fn evidence_is_boxable_as_boxed(actual: &WasmTypeEvidence) -> bool {
   if super::storage_already_boxed_for_boxed_slot(&actual.storage) || super::literal_fields_are_boxable(actual.literal_fields.as_ref()) {
     return true;
   }
@@ -34,18 +8,77 @@ pub(super) fn expr_and_evidence_boxable_as_boxed_in_scope(
   type_is_boxable_closed_with_hint(&ty, actual.codec_hint.as_ref())
 }
 
+fn literal_container_boxable_as_boxed(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> Option<bool> {
+  if matches!(expr, Calcit::Proc(CalcitProc::List | CalcitProc::NativeMap)) {
+    return Some(true);
+  }
+  if let Calcit::List(items) = expr {
+    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::List))) {
+      return Some(
+        items
+          .iter()
+          .skip(1)
+          .all(|item| expr_and_evidence_boxable_as_boxed_in_scope(ctx, item, local_types, closures, visiting)),
+      );
+    }
+    if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeMap))) && (items.len() - 1).is_multiple_of(2) {
+      return Some(items.iter().skip(1).step_by(2).zip(items.iter().skip(2).step_by(2)).all(|(k, v)| {
+        expr_and_evidence_boxable_as_boxed_in_scope(ctx, k, local_types, closures, visiting)
+          && expr_and_evidence_boxable_as_boxed_in_scope(ctx, v, local_types, closures, visiting)
+      }));
+    }
+  }
+  None
+}
+
+pub(super) fn expr_and_evidence_boxable_as_boxed_in_scope(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> bool {
+  if let Some(result) = literal_container_boxable_as_boxed(ctx, expr, local_types, closures, visiting) {
+    return result;
+  }
+  let Some(actual) = infer_wasm_evidence_in_scope(ctx, expr, local_types, closures, visiting) else {
+    return false;
+  };
+  evidence_is_boxable_as_boxed(&actual)
+}
+
+fn expr_with_evidence_boxable_as_boxed_in_scope(
+  ctx: &WasmGenCtx,
+  expr: &Calcit,
+  actual: &WasmTypeEvidence,
+  local_types: &HashMap<String, WasmTypeEvidence>,
+  closures: &HashMap<String, Arc<InlineClosure>>,
+  visiting: &mut HashSet<String>,
+) -> bool {
+  if let Some(result) = literal_container_boxable_as_boxed(ctx, expr, local_types, closures, visiting) {
+    return result;
+  }
+  evidence_is_boxable_as_boxed(actual)
+}
+
 fn assert_type_boxable_in_scope(
   ctx: &WasmGenCtx,
-  src_storage: &OpenStorage,
   expr: &Calcit,
   target: &CalcitTypeAnnotation,
+  actual: &WasmTypeEvidence,
   local_types: &HashMap<String, WasmTypeEvidence>,
   closures: &HashMap<String, Arc<InlineClosure>>,
   visiting: &mut HashSet<String>,
 ) -> Option<OpenStorage> {
   let is_boxable = matches!(target, CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Map(_, _))
-    && expr_and_evidence_boxable_as_boxed_in_scope(ctx, expr, local_types, closures, visiting);
-  assert_type_target_open_storage_from_flags(src_storage, target, || is_boxable, || is_boxable)
+    && expr_with_evidence_boxable_as_boxed_in_scope(ctx, expr, actual, local_types, closures, visiting);
+  assert_type_target_open_storage_from_flags(&actual.storage, target, || is_boxable, || is_boxable)
 }
 
 fn refine_inline_closure_return_evidence(
@@ -80,8 +113,7 @@ fn refine_inline_closure_return_evidence(
   }
   if !super::storage_already_boxed_for_boxed_slot(&res_ev.storage)
     && !matches!(inst_ret.as_ref(), CalcitTypeAnnotation::Dynamic)
-    && let Some(boxed_storage) =
-      assert_type_boxable_in_scope(ctx, &res_ev.storage, tail, inst_ret.as_ref(), body_types, body_closures, visiting)
+    && let Some(boxed_storage) = assert_type_boxable_in_scope(ctx, tail, inst_ret.as_ref(), res_ev, body_types, body_closures, visiting)
   {
     res_ev.storage = boxed_storage;
   }
@@ -1521,6 +1553,78 @@ pub(super) fn infer_wasm_evidence_in_scope(
               });
             return Some(WasmTypeEvidence::contract(annotation));
           }
+          if def_name == Some("pairs-map")
+            && let Some(arg0) = items.get(1)
+            && let Some(kv_pairs) = maps::extract_pairs_list_key_val_exprs(arg0)
+          {
+            let never = calcit_core::calcit::type_annotation::NEVER_TYPE.clone();
+            if kv_pairs.is_empty() {
+              return Some(WasmTypeEvidence {
+                annotation: Arc::new(CalcitTypeAnnotation::Map(never.clone(), never)),
+                set_member_types: Some(vec![]),
+                ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+              });
+            }
+            let key_evs: Vec<WasmTypeEvidence> = kv_pairs
+              .iter()
+              .map(|(k, _)| {
+                infer_wasm_evidence_in_scope(ctx, k, local_types, closures, visiting)
+                  .unwrap_or_else(|| WasmTypeEvidence::contract(DYNAMIC_TYPE.clone()))
+              })
+              .collect();
+            let key_types: Vec<Arc<CalcitTypeAnnotation>> = key_evs
+              .iter()
+              .map(|k_ev| CalcitTypeAnnotation::expand_schema_alias(&k_ev.annotation))
+              .collect();
+            let values = map_value_evidence(ctx, &kv_pairs, local_types, closures, visiting);
+            let inferred_k = if let Some(first_k) = key_types.first()
+              && key_types.iter().all(|k| k == first_k)
+            {
+              first_k.clone()
+            } else {
+              key_types.iter().fold(never.clone(), |acc, k| join_collection_slot_type(&acc, k))
+            };
+            let inferred_v = values.iter().fold(never, |acc, value| {
+              join_collection_slot_type(&acc, &expand_wasm_value_type(&value.annotation))
+            });
+            let refine_slot = |static_slot: &Arc<CalcitTypeAnnotation>, inferred: &Arc<CalcitTypeAnnotation>| {
+              if (nil_type_evidence_is_open(&expand_wasm_value_type(static_slot)) || static_slot.contains_type_var())
+                && !inferred.contains_type_var()
+                && !nil_type_evidence_is_open(&expand_wasm_value_type(inferred))
+              {
+                inferred.clone()
+              } else {
+                static_slot.clone()
+              }
+            };
+            let annotation = match infer_static_type_from_expr(expr) {
+              Some(static_ty) => match CalcitTypeAnnotation::expand_schema_alias(&static_ty).as_ref() {
+                CalcitTypeAnnotation::Map(sk, sv) => Arc::new(CalcitTypeAnnotation::Map(
+                  refine_slot(sk, &inferred_k),
+                  refine_slot(sv, &inferred_v),
+                )),
+                _ => static_ty,
+              },
+              None => Arc::new(CalcitTypeAnnotation::Map(inferred_k, inferred_v)),
+            };
+            let codec_hint = literal_tag_map_codec_hint(&kv_pairs, &values, &annotation);
+            let storage = match OpenStorage::map_value_storage(
+              &values,
+              kv_pairs.iter().all(|(_, v)| OpenStorage::literal_scalar(v)),
+              kv_pairs.iter().all(|(k, _)| matches!(k, Calcit::Tag(_))),
+            ) {
+              Some(OpenStorage::Unspecified) | None => OpenStorage::Unspecified,
+              Some(item) => OpenStorage::MapValues(Box::new(item)),
+            };
+            return Some(WasmTypeEvidence {
+              literal_fields: literal_fields(&kv_pairs, &values),
+              storage,
+              annotation,
+              codec_hint,
+              set_member_types: Some(key_types),
+              ..WasmTypeEvidence::contract(DYNAMIC_TYPE.clone())
+            });
+          }
           let Some(mut ev) = infer_wasm_callable_result(ctx, expr, &items.drop_left().to_vec(), local_types, closures, visiting)
             .or_else(|| {
               (def_name == Some("merge"))
@@ -1544,45 +1648,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
             }
             return None;
           };
-          if def_name == Some("pairs-map")
-            && let Some(arg0) = items.get(1)
-            && let Some(kv_pairs) = maps::extract_pairs_list_key_val_exprs(arg0)
-          {
-            if kv_pairs.is_empty() {
-              let never = calcit_core::calcit::type_annotation::NEVER_TYPE.clone();
-              ev.annotation = Arc::new(CalcitTypeAnnotation::Map(never.clone(), never));
-              ev.set_member_types = Some(vec![]);
-            } else {
-              let key_types = kv_pairs
-                .iter()
-                .map(|(k, _)| {
-                  infer_wasm_evidence_in_scope(ctx, k, local_types, closures, visiting)
-                    .map(|k_ev| CalcitTypeAnnotation::expand_schema_alias(&k_ev.annotation))
-                    .unwrap_or_else(|| DYNAMIC_TYPE.clone())
-                })
-                .collect::<Vec<_>>();
-              if let Some(first_k) = key_types.first()
-                && key_types.iter().all(|k| k == first_k)
-                && let CalcitTypeAnnotation::Map(_, val_ty) = CalcitTypeAnnotation::expand_schema_alias(&ev.annotation).as_ref()
-              {
-                ev.annotation = Arc::new(CalcitTypeAnnotation::Map(first_k.clone(), val_ty.clone()));
-              }
-              let values = map_value_evidence(ctx, &kv_pairs, local_types, closures, visiting);
-              if let Some(hint) = literal_tag_map_codec_hint(&kv_pairs, &values, &ev.annotation) {
-                ev.codec_hint = Some(hint);
-              }
-              if let Some(item) = OpenStorage::map_value_storage(
-                &values,
-                kv_pairs.iter().all(|(_, v)| OpenStorage::literal_scalar(v)),
-                kv_pairs.iter().all(|(k, _)| matches!(k, Calcit::Tag(_))),
-              ) && item != OpenStorage::Unspecified
-              {
-                ev.storage = OpenStorage::MapValues(Box::new(item));
-              }
-              ev.literal_fields = literal_fields(&kv_pairs, &values);
-              ev.set_member_types = Some(key_types);
-            }
-          } else if matches!(def_name, Some("result:unwrap-or" | "option:unwrap-or"))
+          if matches!(def_name, Some("result:unwrap-or" | "option:unwrap-or"))
             && let Some(arg0) = items.get(1)
             && let Some(arg_ev) = infer_wasm_evidence_in_scope(ctx, arg0, local_types, closures, visiting)
           {
@@ -1674,16 +1740,26 @@ pub(super) fn infer_wasm_evidence_in_scope(
               let mut rest = items.iter().skip(2);
               let mut all_boxable = true;
               while let Some(key_expr) = rest.next() {
-                let key_ty = infer_wasm_evidence_in_scope(ctx, key_expr, local_types, closures, visiting)
+                let key_ev = infer_wasm_evidence_in_scope(ctx, key_expr, local_types, closures, visiting);
+                let key_ty = key_ev
+                  .as_ref()
                   .map(|e| CalcitTypeAnnotation::expand_schema_alias(&e.annotation))
                   .unwrap_or_else(|| DYNAMIC_TYPE.clone());
                 combined.push(key_ty.clone());
-                all_boxable &= expr_and_evidence_boxable_as_boxed_in_scope(ctx, key_expr, local_types, closures, visiting);
+                all_boxable &= match key_ev.as_ref() {
+                  Some(ev) => expr_with_evidence_boxable_as_boxed_in_scope(ctx, key_expr, ev, local_types, closures, visiting),
+                  None => literal_container_boxable_as_boxed(ctx, key_expr, local_types, closures, visiting).unwrap_or(false),
+                };
                 if let Some(val_expr) = rest.next() {
-                  let val_ty = infer_wasm_evidence_in_scope(ctx, val_expr, local_types, closures, visiting)
+                  let val_ev = infer_wasm_evidence_in_scope(ctx, val_expr, local_types, closures, visiting);
+                  let val_ty = val_ev
+                    .as_ref()
                     .map(|e| CalcitTypeAnnotation::expand_schema_alias(&e.annotation))
                     .unwrap_or_else(|| DYNAMIC_TYPE.clone());
-                  all_boxable &= expr_and_evidence_boxable_as_boxed_in_scope(ctx, val_expr, local_types, closures, visiting);
+                  all_boxable &= match val_ev.as_ref() {
+                    Some(ev) => expr_with_evidence_boxable_as_boxed_in_scope(ctx, val_expr, ev, local_types, closures, visiting),
+                    None => literal_container_boxable_as_boxed(ctx, val_expr, local_types, closures, visiting).unwrap_or(false),
+                  };
                   if let Some((k_acc, v_acc)) = &mut map_ann {
                     *k_acc = join_collection_slot_type(k_acc, &key_ty);
                     *v_acc = join_collection_slot_type(v_acc, &val_ty);
@@ -3294,6 +3370,17 @@ fn destruct_list_branch_bindings(
   branch_scope
 }
 
+fn expr_syntactically_contains_recur(expr: &Calcit) -> bool {
+  let Calcit::List(items) = expr else {
+    return false;
+  };
+  match items.first() {
+    Some(Calcit::Proc(CalcitProc::Recur)) => true,
+    Some(Calcit::Syntax(CalcitSyntax::Defn, _) | Calcit::Fn { .. }) => false,
+    _ => items.iter().any(expr_syntactically_contains_recur),
+  }
+}
+
 fn any_reachable_recur<F>(
   ctx: &WasmGenCtx,
   expr: &Calcit,
@@ -3305,6 +3392,9 @@ fn any_reachable_recur<F>(
 where
   F: FnMut(&[Calcit], &HashMap<String, WasmTypeEvidence>, &HashMap<String, Arc<InlineClosure>>, &mut HashSet<String>) -> bool,
 {
+  if !expr_syntactically_contains_recur(expr) {
+    return false;
+  }
   let Calcit::List(items) = expr else {
     return false;
   };
@@ -3321,6 +3411,11 @@ where
     if any_reachable_recur(ctx, &items[1], scope, closures, visiting, predicate) {
       return true;
     }
+    let then_has_recur = expr_syntactically_contains_recur(&items[2]);
+    let else_has_recur = items.get(3).is_some_and(expr_syntactically_contains_recur);
+    if !then_has_recur && !else_has_recur {
+      return false;
+    }
     if let Some(taken) = control_flow::static_predicate_condition_outcome_in_scope(
       ctx,
       &items[1],
@@ -3331,21 +3426,26 @@ where
       visiting,
     ) {
       return if taken {
-        any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate)
+        then_has_recur && any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate)
       } else {
-        items
-          .get(3)
-          .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate))
+        else_has_recur
+          && items
+            .get(3)
+            .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate))
       };
     }
-    return any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate)
-      || items
-        .get(3)
-        .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate));
+    return (then_has_recur && any_reachable_recur(ctx, &items[2], scope, closures, visiting, predicate))
+      || (else_has_recur
+        && items
+          .get(3)
+          .is_some_and(|alt| any_reachable_recur(ctx, alt, scope, closures, visiting, predicate)));
   }
   if matches!(head, Calcit::Syntax(CalcitSyntax::Match, _)) && items.len() >= 3 {
     if any_reachable_recur(ctx, &items[1], scope, closures, visiting, predicate) {
       return true;
+    }
+    if !items.iter().skip(2).any(expr_syntactically_contains_recur) {
+      return false;
     }
     let args = items.drop_left().to_vec();
     if let Some(shape) = calcit_core::codegen::destruct_list_match_shape(&args) {
@@ -3355,10 +3455,16 @@ where
       if any_reachable_recur(ctx, shape.none_body, scope, closures, visiting, predicate) {
         return true;
       }
+      if !expr_syntactically_contains_recur(shape.some_body) {
+        return false;
+      }
       let branch_scope = destruct_list_branch_bindings(ctx, &shape, scope, closures, visiting);
       return any_reachable_recur(ctx, shape.some_body, &branch_scope, closures, visiting, predicate);
     }
     let mut branches = control_flow::match_branches(items.iter().skip(2));
+    if !branches.iter().any(|b| expr_syntactically_contains_recur(b)) {
+      return false;
+    }
     let subject_ev = infer_wasm_evidence_in_scope(ctx, &items[1], scope, closures, visiting);
     if let Some(shape) = subject_ev.as_ref().and_then(|ev| ev.enum_slots.as_ref()) {
       shape.retain_branches(&mut branches);
@@ -3370,6 +3476,9 @@ where
       let Some(body) = pair.get(1) else {
         return false;
       };
+      if !expr_syntactically_contains_recur(body) {
+        return false;
+      }
       let mut branch_scope = scope.clone();
       if let Some(Calcit::List(pat_xs)) = pair.first() {
         for binding in pat_xs.iter().skip(1) {
@@ -3394,6 +3503,9 @@ where
     if pair.len() == 2 {
       if any_reachable_recur(ctx, &pair[1], scope, closures, visiting, predicate) {
         return true;
+      }
+      if !items.iter().skip(2).any(expr_syntactically_contains_recur) {
+        return false;
       }
       let name = match &pair[0] {
         Calcit::Local(local) => local.sym.as_ref(),
@@ -3581,7 +3693,7 @@ pub(super) fn infer_inline_closure_result(
           let exp_param = expand_wasm_value_type(expected_ty);
           if !matches!(exp_param.as_ref(), CalcitTypeAnnotation::Dynamic)
             && let Some(boxed_storage) =
-              assert_type_boxable_in_scope(ctx, &evidence.storage, arg, exp_param.as_ref(), local_types, closures, visiting)
+              assert_type_boxable_in_scope(ctx, arg, exp_param.as_ref(), &evidence, local_types, closures, visiting)
           {
             evidence.storage = boxed_storage;
           }
@@ -3812,6 +3924,18 @@ pub(super) fn infer_wasm_callable_result(
   let Calcit::List(items) = expr else {
     return static_declared.map(WasmTypeEvidence::contract);
   };
+  let mut cached_args: Vec<Option<Option<WasmTypeEvidence>>> = vec![None; args.len()];
+  let infer_arg =
+    |idx: usize, cached_args: &mut [Option<Option<WasmTypeEvidence>>], visiting: &mut HashSet<String>| -> Option<WasmTypeEvidence> {
+      if let Some(cached) = cached_args.get(idx).and_then(|slot| slot.as_ref()) {
+        return cached.clone();
+      }
+      let inferred = infer_wasm_evidence_in_scope(ctx, &args[idx], locals, closures, visiting);
+      if let Some(slot) = cached_args.get_mut(idx) {
+        *slot = Some(inferred.clone());
+      }
+      inferred
+    };
   if let Some(head) = items.first()
     && let Some(key) = direct_definition_reference(head).or_else(|| match head {
       Calcit::Fn { info, .. } if !info.def_ns.is_empty() && !info.name.is_empty() && !info.name.starts_with("fn") => {
@@ -3858,7 +3982,7 @@ pub(super) fn infer_wasm_callable_result(
             continue;
           }
         }
-        let Some(actual) = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting) else {
+        let Some(actual) = infer_arg(index, &mut cached_args, visiting) else {
           matched = false;
           break;
         };
@@ -3888,8 +4012,8 @@ pub(super) fn infer_wasm_callable_result(
       .as_ref()
       .is_none_or(|ty| nil_type_evidence_is_open(&expand_wasm_value_type(ty)))
       && !nil_type_evidence_is_open(&signature.return_type)
-      && args.iter().all(|argument| {
-        infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting)
+      && (0..args.len()).all(|idx| {
+        infer_arg(idx, &mut cached_args, visiting)
           .is_some_and(|ev| ev.storage.has_boxed_slots() || !nil_type_evidence_is_open(&ev.annotation))
       })
     {
@@ -3897,15 +4021,15 @@ pub(super) fn infer_wasm_callable_result(
       inferred_from_signature = true;
     }
   }
-  let any_unproven_open_non_fn = args.iter().any(|arg| {
-    infer_wasm_evidence_in_scope(ctx, arg, locals, closures, visiting).is_some_and(|ev| {
+  let any_unproven_open_non_fn = (0..args.len()).any(|idx| {
+    infer_arg(idx, &mut cached_args, visiting).is_some_and(|ev| {
       contains_open_dynamic(&ev.annotation)
         && !matches!(
           expand_wasm_value_type(&ev.annotation).as_ref(),
           CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn
         )
         && !ev.storage.has_boxed_slots()
-        && !expr_and_evidence_boxable_as_boxed_in_scope(ctx, arg, locals, closures, visiting)
+        && !expr_with_evidence_boxable_as_boxed_in_scope(ctx, &args[idx], &ev, locals, closures, visiting)
     })
   });
   let call_returns_boxed_dynamic = contains_open_dynamic(&declared)
@@ -3914,8 +4038,8 @@ pub(super) fn infer_wasm_callable_result(
       || direct_definition_reference(&items[0])
         .and_then(|key| ctx.static_fn_defs.get(&key))
         .is_some_and(|def| def.recursive_name.is_some() && def.arg_types.iter().any(contains_open_dynamic))
-      || args.iter().any(|arg| {
-        infer_wasm_evidence_in_scope(ctx, arg, locals, closures, visiting)
+      || (0..args.len()).any(|idx| {
+        infer_arg(idx, &mut cached_args, visiting)
           .is_some_and(|ev| ev.storage.has_boxed_slots() && contains_open_dynamic(&ev.annotation))
       }));
   let boxed_fallback = || {
@@ -3970,15 +4094,15 @@ pub(super) fn infer_wasm_callable_result(
       )
     }
   };
-  if params.len() != args.len() || expected.len() != args.len() || visiting.contains(&key) {
+  if params.len() != args.len() || expected.len() != args.len() || visiting.len() >= 16 || visiting.contains(&key) {
     return boxed_fallback();
   }
   let mut body_closures = HashMap::new();
   let mut initial_scope = HashMap::with_capacity(params.len());
   let mut bindings = TypeBindings::new();
   let mut args_matched = true;
-  for ((name, argument), expected) in params.iter().zip(args).zip(&expected) {
-    let Some(actual) = infer_wasm_evidence_in_scope(ctx, argument, locals, closures, visiting) else {
+  for (idx, (name, expected)) in params.iter().zip(&expected).enumerate() {
+    let Some(actual) = infer_arg(idx, &mut cached_args, visiting) else {
       args_matched = false;
       break;
     };
@@ -4278,5 +4402,135 @@ fn contains_open_dynamic_inner(ty: &Arc<CalcitTypeAnnotation>, depth: usize, vis
       false
     }
     _ => false,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use calcit_core::calcit::{CalcitList, CalcitSymbolInfo, ImportInfo};
+  use std::time::Instant;
+
+  fn dummy_ctx() -> WasmGenCtx {
+    WasmGenCtx::new(
+      1,
+      WasmCompileEnv {
+        function_value_dependencies: Default::default(),
+        dyn_traits: Default::default(),
+        fn_index: HashMap::new(),
+        fn_arity: HashMap::new(),
+        fn_has_rest: HashMap::new(),
+        fn_signatures: HashMap::new(),
+        has_boxed_json_scalars: true,
+        runtime_fn_index: HashMap::new(),
+        tag_index: HashMap::new(),
+        struct_layouts: Default::default(),
+        enum_layouts: Default::default(),
+        string_pool: HashMap::new(),
+        atom_globals: HashMap::new(),
+        atom_is_scalar: HashMap::new(),
+        value_imports: HashMap::new(),
+        static_fn_defs: HashMap::new(),
+        instances: Default::default(),
+        closures: Default::default(),
+        host_imports: HashMap::new(),
+        target: WasmTarget::Core,
+        boundary: WasmBoundary::Native,
+        world: WasiWorld::Command,
+        any_type_table: Default::default(),
+      },
+    )
+  }
+
+  #[test]
+  fn syntactic_recur_scan_ignores_nested_fn_definitions() {
+    let ns_ref: Arc<str> = Arc::from("tests.type-evidence");
+    let recur = Calcit::from(vec![Calcit::Proc(CalcitProc::Recur), Calcit::Number(1.0)]);
+    let nested_fn = Calcit::List(Arc::new(CalcitList::Vector(vec![
+      Calcit::Syntax(CalcitSyntax::Defn, ns_ref.clone()),
+      Calcit::Symbol {
+        sym: Arc::from("inner"),
+        info: Arc::new(CalcitSymbolInfo {
+          at_ns: ns_ref,
+          at_def: Arc::from("outer"),
+        }),
+        location: None,
+      },
+      Calcit::List(Arc::new(CalcitList::Vector(vec![]))),
+      recur.clone(),
+    ])));
+    assert!(expr_syntactically_contains_recur(&recur));
+    assert!(!expr_syntactically_contains_recur(&nested_fn));
+  }
+
+  #[test]
+  fn nested_pairs_map_assoc_and_let_chain_infer_without_exponential_blowup() {
+    let ns_ref: Arc<str> = Arc::from("tests.type-evidence");
+    let core_ns: Arc<str> = Arc::from(calcit_core::calcit::CORE_NS);
+    let sym_info = Arc::new(CalcitSymbolInfo {
+      at_ns: ns_ref.clone(),
+      at_def: Arc::from("deep"),
+    });
+    let core_import = |def: &str| {
+      Calcit::Import(CalcitImport {
+        ns: core_ns.clone(),
+        def: Arc::from(def),
+        info: Arc::new(ImportInfo::Core { at_ns: ns_ref.clone() }),
+        def_id: None,
+      })
+    };
+    let pairs_map_expr = |pairs: Vec<(Calcit, Calcit)>| {
+      let mut list_items = vec![Calcit::Proc(CalcitProc::List)];
+      for (k, v) in pairs {
+        list_items.push(Calcit::from(vec![Calcit::Proc(CalcitProc::List), k, v]));
+      }
+      Calcit::from(vec![core_import("pairs-map"), Calcit::from(list_items)])
+    };
+
+    let mut expr = pairs_map_expr(vec![(Calcit::tag("leaf"), Calcit::Number(1.0))]);
+    for depth in 0..24 {
+      let var_name = format!("layer-{depth}");
+      let var_sym = Calcit::Symbol {
+        sym: Arc::from(var_name.as_str()),
+        info: sym_info.clone(),
+        location: None,
+      };
+      let mapped = pairs_map_expr(vec![
+        (Calcit::tag("child"), var_sym.clone()),
+        (Calcit::tag("depth"), Calcit::Number(depth as f64)),
+      ]);
+      let associated = Calcit::from(vec![
+        Calcit::Proc(CalcitProc::NativeMapAssoc),
+        mapped,
+        Calcit::tag("label"),
+        Calcit::Str(Arc::from("ok")),
+      ]);
+      expr = Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::CoreLet, ns_ref.clone()),
+        Calcit::from(vec![var_sym, expr]),
+        associated,
+      ]);
+    }
+
+    let ctx = dummy_ctx();
+    let started = Instant::now();
+    let mut visiting = HashSet::new();
+    assert!(!has_reachable_recur(
+      &ctx,
+      std::slice::from_ref(&expr),
+      &ctx.local_types,
+      &ctx.lambda_locals,
+      &mut visiting,
+    ));
+    let ev = infer_wasm_value_evidence(&ctx, &expr).expect("deep pairs-map + assoc + let chain produces evidence");
+    assert!(
+      started.elapsed().as_secs_f64() < 1.0,
+      "type evidence inference took too long: {:?}",
+      started.elapsed()
+    );
+    assert!(matches!(
+      expand_wasm_value_type(&ev.annotation).as_ref(),
+      CalcitTypeAnnotation::Map(k, _) if matches!(k.as_ref(), CalcitTypeAnnotation::Tag)
+    ));
   }
 }
