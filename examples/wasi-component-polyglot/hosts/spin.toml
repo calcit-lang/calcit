@@ -1,0 +1,20 @@
+spin_manifest_version = 2
+
+[application]
+name = "calcit-wasi-http-web-api"
+version = "0.1.0"
+authors = ["Calcit Contributors"]
+description = "Run examples/wasi-http-web-api compiled via `calcit wasi --world http` on Fermyon Spin 3.x"
+
+[[trigger.http]]
+route = "/..."
+component = "web-api"
+
+[component.web-api]
+source = "../../../target/wasi-http-web-api/program.wasm"
+description = "Calcit WASI HTTP incoming-handler@0.2.12 service"
+allowed_outbound_hosts = []
+
+[component.web-api.build]
+command = "calcit examples/wasi-http-web-api/calcit.cirru wasi --world http --emit-path target/wasi-http-web-api"
+workdir = "../../.."

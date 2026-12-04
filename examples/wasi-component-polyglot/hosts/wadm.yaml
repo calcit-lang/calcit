@@ -1,0 +1,37 @@
+apiVersion: core.oam.dev/v1beta1
+kind: Application
+metadata:
+  name: calcit-wasi-http-web-api
+  annotations:
+    version: "v0.1.0"
+    description: "Run examples/wasi-http-web-api compiled via `calcit wasi --world http` on wasmCloud 1.x"
+spec:
+  components:
+    - name: web-api
+      type: component
+      properties:
+        # Build first with:
+        #   calcit examples/wasi-http-web-api/calcit.cirru wasi --world http --emit-path target/wasi-http-web-api
+        # For remote/cluster deployment, push target/wasi-http-web-api/program.wasm to an OCI registry
+        # (e.g., via `wash push`) or enable local file references in wasmCloud host config.
+        image: file://./target/wasi-http-web-api/program.wasm
+      traits:
+        - type: spreadscaler
+          properties:
+            instances: 1
+
+    - name: httpserver
+      type: capability
+      properties:
+        image: ghcr.io/wasmcloud/http-server:0.26.0
+      traits:
+        - type: link
+          properties:
+            target: web-api
+            namespace: wasi
+            package: http
+            interfaces: [incoming-handler]
+            source_config:
+              - name: default-http
+                properties:
+                  address: 127.0.0.1:8080

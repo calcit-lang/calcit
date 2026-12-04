@@ -1,0 +1,10 @@
+[package]
+name = "pricing-rust-consumer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wasmtime = { version = "=48.0.7", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
+
+[workspace]

@@ -1,0 +1,13 @@
+{
+  "name": "pricing-js-consumer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "transpile": "jco transpile ../../../target/wasi-polyglot/pricing.wasm -o ./bindings",
+    "start": "node index.mjs"
+  },
+  "dependencies": {
+    "@bytecodealliance/jco": "1.16.1"
+  }
+}
