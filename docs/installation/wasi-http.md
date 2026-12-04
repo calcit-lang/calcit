@@ -132,6 +132,25 @@ bash profiling/wasi-http-stream/run.sh
 
 完整数据库联动与流式验收标准见 [`profiling/wasi-http-stream/README.md`](../../profiling/wasi-http-stream/README.md)。
 
+## 6. 组合外部第三方 Component（`--emit-core`）
+
+当 `wasi` 微型服务或命令行需要调用第三方 Component 时，可为 `calcit wasi`（默认 `--boundary component`）传入 `--emit-core` 跳过内置封装并输出 Canonical ABI core module，再使用标准 `wasm-tools component embed` / `new` / `compose` 与外部组件组合：
+
+- 仅支持位于 Component boundary 且使用受支持 Canonical ABI 类型的 `defwasm-import` 接口。
+- `--world http` 仅接受同步（sync）自定义导入，拒绝异步导入。
+- `--world command` 同时接受同步与异步（async）自定义导入。
+- 两种 world 均不允许自定义导入覆盖编译器管理的 WASI 命名空间（如 `wasi:http/*`、`wasi:io/*`、`wasi:clocks/*`、`wasi:cli/*`、`[export]wasi:cli/*`、`wasi:random/*`、`wasi:filesystem/*`、`wasi:sockets/*`）。
+
+```bash
+calcit wasi calcit.cirru --world http --emit-core --emit-path target/service-core
+wasm-tools component embed ./wit --world service target/service-core/program.wasm -o target/service.embedded.wasm
+wasm-tools component new target/service.embedded.wasm -o target/service.wasm
+wasm-tools compose target/service.wasm -d target/external-provider.wasm -o target/composed.wasm
+wasmtime serve --addr 127.0.0.1:8080 target/composed.wasm
+```
+
+可运行的 Rust SHA-256 / HMAC-SHA256 组合示例见 [`examples/wasi-http-compose-rust/`](../../examples/wasi-http-compose-rust/)。
+
 ## 限制
 
 - 默认 `calcit wasi --world http` 当前产出 WASI Preview 2 `incoming-handler@0.2.12` 组件以兼容主流宿主；WASI 0.3 原生流式服务通过独立组件组合路径交付。

@@ -431,7 +431,13 @@ fn validate_db_query_result<'a>(abi_type: &'a ComponentAbiType, slot: &mut Optio
   pin_db_nominal_id(slot, &record.id, "DbQueryResult", context)
 }
 
-pub(super) fn validate_wasi_http_db_imports(adapters: &[ComponentImportAdapter]) -> Result<(), String> {
+fn is_reserved_wasi_http_module(module: &str) -> bool {
+  ["wasi:http/", "wasi:io/", "wasi:clocks/", "wasi:cli/", "wasi:random/"]
+    .iter()
+    .any(|prefix| module.starts_with(prefix))
+}
+
+pub(super) fn validate_wasi_http_db_imports(adapters: &[ComponentImportAdapter], allow_custom_imports: bool) -> Result<(), String> {
   let mut db_error_id: Option<&str> = None;
   let mut db_param_id: Option<&str> = None;
   let mut db_exec_result_id: Option<&str> = None;
@@ -443,8 +449,23 @@ pub(super) fn validate_wasi_http_db_imports(adapters: &[ComponentImportAdapter])
       continue;
     }
     if !is_wasi_http_db_module(&adapter.module) {
+      if allow_custom_imports {
+        if is_reserved_wasi_http_module(&adapter.module) {
+          return Err(format!(
+            "E_WASI_HTTP_IMPORT: `{}` declares reserved WASI HTTP import `{}`; compiler-managed WASI interfaces cannot be overridden",
+            adapter.definition, adapter.module
+          ));
+        }
+        if adapter.invocation == ComponentAbiInvocation::Async {
+          return Err(format!(
+            "E_WASI_HTTP_IMPORT: async `defwasm-import` `{}` is not supported in synchronous Preview 2 `--world http`",
+            adapter.definition
+          ));
+        }
+        continue;
+      }
       return Err(format!(
-        "E_WASM_CAPABILITY: `{}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http`",
+        "E_WASM_CAPABILITY: `{}` declares custom WASM import `{}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http` (pass `--emit-core` to emit a composable core module)",
         adapter.definition, adapter.module
       ));
     }
@@ -570,6 +591,7 @@ pub(super) fn validate_wasi_http_component_in_program(
   program_data: &program::CompiledProgram,
   init_ns: &str,
   init_def: &str,
+  allow_custom_imports: bool,
 ) -> Result<Vec<ComponentImportAdapter>, String> {
   for namespace in deterministic_namespace_order(program_data, None) {
     let file = program_data.get(namespace.as_str()).expect("ordered namespace must exist");
@@ -609,7 +631,7 @@ pub(super) fn validate_wasi_http_component_in_program(
       "E_WASI_HTTP_ENTRY: `{qualified_init}` return schema must be `Result HttpResponse String`"
     ));
   }
-  let mut import_adapters = collect_component_import_adapters_inner(program_data, true)?;
+  let mut import_adapters = collect_component_import_adapters_inner(program_data, true, allow_custom_imports)?;
   if import_adapters.iter().any(|a| a.module == http_outgoing::MODULE) {
     let reachable = static_data::reachable_from_entry(program_data, init_ns, init_def);
     import_adapters.retain(|a| {
@@ -620,7 +642,7 @@ pub(super) fn validate_wasi_http_component_in_program(
           .is_some_and(|(ns, name)| reachable.contains(&(ns.to_owned(), name.to_owned())))
     });
   }
-  validate_wasi_http_db_imports(&import_adapters)?;
+  validate_wasi_http_db_imports(&import_adapters, allow_custom_imports)?;
   Ok(import_adapters)
 }
 
