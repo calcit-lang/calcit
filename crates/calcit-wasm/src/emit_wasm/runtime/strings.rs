@@ -3274,3 +3274,111 @@ pub(super) fn build_rt_buffer_to_str(string_tag: i32) -> CompiledFn {
   b.emit(Instruction::F64ConvertI32U);
   b.finish(vec![ValType::I32], vec![ValType::F64])
 }
+
+/// `__rt_buffer_from_utf8(str_val: f64) -> f64`
+///
+/// Validates that `str_val` points to a String object, allocates a heap Buffer
+/// of `byte_len` bytes, and copies the UTF-8 payload (including empty `""`).
+pub(super) fn build_rt_buffer_from_utf8(string_tag: i32, buffer_tag: i32, is_heap_ptr_idx: u32, arena_alloc_idx: u32) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: str_val (f64)
+  let str_ptr = b.alloc_i32();
+  let byte_len = b.alloc_i32();
+  let padded = b.alloc_i32();
+  let payload = b.alloc_i32();
+  let alloc_size = b.alloc_i32();
+  let raw_base = b.alloc_i32();
+  let buf_ptr = b.alloc_i32();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(str_ptr));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::I32Const(string_tag));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(str_ptr));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalSet(byte_len));
+
+  // padded = (byte_len + 7) & -8
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::I32Const(7));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(padded));
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::I32LtU);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+  b.emit(Instruction::LocalGet(padded));
+  b.emit(Instruction::I32Const(-8));
+  b.emit(Instruction::I32And);
+  b.emit(Instruction::LocalSet(padded));
+
+  // payload = 8 + padded
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::LocalGet(padded));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(payload));
+  b.emit(Instruction::LocalGet(padded));
+  b.emit(Instruction::I32LtU);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  // alloc_size = 8 + payload
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::LocalGet(payload));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(alloc_size));
+  b.emit(Instruction::LocalGet(payload));
+  b.emit(Instruction::I32LtU);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(alloc_size));
+  b.emit(Instruction::Call(arena_alloc_idx));
+  b.emit(Instruction::LocalTee(raw_base));
+  b.emit(Instruction::I32Const(HEAP_MAGIC));
+  b.emit(Instruction::I32Store(mem_arg_i32(0)));
+
+  b.emit(Instruction::LocalGet(raw_base));
+  b.emit(Instruction::I32Const(buffer_tag));
+  b.emit(Instruction::I32Store(mem_arg_i32(4)));
+
+  b.emit(Instruction::LocalGet(raw_base));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalTee(buf_ptr));
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::F64ConvertI32U);
+  b.emit(Instruction::F64Store(mem_arg_f64(0)));
+
+  // Copy UTF-8 payload bytes (zero-length copy for "" is valid when both pointers are in bounds).
+  b.emit(Instruction::LocalGet(buf_ptr));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(str_ptr));
+  b.emit(Instruction::I32Const(8));
+  b.emit(Instruction::I32Add);
+  b.emit(Instruction::LocalGet(byte_len));
+  b.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+  b.emit(Instruction::LocalGet(buf_ptr));
+  b.emit(Instruction::F64ConvertI32U);
+  b.finish(vec![ValType::F64], vec![ValType::F64])
+}

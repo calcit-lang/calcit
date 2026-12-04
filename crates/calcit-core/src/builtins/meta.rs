@@ -2705,6 +2705,24 @@ pub fn buffer(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::Buffer(buf.into()))
 }
 
+/// Encode a String as UTF-8 bytes into an immutable Buffer.
+pub fn buffer_from_utf8(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 1 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:from-utf8 expected 1 argument, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::Str(s)] = xs else {
+    let msg = format!(
+      "&buffer:from-utf8 expected a String, but received: {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  Ok(Calcit::Buffer(s.as_bytes().to_vec().into()))
+}
+
 /// Decode a Buffer as strict UTF-8 text and preserve invalid sequences as Result :err.
 pub fn buffer_to_utf8(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if xs.len() != 2 {
@@ -3746,5 +3764,37 @@ mod tests {
     let err = with_type_slot_runtime(&[Calcit::Number(1.0)]).expect_err("with-type-slot should not execute at runtime");
     assert_eq!(err.kind, CalcitErrKind::Unexpected);
     assert!(err.msg.contains("with-type-slot escaped preprocessing"), "{}", err.msg);
+  }
+
+  #[test]
+  fn buffer_from_utf8_encodes_utf8_and_validates_arity_and_type() {
+    assert_eq!(buffer_from_utf8(&[Calcit::new_str("")]).unwrap(), Calcit::Buffer(Vec::new().into()));
+    assert_eq!(
+      buffer_from_utf8(&[Calcit::new_str("abc")]).unwrap(),
+      Calcit::Buffer(vec![0x61, 0x62, 0x63].into())
+    );
+    assert_eq!(
+      buffer_from_utf8(&[Calcit::new_str("你好🚀")]).unwrap(),
+      Calcit::Buffer("你好🚀".as_bytes().to_vec().into())
+    );
+
+    let zero_arity = buffer_from_utf8(&[]).expect_err("0 args should fail");
+    assert_eq!(zero_arity.kind, CalcitErrKind::Arity);
+    assert!(zero_arity.msg.contains("&buffer:from-utf8 expected 1 argument, got 0"));
+
+    let two_arity = buffer_from_utf8(&[Calcit::new_str("a"), Calcit::new_str("b")]).expect_err("2 args should fail");
+    assert_eq!(two_arity.kind, CalcitErrKind::Arity);
+    assert!(two_arity.msg.contains("&buffer:from-utf8 expected 1 argument, got 2"));
+
+    for bad in [
+      Calcit::Number(1.0),
+      Calcit::Nil,
+      Calcit::tag("abc"),
+      Calcit::Buffer(vec![1u8, 2u8].into()),
+    ] {
+      let type_err = buffer_from_utf8(&[bad]).expect_err("non-String should fail");
+      assert_eq!(type_err.kind, CalcitErrKind::Type);
+      assert!(type_err.msg.contains("&buffer:from-utf8 expected a String"));
+    }
   }
 }
