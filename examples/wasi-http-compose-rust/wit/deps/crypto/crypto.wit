@@ -1,0 +1,17 @@
+package demo:crypto@0.1.0;
+
+interface signer {
+  record digest-info {
+    algorithm: string,
+    hex: string,
+  }
+
+  sha256-bytes: func(data: list<u8>) -> digest-info;
+  sha256-text: func(text: string) -> digest-info;
+  hmac-sha256-hex: func(secret: string, message: string) -> string;
+  verify-hmac-sha256: func(secret: string, message: string, signature-hex: string) -> bool;
+}
+
+world provider {
+  export signer;
+}

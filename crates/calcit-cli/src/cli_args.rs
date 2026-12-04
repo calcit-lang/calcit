@@ -336,6 +336,9 @@ pub struct EmitWasiCommand {
   /// target WASI world: command (WASI 0.3 default) or http (WASI 0.2 proxy)
   #[argh(option, default = "String::from(\"command\")")]
   pub world: String,
+  /// emit a raw Canonical ABI core module without built-in Component packaging (for external WIT embedding and component composition)
+  #[argh(switch)]
+  pub emit_core: bool,
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
@@ -2347,6 +2350,23 @@ mod wasm_command_tests {
     };
     assert_eq!(options.boundary, "component");
     assert_eq!(options.world, "http");
+    assert!(!options.emit_core);
+
+    let emit_core_http = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http", "--emit-core"])
+      .expect("parse WASI HTTP emit-core flag");
+    let Some(CalcitCommand::EmitWasi(options)) = emit_core_http.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.world, "http");
+    assert!(options.emit_core);
+
+    let emit_core_cmd =
+      ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--emit-core"]).expect("parse WASI command emit-core flag");
+    let Some(CalcitCommand::EmitWasi(options)) = emit_core_cmd.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.world, "command");
+    assert!(options.emit_core);
 
     let preview1 = ToplevelCalcit::from_args(&["calcit"], &["wasi", "command.cirru", "--boundary", "native"])
       .expect("parse WASI Preview 1 command boundary");

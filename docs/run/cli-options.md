@@ -684,9 +684,9 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 限制：
 
 - 请求体缓冲上限为 4 MiB，超过时直接返回 `413`。
-- 仅支持同步请求处理与同步 `calcit:db@0.1.0` 宿主导入，不支持异步 DB `defwasm-import`，也不允许声明 `calcit:db@0.1.0` 以外的自定义 `defwasm-import`。
+- 默认未传 `--emit-core` 时仅支持同步 `calcit:db@0.1.0` 与 `calcit:http/upstream@0.1.0` 导入，不支持其他自定义 `defwasm-import`；如需组合第三方 WIT 组件，可在 `calcit wasi` 传入 `--emit-core` 输出未封装的 Canonical ABI core module（`--world http` 仅限同步导入，`--world command` 支持同步与异步导入，两者均禁止覆盖编译器内置 WASI 命名空间）。
 - 跨 WASM Component 边界的 `Int64` / `UInt64` 遵循 Calcit 安全整数上限 `±9007199254740991`（`±(2^53 - 1)`），超出该范围的整数（例如更大的 `last-insert-id`）在提升时会 trap，宽整数标识符请改用 `String`。
-- 尚未开放 `wasi:http/outgoing-handler` 客户端发起；数据库读取、写入、DDL 与 KV 前缀权限在宿主默认全部拒绝，需由宿主配置显式授予。
+- 尚未开放任意动态出站域名请求（受控出站通过 `calcit:http/upstream@0.1.0` 提供）；数据库读取、写入、DDL 与 KV 前缀权限在宿主默认全部拒绝，需由宿主配置显式授予。
 - 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP_CAPABILITY` / `E_WASI_WORLD` 拒绝。
 
 ## Markdown 代码块检查

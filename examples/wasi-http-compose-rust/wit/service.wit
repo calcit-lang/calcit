@@ -1,0 +1,6 @@
+package demo:webhook-service@0.1.0;
+
+world service {
+  include wasi:http/proxy@0.2.12;
+  import demo:crypto/signer@0.1.0;
+}

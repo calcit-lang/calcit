@@ -5,8 +5,18 @@ pub fn validate_wasm_target(init_ns: &str, init_def: &str, target: WasmTarget) -
 }
 
 pub fn validate_wasm_target_with_world(init_ns: &str, init_def: &str, target: WasmTarget, world: WasiWorld) -> Result<(), String> {
+  validate_wasm_target_with_options(init_ns, init_def, target, world, false)
+}
+
+pub fn validate_wasm_target_with_options(
+  init_ns: &str,
+  init_def: &str,
+  target: WasmTarget,
+  world: WasiWorld,
+  emit_core: bool,
+) -> Result<(), String> {
   let program_data = program::clone_compiled_program_snapshot()?;
-  validate_wasm_target_in_program(&program_data, init_ns, init_def, target, world)
+  validate_wasm_target_in_program_with_emit_core(&program_data, init_ns, init_def, target, world, emit_core)
 }
 
 pub fn validate_wasm_boundary(target: WasmTarget, boundary: WasmBoundary, init_ns: &str, init_def: &str) -> Result<(), String> {
@@ -20,6 +30,23 @@ pub fn validate_wasm_boundary_with_world(
   init_ns: &str,
   init_def: &str,
 ) -> Result<(), String> {
+  validate_wasm_boundary_with_options(target, boundary, world, false, init_ns, init_def)
+}
+
+pub fn validate_wasm_boundary_with_options(
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+  emit_core: bool,
+  init_ns: &str,
+  init_def: &str,
+) -> Result<(), String> {
+  if emit_core && target != WasmTarget::Wasi {
+    return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".into());
+  }
+  if emit_core && boundary != WasmBoundary::Component {
+    return Err("E_WASI_EMIT_CORE: `--emit-core` requires `--boundary component`".into());
+  }
   let program_data = program::clone_compiled_program_snapshot()?;
   validate_stdin_boundary(&program_data, init_ns, init_def, target, boundary, world)?;
   if target == WasmTarget::Wasi {
@@ -28,10 +55,10 @@ pub fn validate_wasm_boundary_with_world(
         return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".into());
       }
       (WasiWorld::Http, WasmBoundary::Component) => {
-        let _ = http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def)?;
+        let _ = http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?;
       }
       (WasiWorld::Command, WasmBoundary::Component) => {
-        validate_wasm_command_component_in_program(&program_data, init_ns, init_def)?;
+        let _ = validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?;
       }
       (WasiWorld::Command, WasmBoundary::Native) => {}
     }
@@ -700,12 +727,24 @@ pub(super) fn def_uses_ffi_resource(compiled: &program::CompiledDef) -> bool {
   false
 }
 
+#[cfg(test)]
 pub(super) fn validate_wasm_target_in_program(
   program_data: &program::CompiledProgram,
   init_ns: &str,
   init_def: &str,
   target: WasmTarget,
   world: WasiWorld,
+) -> Result<(), String> {
+  validate_wasm_target_in_program_with_emit_core(program_data, init_ns, init_def, target, world, false)
+}
+
+pub(super) fn validate_wasm_target_in_program_with_emit_core(
+  program_data: &program::CompiledProgram,
+  init_ns: &str,
+  init_def: &str,
+  target: WasmTarget,
+  world: WasiWorld,
+  emit_core: bool,
 ) -> Result<(), String> {
   for namespace in deterministic_namespace_order(program_data, None) {
     let Some(file) = program_data.get(namespace.as_str()) else {
@@ -754,9 +793,9 @@ pub(super) fn validate_wasm_target_in_program(
         let allowed_http_import = world == WasiWorld::Http
           && parse_wasm_import_def(&compiled.preprocessed_code)
             .is_some_and(|(module, _, _)| http_proxy::is_wasi_http_db_module(&module) || module == http_outgoing::MODULE);
-        if !allowed_http_import {
+        if !emit_core && !allowed_http_import {
           return Err(format!(
-            "E_WASM_CAPABILITY: `{ns}/{def_name}` declares a custom WASM import; the `wasi` target only permits registered capabilities"
+            "E_WASM_CAPABILITY: `{ns}/{def_name}` declares a custom WASM import; the `wasi` target only permits registered capabilities (pass `--emit-core` to emit a composable core module)"
           ));
         }
       }
@@ -786,11 +825,18 @@ pub(super) fn validate_wasm_target_in_program(
   Ok(())
 }
 
+fn is_reserved_wasi_command_module(module: &str) -> bool {
+  ["wasi:cli/", "wasi:clocks/", "wasi:filesystem/", "wasi:random/", "wasi:sockets/"]
+    .iter()
+    .any(|prefix| module.starts_with(prefix))
+}
+
 pub(super) fn validate_wasm_command_component_in_program(
   program_data: &program::CompiledProgram,
   init_ns: &str,
   init_def: &str,
-) -> Result<(), String> {
+  allow_custom_imports: bool,
+) -> Result<Vec<ComponentImportAdapter>, String> {
   for namespace in deterministic_namespace_order(program_data, None) {
     let file = program_data.get(namespace.as_str()).expect("ordered namespace must exist");
     for (name, compiled) in deterministic_definition_order(file) {
@@ -812,7 +858,19 @@ pub(super) fn validate_wasm_command_component_in_program(
       "E_WASI_COMMAND_ENTRY: `{qualified_init}` must return Unit; other results cannot be silently discarded"
     ));
   }
-  Ok(())
+  if !allow_custom_imports {
+    return Ok(Vec::new());
+  }
+  let adapters = collect_component_import_adapters(program_data)?;
+  for adapter in &adapters {
+    if is_reserved_wasi_command_module(&adapter.module) {
+      return Err(format!(
+        "E_WASI_COMMAND_IMPORT: `{}` declares reserved WASI command import `{}`; compiler-managed WASI interfaces cannot be overridden",
+        adapter.definition, adapter.module
+      ));
+    }
+  }
+  Ok(adapters)
 }
 
 #[cfg(test)]

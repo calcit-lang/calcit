@@ -421,6 +421,7 @@ fn resolve_public_wasm_options(
     check_only: check_only || cli_args.check_only,
     boundary: calcit::wasm::WasmBoundary::Native,
     world: calcit::wasm::WasiWorld::Command,
+    emit_core: false,
   }
 }
 
@@ -651,6 +652,7 @@ fn run_cli() -> Result<(), String> {
       );
       options.boundary = command.boundary.parse()?;
       options.world = command.world.parse()?;
+      options.emit_core = command.emit_core;
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
     }
     #[cfg(not(feature = "wasm"))]

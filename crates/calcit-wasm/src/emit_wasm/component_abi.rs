@@ -730,12 +730,13 @@ pub(super) fn component_numeric_flat_type(kind: CalcitNumericRefinement) -> ValT
 pub(super) fn collect_component_import_adapters(
   program_data: &program::CompiledProgram,
 ) -> Result<Vec<ComponentImportAdapter>, String> {
-  collect_component_import_adapters_inner(program_data, false)
+  collect_component_import_adapters_inner(program_data, false, true)
 }
 
 pub(super) fn collect_component_import_adapters_inner(
   program_data: &program::CompiledProgram,
   wrap_http_db_errors: bool,
+  allow_custom_imports: bool,
 ) -> Result<Vec<ComponentImportAdapter>, String> {
   let mut adapters = Vec::new();
   for namespace in deterministic_namespace_order(program_data, None) {
@@ -747,9 +748,9 @@ pub(super) fn collect_component_import_adapters_inner(
       let definition = format!("{namespace}/{name}");
       let (module, symbol, args) = parse_wasm_import_def(&compiled.preprocessed_code)
         .ok_or_else(|| format!("E_COMPONENT_ABI_IMPORT: `{definition}` must use `defwasm-import name (args) |module |field`"))?;
-      if wrap_http_db_errors && module != http_outgoing::MODULE && !http_proxy::is_wasi_http_db_module(&module) {
+      if !allow_custom_imports && module != http_outgoing::MODULE && !http_proxy::is_wasi_http_db_module(&module) {
         return Err(format!(
-          "E_WASM_CAPABILITY: `{definition}` declares custom WASM import `{module}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http`"
+          "E_WASM_CAPABILITY: `{definition}` declares custom WASM import `{module}`; only `calcit:db/sql@0.1.0`, `calcit:db/kv@0.1.0` and `calcit:http/upstream@0.1.0` are permitted on `calcit wasi --world http` (pass `--emit-core` to emit a composable core module)"
         ));
       }
       if matches!(

@@ -192,7 +192,8 @@ use self::specialization::*;
 use self::type_evidence::*;
 use self::validation::*;
 pub use self::validation::{
-  validate_wasm_boundary, validate_wasm_boundary_with_world, validate_wasm_target, validate_wasm_target_with_world,
+  validate_wasm_boundary, validate_wasm_boundary_with_options, validate_wasm_boundary_with_world, validate_wasm_target,
+  validate_wasm_target_with_options, validate_wasm_target_with_world,
 };
 use self::wasi_io::*;
 
@@ -294,7 +295,30 @@ pub fn emit_wasm_with_world(
   boundary: WasmBoundary,
   world: WasiWorld,
 ) -> Result<(), String> {
-  emit_wasm_impl(init_ns, init_def, emit_path, target, boundary, world, true)
+  emit_wasm_with_options(init_ns, init_def, emit_path, target, boundary, world, false)
+}
+
+pub fn emit_wasm_with_options(
+  init_ns: &str,
+  init_def: &str,
+  emit_path: &str,
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+  emit_core: bool,
+) -> Result<(), String> {
+  emit_wasm_impl(
+    init_ns,
+    init_def,
+    emit_path,
+    WasiEmitConfig {
+      target,
+      boundary,
+      world,
+      emit_core,
+      write_output: true,
+    },
+  )
 }
 
 pub fn check_wasm_command_component(init_ns: &str, init_def: &str) -> Result<(), String> {
@@ -313,31 +337,64 @@ pub fn check_wasm_codegen(
   boundary: WasmBoundary,
   world: WasiWorld,
 ) -> Result<(), String> {
-  emit_wasm_impl(init_ns, init_def, "", target, boundary, world, false)
+  check_wasm_codegen_with_options(init_ns, init_def, target, boundary, world, false)
 }
 
-fn emit_wasm_impl(
+/// Validate target capabilities and run dry-run WASM codegen with explicit `--emit-core` mode.
+pub fn check_wasm_codegen_with_options(
   init_ns: &str,
   init_def: &str,
-  emit_path: &str,
   target: WasmTarget,
   boundary: WasmBoundary,
   world: WasiWorld,
-  write_output: bool,
+  emit_core: bool,
 ) -> Result<(), String> {
+  emit_wasm_impl(
+    init_ns,
+    init_def,
+    "",
+    WasiEmitConfig {
+      target,
+      boundary,
+      world,
+      emit_core,
+      write_output: false,
+    },
+  )
+}
+
+struct WasiEmitConfig {
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+  emit_core: bool,
+  write_output: bool,
+}
+
+fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEmitConfig) -> Result<(), String> {
+  let WasiEmitConfig {
+    target,
+    boundary,
+    world,
+    emit_core,
+    write_output,
+  } = config;
   let program_data = program::clone_compiled_program_snapshot()?;
+  if emit_core && target != WasmTarget::Wasi {
+    return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".into());
+  }
+  if emit_core && boundary != WasmBoundary::Component {
+    return Err("E_WASI_EMIT_CORE: `--emit-core` requires `--boundary component`".into());
+  }
   if target == WasmTarget::Wasi && world == WasiWorld::Http && boundary != WasmBoundary::Component {
     return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".into());
   }
-  validate_wasm_target_in_program(&program_data, init_ns, init_def, target, world)?;
+  validate_wasm_target_in_program_with_emit_core(&program_data, init_ns, init_def, target, world, emit_core)?;
   validate_stdin_boundary(&program_data, init_ns, init_def, target, boundary, world)?;
-  let mut http_db_import_adapters = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
+  let mut world_import_adapters = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
     match world {
-      WasiWorld::Command => {
-        validate_wasm_command_component_in_program(&program_data, init_ns, init_def)?;
-        Vec::new()
-      }
-      WasiWorld::Http => http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def)?,
+      WasiWorld::Command => validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?,
+      WasiWorld::Http => http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?,
     }
   } else {
     Vec::new()
@@ -362,8 +419,8 @@ fn emit_wasm_impl(
 
   let mut component_import_adapters = if boundary == WasmBoundary::Component && target == WasmTarget::Core {
     collect_component_import_adapters(&program_data)?
-  } else if wasi_http_proxy {
-    std::mem::take(&mut http_db_import_adapters)
+  } else if wasi_command_component || wasi_http_proxy {
+    std::mem::take(&mut world_import_adapters)
   } else {
     Vec::new()
   };
@@ -453,7 +510,14 @@ fn emit_wasm_impl(
       || fn_defs.iter().any(|(namespace, name, _, body)| {
         (namespace != "calcit.core" || name.starts_with("&calcit:test:")) && body.iter().any(expr_uses_wasi_stdio)
       }));
-  let wasi_command_stackful = wasi_command_stdio || wasi_command_fs_common || wasi_command_stdin || wasi_command_wait;
+  let wasi_command_stackful = wasi_command_stdio
+    || wasi_command_fs_common
+    || wasi_command_stdin
+    || wasi_command_wait
+    || (wasi_command_component
+      && component_import_adapters
+        .iter()
+        .any(|adapter| adapter.invocation == ComponentAbiInvocation::Async));
   // Build the import table before assigning user function indices. Built-in imports
   // stay first so internal lowering keeps its stable indices; user declarations
   // append after them.
@@ -2144,7 +2208,7 @@ fn emit_wasm_impl(
     },
   )?;
 
-  let wasm_bytes = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
+  let wasm_bytes = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component && !emit_core {
     match world {
       WasiWorld::Command => calcit_bindgen::package_wasi_command(&wasm_bytes)?,
       WasiWorld::Http => {

@@ -132,6 +132,20 @@ bash profiling/wasi-http-stream/run.sh
 
 完整数据库联动与流式验收标准见 [`profiling/wasi-http-stream/README.md`](../../profiling/wasi-http-stream/README.md)。
 
+## 6. 组合外部第三方 Component（`--emit-core`）
+
+当 `wasi` 微型服务或命令行需要调用任意第三方 WIT 接口（如纯 Rust 实现的密码学、压缩或解析组件）时，可为 `calcit wasi` 传入 `--emit-core` 跳过内置封装并输出 Canonical ABI core module，再使用标准 `wasm-tools component embed` / `new` / `compose` 与外部组件组合：
+
+```bash
+calcit wasi calcit.cirru --world http --emit-core --emit-path target/service-core
+wasm-tools component embed ./wit --world service target/service-core/program.wasm -o target/service.embedded.wasm
+wasm-tools component new target/service.embedded.wasm -o target/service.wasm
+wasm-tools compose target/service.wasm -d target/external-provider.wasm -o target/composed.wasm
+wasmtime serve --addr 127.0.0.1:8080 target/composed.wasm
+```
+
+可运行的 Rust SHA-256 / HMAC-SHA256 组合示例见 [`examples/wasi-http-compose-rust/`](../../examples/wasi-http-compose-rust/)。
+
 ## 限制
 
 - 默认 `calcit wasi --world http` 当前产出 WASI Preview 2 `incoming-handler@0.2.12` 组件以兼容主流宿主；WASI 0.3 原生流式服务通过独立组件组合路径交付。

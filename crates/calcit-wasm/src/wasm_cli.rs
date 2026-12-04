@@ -23,9 +23,18 @@ pub struct WasmCliOptions {
   pub check_only: bool,
   pub boundary: WasmBoundary,
   pub world: WasiWorld,
+  pub emit_core: bool,
 }
 
 pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
+  if options.emit_core {
+    if target != WasmTarget::Wasi {
+      return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".into());
+    }
+    if options.boundary != WasmBoundary::Component {
+      return Err("E_WASI_EMIT_CORE: `--emit-core` requires `--boundary component`".into());
+    }
+  }
   if target == WasmTarget::Wasi && options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
     return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".into());
   }
@@ -105,13 +114,26 @@ pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
   }
 
   if options.check_only {
-    run_check_only(&entries, target, options.boundary, options.world)
+    run_check_only(&entries, target, options.boundary, options.world, options.emit_core)
   } else {
-    run_wasm_codegen(&entries, &options.emit_path, target, options.boundary, options.world)
+    run_wasm_codegen(
+      &entries,
+      &options.emit_path,
+      target,
+      options.boundary,
+      options.world,
+      options.emit_core,
+    )
   }
 }
 
-fn run_check_only(entries: &ProgramEntries, target: WasmTarget, boundary: WasmBoundary, world: WasiWorld) -> Result<(), String> {
+fn run_check_only(
+  entries: &ProgramEntries,
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+  emit_core: bool,
+) -> Result<(), String> {
   let started_time = Instant::now();
   let check_warnings = RefCell::new(vec![]);
 
@@ -130,12 +152,12 @@ fn run_check_only(entries: &ProgramEntries, target: WasmTarget, boundary: WasmBo
   }
   reject_preprocess_warnings(&check_warnings)?;
 
-  crate::emit_wasm::validate_wasm_target_with_world(&entries.init_ns, &entries.init_def, target, world)?;
+  crate::emit_wasm::validate_wasm_target_with_options(&entries.init_ns, &entries.init_def, target, world, emit_core)?;
   if boundary == WasmBoundary::Component || (target == WasmTarget::Wasi && world == WasiWorld::Http) {
-    crate::emit_wasm::validate_wasm_boundary_with_world(target, boundary, world, &entries.init_ns, &entries.init_def)?;
+    crate::emit_wasm::validate_wasm_boundary_with_options(target, boundary, world, emit_core, &entries.init_ns, &entries.init_def)?;
   }
 
-  crate::emit_wasm::check_wasm_codegen(&entries.init_ns, &entries.init_def, target, boundary, world)?;
+  crate::emit_wasm::check_wasm_codegen_with_options(&entries.init_ns, &entries.init_def, target, boundary, world, emit_core)?;
   reject_preprocess_warnings(&check_warnings)?;
 
   let duration = Instant::now().duration_since(started_time);
@@ -192,6 +214,7 @@ fn run_wasm_codegen(
   target: WasmTarget,
   boundary: WasmBoundary,
   world: WasiWorld,
+  emit_core: bool,
 ) -> Result<(), String> {
   let started_time = Instant::now();
   codegen::set_codegen_mode(true);
@@ -199,7 +222,7 @@ fn run_wasm_codegen(
   let check_warnings = RefCell::new(vec![]);
   preprocess_wasm_namespace(entries, &check_warnings)?;
   reject_preprocess_warnings(&check_warnings)?;
-  crate::emit_wasm::emit_wasm_with_world(&entries.init_ns, &entries.init_def, emit_path, target, boundary, world)?;
+  crate::emit_wasm::emit_wasm_with_options(&entries.init_ns, &entries.init_def, emit_path, target, boundary, world, emit_core)?;
 
   let duration = Instant::now().duration_since(started_time);
   println!("{}", format!("took {}ms", duration.as_micros() as f64 / 1000.0).dimmed());
