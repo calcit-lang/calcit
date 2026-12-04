@@ -149,7 +149,7 @@ wasm-tools compose target/service.wasm -d target/external-provider.wasm -o targe
 wasmtime serve --addr 127.0.0.1:8080 target/composed.wasm
 ```
 
-可运行的 Rust SHA-256 / HMAC-SHA256 组合示例见 [`examples/wasi-http-compose-rust/`](../../examples/wasi-http-compose-rust/)；将 Calcit 编译为跨语言 Producer Component（Rust `wasmtime::component::bindgen!` 与 Node `jco`）以及 Wasmtime / Fermyon Spin 3.x / wasmCloud 1.x 的 WASI HTTP 宿主兼容清单与实测矩阵见 [`examples/wasi-component-polyglot/`](../../examples/wasi-component-polyglot/)。
+可运行的 Rust SHA-256 / HMAC-SHA256 组合示例见 [`examples/wasi-http-compose-rust/`](../../examples/wasi-http-compose-rust/)；将 Calcit 编译为跨语言 Producer Component（Rust `wasmtime::component::bindgen!` 与 Node `jco`）以及面向 Wasmtime / Fermyon Spin 3.x / wasmCloud 1.x 的 WASI HTTP 宿主部署清单、接口审计与兼容要求见 [`examples/wasi-component-polyglot/`](../../examples/wasi-component-polyglot/)。
 
 ## 限制
 

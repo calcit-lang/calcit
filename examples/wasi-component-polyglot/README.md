@@ -59,18 +59,18 @@ npm --prefix examples/wasi-component-polyglot/js-consumer start
 
 > `jco` 默认将顶层 WIT `result<T, E>` 的 `ok` 直接解包返回，将 `err(E)` 包装为 `ComponentError` 抛出（可通过 `err.payload` 读取 `{ tag, val }`）。
 
-## 3. WASI HTTP 主流宿主兼容矩阵
+## 3. WASI HTTP 宿主接口审计与兼容要求
 
 对 [`examples/wasi-http-web-api/calcit.cirru`](../wasi-http-web-api/calcit.cirru) 执行 `calcit wasi --world http` 后，经 `wasm-tools component wit` 验证，组件严格导出单个 HTTP 处理器且仅导入所需 WASI 0.2.12 能力（零 Preview 1 导入，无 `filesystem`、`sockets` 或 `wall-clock` 导入）：
 
 - 导出：`wasi:http/incoming-handler@0.2.12`
 - 导入：`wasi:http/types@0.2.12`、`wasi:io/error@0.2.12`、`wasi:io/streams@0.2.12`、`wasi:cli/stderr@0.2.12`、`wasi:clocks/monotonic-clock@0.2.12`、`wasi:random/random@0.2.12`
 
-| 宿主运行时 | 清单 / 启动方式 | 声明期望与版本要求 | 已知差异与注意事项 |
-| --- | --- | --- | --- |
-| **Wasmtime** (`wasmtime serve`) | `wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 64 -W max-memory-size=8388608 target/wasi-http-web-api/program.wasm` | 原生支持 `wasi:http/incoming-handler@0.2.12` 与 `clocks`/`random`/`cli/stderr` | `wasmtime serve` 默认每次请求重建实例（`--max-instance-reuse-count 1`）；依赖实例内 `defref` 持久化状态时须显式提高复用上限 |
-| **Fermyon Spin 3.x** | [`hosts/spin.toml`](hosts/spin.toml)（`spin_manifest_version = 2`、`[[trigger.http]]`、`spin build && spin up`） | 要求宿主内置 Wasmtime/WASI 适配器接受 `wasi:http@0.2.12` 及 `clocks`/`random`/`cli/stderr` | `allowed_outbound_hosts = []` 对应无出站请求的服务；若使用锁定旧版 `0.2.0`–`0.2.6` 的 Spin 发行版，会出现 WASI `0.2.12` 接口版本不匹配 |
-| **wasmCloud 1.x** | [`hosts/wadm.yaml`](hosts/wadm.yaml)（OAM `Application` + `ghcr.io/wasmcloud/http-server:0.26.0`、`wash app deploy`） | 通过 `link` trait 绑定 `namespace: wasi`、`package: http`、`interfaces: [incoming-handler]` | 集群部署通常需先 `wash push` 到 OCI 仓库或开启本地 `file://` 加载；若宿主 `http-server` provider 固定 `wasi:http@0.2.0` 而未开启 `0.2.12` 兼容，会因次版本后缀拒绝链接 |
+| 宿主运行时 | 验证方式 | 清单 / 启动方式 | 声明期望与版本要求 | 已知差异与注意事项 |
+| --- | --- | --- | --- | --- |
+| **Wasmtime** (`wasmtime serve`) | 实时 HTTP 回归（CI `49.0.1` / 本地 `50.0.0`，见 `wasi_http_web_api_cli`） | `wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 64 -W max-memory-size=8388608 target/wasi-http-web-api/program.wasm` | 原生支持 `wasi:http/incoming-handler@0.2.12` 与 `clocks`/`random`/`cli/stderr` | `wasmtime serve` 默认每次请求重建实例（`--max-instance-reuse-count 1`）；依赖实例内 `defref` 持久化状态时须显式提高复用上限 |
+| **Fermyon Spin 3.x** | WIT 接口审计 + 清单契约校验 | [`hosts/spin.toml`](hosts/spin.toml)（`spin_manifest_version = 2`、`[[trigger.http]]`、`spin build && spin up`） | 要求宿主内置 Wasmtime/WASI 适配器接受 `wasi:http@0.2.12` 及 `clocks`/`random`/`cli/stderr` | `allowed_outbound_hosts = []` 对应无出站请求的服务；若使用锁定旧版 `0.2.0`–`0.2.6` 的 Spin 发行版，会出现 WASI `0.2.12` 接口版本不匹配 |
+| **wasmCloud 1.x** | WIT 接口审计 + 清单契约校验 | [`hosts/wadm.yaml`](hosts/wadm.yaml)（OAM `Application` + `ghcr.io/wasmcloud/http-server:0.26.0`、`wash app deploy`） | 通过 `link` trait 绑定 `namespace: wasi`、`package: http`、`interfaces: [incoming-handler]` | 集群部署通常需先 `wash push` 到 OCI 仓库或开启本地 `file://` 加载；若宿主 `http-server` provider 固定 `wasi:http@0.2.0` 而未开启 `0.2.12` 兼容，会因次版本后缀拒绝链接 |
 
 ## 4. 自动化回归测试
 
