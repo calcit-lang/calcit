@@ -200,6 +200,27 @@ fn wasi_realtime_world_packages_valid_component_and_executes_roundtrip() {
     .validate_all(&component_bytes)
     .expect("packaged --world realtime component must validate");
 
+  // Verify decoded WIT shape matches the documented top-level world exports.
+  match wit_component::decode(&component_bytes).expect("decode component WIT") {
+    wit_component::DecodedWasm::Component(resolve, world_id) => {
+      let world = &resolve.worlds[world_id];
+      let mut import_names: Vec<String> = world.imports.keys().map(|key| resolve.name_world_key(key)).collect();
+      import_names.sort_unstable();
+      assert_eq!(
+        import_names,
+        vec!["engine-error", "outbound-frame", "step-result"],
+        "realtime component must only declare boundary types, with no host function/interface imports"
+      );
+      let mut export_names: Vec<String> = world.exports.keys().map(|key| resolve.name_world_key(key)).collect();
+      export_names.sort_unstable();
+      assert_eq!(
+        export_names,
+        vec!["export-snapshot", "init-state", "on-connect", "on-disconnect", "on-message"]
+      );
+    }
+    wit_component::DecodedWasm::WitPackage(_, _) => panic!("expected DecodedWasm::Component, got WitPackage"),
+  }
+
   // Execute via Wasmtime Component runtime against dynamic typed Component ABI.
   let mut config = wasmtime::Config::new();
   config.wasm_component_model(true);

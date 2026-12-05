@@ -28,7 +28,7 @@ Browser (calcit js) <-- WebSocket --> calcit-wss (app.wasi-host) <-- Canonical A
 
 ## 1. 组件边界接口（`calcit:realtime@0.1.0`）
 
-组件入口命名空间须通过 `defwasm-export` 导出以下 5 个同步函数，且结构体字段与枚举分支须保持 WIT 声明顺序：
+组件入口命名空间须通过 `defwasm-export` 导出以下 5 个同步函数，且结构体字段与枚举分支须保持 WIT 声明顺序。`calcit:realtime@0.1.0` 的 `world realtime` 以组件顶层导出（而非嵌套 `interface`）暴露这 5 个函数；因此对生成的 `program.wasm` 执行 `wasm-tools component wit` 时，工具会显示标准 `package root:component; world root` 与 5 个顶层 `export` 函数签名：
 
 | 导出函数 | Calcit 参数与返回值 Schema | 说明 |
 | --- | --- | --- |
@@ -101,7 +101,7 @@ defwasm-export on-connect (sid now-ms)
   hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
   let
       frame $ OutboundFrame :sid sid :payload (encode-snapshot @*store)
-    Result :ok $ StepResult (:frames ([] frame)) (:dirty false) (:reel-length 0)
+    Result :ok $ StepResult :frames ([] frame) :dirty false :reel-length (assert-type 0 UInt32)
 
 defwasm-export on-message (sid payload op-id now-ms)
   hint-fn $ Fn UInt32 String String UInt64 $ -> (Result StepResult EngineError)
@@ -113,11 +113,11 @@ defwasm-export on-message (sid payload op-id now-ms)
           next-store $ swap! *store $ fn (store) (updater store op)
           ; 多会话广播可在 `*sessions` 中记录已连接的 `sid` 并为每个会话生成一条 `OutboundFrame`
           frame $ OutboundFrame :sid sid :payload (encode-snapshot next-store)
-        Result :ok $ StepResult (:frames ([] frame)) (:dirty true) (:reel-length 0)
+        Result :ok $ StepResult :frames ([] frame) :dirty true :reel-length (assert-type 0 UInt32)
 
 defwasm-export on-disconnect (sid now-ms)
   hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
-  Result :ok $ StepResult (:frames ([])) (:dirty false) (:reel-length 0)
+  Result :ok $ StepResult :frames ([]) :dirty false :reel-length (assert-type 0 UInt32)
 
 defwasm-export export-snapshot ()
   hint-fn $ Fn (-> String)

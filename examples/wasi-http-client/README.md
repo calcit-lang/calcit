@@ -8,7 +8,7 @@
 
 ## 前置版本
 
-- Calcit 0.18.0 或当前仓库构建的 `target/debug/calcit`
+- Calcit 0.60.1+ 或当前仓库构建的 `target/debug/calcit`
 - `calcit-bindgen 0.1.7`
 - Rust toolchain；生成的 host 固定使用已验收的 Wasmtime 版本
 
