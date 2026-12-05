@@ -418,9 +418,14 @@ assert.equal(sliceRes.tag.value, "ok");
 backing[1] = 0x58;
 assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(sliceRes.extra[0]), "Cirru");
 
-// Cross-realm Uint8Array must be accepted and isolated into a local Uint8Array.
+// Cross-realm Uint8Array must be accepted and isolated into a local Uint8Array by try-decode-map-as,
+// while non-copying validate_data_shape guards still reject foreign-realm Uint8Arrays to stay aligned with buffer?.
+const procs = await import(pathToFileURL(join(runtimeRoot, "lib", "calcit.procs.mjs")).href);
+const bufferShape = { version: 3, root: 0, nodes: [{ kind: "buffer" }] };
 const foreignBytes = vm.runInNewContext("new Uint8Array([67, 105, 114, 114, 117])");
 assert.equal(foreignBytes instanceof Uint8Array, false);
+assert.equal(procs.validate_data_shape(foreignBytes, bufferShape), false);
+assert.equal(procs.validate_data_shape(isolated, bufferShape), true);
 const foreignDecoded = generated.decode_host_buffer_checked(foreignBytes);
 assert.equal(foreignDecoded.tag.value, "ok");
 assert.equal(foreignDecoded.extra[0], "Cirru");

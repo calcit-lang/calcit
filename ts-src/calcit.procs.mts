@@ -2301,7 +2301,9 @@ export function validate_data_shape(input: CalcitValue, graph: DataShapeGraph): 
       case "string": return typeof value === "string";
       case "symbol": return value instanceof CalcitSymbol;
       case "tag": return value instanceof CalcitTag;
-      case "buffer": return isUint8ArrayView(value);
+      // Non-copying shape guards must stay aligned with `buffer?` / `&buffer:*` (`instanceof Uint8Array`);
+      // cross-realm Uint8Arrays enter only through copying decoders (`decode_typed_edn_node` -> `isolateCalcitBuffer`).
+      case "buffer": return value instanceof Uint8Array;
       case "cirru-quote": return value instanceof CalcitCirruQuote;
       case "ffi-resource": return false;
       case "list": {
