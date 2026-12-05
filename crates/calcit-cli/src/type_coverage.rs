@@ -1149,6 +1149,9 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
     return "Keep this assertion at a small trusted boundary, validate or normalize untrusted runtime data into Option, Result, a struct, or an enum before it reaches application code, and add positive and negative runtime-contract tests.";
   }
   if occurrence.intent == WeakTypeIntent::IntentionalJsFfi {
+    if occurrence.kind == WeakTypeKind::CodeNil {
+      return "This nil is kept at a reviewed JS FFI JsNullish boundary; keep it isolated at the host boundary and convert incoming values with `js-nullish->option` or `js-present?` before typed code consumes them.";
+    }
     return "Keep the dynamic value isolated at the declared FFI boundary (JS or native) and validate or convert it before typed code consumes it.";
   }
   if occurrence.intent == WeakTypeIntent::JsFfiNonHost {
@@ -1179,7 +1182,7 @@ fn weak_type_suggestion(occurrence: &WeakTypeOccurrence) -> &'static str {
         "The declared return is Unit, so replace this nil with `&unit`, or end the body with an effect that already returns Unit."
       }
       _ => {
-        "Declare Unit for a no-value result and remove explicit nil/`;nil` when possible; use Option/Result for application absence or failure."
+        "Declare Unit for a no-value result and remove explicit nil/`;nil` when possible; use Option/Result for application absence or failure, or mark a reviewed JS host null argument with `(assert-type nil (JsNullish T))`."
       }
     };
   }
@@ -1298,6 +1301,7 @@ fn classify_code_dynamic(parent: Option<&WeakCodeParent>) -> &'static str {
 
 fn classify_code_nil(parent: Option<&WeakCodeParent>) -> &'static str {
   match parent.and_then(|it| it.head.as_deref()) {
+    Some("assert-type") if parent.is_some_and(|it| it.child_index == 1) => "assert-type",
     Some("if") if parent.is_some_and(|it| it.child_index == 2) => "if-then",
     Some("if") if parent.is_some_and(|it| it.child_index == 3) => "if-else",
     Some("let") | Some("&let") => "let-binding",
@@ -1307,6 +1311,29 @@ fn classify_code_nil(parent: Option<&WeakCodeParent>) -> &'static str {
     Some("cond") | Some("case") => "branch",
     _ => "literal",
   }
+}
+
+/// Whether a source type form in `assert-type` explicitly names a `JsNullish<T>`
+/// host null boundary, e.g. `(JsNullish String)`, `(quote (JsNullish JsObject))`,
+/// or `(:: :js-nullish :string)`.
+fn cirru_type_form_is_js_nullish(mut node: &Cirru) -> bool {
+  while let Cirru::List(items) = node {
+    if items.len() == 2 && matches!(items.first(), Some(Cirru::Leaf(head)) if head.as_ref() == "quote") {
+      node = &items[1];
+      continue;
+    }
+    return match items.as_slice() {
+      [Cirru::Leaf(head), _] => matches!(head.as_ref(), "JsNullish" | "calcit.core/JsNullish"),
+      [Cirru::Leaf(head), Cirru::Leaf(tag), _] if head.as_ref() == "::" => {
+        matches!(
+          tag.as_ref(),
+          ":js-nullish" | "'JsNullish" | "JsNullish" | "'js-nullish" | "calcit.core/JsNullish"
+        )
+      }
+      _ => false,
+    };
+  }
+  false
 }
 
 fn nil_return_intent(annotation: &CalcitTypeAnnotation) -> WeakTypeIntent {
@@ -1491,6 +1518,12 @@ impl WeakTypeContext {
 #[derive(Debug, Clone, Copy, Default)]
 struct WeakScanState {
   nil_return_intent: Option<WeakTypeIntent>,
+  /// True when `nil_return_intent` comes from an enclosing `(assert-type <expr> (JsNullish <T>))`,
+  /// so result-position `nil`s preserve `code-nil:assert-type` provenance.
+  nil_from_js_nullish_assert: bool,
+  /// True when scanning a 2-element `match` branch pair `(pattern body)` in result position;
+  /// only index 1 (`body`) inherits result position, not index 0 (`pattern`).
+  in_match_branch: bool,
   quote_context: QuoteContext,
   type_context: WeakTypeContext,
 }
@@ -1532,10 +1565,15 @@ fn scan_cirru_weak_types(
         && selected.contains(&WeakTypeKind::CodeNil)
         && !state.quote_context.is_quoted()
       {
+        let nil_detail = if state.nil_from_js_nullish_assert {
+          "assert-type"
+        } else {
+          classify_code_nil(parent)
+        };
         push_weak_type_occurrence(
           occurrences,
           WeakTypeKind::CodeNil,
-          weak_type_detail(WeakTypeKind::CodeNil, classify_code_nil(parent)),
+          weak_type_detail(WeakTypeKind::CodeNil, nil_detail),
           format_cirru_path(root, path),
         );
         if let (Some(intent), Some(occurrence)) = (state.nil_return_intent, occurrences.last_mut()) {
@@ -1553,10 +1591,15 @@ fn scan_cirru_weak_types(
         && matches!(head.as_deref(), Some(";nil"))
         && !state.quote_context.is_quoted()
       {
+        let nil_detail = if state.nil_from_js_nullish_assert {
+          "assert-type"
+        } else {
+          classify_code_nil(parent)
+        };
         push_weak_type_occurrence(
           occurrences,
           WeakTypeKind::CodeNil,
-          weak_type_detail(WeakTypeKind::CodeNil, &format!("nil-macro:{}", classify_code_nil(parent))),
+          weak_type_detail(WeakTypeKind::CodeNil, &format!("nil-macro:{nil_detail}")),
           format_cirru_path(root, path),
         );
         if let (Some(intent), Some(occurrence)) = (state.nil_return_intent, occurrences.last_mut()) {
@@ -1587,21 +1630,46 @@ fn scan_cirru_weak_types(
           }),
         });
       }
+      let assert_type_js_nullish = root == "code"
+        && !state.quote_context.is_quoted()
+        && head.as_deref() == Some("assert-type")
+        && items.len() == 3
+        && items.get(2).is_some_and(cirru_type_form_is_js_nullish);
       for (idx, item) in items.iter().enumerate() {
         path.push(idx);
         let next_parent = WeakCodeParent {
           head: head.clone(),
           child_index: idx,
         };
-        let child_return_position = child_is_return_position(
-          root == "code" && path.len() == 1,
-          state.nil_return_intent.is_some(),
-          head.as_deref(),
-          idx,
-          items.len(),
-        );
+        let is_code_root = root == "code" && path.len() == 1;
+        let (child_nil_return_intent, child_from_js_nullish_assert, child_in_match_branch) = if assert_type_js_nullish && idx == 1 {
+          (Some(WeakTypeIntent::IntentionalJsFfi), true, false)
+        } else if state.in_match_branch {
+          if idx == 1 {
+            (state.nil_return_intent, state.nil_from_js_nullish_assert, false)
+          } else {
+            (None, false, false)
+          }
+        } else if !is_code_root
+          && state.nil_return_intent.is_some()
+          && head.as_deref() == Some("match")
+          && idx >= 2
+          && matches!(item, Cirru::List(pair) if pair.len() == 2)
+        {
+          (state.nil_return_intent, state.nil_from_js_nullish_assert, true)
+        } else {
+          let child_return_position =
+            child_is_return_position(is_code_root, state.nil_return_intent.is_some(), head.as_deref(), idx, items.len());
+          if child_return_position {
+            (state.nil_return_intent, state.nil_from_js_nullish_assert, false)
+          } else {
+            (None, false, false)
+          }
+        };
         let child_state = WeakScanState {
-          nil_return_intent: state.nil_return_intent.filter(|_| child_return_position),
+          nil_return_intent: child_nil_return_intent,
+          nil_from_js_nullish_assert: child_from_js_nullish_assert,
+          in_match_branch: child_in_match_branch,
           quote_context: state.quote_context.for_child(head.as_deref(), idx),
           type_context: state.type_context.for_child(head.as_deref(), idx, items.len()),
         };
@@ -1886,6 +1954,8 @@ pub fn analyze_weak_types_entry(
     None,
     WeakScanState {
       nil_return_intent: Some(nil_return_intent(entry.schema.as_ref())),
+      nil_from_js_nullish_assert: false,
+      in_match_branch: false,
       quote_context: QuoteContext::default(),
       type_context: WeakTypeContext::Code,
     },
@@ -4832,6 +4902,149 @@ mod tests {
       plain_row.occurrences.iter().all(|occ| occ.intent == WeakTypeIntent::Unresolved),
       "got: {:?}",
       plain_row.occurrences
+    );
+  }
+
+  #[test]
+  fn reviewed_js_nullish_assert_type_classifies_code_nil_as_intentional_js_ffi() {
+    let schema = |text: &str| {
+      let form = cirru_parser::parse(text).expect("parse schema").remove(0);
+      calcit_core::snapshot::parse_schema_annotation_for_write(&form).expect("schema parses")
+    };
+    let code_nil_only = std::collections::BTreeSet::from([WeakTypeKind::CodeNil]);
+
+    // Reviewed JSON.stringify replacer and npm hud! null arguments (#3189):
+    // still counted as code-nil for total visibility, but classified as intentional-js-ffi.
+    let mut reviewed_stringify = calcit_core::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("defn format-json (value)\n  js/JSON.stringify value (assert-type nil (JsNullish JsObject)) 2")
+        .expect("parse format-json")
+        .remove(0),
+    );
+    reviewed_stringify.schema = schema("Fn JsObject (-> String) (:features :js-ffi)");
+    let row = super::analyze_weak_types_entry("app.main", "format-json", &reviewed_stringify, &code_nil_only)
+      .expect("reviewed js nullish still surfaces as code-nil");
+    assert_eq!(row.occurrences.len(), 1);
+    assert_eq!(row.occurrences[0].kind, WeakTypeKind::CodeNil);
+    assert_eq!(row.occurrences[0].intent, WeakTypeIntent::IntentionalJsFfi);
+    assert_eq!(row.occurrences[0].detail, "code-nil:assert-type");
+    let suggestion = super::weak_type_suggestion(&row.occurrences[0]);
+    assert!(suggestion.contains("JsNullish"), "{suggestion}");
+
+    // Quoted, legacy `:: :js-nullish`, and nested conditional result spellings all keep
+    // `code-nil:assert-type` detail and `intentional-js-ffi` intent.
+    for code in [
+      "defn reload! ()\n  hud! |ok~ (assert-type nil (quote (JsNullish String)))\n  , &unit",
+      "defn reload! ()\n  hud! |ok~ (assert-type nil (:: :js-nullish :string))\n  , &unit",
+      "defn reload! (ok? msg)\n  hud! |ok~ (assert-type (if ok? msg nil) (JsNullish String))\n  , &unit",
+    ] {
+      let mut entry = calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse(code).expect("parse reload!").remove(0));
+      entry.schema = schema("Fn (-> Unit)");
+      let row = super::analyze_weak_types_entry("app.main", "reload!", &entry, &code_nil_only).expect("code-nil reported");
+      assert_eq!(row.occurrences.len(), 1, "code: {code}");
+      assert_eq!(row.occurrences[0].intent, WeakTypeIntent::IntentionalJsFfi, "code: {code}");
+      assert_eq!(row.occurrences[0].detail, "code-nil:assert-type", "code: {code}");
+    }
+
+    // `match` branch bodies under `(assert-type ... (JsNullish ...))` inherit both intent and
+    // `code-nil:assert-type` provenance, while scrutinee and patterns stay unresolved.
+    let mut match_entry = calcit_core::snapshot::CodeEntry::from_code(
+      cirru_parser::parse(
+        "defn reload! (flag)\n  hud! |ok~ (assert-type (match flag (true nil) (_ nil)) (JsNullish String))\n  , &unit",
+      )
+      .expect("parse match reload!")
+      .remove(0),
+    );
+    match_entry.schema = schema("Fn Bool (-> Unit)");
+    let match_row = super::analyze_weak_types_entry("app.main", "reload!", &match_entry, &code_nil_only).expect("match nils reported");
+    assert_eq!(match_row.occurrences.len(), 2);
+    for occ in &match_row.occurrences {
+      assert_eq!(occ.intent, WeakTypeIntent::IntentionalJsFfi);
+      assert_eq!(occ.detail, "code-nil:assert-type");
+    }
+
+    // A regular `JsNullish`-returning function without `assert-type` keeps its structural detail.
+    let mut js_return_entry = calcit_core::snapshot::CodeEntry::from_code(
+      cirru_parser::parse("defn maybe-label (ok?)\n  if ok? |ok nil")
+        .expect("parse maybe-label")
+        .remove(0),
+    );
+    js_return_entry.schema = schema("Fn Bool (-> (JsNullish String)) (:features :js-ffi)");
+    let js_return_row =
+      super::analyze_weak_types_entry("app.main", "maybe-label", &js_return_entry, &code_nil_only).expect("return nil reported");
+    assert_eq!(js_return_row.occurrences.len(), 1);
+    assert_eq!(js_return_row.occurrences[0].intent, WeakTypeIntent::IntentionalJsFfi);
+    assert_eq!(js_return_row.occurrences[0].detail, "code-nil:if-else");
+
+    // Unreviewed host calls, non-JsNullish assertions, and non-result positions stay unresolved.
+    for code in [
+      "defn unreviewed-stringify (value)\n  js/JSON.stringify value nil 2",
+      "defn unreviewed-hud! ()\n  hud! |ok~ nil\n  , &unit",
+      "defn wrong-assert ()\n  hud! |ok~ (assert-type nil Nil)\n  , &unit",
+      "defn non-tail-nil ()\n  hud! |ok~ (assert-type (let ((x nil)) |ok) (JsNullish String))\n  , &unit",
+      "defn match-scrutinee-nil ()\n  hud! |ok~ (assert-type (match nil (true |ok) (_ |no)) (JsNullish String))\n  , &unit",
+      "defn match-pattern-nil (flag)\n  hud! |ok~ (assert-type (match flag (nil |ok) (_ |no)) (JsNullish String))\n  , &unit",
+    ] {
+      let mut entry = calcit_core::snapshot::CodeEntry::from_code(cirru_parser::parse(code).expect("parse unreviewed").remove(0));
+      entry.schema = schema("Fn (-> Unit) (:features :js-ffi)");
+      let row = super::analyze_weak_types_entry("app.main", "unreviewed", &entry, &code_nil_only).expect("code-nil reported");
+      assert_eq!(row.occurrences.len(), 1, "code: {code}");
+      assert_eq!(row.occurrences[0].intent, WeakTypeIntent::Unresolved, "code: {code}");
+      if !code.contains("wrong-assert") {
+        assert_ne!(row.occurrences[0].detail, "code-nil:assert-type", "code: {code}");
+      }
+    }
+
+    // JSON report preserves total code-nil count while excluding reviewed JsNullish from W_NIL_TYPE_DEBT.
+    let mut snapshot = calcit_core::snapshot::Snapshot {
+      package: "app".to_owned(),
+      ..Default::default()
+    };
+    let mut file = calcit_core::snapshot::FileInSnapShot {
+      ns: calcit_core::snapshot::NsEntry {
+        doc: String::new(),
+        code: cirru_parser::parse("ns app.main").expect("parse ns").remove(0),
+      },
+      defs: std::collections::HashMap::new(),
+    };
+    file.defs.insert("format-json".to_owned(), reviewed_stringify);
+    let mut mixed_entry = calcit_core::snapshot::CodeEntry::from_code(
+      cirru_parser::parse(
+        "defn mixed (value)\n  let ((fallback nil))\n    js/JSON.stringify value (assert-type nil (JsNullish JsObject)) 2",
+      )
+      .expect("parse mixed")
+      .remove(0),
+    );
+    mixed_entry.schema = schema("Fn JsObject (-> String) (:features :js-ffi)");
+    file.defs.insert("mixed".to_owned(), mixed_entry);
+    snapshot.files.insert("app.main".to_owned(), file);
+
+    let options = crate::cli_args::WeakTypesCommand {
+      ns: Some("app.main".to_owned()),
+      ns_prefix: None,
+      only: Some("code-nil".to_owned()),
+      intent: None,
+      coverage_level: None,
+      deps: false,
+      ffi_evidence: false,
+      schema_evidence: false,
+      summary_only: false,
+      incremental: false,
+      format: "json".to_owned(),
+    };
+    let json: serde_json::Value =
+      serde_json::from_str(&super::format_weak_types_json(&options, &snapshot).expect("format json")).expect("parse json");
+    assert_eq!(json["data"]["summary"]["kinds"]["code-nil"], 3);
+    assert_eq!(json["data"]["summary"]["intents"]["intentional-js-ffi"], 2);
+    assert_eq!(json["data"]["summary"]["intents"]["unresolved"], 1);
+    let nil_debt = json["diagnostics"]
+      .as_array()
+      .expect("diagnostics array")
+      .iter()
+      .find(|diag| diag["code"] == "W_NIL_TYPE_DEBT")
+      .expect("one unresolved nil produces W_NIL_TYPE_DEBT");
+    assert!(
+      nil_debt["message"].as_str().is_some_and(|msg| msg.contains("1 nil occurrence(s)")),
+      "expected only the 1 unreviewed nil in debt, got: {nil_debt}"
     );
   }
 }
