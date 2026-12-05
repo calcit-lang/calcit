@@ -257,6 +257,8 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "JsString"
         | "JsStringOps"
         | "JsStringOpsImpl"
+        | "js-callable"
+        | "JsCallable"
         | "js-nullish?"
         | "js-present?"
         | "js-nullish->option"
@@ -267,6 +269,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "&js-str:replace"
         | "&js-str:replace-regex"
         | "&js-str:char-code-at"
+        | "&js-callable:check"
     )
   {
     return Some(ApiLayer::JsFfiBoundary);
@@ -447,9 +450,14 @@ fn cirru_root_head(code: &Cirru) -> Option<&str> {
 
 fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
   match name {
-    "JsObject" | "JsNullish" | "JsString" | "JsStringOps" | "calcit.core/JsString" | "calcit.core/JsStringOps" => {
-      Some(ApiLayer::JsFfiBoundary)
-    }
+    "JsObject"
+    | "JsNullish"
+    | "JsString"
+    | "JsStringOps"
+    | "JsCallable"
+    | "calcit.core/JsString"
+    | "calcit.core/JsStringOps"
+    | "calcit.core/JsCallable" => Some(ApiLayer::JsFfiBoundary),
     "ReadableByteStream"
     | "calcit.core/ReadableByteStream"
     | "FsPath"
@@ -1079,6 +1087,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "js-string:replace"
       | "js-string:replace-regex"
       | "js-string:char-code-at"
+      | "js-callable"
       | "js-nullish?"
       | "js-present?"
       | "js-nullish->option"
@@ -1132,6 +1141,9 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | NativeJsStrReplaceRegex
     | NativeJsStrCharCodeAt => {
       Some("JS-FFI string primitive (move JS string interop into a `:target :browser`/`:node` typed FFI adapter)")
+    }
+    NativeJsCallableCheck => {
+      Some("JS-FFI callable primitive (move JS callable validation into a `:target :browser`/`:node` typed FFI adapter)")
     }
     AddWatch | RemoveWatch => {
       Some("legacy implicit ref-watch callback API (use explicit pure updater functions and deterministic state projection instead)")

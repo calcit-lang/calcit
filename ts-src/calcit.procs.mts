@@ -4128,6 +4128,21 @@ export let _$n_js_str_$o_char_code_at = function (s: CalcitValue, idx: CalcitVal
   return option_some(base.charCodeAt(idx));
 };
 
+/**
+ * Validate a JavaScript callable (`typeof value === "function"`) at the checked js-callable boundary
+ * without relaxing js_cast. Returns the original JS function reference unchanged so external-object
+ * methods (such as `dayjs.extend(plugin)`) receive the underlying callable directly.
+ */
+export let _$n_js_callable_$o_check = function (value: CalcitValue): Function {
+  if (arguments.length !== 1) {
+    throw new Error("&js-callable:check takes 1 argument");
+  }
+  if (typeof value !== "function") {
+    throw new TypeError(`js-callable expected a JavaScript function, got: ${toString(value, true)}`);
+  }
+  return value;
+};
+
 export let _$n_cirru_nth = (xs: CalcitCirruQuote, idx: number) => {
   if (xs instanceof CalcitCirruQuote) {
     return xs.nth(idx);

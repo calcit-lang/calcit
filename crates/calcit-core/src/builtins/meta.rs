@@ -1149,7 +1149,9 @@ pub(crate) fn qualify_trait_member_type_form(form: &Calcit, fallback_ns: &str) -
     if program::has_def_code(ns, name) {
       Some(format!("{ns}/{name}"))
     } else {
-      program::lookup_def_target_in_import(ns, name).map(|target| format!("{target}/{name}"))
+      program::lookup_def_target_in_import(ns, name)
+        .map(|target| format!("{target}/{name}"))
+        .or_else(|| program::has_def_code(calcit::CORE_NS, name).then(|| format!("{}/{name}", calcit::CORE_NS)))
     }
   }
   fn is_quote_head(head: &Calcit) -> bool {
@@ -1249,7 +1251,7 @@ pub(crate) fn parse_trait_method_signature(name: &str, type_form: &Calcit) -> Re
   };
   let type_form_value = qualify_trait_member_type_form(&normalize_type_form(&type_form_value), "");
   let method_type = calcit::with_type_annotation_warning_context(format!("&trait::new:{name}"), || {
-    CalcitTypeAnnotation::parse_type_annotation_form(&type_form_value)
+    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form_value, &[])
   });
   validate_trait_method_signature(&method_type, &type_form_value)?;
   Ok(method_type)

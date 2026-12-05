@@ -469,6 +469,7 @@ fn preprocess_list_call_at(
     ));
   }
   reject_opaque_component_handle_construction(&head_form, &args, call_stack, call_location.clone())?;
+  reject_opaque_js_callable_construction(&head_form, &args, call_stack, call_location.clone())?;
   reject_raw_primitive_in_strict_source(&head_form, &args, scope_types, file_ns, call_stack, call_location.clone())?;
   warn_on_removed_data_api_call(&head_form, call_location.clone(), file_ns, check_warnings);
 

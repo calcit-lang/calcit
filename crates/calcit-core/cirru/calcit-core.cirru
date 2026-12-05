@@ -2855,6 +2855,12 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic Tag (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :internal
+        '&js-callable:check $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for checking a JavaScript function (`typeof value === \"function\"`) at the js-callable boundary.\nSyntax: (&js-callable:check f)\nParams: f (js-object)\nReturns: js-callable"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable)
+          :tags $ #{} :builtin :internal
         '&js-str:char-code-at $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for reading a UTF-16 code unit via String.prototype.charCodeAt(index).\nSyntax: (&js-str:char-code-at s idx)\nParams: s (string), idx (number)\nReturns: Option Number"
           :code $ quote &runtime-implementation
@@ -6197,6 +6203,12 @@
               assert= 1 $ count $ :headers resp
               assert= (HttpBody :empty) (:body resp)
             :tags $ #{} :core :unit
+        'JsCallable $ %{} 'CodeEntry
+          :doc "|Typed opaque JavaScript callable handle. Construct from a JavaScript host value via `js-callable` inside a `:js-ffi` adapter; validates `typeof value === \"function\"` at runtime without weakening `js-cast`."
+          :code $ quote $ def JsCallable (defstruct JsCallable)
+          :examples $ []
+          :schema $ quote StructDef
+          :tags $ #{} :core :data :interop
         'JsString $ %{} 'CodeEntry
           :doc "|Typed JavaScript string interop boundary view. Construct from a statically known String via `js-string` inside a `:js-ffi` adapter; exposes JS `String.prototype` methods without weakening `js-cast`."
           :code $ quote $ def JsString
@@ -13198,6 +13210,12 @@
               assert= |a/b $ join-string ([] |a |b) |/
               assert= | $ join-string ([]) |,
             :tags $ #{} :core :unit
+        'js-callable $ %{} 'CodeEntry
+          :doc "|Checked JavaScript callable boundary from a JsObject host value to a JsCallable handle inside a `:js-ffi` adapter. Validates `typeof f === \"function\"` at runtime without weakening `js-cast`, preserving the underlying JS function reference for typed external-object trait methods."
+          :code $ quote $ defn js-callable (f) (&js-callable:check f)
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable) (:features :js-ffi)
+          :tags $ #{} :interop
         'js-nullish->option $ %{} 'CodeEntry
           :doc "|Explicitly convert a JavaScript null/undefined boundary value into nominal Option<T>. This does not validate or coerce the opaque payload type."
           :code $ quote $ defn js-nullish->option (x)

@@ -10525,6 +10525,86 @@ fn js_string_boundary_requires_js_ffi_and_js_target() {
 }
 
 #[test]
+fn js_callable_boundary_requires_js_ffi_and_js_target_and_rejects_direct_construction() {
+  let _guard = lock_preprocess_test_state();
+  let _feature_policy = JsFfiFeaturePolicyGuard::require();
+  let _codegen_mode = CodegenModeGuard::enabled();
+
+  let js_callable_head = Calcit::Import(CalcitImport {
+    ns: Arc::from(calcit::CORE_NS),
+    def: Arc::from("js-callable"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("tests.js-callable"),
+    }),
+    def_id: None,
+  });
+  let err = require_js_ffi_feature_for_operation(
+    &js_callable_head,
+    "tests.js-callable",
+    "unmarked",
+    &RefCell::new(vec![]),
+    &CallStackList::default(),
+  )
+  .expect_err("js-callable without :js-ffi must be rejected in JS codegen mode");
+  assert_eq!(err.code(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+
+  struct TargetGuard(Option<crate::snapshot::SnapshotTarget>);
+  impl Drop for TargetGuard {
+    fn drop(&mut self) {
+      program::configure_entry_target(self.0);
+    }
+  }
+  let _target = TargetGuard(program::active_entry_target());
+  for target in [crate::snapshot::SnapshotTarget::Native, crate::snapshot::SnapshotTarget::Wasm] {
+    program::configure_entry_target(Some(target));
+    let target_err = require_js_ffi_feature_for_operation(
+      &js_callable_head,
+      "tests.js-callable",
+      "non-js-entry",
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .expect_err("js-callable under non-JS entry target must fail");
+    assert_eq!(target_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+
+    let alias_err = require_js_string_boundary_for_resolved_reference(
+      &js_callable_head,
+      None,
+      "tests.js-callable",
+      "non-js-alias",
+      &RefCell::new(vec![]),
+      &CallStackList::default(),
+    )
+    .expect_err("aliased js-callable reference under non-JS entry target must fail");
+    assert_eq!(alias_err.code(), Some("E_JS_FFI_TARGET_MISMATCH"));
+  }
+
+  let callable_def = Calcit::Import(CalcitImport {
+    ns: Arc::from(calcit::CORE_NS),
+    def: Arc::from("JsCallable"),
+    info: Arc::new(ImportInfo::Core {
+      at_ns: Arc::from("tests.js-callable"),
+    }),
+    def_id: None,
+  });
+  let direct_err = reject_opaque_js_callable_construction(&callable_def, &CalcitList::default(), &CallStackList::default(), None)
+    .expect_err("direct (JsCallable) construction must be rejected");
+  assert!(
+    direct_err.msg.contains("JsCallable is an opaque JavaScript callable handle"),
+    "{direct_err}"
+  );
+
+  let raw_args = CalcitList::from(&[callable_def][..]);
+  let raw_err =
+    reject_opaque_js_callable_construction(&Calcit::Proc(CalcitProc::NativeStruct), &raw_args, &CallStackList::default(), None)
+      .expect_err("raw (&%{} JsCallable) construction must be rejected");
+  assert!(
+    raw_err.msg.contains("JsCallable is an opaque JavaScript callable handle"),
+    "{raw_err}"
+  );
+}
+
+#[test]
 fn explicit_dynamic_return_uses_fallback_location_for_unlocated_two_arg_if() {
   let _guard = lock_preprocess_test_state();
   let _strict = StrictTypesGuard::new(true);

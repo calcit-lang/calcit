@@ -248,7 +248,12 @@ fn supported_abi_type(
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => true,
     CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => supported_abi_type(inner, target, external_object),
-    CalcitTypeAnnotation::TypeRef(_, args) if args.is_empty() => external_object(value, target),
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      matches!(name.trim_start_matches('\''), "JsCallable" | "calcit.core/JsCallable") || external_object(value, target)
+    }
+    CalcitTypeAnnotation::Struct(struct_def, args) if args.is_empty() => {
+      struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable")
+    }
     CalcitTypeAnnotation::Trait(_) => external_object(value, target),
     _ => false,
   }

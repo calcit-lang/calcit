@@ -967,3 +967,396 @@ assert.throws(
     .expect("node command should run");
   assert_success(&node_run, "Node js-string boundary execution");
 }
+
+#[test]
+fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_coerce() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"
+{}
+  :about "|test snapshot for #3181 js-callable boundary"
+  :package |js-callable-demo
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'DayjsFactoryHost $ %{} 'CodeEntry (:doc "|Day.js factory host expecting a checked JS callable plugin")
+          :code $ quote $ defexternal DayjsFactoryHost (:target :node)
+            :names $ {} (:extend! |extend)
+            .extend! $ Fn DayjsFactoryHost JsCallable (-> Unit)
+          :examples $ []
+          :schema $ quote Trait
+        'install-plugin! $ %{} 'CodeEntry (:doc "|Check a JS plugin callable and pass it to Day.js extend without unsafe-coerce")
+          :code $ quote $ defn install-plugin! (raw-factory raw-plugin)
+            let
+                factory $ js-cast raw-factory DayjsFactoryHost
+                plugin $ js-callable raw-plugin
+              .extend! factory plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
+        'check-callable $ %{} 'CodeEntry (:doc "|Validate a JS callable at the :js-ffi boundary")
+          :code $ quote $ defn check-callable (raw-plugin)
+            js-callable raw-plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ install-plugin!
+                _ check-callable
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write js-callable snapshot");
+
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "js-callable --check-only");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--deny-migration-warnings"]),
+    "js-callable --deny-migration-warnings",
+  );
+  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-callable js --check-only");
+
+  // Negative 1: using js-callable without :features :js-ffi must fail.
+  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
+  fs::write(
+    &missing_feature_snapshot,
+    r#"
+{}
+  :about "|missing :js-ffi negative check for js-callable"
+  :package |js-callable-missing-feature
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'check-callable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn check-callable (raw-plugin)
+            js-callable raw-plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ check-callable
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write missing-feature snapshot");
+  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
+  assert!(!missing_feature.status.success(), "js-callable without :js-ffi must fail");
+  let missing_feature_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&missing_feature.stdout),
+    String::from_utf8_lossy(&missing_feature.stderr)
+  );
+  assert!(
+    missing_feature_output.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_output}"
+  );
+
+  // Negative 2: passing a non-JsObject (Number) to js-callable must fail static type checking.
+  let bad_arg_snapshot = directory.path().join("bad-arg.cirru");
+  fs::write(
+    &bad_arg_snapshot,
+    r#"
+{}
+  :about "|non-JsObject js-callable negative check"
+  :package |js-callable-bad-arg
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ js-callable 123
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write bad-arg snapshot");
+  let bad_arg = run_calcit(&bad_arg_snapshot, &["js", "--check-only"]);
+  assert!(!bad_arg.status.success(), "js-callable on Number must fail static check");
+
+  // Negative 3: passing a raw JsObject directly to a JsCallable parameter without js-callable must fail.
+  let unchecked_arg_snapshot = directory.path().join("unchecked-arg.cirru");
+  fs::write(
+    &unchecked_arg_snapshot,
+    r#"
+{}
+  :about "|unchecked JsObject into JsCallable parameter negative check"
+  :package |js-callable-unchecked-arg
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'DayjsFactoryHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal DayjsFactoryHost (:target :node)
+            :names $ {} (:extend! |extend)
+            .extend! $ Fn DayjsFactoryHost JsCallable (-> Unit)
+          :examples $ []
+          :schema $ quote Trait
+        'install-raw! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn install-raw! (raw-factory raw-plugin)
+            let
+                factory $ js-cast raw-factory DayjsFactoryHost
+              .extend! factory raw-plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ install-raw!
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write unchecked-arg snapshot");
+  let unchecked_arg = run_calcit(&unchecked_arg_snapshot, &["js", "--check-only"]);
+  assert!(
+    !unchecked_arg.status.success(),
+    "raw JsObject passed to JsCallable parameter must fail static check"
+  );
+
+  // Negative 4: direct (JsCallable) construction must be rejected.
+  let direct_construct_snapshot = directory.path().join("direct-construct.cirru");
+  fs::write(
+    &direct_construct_snapshot,
+    r#"
+{}
+  :about "|direct JsCallable construction negative check"
+  :package |js-callable-direct-construct
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ JsCallable
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write direct-construct snapshot");
+  let direct_construct = run_calcit(&direct_construct_snapshot, &["js", "--check-only"]);
+  assert!(!direct_construct.status.success(), "direct (JsCallable) construction must fail");
+  let direct_construct_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&direct_construct.stdout),
+    String::from_utf8_lossy(&direct_construct.stderr)
+  );
+  assert!(
+    direct_construct_output.contains("JsCallable is an opaque JavaScript callable handle"),
+    "expected opaque JsCallable construction error, got:\n{direct_construct_output}"
+  );
+
+  // Negative 5: native target and aliased native target must fail with E_JS_FFI_TARGET_MISMATCH.
+  let native_target_snapshot = directory.path().join("native-target.cirru");
+  fs::write(
+    &native_target_snapshot,
+    r#"
+{}
+  :about "|native target js-callable negative check"
+  :package |js-callable-native-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'check-callable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn check-callable (raw-plugin)
+            let
+                f js-callable
+              f raw-plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ check-callable
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native-target snapshot");
+  let native_target = run_calcit(&native_target_snapshot, &["--check-only"]);
+  assert!(!native_target.status.success(), "js-callable under :target :native must fail");
+  let native_target_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_target.stdout),
+    String::from_utf8_lossy(&native_target.stderr)
+  );
+  assert!(
+    native_target_output.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_output}"
+  );
+
+  // Negative 6: WASM target must reject js-callable.
+  let wasm_target_snapshot = directory.path().join("wasm-target.cirru");
+  fs::write(
+    &wasm_target_snapshot,
+    r#"
+{}
+  :about "|wasm target js-callable negative check"
+  :package |js-callable-wasm-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'check-callable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn check-callable (raw-plugin)
+            js-callable raw-plugin
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> JsCallable) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ check-callable
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write wasm-target snapshot");
+  let wasm_check = run_calcit(&wasm_target_snapshot, &["--check-only"]);
+  assert!(!wasm_check.status.success(), ":target :wasm check-only must reject js-callable");
+  let wasm_check_output = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&wasm_check.stdout),
+    String::from_utf8_lossy(&wasm_check.stderr)
+  );
+  assert!(
+    wasm_check_output.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH for :target :wasm, got:\n{wasm_check_output}"
+  );
+
+  // Emit JS and execute under Node.js to verify real Day.js-style plugin handoff and runtime checks.
+  let emit_dir = directory.path().join("js-out");
+  let emit_js = run_calcit(&snapshot, &["js", "--emit-path", emit_dir.to_str().expect("emit dir utf-8")]);
+  assert_success(&emit_js, "calcit js for js-callable");
+
+  let script = r#"
+import assert from "node:assert/strict";
+import { mkdir, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const projectPath = process.env.CALCIT_JS_PROJECT_PATH;
+const emitPath = process.env.CALCIT_JS_EMIT_PATH;
+const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
+const packageScope = join(projectPath, "node_modules", "@calcit");
+await mkdir(packageScope, { recursive: true });
+await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
+const { js_cast, _$n_js_callable_$o_check } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
+const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
+await generated.main_$x_();
+
+// Positive: simulate Day.js factory receiving a checked JS callable plugin (like dayjs/plugin/isToday).
+const installed = [];
+const dayjsFactory = {
+  hasIsToday: false,
+  extend(plugin) {
+    if (typeof plugin !== "function") {
+      throw new TypeError("dayjs.extend expected a plugin function");
+    }
+    installed.push(plugin);
+    plugin(null, null, this);
+  },
+};
+function isTodayPlugin(_option, _DayjsClass, factory) {
+  factory.hasIsToday = true;
+}
+
+generated.install_plugin_$x_(dayjsFactory, isTodayPlugin);
+assert.equal(installed.length, 1);
+assert.equal(installed[0], isTodayPlugin, "JsCallable must preserve the exact JS function reference");
+assert.equal(dayjsFactory.hasIsToday, true);
+assert.equal(generated.check_callable(isTodayPlugin), isTodayPlugin);
+
+// Arrow functions and class constructors are also typeof === "function".
+const arrowPlugin = () => "ok";
+assert.equal(generated.check_callable(arrowPlugin), arrowPlugin);
+
+// Negative: non-callable JS values are rejected with a clear TypeError at runtime.
+for (const nonCallable of [{}, null, undefined, 42, "fn", true, []]) {
+  assert.throws(
+    () => generated.install_plugin_$x_(dayjsFactory, nonCallable),
+    /js-callable expected a JavaScript function/
+  );
+  assert.throws(
+    () => _$n_js_callable_$o_check(nonCallable),
+    /js-callable expected a JavaScript function/
+  );
+}
+
+// Negative: js_cast remains strict and is not relaxed by js-callable.
+for (const nonHost of [42, "str", true, null, undefined, new Uint8Array([1, 2])]) {
+  assert.throws(
+    () => js_cast(nonHost, "DayjsFactoryHost", [], ["extend"]),
+    /js-cast DayjsFactoryHost: expected a JavaScript host object/
+  );
+}
+"#;
+  let node_run = Command::new("node")
+    .current_dir(env!("CARGO_MANIFEST_DIR"))
+    .arg("--input-type=module")
+    .arg("--eval")
+    .arg(script)
+    .env("CALCIT_JS_PROJECT_PATH", directory.path())
+    .env("CALCIT_JS_EMIT_PATH", &emit_dir)
+    .env("CALCIT_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
+    .output()
+    .expect("node command should run");
+  assert_success(&node_run, "Node js-callable boundary execution");
+}

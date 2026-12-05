@@ -40,7 +40,7 @@ related:
 | **Dynamic Boundary（弱类型边界）** | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open ...)`、`unsafe-coerce`、开放解析（`parse-cirru-edn`/`json-parse`）、运行时反射（`type-of`/`data-view`）、动态构造 `::`/`%::`/`turn-tag` | Native / JS / WASI（限边界内） | `(:open ...)` 声明审查过的边界；`:feature-policy (:dynamic :warn\|:error)` 只检查项目命名空间里未隔离的 `Dynamic`/`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未标注 schema 的 `defref`；`--static-core` 另外拒绝反射、开放解析与 `nil`/`::`，两者互不替代 |
 | **Compile-time Macro（编译期宏）** | `defmacro`、`quasiquote`、`~`、`~@`、`gensym` | 编译期展开（产物跨三端） | 展开后生成的代码须通过静态核心类型检查 |
 | **State & Host Effects（受控效应）** | `defref`/`swap!`/`reset!`（`:state`）、`println`/`FsPath`/`wait-ms`（`:io`） | Native / JS / WASI Command | 函数签名显式标注 `:features`（且 `defref` 声明具体或 `(:open :cache)` schema），受入口 `:feature-policy` 门禁约束；未标注 schema 的 `defref` 在 `:dynamic :allow`（默认）下被接受，`:warn` 报告，`:error` 阻止，`--static-core` 要求闭合 `Ref` schema（`(:open :cache)` 不能替代） |
-| **JS FFI 边界** | `calcit.js/*`（`js-get`/`aget`/`&js-object`/`js-array`/`js-await` 等 21 个 JS 语法 helper）、`defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
+| **JS FFI 边界** | `calcit.js/*`（`js-get`/`aget`/`&js-object`/`js-array`/`js-await` 等 21 个 JS 语法 helper）、`defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`JsCallable`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
 | **WASM / WASI Component 边界** | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`--world http`、`--world realtime` | 仅 WASM / WASI | 仅允许闭合单态类型与明确数值宽度跨越 Canonical ABI |
 | **Native Dylib FFI 边界** | `&call-dylib-edn`、`FfiTask`、`FfiResponse` | 仅 Native | 通过 `calcit_native_ffi` 版本化 C ABI 通信 |
 

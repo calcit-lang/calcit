@@ -170,6 +170,7 @@ impl CalcitProc {
       | NativeJsStrReplace
       | NativeJsStrReplaceRegex
       | NativeJsStrCharCodeAt => Raises("the target is not JavaScript, or a runtime argument violates the JS string/RegExp contract"),
+      NativeJsCallableCheck => Raises("the target is not JavaScript, or the runtime value is not a JavaScript function"),
 
       // lists
       List | Append | Prepend | Butlast | NativeListReverse | NativeListConcat | NativeListCount | NativeListEmpty
