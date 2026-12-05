@@ -4138,7 +4138,8 @@ export let _$n_js_callable_$o_check = function (value: CalcitValue): Function {
     throw new Error("&js-callable:check takes 1 argument");
   }
   if (typeof value !== "function") {
-    throw new TypeError(`js-callable expected a JavaScript function, got: ${toString(value, true)}`);
+    const kind = value === null ? "null" : typeof value;
+    throw new TypeError(`js-callable expected a JavaScript function, got ${kind}`);
   }
   return value;
 };

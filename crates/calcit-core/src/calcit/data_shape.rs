@@ -935,6 +935,15 @@ impl GraphBuilder {
     nominal_path: Option<(Arc<str>, Arc<str>)>,
     default_ns: &str,
   ) -> Result<usize, DataShapeError> {
+    if nominal.definition_ref.as_deref() == Some("calcit.core/JsCallable")
+      || nominal_path
+        .as_ref()
+        .is_some_and(|(ns, def)| ns.as_ref() == super::CORE_NS && def.as_ref() == "JsCallable")
+    {
+      return Err(unsupported_type(
+        "JsCallable is an opaque JavaScript callable handle; validate a JS function with `js-callable` at the `:js-ffi` boundary",
+      ));
+    }
     validate_generic_application(&nominal.name.to_string(), &nominal.generics, args)?;
     if nominal.fields.len() != nominal.field_types.len() {
       return Err(DataShapeError::new(format!(

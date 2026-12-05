@@ -276,9 +276,11 @@ pub(super) fn validate_snapshot_contracts_for_write(snapshot: &Snapshot) -> Resu
       }
       let imports = crate::program::extract_import_map(&file_data.ns.code, ns_name)?;
       crate::js_ffi_source::validate_js_definition_with(code_entry, &|value, target| {
-        let Some((ns, def)) = crate::js_ffi_source::ffi_host_type_path(value, ns_name, &imports, |ns, def| {
-          snapshot.files.get(ns).is_some_and(|f| f.defs.contains_key(def))
-        }) else {
+        let has_def = |ns: &str, def: &str| snapshot.files.get(ns).is_some_and(|f| f.defs.contains_key(def));
+        if crate::js_ffi_source::is_core_js_callable_type_in(value, ns_name, &imports, has_def) {
+          return true;
+        }
+        let Some((ns, def)) = crate::js_ffi_source::ffi_host_type_path(value, ns_name, &imports, has_def) else {
           return false;
         };
         // Rendering has only the project snapshot. Imported names are checked when modules are assembled.

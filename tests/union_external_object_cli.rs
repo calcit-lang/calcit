@@ -1281,6 +1281,105 @@ fn js_callable_boundary_passes_checked_plugin_to_external_host_without_unsafe_co
     "expected E_JS_FFI_TARGET_MISMATCH for :target :wasm, got:\n{wasm_check_output}"
   );
 
+  // Negative 7: decode-map-as / try-decode-map-as must reject calcit.core/JsCallable.
+  for (label, decode_expr) in [
+    ("decode-map-as", "decode-map-as ({}) JsCallable"),
+    ("try-decode-map-as", "try-decode-map-as ({}) JsCallable"),
+  ] {
+    let decode_snapshot = directory.path().join(format!("{label}-js-callable.cirru"));
+    fs::write(
+      &decode_snapshot,
+      format!(
+        r#"
+{{}}
+  :about "|{label} JsCallable negative check"
+  :package |js-callable-decode-reject
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {{}} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ {decode_expr}
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{{}} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+      ),
+    )
+    .expect("write decode-map-as JsCallable snapshot");
+    let decode_check = run_calcit(&decode_snapshot, &["js", "--check-only"]);
+    assert!(!decode_check.status.success(), "{label} ({{}}) JsCallable must fail static check");
+    let decode_output = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&decode_check.stdout),
+      String::from_utf8_lossy(&decode_check.stderr)
+    );
+    assert!(
+      decode_output.contains("JsCallable is an opaque JavaScript callable handle"),
+      "expected opaque JsCallable decoder rejection for {label}, got:\n{decode_output}"
+    );
+  }
+
+  // Negative 8: contextual rewrite of `{}` or `?{}` passed to a JsCallable parameter must be rejected.
+  for (label, arg_expr) in [("map-literal", "{}"), ("loose-struct-literal", "?{}")] {
+    let rewrite_snapshot = directory.path().join(format!("rewrite-{label}-js-callable.cirru"));
+    fs::write(
+      &rewrite_snapshot,
+      format!(
+        r#"
+{{}}
+  :about "|contextual {label} rewrite to JsCallable negative check"
+  :package |js-callable-rewrite-reject
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {{}} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'accept-callable $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-callable (f)
+            let
+                _ f
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn JsCallable (-> Unit) (:features :js-ffi)
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            accept-callable $ {arg_expr}
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{{}} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+      ),
+    )
+    .expect("write contextual rewrite JsCallable snapshot");
+    let rewrite_check = run_calcit(&rewrite_snapshot, &["js", "--check-only"]);
+    assert!(
+      !rewrite_check.status.success(),
+      "contextual {label} rewrite into JsCallable parameter must fail static check"
+    );
+    let rewrite_output = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&rewrite_check.stdout),
+      String::from_utf8_lossy(&rewrite_check.stderr)
+    );
+    assert!(
+      rewrite_output.contains("JsCallable is an opaque JavaScript callable handle"),
+      "expected opaque JsCallable construction error for contextual {label} rewrite, got:\n{rewrite_output}"
+    );
+  }
+
   // Emit JS and execute under Node.js to verify real Day.js-style plugin handoff and runtime checks.
   let emit_dir = directory.path().join("js-out");
   let emit_js = run_calcit(&snapshot, &["js", "--emit-path", emit_dir.to_str().expect("emit dir utf-8")]);
@@ -1339,6 +1438,18 @@ for (const nonCallable of [{}, null, undefined, 42, "fn", true, []]) {
     /js-callable expected a JavaScript function/
   );
 }
+
+// Cyclic host objects must throw the intended TypeError without failing during error formatting.
+const cyclic = {};
+cyclic.self = cyclic;
+assert.throws(
+  () => generated.check_callable(cyclic),
+  { name: "TypeError", message: /js-callable expected a JavaScript function/ }
+);
+assert.throws(
+  () => _$n_js_callable_$o_check(cyclic),
+  { name: "TypeError", message: /js-callable expected a JavaScript function/ }
+);
 
 // Negative: js_cast remains strict and is not relaxed by js-callable.
 for (const nonHost of [42, "str", true, null, undefined, new Uint8Array([1, 2])]) {
