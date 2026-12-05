@@ -13,12 +13,13 @@ use super::{
   build_cabi_realloc_fn, build_component_export_adapter, build_component_import_adapter, build_component_struct_lift_fn,
   build_string_pool, build_wasi_component_open_at_fn, build_wasi_component_read_bytes_fn, build_wasi_component_route_path_fn,
   build_wasi_component_select_preopen_fn, build_wasm_module, component_abi_type, component_export_needs_post_return,
-  component_flat_types, component_import_signature, component_memory_layout, component_task_return_signature, emit_call_expr,
+  component_export_uses_indirect_parameters, component_flat_parameter_count, component_flat_types, component_import_signature,
+  component_import_uses_indirect_parameters, component_memory_layout, component_task_return_signature, emit_call_expr,
   emit_call_spread, emit_call_spread_args_as_regular, emit_inline_closure_call, emit_proc_call, emit_recur_loop, expr_uses_wasi_clocks,
   expr_uses_wasi_env, expr_uses_wasi_file, expr_uses_wasi_read_dir, expr_uses_wasi_wait, host_imports_for_target, index_host_imports,
   must_reject_extraction_failure, reject_non_tail_recur, reject_reachable_wasi_command_dependencies, validate_component_export_symbols,
-  validate_component_flat_parameters, validate_component_import_symbols, validate_recur_evidence, wasi_component_file_imports,
-  wasi_component_read_dir_imports, wasm_non_nil_value_is_nonzero,
+  validate_component_import_symbols, validate_recur_evidence, wasi_component_file_imports, wasi_component_read_dir_imports,
+  wasm_non_nil_value_is_nonzero,
 };
 use calcit_core::calcit::{
   Calcit, CalcitEnumDef, CalcitFnTypeAnnotation, CalcitImpl, CalcitImport, CalcitList, CalcitLocal, CalcitNumericRefinement,
@@ -2479,10 +2480,149 @@ fn component_struct_shape_uses_normalized_fields_and_monomorphized_types() {
       })
       .collect(),
   });
-  let error = validate_component_flat_parameters(&[wide_record], "app.main/echo-wide")
-    .expect_err("wide Struct parameters must not bypass the Canonical ABI flat-parameter limit");
-  assert!(error.contains("E_COMPONENT_ABI_FLAT_PARAMETER_LIMIT"));
-  assert!(error.contains("flattens to 17 values"));
+  assert_eq!(component_flat_parameter_count(std::slice::from_ref(&wide_record)), 17);
+  let wide_import = ComponentImportAdapter {
+    definition: "app.main/import-wide".into(),
+    module: "test:wide/host@0.1.0".into(),
+    symbol: "accept-wide".into(),
+    raw_index: 5,
+    source_arity: 1,
+    invocation: ComponentAbiInvocation::Sync,
+    parameters: vec![wide_record],
+    result: ComponentAbiType::Number,
+  };
+  assert!(component_import_uses_indirect_parameters(&wide_import));
+  assert_eq!(component_import_signature(&wide_import), (vec![ValType::I32], vec![ValType::F64]));
+
+  let wide_import_with_retptr = ComponentImportAdapter {
+    result: ComponentAbiType::String,
+    ..wide_import
+  };
+  assert_eq!(
+    component_import_signature(&wide_import_with_retptr),
+    (vec![ValType::I32, ValType::I32], vec![])
+  );
+}
+
+#[test]
+fn component_wide_params_use_indirect_memory_record_for_sync_export_and_import() {
+  let exact_16_params = vec![ComponentAbiType::Numeric(CalcitNumericRefinement::UInt32); 16];
+  let wide_17_params = {
+    let mut params = vec![ComponentAbiType::Numeric(CalcitNumericRefinement::UInt8); 15];
+    // String flattens to 2 i32s -> total 17 flat params (> 16).
+    params.push(ComponentAbiType::String);
+    params
+  };
+  let exact_16_export = ComponentExportAdapter {
+    definition: "app.main/exact-16".into(),
+    interface: None,
+    symbol: "exact-16".into(),
+    target_index: 10,
+    invocation: ComponentAbiInvocation::Sync,
+    stackless_tail_import: None,
+    stream_consumer: None,
+    task_return_index: None,
+    parameters: exact_16_params,
+    result: ComponentAbiType::Numeric(CalcitNumericRefinement::UInt32),
+  };
+  assert!(!component_export_uses_indirect_parameters(&exact_16_export));
+
+  let wide_17_export = ComponentExportAdapter {
+    definition: "app.main/wide-17".into(),
+    interface: None,
+    symbol: "wide-17".into(),
+    target_index: 11,
+    invocation: ComponentAbiInvocation::Sync,
+    stackless_tail_import: None,
+    stream_consumer: None,
+    task_return_index: None,
+    parameters: wide_17_params.clone(),
+    result: ComponentAbiType::Numeric(CalcitNumericRefinement::UInt32),
+  };
+  assert!(component_export_uses_indirect_parameters(&wide_17_export));
+
+  let empty_enum_layouts = super::EnumLayouts::default();
+  let empty_list_codecs = BTreeMap::new();
+  let empty_struct_codecs = BTreeMap::new();
+  let empty_tuple_codecs = BTreeMap::new();
+  let empty_variant_codecs = BTreeMap::new();
+  let mut drop_indices = BTreeMap::new();
+  drop_indices.insert(ComponentAbiType::String, 60);
+  let codecs = ComponentValueCodecs {
+    str_new_index: 20,
+    buffer_new_index: 21,
+    arena_alloc_index: 40,
+    cabi_realloc_index: 30,
+    enum_load_payload_index: 22,
+    option_from_niche_ptr_index: 23,
+    option_to_niche_ptr_index: 24,
+    box_scalar_by_tag_index: None,
+    boxed_extract_scalar_by_tag_index: None,
+    enum_layouts: &empty_enum_layouts,
+    list_codecs: &empty_list_codecs,
+    struct_codecs: &empty_struct_codecs,
+    tuple_codecs: &empty_tuple_codecs,
+    variant_codecs: &empty_variant_codecs,
+  };
+  let runtime = ComponentExportRuntime {
+    codecs,
+    cabi_free_index: 29,
+    drop_indices: &drop_indices,
+    turn_enter_index: 50,
+    turn_exit_index: 51,
+    rewind_to_mark_index: 52,
+    comp_globals: super::ComponentMemoryGlobals {
+      free_head: 10,
+      turn_mark: 11,
+      total_live: 12,
+      live_above_mark: 13,
+    },
+    active_turns_global: 15,
+    pers_needs_compact_global: None,
+  };
+
+  let compiled_export = build_component_export_adapter(&wide_17_export, &runtime);
+  assert_eq!(compiled_export.params, vec![ValType::I32]);
+  assert_eq!(compiled_export.results, vec![ValType::I32]);
+  assert!(
+    compiled_export.instructions.iter().any(|i| matches!(i, Instruction::Call(60))),
+    "wide export must drop owned String field from parameter record"
+  );
+  assert!(
+    compiled_export.instructions.iter().any(|i| matches!(i, Instruction::Call(29))),
+    "wide export must free parameter record itself via cabi_free"
+  );
+  assert!(
+    compiled_export.instructions.iter().any(|i| matches!(i, Instruction::Call(11))),
+    "wide export must call compiled target function"
+  );
+
+  let wide_17_import = ComponentImportAdapter {
+    definition: "app.main/import-wide-17".into(),
+    module: "test:wide/host@0.1.0".into(),
+    symbol: "accept-17".into(),
+    raw_index: 7,
+    source_arity: wide_17_params.len() as u32,
+    invocation: ComponentAbiInvocation::Sync,
+    parameters: wide_17_params,
+    result: ComponentAbiType::Numeric(CalcitNumericRefinement::UInt32),
+  };
+  assert!(component_import_uses_indirect_parameters(&wide_17_import));
+  assert_eq!(
+    component_import_signature(&wide_17_import),
+    (vec![ValType::I32], vec![ValType::I32])
+  );
+  let compiled_import = build_component_import_adapter(&wide_17_import, None, &drop_indices, &runtime.codecs);
+  assert_eq!(compiled_import.params, vec![ValType::F64; 16]);
+  assert_eq!(compiled_import.results, vec![ValType::F64]);
+  assert!(
+    compiled_import.instructions.iter().any(|i| matches!(i, Instruction::Call(40))),
+    "wide import must allocate parameter record on scratch arena"
+  );
+  assert!(
+    compiled_import.instructions.iter().any(|i| matches!(i, Instruction::Call(7))),
+    "wide import must invoke raw host import with indirect record pointer"
+  );
 }
 
 #[test]

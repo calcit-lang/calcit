@@ -1,3 +1,4 @@
+use super::component::{component_type_owns_memory, push_checked_alignment, push_checked_memory_region_const, push_lift_element};
 use super::*;
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -680,7 +681,6 @@ pub(super) fn component_function_schema(
   definition: &str,
   source_arity: usize,
   program_data: &program::CompiledProgram,
-  validate_direct_parameter_limit: bool,
   allow_readable_byte_stream: bool,
 ) -> Result<(Vec<ComponentAbiType>, ComponentAbiType, ComponentAbiInvocation), String> {
   let qualified_schema = match definition.rsplit_once('/') {
@@ -740,9 +740,6 @@ pub(super) fn component_function_schema(
       parameters.len()
     ));
   }
-  if validate_direct_parameter_limit {
-    validate_component_flat_parameters(&parameters, definition)?;
-  }
   let result = component_abi_type_inner(
     &signature.return_type,
     definition,
@@ -764,27 +761,23 @@ pub(super) fn is_readable_byte_stream_annotation(annotation: &CalcitTypeAnnotati
 
 pub(super) const COMPONENT_MAX_FLAT_PARAMETERS: usize = 16;
 
-pub(super) fn validate_component_flat_parameters(parameters: &[ComponentAbiType], definition: &str) -> Result<(), String> {
-  let flat_count = parameters
+pub(super) fn component_flat_parameter_count(parameters: &[ComponentAbiType]) -> usize {
+  parameters
     .iter()
     .map(|parameter| component_flat_types(parameter).len())
-    .sum::<usize>();
-  if flat_count > COMPONENT_MAX_FLAT_PARAMETERS {
-    return Err(format!(
-      "E_COMPONENT_ABI_FLAT_PARAMETER_LIMIT: `{definition}` at `logical_schema.parameters` flattens to {flat_count} values, but the synchronous direct adapter supports at most {COMPONENT_MAX_FLAT_PARAMETERS}; split the record or parameters until indirect parameter lowering is available"
-    ));
-  }
-  Ok(())
+    .sum::<usize>()
 }
 
-pub(super) fn component_async_import_uses_indirect_parameters(adapter: &ComponentImportAdapter) -> bool {
-  adapter.invocation == ComponentAbiInvocation::Async
-    && adapter
-      .parameters
-      .iter()
-      .map(|parameter| component_flat_types(parameter).len())
-      .sum::<usize>()
-      > COMPONENT_ASYNC_MAX_FLAT_PARAMETERS
+pub(super) fn component_import_uses_indirect_parameters(adapter: &ComponentImportAdapter) -> bool {
+  let limit = match adapter.invocation {
+    ComponentAbiInvocation::Sync => COMPONENT_MAX_FLAT_PARAMETERS,
+    ComponentAbiInvocation::Async => COMPONENT_ASYNC_MAX_FLAT_PARAMETERS,
+  };
+  component_flat_parameter_count(&adapter.parameters) > limit
+}
+
+pub(super) fn component_export_uses_indirect_parameters(adapter: &ComponentExportAdapter) -> bool {
+  component_flat_parameter_count(&adapter.parameters) > COMPONENT_MAX_FLAT_PARAMETERS
 }
 
 pub(super) fn component_flat_types(value_type: &ComponentAbiType) -> Vec<ValType> {
@@ -896,10 +889,7 @@ pub(super) fn collect_component_import_adapters_inner(
         .map_err(|reason| format!("E_COMPONENT_ABI_UNSUPPORTED_ARITY: `{definition}` at `logical_schema.parameters` {reason}"))
         .map_err(&map_db_err)?;
       let (parameters, result, invocation) =
-        component_function_schema(compiled, &definition, source_arity as usize, program_data, false, false).map_err(&map_db_err)?;
-      if invocation == ComponentAbiInvocation::Sync {
-        validate_component_flat_parameters(&parameters, &definition).map_err(&map_db_err)?;
-      }
+        component_function_schema(compiled, &definition, source_arity as usize, program_data, false).map_err(&map_db_err)?;
       adapters.push(ComponentImportAdapter {
         definition,
         module,
@@ -1149,7 +1139,7 @@ pub(super) fn collect_component_export_adapters(
       ));
     }
     let source_arity = fn_param_names(args).len();
-    let (parameters, result, invocation) = component_function_schema(compiled, &definition, source_arity, program_data, true, true)?;
+    let (parameters, result, invocation) = component_function_schema(compiled, &definition, source_arity, program_data, true)?;
     let signature = compiled
       .schema
       .resolve_to_fn()
@@ -1170,8 +1160,7 @@ pub(super) fn collect_component_export_adapters(
         else {
           return false;
         };
-        let Ok(import_signature) = component_function_schema(imported, import_definition, source_arity, program_data, false, false)
-        else {
+        let Ok(import_signature) = component_function_schema(imported, import_definition, source_arity, program_data, false) else {
           return false;
         };
         import_signature.2 == ComponentAbiInvocation::Async && import_signature.0 == parameters && import_signature.1 == result
@@ -1267,7 +1256,7 @@ pub(super) fn validate_component_import_symbols_inner(
 
 pub(super) fn component_import_signature(adapter: &ComponentImportAdapter) -> (Vec<ValType>, Vec<ValType>) {
   let mut parameters = Vec::new();
-  if component_async_import_uses_indirect_parameters(adapter) {
+  if component_import_uses_indirect_parameters(adapter) {
     parameters.push(ValType::I32);
   } else {
     for parameter in &adapter.parameters {
@@ -1830,140 +1819,7 @@ pub(super) fn build_cabi_realloc_fn(cabi_free_index: u32, comp: ComponentMemoryG
   }
 }
 
-pub(super) fn allocate_component_flat_locals(parameter_count: usize, locals: &mut Vec<ValType>, flat_types: &[ValType]) -> u32 {
-  let start = parameter_count as u32 + locals.len() as u32;
-  locals.extend(flat_types.iter().copied());
-  start
-}
-
-pub(super) fn lower_component_import_parameter_to_flat_locals(
-  parameter: &ComponentAbiType,
-  parameter_index: u32,
-  parameter_count: usize,
-  locals: &mut Vec<ValType>,
-  instructions: &mut Vec<Instruction<'static>>,
-  codecs: &ComponentValueCodecs<'_>,
-  lowered_owned_areas: &mut Vec<(ComponentAbiType, u32)>,
-) -> u32 {
-  match parameter {
-    ComponentAbiType::Unit => unreachable!("Unit Component parameters are rejected before adapter construction"),
-    ComponentAbiType::Bool => {
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::I32]);
-      instructions.extend(component_bool_f64_to_i32(parameter_index, flat_start));
-      instructions.push(Instruction::Drop);
-      flat_start
-    }
-    ComponentAbiType::Char => {
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::I32]);
-      instructions.extend(component_char_f64_to_i32(parameter_index, flat_start));
-      instructions.push(Instruction::Drop);
-      flat_start
-    }
-    ComponentAbiType::Number => {
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::F64]);
-      instructions.extend([Instruction::LocalGet(parameter_index), Instruction::LocalSet(flat_start)]);
-      flat_start
-    }
-    ComponentAbiType::Numeric(kind) => {
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[component_numeric_flat_type(*kind)]);
-      instructions.extend(component_numeric_from_f64(*kind, parameter_index));
-      instructions.push(Instruction::LocalSet(flat_start));
-      flat_start
-    }
-    ComponentAbiType::Buffer | ComponentAbiType::String => {
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::I32, ValType::I32]);
-      instructions.extend([
-        Instruction::LocalGet(parameter_index),
-        Instruction::I32TruncF64U,
-        Instruction::I32Const(8),
-        Instruction::I32Add,
-        Instruction::LocalSet(flat_start),
-        Instruction::LocalGet(parameter_index),
-        Instruction::I32TruncF64U,
-        Instruction::F64Load(mem_arg_f64(0)),
-        Instruction::I32TruncF64U,
-        Instruction::LocalSet(flat_start + 1),
-      ]);
-      flat_start
-    }
-    ComponentAbiType::List(_) => {
-      let pair_ptr = parameter_count as u32 + locals.len() as u32;
-      locals.push(ValType::I32);
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::I32, ValType::I32]);
-      let codec = codecs
-        .list_codecs
-        .get(parameter)
-        .expect("Component List import parameter codec must be registered");
-      instructions.extend([
-        Instruction::I32Const(8),
-        Instruction::Call(codecs.arena_alloc_index),
-        Instruction::LocalSet(pair_ptr),
-        Instruction::LocalGet(parameter_index),
-        Instruction::LocalGet(pair_ptr),
-        Instruction::Call(codec.lower_index),
-        Instruction::LocalGet(pair_ptr),
-        Instruction::I32Load(mem_arg_i32(0)),
-        Instruction::LocalSet(flat_start),
-        Instruction::LocalGet(pair_ptr),
-        Instruction::I32Load(mem_arg_i32(4)),
-        Instruction::LocalSet(flat_start + 1),
-      ]);
-      lowered_owned_areas.push((parameter.clone(), pair_ptr));
-      flat_start
-    }
-    ComponentAbiType::Tuple(_)
-    | ComponentAbiType::Option(_)
-    | ComponentAbiType::Result(_, _)
-    | ComponentAbiType::Enum(_)
-    | ComponentAbiType::Struct(_) => {
-      let canonical_ptr = parameter_count as u32 + locals.len() as u32;
-      locals.push(ValType::I32);
-      let flat_types = component_flat_types(parameter);
-      let flat_start = allocate_component_flat_locals(parameter_count, locals, &flat_types);
-      let layout = component_memory_layout(parameter);
-      let lower_index = match parameter {
-        ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) => {
-          codecs
-            .variant_codecs
-            .get(parameter)
-            .expect("Component variant import parameter codec must be registered")
-            .lower_index
-        }
-        ComponentAbiType::Struct(_) => {
-          codecs
-            .struct_codecs
-            .get(parameter)
-            .expect("Component Struct import parameter codec must be registered")
-            .lower_index
-        }
-        ComponentAbiType::Tuple(_) => {
-          codecs
-            .tuple_codecs
-            .get(parameter)
-            .expect("Component Tuple import parameter codec must be registered")
-            .lower_index
-        }
-        _ => unreachable!("compound parameter branch must use a registered codec"),
-      };
-      instructions.extend([
-        Instruction::I32Const(layout.size),
-        Instruction::Call(codecs.arena_alloc_index),
-        Instruction::LocalSet(canonical_ptr),
-        Instruction::LocalGet(parameter_index),
-        Instruction::LocalGet(canonical_ptr),
-        Instruction::Call(lower_index),
-      ]);
-      push_load_value_flat(instructions, parameter, canonical_ptr);
-      for offset in (0..flat_types.len()).rev() {
-        instructions.push(Instruction::LocalSet(flat_start + offset as u32));
-      }
-      lowered_owned_areas.push((parameter.clone(), canonical_ptr));
-      flat_start
-    }
-  }
-}
-
-pub(super) fn push_component_async_indirect_parameters(
+pub(super) fn push_component_indirect_parameters(
   adapter: &ComponentImportAdapter,
   parameter_count: usize,
   locals: &mut Vec<ValType>,
@@ -1974,22 +1830,127 @@ pub(super) fn push_component_async_indirect_parameters(
   let (layout, offsets) = component_fields_layout(adapter.parameters.iter());
   let record_ptr = parameter_count as u32 + locals.len() as u32;
   locals.push(ValType::I32);
+  let scalar_tmp = parameter_count as u32 + locals.len() as u32;
+  locals.push(ValType::I32);
   instructions.extend([
     Instruction::I32Const(layout.size),
     Instruction::Call(codecs.arena_alloc_index),
     Instruction::LocalSet(record_ptr),
   ]);
   for (index, (parameter, offset)) in adapter.parameters.iter().zip(offsets).enumerate() {
-    let flat_start = lower_component_import_parameter_to_flat_locals(
-      parameter,
-      index as u32,
-      parameter_count,
-      locals,
-      instructions,
-      codecs,
-      lowered_owned_areas,
-    );
-    push_store_value_flat(instructions, parameter, flat_start, record_ptr, offset);
+    let parameter_index = index as u32;
+    match parameter {
+      ComponentAbiType::Unit => unreachable!("Unit Component parameters are rejected before adapter construction"),
+      ComponentAbiType::Bool => {
+        instructions.push(Instruction::LocalGet(record_ptr));
+        instructions.extend(component_bool_f64_to_i32(parameter_index, scalar_tmp));
+        instructions.push(Instruction::I32Store8(mem_arg_byte(offset as u64)));
+      }
+      ComponentAbiType::Char => {
+        instructions.push(Instruction::LocalGet(record_ptr));
+        instructions.extend(component_char_f64_to_i32(parameter_index, scalar_tmp));
+        instructions.push(Instruction::I32Store(mem_arg_i32(offset as u64)));
+      }
+      ComponentAbiType::Number => instructions.extend([
+        Instruction::LocalGet(record_ptr),
+        Instruction::LocalGet(parameter_index),
+        Instruction::F64Store(mem_arg_f64(offset as u64)),
+      ]),
+      ComponentAbiType::Numeric(kind) => {
+        instructions.push(Instruction::LocalGet(record_ptr));
+        instructions.extend(component_numeric_from_f64(*kind, parameter_index));
+        instructions.push(match kind {
+          CalcitNumericRefinement::Int8 | CalcitNumericRefinement::UInt8 => Instruction::I32Store8(mem_arg_byte(offset as u64)),
+          CalcitNumericRefinement::Int16 | CalcitNumericRefinement::UInt16 => Instruction::I32Store16(mem_arg_i16(offset as u64)),
+          CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => {
+            Instruction::I32Store(mem_arg_i32(offset as u64))
+          }
+          CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 => Instruction::I64Store(mem_arg_i64(offset as u64)),
+          CalcitNumericRefinement::Float32 => Instruction::F32Store(mem_arg_f32(offset as u64)),
+          CalcitNumericRefinement::Float64 => Instruction::F64Store(mem_arg_f64(offset as u64)),
+        });
+      }
+      ComponentAbiType::Buffer | ComponentAbiType::String => instructions.extend([
+        Instruction::LocalGet(record_ptr),
+        Instruction::LocalGet(parameter_index),
+        Instruction::I32TruncF64U,
+        Instruction::I32Const(8),
+        Instruction::I32Add,
+        Instruction::I32Store(mem_arg_i32(offset as u64)),
+        Instruction::LocalGet(record_ptr),
+        Instruction::LocalGet(parameter_index),
+        Instruction::I32TruncF64U,
+        Instruction::F64Load(mem_arg_f64(0)),
+        Instruction::I32TruncF64U,
+        Instruction::I32Store(mem_arg_i32(offset as u64 + 4)),
+      ]),
+      ComponentAbiType::List(_)
+      | ComponentAbiType::Tuple(_)
+      | ComponentAbiType::Option(_)
+      | ComponentAbiType::Result(_, _)
+      | ComponentAbiType::Enum(_)
+      | ComponentAbiType::Struct(_) => {
+        let lower_index = match parameter {
+          ComponentAbiType::List(_) => {
+            codecs
+              .list_codecs
+              .get(parameter)
+              .expect("Component List import parameter codec must be registered")
+              .lower_index
+          }
+          ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) => {
+            codecs
+              .variant_codecs
+              .get(parameter)
+              .expect("Component variant import parameter codec must be registered")
+              .lower_index
+          }
+          ComponentAbiType::Struct(_) => {
+            codecs
+              .struct_codecs
+              .get(parameter)
+              .expect("Component Struct import parameter codec must be registered")
+              .lower_index
+          }
+          ComponentAbiType::Tuple(_) => {
+            codecs
+              .tuple_codecs
+              .get(parameter)
+              .expect("Component Tuple import parameter codec must be registered")
+              .lower_index
+          }
+          _ => unreachable!("compound parameter branch must use a registered codec"),
+        };
+        if component_type_owns_memory(parameter) {
+          let field_ptr = if offset == 0 {
+            record_ptr
+          } else {
+            let local = parameter_count as u32 + locals.len() as u32;
+            locals.push(ValType::I32);
+            instructions.extend([
+              Instruction::LocalGet(record_ptr),
+              Instruction::I32Const(offset),
+              Instruction::I32Add,
+              Instruction::LocalSet(local),
+            ]);
+            local
+          };
+          instructions.extend([
+            Instruction::LocalGet(parameter_index),
+            Instruction::LocalGet(field_ptr),
+            Instruction::Call(lower_index),
+          ]);
+          lowered_owned_areas.push((parameter.clone(), field_ptr));
+        } else {
+          instructions.push(Instruction::LocalGet(parameter_index));
+          instructions.push(Instruction::LocalGet(record_ptr));
+          if offset != 0 {
+            instructions.extend([Instruction::I32Const(offset), Instruction::I32Add]);
+          }
+          instructions.push(Instruction::Call(lower_index));
+        }
+      }
+    }
   }
   instructions.push(Instruction::LocalGet(record_ptr));
 }
@@ -2034,8 +1995,8 @@ pub(super) fn build_component_import_adapter(
   let mut instructions = Vec::new();
   let mut lowered_owned_areas = Vec::new();
 
-  if component_async_import_uses_indirect_parameters(adapter) {
-    push_component_async_indirect_parameters(
+  if component_import_uses_indirect_parameters(adapter) {
+    push_component_indirect_parameters(
       adapter,
       params.len(),
       &mut locals,
@@ -3219,7 +3180,12 @@ pub(super) fn build_component_stackless_tail_export(
   const STATE_PARAM_RECORD: u64 = 16;
   const STATE_SIZE: i32 = 20;
 
-  let params = adapter.parameters.iter().flat_map(component_flat_types).collect::<Vec<_>>();
+  let export_indirect_params = component_export_uses_indirect_parameters(adapter);
+  let params = if export_indirect_params {
+    vec![ValType::I32]
+  } else {
+    adapter.parameters.iter().flat_map(component_flat_types).collect::<Vec<_>>()
+  };
   let mut locals = Vec::new();
   let mut instructions = vec![Instruction::Call(turn_enter_index)];
   let ret_ptr = if matches!(adapter.result, ComponentAbiType::Unit) {
@@ -3239,7 +3205,11 @@ pub(super) fn build_component_stackless_tail_export(
     Some(local)
   };
 
-  let indirect_param_record = if component_async_import_uses_indirect_parameters(imported) {
+  let indirect_param_record = if export_indirect_params {
+    let (layout, _) = component_fields_layout(imported.parameters.iter());
+    instructions.push(Instruction::LocalGet(0));
+    Some((0u32, layout.size))
+  } else if component_import_uses_indirect_parameters(imported) {
     let (layout, offsets) = component_fields_layout(imported.parameters.iter());
     let record_ptr = params.len() as u32 + locals.len() as u32;
     locals.push(ValType::I32);
@@ -3623,10 +3593,12 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
   let struct_codecs = runtime.codecs.struct_codecs;
   let tuple_codecs = runtime.codecs.tuple_codecs;
   let variant_codecs = runtime.codecs.variant_codecs;
-  let mut params = Vec::new();
-  for parameter in &adapter.parameters {
-    params.extend(component_flat_types(parameter));
-  }
+  let indirect_params = component_export_uses_indirect_parameters(adapter);
+  let params = if indirect_params {
+    vec![ValType::I32]
+  } else {
+    adapter.parameters.iter().flat_map(component_flat_types).collect()
+  };
 
   let mut locals = Vec::new();
   let mut instructions = vec![Instruction::Call(runtime.turn_enter_index)];
@@ -3642,156 +3614,188 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
   } else {
     (None, None)
   };
-  let mut flat_index = 0u32;
   let mut lowered = Vec::with_capacity(adapter.parameters.len());
-  for parameter in &adapter.parameters {
-    match parameter {
-      ComponentAbiType::Unit => unreachable!("Unit Component parameters are rejected before adapter construction"),
-      ComponentAbiType::Bool => {
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        instructions.extend(component_bool_i32_to_f64(flat_index));
-        instructions.push(Instruction::LocalSet(local));
-        lowered.push(local);
-        flat_index += 1;
+  if indirect_params {
+    let (layout, offsets) = component_fields_layout(adapter.parameters.iter());
+    push_checked_alignment(&mut instructions, 0, layout.alignment);
+    push_checked_memory_region_const(&mut instructions, 0, i64::from(layout.size));
+    let field_addr = params.len() as u32 + locals.len() as u32;
+    locals.push(ValType::I32);
+    let scalar_tmp = params.len() as u32 + locals.len() as u32;
+    locals.push(ValType::I32);
+    for (parameter, offset) in adapter.parameters.iter().zip(offsets) {
+      let local = params.len() as u32 + locals.len() as u32;
+      locals.push(ValType::F64);
+      instructions.push(Instruction::LocalGet(0));
+      if offset != 0 {
+        instructions.extend([Instruction::I32Const(offset), Instruction::I32Add]);
       }
-      ComponentAbiType::Char => {
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        instructions.extend(component_char_i32_to_f64(flat_index));
-        instructions.push(Instruction::LocalSet(local));
-        lowered.push(local);
-        flat_index += 1;
+      instructions.push(Instruction::LocalSet(field_addr));
+      push_lift_element(&mut instructions, parameter, field_addr, scalar_tmp, &runtime.codecs);
+      instructions.push(Instruction::LocalSet(local));
+      if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
+        instructions.extend([Instruction::LocalGet(field_addr), Instruction::Call(drop_idx)]);
       }
-      ComponentAbiType::Number => {
-        lowered.push(flat_index);
-        flat_index += 1;
-      }
-      ComponentAbiType::Numeric(kind) => {
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        instructions.extend(component_numeric_to_f64(*kind, flat_index));
-        instructions.push(Instruction::LocalSet(local));
-        lowered.push(local);
-        flat_index += 1;
-      }
-      ComponentAbiType::Buffer | ComponentAbiType::String => {
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        let bytes_new_index = match parameter {
-          ComponentAbiType::Buffer => buffer_new_index,
-          ComponentAbiType::String => str_new_index,
-          _ => unreachable!("byte parameter branch must use a byte-backed Component type"),
-        };
-        instructions.extend([
-          Instruction::LocalGet(flat_index),
-          Instruction::LocalGet(flat_index + 1),
-          Instruction::Call(bytes_new_index),
-          Instruction::LocalSet(local),
-          Instruction::LocalGet(flat_index + 1),
-          Instruction::If(wasm_encoder::BlockType::Empty),
-          Instruction::LocalGet(flat_index),
-          Instruction::LocalGet(flat_index + 1),
-          Instruction::Call(runtime.cabi_free_index),
-          Instruction::End,
-        ]);
-        lowered.push(local);
-        flat_index += 2;
-      }
-      ComponentAbiType::List(_) => {
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        let codec = list_codecs
-          .get(parameter)
-          .expect("Component List export parameter codec must be registered");
-        instructions.extend([
-          Instruction::LocalGet(flat_index),
-          Instruction::LocalGet(flat_index + 1),
-          Instruction::Call(codec.lift_index),
-          Instruction::LocalSet(local),
-        ]);
-        if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
-          let pair_ptr = params.len() as u32 + locals.len() as u32;
-          locals.push(ValType::I32);
+      lowered.push(local);
+    }
+    if layout.size > 0 {
+      instructions.extend([
+        Instruction::LocalGet(0),
+        Instruction::I32Const(layout.size),
+        Instruction::Call(runtime.cabi_free_index),
+      ]);
+    }
+  } else {
+    let mut flat_index = 0u32;
+    for parameter in &adapter.parameters {
+      match parameter {
+        ComponentAbiType::Unit => unreachable!("Unit Component parameters are rejected before adapter construction"),
+        ComponentAbiType::Bool => {
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          instructions.extend(component_bool_i32_to_f64(flat_index));
+          instructions.push(Instruction::LocalSet(local));
+          lowered.push(local);
+          flat_index += 1;
+        }
+        ComponentAbiType::Char => {
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          instructions.extend(component_char_i32_to_f64(flat_index));
+          instructions.push(Instruction::LocalSet(local));
+          lowered.push(local);
+          flat_index += 1;
+        }
+        ComponentAbiType::Number => {
+          lowered.push(flat_index);
+          flat_index += 1;
+        }
+        ComponentAbiType::Numeric(kind) => {
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          instructions.extend(component_numeric_to_f64(*kind, flat_index));
+          instructions.push(Instruction::LocalSet(local));
+          lowered.push(local);
+          flat_index += 1;
+        }
+        ComponentAbiType::Buffer | ComponentAbiType::String => {
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          let bytes_new_index = match parameter {
+            ComponentAbiType::Buffer => buffer_new_index,
+            ComponentAbiType::String => str_new_index,
+            _ => unreachable!("byte parameter branch must use a byte-backed Component type"),
+          };
           instructions.extend([
-            Instruction::I32Const(8),
-            Instruction::Call(arena_alloc_index),
-            Instruction::LocalTee(pair_ptr),
             Instruction::LocalGet(flat_index),
-            Instruction::I32Store(mem_arg_i32(0)),
-            Instruction::LocalGet(pair_ptr),
             Instruction::LocalGet(flat_index + 1),
-            Instruction::I32Store(mem_arg_i32(4)),
-            Instruction::LocalGet(pair_ptr),
-            Instruction::Call(drop_idx),
+            Instruction::Call(bytes_new_index),
+            Instruction::LocalSet(local),
+            Instruction::LocalGet(flat_index + 1),
+            Instruction::If(wasm_encoder::BlockType::Empty),
+            Instruction::LocalGet(flat_index),
+            Instruction::LocalGet(flat_index + 1),
+            Instruction::Call(runtime.cabi_free_index),
+            Instruction::End,
           ]);
+          lowered.push(local);
+          flat_index += 2;
         }
-        lowered.push(local);
-        flat_index += 2;
-      }
-      ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) => {
-        let canonical_ptr = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::I32);
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        let layout = component_memory_layout(parameter);
-        let codec = variant_codecs
-          .get(parameter)
-          .expect("Component variant export parameter codec must be registered");
-        instructions.extend([
-          Instruction::I32Const(layout.size),
-          Instruction::Call(arena_alloc_index),
-          Instruction::LocalSet(canonical_ptr),
-        ]);
-        push_store_value_flat(&mut instructions, parameter, flat_index, canonical_ptr, 0);
-        instructions.extend([
-          Instruction::LocalGet(canonical_ptr),
-          Instruction::Call(codec.lift_index),
-          Instruction::LocalSet(local),
-        ]);
-        if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
-          instructions.extend([Instruction::LocalGet(canonical_ptr), Instruction::Call(drop_idx)]);
-        }
-        lowered.push(local);
-        flat_index += component_flat_types(parameter).len() as u32;
-      }
-      ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
-        let canonical_ptr = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::I32);
-        let local = params.len() as u32 + locals.len() as u32;
-        locals.push(ValType::F64);
-        let layout = component_memory_layout(parameter);
-        let lift_index = match parameter {
-          ComponentAbiType::Struct(_) => {
-            struct_codecs
-              .get(parameter)
-              .expect("Component Struct export parameter codec must be registered")
-              .lift_index
+        ComponentAbiType::List(_) => {
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          let codec = list_codecs
+            .get(parameter)
+            .expect("Component List export parameter codec must be registered");
+          instructions.extend([
+            Instruction::LocalGet(flat_index),
+            Instruction::LocalGet(flat_index + 1),
+            Instruction::Call(codec.lift_index),
+            Instruction::LocalSet(local),
+          ]);
+          if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
+            let pair_ptr = params.len() as u32 + locals.len() as u32;
+            locals.push(ValType::I32);
+            instructions.extend([
+              Instruction::I32Const(8),
+              Instruction::Call(arena_alloc_index),
+              Instruction::LocalTee(pair_ptr),
+              Instruction::LocalGet(flat_index),
+              Instruction::I32Store(mem_arg_i32(0)),
+              Instruction::LocalGet(pair_ptr),
+              Instruction::LocalGet(flat_index + 1),
+              Instruction::I32Store(mem_arg_i32(4)),
+              Instruction::LocalGet(pair_ptr),
+              Instruction::Call(drop_idx),
+            ]);
           }
-          ComponentAbiType::Tuple(_) => {
-            tuple_codecs
-              .get(parameter)
-              .expect("Component Tuple export parameter codec must be registered")
-              .lift_index
-          }
-          _ => unreachable!(),
-        };
-        instructions.extend([
-          Instruction::I32Const(layout.size),
-          Instruction::Call(arena_alloc_index),
-          Instruction::LocalSet(canonical_ptr),
-        ]);
-        push_store_value_flat(&mut instructions, parameter, flat_index, canonical_ptr, 0);
-        instructions.extend([
-          Instruction::LocalGet(canonical_ptr),
-          Instruction::Call(lift_index),
-          Instruction::LocalSet(local),
-        ]);
-        if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
-          instructions.extend([Instruction::LocalGet(canonical_ptr), Instruction::Call(drop_idx)]);
+          lowered.push(local);
+          flat_index += 2;
         }
-        lowered.push(local);
-        flat_index += component_flat_types(parameter).len() as u32;
+        ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) => {
+          let canonical_ptr = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::I32);
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          let layout = component_memory_layout(parameter);
+          let codec = variant_codecs
+            .get(parameter)
+            .expect("Component variant export parameter codec must be registered");
+          instructions.extend([
+            Instruction::I32Const(layout.size),
+            Instruction::Call(arena_alloc_index),
+            Instruction::LocalSet(canonical_ptr),
+          ]);
+          push_store_value_flat(&mut instructions, parameter, flat_index, canonical_ptr, 0);
+          instructions.extend([
+            Instruction::LocalGet(canonical_ptr),
+            Instruction::Call(codec.lift_index),
+            Instruction::LocalSet(local),
+          ]);
+          if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
+            instructions.extend([Instruction::LocalGet(canonical_ptr), Instruction::Call(drop_idx)]);
+          }
+          lowered.push(local);
+          flat_index += component_flat_types(parameter).len() as u32;
+        }
+        ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
+          let canonical_ptr = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::I32);
+          let local = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::F64);
+          let layout = component_memory_layout(parameter);
+          let lift_index = match parameter {
+            ComponentAbiType::Struct(_) => {
+              struct_codecs
+                .get(parameter)
+                .expect("Component Struct export parameter codec must be registered")
+                .lift_index
+            }
+            ComponentAbiType::Tuple(_) => {
+              tuple_codecs
+                .get(parameter)
+                .expect("Component Tuple export parameter codec must be registered")
+                .lift_index
+            }
+            _ => unreachable!(),
+          };
+          instructions.extend([
+            Instruction::I32Const(layout.size),
+            Instruction::Call(arena_alloc_index),
+            Instruction::LocalSet(canonical_ptr),
+          ]);
+          push_store_value_flat(&mut instructions, parameter, flat_index, canonical_ptr, 0);
+          instructions.extend([
+            Instruction::LocalGet(canonical_ptr),
+            Instruction::Call(lift_index),
+            Instruction::LocalSet(local),
+          ]);
+          if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
+            instructions.extend([Instruction::LocalGet(canonical_ptr), Instruction::Call(drop_idx)]);
+          }
+          lowered.push(local);
+          flat_index += component_flat_types(parameter).len() as u32;
+        }
       }
     }
   }

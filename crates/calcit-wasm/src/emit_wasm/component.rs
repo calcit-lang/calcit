@@ -851,8 +851,7 @@ pub(super) fn collect_component_compound_types(
       continue;
     }
     let definition = format!("{namespace}/{name}");
-    let (parameters, result, _) =
-      component_function_schema(compiled, &definition, fn_param_names(args).len(), program_data, true, true)?;
+    let (parameters, result, _) = component_function_schema(compiled, &definition, fn_param_names(args).len(), program_data, true)?;
     for parameter in &parameters {
       collect_compound_type(parameter, &mut seen, &mut ordered);
     }
@@ -1091,7 +1090,7 @@ fn push_checked_u32_product(instructions: &mut Vec<Instruction<'static>>, value_
   ]);
 }
 
-fn push_checked_alignment(instructions: &mut Vec<Instruction<'static>>, ptr_local: u32, alignment: i32) {
+pub(super) fn push_checked_alignment(instructions: &mut Vec<Instruction<'static>>, ptr_local: u32, alignment: i32) {
   if alignment <= 1 {
     return;
   }
@@ -1122,7 +1121,7 @@ fn push_checked_memory_region(instructions: &mut Vec<Instruction<'static>>, ptr_
   ]);
 }
 
-fn push_checked_memory_region_const(instructions: &mut Vec<Instruction<'static>>, ptr_local: u32, byte_len: i64) {
+pub(super) fn push_checked_memory_region_const(instructions: &mut Vec<Instruction<'static>>, ptr_local: u32, byte_len: i64) {
   instructions.extend([
     Instruction::LocalGet(ptr_local),
     Instruction::I64ExtendI32U,
@@ -1139,7 +1138,7 @@ fn push_checked_memory_region_const(instructions: &mut Vec<Instruction<'static>>
   ]);
 }
 
-fn push_lift_element(
+pub(super) fn push_lift_element(
   instructions: &mut Vec<Instruction<'static>>,
   item_type: &ComponentAbiType,
   src_addr: u32,
