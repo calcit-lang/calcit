@@ -132,12 +132,16 @@ pub enum FfiTypeIr {
   Float32,
   #[serde(rename = "float64")]
   Float64,
+  Char,
   String,
   Buffer,
   FfiResource,
   ReadableByteStream,
   List {
     item: Box<FfiTypeIr>,
+  },
+  Tuple {
+    items: Vec<FfiTypeIr>,
   },
   Option {
     item: Box<FfiTypeIr>,
@@ -624,6 +628,7 @@ fn convert_type(
       CalcitNumericRefinement::UInt64 => FfiTypeIr::UInt64,
       CalcitNumericRefinement::Float32 => FfiTypeIr::Float32,
       CalcitNumericRefinement::Float64 => FfiTypeIr::Float64,
+      CalcitNumericRefinement::Char => FfiTypeIr::Char,
     }),
     CalcitTypeAnnotation::String => Ok(FfiTypeIr::String),
     CalcitTypeAnnotation::Buffer => Ok(FfiTypeIr::Buffer),
@@ -643,6 +648,23 @@ fn convert_type(
     CalcitTypeAnnotation::List(item) => Ok(FfiTypeIr::List {
       item: Box::new(convert_type(item, definition, &format!("{path}.item"), context)?),
     }),
+    CalcitTypeAnnotation::Tuple(items) => {
+      if items.is_empty() {
+        return Err(Box::new(diagnostic(
+          definition,
+          path,
+          "E_FFI_IR_EMPTY_TUPLE",
+          format!("FFI Interface IR v{FFI_INTERFACE_IR_VERSION} cannot represent an empty Tuple at `{path}`."),
+          "Provide at least one element type for Tuple, or use Unit for an empty result.",
+        )));
+      }
+      let converted = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| convert_type(item, definition, &format!("{path}.items[{index}]"), context))
+        .collect::<Result<Vec<_>, _>>()?;
+      Ok(FfiTypeIr::Tuple { items: converted })
+    }
     CalcitTypeAnnotation::TypeRef(name, arguments) => nominal_type(name, None, arguments, definition, path, context),
     CalcitTypeAnnotation::Struct(struct_def, arguments) => nominal_type(
       struct_def.name.ref_str(),
@@ -1640,6 +1662,7 @@ fn type_contains_readable_byte_stream(type_ir: &FfiTypeIr) -> bool {
   match type_ir {
     FfiTypeIr::ReadableByteStream => true,
     FfiTypeIr::List { item } | FfiTypeIr::Option { item } => type_contains_readable_byte_stream(item),
+    FfiTypeIr::Tuple { items } => items.iter().any(type_contains_readable_byte_stream),
     FfiTypeIr::Result { ok, error } => type_contains_readable_byte_stream(ok) || type_contains_readable_byte_stream(error),
     FfiTypeIr::Struct { arguments, .. } | FfiTypeIr::Enum { arguments, .. } => arguments.iter().any(type_contains_readable_byte_stream),
     FfiTypeIr::Unit
@@ -1655,6 +1678,7 @@ fn type_contains_readable_byte_stream(type_ir: &FfiTypeIr) -> bool {
     | FfiTypeIr::UInt64
     | FfiTypeIr::Float32
     | FfiTypeIr::Float64
+    | FfiTypeIr::Char
     | FfiTypeIr::String
     | FfiTypeIr::Buffer
     | FfiTypeIr::FfiResource

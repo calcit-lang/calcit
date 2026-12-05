@@ -4,8 +4,10 @@ use super::*;
 pub(super) enum ComponentAbiType {
   Unit,
   Bool,
+  Char,
   Buffer,
   List(Box<ComponentAbiType>),
+  Tuple(Vec<ComponentAbiType>),
   Number,
   Numeric(CalcitNumericRefinement),
   Option(Box<ComponentAbiType>),
@@ -272,10 +274,16 @@ pub(super) fn component_export_needs_post_return(adapter: &ComponentExportAdapte
   }
   match &adapter.result {
     ComponentAbiType::Buffer | ComponentAbiType::String | ComponentAbiType::List(_) => true,
-    ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Struct(_) | ComponentAbiType::Enum(_) => {
-      component_flat_types(&adapter.result).len() > 1
-    }
-    ComponentAbiType::Unit | ComponentAbiType::Bool | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => false,
+    ComponentAbiType::Tuple(_)
+    | ComponentAbiType::Option(_)
+    | ComponentAbiType::Result(_, _)
+    | ComponentAbiType::Struct(_)
+    | ComponentAbiType::Enum(_) => component_flat_types(&adapter.result).len() > 1,
+    ComponentAbiType::Unit
+    | ComponentAbiType::Bool
+    | ComponentAbiType::Char
+    | ComponentAbiType::Number
+    | ComponentAbiType::Numeric(_) => false,
   }
 }
 
@@ -322,7 +330,29 @@ pub(super) fn component_abi_type_inner(
       nominal_stack,
       program_data,
     )?))),
+    CalcitTypeAnnotation::Tuple(items) => {
+      if items.is_empty() {
+        return Err(format!(
+          "E_COMPONENT_ABI_EMPTY_TUPLE: `{definition}` at `{path}` cannot use an empty Tuple; WIT tuples require at least one element"
+        ));
+      }
+      let converted = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+          let element = component_abi_type_inner(item, definition, &format!("{path}.items[{index}]"), nominal_stack, program_data)?;
+          if matches!(element, ComponentAbiType::Unit) {
+            return Err(format!(
+              "E_COMPONENT_ABI_UNIT_TUPLE_ELEMENT: `{definition}` at `{path}.items[{index}]` cannot use Unit as a Tuple element"
+            ));
+          }
+          Ok(element)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+      Ok(ComponentAbiType::Tuple(converted))
+    }
     CalcitTypeAnnotation::Number => Ok(ComponentAbiType::Number),
+    CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Char) => Ok(ComponentAbiType::Char),
     CalcitTypeAnnotation::Numeric(kind) => Ok(ComponentAbiType::Numeric(*kind)),
     CalcitTypeAnnotation::String => Ok(ComponentAbiType::String),
     CalcitTypeAnnotation::TypeRef(name, arguments) => {
@@ -383,8 +413,12 @@ pub(super) fn component_abi_type_inner(
               program_data,
             )
           } else {
+            let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(annotation.clone()));
+            if expanded.as_ref() != annotation {
+              return component_abi_type_inner(expanded.as_ref(), definition, path, nominal_stack, program_data);
+            }
             Err(format!(
-              "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{definition}` at `{path}` uses `{annotation}`, but this adapter slice only supports Unit results, Bool, Buffer, List<T>, Number, Option<T>, Result<T, E>, String, monomorphic Struct records, and monomorphic Enum variants"
+              "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{definition}` at `{path}` uses `{annotation}`, but this adapter slice only supports Unit results, Bool, Char, Buffer, List<T>, Tuple<...>, Number, Option<T>, Result<T, E>, String, monomorphic Struct records, and monomorphic Enum variants"
             ))
           }
         }
@@ -561,7 +595,7 @@ pub(super) fn component_abi_type_inner(
       program_data,
     ),
     other => Err(format!(
-      "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{definition}` at `{path}` uses `{other}`, but this adapter slice only supports Unit results, Bool, Buffer, List<T>, Number, Option<T>, Result<T, E>, String, monomorphic Struct records, and monomorphic Enum variants"
+      "E_COMPONENT_ABI_UNSUPPORTED_TYPE: `{definition}` at `{path}` uses `{other}`, but this adapter slice only supports Unit results, Bool, Char, Buffer, List<T>, Tuple<...>, Number, Option<T>, Result<T, E>, String, monomorphic Struct records, and monomorphic Enum variants"
     )),
   }
 }
@@ -756,10 +790,11 @@ pub(super) fn component_async_import_uses_indirect_parameters(adapter: &Componen
 pub(super) fn component_flat_types(value_type: &ComponentAbiType) -> Vec<ValType> {
   match value_type {
     ComponentAbiType::Unit => vec![],
-    ComponentAbiType::Bool => vec![ValType::I32],
+    ComponentAbiType::Bool | ComponentAbiType::Char => vec![ValType::I32],
     ComponentAbiType::Number => vec![ValType::F64],
     ComponentAbiType::Numeric(kind) => vec![component_numeric_flat_type(*kind)],
     ComponentAbiType::Buffer | ComponentAbiType::List(_) | ComponentAbiType::String => vec![ValType::I32, ValType::I32],
+    ComponentAbiType::Tuple(items) => items.iter().flat_map(component_flat_types).collect(),
     ComponentAbiType::Option(item) => {
       let mut flattened = vec![ValType::I32];
       flattened.extend(component_join_flat_types(&[], &component_flat_types(item)));
@@ -807,7 +842,8 @@ pub(super) fn component_numeric_flat_type(kind: CalcitNumericRefinement) -> ValT
     | CalcitNumericRefinement::Int16
     | CalcitNumericRefinement::UInt16
     | CalcitNumericRefinement::Int32
-    | CalcitNumericRefinement::UInt32 => ValType::I32,
+    | CalcitNumericRefinement::UInt32
+    | CalcitNumericRefinement::Char => ValType::I32,
     CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 => ValType::I64,
     CalcitNumericRefinement::Float32 => ValType::F32,
     CalcitNumericRefinement::Float64 => ValType::F64,
@@ -1296,6 +1332,54 @@ pub(super) fn component_bool_f64_to_i32(value: u32, canonical: u32) -> Vec<Instr
   ]
 }
 
+pub(super) fn component_validate_char_i32(instructions: &mut Vec<Instruction<'static>>, value: u32) {
+  // Unicode scalar values are 0..=0x10FFFF excluding UTF-16 surrogates 0xD800..=0xDFFF.
+  instructions.extend([Instruction::LocalGet(value), Instruction::I32Const(0x10_FFFF), Instruction::I32GtU]);
+  component_trap_if(instructions);
+  instructions.extend([
+    Instruction::LocalGet(value),
+    Instruction::I32Const(-0x800), // 0xFFFF_F800u32 as i32
+    Instruction::I32And,
+    Instruction::I32Const(0xD800),
+    Instruction::I32Eq,
+  ]);
+  component_trap_if(instructions);
+}
+
+pub(super) fn component_char_i32_to_f64(value: u32) -> Vec<Instruction<'static>> {
+  let mut instructions = Vec::new();
+  component_validate_char_i32(&mut instructions, value);
+  instructions.extend([Instruction::LocalGet(value), Instruction::F64ConvertI32U]);
+  instructions
+}
+
+pub(super) fn component_char_f64_to_i32(value: u32, canonical: u32) -> Vec<Instruction<'static>> {
+  let mut instructions = Vec::new();
+  instructions.extend([Instruction::LocalGet(value), f64_const(0.0), Instruction::F64Lt]);
+  component_trap_if(&mut instructions);
+  instructions.extend([Instruction::LocalGet(value), f64_const(0x10_FFFF as f64), Instruction::F64Gt]);
+  component_trap_if(&mut instructions);
+  instructions.extend([
+    Instruction::LocalGet(value),
+    Instruction::F64Trunc,
+    Instruction::LocalGet(value),
+    Instruction::F64Ne,
+  ]);
+  component_trap_if(&mut instructions);
+  instructions.extend([
+    Instruction::LocalGet(value),
+    Instruction::I32TruncF64U,
+    Instruction::LocalTee(canonical),
+    Instruction::I32Const(-0x800), // 0xFFFF_F800u32 as i32
+    Instruction::I32And,
+    Instruction::I32Const(0xD800),
+    Instruction::I32Eq,
+  ]);
+  component_trap_if(&mut instructions);
+  instructions.push(Instruction::LocalGet(canonical));
+  instructions
+}
+
 pub(super) fn component_trap_if(instructions: &mut Vec<Instruction<'static>>) {
   instructions.extend([
     Instruction::If(wasm_encoder::BlockType::Empty),
@@ -1327,6 +1411,7 @@ pub(super) fn component_numeric_to_f64(kind: CalcitNumericRefinement, value: u32
     }
     CalcitNumericRefinement::Int32 => instructions.extend([Instruction::LocalGet(value), Instruction::F64ConvertI32S]),
     CalcitNumericRefinement::UInt32 => instructions.extend([Instruction::LocalGet(value), Instruction::F64ConvertI32U]),
+    CalcitNumericRefinement::Char => instructions.extend(component_char_i32_to_f64(value)),
     CalcitNumericRefinement::Int64 => {
       instructions.extend([
         Instruction::LocalGet(value),
@@ -1384,6 +1469,7 @@ pub(super) fn component_numeric_from_f64(kind: CalcitNumericRefinement, value: u
         CalcitNumericRefinement::UInt16 => (0.0, 65_535.0),
         CalcitNumericRefinement::Int32 => (i32::MIN as f64, i32::MAX as f64),
         CalcitNumericRefinement::UInt32 => (0.0, u32::MAX as f64),
+        CalcitNumericRefinement::Char => unreachable!("Char uses component_char_f64_to_i32"),
         CalcitNumericRefinement::Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
         CalcitNumericRefinement::UInt64 => (0.0, 9_007_199_254_740_991.0),
         _ => unreachable!(),
@@ -1767,6 +1853,12 @@ pub(super) fn lower_component_import_parameter_to_flat_locals(
       instructions.push(Instruction::Drop);
       flat_start
     }
+    ComponentAbiType::Char => {
+      let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::I32]);
+      instructions.extend(component_char_f64_to_i32(parameter_index, flat_start));
+      instructions.push(Instruction::Drop);
+      flat_start
+    }
     ComponentAbiType::Number => {
       let flat_start = allocate_component_flat_locals(parameter_count, locals, &[ValType::F64]);
       instructions.extend([Instruction::LocalGet(parameter_index), Instruction::LocalSet(flat_start)]);
@@ -1819,7 +1911,11 @@ pub(super) fn lower_component_import_parameter_to_flat_locals(
       lowered_owned_areas.push((parameter.clone(), pair_ptr));
       flat_start
     }
-    ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) | ComponentAbiType::Struct(_) => {
+    ComponentAbiType::Tuple(_)
+    | ComponentAbiType::Option(_)
+    | ComponentAbiType::Result(_, _)
+    | ComponentAbiType::Enum(_)
+    | ComponentAbiType::Struct(_) => {
       let canonical_ptr = parameter_count as u32 + locals.len() as u32;
       locals.push(ValType::I32);
       let flat_types = component_flat_types(parameter);
@@ -1838,6 +1934,13 @@ pub(super) fn lower_component_import_parameter_to_flat_locals(
             .struct_codecs
             .get(parameter)
             .expect("Component Struct import parameter codec must be registered")
+            .lower_index
+        }
+        ComponentAbiType::Tuple(_) => {
+          codecs
+            .tuple_codecs
+            .get(parameter)
+            .expect("Component Tuple import parameter codec must be registered")
             .lower_index
         }
         _ => unreachable!("compound parameter branch must use a registered codec"),
@@ -1949,6 +2052,11 @@ pub(super) fn build_component_import_adapter(
           locals.push(ValType::I32);
           instructions.extend(component_bool_f64_to_i32(index as u32, canonical));
         }
+        ComponentAbiType::Char => {
+          let canonical = params.len() as u32 + locals.len() as u32;
+          locals.push(ValType::I32);
+          instructions.extend(component_char_f64_to_i32(index as u32, canonical));
+        }
         ComponentAbiType::Number => instructions.push(Instruction::LocalGet(index as u32)),
         ComponentAbiType::Numeric(kind) => instructions.extend(component_numeric_from_f64(*kind, index as u32)),
         ComponentAbiType::Buffer | ComponentAbiType::String => instructions.extend([
@@ -2001,21 +2109,34 @@ pub(super) fn build_component_import_adapter(
           push_load_value_flat(&mut instructions, parameter, canonical_ptr);
           lowered_owned_areas.push((parameter.clone(), canonical_ptr));
         }
-        ComponentAbiType::Struct(_) => {
+        ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
           let canonical_ptr = params.len() as u32 + locals.len() as u32;
           locals.push(ValType::I32);
           let layout = component_memory_layout(parameter);
-          let codec = codecs
-            .struct_codecs
-            .get(parameter)
-            .expect("Component Struct import parameter codec must be registered");
+          let lower_index = match parameter {
+            ComponentAbiType::Struct(_) => {
+              codecs
+                .struct_codecs
+                .get(parameter)
+                .expect("Component Struct import parameter codec must be registered")
+                .lower_index
+            }
+            ComponentAbiType::Tuple(_) => {
+              codecs
+                .tuple_codecs
+                .get(parameter)
+                .expect("Component Tuple import parameter codec must be registered")
+                .lower_index
+            }
+            _ => unreachable!(),
+          };
           instructions.extend([
             Instruction::I32Const(layout.size),
             Instruction::Call(codecs.arena_alloc_index),
             Instruction::LocalSet(canonical_ptr),
             Instruction::LocalGet(index as u32),
             Instruction::LocalGet(canonical_ptr),
-            Instruction::Call(codec.lower_index),
+            Instruction::Call(lower_index),
           ]);
           push_load_value_flat(&mut instructions, parameter, canonical_ptr);
           lowered_owned_areas.push((parameter.clone(), canonical_ptr));
@@ -2049,6 +2170,13 @@ pub(super) fn build_component_import_adapter(
       locals.push(ValType::I32);
       instructions.push(Instruction::LocalSet(canonical));
       instructions.extend(component_bool_i32_to_f64(canonical));
+    }
+    ComponentAbiType::Char => {
+      instructions.push(Instruction::Call(adapter.raw_index));
+      let canonical = params.len() as u32 + locals.len() as u32;
+      locals.push(ValType::I32);
+      instructions.push(Instruction::LocalSet(canonical));
+      instructions.extend(component_char_i32_to_f64(canonical));
     }
     ComponentAbiType::Number => instructions.push(Instruction::Call(adapter.raw_index)),
     ComponentAbiType::Numeric(kind) => {
@@ -2124,14 +2252,27 @@ pub(super) fn build_component_import_adapter(
       instructions.extend([Instruction::LocalGet(ret_ptr), Instruction::Call(codec.lift_index)]);
       sync_ret_ptr = Some(ret_ptr);
     }
-    ComponentAbiType::Struct(_) => {
+    ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
       let ret_ptr = params.len() as u32 + locals.len() as u32;
       locals.push(ValType::I32);
       let layout = component_memory_layout(&adapter.result);
-      let codec = codecs
-        .struct_codecs
-        .get(&adapter.result)
-        .expect("Component Struct import result codec must be registered");
+      let lift_index = match &adapter.result {
+        ComponentAbiType::Struct(_) => {
+          codecs
+            .struct_codecs
+            .get(&adapter.result)
+            .expect("Component Struct import result codec must be registered")
+            .lift_index
+        }
+        ComponentAbiType::Tuple(_) => {
+          codecs
+            .tuple_codecs
+            .get(&adapter.result)
+            .expect("Component Tuple import result codec must be registered")
+            .lift_index
+        }
+        _ => unreachable!(),
+      };
       instructions.extend([
         Instruction::I32Const(layout.size),
         Instruction::Call(codecs.arena_alloc_index),
@@ -2148,7 +2289,7 @@ pub(super) fn build_component_import_adapter(
       } else {
         instructions.push(Instruction::Call(adapter.raw_index));
       }
-      instructions.extend([Instruction::LocalGet(ret_ptr), Instruction::Call(codec.lift_index)]);
+      instructions.extend([Instruction::LocalGet(ret_ptr), Instruction::Call(lift_index)]);
       sync_ret_ptr = Some(ret_ptr);
     }
   }
@@ -2316,6 +2457,16 @@ pub(super) fn finish_component_async_import_adapter(
       ]);
       instructions.extend(component_bool_i32_to_f64(value));
     }
+    ComponentAbiType::Char => {
+      let value = params.len() as u32 + locals.len() as u32;
+      locals.push(ValType::I32);
+      instructions.extend([
+        Instruction::LocalGet(ret_ptr.expect("non-Unit async result must have a return area")),
+        Instruction::I32Load(mem_arg_i32(0)),
+        Instruction::LocalSet(value),
+      ]);
+      instructions.extend(component_char_i32_to_f64(value));
+    }
     ComponentAbiType::Number => instructions.extend([
       Instruction::LocalGet(ret_ptr.expect("Number async result must have a return area")),
       Instruction::F64Load(mem_arg_f64(0)),
@@ -2380,6 +2531,16 @@ pub(super) fn finish_component_async_import_adapter(
         Instruction::Call(codec.lift_index),
       ]);
     }
+    ComponentAbiType::Tuple(_) => {
+      let codec = codecs
+        .tuple_codecs
+        .get(&adapter.result)
+        .expect("Component Tuple async import result codec must be registered");
+      instructions.extend([
+        Instruction::LocalGet(ret_ptr.expect("Tuple async result must have a return area")),
+        Instruction::Call(codec.lift_index),
+      ]);
+    }
   }
 
   emit_reclaim_import_buffers(
@@ -2423,6 +2584,14 @@ pub(super) fn finish_component_async_export(
       locals.push(ValType::I32);
       instructions.push(Instruction::LocalSet(value));
       instructions.extend(component_bool_f64_to_i32(value, canonical));
+    }
+    ComponentAbiType::Char => {
+      let value = params_len as u32 + locals.len() as u32;
+      locals.push(ValType::F64);
+      let canonical = params_len as u32 + locals.len() as u32;
+      locals.push(ValType::I32);
+      instructions.push(Instruction::LocalSet(value));
+      instructions.extend(component_char_f64_to_i32(value, canonical));
     }
     ComponentAbiType::Number => {}
     ComponentAbiType::Numeric(kind) => {
@@ -2507,7 +2676,11 @@ pub(super) fn finish_component_async_export(
       ]);
       result_area = Some(pair_ptr);
     }
-    ComponentAbiType::Option(_) | ComponentAbiType::Result(_, _) | ComponentAbiType::Enum(_) | ComponentAbiType::Struct(_) => {
+    ComponentAbiType::Tuple(_)
+    | ComponentAbiType::Option(_)
+    | ComponentAbiType::Result(_, _)
+    | ComponentAbiType::Enum(_)
+    | ComponentAbiType::Struct(_) => {
       let value = params_len as u32 + locals.len() as u32;
       locals.push(ValType::F64);
       let result_ptr = params_len as u32 + locals.len() as u32;
@@ -2537,6 +2710,13 @@ pub(super) fn finish_component_async_export(
             .struct_codecs
             .get(&adapter.result)
             .expect("Component Struct async export result codec must be registered")
+            .lower_index
+        }
+        ComponentAbiType::Tuple(_) => {
+          codecs
+            .tuple_codecs
+            .get(&adapter.result)
+            .expect("Component Tuple async export result codec must be registered")
             .lower_index
         }
         _ => unreachable!(),
@@ -3441,6 +3621,7 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
   let cabi_realloc_index = runtime.codecs.cabi_realloc_index;
   let list_codecs = runtime.codecs.list_codecs;
   let struct_codecs = runtime.codecs.struct_codecs;
+  let tuple_codecs = runtime.codecs.tuple_codecs;
   let variant_codecs = runtime.codecs.variant_codecs;
   let mut params = Vec::new();
   for parameter in &adapter.parameters {
@@ -3470,6 +3651,14 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
         let local = params.len() as u32 + locals.len() as u32;
         locals.push(ValType::F64);
         instructions.extend(component_bool_i32_to_f64(flat_index));
+        instructions.push(Instruction::LocalSet(local));
+        lowered.push(local);
+        flat_index += 1;
+      }
+      ComponentAbiType::Char => {
+        let local = params.len() as u32 + locals.len() as u32;
+        locals.push(ValType::F64);
+        instructions.extend(component_char_i32_to_f64(flat_index));
         instructions.push(Instruction::LocalSet(local));
         lowered.push(local);
         flat_index += 1;
@@ -3566,15 +3755,27 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
         lowered.push(local);
         flat_index += component_flat_types(parameter).len() as u32;
       }
-      ComponentAbiType::Struct(_) => {
+      ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
         let canonical_ptr = params.len() as u32 + locals.len() as u32;
         locals.push(ValType::I32);
         let local = params.len() as u32 + locals.len() as u32;
         locals.push(ValType::F64);
         let layout = component_memory_layout(parameter);
-        let codec = struct_codecs
-          .get(parameter)
-          .expect("Component Struct export parameter codec must be registered");
+        let lift_index = match parameter {
+          ComponentAbiType::Struct(_) => {
+            struct_codecs
+              .get(parameter)
+              .expect("Component Struct export parameter codec must be registered")
+              .lift_index
+          }
+          ComponentAbiType::Tuple(_) => {
+            tuple_codecs
+              .get(parameter)
+              .expect("Component Tuple export parameter codec must be registered")
+              .lift_index
+          }
+          _ => unreachable!(),
+        };
         instructions.extend([
           Instruction::I32Const(layout.size),
           Instruction::Call(arena_alloc_index),
@@ -3583,7 +3784,7 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
         push_store_value_flat(&mut instructions, parameter, flat_index, canonical_ptr, 0);
         instructions.extend([
           Instruction::LocalGet(canonical_ptr),
-          Instruction::Call(codec.lift_index),
+          Instruction::Call(lift_index),
           Instruction::LocalSet(local),
         ]);
         if let Some(&drop_idx) = runtime.drop_indices.get(parameter) {
@@ -3627,6 +3828,15 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
       locals.push(ValType::I32);
       instructions.push(Instruction::LocalSet(value));
       instructions.extend(component_bool_f64_to_i32(value, canonical));
+      vec![ValType::I32]
+    }
+    ComponentAbiType::Char => {
+      let value = params.len() as u32 + locals.len() as u32;
+      locals.push(ValType::F64);
+      let canonical = params.len() as u32 + locals.len() as u32;
+      locals.push(ValType::I32);
+      instructions.push(Instruction::LocalSet(value));
+      instructions.extend(component_char_f64_to_i32(value, canonical));
       vec![ValType::I32]
     }
     ComponentAbiType::Number => vec![ValType::F64],
@@ -3741,15 +3951,27 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
         flat_types
       }
     }
-    ComponentAbiType::Struct(_) => {
+    ComponentAbiType::Struct(_) | ComponentAbiType::Tuple(_) => {
       let value = params.len() as u32 + locals.len() as u32;
       locals.push(ValType::F64);
       let ret_ptr = params.len() as u32 + locals.len() as u32;
       locals.push(ValType::I32);
       let layout = component_memory_layout(&adapter.result);
-      let codec = struct_codecs
-        .get(&adapter.result)
-        .expect("Component Struct export result codec must be registered");
+      let lower_index = match &adapter.result {
+        ComponentAbiType::Struct(_) => {
+          struct_codecs
+            .get(&adapter.result)
+            .expect("Component Struct export result codec must be registered")
+            .lower_index
+        }
+        ComponentAbiType::Tuple(_) => {
+          tuple_codecs
+            .get(&adapter.result)
+            .expect("Component Tuple export result codec must be registered")
+            .lower_index
+        }
+        _ => unreachable!(),
+      };
       let flat_types = component_flat_types(&adapter.result);
       instructions.push(Instruction::LocalSet(value));
       if flat_types.len() > 1 {
@@ -3767,7 +3989,7 @@ pub(super) fn build_component_export_adapter(adapter: &ComponentExportAdapter, r
         Instruction::LocalSet(ret_ptr),
         Instruction::LocalGet(value),
         Instruction::LocalGet(ret_ptr),
-        Instruction::Call(codec.lower_index),
+        Instruction::Call(lower_index),
       ]);
       if flat_types.len() > 1 {
         instructions.push(Instruction::LocalGet(ret_ptr));
