@@ -279,6 +279,31 @@ pub struct WasmExportBinding {
   pub symbol: Option<String>,
 }
 
+fn is_valid_wit_interface_path(iface: &str) -> bool {
+  if iface.is_empty() || iface.chars().any(char::is_whitespace) || iface.contains('#') || iface.contains('[') || iface.contains(']') {
+    return false;
+  }
+  let base = match iface.split_once('@') {
+    Some((base, version)) => {
+      if version.is_empty() || version.contains('@') || version.contains(':') || version.contains('/') {
+        return false;
+      }
+      base
+    }
+    None => iface,
+  };
+  let Some((ns_pkg, iface_name)) = base.split_once('/') else {
+    return false;
+  };
+  if iface_name.is_empty() || iface_name.contains('/') || iface_name.contains(':') {
+    return false;
+  }
+  let Some((ns, pkg)) = ns_pkg.split_once(':') else {
+    return false;
+  };
+  !ns.is_empty() && !pkg.is_empty() && !pkg.contains(':')
+}
+
 /// Parse optional `:ffi` -> `:wasm` metadata for a `defwasm-export` definition.
 ///
 /// Expected shape: `{} (:wasm $ {} (:interface |ns:pkg/iface@0.1.0) (:symbol |wit-fn-name))`
@@ -303,14 +328,7 @@ pub fn parse_wasm_export_binding(ffi: &Edn, owner: &str) -> Result<Option<WasmEx
           ));
         };
         let iface = text.as_ref();
-        if iface.is_empty()
-          || iface.chars().any(char::is_whitespace)
-          || !iface.contains(':')
-          || !iface.contains('/')
-          || iface.contains('#')
-          || iface.contains('[')
-          || iface.contains(']')
-        {
+        if !is_valid_wit_interface_path(iface) {
           return Err(format!(
             "{owner}: invalid WIT interface `{iface}` in `:ffi` `:wasm` `:interface`; expected `namespace:package/interface[@version]`"
           ));

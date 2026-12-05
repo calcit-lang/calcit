@@ -3111,6 +3111,41 @@ fn component_adapter_formats_named_interface_export_symbols_and_scopes_conflicts
     err.contains("E_COMPONENT_ABI_SYMBOL_CONFLICT") && err.contains("demo:messaging/handler@0.1.0#handle"),
     "unexpected conflict error: {err}"
   );
+
+  // Stream canonical imports on a named interface export must use `[export]<interface>`.
+  let mut stream_imports = Vec::new();
+  let mut consumer = super::ComponentStreamConsumer {
+    parameter_index: 0,
+    max_total_bytes: 1024,
+    max_chunk_bytes: 256,
+    handler_definition: "app.main/on-chunk".into(),
+    handler_index: 10,
+    total_limit_variant: 0,
+    stream_read_index: 0,
+    stream_cancel_read_index: 0,
+    stream_drop_readable_index: 0,
+  };
+  let module = component_export_task_return_module(&async_iface);
+  super::register_component_stream_canonical_imports(&mut stream_imports, &module, &async_iface.symbol, &mut consumer);
+  assert_eq!(stream_imports.len(), 3);
+  assert!(
+    stream_imports
+      .iter()
+      .all(|imp| imp.module == "[export]demo:messaging/handler@0.1.0"),
+    "stream canonical imports must target the named export module: {stream_imports:?}"
+  );
+
+  // Malformed WIT interface components must be rejected.
+  for bad in [":/", "a:/b", "a/b:c", "a:b/", "a:b/c@", "a:b/c/d", "a:b:c/d"] {
+    let ffi = cirru_edn::Edn::map_from_iter([(
+      cirru_edn::Edn::tag("wasm"),
+      cirru_edn::Edn::map_from_iter([(cirru_edn::Edn::tag("interface"), cirru_edn::Edn::str(bad))]),
+    )]);
+    assert!(
+      calcit_core::snapshot::parse_wasm_export_binding(&ffi, "app.main/f").is_err(),
+      "malformed WIT interface `{bad}` must be rejected"
+    );
+  }
 }
 
 #[test]

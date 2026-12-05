@@ -704,8 +704,9 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       component_stackless_canonical_imports = Some(register_component_stackless_canonical_imports(&mut host_imports));
     }
     for adapter in &mut component_adapters {
+      let module = component_export_task_return_module(adapter);
       if let Some(consumer) = &mut adapter.stream_consumer {
-        register_component_stream_canonical_imports(&mut host_imports, &adapter.symbol, consumer);
+        register_component_stream_canonical_imports(&mut host_imports, &module, &adapter.symbol, consumer);
       }
     }
     for adapter in &mut component_adapters {

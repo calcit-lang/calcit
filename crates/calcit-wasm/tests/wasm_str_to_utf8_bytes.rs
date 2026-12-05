@@ -212,6 +212,7 @@ fn wasm_component_exports_named_wit_interface_symbols_without_conflict() {
   let options = WasmCliOptions {
     input: snapshot_path.to_string_lossy().into_owned(),
     emit_path: emit_dir.to_string_lossy().into_owned(),
+    output_file: None,
     init_fn: None,
     reload_fn: None,
     entry: None,

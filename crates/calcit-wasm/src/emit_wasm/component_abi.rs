@@ -147,13 +147,14 @@ pub(super) struct ComponentStacklessCanonicalImports {
 
 pub(super) fn register_component_stream_canonical_imports(
   host_imports: &mut Vec<HostImport>,
+  module: &str,
   symbol: &str,
   consumer: &mut ComponentStreamConsumer,
 ) {
   let mut register = |name: String, params: Vec<ValType>, results: Vec<ValType>| {
     let index = host_imports.len() as u32;
     host_imports.push(HostImport {
-      module: COMPONENT_ASYNC_EXPORT_IMPORT_MODULE.into(),
+      module: module.into(),
       name,
       params,
       results,
