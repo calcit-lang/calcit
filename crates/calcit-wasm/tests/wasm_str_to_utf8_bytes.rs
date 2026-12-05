@@ -5,6 +5,7 @@ use wasmtime::{Engine, Instance, Module, Store};
 
 #[test]
 fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
+  let _guard = calcit_core::program::lock_program_test_state();
   let snapshot = r#"{} (:package |wasm-str-to-buf)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'wasm-str.main/main!) (:mode :native) (:reload-fn 'wasm-str.main/reload!)
@@ -136,4 +137,105 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
   trap_count_fn
     .call(&mut store, ())
     .expect_err("dynamic non-Buffer passed to &buffer:count must trap");
+}
+
+#[test]
+fn wasm_component_exports_named_wit_interface_symbols_without_conflict() {
+  let _guard = calcit_core::program::lock_program_test_state();
+  let snapshot = r#"{} (:package |wasm-named-iface)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'named-iface.main/main!) (:mode :native) (:reload-fn 'named-iface.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'named-iface.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'handle-messaging $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export handle-messaging (payload)
+            str |msg: payload
+          :examples $ []
+          :ffi $ {}
+            :wasm $ {}
+              :interface |demo:messaging/handler@0.1.0
+              :symbol |handle
+          :schema $ quote $ Fn String (-> String)
+        'handle-admin $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export handle-admin (payload)
+            str |admin: payload
+          :examples $ []
+          :ffi $ {}
+            :wasm $ {}
+              :interface |demo:admin/handler@0.1.0
+              :symbol |handle
+          :schema $ quote $ Fn String (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns named-iface.main
+"#;
+
+  let dir = tempfile::tempdir().expect("create tempdir");
+  let snapshot_path = dir.path().join("calcit.cirru");
+  let emit_dir = dir.path().join("out");
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+  fs::create_dir_all(&emit_dir).expect("create emit dir");
+
+  // 1. Verify Interface IR exports `:module` and `:symbol` accurately.
+  let parsed = cirru_edn::parse(snapshot).expect("parse snapshot edn");
+  let loaded = calcit_core::snapshot::load_snapshot_data(&parsed, "calcit.cirru").expect("load snapshot");
+  let ir = calcit_core::wasm::ffi_interface_ir::export_component_snapshot(&loaded, None).expect("export component IR");
+  assert_eq!(ir.summary.diagnostics, 0, "unexpected diagnostics: {:?}", ir.diagnostics);
+  assert_eq!(ir.summary.supported, 2);
+  let modules_and_symbols: Vec<(Option<&str>, &str)> = ir
+    .interface
+    .definitions
+    .iter()
+    .map(|def| (def.module.as_deref(), def.symbol.as_str()))
+    .collect();
+  assert!(
+    modules_and_symbols.contains(&(Some("demo:messaging/handler@0.1.0"), "handle")),
+    "missing messaging interface export in IR: {modules_and_symbols:?}"
+  );
+  assert!(
+    modules_and_symbols.contains(&(Some("demo:admin/handler@0.1.0"), "handle")),
+    "missing admin interface export in IR: {modules_and_symbols:?}"
+  );
+
+  // 2. Compile Component-boundary core module and verify Canonical ABI export names.
+  let options = WasmCliOptions {
+    input: snapshot_path.to_string_lossy().into_owned(),
+    emit_path: emit_dir.to_string_lossy().into_owned(),
+    init_fn: None,
+    reload_fn: None,
+    entry: None,
+    check_only: false,
+    boundary: WasmBoundary::Component,
+    world: WasiWorld::Command,
+    emit_core: false,
+  };
+  wasm_cli::run(&options, WasmTarget::Core).expect("compile named-interface component core module");
+  let wasm_bytes = fs::read(emit_dir.join("program.wasm")).expect("read compiled program.wasm");
+
+  let engine = Engine::default();
+  let module = Module::from_binary(&engine, &wasm_bytes).expect("load compiled core WASM");
+  let export_names: std::collections::HashSet<&str> = module.exports().map(|exp| exp.name()).collect();
+  for expected in [
+    "demo:messaging/handler@0.1.0#handle",
+    "cabi_post_demo:messaging/handler@0.1.0#handle",
+    "demo:admin/handler@0.1.0#handle",
+    "cabi_post_demo:admin/handler@0.1.0#handle",
+    "cabi_realloc",
+  ] {
+    assert!(
+      export_names.contains(expected),
+      "missing expected Canonical ABI export `{expected}` in {export_names:?}"
+    );
+  }
 }

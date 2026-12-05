@@ -81,6 +81,22 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 
 如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 的根包只定义目标 world，依赖包放在 `wit/deps/`。若根包定义了多个 world，先为目标 world 准备单独的根包，校验和封装都使用该目录。
 
+当目标 WIT world 导出**命名接口**（例如 wasmCloud `wadm.yaml` 通过 `link` 路由的 `wasmcloud:messaging/handler@0.2.0` 或自定义 `demo:pricing/engine@0.1.0`），可在 `defwasm-export` 定义的 `:ffi` 元数据中声明 `:wasm` 绑定（`:symbol` 可省略，默认取函数名）：
+
+```cirru.no-check
+'handle-message $ %{} 'CodeEntry (:doc |)
+  :code $ quote $ defwasm-export handle-message (payload)
+    str |ok: payload
+  :examples $ []
+  :ffi $ {}
+    :wasm $ {}
+      :interface |demo:messaging/handler@0.1.0
+      :symbol |handle
+  :schema $ quote $ Fn String (-> String)
+```
+
+编译器会按 Canonical ABI 约定生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_...` / async `[export]demo:messaging/handler@0.1.0` 符号），`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突。
+
 ```bash
 out=$(mktemp -d)
 calcit ffi export --boundary component > "$out/interface.cirru"

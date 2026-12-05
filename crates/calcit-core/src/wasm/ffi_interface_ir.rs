@@ -1551,7 +1551,12 @@ pub fn export_snapshot(snapshot: &Snapshot, namespace: Option<&str>) -> Result<F
   })
 }
 
-fn component_binding(code: &Cirru, namespace: &str, name: &str) -> Option<Result<ComponentBinding, FfiInterfaceDiagnostic>> {
+fn component_binding(
+  code: &Cirru,
+  ffi: Option<&Edn>,
+  namespace: &str,
+  name: &str,
+) -> Option<Result<ComponentBinding, FfiInterfaceDiagnostic>> {
   let definition = format!("{namespace}/{name}");
   let Cirru::List(items) = code else {
     return None;
@@ -1560,17 +1565,33 @@ fn component_binding(code: &Cirru, namespace: &str, name: &str) -> Option<Result
     return None;
   };
   match head.rsplit('/').next().unwrap_or(head) {
-    "defwasm-export" => Some(Ok(ComponentBinding {
-      direction: ComponentDirection::Export,
-      module: None,
-      symbol: items
+    "defwasm-export" => {
+      let default_symbol = items
         .get(1)
         .and_then(|item| match item {
           Cirru::Leaf(name) => Some(name.to_string()),
           Cirru::List(_) => None,
         })
-        .unwrap_or_else(|| name.to_owned()),
-    })),
+        .unwrap_or_else(|| name.to_owned());
+      let wasm_binding = match ffi.map(|meta| crate::snapshot::parse_wasm_export_binding(meta, &definition)) {
+        Some(Ok(binding)) => binding.unwrap_or_default(),
+        Some(Err(reason)) => {
+          return Some(Err(component_diagnostic(
+            &definition,
+            "binding",
+            "E_COMPONENT_IR_INVALID_EXPORT",
+            reason,
+            "Use `:ffi $ {} (:wasm $ {} (:interface |namespace:package/interface@0.1.0) (:symbol |export-name))`.",
+          )));
+        }
+        None => Default::default(),
+      };
+      Some(Ok(ComponentBinding {
+        direction: ComponentDirection::Export,
+        module: wasm_binding.interface,
+        symbol: wasm_binding.symbol.unwrap_or(default_symbol),
+      }))
+    }
     "defwasm-import" => {
       let binding = match code_to_calcit(code, namespace, name, vec![]) {
         Ok(Calcit::List(items)) => match items.iter().skip(3).collect::<Vec<_>>().as_slice() {
@@ -1706,10 +1727,9 @@ pub fn export_component_snapshot(snapshot: &Snapshot, namespace: Option<&str>) -
     .iter()
     .filter(|(ns, _)| namespace.is_none_or(|filter| ns.as_str() == filter))
     .flat_map(|(ns, file)| {
-      file
-        .defs
-        .iter()
-        .filter_map(move |(name, entry)| component_binding(&entry.code, ns, name).map(|binding| (ns, name, entry, binding)))
+      file.defs.iter().filter_map(move |(name, entry)| {
+        component_binding(&entry.code, entry.ffi.as_ref(), ns, name).map(|binding| (ns, name, entry, binding))
+      })
     })
     .collect::<Vec<_>>();
   candidates.sort_unstable_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));

@@ -2112,6 +2112,7 @@ fn component_export_adapters_use_canonical_value_and_byte_shapes() {
   let number = build_component_export_adapter(
     &ComponentExportAdapter {
       definition: "app.main/add-one".into(),
+      interface: None,
       symbol: "add-one".into(),
       target_index: 20,
       invocation: ComponentAbiInvocation::Sync,
@@ -2129,6 +2130,7 @@ fn component_export_adapters_use_canonical_value_and_byte_shapes() {
   let string = build_component_export_adapter(
     &ComponentExportAdapter {
       definition: "app.main/echo".into(),
+      interface: None,
       symbol: "echo".into(),
       target_index: 21,
       invocation: ComponentAbiInvocation::Sync,
@@ -2146,6 +2148,7 @@ fn component_export_adapters_use_canonical_value_and_byte_shapes() {
   let buffer = build_component_export_adapter(
     &ComponentExportAdapter {
       definition: "app.main/echo-buffer".into(),
+      interface: None,
       symbol: "echo-buffer".into(),
       target_index: 22,
       invocation: ComponentAbiInvocation::Sync,
@@ -2170,6 +2173,7 @@ fn component_async_export_uses_task_return_and_has_no_core_result() {
   let runtime = component_export_runtime(&list_codecs, &struct_codecs, &variant_codecs, &drop_indices);
   let adapter = ComponentExportAdapter {
     definition: "app.main/load-text".into(),
+    interface: None,
     symbol: "load-text".into(),
     target_index: 20,
     invocation: ComponentAbiInvocation::Async,
@@ -2559,6 +2563,7 @@ fn component_bool_adapters_use_canonical_i32_and_strict_conversion() {
   let export = build_component_export_adapter(
     &ComponentExportAdapter {
       definition: "app.main/not".into(),
+      interface: None,
       symbol: "not".into(),
       target_index: 20,
       invocation: ComponentAbiInvocation::Sync,
@@ -2673,6 +2678,7 @@ fn component_post_return_tracks_nested_ownership_and_indirect_areas() {
 
   let adapter = |invocation, result| ComponentExportAdapter {
     definition: "app.main/run".into(),
+    interface: None,
     symbol: "run".into(),
     target_index: 20,
     invocation,
@@ -2712,6 +2718,7 @@ fn component_post_return_tracks_nested_ownership_and_indirect_areas() {
 fn component_stackless_tail_cancellation_drops_returned_result_and_frees_unreturned_area() {
   let adapter = ComponentExportAdapter {
     definition: "app.main/fetch".into(),
+    interface: None,
     symbol: "fetch".into(),
     target_index: 20,
     invocation: ComponentAbiInvocation::Async,
@@ -2793,6 +2800,7 @@ fn component_stackless_tail_cancellation_drops_returned_result_and_frees_unretur
 fn component_stackless_tail_wide_params_tracks_record_with_cabi_realloc_until_started_or_terminal() {
   let adapter = ComponentExportAdapter {
     definition: "app.main/wide".into(),
+    interface: None,
     symbol: "wide".into(),
     target_index: 20,
     invocation: ComponentAbiInvocation::Async,
@@ -2931,6 +2939,7 @@ fn nullable_wasm_payloads_require_a_nonzero_representation() {
 fn component_adapter_rejects_duplicate_export_symbols_deterministically() {
   let adapter = |definition: &str, symbol: &str, invocation: ComponentAbiInvocation| ComponentExportAdapter {
     definition: definition.into(),
+    interface: None,
     symbol: symbol.into(),
     target_index: 20,
     invocation,
@@ -2955,6 +2964,7 @@ fn component_adapter_rejects_duplicate_export_symbols_deterministically() {
 fn component_adapter_rejects_export_symbols_that_collide_after_async_mangling() {
   let adapter = |definition: &str, symbol: &str, invocation: ComponentAbiInvocation| ComponentExportAdapter {
     definition: definition.into(),
+    interface: None,
     symbol: symbol.into(),
     target_index: 20,
     invocation,
@@ -2979,6 +2989,7 @@ fn component_adapter_rejects_export_symbols_that_collide_after_async_mangling() 
 fn component_adapter_rejects_symbols_that_collide_with_stackless_callback() {
   let adapter = |definition: &str, symbol: &str, invocation: ComponentAbiInvocation| ComponentExportAdapter {
     definition: definition.into(),
+    interface: None,
     symbol: symbol.into(),
     target_index: 20,
     invocation,
@@ -3005,6 +3016,7 @@ fn component_adapter_rejects_symbols_that_collide_with_stackless_callback() {
 fn component_adapter_rejects_symbols_that_collide_with_post_return() {
   let adapter = |definition: &str, symbol: &str, result: ComponentAbiType| ComponentExportAdapter {
     definition: definition.into(),
+    interface: None,
     symbol: symbol.into(),
     target_index: 20,
     invocation: ComponentAbiInvocation::Sync,
@@ -3022,6 +3034,82 @@ fn component_adapter_rejects_symbols_that_collide_with_post_return() {
   assert_eq!(
     error,
     "E_COMPONENT_ABI_SYMBOL_CONFLICT: export symbol `cabi_post_run` is declared by a.main/reserved, b.main/run"
+  );
+}
+
+#[test]
+fn component_adapter_formats_named_interface_export_symbols_and_scopes_conflicts() {
+  use super::{
+    component_async_callback_symbol, component_async_export_symbol, component_export_emitted_symbol,
+    component_export_task_return_module, component_post_return_symbol,
+  };
+  let make_adapter =
+    |definition: &str, interface: Option<&str>, symbol: &str, invocation: ComponentAbiInvocation| ComponentExportAdapter {
+      definition: definition.into(),
+      interface: interface.map(str::to_owned),
+      symbol: symbol.into(),
+      target_index: 20,
+      invocation,
+      stackless_tail_import: None,
+      stream_consumer: None,
+      task_return_index: None,
+      parameters: vec![ComponentAbiType::String],
+      result: ComponentAbiType::String,
+    };
+
+  let sync_iface = make_adapter(
+    "app.main/handle-a",
+    Some("demo:messaging/handler@0.1.0"),
+    "handle",
+    ComponentAbiInvocation::Sync,
+  );
+  assert_eq!(component_export_emitted_symbol(&sync_iface), "demo:messaging/handler@0.1.0#handle");
+  assert_eq!(
+    component_post_return_symbol(&sync_iface),
+    "cabi_post_demo:messaging/handler@0.1.0#handle"
+  );
+
+  let async_iface = make_adapter(
+    "app.main/handle-async",
+    Some("demo:messaging/handler@0.1.0"),
+    "handle",
+    ComponentAbiInvocation::Async,
+  );
+  assert_eq!(
+    component_async_export_symbol(&async_iface),
+    "[async-lift-stackful]demo:messaging/handler@0.1.0#handle"
+  );
+  assert_eq!(
+    component_async_callback_symbol(&async_iface),
+    "[callback][async-lift]demo:messaging/handler@0.1.0#handle"
+  );
+  assert_eq!(
+    component_export_task_return_module(&async_iface),
+    "[export]demo:messaging/handler@0.1.0"
+  );
+
+  // Same WIT function name across two different interfaces must not collide.
+  let other_iface = make_adapter(
+    "app.main/handle-b",
+    Some("demo:admin/handler@0.1.0"),
+    "handle",
+    ComponentAbiInvocation::Sync,
+  );
+  validate_component_export_symbols(&[sync_iface.clone(), other_iface])
+    .expect("same symbol name on distinct WIT interfaces must not collide");
+
+  // Same WIT function name on the same interface must still fail with E_COMPONENT_ABI_SYMBOL_CONFLICT.
+  let duplicate = make_adapter(
+    "app.main/handle-dup",
+    Some("demo:messaging/handler@0.1.0"),
+    "handle",
+    ComponentAbiInvocation::Sync,
+  );
+  let err =
+    validate_component_export_symbols(&[sync_iface, duplicate]).expect_err("duplicate symbol on same WIT interface must be rejected");
+  assert!(
+    err.contains("E_COMPONENT_ABI_SYMBOL_CONFLICT") && err.contains("demo:messaging/handler@0.1.0#handle"),
+    "unexpected conflict error: {err}"
   );
 }
 

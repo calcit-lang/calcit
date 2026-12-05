@@ -199,6 +199,12 @@ pub(super) fn validate_wasi_realtime_component_in_program(
       ));
     }
     if REQUIRED_EXPORTS.contains(&adapter.symbol.as_str()) {
+      if let Some(interface) = &adapter.interface {
+        return Err(format!(
+          "E_WASI_REALTIME_EXPORT: `{}` declares WIT interface `{interface}`, but `--world realtime` (`{MODULE}`) exports top-level world functions only",
+          adapter.definition
+        ));
+      }
       validate_realtime_adapter_signature(adapter)?;
       found.insert(adapter.symbol.as_str());
     }

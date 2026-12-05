@@ -715,7 +715,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       let index = host_imports.len() as u32;
       adapter.task_return_index = Some(index);
       host_imports.push(HostImport {
-        module: COMPONENT_ASYNC_EXPORT_IMPORT_MODULE.into(),
+        module: component_export_task_return_module(adapter),
         name: component_task_return_symbol(&adapter.symbol),
         params: component_task_return_signature(&adapter.result),
         results: vec![],
