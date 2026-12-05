@@ -2231,3 +2231,313 @@ fn wasi_http_upstream_send_with_headers_forwards_custom_headers_and_rejects_forb
     "expected E_WASI_HTTP_UPSTREAM, got:\n{bad_stderr}"
   );
 }
+
+#[test]
+fn wasi_http_upstream_send_to_routes_to_allowlisted_upstreams_and_rejects_unlisted() {
+  use std::sync::atomic::{AtomicBool, Ordering};
+  use std::sync::{Arc, Mutex};
+
+  let work_dir = tempfile::tempdir().expect("tempdir for upstream send-to");
+  let src = work_dir.path().join("upstream-multi-origin.cirru");
+  fs::copy("wasm-runtime/http-outgoing/examples/calcit/calcit.cirru", &src).expect("copy upstream fixture");
+
+  edit_def(
+    &src,
+    "stream-probe.main/send-to",
+    "quote $ defwasm-import send-to (upstream method path headers body timeout-ms limit) |calcit:http/upstream@0.1.0 |send-to",
+    "quote $ Fn String stream-probe.main/Method String (List stream-probe.main/Header) Buffer UInt32 UInt32 (-> (Result stream-probe.main/Response stream-probe.main/Failure))",
+  );
+
+  edit_def(
+    &src,
+    "stream-probe.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  let\n",
+      "      post? $ = (:method req) (HttpMethod :post)\n",
+      "      method $ if post? (Method :post) (Method :get)\n",
+      "      bytes $ match (:body req)\n",
+      "        (:bytes b) b\n",
+      "        (:text s) (.to-utf8-bytes s)\n",
+      "        _ $ &buffer\n",
+      "      timeout $ match (number->uint32 5000)\n",
+      "        (:ok n) n\n",
+      "        (:err e) (raise e)\n",
+      "      limit $ match (number->uint32 4096)\n",
+      "        (:ok n) n\n",
+      "        (:err e) (raise e)\n",
+      "      target $ match (:path req)\n",
+      "        |/alpha |alpha\n",
+      "        |/beta |beta\n",
+      "        |/denied |gamma\n",
+      "        |/ssrf-url |http://127.0.0.1:9\n",
+      "        |/empty-upstream |\n",
+      "        |/forbidden-header |alpha\n",
+      "        _ |gamma\n",
+      "      headers $ match (:path req)\n",
+      "        |/alpha $ [] (Header :name |X-Service :value (.to-utf8-bytes |alpha))\n",
+      "        |/beta $ [] (Header :name |X-Service :value (.to-utf8-bytes |beta))\n",
+      "        |/forbidden-header $ [] (Header :name |Host :value (.to-utf8-bytes |evil.example))\n",
+      "        _ $ []\n",
+      "    match (send-to target method (:path req) headers bytes timeout limit)\n",
+      "      (:ok response) (Result :ok (HttpResponse :status 200 :headers ([]) :body (HttpBody :bytes (:body response))))\n",
+      "      (:err failure)\n",
+      "        match failure\n",
+      "          (:capability-denied) (Result :ok (HttpResponse :status 403 :headers ([]) :body (HttpBody :text |capability-denied)))\n",
+      "          (:invalid-target) (Result :ok (HttpResponse :status 400 :headers ([]) :body (HttpBody :text |invalid-target)))\n",
+      "          _ (Result :ok (HttpResponse :status 502 :headers ([]) :body (HttpBody :text |upstream-error)))",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
+  );
+
+  let emit_dir = tempfile::tempdir().expect("emit dir for send-to");
+  let built = calcit(
+    &[src.to_str().unwrap(), "--entry", "http", "wasi", "--world", "http"],
+    emit_dir.path(),
+  );
+  assert!(
+    built.status.success(),
+    "send-to build failed:\n{}\n{}",
+    String::from_utf8_lossy(&built.stdout),
+    String::from_utf8_lossy(&built.stderr)
+  );
+
+  let wasm_path = emit_dir.path().join("program.wasm");
+  let wasm_bytes = fs::read(&wasm_path).expect("read send-to component");
+  let engine = Engine::new(&Config::new()).expect("create Wasmtime engine");
+  let component = Component::new(&engine, &wasm_bytes).expect("valid send-to Component");
+  let component_type = component.component_type();
+  let imports = component_type.imports(&engine).map(|(n, _)| n).collect::<Vec<_>>();
+  assert!(
+    imports.contains(&"wasi:cli/environment@0.2.12") && imports.iter().any(|n| n.starts_with("wasi:http/outgoing-handler@")),
+    "send-to component missing expected imports: {imports:?}"
+  );
+  assert!(
+    !imports
+      .iter()
+      .any(|n| n.starts_with("calcit:http/upstream") || n.starts_with("calcit:db/")),
+    "send-to component leaked internal imports: {imports:?}"
+  );
+
+  struct MockUpstream {
+    addr: SocketAddr,
+    seen_paths: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    handle: thread::JoinHandle<()>,
+  }
+
+  fn spawn_mock_upstream(label: &'static str) -> MockUpstream {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback upstream");
+    let addr = listener.local_addr().expect("upstream local_addr");
+    let seen_paths = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_paths_bg = Arc::clone(&seen_paths);
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    listener.set_nonblocking(true).expect("set nonblocking");
+
+    let handle = thread::spawn(move || {
+      while !stop_bg.load(Ordering::Relaxed) {
+        match listener.accept() {
+          Ok((mut stream, _)) => {
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            let mut header_end = None;
+            while header_end.is_none() {
+              let n = match stream.read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+              };
+              buf.extend_from_slice(&tmp[..n]);
+              header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|pos| pos + 4);
+            }
+            let Some(end) = header_end else {
+              continue;
+            };
+            let head = String::from_utf8_lossy(&buf[..end]).to_string();
+            let mut lines = head.split("\r\n");
+            let request_line = lines.next().unwrap_or_default();
+            let path = request_line.split_whitespace().nth(1).unwrap_or_default().to_string();
+            seen_paths_bg.lock().unwrap().push(path.clone());
+
+            let mut content_length = 0usize;
+            let mut is_chunked = false;
+            let mut parts = vec![format!("origin={label}"), format!("path={path}")];
+            for line in lines {
+              if let Some((k, v)) = line.split_once(':') {
+                let lower = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if lower == "content-length" {
+                  content_length = val.parse().unwrap_or(0);
+                } else if lower == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                  is_chunked = true;
+                } else if lower == "x-service" {
+                  parts.push(format!("x-service={val}"));
+                }
+              }
+            }
+            let body_vec = if is_chunked {
+              let mut decoded = Vec::new();
+              let mut pos = end;
+              loop {
+                while buf[pos..].windows(2).position(|w| w == b"\r\n").is_none() {
+                  let n = match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                  };
+                  buf.extend_from_slice(&tmp[..n]);
+                }
+                let Some(rel) = buf[pos..].windows(2).position(|w| w == b"\r\n") else {
+                  break;
+                };
+                let size_str = String::from_utf8_lossy(&buf[pos..pos + rel]);
+                let chunk_size = usize::from_str_radix(size_str.trim(), 16).unwrap_or(0);
+                pos += rel + 2;
+                if chunk_size == 0 {
+                  break;
+                }
+                while buf.len() < pos + chunk_size + 2 {
+                  let n = match stream.read(&mut tmp) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                  };
+                  buf.extend_from_slice(&tmp[..n]);
+                }
+                decoded.extend_from_slice(&buf[pos..buf.len().min(pos + chunk_size)]);
+                pos += chunk_size + 2;
+              }
+              decoded
+            } else {
+              while buf.len() < end + content_length {
+                let n = match stream.read(&mut tmp) {
+                  Ok(0) | Err(_) => break,
+                  Ok(n) => n,
+                };
+                buf.extend_from_slice(&tmp[..n]);
+              }
+              buf[end..buf.len().min(end + content_length)].to_vec()
+            };
+            if !body_vec.is_empty() {
+              parts.push(format!("body={}", String::from_utf8_lossy(&body_vec)));
+            }
+            let response_body = parts.join("\n");
+            let reply = format!(
+              "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+              response_body.len(),
+              response_body
+            );
+            let _ = stream.write_all(reply.as_bytes());
+            let _ = stream.flush();
+          }
+          Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+            thread::sleep(Duration::from_millis(10));
+          }
+          Err(_) => break,
+        }
+      }
+    });
+
+    MockUpstream {
+      addr,
+      seen_paths,
+      stop,
+      handle,
+    }
+  }
+
+  if let Some(wasmtime_cli) = require_wasmtime_cli() {
+    let alpha = spawn_mock_upstream("alpha");
+    let beta = spawn_mock_upstream("beta");
+
+    let upstreams_env = format!("CALCIT_HTTP_UPSTREAMS=alpha=http://{},beta=http://{}", alpha.addr, beta.addr);
+    let (mut guard, addr) = spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &wasm_path, &["-Scli=y", "--env", &upstreams_env]);
+
+    let alpha_reply = send_http(&mut guard.0, addr, "GET", "/alpha", &[], b"");
+    assert_eq!(alpha_reply.status, 200);
+    let alpha_body = String::from_utf8_lossy(&alpha_reply.body);
+    assert!(alpha_body.contains("origin=alpha"), "{alpha_body}");
+    assert!(alpha_body.contains("path=/alpha"), "{alpha_body}");
+    assert!(alpha_body.contains("x-service=alpha"), "{alpha_body}");
+
+    let beta_reply = send_http(&mut guard.0, addr, "POST", "/beta", &[], b"hello-beta");
+    assert_eq!(beta_reply.status, 200);
+    let beta_body = String::from_utf8_lossy(&beta_reply.body);
+    assert!(beta_body.contains("origin=beta"), "{beta_body}");
+    assert!(beta_body.contains("path=/beta"), "{beta_body}");
+    assert!(beta_body.contains("x-service=beta"), "{beta_body}");
+    assert!(beta_body.contains("body=hello-beta"), "{beta_body}");
+
+    let denied_reply = send_http(&mut guard.0, addr, "GET", "/denied", &[], b"");
+    assert_eq!(denied_reply.status, 403);
+    assert_eq!(String::from_utf8_lossy(&denied_reply.body), "capability-denied");
+
+    let ssrf_reply = send_http(&mut guard.0, addr, "GET", "/ssrf-url", &[], b"");
+    assert_eq!(ssrf_reply.status, 403);
+    assert_eq!(String::from_utf8_lossy(&ssrf_reply.body), "capability-denied");
+
+    let empty_reply = send_http(&mut guard.0, addr, "GET", "/empty-upstream", &[], b"");
+    assert_eq!(empty_reply.status, 400);
+    assert_eq!(String::from_utf8_lossy(&empty_reply.body), "invalid-target");
+
+    let forbidden_header_reply = send_http(&mut guard.0, addr, "GET", "/forbidden-header", &[], b"");
+    assert_eq!(forbidden_header_reply.status, 403);
+    assert_eq!(String::from_utf8_lossy(&forbidden_header_reply.body), "capability-denied");
+
+    drop(guard);
+    alpha.stop.store(true, Ordering::Relaxed);
+    beta.stop.store(true, Ordering::Relaxed);
+    alpha.handle.join().expect("join alpha upstream thread");
+    beta.handle.join().expect("join beta upstream thread");
+
+    assert_eq!(
+      alpha.seen_paths.lock().unwrap().as_slice(),
+      &["/alpha"],
+      "only /alpha should reach alpha upstream"
+    );
+    assert_eq!(
+      beta.seen_paths.lock().unwrap().as_slice(),
+      &["/beta"],
+      "only /beta should reach beta upstream"
+    );
+  }
+
+  // Negative signature validation: wrong upstream parameter type must fail with E_WASI_HTTP_UPSTREAM.
+  let bad_schema = calcit_raw(&[
+    src.to_str().unwrap(),
+    "edit",
+    "schema",
+    "stream-probe.main/send-to",
+    "--input-format",
+    "cirru",
+    "--code",
+    "quote $ Fn UInt32 stream-probe.main/Method String (List stream-probe.main/Header) Buffer UInt32 UInt32 (-> (Result stream-probe.main/Response stream-probe.main/Failure))",
+  ]);
+  assert!(bad_schema.status.success(), "{}", String::from_utf8_lossy(&bad_schema.stderr));
+  edit_def(
+    &src,
+    "stream-probe.main/handle",
+    concat!(
+      "quote $ defn handle (req)\n",
+      "  let\n",
+      "      limit $ match (number->uint32 100)\n",
+      "        (:ok n) n\n",
+      "        (:err e) (raise e)\n",
+      "    match (send-to limit (Method :get) (:path req) ([]) (&buffer) limit limit)\n",
+      "      (:ok response) (Result :ok (HttpResponse :status 200 :headers ([]) :body (HttpBody :bytes (:body response))))\n",
+      "      (:err _) (Result :ok (HttpResponse :status 502 :headers ([]) :body (HttpBody :text |err)))",
+    ),
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
+  );
+  let bad_dir = tempfile::tempdir().expect("bad send-to schema emit dir");
+  let bad_build = calcit(
+    &[src.to_str().unwrap(), "--entry", "http", "wasi", "--world", "http"],
+    bad_dir.path(),
+  );
+  assert!(!bad_build.status.success(), "malformed send-to schema must fail");
+  let bad_stderr = String::from_utf8_lossy(&bad_build.stderr);
+  assert!(
+    bad_stderr.contains("E_WASI_HTTP_UPSTREAM"),
+    "expected E_WASI_HTTP_UPSTREAM, got:\n{bad_stderr}"
+  );
+}

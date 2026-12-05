@@ -86,7 +86,7 @@ pub(super) fn validate(adapter: &ComponentImportAdapter) -> Result<(), String> {
   use ComponentAbiType::*;
   let error = || {
     format!(
-      "E_WASI_HTTP_UPSTREAM: {} must match synchronous {MODULE}.send (method, path, body, timeout-ms, max-response-bytes) or {MODULE}.send-with-headers (method, path, headers, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>",
+      "E_WASI_HTTP_UPSTREAM: {} must match synchronous {MODULE}.send (method, path, body, timeout-ms, max-response-bytes), {MODULE}.send-with-headers (method, path, headers, body, timeout-ms, max-response-bytes), or {MODULE}.send-to (upstream, method, path, headers, body, timeout-ms, max-response-bytes) -> Result<Response,Failure>",
       adapter.definition
     )
   };
@@ -97,6 +97,18 @@ pub(super) fn validate(adapter: &ComponentImportAdapter) -> Result<(), String> {
     {
       method
     }
+    (
+      "send-to",
+      [
+        String,
+        Enum(method),
+        String,
+        List(req_header),
+        Buffer,
+        Numeric(UInt32),
+        Numeric(UInt32),
+      ],
+    ) if is_valid_header_struct(req_header.as_ref()) => method,
     _ => return Err(error()),
   };
   let Result(ok, fail) = &adapter.result else {
@@ -279,6 +291,48 @@ mod tests {
       ],
     );
     assert!(validate(&send_with_headers).is_ok());
+
+    let send_to = make_adapter(
+      "send-to",
+      vec![
+        String,
+        method_abi(),
+        String,
+        List(Box::new(header_abi())),
+        Buffer,
+        Numeric(UInt32),
+        Numeric(UInt32),
+      ],
+    );
+    assert!(validate(&send_to).is_ok());
+
+    let bad_send_to_upstream = make_adapter(
+      "send-to",
+      vec![
+        Numeric(UInt32),
+        method_abi(),
+        String,
+        List(Box::new(header_abi())),
+        Buffer,
+        Numeric(UInt32),
+        Numeric(UInt32),
+      ],
+    );
+    assert!(validate(&bad_send_to_upstream).unwrap_err().contains("E_WASI_HTTP_UPSTREAM"));
+
+    let bad_send_to_header = make_adapter(
+      "send-to",
+      vec![
+        String,
+        method_abi(),
+        String,
+        List(Box::new(String)),
+        Buffer,
+        Numeric(UInt32),
+        Numeric(UInt32),
+      ],
+    );
+    assert!(validate(&bad_send_to_header).unwrap_err().contains("E_WASI_HTTP_UPSTREAM"));
 
     let bad_header = make_adapter(
       "send-with-headers",
