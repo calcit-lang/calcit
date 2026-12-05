@@ -4741,7 +4741,18 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
     assert_eq!(failed_row["status"], "failed");
     assert!(failed_row["diagnostics"][0]["code"].is_string(), "{failed_row:?}");
     assert!(failed_row["diagnostics"][0]["path"].is_array(), "{failed_row:?}");
-    assert!(failed_row["diagnostics"][0].get("message").is_none(), "{failed_row:?}");
+    let compact_message = failed_row["diagnostics"][0]["message"]
+      .as_str()
+      .expect("compact diagnostic preserves actionable message");
+    assert!(!compact_message.trim().is_empty(), "{failed_row:?}");
+    let full_failed_row = full_fail_report["data"]["definitions"]
+      .as_array()
+      .expect("full definitions array")
+      .iter()
+      .find(|row| row["definition"] == "demo.main/broken-dep")
+      .expect("full broken-dep row");
+    assert_eq!(compact_message, full_failed_row["diagnostics"][0]["message"].as_str().unwrap());
+    assert!(failed_row["diagnostics"][0].get("provenance").is_none(), "{failed_row:?}");
 
     let blocked_row = rows
       .iter()
@@ -4751,12 +4762,62 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
     assert_eq!(blocked_row["blocked_by"], serde_json::json!(["demo.main/broken-dep"]));
   }
 
+  let compact_fail_edn = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "edn"]);
+  assert!(!compact_fail_edn.status.success(), "compact failing EDN must fail");
+  let fail_edn_text = String::from_utf8_lossy(&compact_fail_edn.stdout);
+  let parsed_fail_edn = cirru_edn::parse(&fail_edn_text).expect("compact failing EDN should parse");
+  let cirru_edn::Edn::Map(fail_root_edn) = parsed_fail_edn else {
+    panic!("expected map EDN envelope: {fail_edn_text}");
+  };
+  let Some(cirru_edn::Edn::Map(fail_data_edn)) = fail_root_edn.get(&cirru_edn::Edn::tag("data")) else {
+    panic!("expected :data map in failing EDN envelope: {fail_edn_text}");
+  };
+  assert_eq!(
+    fail_data_edn.get(&cirru_edn::Edn::tag("summary-only")),
+    Some(&cirru_edn::Edn::Bool(true))
+  );
+  let Some(cirru_edn::Edn::List(fail_defs_edn)) = fail_data_edn.get(&cirru_edn::Edn::tag("definitions")) else {
+    panic!("expected :definitions list in failing EDN envelope: {fail_edn_text}");
+  };
+  assert!(
+    fail_defs_edn.iter().all(|item| match item {
+      cirru_edn::Edn::Map(row) => row.get(&cirru_edn::Edn::tag("status")) != Some(&cirru_edn::Edn::str("passed")),
+      _ => false,
+    }),
+    "passed definitions must be omitted in EDN: {fail_edn_text}"
+  );
+  let broken_edn_row = fail_defs_edn
+    .iter()
+    .find_map(|item| match item {
+      cirru_edn::Edn::Map(row) if row.get(&cirru_edn::Edn::tag("definition")) == Some(&cirru_edn::Edn::str("demo.main/broken-dep")) => {
+        Some(row)
+      }
+      _ => None,
+    })
+    .expect("broken-dep row preserved in EDN");
+  let Some(cirru_edn::Edn::List(edn_diags)) = broken_edn_row.get(&cirru_edn::Edn::tag("diagnostics")) else {
+    panic!("expected :diagnostics list in failing EDN row: {fail_edn_text}");
+  };
+  let Some(cirru_edn::Edn::Map(first_edn_diag)) = edn_diags.get(0) else {
+    panic!("expected map diagnostic in EDN: {fail_edn_text}");
+  };
+  let Some(cirru_edn::Edn::Str(edn_message)) = first_edn_diag.get(&cirru_edn::Edn::tag("message")) else {
+    panic!("expected :message string in failing EDN diagnostic: {fail_edn_text}");
+  };
+  assert!(!edn_message.trim().is_empty(), "{fail_edn_text}");
+
   let full_fail_human = run_calcit(&snapshot, &["--check-only", "--all-defs"]);
   let compact_fail_human = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only"]);
   assert!(!compact_fail_human.status.success(), "compact failing human must fail");
   let fail_human_stdout = String::from_utf8_lossy(&compact_fail_human.stdout);
   assert!(fail_human_stdout.contains("## Failed"), "{fail_human_stdout}");
   assert!(fail_human_stdout.contains("`demo.main/broken-dep`"), "{fail_human_stdout}");
+  for line in edn_message.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    assert!(
+      fail_human_stdout.contains(line),
+      "compact human output must include actionable message line `{line}`:\n{fail_human_stdout}"
+    );
+  }
   assert!(fail_human_stdout.contains("## Blocked"), "{fail_human_stdout}");
   assert!(fail_human_stdout.contains("`demo.main/blocked-caller`"), "{fail_human_stdout}");
   assert!(fail_human_stdout.contains("rerun without `--summary-only`"), "{fail_human_stdout}");

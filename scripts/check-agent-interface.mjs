@@ -1121,7 +1121,7 @@ const scenarios = [
     },
   },
   {
-    name: "summary-only keep-going strict check keeps failure codes and omits passed rows",
+    name: "summary-only keep-going strict check keeps failure codes, messages and omits passed rows",
     defaultStrict: true,
     args: [
       "calcit/type-fail/js-nullish-dereference-strict.cirru",
@@ -1146,7 +1146,9 @@ const scenarios = [
       if (
         failed?.diagnostics[0]?.code !== "E_JS_FFI_NULLABLE_DEREF" ||
         !Array.isArray(failed.diagnostics[0].path) ||
-        failed.diagnostics[0].message !== undefined
+        typeof failed.diagnostics[0].message !== "string" ||
+        failed.diagnostics[0].message.trim().length === 0 ||
+        failed.diagnostics[0].provenance !== undefined
       ) {
         throw new Error("summary-only keep-going check lost compact diagnostic shape");
       }
