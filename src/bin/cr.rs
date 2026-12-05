@@ -2217,6 +2217,9 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
       Some(runner::preprocess::STATE_FEATURE_ERROR | runner::preprocess::IO_FEATURE_ERROR | runner::preprocess::DBG_IN_ENTRY_ERROR)
     )
   });
+  let (dynamic_boundaries, blocking): (Vec<_>, Vec<_>) = blocking
+    .into_iter()
+    .partition(|error| error.code() == Some(runner::preprocess::DYNAMIC_BOUNDARY_ERROR));
   let (broad, erased): (Vec<_>, Vec<_>) = blocking
     .into_iter()
     .partition(|error| error.code() == Some(snapshot::BROAD_TYPE_ERROR));
@@ -2297,6 +2300,19 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
     summaries.push(format!(
       "Found {} function(s) whose effects are not declared or not allowed by the entry `:feature-policy`; declare `:state` / `:io` in the `Fn` schema, or remove the debug output",
       effects.len()
+    ));
+  }
+  if !dynamic_boundaries.is_empty() {
+    eprintln!(
+      "\n{} ({} unisolated weak-type definitions)",
+      "Errors:".red(),
+      dynamic_boundaries.len()
+    );
+    LocatedWarning::print_list(&dynamic_boundaries);
+    summaries.push(format!(
+      "[{}] Found {} definition(s) using weak/open types outside an FFI or `(:open …)` boundary under `:feature-policy (:dynamic :error)`",
+      runner::preprocess::DYNAMIC_BOUNDARY_ERROR,
+      dynamic_boundaries.len()
     ));
   }
   if !unreasoned.is_empty() {

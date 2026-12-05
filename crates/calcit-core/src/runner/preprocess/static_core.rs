@@ -23,14 +23,17 @@ use super::js_ffi::{ffi_metadata_target, trait_is_external_object};
 use super::{ScopeTypes, is_core_or_replay_ns};
 use crate::calcit::{
   self, Calcit, CalcitCallKind, CalcitErr, CalcitErrKind, CalcitFn, CalcitImport, CalcitList, CalcitProc, CalcitSyntax,
-  CalcitTypeAnnotation, ImportInfo, MethodKind, NodeLocation, NullableOrigin, RawCodeType,
+  CalcitTypeAnnotation, ImportInfo, LocatedWarning, MethodKind, NodeLocation, NullableOrigin, RawCodeType,
 };
 use crate::call_stack::CallStackList;
 use crate::ffi_boundary::is_js_syntax_procs;
 use crate::program;
-use crate::snapshot::{self, CodeEntry, SnapshotTarget, ffi_metadata_is_external_object, ffi_metadata_value};
+use crate::snapshot::{self, CodeEntry, FeaturePolicy, SnapshotTarget, ffi_metadata_is_external_object, ffi_metadata_value};
 
 pub const STATIC_CORE_BOUNDARY_ERROR: &str = "E_STATIC_CORE_BOUNDARY";
+pub const DYNAMIC_POLICY: &str = "dynamic";
+pub const DYNAMIC_BOUNDARY_WARNING: &str = "W_DYNAMIC_BOUNDARY_REQUIRED";
+pub const DYNAMIC_BOUNDARY_ERROR: &str = "E_DYNAMIC_BOUNDARY_REQUIRED";
 
 static STATIC_CORE_MODE: AtomicBool = AtomicBool::new(false);
 static STATIC_CORE_GUARD_STATE: Mutex<StaticCoreGuardState> = Mutex::new(StaticCoreGuardState {
@@ -200,6 +203,7 @@ impl Drop for StaticCoreModeGuard {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ApiLayer {
   StaticCore,
+  DynamicBoundary,
   JsFfiBoundary,
   WasiHostBoundary,
   CompileTimeMacro,
@@ -211,11 +215,30 @@ impl ApiLayer {
   pub fn as_str(self) -> &'static str {
     match self {
       Self::StaticCore => "static-core",
+      Self::DynamicBoundary => "dynamic-boundary",
       Self::JsFfiBoundary => "js-ffi-boundary",
       Self::WasiHostBoundary => "wasi-host-boundary",
       Self::CompileTimeMacro => "compile-time-macro",
       Self::NativeFfiBoundary => "native-ffi-boundary",
     }
+  }
+}
+
+fn layer_priority(layer: ApiLayer) -> u8 {
+  match layer {
+    ApiLayer::JsFfiBoundary | ApiLayer::WasiHostBoundary | ApiLayer::NativeFfiBoundary => 4,
+    ApiLayer::CompileTimeMacro => 3,
+    ApiLayer::DynamicBoundary => 2,
+    ApiLayer::StaticCore => 1,
+  }
+}
+
+fn merge_layer(current: Option<ApiLayer>, next: Option<ApiLayer>) -> Option<ApiLayer> {
+  match (current, next) {
+    (Some(a), Some(b)) => Some(if layer_priority(a) >= layer_priority(b) { a } else { b }),
+    (Some(a), None) => Some(a),
+    (None, Some(b)) => Some(b),
+    (None, None) => None,
   }
 }
 
@@ -335,7 +358,75 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
   ) {
     return Some(ApiLayer::CompileTimeMacro);
   }
+  if matches!(
+    definition,
+    "parse-cirru-edn"
+      | "try-parse-cirru-edn"
+      | "&try-parse-cirru-edn"
+      | "json-parse"
+      | "try-parse-json"
+      | "&try-parse-json"
+      | "parse-cirru"
+      | "try-parse-cirru"
+      | "&try-parse-cirru"
+      | "parse-cirru-list"
+      | "try-parse-cirru-list"
+      | "&try-parse-cirru-list"
+      | "edn:from-dynamic"
+      | "edn:distinct"
+      | "edn:sort"
+      | "tagging-edn"
+      | "unsafe-coerce"
+      | "try"
+      | "eval"
+      | "type-of"
+      | "data-view"
+      | "struct-match"
+      | "&inspect-type"
+      | "&inspect-methods"
+      | "&methods-of"
+      | "&get-def-doc"
+      | "&get-def-schema"
+      | "&enum:validate"
+      | "register-calcit-builtin-impls"
+      | "list?"
+      | "map?"
+      | "set?"
+      | "number?"
+      | "string?"
+      | "bool?"
+      | "tag?"
+      | "symbol?"
+      | "nil?"
+      | "non-nil?"
+      | "enum?"
+      | "struct?"
+      | "fn?"
+      | "tuple?"
+      | "buffer?"
+      | "buf-list?"
+      | "ref?"
+      | "struct-def?"
+      | "enum-def?"
+      | "&list?"
+      | "cirru-quote?"
+      | "::"
+      | "%::"
+      | "turn-tag"
+      | "to-tag"
+      | "turn-symbol"
+      | "&struct:from-map"
+      | "&struct:extend-as"
+      | "&%{}"
+      | "?{}"
+  ) {
+    return Some(ApiLayer::DynamicBoundary);
+  }
   None
+}
+
+fn is_weak_type_token(name: &str) -> bool {
+  matches!(name, "Dynamic" | "AnyFn" | "AnyStruct" | "AnyEnum" | "Nil")
 }
 
 fn cirru_root_head(code: &Cirru) -> Option<&str> {
@@ -372,7 +463,11 @@ fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
   }
 }
 
-fn classify_trait_boundary(trait_def: &crate::calcit::CalcitTrait, visited: &mut HashSet<Arc<str>>) -> Option<ApiLayer> {
+fn classify_trait_boundary(
+  trait_def: &crate::calcit::CalcitTrait,
+  visited: &mut HashSet<Arc<str>>,
+  include_dynamic: bool,
+) -> Option<ApiLayer> {
   if trait_is_external_object(trait_def) {
     return Some(ApiLayer::JsFfiBoundary);
   }
@@ -384,59 +479,83 @@ fn classify_trait_boundary(trait_def: &crate::calcit::CalcitTrait, visited: &mut
       return None;
     }
   }
-  trait_def
-    .method_types
-    .iter()
-    .find_map(|method_ty| classify_schema_boundary(method_ty.as_ref(), visited))
+  trait_def.method_types.iter().fold(None, |acc, method_ty| {
+    merge_layer(acc, classify_schema_boundary(method_ty.as_ref(), visited, include_dynamic))
+  })
 }
 
-fn classify_schema_boundary(annotation: &CalcitTypeAnnotation, visited: &mut HashSet<Arc<str>>) -> Option<ApiLayer> {
+fn classify_schema_boundary(
+  annotation: &CalcitTypeAnnotation,
+  visited: &mut HashSet<Arc<str>>,
+  include_dynamic: bool,
+) -> Option<ApiLayer> {
   match annotation {
     CalcitTypeAnnotation::JsObject | CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => Some(ApiLayer::JsFfiBoundary),
     CalcitTypeAnnotation::FfiResource => Some(ApiLayer::NativeFfiBoundary),
+    CalcitTypeAnnotation::Dynamic
+    | CalcitTypeAnnotation::DynFn
+    | CalcitTypeAnnotation::AnonymousEnum
+    | CalcitTypeAnnotation::Nil
+    | CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred)
+      if include_dynamic =>
+    {
+      Some(ApiLayer::DynamicBoundary)
+    }
+    _ if include_dynamic && annotation.open_family_name().is_some() => Some(ApiLayer::DynamicBoundary),
     CalcitTypeAnnotation::Trait(trait_def) | CalcitTypeAnnotation::DynTrait(trait_def) => {
-      classify_trait_boundary(trait_def.as_ref(), visited)
+      classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic)
     }
     CalcitTypeAnnotation::Fn(signature) => {
       if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi") {
         return Some(ApiLayer::JsFfiBoundary);
       }
-      signature
-        .arg_types
-        .iter()
-        .find_map(|arg| classify_schema_boundary(arg.as_ref(), visited))
-        .or_else(|| {
-          signature
-            .rest_type
-            .as_deref()
-            .and_then(|rest| classify_schema_boundary(rest, visited))
-        })
-        .or_else(|| classify_schema_boundary(signature.return_type.as_ref(), visited))
+      let mut layer = if include_dynamic && signature.open_reason.0.is_some() {
+        Some(ApiLayer::DynamicBoundary)
+      } else {
+        None
+      };
+      for arg in signature.arg_types.iter() {
+        layer = merge_layer(layer, classify_schema_boundary(arg.as_ref(), visited, include_dynamic));
+      }
+      if let Some(rest) = signature.rest_type.as_deref() {
+        layer = merge_layer(layer, classify_schema_boundary(rest, visited, include_dynamic));
+      }
+      merge_layer(
+        layer,
+        classify_schema_boundary(signature.return_type.as_ref(), visited, include_dynamic),
+      )
+    }
+    CalcitTypeAnnotation::Ref(inner, open_reason) => {
+      let own = if include_dynamic && open_reason.0.is_some() {
+        Some(ApiLayer::DynamicBoundary)
+      } else {
+        None
+      };
+      merge_layer(own, classify_schema_boundary(inner.as_ref(), visited, include_dynamic))
     }
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Ref(inner, _)
     | CalcitTypeAnnotation::Nullable(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner) => classify_schema_boundary(inner.as_ref(), visited),
-    CalcitTypeAnnotation::Map(k, v) => {
-      classify_schema_boundary(k.as_ref(), visited).or_else(|| classify_schema_boundary(v.as_ref(), visited))
-    }
-    CalcitTypeAnnotation::Tuple(args) => args.iter().find_map(|arg| classify_schema_boundary(arg.as_ref(), visited)),
+    | CalcitTypeAnnotation::Variadic(inner) => classify_schema_boundary(inner.as_ref(), visited, include_dynamic),
+    CalcitTypeAnnotation::Map(k, v) => merge_layer(
+      classify_schema_boundary(k.as_ref(), visited, include_dynamic),
+      classify_schema_boundary(v.as_ref(), visited, include_dynamic),
+    ),
+    CalcitTypeAnnotation::Tuple(args) => args.iter().fold(None, |acc, arg| {
+      merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
+    }),
     CalcitTypeAnnotation::Struct(struct_def, args) => {
       if let Some(def_ref) = struct_def.definition_ref.as_deref()
         && let Some(layer) = classify_type_ref_name(def_ref)
       {
         return Some(layer);
       }
-      args
-        .iter()
-        .find_map(|arg| classify_schema_boundary(arg.as_ref(), visited))
-        .or_else(|| {
-          struct_def
-            .field_types
-            .iter()
-            .find_map(|field| classify_schema_boundary(field.as_ref(), visited))
-        })
+      let arg_layer = args.iter().fold(None, |acc, arg| {
+        merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
+      });
+      struct_def.field_types.iter().fold(arg_layer, |acc, field| {
+        merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
+      })
     }
     CalcitTypeAnnotation::StructValue(struct_def) | CalcitTypeAnnotation::StructDef(struct_def) => {
       if let Some(def_ref) = struct_def.definition_ref.as_deref()
@@ -444,75 +563,72 @@ fn classify_schema_boundary(annotation: &CalcitTypeAnnotation, visited: &mut Has
       {
         return Some(layer);
       }
-      struct_def
-        .field_types
-        .iter()
-        .find_map(|field| classify_schema_boundary(field.as_ref(), visited))
+      struct_def.field_types.iter().fold(None, |acc, field| {
+        merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
+      })
     }
     CalcitTypeAnnotation::Enum(enum_def, args) => {
-      args
-        .iter()
-        .find_map(|arg| classify_schema_boundary(arg.as_ref(), visited))
-        .or_else(|| {
-          enum_def.variants().iter().find_map(|variant| {
-            variant
-              .payload_types()
-              .iter()
-              .find_map(|payload| classify_schema_boundary(payload.as_ref(), visited))
-          })
+      let arg_layer = args.iter().fold(None, |acc, arg| {
+        merge_layer(acc, classify_schema_boundary(arg.as_ref(), visited, include_dynamic))
+      });
+      enum_def.variants().iter().fold(arg_layer, |acc, variant| {
+        variant.payload_types().iter().fold(acc, |acc, payload| {
+          merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
         })
+      })
     }
     CalcitTypeAnnotation::EnumValue(enum_def) | CalcitTypeAnnotation::EnumDef(enum_def) => {
-      enum_def.variants().iter().find_map(|variant| {
-        variant
-          .payload_types()
-          .iter()
-          .find_map(|payload| classify_schema_boundary(payload.as_ref(), visited))
+      enum_def.variants().iter().fold(None, |acc, variant| {
+        variant.payload_types().iter().fold(acc, |acc, payload| {
+          merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
+        })
       })
     }
     CalcitTypeAnnotation::TypeRef(name, args) => {
       if let Some(layer) = classify_type_ref_name(name.as_ref()) {
         return Some(layer);
       }
-      if let Some(layer) = args.iter().find_map(|arg| classify_schema_boundary(arg.as_ref(), visited)) {
-        return Some(layer);
+      let mut layer = if include_dynamic && is_weak_type_token(name.as_ref()) {
+        Some(ApiLayer::DynamicBoundary)
+      } else {
+        None
+      };
+      for arg in args.iter() {
+        layer = merge_layer(layer, classify_schema_boundary(arg.as_ref(), visited, include_dynamic));
       }
       if !visited.insert(name.clone()) {
-        return None;
+        return layer;
       }
       if let Some(struct_def) = annotation.resolve_to_struct() {
-        return struct_def
-          .field_types
-          .iter()
-          .find_map(|field| classify_schema_boundary(field.as_ref(), visited));
+        return struct_def.field_types.iter().fold(layer, |acc, field| {
+          merge_layer(acc, classify_schema_boundary(field.as_ref(), visited, include_dynamic))
+        });
       }
       if let Some(enum_def) = annotation.resolve_to_enum() {
-        return enum_def.variants().iter().find_map(|variant| {
-          variant
-            .payload_types()
-            .iter()
-            .find_map(|payload| classify_schema_boundary(payload.as_ref(), visited))
+        return enum_def.variants().iter().fold(layer, |acc, variant| {
+          variant.payload_types().iter().fold(acc, |acc, payload| {
+            merge_layer(acc, classify_schema_boundary(payload.as_ref(), visited, include_dynamic))
+          })
         });
       }
       if let Some(union_def) = annotation.resolve_to_union() {
         if let Ok(members) = union_def.checked_members() {
-          return members
-            .iter()
-            .find_map(|member| classify_schema_boundary(&member.annotation, visited));
+          return members.iter().fold(layer, |acc, member| {
+            merge_layer(acc, classify_schema_boundary(&member.annotation, visited, include_dynamic))
+          });
         }
-        return union_def
-          .members()
-          .iter()
-          .find_map(|member| classify_schema_boundary(member.as_ref(), visited));
+        return union_def.members().iter().fold(layer, |acc, member| {
+          merge_layer(acc, classify_schema_boundary(member.as_ref(), visited, include_dynamic))
+        });
       }
       if let Some((trait_def, _)) = annotation.resolve_to_source_trait_with_ref() {
-        return classify_trait_boundary(trait_def.as_ref(), visited);
+        return merge_layer(layer, classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic));
       }
-      None
+      layer
     }
-    CalcitTypeAnnotation::TraitSet(traits) => traits
-      .iter()
-      .find_map(|trait_def| classify_trait_boundary(trait_def.as_ref(), visited)),
+    CalcitTypeAnnotation::TraitSet(traits) => traits.iter().fold(None, |acc, trait_def| {
+      merge_layer(acc, classify_trait_boundary(trait_def.as_ref(), visited, include_dynamic))
+    }),
     _ => None,
   }
 }
@@ -562,18 +678,22 @@ fn collect_pattern_bindings<'a>(pattern: &'a Cirru, bound: &mut HashSet<&'a str>
 }
 
 fn classify_hint_fn_cirru(items: &[Cirru]) -> Option<ApiLayer> {
+  let mut layer = None;
   for item in items {
     if let Cirru::List(pair) = item
       && pair.len() >= 2
-      && matches!((&pair[0], &pair[1]), (Cirru::Leaf(k), Cirru::Leaf(v)) if k.as_ref() == ":features" && v.as_ref() == ":js-ffi")
+      && let (Cirru::Leaf(k), Cirru::Leaf(v)) = (&pair[0], &pair[1])
     {
-      return Some(ApiLayer::JsFfiBoundary);
+      if k.as_ref() == ":features" && v.as_ref() == ":js-ffi" {
+        return Some(ApiLayer::JsFfiBoundary);
+      }
+      if k.as_ref() == ":open" {
+        layer = merge_layer(layer, Some(ApiLayer::DynamicBoundary));
+      }
     }
-    if let Some(layer) = classify_source_cirru_boundary("", item, true, &HashSet::new()) {
-      return Some(layer);
-    }
+    layer = merge_layer(layer, classify_source_cirru_boundary("", item, true, &HashSet::new()));
   }
-  None
+  layer
 }
 
 fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&str>) -> Option<ApiLayer> {
@@ -599,10 +719,18 @@ fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&st
     return Some(ApiLayer::JsFfiBoundary);
   }
 
-  let bare = text.strip_prefix("calcit.core/").unwrap_or(text);
-  let is_qualified_core = text.starts_with("calcit.core/");
+  // `calcit.core/x` and aliases such as `c/x` (from `calcit.core :as c`) name the same builtin.
+  let (bare, is_qualified_core) = match text.split_once('/') {
+    Some((prefix, rest))
+      if prefix == calcit::CORE_NS
+        || program::lookup_ns_target_in_import(namespace, prefix).is_some_and(|target| target.as_ref() == calcit::CORE_NS) =>
+    {
+      (rest, true)
+    }
+    _ => (text, false),
+  };
   if !is_qualified_core
-    && is_js_syntax_procs(bare)
+    && (is_js_syntax_procs(bare) || core_builtin_layer(bare) == Some(ApiLayer::DynamicBoundary))
     && (program::has_def_code(namespace, bare)
       || program::lookup_def_target_in_import(namespace, bare)
         .is_some_and(|target| target.as_ref() != calcit::CORE_NS && !target.starts_with(['|', '"'])))
@@ -613,6 +741,9 @@ fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&st
   if let Some(layer) = classify_type_ref_name(bare) {
     return Some(layer);
   }
+  if is_weak_type_token(bare) || bare == "nil" {
+    return Some(ApiLayer::DynamicBoundary);
+  }
   if bare.starts_with("fs-path:") || bare.starts_with("&fs-") {
     return Some(ApiLayer::WasiHostBoundary);
   }
@@ -620,7 +751,9 @@ fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&st
     return Some(ApiLayer::NativeFfiBoundary);
   }
   match core_builtin_layer(bare) {
-    Some(layer @ (ApiLayer::JsFfiBoundary | ApiLayer::WasiHostBoundary | ApiLayer::NativeFfiBoundary)) => Some(layer),
+    Some(layer @ (ApiLayer::JsFfiBoundary | ApiLayer::WasiHostBoundary | ApiLayer::NativeFfiBoundary | ApiLayer::DynamicBoundary)) => {
+      Some(layer)
+    }
     _ => None,
   }
 }
@@ -630,7 +763,7 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
     Cirru::Leaf(token) => {
       let text = token.as_ref();
       if quoted {
-        return classify_type_ref_name(text);
+        return classify_type_ref_name(text).or_else(|| is_weak_type_token(text).then_some(ApiLayer::DynamicBoundary));
       }
       classify_bare_boundary_token(namespace, text, bound)
     }
@@ -648,22 +781,29 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && head == Some("hint-fn") {
         return classify_hint_fn_cirru(&items[1..]);
       }
+      if !quoted && matches!(head, Some("unsafe-coerce" | "try" | "eval" | "::")) {
+        let inner = items[1..].iter().fold(None, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, bound))
+        });
+        return merge_layer(Some(ApiLayer::DynamicBoundary), inner);
+      }
       if !quoted && matches!(head, Some("defn" | "defmacro")) && items.len() >= 3 {
         let mut inner_bound = bound.clone();
         collect_param_bindings(&items[2], &mut inner_bound);
-        return items[3..]
-          .iter()
-          .find_map(|item| classify_source_cirru_boundary(namespace, item, false, &inner_bound));
+        return items[3..].iter().fold(None, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
+        });
       }
       if !quoted && head == Some("fn") && items.len() >= 2 {
         let mut inner_bound = bound.clone();
         collect_param_bindings(&items[1], &mut inner_bound);
-        return items[2..]
-          .iter()
-          .find_map(|item| classify_source_cirru_boundary(namespace, item, false, &inner_bound));
+        return items[2..].iter().fold(None, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
+        });
       }
       if !quoted && matches!(head, Some("let" | "let*")) && items.len() >= 2 {
         let mut inner_bound = bound.clone();
+        let mut layer = None;
         if let Cirru::List(bindings) = &items[1] {
           for binding in bindings {
             if let Cirru::List(pair) = binding
@@ -671,47 +811,42 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
               && let Cirru::Leaf(name) = &pair[0]
             {
               for rhs in &pair[1..] {
-                if let Some(layer) = classify_source_cirru_boundary(namespace, rhs, false, &inner_bound) {
-                  return Some(layer);
-                }
+                layer = merge_layer(layer, classify_source_cirru_boundary(namespace, rhs, false, &inner_bound));
               }
               if !name.starts_with(['|', '"', ':']) {
                 inner_bound.insert(name.as_ref());
               }
-            } else if let Some(layer) = classify_source_cirru_boundary(namespace, binding, false, &inner_bound) {
-              return Some(layer);
+            } else {
+              layer = merge_layer(layer, classify_source_cirru_boundary(namespace, binding, false, &inner_bound));
             }
           }
         }
-        return items[2..]
-          .iter()
-          .find_map(|item| classify_source_cirru_boundary(namespace, item, false, &inner_bound));
+        return items[2..].iter().fold(layer, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
+        });
       }
       if !quoted && head == Some("&let") && items.len() >= 2 {
         let mut inner_bound = bound.clone();
+        let mut layer = None;
         if let Cirru::List(pair) = &items[1]
           && pair.len() >= 2
           && let Cirru::Leaf(name) = &pair[0]
         {
           for rhs in &pair[1..] {
-            if let Some(layer) = classify_source_cirru_boundary(namespace, rhs, false, &inner_bound) {
-              return Some(layer);
-            }
+            layer = merge_layer(layer, classify_source_cirru_boundary(namespace, rhs, false, &inner_bound));
           }
           if !name.starts_with(['|', '"', ':']) {
             inner_bound.insert(name.as_ref());
           }
-        } else if let Some(layer) = classify_source_cirru_boundary(namespace, &items[1], false, &inner_bound) {
-          return Some(layer);
+        } else {
+          layer = merge_layer(layer, classify_source_cirru_boundary(namespace, &items[1], false, &inner_bound));
         }
-        return items[2..]
-          .iter()
-          .find_map(|item| classify_source_cirru_boundary(namespace, item, false, &inner_bound));
+        return items[2..].iter().fold(layer, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, &inner_bound))
+        });
       }
       if !quoted && head == Some("match") && items.len() >= 2 {
-        if let Some(layer) = classify_source_cirru_boundary(namespace, &items[1], false, bound) {
-          return Some(layer);
-        }
+        let mut layer = classify_source_cirru_boundary(namespace, &items[1], false, bound);
         for branch in &items[2..] {
           if let Cirru::List(parts) = branch
             && parts.len() >= 2
@@ -719,34 +854,31 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
             if let Cirru::List(pattern) = &parts[0]
               && let Some(Cirru::Leaf(pat_head)) = pattern.first()
               && !pat_head.starts_with(':')
-              && let Some(layer) = classify_type_ref_name(pat_head.as_ref())
+              && let Some(pat_layer) = classify_type_ref_name(pat_head.as_ref())
             {
-              return Some(layer);
+              layer = merge_layer(layer, Some(pat_layer));
             }
             let mut branch_bound = bound.clone();
             collect_pattern_bindings(&parts[0], &mut branch_bound);
-            if let Some(layer) = parts[1..]
-              .iter()
-              .find_map(|item| classify_source_cirru_boundary(namespace, item, false, &branch_bound))
-            {
-              return Some(layer);
+            for item in &parts[1..] {
+              layer = merge_layer(layer, classify_source_cirru_boundary(namespace, item, false, &branch_bound));
             }
-          } else if let Some(layer) = classify_source_cirru_boundary(namespace, branch, false, bound) {
-            return Some(layer);
+          } else {
+            layer = merge_layer(layer, classify_source_cirru_boundary(namespace, branch, false, bound));
           }
         }
-        return None;
+        return layer;
       }
       if !quoted && matches!(head, Some("defstruct" | "defenum" | "defunion" | "deftrait" | "deftype" | "def")) && items.len() >= 2 {
-        return items[2..]
-          .iter()
-          .find_map(|item| classify_source_cirru_boundary(namespace, item, false, bound));
+        return items[2..].iter().fold(None, |acc, item| {
+          merge_layer(acc, classify_source_cirru_boundary(namespace, item, false, bound))
+        });
       }
       let next_quoted = quoted || matches!(head, Some("quote" | "quasiquote"));
       let start = if matches!(head, Some("quote" | "quasiquote")) { 1 } else { 0 };
-      items[start..]
-        .iter()
-        .find_map(|item| classify_source_cirru_boundary(namespace, item, next_quoted, bound))
+      items[start..].iter().fold(None, |acc, item| {
+        merge_layer(acc, classify_source_cirru_boundary(namespace, item, next_quoted, bound))
+      })
     }
   }
 }
@@ -779,19 +911,24 @@ pub fn classify_code_entry(namespace: &str, definition: &str, entry: &CodeEntry)
   if entry.tags.iter().any(|tag| tag.ref_str() == "macro") || cirru_root_head(&entry.code) == Some("defmacro") {
     return ApiLayer::CompileTimeMacro;
   }
-  let schema_layer = calcit::with_type_annotation_warning_context(format!("{namespace}/{definition}"), || {
-    let qualified = super::resolve_namespace_type_refs_for_body(entry.schema.clone(), namespace);
-    classify_schema_boundary(qualified.as_ref(), &mut HashSet::new())
-  });
-  if let Some(layer) = schema_layer {
-    return layer;
-  }
-  if namespace != calcit::CORE_NS
-    && let Some(layer) = classify_source_cirru_boundary(namespace, &entry.code, false, &HashSet::new())
-  {
-    return layer;
-  }
-  ApiLayer::StaticCore
+  let include_dynamic = namespace != calcit::CORE_NS;
+  let schema_layer = if !snapshot::schema_annotation_is_missing(&entry.schema) {
+    calcit::with_type_annotation_warning_context(format!("{namespace}/{definition}"), || {
+      let qualified = super::resolve_namespace_type_refs_for_body(entry.schema.clone(), namespace);
+      classify_schema_boundary(qualified.as_ref(), &mut HashSet::new(), include_dynamic)
+    })
+  } else if namespace != calcit::CORE_NS && cirru_root_head(&entry.code) == Some("defref") {
+    // A `defref` without a schema falls back to `Dynamic`.
+    Some(ApiLayer::DynamicBoundary)
+  } else {
+    None
+  };
+  let code_layer = if namespace != calcit::CORE_NS {
+    classify_source_cirru_boundary(namespace, &entry.code, false, &HashSet::new())
+  } else {
+    None
+  };
+  merge_layer(schema_layer, code_layer).unwrap_or(ApiLayer::StaticCore)
 }
 
 /// Classify a special builtin entry exposed only via `query`'s builtin metadata table.
@@ -807,6 +944,9 @@ pub fn classify_special_builtin(namespace: &str, definition: &str, semantic_tags
   }
   if semantic_tags.contains(&"macro") {
     return ApiLayer::CompileTimeMacro;
+  }
+  if semantic_tags.contains(&"dynamic") {
+    return ApiLayer::DynamicBoundary;
   }
   if namespace == calcit::CORE_NS
     && let Some(layer) = core_builtin_layer(definition)
@@ -868,6 +1008,11 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "&data-to-code"
       | "&extract-code-into-edn"
       | "&reset-gensym-index!"
+      | "::"
+      | "tagging-edn"
+      | "turn-tag"
+      | "to-tag"
+      | "turn-symbol"
       // Open Dynamic parsers / decoders (prefer closed DataShapeGraph or EdnValue/JsonValue)
       | "parse-cirru-edn"
       | "try-parse-cirru-edn"
@@ -983,6 +1128,8 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | NativeStructFromMap
     | NativeStructExtendAs
     | NativeLooseStruct => Some("runtime reflection or dynamic structure primitive"),
+    NativeEnum => Some("anonymous untyped enum constructor `::` (use a nominal `defenum`)"),
+    TurnTag | TurnSymbol => Some("dynamic runtime interning primitive (use literal tags/symbols)"),
     ParseCirru
     | NativeTryParseCirru
     | ParseCirruList
@@ -1184,12 +1331,14 @@ pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation
   }
   match annotation {
     CalcitTypeAnnotation::Dynamic => Some("unproven `Dynamic`".to_owned()),
+    CalcitTypeAnnotation::Nil => Some("legacy `Nil` type; use `Option<T>` or `Unit`".to_owned()),
     CalcitTypeAnnotation::DynFn => Some("open family type `AnyFn` / bare `Fn`".to_owned()),
     CalcitTypeAnnotation::AnonymousEnum => Some("open family type `AnyEnum` / bare `Enum`".to_owned()),
     CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
       Some("open family type `AnyStruct` / bare `Struct`".to_owned())
     }
     CalcitTypeAnnotation::JsObject => Some("JS host handle `JsObject`".to_owned()),
+    CalcitTypeAnnotation::Nullable(_, NullableOrigin::Inferred) => Some("inferred nullable type; use `Option<T>`".to_owned()),
     CalcitTypeAnnotation::Nullable(_, NullableOrigin::JsHost) => Some("JS nullable host type `JsNullish`".to_owned()),
     CalcitTypeAnnotation::FfiResource => Some("native host handle `FfiResource`".to_owned()),
     CalcitTypeAnnotation::Fn(signature) => {
@@ -1211,10 +1360,9 @@ pub(super) fn find_non_static_core_type_reason(annotation: &CalcitTypeAnnotation
       }
       find_non_static_core_type_reason(signature.return_type.as_ref(), visited)
     }
-    CalcitTypeAnnotation::List(inner)
-    | CalcitTypeAnnotation::Set(inner)
-    | CalcitTypeAnnotation::Nullable(inner, _)
-    | CalcitTypeAnnotation::Variadic(inner) => find_non_static_core_type_reason(inner.as_ref(), visited),
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
+      find_non_static_core_type_reason(inner.as_ref(), visited)
+    }
     CalcitTypeAnnotation::Ref(inner, open_reason) => {
       if let Some(reason) = open_reason.0 {
         return Some(format!("open boundary reason `(:open {})`", reason.as_str()));
@@ -1486,6 +1634,10 @@ fn check_type_annotation_form(type_form: &Calcit, ns: &str, def: &str, context: 
 
 fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) -> Option<(String, Option<NodeLocation>)> {
   match expr {
+    Calcit::Nil => Some((
+      format!("bare `nil` literal is not allowed in Static Core `{ns}/{def}`; use `Option :none` (`None`) or `&unit` (`Unit`)"),
+      None,
+    )),
     Calcit::Syntax(CalcitSyntax::Try, _) => Some((
       format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `match` instead"),
       expr.get_location(),
@@ -1654,6 +1806,10 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
             && let Some(Calcit::List(branches)) = items.get(3)
           {
             for branch in branches.iter() {
+              // Unused variant / wildcard slots in lowered indexed `match` tables hold `Calcit::Nil` sentinels.
+              if matches!(branch, Calcit::Nil) {
+                continue;
+              }
               if let Calcit::List(parts) = branch
                 && parts.len() >= 2
               {
@@ -1870,7 +2026,13 @@ pub(super) fn validate_definition(
     ));
   }
 
-  let declared_schema = super::resolve_namespace_type_refs_for_body(program::lookup_def_schema(ns, def), ns);
+  let raw_schema = program::lookup_def_schema(ns, def);
+  let schema_missing = snapshot::schema_annotation_is_missing(&raw_schema);
+  let declared_schema = if schema_missing {
+    raw_schema
+  } else {
+    super::resolve_namespace_type_refs_for_body(raw_schema, ns)
+  };
   let is_macro = matches!(
     source,
     Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro")
@@ -1913,6 +2075,15 @@ pub(super) fn validate_definition(
       ));
     }
   } else {
+    if is_defref_source(source) {
+      return Err(static_core_error(
+        format!(
+          "unannotated `defref` `{ns}/{def}` falls back to `Dynamic` without an explicit `:schema`; add `:schema $ quote $ Ref <ClosedType>`"
+        ),
+        call_stack,
+        def_location,
+      ));
+    }
     let inferred = super::infer_static_type_from_expr(resolved).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
     if let Some(reason) = find_non_static_core_type_reason(inferred.as_ref(), &mut HashSet::new()) {
       return Err(static_core_error(
@@ -1932,6 +2103,282 @@ pub(super) fn validate_definition(
   }
 
   Ok(())
+}
+
+fn calcit_root_head(source: &Calcit) -> Option<&str> {
+  match source {
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Symbol { sym, .. }) => Some(sym.as_ref()),
+      Some(Calcit::Syntax(syntax, _)) => Some(match syntax {
+        CalcitSyntax::Defn => "defn",
+        CalcitSyntax::Defmacro => "defmacro",
+        CalcitSyntax::Defref => "defref",
+        CalcitSyntax::DefWasmImport => "defwasm-import",
+        CalcitSyntax::DefWasmExport => "defwasm-export",
+        _ => return None,
+      }),
+      _ => None,
+    },
+    _ => None,
+  }
+}
+
+fn is_defref_source(source: &Calcit) -> bool {
+  calcit_root_head(source) == Some("defref")
+}
+
+fn project_open_reason(note: crate::calcit::FnOpenReasonNote) -> Option<crate::calcit::FnOpenReason> {
+  note.0.filter(|reason| *reason != crate::calcit::FnOpenReason::Intrinsic)
+}
+
+fn signature_isolates_weak_types(signature: &crate::calcit::CalcitFnTypeAnnotation) -> bool {
+  project_open_reason(signature.open_reason).is_some() || signature.features.iter().any(|tag| tag.ref_str() == "js-ffi")
+}
+
+fn find_unisolated_weak_type(annotation: &Arc<CalcitTypeAnnotation>) -> Option<&'static str> {
+  super::schema_validation::find_schema_annotation_with(
+    annotation,
+    "schema",
+    &mut |candidate, _| match candidate.as_ref() {
+      CalcitTypeAnnotation::Dynamic => Some("Dynamic"),
+      CalcitTypeAnnotation::DynFn => Some("AnyFn"),
+      CalcitTypeAnnotation::AnonymousEnum => Some("AnyEnum"),
+      CalcitTypeAnnotation::Custom(custom) if matches!(custom.as_ref(), Calcit::Tag(tag) if tag.ref_str() == "struct") => {
+        Some("AnyStruct")
+      }
+      _ => candidate.open_family_name(),
+    },
+    &|candidate| match candidate.as_ref() {
+      CalcitTypeAnnotation::Fn(signature) => signature_isolates_weak_types(signature),
+      CalcitTypeAnnotation::Ref(_, open_reason) => project_open_reason(*open_reason).is_some(),
+      _ => false,
+    },
+  )
+}
+
+fn find_nominal_weak_type(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Option<&'static str> {
+  if is_deftype_source(source) {
+    if let Calcit::List(items) = resolved
+      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+      && let Some(type_form) = items.get(1)
+    {
+      let parsed =
+        super::resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
+      return find_unisolated_weak_type(&parsed);
+    }
+    return None;
+  }
+  let self_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![]));
+  if let Some(struct_def) = self_ref.resolve_to_struct() {
+    return struct_def.field_types.iter().find_map(find_unisolated_weak_type);
+  }
+  if let Some(enum_def) = self_ref.resolve_to_enum() {
+    return enum_def
+      .variants()
+      .iter()
+      .flat_map(|variant| variant.payload_types().iter())
+      .find_map(find_unisolated_weak_type);
+  }
+  if let Some(union_def) = self_ref.resolve_to_union() {
+    return match union_def.checked_members() {
+      Ok(members) => members.iter().find_map(|member| find_unisolated_weak_type(&member.annotation)),
+      Err(_) => union_def.members().iter().find_map(find_unisolated_weak_type),
+    };
+  }
+  if let Some((trait_def, _)) = self_ref.resolve_to_source_trait_with_ref() {
+    return trait_def.method_types.iter().find_map(find_unisolated_weak_type);
+  }
+  None
+}
+
+fn fn_has_isolated_boundary_hint(body: &[Calcit]) -> bool {
+  body.iter().any(|item| {
+    let Calcit::List(list) = item else {
+      return false;
+    };
+    if let CalcitCallKind::TypedFnHint(signature, _) = list.call_kind() {
+      return signature_isolates_weak_types(signature);
+    }
+    CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(item)
+      .and_then(|parsed| match parsed.as_ref() {
+        CalcitTypeAnnotation::Fn(signature) => Some(signature_isolates_weak_types(signature)),
+        _ => None,
+      })
+      .unwrap_or(false)
+  })
+}
+
+/// A weak-type use that the `:dynamic` policy reports inside a definition body.
+enum WeakUse {
+  Coerce(Option<NodeLocation>),
+  Signature(&'static str, Option<NodeLocation>),
+}
+
+/// The first weak type that one explicit `hint-fn` form leaves unisolated.
+fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
+  let Calcit::List(list) = expr else {
+    return None;
+  };
+  let annotation = if let CalcitCallKind::TypedFnHint(signature, _) = list.call_kind() {
+    Arc::new(CalcitTypeAnnotation::Fn(signature.clone()))
+  } else if let Some(parsed) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(expr) {
+    parsed
+  } else {
+    let form = list.get(1).filter(|_| list.len() == 2)?;
+    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[])
+  };
+  find_unisolated_weak_type(&annotation)
+}
+
+fn find_unisolated_weak_use(expr: &Calcit, isolated: bool) -> Option<WeakUse> {
+  match expr {
+    Calcit::Fn { info, .. } => {
+      let fn_isolated = isolated || fn_has_isolated_boundary_hint(&info.body);
+      info.body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
+    }
+    Calcit::Impl(impl_def) => impl_def.values.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+    Calcit::Thunk(thunk) => find_unisolated_weak_use(thunk.get_code(), isolated),
+    Calcit::Recur(items) => items.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+    Calcit::List(list) => {
+      let items: Vec<&Calcit> = list.iter().collect();
+      match items.first().copied() {
+        Some(Calcit::Syntax(CalcitSyntax::UnsafeCoerce, head_ns)) => {
+          if !isolated && head_ns.as_ref() != calcit::CORE_NS {
+            return Some(WeakUse::Coerce(expr.get_location()));
+          }
+          items.get(1).and_then(|value| find_unisolated_weak_use(value, isolated))
+        }
+        Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => {
+          // Each explicit signature is checked at its own position, so a nested one is not hidden by the outer closed signature.
+          if isolated {
+            return None;
+          }
+          hint_form_weak_type(expr).map(|kind| WeakUse::Signature(kind, expr.get_location()))
+        }
+        Some(Calcit::Syntax(CalcitSyntax::Defmacro | CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _)) => None,
+        Some(Calcit::Syntax(CalcitSyntax::Defn, _)) if items.len() >= 4 => {
+          let body: Vec<Calcit> = items[3..].iter().map(|it| (*it).clone()).collect();
+          let fn_isolated = isolated || fn_has_isolated_boundary_hint(&body);
+          body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
+        }
+        _ => items.into_iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+      }
+    }
+    Calcit::Map(map) => map
+      .iter()
+      .find_map(|(k, v)| find_unisolated_weak_use(k, isolated).or_else(|| find_unisolated_weak_use(v, isolated))),
+    Calcit::Set(set) => set.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+    _ => None,
+  }
+}
+
+fn is_host_ffi_definition(ns: &str, def: &str, source: &Calcit, declared_schema: &CalcitTypeAnnotation) -> bool {
+  if matches!(calcit_root_head(source), Some("defwasm-import" | "defwasm-export")) {
+    return true;
+  }
+  if let Some(ffi) = program::lookup_def_ffi(ns, def)
+    && (ffi_metadata_target(&ffi).is_some() || ffi_metadata_value(&ffi, "js").is_some() || ffi_metadata_is_external_object(&ffi))
+  {
+    return true;
+  }
+  // Only a boundary declared on the definition itself exempts it; a nested host
+  // callback exempts just its own subtree (handled by `find_unisolated_weak_type`).
+  matches!(declared_schema, CalcitTypeAnnotation::Fn(signature) if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi"))
+}
+
+/// Enforce configurable entry `:feature-policy` `:dynamic` (`:allow` | `:warn` | `:error`)
+/// so weak/open types (`Dynamic`, `AnyEnum`/`AnyFn`/`AnyStruct`, unannotated `defref`,
+/// and user-written `unsafe-coerce`) stay confined to explicit host FFI or `(:open ...)` boundaries.
+pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Vec<LocatedWarning> {
+  let policy = program::configured_feature_policy(DYNAMIC_POLICY).unwrap_or(FeaturePolicy::Allow);
+  let (code, severity_label) = match policy {
+    FeaturePolicy::Allow => return vec![],
+    FeaturePolicy::Warn => (DYNAMIC_BOUNDARY_WARNING, "Warning"),
+    FeaturePolicy::Error => (DYNAMIC_BOUNDARY_ERROR, "Error"),
+  };
+  if calcit_root_head(source) == Some("defmacro") {
+    return vec![];
+  }
+  let raw_schema = program::lookup_def_schema(ns, def);
+  let schema_missing = snapshot::schema_annotation_is_missing(&raw_schema);
+  let declared_schema = if schema_missing {
+    raw_schema
+  } else {
+    super::resolve_namespace_type_refs_for_body(raw_schema, ns)
+  };
+  if is_host_ffi_definition(ns, def, source, declared_schema.as_ref()) {
+    return vec![];
+  }
+  let def_location = NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![]));
+  let make_warning = |message: String, loc: Option<NodeLocation>| {
+    LocatedWarning::new_with_detail(
+      format!("[{severity_label}] {message}"),
+      loc.unwrap_or_else(|| def_location.clone()),
+      Some(code.to_owned()),
+      None,
+    )
+  };
+
+  if is_defref_source(source) && schema_missing {
+    return vec![make_warning(
+      format!(
+        "unannotated `defref` `{ns}/{def}` falls back to `Dynamic`; add `:schema $ quote $ Ref <Type>` or mark reviewed dynamic state as `quote $ Ref Dynamic (:open :cache)`"
+      ),
+      source.get_location(),
+    )];
+  }
+
+  let weak_use_warning = |weak_use: WeakUse| match weak_use {
+    WeakUse::Coerce(loc) => make_warning(
+      format!(
+        "`unsafe-coerce` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; move coercions into a host adapter or narrow with `match`/`try-decode-map-as`/`any:downcast`"
+      ),
+      loc,
+    ),
+    WeakUse::Signature(kind, loc) => make_warning(
+      format!(
+        "nested function signature in `{ns}/{def}` uses unisolated weak type `{kind}`; mark its own `(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)` or `:features :js-ffi`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
+      ),
+      loc,
+    ),
+  };
+
+  if is_deftype_source(source) || is_nominal_type_declaration(source, resolved) {
+    if let Some(kind) = find_nominal_weak_type(ns, def, source, resolved) {
+      return vec![make_warning(
+        format!(
+          "nominal type or alias `{ns}/{def}` uses weak type `{kind}` outside an FFI/open boundary; use a concrete type, `:generics`, `(Dyn Trait)`, or `Any` (`any:box`/`any:downcast`)"
+        ),
+        source.get_location(),
+      )];
+    }
+    if is_deftype_source(source) {
+      return vec![];
+    }
+    // Implementation bodies (`defimpl`) hold ordinary function values.
+    return find_unisolated_weak_use(resolved, false)
+      .map(weak_use_warning)
+      .into_iter()
+      .collect();
+  }
+
+  if !schema_missing && let Some(kind) = find_unisolated_weak_type(&declared_schema) {
+    return vec![make_warning(
+      format!(
+        "`{ns}/{def}` schema uses unisolated weak type `{kind}`; move dynamic logic into FFI (`:features :js-ffi`), mark `(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
+      ),
+      None,
+    )];
+  }
+
+  let top_isolated = matches!(
+    declared_schema.as_ref(),
+    CalcitTypeAnnotation::Fn(signature) if signature_isolates_weak_types(signature)
+  );
+  find_unisolated_weak_use(resolved, top_isolated)
+    .map(weak_use_warning)
+    .into_iter()
+    .collect()
 }
 
 #[cfg(test)]
@@ -2023,6 +2470,21 @@ mod tests {
           "use-native",
           "defn use-native (x)\n  hint-fn $ Fn FfiResource (-> FfiResource)\n  , x",
         ),
+        ("use-dyn", "defn use-dyn (x)\n  hint-fn $ Fn Dynamic (-> String)\n  , |dyn"),
+        (
+          "use-open-decode",
+          "defn use-open-decode (x)\n  hint-fn $ Fn Dynamic (-> String) (:open :decode)\n  , |ok",
+        ),
+        (
+          "use-coerce",
+          "defn use-coerce (x)\n  hint-fn $ Fn Number (-> String)\n  unsafe-coerce x String",
+        ),
+        ("use-anon-enum", "defn use-anon-enum ()\n  :: :ok 1"),
+        ("use-any-box", "defn use-any-box (x)\n  hint-fn $ Fn Number (-> Any)\n  any:box x"),
+        (
+          "use-js-with-dyn",
+          "defn use-js-with-dyn (obj)\n  hint-fn $ Fn JsObject (-> Dynamic) (:features :js-ffi)\n  , obj",
+        ),
       ],
     );
     let file = snap.files.get(app_ns).expect("app file");
@@ -2035,11 +2497,19 @@ mod tests {
       ApiLayer::StaticCore
     );
     assert_eq!(
+      classify_code_entry(app_ns, "use-any-box", file.defs.get("use-any-box").unwrap()),
+      ApiLayer::StaticCore
+    );
+    assert_eq!(
       classify_code_entry(app_ns, "double-expr", file.defs.get("double-expr").unwrap()),
       ApiLayer::CompileTimeMacro
     );
     assert_eq!(
       classify_code_entry(app_ns, "use-js", file.defs.get("use-js").unwrap()),
+      ApiLayer::JsFfiBoundary
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "use-js-with-dyn", file.defs.get("use-js-with-dyn").unwrap()),
       ApiLayer::JsFfiBoundary
     );
     assert_eq!(
@@ -2050,6 +2520,13 @@ mod tests {
       classify_code_entry(app_ns, "use-native", file.defs.get("use-native").unwrap()),
       ApiLayer::NativeFfiBoundary
     );
+    for name in ["use-dyn", "use-open-decode", "use-coerce", "use-anon-enum"] {
+      assert_eq!(
+        classify_code_entry(app_ns, name, file.defs.get(name).unwrap()),
+        ApiLayer::DynamicBoundary,
+        "{name} should classify as dynamic-boundary"
+      );
+    }
 
     assert_eq!(
       classify_special_builtin("calcit.core", "to-js-data", &["js-ffi"]),
@@ -2068,6 +2545,68 @@ mod tests {
       ApiLayer::NativeFfiBoundary
     );
     assert_eq!(classify_special_builtin("calcit.core", "range", &["list"]), ApiLayer::StaticCore);
+    for dyn_name in ["parse-cirru-edn", "try-parse-json", "unsafe-coerce", "type-of", "::"] {
+      assert_eq!(
+        classify_special_builtin("calcit.core", dyn_name, &[]),
+        ApiLayer::DynamicBoundary,
+        "calcit.core/{dyn_name} should classify as dynamic-boundary"
+      );
+    }
+    assert_eq!(
+      core_builtin_layer("try-decode-map-as"),
+      None,
+      "closed DataShapeGraph codec remains static-core"
+    );
+    assert_eq!(core_builtin_layer("map"), None, "calcit.core/map remains static-core");
+  }
+
+  #[test]
+  fn classifies_unannotated_defref_as_dynamic_boundary() {
+    let app_ns = "app.static_core_alias_classify";
+    let snap = build_test_snapshot_with_ns(
+      app_ns,
+      "ns app.static_core_alias_classify\n  :require\n    calcit.core :as c",
+      &[
+        (
+          "aliased-list?",
+          "defn aliased-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  c/list? xs",
+        ),
+        (
+          "qualified-list?",
+          "defn qualified-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
+        ),
+        (
+          "aliased-map",
+          "defn aliased-map (xs)\n  hint-fn $ Fn (List Number) (-> (List Number))\n  c/map xs inc",
+        ),
+        ("*unannotated", "defref *unannotated $ {}"),
+        ("*closed", "defref *closed 0"),
+      ],
+    );
+    let file = snap.files.get(app_ns).expect("app file");
+    let mut closed = file.defs.get("*closed").unwrap().clone();
+    closed.schema =
+      snapshot::parse_schema_annotation_for_write(&cirru_parser::parse("Ref Number").unwrap().pop().unwrap()).expect("valid schema");
+    assert_eq!(
+      classify_code_entry(app_ns, "qualified-list?", file.defs.get("qualified-list?").unwrap()),
+      ApiLayer::DynamicBoundary,
+      "qualified reflective builtin"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "aliased-map", file.defs.get("aliased-map").unwrap()),
+      ApiLayer::StaticCore,
+      "closed builtins stay static-core"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "*unannotated", file.defs.get("*unannotated").unwrap()),
+      ApiLayer::DynamicBoundary,
+      "unannotated defref falls back to Dynamic"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "*closed", &closed),
+      ApiLayer::StaticCore,
+      "an explicit closed Ref schema stays static-core"
+    );
   }
 
   #[test]
@@ -2167,6 +2706,32 @@ mod tests {
         "bad-eval",
         "defn bad-eval ()\n  hint-fn $ Fn (-> Number)\n  eval $ quote 1",
       ),
+      (
+        "bare nil literal",
+        "bad-nil-lit",
+        "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
+      ),
+      (
+        "legacy Nil type annotation",
+        "bad-nil-type",
+        "defn bad-nil-type (x)\n  hint-fn $ Fn Nil (-> Unit)\n  , &unit",
+      ),
+      (
+        "anonymous untyped enum constructor ::",
+        "bad-anon-enum",
+        "defn bad-anon-enum ()\n  hint-fn $ Fn (-> Number)\n  let ((e $ :: :ok 1))\n    , 1",
+      ),
+      (
+        "turn-tag runtime interning",
+        "bad-turn-tag",
+        "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  turn-tag s",
+      ),
+      (
+        "tagging-edn open helper",
+        "bad-tagging-edn",
+        "defn bad-tagging-edn ()\n  hint-fn $ Fn (-> String)\n  tagging-edn |:ok\n  , |done",
+      ),
+      ("unannotated defref", "*bad-unannotated-ref", "defref *bad-unannotated-ref $ {}"),
     ];
 
     for (label, def, code) in cases {
@@ -2180,6 +2745,28 @@ mod tests {
         "{label} returned wrong error code: {err:?}"
       );
     }
+
+    // The nil case keeps a closed signature, so only the literal can fail it.
+    let nil_err = load_test_app_and_check(
+      &["bad-nil-lit"],
+      &[(
+        "bad-nil-lit",
+        "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
+      )],
+    )
+    .expect_err("bare nil literal must fail");
+    assert!(
+      format!("{nil_err:?}").contains("bare `nil` literal"),
+      "expected the literal-specific reason: {nil_err:?}"
+    );
+    let unit_ok = load_test_app_and_check(
+      &["ok-unit-let"],
+      &[(
+        "ok-unit-let",
+        "defn ok-unit-let ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x &unit))\n    , &unit",
+      )],
+    );
+    assert!(unit_ok.is_ok(), "&unit binding must pass Static Core: {unit_ok:?}");
   }
 
   #[test]
@@ -2339,7 +2926,7 @@ mod tests {
       scope: Arc::new(crate::calcit::CalcitScope::default()),
       args: Arc::new(crate::calcit::CalcitFnArgs::Args(vec![])),
       call_shape: crate::calcit::CalcitFnCallShape::fixed(0),
-      body: vec![Calcit::Nil],
+      body: vec![Calcit::Unit],
       generics: Arc::new(vec![]),
       where_bounds: Arc::new(vec![]),
       return_type: Arc::new(CalcitTypeAnnotation::Unit),
@@ -2502,12 +3089,181 @@ mod tests {
       defaults: Arc::new(vec![None]),
     });
     assert_eq!(
-      classify_schema_boundary(&CalcitTypeAnnotation::Trait(js_trait.clone()), &mut HashSet::new()),
+      classify_schema_boundary(&CalcitTypeAnnotation::Trait(js_trait.clone()), &mut HashSet::new(), true),
       Some(ApiLayer::JsFfiBoundary)
     );
     assert_eq!(
-      classify_schema_boundary(&CalcitTypeAnnotation::DynTrait(js_trait), &mut HashSet::new()),
+      classify_schema_boundary(&CalcitTypeAnnotation::DynTrait(js_trait), &mut HashSet::new(), true),
       Some(ApiLayer::JsFfiBoundary)
     );
+  }
+
+  #[test]
+  fn dynamic_boundary_policy_isolates_weak_types_to_ffi_and_open_boundaries() {
+    let _program_guard = program::lock_program_test_state();
+    let app_ns = "app.dynamic_policy_test";
+    let mut snap = build_test_snapshot(
+      app_ns,
+      &[
+        ("BadRec", "defstruct BadRec (:x Dynamic)"),
+        ("*unannotated", "defref *unannotated $ {}"),
+        ("*cache", "defref *cache $ {}"),
+        ("bad-fn", "defn bad-fn (x)\n  , |dyn"),
+        ("open-fn", "defn open-fn (x)\n  , |ok"),
+        ("ffi-fn", "defn ffi-fn (x)\n  , x"),
+        ("closed-any", "defn closed-any (x)\n  any:box x"),
+        ("bad-coerce", "defn bad-coerce (x)\n  unsafe-coerce x String"),
+        (
+          "bad-nested-sig",
+          "defn bad-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String)\n      , |ok))\n    , |done",
+        ),
+        (
+          "open-nested-sig",
+          "defn open-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String) (:open :decode)\n      , |ok))\n    , |done",
+        ),
+        ("bad-callback-dyn", "defn bad-callback-dyn (cb x)\n  , |ok"),
+        ("ok-callback", "defn ok-callback (cb x)\n  , |ok"),
+        ("BoxA", "defstruct BoxA (:x Number) (:impls Renderable)"),
+        ("BoxB", "defstruct BoxB (:x Number) (:impls Renderable)"),
+        ("Renderable", "deftrait Renderable (.render $ Fn Self (-> String))"),
+        (
+          "BoxA-Renderable",
+          "defimpl BoxA Renderable\n  .render $ fn (s)\n    hint-fn $ Fn BoxA (-> String)\n    unsafe-coerce (:x s) String",
+        ),
+        (
+          "BoxB-Renderable",
+          "defimpl BoxB Renderable\n  .render $ fn (s)\n    hint-fn $ Fn BoxB (-> String)\n    to-string (:x s)",
+        ),
+      ],
+    );
+    let defs = &mut snap.files.get_mut(app_ns).expect("app file").defs;
+    let parse_schema = |src: &str| {
+      let parsed = cirru_parser::parse(src).expect("schema parses").pop().expect("form");
+      snapshot::parse_schema_annotation_for_write(&parsed).expect("valid schema")
+    };
+    defs.get_mut("*cache").unwrap().schema = parse_schema("Ref Dynamic (:open :cache)");
+    defs.get_mut("bad-fn").unwrap().schema = parse_schema("Fn Dynamic (-> String)");
+    defs.get_mut("open-fn").unwrap().schema = parse_schema("Fn Dynamic (-> String) (:open :decode)");
+    defs.get_mut("ffi-fn").unwrap().schema = parse_schema("Fn JsObject (-> Dynamic) (:features :js-ffi)");
+    defs.get_mut("closed-any").unwrap().schema = parse_schema("Fn Number (-> Any)");
+    defs.get_mut("bad-coerce").unwrap().schema = parse_schema("Fn Number (-> String)");
+    defs.get_mut("bad-nested-sig").unwrap().schema = parse_schema("Fn (-> String)");
+    defs.get_mut("open-nested-sig").unwrap().schema = parse_schema("Fn (-> String)");
+    defs.get_mut("bad-callback-dyn").unwrap().schema =
+      parse_schema("Fn (Fn JsObject (-> Unit) (:features :js-ffi)) Dynamic (-> String)");
+    defs.get_mut("ok-callback").unwrap().schema = parse_schema("Fn (Fn JsObject (-> Unit) (:features :js-ffi)) Number (-> String)");
+
+    {
+      let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
+      *prgm = program::extract_program_data(&snap).expect("extract program data");
+    }
+    program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+
+    let run_checks = |policy_map: HashMap<String, FeaturePolicy>| -> HashMap<&'static str, Vec<LocatedWarning>> {
+      program::configure_entry_feature_policy(&policy_map);
+      program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+      let warnings = RefCell::new(vec![]);
+      let call_stack = CallStackList::default();
+      let mut out = HashMap::new();
+      for name in [
+        "BadRec",
+        "*unannotated",
+        "*cache",
+        "bad-fn",
+        "open-fn",
+        "ffi-fn",
+        "closed-any",
+        "bad-coerce",
+        "bad-nested-sig",
+        "open-nested-sig",
+        "bad-callback-dyn",
+        "ok-callback",
+        "BoxA",
+        "BoxB",
+        "Renderable",
+        "BoxA-Renderable",
+        "BoxB-Renderable",
+      ] {
+        let source = program::lookup_def_code(app_ns, name).expect("program def source");
+        let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, name, &warnings, &call_stack);
+        let direct_resolved = program::lookup_compiled_def(app_ns, name)
+          .map(|compiled| compiled.preprocessed_code)
+          .unwrap_or_else(|| source.clone());
+        out.insert(name, check_dynamic_boundary_policy(app_ns, name, &source, &direct_resolved));
+      }
+      out
+    };
+
+    let allow_res = run_checks(HashMap::new());
+    for (name, list) in &allow_res {
+      assert!(list.is_empty(), "default allow should emit nothing for {name}: {list:?}");
+    }
+
+    let warn_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Warn)]));
+    for bad in [
+      "BadRec",
+      "*unannotated",
+      "bad-fn",
+      "bad-coerce",
+      "bad-nested-sig",
+      "bad-callback-dyn",
+      "BoxA-Renderable",
+    ] {
+      assert_eq!(warn_res[bad].len(), 1, "{bad} should warn once under :warn");
+      assert_eq!(warn_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_WARNING));
+    }
+    for ok in [
+      "*cache",
+      "open-fn",
+      "ffi-fn",
+      "closed-any",
+      "open-nested-sig",
+      "ok-callback",
+      "BoxB-Renderable",
+    ] {
+      assert!(warn_res[ok].is_empty(), "{ok} should pass cleanly under :warn: {:?}", warn_res[ok]);
+    }
+
+    let err_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
+    for bad in [
+      "BadRec",
+      "*unannotated",
+      "bad-fn",
+      "bad-coerce",
+      "bad-nested-sig",
+      "bad-callback-dyn",
+      "BoxA-Renderable",
+    ] {
+      assert_eq!(err_res[bad].len(), 1, "{bad} should error once under :error");
+      assert_eq!(err_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
+    }
+    for ok in [
+      "*cache",
+      "open-fn",
+      "ffi-fn",
+      "closed-any",
+      "open-nested-sig",
+      "ok-callback",
+      "BoxB-Renderable",
+    ] {
+      assert!(err_res[ok].is_empty(), "{ok} should pass cleanly under :error: {:?}", err_res[ok]);
+    }
+
+    // A definition compiled under `:allow` is reused under `:error` and must still report.
+    program::configure_entry_feature_policy(&HashMap::new());
+    program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+    let warnings = RefCell::new(vec![]);
+    let call_stack = CallStackList::default();
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-fn", &warnings, &call_stack).expect("compile under allow");
+    let _ = runner::preprocess::take_advisories();
+    program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-fn", &warnings, &call_stack).expect("reuse under error");
+    let reused = runner::preprocess::take_advisories();
+    assert!(
+      reused.iter().any(|advisory| advisory.code() == Some(DYNAMIC_BOUNDARY_ERROR)),
+      "reused definition must report the active :dynamic policy: {reused:?}"
+    );
+
+    program::configure_entry_feature_policy(&HashMap::new());
   }
 }

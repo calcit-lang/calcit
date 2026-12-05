@@ -70,8 +70,8 @@ pub use self::special_forms::{
 pub use intrinsic_rules::intrinsic_rule_summary;
 pub use redundant_hint::{RedundantHintSite, clear_redundant_hint_sites, redundant_hint_sites};
 pub use static_core::{
-  ApiLayer, STATIC_CORE_BOUNDARY_ERROR, StaticCoreModeGuard, classify_code_entry, classify_special_builtin, set_static_core_mode,
-  static_core_mode,
+  ApiLayer, DYNAMIC_BOUNDARY_ERROR, DYNAMIC_BOUNDARY_WARNING, DYNAMIC_POLICY, STATIC_CORE_BOUNDARY_ERROR, StaticCoreModeGuard,
+  classify_code_entry, classify_special_builtin, set_static_core_mode, static_core_mode,
 };
 
 use crate::calcit::NullableOrigin;
@@ -1175,6 +1175,7 @@ pub fn is_blocking_advisory(advisory: &LocatedWarning) -> bool {
         | "E_STRUCT_INDEX_RAW_ACCESS"
         | "E_AMBIGUOUS_METHOD_DISPATCH"
         | "E_TRAIT_METADATA_INVALID"
+        | static_core::DYNAMIC_BOUNDARY_ERROR
     )
   ) || (is_deny_migration_warnings_enabled() && advisory.code() == Some(crate::snapshot::RUNTIME_TYPE_PREDICATE_WARNING))
     || advisory.code().is_some_and(effect_features::is_blocking_code)
@@ -2331,6 +2332,16 @@ fn ensure_annotation_slot_representatives(
   Ok(())
 }
 
+/// Effect-feature and `:dynamic` policy advisories for one project definition.
+fn emit_project_policy_advisories(ns: &str, def: &str, code: &Calcit, resolved_code: &Calcit) {
+  for advisory in effect_features::check_definition(ns, def, resolved_code) {
+    push_advisory(advisory);
+  }
+  for advisory in static_core::check_dynamic_boundary_policy(ns, def, code, resolved_code) {
+    push_advisory(advisory);
+  }
+}
+
 fn ensure_ns_def_preprocessed(
   raw_ns: &str,
   raw_def: &str,
@@ -2350,6 +2361,14 @@ fn ensure_ns_def_preprocessed(
   }
 
   if compiled_def_is_reusable(ns, def) {
+    // A definition compiled under another entry must report the same policy
+    // diagnostics as a cold compile; `push_advisory` keeps repeats once.
+    if ns != calcit::CORE_NS
+      && should_emit_project_source_lint(ns)
+      && let (Some(code), Some(compiled)) = (program::lookup_def_code(ns, def), program::lookup_compiled_def(ns, def))
+    {
+      emit_project_policy_advisories(ns, def, &code, &compiled.preprocessed_code);
+    }
     return Ok(());
   }
 
@@ -2409,9 +2428,7 @@ fn ensure_ns_def_preprocessed(
       object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
       static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       if ns != calcit::CORE_NS && should_emit_project_source_lint(ns) {
-        for advisory in effect_features::check_definition(ns, def, &resolved_code) {
-          push_advisory(advisory);
-        }
+        emit_project_policy_advisories(ns, def, &code, &resolved_code);
       }
       store_preprocessed_compiled_output(ns, def, &code, &resolved_code, &next_stack)?;
       mark_audit_proven(ns, def);

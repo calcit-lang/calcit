@@ -99,16 +99,18 @@ defstruct Handler (:on-click $ Fn Number (-> Unit) (:features :io))
 entry 的 `:feature-policy` 控制检查强度，取值 `:allow`、`:warn`、`:error`：
 
 ```cirru.no-check
-:feature-policy $ {} (:state :error) (:io :error) (:dbg :error)
+:feature-policy $ {} (:state :error) (:io :error) (:dbg :error) (:dynamic :error)
 ```
 
 - entry 未写 `:state` / `:io` 时按 `:error`：报 `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`，检查失败。
-- 设为 `:warn` 时报 `W_STATE_FEATURE_REQUIRED` / `W_IO_FEATURE_REQUIRED`，检查仍然通过；设为 `:allow` 时不检查。
+- `:dynamic` 默认为 `:allow`；设为 `:warn` 时对未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct` / `AnyEnum`、`unsafe-coerce` 与未注解 `defref` 报 `W_DYNAMIC_BOUNDARY_REQUIRED`，设为 `:error` 时报 `E_DYNAMIC_BOUNDARY_REQUIRED`。
+- 设为 `:warn` 时报 `W_STATE_FEATURE_REQUIRED` / `W_IO_FEATURE_REQUIRED` / `W_DYNAMIC_BOUNDARY_REQUIRED`，检查仍然通过；设为 `:allow` 时不检查。
 - 同一函数的同一 feature 只报第一处。
 
 ```bash
 calcit config set feature-policy.state error
 calcit config set feature-policy.io error
+calcit config set feature-policy.dynamic error
 ```
 
 ## 批量补声明

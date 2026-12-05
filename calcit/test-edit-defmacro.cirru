@@ -22,9 +22,9 @@
               :code $ quote $ assert= 3 (rest-id 3 4 5)
               :tags $ #{} :macro-edit
         'reload! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Nil)
+          :schema $ quote $ Fn (-> Unit)
         'required-id $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro required-id (value) value
           :examples $ []

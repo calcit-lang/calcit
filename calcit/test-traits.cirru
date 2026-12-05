@@ -555,11 +555,11 @@
           :examples $ []
           :schema $ quote EnumDef
         'DemoBar $ %{} 'CodeEntry (:doc "|Enum with MyBar impls")
-          :code $ quote $ defenum DemoBar (:demo Dynamic) (:impls MyBar)
+          :code $ quote $ defenum DemoBar (:demo Number) (:impls MyBar)
           :examples $ []
           :schema $ quote EnumDef
         'DemoZap $ %{} 'CodeEntry (:doc "|Enum with MyZapA/MyZapB")
-          :code $ quote $ defenum DemoZap (:demo Dynamic) (:impls MyZapA MyZapB)
+          :code $ quote $ defenum DemoZap (:demo Number) (:impls MyZapA MyZapB)
           :examples $ []
           :schema $ quote EnumDef
           :tests $ [] $ %{} 'TestEntry
@@ -597,7 +597,7 @@
           :examples $ []
           :schema $ quote Impl
         'DemoZapA $ %{} 'CodeEntry (:doc "|Enum with MyZapA then MyZapB")
-          :code $ quote $ defenum DemoZapA (:demo Dynamic) (:impls MyZapA MyZapB)
+          :code $ quote $ defenum DemoZapA (:demo Number) (:impls MyZapA MyZapB)
           :examples $ []
           :schema $ quote EnumDef
         'DemoZapA-MyZapA $ %{} 'CodeEntry (:doc |)
@@ -609,7 +609,7 @@
           :examples $ []
           :schema $ quote Impl
         'DemoZapB $ %{} 'CodeEntry (:doc "|Enum with MyZapB then MyZapA")
-          :code $ quote $ defenum DemoZapB (:demo Dynamic) (:impls MyZapB MyZapA)
+          :code $ quote $ defenum DemoZapB (:demo Number) (:impls MyZapB MyZapA)
           :examples $ []
           :schema $ quote EnumDef
         'DemoZapB-MyZapA $ %{} 'CodeEntry (:doc |)
@@ -1083,7 +1083,7 @@
         'mybar:bar1 $ %{} 'CodeEntry (:doc "|method implementation for MyBarImpl/:bar")
           :code $ quote $ defn mybar:bar1 (_x) |bar1
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn T (-> String) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
@@ -1097,7 +1097,7 @@
         'mybar:bar2 $ %{} 'CodeEntry (:doc "|method implementation for MyBarImpl2/:bar")
           :code $ quote $ defn mybar:bar2 (_x) |bar2
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn T (-> String) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
@@ -1121,7 +1121,7 @@
         'myzap:a $ %{} 'CodeEntry (:doc "|method implementation for MyZapA/:zap")
           :code $ quote $ defn myzap:a (_x) |zapA
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn T (-> String) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
@@ -1135,7 +1135,7 @@
         'myzap:b $ %{} 'CodeEntry (:doc "|method implementation for MyZapB/:zap")
           :code $ quote $ defn myzap:b (_x) |zapB
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> String)
+          :schema $ quote $ Fn T (-> String) (:generics T)
           :tests $ [] $ %{} 'TestEntry (:name |preserves-concrete-result)
             :code $ quote $
               fn ()
@@ -1566,18 +1566,18 @@
                 assert= true $ inc? ibox :ok
                 assert= true $ any? & $ [] ([] 1 2)
                   fn (x)
-                    hint-fn $ Fn Number (-> Bool)
+                    hint-fn $ Fn Number $ -> Bool
                     > x 1
                 assert= true $ every? & $ [] ([] 2 3)
                   fn (x)
-                    hint-fn $ Fn Number (-> Bool)
+                    hint-fn $ Fn Number $ -> Bool
                     > x 1
                 assert= &unit $ each & $ [] ([] 1 2)
                   fn (_x) &unit
                 assert= ([] 2 3)
                   filter & $ [] ([] 1 2 3)
                     fn (x)
-                      hint-fn $ Fn Number (-> Bool)
+                      hint-fn $ Fn Number $ -> Bool
                       > x 1
                 assert= true $ includes? & $ [] ibox :ok
               :tags $ #{} :trait :traversal-receiver :unit

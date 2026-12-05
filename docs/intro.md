@@ -28,7 +28,7 @@ Calcit 是一门基于 Cirru 缩进语法树的**静态类型化函数式语言*
 | **Core Language（静态核心）** | 跨 Native / JS / WASI 一致的名义类型、严格 `Bool` 条件、纯集合与 `Option`/`Result` | [Core Language 规范](core-language.md) |
 | **类型系统与多态** | `defstruct`/`defenum`/`defunion`、泛型 `:where`、静态连贯 Trait、`(Dyn Trait)`、`Any`、效应标注 | [类型使用指南](type-guidance.md) · [Traits](features/traits.md) · [效应边界](features/effects.md) |
 | **持久化数据结构与编解码** | `List`/`Map`/`Set`/`Tuple`/`Buffer`、`JsonValue`、`EdnValue`、闭合 `DataShapeGraph` | [数据类型](data.md) · [EDN 与受检解码](data/edn.md) |
-| **JS 与 WASI 双端路线** | 浏览器/Node（`:js-ffi`、`defexternal`、`js-cast`）与 WASI 微服务（`--world http`、WIT） | [JS 与 WASI 双端指南](targets-js-wasi.md) · [JS 互操作](features/js-interop.md) · [WASI HTTP](installation/wasi-http.md) |
+| **JS 与 WASI 双端路线** | 浏览器/Node（`:js-ffi`、`defexternal`、`js-cast`）与 WASI 服务组件（`--world http`、`--world realtime`、WIT） | [JS 与 WASI 双端指南](targets-js-wasi.md) · [JS 互操作](features/js-interop.md) · [WASI HTTP](installation/wasi-http.md) · [WASI Realtime](installation/wasi-realtime.md) |
 | **FFI 与结构化工具链** | `calcit-bindgen` Interface IR v4、`calcit_native_ffi` C ABI、`query`/`edit`/`tree`/`fix` | [WASM Component 边界](installation/wasm-component-boundary.md) · [Agent 指南](CalcitAgent.md) |
 
 ## 30 秒代码速览

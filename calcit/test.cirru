@@ -32,7 +32,7 @@
           :examples $ []
           :schema $ quote $ Ref Number
         'AtomBox $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum AtomBox (:atom Dynamic) (:impls AtomDerefTrait)
+          :code $ quote $ defenum AtomBox (:atom Number) (:impls AtomDerefTrait)
           :examples $ []
           :schema $ quote EnumDef
         'AtomDerefTrait $ %{} 'CodeEntry (:doc |)
@@ -40,7 +40,7 @@
           :examples $ []
           :schema $ quote Trait
         'Demo $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum Demo (:a Dynamic) (:impls DemoGetTrait)
+          :code $ quote $ defenum Demo (:a Number) (:impls DemoGetTrait)
           :examples $ []
           :schema $ quote EnumDef
         'DemoGetTrait $ %{} 'CodeEntry (:doc |)
@@ -72,7 +72,7 @@
           :examples $ []
           :schema $ quote Trait
         'ValueBox $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defenum ValueBox (:value Dynamic) (:impls DerefTrait)
+          :code $ quote $ defenum ValueBox (:value Number) (:impls DerefTrait)
           :examples $ []
           :schema $ quote EnumDef
         'cross-module-counter-next $ %{} 'CodeEntry (:doc |)
@@ -81,7 +81,7 @@
                 typed $ assert-type input 'test-traits.external/Counter
               :value $ typed .next
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Number)
+          :schema $ quote $ Fn test-traits.external/Counter (-> Number)
           :tests $ [] $ %{} 'TestEntry (:name |resolves-module-struct-trait)
             :code $ quote $ assert= 2
               cross-module-counter-next $ %{} test-traits.external/Counter $ :value 1
@@ -128,7 +128,7 @@
             inside-js: $ test-js/main!
             do true
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi :state)
+          :schema $ quote $ Fn (-> Bool) (:features :io :js-ffi :state)
         'query-search-node-kinds $ %{} 'CodeEntry
           :doc "|Fixture for machine-readable leaf and call search results"
           :code $ quote $ def query-search-node-kinds

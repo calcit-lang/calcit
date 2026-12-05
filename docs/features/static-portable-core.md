@@ -25,13 +25,14 @@ related:
 
 `Static Portable Core` 是 Calcit 跨 **Native（Rust）**、**Browser / Node JavaScript（`calcit js`）** 与 **WASI / WASM（`calcit wasi` / `calcit wasm`）** 三端通用的纯静态核心子集。将领域模型、协议契约、校验器与纯算法隔离在 Static Core 命名空间中，可以同时满足 Browser JS 与 WASI 目标约束，并在编译期拦截宿主绑定或未收口动态语义。
 
-## 1. 五层架构归属（`layer`）
+## 1. 六层架构归属（`layer`）
 
 `calcit query def` 与 `calcit query context` 在 `--format edn`（`:layer`）、`--format json`（`layer`）及 human 输出（`- Layer: ...`）中显式标注每个定义与内建原语的归属层级：
 
 | 层级标识 | 含义 | 代表能力 |
 | --- | --- | --- |
-| `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
+| `static-core` | 跨三端通用的静态核心与受控可移植能力 | `defstruct` / `defenum` / `defunion` / `deftype` / `Tuple`、`Option<T>` / `Result<T, E>`、`deftrait` / `defimpl`、`(Dyn Trait)` / `Any`（`any:box`/`any:downcast`）、不可变 `List`/`Map`/`Set`/`Buffer`、闭合编解码（`edn:parse`、`json:parse`、`try-parse-cirru-edn-as`、`try-decode-map-as`、`encode-map-as`）、显式 `:state` / `:io` 能力标注 |
+| `dynamic-boundary` | 显式弱类型、`(:open ...)` 边界、开放解析与运行时反射边界 | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)`、`unsafe-coerce`、`parse-cirru-edn`/`json-parse`/`edn:from-dynamic`、`type-of`/`data-view`/`struct-match`、`list?`/`nil?` 等运行时谓词、`::`/`%::`、`turn-tag`/`to-tag`/`turn-symbol`/`tagging-edn`、`try`/`eval`/`&inspect-*`、裸 `nil` |
 | `js-ffi-boundary` | 浏览器 / Node JavaScript 宿主互操作边界 | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-string`、`js-nullish?`、`js/*`、`.-`/`.!`/`.?-`/`.?!`、`to-js-data`、`to-calcit-data`、`js-array`、`&js-object`、`:features :js-ffi`、`:ffi :target :browser/:node` |
 | `wasi-host-boundary` | WASI / WASM Component 宿主边界 | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm` |
 | `compile-time-macro` | 仅在预处理展开的编译期宏与语法形式 | `defmacro`、`quasiquote`、`~`、`~@`、`gensym`、`quote`、`hint-fn`、`assert-type`、`assert-traits`、`macroexpand*` |
@@ -72,8 +73,10 @@ let
 `--static-core` 会在编译期以 `E_STATIC_CORE_BOUNDARY` 拦截以下构造：
 
 1. **宿主绑定原语与类型**：所有 `js-ffi-boundary`（`js/*`、`js-cast`、`JsObject`、`JsNullish`、`JsString`、`to-js-data`、`to-calcit-data`、`:features :js-ffi`、`:ffi :target :browser/:node`）、`wasi-host-boundary`（`defwasm-import`、`defwasm-export`、`ReadableByteStream`、`FsPath`、`read-stdin-text`、`get-args`、`get-env`、`wait-ms`、`secure-random-bytes`、`:ffi :target :wasm`）以及 `native-ffi-boundary`（`FfiResource`、`ffi:task`、`ffi:response`、`&call-dylib-edn`、`:ffi :target :native`）。
-2. **未收口的 `Dynamic` 与不安全逃生**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`（即使带有 `(:open ...)` 标注），以及返回 `Dynamic` 的开放解析器（`parse-cirru-edn`、`json-parse`、`try-parse-cirru-edn`、`try-parse-json`、`edn:from-dynamic` 等；请改用返回 `EdnValue`/`JsonValue` 的 `edn:parse`/`json:parse` 或闭合类型解码器 `try-parse-cirru-edn-as`/`try-decode-map-as`）。
+2. **未收口的 `Dynamic` 与弱类型构造**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`（即使带有 `(:open ...)` 标注）、返回 `Dynamic` 的开放解析器（`parse-cirru-edn`、`json-parse`、`try-parse-cirru-edn`、`try-parse-json`、`edn:from-dynamic` 等；请改用返回 `EdnValue`/`JsonValue` 的 `edn:parse`/`json:parse` 或闭合类型解码器 `try-parse-cirru-edn-as`/`try-decode-map-as`）、裸 `nil` / 隐式 `Nullable(_, Inferred)`、动态构造 `::`/`%::`、`turn-tag`/`to-tag`/`turn-symbol`/`tagging-edn`，以及未标注 `Ref` schema 的 `defref`。
 3. **运行时反射与跨端差异原语**：`type-of`、`data-view`、`struct-match`、`&inspect-type`、`&inspect-methods`、`&methods-of`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`try`、`eval`、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-cirru*` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`。
+
+需要逐模块分阶段把弱类型收口到 FFI 或显式 `(:open ...)` 边界时，可在 entry 配置 `:feature-policy (:dynamic :warn)`（输出 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:feature-policy (:dynamic :error)`（输出 `E_DYNAMIC_BOUNDARY_REQUIRED`）。
 
 ## 3. 使用 `--check-only --static-core` 验证共享命名空间
 

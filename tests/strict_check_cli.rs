@@ -5628,10 +5628,15 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
           :code $ quote $ defn bad-reflect (x)
             hint-fn $ Fn (List Number) (-> Bool) (:open :reflect)
             list? x
+        'bad-nil $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-nil ()
+            hint-fn $ Fn (-> Unit)
+            let ((_x nil))
+              , &unit
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             hint-fn $ Fn (-> Unit)
-            , nil
+            , &unit
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
 "#;
@@ -5651,6 +5656,7 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
     "app.main/bad-wasi",
     "app.main/bad-dynamic",
     "app.main/bad-reflect",
+    "app.main/bad-nil",
   ] {
     let row = failed_defs
       .iter()
@@ -5664,6 +5670,15 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
       "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
     );
   }
+
+  // `bad-nil` keeps a closed signature, so only the literal can reject it.
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d["definition"] == "app.main/bad-nil"
+        && d["message"].as_str().is_some_and(|message| message.contains("bare `nil` literal"))),
+    "expected the nil-literal reason for app.main/bad-nil in {diagnostics:?}"
+  );
 
   let all_defs_fail = run_calcit(
     &snapshot,
@@ -5764,6 +5779,10 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
           :code $ quote $ defn bad-qualified-list? (xs)
             hint-fn $ Fn (List Number) (-> Bool)
             calcit.core/list? xs
+        'bad-aliased-list? $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-aliased-list? (xs)
+            hint-fn $ Fn (List Number) (-> Bool)
+            c/list? xs
         'bad-fs-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-fs-exists (p)
             hint-fn $ Fn String (-> Bool)
@@ -5795,6 +5814,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
         :code $ quote $ ns app.main
           :require
             |fs :as fs
+            calcit.core :as c
 "#;
   fs::write(&snapshot, non_portable_snapshot).expect("write non-portable static-core snapshot");
 
@@ -5810,6 +5830,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     "app.main/bad-nested-js-ffi",
     "app.main/bad-unix-time",
     "app.main/bad-qualified-list?",
+    "app.main/bad-aliased-list?",
     "app.main/bad-fs-exists",
     "app.main/bad-buffer-pred",
   ] {
@@ -5826,6 +5847,8 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     ("app.main/use-stdin", "wasi-host-boundary"),
     ("app.host/use-counter-host", "js-ffi-boundary"),
     ("app.main/shadowed-exists", "static-core"),
+    ("app.main/bad-nested-dyn", "dynamic-boundary"),
+    ("app.main/bad-aliased-list?", "dynamic-boundary"),
   ] {
     for command in ["def", "context"] {
       let query_out = run_calcit(&snapshot, &["query", command, def_id, "--format", "json"]);
@@ -5924,6 +5947,18 @@ fn open_ref_cache_passes_weak_type_gates_and_fails_static_core() {
     static_core_text.contains("E_STATIC_CORE_BOUNDARY"),
     "expected E_STATIC_CORE_BOUNDARY in:\n{static_core_text}"
   );
+
+  for command in ["def", "context"] {
+    let query_cache = run_calcit(&snapshot, &["query", command, "app.main/*cache", "--format", "json"]);
+    assert_success(&query_cache, &format!("query {command} app.main/*cache"));
+    let report: serde_json::Value = serde_json::from_slice(&query_cache.stdout).expect("parse query cache json");
+    assert_eq!(report["data"]["layer"], "dynamic-boundary", "{command}: {report}");
+
+    let query_main = run_calcit(&snapshot, &["query", command, "app.main/main!", "--format", "json"]);
+    assert_success(&query_main, &format!("query {command} app.main/main!"));
+    let report_main: serde_json::Value = serde_json::from_slice(&query_main.stdout).expect("parse query main json");
+    assert_eq!(report_main["data"]["layer"], "static-core", "{command}: {report_main}");
+  }
 }
 
 #[test]
@@ -6084,5 +6119,187 @@ fn contextual_fn_parameters_infer_in_struct_map_enum_and_generic_calls() {
       .find(|row| row["definition"] == name)
       .unwrap_or_else(|| panic!("missing definition row for {name}: {report}"));
     assert_eq!(row["status"], "failed", "{name} should fail strict check: {row}");
+  }
+}
+
+#[test]
+fn feature_policy_dynamic_isolates_weak_types_to_ffi_and_open_boundaries() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  let build_snapshot = |policy_cirru: &str| {
+    format!(
+      r#"
+{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :browser)
+      :feature-policy $ {policy_cirru}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {{}}
+        |BadBox $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct BadBox (:payload Dynamic)
+        |*unannotated $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *unannotated $ {{}}
+        |*cache $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *cache $ {{}}
+          :schema $ quote $ Ref Dynamic (:open :cache)
+        |bad-dyn-fn $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-dyn-fn (x)
+            , |dyn
+          :schema $ quote $ Fn Dynamic (-> String)
+        |bad-coerce $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-coerce (x)
+            unsafe-coerce x String
+          :schema $ quote $ Fn Number (-> String) (:features :erased-cache)
+        |open-decode $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn open-decode (x)
+            , |ok
+          :schema $ quote $ Fn Dynamic (-> String) (:open :decode)
+        |ffi-adapter $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ffi-adapter (raw)
+            unsafe-coerce raw String
+          :schema $ quote $ Fn JsObject (-> Dynamic) (:features :js-ffi)
+        |closed-any $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn closed-any (n)
+            any:box n
+          :schema $ quote $ Fn Number (-> Any)
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                _b $ BadBox :payload 1
+                _s $ bad-dyn-fn 1
+                _c $ bad-coerce 1
+                _d $ open-decode 1
+                _a $ closed-any 1
+              deref *unannotated
+              deref *cache
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :state)
+"#
+    )
+  };
+
+  // 1. Default (:feature-policy $ {}) preserves backwards compatibility.
+  fs::write(&snapshot, build_snapshot("{}")).expect("write default policy snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only"]),
+    "default dynamic policy allows legacy weak types",
+  );
+
+  // 2. `:dynamic :warn` passes while reporting W_DYNAMIC_BOUNDARY_REQUIRED.
+  fs::write(&snapshot, build_snapshot("{} (:dynamic :warn)")).expect("write warn policy snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only", "--ns", "app.main", "--format", "json"]),
+    ":dynamic :warn must remain non-blocking on --ns check",
+  );
+  let warn_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert_success(&warn_out, ":dynamic :warn must remain non-blocking");
+  let warn_json: serde_json::Value = serde_json::from_slice(&warn_out.stdout).expect("parse warn json");
+  assert_eq!(warn_json["data"]["status"], "passed");
+  let warn_advisories = warn_json["data"]["advisories"].as_array().expect("warn advisories");
+  for expected_def in [
+    "app.main/BadBox",
+    "app.main/*unannotated",
+    "app.main/bad-dyn-fn",
+    "app.main/bad-coerce",
+  ] {
+    assert!(
+      warn_advisories
+        .iter()
+        .any(|d| d["definition"] == expected_def && d["code"] == "W_DYNAMIC_BOUNDARY_REQUIRED"),
+      "expected W_DYNAMIC_BOUNDARY_REQUIRED for {expected_def} in {warn_advisories:?}"
+    );
+  }
+  for clean_def in [
+    "app.main/*cache",
+    "app.main/open-decode",
+    "app.main/ffi-adapter",
+    "app.main/closed-any",
+  ] {
+    assert!(
+      !warn_advisories.iter().any(|d| d["definition"] == clean_def),
+      "did not expect dynamic warning for {clean_def} in {warn_advisories:?}"
+    );
+  }
+
+  // 3. `:dynamic :error` blocks unisolated weak types with E_DYNAMIC_BOUNDARY_REQUIRED.
+  fs::write(&snapshot, build_snapshot("{} (:dynamic :error)")).expect("write error policy snapshot");
+  let err_check = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    !err_check.status.success(),
+    ":dynamic :error must fail --check-only on unisolated weak types"
+  );
+  let err_check_stderr = String::from_utf8_lossy(&err_check.stderr);
+  assert!(
+    err_check_stderr.contains("E_DYNAMIC_BOUNDARY_REQUIRED"),
+    "expected E_DYNAMIC_BOUNDARY_REQUIRED in stderr:\n{err_check_stderr}"
+  );
+
+  let err_keep = run_calcit(&snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert_eq!(err_keep.status.code(), Some(1), ":dynamic :error must fail --all-defs --keep-going");
+  let err_keep_json: serde_json::Value = serde_json::from_slice(&err_keep.stdout).expect("parse keep-going err json");
+  let err_defs = err_keep_json["data"]["definitions"].as_array().expect("err definitions");
+  for expected_def in [
+    "app.main/BadBox",
+    "app.main/*unannotated",
+    "app.main/bad-dyn-fn",
+    "app.main/bad-coerce",
+  ] {
+    let row = err_defs
+      .iter()
+      .find(|row| row["definition"] == expected_def)
+      .unwrap_or_else(|| panic!("missing definition row for {expected_def}: {err_keep_json}"));
+    assert_eq!(row["status"], "failed", "{expected_def} should fail under :dynamic :error: {row}");
+    let row_diags = row["diagnostics"].as_array().expect("row diagnostics");
+    assert!(
+      row_diags.iter().any(|d| d["code"] == "E_DYNAMIC_BOUNDARY_REQUIRED"),
+      "expected E_DYNAMIC_BOUNDARY_REQUIRED for {expected_def} in {row_diags:?}"
+    );
+  }
+  for clean_def in [
+    "app.main/*cache",
+    "app.main/open-decode",
+    "app.main/ffi-adapter",
+    "app.main/closed-any",
+  ] {
+    let row = err_defs
+      .iter()
+      .find(|row| row["definition"] == clean_def)
+      .unwrap_or_else(|| panic!("missing clean row for {clean_def}: {err_keep_json}"));
+    assert_eq!(row["status"], "passed", "{clean_def} should pass under :dynamic :error: {row}");
+  }
+
+  let err_ns = run_calcit(&snapshot, &["--check-only", "--ns", "app.main", "--format", "json"]);
+  assert_eq!(err_ns.status.code(), Some(1), ":dynamic :error must fail --ns check");
+  let err_json: serde_json::Value = serde_json::from_slice(&err_ns.stdout).expect("parse err json");
+  let err_diags = err_json["diagnostics"].as_array().expect("error diagnostics");
+  for expected_def in ["BadBox", "*unannotated", "bad-dyn-fn", "bad-coerce"] {
+    assert!(
+      err_diags.iter().any(|d| {
+        d["code"] == "E_DYNAMIC_BOUNDARY_REQUIRED" && d["location"]["ns"] == "app.main" && d["location"]["def"] == expected_def
+      }),
+      "expected E_DYNAMIC_BOUNDARY_REQUIRED for app.main/{expected_def} in {err_diags:?}"
+    );
+  }
+  for clean_def in ["*cache", "open-decode", "ffi-adapter", "closed-any"] {
+    assert!(
+      !err_diags
+        .iter()
+        .any(|d| d["location"]["ns"] == "app.main" && d["location"]["def"] == clean_def),
+      "did not expect dynamic error for app.main/{clean_def} in {err_diags:?}"
+    );
+  }
+
+  // 4. Static Core check accepts `app.main/closed-any` as static-core layer.
+  for cmd in ["def", "context"] {
+    let q = run_calcit(&snapshot, &["query", cmd, "app.main/closed-any", "--format", "json"]);
+    assert_success(&q, "query closed-any");
+    let qj: serde_json::Value = serde_json::from_slice(&q.stdout).expect("parse query json");
+    assert_eq!(qj["data"]["layer"], "static-core", "{cmd}: {qj}");
   }
 }

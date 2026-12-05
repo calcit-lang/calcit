@@ -305,8 +305,8 @@ calcit js
 所选 entry 未设置 `:feature-policy :js-ffi` 时，默认严格诊断在内存中采用 `:error`，不改写 Snapshot。
 
 `--check-only` 另会在 stderr 以 `Notes:` 列出建议级诊断，例如 `W_OPEN_FAMILY`；`--keep-going` 与 `--all-defs` 的报告也包含它们。建议级诊断不是 warning，不会使检查、运行或代码生成失败，也不计入退出码；依赖项和 core 内部的调用不报告。
-旧 entry 可显式设置 `calcit config set feature-policy.js-ffi warn`（或 `allow`）分阶段迁移，并用
-`calcit config show` 核对策略。默认严格诊断也包含定位到源码的未类型化 JS FFI 检查。
+旧 entry 可显式设置 `calcit config set feature-policy.js-ffi warn`（或 `allow`）与 `calcit config set feature-policy.dynamic warn`（或 `error`）分阶段迁移，并用
+`calcit config show` 核对策略。默认严格诊断也包含定位到源码的未类型化 JS FFI 检查；开启 `feature-policy.dynamic` 后还会报告未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`/`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未注解 `defref`（`W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`）。
 开放数据边界可以保留经过审阅的 `Dynamic`；是否能进入具体类型操作由编译器 warning/error 决定，
 不由数量预算决定。
 
@@ -632,6 +632,7 @@ calcit wasm calcit.cirru --emit-path js-out
 calcit wasm calcit.cirru --boundary component --emit-path target/component-core
 calcit wasi calcit.cirru --emit-path target/wasi-03-command
 calcit wasi calcit.cirru --entry http --world http --emit-path target/wasi-http-proxy
+calcit wasi calcit.cirru --entry wasi-server --world realtime --emit-path target/wasi-realtime
 calcit wasi calcit.cirru --boundary native --emit-path target/wasi-command
 wasmtime run -S p3 -W component-model-more-async-builtins=y -W component-model-async-stackful=y target/wasi-03-command/program.wasm
 wasmtime serve --addr 127.0.0.1:8080 --max-instance-reuse-count 128 target/wasi-http-proxy/program.wasm
@@ -688,6 +689,15 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - 跨 WASM Component 边界的 `Int64` / `UInt64` 遵循 Calcit 安全整数上限 `±9007199254740991`（`±(2^53 - 1)`），超出该范围的整数（例如更大的 `last-insert-id`）在提升时会 trap，宽整数标识符请改用 `String`。
 - 尚未开放任意动态出站域名请求（受控出站通过 `calcit:http/upstream@0.1.0` 提供）；数据库读取、写入、DDL 与 KV 前缀权限在宿主默认全部拒绝，需由宿主配置显式授予。
 - 仅限 `command` world 的能力（`get-args`、`get-env`、`quit!`、`read-stdin-text`、filesystem 与阻塞等待 `wait-ms`）与 `--boundary native` 会以 `E_WASI_HTTP_CAPABILITY` / `E_WASI_WORLD` 拒绝。
+
+### WASI Realtime（`--world realtime`）
+
+`calcit wasi --world realtime` 将实时应用的状态机命名空间直接封装为标准 `calcit:realtime@0.1.0` Component（输出 `<emit-path>/program.wasm`），无需在业务项目内维护 Rust `wasi-host` 或手工编写 WIT 包装代码。组件入口所属包须导出 `restore-snapshot`、`on-connect`、`on-disconnect`、`on-message` 与 `dump-snapshot` 五个同步 `defwasm-export` 函数（可共用 `calcit-wss` 的 `wss.realtime` 契约类型），外部由 `wss.wasi`（如 `wss-serve-realtime-component!`）作为原生宿主加载运行，完整接入步骤与约束见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
+
+限制：
+
+- `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
+- 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
 
 ## Markdown 代码块检查
 
