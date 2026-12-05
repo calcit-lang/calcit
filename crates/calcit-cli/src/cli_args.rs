@@ -119,7 +119,7 @@ pub enum CalcitCommand {
   Test(TestCommand),
   /// preview or apply compiler-guided source migrations
   Fix(FixCommand),
-  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
+  /// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, typed-ir)
   Analyze(AnalyzeCommand),
   /// query project information (namespaces, definitions, configs)
   Query(QueryCommand),
@@ -389,7 +389,7 @@ pub struct EvalCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "analyze")]
-/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify)
+/// analyze code structure, type-debt views, and helpers (call-graph, program-diff, weak-types, check-examples, verify, typed-ir)
 pub struct AnalyzeCommand {
   #[argh(subcommand)]
   pub subcommand: AnalyzeSubcommand,
@@ -408,6 +408,23 @@ pub enum AnalyzeSubcommand {
   WeakTypes(WeakTypesCommand),
   /// run a declarative project verification profile
   Verify(VerifyCommand),
+  /// inspect Typed Core IR static-core audit and Perceus RC / in-place reuse analysis
+  TypedIr(TypedIrCommand),
+}
+
+/// inspect Typed Core IR static-core audit and Perceus RC / in-place reuse analysis
+#[derive(FromArgs, PartialEq, Debug, Clone)]
+#[argh(subcommand, name = "typed-ir")]
+pub struct TypedIrCommand {
+  /// exact namespace to analyze (defaults to all project namespaces)
+  #[argh(option)]
+  pub ns: Option<String>,
+  /// exit non-zero if any static-core IR finding or Perceus verification error exists
+  #[argh(switch)]
+  pub strict: bool,
+  /// output format: human (default), edn (primary structured data), or json (interoperability)
+  #[argh(option, default = "String::from(\"human\")")]
+  pub format: String,
 }
 
 /// run a declarative project verification profile

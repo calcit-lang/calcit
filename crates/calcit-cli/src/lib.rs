@@ -22,6 +22,8 @@ pub mod strict_check;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod type_coverage;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod typed_ir_audit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod verification;
 
 #[cfg(not(target_arch = "wasm32"))]
