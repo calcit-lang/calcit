@@ -6,6 +6,7 @@ pub mod call_stack;
 pub mod codegen;
 pub mod ffi_boundary;
 pub mod js_ffi_source;
+pub mod perceus_rc;
 pub mod program;
 pub mod project_state;
 pub mod runner;
