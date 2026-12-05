@@ -63,7 +63,15 @@ defn update-banner! (raw-root label)
 ## 3. npm ESM 导入、Node `Buffer` 与 `JsString`
 
 - **ESM 导入**：在 `:ns` 中写 `"|nanoid" :refer $ nanoid` 或 `"|dayjs" :default dayjs`。
-- **Node `Buffer` 受检 UTF-8 解码**：`js-cast` 拒绝 `Uint8Array`；请在适配器中用 `try-decode-map-as ... Buffer` 校验后再调用 `.to-utf8`（非法字节返回 `Result :err` 而非静默替换）：
+- **Node `Buffer` 受检 UTF-8 解码**：`js-cast` 拒绝 `Uint8Array`（含 Node `Buffer`），以保持 Calcit `Buffer` 与外部宿主对象隔离。在 `:js-ffi` 适配器中用 `try-decode-map-as ... Buffer` 校验并隔离为独立 `Buffer` 后，再调用 `.to-utf8`（非法字节返回 `Result :err` 而非静默替换）：
+
+```cirru.no-check
+defn decode-base64-utf8 (content)
+  hint-fn $ Fn String (-> (Result String String)) (:features :js-ffi)
+  .and-then
+    try-decode-map-as (js/Buffer.from content |base64) Buffer
+    fn (buf) (.to-utf8 buf)
+```
 
 ```cirru
 do
