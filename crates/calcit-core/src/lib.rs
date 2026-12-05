@@ -10,6 +10,7 @@ pub mod program;
 pub mod project_state;
 pub mod runner;
 pub mod snapshot;
+pub mod typed_ir;
 pub mod util;
 pub mod wasm;
 
