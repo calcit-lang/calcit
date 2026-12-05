@@ -81,6 +81,22 @@ adapter 直接按 Canonical ABI 使用 `i32`、`i64`、`f32` 和 `f64` flat shap
 
 如果 WIT 由宿主或 WASI 标准提供，在项目目录导出接口，用即将交给 `wasm-tools component embed` 的同一份 WIT 校验。以下命令假设 `wit/` 的根包只定义目标 world，依赖包放在 `wit/deps/`。若根包定义了多个 world，先为目标 world 准备单独的根包，校验和封装都使用该目录。
 
+当目标 WIT world 导出**命名接口**（例如 wasmCloud `wadm.yaml` 通过 `link` 路由的 `wasmcloud:messaging/handler@0.2.0` 或自定义 `demo:pricing/engine@0.1.0`），可在 `defwasm-export` 定义的 `:ffi` 元数据中声明 `:wasm` 绑定（`:symbol` 可省略，默认取函数名）：
+
+```cirru.no-check
+'handle-message $ %{} 'CodeEntry (:doc |)
+  :code $ quote $ defwasm-export handle-message (payload)
+    str |ok: payload
+  :examples $ []
+  :ffi $ {}
+    :wasm $ {}
+      :interface |demo:messaging/handler@0.1.0
+      :symbol |handle
+  :schema $ quote $ Fn String (-> String)
+```
+
+编译器会按 Canonical ABI 约定为同步导出生成 `demo:messaging/handler@0.1.0#handle`（以及对应的 `cabi_post_demo:messaging/handler@0.1.0#handle`）；为异步导出生成 `[async-lift]demo:messaging/handler@0.1.0#handle` 或 `[async-lift-stackful]demo:messaging/handler@0.1.0#handle`，并从导入模块 `[export]demo:messaging/handler@0.1.0` 引入 `task.return` 与流原语。`calcit ffi export --boundary component` 也会同步在导出条目中输出 `:module` 与 `:symbol`。不同命名接口可以安全导出同名 WIT 函数而不发生符号冲突。
+
 ```bash
 out=$(mktemp -d)
 calcit ffi export --boundary component > "$out/interface.cirru"
@@ -212,9 +228,7 @@ result；Calcit 返回值会按返回 schema lower，并且恰好调用一次 pa
 Canonical ABI 禁止 `async` lift 同时配置 post-return；`task.return` 返回时结果已经完成 lift，因此两条 async 路径会在
 该调用之后立即使用与同步 post-return 相同的递归 ownership 规则释放 canonical result allocation。取消发生在结果交付前时，
 只释放尚未初始化的 return area 与 callback state，不读取其中可能未写完的 payload。
-`task.return` import 使用模块名
-`[export]$root` 与字段名 `[task-return]<export-symbol>`；`wit-component` 据此将每个字段连接到具有对应
-result type 的 `canon task.return`。这一命名只存在于 core 与 packaging 的内部契约，不是新的 Calcit API。
+`task.return` import 对顶层导出使用模块名 `[export]$root`（对命名接口导出使用 `[export]<interface>`）与字段名 `[task-return]<export-symbol>`；`wit-component` 据此将每个字段连接到具有对应 result type 的 `canon task.return`。这一命名只存在于 core 与 packaging 的内部契约，不是新的 Calcit API。
 
 显式 async import 使用 `[async-lower]<import-symbol>`；在不超过 4 个 flat 参数时直接传参，更宽的签名按 Canonical ABI 把全部逻辑参数写入一个
 对齐后的 parameter record，并向 raw async import 传递单个 record pointer。两种形状都始终通过 return area 写入

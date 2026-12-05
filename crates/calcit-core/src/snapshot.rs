@@ -272,6 +272,89 @@ pub fn ffi_metadata_value<'a>(ffi: &'a Edn, key: &str) -> Option<&'a Edn> {
   }
 }
 
+/// Optional WIT interface / symbol binding declared under `:ffi` -> `:wasm` on a `defwasm-export`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WasmExportBinding {
+  pub interface: Option<String>,
+  pub symbol: Option<String>,
+}
+
+fn is_valid_wit_interface_path(iface: &str) -> bool {
+  if iface.is_empty() || iface.chars().any(char::is_whitespace) || iface.contains('#') || iface.contains('[') || iface.contains(']') {
+    return false;
+  }
+  let base = match iface.split_once('@') {
+    Some((base, version)) => {
+      if version.is_empty() || version.contains('@') || version.contains(':') || version.contains('/') {
+        return false;
+      }
+      base
+    }
+    None => iface,
+  };
+  let Some((ns_pkg, iface_name)) = base.split_once('/') else {
+    return false;
+  };
+  if iface_name.is_empty() || iface_name.contains('/') || iface_name.contains(':') {
+    return false;
+  }
+  let Some((ns, pkg)) = ns_pkg.split_once(':') else {
+    return false;
+  };
+  !ns.is_empty() && !pkg.is_empty() && !pkg.contains(':')
+}
+
+/// Parse optional `:ffi` -> `:wasm` metadata for a `defwasm-export` definition.
+///
+/// Expected shape: `{} (:wasm $ {} (:interface |ns:pkg/iface@0.1.0) (:symbol |wit-fn-name))`
+/// where both `:interface` and `:symbol` are optional non-empty strings.
+pub fn parse_wasm_export_binding(ffi: &Edn, owner: &str) -> Result<Option<WasmExportBinding>, String> {
+  let Some(wasm_meta) = ffi_metadata_value(ffi, "wasm") else {
+    return Ok(None);
+  };
+  let Edn::Map(map) = wasm_meta else {
+    return Err(format!("{owner}: expected `:ffi` `:wasm` metadata to be a map, got `{wasm_meta}`"));
+  };
+  let mut binding = WasmExportBinding::default();
+  for (key, value) in map.0.iter() {
+    let Edn::Tag(tag) = key else {
+      return Err(format!("{owner}: expected `:ffi` `:wasm` keys to be tags, got `{key}`"));
+    };
+    match tag.ref_str() {
+      "interface" => {
+        let Edn::Str(text) = value else {
+          return Err(format!(
+            "{owner}: expected `:ffi` `:wasm` `:interface` to be a string, got `{value}`"
+          ));
+        };
+        let iface = text.as_ref();
+        if !is_valid_wit_interface_path(iface) {
+          return Err(format!(
+            "{owner}: invalid WIT interface `{iface}` in `:ffi` `:wasm` `:interface`; expected `namespace:package/interface[@version]`"
+          ));
+        }
+        binding.interface = Some(iface.to_owned());
+      }
+      "symbol" => {
+        let Edn::Str(text) = value else {
+          return Err(format!("{owner}: expected `:ffi` `:wasm` `:symbol` to be a string, got `{value}`"));
+        };
+        let sym = text.as_ref();
+        if sym.is_empty() || sym.chars().any(char::is_whitespace) || sym.contains('#') || sym.contains('[') || sym.contains(']') {
+          return Err(format!("{owner}: invalid export symbol `{sym}` in `:ffi` `:wasm` `:symbol`"));
+        }
+        binding.symbol = Some(sym.to_owned());
+      }
+      other => {
+        return Err(format!(
+          "{owner}: unknown key `:{other}` in `:ffi` `:wasm` metadata; expected `:interface` or `:symbol`"
+        ));
+      }
+    }
+  }
+  Ok(Some(binding))
+}
+
 /// Whether definition-level `:ffi` metadata marks an external-object host trait.
 pub fn ffi_metadata_is_external_object(ffi: &Edn) -> bool {
   matches!(ffi_metadata_value(ffi, "kind"), Some(Edn::Tag(tag)) if tag.ref_str() == "external-object")

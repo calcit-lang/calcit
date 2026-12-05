@@ -704,8 +704,9 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       component_stackless_canonical_imports = Some(register_component_stackless_canonical_imports(&mut host_imports));
     }
     for adapter in &mut component_adapters {
+      let module = component_export_task_return_module(adapter);
       if let Some(consumer) = &mut adapter.stream_consumer {
-        register_component_stream_canonical_imports(&mut host_imports, &adapter.symbol, consumer);
+        register_component_stream_canonical_imports(&mut host_imports, &module, &adapter.symbol, consumer);
       }
     }
     for adapter in &mut component_adapters {
@@ -715,7 +716,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       let index = host_imports.len() as u32;
       adapter.task_return_index = Some(index);
       host_imports.push(HostImport {
-        module: COMPONENT_ASYNC_EXPORT_IMPORT_MODULE.into(),
+        module: component_export_task_return_module(adapter),
         name: component_task_return_symbol(&adapter.symbol),
         params: component_task_return_signature(&adapter.result),
         results: vec![],

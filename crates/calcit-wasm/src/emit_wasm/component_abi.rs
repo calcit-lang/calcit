@@ -49,6 +49,7 @@ pub(super) struct ComponentEnumVariant {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ComponentExportAdapter {
   pub(super) definition: String,
+  pub(super) interface: Option<String>,
   pub(super) symbol: String,
   pub(super) target_index: u32,
   pub(super) invocation: ComponentAbiInvocation,
@@ -146,13 +147,14 @@ pub(super) struct ComponentStacklessCanonicalImports {
 
 pub(super) fn register_component_stream_canonical_imports(
   host_imports: &mut Vec<HostImport>,
+  module: &str,
   symbol: &str,
   consumer: &mut ComponentStreamConsumer,
 ) {
   let mut register = |name: String, params: Vec<ValType>, results: Vec<ValType>| {
     let index = host_imports.len() as u32;
     host_imports.push(HostImport {
-      module: COMPONENT_ASYNC_EXPORT_IMPORT_MODULE.into(),
+      module: module.into(),
       name,
       params,
       results,
@@ -231,16 +233,33 @@ pub(super) fn component_async_import_symbol(symbol: &str) -> String {
   format!("[async-lower]{symbol}")
 }
 
-pub(super) fn component_async_export_symbol(adapter: &ComponentExportAdapter) -> String {
-  if adapter.stackless_tail_import.is_some() || adapter.stream_consumer.is_some() {
-    format!("[async-lift]{}", adapter.symbol)
+pub(super) fn component_export_base_symbol(adapter: &ComponentExportAdapter) -> String {
+  if let Some(interface) = &adapter.interface {
+    format!("{interface}#{}", adapter.symbol)
   } else {
-    format!("[async-lift-stackful]{}", adapter.symbol)
+    adapter.symbol.clone()
+  }
+}
+
+pub(super) fn component_export_task_return_module(adapter: &ComponentExportAdapter) -> String {
+  if let Some(interface) = &adapter.interface {
+    format!("[export]{interface}")
+  } else {
+    COMPONENT_ASYNC_EXPORT_IMPORT_MODULE.to_owned()
+  }
+}
+
+pub(super) fn component_async_export_symbol(adapter: &ComponentExportAdapter) -> String {
+  let base = component_export_base_symbol(adapter);
+  if adapter.stackless_tail_import.is_some() || adapter.stream_consumer.is_some() {
+    format!("[async-lift]{base}")
+  } else {
+    format!("[async-lift-stackful]{base}")
   }
 }
 
 pub(super) fn component_async_callback_symbol(adapter: &ComponentExportAdapter) -> String {
-  format!("[callback][async-lift]{}", adapter.symbol)
+  format!("[callback][async-lift]{}", component_export_base_symbol(adapter))
 }
 
 pub(super) fn component_post_return_symbol(adapter: &ComponentExportAdapter) -> String {
@@ -272,7 +291,7 @@ pub(super) fn component_export_emitted_symbol(adapter: &ComponentExportAdapter) 
   if adapter.invocation == ComponentAbiInvocation::Async {
     component_async_export_symbol(adapter)
   } else {
-    adapter.symbol.clone()
+    component_export_base_symbol(adapter)
   }
 }
 
@@ -1124,9 +1143,16 @@ pub(super) fn collect_component_export_adapters(
     } else {
       None
     };
+    let wasm_binding = match program::lookup_def_ffi(namespace, name) {
+      Some(ffi) => calcit_core::snapshot::parse_wasm_export_binding(&ffi, &definition)
+        .map_err(|reason| format!("E_COMPONENT_ABI_INVALID_EXPORT: {reason}"))?
+        .unwrap_or_default(),
+      None => Default::default(),
+    };
     adapters.push(ComponentExportAdapter {
       definition,
-      symbol: name.clone(),
+      interface: wasm_binding.interface,
+      symbol: wasm_binding.symbol.unwrap_or_else(|| name.clone()),
       target_index,
       invocation,
       stackless_tail_import,
