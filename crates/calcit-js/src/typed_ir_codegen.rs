@@ -122,7 +122,13 @@ pub fn emit_typed_modules_to_js(
       let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
       let _ = writeln!(out, "import {{ {} }} from {};", imports.join(", "), js_string(&dep_file));
     }
-    if !ctx.external_imports.is_empty() {
+    for dep_ns in &ctx.side_effect_imports {
+      if !ctx.external_imports.contains_key(dep_ns) {
+        let dep_file = format!("./{}.mjs", mangle_file_stem(dep_ns));
+        let _ = writeln!(out, "import {};", js_string(&dep_file));
+      }
+    }
+    if !ctx.external_imports.is_empty() || !ctx.side_effect_imports.is_empty() {
       out.push('\n');
     }
     if options.include_runtime_preamble {
@@ -183,8 +189,19 @@ pub fn emit_typed_js_to_dir(
       TypedDefKind::Function(_) => "const __result = __calcit_entry();\n",
       _ => "const __result = __calcit_entry;\n",
     };
+    let mut impl_imports = String::new();
+    for (ns, module) in &program.modules {
+      if ns.as_ref() == init_ns {
+        continue;
+      }
+      if module.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))) {
+        let dep_file = format!("./{}.mjs", mangle_file_stem(ns));
+        let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
+      }
+    }
     let runner_js = format!(
       "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+       {impl_imports}\
        import {{ {entry_ident} as __calcit_entry }} from {};\n\n\
        {invoke}\
        if (__result !== undefined) {{\n\
@@ -221,10 +238,14 @@ struct EmitContext<'a> {
   current_module_only: Option<Arc<str>>,
   current_owner: String,
   external_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+  side_effect_imports: BTreeSet<Arc<str>>,
   errors: Vec<String>,
   tmp_counter: usize,
   /// Active tail-recursion parameter names for the innermost `TypedFn` loop, if any.
   recur_params: Option<Vec<String>>,
+  /// Lexical bindings currently in scope in enclosing blocks/functions, used to
+  /// avoid JS Temporal Dead Zone errors when `let` shadows an outer name.
+  in_scope: HashSet<String>,
 }
 
 impl<'a> EmitContext<'a> {
@@ -235,9 +256,23 @@ impl<'a> EmitContext<'a> {
       current_module_only,
       current_owner: String::new(),
       external_imports: BTreeMap::new(),
+      side_effect_imports: BTreeSet::new(),
       errors: Vec::new(),
       tmp_counter: 0,
       recur_params: None,
+      in_scope: HashSet::new(),
+    }
+  }
+
+  fn note_type_owner_module(&mut self, qualified_id: &str) {
+    let Some(current_ns) = &self.current_module_only else {
+      return;
+    };
+    if let Some((dep_ns, _)) = qualified_id.split_once('/')
+      && dep_ns != current_ns.as_ref()
+      && self.program.modules.contains_key(dep_ns)
+    {
+      self.side_effect_imports.insert(Arc::from(dep_ns));
     }
   }
 
@@ -369,7 +404,9 @@ fn emit_function_def(js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_
   }
 
   let _ = writeln!(out, "export function {js_name}({params_str}) {{");
+  let prev_scope = ctx.in_scope.clone();
   let mut bound: HashSet<String> = param_names.into_iter().collect();
+  ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
     out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, out);
@@ -379,6 +416,7 @@ fn emit_function_def(js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_
   }
   out.push_str("}\n");
 
+  ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
 }
 
@@ -435,13 +473,24 @@ fn resolve_nominal_type_id(program: &TypedProgram, ns: &Arc<str>, type_short: &s
 fn format_fn_params(typed_fn: &TypedFn) -> (String, Vec<String>) {
   let mut parts = Vec::with_capacity(typed_fn.params.len() + usize::from(typed_fn.rest_param.is_some()));
   let mut names = Vec::with_capacity(parts.capacity());
+  let mut discard_idx = 0usize;
   for param in &typed_fn.params {
-    let name = mangle_local(param);
+    let name = if param.sym.as_ref() == "_" {
+      let d = format!("$_discard_{discard_idx}");
+      discard_idx += 1;
+      d
+    } else {
+      mangle_local(param)
+    };
     parts.push(name.clone());
     names.push(name);
   }
   if let Some(rest) = &typed_fn.rest_param {
-    let name = mangle_local(rest);
+    let name = if rest.sym.as_ref() == "_" {
+      format!("$_discard_{discard_idx}")
+    } else {
+      mangle_local(rest)
+    };
     parts.push(format!("...{name}"));
     names.push(name);
   }
@@ -526,23 +575,34 @@ fn emit_stmt_return(expr: &TypedExpr, indent: usize, bound: &mut HashSet<String>
       emit_body_return(items, indent, bound, ctx, out);
     }
     TypedExprKind::Let { binding, init, body } => {
-      let bind_name = mangle_local(binding);
       let init_js = emit_expr(init, ctx);
-      if bound.contains(&bind_name) {
+      if binding.sym.as_ref() == "_" {
+        let _ = writeln!(out, "{pad}{init_js};");
+        emit_body_return(body, indent, bound, ctx, out);
+        return;
+      }
+      let bind_name = mangle_local(binding);
+      if bound.contains(&bind_name) || ctx.in_scope.contains(&bind_name) {
         // Evaluate `init` in the outer block before opening the shadowing block
         // so referencing the outer binding in `init` never triggers a JS TDZ error.
         let tmp = ctx.fresh_tmp("let");
         let _ = writeln!(out, "{pad}const {tmp} = {init_js};");
         let _ = writeln!(out, "{pad}{{");
         let _ = writeln!(out, "{pad}  const {bind_name} = {tmp};");
+        let prev_scope = ctx.in_scope.clone();
         let mut inner_bound = bound.clone();
-        inner_bound.insert(bind_name);
+        inner_bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name);
         emit_body_return(body, indent + 2, &mut inner_bound, ctx, out);
+        ctx.in_scope = prev_scope;
         let _ = writeln!(out, "{pad}}}");
       } else {
         let _ = writeln!(out, "{pad}const {bind_name} = {init_js};");
-        bound.insert(bind_name);
+        let prev_scope = ctx.in_scope.clone();
+        bound.insert(bind_name.clone());
+        ctx.in_scope.insert(bind_name);
         emit_body_return(body, indent, bound, ctx, out);
+        ctx.in_scope = prev_scope;
       }
     }
     TypedExprKind::If {
@@ -613,13 +673,19 @@ fn emit_match_stmt_return(
     match &arm.pattern {
       TypedMatchPattern::Variant { tag, bindings, .. } => {
         let _ = writeln!(out, "{pad}  case {}: {{", js_string(tag.ref_str()));
+        let prev_scope = ctx.in_scope.clone();
         let mut arm_bound = outer_bound.clone();
         for (idx, binding) in bindings.iter().enumerate() {
+          if binding.sym.as_ref() == "_" {
+            continue;
+          }
           let bind_name = mangle_local(binding);
           let _ = writeln!(out, "{pad}    const {bind_name} = {scrut_tmp}.fields[{idx}];");
-          arm_bound.insert(bind_name);
+          arm_bound.insert(bind_name.clone());
+          ctx.in_scope.insert(bind_name);
         }
         emit_stmt_return(&arm.body, indent + 4, &mut arm_bound, ctx, out);
+        ctx.in_scope = prev_scope;
         let _ = writeln!(out, "{pad}  }}");
       }
       TypedMatchPattern::Wildcard => {
@@ -700,7 +766,11 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       args,
     } => {
       let trait_expr = match trait_def {
-        Some(t) => js_string(&trait_id(t, "", t.name.ref_str())),
+        Some(t) => {
+          let id = trait_id(t, "", t.name.ref_str());
+          ctx.note_type_owner_module(&id);
+          js_string(&id)
+        }
         None => format!("({}).name", emit_expr(trait_ref, ctx)),
       };
       let recv_js = emit_expr(receiver, ctx);
@@ -715,6 +785,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         .as_ref()
         .map(|s| struct_id(s, None, None))
         .unwrap_or_else(|| "AnonymousStruct".to_owned());
+      ctx.note_type_owner_module(&id);
       let mut entries = vec![format!("__struct: {}", js_string(&id))];
       for (field_tag, val_expr) in fields {
         let key = js_prop_key(field_tag.ref_str());
@@ -738,6 +809,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         .as_ref()
         .map(|e| enum_id(e, None, None))
         .unwrap_or_else(|| "AnonymousEnum".to_owned());
+      ctx.note_type_owner_module(&id);
       let payload_js: Vec<String> = payloads.iter().map(|p| emit_expr(p, ctx)).collect();
       format!(
         "Object.freeze({{ __enum: {}, tag: {}, fields: [{}] }})",
@@ -804,6 +876,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
     TypedExprKind::DynBox { value, trait_def } => {
       let val_js = emit_expr(value, ctx);
       let id = trait_id(trait_def, "", trait_def.name.ref_str());
+      ctx.note_type_owner_module(&id);
       format!("$dynBox({val_js}, {})", js_string(&id))
     }
     TypedExprKind::AnyBox {
@@ -860,7 +933,9 @@ fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) -> String {
   }
 
   let mut body_out = String::new();
+  let prev_scope = ctx.in_scope.clone();
   let mut bound: HashSet<String> = param_names.into_iter().collect();
+  ctx.in_scope.extend(bound.iter().cloned());
   if has_recur {
     body_out.push_str("  while (true) {\n");
     emit_body_return(&typed_fn.body, 4, &mut bound, ctx, &mut body_out);
@@ -869,6 +944,7 @@ fn emit_lambda_expr(typed_fn: &TypedFn, ctx: &mut EmitContext<'_>) -> String {
     emit_body_return(&typed_fn.body, 2, &mut bound, ctx, &mut body_out);
   }
 
+  ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
   format!("(({params_str}) => {{\n{body_out}}})")
 }
@@ -976,8 +1052,9 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeCompare => check_binary(proc, &emitted, ctx, |a, b| format!("$compare({a}, {b})")),
 
     // Strings
-    NativeStrConcat => check_binary(proc, &emitted, ctx, |a, b| format!("(\"\" + {a} + {b})")),
+    NativeStrConcat => check_binary(proc, &emitted, ctx, |a, b| format!("($toStr({a}) + $toStr({b}))")),
     NativeStr | TurnString => check_unary(proc, &emitted, ctx, |a| format!("$toStr({a})")),
+    NativeStrCompare => check_binary(proc, &emitted, ctx, |a, b| format!("$compare({a}, {b})")),
     NativeStrCount => check_unary(proc, &emitted, ctx, |a| format!("Array.from({a}).length")),
     NativeStrUtf8ByteCount => check_unary(proc, &emitted, ctx, |a| format!("$utf8ByteCount({a})")),
     NativeStrEmpty => check_unary(proc, &emitted, ctx, |a| format!("(({a}).length === 0)")),
@@ -1007,7 +1084,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStrFindIndex => check_binary(proc, &emitted, ctx, |s, sub| format!("({s}).indexOf({sub})")),
     NativeStrFirst => check_unary(proc, &emitted, ctx, |s| format!("$strFirst({s})")),
     NativeStrRest => check_unary(proc, &emitted, ctx, |s| format!("Array.from({s}).slice(1).join(\"\")")),
-    NativeStrNth => check_binary(proc, &emitted, ctx, |s, idx| format!("Array.from({s})[{idx}]")),
+    NativeStrNth => check_binary(proc, &emitted, ctx, |s, idx| format!("$strNth({s}, {idx})")),
     IsBlank => check_unary(proc, &emitted, ctx, |s| format!("(({s}).trim().length === 0)")),
     NativeJsStrToUpperCase => check_unary(proc, &emitted, ctx, |s| format!("({s}).toUpperCase()")),
     NativeJsStrToLowerCase => check_unary(proc, &emitted, ctx, |s| format!("({s}).toLowerCase()")),
@@ -1048,9 +1125,25 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeMapCount => check_unary(proc, &emitted, ctx, |m| format!("({m}).size")),
     NativeMapEmpty => check_unary(proc, &emitted, ctx, |m| format!("(({m}).size === 0)")),
     NativeMapGet => check_binary(proc, &emitted, ctx, |m, k| format!("$mapGet({m}, {k})")),
-    NativeMapContains => check_binary(proc, &emitted, ctx, |m, k| format!("({m}).has({k})")),
-    NativeMapAssoc => check_ternary(proc, &emitted, ctx, |m, k, v| format!("$mapAssoc({m}, {k}, {v})")),
-    NativeMapDissoc => check_binary(proc, &emitted, ctx, |m, k| format!("$mapDissoc({m}, {k})")),
+    NativeMapContains => check_binary(proc, &emitted, ctx, |m, k| format!("$mapHas({m}, {k})")),
+    NativeMapIncludes => check_binary(proc, &emitted, ctx, |m, v| format!("$mapIncludes({m}, {v})")),
+    NativeMapAssoc => {
+      if emitted.len() < 3 || emitted.len().is_multiple_of(2) {
+        ctx.push_error(format!(
+          "proc `{proc}` expects map plus key/value pairs (odd >= 3 args), got {}",
+          emitted.len()
+        ));
+        return "undefined".to_owned();
+      }
+      format!("$mapAssoc({})", emitted.join(", "))
+    }
+    NativeMapDissoc => {
+      if emitted.len() < 2 {
+        ctx.push_error(format!("proc `{proc}` expects at least 2 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!("$mapDissoc({})", emitted.join(", "))
+    }
     NativeMerge => check_binary(proc, &emitted, ctx, |a, b| format!("$mapMerge({a}, {b})")),
     NativeMapKeys => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).keys())")),
     NativeMapVals => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).values())")),
@@ -1060,13 +1153,30 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     Set => format!("new Set([{}])", emitted.join(", ")),
     NativeSetCount => check_unary(proc, &emitted, ctx, |s| format!("({s}).size")),
     NativeSetEmpty => check_unary(proc, &emitted, ctx, |s| format!("(({s}).size === 0)")),
-    NativeSetIncludes => check_binary(proc, &emitted, ctx, |s, x| format!("({s}).has({x})")),
-    NativeInclude => check_binary(proc, &emitted, ctx, |s, x| format!("$setInclude({s}, {x})")),
-    NativeExclude => check_binary(proc, &emitted, ctx, |s, x| format!("$setExclude({s}, {x})")),
+    NativeSetIncludes => check_binary(proc, &emitted, ctx, |s, x| format!("$setHas({s}, {x})")),
+    NativeInclude => {
+      if emitted.len() < 2 {
+        ctx.push_error(format!("proc `{proc}` expects at least 2 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!("$setInclude({})", emitted.join(", "))
+    }
+    NativeExclude => {
+      if emitted.len() < 2 {
+        ctx.push_error(format!("proc `{proc}` expects at least 2 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!("$setExclude({})", emitted.join(", "))
+    }
     NativeUnion => check_binary(proc, &emitted, ctx, |a, b| format!("$setUnion({a}, {b})")),
     NativeDifference => check_binary(proc, &emitted, ctx, |a, b| format!("$setDiff({a}, {b})")),
     NativeSetIntersection => check_binary(proc, &emitted, ctx, |a, b| format!("$setInter({a}, {b})")),
     NativeSetToList => check_unary(proc, &emitted, ctx, |s| format!("Array.from({s})")),
+
+    // Nominal struct/enum reflection procs
+    NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
+    NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
+    NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("({e}).fields.length")),
 
     // Buffers
     NativeBufferCount => check_unary(proc, &emitted, ctx, |b| format!("({b}).length")),
@@ -1317,7 +1427,7 @@ fn is_js_reserved(ident: &str) -> bool {
 const RUNTIME_PREAMBLE: &str = r#"// Calcit Typed Core IR — minimal static-core JS runtime preamble
 const $none = Object.freeze({ __enum: "calcit.core/Option", tag: "none", fields: [] });
 const $some = (v) => Object.freeze({ __enum: "calcit.core/Option", tag: "some", fields: [v] });
-const $implsByType = new Map();
+const $implsByType = (globalThis[Symbol.for("calcit.typed_ir.impls")] ??= new Map());
 
 function $registerImpl(typeName, traitName, methods) {
   let table = $implsByType.get(typeName);
@@ -1424,12 +1534,15 @@ function $eq(a, b) {
   }
   if (a instanceof Set && b instanceof Set) {
     if (a.size !== b.size) return false;
-    for (const item of a) if (!b.has(item)) return false;
+    for (const item of a) if (!$setHas(b, item)) return false;
     return true;
   }
   if (a instanceof Map && b instanceof Map) {
     if (a.size !== b.size) return false;
-    for (const [k, v] of a) if (!b.has(k) || !$eq(v, b.get(k))) return false;
+    for (const [k, v] of a) {
+      const hit = $mapFindKey(b, k);
+      if (!hit.found || !$eq(v, b.get(hit.key))) return false;
+    }
     return true;
   }
   if (a instanceof Uint8Array && b instanceof Uint8Array) {
@@ -1481,6 +1594,11 @@ function $strFirst(s) {
   return chars.length === 0 ? $none : $some(chars[0]);
 }
 
+function $strNth(s, idx) {
+  const chars = Array.from(s);
+  return idx >= 0 && idx < chars.length ? $some(chars[idx]) : $none;
+}
+
 function $listFirst(xs) {
   return xs.length === 0 ? $none : $some(xs[0]);
 }
@@ -1512,55 +1630,120 @@ function $range(a, b, step) {
   return out;
 }
 
-function $mapGet(m, k) {
-  return m.has(k) ? $some(m.get(k)) : $none;
+function $isPrimitiveKey(k) {
+  return k === null || (typeof k !== "object" && typeof k !== "function");
 }
 
-function $mapAssoc(m, k, v) {
+function $structContains(s, k) {
+  const key = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
+  return key !== "__struct" && Object.prototype.hasOwnProperty.call(s, key);
+}
+
+function $mapFindKey(m, k) {
+  if ($isPrimitiveKey(k)) {
+    return m.has(k) ? { found: true, key: k } : { found: false, key: undefined };
+  }
+  for (const existing of m.keys()) {
+    if ($eq(existing, k)) return { found: true, key: existing };
+  }
+  return { found: false, key: undefined };
+}
+
+function $mapHas(m, k) {
+  return $mapFindKey(m, k).found;
+}
+
+function $mapGet(m, k) {
+  const hit = $mapFindKey(m, k);
+  return hit.found ? $some(m.get(hit.key)) : $none;
+}
+
+function $mapIncludes(m, v) {
+  for (const val of m.values()) {
+    if ($eq(val, v)) return true;
+  }
+  return false;
+}
+
+function $mapAssoc(m, ...kvs) {
   const next = new Map(m);
-  next.set(k, v);
+  for (let i = 0; i < kvs.length; i += 2) {
+    const k = kvs[i];
+    const v = kvs[i + 1];
+    const hit = $mapFindKey(next, k);
+    next.set(hit.found ? hit.key : k, v);
+  }
   return next;
 }
 
-function $mapDissoc(m, k) {
+function $mapDissoc(m, ...keys) {
   const next = new Map(m);
-  next.delete(k);
+  for (const k of keys) {
+    const hit = $mapFindKey(next, k);
+    if (hit.found) next.delete(hit.key);
+  }
   return next;
 }
 
 function $mapMerge(a, b) {
   const next = new Map(a);
-  for (const [k, v] of b) next.set(k, v);
+  for (const [k, v] of b) {
+    const hit = $mapFindKey(next, k);
+    next.set(hit.found ? hit.key : k, v);
+  }
   return next;
 }
 
-function $setInclude(s, x) {
+function $setHas(s, x) {
+  if ($isPrimitiveKey(x)) return s.has(x);
+  for (const item of s) {
+    if ($eq(item, x)) return true;
+  }
+  return false;
+}
+
+function $setInclude(s, ...xs) {
   const next = new Set(s);
-  next.add(x);
+  for (const x of xs) {
+    if (!$setHas(next, x)) next.add(x);
+  }
   return next;
 }
 
-function $setExclude(s, x) {
+function $setExclude(s, ...xs) {
   const next = new Set(s);
-  next.delete(x);
+  for (const x of xs) {
+    if ($isPrimitiveKey(x)) {
+      next.delete(x);
+    } else {
+      for (const item of next) {
+        if ($eq(item, x)) {
+          next.delete(item);
+          break;
+        }
+      }
+    }
+  }
   return next;
 }
 
 function $setUnion(a, b) {
   const next = new Set(a);
-  for (const x of b) next.add(x);
+  for (const x of b) {
+    if (!$setHas(next, x)) next.add(x);
+  }
   return next;
 }
 
 function $setDiff(a, b) {
   const next = new Set();
-  for (const x of a) if (!b.has(x)) next.add(x);
+  for (const x of a) if (!$setHas(b, x)) next.add(x);
   return next;
 }
 
 function $setInter(a, b) {
   const next = new Set();
-  for (const x of a) if (b.has(x)) next.add(x);
+  for (const x of a) if ($setHas(b, x)) next.add(x);
   return next;
 }
 
