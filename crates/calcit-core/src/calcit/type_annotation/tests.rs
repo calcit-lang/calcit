@@ -1361,15 +1361,16 @@ fn nominal_generic_declaration_order_matches_static_and_runtime_paths() {
     Calcit::from(vec![Calcit::tag("error"), quoted("E")]),
   ];
   let expected = vec![Arc::<str>::from("T"), Arc::<str>::from("E")];
-  let args = vec![symbol("Ordered"), generics, fields[0].clone(), fields[1].clone()];
+  let args = vec![symbol("Ordered"), generics.clone(), fields[0].clone(), fields[1].clone()];
+  let runtime_args = vec![Calcit::tag("Ordered"), generics, fields[0].clone(), fields[1].clone()];
   let struct_code = CalcitList::from(&[vec![symbol("defstruct")], args.clone()].concat()[..]);
-  let enum_code = CalcitList::from(&[vec![symbol("defenum")], args.clone()].concat()[..]);
+  let enum_code = CalcitList::from(&[vec![symbol("defenum")], args].concat()[..]);
   let static_struct = parse_defstruct_code(&struct_code).expect("static struct");
   let static_enum = parse_defenum_code(&enum_code).expect("static enum");
-  let Calcit::StructDef(runtime_struct) = crate::builtins::structs::new_struct(&args).expect("runtime struct") else {
+  let Calcit::StructDef(runtime_struct) = crate::builtins::structs::new_struct(&runtime_args).expect("runtime struct") else {
     panic!("expected StructDef");
   };
-  let Calcit::EnumDef(runtime_enum) = crate::builtins::structs::new_enum(&args).expect("runtime enum") else {
+  let Calcit::EnumDef(runtime_enum) = crate::builtins::structs::new_enum(&runtime_args).expect("runtime enum") else {
     panic!("expected EnumDef");
   };
   assert_eq!(static_struct.generics.as_ref(), &expected);
