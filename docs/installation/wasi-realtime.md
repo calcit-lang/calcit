@@ -144,7 +144,7 @@ defn main! ()
         hint-fn $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
         match ev
           (:listening addr health) (println "|listening:" addr health)
-          (:snapshot-saved bytes) (println "|snapshot saved bytes:" bytes)
+          (:snapshot-saved reel-length) (println "|snapshot saved, reel length:" reel-length)
           (:error msg) (eprintln "|host error:" msg)
     reset! *host-task $ Some (wss.wasi/wss-serve-realtime-component! config on-event)
     reset! *ctrl-c-task $ Some (calcit.std.process/on-ctrl-c! on-exit!)
