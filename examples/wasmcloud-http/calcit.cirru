@@ -1,7 +1,7 @@
 
 {}
   :about "|Machine-generated snapshot. Do not edit directly — changes will be overwritten. Use `calcit query` to inspect and `calcit edit`/`calcit tree` to modify. Run `calcit docs agents --contract` before mutations; use `--full` for first orientation or changed contract digest. Manual edits must follow format and schema conventions, then run `calcit edit format`."
-  :package |wasmcloud-http
+  :package |app
   :entries $ {} $ :default
     {}
       :description "|Stateless Calcit Static Core WASI HTTP Component example for wasmCloud and wadm"
@@ -100,13 +100,24 @@
         'match-route $ %{} 'CodeEntry
           :doc "|Classify a request path into a nominal Route variant."
           :code $ quote $ defn match-route (path)
-            cond
-                or (= path |/) (= path |)
-                Route :root
-              (= path |/health) (Route :health)
-              true $ Route :not-found path
+            let
+                q-idx $ &str:find-index path |?
+                clean-path $ if (< q-idx 0) path $ &str:slice path 0 q-idx
+              cond
+                  or (= clean-path |/) (= clean-path |)
+                  Route :root
+                (= clean-path |/health) (Route :health)
+                true $ Route :not-found path
           :examples $ []
           :schema $ quote $ Fn String (-> Route)
+          :tests $ [] $ %{} 'TestEntry (:name |ignores-query-string-when-routing)
+            :code $ quote $ do
+              assert= (Route :root) (match-route |/)
+              assert= (Route :root) (match-route |/?foo=bar)
+              assert= (Route :health) (match-route |/health)
+              assert= (Route :health) (match-route |/health?probe=1)
+              assert= (Route :not-found |/missing?x=1) (match-route |/missing?x=1)
+            :tags $ #{} :unit
         'method-name $ %{} 'CodeEntry (:doc "|Format HttpMethod as an uppercase ASCII string.")
           :code $ quote $ defn method-name (method)
             match method

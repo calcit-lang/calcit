@@ -1924,7 +1924,11 @@ fn wasmcloud_http_example_passes_static_core_builds_component_and_has_valid_mani
     assert_eq!(root.status, 200);
     assert_eq!(String::from_utf8_lossy(&root.body), "Hello from Calcit on wasmCloud!");
 
-    let health = send_http(&mut guard.0, addr, "GET", "/health", &[], b"");
+    let root_query = send_http(&mut guard.0, addr, "GET", "/?foo=bar", &[], b"");
+    assert_eq!(root_query.status, 200);
+    assert_eq!(String::from_utf8_lossy(&root_query.body), "Hello from Calcit on wasmCloud!");
+
+    let health = send_http(&mut guard.0, addr, "GET", "/health?probe=1", &[], b"");
     assert_eq!(health.status, 200);
     let health_json: Value = serde_json::from_slice(&health.body).expect("valid JSON from /health");
     assert_eq!(health_json["ok"], true);
