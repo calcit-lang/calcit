@@ -407,7 +407,7 @@
                 source $ ref value
               reset! source value
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic)
+          :schema $ quote $ Fn T (-> T) (:generics T)
         'assign-option $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn assign-option (source value) (reset! source value)
           :examples $ []

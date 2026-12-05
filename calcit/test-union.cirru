@@ -308,12 +308,12 @@
           :doc "|Restores a value from a type-erased cache without checking it, so `%::` has to."
           :code $ quote $ defn erased-cells (x) (unsafe-coerce x 'Cells)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Cells) (:features :erased-cache)
+          :schema $ quote $ Fn Dynamic (-> Cells) (:features :erased-cache) (:open :cache)
         'erased-loop $ %{} 'CodeEntry
           :doc "|Restores a Loop from a type-erased cache without checking it, so `%::` has to."
           :code $ quote $ defn erased-loop (x) (unsafe-coerce x 'Loop)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Loop) (:features :erased-cache)
+          :schema $ quote $ Fn Dynamic (-> Loop) (:features :erased-cache) (:open :cache)
         'json-size $ %{} 'CodeEntry (:doc "|Counts every node of a Json value.")
           :code $ quote $ defn json-size (j)
             match j
@@ -416,7 +416,7 @@
           :doc "|Checked decode into a union whose members include a struct and an enum."
           :code $ quote $ defn read-geo (raw) (decode-map-as raw Geo)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Geo)
+          :schema $ quote $ Fn Dynamic (-> Geo) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |map-decodes-to-struct-member)
             :code $ quote $ do
               assert= "|point 1" $ describe $ read-geo
@@ -427,7 +427,7 @@
         'read-scale $ %{} 'CodeEntry (:doc "|Checked decode of open data into a union.")
           :code $ quote $ defn read-scale (raw) (decode-map-as raw Scale)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Scale)
+          :schema $ quote $ Fn Dynamic (-> Scale) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |decodes-each-member)
             :code $ quote $ do
               assert= ([] 2 2)
@@ -444,6 +444,7 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic
             -> $ Tuple Number Number Number
+            :open :decode
           :tests $ [] $ %{} 'TestEntry (:name |decodes-tuple-member)
             :code $ quote $ do
               assert= ([] 2 2 2) (read-triple 2)
@@ -497,7 +498,7 @@
           :code $ quote $ defn scale-decodes? (raw)
             .ok? $ try-decode-map-as raw Scale
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Bool)
+          :schema $ quote $ Fn Dynamic (-> Bool) (:open :decode)
         'scale-xy $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn scale-xy (s)
             match s
@@ -528,7 +529,7 @@
           :doc "|Hands a value over as open data, as a route table read from a Dynamic list would."
           :code $ quote $ defn segment-raw (x) x
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic)
+          :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :decode)
         'segment-text $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn segment-text (s)
             match s
@@ -544,7 +545,7 @@
               reset! r $ segment-raw r
               segment-raw r
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic)
+          :schema $ quote $ Fn (-> Dynamic) (:open :decode)
         'text-only $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn text-only (v)
             match v

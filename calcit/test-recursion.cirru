@@ -13,7 +13,7 @@
         '*count-effects $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defref *count-effects 0
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Ref Number
         'consume-tail $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn consume-tail (xs)
             match (destruct-list xs)
