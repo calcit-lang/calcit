@@ -153,6 +153,18 @@ export let type_of = (x: any): CalcitTag => {
 // The intrinsic getter reads typed-array slots across realms, ignoring a forged Symbol.toStringTag.
 const typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)!.get!;
 
+/** Match plain Uint8Array, Node Buffer, and cross-realm Uint8Array views without trusting Symbol.toStringTag. */
+const isUint8ArrayView = (value: unknown): value is Uint8Array =>
+  ArrayBuffer.isView(value) && typedArrayTag.call(value) === "Uint8Array";
+
+/** Copy Node Buffer subclasses, cross-realm Uint8Arrays, and sliced views into an owned local Uint8Array. */
+const isolateCalcitBuffer = (input: Uint8Array): Uint8Array =>
+  Object.getPrototypeOf(input) === Uint8Array.prototype
+  && input.byteOffset === 0
+  && input.byteLength === input.buffer.byteLength
+    ? input
+    : new Uint8Array(input);
+
 // Members every function has, so they never show that a callable is a host rather than a Calcit function.
 const functionIntrinsicMembers = new Set(["name", "length", "prototype", "arguments", "caller"]);
 
@@ -175,18 +187,23 @@ export const js_cast = (value: unknown, trait: string, fields: readonly string[]
   // Calcit objects (including Buffers) are not interchangeable with external handles.
   // Keep the runtime's own value classification authoritative instead of another registry.
   let host: boolean;
+  let isBufferLike = false;
   try {
     if (typeof value === "function") {
       // Calcit compiles its own functions to plain JS functions, so a callable only counts as a host
       // when a declared member exists beyond what every function carries (an SDK export or class).
       host = type_of(value).value === "fn" && [...fields, ...methods].some(member => hasHostOwnedMember(value, member));
     } else {
+      isBufferLike = isUint8ArrayView(value);
       host = value !== null && typeof value === "object"
-        && !(ArrayBuffer.isView(value) && typedArrayTag.call(value) === "Uint8Array")
+        && !isBufferLike
         && !(value instanceof CalcitRecur) && type_of(value).value === "js-object";
     }
   } catch (cause) {
     return fail("host classification failed", cause);
+  }
+  if (isBufferLike) {
+    return fail("expected a JavaScript host object (got Buffer/Uint8Array; use try-decode-map-as ... Buffer and .to-utf8 instead of js-cast)");
   }
   if (!host || value === null || (typeof value !== "object" && typeof value !== "function")) return fail("expected a JavaScript host object");
   for (const field of fields) {
@@ -2284,6 +2301,8 @@ export function validate_data_shape(input: CalcitValue, graph: DataShapeGraph): 
       case "string": return typeof value === "string";
       case "symbol": return value instanceof CalcitSymbol;
       case "tag": return value instanceof CalcitTag;
+      // Non-copying shape guards must stay aligned with `buffer?` / `&buffer:*` (`instanceof Uint8Array`);
+      // cross-realm Uint8Arrays enter only through copying decoders (`decode_typed_edn_node` -> `isolateCalcitBuffer`).
       case "buffer": return value instanceof Uint8Array;
       case "cirru-quote": return value instanceof CalcitCirruQuote;
       case "ffi-resource": return false;
@@ -2352,7 +2371,7 @@ const typed_edn_kind = (value: any): string => {
   if (value instanceof CalcitEnumValue) return "enum";
   if (value instanceof CalcitRef) return "atom";
   if (value instanceof CalcitCirruQuote) return "cirru-quote";
-  if (value instanceof Uint8Array) return "buffer";
+  if (isUint8ArrayView(value)) return "buffer";
   return "unsupported";
 };
 
@@ -2374,7 +2393,7 @@ const union_member_matches = (node: DataShapeNode, input: any, byIdentity: boole
     case "string": return typeof input === "string";
     case "symbol": return input instanceof CalcitSymbol;
     case "tag": return input instanceof CalcitTag;
-    case "buffer": return input instanceof Uint8Array;
+    case "buffer": return isUint8ArrayView(input);
     case "cirru-quote": return input instanceof CalcitCirruQuote;
     case "list":
     case "tuple": return input instanceof CalcitList || input instanceof CalcitSliceList;
@@ -2463,7 +2482,7 @@ const decode_typed_edn_node = (graph: DataShapeGraph, nodeId: number, input: any
       if (input instanceof CalcitTag) return input;
       return fail(path, `expected tag, got ${typed_edn_kind(input)}`);
     case "buffer":
-      if (input instanceof Uint8Array) return input;
+      if (isUint8ArrayView(input)) return isolateCalcitBuffer(input);
       return fail(path, `expected buffer, got ${typed_edn_kind(input)}`);
     case "cirru-quote":
       if (input instanceof CalcitCirruQuote) return input;

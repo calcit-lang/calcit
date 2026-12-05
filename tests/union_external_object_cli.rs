@@ -267,6 +267,12 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
               fn (buf) (.to-utf8 buf)
           :examples $ []
           :schema $ quote $ Fn JsObject (-> (Result String String)) (:features :js-ffi)
+        'decode-host-buffer-raw $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-host-buffer-raw (raw)
+            hint-fn $ Fn JsObject (-> (Result Buffer String)) (:features :js-ffi)
+            try-decode-map-as raw Buffer
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> (Result Buffer String)) (:features :js-ffi)
         'decode-guarded-buffer $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-guarded-buffer (raw)
             hint-fn $ Fn Dynamic (-> (Result String String)) (:features :js-ffi) (:open :decode)
@@ -284,6 +290,7 @@ fn node_buffer_utf8_boundary_rejects_js_cast_and_decodes_without_unsafe_coerce()
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= (Result :ok |Cirru) (decode-base64-utf8 |Q2lycnU=)
             assert= (Result :ok |你好) (decode-base64-utf8 |5L2g5aW9)
             assert= (Result :ok |) (decode-base64-utf8 |)
             assert= true $ .err? (decode-base64-utf8 |//4=)
@@ -373,6 +380,7 @@ import assert from "node:assert/strict";
 import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import vm from "node:vm";
 
 const projectPath = process.env.CALCIT_JS_PROJECT_PATH;
 const emitPath = process.env.CALCIT_JS_EMIT_PATH;
@@ -383,9 +391,44 @@ await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "wi
 const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
 await generated.main_$x_();
 
+const cirruRes = generated.decode_base64_utf8("Q2lycnU=");
+assert.equal(cirruRes.tag.value, "ok");
+assert.equal(cirruRes.extra[0], "Cirru");
+
 const okRes = generated.decode_base64_utf8("5L2g5aW9");
 assert.equal(okRes.tag.value, "ok");
 assert.equal(okRes.extra[0], "你好");
+
+// Node Buffer must be isolated into an owned plain Uint8Array so mutating the Node slab cannot affect Calcit Buffer.
+const nodeBuf = Buffer.from("Q2lycnU=", "base64");
+const rawBufRes = generated.decode_host_buffer_raw(nodeBuf);
+assert.equal(rawBufRes.tag.value, "ok");
+const isolated = rawBufRes.extra[0];
+assert.equal(Object.getPrototypeOf(isolated), Uint8Array.prototype);
+assert.equal(Buffer.isBuffer(isolated), false);
+assert.equal(isolated.byteOffset, 0);
+assert.equal(isolated.byteLength, isolated.buffer.byteLength);
+nodeBuf[0] = 0x58;
+assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(isolated), "Cirru");
+
+// Sliced Uint8Array views must also be isolated from their backing ArrayBuffer.
+const backing = new Uint8Array([0, 67, 105, 114, 114, 117, 0]);
+const sliceRes = generated.decode_host_buffer_raw(backing.subarray(1, 6));
+assert.equal(sliceRes.tag.value, "ok");
+backing[1] = 0x58;
+assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(sliceRes.extra[0]), "Cirru");
+
+// Cross-realm Uint8Array must be accepted and isolated into a local Uint8Array by try-decode-map-as,
+// while non-copying validate_data_shape guards still reject foreign-realm Uint8Arrays to stay aligned with buffer?.
+const procs = await import(pathToFileURL(join(runtimeRoot, "lib", "calcit.procs.mjs")).href);
+const bufferShape = { version: 3, root: 0, nodes: [{ kind: "buffer" }] };
+const foreignBytes = vm.runInNewContext("new Uint8Array([67, 105, 114, 114, 117])");
+assert.equal(foreignBytes instanceof Uint8Array, false);
+assert.equal(procs.validate_data_shape(foreignBytes, bufferShape), false);
+assert.equal(procs.validate_data_shape(isolated, bufferShape), true);
+const foreignDecoded = generated.decode_host_buffer_checked(foreignBytes);
+assert.equal(foreignDecoded.tag.value, "ok");
+assert.equal(foreignDecoded.extra[0], "Cirru");
 
 // BOM must be preserved and malformed UTF-8 must return :err rather than U+FFFD replacement.
 const bomRes = generated.decode_host_buffer_checked(Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
@@ -398,20 +441,18 @@ for (const bad of [Buffer.from([0xff, 0xfe]), new Uint8Array([0xff]), Buffer.fro
   assert.ok(!errRes.extra[0].includes("\ufffd"), "invalid UTF-8 must not silently decode to U+FFFD");
 }
 
-for (const nonBuffer of [{}, null, undefined, "hello", 42]) {
+for (const nonBuffer of [{}, null, undefined, "hello", 42, new DataView(new ArrayBuffer(4)), new Uint16Array([1, 2])]) {
   const errRes = generated.decode_host_buffer_checked(nonBuffer);
   assert.equal(errRes.tag.value, "err", `non-buffer ${String(nonBuffer)} must return Result :err`);
 }
 
-// js-cast must continue to reject both plain Uint8Array and Node Buffer.
-assert.throws(
-  () => generated.try_cast_buffer_host(new Uint8Array([1, 2])),
-  /js-cast app\.main\/BufferHost: expected a JavaScript host object/
-);
-assert.throws(
-  () => generated.try_cast_buffer_host(Buffer.from("5L2g5aW9", "base64")),
-  /js-cast app\.main\/BufferHost: expected a JavaScript host object/
-);
+// js-cast must continue to reject plain Uint8Array, Node Buffer, and cross-realm Uint8Array with actionable guidance.
+for (const bytes of [new Uint8Array([1, 2]), Buffer.from("Q2lycnU=", "base64"), foreignBytes]) {
+  assert.throws(
+    () => generated.try_cast_buffer_host(bytes),
+    /js-cast app\.main\/BufferHost: expected a JavaScript host object \(got Buffer\/Uint8Array; use try-decode-map-as \.\.\. Buffer and \.to-utf8 instead of js-cast\)/
+  );
+}
 "#;
   let node_run = Command::new("node")
     .current_dir(env!("CARGO_MANIFEST_DIR"))
