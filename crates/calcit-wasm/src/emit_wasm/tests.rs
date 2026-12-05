@@ -914,6 +914,7 @@ fn component_export_runtime<'a>(
       enum_layouts: Box::leak(Box::new(super::EnumLayouts::default())),
       list_codecs,
       struct_codecs,
+      tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
       variant_codecs,
     },
     cabi_free_index: 29,
@@ -2218,6 +2219,7 @@ fn component_import_adapters_use_canonical_value_and_byte_shapes() {
     enum_layouts: &enum_layouts,
     list_codecs: &list_codecs,
     struct_codecs: &struct_codecs,
+    tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
     variant_codecs: &variant_codecs,
   };
   let number = ComponentImportAdapter {
@@ -2292,6 +2294,7 @@ fn component_async_import_uses_status_waitable_and_drop_shape() {
     enum_layouts: &enum_layouts,
     list_codecs: &list_codecs,
     struct_codecs: &struct_codecs,
+    tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
     variant_codecs: &variant_codecs,
   };
   let canonical = ComponentAsyncCanonicalImports {
@@ -2609,6 +2612,7 @@ fn component_bool_adapters_use_canonical_i32_and_strict_conversion() {
     enum_layouts: &enum_layouts,
     list_codecs: &list_codecs,
     struct_codecs: &struct_codecs,
+    tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
     variant_codecs: &variant_codecs,
   };
   let import_adapter = build_component_import_adapter(&import, None, &drop_indices, &codecs);
@@ -3791,6 +3795,7 @@ fn component_struct_lift_option_niche_rejects_invalid_discriminant() {
     enum_layouts: Box::leak(Box::new(super::EnumLayouts::default())),
     list_codecs: &list_codecs,
     struct_codecs: &struct_codecs,
+    tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
     variant_codecs: &variant_codecs,
   };
   let mut lift_fn = build_component_struct_lift_fn(&struct_type, 10, 2, &struct_layout, &codecs);
@@ -8019,6 +8024,7 @@ fn component_struct_and_enum_preserve_declaration_order_and_map_internal_indices
     enum_layouts: Box::leak(Box::new(super::EnumLayouts::default())),
     list_codecs: &list_codecs,
     struct_codecs: &struct_codecs,
+    tuple_codecs: Box::leak(Box::new(BTreeMap::new())),
     variant_codecs: &variant_codecs,
   };
   let mut lift_fn = build_component_struct_lift_fn(&dt_type, 11, 1, &struct_layout, &codecs);
@@ -8143,4 +8149,99 @@ fn component_struct_and_enum_preserve_declaration_order_and_map_internal_indices
   let status_layout = component_memory_layout(&status_type);
   assert_eq!(status_layout.size, 12);
   assert_eq!(status_layout.alignment, 4);
+}
+
+#[test]
+fn component_abi_char_and_tuple_layouts_and_flat_shapes() {
+  // Char: Unicode scalar value, flat i32, 4-byte size/alignment.
+  let char_ann = CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Char);
+  let char_abi = component_abi_type(&char_ann, "app.main/echo-char", "logical_schema.result").expect("Char ABI type");
+  assert_eq!(char_abi, ComponentAbiType::Char);
+  assert_eq!(component_flat_types(&char_abi), vec![ValType::I32]);
+  let char_layout = component_memory_layout(&char_abi);
+  assert_eq!(char_layout.size, 4);
+  assert_eq!(char_layout.alignment, 4);
+
+  // CalcitNumericRefinement::Char accepts valid Unicode scalar values and rejects surrogates / out-of-range.
+  assert!(CalcitNumericRefinement::Char.accepts(0.0));
+  assert!(CalcitNumericRefinement::Char.accepts(65.0));
+  assert!(CalcitNumericRefinement::Char.accepts(0xD7FF as f64));
+  assert!(CalcitNumericRefinement::Char.accepts(0xE000 as f64));
+  assert!(CalcitNumericRefinement::Char.accepts(0x10_FFFF as f64));
+  assert!(!CalcitNumericRefinement::Char.accepts(-1.0));
+  assert!(!CalcitNumericRefinement::Char.accepts(65.5));
+  assert!(!CalcitNumericRefinement::Char.accepts(0xD800 as f64));
+  assert!(!CalcitNumericRefinement::Char.accepts(0xDFFF as f64));
+  assert!(!CalcitNumericRefinement::Char.accepts(0x11_0000 as f64));
+  assert!(!CalcitNumericRefinement::Char.accepts(f64::NAN));
+  assert!(!CalcitNumericRefinement::Char.accepts(f64::INFINITY));
+
+  // Tuple<UInt8, UInt64, UInt16>: offsets 0, 8, 16 -> size 24, alignment 8.
+  let padded_tuple = CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt8)),
+    Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt64)),
+    Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt16)),
+  ]));
+  let padded_abi = component_abi_type(&padded_tuple, "app.main/echo-padded", "logical_schema.result").expect("padded Tuple ABI type");
+  assert_eq!(component_flat_types(&padded_abi), vec![ValType::I32, ValType::I64, ValType::I32]);
+  let padded_layout = component_memory_layout(&padded_abi);
+  assert_eq!(padded_layout.size, 24);
+  assert_eq!(padded_layout.alignment, 8);
+
+  // Tuple<Char, String>: offsets 0 (4 bytes), 4 (8 bytes) -> size 12, alignment 4, flat [I32, I32, I32].
+  let mixed_tuple = CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Char)),
+    Arc::new(CalcitTypeAnnotation::String),
+  ]));
+  let mixed_abi = component_abi_type(&mixed_tuple, "app.main/echo-mixed", "logical_schema.result").expect("mixed Tuple ABI type");
+  assert_eq!(component_flat_types(&mixed_abi), vec![ValType::I32, ValType::I32, ValType::I32]);
+  let mixed_layout = component_memory_layout(&mixed_abi);
+  assert_eq!(mixed_layout.size, 12);
+  assert_eq!(mixed_layout.alignment, 4);
+
+  // Nested Tuple<Tuple<UInt8, Char>, Option<Tuple<UInt32, String>>>.
+  let nested_tuple = CalcitTypeAnnotation::Tuple(Arc::new(vec![
+    Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt8)),
+      Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::Char)),
+    ]))),
+    Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+        Arc::new(CalcitTypeAnnotation::String),
+      ])))]),
+    )),
+  ]));
+  let nested_abi = component_abi_type(&nested_tuple, "app.main/echo-nested", "logical_schema.result").expect("nested Tuple ABI type");
+  assert_eq!(
+    component_flat_types(&nested_abi),
+    vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32]
+  );
+  let nested_layout = component_memory_layout(&nested_abi);
+  // Inner tuple<u8, char>: size 8, align 4.
+  // Option<tuple<u32, string>>: tag(1) + pad(3) + payload(12, align 4) = size 16, align 4.
+  // Outer tuple: 8 + 16 = 24, align 4.
+  assert_eq!(nested_layout.size, 24);
+  assert_eq!(nested_layout.alignment, 4);
+
+  // Empty tuple and Unit tuple elements are rejected.
+  let empty_err = component_abi_type(
+    &CalcitTypeAnnotation::Tuple(Arc::new(vec![])),
+    "app.main/bad-empty",
+    "logical_schema.result",
+  )
+  .expect_err("empty Tuple must be rejected");
+  assert!(empty_err.contains("E_COMPONENT_ABI_EMPTY_TUPLE"), "{empty_err}");
+
+  let unit_err = component_abi_type(
+    &CalcitTypeAnnotation::Tuple(Arc::new(vec![
+      Arc::new(CalcitTypeAnnotation::Numeric(CalcitNumericRefinement::UInt32)),
+      Arc::new(CalcitTypeAnnotation::Unit),
+    ])),
+    "app.main/bad-unit",
+    "logical_schema.result",
+  )
+  .expect_err("Unit inside Tuple must be rejected");
+  assert!(unit_err.contains("E_COMPONENT_ABI_UNIT_TUPLE_ELEMENT"), "{unit_err}");
 }

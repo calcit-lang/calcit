@@ -21,6 +21,12 @@ pub(super) struct ComponentStructCodec {
   pub lower_index: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct ComponentTupleCodec {
+  pub lift_index: u32,
+  pub lower_index: u32,
+}
+
 pub(super) struct ComponentValueCodecs<'a> {
   pub str_new_index: u32,
   pub buffer_new_index: u32,
@@ -34,6 +40,7 @@ pub(super) struct ComponentValueCodecs<'a> {
   pub enum_layouts: &'a EnumLayouts,
   pub list_codecs: &'a BTreeMap<ComponentAbiType, ComponentListCodec>,
   pub struct_codecs: &'a BTreeMap<ComponentAbiType, ComponentStructCodec>,
+  pub tuple_codecs: &'a BTreeMap<ComponentAbiType, ComponentTupleCodec>,
   pub variant_codecs: &'a BTreeMap<ComponentAbiType, ComponentVariantCodec>,
 }
 
@@ -47,18 +54,21 @@ pub(super) fn component_memory_layout(value_type: &ComponentAbiType) -> Componen
   match value_type {
     ComponentAbiType::Unit => ComponentMemoryLayout { size: 0, alignment: 1 },
     ComponentAbiType::Bool => ComponentMemoryLayout { size: 1, alignment: 1 },
+    ComponentAbiType::Char => ComponentMemoryLayout { size: 4, alignment: 4 },
     ComponentAbiType::Number => ComponentMemoryLayout { size: 8, alignment: 8 },
     ComponentAbiType::Numeric(kind) => match kind {
       CalcitNumericRefinement::Int8 | CalcitNumericRefinement::UInt8 => ComponentMemoryLayout { size: 1, alignment: 1 },
       CalcitNumericRefinement::Int16 | CalcitNumericRefinement::UInt16 => ComponentMemoryLayout { size: 2, alignment: 2 },
-      CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Float32 => {
-        ComponentMemoryLayout { size: 4, alignment: 4 }
-      }
+      CalcitNumericRefinement::Int32
+      | CalcitNumericRefinement::UInt32
+      | CalcitNumericRefinement::Float32
+      | CalcitNumericRefinement::Char => ComponentMemoryLayout { size: 4, alignment: 4 },
       CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 | CalcitNumericRefinement::Float64 => {
         ComponentMemoryLayout { size: 8, alignment: 8 }
       }
     },
     ComponentAbiType::Buffer | ComponentAbiType::String | ComponentAbiType::List(_) => ComponentMemoryLayout { size: 8, alignment: 4 },
+    ComponentAbiType::Tuple(items) => component_fields_layout(items.iter()).0,
     ComponentAbiType::Option(item) => component_variant_layout(&ComponentAbiType::Unit, item),
     ComponentAbiType::Result(ok, error) => component_variant_layout(ok, error),
     ComponentAbiType::Struct(record) => component_struct_layout(record).0,
@@ -69,6 +79,7 @@ pub(super) fn component_memory_layout(value_type: &ComponentAbiType) -> Componen
 pub(super) fn component_type_owns_memory(value_type: &ComponentAbiType) -> bool {
   match value_type {
     ComponentAbiType::Buffer | ComponentAbiType::String | ComponentAbiType::List(_) => true,
+    ComponentAbiType::Tuple(items) => items.iter().any(component_type_owns_memory),
     ComponentAbiType::Option(item) => component_type_owns_memory(item),
     ComponentAbiType::Result(ok, error) => component_type_owns_memory(ok) || component_type_owns_memory(error),
     ComponentAbiType::Struct(record) => record.fields.iter().any(|field| component_type_owns_memory(&field.value_type)),
@@ -76,7 +87,11 @@ pub(super) fn component_type_owns_memory(value_type: &ComponentAbiType) -> bool 
       .variants
       .iter()
       .any(|variant| variant.payload.iter().any(component_type_owns_memory)),
-    ComponentAbiType::Unit | ComponentAbiType::Bool | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => false,
+    ComponentAbiType::Unit
+    | ComponentAbiType::Bool
+    | ComponentAbiType::Char
+    | ComponentAbiType::Number
+    | ComponentAbiType::Numeric(_) => false,
   }
 }
 
@@ -87,6 +102,11 @@ fn collect_component_owned_type(
 ) {
   match value_type {
     ComponentAbiType::List(item) | ComponentAbiType::Option(item) => collect_component_owned_type(item, seen, ordered),
+    ComponentAbiType::Tuple(items) => {
+      for item in items {
+        collect_component_owned_type(item, seen, ordered);
+      }
+    }
     ComponentAbiType::Result(ok, error) => {
       collect_component_owned_type(ok, seen, ordered);
       collect_component_owned_type(error, seen, ordered);
@@ -263,7 +283,26 @@ fn push_validate_numeric_flat(
     | CalcitNumericRefinement::UInt32
     | CalcitNumericRefinement::Float32
     | CalcitNumericRefinement::Float64 => {}
+    CalcitNumericRefinement::Char => push_validate_char_flat(instructions, source_local, source_type),
   }
+}
+
+fn push_validate_char_flat(instructions: &mut Vec<Instruction<'static>>, source_local: u32, source_type: ValType) {
+  let push_value = |instructions: &mut Vec<Instruction<'static>>| {
+    instructions.push(Instruction::LocalGet(source_local));
+    push_flat_conversion(instructions, source_type, ValType::I32);
+  };
+  push_value(instructions);
+  instructions.extend([Instruction::I32Const(0x10_FFFF), Instruction::I32GtU]);
+  component_trap_if(instructions);
+  push_value(instructions);
+  instructions.extend([
+    Instruction::I32Const(-0x800), // 0xFFFF_F800u32 as i32
+    Instruction::I32And,
+    Instruction::I32Const(0xD800),
+    Instruction::I32Eq,
+  ]);
+  component_trap_if(instructions);
 }
 
 fn push_store_flat_payload(
@@ -282,6 +321,12 @@ fn push_store_flat_payload(
       push_flat_conversion(instructions, source_types[0], actual_types[0]);
       instructions.push(Instruction::I32Store8(mem_arg_byte(dst_offset as u64)));
     }
+    ComponentAbiType::Char => {
+      push_validate_char_flat(instructions, flat_start, source_types[0]);
+      instructions.extend([Instruction::LocalGet(dst_local), Instruction::LocalGet(flat_start)]);
+      push_flat_conversion(instructions, source_types[0], actual_types[0]);
+      instructions.push(Instruction::I32Store(mem_arg_i32(dst_offset as u64)));
+    }
     ComponentAbiType::Number => {
       instructions.extend([Instruction::LocalGet(dst_local), Instruction::LocalGet(flat_start)]);
       push_flat_conversion(instructions, source_types[0], actual_types[0]);
@@ -294,7 +339,9 @@ fn push_store_flat_payload(
       instructions.push(match kind {
         CalcitNumericRefinement::Int8 | CalcitNumericRefinement::UInt8 => Instruction::I32Store8(mem_arg_byte(dst_offset as u64)),
         CalcitNumericRefinement::Int16 | CalcitNumericRefinement::UInt16 => Instruction::I32Store16(mem_arg_i16(dst_offset as u64)),
-        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 => Instruction::I32Store(mem_arg_i32(dst_offset as u64)),
+        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => {
+          Instruction::I32Store(mem_arg_i32(dst_offset as u64))
+        }
         CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 => Instruction::I64Store(mem_arg_i64(dst_offset as u64)),
         CalcitNumericRefinement::Float32 => Instruction::F32Store(mem_arg_f32(dst_offset as u64)),
         CalcitNumericRefinement::Float64 => Instruction::F64Store(mem_arg_f64(dst_offset as u64)),
@@ -330,6 +377,24 @@ fn push_store_flat_payload(
         );
         field_start += field_width as u32;
         source_offset += field_width;
+      }
+    }
+    ComponentAbiType::Tuple(items) => {
+      let (_, offsets) = component_fields_layout(items.iter());
+      let mut elem_start = flat_start;
+      let mut source_offset = 0;
+      for (item_type, item_offset) in items.iter().zip(offsets) {
+        let item_width = component_flat_types(item_type).len();
+        push_store_flat_payload(
+          instructions,
+          item_type,
+          &source_types[source_offset..source_offset + item_width],
+          elem_start,
+          dst_local,
+          dst_offset + item_offset,
+        );
+        elem_start += item_width as u32;
+        source_offset += item_width;
       }
     }
   }
@@ -494,6 +559,10 @@ fn push_load_value_flat_slot(
       Instruction::LocalGet(src_local),
       Instruction::I32Load8U(mem_arg_byte(src_offset as u64)),
     ]),
+    ComponentAbiType::Char => instructions.extend([
+      Instruction::LocalGet(src_local),
+      Instruction::I32Load(mem_arg_i32(src_offset as u64)),
+    ]),
     ComponentAbiType::Number => instructions.extend([
       Instruction::LocalGet(src_local),
       Instruction::F64Load(mem_arg_f64(src_offset as u64)),
@@ -505,7 +574,9 @@ fn push_load_value_flat_slot(
         CalcitNumericRefinement::UInt8 => Instruction::I32Load8U(mem_arg_byte(src_offset as u64)),
         CalcitNumericRefinement::Int16 => Instruction::I32Load16S(mem_arg_i16(src_offset as u64)),
         CalcitNumericRefinement::UInt16 => Instruction::I32Load16U(mem_arg_i16(src_offset as u64)),
-        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 => Instruction::I32Load(mem_arg_i32(src_offset as u64)),
+        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => {
+          Instruction::I32Load(mem_arg_i32(src_offset as u64))
+        }
         CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 => Instruction::I64Load(mem_arg_i64(src_offset as u64)),
         CalcitNumericRefinement::Float32 => Instruction::F32Load(mem_arg_f32(src_offset as u64)),
         CalcitNumericRefinement::Float64 => Instruction::F64Load(mem_arg_f64(src_offset as u64)),
@@ -535,6 +606,18 @@ fn push_load_value_flat_slot(
             src_local,
             src_offset + field_offset,
           );
+          break;
+        }
+        remaining -= width;
+      }
+    }
+    ComponentAbiType::Tuple(items) => {
+      let (_, offsets) = component_fields_layout(items.iter());
+      let mut remaining = slot;
+      for (item_type, item_offset) in items.iter().zip(offsets) {
+        let width = component_flat_types(item_type).len();
+        if remaining < width {
+          push_load_value_flat_slot(instructions, item_type, remaining, actual_type, src_local, src_offset + item_offset);
           break;
         }
         remaining -= width;
@@ -719,6 +802,11 @@ fn component_variant_payload_offset(value_type: &ComponentAbiType) -> i32 {
 fn collect_compound_type(value_type: &ComponentAbiType, seen: &mut BTreeSet<ComponentAbiType>, ordered: &mut Vec<ComponentAbiType>) {
   match value_type {
     ComponentAbiType::List(item) | ComponentAbiType::Option(item) => collect_compound_type(item, seen, ordered),
+    ComponentAbiType::Tuple(items) => {
+      for item in items {
+        collect_compound_type(item, seen, ordered);
+      }
+    }
     ComponentAbiType::Result(ok, error) => {
       collect_compound_type(ok, seen, ordered);
       collect_compound_type(error, seen, ordered);
@@ -905,6 +993,12 @@ pub(super) fn build_component_drop_fn(
         push_component_owned_child_drop(&mut instructions, &field.value_type, 0, offset, drop_indices);
       }
     }
+    ComponentAbiType::Tuple(items) => {
+      let (_, offsets) = component_fields_layout(items.iter());
+      for (item_type, offset) in items.iter().zip(offsets) {
+        push_component_owned_child_drop(&mut instructions, item_type, 0, offset, drop_indices);
+      }
+    }
     ComponentAbiType::Enum(enum_type) => {
       let (_, payload_offset, payload_layouts) = component_enum_layout(enum_type);
       let discriminant_size = component_enum_discriminant_size(enum_type.variants.len());
@@ -930,7 +1024,11 @@ pub(super) fn build_component_drop_fn(
         instructions.push(Instruction::End);
       }
     }
-    ComponentAbiType::Unit | ComponentAbiType::Bool | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => {
+    ComponentAbiType::Unit
+    | ComponentAbiType::Bool
+    | ComponentAbiType::Char
+    | ComponentAbiType::Number
+    | ComponentAbiType::Numeric(_) => {
       unreachable!("scalar Component values do not need a drop helper")
     }
   }
@@ -1062,6 +1160,14 @@ fn push_lift_element(
       Instruction::LocalGet(bool_value),
       Instruction::F64ConvertI32U,
     ]),
+    ComponentAbiType::Char => {
+      instructions.extend([
+        Instruction::LocalGet(src_addr),
+        Instruction::I32Load(mem_arg_i32(0)),
+        Instruction::LocalSet(bool_value),
+      ]);
+      instructions.extend(component_char_i32_to_f64(bool_value));
+    }
     ComponentAbiType::Number => instructions.extend([Instruction::LocalGet(src_addr), Instruction::F64Load(mem_arg_f64(0))]),
     ComponentAbiType::Numeric(kind) => match kind {
       CalcitNumericRefinement::Int8 => instructions.extend([
@@ -1094,6 +1200,14 @@ fn push_lift_element(
         Instruction::I32Load(mem_arg_i32(0)),
         Instruction::F64ConvertI32U,
       ]),
+      CalcitNumericRefinement::Char => {
+        instructions.extend([
+          Instruction::LocalGet(src_addr),
+          Instruction::I32Load(mem_arg_i32(0)),
+          Instruction::LocalSet(bool_value),
+        ]);
+        instructions.extend(component_char_i32_to_f64(bool_value));
+      }
       CalcitNumericRefinement::Int64 => {
         instructions.extend([
           Instruction::LocalGet(src_addr),
@@ -1187,6 +1301,13 @@ fn push_lift_element(
         .expect("nested Component Struct lift codec must be registered");
       instructions.extend([Instruction::LocalGet(src_addr), Instruction::Call(codec.lift_index)]);
     }
+    ComponentAbiType::Tuple(_) => {
+      let codec = codecs
+        .tuple_codecs
+        .get(item_type)
+        .expect("nested Component Tuple lift codec must be registered");
+      instructions.extend([Instruction::LocalGet(src_addr), Instruction::Call(codec.lift_index)]);
+    }
   }
 }
 
@@ -1247,7 +1368,11 @@ pub(super) fn build_component_list_lift_fn(
     Instruction::LocalGet(list_ptr),
     Instruction::I32Const(if matches!(
       item_type.as_ref(),
-      ComponentAbiType::Unit | ComponentAbiType::Bool | ComponentAbiType::Number | ComponentAbiType::Numeric(_)
+      ComponentAbiType::Unit
+        | ComponentAbiType::Bool
+        | ComponentAbiType::Char
+        | ComponentAbiType::Number
+        | ComponentAbiType::Numeric(_)
     ) {
       ContainerSlotKind::PureScalar
     } else {
@@ -1376,6 +1501,11 @@ fn push_lower_field_from_f64_local(
       instructions.extend(component_bool_f64_to_i32(value, canonical_bool));
       instructions.push(Instruction::I32Store8(mem_arg_byte(0)));
     }
+    ComponentAbiType::Char => {
+      instructions.push(Instruction::LocalGet(dst_addr));
+      instructions.extend(component_char_f64_to_i32(value, canonical_bool));
+      instructions.push(Instruction::I32Store(mem_arg_i32(0)));
+    }
     ComponentAbiType::Number => instructions.extend([
       Instruction::LocalGet(dst_addr),
       Instruction::LocalGet(value),
@@ -1387,7 +1517,9 @@ fn push_lower_field_from_f64_local(
       instructions.push(match kind {
         CalcitNumericRefinement::Int8 | CalcitNumericRefinement::UInt8 => Instruction::I32Store8(mem_arg_byte(0)),
         CalcitNumericRefinement::Int16 | CalcitNumericRefinement::UInt16 => Instruction::I32Store16(mem_arg_i16(0)),
-        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 => Instruction::I32Store(mem_arg_i32(0)),
+        CalcitNumericRefinement::Int32 | CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => {
+          Instruction::I32Store(mem_arg_i32(0))
+        }
         CalcitNumericRefinement::Int64 | CalcitNumericRefinement::UInt64 => Instruction::I64Store(mem_arg_i64(0)),
         CalcitNumericRefinement::Float32 => Instruction::F32Store(mem_arg_f32(0)),
         CalcitNumericRefinement::Float64 => Instruction::F64Store(mem_arg_f64(0)),
@@ -1445,6 +1577,17 @@ fn push_lower_field_from_f64_local(
         .struct_codecs
         .get(item_type)
         .expect("nested Component Struct lower codec must be registered");
+      instructions.extend([
+        Instruction::LocalGet(value),
+        Instruction::LocalGet(dst_addr),
+        Instruction::Call(codec.lower_index),
+      ]);
+    }
+    ComponentAbiType::Tuple(_) => {
+      let codec = codecs
+        .tuple_codecs
+        .get(item_type)
+        .expect("nested Component Tuple lower codec must be registered");
       instructions.extend([
         Instruction::LocalGet(value),
         Instruction::LocalGet(dst_addr),
@@ -1829,8 +1972,151 @@ fn component_abi_scalar_tag(item_type: &ComponentAbiType) -> Option<heap::Scalar
   match item_type {
     ComponentAbiType::Unit => Some(heap::ScalarKindTag::Unit),
     ComponentAbiType::Bool => Some(heap::ScalarKindTag::Bool),
-    ComponentAbiType::Number | ComponentAbiType::Numeric(_) => Some(heap::ScalarKindTag::Number),
+    ComponentAbiType::Char | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => Some(heap::ScalarKindTag::Number),
     _ => None,
+  }
+}
+
+pub(super) fn build_component_tuple_lift_fn(
+  tuple_type: &ComponentAbiType,
+  list_tag_id: i32,
+  codecs: &ComponentValueCodecs<'_>,
+) -> CompiledFn {
+  let ComponentAbiType::Tuple(items) = tuple_type else {
+    unreachable!("Component Tuple lift helper requires a Tuple type")
+  };
+  let (layout, offsets) = component_fields_layout(items.iter());
+  let allocation_bytes = ((items.len() + 2) * 8) as i32;
+  let all_scalar = items.iter().all(|item| {
+    matches!(
+      item,
+      ComponentAbiType::Unit
+        | ComponentAbiType::Bool
+        | ComponentAbiType::Char
+        | ComponentAbiType::Number
+        | ComponentAbiType::Numeric(_)
+    )
+  });
+  let all_heap = items.iter().all(|item| {
+    !matches!(
+      item,
+      ComponentAbiType::Unit
+        | ComponentAbiType::Bool
+        | ComponentAbiType::Char
+        | ComponentAbiType::Number
+        | ComponentAbiType::Numeric(_)
+    )
+  });
+  let slot_kind = if all_scalar {
+    ContainerSlotKind::PureScalar
+  } else if all_heap {
+    ContainerSlotKind::ExactHeapPtr
+  } else {
+    ContainerSlotKind::DynamicBoxed
+  };
+  // params: 0 = canonical tuple ptr
+  // locals: 1 = raw base, 2 = logical list ptr, 3 = source address, 4 = scalar tmp (i32)
+  let raw_base = 1;
+  let list_ptr = 2;
+  let src_addr = 3;
+  let scalar_tmp = 4;
+  let mut instructions = Vec::new();
+  push_checked_alignment(&mut instructions, 0, layout.alignment);
+  push_checked_memory_region_const(&mut instructions, 0, i64::from(layout.size));
+  instructions.extend([
+    Instruction::I32Const(allocation_bytes),
+    Instruction::Call(codecs.arena_alloc_index),
+    Instruction::LocalTee(raw_base),
+    Instruction::I32Const(HEAP_MAGIC),
+    Instruction::I32Store(mem_arg_i32(0)),
+    Instruction::LocalGet(raw_base),
+    Instruction::I32Const(list_tag_id),
+    Instruction::I32Store(mem_arg_i32(4)),
+    Instruction::LocalGet(raw_base),
+    Instruction::I32Const(8),
+    Instruction::I32Add,
+    Instruction::LocalTee(list_ptr),
+    Instruction::I32Const(items.len() as i32),
+    Instruction::I32Store(mem_arg_i32(0)),
+    Instruction::LocalGet(list_ptr),
+    Instruction::I32Const(slot_kind as i32),
+    Instruction::I32Store(mem_arg_i32(4)),
+  ]);
+  for (index, (item_type, item_offset)) in items.iter().zip(offsets).enumerate() {
+    instructions.extend([
+      Instruction::LocalGet(0),
+      Instruction::I32Const(item_offset),
+      Instruction::I32Add,
+      Instruction::LocalSet(src_addr),
+      Instruction::LocalGet(list_ptr),
+    ]);
+    push_lift_element(&mut instructions, item_type, src_addr, scalar_tmp, codecs);
+    instructions.push(Instruction::F64Store(mem_arg_f64(((index + 1) * 8) as u64)));
+  }
+  instructions.extend([Instruction::LocalGet(list_ptr), Instruction::F64ConvertI32U]);
+  CompiledFn {
+    export_name: None,
+    params: vec![ValType::I32],
+    results: vec![ValType::F64],
+    locals: vec![ValType::I32; 4],
+    instructions,
+  }
+}
+
+pub(super) fn build_component_tuple_lower_fn(tuple_type: &ComponentAbiType, codecs: &ComponentValueCodecs<'_>) -> CompiledFn {
+  let ComponentAbiType::Tuple(items) = tuple_type else {
+    unreachable!("Component Tuple lower helper requires a Tuple type")
+  };
+  let (layout, offsets) = component_fields_layout(items.iter());
+  let internal_bytes = ((items.len() + 1) * 8) as i64;
+  // params: 0 = internal List value (f64), 1 = canonical tuple dst ptr (i32)
+  // locals: 2 = list_ptr, 3 = dst_addr, 4 = value (f64), 5 = canonical_tmp (i32)
+  let list_ptr = 2;
+  let dst_addr = 3;
+  let value = 4;
+  let canonical_tmp = 5;
+  let mut instructions = vec![
+    Instruction::LocalGet(0),
+    Instruction::I32TruncF64U,
+    Instruction::LocalTee(list_ptr),
+    Instruction::F64ConvertI32U,
+    Instruction::LocalGet(0),
+    Instruction::F64Ne,
+    Instruction::If(BlockType::Empty),
+    Instruction::Unreachable,
+    Instruction::End,
+  ];
+  push_checked_alignment(&mut instructions, list_ptr, 8);
+  push_checked_memory_region_const(&mut instructions, list_ptr, internal_bytes);
+  push_checked_alignment(&mut instructions, 1, layout.alignment);
+  push_checked_memory_region_const(&mut instructions, 1, i64::from(layout.size));
+  instructions.extend([
+    Instruction::LocalGet(list_ptr),
+    Instruction::I32Load(mem_arg_i32(0)),
+    Instruction::I32Const(items.len() as i32),
+    Instruction::I32Ne,
+    Instruction::If(BlockType::Empty),
+    Instruction::Unreachable,
+    Instruction::End,
+  ]);
+  for (index, (item_type, item_offset)) in items.iter().zip(offsets).enumerate() {
+    instructions.extend([
+      Instruction::LocalGet(list_ptr),
+      Instruction::F64Load(mem_arg_f64(((index + 1) * 8) as u64)),
+      Instruction::LocalSet(value),
+      Instruction::LocalGet(1),
+      Instruction::I32Const(item_offset),
+      Instruction::I32Add,
+      Instruction::LocalSet(dst_addr),
+    ]);
+    push_lower_field_from_f64_local(&mut instructions, item_type, dst_addr, value, canonical_tmp, codecs);
+  }
+  CompiledFn {
+    export_name: None,
+    params: vec![ValType::F64, ValType::I32],
+    results: vec![],
+    locals: vec![ValType::I32, ValType::I32, ValType::F64, ValType::I32],
+    instructions,
   }
 }
 

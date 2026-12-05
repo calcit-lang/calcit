@@ -71,11 +71,12 @@ mod wasi_io;
 use static_data::*;
 
 use component::{
-  ComponentListCodec, ComponentStructCodec, ComponentValueCodecs, ComponentVariantCodec, build_component_drop_fn,
+  ComponentListCodec, ComponentStructCodec, ComponentTupleCodec, ComponentValueCodecs, ComponentVariantCodec, build_component_drop_fn,
   build_component_enum_lift_fn, build_component_enum_lower_fn, build_component_list_lift_fn, build_component_list_lower_fn,
-  build_component_post_return_fn, build_component_struct_lift_fn, build_component_struct_lower_fn, build_component_variant_lift_fn,
-  build_component_variant_lower_fn, collect_component_compound_types, collect_component_owned_types, component_fields_layout,
-  component_memory_layout, push_component_result_reclaim, push_load_value_flat, push_store_value_flat,
+  build_component_post_return_fn, build_component_struct_lift_fn, build_component_struct_lower_fn, build_component_tuple_lift_fn,
+  build_component_tuple_lower_fn, build_component_variant_lift_fn, build_component_variant_lower_fn, collect_component_compound_types,
+  collect_component_owned_types, component_fields_layout, component_memory_layout, push_component_result_reclaim, push_load_value_flat,
+  push_store_value_flat,
 };
 use memory::{
   ComponentMemoryGlobals, INITIAL_PERSISTENT_COMPACT_THRESHOLD, INITIAL_PERSISTENT_SEMI_SPACE_BYTES, PersistentPromoteFns,
@@ -1211,6 +1212,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   };
   let mut component_list_codecs = BTreeMap::new();
   let mut component_struct_codecs = BTreeMap::new();
+  let mut component_tuple_codecs = BTreeMap::new();
   let mut component_variant_codecs = BTreeMap::new();
   if let Some(cabi_realloc_index) = component_cabi_realloc_index {
     let buffer_new_index = component_buffer_new_index.expect("Component boundary must install the Buffer constructor");
@@ -1246,10 +1248,32 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
+            tuple_codecs: &component_tuple_codecs,
             variant_codecs: &component_variant_codecs,
           };
           compiled_fns.push(build_component_list_lift_fn(&compound_type, list_tag_id, &codecs));
           compiled_fns.push(build_component_list_lower_fn(&compound_type, cabi_realloc_index, &codecs));
+        }
+        ComponentAbiType::Tuple(_) => {
+          component_tuple_codecs.insert(compound_type.clone(), ComponentTupleCodec { lift_index, lower_index });
+          let codecs = ComponentValueCodecs {
+            str_new_index: str_new_idx,
+            buffer_new_index,
+            arena_alloc_index: arena_alloc_idx,
+            cabi_realloc_index,
+            enum_load_payload_index,
+            option_from_niche_ptr_index,
+            option_to_niche_ptr_index,
+            box_scalar_by_tag_index,
+            boxed_extract_scalar_by_tag_index,
+            enum_layouts: &enum_layouts,
+            list_codecs: &component_list_codecs,
+            struct_codecs: &component_struct_codecs,
+            tuple_codecs: &component_tuple_codecs,
+            variant_codecs: &component_variant_codecs,
+          };
+          compiled_fns.push(build_component_tuple_lift_fn(&compound_type, list_tag_id, &codecs));
+          compiled_fns.push(build_component_tuple_lower_fn(&compound_type, &codecs));
         }
         ComponentAbiType::Struct(record) => {
           let nominal_tag_id = *struct_layouts
@@ -1272,6 +1296,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
+            tuple_codecs: &component_tuple_codecs,
             variant_codecs: &component_variant_codecs,
           };
           compiled_fns.push(build_component_struct_lift_fn(
@@ -1319,6 +1344,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
+            tuple_codecs: &component_tuple_codecs,
             variant_codecs: &component_variant_codecs,
           };
           compiled_fns.push(build_component_variant_lift_fn(
@@ -1357,6 +1383,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
             enum_layouts: &enum_layouts,
             list_codecs: &component_list_codecs,
             struct_codecs: &component_struct_codecs,
+            tuple_codecs: &component_tuple_codecs,
             variant_codecs: &component_variant_codecs,
           };
           let layouts = if reflects_enum_definitions {
@@ -1418,6 +1445,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       enum_layouts: &enum_layouts,
       list_codecs: &component_list_codecs,
       struct_codecs: &component_struct_codecs,
+      tuple_codecs: &component_tuple_codecs,
       variant_codecs: &component_variant_codecs,
     };
     for adapter in &component_import_adapters {
@@ -2053,6 +2081,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
         enum_layouts: &env.enum_layouts,
         list_codecs: &component_list_codecs,
         struct_codecs: &component_struct_codecs,
+        tuple_codecs: &component_tuple_codecs,
         variant_codecs: &component_variant_codecs,
       },
       cabi_free_index: component_cabi_free_index.expect("Component export adapter must install cabi_free"),
@@ -2348,7 +2377,10 @@ impl NativeValRepr {
       CalcitTypeAnnotation::Unit => Self::UnitI32,
       CalcitTypeAnnotation::Numeric(refinement) => match refinement {
         CalcitNumericRefinement::Int8 | CalcitNumericRefinement::Int16 | CalcitNumericRefinement::Int32 => Self::Int32S,
-        CalcitNumericRefinement::UInt8 | CalcitNumericRefinement::UInt16 | CalcitNumericRefinement::UInt32 => Self::UInt32,
+        CalcitNumericRefinement::UInt8
+        | CalcitNumericRefinement::UInt16
+        | CalcitNumericRefinement::UInt32
+        | CalcitNumericRefinement::Char => Self::UInt32,
         CalcitNumericRefinement::Int64 => Self::Int64S,
         CalcitNumericRefinement::UInt64 => Self::UInt64,
         CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 => Self::F64,
@@ -9220,6 +9252,7 @@ fn emit_number_fits(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String>
     CalcitNumericRefinement::UInt64,
     CalcitNumericRefinement::Float32,
     CalcitNumericRefinement::Float64,
+    CalcitNumericRefinement::Char,
   ] {
     let tag_id = *ctx.tag_index.get(refinement.tag_name()).ok_or_else(|| {
       format!(
@@ -9253,6 +9286,31 @@ fn emit_number_refinement_test(ctx: &mut WasmGenCtx, value: u32, refinement: Cal
       ctx.emit(Instruction::LocalGet(value));
       ctx.emit(Instruction::F64Eq);
     }
+    CalcitNumericRefinement::Char => {
+      // Validate Unicode scalar value: integer in 0..=0x10FFFF excluding UTF-16 surrogates 0xD800..=0xDFFF.
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(f64_const(0.0));
+      ctx.emit(Instruction::F64Ge);
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(f64_const(0x10_FFFF as f64));
+      ctx.emit(Instruction::F64Le);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(Instruction::F64Trunc);
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(Instruction::F64Eq);
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+      ctx.emit(Instruction::LocalGet(value));
+      ctx.emit(Instruction::I32TruncF64U);
+      ctx.emit(Instruction::I32Const(-0x800));
+      ctx.emit(Instruction::I32And);
+      ctx.emit(Instruction::I32Const(0xD800));
+      ctx.emit(Instruction::I32Ne);
+      ctx.emit(Instruction::Else);
+      ctx.emit(Instruction::I32Const(0));
+      ctx.emit(Instruction::End);
+    }
     refinement => {
       let (min, max) = match refinement {
         CalcitNumericRefinement::Int8 => (-128.0, 127.0),
@@ -9263,7 +9321,7 @@ fn emit_number_refinement_test(ctx: &mut WasmGenCtx, value: u32, refinement: Cal
         CalcitNumericRefinement::UInt32 => (0.0, u32::MAX as f64),
         CalcitNumericRefinement::Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
         CalcitNumericRefinement::UInt64 => (0.0, 9_007_199_254_740_991.0),
-        CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 => unreachable!(),
+        CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 | CalcitNumericRefinement::Char => unreachable!(),
       };
       ctx.emit(Instruction::LocalGet(value));
       ctx.emit(f64_const(min));

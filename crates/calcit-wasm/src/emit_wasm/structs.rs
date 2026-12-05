@@ -143,7 +143,7 @@ impl StructFieldKind {
         CalcitNumericRefinement::Int16 => Self::Int16,
         CalcitNumericRefinement::UInt16 => Self::UInt16,
         CalcitNumericRefinement::Int32 => Self::Int32,
-        CalcitNumericRefinement::UInt32 => Self::UInt32,
+        CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => Self::UInt32,
         CalcitNumericRefinement::Int64 => Self::Int64,
         CalcitNumericRefinement::UInt64 => Self::UInt64,
         CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 => Self::ScalarF64,
@@ -177,6 +177,7 @@ impl StructFieldKind {
     match value_type {
       ComponentAbiType::Unit => Self::UnitZero,
       ComponentAbiType::Bool => Self::BoolU8,
+      ComponentAbiType::Char => Self::UInt32,
       ComponentAbiType::Number => Self::ScalarF64,
       ComponentAbiType::Numeric(refinement) => match refinement {
         CalcitNumericRefinement::Int8 => Self::Int8,
@@ -184,7 +185,7 @@ impl StructFieldKind {
         CalcitNumericRefinement::Int16 => Self::Int16,
         CalcitNumericRefinement::UInt16 => Self::UInt16,
         CalcitNumericRefinement::Int32 => Self::Int32,
-        CalcitNumericRefinement::UInt32 => Self::UInt32,
+        CalcitNumericRefinement::UInt32 | CalcitNumericRefinement::Char => Self::UInt32,
         CalcitNumericRefinement::Int64 => Self::Int64,
         CalcitNumericRefinement::UInt64 => Self::UInt64,
         CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 => Self::ScalarF64,
@@ -195,6 +196,7 @@ impl StructFieldKind {
           ComponentAbiType::Buffer
             | ComponentAbiType::String
             | ComponentAbiType::List(_)
+            | ComponentAbiType::Tuple(_)
             | ComponentAbiType::Result(_, _)
             | ComponentAbiType::Struct(_)
             | ComponentAbiType::Enum(_)
@@ -205,6 +207,7 @@ impl StructFieldKind {
       ComponentAbiType::Buffer
       | ComponentAbiType::String
       | ComponentAbiType::List(_)
+      | ComponentAbiType::Tuple(_)
       | ComponentAbiType::Option(_)
       | ComponentAbiType::Result(_, _)
       | ComponentAbiType::Struct(_)
@@ -677,9 +680,11 @@ pub(super) fn collect_struct_layouts(
           let field_ty = &field.value_type;
           let field_kind = StructFieldKind::from_component_type(field_ty);
           let slot_kind = match field_ty {
-            ComponentAbiType::Bool | ComponentAbiType::Unit | ComponentAbiType::Number | ComponentAbiType::Numeric(_) => {
-              ContainerSlotKind::PureScalar
-            }
+            ComponentAbiType::Bool
+            | ComponentAbiType::Char
+            | ComponentAbiType::Unit
+            | ComponentAbiType::Number
+            | ComponentAbiType::Numeric(_) => ContainerSlotKind::PureScalar,
             _ => ContainerSlotKind::ExactHeapPtr,
           };
           kinds[field.internal_index] = field_kind;

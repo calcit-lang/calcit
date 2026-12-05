@@ -832,6 +832,7 @@ pub(super) fn collect_tags_from_expr(expr: &Calcit, tags: &mut Vec<String>) {
         CalcitNumericRefinement::UInt64,
         CalcitNumericRefinement::Float32,
         CalcitNumericRefinement::Float64,
+        CalcitNumericRefinement::Char,
       ] {
         tags.push(refinement.tag_name().to_owned());
       }

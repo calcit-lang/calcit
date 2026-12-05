@@ -3753,6 +3753,7 @@ fn emit_parse_number(
         | CalcitNumericRefinement::UInt32
         | CalcitNumericRefinement::Int64
         | CalcitNumericRefinement::UInt64
+        | CalcitNumericRefinement::Char
     ) {
       ctx.emit(Instruction::LocalGet(in_range));
       ctx.emit(Instruction::LocalGet(fractional_nonzero));
@@ -3785,7 +3786,7 @@ fn emit_numeric_refinement_check(ctx: &mut WasmGenCtx, parsed: u32, kind: Calcit
     CalcitNumericRefinement::UInt32 => Some((0.0, 4294967295.0)),
     CalcitNumericRefinement::Int64 => Some((-9007199254740991.0, 9007199254740991.0)),
     CalcitNumericRefinement::UInt64 => Some((0.0, 9007199254740991.0)),
-    CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 => None,
+    CalcitNumericRefinement::Float32 | CalcitNumericRefinement::Float64 | CalcitNumericRefinement::Char => None,
   };
   if let Some((min, max)) = bounds {
     ctx.emit(Instruction::LocalGet(parsed));
@@ -3800,6 +3801,29 @@ fn emit_numeric_refinement_check(ctx: &mut WasmGenCtx, parsed: u32, kind: Calcit
     ctx.emit(f64_const(max));
     ctx.emit(Instruction::F64Le);
     ctx.emit(Instruction::I32And);
+  } else if matches!(kind, CalcitNumericRefinement::Char) {
+    ctx.emit(Instruction::LocalGet(parsed));
+    ctx.emit(Instruction::LocalGet(parsed));
+    ctx.emit(Instruction::F64Trunc);
+    ctx.emit(Instruction::F64Eq);
+    ctx.emit(Instruction::LocalGet(parsed));
+    ctx.emit(f64_const(0.0));
+    ctx.emit(Instruction::F64Ge);
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::LocalGet(parsed));
+    ctx.emit(f64_const(0x10_FFFF as f64));
+    ctx.emit(Instruction::F64Le);
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::If(wasm_encoder::BlockType::Result(ValType::I32)));
+    ctx.emit(Instruction::LocalGet(parsed));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::I32Const(-0x800));
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::I32Const(0xD800));
+    ctx.emit(Instruction::I32Ne);
+    ctx.emit(Instruction::Else);
+    ctx.emit(Instruction::I32Const(0));
+    ctx.emit(Instruction::End);
   } else if matches!(kind, CalcitNumericRefinement::Float32) {
     ctx.emit(Instruction::LocalGet(parsed));
     ctx.emit(Instruction::LocalGet(parsed));

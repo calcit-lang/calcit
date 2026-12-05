@@ -508,6 +508,7 @@ pub enum CalcitNumericRefinement {
   UInt64,
   Float32,
   Float64,
+  Char,
 }
 
 impl CalcitNumericRefinement {
@@ -523,6 +524,7 @@ impl CalcitNumericRefinement {
       Self::UInt64 => "UInt64",
       Self::Float32 => "Float32",
       Self::Float64 => "Float64",
+      Self::Char => "Char",
     }
   }
 
@@ -538,6 +540,7 @@ impl CalcitNumericRefinement {
       Self::UInt64 => "uint64",
       Self::Float32 => "float32",
       Self::Float64 => "float64",
+      Self::Char => "char",
     }
   }
 
@@ -553,6 +556,7 @@ impl CalcitNumericRefinement {
       "uint64" | "UInt64" => Some(Self::UInt64),
       "float32" | "Float32" => Some(Self::Float32),
       "float64" | "Float64" => Some(Self::Float64),
+      "char" | "Char" => Some(Self::Char),
       _ => None,
     }
   }
@@ -569,6 +573,9 @@ impl CalcitNumericRefinement {
       Self::UInt64 => value.is_finite() && value.fract() == 0.0 && (0.0..=9007199254740991.0).contains(&value),
       Self::Float32 => !value.is_nan() && (value as f32) as f64 == value,
       Self::Float64 => true,
+      Self::Char => {
+        value.is_finite() && value.fract() == 0.0 && (0.0..=1_114_111.0).contains(&value) && char::from_u32(value as u32).is_some()
+      }
     }
   }
 }
