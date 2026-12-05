@@ -6303,3 +6303,206 @@ fn feature_policy_dynamic_isolates_weak_types_to_ffi_and_open_boundaries() {
     assert_eq!(qj["data"]["layer"], "static-core", "{cmd}: {qj}");
   }
 }
+
+#[test]
+fn calcit_js_namespace_and_fix_rule_isolate_js_syntax_procs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(
+    &snapshot,
+    r#"{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+    :native $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            calcit.js :as j
+      :defs $ {}
+        'read-qualified $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn read-qualified (obj key)
+            let
+                arr $ j/js-array 1 2
+                _ $ calcit.js/&js-object :a 1
+              calcit.js/js-get obj key
+          :schema $ quote $ Fn JsObject String (-> (JsNullish Dynamic)) (:features :js-ffi)
+        'read-bare $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn read-bare (obj key)
+            let
+                new |shadowed-local
+                _ $ quote aget
+                _ $ &js-object :k new
+              js-get obj key
+          :schema $ quote $ Fn JsObject String (-> (JsNullish Dynamic)) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                obj $ &js-object :x 1
+              read-qualified obj |x
+              read-bare obj |x
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+"#,
+  )
+  .expect("write calcit.js namespace snapshot");
+
+  // 1. Both `calcit.js/*` and alias `j/*` check cleanly in JS mode and classify as `js-ffi-boundary`.
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "calcit.js/* must pass JS check-only");
+  let q = run_calcit(&snapshot, &["query", "def", "app.main/read-qualified", "--format", "json"]);
+  assert_success(&q, "query read-qualified");
+  let qj: serde_json::Value = serde_json::from_slice(&q.stdout).expect("parse query json");
+  assert_eq!(qj["data"]["layer"], "js-ffi-boundary", "{qj}");
+
+  // 2. Native mode rejects `calcit.js/*` explicitly with E_JS_FFI_NATIVE_UNSUPPORTED.
+  let native_fail = run_calcit(&snapshot, &["--entry", "native", "--check-only"]);
+  assert!(!native_fail.status.success(), "native mode must reject calcit.js/*");
+  let native_err = String::from_utf8_lossy(&native_fail.stderr);
+  assert!(
+    native_err.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
+    "expected E_JS_FFI_NATIVE_UNSUPPORTED in:\n{native_err}"
+  );
+
+  // 3. `calcit fix --rule js-ffi-namespace-v1` rewrites bare JS procs while preserving locals & quotes.
+  let preview = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
+  assert_success(&preview, "fix js-ffi-namespace-v1 preview");
+  let pj: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("parse fix preview json");
+  let revision = pj["revision"].as_str().expect("revision").to_owned();
+  let suggestions = pj["data"]["suggestions"].as_array().expect("suggestions");
+  assert_eq!(
+    suggestions.len(),
+    3,
+    "expected 3 bare JS proc rewrites (&js-object x2, js-get x1): {suggestions:?}"
+  );
+  assert!(
+    suggestions
+      .iter()
+      .all(|s| s["diagnostic_code"] == "FIX_JS_FFI_NAMESPACE" && s["applicability"] == "machine-applicable"),
+    "all suggestions must be machine-applicable: {suggestions:?}"
+  );
+
+  let apply = run_calcit(
+    &snapshot,
+    &[
+      "fix",
+      "--rule",
+      "js-ffi-namespace-v1",
+      "--apply",
+      "--allow-no-vcs",
+      "--expect-revision",
+      &revision,
+      "--format",
+      "json",
+    ],
+  );
+  assert_success(&apply, "fix js-ffi-namespace-v1 apply");
+
+  // 4. After applying, zero bare JS procs remain and `--check-only` still passes cleanly.
+  let after = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
+  assert_success(&after, "fix js-ffi-namespace-v1 post-apply preview");
+  let aj: serde_json::Value = serde_json::from_slice(&after.stdout).expect("parse post-apply json");
+  assert_eq!(aj["data"]["suggestions"].as_array().unwrap().len(), 0);
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "post-fix JS check-only must pass");
+}
+
+#[test]
+fn module_targets_metadata_validates_snapshot_and_blocks_incompatible_modules() {
+  let directory = TestDirectory::create();
+  let js_only_mod = directory.0.join("js-only.cirru");
+  let wasm_ok_mod = directory.0.join("wasm-ok.cirru");
+  let app_snapshot = directory.snapshot();
+
+  fs::write(
+    &js_only_mod,
+    r#"{} (:package |js-only)
+  :targets $ [] :browser :node
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'js-only.core/val) (:mode :js) (:reload-fn 'js-only.core/val) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'js-only.core $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns js-only.core
+      :defs $ {}
+        'val $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ def val 1
+          :schema $ quote Number
+"#,
+  )
+  .expect("write js-only module");
+
+  fs::write(
+    &wasm_ok_mod,
+    r#"{} (:package |wasm-ok)
+  :targets $ [] :wasm :native
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'wasm-ok.core/val) (:mode :native) (:reload-fn 'wasm-ok.core/val) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'wasm-ok.core $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns wasm-ok.core
+      :defs $ {}
+        'val $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ def val 2
+          :schema $ quote Number
+"#,
+  )
+  .expect("write wasm-ok module");
+
+  // 1. `calcit config show --format json` reports `:targets`.
+  let cfg = run_calcit(&js_only_mod, &["config", "show", "--format", "json"]);
+  assert_success(&cfg, "config show on module with :targets");
+  let cfg_json: serde_json::Value = serde_json::from_slice(&cfg.stdout).expect("parse config json");
+  assert_eq!(cfg_json["data"]["targets"], serde_json::json!(["browser", "node"]));
+
+  // 2. Wasm entry loading a browser/node-only module fails with E_MODULE_TARGET_INCOMPATIBLE.
+  fs::write(
+    &app_snapshot,
+    r#"{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ [] |./js-only.cirru
+      :type-slots $ {}
+    :good $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ [] |./wasm-ok.cirru
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write app snapshot");
+
+  let bad = run_calcit(&app_snapshot, &["--check-only"]);
+  assert!(!bad.status.success(), "wasm entry must reject browser/node-only module");
+  let bad_err = String::from_utf8_lossy(&bad.stderr);
+  assert!(
+    bad_err.contains("E_MODULE_TARGET_INCOMPATIBLE"),
+    "expected E_MODULE_TARGET_INCOMPATIBLE in:\n{bad_err}"
+  );
+
+  // 3. Wasm entry loading a `:wasm`-compatible module passes.
+  assert_success(
+    &run_calcit(&app_snapshot, &["--entry", "good", "--check-only"]),
+    "wasm entry must accept module declaring :wasm",
+  );
+}

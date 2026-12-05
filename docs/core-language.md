@@ -40,9 +40,19 @@ related:
 | **Dynamic Boundary（弱类型边界）** | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open ...)`、`unsafe-coerce`、开放解析（`parse-cirru-edn`/`json-parse`）、运行时反射（`type-of`/`data-view`）、动态构造 `::`/`%::`/`turn-tag` | Native / JS / WASI（限边界内） | `(:open ...)` 声明审查过的边界；`:feature-policy (:dynamic :warn\|:error)` 只检查项目命名空间里未隔离的 `Dynamic`/`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未标注 schema 的 `defref`；`--static-core` 另外拒绝反射、开放解析与 `nil`/`::`，两者互不替代 |
 | **Compile-time Macro（编译期宏）** | `defmacro`、`quasiquote`、`~`、`~@`、`gensym` | 编译期展开（产物跨三端） | 展开后生成的代码须通过静态核心类型检查 |
 | **State & Host Effects（受控效应）** | `defref`/`swap!`/`reset!`（`:state`）、`println`/`FsPath`/`wait-ms`（`:io`） | Native / JS / WASI Command | 函数签名显式标注 `:features`（且 `defref` 声明具体或 `(:open :cache)` schema），受入口 `:feature-policy` 门禁约束；未标注 schema 的 `defref` 在 `:dynamic :allow`（默认）下被接受，`:warn` 报告，`:error` 阻止，`--static-core` 要求闭合 `Ref` schema（`(:open :cache)` 不能替代） |
-| **JS FFI 边界** | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-await`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
+| **JS FFI 边界** | `calcit.js/*`（`js-get`/`aget`/`&js-object`/`js-array`/`js-await` 等 21 个 JS 语法 helper）、`defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
 | **WASM / WASI Component 边界** | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`--world http`、`--world realtime` | 仅 WASM / WASI | 仅允许闭合单态类型与明确数值宽度跨越 Canonical ABI |
 | **Native Dylib FFI 边界** | `&call-dylib-edn`、`FfiTask`、`FfiResponse` | 仅 Native | 通过 `calcit_native_ffi` 版本化 C ABI 通信 |
+
+### 核心语言准入规则（与 WASM Component Model 对齐）
+
+进入 Static Core 的特性必须同时满足三条准则：
+
+1. **WIT / Canonical ABI 可表达，或仅存在于编译期**：数据与边界类型在 WIT 中有确定表示（或由宏在编译期完全展开消除）。
+2. **不依赖宿主对象模型与运行时驻留表**：语义不依赖 JS 原型/对象属性模型、运行时反射（`type-of`/`data-view`）、可捕获异常（`try`）或动态观察者（`add-watch!`/`remove-watch!`）。
+3. **三端一致语义与共享测试**：在 Native、JavaScript 与 WASM 上保持一致语义，并共享同一组 definition `:tests`。
+
+不满足上述条件的特性一律留在 `js-ffi-boundary`（例如 `calcit.js/*`）、`wasi-host-boundary`、`native-ffi-boundary` 或 `dynamic-boundary`。可恢复错误统一使用 `Result`，状态变化使用 `defref` + 纯 `updater`；模块可通过顶层 `:targets`（如 `:targets $ [] :wasm :native` 或 `:browser :node`）声明支持的目标与 WASI world，供 `calcit` 加载期（`E_MODULE_TARGET_INCOMPATIBLE`）与 `caps verify --target/--world` 校验。
 
 ## 2. 函数、词法绑定与尾递归
 

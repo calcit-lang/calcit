@@ -25,6 +25,7 @@ pub(super) fn load_snapshot_data_inner(data: &Edn, path: &str, strict_macros: bo
   let meta_ns = format!("{pkg}.$meta");
   files.insert(meta_ns.to_owned(), gen_meta_ns(&meta_ns, path));
   let entries = parse_entries_with_context(&data.get_or_nil("entries"), true)?;
+  let targets = parse_module_targets(&data.get_or_nil("targets"))?;
   let verification = parse_verification(&data.get_or_nil("verification"), &entries)?;
   let version = match data.get(&Edn::tag("version")) {
     Some(_) => parse_snapshot_config_string_field(&data, "version", "snapshot")?,
@@ -39,6 +40,7 @@ pub(super) fn load_snapshot_data_inner(data: &Edn, path: &str, strict_macros: bo
     package: pkg.to_string(),
     about,
     version,
+    targets,
     entries,
     verification,
     files,
@@ -545,6 +547,7 @@ impl Default for Snapshot {
       package: "app".into(),
       about: Some(SNAPSHOT_ABOUT_MESSAGE.to_string()),
       version: default_version(),
+      targets: Vec::new(),
       entries: HashMap::from([(DEFAULT_ENTRY_NAME.to_owned(), default_entry)]),
       verification: VerificationConfig::default(),
       files: HashMap::new(),
