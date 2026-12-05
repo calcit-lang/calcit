@@ -2529,7 +2529,7 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
     })
   };
   let resolve = |ty: &calcit_core::calcit::CalcitTypeAnnotation, target| {
-    let Some((ns, def)) = calcit_core::js_ffi_source::ffi_host_type_path(ty, namespace, &imports, |ns, def| {
+    let has_def = |ns: &str, def: &str| {
       if let Some(file) = snapshot.files.get(ns) {
         return file.defs.contains_key(def);
       }
@@ -2537,7 +2537,11 @@ fn validate_selected_js_ffi(snapshot: &Snapshot, snapshot_file: &str, namespace:
         .0
         .iter()
         .any(|module| module.snapshot.files.get(ns).is_some_and(|file| file.defs.contains_key(def)))
-    }) else {
+    };
+    if calcit_core::js_ffi_source::is_core_js_callable_type_in(ty, namespace, &imports, has_def) {
+      return true;
+    }
+    let Some((ns, def)) = calcit_core::js_ffi_source::ffi_host_type_path(ty, namespace, &imports, has_def) else {
       return false;
     };
     let is_host = |file: &snapshot::FileInSnapShot| {

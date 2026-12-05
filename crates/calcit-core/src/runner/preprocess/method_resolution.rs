@@ -1919,6 +1919,7 @@ pub(super) fn resolve_trait_method(traits: &[Arc<CalcitTrait>], method_name: &st
     {
       continue;
     }
+    let method_type = resolve_trait_method_type(&trait_def, method_type);
     candidates.push(TraitMethodCandidate { trait_def, method_type });
   }
   match candidates.len() {

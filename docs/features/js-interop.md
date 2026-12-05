@@ -34,6 +34,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用 | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
+| `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
 
 ## 2. `defexternal` + `js-cast` 强类型宿主适配器
 
@@ -96,6 +97,23 @@ defn first-upper-utf16-code (text)
   let
       upper $ .to-upper-case (js-string text)
     .char-code-at (js-string upper) 0
+```
+
+- **原生 JS 可调用值与插件边界（`JsCallable` / `js-callable`）**：
+  - 当宿主接口需要接收无特定静态成员的 JavaScript 函数（例如 Day.js 的 `isToday` 插件传入 `dayjs.extend`）时，不要用 `unsafe-coerce` 把函数强转为 `JsObject`，也不要依赖 `name`/`length`/`call` 等通用函数属性放宽 `js-cast`。
+  - 在 `defexternal` 方法签名中使用 `JsCallable` 表达原生可调用参数，并在声明 `:features :js-ffi` 的适配器内调用 `js-callable`：运行期校验 `typeof value === "function"`（非函数抛出 `TypeError`），并原样保留原始 JS 函数引用供宿主方法直接调用。`JsCallable` 是不透明句柄，不可通过 `(JsCallable)` 直接构造，且仅允许在 `:browser` / `:node` 目标下使用（Native、Static Core 与 WASM/WASI 拒绝）。
+
+```cirru.no-check
+defexternal DayjsFactoryHost (:target :browser)
+  :names $ {} (:extend! |extend)
+  .extend! $ Fn DayjsFactoryHost JsCallable (-> Unit)
+
+defn install-dayjs-plugin! (raw-dayjs raw-plugin)
+  hint-fn $ Fn JsObject JsObject (-> Unit) (:features :js-ffi)
+  let
+      factory $ js-cast raw-dayjs DayjsFactoryHost
+      plugin $ js-callable raw-plugin
+    .extend! factory plugin
 ```
 
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）

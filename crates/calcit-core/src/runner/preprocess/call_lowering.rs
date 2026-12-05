@@ -595,6 +595,7 @@ fn preprocess_list_call_at(
     ));
   }
   reject_opaque_component_handle_construction(&head_form, &args, call_stack, call_location.clone())?;
+  reject_opaque_js_callable_construction(&head_form, &args, call_stack, call_location.clone())?;
   reject_raw_primitive_in_strict_source(&head_form, &args, scope_types, file_ns, call_stack, call_location.clone())?;
   warn_on_removed_data_api_call(&head_form, call_location.clone(), file_ns, check_warnings);
 
@@ -3371,14 +3372,16 @@ pub(super) fn preprocess_known_function_call(
           && let Calcit::List(constructor) = item
           && let Some(head) = constructor.first()
         {
+          let constructor_args = constructor.drop_left();
+          reject_opaque_component_handle_construction(head, &constructor_args, call_stack, call_location.clone())?;
+          reject_opaque_js_callable_construction(head, &constructor_args, call_stack, call_location.clone())?;
           if matches!(head, Calcit::Proc(CalcitProc::NativeNamedEnumNew)) {
-            let constructor_args = constructor.drop_left();
             reject_strict_unproven_enum_payload(&constructor_args, scope_types, file_ns, call_stack, call_location.clone())?;
             check_enum_construction(&constructor_args, scope_types, file_ns, def_name, check_warnings);
           }
           check_struct_construction_fields(
             head,
-            &constructor.drop_left(),
+            &constructor_args,
             scope_types,
             (file_ns, def_name),
             call_location.clone(),

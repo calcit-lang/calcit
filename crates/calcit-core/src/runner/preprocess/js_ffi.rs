@@ -221,6 +221,7 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
           | "js-string:replace"
           | "js-string:replace-regex"
           | "js-string:char-code-at"
+          | "js-callable"
       )
     }
     Calcit::Proc(
@@ -229,7 +230,8 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
       | CalcitProc::NativeJsStrToLowerCase
       | CalcitProc::NativeJsStrReplace
       | CalcitProc::NativeJsStrReplaceRegex
-      | CalcitProc::NativeJsStrCharCodeAt,
+      | CalcitProc::NativeJsStrCharCodeAt
+      | CalcitProc::NativeJsCallableCheck,
     ) => true,
     Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type)) => {
       is_core_js_string_type(receiver_type.as_ref())
@@ -292,6 +294,9 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
     Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-string" => {
       Some("checked JS string boundary `js-string`")
     }
+    Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-callable" => {
+      Some("checked JS callable boundary `js-callable`")
+    }
     Calcit::Import(CalcitImport { ns, def, .. })
       if ns.as_ref() == calcit::CORE_NS
         && matches!(
@@ -313,6 +318,7 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
       | CalcitProc::NativeJsStrReplaceRegex
       | CalcitProc::NativeJsStrCharCodeAt,
     ) => Some("JS string primitive operation"),
+    Calcit::Proc(CalcitProc::NativeJsCallableCheck) => Some("JS callable primitive operation"),
     Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type))
       if is_core_js_string_type(receiver_type.as_ref())
         && matches!(

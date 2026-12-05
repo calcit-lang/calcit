@@ -6481,6 +6481,17 @@ fn validate_wasm_target_rejects_js_string_primitives() {
 }
 
 #[test]
+fn validate_wasm_target_rejects_js_callable_primitive() {
+  let expr = Calcit::from(vec![Calcit::Proc(CalcitProc::NativeJsCallableCheck), Calcit::Nil]);
+  let err = super::validation::find_unsupported_wasm_runtime_construct(&expr, "app.main/demo")
+    .expect("WASM validation must reject JS callable primitive");
+  assert!(
+    err.starts_with("E_WASM_UNSUPPORTED_JS_FFI:"),
+    "expected E_WASM_UNSUPPORTED_JS_FFI, got: {err}"
+  );
+}
+
+#[test]
 fn inline_closure_metadata_hint_filtering_and_callable_return_inference() {
   use super::specialization::is_closure_metadata_hint;
   use super::type_evidence::infer_inline_closure_result;

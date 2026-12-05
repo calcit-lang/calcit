@@ -2940,13 +2940,18 @@ fn parse_trait_method_specs_from_source<'a>(items: impl Iterator<Item = &'a Calc
     }
 
     let method_name = parse_trait_method_name_from_source(entry.first()?)?;
+    let member_kind = parse_trait_member_kind_from_source(entry.first()?);
     let type_form = crate::builtins::meta::qualify_trait_member_type_form(entry.get(1)?, file_ns);
     let method_type = calcit::with_type_annotation_warning_context(format!("trait:{}", method_name.ref_str()), || {
-      CalcitTypeAnnotation::parse_type_annotation_form(&type_form)
+      if matches!(member_kind, CalcitTraitMemberKind::Method) {
+        CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&type_form, &[])
+      } else {
+        CalcitTypeAnnotation::parse_type_annotation_form(&type_form)
+      }
     });
     methods.push(method_name);
     method_types.push(method_type);
-    member_kinds.push(parse_trait_member_kind_from_source(entry.first()?));
+    member_kinds.push(member_kind);
   }
 
   Some((methods, method_types, member_kinds))
@@ -3199,7 +3204,7 @@ fn resolve_program_trait_refs_for_body(annotation: Arc<CalcitTypeAnnotation>) ->
 fn resolve_trait_method_type(trait_def: &CalcitTrait, annotation: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   let qualified = match trait_def.definition_ref.as_deref().and_then(|name| name.rsplit_once('/')) {
     Some((ns, _)) => resolve_namespace_type_refs_for_body(annotation, ns),
-    None => annotation,
+    None => resolve_namespace_type_refs_for_body(annotation, calcit::CORE_NS),
   };
   resolve_program_trait_refs_for_body(qualified)
 }

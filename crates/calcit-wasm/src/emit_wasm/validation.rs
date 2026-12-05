@@ -516,7 +516,8 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       | CalcitProc::NativeJsStrToLowerCase
       | CalcitProc::NativeJsStrReplace
       | CalcitProc::NativeJsStrReplaceRegex
-      | CalcitProc::NativeJsStrCharCodeAt),
+      | CalcitProc::NativeJsStrCharCodeAt
+      | CalcitProc::NativeJsCallableCheck),
     ) => Some(format!(
       "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `{proc}`, which is not supported on WASM/WASI"
     )),
