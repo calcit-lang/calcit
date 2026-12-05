@@ -46,7 +46,7 @@ Calcit 围绕**静态可移植核心（Core Language）**构建：在编译期�
 - [闭合无标签联合（Unions）](features/unions.md) — `defunion` 声明与类型分支收窄
 - [Traits 与对象安全多态](features/traits.md) · [多态与函数组合](features/polymorphism.md) — `deftrait`、`(:impls ...)` + `defimpl`、`:where` 与 `(Dyn Trait)`
 - [能力效应边界](features/effects.md) — `:features`（`:state` / `:io` / `:js-ffi` / `:pass`）与入口 `:feature-policy`
-- [错误处理](features/error-handling.md) · [业务数据类型边界](features/typed-application-boundaries.md) · [静态分析指南](features/static-analysis.md)
+- [错误处理](features/error-handling.md) · [业务数据类型边界](features/typed-application-boundaries.md) · [静态可移植核心](features/static-portable-core.md) · [静态分析指南](features/static-analysis.md)
 
 ## 3. 持久化数据结构
 
@@ -60,7 +60,7 @@ Calcit 围绕**静态可移植核心（Core Language）**构建：在编译期�
 
 - [JS 与 WASI 双端能力指南](targets-js-wasi.md) — 浏览器页面与 WASI 微型服务的能力对照与同构契约
 - [JavaScript 互操作（JS FFI）](features/js-interop.md) — `defexternal`、`js-cast`、`JsNullish`、`JsString`、`js-await` 与 `:ffi :js`
-- [WASM Component 边界](installation/wasm-component-boundary.md) · [WASI HTTP 客户端与服务端](installation/wasi-http.md) · [WASM 支持矩阵](installation/wasm-support.md)
+- [WASM Component 边界](installation/wasm-component-boundary.md) · [WASI HTTP 客户端与服务端](installation/wasi-http.md) · [WASI Realtime 状态组件](installation/wasi-realtime.md) · [WASM 支持矩阵](installation/wasm-support.md)
 - [Rust C-ABI 绑定](installation/ffi-bindings.md) · [FFI Interface IR](installation/ffi-interface-ir.md) · [宿主能力边界](installation/host-capability-boundary.md)
 - [定义级测试规范](features/testing.md) · [常用编程模式](features/common-patterns.md)
 

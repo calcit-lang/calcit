@@ -36,11 +36,12 @@ related:
 
 | 层级 | 包含能力 | 目标后端支持 | 边界约束 |
 | --- | --- | --- | --- |
-| **Core Language（静态核心）** | `defn`/`fn`/`let`/`loop`+`recur`、严格 `Bool` 条件、`Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、静态连贯 Trait、`(Dyn Trait)`、`Any`、不可变集合、`JsonValue`/`EdnValue`、闭合编解码 | Native / JS / WASI | 默认严格类型证明，无隐式 `nil` 真值或异常依赖 |
+| **Static Core（静态核心）** | `defn`/`fn`/`let`/`loop`+`recur`、严格 `Bool` 条件、`Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、静态连贯 Trait、`(Dyn Trait)`、封闭 `Any`（`any:box`/`any:downcast`）、不可变集合、`JsonValue`/`EdnValue`、闭合编解码 | Native / JS / WASI | 默认严格类型证明，无裸 `nil` 真值、`::` 匿名构造或异常依赖 |
+| **Dynamic Boundary（弱类型边界）** | `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`(:open ...)`、`unsafe-coerce`、开放解析（`parse-cirru-edn`/`json-parse`）、运行时反射（`type-of`/`data-view`）、动态构造 `::`/`%::`/`turn-tag` | Native / JS / WASI（限边界内） | 由 `:feature-policy (:dynamic :warn\|:error)` 与 `--static-core` 显式隔离，不混入普通业务核心 |
 | **Compile-time Macro（编译期宏）** | `defmacro`、`quasiquote`、`~`、`~@`、`gensym` | 编译期展开（产物跨三端） | 展开后生成的代码须通过静态核心类型检查 |
-| **State & Host Effects（受控效应）** | `defref`/`swap!`/`reset!`（`:state`）、`println`/`FsPath`/`wait-ms`（`:io`） | Native / JS / WASI Command | 函数签名显式标注 `:features`，受入口 `:feature-policy` 门禁约束 |
+| **State & Host Effects（受控效应）** | `defref`/`swap!`/`reset!`（`:state`）、`println`/`FsPath`/`wait-ms`（`:io`） | Native / JS / WASI Command | 函数签名显式标注 `:features`（且 `defref` 声明具体或 `(:open :cache)` schema），受入口 `:feature-policy` 门禁约束 |
 | **JS FFI 边界** | `defexternal`、`js-cast`、`JsObject`、`JsNullish<T>`、`JsString`、`js-await`、`:ffi :js` | 仅 JS（`:browser` / `:node`） | 必须标注 `:features :js-ffi`，出口转回闭合 Calcit 类型 |
-| **WASM / WASI Component 边界** | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`--world http` | 仅 WASM / WASI | 仅允许闭合单态类型与明确数值宽度跨越 Canonical ABI |
+| **WASM / WASI Component 边界** | `defwasm-import`、`defwasm-export`、`ReadableByteStream`、`--world http`、`--world realtime` | 仅 WASM / WASI | 仅允许闭合单态类型与明确数值宽度跨越 Canonical ABI |
 | **Native Dylib FFI 边界** | `&call-dylib-edn`、`FfiTask`、`FfiResponse` | 仅 Native | 通过 `calcit_native_ffi` 版本化 C ABI 通信 |
 
 ## 2. 函数、词法绑定与尾递归
@@ -252,7 +253,7 @@ let
   :generics T U
   :features :pass
 
-; "显式开放边界必须附带" :decode / :reflect / :host "理由之一"
+; "显式开放边界必须附带" :decode / :reflect / :host / :cache "理由之一，或使用 :feature-policy (:dynamic :warn|:error) 收口弱类型"
 
 :schema $ quote $ Fn Dynamic
   -> $ Result User String
@@ -264,6 +265,8 @@ let
   -> $ Option String
   :features :js-ffi
   :open :host
+
+:schema $ quote $ Ref Dynamic (:open :cache)
 ```
 
 ## 限制

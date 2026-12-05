@@ -436,7 +436,7 @@ defstruct Button (:on-click $ :: Fn Dynamic (-> Unit))
 
 `calcit analyze weak-types` 把带 `:open` 理由的签名或 `Ref` 里的开放槽位归到 `intentional-open`，不计入 `unresolved` 债务，也不让该定义的 coverage 降为 partial（例如显式声明 `Ref Dynamic (:open :cache)` 的 `defref`）；`--intent intentional-open` 可以单独列出这些位置。
 
-0.39.0 起，`Fn` 签名里的 `AnyEnum`、`AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。
+0.39.0 起，`Fn` 签名里的 `AnyEnum`、`AnyFn`、`AnyStruct` 必须有理由：签名自身或外层签名（以及外层已声明 `:open` 的 `Ref`）都没有 `:open` 时报 `E_OPEN_WITHOUT_REASON` 错误（#2635）。未标注 `:open` 的裸 `Ref Dynamic` 仍会进入 `W_OPEN_FAMILY` 汇总与弱类型债务统计。entry 启用 `:feature-policy (:dynamic :warn)` 或 `:error` 时，还会检查核心命名空间与普通定义中未隔离在 `:js-ffi` / `(:open ...)` 边界内的 `Dynamic`、`AnyEnum`/`AnyFn`/`AnyStruct`、`unsafe-coerce` 及未注解 `defref`，分别报告 `W_DYNAMIC_BOUNDARY_REQUIRED` / `E_DYNAMIC_BOUNDARY_REQUIRED`；通用对象安全的封闭多态应优先使用 `Any`（`any:box`/`any:downcast`）或 `(Dyn Trait)`。
 
 在强类型上下文位置，未写 `hint-fn` 的匿名 `fn` 回调同样会继承期望入参类型（包含 `Struct` 构造字段及 `assoc` 字段更新、`Map K (Fn ...)` 字面量与 `assoc` 条目、`Some` / `Result :ok` / `Result :err` 与泛型 `Enum` 构造载荷，以及泛型高阶调用中由外层期望结果或后续实参确定的回调输入），同时保持原有的返回证明与严格检查约束不变。
 

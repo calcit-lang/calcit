@@ -61,3 +61,7 @@ let
 3. **投影与视图纯函数化**：Respo 组件与服务端视图投影保持纯函数，配合 `memof` 按引用相等跳过未变化子树。
 4. **版本号与重同步**：每次快照与补丁携带单调递增 `revision`，失序或丢包时自动回退全量快照保证最终一致。
 5. **热重载保留状态**：状态存放在顶层 `defref *store` 中，`calcit js -w` 热替换代码时直接基于现有状态重渲染。
+
+## 零 Rust WASI 实时服务端部署（`--world realtime`）
+
+上述纯 `updater` 与名义 `Store` 模型可直接通过 `calcit wasi --world realtime` 编译为标准的 `calcit:realtime@0.1.0` WASI 组件（`.calcit/wasi-out/program.wasm`），并由共享原生宿主 [`calcit-wss`](https://github.com/calcit-lang/calcit-wss)（`wss.wasi`）托管 WebSocket 会话与持久化，业务仓库无需编写任何 Rust 或 WIT 样板代码，具体用法与接口规范见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
