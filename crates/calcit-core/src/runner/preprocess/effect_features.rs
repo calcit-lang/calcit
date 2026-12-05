@@ -368,10 +368,12 @@ impl Checker<'_> {
           && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
         {
           self.walk(init, scope, near);
-          // Read open-slot provenance before `shadow` clears same-named outer bindings.
+          // Read open-slot and local-ref provenance before `shadow` clears same-named outer bindings.
           let init_slots = self.open_callback_slots_for_expr(init);
+          let init_is_local_ref =
+            is_ref_constructor(init) || matches!(init, Calcit::Local(src) if self.local_refs.contains(&(src.sym.clone(), src.idx)));
           self.shadow(&local.sym);
-          if is_ref_constructor(init) {
+          if init_is_local_ref {
             self.local_refs.insert((local.sym.clone(), local.idx));
           }
           if let Some(slots) = init_slots {

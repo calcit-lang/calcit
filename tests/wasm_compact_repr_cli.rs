@@ -3841,10 +3841,12 @@ fn wasm_buffer_runtime_args_clamping_debug_and_traps() {
   assert!(bad_dyn_arg.call(&mut store, ()).is_err(), "list arg in &buffer must trap");
 
   let empty_buf = instance.get_typed_func::<(), f64>(&mut store, "empty-buf").expect("empty-buf");
-  assert!(
-    empty_buf.call(&mut store, ()).is_err(),
-    "empty &buffer must trap on native boundary"
-  );
+  let empty_ptr = empty_buf
+    .call(&mut store, ())
+    .expect("empty &buffer should return an empty Buffer on native boundary") as usize;
+  let empty_mem = memory.data(&store);
+  let empty_len = f64::from_le_bytes(empty_mem[empty_ptr..empty_ptr + 8].try_into().unwrap()) as usize;
+  assert_eq!(empty_len, 0, "empty &buffer must have length 0");
 }
 
 #[test]

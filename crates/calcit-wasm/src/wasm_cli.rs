@@ -29,7 +29,10 @@ pub struct WasmCliOptions {
 
 pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
   if let Some(output_file) = options.output_file.as_deref()
-    && (output_file.trim().is_empty() || output_file.ends_with('/') || output_file.ends_with('\\'))
+    && (output_file.trim().is_empty()
+      || output_file.ends_with('/')
+      || output_file.ends_with('\\')
+      || std::path::Path::new(output_file).is_dir())
   {
     return Err(format!(
       "E_WASM_OUTPUT_PATH: `--output` expects a file path such as `build/component.wasm`, got `{output_file}`; use `--emit-path` for a directory"

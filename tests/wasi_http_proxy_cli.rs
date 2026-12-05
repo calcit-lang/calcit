@@ -1630,25 +1630,55 @@ fn wasi_http_output_flag_writes_single_file_and_rejects_conflicts() {
     "unexpected conflict stderr:\n{conflict_stderr}"
   );
 
-  // Trailing slash directory path in --output must fail with E_WASM_OUTPUT_PATH.
-  let dir_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+  // Top-level --emit-path combined with subcommand --output must also fail cleanly.
+  let top_conflict = Command::new(env!("CARGO_BIN_EXE_calcit"))
     .env("NO_COLOR", "1")
     .args([
+      "--emit-path",
+      "target/top-out",
       "examples/wasi-http-ssr/calcit.cirru",
       "wasi",
       "--world",
       "http",
       "--output",
-      "build/dir/",
     ])
+    .arg(&output_file)
     .output()
-    .expect("run calcit wasi with directory --output");
-  assert!(!dir_output.status.success(), "directory --output must fail");
-  let dir_stderr = String::from_utf8_lossy(&dir_output.stderr);
+    .expect("run calcit with top-level --emit-path and --output");
   assert!(
-    dir_stderr.contains("E_WASM_OUTPUT_PATH"),
-    "expected E_WASM_OUTPUT_PATH for directory --output:\n{dir_stderr}"
+    !top_conflict.status.success(),
+    "conflicting top-level --emit-path and --output must fail"
   );
+  let top_conflict_stderr = String::from_utf8_lossy(&top_conflict.stderr);
+  assert!(
+    top_conflict_stderr.contains("Choose either `--emit-path <dir>` or `--output <file.wasm>`, not both"),
+    "unexpected top-level conflict stderr:\n{top_conflict_stderr}"
+  );
+
+  // Trailing slash or existing directory path in --output must fail with E_WASM_OUTPUT_PATH.
+  let existing_dir = tmp.path().join("existing-dir");
+  fs::create_dir_all(&existing_dir).expect("create existing dir");
+  for bad_output in [std::ffi::OsStr::new("build/dir/"), existing_dir.as_os_str()] {
+    let dir_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("NO_COLOR", "1")
+      .args([
+        "examples/wasi-http-ssr/calcit.cirru",
+        "wasi",
+        "--world",
+        "http",
+        "--check-only",
+        "--output",
+      ])
+      .arg(bad_output)
+      .output()
+      .expect("run calcit wasi with directory --output");
+    assert!(!dir_output.status.success(), "directory --output {bad_output:?} must fail");
+    let dir_stderr = String::from_utf8_lossy(&dir_output.stderr);
+    assert!(
+      dir_stderr.contains("E_WASM_OUTPUT_PATH"),
+      "expected E_WASM_OUTPUT_PATH for directory --output {bad_output:?}:\n{dir_stderr}"
+    );
+  }
 }
 
 #[test]
@@ -1747,8 +1777,9 @@ fn wasi_http_global_state_policy_enforces_stateless_components() {
           :code $ quote $ defn main! ()
             let
                 scratch $ ref 1
-              reset! scratch 2
-              deref scratch
+                alias scratch
+              reset! alias 2
+              deref alias
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'reload! $ %{} 'CodeEntry (:doc |)

@@ -406,6 +406,7 @@ fn main() -> Result<(), String> {
 #[allow(clippy::too_many_arguments)]
 fn resolve_public_wasm_options(
   cli_args: &ToplevelCalcit,
+  explicit_top_emit_path: bool,
   input: Option<&str>,
   emit_path: Option<&str>,
   output: Option<&str>,
@@ -414,7 +415,7 @@ fn resolve_public_wasm_options(
   entry: Option<&str>,
   check_only: bool,
 ) -> Result<calcit::wasm::WasmCliOptions, String> {
-  if emit_path.is_some() && output.is_some() {
+  if (emit_path.is_some() || explicit_top_emit_path) && output.is_some() {
     return Err("Choose either `--emit-path <dir>` or `--output <file.wasm>`, not both".to_owned());
   }
   Ok(calcit::wasm::WasmCliOptions {
@@ -633,8 +634,14 @@ fn run_cli() -> Result<(), String> {
   match &cli_args.subcommand {
     #[cfg(feature = "wasm")]
     Some(CalcitCommand::EmitWasm(command)) => {
+      let explicit_top_emit_path = raw_args
+        .iter()
+        .skip(1)
+        .take_while(|arg| arg.as_str() != "wasm")
+        .any(|arg| arg == "--emit-path" || arg.starts_with("--emit-path="));
       let mut options = resolve_public_wasm_options(
         &cli_args,
+        explicit_top_emit_path,
         command.input.as_deref(),
         command.emit_path.as_deref(),
         command.output.as_deref(),
@@ -648,8 +655,14 @@ fn run_cli() -> Result<(), String> {
     }
     #[cfg(feature = "wasm")]
     Some(CalcitCommand::EmitWasi(command)) => {
+      let explicit_top_emit_path = raw_args
+        .iter()
+        .skip(1)
+        .take_while(|arg| arg.as_str() != "wasi")
+        .any(|arg| arg == "--emit-path" || arg.starts_with("--emit-path="));
       let mut options = resolve_public_wasm_options(
         &cli_args,
+        explicit_top_emit_path,
         command.input.as_deref(),
         command.emit_path.as_deref(),
         command.output.as_deref(),
