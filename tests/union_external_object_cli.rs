@@ -522,6 +522,18 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
             .to-lower-case (js-string text)
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi)
+        'char-code-at-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn char-code-at-js (text idx)
+            hint-fn $ Fn String Number (-> (Option Number)) (:features :js-ffi)
+            .char-code-at (js-string text) idx
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> (Option Number)) (:features :js-ffi)
+        'keyboard-code-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn keyboard-code-js (text)
+            hint-fn $ Fn String (-> (Option Number)) (:features :js-ffi)
+            .char-code-at (js-string (.to-upper-case (js-string text))) 0
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Option Number)) (:features :js-ffi)
         'format-pure-caller $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn format-pure-caller (text)
             hint-fn $ Fn String (-> String)
@@ -543,6 +555,24 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
             assert= |HELLO-WORLD $ to-upper-js |hello-World
             assert= |hello-world $ to-lower-js |HELLO-World
             assert= |XA $ format-pure-caller |aa
+            assert= (Option :some 97) $ char-code-at-js |a 0
+            assert= (Option :some 223) $ char-code-at-js |ß 0
+            assert= (Option :some 233) $ char-code-at-js |é 0
+            assert= (Option :some 55357) $ char-code-at-js |🐈 0
+            assert= (Option :some 56328) $ char-code-at-js |🐈 1
+            assert= (Option :none) $ char-code-at-js |🐈 2
+            assert= (Option :none) $ char-code-at-js | 0
+            assert= (Option :none) $ char-code-at-js |ab -1
+            assert= (Option :none) $ char-code-at-js |ab 1.5
+            assert= (Option :none) $ char-code-at-js |ab 2
+            assert= (Option :some 97) $ char-code-at-js |ab 0
+            assert= (Option :some 98) $ char-code-at-js |ab 1
+            assert= (Option :some 65) $ keyboard-code-js |a
+            assert= (Option :some 83) $ keyboard-code-js |ß
+            assert= (Option :some 201) $ keyboard-code-js |é
+            assert= (Option :some 55357) $ keyboard-code-js |🐈
+            assert= (Option :none) $ keyboard-code-js |
+            assert= (Option :some 65) $ keyboard-code-js |ab
             , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
@@ -851,7 +881,7 @@ const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
 const packageScope = join(projectPath, "node_modules", "@calcit");
 await mkdir(packageScope, { recursive: true });
 await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
-const { js_cast, _$n_js_str_$o_check } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
+const { js_cast, _$n_js_str_$o_check, _$n_js_str_$o_char_code_at } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
 const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
 await generated.main_$x_();
 
@@ -869,6 +899,21 @@ assert.equal(
 assert.equal(generated.camel_case_kebab("hello-world-case"), "helloWorldCase");
 assert.equal(generated.to_upper_js("straße"), "STRASSE");
 assert.equal(generated.to_lower_js("Hello-WORLD"), "hello-world");
+
+// Checked UTF-16 code unit reader (.char-code-at) returning Option Number without leaking NaN.
+for (const sample of ["a", "ß", "é", "🐈", "ab"]) {
+  const res = generated.keyboard_code_js(sample);
+  assert.equal(res.tag.value, "some");
+  assert.equal(res.extra[0], sample.toUpperCase().charCodeAt(0));
+}
+assert.equal(generated.keyboard_code_js("").tag.value, "none");
+assert.equal(generated.char_code_at_js("🐈", 0).extra[0], 0xd83d);
+assert.equal(generated.char_code_at_js("🐈", 1).extra[0], 0xdc08);
+assert.equal(generated.char_code_at_js("🐈", 2).tag.value, "none");
+assert.equal(generated.char_code_at_js("", 0).tag.value, "none");
+for (const badIdx of [-1, 1.5, 2, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+  assert.equal(generated.char_code_at_js("ab", badIdx).tag.value, "none");
+}
 
 // Negative: js_cast must STILL reject string primitives and general non-objects.
 assert.throws(
@@ -900,6 +945,14 @@ assert.throws(
 assert.throws(
   () => generated.replace_regex_js("abc", /a/, () => 123),
   /&js-str:replace-regex callback return expected a JavaScript string primitive/
+);
+assert.throws(
+  () => _$n_js_str_$o_char_code_at(123, 0),
+  /&js-str:char-code-at expected a JavaScript string primitive/
+);
+assert.throws(
+  () => _$n_js_str_$o_char_code_at("abc", "0"),
+  /&js-str:char-code-at expected a number index/
 );
 "#;
   let node_run = Command::new("node")

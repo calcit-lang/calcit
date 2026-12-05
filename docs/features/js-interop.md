@@ -33,7 +33,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_NULLABLE_PREDICATE`） |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用 | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
-| `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case` |
+| `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 
 ## 2. `defexternal` + `js-cast` 强类型宿主适配器
 
@@ -80,7 +80,9 @@ do
   assert= true $ .err? $ .to-utf8 (&buffer 0xff)
 ```
 
-- **JS 字符串正则与单次替换（`JsString`）**：
+- **JS 字符串正则、大小写与 UTF-16 code unit 读取（`JsString`）**：
+  - `.char-code-at idx` 按 JavaScript `String.prototype.charCodeAt(idx)` 语义读取 UTF-16 code unit（`0..=65535`），返回 `Option Number`：非负整数且在 UTF-16 长度范围内返回 `Option :some code-unit`（非 BMP 字符如 `"🐈"` 按 UTF-16 代理项分别返回 `0xD83D` / `0xDC08`，不会静默改写为 Unicode code point）；空字符串、负数、非整数或越界索引返回 `Option :none`，避免将 JS `NaN` 泄漏进 Calcit `Number`。
+  - 迁移依赖旧 `charCodeAt` 越界 `NaN` 行为的代码时，在 `:js-ffi` 适配层通过 `match` 或 `.unwrap-or` 将 `Option :none` 显式映射为业务默认值或错误分支。
 
 ```cirru.no-check
 defn kebab->camel (text)
@@ -88,6 +90,12 @@ defn kebab->camel (text)
   .replace-regex (js-string text) (new js/RegExp |-[a-z] |g)
     fn (m)
       .to-upper-case $ js-string $ &str:rest m
+
+defn first-upper-utf16-code (text)
+  hint-fn $ Fn String (-> (Option Number)) (:features :js-ffi)
+  let
+      upper $ .to-upper-case (js-string text)
+    .char-code-at (js-string upper) 0
 ```
 
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）
