@@ -4,18 +4,18 @@
 
 本例用 `calcit wasm --boundary component` 编译调用方，再用 `calcit-bindgen` 打包 Component 和提供出站传输的 Wasmtime 宿主。要接收入站请求，请使用 `calcit wasi --world http`；在该 handler 内调用上游的进度见 [#3057](https://github.com/calcit-lang/calcit/issues/3057)。命令行程序使用 `calcit wasi`，默认生成 WASI 0.3.1 command Component，Preview 1 使用显式的 `--boundary native`。
 
-当前稳定路径使用 Wasmtime 47 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，Calcit-facing Component contract 保持 WASI 0.3 原生 async。portable、直接的 WASI 0.3 HTTP host adapter 仍受 experimental tooling 限制；以后可替换生成器内部 adapter，不改变 Calcit contract、配置格式或这里的命令。
+当前稳定路径使用 Wasmtime 48 的 WASI 0.2 `wasi:http/outgoing-handler` 生产传输，Calcit-facing Component contract 保持 WASI 0.3 原生 async。portable、直接的 WASI 0.3 HTTP host adapter 仍受 experimental tooling 限制；以后可替换生成器内部 adapter，不改变 Calcit contract、配置格式或这里的命令。
 
 ## 前置版本
 
-- Calcit 0.18.0 或当前仓库构建的 `target/debug/calcit`
-- `calcit-bindgen 0.1.7`
+- Calcit 0.60.1 或当前仓库构建的 `target/debug/calcit`
+- `calcit-bindgen 0.1.14`
 - Rust toolchain；生成的 host 固定使用已验收的 Wasmtime 版本
 
 安装已发布的生成器：
 
 ```bash
-cargo install calcit-bindgen --version 0.1.7 --locked
+cargo install calcit-bindgen --version 0.1.14 --locked
 ```
 
 ## 构建并检查
