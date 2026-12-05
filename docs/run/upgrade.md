@@ -24,6 +24,21 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.61.0（规划中）JS FFI 命名空间 `calcit.js` 与模块 `:targets` 元数据
+
+### 本阶段新增入口与迁移桥
+
+- **独立 JS FFI 命名空间 `calcit.js`**：21 个仅用于 JS 宿主的语法 helper（`aget`、`aset`、`js-get`、`js-set`、`js-delete`、`exists?`、`extract-cirru-edn`、`instance?`、`&js-object`、`js-array`、`js-await`、`load-console-formatter!`、`printable`、`new`、`set!`、`timeout-call`、`to-calcit-data`、`to-cirru-edn`、`to-js-data`、`&raw-code`、`js-for-await`）现可通过 `calcit.js/<name>`（或 `:require $ calcit.js :as j` 后 `j/<name>`）显式调用；在 Native 模式下调用 `calcit.js/*` 会直接报告 `E_JS_FFI_NATIVE_UNSUPPORTED`。
+- **受保护迁移规则 `js-ffi-namespace-v1`**：在当前版本旧裸名仍保持兼容，使用以下预览与应用命令可批量把裸 JS 语法 helper 迁移到 `calcit.js/<name>`（自动跳过局部变量、当前命名空间遮蔽定义与 `quote`）：
+
+```bash
+calcit calcit.cirru fix --rule js-ffi-namespace-v1 --format edn
+calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <revision>
+```
+
+- **退役计划（P3，下一个非 patch 版本）**：确认活跃下游仓库与文档完成 `js-ffi-namespace-v1` 迁移清零后，在下一个非 patch 版本移除 `calcit.core` 中这 21 个 JS 语法 helper 的裸名入口，届时仅保留 `calcit.js/<name>`。
+- **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
+
 ## 0.58.0 Static Portable Core、双端全栈闭环、严格静态收紧与核心升级（#3143–#3163）
 
 ### 本版本的用户可见变化

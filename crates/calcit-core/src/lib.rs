@@ -517,6 +517,7 @@ fn load_module_recursive(
         package: String::new(),
         about: None,
         version: String::new(),
+        targets: Vec::new(),
         entries: HashMap::new(),
         verification: snapshot::VerificationConfig::default(),
         files: HashMap::new(),

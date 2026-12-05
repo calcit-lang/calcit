@@ -105,6 +105,8 @@ pub struct Snapshot {
   pub about: Option<String>,
   #[serde(default)]
   pub version: String,
+  #[serde(default)]
+  pub targets: Vec<String>,
   pub entries: HashMap<String, SnapshotEntry>,
   pub files: HashMap<String, FileInSnapShot>,
   #[serde(default)]
@@ -646,6 +648,7 @@ fn main() {
     package: pkg,
     about,
     version,
+    targets: Vec::new(),
     entries,
     files,
     verification: VerificationConfig::default(),

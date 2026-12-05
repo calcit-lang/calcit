@@ -646,13 +646,15 @@ fn scan_ffi_operations(
       );
     } else if let Some((receiver, member, kind, optional)) = ffi_postfix_operation(head) {
       push_ffi_operation(operations, kind, receiver, Some(member), path, optional);
-    } else if matches!(head, "aget" | "aset" | "js-get" | "js-set") {
+    } else if let Some(js_op) = calcit_core::ffi_boundary::js_syntax_proc_name(head)
+      && matches!(js_op, "aget" | "aset" | "js-get" | "js-set")
+    {
       let receiver = items
         .get(1)
         .map(render_cirru_inline)
         .unwrap_or_else(|| "<missing-receiver>".to_owned());
       let member = items.get(2).map(render_cirru_inline);
-      push_ffi_operation(operations, head, receiver, member, path, false);
+      push_ffi_operation(operations, js_op, receiver, member, path, false);
     } else if let Some((binding, export)) = head.split_once('/')
       && imports.contains_key(binding)
     {
@@ -1383,7 +1385,7 @@ fn classify_unsafe_coerce_source(items: &[Cirru]) -> &'static str {
     Cirru::List(parts) => match parts.first() {
       Some(Cirru::Leaf(head)) if head.starts_with("js/") => "raw-js-operation",
       Some(Cirru::Leaf(head))
-        if matches!(head.as_ref(), "aget" | "js-get")
+        if calcit_core::ffi_boundary::js_syntax_proc_name(head.as_ref()).is_some_and(|op| matches!(op, "aget" | "js-get"))
           || head.starts_with(".-")
           || head.starts_with(".!")
           || head.starts_with(".?-")
@@ -1651,6 +1653,7 @@ fn is_js_host_head(head: &str) -> bool {
     || head.starts_with(".?-")
     || head.starts_with(".?!")
     || head.starts_with("js/")
+    || head.starts_with("calcit.js/")
     || ffi_postfix_operation(head).is_some()
     || matches!(
       head,

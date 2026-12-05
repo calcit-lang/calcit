@@ -55,6 +55,9 @@ struct ConfigShowJson {
   package: String,
   /// Read from the adjacent `deps.cirru`, not from the Snapshot (#2595).
   version: Option<String>,
+  /// Declared module-level supported targets/worlds (`:targets`), empty when unrestricted.
+  #[serde(skip_serializing_if = "Vec::is_empty")]
+  targets: Vec<&'static str>,
   /// Identity of the manifest that `version` came from. The envelope
   /// `revision` covers only the Snapshot bytes.
   manifest: Option<ManifestIdentityJson>,
@@ -169,6 +172,7 @@ fn config_show_json(
   Ok(ConfigShowJson {
     package: snapshot.package.clone(),
     version,
+    targets: snapshot.targets.iter().map(|t| t.as_str()).collect(),
     manifest: None,
     selected_entry: selected_entry.map(str::to_owned),
     entries,
@@ -377,6 +381,15 @@ fn handle_show(opts: &ConfigShowCommand, input_path: &str) -> Result<(), String>
   println!("{}", "Project Config:".bold());
   let deps_path = deps_path_for_snapshot(input_path);
   println!("  {}: managed in deps.cirru (use `caps version get {deps_path}`)", "version".cyan());
+  if !snapshot.targets.is_empty() {
+    let rendered = snapshot
+      .targets
+      .iter()
+      .map(|t| format!(":{}", t.as_str()))
+      .collect::<Vec<_>>()
+      .join(", ");
+    println!("  {}: [{rendered}]", "targets".cyan());
+  }
   println!("\n{}", "Snapshot Entries:".bold());
 
   let mut names: Vec<&String> = snapshot.entries.keys().collect();
@@ -1235,6 +1248,7 @@ mod tests {
       package: "demo".to_owned(),
       about: None,
       version: "0.0.1".to_owned(),
+      targets: Vec::new(),
       entries: HashMap::from([
         ("zeta".to_owned(), make_entry(Some(snapshot::SnapshotTarget::Wasm))),
         ("default".to_owned(), make_entry(Some(snapshot::SnapshotTarget::Native))),

@@ -616,6 +616,7 @@ pub(super) fn load_snapshot_data_for_format_inner(data: &Edn, path: &str) -> Res
     Some(_) => parse_snapshot_config_string_field(&data, "version", "snapshot")?,
     None => legacy_version.unwrap_or_else(default_version),
   };
+  let targets = parse_module_targets(&data.get_or_nil("targets"))?;
   let verification = parse_verification(&data.get_or_nil("verification"), &entries)?;
 
   Ok((
@@ -623,6 +624,7 @@ pub(super) fn load_snapshot_data_for_format_inner(data: &Edn, path: &str) -> Res
       package: pkg.to_string(),
       about,
       version,
+      targets,
       entries,
       verification,
       files,
@@ -630,6 +632,45 @@ pub(super) fn load_snapshot_data_for_format_inner(data: &Edn, path: &str) -> Res
     },
     migration,
   ))
+}
+
+pub(super) fn parse_module_targets(data: &Edn) -> Result<Vec<ModuleTarget>, String> {
+  if matches!(data, Edn::Nil) {
+    return Ok(Vec::new());
+  }
+  let list = data.view_list().map_err(|e| {
+    format!(
+      "snapshot `:targets`: expected a list of target tags: {e}; got {}",
+      format_edn_preview(data)
+    )
+  })?;
+  if list.is_empty() {
+    return Err("snapshot `:targets`: list cannot be empty; omit `:targets` for unrestricted modules".to_owned());
+  }
+  let mut targets = Vec::with_capacity(list.len());
+  for item in list.iter() {
+    let tag = match item {
+      Edn::Tag(tag) => tag.ref_str(),
+      other => {
+        return Err(format!(
+          "snapshot `:targets`: expected target tag (one of {}), got {}",
+          ModuleTarget::ALL_NAMES.join(", "),
+          format_edn_preview(other)
+        ));
+      }
+    };
+    let parsed = ModuleTarget::parse(tag).ok_or_else(|| {
+      format!(
+        "snapshot `:targets`: unsupported target `:{tag}`; expected one of {}",
+        ModuleTarget::ALL_NAMES.join(", ")
+      )
+    })?;
+    if targets.contains(&parsed) {
+      return Err(format!("snapshot `:targets`: duplicate target `:{tag}`"));
+    }
+    targets.push(parsed);
+  }
+  Ok(targets)
 }
 
 /// Fields a Snapshot entry may declare.
