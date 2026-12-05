@@ -80,9 +80,12 @@ defenum EngineError
 ### 3.1 `app.wasi-server` 状态组件导出示例
 
 ```cirru.no-check
-; defref 显式声明闭合 Ref Schema，确保严格验证与 WASM 持久堆精确追踪
-defref *store $ initial-store
-; :schema $ quote $ Ref app.wasi-model/Store
+; defref 以定义条目的 :schema 声明闭合 Ref 类型，确保严格验证与 WASM 持久堆精确追踪
+'*store $ %{} 'CodeEntry (:doc |)
+  :code $ quote $ defref *store initial-store
+  :schema $ quote $ Ref app.wasi-model/Store
+
+; decode-op 与 updater 来自 app.wasi-model：前者把线协议文本解码为名义 Op，后者是纯状态转移
 
 defwasm-export init-state (snapshot-text)
   hint-fn $ Fn String $ -> (Result Unit EngineError)
@@ -102,7 +105,13 @@ defwasm-export on-connect (sid now-ms)
 
 defwasm-export on-message (sid payload op-id now-ms)
   hint-fn $ Fn UInt32 String String UInt64 $ -> (Result StepResult EngineError)
-  Result :ok $ StepResult (:frames ([])) (:dirty false) (:reel-length 0)
+  match (decode-op payload)
+    (:err msg)
+      Result :err $ EngineError :invalid-wire msg
+    (:ok op)
+      do
+        swap! *store $ fn (store) (updater store op sid op-id now-ms)
+        Result :ok $ StepResult (:frames ([])) (:dirty true) (:reel-length 0)
 
 defwasm-export on-disconnect (sid now-ms)
   hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)

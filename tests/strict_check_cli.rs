@@ -5630,8 +5630,9 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
             list? x
         'bad-nil $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-nil ()
-            hint-fn $ Fn (-> Dynamic)
-            , nil
+            hint-fn $ Fn (-> Unit)
+            let ((_x nil))
+              , &unit
         'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn main! ()
             hint-fn $ Fn (-> Unit)
@@ -5669,6 +5670,15 @@ fn static_core_flag_checks_portable_subset_and_enforces_boundaries() {
       "{def_name} expected E_STATIC_CORE_BOUNDARY in {diagnostics:?}"
     );
   }
+
+  // `bad-nil` keeps a closed signature, so only the literal can reject it.
+  assert!(
+    diagnostics
+      .iter()
+      .any(|d| d["definition"] == "app.main/bad-nil"
+        && d["message"].as_str().is_some_and(|message| message.contains("bare `nil` literal"))),
+    "expected the nil-literal reason for app.main/bad-nil in {diagnostics:?}"
+  );
 
   let all_defs_fail = run_calcit(
     &snapshot,
@@ -5769,6 +5779,10 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
           :code $ quote $ defn bad-qualified-list? (xs)
             hint-fn $ Fn (List Number) (-> Bool)
             calcit.core/list? xs
+        'bad-aliased-list? $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-aliased-list? (xs)
+            hint-fn $ Fn (List Number) (-> Bool)
+            c/list? xs
         'bad-fs-exists $ %{} 'CodeEntry (:doc |) (:examples $ [])
           :code $ quote $ defn bad-fs-exists (p)
             hint-fn $ Fn String (-> Bool)
@@ -5800,6 +5814,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
         :code $ quote $ ns app.main
           :require
             |fs :as fs
+            calcit.core :as c
 "#;
   fs::write(&snapshot, non_portable_snapshot).expect("write non-portable static-core snapshot");
 
@@ -5815,6 +5830,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     "app.main/bad-nested-js-ffi",
     "app.main/bad-unix-time",
     "app.main/bad-qualified-list?",
+    "app.main/bad-aliased-list?",
     "app.main/bad-fs-exists",
     "app.main/bad-buffer-pred",
   ] {
@@ -5832,6 +5848,7 @@ fn static_core_cli_covers_union_buffers_nested_hints_qualified_procs_js_imports_
     ("app.host/use-counter-host", "js-ffi-boundary"),
     ("app.main/shadowed-exists", "static-core"),
     ("app.main/bad-nested-dyn", "dynamic-boundary"),
+    ("app.main/bad-aliased-list?", "dynamic-boundary"),
   ] {
     for command in ["def", "context"] {
       let query_out = run_calcit(&snapshot, &["query", command, def_id, "--format", "json"]);

@@ -719,8 +719,16 @@ fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&st
     return Some(ApiLayer::JsFfiBoundary);
   }
 
-  let bare = text.strip_prefix("calcit.core/").unwrap_or(text);
-  let is_qualified_core = text.starts_with("calcit.core/");
+  // `calcit.core/x` and aliases such as `c/x` (from `calcit.core :as c`) name the same builtin.
+  let (bare, is_qualified_core) = match text.split_once('/') {
+    Some((prefix, rest))
+      if prefix == calcit::CORE_NS
+        || program::lookup_ns_target_in_import(namespace, prefix).is_some_and(|target| target.as_ref() == calcit::CORE_NS) =>
+    {
+      (rest, true)
+    }
+    _ => (text, false),
+  };
   if !is_qualified_core
     && (is_js_syntax_procs(bare) || core_builtin_layer(bare) == Some(ApiLayer::DynamicBoundary))
     && (program::has_def_code(namespace, bare)
@@ -909,6 +917,9 @@ pub fn classify_code_entry(namespace: &str, definition: &str, entry: &CodeEntry)
       let qualified = super::resolve_namespace_type_refs_for_body(entry.schema.clone(), namespace);
       classify_schema_boundary(qualified.as_ref(), &mut HashSet::new(), include_dynamic)
     })
+  } else if namespace != calcit::CORE_NS && cirru_root_head(&entry.code) == Some("defref") {
+    // A `defref` without a schema falls back to `Dynamic`.
+    Some(ApiLayer::DynamicBoundary)
   } else {
     None
   };
@@ -2197,36 +2208,66 @@ fn fn_has_isolated_boundary_hint(body: &[Calcit]) -> bool {
   })
 }
 
-fn find_unisolated_unsafe_coerce(expr: &Calcit, isolated: bool) -> Option<Option<NodeLocation>> {
+/// A weak-type use that the `:dynamic` policy reports inside a definition body.
+enum WeakUse {
+  Coerce(Option<NodeLocation>),
+  Signature(&'static str, Option<NodeLocation>),
+}
+
+/// The first weak type that one explicit `hint-fn` form leaves unisolated.
+fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
+  let Calcit::List(list) = expr else {
+    return None;
+  };
+  let annotation = if let CalcitCallKind::TypedFnHint(signature, _) = list.call_kind() {
+    Arc::new(CalcitTypeAnnotation::Fn(signature.clone()))
+  } else if let Some(parsed) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(expr) {
+    parsed
+  } else {
+    let form = list.get(1).filter(|_| list.len() == 2)?;
+    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[])
+  };
+  find_unisolated_weak_type(&annotation)
+}
+
+fn find_unisolated_weak_use(expr: &Calcit, isolated: bool) -> Option<WeakUse> {
   match expr {
     Calcit::Fn { info, .. } => {
       let fn_isolated = isolated || fn_has_isolated_boundary_hint(&info.body);
-      info.body.iter().find_map(|item| find_unisolated_unsafe_coerce(item, fn_isolated))
+      info.body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
     }
-    Calcit::Thunk(thunk) => find_unisolated_unsafe_coerce(thunk.get_code(), isolated),
-    Calcit::Recur(items) => items.iter().find_map(|item| find_unisolated_unsafe_coerce(item, isolated)),
+    Calcit::Impl(impl_def) => impl_def.values.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+    Calcit::Thunk(thunk) => find_unisolated_weak_use(thunk.get_code(), isolated),
+    Calcit::Recur(items) => items.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
     Calcit::List(list) => {
       let items: Vec<&Calcit> = list.iter().collect();
       match items.first().copied() {
         Some(Calcit::Syntax(CalcitSyntax::UnsafeCoerce, head_ns)) => {
           if !isolated && head_ns.as_ref() != calcit::CORE_NS {
-            return Some(expr.get_location());
+            return Some(WeakUse::Coerce(expr.get_location()));
           }
-          items.get(1).and_then(|value| find_unisolated_unsafe_coerce(value, isolated))
+          items.get(1).and_then(|value| find_unisolated_weak_use(value, isolated))
         }
-        Some(Calcit::Syntax(CalcitSyntax::Defmacro | CalcitSyntax::Quote | CalcitSyntax::Quasiquote | CalcitSyntax::HintFn, _)) => None,
+        Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => {
+          // Each explicit signature is checked at its own position, so a nested one is not hidden by the outer closed signature.
+          if isolated {
+            return None;
+          }
+          hint_form_weak_type(expr).map(|kind| WeakUse::Signature(kind, expr.get_location()))
+        }
+        Some(Calcit::Syntax(CalcitSyntax::Defmacro | CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _)) => None,
         Some(Calcit::Syntax(CalcitSyntax::Defn, _)) if items.len() >= 4 => {
           let body: Vec<Calcit> = items[3..].iter().map(|it| (*it).clone()).collect();
           let fn_isolated = isolated || fn_has_isolated_boundary_hint(&body);
-          body.iter().find_map(|item| find_unisolated_unsafe_coerce(item, fn_isolated))
+          body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
         }
-        _ => items.into_iter().find_map(|item| find_unisolated_unsafe_coerce(item, isolated)),
+        _ => items.into_iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
       }
     }
     Calcit::Map(map) => map
       .iter()
-      .find_map(|(k, v)| find_unisolated_unsafe_coerce(k, isolated).or_else(|| find_unisolated_unsafe_coerce(v, isolated))),
-    Calcit::Set(set) => set.iter().find_map(|item| find_unisolated_unsafe_coerce(item, isolated)),
+      .find_map(|(k, v)| find_unisolated_weak_use(k, isolated).or_else(|| find_unisolated_weak_use(v, isolated))),
+    Calcit::Set(set) => set.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
     _ => None,
   }
 }
@@ -2240,10 +2281,9 @@ fn is_host_ffi_definition(ns: &str, def: &str, source: &Calcit, declared_schema:
   {
     return true;
   }
-  matches!(
-    classify_schema_boundary(declared_schema, &mut HashSet::new(), false),
-    Some(ApiLayer::JsFfiBoundary | ApiLayer::WasiHostBoundary | ApiLayer::NativeFfiBoundary)
-  )
+  // Only a boundary declared on the definition itself exempts it; a nested host
+  // callback exempts just its own subtree (handled by `find_unisolated_weak_type`).
+  matches!(declared_schema, CalcitTypeAnnotation::Fn(signature) if signature.features.iter().any(|tag| tag.ref_str() == "js-ffi"))
 }
 
 /// Enforce configurable entry `:feature-policy` `:dynamic` (`:allow` | `:warn` | `:error`)
@@ -2288,6 +2328,21 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     )];
   }
 
+  let weak_use_warning = |weak_use: WeakUse| match weak_use {
+    WeakUse::Coerce(loc) => make_warning(
+      format!(
+        "`unsafe-coerce` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; move coercions into a host adapter or narrow with `match`/`try-decode-map-as`/`any:downcast`"
+      ),
+      loc,
+    ),
+    WeakUse::Signature(kind, loc) => make_warning(
+      format!(
+        "nested function signature in `{ns}/{def}` uses unisolated weak type `{kind}`; mark its own `(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)` or `:features :js-ffi`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
+      ),
+      loc,
+    ),
+  };
+
   if is_deftype_source(source) || is_nominal_type_declaration(source, resolved) {
     if let Some(kind) = find_nominal_weak_type(ns, def, source, resolved) {
       return vec![make_warning(
@@ -2297,13 +2352,20 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
         source.get_location(),
       )];
     }
-    return vec![];
+    if is_deftype_source(source) {
+      return vec![];
+    }
+    // Implementation bodies (`defimpl`) hold ordinary function values.
+    return find_unisolated_weak_use(resolved, false)
+      .map(weak_use_warning)
+      .into_iter()
+      .collect();
   }
 
   if !schema_missing && let Some(kind) = find_unisolated_weak_type(&declared_schema) {
     return vec![make_warning(
       format!(
-        "`{ns}/{def}` schema uses unisolated weak type `{kind}`; move dynamic logic into FFI (`:features :js-ffi`), mark `(:open :decode|:reflect|:host|:cache)`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
+        "`{ns}/{def}` schema uses unisolated weak type `{kind}`; move dynamic logic into FFI (`:features :js-ffi`), mark `(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
       ),
       None,
     )];
@@ -2313,16 +2375,10 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     declared_schema.as_ref(),
     CalcitTypeAnnotation::Fn(signature) if signature_isolates_weak_types(signature)
   );
-  if let Some(loc) = find_unisolated_unsafe_coerce(resolved, top_isolated) {
-    return vec![make_warning(
-      format!(
-        "`unsafe-coerce` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; move coercions into a host adapter or narrow with `match`/`try-decode-map-as`/`any:downcast`"
-      ),
-      loc,
-    )];
-  }
-
-  vec![]
+  find_unisolated_weak_use(resolved, top_isolated)
+    .map(weak_use_warning)
+    .into_iter()
+    .collect()
 }
 
 #[cfg(test)]
@@ -2505,6 +2561,55 @@ mod tests {
   }
 
   #[test]
+  fn classifies_unannotated_defref_as_dynamic_boundary() {
+    let app_ns = "app.static_core_alias_classify";
+    let snap = build_test_snapshot_with_ns(
+      app_ns,
+      "ns app.static_core_alias_classify\n  :require\n    calcit.core :as c",
+      &[
+        (
+          "aliased-list?",
+          "defn aliased-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  c/list? xs",
+        ),
+        (
+          "qualified-list?",
+          "defn qualified-list? (xs)\n  hint-fn $ Fn (List Number) (-> Bool)\n  calcit.core/list? xs",
+        ),
+        (
+          "aliased-map",
+          "defn aliased-map (xs)\n  hint-fn $ Fn (List Number) (-> (List Number))\n  c/map xs inc",
+        ),
+        ("*unannotated", "defref *unannotated $ {}"),
+        ("*closed", "defref *closed 0"),
+      ],
+    );
+    let file = snap.files.get(app_ns).expect("app file");
+    let mut closed = file.defs.get("*closed").unwrap().clone();
+    closed.schema =
+      snapshot::parse_schema_annotation_for_write(&cirru_parser::parse("Ref Number").unwrap().pop().unwrap()).expect("valid schema");
+    assert_eq!(
+      classify_code_entry(app_ns, "qualified-list?", file.defs.get("qualified-list?").unwrap()),
+      ApiLayer::DynamicBoundary,
+      "qualified reflective builtin"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "aliased-map", file.defs.get("aliased-map").unwrap()),
+      ApiLayer::StaticCore,
+      "closed builtins stay static-core"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "*unannotated", file.defs.get("*unannotated").unwrap()),
+      ApiLayer::DynamicBoundary,
+      "unannotated defref falls back to Dynamic"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "*closed", &closed),
+      ApiLayer::StaticCore,
+      "an explicit closed Ref schema stays static-core"
+    );
+  }
+
+  #[test]
   fn static_core_accepts_closed_nominal_types_unions_traits_and_macros() {
     let res = load_test_app_and_check(
       &[
@@ -2604,7 +2709,7 @@ mod tests {
       (
         "bare nil literal",
         "bad-nil-lit",
-        "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Dynamic)\n  , nil",
+        "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
       ),
       (
         "legacy Nil type annotation",
@@ -2640,6 +2745,28 @@ mod tests {
         "{label} returned wrong error code: {err:?}"
       );
     }
+
+    // The nil case keeps a closed signature, so only the literal can fail it.
+    let nil_err = load_test_app_and_check(
+      &["bad-nil-lit"],
+      &[(
+        "bad-nil-lit",
+        "defn bad-nil-lit ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x nil))\n    , &unit",
+      )],
+    )
+    .expect_err("bare nil literal must fail");
+    assert!(
+      format!("{nil_err:?}").contains("bare `nil` literal"),
+      "expected the literal-specific reason: {nil_err:?}"
+    );
+    let unit_ok = load_test_app_and_check(
+      &["ok-unit-let"],
+      &[(
+        "ok-unit-let",
+        "defn ok-unit-let ()\n  hint-fn $ Fn (-> Unit)\n  let ((_x &unit))\n    , &unit",
+      )],
+    );
+    assert!(unit_ok.is_ok(), "&unit binding must pass Static Core: {unit_ok:?}");
   }
 
   #[test]
@@ -2986,6 +3113,27 @@ mod tests {
         ("ffi-fn", "defn ffi-fn (x)\n  , x"),
         ("closed-any", "defn closed-any (x)\n  any:box x"),
         ("bad-coerce", "defn bad-coerce (x)\n  unsafe-coerce x String"),
+        (
+          "bad-nested-sig",
+          "defn bad-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String)\n      , |ok))\n    , |done",
+        ),
+        (
+          "open-nested-sig",
+          "defn open-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String) (:open :decode)\n      , |ok))\n    , |done",
+        ),
+        ("bad-callback-dyn", "defn bad-callback-dyn (cb x)\n  , |ok"),
+        ("ok-callback", "defn ok-callback (cb x)\n  , |ok"),
+        ("BoxA", "defstruct BoxA (:x Number) (:impls Renderable)"),
+        ("BoxB", "defstruct BoxB (:x Number) (:impls Renderable)"),
+        ("Renderable", "deftrait Renderable (.render $ Fn Self (-> String))"),
+        (
+          "BoxA-Renderable",
+          "defimpl BoxA Renderable\n  .render $ fn (s)\n    hint-fn $ Fn BoxA (-> String)\n    unsafe-coerce (:x s) String",
+        ),
+        (
+          "BoxB-Renderable",
+          "defimpl BoxB Renderable\n  .render $ fn (s)\n    hint-fn $ Fn BoxB (-> String)\n    to-string (:x s)",
+        ),
       ],
     );
     let defs = &mut snap.files.get_mut(app_ns).expect("app file").defs;
@@ -2999,6 +3147,11 @@ mod tests {
     defs.get_mut("ffi-fn").unwrap().schema = parse_schema("Fn JsObject (-> Dynamic) (:features :js-ffi)");
     defs.get_mut("closed-any").unwrap().schema = parse_schema("Fn Number (-> Any)");
     defs.get_mut("bad-coerce").unwrap().schema = parse_schema("Fn Number (-> String)");
+    defs.get_mut("bad-nested-sig").unwrap().schema = parse_schema("Fn (-> String)");
+    defs.get_mut("open-nested-sig").unwrap().schema = parse_schema("Fn (-> String)");
+    defs.get_mut("bad-callback-dyn").unwrap().schema =
+      parse_schema("Fn (Fn JsObject (-> Unit) (:features :js-ffi)) Dynamic (-> String)");
+    defs.get_mut("ok-callback").unwrap().schema = parse_schema("Fn (Fn JsObject (-> Unit) (:features :js-ffi)) Number (-> String)");
 
     {
       let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
@@ -3021,6 +3174,15 @@ mod tests {
         "ffi-fn",
         "closed-any",
         "bad-coerce",
+        "bad-nested-sig",
+        "open-nested-sig",
+        "bad-callback-dyn",
+        "ok-callback",
+        "BoxA",
+        "BoxB",
+        "Renderable",
+        "BoxA-Renderable",
+        "BoxB-Renderable",
       ] {
         let source = program::lookup_def_code(app_ns, name).expect("program def source");
         let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, name, &warnings, &call_stack);
@@ -3038,22 +3200,69 @@ mod tests {
     }
 
     let warn_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Warn)]));
-    for bad in ["BadRec", "*unannotated", "bad-fn", "bad-coerce"] {
+    for bad in [
+      "BadRec",
+      "*unannotated",
+      "bad-fn",
+      "bad-coerce",
+      "bad-nested-sig",
+      "bad-callback-dyn",
+      "BoxA-Renderable",
+    ] {
       assert_eq!(warn_res[bad].len(), 1, "{bad} should warn once under :warn");
       assert_eq!(warn_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_WARNING));
     }
-    for ok in ["*cache", "open-fn", "ffi-fn", "closed-any"] {
+    for ok in [
+      "*cache",
+      "open-fn",
+      "ffi-fn",
+      "closed-any",
+      "open-nested-sig",
+      "ok-callback",
+      "BoxB-Renderable",
+    ] {
       assert!(warn_res[ok].is_empty(), "{ok} should pass cleanly under :warn: {:?}", warn_res[ok]);
     }
 
     let err_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
-    for bad in ["BadRec", "*unannotated", "bad-fn", "bad-coerce"] {
+    for bad in [
+      "BadRec",
+      "*unannotated",
+      "bad-fn",
+      "bad-coerce",
+      "bad-nested-sig",
+      "bad-callback-dyn",
+      "BoxA-Renderable",
+    ] {
       assert_eq!(err_res[bad].len(), 1, "{bad} should error once under :error");
       assert_eq!(err_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
     }
-    for ok in ["*cache", "open-fn", "ffi-fn", "closed-any"] {
+    for ok in [
+      "*cache",
+      "open-fn",
+      "ffi-fn",
+      "closed-any",
+      "open-nested-sig",
+      "ok-callback",
+      "BoxB-Renderable",
+    ] {
       assert!(err_res[ok].is_empty(), "{ok} should pass cleanly under :error: {:?}", err_res[ok]);
     }
+
+    // A definition compiled under `:allow` is reused under `:error` and must still report.
+    program::configure_entry_feature_policy(&HashMap::new());
+    program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+    let warnings = RefCell::new(vec![]);
+    let call_stack = CallStackList::default();
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-fn", &warnings, &call_stack).expect("compile under allow");
+    let _ = runner::preprocess::take_advisories();
+    program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
+    runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-fn", &warnings, &call_stack).expect("reuse under error");
+    let reused = runner::preprocess::take_advisories();
+    assert!(
+      reused.iter().any(|advisory| advisory.code() == Some(DYNAMIC_BOUNDARY_ERROR)),
+      "reused definition must report the active :dynamic policy: {reused:?}"
+    );
 
     program::configure_entry_feature_policy(&HashMap::new());
   }
