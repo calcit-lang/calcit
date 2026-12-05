@@ -464,6 +464,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       extra_imports: &component_import_adapters,
       wasi_command_component,
       wasi_http_proxy,
+      wasi_realtime,
       wasi_command_read_dir,
     },
   );
@@ -550,7 +551,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
       .collect::<HashMap<_, _>>();
     let adapters = collect_component_export_adapters(&program_data, &fn_defs, &provisional_fn_index)?;
     if wasi_realtime {
-      realtime_server::validate_wasi_realtime_component_in_program(&program_data, emit_core, &adapters)?;
+      realtime_server::validate_wasi_realtime_component_in_program(&program_data, init_ns, emit_core, &adapters)?;
     }
     adapters
   } else {

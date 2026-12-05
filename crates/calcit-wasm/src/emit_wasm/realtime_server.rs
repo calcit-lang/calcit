@@ -5,6 +5,11 @@ pub(super) const MODULE: &str = "calcit:realtime@0.1.0";
 
 const REQUIRED_EXPORTS: [&str; 5] = ["export-snapshot", "init-state", "on-connect", "on-disconnect", "on-message"];
 
+/// Scope `defwasm-export` and `defwasm-import` scanning in `--world realtime` to the entry package.
+pub(super) fn same_package(ns: &str, init_ns: &str) -> bool {
+  ns.split('.').next() == init_ns.split('.').next()
+}
+
 fn validate_realtime_outbound_frame(definition: &str, ty: &ComponentAbiType) -> Result<(), String> {
   let ComponentAbiType::Struct(frame) = ty else {
     return Err(format!(
@@ -163,11 +168,15 @@ fn validate_realtime_adapter_signature(adapter: &ComponentExportAdapter) -> Resu
 /// Validate imports and Canonical ABI exports for `calcit wasi --world realtime`.
 pub(super) fn validate_wasi_realtime_component_in_program(
   program_data: &program::CompiledProgram,
+  init_ns: &str,
   allow_custom_imports: bool,
   adapters: &[ComponentExportAdapter],
 ) -> Result<(), String> {
   if !allow_custom_imports {
     for namespace in deterministic_namespace_order(program_data, None) {
+      if !same_package(namespace.as_str(), init_ns) {
+        continue;
+      }
       let file = program_data.get(namespace.as_str()).expect("ordered namespace must exist");
       for (name, compiled) in deterministic_definition_order(file) {
         if is_wasm_import_def(&compiled.preprocessed_code) {

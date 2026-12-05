@@ -66,12 +66,12 @@ pub fn validate_wasm_boundary_with_options(
         let _ = validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?;
       }
       (WasiWorld::Realtime, WasmBoundary::Component) => {
-        let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data)?;
+        let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data, Some(init_ns))?;
         if emit_core {
           collect_component_import_adapters(&program_data)?;
         }
         let adapters = collect_component_export_adapters(&program_data, &fn_defs, &fn_index)?;
-        realtime_server::validate_wasi_realtime_component_in_program(&program_data, emit_core, &adapters)?;
+        realtime_server::validate_wasi_realtime_component_in_program(&program_data, init_ns, emit_core, &adapters)?;
       }
       (WasiWorld::Command, WasmBoundary::Native) => {}
     }
@@ -80,7 +80,7 @@ pub fn validate_wasm_boundary_with_options(
   if boundary == WasmBoundary::Native {
     return Ok(());
   }
-  let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data)?;
+  let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data, None)?;
   collect_component_import_adapters(&program_data)?;
   collect_component_export_adapters(&program_data, &fn_defs, &fn_index)?;
   Ok(())
@@ -90,9 +90,15 @@ type ValidationFnDefs = Vec<(String, String, CalcitFnArgs, Vec<Calcit>)>;
 
 fn collect_component_fn_defs_for_validation(
   program_data: &program::CompiledProgram,
+  package_filter: Option<&str>,
 ) -> Result<(ValidationFnDefs, HashMap<String, u32>), String> {
   let mut fn_defs = Vec::new();
   for namespace in deterministic_namespace_order(program_data, None) {
+    if let Some(init_ns) = package_filter
+      && !realtime_server::same_package(namespace.as_str(), init_ns)
+    {
+      continue;
+    }
     let file = program_data
       .get(namespace.as_str())
       .expect("ordered namespace must remain in the compiled program");
@@ -804,6 +810,9 @@ pub(super) fn validate_wasm_target_in_program_with_emit_core(
   }
 
   for ns in deterministic_namespace_order(program_data, None) {
+    if world == WasiWorld::Realtime && !realtime_server::same_package(ns.as_str(), init_ns) {
+      continue;
+    }
     let file_info = program_data
       .get(ns.as_str())
       .expect("ordered namespace must remain in the compiled program");
