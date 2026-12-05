@@ -52,6 +52,7 @@ calcit eval 'assert= ([] 2 4 6) $ map ([] 1 2 3) (fn (x) (* x 2))'
 - **双端总览**：[JS 与 WASI 双端能力指南](targets-js-wasi.md) · [核心、库与宿主能力边界](installation/host-capability-boundary.md)
 - **WASM / WASI 微服务路线**：
   - [WASI HTTP 客户端与微型服务](installation/wasi-http.md)
+  - [WASI Realtime 状态组件](installation/wasi-realtime.md)
   - [WASM Component 边界与 Canonical ABI](installation/wasm-component-boundary.md)
   - [WASM 支持矩阵与 `E_WASM_*` 诊断表](installation/wasm-support.md)
 - **FFI 契约与 Native Rust 绑定**：

@@ -43,6 +43,11 @@ pub(super) fn emit_wasi_clock_ms(ctx: &mut WasmGenCtx, clock_id: i32, proc_name:
   if ctx.target != WasmTarget::Wasi {
     return Err(format!("E_WASM_CAPABILITY: {proc_name} is unavailable for the core WASM target"));
   }
+  if ctx.world == WasiWorld::Realtime {
+    return Err(format!(
+      "E_WASI_REALTIME_CAPABILITY: `{proc_name}` is not supported in `--world realtime` (`calcit:realtime/realtime`)"
+    ));
+  }
   if ctx.world == WasiWorld::Http && ctx.boundary != WasmBoundary::Component {
     return Err(format!(
       "E_WASI_HTTP_CAPABILITY: `{proc_name}` in `--world http` requires the Component boundary"
@@ -134,6 +139,9 @@ pub(super) fn emit_wasi_wait_ms(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result
         .into(),
     );
   }
+  if ctx.world == WasiWorld::Realtime {
+    return Err("E_WASI_REALTIME_CAPABILITY: `&wait-ms` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into());
+  }
   if ctx.boundary == WasmBoundary::Component && !ctx.runtime_fn_index.contains_key("__rt_wasi_wait") {
     return Err("E_WASI_COMMAND_CAPABILITY: `&wait-ms` needs a reachable WASI 0.3 clocks effect".into());
   }
@@ -191,6 +199,11 @@ pub(super) fn emit_wasi_secure_random_bytes(ctx: &mut WasmGenCtx, args: &[Calcit
   expect_arity(3, args, "&secure-random-bytes")?;
   if ctx.target != WasmTarget::Wasi {
     return Err("E_WASM_CAPABILITY: secure-random-bytes is unavailable for the core WASM target".into());
+  }
+  if ctx.world == WasiWorld::Realtime {
+    return Err(
+      "E_WASI_REALTIME_CAPABILITY: `&secure-random-bytes` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into(),
+    );
   }
   if ctx.world == WasiWorld::Http && ctx.boundary != WasmBoundary::Component {
     return Err("E_WASI_HTTP_CAPABILITY: `&secure-random-bytes` in `--world http` requires the Component boundary".into());
@@ -280,6 +293,12 @@ pub(super) fn emit_wasi_read(ctx: &mut WasmGenCtx, args: &[Calcit], proc: Calcit
     let op = if stdin { "read-stdin-text" } else { &op };
     return Err(format!(
       "E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
+    ));
+  }
+  if ctx.world == WasiWorld::Realtime {
+    let op = if stdin { "read-stdin-text" } else { &op };
+    return Err(format!(
+      "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`calcit:realtime/realtime`)"
     ));
   }
   if (stdin || binary) && ctx.boundary != WasmBoundary::Component {
@@ -397,6 +416,11 @@ pub(super) fn emit_wasi_fs_read_dir(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Re
         .into(),
     );
   }
+  if ctx.world == WasiWorld::Realtime {
+    return Err(
+      "E_WASI_REALTIME_CAPABILITY: `&fs-read-dir` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into(),
+    );
+  }
   if ctx.boundary == WasmBoundary::Component && !ctx.runtime_fn_index.contains_key("__rt_wasi_read_dir") {
     return Err("E_WASI_COMMAND_CAPABILITY: `&fs-read-dir` needs a reachable WASI 0.3 filesystem effect".into());
   }
@@ -499,6 +523,11 @@ pub(super) fn emit_wasi_fs_write(ctx: &mut WasmGenCtx, args: &[Calcit], proc: Ca
   if ctx.world == WasiWorld::Http {
     return Err(format!(
       "E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available"
+    ));
+  }
+  if ctx.world == WasiWorld::Realtime {
+    return Err(format!(
+      "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`calcit:realtime/realtime`)"
     ));
   }
   if proc == CalcitProc::NativeFsWriteBytes && ctx.boundary != WasmBoundary::Component {
@@ -687,6 +716,12 @@ pub(super) fn emit_wasi_component_write_literal(ctx: &mut WasmGenCtx, interface:
 }
 
 pub(super) fn emit_wasi_component_write_string(ctx: &mut WasmGenCtx, interface: &str, ptr: u32) -> Result<(), String> {
+  if ctx.world == WasiWorld::Realtime {
+    return Err(
+      "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`calcit:realtime/realtime`)"
+        .into(),
+    );
+  }
   if ctx.world == WasiWorld::Http {
     let cli_module = format!("wasi:cli/{interface}@0.2.12");
     let map_missing = |_| {

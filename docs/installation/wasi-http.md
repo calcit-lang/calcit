@@ -15,6 +15,7 @@ entry_for:
 id: core/wasm/http
 parent: core/ffi
 related:
+  - core/wasm/realtime
   - core/targets/js-wasi
   - core/wasm/component-boundary
 ---

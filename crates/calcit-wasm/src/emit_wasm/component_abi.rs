@@ -434,6 +434,10 @@ pub(super) fn component_abi_type_inner(
           })?;
           let field_type = &struct_def.field_types[internal_index];
           let resolved = field_type.substitute_type_vars(&bindings);
+          let resolved = match struct_def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
+            Some((decl_ns, _)) => calcit_core::calcit::type_refs::qualify_namespace_type_refs(resolved, decl_ns),
+            None => resolved,
+          };
           component_abi_type_inner(
             resolved.as_ref(),
             definition,
@@ -495,8 +499,12 @@ pub(super) fn component_abi_type_inner(
             .iter()
             .enumerate()
             .map(|(payload_index, payload_type)| {
+              let qualified_payload = match enum_def.definition_ref().and_then(|r| r.rsplit_once('/')) {
+                Some((decl_ns, _)) => calcit_core::calcit::type_refs::qualify_namespace_type_refs(payload_type.clone(), decl_ns),
+                None => payload_type.clone(),
+              };
               let converted = component_abi_type_inner(
-                payload_type,
+                qualified_payload.as_ref(),
                 definition,
                 &format!("{path}.variants[{variant_index}].payload[{payload_index}]"),
                 nominal_stack,
@@ -539,18 +547,33 @@ pub(super) fn component_abi_type_inner(
   }
 }
 
+fn resolve_component_type_ns_def(name: &str, owner_definition: &str) -> Option<(String, String)> {
+  let clean = name.trim_start_matches('\'').trim_start_matches(':');
+  if let Some((owner_ns, _)) = owner_definition.rsplit_once('/')
+    && let Some((ns, def)) = program::resolve_type_name_in_ns(owner_ns, clean)
+  {
+    return Some((ns.to_string(), def.to_string()));
+  }
+  clean
+    .rsplit_once('/')
+    .or_else(|| owner_definition.rsplit_once('/').map(|(namespace, _)| (namespace, clean)))
+    .map(|(ns, def)| (ns.to_string(), def.to_string()))
+}
+
 pub(super) fn resolve_component_enum_ref(
   name: &str,
   owner_definition: &str,
   program_data: Option<&program::CompiledProgram>,
 ) -> Option<Arc<CalcitEnumDef>> {
-  let name = name.trim_start_matches('\'').trim_start_matches(':');
-  let (namespace, definition) = name
-    .rsplit_once('/')
-    .or_else(|| owner_definition.rsplit_once('/').map(|(namespace, _)| (namespace, name)))?;
+  let (namespace, definition) = resolve_component_type_ns_def(name, owner_definition)?;
   let compiled = program_data
-    .and_then(|program_data| program_data.get(namespace).and_then(|file| file.defs.get(definition)).cloned())
-    .or_else(|| program::lookup_compiled_def(namespace, definition))?;
+    .and_then(|program_data| {
+      program_data
+        .get(namespace.as_str())
+        .and_then(|file| file.defs.get(definition.as_str()))
+        .cloned()
+    })
+    .or_else(|| program::lookup_compiled_def(&namespace, &definition))?;
   match compiled.schema.as_ref() {
     CalcitTypeAnnotation::EnumDef(enum_def) => Some(enum_def.clone()),
     CalcitTypeAnnotation::Enum(enum_def, _) | CalcitTypeAnnotation::EnumValue(enum_def) => Some(enum_def.clone()),
@@ -573,13 +596,15 @@ pub(super) fn resolve_component_struct_ref(
   owner_definition: &str,
   program_data: Option<&program::CompiledProgram>,
 ) -> Option<Arc<CalcitStructDef>> {
-  let name = name.trim_start_matches('\'').trim_start_matches(':');
-  let (namespace, definition) = name
-    .rsplit_once('/')
-    .or_else(|| owner_definition.rsplit_once('/').map(|(namespace, _)| (namespace, name)))?;
+  let (namespace, definition) = resolve_component_type_ns_def(name, owner_definition)?;
   let compiled = program_data
-    .and_then(|program_data| program_data.get(namespace).and_then(|file| file.defs.get(definition)).cloned())
-    .or_else(|| program::lookup_compiled_def(namespace, definition))?;
+    .and_then(|program_data| {
+      program_data
+        .get(namespace.as_str())
+        .and_then(|file| file.defs.get(definition.as_str()))
+        .cloned()
+    })
+    .or_else(|| program::lookup_compiled_def(&namespace, &definition))?;
   match compiled.schema.as_ref() {
     CalcitTypeAnnotation::StructDef(struct_def) => Some(struct_def.clone()),
     CalcitTypeAnnotation::Struct(struct_def, _) | CalcitTypeAnnotation::StructValue(struct_def) => Some(struct_def.clone()),
@@ -605,8 +630,11 @@ pub(super) fn component_function_schema(
   validate_direct_parameter_limit: bool,
   allow_readable_byte_stream: bool,
 ) -> Result<(Vec<ComponentAbiType>, ComponentAbiType, ComponentAbiInvocation), String> {
-  let signature = compiled
-    .schema
+  let qualified_schema = match definition.rsplit_once('/') {
+    Some((ns, _)) => calcit_core::calcit::type_refs::qualify_namespace_type_refs(compiled.schema.clone(), ns),
+    None => compiled.schema.clone(),
+  };
+  let signature = qualified_schema
     .resolve_to_fn()
     .ok_or_else(|| format!("E_COMPONENT_ABI_MISSING_SCHEMA: `{definition}` at `logical_schema` requires a resolved function schema"))?;
   let invocation = if signature.is_async_invocation() {
