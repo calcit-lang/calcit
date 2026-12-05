@@ -1,0 +1,26 @@
+package calcit:realtime@0.1.0;
+
+world realtime {
+  record outbound-frame {
+    sid: u32,
+    payload: string,
+  }
+
+  record step-result {
+    frames: list<outbound-frame>,
+    dirty: bool,
+    reel-length: u32,
+  }
+
+  variant engine-error {
+    invalid-wire(string),
+    invalid-snapshot(string),
+    unknown-op(string),
+  }
+
+  export init-state: func(snapshot-edn: string) -> result<_, engine-error>;
+  export on-connect: func(sid: u32, now-ms: u64) -> result<step-result, engine-error>;
+  export on-message: func(sid: u32, payload: string, op-id: string, now-ms: u64) -> result<step-result, engine-error>;
+  export on-disconnect: func(sid: u32, now-ms: u64) -> result<step-result, engine-error>;
+  export export-snapshot: func() -> string;
+}

@@ -54,11 +54,24 @@ pub fn validate_wasm_boundary_with_options(
       (WasiWorld::Http, WasmBoundary::Native) => {
         return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".into());
       }
+      (WasiWorld::Realtime, WasmBoundary::Native) => {
+        return Err(
+          "E_WASI_WORLD: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world".into(),
+        );
+      }
       (WasiWorld::Http, WasmBoundary::Component) => {
         let _ = http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?;
       }
       (WasiWorld::Command, WasmBoundary::Component) => {
         let _ = validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?;
+      }
+      (WasiWorld::Realtime, WasmBoundary::Component) => {
+        let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data)?;
+        if emit_core {
+          collect_component_import_adapters(&program_data)?;
+        }
+        let adapters = collect_component_export_adapters(&program_data, &fn_defs, &fn_index)?;
+        realtime_server::validate_wasi_realtime_component_in_program(&program_data, emit_core, &adapters)?;
       }
       (WasiWorld::Command, WasmBoundary::Native) => {}
     }
@@ -67,8 +80,19 @@ pub fn validate_wasm_boundary_with_options(
   if boundary == WasmBoundary::Native {
     return Ok(());
   }
+  let (fn_defs, fn_index) = collect_component_fn_defs_for_validation(&program_data)?;
+  collect_component_import_adapters(&program_data)?;
+  collect_component_export_adapters(&program_data, &fn_defs, &fn_index)?;
+  Ok(())
+}
+
+type ValidationFnDefs = Vec<(String, String, CalcitFnArgs, Vec<Calcit>)>;
+
+fn collect_component_fn_defs_for_validation(
+  program_data: &program::CompiledProgram,
+) -> Result<(ValidationFnDefs, HashMap<String, u32>), String> {
   let mut fn_defs = Vec::new();
-  for namespace in deterministic_namespace_order(&program_data, None) {
+  for namespace in deterministic_namespace_order(program_data, None) {
     let file = program_data
       .get(namespace.as_str())
       .expect("ordered namespace must remain in the compiled program");
@@ -90,9 +114,7 @@ pub fn validate_wasm_boundary_with_options(
     .enumerate()
     .map(|(index, (namespace, name, _, _))| (format!("{namespace}/{name}"), index as u32))
     .collect::<HashMap<_, _>>();
-  collect_component_import_adapters(&program_data)?;
-  collect_component_export_adapters(&program_data, &fn_defs, &fn_index)?;
-  Ok(())
+  Ok((fn_defs, fn_index))
 }
 
 pub(super) fn find_external_object_union_in_union_def(
@@ -794,12 +816,17 @@ pub(super) fn validate_wasm_target_in_program_with_emit_core(
           && parse_wasm_import_def(&compiled.preprocessed_code)
             .is_some_and(|(module, _, _)| http_proxy::is_wasi_http_db_module(&module) || module == http_outgoing::MODULE);
         if !emit_core && !allowed_http_import {
+          if world == WasiWorld::Realtime {
+            return Err(format!(
+              "E_WASI_REALTIME_IMPORT: `{ns}/{def_name}` declares custom WASM import, which is disallowed in `--world realtime` without `--emit-core`"
+            ));
+          }
           return Err(format!(
             "E_WASM_CAPABILITY: `{ns}/{def_name}` declares a custom WASM import; the `wasi` target only permits registered capabilities (pass `--emit-core` to emit a composable core module)"
           ));
         }
       }
-      if def_name.as_ref() == "_start" {
+      if def_name.as_ref() == "_start" && world != WasiWorld::Realtime {
         return Err("E_WASM_TARGET: `_start` is reserved for the generated WASI command entry".into());
       }
     }
@@ -807,6 +834,9 @@ pub(super) fn validate_wasm_target_in_program_with_emit_core(
 
   if world == WasiWorld::Http {
     return http_proxy::validate_wasi_http_target_in_program(program_data, init_ns, init_def);
+  }
+  if world == WasiWorld::Realtime {
+    return Ok(());
   }
 
   let qualified_init = format!("{init_ns}/{init_def}");
@@ -1095,6 +1125,15 @@ pub(super) fn validate_stdin_boundary(
     && reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_stdin)
   {
     return Err("E_WASI_HTTP_CAPABILITY: `read-stdin-text` is not supported in `--world http` (`wasi:http/proxy`)".into());
+  }
+  if target == WasmTarget::Wasi
+    && boundary == WasmBoundary::Component
+    && world == WasiWorld::Realtime
+    && reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_stdin)
+  {
+    return Err(
+      "E_WASI_REALTIME_CAPABILITY: `read-stdin-text` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into(),
+    );
   }
   if (target != WasmTarget::Wasi || boundary != WasmBoundary::Component)
     && reachable_wasi_effect(program_data, init_ns, init_def, expr_uses_wasi_stdin)

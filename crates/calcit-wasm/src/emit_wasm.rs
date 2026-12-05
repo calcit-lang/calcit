@@ -59,6 +59,7 @@ mod math_ops;
 mod memory;
 mod methods;
 mod number_format;
+mod realtime_server;
 mod runtime;
 mod specialization;
 mod static_data;
@@ -251,6 +252,7 @@ pub enum WasiWorld {
   #[default]
   Command,
   Http,
+  Realtime,
 }
 
 impl FromStr for WasiWorld {
@@ -260,7 +262,10 @@ impl FromStr for WasiWorld {
     match value {
       "command" => Ok(Self::Command),
       "http" => Ok(Self::Http),
-      _ => Err(format!("E_WASI_WORLD: unknown WASI world `{value}`; expected `command` or `http`")),
+      "realtime" => Ok(Self::Realtime),
+      _ => Err(format!(
+        "E_WASI_WORLD: unknown WASI world `{value}`; expected `command`, `http`, or `realtime`"
+      )),
     }
   }
 }
@@ -389,12 +394,18 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   if target == WasmTarget::Wasi && world == WasiWorld::Http && boundary != WasmBoundary::Component {
     return Err("E_WASI_WORLD: `--world http` requires `--boundary component`; WASI Preview 1 has no HTTP proxy world".into());
   }
+  if target == WasmTarget::Wasi && world == WasiWorld::Realtime && boundary != WasmBoundary::Component {
+    return Err(
+      "E_WASI_WORLD: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world".into(),
+    );
+  }
   validate_wasm_target_in_program_with_emit_core(&program_data, init_ns, init_def, target, world, emit_core)?;
   validate_stdin_boundary(&program_data, init_ns, init_def, target, boundary, world)?;
   let mut world_import_adapters = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
     match world {
       WasiWorld::Command => validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?,
       WasiWorld::Http => http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?,
+      WasiWorld::Realtime => Vec::new(),
     }
   } else {
     Vec::new()
@@ -402,6 +413,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
 
   let wasi_command_component = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Command;
   let wasi_http_proxy = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Http;
+  let wasi_realtime = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Realtime;
   let trap_diagnostics =
     (wasi_command_component || wasi_http_proxy) && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_trap);
   let wasi_http_stdio =
@@ -418,13 +430,14 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   let wasi_command_wait = wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_wait);
   let wasi_command_random = wasi_command_component && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_random);
 
-  let mut component_import_adapters = if boundary == WasmBoundary::Component && target == WasmTarget::Core {
-    collect_component_import_adapters(&program_data)?
-  } else if wasi_command_component || wasi_http_proxy {
-    std::mem::take(&mut world_import_adapters)
-  } else {
-    Vec::new()
-  };
+  let mut component_import_adapters =
+    if boundary == WasmBoundary::Component && (target == WasmTarget::Core || (wasi_realtime && emit_core)) {
+      collect_component_import_adapters(&program_data)?
+    } else if wasi_command_component || wasi_http_proxy {
+      std::mem::take(&mut world_import_adapters)
+    } else {
+      Vec::new()
+    };
   if wasi_command_component {
     component_import_adapters.push(ComponentImportAdapter {
       definition: "calcit.core/get-args".into(),
@@ -530,12 +543,16 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   } else {
     host_imports_for_target(target)
   };
-  let mut component_adapters = if boundary == WasmBoundary::Component && target == WasmTarget::Core {
+  let mut component_adapters = if boundary == WasmBoundary::Component && (target == WasmTarget::Core || wasi_realtime) {
     let provisional_fn_index = fn_defs
       .iter()
       .map(|(namespace, name, _, _)| (format!("{namespace}/{name}"), 0))
       .collect::<HashMap<_, _>>();
-    collect_component_export_adapters(&program_data, &fn_defs, &provisional_fn_index)?
+    let adapters = collect_component_export_adapters(&program_data, &fn_defs, &provisional_fn_index)?;
+    if wasi_realtime {
+      realtime_server::validate_wasi_realtime_component_in_program(&program_data, emit_core, &adapters)?;
+    }
+    adapters
   } else {
     Vec::new()
   };
@@ -1844,7 +1861,9 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
             .is_some_and(|definition| definition_requires_trait_specialization(definition));
         let deferred_wasi_capability = target == WasmTarget::Wasi
           && boundary == WasmBoundary::Component
-          && (e.starts_with("E_WASI_COMMAND_CAPABILITY:") || e.starts_with("E_WASI_HTTP_CAPABILITY:"));
+          && (e.starts_with("E_WASI_COMMAND_CAPABILITY:")
+            || e.starts_with("E_WASI_HTTP_CAPABILITY:")
+            || e.starts_with("E_WASI_REALTIME_CAPABILITY:"));
         if explicit_export
           || (ns == init_ns
             && (def_name == init_def || !(deferred_nil_specialization || deferred_trait_specialization || deferred_wasi_capability)))
@@ -2079,7 +2098,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     }
   }
 
-  if target == WasmTarget::Wasi {
+  if target == WasmTarget::Wasi && !wasi_realtime {
     let qualified_init = format!("{init_ns}/{init_def}");
     let init_index = env
       .fn_index
@@ -2157,6 +2176,10 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     if boundary == WasmBoundary::Component {
       prune_unreachable_wasi_component_fns(&mut compiled_fns, num_imports, init_index);
     }
+  } else if wasi_realtime {
+    let qualified_init = format!("{init_ns}/{init_def}");
+    let init_index = env.fn_index.get(&qualified_init).copied().unwrap_or(num_imports);
+    prune_unreachable_wasi_component_fns(&mut compiled_fns, num_imports, init_index);
   }
 
   if compiled_fns.is_empty() {
@@ -2229,6 +2252,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
           calcit_bindgen::package_wasi_http_service(&wasm_bytes)?
         }
       }
+      WasiWorld::Realtime => realtime_server::package_realtime_component(wasm_bytes)?,
     }
   } else {
     wasm_bytes
@@ -8910,6 +8934,11 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     CalcitProc::FormatToLisp => emit_format_to_lisp(ctx, args),
     CalcitProc::GetEnv => {
       expect_arity(1, args, "&get-env")?;
+      if ctx.target == WasmTarget::Wasi && ctx.world == WasiWorld::Realtime {
+        return Err(
+          "E_WASI_REALTIME_CAPABILITY: `&get-env` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into(),
+        );
+      }
       if ctx.target == WasmTarget::Wasi
         && ctx.boundary == WasmBoundary::Component
         && !ctx.runtime_fn_index.contains_key("__rt_wasi_get_env")
@@ -8950,6 +8979,11 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       }
       if ctx.world == WasiWorld::Http {
         return Err("E_WASI_HTTP_CAPABILITY: `get-args` is not supported in `--world http` (`wasi:http/proxy`); only HTTP incoming requests, response building, and stdio logging are available".into());
+      }
+      if ctx.world == WasiWorld::Realtime {
+        return Err(
+          "E_WASI_REALTIME_CAPABILITY: `get-args` is not supported in `--world realtime` (`calcit:realtime/realtime`)".into(),
+        );
       }
       ctx.call_rt("__rt_wasi_get_args");
       Ok(())
@@ -9001,6 +9035,12 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
       expect_arity(1, args, "quit!")?;
       if ctx.target == WasmTarget::Wasi && ctx.world == WasiWorld::Http {
         return Err("E_WASI_HTTP_CAPABILITY: `quit!` is not supported in `--world http` (`wasi:http/proxy`); return `Result :err` from the handler instead".into());
+      }
+      if ctx.target == WasmTarget::Wasi && ctx.world == WasiWorld::Realtime {
+        return Err(
+          "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`calcit:realtime/realtime`); return `Result :err` instead"
+            .into(),
+        );
       }
       emit_expr(ctx, &args[0])?;
       let code = ctx.alloc_local();
