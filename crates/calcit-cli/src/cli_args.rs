@@ -282,6 +282,12 @@ pub struct EmitJsCommand {
   /// check-only mode for JS emit
   #[argh(switch)]
   pub check_only: bool,
+  /// output directory for generated JavaScript; defaults to the top-level emit path
+  #[argh(option)]
+  pub emit_path: Option<String>,
+  /// preview: emit simplified static-core ES Modules via Typed Core IR
+  #[argh(switch, long = "typed-ir")]
+  pub typed_ir: bool,
 }
 
 /// emit a browser or embedded WebAssembly core module
@@ -2459,5 +2465,26 @@ mod wasm_command_tests {
     assert!(command.all_defs);
     assert!(command.summary_only);
     assert_eq!(command.format, "edn");
+  }
+
+  #[test]
+  fn parses_js_typed_ir_and_emit_path_options() {
+    let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js", "--typed-ir", "--emit-path", "dist/typed-js"])
+      .expect("parse js --typed-ir --emit-path");
+    assert_eq!(command.input, "app.cirru");
+    let Some(CalcitCommand::EmitJs(options)) = command.subcommand else {
+      panic!("expected js subcommand");
+    };
+    assert!(options.typed_ir);
+    assert_eq!(options.emit_path.as_deref(), Some("dist/typed-js"));
+    assert!(!options.watch);
+    assert!(!options.check_only);
+
+    let default_js = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "js"]).expect("parse default js");
+    let Some(CalcitCommand::EmitJs(default_options)) = default_js.subcommand else {
+      panic!("expected js subcommand");
+    };
+    assert!(!default_options.typed_ir);
+    assert_eq!(default_options.emit_path, None);
   }
 }

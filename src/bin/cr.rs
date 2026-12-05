@@ -1052,9 +1052,10 @@ fn run_cli() -> Result<(), String> {
   }
 
   let use_configured_js_mode = should_emit_js(&cli_args.subcommand, configured_run_mode);
+  let js_emit_path = resolved_js_emit_path(&cli_args);
 
   if !check_only && !is_eval_mode && (cli_args.subcommand.is_none() || use_configured_js_mode) {
-    run_entry_proof_preflight(&entries, use_configured_js_mode.then_some(cli_args.emit_path.as_str()))?;
+    run_entry_proof_preflight(&entries, use_configured_js_mode.then_some(js_emit_path))?;
   }
 
   let _static_core = (check_only && cli_args.static_core).then(runner::preprocess::StaticCoreModeGuard::enabled);
@@ -1097,7 +1098,13 @@ fn run_cli() -> Result<(), String> {
     if cli_args.skip_arity_check {
       codegen::set_code_gen_skip_arity_check(true);
     }
-    run_codegen_with_timeout(&entries, &cli_args.emit_path, None, cli_args.timeout, cli_args.verbose)
+    run_codegen_with_timeout(
+      &entries,
+      js_emit_path,
+      js_codegen_target(&cli_args.subcommand),
+      cli_args.timeout,
+      cli_args.verbose,
+    )
   } else if let Some(CalcitCommand::EmitIr(ir_options)) = &cli_args.subcommand {
     if !ir_options.watch {
       // `calcit ir` defaults to once mode; use --watch/-w to keep watching
@@ -1106,7 +1113,7 @@ fn run_cli() -> Result<(), String> {
     run_codegen_with_timeout(
       &entries,
       &cli_args.emit_path,
-      Some(ir_emit_options(ir_options)),
+      CodegenTarget::Ir(ir_emit_options(ir_options)),
       cli_args.timeout,
       cli_args.verbose,
     )
@@ -1827,7 +1834,13 @@ pub fn watch_files(
           .any(|event| js_ffi_files.contains(&event.path) || event.path.canonicalize().is_ok_and(|path| js_ffi_files.contains(&path)));
         let inc_changed = events.iter().any(|event| event.path == inc_path);
         if js_ffi_changed && !inc_changed && should_emit_js(&settings.subcommand, configured_run_mode) {
-          if let Err(error) = run_codegen_with_timeout(&entries, &settings.emit_path, None, settings.timeout, settings.verbose) {
+          if let Err(error) = run_codegen_with_timeout(
+            &entries,
+            resolved_js_emit_path(&settings),
+            js_codegen_target(&settings.subcommand),
+            settings.timeout,
+            settings.verbose,
+          ) {
             eprintln!("failed to recompile JS FFI source: {error}");
           }
           continue;
@@ -1944,21 +1957,28 @@ fn recall_program(
   // In practice, this could be enhanced to maintain documentation state
 
   let emits_js = should_emit_js(&settings.subcommand, configured_run_mode);
+  let js_emit_path = resolved_js_emit_path(settings);
   // A reload is audited like startup, so it cannot run or emit what startup rejects.
   let preflight = if settings.subcommand.is_none() || emits_js {
-    run_entry_proof_preflight(entries, emits_js.then_some(settings.emit_path.as_str()))
+    run_entry_proof_preflight(entries, emits_js.then_some(js_emit_path))
   } else {
     Ok(())
   };
   let task = if let Err(error) = preflight {
     Err(error)
   } else if emits_js {
-    run_codegen_with_timeout(entries, &settings.emit_path, None, settings.timeout, settings.verbose)
+    run_codegen_with_timeout(
+      entries,
+      js_emit_path,
+      js_codegen_target(&settings.subcommand),
+      settings.timeout,
+      settings.verbose,
+    )
   } else if let Some(CalcitCommand::EmitIr(ir_options)) = &settings.subcommand {
     run_codegen_with_timeout(
       entries,
       &settings.emit_path,
-      Some(ir_emit_options(ir_options)),
+      CodegenTarget::Ir(ir_emit_options(ir_options)),
       settings.timeout,
       settings.verbose,
     )
@@ -2494,10 +2514,31 @@ fn ir_emit_options(options: &cli_args::EmitIrCommand) -> IrEmitOptions {
   }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CodegenTarget {
+  Js,
+  TypedIrJs,
+  Ir(IrEmitOptions),
+}
+
+fn js_codegen_target(subcommand: &Option<CalcitCommand>) -> CodegenTarget {
+  match subcommand {
+    Some(CalcitCommand::EmitJs(options)) if options.typed_ir => CodegenTarget::TypedIrJs,
+    _ => CodegenTarget::Js,
+  }
+}
+
+fn resolved_js_emit_path(cli_args: &ToplevelCalcit) -> &str {
+  match &cli_args.subcommand {
+    Some(CalcitCommand::EmitJs(options)) => options.emit_path.as_deref().unwrap_or(&cli_args.emit_path),
+    _ => cli_args.emit_path.as_str(),
+  }
+}
+
 fn run_codegen_with_timeout(
   entries: &ProgramEntries,
   emit_path: &str,
-  ir: Option<IrEmitOptions>,
+  target: CodegenTarget,
   timeout_secs: u64,
   verbose: bool,
 ) -> Result<(), String> {
@@ -2515,7 +2556,7 @@ fn run_codegen_with_timeout(
     .spawn(move || {
       calcit::runner::arm_stack_guard(CODEGEN_STACK_SIZE);
       calcit::calcit::install_entry_type_slots(entry_type_slots);
-      let result = run_codegen(&entries, &emit_path, ir, verbose);
+      let result = run_codegen(&entries, &emit_path, target, verbose);
       let _ = tx.send(result);
     })
     .map_err(|err| format!("failed to start codegen thread: {err}"))?;
@@ -2540,7 +2581,7 @@ fn run_codegen_with_timeout(
   }
 }
 
-fn run_codegen(entries: &ProgramEntries, emit_path: &str, ir: Option<IrEmitOptions>, verbose: bool) -> Result<(), String> {
+fn run_codegen(entries: &ProgramEntries, emit_path: &str, target: CodegenTarget, verbose: bool) -> Result<(), String> {
   ensure_host_running("codegen")?;
   let started_time = Instant::now();
   let phase = |name: &str| {
@@ -2551,7 +2592,7 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, ir: Option<IrEmitOptio
   phase("codegen started");
   codegen::set_codegen_mode(true);
 
-  if ir.is_some() {
+  if matches!(target, CodegenTarget::Ir(_)) {
     builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Ir)?;
   } else {
     builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Js)?;
@@ -2630,24 +2671,54 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, ir: Option<IrEmitOptio
       .map_err(|e| format!("failed to write diagnostic artifact {}: {e}", js_file_path.display()))?;
   }
 
-  if let Some(ir_options) = ir {
-    ensure_host_running("codegen")?;
-    phase("emitting IR");
-    match codegen::gen_ir::emit_ir(&entries.init_fn, &entries.reload_fn, emit_path, ir_options) {
-      Ok(_) => (),
-      Err(failure) => {
-        call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
-        return Err(failure);
+  match target {
+    CodegenTarget::Ir(ir_options) => {
+      ensure_host_running("codegen")?;
+      phase("emitting IR");
+      match codegen::gen_ir::emit_ir(&entries.init_fn, &entries.reload_fn, emit_path, ir_options) {
+        Ok(_) => (),
+        Err(failure) => {
+          call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
+          return Err(failure);
+        }
       }
     }
-  } else {
-    ensure_host_running("codegen")?;
-    phase("emitting JavaScript");
-    match codegen::emit_js::emit_js(&entries.init_fn, &entries.reload_fn, emit_path) {
-      Ok(_) => (),
-      Err(failure) => {
-        call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
-        return Err(failure);
+    CodegenTarget::Js => {
+      ensure_host_running("codegen")?;
+      phase("emitting JavaScript");
+      match codegen::emit_js::emit_js(&entries.init_fn, &entries.reload_fn, emit_path) {
+        Ok(_) => (),
+        Err(failure) => {
+          call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
+          return Err(failure);
+        }
+      }
+    }
+    CodegenTarget::TypedIrJs => {
+      ensure_host_running("codegen")?;
+      phase("lowering to Typed Core IR");
+      let compiled = program::clone_compiled_program_snapshot()?;
+      let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
+      ensure_host_running("codegen")?;
+      phase("emitting Typed Core IR JavaScript");
+      let written = codegen::typed_ir_codegen::emit_typed_js_to_dir(
+        &typed_program,
+        &entries.init_ns,
+        &entries.init_def,
+        code_emit_path,
+        &codegen::typed_ir_codegen::TypedJsEmitOptions::default(),
+      )
+      .map_err(|errors| {
+        let message = format!(
+          "typed-ir JS codegen failed ({} error(s)):\n  - {}",
+          errors.len(),
+          errors.join("\n  - ")
+        );
+        let _ = fs::write(&js_file_path, format!("export default \"{}\";", message.trim().escape_default()));
+        message
+      })?;
+      for path in written {
+        println!("emitted: {}", path.display());
       }
     }
   }
@@ -2884,7 +2955,7 @@ fn run_js_examples(target_ns: &str, check_fn_name: &str, emit_path: &str) -> Res
     reload_ns: Arc::from(target_ns),
     reload_def: Arc::from(check_fn_name),
   };
-  run_codegen(&entries, emit_path, None, false)?;
+  run_codegen(&entries, emit_path, CodegenTarget::Js, false)?;
 
   let runner_path = Path::new(emit_path).join(format!(".calcit-check-examples-{}.mjs", std::process::id()));
   fs::write(&runner_path, js_examples_runner_source(target_ns, check_fn_name))

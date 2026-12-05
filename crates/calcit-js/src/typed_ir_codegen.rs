@@ -17,6 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use calcit_core::calcit::{CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait};
@@ -136,6 +137,67 @@ pub fn emit_typed_modules_to_js(
     return Err(all_errors);
   }
   Ok(results)
+}
+
+/// Emit a [`TypedProgram`] into per-namespace `.mjs` files plus a `main.mjs`
+/// entry runner inside `emit_path`, returning the written file paths in
+/// deterministic order.
+pub fn emit_typed_js_to_dir(
+  program: &TypedProgram,
+  init_ns: &str,
+  init_def: &str,
+  emit_path: &Path,
+  options: &TypedJsEmitOptions,
+) -> Result<Vec<PathBuf>, Vec<String>> {
+  let modules = emit_typed_modules_to_js(program, options)?;
+
+  let Some(entry_module) = program.modules.get(init_ns) else {
+    return Err(vec![format!(
+      "typed-ir JS entry namespace `{init_ns}` not found in lowered program"
+    )]);
+  };
+  let Some(entry_def) = entry_module.defs.get(init_def) else {
+    return Err(vec![format!(
+      "typed-ir JS entry definition `{init_ns}/{init_def}` not found in lowered program"
+    )]);
+  };
+
+  std::fs::create_dir_all(emit_path).map_err(|e| {
+    vec![format!(
+      "failed to prepare JavaScript output directory {}: {e}",
+      emit_path.display()
+    )]
+  })?;
+
+  let mut written = Vec::with_capacity(modules.len() + 1);
+  for (ns, js_code) in &modules {
+    let file_path = emit_path.join(format!("{}.mjs", mangle_file_stem(ns)));
+    std::fs::write(&file_path, js_code).map_err(|e| vec![format!("failed to write {}: {e}", file_path.display())])?;
+    written.push(file_path);
+  }
+
+  let entry_stem = mangle_file_stem(init_ns);
+  if entry_stem != "main" {
+    let entry_ident = mangle_ident(init_def);
+    let invoke = match &entry_def.kind {
+      TypedDefKind::Function(_) => "const __result = __calcit_entry();\n",
+      _ => "const __result = __calcit_entry;\n",
+    };
+    let runner_js = format!(
+      "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+       import {{ {entry_ident} as __calcit_entry }} from {};\n\n\
+       {invoke}\
+       if (__result !== undefined) {{\n\
+       \x20\x20console.log(__result);\n\
+       }}\n",
+      js_string(&format!("./{entry_stem}.mjs")),
+    );
+    let runner_path = emit_path.join("main.mjs");
+    std::fs::write(&runner_path, runner_js).map_err(|e| vec![format!("failed to write {}: {e}", runner_path.display())])?;
+    written.push(runner_path);
+  }
+
+  Ok(written)
 }
 
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
@@ -1110,7 +1172,8 @@ fn mangle_qualified_ident(ns: &str, def: &str) -> String {
   format!("{}__{}", mangle_ident(ns), mangle_ident(def))
 }
 
-fn mangle_file_stem(ns: &str) -> String {
+/// Deterministically map a Calcit namespace to an ES Module file stem (without `.mjs`).
+pub fn mangle_file_stem(ns: &str) -> String {
   ns.chars()
     .map(|c| {
       if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {

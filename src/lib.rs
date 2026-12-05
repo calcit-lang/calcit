@@ -9,7 +9,7 @@ pub use calcit_cli::{call_graph_diff, call_tree, cli_args, def_diff, detailed_sn
 pub use calcit_core::{
   Calcit, CalcitErr, CalcitFnTypeAnnotation, CalcitProc, CalcitSyntax, CalcitTypeAnnotation, JsNamespaceSource, ProcArity,
   ProcTypeSignature, SyntaxTypeSignature, builtins, calcit, call_stack, data, ffi_boundary, js_ffi_source, program, project_state,
-  runner, snapshot, util,
+  runner, snapshot, typed_ir, util,
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,6 +23,7 @@ pub use calcit_wasm::wasm_cli;
 pub mod codegen {
   pub use calcit_core::codegen::*;
   pub use calcit_js::emit_js;
+  pub use calcit_js::typed_ir_codegen;
   #[cfg(feature = "wasm")]
   pub use calcit_wasm::emit_wasm;
 }
