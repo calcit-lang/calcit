@@ -37,6 +37,16 @@ calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <re
 ```
 
 - **退役计划（P3，下一个非 patch 版本）**：确认活跃下游仓库与文档完成 `js-ffi-namespace-v1` 迁移清零后，在下一个非 patch 版本移除 `calcit.core` 中这 21 个 JS 语法 helper 的裸名入口，届时仅保留 `calcit.js/<name>`。
+- **新入口默认启用 `:feature-policy (:dynamic :error)` 与遗留动态特性收敛**：
+  - 使用 `calcit config add-entry`（不带 `--from`）创建的新入口默认写入 `:feature-policy $ {} (:dynamic :error)`，在编译期拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未标注 schema 的 `defref`（`E_DYNAMIC_BOUNDARY_REQUIRED`）；已有入口以及 `--from` 克隆入口保持原有策略。
+  - 若新入口暂时对接旧代码，可先调整为告警再逐步收口；无状态 WASI / wasmCloud 入口可同时开启 `:global-state :error`：
+
+```bash
+calcit config set --entry <name> feature-policy.dynamic warn
+calcit config set --entry <name> feature-policy.global-state error
+```
+
+  - 遗留动态特性按分阶段路线退役：`calcit.core/js-*` 迁移至 `calcit.js/*`（`js-ffi-namespace-v1`），`try` 迁移至 `Result` + `let?`，`add-watch!` 迁移至显式纯 `updater` / 投影，裸 `nil` / 隐式可空迁移至 `Option<T>` + `let-some?`（JS 宿主空值使用 `JsNullish<T>`），匿名 `::` / 动态 `%{}` 迁移至具名 `defenum` / `defstruct` 直接构造器。完整对照与检查命令见 [Static Portable Core](../features/static-portable-core.md) 与 [能力效应边界](../features/effects.md)。
 - **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
 
 ## 0.58.0 Static Portable Core、双端全栈闭环、严格静态收紧与核心升级（#3143–#3163）
