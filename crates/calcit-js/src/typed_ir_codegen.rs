@@ -889,12 +889,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       }
       format!("({} % {})", emitted[0], emitted[1])
     }
-    NativeNumberFract => {
-      if !check_arity(1, ctx) {
-        return "undefined".to_owned();
-      }
-      format!("(({0}) - Math.trunc({0}))", emitted[0])
-    }
+    NativeNumberFract => check_unary(proc, &emitted, ctx, |a| format!("$fract({a})")),
     Round => check_unary(proc, &emitted, ctx, |a| format!("Math.round({a})")),
     Floor => check_unary(proc, &emitted, ctx, |a| format!("Math.floor({a})")),
     Ceil => check_unary(proc, &emitted, ctx, |a| format!("Math.ceil({a})")),
@@ -924,9 +919,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStrCount => check_unary(proc, &emitted, ctx, |a| format!("Array.from({a}).length")),
     NativeStrUtf8ByteCount => check_unary(proc, &emitted, ctx, |a| format!("$utf8ByteCount({a})")),
     NativeStrEmpty => check_unary(proc, &emitted, ctx, |a| format!("(({a}).length === 0)")),
-    NativeStrContains => check_binary(proc, &emitted, ctx, |s, idx| {
-      format!("({idx} >= 0 && {idx} < Array.from({s}).length)")
-    }),
+    NativeStrContains => check_binary(proc, &emitted, ctx, |s, idx| format!("$strContains({s}, {idx})")),
     NativeStrIncludes => check_binary(proc, &emitted, ctx, |s, sub| format!("({s}).includes({sub})")),
     StartsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).startsWith({p})")),
     EndsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).endsWith({p})")),
@@ -981,7 +974,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     },
     NativeListAssoc => check_ternary(proc, &emitted, ctx, |xs, idx, val| format!("$listAssoc({xs}, {idx}, {val})")),
     NativeListDissoc => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listDissoc({xs}, {idx})")),
-    NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("({idx} >= 0 && {idx} < ({xs}).length)")),
+    NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listContains({xs}, {idx})")),
     NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("({xs}).some(($el) => $eq($el, {item}))")),
     NativeListFoldl | Foldl => check_ternary(proc, &emitted, ctx, |xs, init, f| {
       format!("({xs}).reduce(($acc, $item) => ({f})($acc, $item), {init})")
@@ -1032,12 +1025,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     MapQuestion => check_unary(proc, &emitted, ctx, |v| format!("(({v}) instanceof Map)")),
     SetQuestion => check_unary(proc, &emitted, ctx, |v| format!("(({v}) instanceof Set)")),
     FnQuestion => check_unary(proc, &emitted, ctx, |v| format!("(typeof ({v}) === \"function\")")),
-    StructQuestion => check_unary(proc, &emitted, ctx, |v| {
-      format!("(({v}) !== null && typeof ({v}) === \"object\" && \"__struct\" in ({v}))")
-    }),
-    EnumQuestion => check_unary(proc, &emitted, ctx, |v| {
-      format!("(({v}) !== null && typeof ({v}) === \"object\" && \"__enum\" in ({v}))")
-    }),
+    StructQuestion => check_unary(proc, &emitted, ctx, |v| format!("$isStruct({v})")),
+    EnumQuestion => check_unary(proc, &emitted, ctx, |v| format!("$isEnum({v})")),
 
     // Control & metadata
     Raise | Unreachable | NativeUnreachable | Todo => {
@@ -1402,6 +1391,26 @@ function $eq(a, b) {
 function $compare(a, b) {
   if (a === b) return 0;
   return a < b ? -1 : 1;
+}
+
+function $fract(n) {
+  return n - Math.trunc(n);
+}
+
+function $strContains(s, idx) {
+  return idx >= 0 && idx < Array.from(s).length;
+}
+
+function $listContains(xs, idx) {
+  return idx >= 0 && idx < xs.length;
+}
+
+function $isStruct(v) {
+  return v !== null && typeof v === "object" && "__struct" in v;
+}
+
+function $isEnum(v) {
+  return v !== null && typeof v === "object" && "__enum" in v;
 }
 
 function $strFirst(s) {
@@ -2021,5 +2030,54 @@ mod tests {
     assert_eq!(mangle_ident("empty?"), "empty$q");
     assert_eq!(mangle_ident("*counter"), "_$starcounter");
     assert_eq!(mangle_ident("1st"), "_1st");
+  }
+
+  #[test]
+  fn evaluates_proc_arguments_once_for_helper_routed_procs() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-single-eval)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.evalonce/main!) (:mode :native) (:reload-fn 'demo.evalonce/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.evalonce
+    %{} 'FileEntry
+      :defs $ {}
+        '*calls $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *calls 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'next-idx! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn next-idx! ()
+            let
+                c $ &atom:deref *calls
+              reset! *calls (&+ c 1)
+              , c
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _a $ &number:fract (&+ (next-idx!) 0.5)
+                _b $ &str:contains? |abc (next-idx!)
+                _c $ &list:contains? ([] 10 20 30) (next-idx!)
+              &atom:deref *calls
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.evalonce
+"#;
+
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.evalonce", &["*calls", "next-idx!", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit typed JS");
+    assert!(js.contains("$fract("));
+    assert!(js.contains("$strContains("));
+    assert!(js.contains("$listContains("));
+
+    // Each of the 3 procs must evaluate `next-idx!()` exactly once => total 3 calls.
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      assert_eq!(stdout, "3");
+    }
   }
 }
