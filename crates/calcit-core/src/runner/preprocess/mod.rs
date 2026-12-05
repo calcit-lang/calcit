@@ -3596,6 +3596,12 @@ fn preprocess_expr_unguarded(
             if target_ns.as_ref() == calcit::CORE_NS && def_part.as_ref() == "tag-match" {
               return Err(removed_tag_match_error(expr, call_stack));
             }
+            if target_ns.as_ref() == calcit::CORE_NS && static_core::static_core_mode() && is_js_syntax_procs(&def_part) {
+              let js_loc = location
+                .as_ref()
+                .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+              static_core::check_js_syntax_proc(&def_part, file_ns, &info.at_def, js_loc, call_stack)?;
+            }
             if warn_on_retired_core_import(&target_ns, &def_part, expr, check_warnings) {
               return Ok(expr.clone());
             }
@@ -3637,6 +3643,16 @@ fn preprocess_expr_unguarded(
 
               Ok(retain_resolved_source_usage(form, expr, call_stack))
             }
+          } else if ns_alias.as_ref() == calcit::CORE_NS
+            && static_core::static_core_mode()
+            && !is_core_or_replay_ns(file_ns)
+            && is_js_syntax_procs(&def_part)
+          {
+            let js_loc = location
+              .as_ref()
+              .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+            static_core::check_js_syntax_proc(&def_part, file_ns, &info.at_def, js_loc, call_stack)?;
+            Ok(expr.to_owned())
           } else if warn_on_retired_core_import(&ns_alias, &def_part, expr, check_warnings) {
             Ok(expr.clone())
           } else {
