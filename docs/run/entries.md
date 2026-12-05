@@ -30,18 +30,19 @@ related:
       :reload-fn 'app.client/reload!
       :description "|Browser UI client"
       :modules $ [] |respo.calcit/ |memof/
-      :feature-policy $ {} (:js-ffi :error)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
     :http $ {} (:mode :native) (:target :wasm)
       :init-fn 'app.http/handle-request
       :reload-fn 'app.http/handle-request
       :description "|WASI HTTP microservice"
       :modules $ []
+      :feature-policy $ {} (:dynamic :error) (:global-state :error)
   :files $ {}
 ```
 
 ## 2. CLI 结构化读取与修改入口
 
-使用 `calcit config` 命令安全修改入口，不要手工拼接 Snapshot 文本：
+使用 `calcit config` 命令安全修改入口，不要手工拼接 Snapshot 文本。不带 `--from` 执行 `calcit config add-entry` 新建入口时，默认写入 `:feature-policy $ {} (:dynamic :error)`；使用 `--from <entry>` 克隆入口时，原样保留源入口的 `:feature-policy`。
 
 ```bash
 # 查看全部入口或指定入口配置（推荐自动化使用 --format edn）
@@ -51,7 +52,9 @@ calcit config modules --entry http --format edn
 # 设置宿主目标（browser / node / native / wasm）与能力策略
 calcit config set target browser
 calcit config set feature-policy.js-ffi error
+calcit config set feature-policy.dynamic error
 calcit config set --entry http target wasm
+calcit config set --entry http feature-policy.global-state error
 
 # 新增独立入口或从已有入口克隆覆盖
 calcit config add-entry demo --mode js --target browser \

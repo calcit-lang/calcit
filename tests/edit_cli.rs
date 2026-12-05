@@ -3365,6 +3365,7 @@ fn config_add_entry_creates_complete_named_entries_through_guarded_transactions(
   assert_eq!(entry["reload_fn"], "app.main/reload!");
   assert_eq!(entry["description"], "Demo page");
   assert_eq!(entry["modules"], serde_json::json!(["calcit-test/"]));
+  assert_eq!(entry["feature_policy"]["dynamic"], "error");
   assert_eq!(entry["feature_policy"]["js-ffi"], "warn");
 
   assert_success(
@@ -3379,6 +3380,7 @@ fn config_add_entry_creates_complete_named_entries_through_guarded_transactions(
   let copied: serde_json::Value = serde_json::from_slice(&copy.stdout).expect("config JSON");
   assert_eq!(copied["data"]["entries"][0]["mode"], "native");
   assert_eq!(copied["data"]["entries"][0]["modules"], serde_json::json!(["calcit-test/"]));
+  assert_eq!(copied["data"]["entries"][0]["feature_policy"]["dynamic"], "error");
   assert_success(
     &run_calcit(
       &snapshot,
@@ -3386,10 +3388,128 @@ fn config_add_entry_creates_complete_named_entries_through_guarded_transactions(
     ),
     "clone default entry",
   );
+  let plain = run_calcit(&snapshot, &["config", "show", "--entry", "plain", "--format", "json"]);
+  assert_success(&plain, "show cloned default entry");
+  let plain_json: serde_json::Value = serde_json::from_slice(&plain.stdout).expect("config JSON");
+  assert!(
+    plain_json["data"]["entries"][0]["feature_policy"]["dynamic"].is_null(),
+    "cloning an entry without :dynamic should preserve its policy: {plain_json}"
+  );
   assert_success(
     &run_calcit(&snapshot, &["--entry", "plain", "--check-only"]),
     "cloned entry runs strict checks",
   );
+}
+
+#[test]
+fn config_add_entry_defaults_to_dynamic_error_and_blocks_implicit_dynamic() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.0.join("calcit.cirru");
+  let source = r#"{} (:package |app)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn 'app.clean/main!) (:reload-fn 'app.clean/reload!)
+      :modules $ []
+  :files $ {}
+    |app.clean $ %{} :FileEntry
+      :defs $ {}
+        |add-one $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn Number (-> Number))
+          :code $ quote
+            defn add-one (n) (+ n 1)
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn (-> Number))
+          :code $ quote
+            defn main! () (add-one 41)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn (-> Unit))
+          :code $ quote
+            defn reload! () &unit
+      :ns $ %{} :CodeEntry (:code $ quote $ ns app.clean) (:doc |) (:examples $ []) (:schema nil)
+    |app.leaky $ %{} :FileEntry
+      :defs $ {}
+        |pass-through $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn Dynamic (-> Dynamic))
+          :code $ quote
+            defn pass-through (x) x
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn (-> Dynamic))
+          :code $ quote
+            defn main! () (pass-through 1)
+        |reload! $ %{} :CodeEntry (:doc |) (:examples $ []) (:schema $ quote $ Fn (-> Unit))
+          :code $ quote
+            defn reload! () &unit
+      :ns $ %{} :CodeEntry (:code $ quote $ ns app.leaky) (:doc |) (:examples $ []) (:schema nil)
+"#;
+  fs::write(&snapshot, source).expect("write snapshot");
+
+  // 1. Fresh entry pointing at clean typed code gets `:feature-policy (:dynamic :error)`
+  //    and passes both `--check-only` and `--check-only --static-core`.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "config",
+        "add-entry",
+        "strict-clean",
+        "--mode",
+        "native",
+        "--init-fn",
+        "app.clean/main!",
+        "--reload-fn",
+        "app.clean/reload!",
+      ],
+    ),
+    "add fresh clean entry",
+  );
+  let snapshot_text = fs::read_to_string(&snapshot).expect("read updated snapshot");
+  cirru_edn::parse(&snapshot_text).expect("updated snapshot must be valid Cirru EDN");
+  let show_clean = run_calcit(&snapshot, &["config", "show", "--entry", "strict-clean", "--format", "json"]);
+  assert_success(&show_clean, "show fresh clean entry");
+  let clean_json: serde_json::Value = serde_json::from_slice(&show_clean.stdout).expect("config JSON");
+  assert_eq!(clean_json["data"]["entries"][0]["feature_policy"]["dynamic"], "error");
+  assert_success(
+    &run_calcit(&snapshot, &["--entry", "strict-clean", "--check-only"]),
+    "clean typed entry should pass default :dynamic :error",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["--entry", "strict-clean", "--check-only", "--static-core"]),
+    "clean typed entry should pass --static-core",
+  );
+
+  // 2. Fresh entry pointing at unisolated Dynamic fails with E_DYNAMIC_BOUNDARY_REQUIRED.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "config",
+        "add-entry",
+        "strict-leaky",
+        "--mode",
+        "native",
+        "--init-fn",
+        "app.leaky/main!",
+        "--reload-fn",
+        "app.leaky/reload!",
+      ],
+    ),
+    "add fresh leaky entry",
+  );
+  let leaky_check = run_calcit(&snapshot, &["--entry", "strict-leaky", "--check-only"]);
+  assert!(
+    !leaky_check.status.success(),
+    "fresh entry with unisolated Dynamic must fail under default :dynamic :error"
+  );
+  let leaky_stderr = String::from_utf8_lossy(&leaky_check.stderr);
+  assert!(
+    leaky_stderr.contains("E_DYNAMIC_BOUNDARY_REQUIRED"),
+    "expected E_DYNAMIC_BOUNDARY_REQUIRED in stderr:\n{leaky_stderr}"
+  );
+
+  // 3. Explicitly relaxing the entry policy to `:warn` allows `--check-only` to pass.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["config", "set", "--entry", "strict-leaky", "feature-policy.dynamic", "warn"],
+    ),
+    "relax leaky entry dynamic policy to warn",
+  );
+  let warn_check = run_calcit(&snapshot, &["--entry", "strict-leaky", "--check-only"]);
+  assert_success(&warn_check, "entry relaxed to :dynamic :warn should pass");
 }
 
 #[test]

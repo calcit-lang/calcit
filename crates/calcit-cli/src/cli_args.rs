@@ -2218,7 +2218,7 @@ pub struct ConfigUnsetCommand {
 
 #[derive(FromArgs, PartialEq, Debug, Clone)]
 #[argh(subcommand, name = "add-entry")]
-/// create a named entry; without --from, --mode, --init-fn and --reload-fn are required
+/// create a named entry; without --from, --mode, --init-fn and --reload-fn are required and :feature-policy defaults to (:dynamic :error)
 pub struct ConfigAddEntryCommand {
   /// name of the new entry; must not exist yet
   #[argh(positional)]

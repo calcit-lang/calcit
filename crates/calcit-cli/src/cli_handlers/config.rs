@@ -752,7 +752,9 @@ fn handle_add_entry(opts: &ConfigAddEntryCommand, snapshot_file: &str) -> Result
         description: String::new(),
         modules: vec![],
         type_slots: HashMap::new(),
-        feature_policy: HashMap::new(),
+        // Fresh entries default to strict static-core dynamic policy; cloned entries
+        // (`--from`) preserve the source entry's existing policy instead.
+        feature_policy: HashMap::from([("dynamic".to_owned(), snapshot::FeaturePolicy::Error)]),
         target: None,
       }
     }
@@ -1352,5 +1354,67 @@ mod tests {
       panic!("type slots")
     };
     assert_eq!(saved_slots.get_or_nil("dispatch-op"), Edn::Symbol("app.schema/Op".into()));
+  }
+
+  #[test]
+  fn config_add_entry_defaults_to_dynamic_error_and_preserves_cloned_policy() {
+    let source = r#"{} (:package |demo)
+  :entries $ {}
+    :default $ {} (:mode :native) (:init-fn 'app.main/main!) (:reload-fn 'app.main/reload!)
+      :modules $ []
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:schema $ quote $ Fn (-> Unit))
+          :code $ quote (defn main! () &unit)
+        |reload! $ %{} :CodeEntry (:schema $ quote $ Fn (-> Unit))
+          :code $ quote (defn reload! () &unit)
+      :ns $ %{} :CodeEntry (:code $ quote $ ns app.main)
+"#;
+    let temp_path = std::env::temp_dir().join(format!("calcit-add-entry-dynamic-default-{}.cirru", std::process::id()));
+    fs::write(&temp_path, source).expect("write fixture");
+    let path = temp_path.to_string_lossy();
+
+    handle_add_entry(
+      &ConfigAddEntryCommand {
+        name: "fresh".to_owned(),
+        from: None,
+        mode: Some("native".to_owned()),
+        target: None,
+        init_fn: Some("app.main/main!".to_owned()),
+        reload_fn: Some("app.main/reload!".to_owned()),
+        description: Some("Fresh strict entry".to_owned()),
+      },
+      &path,
+    )
+    .expect("add fresh entry");
+
+    handle_add_entry(
+      &ConfigAddEntryCommand {
+        name: "cloned".to_owned(),
+        from: Some("default".to_owned()),
+        mode: None,
+        target: None,
+        init_fn: None,
+        reload_fn: None,
+        description: None,
+      },
+      &path,
+    )
+    .expect("clone default entry");
+
+    let saved = load_snapshot_for_display(&path).expect("reload snapshot");
+    assert_eq!(
+      saved.entries["fresh"].feature_policy.get("dynamic"),
+      Some(&snapshot::FeaturePolicy::Error),
+      "fresh entries must default to :dynamic :error"
+    );
+    assert_eq!(
+      saved.entries["cloned"].feature_policy.get("dynamic"),
+      None,
+      "cloned entries must preserve the source entry policy"
+    );
+
+    fs::remove_file(temp_path).expect("remove fixture");
   }
 }

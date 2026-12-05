@@ -76,7 +76,7 @@ let
 2. **未收口的 `Dynamic` 与弱类型构造**：用户级 `unsafe-coerce`、签名/字段/变体/`deftype` 中的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`（即使带有 `(:open ...)` 标注）、返回 `Dynamic` 的开放解析器（`parse-cirru-edn`、`json-parse`、`try-parse-cirru-edn`、`try-parse-json`、`edn:from-dynamic` 等；请改用返回 `EdnValue`/`JsonValue` 的 `edn:parse`/`json:parse` 或闭合类型解码器 `try-parse-cirru-edn-as`/`try-decode-map-as`）、裸 `nil` / 隐式 `Nullable(_, Inferred)`、动态构造 `::`/`%::`、`turn-tag`/`to-tag`/`turn-symbol`/`tagging-edn`，以及未标注 `Ref` schema 的 `defref`。
 3. **运行时反射与跨端差异原语**：`type-of`、`data-view`、`struct-match`、`&inspect-type`、`&inspect-methods`、`&methods-of`、`&get-def-doc`、`&get-def-schema`、运行时类型谓词（`list?`、`map?`、`string?`、`nil?`、`non-nil?` 等，即使声明 `(:open :reflect)`）、`try`、`eval`、`macroexpand*`、未在宏展开中消除的运行时 `quote`/`quasiquote`、`&get-os`、`&get-calcit-backend`、`format-cirru*` 及遗留抛错文件接口 `read-file`/`write-file`/`read-dir`。
 
-需要逐模块分阶段把弱类型收口到 FFI 或显式 `(:open ...)` 边界时，可在 entry 配置 `:feature-policy (:dynamic :warn)`（输出 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:feature-policy (:dynamic :error)`（输出 `E_DYNAMIC_BOUNDARY_REQUIRED`）。
+通过 `calcit config add-entry`（不带 `--from`）创建的新入口默认启用 `:feature-policy $ {} (:dynamic :error)`，在编译期以 `E_DYNAMIC_BOUNDARY_REQUIRED` 拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的弱类型。已有入口需要分阶段收口时，可配置 `:feature-policy (:dynamic :warn)`（输出 `W_DYNAMIC_BOUNDARY_REQUIRED`）后再切换为 `:error`；无状态 WASI / wasmCloud 入口可同时开启 `:feature-policy (:global-state :error)` 禁止顶层 `defref` 与全局状态读写（详见 [能力效应边界](effects.md)）。
 
 ## 3. 使用 `--check-only --static-core` 验证共享命名空间
 
@@ -91,7 +91,20 @@ calcit calcit.cirru --check-only --static-core
 calcit calcit.cirru --check-only --all-defs --static-core --format edn
 ```
 
+## 4. 遗留动态特性的分阶段退役路线
+
+Calcit 以静态可移植核心为默认演进方向，历史上保留的动态与隐式用法按“先提供静态替代 → 新入口默认阻断 → 旧项目按规则迁移 → 下一个非 patch 版本移除旧入口”的节奏逐步收敛：
+
+| 遗留动态用法 | 推荐静态核心写法 | 当前检查与迁移入口 |
+| --- | --- | --- |
+| `calcit.core/js-*` 等裸名 JS 宿主助手 | 显式调用 `calcit.js/*`（如 `calcit.js/to-js-data`、`calcit.js/js-array`） | 使用 `calcit fix --rule js-ffi-namespace-v1` 批量迁移，Native 与 `--static-core` 均拒绝 |
+| `try` 运行时异常捕获 | `Result<T, E>` 配合 `let?` 早返回与 `match` | `--static-core` 直接拦截 `try`；仅在必要宿主边界捕获并立即转为 `Result` |
+| `add-watch!` 隐式观察回调 | 显式纯 `updater` 函数与确定性投影（如 Calcium Workflow） | 顶层可变状态受 `:state` 与 `:feature-policy (:global-state :error)` 约束 |
+| 裸 `nil` 与隐式可空习惯 | `Option<T>` 配合 `let-some?`、`Option :some` / `None`；JS 空值边界使用 `JsNullish<T>` | 严格模式拦截隐式 `nil` 分支，`--static-core` 拒绝裸 `nil` 与 `nil?` |
+| 匿名 `::` 构造与动态 `%{}` 记录 | 具名 `defenum` / `defstruct` 直接构造器（如 `Result :ok v`、`Order :id id`） | `--static-core` 拦截匿名 `::` / `%::`；低层 `%{}` / `%::` 仅留给动态 prototype 边界 |
+
 ## 限制
 
 - `--static-core` 仅作为冷检查提供，不能与 `--incremental` 组合。
 - `calcit.core` 自身内部实现定义不参与 `--static-core` 检查，但在项目代码中调用其宿主、反射或开放 `Dynamic` 入口仍会在调用点被拦截。
+- 已有快照中未声明 `:dynamic` 的旧入口保持 `:allow` 兼容默认，需通过 `calcit config set feature-policy.dynamic error` 显式收紧。
