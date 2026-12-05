@@ -293,11 +293,10 @@ pub fn new_struct(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 
   let name_id: EdnTag = match &xs[0] {
-    Calcit::Symbol { sym, .. } => EdnTag(sym.to_owned()),
     Calcit::Tag(k) => k.to_owned(),
     a => {
       let msg = format!(
-        "&struct-def:new expects a name (symbol or tag), but received: {}",
+        "&struct-def:new expects a tag name, but received: {}",
         type_of(std::slice::from_ref(a))?.lisp_str()
       );
       let hint = format_proc_examples_hint(&CalcitProc::NativeStructNew).unwrap_or_default();
@@ -448,12 +447,11 @@ fn check_struct_field_default(form: &Calcit, field_type: &CalcitTypeAnnotation) 
 /// where the member forms resolve against the program.
 pub fn new_union(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   let name = match xs.first() {
-    Some(Calcit::Symbol { sym, .. }) => EdnTag(sym.to_owned()),
     Some(Calcit::Tag(k)) => k.to_owned(),
     other => {
       return CalcitErr::err_str(
         CalcitErrKind::Type,
-        format!("&union-def:new expects a name (symbol or tag), but received: {other:?}"),
+        format!("&union-def:new expects a tag name, but received: {other:?}"),
       );
     }
   };
@@ -481,11 +479,10 @@ pub fn new_enum(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 
   let name_id: EdnTag = match &xs[0] {
-    Calcit::Symbol { sym, .. } => EdnTag(sym.to_owned()),
     Calcit::Tag(k) => k.to_owned(),
     a => {
       let msg = format!(
-        "&enum-def:new expects a name (symbol or tag), but received: {}",
+        "&enum-def:new expects a tag name, but received: {}",
         type_of(std::slice::from_ref(a))?.lisp_str()
       );
       let hint = format_proc_examples_hint(&CalcitProc::NativeEnumNew).unwrap_or_default();
@@ -503,6 +500,11 @@ pub fn new_enum(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if let Some(form) = xs.get(start_idx).and_then(|form| parse_where_bounds(form, generics.as_slice())) {
     where_bounds = form;
     start_idx += 1;
+  }
+
+  if start_idx >= xs.len() {
+    let hint = format_proc_examples_hint(&CalcitProc::NativeEnumNew).unwrap_or_default();
+    return CalcitErr::err_nodes_with_hint(CalcitErrKind::Arity, "&enum-def:new expects at least one variant:", xs, hint);
   }
 
   let mut variants: Vec<(EdnTag, Calcit)> = vec![];
@@ -1533,6 +1535,46 @@ mod tests {
 
   fn callable_proc() -> Calcit {
     Calcit::Proc(CalcitProc::NativeResetGenSymIndex)
+  }
+
+  #[test]
+  fn type_def_constructors_require_tag_names_and_enum_variants() {
+    let sym = |name: &str| Calcit::Symbol {
+      sym: Arc::from(name),
+      info: Arc::new(crate::calcit::CalcitSymbolInfo {
+        at_ns: Arc::from("tests.structs"),
+        at_def: Arc::from("test"),
+      }),
+      location: None,
+    };
+
+    // `&struct-def:new`, `&enum-def:new`, and `&union-def:new` declare `Fn Tag ...`
+    // and macros emit `turn-tag name`; runtime must reject Symbol names consistently.
+    let struct_err = new_struct(&[sym("Point")]).expect_err("Symbol name must be rejected by &struct-def:new");
+    assert_eq!(struct_err.kind, CalcitErrKind::Type);
+    assert!(struct_err.msg.contains("expects a tag name"), "unexpected: {struct_err}");
+    assert!(new_struct(&[Calcit::tag("Point")]).is_ok());
+
+    let enum_err =
+      new_enum(&[sym("Color"), Calcit::from(vec![Calcit::tag("red")])]).expect_err("Symbol name must be rejected by &enum-def:new");
+    assert_eq!(enum_err.kind, CalcitErrKind::Type);
+    assert!(enum_err.msg.contains("expects a tag name"), "unexpected: {enum_err}");
+    assert!(new_enum(&[Calcit::tag("Color"), Calcit::from(vec![Calcit::tag("red")])]).is_ok());
+
+    // Passing generics metadata without any variant must still be rejected as an arity error.
+    let generics = Calcit::from(vec![Calcit::Proc(CalcitProc::List), sym("T")]);
+    let missing_variant_err =
+      new_enum(&[Calcit::tag("Empty"), generics]).expect_err("generics without variants must be rejected by &enum-def:new");
+    assert_eq!(missing_variant_err.kind, CalcitErrKind::Arity);
+    assert!(
+      missing_variant_err.msg.contains("at least one variant"),
+      "unexpected: {missing_variant_err}"
+    );
+
+    let union_err = new_union(&[sym("Val"), sym("String"), sym("Number")]).expect_err("Symbol name must be rejected by &union-def:new");
+    assert_eq!(union_err.kind, CalcitErrKind::Type);
+    assert!(union_err.msg.contains("expects a tag name"), "unexpected: {union_err}");
+    assert!(new_union(&[Calcit::tag("Val"), sym("String"), sym("Number")]).is_ok());
   }
 
   #[test]
