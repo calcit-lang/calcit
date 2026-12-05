@@ -968,3 +968,103 @@ fn weak_types_lists_open_family_types_with_reasons_in_edn_and_json() {
   assert_edn_document(&edn, "analyze weak-types --only schema-open --format edn");
   assert!(stdout(&edn).contains("schema-open:AnyFn:arg:open=reflect"), "{}", stdout(&edn));
 }
+
+#[test]
+fn weak_types_distinguishes_reviewed_js_null_boundaries_in_edn_and_json() {
+  let directory = tempfile::tempdir().expect("isolated reviewed js-null project");
+  let snapshot = directory.path().join("calcit.cirru");
+  fs::write(
+    &snapshot,
+    r#"
+{}
+  :about "|reviewed JS null boundary fixture"
+  :package |app
+  :entries $ {} $ :default
+    {}
+      :description "|fixture"
+      :init-fn 'app.main/main!
+      :mode :js
+      :reload-fn 'app.main/reload!
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'format-json $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn JsObject (-> $ JsNullish JsObject) (:features :js-ffi)
+          :code $ quote
+            defn format-json (value)
+              js/JSON.stringify value (assert-type nil $ JsNullish JsObject) 2
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn (-> Unit)
+          :code $ quote
+            defn main! ()
+              , &unit
+        'reload! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+          :code $ quote
+            defn reload! ()
+              js/JSON.stringify (js-object) nil 2
+              , &unit
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote (ns app.main)
+"#,
+  )
+  .expect("write fixture snapshot");
+
+  let check = run_in(None, &snapshot, &["--check-only", "--all-defs"]);
+  assert!(
+    check.status.success(),
+    "check-only failed:\nstdout: {}\nstderr: {}",
+    stdout(&check),
+    stderr(&check)
+  );
+
+  let json = assert_json_document(
+    &run_in(
+      None,
+      &snapshot,
+      &["analyze", "weak-types", "--only", "code-nil", "--format", "json"],
+    ),
+    "analyze weak-types --only code-nil --format json",
+  );
+  assert_eq!(json["data"]["summary"]["kinds"]["code-nil"], 2);
+  assert_eq!(json["data"]["summary"]["intents"]["intentional-js-ffi"], 1);
+  assert_eq!(json["data"]["summary"]["intents"]["unresolved"], 1);
+  let defs = json["data"]["definitions"].as_array().expect("definitions");
+  let reviewed = defs.iter().find(|d| d["id"] == "app.main/format-json").expect("format-json listed");
+  assert_eq!(reviewed["occurrences"][0]["kind"], "code-nil");
+  assert_eq!(reviewed["occurrences"][0]["intent"], "intentional-js-ffi");
+  assert_eq!(reviewed["occurrences"][0]["detail"], "code-nil:assert-type");
+  let unreviewed = defs.iter().find(|d| d["id"] == "app.main/reload!").expect("reload! listed");
+  assert_eq!(unreviewed["occurrences"][0]["kind"], "code-nil");
+  assert_eq!(unreviewed["occurrences"][0]["intent"], "unresolved");
+
+  let debt_only = assert_json_document(
+    &run_in(
+      None,
+      &snapshot,
+      &[
+        "analyze",
+        "weak-types",
+        "--only",
+        "code-nil",
+        "--intent",
+        "unresolved,declared-unit",
+        "--format",
+        "json",
+      ],
+    ),
+    "analyze weak-types --only code-nil --intent unresolved,declared-unit --format json",
+  );
+  assert_eq!(debt_only["data"]["summary"]["kinds"]["code-nil"], 1);
+  assert_eq!(debt_only["data"]["definitions"].as_array().expect("debt defs").len(), 1);
+  assert_eq!(debt_only["data"]["definitions"][0]["id"], "app.main/reload!");
+
+  let edn = run_in(None, &snapshot, &["analyze", "weak-types", "--only", "code-nil", "--format", "edn"]);
+  assert_edn_document(&edn, "analyze weak-types --only code-nil --format edn");
+  let edn_text = stdout(&edn);
+  assert!(edn_text.contains("code-nil:assert-type"), "{edn_text}");
+  assert!(edn_text.contains("intentional-js-ffi"), "{edn_text}");
+}
