@@ -70,6 +70,7 @@ echo "## Published toolchain"
 "$calcit_bin" -v
 "$bindgen_bin" --version
 
+"$calcit_bin" examples/wasi-http-client/calcit.cirru --check-only --all-defs
 "$calcit_bin" examples/wasi-http-client/calcit.cirru test --tag wasm --require-match
 "$calcit_bin" examples/wasi-http-client/calcit.cirru \
   wasm --boundary component \

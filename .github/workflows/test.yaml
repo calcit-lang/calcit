@@ -230,6 +230,8 @@ jobs:
         run: |
           export WASMTIME_CLI="$(command -v wasmtime)"
           "$CALCIT_BIN" tests/fixtures/wasi-http-proxy.cirru test --tag unit --require-match
+          "$CALCIT_BIN" examples/wasi-http-client/calcit.cirru --check-only --all-defs
+          "$CALCIT_BIN" examples/wasi-http-client/calcit.cirru test --tag wasm --require-match
           "$CALCIT_BIN" tests/fixtures/wasi-command-03.cirru test app.main/main! --require-match
           "$CALCIT_BIN" tests/fixtures/wasi-command-03.cirru test app.main/transform-content --require-match
           "$CALCIT_BIN" tests/fixtures/wasi-command-03.cirru test app.main/read-workspace-file --require-match
@@ -320,13 +322,13 @@ jobs:
           path: |
             ~/.cargo/bin/calcit
             ~/.cargo/bin/calcit-bindgen
-          key: published-tools-${{ runner.os }}-calcit-0.18.0-bindgen-0.1.7-rust-1.100.0
-      - name: Install published Calcit 0.18.0
+          key: published-tools-${{ runner.os }}-calcit-0.60.1-bindgen-0.1.14-rust-1.100.0
+      - name: Install published Calcit 0.60.1
         if: steps.published_tools.outputs.cache-hit != 'true'
-        run: cargo install calcit --version 0.18.0 --locked
-      - name: Install published calcit-bindgen 0.1.7
+        run: cargo install calcit --version 0.60.1 --locked --force
+      - name: Install published calcit-bindgen 0.1.14
         if: steps.published_tools.outputs.cache-hit != 'true'
-        run: cargo install calcit-bindgen --version 0.1.7 --locked
+        run: cargo install calcit-bindgen --version 0.1.14 --locked --force
       - name: Run the published-version business loop
         run: bash scripts/test-published-wasi-http-business.sh
 
