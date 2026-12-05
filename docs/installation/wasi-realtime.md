@@ -82,7 +82,7 @@ world root {
 }
 ```
 
-> 若自定义宿主需要通过带包名的嵌套 `interface` 进行组合或校验，请传 `--emit-core` 输出未封装的 Canonical ABI 核心模块，再自行使用 `wasm-tools component embed` / `new` 封装目标 WIT 包。
+> 若自定义宿主需要通过带包名的嵌套 `interface`（如 `export calcit:realtime/realtime@0.1.0;`）进行组合或校验，请注意传 `--emit-core` 输出的 Canonical ABI 核心模块仍以顶层裸名导出这 5 个函数及对应的 `cabi_post_*`（例如 `init-state`、`cabi_post_init-state`），不能直接对嵌套 `interface` world 执行 `wasm-tools component embed` / `new`；需要先通过导出重命名或薄适配层映射为接口限定名（如 `calcit:realtime/realtime@0.1.0#init-state`）后再封装目标 WIT 包。
 
 ## 2. 零 Rust 业务工程结构与配置
 
