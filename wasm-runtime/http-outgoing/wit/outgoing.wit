@@ -9,6 +9,7 @@ interface upstream {
     request-too-large, response-too-large, transport(string)
   }
   send: func(verb: method, path: string, body: list<u8>, timeout-ms: u32, max-response-bytes: u32) -> result<response, failure>;
+  send-with-headers: func(verb: method, path: string, headers: list<header>, body: list<u8>, timeout-ms: u32, max-response-bytes: u32) -> result<response, failure>;
 }
 
 world transport {

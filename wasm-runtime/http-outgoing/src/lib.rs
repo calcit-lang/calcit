@@ -3,7 +3,9 @@ use wasip2::{
   clocks::monotonic_clock::subscribe_duration,
   http::{
     outgoing_handler,
-    types::{ErrorCode, Fields, IncomingBody, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme, http_error_code},
+    types::{
+      ErrorCode, Fields, HeaderError, IncomingBody, Method, OutgoingBody, OutgoingRequest, RequestOptions, Scheme, http_error_code,
+    },
   },
   io::{
     poll::{Pollable, poll},
@@ -12,7 +14,63 @@ use wasip2::{
 };
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
+const MAX_HEADER_COUNT: usize = 128;
+const MAX_HEADER_BYTES: usize = 64 * 1024;
 const CHUNK: usize = 64 * 1024;
+
+const FORBIDDEN_REQUEST_HEADERS: &[&str] = &[
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+];
+
+fn is_valid_header_name(name: &str) -> bool {
+  !name.is_empty()
+    && name.bytes().all(|byte| {
+      byte.is_ascii_alphanumeric()
+        || matches!(
+          byte,
+          b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'
+        )
+    })
+}
+
+fn is_valid_header_value(value: &[u8]) -> bool {
+  value.iter().all(|&byte| byte == b'\t' || (byte >= 0x20 && byte != 0x7f))
+}
+
+fn is_forbidden_request_header(name: &str) -> bool {
+  FORBIDDEN_REQUEST_HEADERS
+    .iter()
+    .any(|forbidden| name.eq_ignore_ascii_case(forbidden))
+}
+
+pub fn validate_request_headers(headers: &[(String, Vec<u8>)]) -> Result<(), Error> {
+  if headers.len() > MAX_HEADER_COUNT {
+    return Err(Error::RequestTooLarge);
+  }
+  let mut total_bytes: usize = 0;
+  for (name, value) in headers {
+    if !is_valid_header_name(name) || !is_valid_header_value(value) {
+      return Err(Error::InvalidTarget);
+    }
+    if is_forbidden_request_header(name) {
+      return Err(Error::CapabilityDenied);
+    }
+    total_bytes = total_bytes.saturating_add(name.len()).saturating_add(value.len());
+    if total_bytes > MAX_HEADER_BYTES {
+      return Err(Error::RequestTooLarge);
+    }
+  }
+  Ok(())
+}
 
 /// The service configuration owns the origin. Handlers supply only an origin-form target.
 pub struct Upstream<'a> {
@@ -22,6 +80,10 @@ pub struct Upstream<'a> {
 
 impl Upstream<'_> {
   pub fn request(&self, method: &Method, path: &str) -> Result<OutgoingRequest, Error> {
+    self.request_with_headers(method, path, &[])
+  }
+
+  pub fn request_with_headers(&self, method: &Method, path: &str, headers: &[(String, Vec<u8>)]) -> Result<OutgoingRequest, Error> {
     if !path.starts_with('/')
       || path.starts_with("//")
       || path.contains(['#', '\\'])
@@ -29,7 +91,12 @@ impl Upstream<'_> {
     {
       return Err(Error::InvalidTarget);
     }
-    let request = OutgoingRequest::new(Fields::new());
+    validate_request_headers(headers)?;
+    let fields = Fields::new();
+    for (name, value) in headers {
+      fields.append(name, value)?;
+    }
+    let request = OutgoingRequest::new(fields);
     request.set_scheme(Some(&self.scheme)).map_err(|_| Error::InvalidTarget)?;
     request.set_authority(Some(self.authority)).map_err(|_| Error::InvalidTarget)?;
     request.set_method(method).map_err(|_| Error::InvalidTarget)?;
@@ -67,6 +134,16 @@ impl From<ErrorCode> for Error {
       ErrorCode::HttpRequestBodySize(_) => Self::RequestTooLarge,
       ErrorCode::HttpResponseBodySize(_) => Self::ResponseTooLarge,
       other => Self::Transport(format!("{other:?}")),
+    }
+  }
+}
+
+impl From<HeaderError> for Error {
+  fn from(error: HeaderError) -> Self {
+    match error {
+      HeaderError::Forbidden => Self::CapabilityDenied,
+      HeaderError::InvalidSyntax => Self::InvalidTarget,
+      HeaderError::Immutable => Self::Transport("request headers immutable".into()),
     }
   }
 }
@@ -212,6 +289,57 @@ mod tests {
       Error::RequestTooLarge
     ));
     assert!(matches!(Error::from(ErrorCode::ConnectionRefused), Error::Transport(_)));
+    assert!(matches!(Error::from(HeaderError::Forbidden), Error::CapabilityDenied));
+    assert!(matches!(Error::from(HeaderError::InvalidSyntax), Error::InvalidTarget));
+    assert!(matches!(Error::from(HeaderError::Immutable), Error::Transport(_)));
+  }
+
+  #[test]
+  fn validates_outbound_request_headers() {
+    assert!(
+      validate_request_headers(&[
+        ("x-request-id".into(), b"req-123".to_vec()),
+        ("Authorization".into(), b"Bearer tok".to_vec()),
+        ("X-Multi".into(), b"a".to_vec()),
+        ("X-Multi".into(), b"b".to_vec()),
+        ("X-Tab".into(), b"a\tb".to_vec()),
+      ])
+      .is_ok()
+    );
+    assert!(matches!(
+      validate_request_headers(&[("Host".into(), b"evil.example".to_vec())]),
+      Err(Error::CapabilityDenied)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("Transfer-Encoding".into(), b"chunked".to_vec())]),
+      Err(Error::CapabilityDenied)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("Connection".into(), b"keep-alive".to_vec())]),
+      Err(Error::CapabilityDenied)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("".into(), b"v".to_vec())]),
+      Err(Error::InvalidTarget)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("Bad Name".into(), b"v".to_vec())]),
+      Err(Error::InvalidTarget)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("X-Inject".into(), b"ok\r\nEvil: 1".to_vec())]),
+      Err(Error::InvalidTarget)
+    ));
+    assert!(matches!(
+      validate_request_headers(&[("X-Nul".into(), b"a\0b".to_vec())]),
+      Err(Error::InvalidTarget)
+    ));
+    let too_many: Vec<(String, Vec<u8>)> = (0..=MAX_HEADER_COUNT).map(|i| (format!("x-h-{i}"), b"1".to_vec())).collect();
+    assert!(matches!(validate_request_headers(&too_many), Err(Error::RequestTooLarge)));
+    assert!(matches!(
+      validate_request_headers(&[("x-huge".into(), vec![b'a'; MAX_HEADER_BYTES + 1])]),
+      Err(Error::RequestTooLarge)
+    ));
   }
 }
 
@@ -226,6 +354,17 @@ mod component {
 
   impl Guest for Transport {
     fn send(verb: Method, path: String, body: Vec<u8>, timeout_ms: u32, max_response_bytes: u32) -> Result<Response, Failure> {
+      Self::send_with_headers(verb, path, Vec::new(), body, timeout_ms, max_response_bytes)
+    }
+
+    fn send_with_headers(
+      verb: Method,
+      path: String,
+      headers: Vec<Header>,
+      body: Vec<u8>,
+      timeout_ms: u32,
+      max_response_bytes: u32,
+    ) -> Result<Response, Failure> {
       let origin = wasip2::cli::environment::get_environment()
         .into_iter()
         .find(|(name, _)| name == "CALCIT_HTTP_UPSTREAM")
@@ -245,7 +384,8 @@ mod component {
         Method::Get => HttpMethod::Get,
         Method::Post => HttpMethod::Post,
       };
-      let request = upstream.request(&method, &path)?;
+      let header_pairs: Vec<(String, Vec<u8>)> = headers.into_iter().map(|h| (h.name, h.value)).collect();
+      let request = upstream.request_with_headers(&method, &path, &header_pairs)?;
       let response = super::send(request, &body, timeout_ms, max_response_bytes)?;
       Ok(Response {
         status: response.status,
