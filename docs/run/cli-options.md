@@ -176,6 +176,12 @@ calcit js --skip-arity-check
 calcit js --emit-path dist/
 ```
 
+**--typed-ir**（预览）：使用精简的静态核心 Typed Core IR 后端输出 ES Module（按命名空间生成 `.mjs` 文件及 `main.mjs` 入口运行器），并对未隔离的 `Dynamic` 或 `Opaque` 表达式执行严格静态核心审计；不传该开关时保持默认 JS 后端不变：
+
+```bash
+calcit calcit.cirru js --typed-ir --emit-path js-out/
+```
+
 ### Dynamic Method Warnings (--warn-dyn-method)
 
 Warn when dynamic method dispatch cannot be specialized at preprocess time, and surface related trait-attachment diagnostics:
