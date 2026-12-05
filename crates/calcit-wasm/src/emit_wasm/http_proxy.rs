@@ -18,6 +18,20 @@ pub(super) const HTTP_STATIC_BAD_REQUEST_MSG: &str = "invalid HTTP request";
 pub(super) const HTTP_STATIC_BODY_TOO_LARGE_MSG: &str = "HTTP request body exceeds 4 MiB limit";
 pub(super) const HTTP_STATIC_INTERNAL_ERROR_MSG: &str = "handler failed";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WasiHttpHandlerMode {
+  Buffered,
+  Streaming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WasiHttpStreamContext {
+  pub(super) globals: WasiHttpStreamGlobals,
+  pub(super) active_turns_global: u32,
+  pub(super) comp_globals: ComponentMemoryGlobals,
+  pub(super) pers_needs_compact_global: Option<u32>,
+}
+
 pub(super) struct WasiHttpLayoutInfo {
   pub(super) header_layout_id: u32,
   pub(super) header_field_count: u32,
@@ -302,9 +316,9 @@ pub(super) fn validate_wasi_http_target_in_program(
   let (args, _) = extract_fn_parts(&compiled_init.preprocessed_code)
     .map_err(|reason| format!("E_WASI_HTTP_ENTRY: HTTP handler `{qualified_init}` is not a function: {reason}"))?;
   let (init_arity, rest) = compute_fn_arity(&args);
-  if init_arity != 1 || rest.is_some() {
+  if (init_arity != 1 && init_arity != 2) || rest.is_some() {
     return Err(format!(
-      "E_WASI_HTTP_ENTRY: WASI HTTP handler `{qualified_init}` must take exactly 1 `HttpRequest` argument"
+      "E_WASI_HTTP_ENTRY: WASI HTTP handler `{qualified_init}` must take 1 `HttpRequest` argument or 2 `(HttpRequest, ReadableByteStream)` arguments"
     ));
   }
   Ok(())
@@ -609,7 +623,7 @@ pub(super) fn validate_wasi_http_component_in_program(
   init_ns: &str,
   init_def: &str,
   allow_custom_imports: bool,
-) -> Result<Vec<ComponentImportAdapter>, String> {
+) -> Result<(Vec<ComponentImportAdapter>, WasiHttpHandlerMode), String> {
   for namespace in deterministic_namespace_order(program_data, None) {
     let file = program_data.get(namespace.as_str()).expect("ordered namespace must exist");
     for (name, compiled) in deterministic_definition_order(file) {
@@ -627,16 +641,26 @@ pub(super) fn validate_wasi_http_component_in_program(
     .and_then(|file| file.defs.get(init_def))
     .ok_or_else(|| format!("E_WASI_HTTP_ENTRY: HTTP handler `{qualified_init}` was not compiled"))?;
   let signature = qualified_fn_schema(&compiled_init.schema, init_ns).ok_or_else(|| {
-    format!("E_WASI_HTTP_ENTRY: `{qualified_init}` needs an explicit schema `Fn HttpRequest (-> (Result HttpResponse String))`")
+    format!(
+      "E_WASI_HTTP_ENTRY: `{qualified_init}` needs an explicit schema `Fn HttpRequest (-> (Result HttpResponse String))` or `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`"
+    )
   })?;
-  if signature.rest_type.is_some()
-    || signature.arg_types.len() != 1
-    || !is_core_nominal_struct(&signature.arg_types[0], init_ns, "HttpRequest")
+  let handler_mode = if signature.rest_type.is_none()
+    && signature.arg_types.len() == 1
+    && is_core_nominal_struct(&signature.arg_types[0], init_ns, "HttpRequest")
   {
+    WasiHttpHandlerMode::Buffered
+  } else if signature.rest_type.is_none()
+    && signature.arg_types.len() == 2
+    && is_core_nominal_struct(&signature.arg_types[0], init_ns, "HttpRequest")
+    && is_core_nominal_struct(&signature.arg_types[1], init_ns, "ReadableByteStream")
+  {
+    WasiHttpHandlerMode::Streaming
+  } else {
     return Err(format!(
-      "E_WASI_HTTP_ENTRY: `{qualified_init}` parameter schema must be `HttpRequest`"
+      "E_WASI_HTTP_ENTRY: `{qualified_init}` parameter schema must be `HttpRequest` or `(HttpRequest, ReadableByteStream)`"
     ));
-  }
+  };
   let Some((ok_type, err_type)) = resolve_core_result_args(&signature.return_type, init_ns) else {
     return Err(format!(
       "E_WASI_HTTP_ENTRY: `{qualified_init}` return schema must be `Result HttpResponse String`"
@@ -660,7 +684,7 @@ pub(super) fn validate_wasi_http_component_in_program(
     });
   }
   validate_wasi_http_db_imports(&import_adapters, allow_custom_imports)?;
-  Ok(import_adapters)
+  Ok((import_adapters, handler_mode))
 }
 
 fn lookup_core_struct_def(program_data: &program::CompiledProgram, name: &str) -> Result<CalcitStructDef, String> {
@@ -1212,6 +1236,7 @@ pub(super) fn build_wasi_http_incoming_handler_fn(
   string_pool: &HashMap<String, u32>,
   active_turns_global: u32,
   comp_globals: ComponentMemoryGlobals,
+  stream_globals: Option<WasiHttpStreamGlobals>,
 ) -> CompiledFn {
   let http_types = "wasi:http/types@0.2.12";
   let io_streams = "wasi:io/streams@0.2.12";
@@ -1630,233 +1655,259 @@ pub(super) fn build_wasi_http_incoming_handler_fn(
   b.emit(Instruction::I32Load(mem_arg_i32(4)));
   b.emit(Instruction::LocalSet(in_stream));
 
-  // Reserve a reusable 64 KiB cabi_realloc slot below body_obj so host reads never advance past write_off.
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Const(HTTP_READ_CHUNK_BYTES as i32));
-  b.emit(Instruction::Call(cabi_realloc_idx));
-  b.emit(Instruction::LocalSet(chunk_slot));
-  b.emit(Instruction::LocalGet(chunk_slot));
-  b.emit(Instruction::I32Const(HTTP_READ_CHUNK_BYTES as i32));
-  b.emit(Instruction::Call(cabi_free_idx));
+  if let Some(sg) = stream_globals {
+    // Streaming mode: defer body reads to `consume-readable-byte-stream` and pass
+    // `HttpBody :empty` on `HttpRequest` so large payloads are never eagerly buffered.
+    b.emit(Instruction::GlobalGet(sg.token));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalTee(disc));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::LocalSet(disc));
+    b.emit(Instruction::End);
+    b.emit(Instruction::LocalGet(disc));
+    b.emit(Instruction::GlobalSet(sg.token));
+    b.emit(Instruction::LocalGet(in_stream));
+    b.emit(Instruction::GlobalSet(sg.in_stream));
+    b.emit(Instruction::LocalGet(in_body));
+    b.emit(Instruction::GlobalSet(sg.in_body));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::GlobalSet(sg.active));
 
-  // Allocate the 16-byte heap object header + length f64 slot at the arena frontier;
-  // incoming body chunks copy directly into write_off == HEAP_PTR_GLOBAL without staging buffers.
-  b.emit(Instruction::I32Const(16));
-  b.emit(Instruction::Call(arena_alloc_idx));
-  b.emit(Instruction::LocalTee(body_obj_raw));
-  b.emit(Instruction::I32Const(HEAP_MAGIC));
-  b.emit(Instruction::I32Store(mem_arg_i32(0)));
-  b.emit(Instruction::LocalGet(body_obj_raw));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalTee(body_obj_ptr));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalSet(write_off));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::LocalSet(staging_len));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::LocalSet(body_status));
+    b.emit(Instruction::I32Const(body_empty_tag_id));
+    b.emit(Instruction::LocalSet(var_tag_tmp));
+    push_alloc_enum(&mut b, arena_alloc_idx, enum_tag_id, var_tag_tmp, None, body_f64);
+  } else {
+    // Reserve a reusable 64 KiB cabi_realloc slot below body_obj so host reads never advance past write_off.
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Const(HTTP_READ_CHUNK_BYTES as i32));
+    b.emit(Instruction::Call(cabi_realloc_idx));
+    b.emit(Instruction::LocalSet(chunk_slot));
+    b.emit(Instruction::LocalGet(chunk_slot));
+    b.emit(Instruction::I32Const(HTTP_READ_CHUNK_BYTES as i32));
+    b.emit(Instruction::Call(cabi_free_idx));
 
-  b.emit(Instruction::Block(BlockType::Empty));
-  b.emit(Instruction::Loop(BlockType::Empty));
-  b.emit(Instruction::LocalGet(in_stream));
-  b.emit(Instruction::I64Const(HTTP_READ_CHUNK_BYTES));
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::Call(in_stream_read));
+    // Allocate the 16-byte heap object header + length f64 slot at the arena frontier;
+    // incoming body chunks copy directly into write_off == HEAP_PTR_GLOBAL without staging buffers.
+    b.emit(Instruction::I32Const(16));
+    b.emit(Instruction::Call(arena_alloc_idx));
+    b.emit(Instruction::LocalTee(body_obj_raw));
+    b.emit(Instruction::I32Const(HEAP_MAGIC));
+    b.emit(Instruction::I32Store(mem_arg_i32(0)));
+    b.emit(Instruction::LocalGet(body_obj_raw));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalTee(body_obj_ptr));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalSet(write_off));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalSet(staging_len));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::LocalSet(body_status));
 
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load8U(mem_arg_byte(0)));
-  b.emit(Instruction::I32Eqz);
-  b.emit(Instruction::If(BlockType::Empty));
-  // Ok(chunk)
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load(mem_arg_i32(4)));
-  b.emit(Instruction::LocalSet(raw_ptr));
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load(mem_arg_i32(8)));
-  b.emit(Instruction::LocalTee(raw_len));
-  b.emit(Instruction::I32Const(MAX_HTTP_BODY_BYTES));
-  b.emit(Instruction::LocalGet(staging_len));
-  b.emit(Instruction::I32Sub);
-  b.emit(Instruction::I32GtU);
-  b.emit(Instruction::If(BlockType::Empty));
-  push_cabi_free_if_nonzero(&mut b, cabi_free_idx, raw_ptr, &[Instruction::LocalGet(raw_len)]);
-  b.emit(Instruction::I32Const(2));
-  b.emit(Instruction::LocalSet(body_status));
-  // br 3 breaks out of outer Block (depths: 0=If(exceed), 1=If(Ok), 2=Loop, 3=Block)
-  b.emit(Instruction::Br(3));
-  b.emit(Instruction::End);
+    b.emit(Instruction::Block(BlockType::Empty));
+    b.emit(Instruction::Loop(BlockType::Empty));
+    b.emit(Instruction::LocalGet(in_stream));
+    b.emit(Instruction::I64Const(HTTP_READ_CHUNK_BYTES));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::Call(in_stream_read));
 
-  // Copy incoming chunk directly to write_off, extend HEAP_PTR_GLOBAL, and recycle the 64 KiB slot.
-  b.emit(Instruction::LocalGet(raw_len));
-  b.emit(Instruction::I32Const(0));
-  b.emit(Instruction::I32GtU);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(write_off));
-  b.emit(Instruction::I64ExtendI32U);
-  b.emit(Instruction::LocalGet(raw_len));
-  b.emit(Instruction::I64ExtendI32U);
-  b.emit(Instruction::I64Add);
-  b.emit(Instruction::I64Const(7));
-  b.emit(Instruction::I64Add);
-  b.emit(Instruction::I64Const(-8i64));
-  b.emit(Instruction::I64And);
-  b.emit(Instruction::LocalTee(needed_end_i64));
-  b.emit(Instruction::I64Const(i64::from(u32::MAX)));
-  b.emit(Instruction::I64GtU);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::Unreachable);
-  b.emit(Instruction::End);
-  b.emit(Instruction::LocalGet(needed_end_i64));
-  b.emit(Instruction::I32WrapI64);
-  b.emit(Instruction::LocalSet(aligned_end));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load8U(mem_arg_byte(0)));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Empty));
+    // Ok(chunk)
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load(mem_arg_i32(4)));
+    b.emit(Instruction::LocalSet(raw_ptr));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load(mem_arg_i32(8)));
+    b.emit(Instruction::LocalTee(raw_len));
+    b.emit(Instruction::I32Const(MAX_HTTP_BODY_BYTES));
+    b.emit(Instruction::LocalGet(staging_len));
+    b.emit(Instruction::I32Sub);
+    b.emit(Instruction::I32GtU);
+    b.emit(Instruction::If(BlockType::Empty));
+    push_cabi_free_if_nonzero(&mut b, cabi_free_idx, raw_ptr, &[Instruction::LocalGet(raw_len)]);
+    b.emit(Instruction::I32Const(2));
+    b.emit(Instruction::LocalSet(body_status));
+    // br 3 breaks out of outer Block (depths: 0=If(exceed), 1=If(Ok), 2=Loop, 3=Block)
+    b.emit(Instruction::Br(3));
+    b.emit(Instruction::End);
 
-  b.emit(Instruction::MemorySize(0));
-  b.emit(Instruction::LocalSet(current_pages));
-  b.emit(Instruction::LocalGet(current_pages));
-  b.emit(Instruction::I64ExtendI32U);
-  b.emit(Instruction::I64Const(16));
-  b.emit(Instruction::I64Shl);
-  b.emit(Instruction::LocalSet(mem_bytes_i64));
-  b.emit(Instruction::LocalGet(needed_end_i64));
-  b.emit(Instruction::LocalGet(mem_bytes_i64));
-  b.emit(Instruction::I64GtU);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(needed_end_i64));
-  b.emit(Instruction::LocalGet(mem_bytes_i64));
-  b.emit(Instruction::I64Sub);
-  b.emit(Instruction::I64Const(65_535));
-  b.emit(Instruction::I64Add);
-  b.emit(Instruction::I64Const(16));
-  b.emit(Instruction::I64ShrU);
-  b.emit(Instruction::I32WrapI64);
-  b.emit(Instruction::MemoryGrow(0));
-  b.emit(Instruction::I32Const(-1));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::Unreachable);
-  b.emit(Instruction::End);
-  b.emit(Instruction::End);
+    // Copy incoming chunk directly to write_off, extend HEAP_PTR_GLOBAL, and recycle the 64 KiB slot.
+    b.emit(Instruction::LocalGet(raw_len));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::I32GtU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(write_off));
+    b.emit(Instruction::I64ExtendI32U);
+    b.emit(Instruction::LocalGet(raw_len));
+    b.emit(Instruction::I64ExtendI32U);
+    b.emit(Instruction::I64Add);
+    b.emit(Instruction::I64Const(7));
+    b.emit(Instruction::I64Add);
+    b.emit(Instruction::I64Const(-8i64));
+    b.emit(Instruction::I64And);
+    b.emit(Instruction::LocalTee(needed_end_i64));
+    b.emit(Instruction::I64Const(i64::from(u32::MAX)));
+    b.emit(Instruction::I64GtU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::Unreachable);
+    b.emit(Instruction::End);
+    b.emit(Instruction::LocalGet(needed_end_i64));
+    b.emit(Instruction::I32WrapI64);
+    b.emit(Instruction::LocalSet(aligned_end));
 
-  b.emit(Instruction::LocalGet(write_off));
-  b.emit(Instruction::LocalGet(raw_ptr));
-  b.emit(Instruction::LocalGet(raw_len));
-  b.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
-  b.emit(Instruction::LocalGet(write_off));
-  b.emit(Instruction::LocalGet(raw_len));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalSet(write_off));
-  b.emit(Instruction::LocalGet(staging_len));
-  b.emit(Instruction::LocalGet(raw_len));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalSet(staging_len));
-  b.emit(Instruction::LocalGet(aligned_end));
-  b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
-  push_cabi_free_if_nonzero(&mut b, cabi_free_idx, raw_ptr, &[Instruction::LocalGet(raw_len)]);
-  b.emit(Instruction::End);
-  b.emit(Instruction::Else);
-  // Err(stream-error): 0 = last-operation-failed(error), 1 = closed (EOF)
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load8U(mem_arg_byte(4)));
-  b.emit(Instruction::I32Eqz);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load(mem_arg_i32(8)));
-  b.emit(Instruction::Call(error_drop));
-  b.emit(Instruction::I32Const(1));
-  b.emit(Instruction::LocalSet(body_status));
-  b.emit(Instruction::Else);
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::I32Load8U(mem_arg_byte(4)));
-  b.emit(Instruction::I32Const(1));
-  b.emit(Instruction::I32Ne);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::I32Const(1));
-  b.emit(Instruction::LocalSet(body_status));
-  b.emit(Instruction::End);
-  b.emit(Instruction::End);
-  // Break out of read Block (depths: 0=If(Err), 1=Loop, 2=Block)
-  b.emit(Instruction::Br(2));
-  b.emit(Instruction::End);
+    b.emit(Instruction::MemorySize(0));
+    b.emit(Instruction::LocalSet(current_pages));
+    b.emit(Instruction::LocalGet(current_pages));
+    b.emit(Instruction::I64ExtendI32U);
+    b.emit(Instruction::I64Const(16));
+    b.emit(Instruction::I64Shl);
+    b.emit(Instruction::LocalSet(mem_bytes_i64));
+    b.emit(Instruction::LocalGet(needed_end_i64));
+    b.emit(Instruction::LocalGet(mem_bytes_i64));
+    b.emit(Instruction::I64GtU);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(needed_end_i64));
+    b.emit(Instruction::LocalGet(mem_bytes_i64));
+    b.emit(Instruction::I64Sub);
+    b.emit(Instruction::I64Const(65_535));
+    b.emit(Instruction::I64Add);
+    b.emit(Instruction::I64Const(16));
+    b.emit(Instruction::I64ShrU);
+    b.emit(Instruction::I32WrapI64);
+    b.emit(Instruction::MemoryGrow(0));
+    b.emit(Instruction::I32Const(-1));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::Unreachable);
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
 
-  // Continue read Loop (depth: 0=Loop)
-  b.emit(Instruction::Br(0));
-  b.emit(Instruction::End);
-  b.emit(Instruction::End);
+    b.emit(Instruction::LocalGet(write_off));
+    b.emit(Instruction::LocalGet(raw_ptr));
+    b.emit(Instruction::LocalGet(raw_len));
+    b.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+    b.emit(Instruction::LocalGet(write_off));
+    b.emit(Instruction::LocalGet(raw_len));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalSet(write_off));
+    b.emit(Instruction::LocalGet(staging_len));
+    b.emit(Instruction::LocalGet(raw_len));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalSet(staging_len));
+    b.emit(Instruction::LocalGet(aligned_end));
+    b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
+    push_cabi_free_if_nonzero(&mut b, cabi_free_idx, raw_ptr, &[Instruction::LocalGet(raw_len)]);
+    b.emit(Instruction::End);
+    b.emit(Instruction::Else);
+    // Err(stream-error): 0 = last-operation-failed(error), 1 = closed (EOF)
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load8U(mem_arg_byte(4)));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load(mem_arg_i32(8)));
+    b.emit(Instruction::Call(error_drop));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::LocalSet(body_status));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::I32Load8U(mem_arg_byte(4)));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::I32Ne);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::I32Const(1));
+    b.emit(Instruction::LocalSet(body_status));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
+    // Break out of read Block (depths: 0=If(Err), 1=Loop, 2=Block)
+    b.emit(Instruction::Br(2));
+    b.emit(Instruction::End);
 
-  // Drop child input-stream before parent incoming-body.
-  b.emit(Instruction::LocalGet(in_stream));
-  b.emit(Instruction::Call(in_stream_drop));
-  b.emit(Instruction::LocalGet(in_body));
-  b.emit(Instruction::Call(in_body_drop));
+    // Continue read Loop (depth: 0=Loop)
+    b.emit(Instruction::Br(0));
+    b.emit(Instruction::End);
+    b.emit(Instruction::End);
 
-  b.emit(Instruction::LocalGet(body_status));
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(body_obj_raw));
-  b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
-  b.emit(Instruction::LocalGet(body_status));
-  b.emit(Instruction::I32Const(2));
-  b.emit(Instruction::I32Eq);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::I32Const(413));
-  b.emit(Instruction::I32Const(too_large_ptr));
-  b.emit(Instruction::I32Const(too_large_len));
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::Call(send_plain_idx));
-  b.emit(Instruction::Else);
-  b.emit(Instruction::LocalGet(1));
-  b.emit(Instruction::I32Const(400));
-  b.emit(Instruction::I32Const(bad_req_ptr));
-  b.emit(Instruction::I32Const(bad_req_len));
-  b.emit(Instruction::LocalGet(retptr));
-  b.emit(Instruction::Call(send_plain_idx));
-  b.emit(Instruction::End);
-  push_turn_cleanup_and_return(&mut b, active_turns_global, comp_globals, turn_exit_idx);
-  b.emit(Instruction::End);
+    // Drop child input-stream before parent incoming-body.
+    b.emit(Instruction::LocalGet(in_stream));
+    b.emit(Instruction::Call(in_stream_drop));
+    b.emit(Instruction::LocalGet(in_body));
+    b.emit(Instruction::Call(in_body_drop));
 
-  // Finalize the contiguous in-place buffer as HttpBody (:empty | :text String | :bytes Buffer).
-  b.emit(Instruction::LocalGet(staging_len));
-  b.emit(Instruction::I32Eqz);
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(body_obj_raw));
-  b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
-  b.emit(Instruction::I32Const(body_empty_tag_id));
-  b.emit(Instruction::LocalSet(var_tag_tmp));
-  push_alloc_enum(&mut b, arena_alloc_idx, enum_tag_id, var_tag_tmp, None, body_f64);
-  b.emit(Instruction::Else);
-  b.emit(Instruction::LocalGet(body_obj_ptr));
-  b.emit(Instruction::LocalGet(staging_len));
-  b.emit(Instruction::F64ConvertI32U);
-  b.emit(Instruction::F64Store(mem_arg_f64(0)));
+    b.emit(Instruction::LocalGet(body_status));
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(body_obj_raw));
+    b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
+    b.emit(Instruction::LocalGet(body_status));
+    b.emit(Instruction::I32Const(2));
+    b.emit(Instruction::I32Eq);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::I32Const(413));
+    b.emit(Instruction::I32Const(too_large_ptr));
+    b.emit(Instruction::I32Const(too_large_len));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::Call(send_plain_idx));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::I32Const(400));
+    b.emit(Instruction::I32Const(bad_req_ptr));
+    b.emit(Instruction::I32Const(bad_req_len));
+    b.emit(Instruction::LocalGet(retptr));
+    b.emit(Instruction::Call(send_plain_idx));
+    b.emit(Instruction::End);
+    push_turn_cleanup_and_return(&mut b, active_turns_global, comp_globals, turn_exit_idx);
+    b.emit(Instruction::End);
 
-  b.emit(Instruction::LocalGet(body_obj_ptr));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalGet(staging_len));
-  b.emit(Instruction::Call(utf8_valid_idx));
-  b.emit(Instruction::If(BlockType::Empty));
-  b.emit(Instruction::LocalGet(body_obj_raw));
-  b.emit(Instruction::I32Const(str_tag_id));
-  b.emit(Instruction::I32Store(mem_arg_i32(4)));
-  b.emit(Instruction::I32Const(body_text_tag_id));
-  b.emit(Instruction::LocalSet(var_tag_tmp));
-  b.emit(Instruction::Else);
-  b.emit(Instruction::LocalGet(body_obj_raw));
-  b.emit(Instruction::I32Const(buffer_tag_id));
-  b.emit(Instruction::I32Store(mem_arg_i32(4)));
-  b.emit(Instruction::I32Const(body_bytes_tag_id));
-  b.emit(Instruction::LocalSet(var_tag_tmp));
-  b.emit(Instruction::End);
+    // Finalize the contiguous in-place buffer as HttpBody (:empty | :text String | :bytes Buffer).
+    b.emit(Instruction::LocalGet(staging_len));
+    b.emit(Instruction::I32Eqz);
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(body_obj_raw));
+    b.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
+    b.emit(Instruction::I32Const(body_empty_tag_id));
+    b.emit(Instruction::LocalSet(var_tag_tmp));
+    push_alloc_enum(&mut b, arena_alloc_idx, enum_tag_id, var_tag_tmp, None, body_f64);
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(body_obj_ptr));
+    b.emit(Instruction::LocalGet(staging_len));
+    b.emit(Instruction::F64ConvertI32U);
+    b.emit(Instruction::F64Store(mem_arg_f64(0)));
 
-  b.emit(Instruction::LocalGet(body_obj_ptr));
-  b.emit(Instruction::F64ConvertI32U);
-  b.emit(Instruction::LocalSet(payload_f64_tmp));
-  push_alloc_enum(&mut b, arena_alloc_idx, enum_tag_id, var_tag_tmp, Some(payload_f64_tmp), body_f64);
-  b.emit(Instruction::End);
+    b.emit(Instruction::LocalGet(body_obj_ptr));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalGet(staging_len));
+    b.emit(Instruction::Call(utf8_valid_idx));
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::LocalGet(body_obj_raw));
+    b.emit(Instruction::I32Const(str_tag_id));
+    b.emit(Instruction::I32Store(mem_arg_i32(4)));
+    b.emit(Instruction::I32Const(body_text_tag_id));
+    b.emit(Instruction::LocalSet(var_tag_tmp));
+    b.emit(Instruction::Else);
+    b.emit(Instruction::LocalGet(body_obj_raw));
+    b.emit(Instruction::I32Const(buffer_tag_id));
+    b.emit(Instruction::I32Store(mem_arg_i32(4)));
+    b.emit(Instruction::I32Const(body_bytes_tag_id));
+    b.emit(Instruction::LocalSet(var_tag_tmp));
+    b.emit(Instruction::End);
+
+    b.emit(Instruction::LocalGet(body_obj_ptr));
+    b.emit(Instruction::F64ConvertI32U);
+    b.emit(Instruction::LocalSet(payload_f64_tmp));
+    push_alloc_enum(&mut b, arena_alloc_idx, enum_tag_id, var_tag_tmp, Some(payload_f64_tmp), body_f64);
+    b.emit(Instruction::End);
+  }
 
   // 6. Construct calcit.core/HttpRequest compact struct.
   b.emit(Instruction::I32Const(8 + layout_info.request_layout.payload_bytes as i32));
@@ -1896,8 +1947,25 @@ pub(super) fn build_wasi_http_incoming_handler_fn(
 
   // 7. Invoke the Calcit HTTP handler and inspect Result<HttpResponse, String>.
   b.emit(Instruction::LocalGet(req_f64));
+  if let Some(sg) = stream_globals {
+    b.emit(Instruction::GlobalGet(sg.token));
+    b.emit(Instruction::F64ConvertI32U);
+  }
   b.emit(Instruction::Call(handler_idx));
   b.emit(Instruction::LocalTee(result_f64));
+  if let Some(sg) = stream_globals {
+    // Guarantee child input-stream is dropped before parent incoming-body even if
+    // the handler skipped `consume-readable-byte-stream` or returned early.
+    b.emit(Instruction::GlobalGet(sg.active));
+    b.emit(Instruction::If(BlockType::Empty));
+    b.emit(Instruction::I32Const(0));
+    b.emit(Instruction::GlobalSet(sg.active));
+    b.emit(Instruction::GlobalGet(sg.in_stream));
+    b.emit(Instruction::Call(in_stream_drop));
+    b.emit(Instruction::GlobalGet(sg.in_body));
+    b.emit(Instruction::Call(in_body_drop));
+    b.emit(Instruction::End);
+  }
   b.emit(Instruction::I32TruncF64U);
   b.emit(Instruction::LocalTee(result_ptr));
   b.emit(Instruction::I32Load(mem_arg_i32(4)));
@@ -2302,4 +2370,375 @@ pub(super) fn build_wasi_http_incoming_handler_fn(
     vec![ValType::I32, ValType::I32],
     vec![],
   )
+}
+
+fn validate_stream_bound_literal(value: &Calcit, path: &str) -> Result<Option<u32>, String> {
+  let Calcit::Number(n) = value else {
+    return Ok(None);
+  };
+  if !n.is_finite() || n.fract() != 0.0 || *n <= 0.0 || *n > i32::MAX as f64 {
+    return Err(format!(
+      "E_COMPONENT_STREAM_LITERAL_BOUND: `{path}` must be a positive integer literal no greater than {}",
+      i32::MAX
+    ));
+  }
+  Ok(Some(*n as u32))
+}
+
+/// Emit bounded chunked consumption of the active WASI HTTP incoming body stream
+/// (`wasi:io/streams@0.2.12#[method]input-stream.blocking-read`) for
+/// `calcit.core/consume-readable-byte-stream`.
+pub(super) fn emit_wasi_http_consume_stream(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  let Some(stream_ctx) = ctx.wasi_http_stream else {
+    return Err(
+      "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` in `--world http` requires a streaming handler schema `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`"
+        .into(),
+    );
+  };
+  if args.len() != 4 {
+    return Err(format!(
+      "E_WASI_HTTP_CAPABILITY: `consume-readable-byte-stream` expects 4 arguments (stream, max-total-bytes, max-chunk-bytes, on-chunk), got {}",
+      args.len()
+    ));
+  }
+  let max_total_lit = validate_stream_bound_literal(&args[1], "consume-readable-byte-stream.max-total-bytes")?;
+  let max_chunk_lit = validate_stream_bound_literal(&args[2], "consume-readable-byte-stream.max-chunk-bytes")?;
+  if let (Some(max_total), Some(max_chunk)) = (max_total_lit, max_chunk_lit)
+    && max_chunk > max_total
+  {
+    return Err(format!(
+      "E_COMPONENT_STREAM_BOUND_ORDER: `consume-readable-byte-stream` max-chunk-bytes ({max_chunk}) cannot exceed max-total-bytes ({max_total})"
+    ));
+  }
+
+  let http_types = "wasi:http/types@0.2.12";
+  let io_streams = "wasi:io/streams@0.2.12";
+  let io_error = "wasi:io/error@0.2.12";
+  let in_stream_read = *ctx
+    .host_imports
+    .get(&(io_streams.into(), "[method]input-stream.blocking-read".into()))
+    .ok_or_else(|| "missing WASI HTTP input-stream.blocking-read import".to_owned())?;
+  let in_stream_drop = *ctx
+    .host_imports
+    .get(&(io_streams.into(), "[resource-drop]input-stream".into()))
+    .ok_or_else(|| "missing WASI HTTP input-stream drop import".to_owned())?;
+  let in_body_drop = *ctx
+    .host_imports
+    .get(&(http_types.into(), "[resource-drop]incoming-body".into()))
+    .ok_or_else(|| "missing WASI HTTP incoming-body drop import".to_owned())?;
+  let error_drop = *ctx
+    .host_imports
+    .get(&(io_error.into(), "[resource-drop]error".into()))
+    .ok_or_else(|| "missing WASI HTTP io error drop import".to_owned())?;
+  let arena_alloc_idx = ctx.runtime_fn_index["__rt_arena_alloc"];
+  let cabi_free_idx = ctx.runtime_fn_index["__cabi_free"];
+  let buffer_tag_id = *ctx
+    .tag_index
+    .get("buffer")
+    .ok_or_else(|| "missing `buffer` tag for WASI HTTP stream consumer".to_owned())? as i32;
+
+  let stream_f64 = ctx.alloc_local();
+  emit_expr(ctx, &args[0])?;
+  ctx.emit(Instruction::LocalSet(stream_f64));
+
+  let max_total_f64 = ctx.alloc_local();
+  emit_expr(ctx, &args[1])?;
+  ctx.emit(Instruction::LocalSet(max_total_f64));
+
+  let max_chunk_f64 = ctx.alloc_local();
+  emit_expr(ctx, &args[2])?;
+  ctx.emit(Instruction::LocalSet(max_chunk_f64));
+
+  let on_chunk_f64 = ctx.alloc_local();
+  emit_expr(ctx, &args[3])?;
+  ctx.emit(Instruction::LocalSet(on_chunk_f64));
+
+  let max_total_i32 = ctx.alloc_local_typed(ValType::I32);
+  let max_chunk_i32 = ctx.alloc_local_typed(ValType::I32);
+  for (src_f64, dst_i32) in [(max_total_f64, max_total_i32), (max_chunk_f64, max_chunk_i32)] {
+    ctx.emit(Instruction::LocalGet(src_f64));
+    ctx.emit(Instruction::LocalGet(src_f64));
+    ctx.emit(Instruction::F64Trunc);
+    ctx.emit(Instruction::F64Ne);
+    ctx.emit(Instruction::LocalGet(src_f64));
+    ctx.emit(f64_const(1.0));
+    ctx.emit(Instruction::F64Lt);
+    ctx.emit(Instruction::I32Or);
+    ctx.emit(Instruction::LocalGet(src_f64));
+    ctx.emit(f64_const(i32::MAX as f64));
+    ctx.emit(Instruction::F64Gt);
+    ctx.emit(Instruction::I32Or);
+    ctx.emit(Instruction::If(BlockType::Empty));
+    ctx.emit(Instruction::Unreachable);
+    ctx.emit(Instruction::End);
+    ctx.emit(Instruction::LocalGet(src_f64));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::LocalSet(dst_i32));
+  }
+  ctx.emit(Instruction::LocalGet(max_chunk_i32));
+  ctx.emit(Instruction::LocalGet(max_total_i32));
+  ctx.emit(Instruction::I32GtU);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+
+  // Verify the passed stream handle matches the current request's ReadableByteStream token.
+  let token_i32 = ctx.alloc_local_typed(ValType::I32);
+  ctx.emit(Instruction::GlobalGet(stream_ctx.globals.token));
+  ctx.emit(Instruction::LocalTee(token_i32));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.emit(Instruction::LocalGet(stream_f64));
+  ctx.emit(Instruction::LocalGet(token_i32));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+
+  let status_i32 = ctx.alloc_local_typed(ValType::I32); // 0 = ok, 1 = host error, 2 = total-limit
+  let in_stream = ctx.alloc_local_typed(ValType::I32);
+  let in_body = ctx.alloc_local_typed(ValType::I32);
+  let retptr = ctx.alloc_local_typed(ValType::I32);
+  let total_i32 = ctx.alloc_local_typed(ValType::I32);
+  let remaining_plus_one_i64 = ctx.alloc_local_typed(ValType::I64);
+  let read_len_i64 = ctx.alloc_local_typed(ValType::I64);
+  let raw_ptr = ctx.alloc_local_typed(ValType::I32);
+  let raw_len = ctx.alloc_local_typed(ValType::I32);
+  let chunk_mark = ctx.alloc_local_typed(ValType::I32);
+  let saved_live_above = ctx.alloc_local_typed(ValType::I32);
+  let saved_free_head = ctx.alloc_local_typed(ValType::I32);
+  let buf_raw = ctx.alloc_local_typed(ValType::I32);
+  let buf_ptr = ctx.alloc_local_typed(ValType::I32);
+  let buf_f64 = ctx.alloc_local();
+  let keep_going_f64 = ctx.alloc_local();
+
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(status_i32));
+
+  ctx.emit(Instruction::GlobalGet(stream_ctx.globals.active));
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::GlobalGet(stream_ctx.globals.in_stream));
+  ctx.emit(Instruction::LocalSet(in_stream));
+  ctx.emit(Instruction::GlobalGet(stream_ctx.globals.in_body));
+  ctx.emit(Instruction::LocalSet(in_body));
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::Call(arena_alloc_idx));
+  ctx.emit(Instruction::LocalSet(retptr));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(total_i32));
+
+  ctx.emit(Instruction::Block(BlockType::Empty));
+  ctx.emit(Instruction::Loop(BlockType::Empty));
+
+  // read_len = min(max_total - total + 1, max_chunk) so total == max_total probes 1 extra byte for EOF vs overflow.
+  ctx.emit(Instruction::LocalGet(max_total_i32));
+  ctx.emit(Instruction::I64ExtendI32U);
+  ctx.emit(Instruction::LocalGet(total_i32));
+  ctx.emit(Instruction::I64ExtendI32U);
+  ctx.emit(Instruction::I64Sub);
+  ctx.emit(Instruction::I64Const(1));
+  ctx.emit(Instruction::I64Add);
+  ctx.emit(Instruction::LocalTee(remaining_plus_one_i64));
+  ctx.emit(Instruction::LocalGet(max_chunk_i32));
+  ctx.emit(Instruction::I64ExtendI32U);
+  ctx.emit(Instruction::I64LtU);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::I64)));
+  ctx.emit(Instruction::LocalGet(remaining_plus_one_i64));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(max_chunk_i32));
+  ctx.emit(Instruction::I64ExtendI32U);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::LocalSet(read_len_i64));
+
+  ctx.emit(Instruction::LocalGet(in_stream));
+  ctx.emit(Instruction::LocalGet(read_len_i64));
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::Call(in_stream_read));
+
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load8U(mem_arg_byte(0)));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  // Ok(chunk)
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(4)));
+  ctx.emit(Instruction::LocalSet(raw_ptr));
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+  ctx.emit(Instruction::LocalTee(raw_len));
+  ctx.emit(Instruction::LocalGet(max_total_i32));
+  ctx.emit(Instruction::LocalGet(total_i32));
+  ctx.emit(Instruction::I32Sub);
+  ctx.emit(Instruction::I32GtU);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(raw_ptr));
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(raw_ptr));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::Call(cabi_free_idx));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::LocalSet(status_i32));
+  // Break out of read Block (depths: 0=If(exceed), 1=If(Ok), 2=Loop, 3=Block)
+  ctx.emit(Instruction::Br(3));
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::I32GtU);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(total_i32));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalSet(total_i32));
+
+  // Capture arena mark after cabi_realloc so rewinding never clobbers the host chunk slot.
+  ctx.emit(Instruction::GlobalGet(HEAP_PTR_GLOBAL));
+  ctx.emit(Instruction::LocalSet(chunk_mark));
+
+  // Allocate Calcit Buffer (8-byte header + 8-byte f64 length + raw_len bytes) and copy chunk.
+  ctx.emit(Instruction::I32Const(16));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::Call(arena_alloc_idx));
+  ctx.emit(Instruction::LocalTee(buf_raw));
+  ctx.emit(Instruction::I32Const(HEAP_MAGIC));
+  ctx.emit(Instruction::I32Store(mem_arg_i32(0)));
+  ctx.emit(Instruction::LocalGet(buf_raw));
+  ctx.emit(Instruction::I32Const(buffer_tag_id));
+  ctx.emit(Instruction::I32Store(mem_arg_i32(4)));
+  ctx.emit(Instruction::LocalGet(buf_raw));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalTee(buf_ptr));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::F64Store(mem_arg_f64(0)));
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(Instruction::I32Const(8));
+  ctx.emit(Instruction::I32Add);
+  ctx.emit(Instruction::LocalGet(raw_ptr));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+
+  // Recycle host cabi_realloc slot immediately before invoking on-chunk.
+  ctx.emit(Instruction::LocalGet(raw_ptr));
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(raw_ptr));
+  ctx.emit(Instruction::LocalGet(raw_len));
+  ctx.emit(Instruction::Call(cabi_free_idx));
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::GlobalGet(stream_ctx.comp_globals.live_above_mark));
+  ctx.emit(Instruction::LocalSet(saved_live_above));
+  ctx.emit(Instruction::GlobalGet(stream_ctx.comp_globals.free_head));
+  ctx.emit(Instruction::LocalSet(saved_free_head));
+
+  ctx.emit(Instruction::LocalGet(buf_ptr));
+  ctx.emit(Instruction::F64ConvertI32U);
+  ctx.emit(Instruction::LocalSet(buf_f64));
+  closure::emit_closure_call_from_locals(ctx, on_chunk_f64, &[buf_f64])?;
+  ctx.emit(Instruction::LocalSet(keep_going_f64));
+
+  // Reclaim ephemeral chunk buffer allocations immediately between chunks when safe.
+  ctx.emit(Instruction::GlobalGet(stream_ctx.active_turns_global));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Eq);
+  if let Some(needs_compact) = stream_ctx.pers_needs_compact_global {
+    ctx.emit(Instruction::GlobalGet(needs_compact));
+    ctx.emit(Instruction::I32Const(2));
+    ctx.emit(Instruction::I32Ne);
+    ctx.emit(Instruction::I32And);
+  }
+  ctx.emit(Instruction::GlobalGet(stream_ctx.comp_globals.live_above_mark));
+  ctx.emit(Instruction::LocalGet(saved_live_above));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::GlobalGet(stream_ctx.comp_globals.free_head));
+  ctx.emit(Instruction::LocalGet(saved_free_head));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::I32And);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(chunk_mark));
+  ctx.emit(Instruction::GlobalSet(HEAP_PTR_GLOBAL));
+  ctx.emit(Instruction::End);
+
+  ctx.emit(Instruction::LocalGet(keep_going_f64));
+  ctx.emit(f64_const(0.0));
+  ctx.emit(Instruction::F64Eq);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::LocalSet(status_i32));
+  // Break out of read Block (depths: 0=If(stop), 1=If(raw_len>0), 2=If(Ok), 3=Loop, 4=Block)
+  ctx.emit(Instruction::Br(4));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(keep_going_f64));
+  ctx.emit(f64_const(1.0));
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::Else);
+  // Err(stream-error): 0 = last-operation-failed(error), 1 = closed (EOF)
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load8U(mem_arg_byte(4)));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load(mem_arg_i32(8)));
+  ctx.emit(Instruction::Call(error_drop));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::LocalSet(status_i32));
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(retptr));
+  ctx.emit(Instruction::I32Load8U(mem_arg_byte(4)));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::I32Ne);
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::I32Const(1));
+  ctx.emit(Instruction::LocalSet(status_i32));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  // Break out of read Block (depths: 0=If(Err), 1=Loop, 2=Block)
+  ctx.emit(Instruction::Br(2));
+  ctx.emit(Instruction::End);
+
+  // Continue read Loop
+  ctx.emit(Instruction::Br(0));
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+
+  // Drop child input-stream before parent incoming-body immediately once consumption ends.
+  ctx.emit(Instruction::I32Const(0));
+  ctx.emit(Instruction::GlobalSet(stream_ctx.globals.active));
+  ctx.emit(Instruction::LocalGet(in_stream));
+  ctx.emit(Instruction::Call(in_stream_drop));
+  ctx.emit(Instruction::LocalGet(in_body));
+  ctx.emit(Instruction::Call(in_body_drop));
+  ctx.emit(Instruction::End);
+
+  let unit_local = ctx.alloc_local();
+  let err_local = ctx.alloc_local();
+  ctx.emit(Instruction::LocalGet(status_i32));
+  ctx.emit(Instruction::I32Eqz);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::F64)));
+  ctx.emit(f64_const(0.0));
+  ctx.emit(Instruction::LocalSet(unit_local));
+  heap::emit_result_enum(ctx, "ok", unit_local)?;
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::LocalGet(status_i32));
+  ctx.emit(Instruction::I32Const(2));
+  ctx.emit(Instruction::I32Eq);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::F64)));
+  heap::emit_core_enum(ctx, "StreamConsumeError", "total-limit", &[])?;
+  ctx.emit(Instruction::LocalSet(err_local));
+  heap::emit_result_enum(ctx, "err", err_local)?;
+  ctx.emit(Instruction::Else);
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::End);
+  Ok(())
 }

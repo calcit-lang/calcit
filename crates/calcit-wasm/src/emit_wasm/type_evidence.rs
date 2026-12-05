@@ -4437,6 +4437,7 @@ mod tests {
         target: WasmTarget::Core,
         boundary: WasmBoundary::Native,
         world: WasiWorld::Command,
+        wasi_http_stream: None,
         any_type_table: Default::default(),
       },
     )

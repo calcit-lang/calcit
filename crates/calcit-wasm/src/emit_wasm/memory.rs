@@ -83,6 +83,14 @@ pub(super) struct ComponentMemoryGlobals {
   pub live_above_mark: u32,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct WasiHttpStreamGlobals {
+  pub active: u32,
+  pub in_stream: u32,
+  pub in_body: u32,
+  pub token: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct WasmGlobalLayout {
   pub atom_count: u32,
@@ -92,11 +100,17 @@ pub(super) struct WasmGlobalLayout {
   pub native: Option<NativeTurnGlobals>,
   pub persistent: Option<PersistentHeapGlobals>,
   pub component: Option<ComponentMemoryGlobals>,
+  pub wasi_http_stream: Option<WasiHttpStreamGlobals>,
   pub number_stack: u32,
 }
 
 impl WasmGlobalLayout {
+  #[cfg(test)]
   pub fn compute(atom_count: u32, is_component: bool) -> Self {
+    Self::compute_with_http_stream(atom_count, is_component, false)
+  }
+
+  pub fn compute_with_http_stream(atom_count: u32, is_component: bool, has_wasi_http_stream: bool) -> Self {
     let mut next = 1 + atom_count;
     let string_tag = next;
     next += 1;
@@ -153,6 +167,18 @@ impl WasmGlobalLayout {
     } else {
       None
     };
+    let wasi_http_stream = if has_wasi_http_stream {
+      let g = WasiHttpStreamGlobals {
+        active: next,
+        in_stream: next + 1,
+        in_body: next + 2,
+        token: next + 3,
+      };
+      next += 4;
+      Some(g)
+    } else {
+      None
+    };
     let number_stack = next;
     Self {
       atom_count,
@@ -162,6 +188,7 @@ impl WasmGlobalLayout {
       native,
       persistent,
       component,
+      wasi_http_stream,
       number_stack,
     }
   }

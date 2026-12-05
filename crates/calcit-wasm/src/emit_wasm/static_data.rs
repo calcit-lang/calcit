@@ -678,6 +678,7 @@ pub(super) fn collect_reachable_program_defs(
       "HttpBody",
       "Result",
       "Option",
+      "StreamConsumeError",
     ] {
       state.enqueue(calcit_core::calcit::CORE_NS, core_def);
     }

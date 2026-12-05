@@ -69,6 +69,7 @@ fn recur_lowering_preserves_tail_and_loop_evidence_boundaries() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(1, env.clone());
@@ -255,6 +256,7 @@ fn coherent_nominal_recur_bypasses_impl_selector_and_variant_cap() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let count = super::MAX_IMPL_ALTERNATIVES + 3;
@@ -366,6 +368,7 @@ fn callee_identity_preserves_namespaces_and_specialized_arguments() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(0, env);
@@ -616,6 +619,7 @@ fn proc_spread_inlines_literals_and_rejects_runtime_lists() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(0, env);
@@ -727,6 +731,7 @@ fn anonymous_method_expansion_guard_is_scoped_to_the_body() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(0, env);
@@ -817,6 +822,7 @@ fn local_spread_call_requires_inline_lambda() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(0, env);
@@ -3527,6 +3533,7 @@ fn enum_identity_and_collection_helper_guards_preserve_type_evidence() {
       target: WasmTarget::Core,
       boundary: WasmBoundary::Native,
       world: WasiWorld::Command,
+      wasi_http_stream: None,
       any_type_table: Default::default(),
     },
   );
@@ -3575,6 +3582,7 @@ fn closure_inference_and_static_predicate_respect_lexical_let_and_parameter_shad
       target: WasmTarget::Core,
       boundary: WasmBoundary::Native,
       world: WasiWorld::Command,
+      wasi_http_stream: None,
       any_type_table: Default::default(),
     },
   );
@@ -4042,6 +4050,7 @@ fn not_if_and_nil_handle_boxed_json_bool_and_nil_under_assert_type() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let local_x = |type_info: Arc<CalcitTypeAnnotation>| {
@@ -4288,6 +4297,7 @@ fn nullable_number_equality_allows_safe_nonzero_literal_and_rejects_zero_or_heap
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(0, env);
@@ -4430,6 +4440,7 @@ fn recur_back_edge_validates_and_invalidates_scalar_origin() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -4583,6 +4594,7 @@ fn recur_dynamic_boxed_widening_rejects_map_and_raw_scalar_misuse() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -4738,6 +4750,7 @@ fn recur_dynamic_scalar_origin_change_widens_to_boxed_for_nil_check() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -4833,6 +4846,7 @@ fn dynamic_map_includes_method_preserves_target_slot_descriptor() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -4894,6 +4908,7 @@ fn map_equality_checks_value_scalar_collision() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let info = Arc::new(CalcitSymbolInfo {
@@ -5026,6 +5041,7 @@ fn list_concat_equality_checks_closed_element_types() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let info = Arc::new(CalcitSymbolInfo {
@@ -5123,6 +5139,7 @@ fn lower_nil_to_option_target_preserves_effects_and_nested_nullable_if() {
         target: WasmTarget::Core,
         boundary: WasmBoundary::Native,
         world: WasiWorld::Command,
+        wasi_http_stream: None,
         any_type_table: Default::default(),
       };
       let info = Arc::new(CalcitSymbolInfo {
@@ -5307,6 +5324,7 @@ fn dyn_box_respects_impl_selector_and_assigns_distinct_vtable_ids() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(3, env.clone());
@@ -5651,6 +5669,7 @@ fn union_equality_checks_non_colliding_members_and_cycles() {
         target: WasmTarget::Core,
         boundary: WasmBoundary::Native,
         world: WasiWorld::Command,
+        wasi_http_stream: None,
         any_type_table: Default::default(),
       };
       let mut ctx = WasmGenCtx::new(20, env);
@@ -5776,6 +5795,7 @@ fn turn_string_from_local_propagates_errors_and_compare_rejects_compounds() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -5899,6 +5919,7 @@ fn assert_type_erased_dynamic_and_colliding_closed_containers_stay_rejected() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -6016,6 +6037,7 @@ fn reachable_recur_and_callable_inference_prune_folded_nil_and_empty_destruct_li
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let ctx = WasmGenCtx::new(1, env);
@@ -6347,6 +6369,7 @@ fn generic_mutual_recursion_with_nil_predicate_specializes_scalars_and_bounds_gr
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -6521,6 +6544,7 @@ fn inline_closure_metadata_hint_filtering_and_callable_return_inference() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let ctx = WasmGenCtx::new(1, env);
@@ -6630,6 +6654,7 @@ fn empty_test_wasm_env() -> WasmCompileEnv {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   }
 }
@@ -7034,6 +7059,7 @@ fn boxed_nth_and_boxed_f64_fallback_preserve_storage_and_numbers() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
 
@@ -7161,6 +7187,7 @@ fn resolve_static_specialization_types_binds_value_args_before_inline_closures()
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let ctx = WasmGenCtx::new(0, env);
@@ -7199,6 +7226,7 @@ fn emit_variadic_equals_preserves_shared_middle_boxed_operand() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(1, env);
@@ -7265,6 +7293,7 @@ fn raw_number_equality_and_unknown_dynamic_callable_preserve_unboxed_storage() {
     target: WasmTarget::Core,
     boundary: WasmBoundary::Native,
     world: WasiWorld::Command,
+    wasi_http_stream: None,
     any_type_table: Default::default(),
   };
   let mut ctx = WasmGenCtx::new(2, env);

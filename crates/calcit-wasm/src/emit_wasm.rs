@@ -80,12 +80,13 @@ use component::{
 };
 use memory::{
   ComponentMemoryGlobals, INITIAL_PERSISTENT_COMPACT_THRESHOLD, INITIAL_PERSISTENT_SEMI_SPACE_BYTES, PersistentPromoteFns,
-  PromoteTypeTags, RelocateScratchFns, WasmGlobalLayout, WasmMemoryLayout, build_arena_reset_fn, build_rt_arena_alloc_fn,
-  build_rt_cheney_scan_fn, build_rt_commit_defref_fn, build_rt_compact_persistent_fn, build_rt_component_rewind_to_mark_fn,
-  build_rt_component_turn_enter_fn, build_rt_component_turn_exit_fn, build_rt_copy_shallow_map_node_fn, build_rt_copy_shallow_value_fn,
-  build_rt_fwd_get_fn, build_rt_fwd_grow_fn, build_rt_fwd_mark_flag_fn, build_rt_fwd_put_fn, build_rt_is_heap_ptr_fn,
-  build_rt_persistent_alloc_fn, build_rt_promote_map_node_fn, build_rt_promote_value_fn, build_rt_relocate_scratch_refs_fn,
-  build_rt_turn_end_fn, build_rt_turn_enter_fn, build_rt_work_grow_fn, build_rt_work_push_fn,
+  PromoteTypeTags, RelocateScratchFns, WasiHttpStreamGlobals, WasmGlobalLayout, WasmMemoryLayout, build_arena_reset_fn,
+  build_rt_arena_alloc_fn, build_rt_cheney_scan_fn, build_rt_commit_defref_fn, build_rt_compact_persistent_fn,
+  build_rt_component_rewind_to_mark_fn, build_rt_component_turn_enter_fn, build_rt_component_turn_exit_fn,
+  build_rt_copy_shallow_map_node_fn, build_rt_copy_shallow_value_fn, build_rt_fwd_get_fn, build_rt_fwd_grow_fn,
+  build_rt_fwd_mark_flag_fn, build_rt_fwd_put_fn, build_rt_is_heap_ptr_fn, build_rt_persistent_alloc_fn, build_rt_promote_map_node_fn,
+  build_rt_promote_value_fn, build_rt_relocate_scratch_refs_fn, build_rt_turn_end_fn, build_rt_turn_enter_fn, build_rt_work_grow_fn,
+  build_rt_work_push_fn,
 };
 use methods::{emit_call_args, emit_method_invoke, emit_type_of_local};
 use runtime::{
@@ -424,10 +425,15 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   }
   validate_wasm_target_in_program_with_emit_core(&program_data, init_ns, init_def, target, world, emit_core)?;
   validate_stdin_boundary(&program_data, init_ns, init_def, target, boundary, world)?;
+  let mut wasi_http_handler_mode = http_proxy::WasiHttpHandlerMode::Buffered;
   let mut world_import_adapters = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component {
     match world {
       WasiWorld::Command => validate_wasm_command_component_in_program(&program_data, init_ns, init_def, emit_core)?,
-      WasiWorld::Http => http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?,
+      WasiWorld::Http => {
+        let (adapters, mode) = http_proxy::validate_wasi_http_component_in_program(&program_data, init_ns, init_def, emit_core)?;
+        wasi_http_handler_mode = mode;
+        adapters
+      }
       WasiWorld::Realtime => Vec::new(),
     }
   } else {
@@ -436,6 +442,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
 
   let wasi_command_component = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Command;
   let wasi_http_proxy = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Http;
+  let wasi_http_streaming = wasi_http_proxy && wasi_http_handler_mode == http_proxy::WasiHttpHandlerMode::Streaming;
   let wasi_realtime = target == WasmTarget::Wasi && boundary == WasmBoundary::Component && world == WasiWorld::Realtime;
   let trap_diagnostics =
     (wasi_command_component || wasi_http_proxy) && reachable_wasi_effect(&program_data, init_ns, init_def, expr_uses_wasi_trap);
@@ -950,7 +957,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
 
   let atom_count = atom_initial_values.len() as u32;
   let memory_layout = WasmMemoryLayout::compute(heap_start, atom_count);
-  let global_layout = WasmGlobalLayout::compute(atom_count, boundary == WasmBoundary::Component);
+  let global_layout = WasmGlobalLayout::compute_with_http_stream(atom_count, boundary == WasmBoundary::Component, wasi_http_streaming);
   let RuntimeFns {
     fns: mut compiled_fns,
     fn_index: mut runtime_fn_index,
@@ -1766,6 +1773,14 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     &fn_defs,
     &fn_schemas,
   );
+  let wasi_http_stream_ctx = global_layout.wasi_http_stream.map(|globals| http_proxy::WasiHttpStreamContext {
+    globals,
+    active_turns_global: global_layout.active_turns,
+    comp_globals: global_layout
+      .component
+      .expect("WASI HTTP streaming requires Component memory globals"),
+    pers_needs_compact_global: global_layout.persistent.map(|pers| pers.needs_compact),
+  });
   let env = WasmCompileEnv {
     instances: Rc::new(RefCell::new(specialization::Instances {
       next: next_dyn_fn_idx.clone(),
@@ -1792,6 +1807,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     target,
     boundary,
     world,
+    wasi_http_stream: wasi_http_stream_ctx,
     any_type_table,
   };
   if has_trap_writer {
@@ -2184,6 +2200,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
         &env.string_pool,
         global_layout.active_turns,
         comp_globals,
+        global_layout.wasi_http_stream,
       ));
     } else {
       let init_arity = env.fn_arity.get(&qualified_init).copied().unwrap_or(0);
@@ -2477,6 +2494,7 @@ struct WasmCompileEnv {
   target: WasmTarget,
   boundary: WasmBoundary,
   world: WasiWorld,
+  wasi_http_stream: Option<http_proxy::WasiHttpStreamContext>,
 }
 
 fn extract_fn_parts(code: &Calcit) -> Result<(CalcitFnArgs, Vec<Calcit>), String> {
@@ -3157,6 +3175,7 @@ struct WasmGenCtx {
   target: WasmTarget,
   boundary: WasmBoundary,
   world: WasiWorld,
+  wasi_http_stream: Option<http_proxy::WasiHttpStreamContext>,
   /// Statically known closures retain the lexical local bindings visible at creation.
   /// They are specialized at known call sites instead of receiving a dynamic heap ABI.
   lambda_locals: HashMap<String, Arc<InlineClosure>>,
@@ -3275,6 +3294,7 @@ impl WasmGenCtx {
       target: env.target,
       boundary: env.boundary,
       world: env.world,
+      wasi_http_stream: env.wasi_http_stream,
       lambda_locals: HashMap::new(),
       specialization_stack: vec![],
       impl_selectors: HashMap::new(),

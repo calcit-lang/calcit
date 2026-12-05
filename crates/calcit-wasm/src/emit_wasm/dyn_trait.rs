@@ -843,6 +843,7 @@ mod tests {
       target,
       boundary,
       world: WasiWorld::Command,
+      wasi_http_stream: None,
     }
   }
 
