@@ -1556,3 +1556,33 @@ fn http_proxy_supports_get_env_with_minimal_imports_and_live_wasmtime_serve() {
     assert_eq!(String::from_utf8_lossy(&reply.body), expected, "reuse turn {turn} ({path})");
   }
 }
+
+#[test]
+fn wasi_http_build_suppresses_unreachable_trap_warnings_unless_verbose() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let quiet_out = tmp.path().join("quiet");
+  let verbose_out = tmp.path().join("verbose");
+
+  let quiet = calcit(&["examples/wasi-http-ssr/calcit.cirru", "wasi", "--world", "http"], &quiet_out);
+  let quiet_stderr = String::from_utf8_lossy(&quiet.stderr);
+  assert!(quiet.status.success(), "default wasi http build failed:\n{quiet_stderr}");
+  assert!(
+    !quiet_stderr.contains("trapping unsupported dependency"),
+    "default build must not print unreachable trap stub warnings:\n{quiet_stderr}"
+  );
+  assert!(
+    !quiet_stderr.contains("omitting unsupported dependency"),
+    "default build must not print unreachable omitted dependency warnings:\n{quiet_stderr}"
+  );
+
+  let verbose = calcit(
+    &["--verbose", "examples/wasi-http-ssr/calcit.cirru", "wasi", "--world", "http"],
+    &verbose_out,
+  );
+  let verbose_stderr = String::from_utf8_lossy(&verbose.stderr);
+  assert!(verbose.status.success(), "verbose wasi http build failed:\n{verbose_stderr}");
+  assert!(
+    verbose_stderr.contains("trapping unsupported dependency calcit.core/="),
+    "verbose build should retain unreachable trap stub diagnostics:\n{verbose_stderr}"
+  );
+}

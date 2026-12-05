@@ -1686,6 +1686,10 @@ pub fn set_verbose_preprocess(enabled: bool) {
   VERBOSE_PREPROCESS.store(enabled, Ordering::SeqCst);
 }
 
+pub fn verbose_preprocess() -> bool {
+  VERBOSE_PREPROCESS.load(Ordering::Relaxed)
+}
+
 struct PreprocessTrace {
   ns: Arc<str>,
   def: Arc<str>,

@@ -1271,7 +1271,8 @@ fn infer_hof_result_slot_kind(
       | CalcitProc::NativeListCount
       | CalcitProc::NativeMapCount
       | CalcitProc::NativeSetCount
-      | CalcitProc::NativeStrCount => ContainerSlotKind::PureScalar,
+      | CalcitProc::NativeStrCount
+      | CalcitProc::NativeBufferCount => ContainerSlotKind::PureScalar,
       CalcitProc::NativeStr => ContainerSlotKind::ExactHeapPtr,
       _ => ContainerSlotKind::DynamicBoxed,
     };

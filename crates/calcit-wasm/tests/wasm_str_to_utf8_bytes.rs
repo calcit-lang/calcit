@@ -26,9 +26,17 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
           :code $ quote $ defwasm-export check-empty ()
             let
                 buf $ .to-utf8-bytes |
+                empty-lit $ &buffer
               and
+                = buf empty-lit
                 = "|(&buffer)" $ .debug buf
+                = "|(&buffer)" $ .debug empty-lit
+                = 0 $ .len empty-lit
+                = 0 $ .count empty-lit
+                = 0 $ count empty-lit
+                = 0 $ &buffer:count empty-lit
                 = (Result :ok |) (.to-utf8 buf)
+                = (Result :ok |) (.to-utf8 empty-lit)
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
         'check-ascii $ %{} 'CodeEntry (:doc |)
@@ -36,6 +44,10 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
             let
                 buf $ .to-utf8-bytes |abc
               and (= (&buffer |61 |62 |63) buf)
+                = 3 $ .len buf
+                = 3 $ .count buf
+                = 3 $ count buf
+                = 3 $ &buffer:count buf
                 = (Result :ok |abc) (.to-utf8 buf)
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
@@ -45,6 +57,10 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
                 text "|你好🚀"
                 buf $ .to-utf8-bytes text
               and (= (&buffer |e4 |bd |a0 |e5 |a5 |bd |f0 |9f |9a |80) buf)
+                = 10 $ .len buf
+                = 10 $ .count buf
+                = 10 $ count buf
+                = 10 $ &buffer:count buf
                 = (Result :ok text) (.to-utf8 buf)
           :examples $ []
           :schema $ quote $ Fn (-> Bool)
@@ -53,6 +69,14 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
             let
                 bad $ json-parse |123
               &buffer:from-utf8 bad
+              , true
+          :examples $ []
+          :schema $ quote $ Fn (-> Bool) (:open :intrinsic)
+        'trap-non-buffer-count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-non-buffer-count ()
+            let
+                bad $ json-parse |123
+              &buffer:count bad
               , true
           :examples $ []
           :schema $ quote $ Fn (-> Bool) (:open :intrinsic)
@@ -104,4 +128,11 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
   trap_fn
     .call(&mut store, ())
     .expect_err("dynamic non-String passed to &buffer:from-utf8 must trap");
+
+  let trap_count_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "trap-non-buffer-count")
+    .expect("missing trap-non-buffer-count export");
+  trap_count_fn
+    .call(&mut store, ())
+    .expect_err("dynamic non-Buffer passed to &buffer:count must trap");
 }

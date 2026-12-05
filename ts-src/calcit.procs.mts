@@ -3922,9 +3922,6 @@ export let _$n_get_os = (): CalcitTag => {
 const hexBytePattern = /^[0-9a-fA-F]{2}$/;
 
 export let _$n_buffer = (...xs: CalcitValue[]): Uint8Array => {
-  if (xs.length === 0) {
-    throw new Error("&buffer expected hex values, but received none");
-  }
   const buf = new Uint8Array(xs.length);
   for (let idx = 0; idx < xs.length; idx++) {
     const x = xs[idx];
@@ -3940,6 +3937,17 @@ export let _$n_buffer = (...xs: CalcitValue[]): Uint8Array => {
     }
   }
   return buf;
+};
+
+/** Return the byte length of a Buffer (Uint8Array). */
+export let _$n_buffer_$o_count = function (buf: CalcitValue): number {
+  if (arguments.length !== 1) {
+    throw new Error("&buffer:count takes 1 argument");
+  }
+  if (!(buf instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:count expected a Buffer, got: ${toString(buf, true)}`);
+  }
+  return buf.length;
 };
 
 let utf8Encoder: TextEncoder | undefined;

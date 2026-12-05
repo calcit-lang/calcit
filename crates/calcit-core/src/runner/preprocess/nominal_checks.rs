@@ -2047,9 +2047,11 @@ pub(super) fn validate_explicit_trait_call(
       receiver.get_location().or_else(|| head.get_location()),
     )
   })?;
+  let receiver_traits = trait_list_for_receiver(receiver_type.as_ref(), scope_types);
   if let Some(cause) = classify_dynamic_dispatch_receiver(Some(receiver_type.as_ref()), current_function_has_js_ffi_feature())
     && (!matches!(cause, DynamicDispatchReceiverCause::UnboundGeneric(_))
-      || !(scope_types.proves_trait_bound(&receiver_type, &CalcitTypeAnnotation::Trait(Arc::new(trait_def.clone())))
+      || !(receiver_traits.is_some()
+        || scope_types.proves_trait_bound(&receiver_type, &CalcitTypeAnnotation::Trait(Arc::new(trait_def.clone())))
         || trait_def.get_default(method_name).is_some()))
   {
     return Err(reject(
@@ -2064,28 +2066,108 @@ pub(super) fn validate_explicit_trait_call(
     ));
   }
 
-  let matching_count = if let Some(traits) = trait_list_for_receiver(receiver_type.as_ref(), scope_types) {
-    let reachable = reachable_dispatch_traits(&traits).unwrap_or(traits);
-    reachable.iter().filter(|candidate| candidate.has_same_origin(&trait_def)).count()
-  } else {
-    get_impls_from_type(receiver_type.as_ref())
-      .unwrap_or_default()
-      .iter()
-      .filter(|candidate| candidate.implements_trait(&trait_def))
-      .count()
-  };
-  match matching_count {
-    1 => Ok(()),
-    0 if trait_def.get_default(method_name).is_some() => Ok(()),
-    0 if core_impl_list_symbol_from_type_annotation(receiver_type.as_ref()).is_some() => Err(reject(
+  if receiver_traits.is_none()
+    && let Some(union_def) = receiver_type.resolve_to_union()
+  {
+    if trait_def.get_default(method_name).is_some() || receiver_type.satisfies_trait_bound(&trait_def) {
+      return Ok(());
+    }
+    let missing_members = union_def
+      .checked_members()
+      .ok()
+      .map(|members| {
+        members
+          .iter()
+          .filter(|member| !member.annotation.satisfies_trait_bound(&trait_def))
+          .map(|member| member.annotation.describe())
+          .collect::<Vec<_>>()
+      })
+      .unwrap_or_default();
+    let detail = if missing_members.is_empty() {
+      String::new()
+    } else {
+      format!(". Union members without impl: {}", missing_members.join(", "))
+    };
+    return Err(reject(
       "E_TRAIT_CALL_IMPL_MISSING",
       format!(
-        "&trait-call {} .{method_name} has no implementation for receiver `{}`",
+        "&trait-call {} .{method_name} has no implementation for receiver `{}`{detail}",
         trait_def.origin_label(),
         receiver_type.describe()
       ),
       receiver.get_location().or_else(|| head.get_location()),
-    )),
+    ));
+  }
+
+  let (matching_count, has_complete_trait_set, available_traits) = if let Some(traits) = receiver_traits {
+    let reachable = reachable_dispatch_traits(&traits).unwrap_or(traits);
+    let count = reachable
+      .iter()
+      .filter(|candidate| CalcitTypeAnnotation::trait_references_match(candidate, &trait_def))
+      .count();
+    let mut available = Vec::new();
+    for candidate in &reachable {
+      let label = candidate.origin_label();
+      if !available.contains(&label) {
+        available.push(label);
+      }
+    }
+    (count, true, available)
+  } else {
+    let impls = get_impls_from_type(receiver_type.as_ref());
+    let count = impls
+      .as_deref()
+      .unwrap_or_default()
+      .iter()
+      .filter(|candidate| {
+        candidate
+          .origin
+          .as_deref()
+          .is_some_and(|origin| CalcitTypeAnnotation::trait_references_match(origin, &trait_def))
+      })
+      .count();
+    let mut available = Vec::new();
+    if let Some(impls) = &impls {
+      for candidate in impls {
+        if let Some(origin) = &candidate.origin {
+          let label = origin.origin_label();
+          if !available.contains(&label) {
+            available.push(label);
+          }
+        }
+      }
+    }
+    let receiver_load_failed = if let CalcitTypeAnnotation::TypeRef(name, _) = receiver_type.as_ref()
+      && let Some((ns, def)) = name.trim_start_matches('\'').trim_start_matches(':').rsplit_once('/')
+    {
+      runner::evaluate_symbol_from_program(def, ns, None, &CallStackList::default()).is_err()
+    } else {
+      false
+    };
+    let complete = !receiver_load_failed
+      && (core_impl_list_symbol_from_type_annotation(receiver_type.as_ref()).is_some()
+        || (impls.is_some() && type_inference::expr_has_complete_impls(receiver, receiver_type.as_ref(), scope_types)));
+    (count, complete, available)
+  };
+  match matching_count {
+    1 => Ok(()),
+    0 if trait_def.get_default(method_name).is_some() => Ok(()),
+    0 if has_complete_trait_set => {
+      let available_summary = if available_traits.is_empty() {
+        "none".to_owned()
+      } else {
+        available_traits.join(", ")
+      };
+      Err(reject(
+        "E_TRAIT_CALL_IMPL_MISSING",
+        format!(
+          "&trait-call {} .{method_name} has no implementation for receiver `{}`. Implemented traits: {available_summary}",
+          trait_def.origin_label(),
+          receiver_type.describe()
+        ),
+        receiver.get_location().or_else(|| head.get_location()),
+      ))
+    }
     0 => Ok(()),
     _ => Err(reject(
       "E_DUPLICATE_TRAIT_IMPL",

@@ -71,7 +71,7 @@ impl CalcitProc {
       TurnTag => Raises("the value is not a string, tag or symbol"),
       NativeGetDefSchema => Raises("the definition is not found"),
       NativeBuffer => Raises("a byte is neither a number nor a two-digit hex string"),
-      NativeBufferFromUtf8 => Total,
+      NativeBufferCount | NativeBufferFromUtf8 => Total,
       NativeBufferToUtf8 => Result("invalid UTF-8 bytes are returned as Result :err"),
       NativeExtractCodeIntoEdn => Raises("the value contains a ref, buffer, buf-list, recur or trait"),
       NativeDataToCode => Raises("the data contains a value with no code form, such as a function"),

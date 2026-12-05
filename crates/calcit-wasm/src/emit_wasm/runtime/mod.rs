@@ -1325,6 +1325,10 @@ pub(super) fn build_runtime_fns(
   fn_index.insert(String::from("__rt_buffer_from_utf8"), buffer_from_utf8_idx);
   fns.push(build_rt_buffer_from_utf8(string_tag, buffer_tag, is_heap_ptr_idx, arena_alloc_idx));
 
+  let buffer_count_idx = base_index + fns.len() as u32;
+  fn_index.insert(String::from("__rt_buffer_count"), buffer_count_idx);
+  fns.push(build_rt_buffer_count(buffer_tag, is_heap_ptr_idx));
+
   // Option niche & compact struct/enum field codecs
   let option_from_niche_ptr_idx = base_index + fns.len() as u32;
   fn_index.insert(String::from("__rt_option_from_niche_ptr"), option_from_niche_ptr_idx);

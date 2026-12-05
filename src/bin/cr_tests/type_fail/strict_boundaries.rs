@@ -1158,6 +1158,133 @@ fn strict_explicit_trait_call_rejects_unproven_dispatch_before_runtime() {
 }
 
 #[test]
+fn strict_explicit_trait_call_reports_missing_impl_for_nominal_dyn_generic_and_union_receivers() {
+  run_with_large_stack(|| {
+    let _strict = StrictTypesReset::enabled();
+    let cases = [
+      (
+        "top-level struct parameter without impl",
+        r#"ns app.main
+deftrait Render
+  .render $ Fn Self (-> String)
+defstruct Card (:title String)
+defn show-card (c)
+  hint-fn $ Fn Card (-> String)
+  &trait-call Render :render c
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  let ((_s (show-card (Card :title |hi))))
+    , &unit
+"#,
+        &["app.main/Render", ".render", "Implemented traits:", "calcit.core/Debug"][..],
+      ),
+      (
+        "local struct value without impl",
+        r#"ns app.main
+deftrait Render
+  .render $ Fn Self (-> String)
+defstruct Card (:title String)
+defn main! ()
+  hint-fn $ Fn (-> String)
+  let ((c (Card :title |hi)))
+    &trait-call Render :render c
+"#,
+        &["app.main/Render", ".render", "Implemented traits:", "calcit.core/Debug"][..],
+      ),
+      (
+        "top-level enum parameter without impl",
+        r#"ns app.main
+deftrait Render
+  .render $ Fn Self (-> String)
+defenum Status (:ok) (:err String)
+defn show-status (s)
+  hint-fn $ Fn Status (-> String)
+  &trait-call Render :render s
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  let ((_s (show-status (Status :ok))))
+    , &unit
+"#,
+        &["app.main/Render", ".render", "Implemented traits:", "calcit.core/Debug"][..],
+      ),
+      (
+        "DynTrait receiver calling unimplemented trait",
+        r#"ns app.main
+deftrait TraitA
+  .a $ Fn Self (-> String)
+deftrait TraitB
+  .b $ Fn Self (-> String)
+defn call-b (d)
+  hint-fn $ Fn (Dyn TraitA) (-> String)
+  &trait-call TraitB :b d
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  , call-b
+  , &unit
+"#,
+        &["app.main/TraitB", ".b", "Implemented traits:", "app.main/TraitA"][..],
+      ),
+      (
+        "bounded generic receiver calling unimplemented trait",
+        r#"ns app.main
+deftrait TraitA
+  .a $ Fn Self (-> String)
+deftrait TraitB
+  .b $ Fn Self (-> String)
+defn call-b (x)
+  hint-fn $ Fn T (-> String) (:generics T) (:where $ T TraitA)
+  &trait-call TraitB :b x
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  , call-b
+  , &unit
+"#,
+        &["app.main/TraitB", ".b", "Implemented traits:", "app.main/TraitA"][..],
+      ),
+      (
+        "closed union with member lacking impl",
+        r#"ns app.main
+defunion TextOrNum String Number
+defn count-it (v)
+  hint-fn $ Fn TextOrNum (-> Number)
+  &trait-call calcit.core/Countable :count v
+defn main! ()
+  hint-fn $ Fn (-> Unit)
+  let ((_n (count-it |hi)))
+    , &unit
+"#,
+        &["calcit.core/Countable", ".count", "Union members without impl:", "number"][..],
+      ),
+    ];
+
+    for (label, source, expected_fragments) in cases {
+      builtins::effects::init_effects_states();
+      let mut snap = snapshot::Snapshot::default();
+      snap.files.insert(
+        "app.main".to_owned(),
+        snapshot::create_file_from_snippet(source).expect("app code should parse"),
+      );
+      let entries = prepare_snapshot_entries(snap);
+      let err = run_check_only(&entries).expect_err(&format!("{label} must fail check-only"));
+      assert!(
+        err.contains("E_TRAIT_CALL_IMPL_MISSING"),
+        "{label}: expected E_TRAIT_CALL_IMPL_MISSING, got: {err}"
+      );
+      assert!(
+        !err.contains("E_FN_RETURN_UNPROVEN"),
+        "{label}: must not misreport E_FN_RETURN_UNPROVEN, got: {err}"
+      );
+      for fragment in expected_fragments {
+        assert!(
+          err.contains(fragment),
+          "{label}: expected diagnostic fragment `{fragment}`, got: {err}"
+        );
+      }
+    }
+  });
+}
+
+#[test]
 fn strict_specialized_map_contracts_reject_concrete_callbacks_for_open_payload() {
   run_with_large_stack(|| {
     let main_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {

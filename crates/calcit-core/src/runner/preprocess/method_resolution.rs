@@ -126,6 +126,7 @@ pub(super) fn try_specialize_polymorphic_call(
     ("count", T::Map(_, _)) => NativeMapCount,
     ("count", T::Set(_)) => NativeSetCount,
     ("count", T::String) => NativeStrCount,
+    ("count", T::Buffer) => NativeBufferCount,
     ("count", T::EnumValue(_) | T::AnonymousEnum) => NativeEnumCount,
     ("count", T::StructValue(_)) => NativeStructCount,
     // empty?

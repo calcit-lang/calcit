@@ -2662,10 +2662,7 @@ pub fn async_sleep(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<Calcit
 }
 
 pub fn buffer(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
-  if xs.is_empty() {
-    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&buffer expected hex values, but received none:", xs);
-  }
-  let mut buf: Vec<u8> = Vec::new();
+  let mut buf: Vec<u8> = Vec::with_capacity(xs.len());
   for x in xs {
     match x {
       Calcit::Number(n) => {
@@ -2703,6 +2700,24 @@ pub fn buffer(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
     }
   }
   Ok(Calcit::Buffer(buf.into()))
+}
+
+/// Return the byte length of an immutable Buffer.
+pub fn buffer_count(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 1 {
+    return Err(CalcitErr::use_str(
+      CalcitErrKind::Arity,
+      format!("&buffer:count expected 1 argument, got {}", xs.len()),
+    ));
+  }
+  let [Calcit::Buffer(bytes)] = xs else {
+    let msg = format!(
+      "&buffer:count expected a Buffer, but received: {}",
+      type_of(std::slice::from_ref(&xs[0]))?.lisp_str(),
+    );
+    return Err(CalcitErr::use_str(CalcitErrKind::Type, msg));
+  };
+  Ok(Calcit::Number(bytes.len() as f64))
 }
 
 /// Encode a String as UTF-8 bytes into an immutable Buffer.
@@ -3796,6 +3811,33 @@ mod tests {
       let type_err = buffer_from_utf8(&[bad]).expect_err("non-String should fail");
       assert_eq!(type_err.kind, CalcitErrKind::Type);
       assert!(type_err.msg.contains("&buffer:from-utf8 expected a String"));
+    }
+  }
+
+  #[test]
+  fn buffer_zero_args_and_buffer_count_validate_arity_and_type() {
+    let empty = buffer(&[]).expect("0-arg &buffer should create an empty buffer");
+    assert_eq!(empty, Calcit::Buffer(Vec::new().into()));
+    assert_eq!(empty.to_string(), "(&buffer)");
+    assert_eq!(buffer_count(&[empty]).unwrap(), Calcit::Number(0.0));
+    assert_eq!(
+      buffer_count(&[Calcit::Buffer(vec![0x0a, 0xff, 0x01].into())]).unwrap(),
+      Calcit::Number(3.0)
+    );
+
+    let zero_arity = buffer_count(&[]).expect_err("0 args should fail");
+    assert_eq!(zero_arity.kind, CalcitErrKind::Arity);
+    assert!(zero_arity.msg.contains("&buffer:count expected 1 argument, got 0"));
+
+    let two_arity =
+      buffer_count(&[Calcit::Buffer(Vec::new().into()), Calcit::Buffer(Vec::new().into())]).expect_err("2 args should fail");
+    assert_eq!(two_arity.kind, CalcitErrKind::Arity);
+    assert!(two_arity.msg.contains("&buffer:count expected 1 argument, got 2"));
+
+    for bad in [Calcit::Number(1.0), Calcit::Nil, Calcit::new_str("ff"), Calcit::tag("buf")] {
+      let type_err = buffer_count(&[bad]).expect_err("non-Buffer should fail");
+      assert_eq!(type_err.kind, CalcitErrKind::Type);
+      assert!(type_err.msg.contains("&buffer:count expected a Buffer"));
     }
   }
 }

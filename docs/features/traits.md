@@ -72,6 +72,7 @@ defimpl Meter Scalable $ .scale $ fn (self factor)
 编译器仅在**类型定义所在命名空间**或 **Trait 定义所在命名空间**查找 `defimpl Type Trait`（孤儿规则），且全程序每个 `(Type, Trait)` 至多允许唯一实现（静态连贯，WASM 直接单态化分派）：
 
 - 若同一类型实现的两个不同 Trait 含同名方法，裸调 `.method` 报 `E_AMBIGUOUS_TRAIT_METHOD`，须用 `&trait-call TraitA :method val` 显式指定来源。
+- 对未实现目标 Trait 的具体类型（内建类型、静态连贯的 `defstruct`/`defenum`、`(Dyn Trait)`、带 `:where` 约束的泛型或闭合 `defunion`）调用 `&trait-call Trait :method val`，会在调用点直接报 `E_TRAIT_CALL_IMPL_MISSING`，并列出 Trait 名、方法名、接收者类型及该接收者已实现的 Trait 列表，而非延后暴露为返回类型未证明错误。
 - Trait 名表示能力而非值类型，不能直接作参数类型（`Fn MyTrait ...` 报 `E_TRAIT_AS_TYPE`），须写 `:where (T MyTrait)` 或 `(Dyn MyTrait)`。
 
 运行期能力断言与内省示例：
