@@ -1,6 +1,6 @@
 ---
 title: "WASI Realtime 状态组件（--world realtime）"
-summary: "使用 calcit wasi --world realtime 将纯 Calcit 实时状态机直接编译为 calcit:realtime@0.1.0 WASI 组件，无需在业务仓库编写或编译 Rust 宿主"
+summary: "使用 calcit wasi --world realtime 将纯 Calcit 实时状态机直接编译为遵循 calcit:realtime@0.1.0 契约的 WASI 组件，无需在业务仓库编写或编译 Rust 宿主"
 scope: "core"
 kind: "guide"
 category: "installation"
@@ -20,15 +20,15 @@ related:
 
 # WASI Realtime 状态组件（`--world realtime`）
 
-`calcit wasi --world realtime` 将 Calcit 实时应用状态机直接编译并封装为标准的 `calcit:realtime@0.1.0` WebAssembly Component，输出到目标目录的 `program.wasm`。业务项目无需再复制 `wit/` 或编写、编译 Rust `wasi-host`，只需要由 [`calcit-wss`](https://github.com/calcit-lang/calcit-wss)（`wss.wasi` 模块）作为共享原生宿主加载并托管生成的组件。
+`calcit wasi --world realtime` 将 Calcit 实时应用状态机直接编译并封装为遵循 `calcit:realtime@0.1.0`（`world realtime`）契约的 WebAssembly Component，输出到目标目录的 `program.wasm`。业务项目无需再复制 `wit/` 或编写、编译 Rust `wasi-host`，只需要由 [`calcit-wss`](https://github.com/calcit-lang/calcit-wss)（`wss.wasi` 模块）作为共享原生宿主加载并托管生成的组件。
 
 ```text
 Browser (calcit js) <-- WebSocket --> calcit-wss (app.wasi-host) <-- Canonical ABI --> .calcit/wasi-out/program.wasm (app.wasi-server + app.wasi-model)
 ```
 
-## 1. 组件边界接口（`calcit:realtime@0.1.0`）
+## 1. 组件边界接口（`calcit:realtime@0.1.0` 契约）
 
-组件入口命名空间须通过 `defwasm-export` 导出以下 5 个同步函数，且结构体字段与枚举分支须保持 WIT 声明顺序：
+`calcit:realtime@0.1.0`（`world realtime`）是编译器内置校验与 `calcit-wss` 宿主（`wasmtime::component::bindgen!({ world: "realtime" })`）使用的 WIT 契约名称；实际产出的 `program.wasm` 以 **world 顶层裸函数** 形式直接导出以下 5 个同步函数（而非嵌套的 `calcit:realtime/realtime@0.1.0` 接口）。组件入口命名空间须通过 `defwasm-export` 导出这 5 个函数，且结构体字段与枚举分支须保持 WIT 声明顺序：
 
 | 导出函数 | Calcit 参数与返回值 Schema | 说明 |
 | --- | --- | --- |
@@ -48,11 +48,41 @@ defstruct StepResult
   :dirty Bool
   :reel-length UInt32
 
-defenum EngineError
-  :invalid-wire String
-  :invalid-snapshot String
-  :unknown-op String
+defenum EngineError (:invalid-wire String) (:invalid-snapshot String) (:unknown-op String)
 ```
+
+使用 `wasm-tools component wit program.wasm` 检查编译产物时，由于 WebAssembly Component 二进制本身不携带外部 WIT 包名/世界名，且这 5 个导出是 `world` 级顶层裸函数，输出形态为：
+
+```wit
+package root:component;
+
+world root {
+  record outbound-frame {
+    sid: u32,
+    payload: string,
+  }
+
+  record step-result {
+    frames: list<outbound-frame>,
+    dirty: bool,
+    reel-length: u32,
+  }
+
+  variant engine-error {
+    invalid-wire(string),
+    invalid-snapshot(string),
+    unknown-op(string),
+  }
+
+  export init-state: func(snapshot-edn: string) -> result<_, engine-error>;
+  export on-connect: func(sid: u32, now-ms: u64) -> result<step-result, engine-error>;
+  export on-message: func(sid: u32, payload: string, op-id: string, now-ms: u64) -> result<step-result, engine-error>;
+  export on-disconnect: func(sid: u32, now-ms: u64) -> result<step-result, engine-error>;
+  export export-snapshot: func() -> string;
+}
+```
+
+> 若自定义宿主需要通过带包名的嵌套 `interface`（如 `export calcit:realtime/realtime@0.1.0;`）进行组合或校验，请注意传 `--emit-core` 输出的 Canonical ABI 核心模块仍以顶层裸名导出这 5 个函数及对应的 `cabi_post_*`（例如 `init-state`、`cabi_post_init-state`），不能直接对嵌套 `interface` world 执行 `wasm-tools component embed` / `new`；需要先通过导出重命名或薄适配层映射为接口限定名（如 `calcit:realtime/realtime@0.1.0#init-state`）后再封装目标 WIT 包。
 
 ## 2. 零 Rust 业务工程结构与配置
 
@@ -79,18 +109,18 @@ defenum EngineError
 
 ### 3.1 `app.wasi-server` 状态组件导出示例
 
+下方示例假设 `decode-op`、`encode-snapshot`、`decode-snapshot` 与 `updater` 来自 `app.wasi-model`（`decode-op` 把线协议文本解码为名义 `Op`，`updater` 为纯状态转移）；`*store` 与 5 个 `defwasm-export` 在 `calcit.cirru` 的 `CodeEntry` 中均需声明对应的 `:schema`（读写 `*store` 的函数附带 `:features :state`），确保严格校验与 WASM 持久堆精确追踪：
+
 ```cirru.no-check
-; defref 以定义条目的 :schema 声明闭合 Ref 类型，确保严格验证与 WASM 持久堆精确追踪
 '*store $ %{} 'CodeEntry (:doc |)
   :code $ quote $ defref *store initial-store
   :schema $ quote $ Ref app.wasi-model/Store
 
-; decode-op 与 updater 来自 app.wasi-model：前者把线协议文本解码为名义 Op，后者是纯状态转移
-
 defwasm-export init-state (snapshot-text)
-  hint-fn $ Fn String $ -> (Result Unit EngineError)
-  if (.blank? snapshot-text)
-    Result :ok &unit
+  hint-fn $ Fn String
+    -> $ Result Unit EngineError
+    :features :state
+  if (.blank? snapshot-text) (Result :ok &unit)
     match (decode-snapshot snapshot-text)
       (:ok store)
         do (reset! *store store) (Result :ok &unit)
@@ -98,56 +128,57 @@ defwasm-export init-state (snapshot-text)
         Result :err $ EngineError :invalid-snapshot msg
 
 defwasm-export on-connect (sid now-ms)
-  hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
+  hint-fn $ Fn UInt32 UInt64
+    -> $ Result StepResult EngineError
+    :features :state
   let
-      frame $ OutboundFrame :sid sid :payload (encode-snapshot @*store)
-    Result :ok $ StepResult (:frames ([] frame)) (:dirty false) (:reel-length 0)
+      frame $ OutboundFrame :sid sid :payload $ encode-snapshot @*store
+    Result :ok $ StepResult :frames ([] frame) :dirty false :reel-length $ assert-type 0 UInt32
 
 defwasm-export on-message (sid payload op-id now-ms)
-  hint-fn $ Fn UInt32 String String UInt64 $ -> (Result StepResult EngineError)
+  hint-fn $ Fn UInt32 String String UInt64
+    -> $ Result StepResult EngineError
+    :features :state
   match (decode-op payload)
     (:err msg)
       Result :err $ EngineError :invalid-wire msg
     (:ok op)
       let
           next-store $ swap! *store $ fn (store) (updater store op)
-          ; 多会话广播可在 `*sessions` 中记录已连接的 `sid` 并为每个会话生成一条 `OutboundFrame`
-          frame $ OutboundFrame :sid sid :payload (encode-snapshot next-store)
-        Result :ok $ StepResult (:frames ([] frame)) (:dirty true) (:reel-length 0)
+          ; "多会话广播可在 *sessions 中记录已连接的 sid 并为每个会话生成一条 OutboundFrame"
+          frame $ OutboundFrame :sid sid :payload $ encode-snapshot next-store
+        Result :ok $ StepResult :frames ([] frame) :dirty true :reel-length $ assert-type 0 UInt32
 
 defwasm-export on-disconnect (sid now-ms)
   hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
-  Result :ok $ StepResult (:frames ([])) (:dirty false) (:reel-length 0)
+  Result :ok $ StepResult :frames ([]) :dirty false :reel-length $ assert-type 0 UInt32
 
 defwasm-export export-snapshot ()
-  hint-fn $ Fn (-> String)
+  hint-fn $ Fn (-> String) (:features :state)
   encode-snapshot @*store
 ```
 
 ### 3.2 `app.wasi-host` 原生托管入口示例
 
+`*host-task` 与 `*ctrl-c-task` 在 `CodeEntry` 中显式声明 `:schema $ quote $ Ref $ Option FfiTask`：
+
 ```cirru.no-check
-; `*host-task` / `*ctrl-c-task` 显式声明 `:schema $ quote $ Ref $ Option FfiTask`
-defref *host-task $ assert-type None (Option FfiTask)
-defref *ctrl-c-task $ assert-type None (Option FfiTask)
+defref *host-task $ assert-type None $ Option FfiTask
+
+defref *ctrl-c-task $ assert-type None $ Option FfiTask
 
 defn main! ()
   hint-fn $ Fn (-> Unit) (:features :state :io)
   let
-      config $ wss.wasi/RealtimeHostConfig
-        :component-path |.calcit/wasi-out/program.wasm
-        :storage-path $ Some |storage/calcit.cirru
-        :host |127.0.0.1
-        :port 5021
-        :max-memory-bytes 67108864
+      config $ wss.wasi/RealtimeHostConfig :component-path |.calcit/wasi-out/program.wasm :storage-path (Some |storage/calcit.cirru) :host |127.0.0.1 :port 5021 :max-memory-bytes 67108864
       on-event $ fn (ev)
         hint-fn $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
         match ev
-          (:listening addr health) (println "|listening:" addr health)
+          (:listening addr health) (println |listening: addr health)
           (:snapshot-saved reel-length) (println "|snapshot saved, reel length:" reel-length)
           (:error msg) (eprintln "|host error:" msg)
-    reset! *host-task $ Some (wss.wasi/wss-serve-realtime-component! config on-event)
-    reset! *ctrl-c-task $ Some (calcit.std.process/on-ctrl-c! on-exit!)
+    reset! *host-task $ Some $ wss.wasi/wss-serve-realtime-component! config on-event
+    reset! *ctrl-c-task $ Some $ calcit.std.process/on-ctrl-c! on-exit!
 ```
 
 ## 4. 构建、静态校验与端到端测试

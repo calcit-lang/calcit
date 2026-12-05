@@ -102,6 +102,6 @@ cargo test --profile ci --test wasi_http_compose_cli
 
 ## 限制
 
-- 当前跨组件 `record` / `variant` 需要使 WIT 声明顺序与 Calcit 字母序保持一致（如 `digest-info` 的 `algorithm`、`hex`）。
+- 跨组件 `record` / `variant` 须使 Calcit 中的 `defstruct` 字段 / `defenum` 变体源码声明顺序与对应 WIT 定义顺序保持一致（如 `digest-info` 的 `algorithm`、`hex`；Component ABI 边界保留源码声明顺序，见 [WASM Component 边界](../../docs/installation/wasm-component-boundary.md)）。
 - `--world http --emit-core` 仅支持同步 Canonical ABI `defwasm-import`，不支持异步组件导入。
 - `/api/webhook/sign` 与 `/api/webhook/verify` 仅接受 UTF-8 文本请求体；`/api/hash` 同时支持文本与二进制字节体；`/api/hash/raw` 仅接受空体或非 UTF-8 二进制体并返回原始 32 字节摘要。

@@ -31,7 +31,7 @@ Calcit 以同一份 [Core Language（静态核心）](core-language.md) 驱动�
 
 | 能力维度 | 共享静态核心（Core） | 浏览器 / Node 路线（`calcit js`） | WASI 微型服务路线（`calcit wasi`） |
 | --- | --- | --- | --- |
-| **产物形态** | `calcit.cirru` Snapshot | ES Modules（`.mjs`）+ Source Map v3 | WASI 0.3 Component / HTTP Proxy / `calcit:realtime@0.1.0` 组件（`.wasm`） |
+| **产物形态** | `calcit.cirru` Snapshot | ES Modules（`.mjs`）+ Source Map v3 | WASI 0.3 Component / HTTP Proxy / Realtime 状态组件（`.wasm`，遵循 `calcit:realtime@0.1.0` 契约） |
 | **类型与数据** | `Struct`/`Enum`/`Union`/`Tuple`、`Option`/`Result`、`List`/`Map`/`Set`、`Buffer` | 完整核心类型 + `edn:from-dynamic` / `try-decode-map-as` | 闭合单态核心类型 + `JsonValue` / `EdnValue` / 闭合 EDN 编解码 |
 | **状态模型** | 不可变持久化数据 | 顶层 `defref` + `add-watch!` 驱动 Respo 增量渲染与热重载 | 单次请求隔离或受控顶层状态；HTTP / Realtime 宿主管理实例复用与快照 |
 | **宿主互操作** | 禁止直接裸调宿主 | `:js-ffi` + `defexternal` + `js-cast` + `JsNullish` + `:ffi :js` | `defwasm-import` / `defwasm-export`、`--world http` / `--world realtime` + `wss.wasi` |
@@ -237,7 +237,7 @@ calcit-bindgen generate target/interface.cirru --core-module target/core/program
 
 ### 4.5 零 Rust WASI Realtime 状态组件（`--world realtime`）
 
-需要持久化并广播实时状态的协同后端无需再自行编写 Rust `wasi-host`，直接用 `calcit wasi --world realtime` 把纯 Calcit 状态机编译成标准 `calcit:realtime@0.1.0` Component，并由 `calcit-wss` 提供的 `wss.wasi/wss-serve-realtime-component!` 作为原生宿主运行；详见 [WASI Realtime 状态组件](installation/wasi-realtime.md)。
+需要持久化并广播实时状态的协同后端无需再自行编写 Rust `wasi-host`，直接用 `calcit wasi --world realtime` 把纯 Calcit 状态机编译成遵循 `calcit:realtime@0.1.0`（`world realtime`）契约的 WebAssembly Component（以顶层裸函数导出 5 个生命周期入口，`wasm-tools component wit` 显示为 `package root:component; world root`），并由 `calcit-wss` 提供的 `wss.wasi/wss-serve-realtime-component!` 作为原生宿主运行；详见 [WASI Realtime 状态组件](installation/wasi-realtime.md)。
 
 ## 5. 浏览器与 WASI 共享契约闭环（Static Core 全栈模式）
 

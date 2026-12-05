@@ -692,7 +692,7 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 
 ### WASI Realtime（`--world realtime`）
 
-`calcit wasi --world realtime` 将实时应用的状态机命名空间直接封装为标准 `calcit:realtime@0.1.0` Component（输出 `<emit-path>/program.wasm`），无需在业务项目内维护 Rust `wasi-host` 或手工编写 WIT 包装代码。组件入口所属包须导出 `restore-snapshot`、`on-connect`、`on-disconnect`、`on-message` 与 `dump-snapshot` 五个同步 `defwasm-export` 函数（可共用 `calcit-wss` 的 `wss.realtime` 契约类型），外部由 `wss.wasi`（如 `wss-serve-realtime-component!`）作为原生宿主加载运行，完整接入步骤与约束见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
+`calcit wasi --world realtime` 将实时应用的状态机命名空间直接封装为遵循 `calcit:realtime@0.1.0`（`world realtime`）契约的 WebAssembly Component（输出 `<emit-path>/program.wasm`，以顶层裸函数导出 5 个入口，`wasm-tools component wit` 输出为 `package root:component; world root`），无需在业务项目内维护 Rust `wasi-host` 或手工编写 WIT 包装代码。组件入口所属包须导出 `init-state`、`on-connect`、`on-disconnect`、`on-message` 与 `export-snapshot` 五个同步 `defwasm-export` 函数（可共用 `calcit-wss` 的 `wss.realtime` 契约类型），外部由 `wss.wasi`（如 `wss-serve-realtime-component!`）作为原生宿主加载运行，完整接入步骤与约束见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
 
 限制：
 
