@@ -294,6 +294,132 @@ fn pregathered_call_generics(
   pregathered
 }
 
+/// Resolve the effective parameter type at `arg_idx`, unwrapping `Variadic` and
+/// falling back to `rest_type` for arguments past the fixed parameter list.
+fn expected_param_type_at(
+  arg_types: &[Arc<CalcitTypeAnnotation>],
+  rest_type: Option<&Arc<CalcitTypeAnnotation>>,
+  arg_idx: usize,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let raw = arg_types.get(arg_idx).or(rest_type).or_else(|| {
+    arg_types
+      .last()
+      .filter(|last| matches!(last.as_ref(), CalcitTypeAnnotation::Variadic(_)))
+  })?;
+  Some(match raw.as_ref() {
+    CalcitTypeAnnotation::Variadic(inner) => inner.clone(),
+    _ => raw.clone(),
+  })
+}
+
+/// Returns true when an unpreprocessed expression contains a bare tag literal in
+/// value position whose typing/coercion depends on an expected enum type from
+/// context (e.g. `:red`, `([] :red)`, `(if c :red :blue)`, `(&let (...) :red)`).
+fn expr_needs_generic_context(expr: &Calcit) -> bool {
+  match expr {
+    Calcit::Tag(_) => true,
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Symbol { sym, .. }) => match sym.as_ref() {
+        "[]" | "#{}" => items.iter().skip(1).any(expr_needs_generic_context),
+        "{}" => items.iter().skip(1).any(|pair| match pair {
+          Calcit::List(kv) => kv.get(1).is_some_and(expr_needs_generic_context),
+          _ => false,
+        }),
+        "&{}" => items.iter().skip(2).step_by(2).any(expr_needs_generic_context),
+        "if" => items.get(2).is_some_and(expr_needs_generic_context) || items.get(3).is_some_and(expr_needs_generic_context),
+        "either" | "when" => items.iter().skip(2).any(expr_needs_generic_context),
+        "let" | "&let" | "do" => items.iter().last().is_some_and(expr_needs_generic_context),
+        "match" | "case" => items.iter().skip(2).any(|arm| match arm {
+          Calcit::List(arm_items) => arm_items.iter().last().is_some_and(expr_needs_generic_context),
+          other => expr_needs_generic_context(other),
+        }),
+        _ => false,
+      },
+      Some(Calcit::Proc(CalcitProc::List | CalcitProc::Set)) => items.iter().skip(1).any(expr_needs_generic_context),
+      Some(Calcit::Proc(CalcitProc::NativeMap)) => items.iter().skip(2).step_by(2).any(expr_needs_generic_context),
+      Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+        items.get(2).is_some_and(expr_needs_generic_context) || items.get(3).is_some_and(expr_needs_generic_context)
+      }
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => items.iter().last().is_some_and(expr_needs_generic_context),
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
+/// Order call arguments into two passes when contextual generic typing is active:
+/// Pass 1 preprocesses independently typed arguments first so they establish
+/// concrete type-variable bindings; Pass 2 preprocesses contextual arguments
+/// (such as bare tag literals at generic positions) with those bindings already
+/// resolved, regardless of operand order (#3179).
+pub(super) fn compute_generic_arg_preprocess_order(
+  args: &CalcitList,
+  generics: &[Arc<str>],
+  arg_types: &[Arc<CalcitTypeAnnotation>],
+  rest_type: Option<&Arc<CalcitTypeAnnotation>>,
+  pre_bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  contextual_enabled: bool,
+) -> (Vec<usize>, bool) {
+  let default_order: Vec<usize> = (0..args.len()).collect();
+  if !contextual_enabled
+    || generics.is_empty()
+    || args.len() < 2
+    || args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+  {
+    return (default_order, false);
+  }
+
+  let unbound_callee_vars = |expected: &Arc<CalcitTypeAnnotation>| -> Vec<Arc<str>> {
+    let substituted = expected.substitute_type_vars(pre_bindings);
+    crate::calcit::type_annotation::free_type_variable_names(std::slice::from_ref(&substituted))
+      .into_iter()
+      .filter(|name| generics.contains(name))
+      .collect()
+  };
+
+  let mut candidate_deferred = vec![false; args.len()];
+  let mut candidate_vars: Vec<Vec<Arc<str>>> = vec![Vec::new(); args.len()];
+  let mut independent_vars: HashSet<Arc<str>> = HashSet::new();
+
+  for (idx, arg) in args.iter().enumerate() {
+    let Some(expected) = expected_param_type_at(arg_types, rest_type, idx) else {
+      continue;
+    };
+    let vars = unbound_callee_vars(&expected);
+    if vars.is_empty() {
+      continue;
+    }
+    if expr_needs_generic_context(arg) {
+      candidate_deferred[idx] = true;
+      candidate_vars[idx] = vars;
+    } else if !expected.any_component(|part| part.resolve_to_nonoptional_fn().is_some()) {
+      independent_vars.extend(vars);
+    }
+  }
+
+  if independent_vars.is_empty() {
+    return (default_order, false);
+  }
+
+  let mut pass1 = Vec::with_capacity(args.len());
+  let mut pass2 = Vec::new();
+  for idx in 0..args.len() {
+    if candidate_deferred[idx] && candidate_vars[idx].iter().any(|v| independent_vars.contains(v)) {
+      pass2.push(idx);
+    } else {
+      pass1.push(idx);
+    }
+  }
+
+  if pass2.is_empty() {
+    return (default_order, false);
+  }
+
+  pass1.extend(pass2);
+  let reordered = pass1.iter().enumerate().any(|(pos, &idx)| pos != idx);
+  (pass1, reordered)
+}
+
 pub(super) fn preprocess_list_call(
   xs: &Arc<CalcitList>,
   scope_defs: &HashSet<Arc<str>>,
@@ -1389,11 +1515,27 @@ fn preprocess_list_call_at(
           let complete_struct_literal = matches!(&head_form, Calcit::Proc(CalcitProc::NativeStruct))
             && args.len() % 2 == 1
             && !args.iter().any(|arg| matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)));
-          args.traverse_result::<CalcitErr>(&mut |a| {
+          let (callable_arg_order, callable_reordered) = if !matches!(&head_form, Calcit::Proc(_) | Calcit::Method(..))
+            && let Some(signature) = callable_contract.as_ref()
+          {
+            compute_generic_arg_preprocess_order(
+              &args,
+              &signature.generics,
+              &signature.arg_types,
+              signature.rest_type.as_ref(),
+              &callable_bindings,
+              contextual_generic_typing_enabled(),
+            )
+          } else {
+            ((0..args.len()).collect(), false)
+          };
+          let mut processed_callable_args: Vec<Option<Calcit>> = if callable_reordered { vec![None; args.len()] } else { Vec::new() };
+          for arg_idx in callable_arg_order {
+            let a = &args[arg_idx];
             if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = a {
               has_spread = true;
               ys = ys.push(a.to_owned());
-              return Ok(());
+              continue;
             }
             if !has_spread
               && matches!(&head_form, Calcit::Proc(CalcitProc::NativeImplNew))
@@ -1438,7 +1580,7 @@ fn preprocess_list_call_at(
                 )?
               };
               ys = ys.push(Calcit::from(vec![p0, p1, p2]));
-              return Ok(());
+              continue;
             }
             // A retired method reports its migration before the callback is
             // checked against a contract that no longer exists.
@@ -1586,10 +1728,7 @@ fn preprocess_list_call_at(
               callable_contract.as_ref().and_then(|signature| {
                 member_inputs = !callable_bindings.is_empty();
                 result_pattern = Some(signature.return_type.substitute_type_vars(&callable_bindings));
-                signature
-                  .arg_types
-                  .get(ys.len() - 1)
-                  .or(signature.rest_type.as_ref())
+                expected_param_type_at(&signature.arg_types, signature.rest_type.as_ref(), arg_idx)
                   .map(|expected| expected.substitute_type_vars(&callable_bindings))
               })
             } else {
@@ -1617,10 +1756,8 @@ fn preprocess_list_call_at(
             HostSinkFrame::set_current_arg_host_nullish(
               !has_spread
                 && callable_contract.as_ref().is_some_and(|signature| {
-                  signature
-                    .arg_types
-                    .get(ys.len() - 1)
-                    .or(signature.rest_type.as_ref())
+                  expected_param_type_at(&signature.arg_types, signature.rest_type.as_ref(), arg_idx)
+                    .as_ref()
                     .is_some_and(is_js_nullish_param)
                 }),
             );
@@ -1697,7 +1834,7 @@ fn preprocess_list_call_at(
             // Nested Dynamic preserves known container shape, not concrete members.
             if !has_spread
               && let Some(signature) = callable_contract.as_ref()
-              && let Some(expected) = signature.arg_types.get(ys.len() - 1).or(signature.rest_type.as_ref())
+              && let Some(expected) = expected_param_type_at(&signature.arg_types, signature.rest_type.as_ref(), arg_idx)
               && !empty_container_has_no_type_evidence(&form, expected.as_ref())
               && let Some(actual) = resolve_type_value(&form, scope_types)
             {
@@ -1713,10 +1850,15 @@ fn preprocess_list_call_at(
                 callable_bindings = candidate;
               }
             }
-            ys = ys.push(form);
+            if callable_reordered {
+              processed_callable_args[arg_idx] = Some(form);
+            } else {
+              ys = ys.push(form);
+            }
             // Once the receiver is known, an external-object method hands
             // its remaining arguments to JS.
-            if ys.len() == 2
+            if !callable_reordered
+              && ys.len() == 2
               && matches!(&head_form, Calcit::Method(_, calcit::MethodKind::Invoke(_)))
               && let Some(receiver_type) = ys.get(1).and_then(|receiver| resolve_type_value(receiver, scope_types))
               && trait_list_for_receiver(receiver_type.as_ref(), scope_types)
@@ -1724,8 +1866,12 @@ fn preprocess_list_call_at(
             {
               HostSinkFrame::mark_current_sink();
             }
-            Ok(())
-          })?;
+          }
+          if callable_reordered {
+            for form in processed_callable_args.into_iter().flatten() {
+              ys = ys.push(form);
+            }
+          }
         }
 
         // Check for struct field access after processing arguments
@@ -2677,10 +2823,23 @@ pub(super) fn preprocess_known_function_call(
   // Process arguments with type-aware preprocessing for Fn-typed params.
   // A Fn-typed parameter offers its contract to the argument, so an inline
   // lambda there takes its parameter types from it.
-  for (arg_idx, a) in args.iter().enumerate() {
+  // For generic calls, preprocess independently typed arguments before
+  // contextual arguments (such as bare tag literals) so operand order does
+  // not affect type-variable resolution (#3179).
+  let (arg_order, _reordered) = compute_generic_arg_preprocess_order(
+    &args,
+    &info.generics,
+    &info.arg_types,
+    info.rest_type.as_ref(),
+    &preprocessing_type_bindings,
+    contextual_generic_typing_enabled(),
+  );
+  let mut processed_args: Vec<Option<Calcit>> = vec![None; args.len()];
+  for arg_idx in arg_order {
+    let a = &args[arg_idx];
     if let Calcit::Syntax(CalcitSyntax::ArgSpread, _) = a {
       has_spread = true;
-      ys = ys.push(a.to_owned());
+      processed_args[arg_idx] = Some(a.to_owned());
       continue;
     }
 
@@ -2698,15 +2857,14 @@ pub(super) fn preprocess_known_function_call(
     let can_refresh_cases = callee_cases_schema.is_some();
     let staged_args = if arg_idx > 0 && (can_refresh_checked_contract || can_refresh_core_types || can_refresh_cases) {
       let contextual_arg = resolve_callback_constructor(a, scope_defs, scope_types, file_ns, check_warnings, call_stack)?;
-      let processed_count = ys.len().saturating_sub(1);
       let staged_values = args
         .iter()
         .enumerate()
         .map(|(idx, original)| {
-          if idx < processed_count {
-            ys.get(idx + 1).cloned().unwrap_or_else(|| original.clone())
-          } else if idx == arg_idx {
+          if idx == arg_idx {
             contextual_arg.clone()
+          } else if let Some(done) = processed_args[idx].as_ref() {
+            done.clone()
           } else {
             original.clone()
           }
@@ -2760,11 +2918,18 @@ pub(super) fn preprocess_known_function_call(
     }
 
     // Set expected fn type hint if this arg position has a Fn-typed param
-    let expected_type = active_expected_types.get(arg_idx).map(|expected| {
+    let expected_type = expected_param_type_at(
+      active_expected_types,
+      (!has_spread && contextual_generic_typing_enabled())
+        .then_some(info.rest_type.as_ref())
+        .flatten(),
+      arg_idx,
+    )
+    .map(|expected| {
       let expected = if contextual_generic_typing_enabled() {
         expected.substitute_type_vars(&preprocessing_type_bindings)
       } else {
-        expected.clone()
+        expected
       };
       // Nominal names in the callee schema resolve in its declaration namespace, not the caller's (#2027).
       resolve_namespace_type_refs_for_body(expected, &info.def_ns)
@@ -2820,8 +2985,11 @@ pub(super) fn preprocess_known_function_call(
         .as_ref()
         .is_none_or(|expected| expected.contains_type_var() || matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic))
     {
-      let mut staged = ys.drop_left().iter().cloned().collect::<Vec<_>>();
-      staged.extend(args.iter().skip(arg_idx).cloned());
+      let staged = args
+        .iter()
+        .enumerate()
+        .map(|(idx, original)| processed_args[idx].clone().unwrap_or_else(|| original.clone()))
+        .collect::<Vec<_>>();
       type_checking::specialize_core_expected_types(&info, &CalcitList::from(staged.as_slice()), scope_types, &info.arg_types)
         .and_then(|specialized| specialized.get(arg_idx).cloned())
         .filter(|expected| !expected.contains_type_var() && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic))
@@ -2875,9 +3043,11 @@ pub(super) fn preprocess_known_function_call(
     } else if let Some(slot) = offered_slot {
       Some(slot)
     } else if info.def_ns.as_ref() == calcit::CORE_NS && !has_spread {
-      let mut staged = ys.drop_left().iter().cloned().collect::<Vec<_>>();
-      staged.push(a.to_owned());
-      staged.extend(args.iter().skip(arg_idx + 1).cloned());
+      let staged = args
+        .iter()
+        .enumerate()
+        .map(|(idx, original)| processed_args[idx].clone().unwrap_or_else(|| original.clone()))
+        .collect::<Vec<_>>();
       type_checking::specialize_core_expected_types(&info, &CalcitList::from(staged.as_slice()), scope_types, &info.arg_types)
         .and_then(|specialized| specialized.get(arg_idx).cloned())
         .filter(|expected| !expected.contains_type_var())
@@ -2910,7 +3080,19 @@ pub(super) fn preprocess_known_function_call(
     let form = result?;
     // Same empty-seed widening as the proc and method folds (#2646).
     let is_fold = can_refresh_core_types && arg_idx == 2 && matches!(info.name.as_ref(), "fold" | "foldl" | "reduce");
-    let form = match widened_fold_accumulator(is_fold, &ys, expected_type.as_ref(), &form, scope_types) {
+    let fold_prefix = if is_fold
+      && let (Some(receiver), Some(seed)) = (
+        processed_args.first().and_then(Option::as_ref),
+        processed_args.get(1).and_then(Option::as_ref),
+      ) {
+      Some(CalcitList::new_inner_from(&[head_form.clone(), receiver.clone(), seed.clone()]))
+    } else {
+      None
+    };
+    let form = match fold_prefix
+      .as_ref()
+      .and_then(|prefix| widened_fold_accumulator(is_fold, prefix, expected_type.as_ref(), &form, scope_types))
+    {
       Some(widened) => {
         check_warnings.borrow_mut().truncate(warnings_before);
         let result = preprocess_argument_with_context(
@@ -2945,8 +3127,8 @@ pub(super) fn preprocess_known_function_call(
 
     if contextual_generic_typing_enabled()
       && (!info.generics.is_empty() || checked_contract.is_some() || refreshed_checked_contract.is_some())
-      && let Some(expected) = active_expected_types.get(arg_idx)
-      && let Some(binding_expected) = info.arg_types.get(arg_idx).or(info.rest_type.as_ref()).or(Some(expected))
+      && let Some(binding_expected) = expected_param_type_at(&info.arg_types, info.rest_type.as_ref(), arg_idx)
+        .or_else(|| expected_param_type_at(active_expected_types, None, arg_idx))
       && !(matches!(binding_expected.as_ref(), CalcitTypeAnnotation::TypeVar(_))
         && empty_container_has_no_type_evidence(&form, binding_expected.as_ref()))
       && let Some(actual) = resolve_type_value(&form, scope_types)
@@ -3001,6 +3183,9 @@ pub(super) fn preprocess_known_function_call(
       }
     }
 
+    processed_args[arg_idx] = Some(form);
+  }
+  for form in processed_args.into_iter().flatten() {
     ys = ys.push(form);
   }
   let processed_call_args = CalcitList::from(ys.drop_left());
