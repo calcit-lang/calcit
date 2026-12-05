@@ -9,7 +9,7 @@
 
 - [`calcit.cirru`](calcit.cirru)：
   - `pricing.core`（`--static-core`）：定义 `CustomerTier`、`LineItem`、`OrderInput`、`Quote`、`QuoteError` 与纯定价规则（`tier-discount-percent`、`evaluate-quote`、`format-quote-summary`），并附带 `:unit` 测试。
-  - `pricing.main`：通过 `defwasm-export` 暴露 3 个同步 Canonical ABI 函数。所有 `defstruct` 字段与 `defenum` 变体按字母序排列，与 [`wit/pricing.wit`](wit/pricing.wit) 一一对应。
+  - `pricing.main`：通过 `defwasm-export` 暴露 3 个同步 Canonical ABI 函数。所有跨边界 `defstruct` 字段与 `defenum` 变体的源码声明顺序与 [`wit/pricing.wit`](wit/pricing.wit) 一一对应。
 - [`wit/pricing.wit`](wit/pricing.wit)：声明 `package demo:pricing@0.1.0;` 与 `world pricing`，供离线 `wasm-tools component embed` 与 `wasm-tools component new` 使用。
 
 在仓库根目录执行校验与打包：
@@ -80,7 +80,7 @@ CALCIT_WASI_REQUIRE_LIVE_TOOLS=1 cargo test --profile ci --test wasi_polyglot_co
 
 ## 限制
 
-- Producer Component 中跨边界的 `defstruct` 字段与 `defenum` 变体声明必须按字母序排列，才能与 `wit/pricing.wit` 中的 Canonical ABI 内存布局一致。
+- Producer Component 中跨边界的 `defstruct` 字段与 `defenum` 变体须保持与 `wit/pricing.wit` 一致的源码声明顺序（Component ABI 边界保留源码声明顺序，见 [WASM Component 边界](../../docs/installation/wasm-component-boundary.md)）。
 - `calcit wasm --boundary component` 导出的同步函数使用 `world` 级顶层导出名（如 `evaluate-quote`），因此 `wit/pricing.wit` 直接在 `world pricing` 中声明导出函数，而非嵌套 `interface` 导出。
 - 仓库默认 CI 不在线拉取 npm 包；`jco` 消费端测试仅在 `PATH` 中已存在 `jco` 时执行 live smoke，否则显式跳过，可在本地联网环境用上述 `npm` 命令完整复现。
 - `hosts/spin.toml` 与 `hosts/wadm.yaml` 面向支持 `wasi:http@0.2.12` 的宿主版本；仓库 CI 环境未安装 `spin` 与 `wash` 守护进程，由 `wasi_polyglot_component_cli` 通过 WIT 接口审计验证契约一致性。

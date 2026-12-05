@@ -64,4 +64,4 @@ let
 
 ## 零 Rust WASI 实时服务端部署（`--world realtime`）
 
-上述纯 `updater` 与名义 `Store` 模型可直接通过 `calcit calcit.cirru --entry wasi-server wasi --world realtime --emit-path .calcit/wasi-out/` 编译为标准的 `calcit:realtime@0.1.0` WASI 组件（`.calcit/wasi-out/program.wasm`），并由共享原生宿主 [`calcit-wss`](https://github.com/calcit-lang/calcit-wss)（`wss.wasi`）托管 WebSocket 会话与持久化，业务仓库无需编写任何 Rust 或 WIT 样板代码，具体用法与接口规范见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
+上述纯 `updater` 与名义 `Store` 模型可直接通过 `calcit calcit.cirru --entry wasi-server wasi --world realtime --emit-path .calcit/wasi-out/` 编译为遵循 `calcit:realtime@0.1.0`（`world realtime`）契约的 WebAssembly Component（`.calcit/wasi-out/program.wasm`，以顶层裸函数导出 5 个入口，`wasm-tools component wit` 显示为 `package root:component; world root`），并由共享原生宿主 [`calcit-wss`](https://github.com/calcit-lang/calcit-wss)（`wss.wasi`）托管 WebSocket 会话与持久化，业务仓库无需编写任何 Rust 或 WIT 样板代码，具体用法与接口规范见 [WASI Realtime 状态组件](../installation/wasi-realtime.md)。
