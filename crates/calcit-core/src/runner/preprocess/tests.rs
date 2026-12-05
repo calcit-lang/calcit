@@ -10726,3 +10726,79 @@ fn special_js_intrinsic_signature_and_call_inference_stay_consistent() {
   let shadowed_ty = infer_type_from_expr(&shadowed_call, &scope).expect("shadowed local spread should use local contract");
   assert!(matches!(shadowed_ty.as_ref(), CalcitTypeAnnotation::Number));
 }
+
+#[test]
+fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_shares_generic() {
+  let t: Arc<str> = Arc::from("T");
+  let u: Arc<str> = Arc::from("U");
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(t.clone()));
+  let u_var = Arc::new(CalcitTypeAnnotation::TypeVar(u.clone()));
+  let empty_bindings = HashMap::new();
+  let concrete = Calcit::Number(1.0);
+  let tag_red = Calcit::tag("red");
+  let tag_blue = Calcit::tag("blue");
+
+  // `= :red (Color :red)` (variadic rest parameter `T (& T)`): concrete arg 1 runs before contextual arg 0.
+  let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+    &CalcitList::from(&[tag_red.clone(), concrete.clone()] as &[Calcit]),
+    std::slice::from_ref(&t),
+    std::slice::from_ref(&t_var),
+    Some(&t_var),
+    &empty_bindings,
+    true,
+  );
+  assert_eq!(order, vec![1, 0]);
+  assert!(reordered);
+
+  // `= (Color :red) :red`: already in Pass 1 / Pass 2 order.
+  let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+    &CalcitList::from(&[concrete.clone(), tag_red.clone()] as &[Calcit]),
+    std::slice::from_ref(&t),
+    std::slice::from_ref(&t_var),
+    Some(&t_var),
+    &empty_bindings,
+    true,
+  );
+  assert_eq!(order, vec![0, 1]);
+  assert!(!reordered);
+
+  // `= :red :blue`: no concrete peer shares `T`, so plain tags stay in source order.
+  let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+    &CalcitList::from(&[tag_red.clone(), tag_blue.clone()] as &[Calcit]),
+    std::slice::from_ref(&t),
+    std::slice::from_ref(&t_var),
+    Some(&t_var),
+    &empty_bindings,
+    true,
+  );
+  assert_eq!(order, vec![0, 1]);
+  assert!(!reordered);
+
+  // `= :red :blue (Color :red)`: variadic arg 2 runs before both contextual tags.
+  let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+    &CalcitList::from(&[tag_red.clone(), tag_blue, concrete.clone()] as &[Calcit]),
+    std::slice::from_ref(&t),
+    &[t_var.clone(), Arc::new(CalcitTypeAnnotation::Variadic(t_var.clone()))],
+    None,
+    &empty_bindings,
+    true,
+  );
+  assert_eq!(order, vec![2, 0, 1]);
+  assert!(reordered);
+
+  // `foldl xs :red (fn (acc x) ...)`: callback parameter does NOT defer the tag seed.
+  let callback_param = Arc::new(CalcitTypeAnnotation::from_function_parts(
+    vec![u_var.clone(), t_var.clone()],
+    u_var.clone(),
+  ));
+  let (order, reordered) = call_lowering::compute_generic_arg_preprocess_order(
+    &CalcitList::from(&[concrete.clone(), tag_red, concrete] as &[Calcit]),
+    &[t, u],
+    &[Arc::new(CalcitTypeAnnotation::List(t_var)), u_var, callback_param],
+    None,
+    &empty_bindings,
+    true,
+  );
+  assert_eq!(order, vec![0, 1, 2]);
+  assert!(!reordered);
+}
