@@ -6305,6 +6305,7 @@ fn validate_wasm_target_rejects_js_string_primitives() {
     CalcitProc::NativeJsStrToLowerCase,
     CalcitProc::NativeJsStrReplace,
     CalcitProc::NativeJsStrReplaceRegex,
+    CalcitProc::NativeJsStrCharCodeAt,
   ] {
     let expr = Calcit::from(vec![Calcit::Proc(proc), Calcit::new_str("abc")]);
     let err = super::validation::find_unsupported_wasm_runtime_construct(&expr, "app.main/demo")

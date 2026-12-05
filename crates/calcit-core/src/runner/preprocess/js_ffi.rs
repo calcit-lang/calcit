@@ -215,7 +215,12 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
     Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS => {
       matches!(
         def.as_ref(),
-        "js-string" | "js-string:to-upper-case" | "js-string:to-lower-case" | "js-string:replace" | "js-string:replace-regex"
+        "js-string"
+          | "js-string:to-upper-case"
+          | "js-string:to-lower-case"
+          | "js-string:replace"
+          | "js-string:replace-regex"
+          | "js-string:char-code-at"
       )
     }
     Calcit::Proc(
@@ -223,11 +228,15 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
       | CalcitProc::NativeJsStrToUpperCase
       | CalcitProc::NativeJsStrToLowerCase
       | CalcitProc::NativeJsStrReplace
-      | CalcitProc::NativeJsStrReplaceRegex,
+      | CalcitProc::NativeJsStrReplaceRegex
+      | CalcitProc::NativeJsStrCharCodeAt,
     ) => true,
     Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type)) => {
       is_core_js_string_type(receiver_type.as_ref())
-        && matches!(name.as_ref(), "to-upper-case" | "to-lower-case" | "replace" | "replace-regex")
+        && matches!(
+          name.as_ref(),
+          "to-upper-case" | "to-lower-case" | "replace" | "replace-regex" | "char-code-at"
+        )
     }
     _ => false,
   }
@@ -287,7 +296,11 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
       if ns.as_ref() == calcit::CORE_NS
         && matches!(
           def.as_ref(),
-          "js-string:to-upper-case" | "js-string:to-lower-case" | "js-string:replace" | "js-string:replace-regex"
+          "js-string:to-upper-case"
+            | "js-string:to-lower-case"
+            | "js-string:replace"
+            | "js-string:replace-regex"
+            | "js-string:char-code-at"
         ) =>
     {
       Some("JS string method")
@@ -297,11 +310,15 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
       | CalcitProc::NativeJsStrToUpperCase
       | CalcitProc::NativeJsStrToLowerCase
       | CalcitProc::NativeJsStrReplace
-      | CalcitProc::NativeJsStrReplaceRegex,
+      | CalcitProc::NativeJsStrReplaceRegex
+      | CalcitProc::NativeJsStrCharCodeAt,
     ) => Some("JS string primitive operation"),
     Calcit::Method(name, calcit::MethodKind::Invoke(receiver_type))
       if is_core_js_string_type(receiver_type.as_ref())
-        && matches!(name.as_ref(), "to-upper-case" | "to-lower-case" | "replace" | "replace-regex") =>
+        && matches!(
+          name.as_ref(),
+          "to-upper-case" | "to-lower-case" | "replace" | "replace-regex" | "char-code-at"
+        ) =>
     {
       Some("JS string method call")
     }

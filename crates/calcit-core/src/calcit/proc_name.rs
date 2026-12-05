@@ -339,6 +339,8 @@ pub enum CalcitProc {
   NativeJsStrReplace,
   #[strum(serialize = "&js-str:replace-regex")]
   NativeJsStrReplaceRegex,
+  #[strum(serialize = "&js-str:char-code-at")]
+  NativeJsStrCharCodeAt,
   // lists
   #[strum(serialize = "[]")]
   List,

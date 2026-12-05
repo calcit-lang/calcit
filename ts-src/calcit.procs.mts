@@ -4109,6 +4109,25 @@ export let _$n_js_str_$o_replace_regex = function (
   });
 };
 
+/**
+ * Read a UTF-16 code unit from a validated JavaScript string primitive via String.prototype.charCodeAt(index).
+ * Returns Option :some(codeUnit) for a valid non-negative integer index within UTF-16 length,
+ * and Option :none for empty strings or negative/non-integer/out-of-bounds indices so JS NaN never leaks.
+ */
+export let _$n_js_str_$o_char_code_at = function (s: CalcitValue, idx: CalcitValue): CalcitEnumValue {
+  if (arguments.length !== 2) {
+    throw new Error("&js-str:char-code-at takes 2 arguments");
+  }
+  const base = assertJsStringValue(s, "&js-str:char-code-at");
+  if (typeof idx !== "number") {
+    throw new TypeError(`&js-str:char-code-at expected a number index, got: ${toString(idx, true)}`);
+  }
+  if (!Number.isInteger(idx) || idx < 0 || idx >= base.length) {
+    return option_none();
+  }
+  return option_some(base.charCodeAt(idx));
+};
+
 export let _$n_cirru_nth = (xs: CalcitCirruQuote, idx: number) => {
   if (xs instanceof CalcitCirruQuote) {
     return xs.nth(idx);

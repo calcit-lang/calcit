@@ -2855,6 +2855,13 @@
           :examples $ []
           :schema $ quote $ Fn Dynamic Tag (-> Unit) (:open :reflect)
           :tags $ #{} :builtin :internal
+        '&js-str:char-code-at $ %{} 'CodeEntry
+          :doc "|internal JavaScript primitive for reading a UTF-16 code unit via String.prototype.charCodeAt(index).\nSyntax: (&js-str:char-code-at s idx)\nParams: s (string), idx (number)\nReturns: Option Number"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn String Number
+            -> $ Option Number
+          :tags $ #{} :builtin :internal
         '&js-str:check $ %{} 'CodeEntry
           :doc "|internal JavaScript primitive for checking a String value at the js-string boundary.\nSyntax: (&js-str:check s)\nParams: s (string)\nReturns: string"
           :code $ quote &runtime-implementation
@@ -6206,11 +6213,12 @@
             .replace-regex $ Fn JsString JsObject
               Fn String $ -> String
               -> String
+            .char-code-at $ Fn JsString Number $ -> (Option Number)
           :examples $ []
           :schema $ quote Trait
           :tags $ #{} :internal :trait
         'JsStringOpsImpl $ %{} 'CodeEntry (:doc "|Internal JsString method implementation.")
-          :code $ quote $ defimpl JsString JsStringOps (.to-upper-case js-string:to-upper-case) (.to-lower-case js-string:to-lower-case) (.replace js-string:replace) (.replace-regex js-string:replace-regex)
+          :code $ quote $ defimpl JsString JsStringOps (.to-upper-case js-string:to-upper-case) (.to-lower-case js-string:to-lower-case) (.replace js-string:replace) (.replace-regex js-string:replace-regex) (.char-code-at js-string:char-code-at)
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
@@ -13245,6 +13253,15 @@
           :examples $ []
           :schema $ quote $ Fn String (-> JsString) (:features :js-ffi)
           :tags $ #{} :interop
+        'js-string:char-code-at $ %{} 'CodeEntry
+          :doc "|Internal JsString method implementation for JS String.prototype.charCodeAt(index), returning Option :some with a UTF-16 code unit (0..=65535) for a valid non-negative integer index within UTF-16 length, or Option :none when the string is empty or the index is out of bounds, negative, or non-integer. Public callers should use `.char-code-at` on `(js-string s)`."
+          :code $ quote $ defn js-string:char-code-at (self idx)
+            &js-str:char-code-at (:value self) idx
+          :examples $ []
+          :schema $ quote $ Fn JsString Number
+            -> $ Option Number
+            :features :js-ffi
+          :tags $ #{} :internal :interop
         'js-string:replace $ %{} 'CodeEntry
           :doc "|Internal JsString method implementation for JS String.prototype.replace(pattern, replacement) preserving single-match string semantics. Public callers should use `.replace` on `(js-string s)`."
           :code $ quote $ defn js-string:replace (self pattern replacement)

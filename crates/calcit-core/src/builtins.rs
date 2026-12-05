@@ -518,9 +518,12 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeStrRest => strings::rest(args),
     NativeStrPadLeft => strings::pad_left(args),
     NativeStrPadRight => strings::pad_right(args),
-    NativeJsStrCheck | NativeJsStrToUpperCase | NativeJsStrToLowerCase | NativeJsStrReplace | NativeJsStrReplaceRegex => {
-      CalcitErr::err_str(CalcitErrKind::Syntax, format!("{name} is unavailable in the native runtime"))
-    }
+    NativeJsStrCheck
+    | NativeJsStrToUpperCase
+    | NativeJsStrToLowerCase
+    | NativeJsStrReplace
+    | NativeJsStrReplaceRegex
+    | NativeJsStrCharCodeAt => CalcitErr::err_str(CalcitErrKind::Syntax, format!("{name} is unavailable in the native runtime")),
     // lists
     List => lists::new_list(args),
     Append => lists::append(args),
@@ -882,6 +885,7 @@ mod tests {
         CalcitProc::NativeJsStrReplaceRegex,
         vec![Calcit::new_str("aa"), Calcit::Nil, Calcit::Nil],
       ),
+      (CalcitProc::NativeJsStrCharCodeAt, vec![Calcit::new_str("abc"), Calcit::Number(0.0)]),
     ] {
       let err = handle_proc(proc, &args, &CallStackList::default()).expect_err("JS string proc must fail in native runtime");
       assert_eq!(err.kind, CalcitErrKind::Syntax);

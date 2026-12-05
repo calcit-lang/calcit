@@ -253,6 +253,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "js-string:to-lower-case"
         | "js-string:replace"
         | "js-string:replace-regex"
+        | "js-string:char-code-at"
         | "JsString"
         | "JsStringOps"
         | "JsStringOpsImpl"
@@ -265,6 +266,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "&js-str:to-lower-case"
         | "&js-str:replace"
         | "&js-str:replace-regex"
+        | "&js-str:char-code-at"
     )
   {
     return Some(ApiLayer::JsFfiBoundary);
@@ -1076,6 +1078,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "js-string:to-lower-case"
       | "js-string:replace"
       | "js-string:replace-regex"
+      | "js-string:char-code-at"
       | "js-nullish?"
       | "js-present?"
       | "js-nullish->option"
@@ -1122,7 +1125,12 @@ fn is_forbidden_post_lowering_proc(proc: &CalcitProc) -> Option<&'static str> {
 fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
   use CalcitProc::*;
   match proc {
-    NativeJsStrCheck | NativeJsStrToUpperCase | NativeJsStrToLowerCase | NativeJsStrReplace | NativeJsStrReplaceRegex => {
+    NativeJsStrCheck
+    | NativeJsStrToUpperCase
+    | NativeJsStrToLowerCase
+    | NativeJsStrReplace
+    | NativeJsStrReplaceRegex
+    | NativeJsStrCharCodeAt => {
       Some("JS-FFI string primitive (move JS string interop into a `:target :browser`/`:node` typed FFI adapter)")
     }
     AddWatch | RemoveWatch => {
