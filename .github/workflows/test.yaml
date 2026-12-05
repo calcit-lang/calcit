@@ -325,10 +325,10 @@ jobs:
           key: published-tools-${{ runner.os }}-calcit-0.60.1-bindgen-0.1.14-rust-1.100.0
       - name: Install published Calcit 0.60.1
         if: steps.published_tools.outputs.cache-hit != 'true'
-        run: cargo install calcit --version 0.60.1 --locked
+        run: cargo install calcit --version 0.60.1 --locked --force
       - name: Install published calcit-bindgen 0.1.14
         if: steps.published_tools.outputs.cache-hit != 'true'
-        run: cargo install calcit-bindgen --version 0.1.14 --locked
+        run: cargo install calcit-bindgen --version 0.1.14 --locked --force
       - name: Run the published-version business loop
         run: bash scripts/test-published-wasi-http-business.sh
 
