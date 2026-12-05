@@ -55,6 +55,7 @@ fn main() -> Result<(), String> {
     &WasmCliOptions {
       input: cli_args.input,
       emit_path: cli_args.emit_path,
+      output_file: None,
       init_fn: cli_args.init_fn,
       reload_fn: cli_args.reload_fn,
       entry: cli_args.entry,

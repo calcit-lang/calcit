@@ -93,6 +93,7 @@ fn wasm_core_encodes_utf8_bytes_and_round_trips_without_wasi_imports() {
   let options = WasmCliOptions {
     input: snapshot_path.to_string_lossy().into_owned(),
     emit_path: emit_dir.to_string_lossy().into_owned(),
+    output_file: None,
     init_fn: None,
     reload_fn: None,
     entry: None,

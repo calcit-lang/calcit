@@ -294,6 +294,9 @@ pub struct EmitWasmCommand {
   /// output directory for program.wasm; defaults to the top-level emit path
   #[argh(option)]
   pub emit_path: Option<String>,
+  /// output file path for the compiled .wasm artifact (mutually exclusive with --emit-path)
+  #[argh(option, short = 'o')]
+  pub output: Option<String>,
   /// select a configured entry
   #[argh(option)]
   pub entry: Option<String>,
@@ -321,6 +324,9 @@ pub struct EmitWasiCommand {
   /// output directory for program.wasm; defaults to the top-level emit path
   #[argh(option)]
   pub emit_path: Option<String>,
+  /// output file path for the compiled .wasm artifact (mutually exclusive with --emit-path)
+  #[argh(option, short = 'o')]
+  pub output: Option<String>,
   /// select a configured entry
   #[argh(option)]
   pub entry: Option<String>,
@@ -2342,6 +2348,25 @@ mod wasm_command_tests {
     assert_eq!(options.init_fn.as_deref(), Some("app.main/main!"));
     assert_eq!(options.boundary, "component");
     assert_eq!(options.world, "command");
+    assert_eq!(options.output, None);
+
+    let wasi_output = ToplevelCalcit::from_args(
+      &["calcit"],
+      &["wasi", "app.cirru", "--world", "http", "--output", "build/web_api.wasm"],
+    )
+    .expect("parse calcit wasi --output");
+    let Some(CalcitCommand::EmitWasi(options)) = wasi_output.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert_eq!(options.world, "http");
+    assert_eq!(options.output.as_deref(), Some("build/web_api.wasm"));
+
+    let wasm_short_output =
+      ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "-o", "dist/core.wasm"]).expect("parse calcit wasm -o");
+    let Some(CalcitCommand::EmitWasm(options)) = wasm_short_output.subcommand else {
+      panic!("expected wasm subcommand");
+    };
+    assert_eq!(options.output.as_deref(), Some("dist/core.wasm"));
     assert!(!options.check_only);
 
     let http = ToplevelCalcit::from_args(&["calcit"], &["wasi", "http.cirru", "--world", "http"]).expect("parse WASI HTTP proxy world");

@@ -17,6 +17,7 @@ use calcit_core::{self, ProgramEntries, call_stack, codegen, program, runner, sn
 pub struct WasmCliOptions {
   pub input: String,
   pub emit_path: String,
+  pub output_file: Option<String>,
   pub init_fn: Option<String>,
   pub reload_fn: Option<String>,
   pub entry: Option<String>,
@@ -27,6 +28,16 @@ pub struct WasmCliOptions {
 }
 
 pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
+  if let Some(output_file) = options.output_file.as_deref()
+    && (output_file.trim().is_empty()
+      || output_file.ends_with('/')
+      || output_file.ends_with('\\')
+      || std::path::Path::new(output_file).is_dir())
+  {
+    return Err(format!(
+      "E_WASM_OUTPUT_PATH: `--output` expects a file path such as `build/component.wasm`, got `{output_file}`; use `--emit-path` for a directory"
+    ));
+  }
   if options.emit_core {
     if target != WasmTarget::Wasi {
       return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".into());
@@ -124,6 +135,7 @@ pub fn run(options: &WasmCliOptions, target: WasmTarget) -> Result<(), String> {
     run_wasm_codegen(
       &entries,
       &options.emit_path,
+      options.output_file.as_deref(),
       target,
       options.boundary,
       options.world,
@@ -216,6 +228,7 @@ fn preprocess_entry(
 fn run_wasm_codegen(
   entries: &ProgramEntries,
   emit_path: &str,
+  output_file: Option<&str>,
   target: WasmTarget,
   boundary: WasmBoundary,
   world: WasiWorld,
@@ -227,7 +240,16 @@ fn run_wasm_codegen(
   let check_warnings = RefCell::new(vec![]);
   preprocess_wasm_namespace(entries, &check_warnings)?;
   reject_preprocess_warnings(&check_warnings)?;
-  crate::emit_wasm::emit_wasm_with_options(&entries.init_ns, &entries.init_def, emit_path, target, boundary, world, emit_core)?;
+  crate::emit_wasm::emit_wasm_with_output(
+    &entries.init_ns,
+    &entries.init_def,
+    emit_path,
+    output_file,
+    target,
+    boundary,
+    world,
+    emit_core,
+  )?;
 
   let duration = Instant::now().duration_since(started_time);
   println!("{}", format!("took {}ms", duration.as_micros() as f64 / 1000.0).dimmed());

@@ -38,6 +38,7 @@ use crate::snapshot::FeaturePolicy;
 pub(crate) const STATE_FEATURE: &str = "state";
 pub(crate) const IO_FEATURE: &str = "io";
 pub(crate) const DBG_POLICY: &str = "dbg";
+pub(crate) const GLOBAL_STATE_POLICY: &str = "global-state";
 
 pub const STATE_FEATURE_WARNING: &str = "W_STATE_FEATURE_REQUIRED";
 pub const STATE_FEATURE_ERROR: &str = "E_STATE_FEATURE_REQUIRED";
@@ -45,6 +46,8 @@ pub const IO_FEATURE_WARNING: &str = "W_IO_FEATURE_REQUIRED";
 pub const IO_FEATURE_ERROR: &str = "E_IO_FEATURE_REQUIRED";
 pub const DBG_IN_ENTRY_WARNING: &str = "W_DBG_IN_ENTRY";
 pub const DBG_IN_ENTRY_ERROR: &str = "E_DBG_IN_ENTRY";
+pub const GLOBAL_STATE_WARNING: &str = "W_GLOBAL_STATE_POLICY";
+pub const GLOBAL_STATE_ERROR: &str = "E_GLOBAL_STATE_POLICY";
 
 const DBG_PRINT_DEF: &str = "&dbg-print";
 
@@ -204,6 +207,10 @@ struct Checker<'a> {
   /// `(owner, effect)` pairs already reported, one diagnostic each.
   reported: HashSet<(String, Effect)>,
   dbg_reported: bool,
+  global_state_reported: bool,
+  /// When checking `defwasm-export`, enforce `:global-state` without changing
+  /// existing `:state`/`:io` schema-declaration checks.
+  only_global_state: bool,
   /// Inside a block that ends with `raise`, where `eprintln` reports the failure.
   failure_report: bool,
   advisories: Vec<LocatedWarning>,
@@ -214,20 +221,52 @@ struct Checker<'a> {
   via_dependency: bool,
 }
 
-/// Check one preprocessed top-level definition. Only `defn` roots are
-/// functions; values, macros and Refs declared with `defref` are skipped.
+/// Check one preprocessed top-level definition for effect declarations, `:dbg`,
+/// and `:global-state` policies.
 pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<LocatedWarning> {
+  let global_state_policy = program::configured_feature_policy(GLOBAL_STATE_POLICY).unwrap_or(FeaturePolicy::Allow);
+  let is_top_level_defref = matches!(resolved, Calcit::Ref(..))
+    || matches!(resolved, Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _))));
+  if is_top_level_defref {
+    if global_state_policy == FeaturePolicy::Allow {
+      return vec![];
+    }
+    let (label, code) = if global_state_policy == FeaturePolicy::Error {
+      ("[Error]", GLOBAL_STATE_ERROR)
+    } else {
+      ("[Warn]", GLOBAL_STATE_WARNING)
+    };
+    return vec![LocatedWarning::new_with_detail(
+      format!(
+        "{label} {ns}/{def} declares top-level mutable state with `defref`, which the active entry's `:feature-policy` `:global-state` does not allow; externalize state to a host capability (such as key-value or database storage) for stateless scaling"
+      ),
+      NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])),
+      Some(code.to_owned()),
+      None,
+    )];
+  }
+
   let Calcit::List(items) = resolved else {
     return vec![];
   };
-  if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
+  let is_wasm_export = matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::DefWasmExport, _)));
+  if !matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) && !is_wasm_export {
     return vec![];
   }
   let state_policy = Effect::State.policy();
   let io_policy = Effect::Io.policy();
   let dbg_policy = program::configured_feature_policy(DBG_POLICY).unwrap_or(FeaturePolicy::Allow);
   let record = recording();
-  if !record && state_policy == FeaturePolicy::Allow && io_policy == FeaturePolicy::Allow && dbg_policy == FeaturePolicy::Allow {
+  if is_wasm_export {
+    if global_state_policy == FeaturePolicy::Allow {
+      return vec![];
+    }
+  } else if !record
+    && state_policy == FeaturePolicy::Allow
+    && io_policy == FeaturePolicy::Allow
+    && dbg_policy == FeaturePolicy::Allow
+    && global_state_policy == FeaturePolicy::Allow
+  {
     return vec![];
   }
   // Only a structured `Fn` schema can declare features; eval snippets and
@@ -253,9 +292,11 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     scope_types,
     reported: HashSet::new(),
     dbg_reported: false,
+    global_state_reported: false,
+    only_global_state: is_wasm_export,
     failure_report: false,
     advisories: vec![],
-    summary: record.then(EffectSummary::default),
+    summary: (!is_wasm_export && record).then(EffectSummary::default),
     via_dependency: false,
   };
   let scope = Scope {
@@ -327,10 +368,12 @@ impl Checker<'_> {
           && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
         {
           self.walk(init, scope, near);
-          // Read open-slot provenance before `shadow` clears same-named outer bindings.
+          // Read open-slot and local-ref provenance before `shadow` clears same-named outer bindings.
           let init_slots = self.open_callback_slots_for_expr(init);
+          let init_is_local_ref =
+            is_ref_constructor(init) || matches!(init, Calcit::Local(src) if self.local_refs.contains(&(src.sym.clone(), src.idx)));
           self.shadow(&local.sym);
-          if is_ref_constructor(init) {
+          if init_is_local_ref {
             self.local_refs.insert((local.sym.clone(), local.idx));
           }
           if let Some(slots) = init_slots {
@@ -954,6 +997,12 @@ impl Checker<'_> {
   }
 
   fn require(&mut self, scope: &Scope, effect: Effect, trigger: &str, near: Option<&NodeLocation>) {
+    if effect == Effect::State {
+      self.note_global_state(scope, trigger, near);
+    }
+    if self.only_global_state {
+      return;
+    }
     if scope.top
       && !self.via_dependency
       && let Some(summary) = self.summary.as_mut()
@@ -996,7 +1045,33 @@ impl Checker<'_> {
     ));
   }
 
+  fn note_global_state(&mut self, scope: &Scope, trigger: &str, near: Option<&NodeLocation>) {
+    let policy = program::configured_feature_policy(GLOBAL_STATE_POLICY).unwrap_or(FeaturePolicy::Allow);
+    if policy == FeaturePolicy::Allow || self.global_state_reported {
+      return;
+    }
+    self.global_state_reported = true;
+    let (label, code) = if policy == FeaturePolicy::Error {
+      ("[Error]", GLOBAL_STATE_ERROR)
+    } else {
+      ("[Warn]", GLOBAL_STATE_WARNING)
+    };
+    let location = near.cloned().unwrap_or_else(|| self.fallback_location());
+    self.advisories.push(LocatedWarning::new_with_detail(
+      format!(
+        "{label} {} {trigger}, which the active entry's `:feature-policy` `:global-state` does not allow; pass state explicitly or externalize it to a host capability for stateless scaling",
+        scope.owner
+      ),
+      location,
+      Some(code.to_owned()),
+      None,
+    ));
+  }
+
   fn note_dbg(&mut self, near: Option<&NodeLocation>) {
+    if self.only_global_state {
+      return;
+    }
     let policy = program::configured_feature_policy(DBG_POLICY).unwrap_or(FeaturePolicy::Allow);
     if policy == FeaturePolicy::Allow || self.dbg_reported {
       return;
@@ -1227,5 +1302,8 @@ fn is_ref_constructor(form: &Calcit) -> bool {
 
 /// Blocking codes among this module's diagnostics.
 pub(crate) fn is_blocking_code(code: &str) -> bool {
-  matches!(code, STATE_FEATURE_ERROR | IO_FEATURE_ERROR | DBG_IN_ENTRY_ERROR)
+  matches!(
+    code,
+    STATE_FEATURE_ERROR | IO_FEATURE_ERROR | DBG_IN_ENTRY_ERROR | GLOBAL_STATE_ERROR
+  )
 }

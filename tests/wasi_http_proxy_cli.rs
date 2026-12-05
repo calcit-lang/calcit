@@ -1586,3 +1586,259 @@ fn wasi_http_build_suppresses_unreachable_trap_warnings_unless_verbose() {
     "verbose build should retain unreachable trap stub diagnostics:\n{verbose_stderr}"
   );
 }
+
+#[test]
+fn wasi_http_output_flag_writes_single_file_and_rejects_conflicts() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+  let output_file = tmp.path().join("build/nested/web_api.wasm");
+
+  let build = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args(["examples/wasi-http-ssr/calcit.cirru", "wasi", "--world", "http", "--output"])
+    .arg(&output_file)
+    .output()
+    .expect("run calcit wasi --output");
+  assert!(
+    build.status.success(),
+    "wasi --output build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build.stdout),
+    String::from_utf8_lossy(&build.stderr)
+  );
+  assert!(output_file.is_file(), "expected compiled component at {}", output_file.display());
+  let wasm_bytes = fs::read(&output_file).expect("read output wasm");
+  assert!(wasm_bytes.starts_with(b"\0asm"), "output file must be a valid WASM binary");
+
+  // Mutually exclusive --emit-path and --output must fail cleanly.
+  let conflict = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args([
+      "examples/wasi-http-ssr/calcit.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--emit-path",
+      "target/out",
+      "--output",
+    ])
+    .arg(&output_file)
+    .output()
+    .expect("run calcit wasi with conflicting output flags");
+  assert!(!conflict.status.success(), "conflicting --emit-path and --output must fail");
+  let conflict_stderr = String::from_utf8_lossy(&conflict.stderr);
+  assert!(
+    conflict_stderr.contains("Choose either `--emit-path <dir>` or `--output <file.wasm>`, not both"),
+    "unexpected conflict stderr:\n{conflict_stderr}"
+  );
+
+  // Top-level --emit-path combined with subcommand --output must also fail cleanly.
+  let top_conflict = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .args([
+      "--emit-path",
+      "target/top-out",
+      "examples/wasi-http-ssr/calcit.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--output",
+    ])
+    .arg(&output_file)
+    .output()
+    .expect("run calcit with top-level --emit-path and --output");
+  assert!(
+    !top_conflict.status.success(),
+    "conflicting top-level --emit-path and --output must fail"
+  );
+  let top_conflict_stderr = String::from_utf8_lossy(&top_conflict.stderr);
+  assert!(
+    top_conflict_stderr.contains("Choose either `--emit-path <dir>` or `--output <file.wasm>`, not both"),
+    "unexpected top-level conflict stderr:\n{top_conflict_stderr}"
+  );
+
+  // Trailing slash or existing directory path in --output must fail with E_WASM_OUTPUT_PATH.
+  let existing_dir = tmp.path().join("existing-dir");
+  fs::create_dir_all(&existing_dir).expect("create existing dir");
+  for bad_output in [std::ffi::OsStr::new("build/dir/"), existing_dir.as_os_str()] {
+    let dir_output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("NO_COLOR", "1")
+      .args([
+        "examples/wasi-http-ssr/calcit.cirru",
+        "wasi",
+        "--world",
+        "http",
+        "--check-only",
+        "--output",
+      ])
+      .arg(bad_output)
+      .output()
+      .expect("run calcit wasi with directory --output");
+    assert!(!dir_output.status.success(), "directory --output {bad_output:?} must fail");
+    let dir_stderr = String::from_utf8_lossy(&dir_output.stderr);
+    assert!(
+      dir_stderr.contains("E_WASM_OUTPUT_PATH"),
+      "expected E_WASM_OUTPUT_PATH for directory --output {bad_output:?}:\n{dir_stderr}"
+    );
+  }
+}
+
+#[test]
+fn wasi_http_global_state_policy_enforces_stateless_components() {
+  let tmp = tempfile::tempdir().expect("create tempdir");
+
+  let stateful_snapshot = |policy: &str| {
+    format!(
+      r#"{{}} (:package |stateless-check)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'stateless.main/handle) (:mode :native) (:reload-fn 'stateless.main/reload!) (:target :wasm)
+      :feature-policy $ {{}} (:global-state :{policy})
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'stateless.main
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        '*hits $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defref *hits 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'handle $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            let
+                next $ &+ @*hits 1
+              reset! *hits next
+              Result :ok $ HttpResponse :status (assert-type 200 UInt16) :headers ([]) :body (HttpBody :text |ok)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest
+            -> $ Result HttpResponse String
+            :features :state
+        'reload! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns stateless.main
+"#
+    )
+  };
+
+  let err_path = tmp.path().join("stateful-error.cirru");
+  fs::write(&err_path, stateful_snapshot("error")).expect("write stateful-error snapshot");
+  let err_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg(&err_path)
+    .args(["wasi", "--world", "http", "--check-only"])
+    .output()
+    .expect("run stateful-error check");
+  assert!(!err_out.status.success(), "global-state :error must reject top-level defref");
+  let err_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&err_out.stdout),
+    String::from_utf8_lossy(&err_out.stderr)
+  );
+  assert!(
+    err_combined.contains("E_GLOBAL_STATE_POLICY"),
+    "expected E_GLOBAL_STATE_POLICY:\n{err_combined}"
+  );
+
+  let warn_path = tmp.path().join("stateful-warn.cirru");
+  fs::write(&warn_path, stateful_snapshot("warn")).expect("write stateful-warn snapshot");
+  let warn_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg(&warn_path)
+    .args(["wasi", "--world", "http", "--check-only"])
+    .output()
+    .expect("run stateful-warn check");
+  assert!(
+    warn_out.status.success(),
+    "global-state :warn should pass with advisory:\n{}\n{}",
+    String::from_utf8_lossy(&warn_out.stdout),
+    String::from_utf8_lossy(&warn_out.stderr)
+  );
+  let warn_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&warn_out.stdout),
+    String::from_utf8_lossy(&warn_out.stderr)
+  );
+  assert!(
+    warn_combined.contains("W_GLOBAL_STATE_POLICY"),
+    "expected W_GLOBAL_STATE_POLICY:\n{warn_combined}"
+  );
+
+  // Function-local `ref` is not global state: native --check-only passes under :global-state :error.
+  let local_ref_snapshot = r#"{} (:package |stateless-local-ref)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'stateless.local/main!) (:mode :native) (:reload-fn 'stateless.local/reload!)
+      :feature-policy $ {} (:global-state :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'stateless.local
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                scratch $ ref 1
+                alias scratch
+              reset! alias 2
+              deref alias
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns stateless.local
+"#;
+  let local_ref_path = tmp.path().join("stateless-local-ref.cirru");
+  fs::write(&local_ref_path, local_ref_snapshot).expect("write stateless-local-ref snapshot");
+  let local_ref_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg(&local_ref_path)
+    .arg("--check-only")
+    .output()
+    .expect("run stateless-local-ref check");
+  assert!(
+    local_ref_out.status.success(),
+    "local ref must not trigger :global-state :error:\n{}\n{}",
+    String::from_utf8_lossy(&local_ref_out.stdout),
+    String::from_utf8_lossy(&local_ref_out.stderr)
+  );
+
+  // Pure stateless HTTP handler passes WASI HTTP --check-only under :global-state :error.
+  let stateless_snapshot = r#"{} (:package |stateless-ok)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'stateless.ok/handle) (:mode :native) (:reload-fn 'stateless.ok/reload!) (:target :wasm)
+      :feature-policy $ {} (:global-state :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'stateless.ok
+    %{} 'FileEntry
+      :defs $ {}
+        'handle $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn handle (req)
+            Result :ok $ HttpResponse :status (assert-type 200 UInt16) :headers ([]) :body (HttpBody :text (:path req))
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest
+            -> $ Result HttpResponse String
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns stateless.ok
+"#;
+  let ok_path = tmp.path().join("stateless-ok.cirru");
+  fs::write(&ok_path, stateless_snapshot).expect("write stateless-ok snapshot");
+  let ok_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg(&ok_path)
+    .args(["wasi", "--world", "http", "--check-only"])
+    .output()
+    .expect("run stateless-ok check");
+  assert!(
+    ok_out.status.success(),
+    "pure stateless HTTP handler must pass :global-state :error:\n{}\n{}",
+    String::from_utf8_lossy(&ok_out.stdout),
+    String::from_utf8_lossy(&ok_out.stderr)
+  );
+}
