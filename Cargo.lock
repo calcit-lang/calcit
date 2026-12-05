@@ -249,7 +249,7 @@ checksum = "1e748733b7cbc798e1434b6ac524f0c1ff2ab456fe201501e6497c8417a4fc33"
 
 [[package]]
 name = "calcit"
-version = "0.59.1"
+version = "0.60.0"
 dependencies = [
  "argh",
  "base64",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-cli"
-version = "0.59.1"
+version = "0.60.0"
 dependencies = [
  "argh",
  "bisection_key",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-core"
-version = "0.59.1"
+version = "0.60.0"
 dependencies = [
  "calcit_native_ffi",
  "cirru_edn",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-js"
-version = "0.59.1"
+version = "0.60.0"
 dependencies = [
  "base64",
  "calcit-core",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "calcit-wasm"
-version = "0.59.1"
+version = "0.60.0"
 dependencies = [
  "calcit-bindgen",
  "calcit-core",
