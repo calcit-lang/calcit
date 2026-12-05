@@ -534,6 +534,16 @@ fn render_analyze_explanation(cmd: &AnalyzeCommand) -> Option<String> {
       desc
     }
     AnalyzeSubcommand::Verify(opts) => format!("runs declarative verification profile `{}`", opts.profile),
+    AnalyzeSubcommand::TypedIr(opts) => {
+      let mut desc = "inspects Typed Core IR static-core audit and Perceus RC reuse analysis".to_string();
+      if let Some(ns) = &opts.ns {
+        desc.push_str(&format!(" in namespace `{ns}`"));
+      }
+      if opts.strict {
+        desc.push_str(" (strict mode)");
+      }
+      desc
+    }
   })
 }
 
@@ -770,6 +780,12 @@ fn push_analyze(tokens: &mut Vec<String>, cmd: &AnalyzeCommand) {
     AnalyzeSubcommand::Verify(opts) => echo_items!(
       tokens,
       value "profile" => &opts.profile,
+      value "format" => &opts.format; default "human"
+    ),
+    AnalyzeSubcommand::TypedIr(opts) => echo_items!(
+      tokens,
+      opt "ns" => opts.ns.as_deref(); default "all",
+      switch "strict" => opts.strict,
       value "format" => &opts.format; default "human"
     ),
   }
@@ -1098,6 +1114,7 @@ fn analyze_name(subcommand: &AnalyzeSubcommand) -> &'static str {
     AnalyzeSubcommand::CheckExamples(_) => "check-examples",
     AnalyzeSubcommand::WeakTypes(_) => "weak-types",
     AnalyzeSubcommand::Verify(_) => "verify",
+    AnalyzeSubcommand::TypedIr(_) => "typed-ir",
   }
 }
 

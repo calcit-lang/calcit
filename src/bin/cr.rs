@@ -1153,6 +1153,7 @@ fn run_cli() -> Result<(), String> {
           .then(|| analysis_cache::InputCacheStats::bypassed("schema-evidence-requires-preprocessing")),
       ),
       AnalyzeSubcommand::Verify(options) => verification::run(options, &cli_args.input),
+      AnalyzeSubcommand::TypedIr(options) => calcit_cli::typed_ir_audit::run(options, &snapshot, &project_namespaces),
     }
   } else {
     if !cli_args.watch {
