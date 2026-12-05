@@ -61,10 +61,13 @@ struct CheckData {
 struct CompactCheckDiagnostic {
   severity: &'static str,
   code: Option<String>,
+  message: String,
   /// Present only when the offending expression belongs to another definition (or an advisory).
   #[serde(skip_serializing_if = "Option::is_none")]
   definition: Option<String>,
   path: Vec<u16>,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -790,6 +793,10 @@ fn print_human(data: &CheckData) {
   }
 }
 
+fn compact_hint(hint: Option<&str>) -> Option<String> {
+  hint.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
+}
+
 fn compact_check_data(data: &CheckData) -> CompactCheckData {
   let definitions = data
     .definitions
@@ -805,8 +812,10 @@ fn compact_check_data(data: &CheckData) -> CompactCheckData {
         .map(|diag| CompactCheckDiagnostic {
           severity: diag.severity,
           code: diag.code.clone(),
+          message: diag.message.clone(),
           definition: (diag.definition != result.definition).then(|| diag.definition.clone()),
           path: diag.path.clone(),
+          hint: compact_hint(diag.hint.as_deref()),
         })
         .collect(),
     })
@@ -818,8 +827,10 @@ fn compact_check_data(data: &CheckData) -> CompactCheckData {
     .map(|advisory| CompactCheckDiagnostic {
       severity: advisory.severity,
       code: advisory.code.clone(),
+      message: advisory.message.clone(),
       definition: Some(advisory.definition.clone()),
       path: advisory.path.clone(),
+      hint: compact_hint(advisory.hint.as_deref()),
     })
     .collect();
 
@@ -838,6 +849,15 @@ fn format_path(path: &[u16]) -> String {
   path.iter().map(u16::to_string).collect::<Vec<_>>().join(".")
 }
 
+fn condense_compact_text(text: &str) -> String {
+  text
+    .lines()
+    .map(str::trim)
+    .filter(|line| !line.is_empty())
+    .collect::<Vec<_>>()
+    .join(" | ")
+}
+
 fn format_compact_diagnostic(diag: &CompactCheckDiagnostic) -> String {
   let code = diag.code.as_deref().unwrap_or("unclassified");
   let owner = diag.definition.as_ref().map(|name| format!(" in `{name}`")).unwrap_or_default();
@@ -846,7 +866,16 @@ fn format_compact_diagnostic(diag: &CompactCheckDiagnostic) -> String {
   } else {
     format!(" @{}", format_path(&diag.path))
   };
-  format!("{} `{code}`{owner}{coord}", diag.severity)
+  let message = condense_compact_text(&diag.message);
+  let mut line = if message.is_empty() {
+    format!("{} `{code}`{owner}{coord}", diag.severity)
+  } else {
+    format!("{} `{code}`{owner}{coord}: {message}", diag.severity)
+  };
+  if let Some(hint) = diag.hint.as_deref().map(condense_compact_text).filter(|text| !text.is_empty()) {
+    line.push_str(&format!(" (hint: {hint})"));
+  }
+  line
 }
 
 fn print_human_compact(data: &CompactCheckData) {
@@ -874,14 +903,18 @@ fn print_human_compact(data: &CompactCheckData) {
     for result in failing {
       if result.diagnostics.is_empty() {
         println!("- `{}` (**{}**)", result.definition, result.status.to_uppercase());
+      } else if result.diagnostics.len() == 1 {
+        println!(
+          "- `{}` (**{}**): {}",
+          result.definition,
+          result.status.to_uppercase(),
+          format_compact_diagnostic(&result.diagnostics[0])
+        );
       } else {
-        let details = result
-          .diagnostics
-          .iter()
-          .map(format_compact_diagnostic)
-          .collect::<Vec<_>>()
-          .join("; ");
-        println!("- `{}` (**{}**): {details}", result.definition, result.status.to_uppercase());
+        println!("- `{}` (**{}**)", result.definition, result.status.to_uppercase());
+        for diagnostic in &result.diagnostics {
+          println!("  - {}", format_compact_diagnostic(diagnostic));
+        }
       }
     }
   }
@@ -901,7 +934,7 @@ fn print_human_compact(data: &CompactCheckData) {
   }
 
   if !data.definitions.is_empty() {
-    println!("\n- next: rerun without `--summary-only` (or run `--check-only --ns <ns>`) for full diagnostic messages.");
+    println!("\n- next: rerun without `--summary-only` (or run `--check-only --ns <ns>`) for full provenance and type details.");
   }
 }
 
@@ -1234,11 +1267,11 @@ pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefs
     match format {
       StructuredOutputFormat::Human => {
         print_human_compact(&compact);
-        if !advisories.is_empty() {
-          eprintln!(
-            "\nNotes: ({} notes, the check still passes; rerun without --summary-only for details)",
-            advisories.len()
-          );
+        if !compact.advisories.is_empty() {
+          eprintln!("\nNotes: ({} notes, the check still passes)", compact.advisories.len());
+          for advisory in &compact.advisories {
+            eprintln!("- {}", format_compact_diagnostic(advisory));
+          }
         }
       }
       StructuredOutputFormat::Edn => println!("{}", format_json_value_as_edn(&envelope)?),
@@ -1351,6 +1384,7 @@ mod tests {
     let mut own_diag = diagnostic("type mismatch details", "app.main/failing");
     own_diag.code = Some("E_TYPE_MISMATCH".to_owned());
     own_diag.path = vec![1, 2];
+    own_diag.hint = Some("use deftype instead".to_owned());
     let mut foreign_diag = diagnostic("dependency mismatch", "app.main/dependency");
     foreign_diag.code = Some("E_FN_RETURN_UNPROVEN".to_owned());
     foreign_diag.path = vec![0];
@@ -1358,6 +1392,7 @@ mod tests {
     advisory.severity = "note";
     advisory.code = Some("W_OPEN_FAMILY".to_owned());
     advisory.path = vec![3];
+    advisory.hint = Some("narrow to concrete struct".to_owned());
 
     let data = CheckData {
       status: "failed",
@@ -1401,8 +1436,12 @@ mod tests {
     assert_eq!(compact.definitions[0].definition, "app.main/failing");
     assert_eq!(compact.definitions[0].diagnostics.len(), 2);
     assert_eq!(compact.definitions[0].diagnostics[0].code.as_deref(), Some("E_TYPE_MISMATCH"));
+    assert_eq!(compact.definitions[0].diagnostics[0].message, "type mismatch details");
+    assert_eq!(compact.definitions[0].diagnostics[0].hint.as_deref(), Some("use deftype instead"));
     assert_eq!(compact.definitions[0].diagnostics[0].definition, None);
     assert_eq!(compact.definitions[0].diagnostics[0].path, vec![1, 2]);
+    assert_eq!(compact.definitions[0].diagnostics[1].message, "dependency mismatch");
+    assert_eq!(compact.definitions[0].diagnostics[1].hint, None);
     assert_eq!(
       compact.definitions[0].diagnostics[1].definition.as_deref(),
       Some("app.main/dependency")
@@ -1411,5 +1450,15 @@ mod tests {
     assert_eq!(compact.definitions[1].blocked_by, vec!["app.main/failing".to_owned()]);
     assert_eq!(compact.advisories.len(), 1);
     assert_eq!(compact.advisories[0].definition.as_deref(), Some("app.main/ok"));
+    assert_eq!(compact.advisories[0].message, "open family note");
+    assert_eq!(compact.advisories[0].hint.as_deref(), Some("narrow to concrete struct"));
+    assert_eq!(
+      super::format_compact_diagnostic(&compact.definitions[0].diagnostics[0]),
+      "error `E_TYPE_MISMATCH` @1.2: type mismatch details (hint: use deftype instead)"
+    );
+    assert_eq!(
+      super::format_compact_diagnostic(&compact.advisories[0]),
+      "note `W_OPEN_FAMILY` in `app.main/ok` @3: open family note (hint: narrow to concrete struct)"
+    );
   }
 }
