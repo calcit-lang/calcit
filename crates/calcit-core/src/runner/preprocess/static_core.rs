@@ -247,6 +247,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
     || matches!(
       definition,
       "js-cast"
+        | "js-object"
         | "js-string"
         | "js-string:to-upper-case"
         | "js-string:to-lower-case"
@@ -419,6 +420,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "turn-symbol"
       | "&struct:from-map"
       | "&struct:extend-as"
+      | "%{}"
       | "&%{}"
       | "?{}"
   ) {
@@ -1018,6 +1020,11 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "&extract-code-into-edn"
       | "&reset-gensym-index!"
       | "::"
+      | "%::"
+      | "%{}"
+      | "?{}"
+      | "add-watch!"
+      | "remove-watch!"
       | "tagging-edn"
       | "turn-tag"
       | "to-tag"
@@ -1060,6 +1067,7 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "to-js-data"
       | "to-calcit-data"
       | "js-array"
+      | "js-object"
       | "&js-object"
       | "to-cirru-edn"
       | "extract-cirru-edn"
@@ -1115,7 +1123,10 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
   use CalcitProc::*;
   match proc {
     NativeJsStrCheck | NativeJsStrToUpperCase | NativeJsStrToLowerCase | NativeJsStrReplace | NativeJsStrReplaceRegex => {
-      Some("JS-FFI string primitive")
+      Some("JS-FFI string primitive (move JS string interop into a `:target :browser`/`:node` typed FFI adapter)")
+    }
+    AddWatch | RemoveWatch => {
+      Some("legacy implicit ref-watch callback API (use explicit pure updater functions and deterministic state projection instead)")
     }
     _ if is_runtime_type_predicate_proc(proc) => Some("runtime reflection or dynamic structure primitive"),
     TypeOf
@@ -1133,11 +1144,16 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | NativeCirruNth
     | NativeCirruQuoteToList
     | NativeCirruQuoteLeafText
-    | NativeResetGenSymIndex
-    | NativeStructFromMap
-    | NativeStructExtendAs
-    | NativeLooseStruct => Some("runtime reflection or dynamic structure primitive"),
-    NativeEnum => Some("anonymous untyped enum constructor `::` (use a nominal `defenum`)"),
+    | NativeResetGenSymIndex => Some("runtime reflection or dynamic structure primitive"),
+    NativeStructFromMap | NativeStructExtendAs => {
+      Some("dynamic struct construction primitive (use a nominal `defstruct` direct constructor or `try-decode-map-as`)")
+    }
+    NativeLooseStruct => Some(
+      "legacy anonymous loose struct constructor `?{}` / `%{} _` (define a nominal `defstruct` and use direct constructor syntax, e.g. `Point :x 1`)",
+    ),
+    NativeEnum => Some(
+      "legacy anonymous untyped enum constructor `::` (define a nominal `defenum` and use direct constructor syntax, e.g. `Result :ok value`)",
+    ),
     TurnTag | TurnSymbol => Some("dynamic runtime interning primitive (use literal tags/symbols)"),
     ParseCirru
     | NativeTryParseCirru
@@ -1181,6 +1197,31 @@ fn is_js_backed_import(import: &CalcitImport) -> bool {
         || ffi_metadata_is_external_object(&ffi)
         || matches!(ffi_metadata_target(&ffi), Some(SnapshotTarget::Browser | SnapshotTarget::Node))
     })
+}
+
+fn forbidden_core_import_message(import: &CalcitImport, file_ns: &str, def_name: &str) -> String {
+  match import.def.as_ref() {
+    "add-watch!" | "remove-watch!" => format!(
+      "`{}/{}` is a legacy implicit ref-watch callback API and is not allowed in Static Core `{file_ns}/{def_name}`; use explicit pure updater functions and deterministic state projection instead",
+      import.ns, import.def
+    ),
+    "%{}" | "?{}" => format!(
+      "`{}/{}` is a legacy dynamic struct constructor and is not portable in Static Core `{file_ns}/{def_name}`; define a nominal `defstruct` and use direct constructor syntax (e.g. `Point :x 1`)",
+      import.ns, import.def
+    ),
+    "::" | "%::" => format!(
+      "`{}/{}` is a legacy dynamic enum constructor and is not portable in Static Core `{file_ns}/{def_name}`; define a nominal `defenum` and use direct constructor syntax (e.g. `Result :ok value`)",
+      import.ns, import.def
+    ),
+    def if core_builtin_layer(def) == Some(ApiLayer::JsFfiBoundary) => format!(
+      "`{}/{}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`; move host interop into a `:target :browser`/`:node` adapter using typed `:ffi` external-object traits or `calcit.js/*`",
+      import.ns, import.def
+    ),
+    _ => format!(
+      "`{}/{}` is not portable Static Core in `{file_ns}/{def_name}`; replace host FFI, runtime reflection, or open Dynamic decoders with closed nominal types",
+      import.ns, import.def
+    ),
+  }
 }
 
 fn is_forbidden_core_import(import: &CalcitImport) -> bool {
@@ -1246,10 +1287,7 @@ pub(super) fn check_resolved_reference(
       location,
     )),
     Calcit::Import(import) if is_forbidden_core_import(import) => Err(static_core_error(
-      format!(
-        "`{}/{}` is not portable Static Core in `{file_ns}/{def_name}`; replace host FFI, runtime reflection, or open Dynamic decoders with closed nominal types",
-        import.ns, import.def
-      ),
+      forbidden_core_import_message(import, file_ns, def_name),
       call_stack,
       location,
     )),
@@ -1290,7 +1328,9 @@ pub(super) fn check_js_syntax_proc(
     return Ok(());
   }
   Err(static_core_error(
-    format!("JavaScript interop form `{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
+    format!(
+      "JavaScript interop form `{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`; move host interop into a `:target :browser`/`:node` adapter using `calcit.js/{name}` or typed `:ffi` external-object traits"
+    ),
     call_stack,
     location,
   ))
@@ -1328,7 +1368,9 @@ pub(super) fn check_js_ffi_operation(
     return Ok(());
   }
   Err(static_core_error(
-    format!("{operation} belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
+    format!(
+      "{operation} belongs to JS-FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`; move host interop into a `:target :browser`/`:node` adapter using typed `:ffi` external-object traits"
+    ),
     call_stack,
     location,
   ))
@@ -1648,7 +1690,7 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       None,
     )),
     Calcit::Syntax(CalcitSyntax::Try, _) => Some((
-      format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `match` instead"),
+      format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `let?` / `match` instead"),
       expr.get_location(),
     )),
     Calcit::Syntax(CalcitSyntax::JsCast, _) => Some((
@@ -1720,13 +1762,9 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       ),
       expr.get_location(),
     )),
-    Calcit::Import(import) if is_forbidden_core_import(import) => Some((
-      format!(
-        "`{}/{}` is not portable Static Core in `{ns}/{def}`; replace host FFI, runtime reflection, or open Dynamic decoders with closed nominal types",
-        import.ns, import.def
-      ),
-      expr.get_location(),
-    )),
+    Calcit::Import(import) if is_forbidden_core_import(import) => {
+      Some((forbidden_core_import_message(import, ns, def), expr.get_location()))
+    }
     Calcit::Fn { info, .. } => find_non_static_core_fn_reason(info, ns, def, expr.get_location()),
     Calcit::Thunk(thunk) => find_non_static_core_runtime_construct(thunk.get_code(), ns, def),
     Calcit::Recur(items) => items.iter().find_map(|item| find_non_static_core_runtime_construct(item, ns, def)),
@@ -1869,6 +1907,24 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
             format!("runtime `format-to-lisp` without a static quote is not portable in Static Core `{ns}/{def}`"),
             expr.get_location(),
           ))
+        }
+        Some(Calcit::Proc(CalcitProc::NativeStruct)) => {
+          let has_static_struct_def = matches!(items.get(1), Some(Calcit::StructDef(_) | Calcit::Import(_)))
+            || matches!(
+              items.get(1),
+              Some(Calcit::Local(loc)) if matches!(loc.type_info.as_ref(), CalcitTypeAnnotation::StructDef(_))
+            );
+          if !has_static_struct_def {
+            return Some((
+              format!(
+                "dynamic struct constructor `%{{}}` / `&%{{}}` without a statically resolved nominal `defstruct` is not portable in Static Core `{ns}/{def}`; use a direct nominal constructor (e.g. `Point :x 1`)"
+              ),
+              expr.get_location(),
+            ));
+          }
+          items[1..]
+            .iter()
+            .find_map(|item| find_non_static_core_runtime_construct(item, ns, def))
         }
         Some(Calcit::Proc(
           CalcitProc::NativeStructNew
@@ -2221,6 +2277,8 @@ fn fn_has_isolated_boundary_hint(body: &[Calcit]) -> bool {
 enum WeakUse {
   Coerce(Option<NodeLocation>),
   Signature(&'static str, Option<NodeLocation>),
+  AnonymousEnum(Option<NodeLocation>),
+  LooseStruct(Option<NodeLocation>),
 }
 
 /// The first weak type that one explicit `hint-fn` form leaves unisolated.
@@ -2241,6 +2299,8 @@ fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
 
 fn find_unisolated_weak_use(expr: &Calcit, isolated: bool) -> Option<WeakUse> {
   match expr {
+    Calcit::Proc(CalcitProc::NativeEnum) if !isolated => Some(WeakUse::AnonymousEnum(expr.get_location())),
+    Calcit::Proc(CalcitProc::NativeLooseStruct) if !isolated => Some(WeakUse::LooseStruct(expr.get_location())),
     Calcit::Fn { info, .. } => {
       let fn_isolated = isolated || fn_has_isolated_boundary_hint(&info.body);
       info.body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
@@ -2347,6 +2407,18 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     WeakUse::Signature(kind, loc) => make_warning(
       format!(
         "nested function signature in `{ns}/{def}` uses unisolated weak type `{kind}`; mark its own `(:open :decode)` / `(:open :reflect)` / `(:open :host)` / `(:open :cache)` or `:features :js-ffi`, or replace with `:generics`, `Any`, `(Dyn Trait)`, `EdnValue`, or `JsonValue`"
+      ),
+      loc,
+    ),
+    WeakUse::AnonymousEnum(loc) => make_warning(
+      format!(
+        "anonymous untyped enum constructor `::` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; define a nominal `defenum` and use direct constructor syntax (e.g. `Result :ok value`)"
+      ),
+      loc,
+    ),
+    WeakUse::LooseStruct(loc) => make_warning(
+      format!(
+        "anonymous loose struct constructor `?{{}}` / `%{{}} _` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; define a nominal `defstruct` and use direct constructor syntax (e.g. `Point :x 1`)"
       ),
       loc,
     ),
@@ -3272,6 +3344,261 @@ mod tests {
       reused.iter().any(|advisory| advisory.code() == Some(DYNAMIC_BOUNDARY_ERROR)),
       "reused definition must report the active :dynamic policy: {reused:?}"
     );
+
+    program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn static_core_rejects_legacy_js_aliases_watches_and_dynamic_constructors_with_migration_hints() {
+    let app_ns = "app.static_core_legacy_classify";
+    let snap = build_test_snapshot(
+      app_ns,
+      &[
+        ("make-js-obj", "defn make-js-obj ()\n  js-object (:a 1)"),
+        ("legacy-struct", "defn legacy-struct (p)\n  %{} p (:x 1)"),
+      ],
+    );
+    let file = snap.files.get(app_ns).expect("app file");
+    assert_eq!(
+      classify_code_entry(app_ns, "make-js-obj", file.defs.get("make-js-obj").unwrap()),
+      ApiLayer::JsFfiBoundary,
+      "caller of calcit.core/js-object must classify as js-ffi-boundary"
+    );
+    assert_eq!(
+      classify_code_entry(app_ns, "legacy-struct", file.defs.get("legacy-struct").unwrap()),
+      ApiLayer::DynamicBoundary,
+      "caller of calcit.core/%{{}} must classify as dynamic-boundary"
+    );
+    assert_eq!(core_builtin_layer("js-object"), Some(ApiLayer::JsFfiBoundary));
+    assert_eq!(core_builtin_layer("%{}"), Some(ApiLayer::DynamicBoundary));
+
+    let legacy_cases: &[(&str, &str, &str, &str, &str)] = &[
+      (
+        "bare js-get",
+        "ns app.static_core_test",
+        "bad-js-get",
+        "defn bad-js-get (x)\n  hint-fn $ Fn String (-> String)\n  js-get x :k\n  , x",
+        "calcit.js/js-get",
+      ),
+      (
+        "bare js-set",
+        "ns app.static_core_test",
+        "bad-js-set",
+        "defn bad-js-set (x)\n  hint-fn $ Fn String (-> Unit)\n  js-set x :k 1\n  , &unit",
+        "calcit.js/js-set",
+      ),
+      (
+        "bare js-delete",
+        "ns app.static_core_test",
+        "bad-js-delete",
+        "defn bad-js-delete (x)\n  hint-fn $ Fn String (-> Bool)\n  js-delete x :k",
+        "calcit.js/js-delete",
+      ),
+      (
+        "bare js-array",
+        "ns app.static_core_test",
+        "bad-js-array",
+        "defn bad-js-array ()\n  hint-fn $ Fn (-> Unit)\n  js-array 1 2\n  , &unit",
+        "calcit.js/js-array",
+      ),
+      (
+        "bare js-object macro",
+        "ns app.static_core_test",
+        "bad-js-object",
+        "defn bad-js-object ()\n  hint-fn $ Fn (-> Unit)\n  js-object (:a 1)\n  , &unit",
+        "external-object",
+      ),
+      (
+        "bare &js-object",
+        "ns app.static_core_test",
+        "bad-raw-js-object",
+        "defn bad-raw-js-object ()\n  hint-fn $ Fn (-> Unit)\n  &js-object :a 1\n  , &unit",
+        "calcit.js/&js-object",
+      ),
+      (
+        "bare js-await",
+        "ns app.static_core_test",
+        "bad-js-await",
+        "defn bad-js-await (x)\n  hint-fn $ Fn String (-> Unit)\n  js-await x\n  , &unit",
+        "calcit.js/js-await",
+      ),
+      (
+        "bare js-for-await",
+        "ns app.static_core_test",
+        "bad-js-for-await",
+        "defn bad-js-for-await (x)\n  hint-fn $ Fn String (-> Unit)\n  js-for-await x\n  , &unit",
+        "calcit.js/js-for-await",
+      ),
+      (
+        "bare to-js-data",
+        "ns app.static_core_test",
+        "bad-to-js-data",
+        "defn bad-to-js-data (x)\n  hint-fn $ Fn String (-> Unit)\n  to-js-data x\n  , &unit",
+        "calcit.js/to-js-data",
+      ),
+      (
+        "bare to-calcit-data",
+        "ns app.static_core_test",
+        "bad-to-calcit-data",
+        "defn bad-to-calcit-data (x)\n  hint-fn $ Fn String (-> Unit)\n  to-calcit-data x\n  , &unit",
+        "calcit.js/to-calcit-data",
+      ),
+      (
+        "qualified calcit.core/js-get",
+        "ns app.static_core_test",
+        "bad-core-js-get",
+        "defn bad-core-js-get (x)\n  hint-fn $ Fn String (-> Unit)\n  calcit.core/js-get x :k\n  , &unit",
+        "calcit.js/js-get",
+      ),
+      (
+        "aliased calcit.core :as c to-js-data",
+        "ns app.static_core_test\n  :require\n    calcit.core :as c",
+        "bad-aliased-to-js",
+        "defn bad-aliased-to-js (x)\n  hint-fn $ Fn String (-> Unit)\n  c/to-js-data x\n  , &unit",
+        "calcit.js/to-js-data",
+      ),
+      (
+        "qualified calcit.js/js-array",
+        "ns app.static_core_test",
+        "bad-calcit-js-array",
+        "defn bad-calcit-js-array ()\n  hint-fn $ Fn (-> Unit)\n  calcit.js/js-array 1 2\n  , &unit",
+        "calcit.js/js-array",
+      ),
+      (
+        "add-watch!",
+        "ns app.static_core_test",
+        "bad-add-watch",
+        "defn bad-add-watch (r)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  add-watch! r :tick $ fn (curr prev)\n    hint-fn $ Fn Number Number (-> Unit)\n    , &unit",
+        "updater",
+      ),
+      (
+        "remove-watch!",
+        "ns app.static_core_test",
+        "bad-remove-watch",
+        "defn bad-remove-watch (r)\n  hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)\n  remove-watch! r :tick",
+        "updater",
+      ),
+      (
+        "try",
+        "ns app.static_core_test",
+        "bad-try-form",
+        "defn bad-try-form ()\n  hint-fn $ Fn (-> Number)\n  try\n    + 1 2\n    fn (_e) 0",
+        "Result<T, E>",
+      ),
+      (
+        "anonymous loose struct ?{}",
+        "ns app.static_core_test",
+        "bad-loose-struct",
+        "defn bad-loose-struct ()\n  hint-fn $ Fn (-> Unit)\n  let ((_s $ ?{} :x 1))\n    , &unit",
+        "defstruct",
+      ),
+      (
+        "legacy %{} _ macro",
+        "ns app.static_core_test",
+        "bad-legacy-struct-macro",
+        "defn bad-legacy-struct-macro ()\n  hint-fn $ Fn (-> Unit)\n  let ((_s $ %{} _ (:x 1)))\n    , &unit",
+        "defstruct",
+      ),
+      (
+        "dynamic &%{} without static StructDef",
+        "ns app.static_core_test",
+        "bad-dyn-native-struct",
+        "defn bad-dyn-native-struct (proto)\n  hint-fn $ Fn StructDef (-> Unit)\n  let ((_s $ &%{} proto :x 1))\n    , &unit",
+        "direct nominal constructor",
+      ),
+      (
+        "anonymous enum ::",
+        "ns app.static_core_test",
+        "bad-anon-enum-hint",
+        "defn bad-anon-enum-hint ()\n  hint-fn $ Fn (-> Unit)\n  let ((_e $ :: :ok 1))\n    , &unit",
+        "defenum",
+      ),
+    ];
+
+    for &(label, ns_decl, def, code, expected_hint) in legacy_cases {
+      let err = load_test_app_with_ns_and_check(ns_decl, &[def], &[(def, code)]).expect_err(label);
+      assert_eq!(err.code.as_deref(), Some(STATIC_CORE_BOUNDARY_ERROR), "{label}: {err:?}");
+      assert!(
+        err.msg.contains(expected_hint),
+        "{label} expected migration hint `{expected_hint}` in message: {}",
+        err.msg
+      );
+    }
+  }
+
+  #[test]
+  fn dynamic_boundary_policy_flags_unisolated_anonymous_enum_and_loose_struct() {
+    let _program_guard = program::lock_program_test_state();
+    let app_ns = "app.dynamic_policy_anon_test";
+    let mut snap = build_test_snapshot(
+      app_ns,
+      &[
+        ("Point", "defstruct Point (:x Number)"),
+        ("Status", "defenum Status (:ok Number)"),
+        ("bad-anon-enum", "defn bad-anon-enum ()\n  let ((_e $ :: :ok 1))\n    , &unit"),
+        (
+          "bad-loose-struct",
+          "defn bad-loose-struct ()\n  let ((_s $ %{} _ (:x 1)))\n    , &unit",
+        ),
+        ("open-anon-enum", "defn open-anon-enum ()\n  let ((_e $ :: :ok 1))\n    , &unit"),
+        (
+          "open-loose-struct",
+          "defn open-loose-struct ()\n  let ((_s $ ?{} :x 1))\n    , &unit",
+        ),
+        (
+          "ok-nominal",
+          "defn ok-nominal ()\n  let ((_p $ Point :x 1) (_s $ Status :ok 1))\n    , &unit",
+        ),
+      ],
+    );
+    let defs = &mut snap.files.get_mut(app_ns).expect("app file").defs;
+    let parse_schema = |src: &str| {
+      let parsed = cirru_parser::parse(src).expect("schema parses").pop().expect("form");
+      snapshot::parse_schema_annotation_for_write(&parsed).expect("valid schema")
+    };
+    defs.get_mut("bad-anon-enum").unwrap().schema = parse_schema("Fn (-> Unit)");
+    defs.get_mut("bad-loose-struct").unwrap().schema = parse_schema("Fn (-> Unit)");
+    defs.get_mut("open-anon-enum").unwrap().schema = parse_schema("Fn (-> Unit) (:open :reflect)");
+    defs.get_mut("open-loose-struct").unwrap().schema = parse_schema("Fn (-> Unit) (:open :reflect)");
+    defs.get_mut("ok-nominal").unwrap().schema = parse_schema("Fn (-> Unit)");
+
+    {
+      let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
+      *prgm = program::extract_program_data(&snap).expect("extract program data");
+    }
+    program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
+    program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+
+    let warnings = RefCell::new(vec![]);
+    let call_stack = CallStackList::default();
+    for (name, expected_hint) in [("bad-anon-enum", "defenum"), ("bad-loose-struct", "defstruct")] {
+      let source = program::lookup_def_code(app_ns, name).expect("program def source");
+      let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, name, &warnings, &call_stack);
+      let resolved = program::lookup_compiled_def(app_ns, name)
+        .map(|compiled| compiled.preprocessed_code)
+        .unwrap_or_else(|| source.clone());
+      let advisories = check_dynamic_boundary_policy(app_ns, name, &source, &resolved);
+      assert_eq!(advisories.len(), 1, "{name} should report 1 error under :dynamic :error");
+      assert_eq!(advisories[0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
+      assert!(
+        advisories[0].message().contains(expected_hint),
+        "{name} expected `{expected_hint}` in {}",
+        advisories[0].message()
+      );
+    }
+
+    for ok_name in ["open-anon-enum", "open-loose-struct", "ok-nominal"] {
+      let source = program::lookup_def_code(app_ns, ok_name).expect("program def source");
+      let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, ok_name, &warnings, &call_stack);
+      let resolved = program::lookup_compiled_def(app_ns, ok_name)
+        .map(|compiled| compiled.preprocessed_code)
+        .unwrap_or_else(|| source.clone());
+      let advisories = check_dynamic_boundary_policy(app_ns, ok_name, &source, &resolved);
+      assert!(
+        advisories.is_empty(),
+        "{ok_name} should pass cleanly under :dynamic :error: {advisories:?}"
+      );
+    }
 
     program::configure_entry_feature_policy(&HashMap::new());
   }

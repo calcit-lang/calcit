@@ -6567,3 +6567,309 @@ fn module_targets_metadata_validates_snapshot_and_blocks_incompatible_modules() 
     "wasm entry must accept module declaring :wasm",
   );
 }
+
+#[test]
+fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_constructs_with_migration_hints() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  let test_snapshot = r#"
+{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.static-ok/main!) (:mode :native) (:reload-fn 'app.static-ok/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+    :browser-ffi $ {} (:description |) (:init-fn 'app.browser-ffi/main!) (:mode :js) (:reload-fn 'app.browser-ffi/main!) (:target :browser)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+    :strict-dyn $ {} (:description |) (:init-fn 'app.dyn-policy/main!) (:mode :native) (:reload-fn 'app.dyn-policy/main!) (:target :native)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.legacy $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.legacy
+      :defs $ {}
+        'bad-js-get $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-get (x)
+            hint-fn $ Fn String (-> Unit)
+            js-get x :k
+            , &unit
+        'bad-js-set $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-set (x)
+            hint-fn $ Fn String (-> Unit)
+            js-set x :k 1
+            , &unit
+        'bad-js-delete $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-delete (x)
+            hint-fn $ Fn String (-> Bool)
+            js-delete x :k
+        'bad-js-array $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-array ()
+            hint-fn $ Fn (-> Unit)
+            js-array 1 2
+            , &unit
+        'bad-js-object $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-object ()
+            hint-fn $ Fn (-> Unit)
+            js-object (:a 1)
+            , &unit
+        'bad-raw-js-object $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-raw-js-object ()
+            hint-fn $ Fn (-> Unit)
+            &js-object :a 1
+            , &unit
+        'bad-js-await $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-await (x)
+            hint-fn $ Fn String (-> Unit)
+            js-await x
+            , &unit
+        'bad-js-for-await $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-js-for-await (x)
+            hint-fn $ Fn String (-> Unit)
+            js-for-await x
+            , &unit
+        'bad-to-js-data $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-to-js-data (x)
+            hint-fn $ Fn String (-> Unit)
+            to-js-data x
+            , &unit
+        'bad-to-calcit-data $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-to-calcit-data (x)
+            hint-fn $ Fn String (-> Unit)
+            to-calcit-data x
+            , &unit
+        'bad-to-cirru-edn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-to-cirru-edn (x)
+            hint-fn $ Fn String (-> Unit)
+            to-cirru-edn x
+            , &unit
+        'bad-extract-cirru-edn $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-extract-cirru-edn (x)
+            hint-fn $ Fn String (-> Unit)
+            extract-cirru-edn x
+            , &unit
+        'bad-aget $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-aget (x)
+            hint-fn $ Fn String (-> Unit)
+            aget x :k
+            , &unit
+        'bad-aset $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-aset (x)
+            hint-fn $ Fn String (-> Unit)
+            aset x :k 1
+            , &unit
+        'bad-core-to-js $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-core-to-js (x)
+            hint-fn $ Fn String (-> Unit)
+            calcit.core/to-js-data x
+            , &unit
+        'bad-try $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-try ()
+            hint-fn $ Fn (-> Number)
+            try
+              + 1 2
+              fn (_e) 0
+        'bad-add-watch $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-add-watch (r)
+            hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)
+            add-watch! r :on-change $ fn (curr prev)
+              hint-fn $ Fn Number Number (-> Unit)
+              , &unit
+        'bad-remove-watch $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-remove-watch (r)
+            hint-fn $ Fn (Ref Number) (-> Unit) (:features :state)
+            remove-watch! r :on-change
+        'bad-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-anon-enum ()
+            hint-fn $ Fn (-> Unit)
+            let ((_e $ :: :ok 1))
+              , &unit
+        'bad-loose-struct $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-loose-struct ()
+            hint-fn $ Fn (-> Unit)
+            let ((_s $ %{} _ (:x 1)))
+              , &unit
+        'bad-dyn-struct $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-dyn-struct (proto)
+            hint-fn $ Fn StructDef (-> Unit)
+            let ((_s $ %{} proto (:x 1)))
+              , &unit
+    'app.static-ok $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.static-ok
+      :defs $ {}
+        'AppState $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct AppState (:count Number)
+        'DomainErr $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum DomainErr (:negative)
+        'apply-delta $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn apply-delta (state delta)
+            hint-fn $ Fn AppState Number (-> (Result AppState DomainErr))
+            let ((next $ + (:count state) delta))
+              if (< next 0)
+                Result :err (DomainErr :negative)
+                Result :ok (AppState :count next)
+        'step-twice $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn step-twice (state delta)
+            hint-fn $ Fn AppState Number (-> (Result AppState DomainErr))
+            let?
+                s1 $ apply-delta state delta
+                s2 $ apply-delta s1 delta
+              Result :ok s2
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Number)
+            match (step-twice (AppState :count 1) 2)
+              (:ok st) (:count st)
+              (:err _e) 0
+    'app.browser-ffi $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.browser-ffi
+      :defs $ {}
+        'DomTitle $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ deftrait DomTitle (.title $ Fn Self (-> String))
+          :ffi $ {} (:kind :external-object) (:target :browser)
+        'read-title $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn read-title (el)
+            hint-fn $ Fn DomTitle (-> String) (:features :js-ffi)
+            .title el
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit)
+            , &unit
+    'app.dyn-policy $ %{} 'FileEntry
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.dyn-policy
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defstruct Point (:x Number)
+        'Status $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defenum Status (:ok Number)
+        'bad-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-anon-enum ()
+            let ((_e $ :: :ok 1))
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'bad-loose-struct $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-loose-struct ()
+            let ((_s $ %{} _ (:x 1)))
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'open-anon-enum $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn open-anon-enum ()
+            let ((_e $ :: :ok 1))
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:open :reflect)
+        'ok-nominal $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ok-nominal ()
+            let ((_p $ Point :x 1) (_s $ Status :ok 1))
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            ok-nominal
+            open-anon-enum
+            , &unit
+          :schema $ quote $ Fn (-> Unit)
+"#;
+  fs::write(&snapshot, test_snapshot).expect("write legacy dynamic audit snapshot");
+
+  // 1. `--static-core` rejects all 14 legacy JS interop helpers and legacy dynamic constructs
+  //    with `E_STATIC_CORE_BOUNDARY` and actionable migration hints.
+  let legacy_check = run_calcit(
+    &snapshot,
+    &["--check-only", "--ns", "app.legacy", "--static-core", "--format", "json"],
+  );
+  assert_eq!(legacy_check.status.code(), Some(1), "app.legacy must fail --static-core");
+  let legacy_report: serde_json::Value = serde_json::from_slice(&legacy_check.stdout).expect("parse legacy json");
+  let diagnostics = legacy_report["diagnostics"].as_array().expect("diagnostics array");
+
+  let expected_legacy: &[(&str, &str)] = &[
+    ("app.legacy/bad-js-get", "calcit.js/js-get"),
+    ("app.legacy/bad-js-set", "calcit.js/js-set"),
+    ("app.legacy/bad-js-delete", "calcit.js/js-delete"),
+    ("app.legacy/bad-js-array", "calcit.js/js-array"),
+    ("app.legacy/bad-js-object", "external-object"),
+    ("app.legacy/bad-raw-js-object", "calcit.js/&js-object"),
+    ("app.legacy/bad-js-await", "calcit.js/js-await"),
+    ("app.legacy/bad-js-for-await", "calcit.js/js-for-await"),
+    ("app.legacy/bad-to-js-data", "calcit.js/to-js-data"),
+    ("app.legacy/bad-to-calcit-data", "calcit.js/to-calcit-data"),
+    ("app.legacy/bad-to-cirru-edn", "calcit.js/to-cirru-edn"),
+    ("app.legacy/bad-extract-cirru-edn", "calcit.js/extract-cirru-edn"),
+    ("app.legacy/bad-aget", "calcit.js/aget"),
+    ("app.legacy/bad-aset", "calcit.js/aset"),
+    ("app.legacy/bad-core-to-js", "calcit.js/to-js-data"),
+    ("app.legacy/bad-try", "Result<T, E>"),
+    ("app.legacy/bad-add-watch", "updater"),
+    ("app.legacy/bad-remove-watch", "updater"),
+    ("app.legacy/bad-anon-enum", "defenum"),
+    ("app.legacy/bad-loose-struct", "defstruct"),
+    ("app.legacy/bad-dyn-struct", "direct constructor syntax"),
+  ];
+  for &(def_name, expected_hint) in expected_legacy {
+    assert!(
+      diagnostics.iter().any(|d| {
+        d["definition"] == def_name
+          && d["code"] == "E_STATIC_CORE_BOUNDARY"
+          && d["message"].as_str().is_some_and(|msg| msg.contains(expected_hint))
+      }),
+      "{def_name} expected E_STATIC_CORE_BOUNDARY with hint `{expected_hint}` in {diagnostics:?}"
+    );
+  }
+
+  // 2. Recommended Static Core alternatives (`Result` + `let?` + `match`, nominal `defstruct`/`defenum`,
+  //    pure updater function) pass `--static-core` cleanly.
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &["--check-only", "--ns", "app.static-ok", "--static-core", "--format", "json"],
+    ),
+    "app.static-ok must pass --static-core cleanly",
+  );
+
+  // 3. Typed `:ffi` external-object adapter passes in its dedicated `:target :browser` entry
+  //    even with `:feature-policy (:dynamic :error)`.
+  assert_success(
+    &run_calcit(&snapshot, &["--entry", "browser-ffi", "--check-only", "--ns", "app.browser-ffi"]),
+    "typed JS-FFI adapter entry must pass cleanly",
+  );
+
+  // 4. `:feature-policy (:dynamic :error)` rejects unisolated `::` and `%{} _` with
+  //    `E_DYNAMIC_BOUNDARY_REQUIRED` and migration hints, while accepting nominal constructors
+  //    and `(:open :reflect)` boundaries.
+  let dyn_fail = run_calcit(
+    &snapshot,
+    &[
+      "--entry",
+      "strict-dyn",
+      "--check-only",
+      "--ns",
+      "app.dyn-policy",
+      "--format",
+      "json",
+    ],
+  );
+  assert_eq!(dyn_fail.status.code(), Some(1), "app.dyn-policy must fail under :dynamic :error");
+  let dyn_report: serde_json::Value = serde_json::from_slice(&dyn_fail.stdout).expect("parse dyn json");
+  let dyn_diags = dyn_report["diagnostics"].as_array().expect("dyn diagnostics");
+  for &(def_name, expected_hint) in &[("bad-anon-enum", "defenum"), ("bad-loose-struct", "defstruct")] {
+    assert!(
+      dyn_diags.iter().any(|d| {
+        d["location"]["ns"] == "app.dyn-policy"
+          && d["location"]["def"] == def_name
+          && d["code"] == "E_DYNAMIC_BOUNDARY_REQUIRED"
+          && d["message"].as_str().is_some_and(|msg| msg.contains(expected_hint))
+      }),
+      "app.dyn-policy/{def_name} expected E_DYNAMIC_BOUNDARY_REQUIRED with hint `{expected_hint}` in {dyn_diags:?}"
+    );
+  }
+  assert_success(
+    &run_calcit(&snapshot, &["--entry", "strict-dyn", "--check-only"]),
+    "strict-dyn entry main! calling only ok-nominal and open-anon-enum must pass",
+  );
+}
