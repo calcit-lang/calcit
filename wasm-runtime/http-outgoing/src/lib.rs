@@ -78,6 +78,49 @@ pub struct Upstream<'a> {
   pub authority: &'a str,
 }
 
+fn is_valid_upstream_name(name: &str) -> bool {
+  !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
+pub fn parse_origin(origin: &str) -> Result<Upstream<'_>, Error> {
+  let (scheme, authority) = origin.split_once("://").ok_or(Error::InvalidTarget)?;
+  let scheme = match scheme {
+    "https" => Scheme::Https,
+    "http" => Scheme::Http,
+    _ => return Err(Error::InvalidTarget),
+  };
+  if authority.is_empty()
+    || authority.contains(['/', '?', '#', '@', '\\'])
+    || authority.bytes().any(|byte| byte <= 0x20 || byte == 0x7f)
+  {
+    return Err(Error::InvalidTarget);
+  }
+  Ok(Upstream { scheme, authority })
+}
+
+pub fn resolve_named_upstream<'a>(allowlist: Option<&'a str>, upstream: &str) -> Result<Upstream<'a>, Error> {
+  let raw = allowlist.map(str::trim).filter(|s| !s.is_empty()).ok_or(Error::CapabilityDenied)?;
+  let mut entries: Vec<(&'a str, Upstream<'a>)> = Vec::new();
+  for entry in raw.split(',') {
+    let entry = entry.trim();
+    let (name, origin) = entry.split_once('=').ok_or(Error::InvalidTarget)?;
+    let name = name.trim();
+    let origin = origin.trim();
+    if !is_valid_upstream_name(name) || entries.iter().any(|(existing, _)| *existing == name) {
+      return Err(Error::InvalidTarget);
+    }
+    entries.push((name, parse_origin(origin)?));
+  }
+  if upstream.is_empty() {
+    return Err(Error::InvalidTarget);
+  }
+  entries
+    .into_iter()
+    .find(|(name, _)| *name == upstream)
+    .map(|(_, parsed)| parsed)
+    .ok_or(Error::CapabilityDenied)
+}
+
 impl Upstream<'_> {
   pub fn request(&self, method: &Method, path: &str) -> Result<OutgoingRequest, Error> {
     self.request_with_headers(method, path, &[])
@@ -341,16 +384,120 @@ mod tests {
       Err(Error::RequestTooLarge)
     ));
   }
+
+  #[test]
+  fn parses_and_validates_origins() {
+    let http = parse_origin("http://127.0.0.1:8080").expect("valid http origin");
+    assert!(matches!(http.scheme, Scheme::Http));
+    assert_eq!(http.authority, "127.0.0.1:8080");
+
+    let https = parse_origin("https://api.example.com:8443").expect("valid https origin");
+    assert!(matches!(https.scheme, Scheme::Https));
+    assert_eq!(https.authority, "api.example.com:8443");
+
+    let ipv6 = parse_origin("https://[::1]:8443").expect("valid ipv6 origin");
+    assert!(matches!(ipv6.scheme, Scheme::Https));
+    assert_eq!(ipv6.authority, "[::1]:8443");
+
+    for bad in [
+      "",
+      "ftp://example.com",
+      "http://",
+      "https://user@invalid",
+      "http://example.com/path",
+      "http://example.com?q=1",
+      "http://example.com#frag",
+      "http://example.com\\path",
+      "http://bad host:80",
+      "http://bad\r\nhost",
+    ] {
+      assert!(
+        matches!(parse_origin(bad), Err(Error::InvalidTarget)),
+        "expected InvalidTarget for {bad:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn resolves_allowlisted_named_upstreams_and_rejects_unlisted_or_malformed() {
+    let allowlist = Some("auth=https://auth.internal:8443, catalog = http://127.0.0.1:9001 , api_v2-eu=http://[::1]:8080");
+    let auth = resolve_named_upstream(allowlist, "auth").expect("resolve auth");
+    assert!(matches!(auth.scheme, Scheme::Https));
+    assert_eq!(auth.authority, "auth.internal:8443");
+
+    let catalog = resolve_named_upstream(allowlist, "catalog").expect("resolve catalog");
+    assert!(matches!(catalog.scheme, Scheme::Http));
+    assert_eq!(catalog.authority, "127.0.0.1:9001");
+
+    let api = resolve_named_upstream(allowlist, "api_v2-eu").expect("resolve api_v2-eu");
+    assert!(matches!(api.scheme, Scheme::Http));
+    assert_eq!(api.authority, "[::1]:8080");
+
+    assert!(matches!(resolve_named_upstream(None, "auth"), Err(Error::CapabilityDenied)));
+    assert!(matches!(resolve_named_upstream(Some("   "), "auth"), Err(Error::CapabilityDenied)));
+    assert!(matches!(resolve_named_upstream(allowlist, "billing"), Err(Error::CapabilityDenied)));
+    assert!(matches!(
+      resolve_named_upstream(allowlist, "http://127.0.0.1:9001"),
+      Err(Error::CapabilityDenied)
+    ));
+    assert!(matches!(resolve_named_upstream(allowlist, ""), Err(Error::InvalidTarget)));
+
+    for malformed in [
+      "no-equals-sign",
+      "=http://127.0.0.1:8080",
+      "bad name=http://127.0.0.1:8080",
+      "bad/name=http://127.0.0.1:8080",
+      "auth=https://user@invalid",
+      "auth=http://127.0.0.1:8080,",
+      "auth=http://127.0.0.1:8080,auth=http://127.0.0.1:8081",
+      "auth=http://127.0.0.1:8080,bad=ftp://example.com",
+    ] {
+      assert!(
+        matches!(resolve_named_upstream(Some(malformed), "auth"), Err(Error::InvalidTarget)),
+        "expected InvalidTarget for {malformed:?}"
+      );
+    }
+  }
 }
 
 #[cfg(target_arch = "wasm32")]
 mod component {
   wit_bindgen::generate!({ world: "transport" });
   use exports::calcit::http::upstream::{Failure, Guest, Header, Method, Response};
-  use wasip2::http::types::{Method as HttpMethod, Scheme};
+  use wasip2::http::types::Method as HttpMethod;
 
   struct Transport;
   export!(Transport);
+
+  fn env_var(key: &str) -> Option<String> {
+    wasip2::cli::environment::get_environment()
+      .into_iter()
+      .find(|(name, _)| name == key)
+      .map(|(_, value)| value)
+  }
+
+  fn dispatch(
+    upstream: &super::Upstream<'_>,
+    verb: Method,
+    path: String,
+    headers: Vec<Header>,
+    body: Vec<u8>,
+    timeout_ms: u32,
+    max_response_bytes: u32,
+  ) -> Result<Response, Failure> {
+    let method = match verb {
+      Method::Get => HttpMethod::Get,
+      Method::Post => HttpMethod::Post,
+    };
+    let header_pairs: Vec<(String, Vec<u8>)> = headers.into_iter().map(|h| (h.name, h.value)).collect();
+    let request = upstream.request_with_headers(&method, &path, &header_pairs)?;
+    let response = super::send(request, &body, timeout_ms, max_response_bytes)?;
+    Ok(Response {
+      status: response.status,
+      headers: response.headers.into_iter().map(|(name, value)| Header { name, value }).collect(),
+      body: response.body,
+    })
+  }
 
   impl Guest for Transport {
     fn send(verb: Method, path: String, body: Vec<u8>, timeout_ms: u32, max_response_bytes: u32) -> Result<Response, Failure> {
@@ -365,33 +512,23 @@ mod component {
       timeout_ms: u32,
       max_response_bytes: u32,
     ) -> Result<Response, Failure> {
-      let origin = wasip2::cli::environment::get_environment()
-        .into_iter()
-        .find(|(name, _)| name == "CALCIT_HTTP_UPSTREAM")
-        .map(|(_, origin)| origin)
-        .ok_or(Failure::CapabilityDenied)?;
-      let (scheme, authority) = origin.split_once("://").ok_or(Failure::InvalidTarget)?;
-      let scheme = match scheme {
-        "https" => Scheme::Https,
-        "http" => Scheme::Http,
-        _ => return Err(Failure::InvalidTarget),
-      };
-      if authority.is_empty() || authority.contains(['/', '?', '#', '@', '\\']) {
-        return Err(Failure::InvalidTarget);
-      }
-      let upstream = super::Upstream { scheme, authority };
-      let method = match verb {
-        Method::Get => HttpMethod::Get,
-        Method::Post => HttpMethod::Post,
-      };
-      let header_pairs: Vec<(String, Vec<u8>)> = headers.into_iter().map(|h| (h.name, h.value)).collect();
-      let request = upstream.request_with_headers(&method, &path, &header_pairs)?;
-      let response = super::send(request, &body, timeout_ms, max_response_bytes)?;
-      Ok(Response {
-        status: response.status,
-        headers: response.headers.into_iter().map(|(name, value)| Header { name, value }).collect(),
-        body: response.body,
-      })
+      let origin = env_var("CALCIT_HTTP_UPSTREAM").ok_or(Failure::CapabilityDenied)?;
+      let upstream = super::parse_origin(&origin)?;
+      dispatch(&upstream, verb, path, headers, body, timeout_ms, max_response_bytes)
+    }
+
+    fn send_to(
+      upstream: String,
+      verb: Method,
+      path: String,
+      headers: Vec<Header>,
+      body: Vec<u8>,
+      timeout_ms: u32,
+      max_response_bytes: u32,
+    ) -> Result<Response, Failure> {
+      let allowlist = env_var("CALCIT_HTTP_UPSTREAMS");
+      let resolved = super::resolve_named_upstream(allowlist.as_deref(), &upstream)?;
+      dispatch(&resolved, verb, path, headers, body, timeout_ms, max_response_bytes)
     }
   }
 
