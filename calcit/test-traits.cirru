@@ -1736,9 +1736,12 @@
               assert= |zapB $ &trait-call MyZapB :zap p
             let
                 p $ %{} Person0 $ :name |Bob
+                call-zap-b $ fn (x)
+                  hint-fn $ Fn AnyStruct (-> Dynamic) (:open :reflect)
+                  &trait-call MyZapB :zap x
               assert= |zapA $ &trait-call MyZapA :zap p
               assert= :true $ try
-                do (&trait-call MyZapB :zap p) :false
+                do (call-zap-b p) :false
                 fn (e) (do :true)
             let
                 xs $ [] 1 2 3
