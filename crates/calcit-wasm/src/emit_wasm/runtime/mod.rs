@@ -411,6 +411,18 @@ pub(super) fn build_wasm_module(
       );
     }
   }
+  if layout.global_layout.wasi_http_stream.is_some() {
+    for _ in 0..4 {
+      globals.global(
+        GlobalType {
+          val_type: ValType::I32,
+          mutable: true,
+          shared: false,
+        },
+        &ConstExpr::i32_const(0),
+      );
+    }
+  }
   if linked.needs_number_stack {
     debug_assert_eq!(globals.len(), layout.global_layout.number_stack);
     globals.global(

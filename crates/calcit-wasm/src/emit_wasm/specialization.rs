@@ -2061,6 +2061,14 @@ fn canonical_boxed_arg_evidence(
 }
 
 pub(super) fn emit_specialized_static_call(ctx: &mut WasmGenCtx, qualified: &str, args: &[Calcit]) -> Result<bool, String> {
+  if qualified == "calcit.core/consume-readable-byte-stream"
+    && ctx.target == WasmTarget::Wasi
+    && ctx.world == WasiWorld::Http
+    && ctx.boundary == WasmBoundary::Component
+  {
+    http_proxy::emit_wasi_http_consume_stream(ctx, args)?;
+    return Ok(true);
+  }
   if try_emit_direct_niche_option_call(ctx, qualified, args, NativeValRepr::F64)? {
     return Ok(true);
   }
