@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { cp, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -958,6 +959,27 @@ try {
   runtimeA.hashFunction(shapeSliceMap);
   shapeSliceMap.turnMap();
   assert.deepEqual(Object.keys(shapeSliceMap), sliceMapKeysBefore, "CalcitSliceMap shape must stay monomorphic");
+
+  // Loading @calcit/procs without WHATWG TextEncoder/TextDecoder must succeed and pure ES UTF-8 fallback must match (#3220).
+  const restrictedCheck = `
+    delete globalThis.TextEncoder;
+    delete globalThis.TextDecoder;
+    const procs = await import(${JSON.stringify(new URL("../lib/calcit.procs.mjs", import.meta.url).href)});
+    const sample = "A中😀\\uD800";
+    const encoded = Array.from(procs._$n_buffer_$o_from_utf8(sample));
+    const expected = [0x41, 0xe4, 0xb8, 0xad, 0xf0, 0x9f, 0x98, 0x80, 0xef, 0xbf, 0xbd];
+    if (JSON.stringify(encoded) !== JSON.stringify(expected)) {
+      throw new Error("UTF-8 fallback mismatch: " + JSON.stringify(encoded));
+    }
+  `;
+  const restricted = spawnSync(process.execPath, ["--input-type=module", "-e", restrictedCheck], {
+    encoding: "utf8",
+  });
+  assert.equal(
+    restricted.status,
+    0,
+    `loading @calcit/procs without TextEncoder/TextDecoder failed:\n${restricted.stderr}`
+  );
 
   console.log("JS runtime identity check passed");
 } finally {
