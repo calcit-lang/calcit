@@ -36,6 +36,8 @@ pub enum CalcitProc {
   NativeGetDefSchema,
   #[strum(serialize = "&buffer")]
   NativeBuffer,
+  #[strum(serialize = "&buffer:count")]
+  NativeBufferCount,
   #[strum(serialize = "&buffer:from-utf8")]
   NativeBufferFromUtf8,
   #[strum(serialize = "&buffer:to-utf8")]

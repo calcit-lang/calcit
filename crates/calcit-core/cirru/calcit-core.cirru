@@ -292,11 +292,33 @@
                 assert= ([] 1 |x 2) (&buf-list:to-list buf)
             :tags $ #{} :core :unit
         '&buffer $ %{} 'CodeEntry
-          :doc "|internal function for buffer operations\nSyntax: (&buffer data)\nParams: data (list of numbers or bytes)\nReturns: buffer object\nCreates a binary buffer from list of byte values"
+          :doc "|internal function for buffer operations\nSyntax: (&buffer & bytes)\nParams: bytes (zero or more byte numbers or two-digit hex strings)\nReturns: buffer object\nCreates an immutable binary buffer (0 arguments produces an empty buffer)"
           :code $ quote &runtime-implementation
           :examples $ []
           :schema $ quote $ Fn (& Dynamic) (-> Buffer) (:open :decode)
           :tags $ #{} :builtin :internal :state
+          :tests $ [] $ %{} 'TestEntry (:name |empty-buffer-roundtrip-and-length)
+            :code $ quote $ let
+                empty-buf $ &buffer
+                from-empty $ .to-utf8-bytes |
+                sample $ &buffer |0a |ff 1
+              assert= empty-buf from-empty
+              assert= "|(&buffer)" $ .debug empty-buf
+              assert= 0 $ .len empty-buf
+              assert= 0 $ .count empty-buf
+              assert= 0 $ count empty-buf
+              assert= 0 $ &buffer:count empty-buf
+              assert= 3 $ .len sample
+              assert= 3 $ .count sample
+              assert= 3 $ count sample
+              assert= 3 $ &buffer:count sample
+            :tags $ #{} :core :unit
+        '&buffer:count $ %{} 'CodeEntry
+          :doc "|internal primitive for getting the byte length of a Buffer; public code should use .len or count.\nSyntax: (&buffer:count buf)\nParams: buf (Buffer)\nReturns: Number"
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn Buffer (-> Number)
+          :tags $ #{} :builtin :internal
         '&buffer:from-utf8 $ %{} 'CodeEntry
           :doc "|internal primitive for encoding a String as UTF-8 bytes into an immutable Buffer; public code should use the String .to-utf8-bytes method.\nSyntax: (&buffer:from-utf8 s)\nParams: s (String)\nReturns: Buffer"
           :code $ quote &runtime-implementation
@@ -699,9 +721,9 @@
               assert= "|(&buf-list count=1)" $ buf .debug
             :tags $ #{} :core :unit
         '&core-buffer-impls $ %{} 'CodeEntry
-          :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq and Hash."
+          :doc "|Built-in implementation list for Buffer: public methods plus Debug, Eq, Hash, Len and Countable."
           :code $ quote $ def &core-buffer-impls
-            [] &core-buffer-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl)
+            [] &core-buffer-methods (&impl::new Debug internal/&core-debug-impl) (&impl::new Eq internal/&core-eq-impl) (&impl::new Hash internal/&core-hash-impl) (&impl::new Len internal/&core-len-buffer-impl) (&impl::new Countable internal/&core-countable-buffer-impl)
           :examples $ []
           :schema $ quote $ List Impl
           :tags $ #{} :internal
@@ -711,8 +733,15 @@
                 b $ &buffer 10 255
                 c $ &buffer 10 1
                 zero-buf $ &buffer 0
+                empty-buf $ &buffer
               assert= "|(&buffer 0a ff)" $ a .debug
               assert= "|(&buffer 00)" $ zero-buf .debug
+              assert= "|(&buffer)" $ empty-buf .debug
+              assert= 2 $ a .len
+              assert= 2 $ a .count
+              assert= 2 $ count a
+              assert= 0 $ empty-buf .len
+              assert= 0 $ count empty-buf
               assert= true $ a .eq? b
               assert= false $ a .eq? c
               assert= true $ = a b
@@ -721,7 +750,7 @@
               assert= (hash a) (hash b)
               assert= ([] a c)
                 distinct $ [] a b c
-              assert-traits a Debug Eq Hash
+              assert-traits a Debug Eq Hash Len Countable
             :tags $ #{} :core :unit
         '&core-buffer-methods $ %{} 'CodeEntry
           :doc "|Buffer 公开方法：.to-utf8 严格按 UTF-8 解码并返回 Result<String, String>。"
@@ -18123,6 +18152,11 @@
             &impl::new :&core-contains-struct-impl $ :: :contains? &struct:contains?
           :examples $ []
           :schema $ quote Impl
+        '&core-countable-buffer-impl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def &core-countable-buffer-impl
+            &impl::new :&core-countable-buffer-impl $ :: :count &buffer:count
+          :examples $ []
+          :schema $ quote Impl
         '&core-countable-enum-impl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ def &core-countable-enum-impl
             &impl::new :&core-countable-enum-impl $ :: :count &enum:count
@@ -18170,6 +18204,11 @@
         '&core-hash-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Hash")
           :code $ quote $ def &core-hash-impl
             &impl::new :&core-hash-impl $ :: :hash &hash
+          :examples $ []
+          :schema $ quote Impl
+        '&core-len-buffer-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on buffer")
+          :code $ quote $ def &core-len-buffer-impl
+            &impl::new :&core-len-buffer-impl $ :: :len &buffer:count
           :examples $ []
           :schema $ quote Impl
         '&core-len-list-impl $ %{} 'CodeEntry (:doc "|Core trait impl for Len on list")

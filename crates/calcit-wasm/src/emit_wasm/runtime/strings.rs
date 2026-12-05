@@ -3382,3 +3382,34 @@ pub(super) fn build_rt_buffer_from_utf8(string_tag: i32, buffer_tag: i32, is_hea
   b.emit(Instruction::F64ConvertI32U);
   b.finish(vec![ValType::F64], vec![ValType::F64])
 }
+
+/// `__rt_buffer_count(buf_val: f64) -> f64`
+///
+/// Validates that `buf_val` points to a Buffer object and returns its byte length as f64.
+pub(super) fn build_rt_buffer_count(buffer_tag: i32, is_heap_ptr_idx: u32) -> CompiledFn {
+  let mut b = RuntimeFnBuilder::new(1); // param 0: buf_val (f64)
+  let buf_ptr = b.alloc_i32();
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::Call(is_heap_ptr_idx));
+  b.emit(Instruction::I32Eqz);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(0));
+  b.emit(Instruction::I32TruncF64U);
+  b.emit(Instruction::LocalTee(buf_ptr));
+  b.emit(Instruction::I32Const(4));
+  b.emit(Instruction::I32Sub);
+  b.emit(Instruction::I32Load(mem_arg_i32(0)));
+  b.emit(Instruction::I32Const(buffer_tag));
+  b.emit(Instruction::I32Ne);
+  b.emit(Instruction::If(BlockType::Empty));
+  b.emit(Instruction::Unreachable);
+  b.emit(Instruction::End);
+
+  b.emit(Instruction::LocalGet(buf_ptr));
+  b.emit(Instruction::F64Load(mem_arg_f64(0)));
+  b.finish(vec![ValType::F64], vec![ValType::F64])
+}

@@ -438,6 +438,14 @@ try {
   assert.throws(() => procs._$n_buffer_$o_from_utf8(123), /&buffer:from-utf8 expected a String/);
   assert.throws(() => procs._$n_buffer_$o_from_utf8(null), /&buffer:from-utf8 expected a String/);
   assert.throws(() => procs._$n_buffer_$o_from_utf8({}), /&buffer:from-utf8 expected a String/);
+  assert.equal(procs._$n_buffer_$o_count(procs._$n_buffer()), 0);
+  assert.equal(procs._$n_buffer_$o_count(emptyEncoded), 0);
+  assert.equal(procs._$n_buffer_$o_count(utf8Encoded), 10);
+  assert.throws(() => procs._$n_buffer_$o_count(), /&buffer:count takes 1 argument/);
+  assert.throws(() => procs._$n_buffer_$o_count(emptyEncoded, utf8Encoded), /&buffer:count takes 1 argument/);
+  assert.throws(() => procs._$n_buffer_$o_count("ff"), /&buffer:count expected a Buffer/);
+  assert.throws(() => procs._$n_buffer_$o_count(123), /&buffer:count expected a Buffer/);
+  assert.throws(() => procs._$n_buffer_$o_count(null), /&buffer:count expected a Buffer/);
   const inherited = Object.create(host);
   assert.equal(hostModule.checked_counter_host(inherited), inherited, "host members may come from a prototype");
   const underlying = new Error("host getter failed");

@@ -322,6 +322,7 @@ pub fn emit_wasm_with_options(
       world,
       emit_core,
       write_output: true,
+      verbose: calcit_core::runner::preprocess::verbose_preprocess(),
     },
   )
 }
@@ -364,6 +365,7 @@ pub fn check_wasm_codegen_with_options(
       world,
       emit_core,
       write_output: false,
+      verbose: calcit_core::runner::preprocess::verbose_preprocess(),
     },
   )
 }
@@ -374,6 +376,7 @@ struct WasiEmitConfig {
   world: WasiWorld,
   emit_core: bool,
   write_output: bool,
+  verbose: bool,
 }
 
 fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEmitConfig) -> Result<(), String> {
@@ -383,6 +386,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     world,
     emit_core,
     write_output,
+    verbose,
   } = config;
   let program_data = program::clone_compiled_program_snapshot()?;
   if emit_core && target != WasmTarget::Wasi {
@@ -509,7 +513,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
           if must_reject_extraction_failure(init_ns, ns, &compiled.preprocessed_code) {
             return Err(format!("[wasm] target function {ns}/{def_name} is not compilable: {e}"));
           }
-          if write_output {
+          if write_output && verbose {
             eprintln!("[wasm] omitting unsupported dependency {ns}/{def_name}: {e}");
           }
         }
@@ -1872,7 +1876,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
           return Err(format!("[wasm] target function {ns}/{def_name} is not compilable: {e}"));
         }
         unsupported_dependencies.insert(num_imports + compiled_fns.len() as u32, (format!("{ns}/{def_name}"), e.clone()));
-        if write_output {
+        if write_output && verbose {
           eprintln!("[wasm] trapping unsupported dependency {ns}/{def_name}: {e}");
         }
         let (arity, _) = compute_fn_arity(args);
@@ -8831,6 +8835,7 @@ fn emit_proc_call(ctx: &mut WasmGenCtx, proc: &CalcitProc, args: &[Calcit]) -> R
     // ------- String operations -------
     CalcitProc::NativeStrCount => emit_str_count(ctx, args),
     CalcitProc::NativeStrUtf8ByteCount => emit_str_utf8_byte_count(ctx, args),
+    CalcitProc::NativeBufferCount => emit_buffer_count(ctx, args),
     CalcitProc::NativeBufferFromUtf8 => emit_buffer_from_utf8(ctx, args),
     CalcitProc::NativeBufferToUtf8 => emit_buffer_to_utf8(ctx, args),
     CalcitProc::NativeStrEmpty => emit_str_empty(ctx, args),
@@ -9289,20 +9294,6 @@ fn emit_assert_traits(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), Strin
 
 /// Emit `&buffer` construction from static or runtime byte/hex-string operands.
 fn emit_buffer_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
-  if args.is_empty() {
-    // Component HTTP examples rely on 0-arg `(&buffer)` in fallback branches to yield an empty Buffer;
-    // on the native boundary, empty `(&buffer)` traps to match native and JS arity errors.
-    if ctx.runtime_fn_index.contains_key("__component_buffer_new") {
-      ctx.emit(Instruction::I32Const(0));
-      ctx.emit(Instruction::I32Const(0));
-      ctx.call_rt("__component_buffer_new");
-    } else {
-      ctx.emit(Instruction::Unreachable);
-      ctx.emit(f64_const(0.0));
-    }
-    return Ok(());
-  }
-
   let mut byte_locals = Vec::with_capacity(args.len());
   for arg in args {
     match arg {
@@ -9393,6 +9384,13 @@ fn emit_buffer_new(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> 
     ctx.emit(Instruction::I32Store8(mem_arg_byte(8 + idx as u64)));
   }
   ctx.ptr_to_f64(buf_ptr);
+  Ok(())
+}
+
+fn emit_buffer_count(ctx: &mut WasmGenCtx, args: &[Calcit]) -> Result<(), String> {
+  expect_arity(1, args, "&buffer:count")?;
+  emit_expr(ctx, &args[0])?;
+  ctx.call_rt("__rt_buffer_count");
   Ok(())
 }
 
