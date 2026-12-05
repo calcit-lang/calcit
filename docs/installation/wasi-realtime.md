@@ -109,9 +109,11 @@ defwasm-export on-message (sid payload op-id now-ms)
     (:err msg)
       Result :err $ EngineError :invalid-wire msg
     (:ok op)
-      do
-        swap! *store $ fn (store) (updater store op sid op-id now-ms)
-        Result :ok $ StepResult (:frames ([])) (:dirty true) (:reel-length 0)
+      let
+          next-store $ swap! *store $ fn (store) (updater store op)
+          ; 多会话广播可在 `*sessions` 中记录已连接的 `sid` 并为每个会话生成一条 `OutboundFrame`
+          frame $ OutboundFrame :sid sid :payload (encode-snapshot next-store)
+        Result :ok $ StepResult (:frames ([] frame)) (:dirty true) (:reel-length 0)
 
 defwasm-export on-disconnect (sid now-ms)
   hint-fn $ Fn UInt32 UInt64 $ -> (Result StepResult EngineError)
@@ -133,11 +135,18 @@ defn main! ()
   hint-fn $ Fn (-> Unit) (:features :state :io)
   let
       config $ wss.wasi/RealtimeHostConfig
-        :wasm-path |.calcit/wasi-out/program.wasm
-        :snapshot-path |storage/calcit.cirru
+        :component-path |.calcit/wasi-out/program.wasm
+        :storage-path $ Some |storage/calcit.cirru
         :host |127.0.0.1
         :port 5021
-    reset! *host-task $ Some (wss.wasi/wss-serve-realtime-component! config)
+        :max-memory-bytes 67108864
+      on-event $ fn (ev)
+        hint-fn $ Fn wss.wasi/RealtimeHostEvent (-> Unit) (:features :io)
+        match ev
+          (:listening addr health) (println "|listening:" addr health)
+          (:snapshot-saved bytes) (println "|snapshot saved bytes:" bytes)
+          (:error msg) (eprintln "|host error:" msg)
+    reset! *host-task $ Some (wss.wasi/wss-serve-realtime-component! config on-event)
     reset! *ctrl-c-task $ Some (calcit.std.process/on-ctrl-c! on-exit!)
 ```
 
