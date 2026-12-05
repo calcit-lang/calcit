@@ -1,0 +1,8 @@
+name = "wasmcloud-http"
+language = "other"
+type = "component"
+version = "0.1.0"
+
+[component]
+build_command = "calcit calcit.cirru wasi --world http --output build/component.wasm"
+build_artifact = "build/component.wasm"
