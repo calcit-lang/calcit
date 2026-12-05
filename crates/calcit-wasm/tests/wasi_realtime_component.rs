@@ -345,4 +345,26 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
   );
   let err_order = check_err("order.cirru", &bad_order, WasmBoundary::Component, false).unwrap_err();
   assert!(err_order.contains("E_WASI_REALTIME_SIGNATURE"), "unexpected error: {err_order}");
+
+  // 7. Foreign module namespaces with defwasm-export / defwasm-import must be ignored in --world realtime
+  let foreign_probe = r#"
+    'dep-lib.wasm-probe $ %{} 'FileEntry
+      :defs $ {}
+        'probe-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import probe-import (x) |custom |probe
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'probe-all-count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export probe-all-count () 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep-lib.wasm-probe
+"#;
+  let with_foreign_module = realtime_snapshot("foreign", "Result :ok &unit", false, false).replace(
+    "\n    'realtime-test-foreign.types",
+    &format!("{foreign_probe}    'realtime-test-foreign.types"),
+  );
+  check_err("foreign.cirru", &with_foreign_module, WasmBoundary::Component, false)
+    .expect("unrelated dependency defwasm-export/defwasm-import must not reject --world realtime");
 }

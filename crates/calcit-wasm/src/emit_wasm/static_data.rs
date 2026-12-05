@@ -73,6 +73,7 @@ pub(super) struct ReachabilityConfig<'a> {
   pub(super) extra_imports: &'a [ComponentImportAdapter],
   pub(super) wasi_command_component: bool,
   pub(super) wasi_http_proxy: bool,
+  pub(super) wasi_realtime: bool,
   pub(super) wasi_command_read_dir: bool,
 }
 
@@ -646,6 +647,9 @@ pub(super) fn collect_reachable_program_defs(
   }
 
   for ns in super::deterministic_namespace_order(program_data, Some(config.init_ns)) {
+    if config.wasi_realtime && !super::realtime_server::same_package(ns.as_str(), config.init_ns) {
+      continue;
+    }
     let Some(file_info) = program_data.get(ns.as_str()) else {
       continue;
     };
@@ -1903,6 +1907,7 @@ mod tests {
         extra_imports: &[],
         wasi_command_component: false,
         wasi_http_proxy: false,
+        wasi_realtime: false,
         wasi_command_read_dir: false,
       },
     );
@@ -2023,6 +2028,7 @@ mod tests {
         extra_imports: &[],
         wasi_command_component: false,
         wasi_http_proxy: false,
+        wasi_realtime: false,
         wasi_command_read_dir: false,
       },
     );
@@ -2101,6 +2107,7 @@ mod tests {
         extra_imports: &[],
         wasi_command_component: false,
         wasi_http_proxy: false,
+        wasi_realtime: false,
         wasi_command_read_dir: false,
       },
     );
@@ -2219,6 +2226,7 @@ mod tests {
       extra_imports: &[],
       wasi_command_component: false,
       wasi_http_proxy: false,
+      wasi_realtime: false,
       wasi_command_read_dir: false,
     };
     let forward = collect_reachable_program_defs(&make_program(false), cfg);
@@ -2231,6 +2239,7 @@ mod tests {
         extra_imports: &[],
         wasi_command_component: false,
         wasi_http_proxy: false,
+        wasi_realtime: false,
         wasi_command_read_dir: false,
       },
     );
