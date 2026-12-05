@@ -175,6 +175,7 @@ fn wasi_realtime_world_packages_valid_component_and_executes_roundtrip() {
   let check_options = WasmCliOptions {
     input: snapshot_path.to_string_lossy().into_owned(),
     emit_path: emit_dir.to_string_lossy().into_owned(),
+    output_file: None,
     init_fn: None,
     reload_fn: None,
     entry: None,
@@ -283,6 +284,7 @@ fn wasi_realtime_world_rejects_invalid_boundary_imports_extra_exports_and_io() {
     run_isolated_wasi(&WasmCliOptions {
       input: path.to_string_lossy().into_owned(),
       emit_path: dir.path().join(format!("out-{filename}")).to_string_lossy().into_owned(),
+      output_file: None,
       init_fn: None,
       reload_fn: None,
       entry: None,

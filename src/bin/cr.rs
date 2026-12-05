@@ -403,18 +403,24 @@ fn main() -> Result<(), String> {
 }
 
 #[cfg(feature = "wasm")]
+#[allow(clippy::too_many_arguments)]
 fn resolve_public_wasm_options(
   cli_args: &ToplevelCalcit,
   input: Option<&str>,
   emit_path: Option<&str>,
+  output: Option<&str>,
   init_fn: Option<&str>,
   reload_fn: Option<&str>,
   entry: Option<&str>,
   check_only: bool,
-) -> calcit::wasm::WasmCliOptions {
-  calcit::wasm::WasmCliOptions {
+) -> Result<calcit::wasm::WasmCliOptions, String> {
+  if emit_path.is_some() && output.is_some() {
+    return Err("Choose either `--emit-path <dir>` or `--output <file.wasm>`, not both".to_owned());
+  }
+  Ok(calcit::wasm::WasmCliOptions {
     input: input.unwrap_or(&cli_args.input).to_owned(),
     emit_path: emit_path.unwrap_or(&cli_args.emit_path).to_owned(),
+    output_file: output.map(str::to_owned),
     init_fn: init_fn.or(cli_args.init_fn.as_deref()).map(str::to_owned),
     reload_fn: reload_fn.or(cli_args.reload_fn.as_deref()).map(str::to_owned),
     entry: entry.or(cli_args.entry.as_deref()).map(str::to_owned),
@@ -422,7 +428,7 @@ fn resolve_public_wasm_options(
     boundary: calcit::wasm::WasmBoundary::Native,
     world: calcit::wasm::WasiWorld::Command,
     emit_core: false,
-  }
+  })
 }
 
 /// The public-definition check that `--check-only --ns` runs.
@@ -631,11 +637,12 @@ fn run_cli() -> Result<(), String> {
         &cli_args,
         command.input.as_deref(),
         command.emit_path.as_deref(),
+        command.output.as_deref(),
         command.init_fn.as_deref(),
         command.reload_fn.as_deref(),
         command.entry.as_deref(),
         command.check_only,
-      );
+      )?;
       options.boundary = command.boundary.parse()?;
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
     }
@@ -645,11 +652,12 @@ fn run_cli() -> Result<(), String> {
         &cli_args,
         command.input.as_deref(),
         command.emit_path.as_deref(),
+        command.output.as_deref(),
         command.init_fn.as_deref(),
         command.reload_fn.as_deref(),
         command.entry.as_deref(),
         command.check_only,
-      );
+      )?;
       options.boundary = command.boundary.parse()?;
       options.world = command.world.parse()?;
       options.emit_core = command.emit_core;

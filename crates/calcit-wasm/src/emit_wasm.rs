@@ -312,6 +312,20 @@ pub fn emit_wasm_with_options(
   world: WasiWorld,
   emit_core: bool,
 ) -> Result<(), String> {
+  emit_wasm_with_output(init_ns, init_def, emit_path, None, target, boundary, world, emit_core)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_wasm_with_output(
+  init_ns: &str,
+  init_def: &str,
+  emit_path: &str,
+  output_file: Option<&str>,
+  target: WasmTarget,
+  boundary: WasmBoundary,
+  world: WasiWorld,
+  emit_core: bool,
+) -> Result<(), String> {
   emit_wasm_impl(
     init_ns,
     init_def,
@@ -322,6 +336,7 @@ pub fn emit_wasm_with_options(
       world,
       emit_core,
       write_output: true,
+      output_file: output_file.map(std::path::PathBuf::from),
       verbose: calcit_core::runner::preprocess::verbose_preprocess(),
     },
   )
@@ -365,6 +380,7 @@ pub fn check_wasm_codegen_with_options(
       world,
       emit_core,
       write_output: false,
+      output_file: None,
       verbose: calcit_core::runner::preprocess::verbose_preprocess(),
     },
   )
@@ -376,6 +392,7 @@ struct WasiEmitConfig {
   world: WasiWorld,
   emit_core: bool,
   write_output: bool,
+  output_file: Option<std::path::PathBuf>,
   verbose: bool,
 }
 
@@ -386,6 +403,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
     world,
     emit_core,
     write_output,
+    output_file,
     verbose,
   } = config;
   let program_data = program::clone_compiled_program_snapshot()?;
@@ -2265,11 +2283,20 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   if !write_output {
     return Ok(());
   }
-  let out_path = Path::new(emit_path);
-  if !out_path.exists() {
-    fs::create_dir_all(out_path).map_err(|e| format!("failed to create dir: {e}"))?;
-  }
-  let wasm_file = out_path.join("program.wasm");
+  let wasm_file = if let Some(file_path) = output_file {
+    if let Some(parent) = file_path.parent().filter(|parent| !parent.as_os_str().is_empty())
+      && !parent.exists()
+    {
+      fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
+    }
+    file_path
+  } else {
+    let out_path = Path::new(emit_path);
+    if !out_path.exists() {
+      fs::create_dir_all(out_path).map_err(|e| format!("failed to create dir: {e}"))?;
+    }
+    out_path.join("program.wasm")
+  };
   fs::write(&wasm_file, &wasm_bytes).map_err(|e| format!("failed to write WASM: {e}"))?;
   println!("wrote WASM to: {}", wasm_file.display());
 
