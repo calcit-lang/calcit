@@ -1842,3 +1842,105 @@ fn wasi_http_global_state_policy_enforces_stateless_components() {
     String::from_utf8_lossy(&ok_out.stderr)
   );
 }
+
+#[test]
+fn wasmcloud_http_example_passes_static_core_builds_component_and_has_valid_manifests() {
+  let example_dir = Path::new("examples/wasmcloud-http");
+  let snapshot = example_dir.join("calcit.cirru");
+  let snapshot_str = snapshot.to_str().expect("UTF-8 example snapshot path");
+
+  // 1. Static Core check (enforces :global-state :error and :dynamic :error).
+  let static_core_out = calcit_raw(&[snapshot_str, "--check-only", "--static-core"]);
+  assert!(
+    static_core_out.status.success(),
+    "examples/wasmcloud-http must pass --check-only --static-core:\n{}\n{}",
+    String::from_utf8_lossy(&static_core_out.stdout),
+    String::from_utf8_lossy(&static_core_out.stderr)
+  );
+
+  // 2. Native definition-attached :unit tests.
+  let unit_out = calcit_raw(&[snapshot_str, "test", "--tag", "unit", "--require-match"]);
+  assert!(
+    unit_out.status.success(),
+    "examples/wasmcloud-http unit tests must pass:\n{}\n{}",
+    String::from_utf8_lossy(&unit_out.stdout),
+    String::from_utf8_lossy(&unit_out.stderr)
+  );
+
+  // 3. Build WASI HTTP Component via `--output <temp>/component.wasm`.
+  let tmp = tempfile::tempdir().expect("tempdir for wasmcloud-http component");
+  let output_wasm = tmp.path().join("build").join("component.wasm");
+  let output_wasm_str = output_wasm.to_str().expect("UTF-8 output path");
+  let build_out = calcit_raw(&[snapshot_str, "wasi", "--world", "http", "--output", output_wasm_str]);
+  assert!(
+    build_out.status.success(),
+    "wasi --world http --output must succeed:\n{}\n{}",
+    String::from_utf8_lossy(&build_out.stdout),
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&output_wasm).expect("read compiled wasmcloud-http component");
+  assert!(
+    wasm_bytes.starts_with(&[0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]),
+    "output must be a WebAssembly Component binary (\\0asm layer 1 version 0x0d)"
+  );
+
+  let config = Config::new();
+  let engine = Engine::new(&config).expect("create Wasmtime engine");
+  let component = Component::new(&engine, &wasm_bytes).expect("valid WASI HTTP Component");
+  let component_type = component.component_type();
+  let exports = component_type.exports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
+  assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.12"]);
+  let imports = component_type.imports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
+  assert!(
+    !imports.iter().any(|name| name.starts_with("wasi:http/outgoing-handler@")),
+    "stateless example must omit outgoing-handler import: {imports:?}"
+  );
+
+  // 4. Verify wasmcloud.toml and wadm.yaml manifests exist and wire expected artifacts/capabilities.
+  let wasmcloud_toml = fs::read_to_string(example_dir.join("wasmcloud.toml")).expect("read examples/wasmcloud-http/wasmcloud.toml");
+  assert!(wasmcloud_toml.contains("type = \"component\""), "{wasmcloud_toml}");
+  assert!(
+    wasmcloud_toml.contains("build_command = \"calcit calcit.cirru wasi --world http --output build/component.wasm\""),
+    "{wasmcloud_toml}"
+  );
+  assert!(
+    wasmcloud_toml.contains("build_artifact = \"build/component.wasm\""),
+    "{wasmcloud_toml}"
+  );
+
+  let wadm_yaml = fs::read_to_string(example_dir.join("wadm.yaml")).expect("read examples/wasmcloud-http/wadm.yaml");
+  assert!(wadm_yaml.contains("apiVersion: core.oam.dev/v1beta1"), "{wadm_yaml}");
+  assert!(wadm_yaml.contains("kind: Application"), "{wadm_yaml}");
+  assert!(wadm_yaml.contains("build/component.wasm"), "{wadm_yaml}");
+  assert!(wadm_yaml.contains("ghcr.io/wasmcloud/http-server:0.24.0"), "{wadm_yaml}");
+  assert!(wadm_yaml.contains("incoming-handler"), "{wadm_yaml}");
+
+  // 5. Optional live HTTP smoke test via wasmtime serve when available.
+  if let Some(wasmtime_cli) = require_wasmtime_cli() {
+    let (mut guard, addr) = spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &output_wasm, &[]);
+
+    let root = send_http(&mut guard.0, addr, "GET", "/", &[], b"");
+    assert_eq!(root.status, 200);
+    assert_eq!(String::from_utf8_lossy(&root.body), "Hello from Calcit on wasmCloud!");
+
+    let health = send_http(&mut guard.0, addr, "GET", "/health", &[], b"");
+    assert_eq!(health.status, 200);
+    let health_json: Value = serde_json::from_slice(&health.body).expect("valid JSON from /health");
+    assert_eq!(health_json["ok"], true);
+    assert_eq!(health_json["service"], "wasmcloud-http");
+    assert_eq!(health_json["stateless"], true);
+
+    let bad_method = send_http(&mut guard.0, addr, "POST", "/health", &[], b"");
+    assert_eq!(bad_method.status, 405);
+    assert!(
+      bad_method.headers.iter().any(|(k, v)| k == "allow" && v == "GET"),
+      "expected Allow: GET header, got {:?}",
+      bad_method.headers
+    );
+
+    let missing = send_http(&mut guard.0, addr, "GET", "/missing", &[], b"");
+    assert_eq!(missing.status, 404);
+    assert_eq!(String::from_utf8_lossy(&missing.body), "Not Found: /missing");
+  }
+}
