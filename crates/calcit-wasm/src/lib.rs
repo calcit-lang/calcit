@@ -1,6 +1,7 @@
 //! WebAssembly and WASI code generation backend for Calcit.
 
 pub mod emit_wasm;
+pub mod perceus_codegen;
 pub mod wasm_cli;
 
 pub use emit_wasm::{
