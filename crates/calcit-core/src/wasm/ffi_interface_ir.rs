@@ -2115,6 +2115,7 @@ mod tests {
       package: "test-package".to_owned(),
       about: None,
       version: "0.1.0".to_owned(),
+      targets: Vec::new(),
       entries: HashMap::new(),
       verification: crate::snapshot::VerificationConfig::default(),
       files: HashMap::from([(
@@ -3040,6 +3041,7 @@ mod tests {
       package: "test-package".to_owned(),
       about: None,
       version: "0.1.0".to_owned(),
+      targets: Vec::new(),
       entries: HashMap::new(),
       verification: crate::snapshot::VerificationConfig::default(),
       files: HashMap::from([

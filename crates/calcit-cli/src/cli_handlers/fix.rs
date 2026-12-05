@@ -61,6 +61,8 @@ const LEGACY_COMMENT_NIL_RULE: &str = "legacy-comment-nil-v1";
 const LEGACY_COMMENT_NIL_DIAGNOSTIC: &str = "E_LEGACY_NIL_USAGE";
 const REDUNDANT_HINT_FN_RULE: &str = "redundant-hint-fn-v1";
 const REDUNDANT_HINT_FN_DIAGNOSTIC: &str = "W_REDUNDANT_HINT_FN";
+const JS_FFI_NAMESPACE_RULE: &str = "js-ffi-namespace-v1";
+const JS_FFI_NAMESPACE_DIAGNOSTIC: &str = "FIX_JS_FFI_NAMESPACE";
 const CORE_ABSENCE_DIAGNOSTIC: &str = "FIX_CORE_ABSENCE_TO_PUBLIC";
 const SURFACE_LATEST_V1_PRESET: &str = "surface-latest-v1";
 const SURFACE_LATEST_V2_PRESET: &str = "surface-latest-v2";
@@ -828,6 +830,9 @@ pub fn handle_fix_command(
       &selected_definitions,
     )?);
   }
+  if selected_rules.contains(&JS_FFI_NAMESPACE_RULE) {
+    suggestions.extend(plan_js_ffi_namespace_fixes(&source_snapshot, snapshot_file, &selected_definitions));
+  }
   let mut constructor_kinds = Vec::new();
   if selected_rules.contains(&NAMED_ENUM_CONSTRUCTOR_RULE) {
     constructor_kinds.push(NominalKind::Enum);
@@ -1441,12 +1446,13 @@ fn validate_options(options: &FixCommand) -> Result<(), String> {
         | CORE_ABSENCE_RULE
         | LEGACY_COMMENT_NIL_RULE
         | REDUNDANT_HINT_FN_RULE
+        | JS_FFI_NAMESPACE_RULE
         | EFFECT_FEATURES_RULE
     )
   {
     return Err(
       format!(
-        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_OPTION_METHOD_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{CORE_IDENTITY_CONVERSION_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{LEGACY_COMMENT_NIL_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
+        "Unknown fix rule `{rule}`. Available rules: `{REMOVED_DATA_API_RULE}`, `{REDUNDANT_DO_RULE}`, `{SINGLE_EXPRESSION_DO_RULE}`, `{NAMED_ENUM_CONSTRUCTOR_RULE}`, `{NAMED_STRUCT_CONSTRUCTOR_RULE}`, `{CORE_OPTION_METHOD_RULE}`, `{CORE_RESULT_METHOD_RULE}`, `{CORE_IDENTITY_CONVERSION_RULE}`, `{RENAME_DEFINITION_RULE}`, `{RENAME_LOCAL_RULE}`, `{VALUE_TO_ZERO_ARG_FN_RULE}`, `{SYNTHESIZE_SCHEMA_RULE}`, `{SPREAD_CALL_PROOF_RULE}`, `{CORE_ABSENCE_RULE}`, `{LEGACY_COMMENT_NIL_RULE}`, `{REDUNDANT_HINT_FN_RULE}`, `{JS_FFI_NAMESPACE_RULE}`, `{EFFECT_FEATURES_RULE}`. Rules retired in earlier releases are listed with their last shipping CLI in docs/run/upgrade.md and docs/run/upgrade-history.md."
       ) + &format!(
         " Review-only compiler rules: `{UNSAFE_COERCE_BOUNDARY_RULE}`, `{ASSERT_TYPE_PROOF_RULE}`, `{CONCRETE_RETURN_PROOF_RULE}`, `{CALLABLE_CONTRACT_PROOF_RULE}`, `{NOMINAL_WRITE_PROOF_RULE}`."
       ),
@@ -1597,6 +1603,7 @@ fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         | CORE_ABSENCE_RULE
         | LEGACY_COMMENT_NIL_RULE
         | REDUNDANT_HINT_FN_RULE
+        | JS_FFI_NAMESPACE_RULE
         | EFFECT_FEATURES_RULE
     ) {
       return vec![match rule {
@@ -1616,6 +1623,7 @@ fn selected_rule_ids(options: &FixCommand) -> Vec<&'static str> {
         CORE_ABSENCE_RULE => CORE_ABSENCE_RULE,
         LEGACY_COMMENT_NIL_RULE => LEGACY_COMMENT_NIL_RULE,
         REDUNDANT_HINT_FN_RULE => REDUNDANT_HINT_FN_RULE,
+        JS_FFI_NAMESPACE_RULE => JS_FFI_NAMESPACE_RULE,
         _ => EFFECT_FEATURES_RULE,
       }];
     }
@@ -1743,6 +1751,13 @@ fn fix_rule_metadata(rule_id: &'static str) -> FixRuleMetadata {
       diagnostic_code: CORE_IDENTITY_CONVERSION_DIAGNOSTIC,
       evidence_source: "reader-resolved-builtin-proc-and-proven-conversion-argument",
       lifecycle: "semantic-refactor",
+      source_version_required: false,
+    },
+    JS_FFI_NAMESPACE_RULE => FixRuleMetadata {
+      rule_id,
+      diagnostic_code: JS_FFI_NAMESPACE_DIAGNOSTIC,
+      evidence_source: "lexical-scope-and-js-ffi-builtin-table",
+      lifecycle: "migration-bridge",
       source_version_required: false,
     },
     RENAME_DEFINITION_RULE => FixRuleMetadata {
@@ -3712,6 +3727,7 @@ fn supports_attached_migrations(rule: &str) -> bool {
       | CORE_OPTION_METHOD_RULE
       | CORE_RESULT_METHOD_RULE
       | CORE_IDENTITY_CONVERSION_RULE
+      | JS_FFI_NAMESPACE_RULE
       | CORE_ABSENCE_RULE
       | NAMED_ENUM_CONSTRUCTOR_RULE
       | NAMED_STRUCT_CONSTRUCTOR_RULE
@@ -3827,6 +3843,9 @@ fn plan_attached_fixes(
               Ok(planned) => candidates.extend(planned),
               Err(error) => blockers.push(format!("{namespace}/{definition} {region}[{index}]: {error}")),
             }
+          }
+          if selected_rules.contains(&JS_FFI_NAMESPACE_RULE) {
+            candidates.extend(plan_js_ffi_namespace_source(snapshot_file, namespace, &synthetic_def, &wrapper));
           }
           if selected_rules.contains(&CORE_ABSENCE_RULE) {
             match absence::plan_source(snapshot, snapshot_file, namespace, &synthetic_def, &wrapper) {
@@ -4164,6 +4183,194 @@ fn plan_core_identity_conversion_source(
     });
   }
   Ok(suggestions)
+}
+
+/// Rewrite bare JavaScript-only syntax procs (`aget`, `js-get`, `&js-object`, `js-await`, ...)
+/// to explicit `calcit.js/<name>` references, skipping locals, shadowed defs, and quoted forms.
+fn plan_js_ffi_namespace_fixes(
+  snapshot: &Snapshot,
+  snapshot_file: &str,
+  selected_definitions: &[(String, String)],
+) -> Vec<FixSuggestion> {
+  let mut suggestions = Vec::new();
+  for (namespace, definition) in selected_definitions {
+    let Some(entry) = snapshot.files.get(namespace).and_then(|file| file.defs.get(definition)) else {
+      continue;
+    };
+    suggestions.extend(plan_js_ffi_namespace_source(snapshot_file, namespace, definition, &entry.code));
+  }
+  suggestions
+}
+
+fn plan_js_ffi_namespace_source(snapshot_file: &str, namespace: &str, definition: &str, source: &Cirru) -> Vec<FixSuggestion> {
+  let mut suggestions = Vec::new();
+  let mut path = Vec::new();
+  let bound = HashSet::new();
+  collect_js_ffi_namespace_rewrites(source, snapshot_file, namespace, definition, &mut path, &bound, &mut suggestions);
+  suggestions
+}
+
+fn collect_js_ffi_param_bindings<'a>(node: &'a Cirru, bound: &mut HashSet<&'a str>) {
+  match node {
+    Cirru::Leaf(name) => {
+      let text = name.as_ref();
+      if !text.is_empty() && !matches!(text, "&" | "?" | "_") && !text.starts_with([':', '|', '"']) {
+        bound.insert(text);
+      }
+    }
+    Cirru::List(items) => {
+      for item in items {
+        collect_js_ffi_param_bindings(item, bound);
+      }
+    }
+  }
+}
+
+fn collect_js_ffi_namespace_rewrites<'a>(
+  node: &'a Cirru,
+  snapshot_file: &str,
+  namespace: &str,
+  definition: &str,
+  path: &mut Vec<usize>,
+  bound: &HashSet<&'a str>,
+  suggestions: &mut Vec<FixSuggestion>,
+) {
+  match node {
+    Cirru::Leaf(leaf) => {
+      let text = leaf.as_ref();
+      if calcit_core::ffi_boundary::is_js_syntax_procs(text)
+        && !bound.contains(text)
+        && !program::has_def_code(namespace, text)
+        && program::lookup_def_target_in_import(namespace, text).is_none()
+        && program::lookup_default_target_in_import(namespace, text).is_none()
+      {
+        let replacement = format!("{}/{text}", calcit_core::ffi_boundary::JS_FFI_NS);
+        let replacement_node = Cirru::leaf(replacement.as_str());
+        suggestions.push(FixSuggestion {
+          rule_id: JS_FFI_NAMESPACE_RULE,
+          diagnostic_code: JS_FFI_NAMESPACE_DIAGNOSTIC,
+          semantic_layer: "surface",
+          source_file: snapshot_file.to_owned(),
+          definition: format!("{namespace}/{definition}"),
+          path: format!("code{}", format_path(path)),
+          fingerprint: node_fingerprint(node),
+          origin_chain: vec![serde_json::json!({
+            "kind": "bare-js-ffi-syntax-proc",
+            "old_symbol": text,
+            "target": replacement,
+          })],
+          original: quoted_json(node),
+          replacement: Some(quoted_json(&replacement_node)),
+          applicability: "machine-applicable",
+          message: format!(
+            "Qualify JavaScript FFI helper `{text}` as `{replacement}` so JS-only syntax stays isolated from `calcit.core`."
+          ),
+          target_path: path.clone(),
+          operation: Some(FixOperation::ReplaceLeaf {
+            original: text.to_owned(),
+            replacement,
+          }),
+        });
+      }
+    }
+    Cirru::List(items) => {
+      let head = items.first().and_then(|item| match item {
+        Cirru::Leaf(leaf) => Some(leaf.as_ref()),
+        _ => None,
+      });
+      if matches!(
+        head,
+        Some(
+          "quote"
+            | "quasiquote"
+            | "defmacro"
+            | "hint-fn"
+            | "assert-type"
+            | "assert-traits"
+            | "defstruct"
+            | "defenum"
+            | "defunion"
+            | "deftrait"
+            | "deftype"
+        )
+      ) {
+        return;
+      }
+      if head == Some("defn") && items.len() >= 4 {
+        let mut inner_bound = bound.clone();
+        collect_js_ffi_param_bindings(&items[2], &mut inner_bound);
+        for (idx, item) in items.iter().enumerate().skip(3) {
+          path.push(idx);
+          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+          path.pop();
+        }
+        return;
+      }
+      if head == Some("fn") && items.len() >= 3 {
+        let mut inner_bound = bound.clone();
+        collect_js_ffi_param_bindings(&items[1], &mut inner_bound);
+        for (idx, item) in items.iter().enumerate().skip(2) {
+          path.push(idx);
+          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+          path.pop();
+        }
+        return;
+      }
+      if matches!(head, Some("let" | "let*" | "loop")) && items.len() >= 3 {
+        let mut inner_bound = bound.clone();
+        if let Cirru::List(bindings) = &items[1] {
+          path.push(1);
+          for (pair_idx, pair) in bindings.iter().enumerate() {
+            if let Cirru::List(parts) = pair
+              && parts.len() >= 2
+            {
+              path.push(pair_idx);
+              for (val_idx, val) in parts.iter().enumerate().skip(1) {
+                path.push(val_idx);
+                collect_js_ffi_namespace_rewrites(val, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+                path.pop();
+              }
+              path.pop();
+              collect_js_ffi_param_bindings(&parts[0], &mut inner_bound);
+            }
+          }
+          path.pop();
+        }
+        for (idx, item) in items.iter().enumerate().skip(2) {
+          path.push(idx);
+          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+          path.pop();
+        }
+        return;
+      }
+      if head == Some("&let") && items.len() >= 3 {
+        let mut inner_bound = bound.clone();
+        if let Cirru::List(pair) = &items[1]
+          && pair.len() >= 2
+        {
+          path.push(1);
+          for (val_idx, val) in pair.iter().enumerate().skip(1) {
+            path.push(val_idx);
+            collect_js_ffi_namespace_rewrites(val, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+            path.pop();
+          }
+          path.pop();
+          collect_js_ffi_param_bindings(&pair[0], &mut inner_bound);
+        }
+        for (idx, item) in items.iter().enumerate().skip(2) {
+          path.push(idx);
+          collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, &inner_bound, suggestions);
+          path.pop();
+        }
+        return;
+      }
+      for (idx, item) in items.iter().enumerate() {
+        path.push(idx);
+        collect_js_ffi_namespace_rewrites(item, snapshot_file, namespace, definition, path, bound, suggestions);
+        path.pop();
+      }
+    }
+  }
 }
 
 /// Allow evaluated call arguments only when the reader or resolver proves their enclosing call is not an unknown macro.

@@ -33,6 +33,11 @@ impl fmt::Display for HostTarget {
   }
 }
 
+/// Dedicated FFI namespace for JavaScript-only syntax and interop helpers.
+/// Bare names remain accepted during the transition window and are migrated via
+/// `calcit fix --rule js-ffi-namespace-v1` before removal in a future non-patch release.
+pub const JS_FFI_NS: &str = "calcit.js";
+
 /// Returns `true` for JavaScript-only syntax and interop helper names recognized
 /// during JS codegen and preprocessing.
 pub fn is_js_syntax_procs(s: &str) -> bool {
@@ -60,6 +65,17 @@ pub fn is_js_syntax_procs(s: &str) -> bool {
       | "&raw-code"
       | "js-for-await"
   )
+}
+
+/// Strips the `calcit.js/` namespace prefix when it names a known JS syntax proc.
+pub fn strip_js_ffi_ns(s: &str) -> Option<&str> {
+  let rest = s.strip_prefix("calcit.js/")?;
+  is_js_syntax_procs(rest).then_some(rest)
+}
+
+/// Returns the canonical JS syntax proc name for either `calcit.js/<name>` or `<name>`.
+pub fn js_syntax_proc_name(s: &str) -> Option<&str> {
+  strip_js_ffi_ns(s).or_else(|| is_js_syntax_procs(s).then_some(s))
 }
 
 impl CalcitSyntax {

@@ -360,7 +360,9 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
   }
   if matches!(
     definition,
-    "parse-cirru-edn"
+    "add-watch!"
+      | "remove-watch!"
+      | "parse-cirru-edn"
       | "try-parse-cirru-edn"
       | "&try-parse-cirru-edn"
       | "json-parse"
@@ -701,6 +703,13 @@ fn classify_bare_boundary_token(namespace: &str, text: &str, bound: &HashSet<&st
     return None;
   }
   if text.starts_with("js/") {
+    return Some(ApiLayer::JsFfiBoundary);
+  }
+  if let Some((prefix, rest)) = text.split_once('/')
+    && (prefix == crate::ffi_boundary::JS_FFI_NS
+      || program::lookup_ns_target_in_import(namespace, prefix).is_some_and(|target| target.as_ref() == crate::ffi_boundary::JS_FFI_NS))
+    && is_js_syntax_procs(rest)
+  {
     return Some(ApiLayer::JsFfiBoundary);
   }
   if let Some((prefix, _)) = text.split_once('/')

@@ -3493,11 +3493,102 @@ fn preprocess_expr_unguarded(
               call_stack,
             )?;
             Ok(Calcit::RawCode(RawCodeType::Js, def_part))
+          } else if ns_alias.as_ref() == crate::ffi_boundary::JS_FFI_NS {
+            if is_js_syntax_procs(&def_part) {
+              let js_loc = location
+                .as_ref()
+                .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+              static_core::check_js_syntax_proc(&def_part, file_ns, &info.at_def, js_loc.clone(), call_stack)?;
+              let non_js_target = matches!(
+                program::active_entry_target(),
+                Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
+              );
+              if codegen::codegen_mode() && !non_js_target {
+                require_js_ffi_feature(
+                  &format!("JavaScript syntax `calcit.js/{def_part}`"),
+                  js_loc,
+                  &info.at_ns,
+                  &info.at_def,
+                  check_warnings,
+                  call_stack,
+                )?;
+                Ok(Calcit::Symbol {
+                  sym: def_part,
+                  info: info.to_owned(),
+                  location: location.to_owned(),
+                })
+              } else {
+                Err(
+                  CalcitErr::use_msg_stack_location(
+                    CalcitErrKind::Var,
+                    format!("JavaScript FFI helper `calcit.js/{def_part}` is only available on JS targets (`:browser` / `:node`)"),
+                    call_stack,
+                    expr.get_location(),
+                  )
+                  .with_code("E_JS_FFI_NATIVE_UNSUPPORTED"),
+                )
+              }
+            } else {
+              Err(
+                CalcitErr::use_msg_stack_location(
+                  CalcitErrKind::Var,
+                  format!("unknown JS FFI helper `{def}` in namespace `calcit.js`"),
+                  call_stack,
+                  expr.get_location(),
+                )
+                .with_code("E_UNKNOWN_NAMESPACE"),
+              )
+            }
           } else if is_registered_proc(def) {
             // registered proc with namespace-qualified name (e.g. "calcit.cli/list-ns")
             // must precede has_def_code: calcit.cli/* also exist in core as metadata stubs
             Ok(Calcit::Registered(def.to_owned()))
           } else if let Some(target_ns) = program::lookup_ns_target_in_import(&info.at_ns, &ns_alias) {
+            if target_ns.as_ref() == crate::ffi_boundary::JS_FFI_NS {
+              if is_js_syntax_procs(&def_part) {
+                let js_loc = location
+                  .as_ref()
+                  .map(|coord| NodeLocation::new(info.at_ns.to_owned(), info.at_def.to_owned(), coord.to_owned()));
+                static_core::check_js_syntax_proc(&def_part, file_ns, &info.at_def, js_loc.clone(), call_stack)?;
+                let non_js_target = matches!(
+                  program::active_entry_target(),
+                  Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
+                );
+                if codegen::codegen_mode() && !non_js_target {
+                  require_js_ffi_feature(
+                    &format!("JavaScript syntax `calcit.js/{def_part}`"),
+                    js_loc,
+                    &info.at_ns,
+                    &info.at_def,
+                    check_warnings,
+                    call_stack,
+                  )?;
+                  return Ok(Calcit::Symbol {
+                    sym: def_part,
+                    info: info.to_owned(),
+                    location: location.to_owned(),
+                  });
+                }
+                return Err(
+                  CalcitErr::use_msg_stack_location(
+                    CalcitErrKind::Var,
+                    format!("JavaScript FFI helper `calcit.js/{def_part}` is only available on JS targets (`:browser` / `:node`)"),
+                    call_stack,
+                    expr.get_location(),
+                  )
+                  .with_code("E_JS_FFI_NATIVE_UNSUPPORTED"),
+                );
+              }
+              return Err(
+                CalcitErr::use_msg_stack_location(
+                  CalcitErrKind::Var,
+                  format!("unknown JS FFI helper `{def}` in namespace `calcit.js`"),
+                  call_stack,
+                  expr.get_location(),
+                )
+                .with_code("E_UNKNOWN_NAMESPACE"),
+              );
+            }
             if target_ns.as_ref() == calcit::CORE_NS && def_part.as_ref() == "tag-match" {
               return Err(removed_tag_match_error(expr, call_stack));
             }

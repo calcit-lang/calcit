@@ -887,7 +887,13 @@ fn run_cli() -> Result<(), String> {
     }
 
     // Project-wide checks and fixes visit definitions outside the selected entry.
-    let mut module_paths = snapshot.active_entry()?.modules.clone();
+    let active_entry_modules = snapshot.active_entry()?.modules.clone();
+    let required_module_target = match &cli_args.subcommand {
+      Some(CalcitCommand::EmitWasi(options)) => snapshot::ModuleTarget::from_wasi_world(&options.world),
+      Some(CalcitCommand::EmitWasm(_)) => Some(snapshot::ModuleTarget::Wasm),
+      _ => snapshot.active_entry()?.target.map(snapshot::ModuleTarget::from_snapshot_target),
+    };
+    let mut module_paths = active_entry_modules.clone();
     if cli_args.all_defs || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none()) {
       let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
       entry_names.sort();
@@ -902,6 +908,24 @@ fn run_cli() -> Result<(), String> {
     }
     for module_path in &module_paths {
       let loaded = calcit::load_module_with_sources(module_path, base_dir, &module_folder)?;
+      if active_entry_modules.contains(module_path)
+        && let Some(required) = required_module_target
+        && !snapshot::ModuleTarget::supports(&loaded.snapshot.targets, required)
+      {
+        let declared = loaded
+          .snapshot
+          .targets
+          .iter()
+          .map(|target| format!(":{}", target.as_str()))
+          .collect::<Vec<_>>()
+          .join(", ");
+        return Err(format!(
+          "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:{}`",
+          snapshot::MODULE_TARGET_INCOMPATIBLE_ERROR,
+          loaded.snapshot.package,
+          required.as_str()
+        ));
+      }
       for (namespace, source) in loaded.namespace_sources {
         if let Some(previous) = js_namespace_sources.insert(namespace.clone(), source.clone())
           && previous != source

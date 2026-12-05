@@ -459,12 +459,91 @@ struct RawFileInSnapShot {
   pub defs: HashMap<String, RawCodeEntry>,
 }
 
+pub const MODULE_TARGET_INCOMPATIBLE_ERROR: &str = "E_MODULE_TARGET_INCOMPATIBLE";
+
+/// Declared execution target or WASI world supported by a Calcit module snapshot (`:targets`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ModuleTarget {
+  #[serde(rename = "browser")]
+  Browser,
+  #[serde(rename = "node")]
+  Node,
+  #[serde(rename = "native")]
+  Native,
+  #[serde(rename = "wasm")]
+  Wasm,
+  #[serde(rename = "wasi/command")]
+  WasiCommand,
+  #[serde(rename = "wasi/http")]
+  WasiHttp,
+  #[serde(rename = "wasi/realtime")]
+  WasiRealtime,
+}
+
+impl ModuleTarget {
+  pub const ALL_NAMES: &'static [&'static str] = &["browser", "node", "native", "wasm", "wasi/command", "wasi/http", "wasi/realtime"];
+
+  pub fn as_str(self) -> &'static str {
+    match self {
+      Self::Browser => "browser",
+      Self::Node => "node",
+      Self::Native => "native",
+      Self::Wasm => "wasm",
+      Self::WasiCommand => "wasi/command",
+      Self::WasiHttp => "wasi/http",
+      Self::WasiRealtime => "wasi/realtime",
+    }
+  }
+
+  pub fn parse(value: &str) -> Option<Self> {
+    match value {
+      "browser" => Some(Self::Browser),
+      "node" => Some(Self::Node),
+      "native" => Some(Self::Native),
+      "wasm" => Some(Self::Wasm),
+      "wasi/command" => Some(Self::WasiCommand),
+      "wasi/http" => Some(Self::WasiHttp),
+      "wasi/realtime" => Some(Self::WasiRealtime),
+      _ => None,
+    }
+  }
+
+  pub fn from_snapshot_target(target: SnapshotTarget) -> Self {
+    match target {
+      SnapshotTarget::Browser => Self::Browser,
+      SnapshotTarget::Node => Self::Node,
+      SnapshotTarget::Native => Self::Native,
+      SnapshotTarget::Wasm => Self::Wasm,
+    }
+  }
+
+  pub fn from_wasi_world(world: &str) -> Option<Self> {
+    match world {
+      "command" => Some(Self::WasiCommand),
+      "http" => Some(Self::WasiHttp),
+      "realtime" => Some(Self::WasiRealtime),
+      _ => None,
+    }
+  }
+
+  /// Empty `:targets` keeps legacy modules unrestricted. Portable `:wasm` also satisfies WASI worlds.
+  pub fn supports(declared: &[Self], required: Self) -> bool {
+    if declared.is_empty() {
+      return true;
+    }
+    declared.contains(&required)
+      || (matches!(required, Self::WasiCommand | Self::WasiHttp | Self::WasiRealtime) && declared.contains(&Self::Wasm))
+  }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct RawSnapshot {
   pub package: String,
   pub about: Option<String>,
   #[serde(default = "default_version")]
   pub version: String,
+  #[serde(default)]
+  pub targets: Vec<ModuleTarget>,
   pub entries: HashMap<String, SnapshotEntry>,
   pub files: HashMap<String, RawFileInSnapShot>,
   #[serde(default)]
@@ -526,6 +605,7 @@ pub fn decode_binary_snapshot(bytes: &[u8]) -> Result<Snapshot, String> {
     package: raw.package,
     about: raw.about,
     version: raw.version,
+    targets: raw.targets,
     entries: raw.entries,
     verification: raw.verification,
     files,
@@ -1312,6 +1392,8 @@ pub struct Snapshot {
   pub package: String,
   pub about: Option<String>,
   pub version: String,
+  #[serde(default)]
+  pub targets: Vec<ModuleTarget>,
   pub entries: HashMap<String, SnapshotEntry>,
   pub files: HashMap<String, FileInSnapShot>,
   #[serde(default)]

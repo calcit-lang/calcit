@@ -1466,6 +1466,12 @@ pub fn render_snapshot_content(snapshot: &Snapshot) -> Result<String, String> {
     }
     entries_map.insert_key(k.as_str(), entry_map.into());
   }
+  if !snapshot.targets.is_empty() {
+    edn_map.insert_key(
+      "targets",
+      Edn::from(snapshot.targets.iter().map(|t| Edn::tag(t.as_str())).collect::<Vec<_>>()),
+    );
+  }
   edn_map.insert_key("entries", entries_map.into());
 
   if !snapshot.verification.profiles.is_empty()
