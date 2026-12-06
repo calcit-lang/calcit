@@ -4378,3 +4378,70 @@ fn closed_syntax_type_annotation_parses_roundtrips_and_enforces_directional_proo
     "closed Syntax must not implicitly flow into List<Number>"
   );
 }
+
+#[test]
+fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowering() {
+  let show_tag = EdnTag::new("Show");
+  let method_tag = EdnTag::new("show");
+  let pre_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: show_tag.clone(),
+    origin: None,
+    fields: Arc::new(vec![method_tag.clone()]),
+    values: Arc::new(vec![Calcit::from(vec![symbol("fn"), Calcit::from(vec![symbol("self")])])]),
+  }))));
+  let show_trait = Arc::new(
+    CalcitTrait::new_runtime(show_tag.clone(), vec![method_tag.clone()], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("app.main", "Show"),
+  );
+  let post_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: show_tag,
+    origin: Some(show_trait),
+    fields: Arc::new(vec![method_tag]),
+    values: Arc::new(vec![Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::Defn, Arc::from("app.main")),
+      symbol("f%"),
+      Calcit::from(vec![symbol("self")]),
+    ])]),
+  }))));
+
+  assert!(
+    post_lowered.is_proven_for(&pre_lowered),
+    "post-lowered nominal impl should satisfy pre-lowered impl placeholder"
+  );
+  assert!(
+    pre_lowered.is_proven_for(&post_lowered),
+    "cycle-deferred impl placeholder with matching name and fields should match across macro lowering"
+  );
+
+  let conflicting_trait = Arc::new(
+    CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("other.ns", "Show"),
+  );
+  let conflicting_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: EdnTag::new("Show"),
+    origin: Some(conflicting_trait),
+    fields: Arc::new(vec![EdnTag::new("show")]),
+    values: Arc::new(vec![Calcit::Nil]),
+  }))));
+  assert!(
+    !post_lowered.is_proven_for(&conflicting_impl),
+    "impls from distinct qualified trait definitions must not conflate"
+  );
+
+  // Under `--check-only`, repeated evaluation of the same source `deftrait` can
+  // mint distinct `runtime_id`s with the same `definition_ref`.
+  let reevaluated_show_trait = Arc::new(
+    CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("app.main", "Show"),
+  );
+  let reevaluated_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: EdnTag::new("Show"),
+    origin: Some(reevaluated_show_trait),
+    fields: Arc::new(vec![EdnTag::new("show")]),
+    values: Arc::new(vec![Calcit::Nil]),
+  }))));
+  assert!(
+    post_lowered.is_proven_for(&reevaluated_impl),
+    "impls for the same nominal trait definition_ref must match across --check-only passes"
+  );
+}

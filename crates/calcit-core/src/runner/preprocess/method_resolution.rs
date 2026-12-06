@@ -1456,6 +1456,18 @@ pub(super) fn is_tail_polymorphic_rest_input(signature: &MacroSignature) -> bool
   }
 }
 
+fn normalize_pre_expansion_macro_expr_type(annotation: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  match annotation.as_ref() {
+    CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
+      Calcit::Impl(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl")))),
+      Calcit::Trait(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))),
+      _ => annotation,
+    },
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(normalize_pre_expansion_macro_expr_type(inner.clone()))),
+    _ => annotation,
+  }
+}
+
 pub(super) fn validate_macro_call_inputs(
   def_ns: &str,
   macro_name: &str,
@@ -1516,7 +1528,7 @@ pub(super) fn validate_macro_call_inputs(
     }
     if let MacroSyntaxType::Expr(expected) = contract
       && !(matches!(expected.as_ref(), CalcitTypeAnnotation::Bool) && core_condition_macro_defers_bool_input(def_ns, macro_name))
-      && let Some(actual) = infer_type_from_expr(arg, scope_types)
+      && let Some(actual) = infer_type_from_expr(arg, scope_types).map(normalize_pre_expansion_macro_expr_type)
       && !matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic)
       && !actual.as_ref().compatible_with_bindings(expected.as_ref(), &mut bindings)
     {

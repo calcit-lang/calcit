@@ -131,13 +131,31 @@ impl CalcitTypeAnnotation {
   }
 
   pub(super) fn impl_references_match(actual: &CalcitImpl, expected: &CalcitImpl) -> bool {
-    actual.name == expected.name
-      && actual.fields == expected.fields
-      && match (actual.origin(), expected.origin()) {
-        (None, None) => true,
-        (Some(actual_trait), Some(expected_trait)) => Self::trait_references_match(actual_trait, expected_trait),
-        _ => false,
+    if actual.name != expected.name || actual.fields != expected.fields {
+      return false;
+    }
+    match (actual.origin(), expected.origin()) {
+      (Some(actual_trait), Some(expected_trait)) => {
+        if Self::trait_references_match(actual_trait, expected_trait) {
+          return true;
+        }
+        if let (Some(actual_ref), Some(expected_ref)) = (&actual_trait.definition_ref, &expected_trait.definition_ref) {
+          return actual_ref == expected_ref
+            && actual_trait.name == expected_trait.name
+            && actual_trait.methods == expected_trait.methods;
+        }
+        if actual_trait.definition_ref.is_none()
+          && expected_trait.definition_ref.is_none()
+          && let (Some(actual_id), Some(expected_id)) = (actual_trait.runtime_id, expected_trait.runtime_id)
+        {
+          return actual_id == expected_id;
+        }
+        actual_trait.name == expected_trait.name && actual_trait.methods == expected_trait.methods
       }
+      (Some(actual_trait), None) => actual_trait.name == expected.name,
+      (None, Some(expected_trait)) => expected_trait.name == actual.name,
+      (None, None) => true,
+    }
   }
 
   pub(super) fn impl_matches_trait(imp: &CalcitImpl, expected_trait: &CalcitTrait) -> bool {
