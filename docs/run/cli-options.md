@@ -728,12 +728,12 @@ calcit calcit.cirru wasm --perceus --emit-path target/perceus-wasm
 calcit calcit.cirru wasm --perceus -o target/perceus-wasm/program.wasm
 calcit calcit.cirru wasm --perceus --check-only
 
-# 生成可直接由 Wasmtime 运行的 WASI Preview 1 command 模块（支持 println / echo / eprintln / str）
+# 生成可直接由 Wasmtime 运行的 WASI Preview 1 command 模块（支持 str 字符串格式化构造与 println / echo / eprintln 标准流输出）
 calcit calcit.cirru wasi --perceus -o target/perceus-wasi/program.wasm
 wasmtime run target/perceus-wasi/program.wasm
 ```
 
-`calcit wasm --perceus` 与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 额外导入 `wasi_snapshot_preview1::fd_write` 并导出零参数 `_start` 入口，支持通过 `println`、`echo`、`eprintln` 与 `str` 输出标准流文本。生成的模块同时导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于宿主与回归测试校验零内存泄漏与原地复用命中。
+`calcit wasm --perceus` 与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 额外导入 `wasi_snapshot_preview1::fd_write` 并导出零参数 `_start` 入口，支持通过 `println`、`echo` 与 `eprintln` 进行标准流输出，并支持使用 `str` 进行字符串格式化与构造。生成的模块同时导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于宿主与回归测试校验零内存泄漏与原地复用命中。
 
 ## Markdown 代码块检查
 

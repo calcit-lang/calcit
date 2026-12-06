@@ -433,25 +433,46 @@ fn resolve_public_wasm_options(
 }
 
 #[cfg(feature = "wasm")]
-fn expand_perceus_type_aliases_in_ns(ty: &Arc<calcit::CalcitTypeAnnotation>, ns: &str) -> Arc<calcit::CalcitTypeAnnotation> {
+fn expand_perceus_type_aliases_in_ns_with_visited(
+  ty: &Arc<calcit::CalcitTypeAnnotation>,
+  ns: &str,
+  visited: &HashSet<String>,
+) -> Arc<calcit::CalcitTypeAnnotation> {
   use calcit::CalcitTypeAnnotation;
 
   calcit::calcit::type_refs::map_type_references(ty.clone(), &|name, args| {
+    let raw_key = name.as_ref().to_owned();
     let candidate = Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), args.clone()));
-    let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&candidate);
-    if !Arc::ptr_eq(&expanded, &candidate) && expanded.as_ref() != candidate.as_ref() {
-      return expand_perceus_type_aliases_in_ns(&expanded, ns);
+    if !visited.contains(&raw_key) {
+      let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&candidate);
+      if !Arc::ptr_eq(&expanded, &candidate) && expanded.as_ref() != candidate.as_ref() {
+        let mut next_visited = visited.clone();
+        next_visited.insert(raw_key);
+        return expand_perceus_type_aliases_in_ns_with_visited(&expanded, ns, &next_visited);
+      }
     }
     let stripped = name.trim_start_matches('\'').trim_start_matches(':');
     if !stripped.contains('/') && !matches!(stripped, "Option" | "Result" | "Self") {
-      let qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{stripped}")), args));
-      let q_exp = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
-      if !Arc::ptr_eq(&q_exp, &qualified) && q_exp.as_ref() != qualified.as_ref() {
-        return expand_perceus_type_aliases_in_ns(&q_exp, ns);
+      let q_name = format!("{ns}/{stripped}");
+      if !visited.contains(&q_name) {
+        let qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(q_name.as_str()), args));
+        let q_exp = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
+        if !Arc::ptr_eq(&q_exp, &qualified) && q_exp.as_ref() != qualified.as_ref() {
+          let mut next_visited = visited.clone();
+          next_visited.insert(raw_key);
+          next_visited.insert(q_name);
+          return expand_perceus_type_aliases_in_ns_with_visited(&q_exp, ns, &next_visited);
+        }
       }
     }
     candidate
   })
+}
+
+#[cfg(feature = "wasm")]
+fn expand_perceus_type_aliases_in_ns(ty: &Arc<calcit::CalcitTypeAnnotation>, ns: &str) -> Arc<calcit::CalcitTypeAnnotation> {
+  let visited = HashSet::new();
+  expand_perceus_type_aliases_in_ns_with_visited(ty, ns, &visited)
 }
 
 #[cfg(feature = "wasm")]
@@ -493,10 +514,14 @@ fn find_concrete_local_type_in_expr(
     TypedExprKind::Local { sym, idx } if sym.as_ref() == target_sym && *idx == target_idx && !is_self_or_unresolved(&expr.ty) => {
       Some(expr.ty.clone())
     }
-    TypedExprKind::Let { init, body, .. } => find_concrete_local_type_in_expr(init, target_sym, target_idx).or_else(|| {
-      body
-        .iter()
-        .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+    TypedExprKind::Let { binding, init, body } => find_concrete_local_type_in_expr(init, target_sym, target_idx).or_else(|| {
+      if binding.sym.as_ref() == target_sym && binding.idx == target_idx {
+        None
+      } else {
+        body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      }
     }),
     TypedExprKind::If {
       cond,
@@ -553,9 +578,18 @@ fn find_concrete_local_type_in_expr(
       .iter()
       .find_map(|p| find_concrete_local_type_in_expr(p, target_sym, target_idx)),
     TypedExprKind::Match { scrutinee, arms, .. } => find_concrete_local_type_in_expr(scrutinee, target_sym, target_idx).or_else(|| {
-      arms
-        .iter()
-        .find_map(|a| find_concrete_local_type_in_expr(&a.body, target_sym, target_idx))
+      arms.iter().find_map(|a| {
+        let shadowed = matches!(
+          &a.pattern,
+          calcit::typed_ir::TypedMatchPattern::Variant { bindings, .. }
+            if bindings.iter().any(|b| b.sym.as_ref() == target_sym && b.idx == target_idx)
+        );
+        if shadowed {
+          None
+        } else {
+          find_concrete_local_type_in_expr(&a.body, target_sym, target_idx)
+        }
+      })
     }),
     TypedExprKind::MapLiteral { entries, .. } => entries.iter().find_map(|(k, v)| {
       find_concrete_local_type_in_expr(k, target_sym, target_idx)
@@ -565,10 +599,20 @@ fn find_concrete_local_type_in_expr(
       find_concrete_local_type_in_expr(value, target_sym, target_idx)
     }
     TypedExprKind::AnyDowncast { boxed, .. } => find_concrete_local_type_in_expr(boxed, target_sym, target_idx),
-    TypedExprKind::Lambda(f) => f
-      .body
-      .iter()
-      .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx)),
+    TypedExprKind::Lambda(f) => {
+      let shadowed = f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx)
+        || f
+          .rest_param
+          .as_ref()
+          .is_some_and(|rp| rp.sym.as_ref() == target_sym && rp.idx == target_idx);
+      if shadowed {
+        None
+      } else {
+        f.body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      }
+    }
     TypedExprKind::ResetRef { target, value } => find_concrete_local_type_in_expr(target, target_sym, target_idx)
       .or_else(|| find_concrete_local_type_in_expr(value, target_sym, target_idx)),
     _ => None,
@@ -840,10 +884,19 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
 
   let base_dir = input_path.parent().unwrap_or_else(|| std::path::Path::new("."));
   let module_folder = calcit::project_module_folder(base_dir);
+  let required_module_target = if is_wasi {
+    match options.world {
+      calcit::wasm::WasiWorld::Command => snapshot::ModuleTarget::WasiCommand,
+      calcit::wasm::WasiWorld::Http => snapshot::ModuleTarget::WasiHttp,
+      calcit::wasm::WasiWorld::Realtime => snapshot::ModuleTarget::WasiRealtime,
+    }
+  } else {
+    snapshot::ModuleTarget::Wasm
+  };
   let module_paths = snapshot.active_entry()?.modules.clone();
   for module_path in &module_paths {
     let loaded = calcit::load_module(module_path, base_dir, &module_folder)?;
-    if !snapshot::ModuleTarget::supports(&loaded.targets, snapshot::ModuleTarget::Wasm) {
+    if !snapshot::ModuleTarget::supports(&loaded.targets, required_module_target) {
       let declared = loaded
         .targets
         .iter()
@@ -851,9 +904,10 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
         .collect::<Vec<_>>()
         .join(", ");
       return Err(format!(
-        "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:wasm`",
+        "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:{}`",
         snapshot::MODULE_TARGET_INCOMPATIBLE_ERROR,
-        loaded.package
+        loaded.package,
+        required_module_target.as_str()
       ));
     }
     target_namespaces.extend(loaded.files.keys().filter(|ns| !ns.ends_with(".$meta")).cloned());
@@ -901,7 +955,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
   })?;
 
-  let is_compile_only_code = |code: &cirru_parser::Cirru| -> bool {
+  let code_head_is = |code: &cirru_parser::Cirru, heads: &[&str]| -> bool {
     let inner = match code {
       cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(h)) if h.as_ref() == "quote") => {
         items.get(1).unwrap_or(code)
@@ -911,7 +965,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     matches!(
       inner,
       cirru_parser::Cirru::List(items)
-        if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if matches!(head.as_ref(), "deftype" | "defmacro"))
+        if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if heads.contains(&head.as_ref()))
     )
   };
 
@@ -921,15 +975,15 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     let mut def_names = program::list_source_def_names(ns);
     def_names.sort();
     for def_name in &def_names {
-      let is_compile_only = snapshot
+      let is_deftype = snapshot
         .files
         .get(ns)
         .and_then(|f| {
           let key: &str = def_name;
           f.defs.get(key)
         })
-        .is_some_and(|entry| is_compile_only_code(&entry.code));
-      if is_compile_only {
+        .is_some_and(|entry| code_head_is(&entry.code, &["deftype"]));
+      if is_deftype {
         continue;
       }
       runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
@@ -966,9 +1020,12 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
     if let Some(file) = snapshot.files.get(ns.as_ref()) {
-      module
-        .defs
-        .retain(|def_name, _| !file.defs.get(def_name.as_ref()).is_some_and(|e| is_compile_only_code(&e.code)));
+      module.defs.retain(|def_name, _| {
+        !file
+          .defs
+          .get(def_name.as_ref())
+          .is_some_and(|e| code_head_is(&e.code, &["deftype", "defmacro"]))
+      });
     }
   }
   normalize_typed_program_for_perceus(&mut typed_program);

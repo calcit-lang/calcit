@@ -741,3 +741,133 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
     );
   }
 }
+
+#[test]
+fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+
+  // 1. Module declaring `:targets [:wasi/command]` is accepted by `wasi --perceus` and rejected by `wasm --perceus`.
+  let wasi_mod_dir = root.path().join("wasi_mod");
+  fs::create_dir_all(&wasi_mod_dir).expect("create wasi_mod dir");
+  let wasi_mod_snapshot = r#"{} (:package |wasi-only-helper)
+  :targets $ [] :wasi/command
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'wasi.helper/ping) (:mode :native) (:reload-fn 'wasi.helper/ping)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'wasi.helper
+    %{} 'FileEntry
+      :defs $ {}
+        'ping $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ping () 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns wasi.helper
+"#;
+  fs::write(wasi_mod_dir.join("calcit.cirru"), wasi_mod_snapshot).expect("write wasi_mod snapshot");
+
+  let app_snap_path = root.path().join("app_with_wasi_mod.cirru");
+  let app_snapshot = r#"{} (:package |app-wasi-mod)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ [] |./wasi_mod/
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'good-macro $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro good-macro (x) x
+          :examples $ []
+          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (wasi.helper/ping)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            wasi.helper :as wasi.helper
+"#;
+  fs::write(&app_snap_path, app_snapshot).expect("write app_with_wasi_mod snapshot");
+
+  let ok_wasi = run_calcit(
+    root.path(),
+    &[app_snap_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
+  );
+  assert!(
+    ok_wasi.status.success(),
+    "expected `:targets [:wasi/command]` module + unused valid defmacro to pass `wasi --perceus`:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&ok_wasi.stdout),
+    String::from_utf8_lossy(&ok_wasi.stderr)
+  );
+
+  let reject_wasm = run_calcit(
+    root.path(),
+    &[app_snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
+  );
+  assert!(
+    !reject_wasm.status.success(),
+    "expected `:targets [:wasi/command]` module to fail `wasm --perceus`"
+  );
+  let reject_wasm_err = String::from_utf8_lossy(&reject_wasm.stderr);
+  assert!(
+    reject_wasm_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasm_err.contains(":wasm"),
+    "expected E_MODULE_TARGET_INCOMPATIBLE for `:wasm`, got:\n{reject_wasm_err}"
+  );
+
+  // 2. Module declaring `:targets [:browser]` is rejected by `wasi --perceus` mentioning `:wasi/command`.
+  let browser_mod_dir = root.path().join("browser_mod");
+  fs::create_dir_all(&browser_mod_dir).expect("create browser_mod dir");
+  let browser_mod_snapshot = wasi_mod_snapshot
+    .replace("|wasi-only-helper", "|browser-only-helper")
+    .replace(":wasi/command", ":browser");
+  fs::write(browser_mod_dir.join("calcit.cirru"), browser_mod_snapshot).expect("write browser_mod snapshot");
+  let app_browser_path = root.path().join("app_with_browser_mod.cirru");
+  fs::write(&app_browser_path, app_snapshot.replace("|./wasi_mod/", "|./browser_mod/")).expect("write app_with_browser_mod snapshot");
+  let reject_wasi = run_calcit(
+    root.path(),
+    &[app_browser_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
+  );
+  assert!(!reject_wasi.status.success());
+  let reject_wasi_err = String::from_utf8_lossy(&reject_wasi.stderr);
+  assert!(
+    reject_wasi_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasi_err.contains(":wasi/command"),
+    "expected E_MODULE_TARGET_INCOMPATIBLE mentioning `:wasi/command`, got:\n{reject_wasi_err}"
+  );
+
+  // 3. Unused `defmacro` with mismatched `:schema` arity is still validated and rejected during preprocessing.
+  let bad_macro_path = root.path().join("bad_unused_macro.cirru");
+  let bad_macro_snapshot = r#"{} (:package |bad-unused-macro)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.macro/main!) (:mode :native) (:reload-fn 'demo.macro/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.macro
+    %{} 'FileEntry
+      :defs $ {}
+        'broken-unused-macro $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro broken-unused-macro (a b) a
+          :examples $ []
+          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.macro
+"#;
+  fs::write(&bad_macro_path, bad_macro_snapshot).expect("write bad_unused_macro snapshot");
+  let bad_macro_out = run_calcit(
+    root.path(),
+    &[bad_macro_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
+  );
+  assert!(
+    !bad_macro_out.status.success(),
+    "unused defmacro with mismatched schema arity must fail preprocessing"
+  );
+}
