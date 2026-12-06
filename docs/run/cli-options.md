@@ -182,6 +182,19 @@ calcit js --emit-path dist/
 calcit calcit.cirru js --typed-ir --emit-path js-out/
 ```
 
+### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir`)
+
+使用 `calcit analyze typed-ir` 检查项目定义在统一 Typed Core IR 上的静态核心纯净度（是否存在 `Dynamic` 或 `Opaque` 回退），并输出 Perceus 引用计数与原地复用分析统计（`total_dups`、`total_drops`、`total_reuses`、`scalar_elided_ops` 与所有权验证结果 `verified`）：
+
+```bash
+calcit calcit.cirru analyze typed-ir
+calcit calcit.cirru analyze typed-ir --ns app.main --strict --format edn
+calcit calcit.cirru analyze typed-ir --strict --format json
+```
+
+- 默认输出 Markdown 兼容的人类可读报告；`--format edn` 与 `--format json` 输出语义等价的单文档结构化报告。
+- 传入 `--strict` 时，若存在任何静态核心 IR 审计发现或 Perceus 校验错误则返回非零退出码，同时仍在 stdout 输出完整报告。
+
 ### Dynamic Method Warnings (--warn-dyn-method)
 
 Warn when dynamic method dispatch cannot be specialized at preprocess time, and surface related trait-attachment diagnostics:
