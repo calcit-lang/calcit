@@ -41,10 +41,7 @@ use colored::Colorize;
 use notify::RecursiveMode;
 use notify_debouncer_mini::new_debouncer;
 
-use calcit::{
-  ProgramEntries, builtins, call_stack, cli_args, codegen, codegen::COMPILE_ERRORS_FILE, codegen::emit_js::gen_stack, program, runner,
-  snapshot, util,
-};
+use calcit::{ProgramEntries, builtins, call_stack, cli_args, codegen, codegen::COMPILE_ERRORS_FILE, program, runner, snapshot, util};
 use cirru_edn::EdnTag;
 use cirru_parser::Cirru;
 
@@ -3328,7 +3325,6 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, target: CodegenTarget,
   let js_file_path = code_emit_path.join(format!("{COMPILE_ERRORS_FILE}.mjs"));
 
   let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
-  gen_stack::clear_stack();
 
   // preprocess to init
   phase("preprocessing init entry");
@@ -3402,7 +3398,7 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, target: CodegenTarget,
       match codegen::gen_ir::emit_ir(&entries.init_fn, &entries.reload_fn, emit_path, ir_options) {
         Ok(_) => (),
         Err(failure) => {
-          call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
+          call_stack::display_stack_with_docs(&failure, &CallStackList::default(), None, None)?;
           return Err(failure);
         }
       }

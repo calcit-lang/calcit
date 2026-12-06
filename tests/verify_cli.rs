@@ -563,3 +563,60 @@ fn stop_policy_does_not_run_checks_after_the_first_failure() {
   assert_eq!(checks[0]["check"], "strict");
   assert_eq!(checks[0]["status"], "failed");
 }
+
+#[test]
+fn preflight_allows_stale_procs_in_typed_core_js_projects_that_do_not_import_procs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(&snapshot, snapshot_source(VALID_ENTRIES)).expect("fixture should write");
+  fs::write(directory.0.join("package.json"), r#"{"dependencies":{"@calcit/procs":"0.1.0"}}"#).expect("package manifest should write");
+  fs::write(
+    directory.0.join("yarn.lock"),
+    "\"@calcit/procs@npm:0.1.0\":\n  resolution: \"@calcit/procs@npm:0.1.0\"\n",
+  )
+  .expect("lockfile should write");
+
+  let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
+  assert!(
+    output.status.success(),
+    "Typed Core JS project without @calcit/procs imports must not fail preflight on stale @calcit/procs:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout should contain one JSON value");
+  assert_eq!(value["data"]["status"], "passed");
+  assert_eq!(value["data"]["preflight"]["status"], "passed");
+  assert!(value["data"]["preflight"]["diagnostics"].as_array().is_some_and(Vec::is_empty));
+  let procs = value["data"]["preflight"]["tools"]
+    .as_array()
+    .expect("preflight tools should be an array")
+    .iter()
+    .find(|tool| tool["tool"] == "@calcit/procs")
+    .expect("preflight should still record @calcit/procs tool evidence");
+  assert_eq!(procs["status"], "unused");
+}
+
+#[test]
+fn preflight_enforces_procs_version_when_snapshot_ffi_imports_calcit_procs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let source = snapshot_source(VALID_ENTRIES).replace(
+    ":code $ quote $ defn main! () &unit",
+    ":code $ quote $ defn main! () &unit\n          :ffi $ {} (:target :node) (:js $ {} (:inline \"|() => undefined\") (:modules $ {} (:procs |@calcit/procs)))",
+  );
+  fs::write(&snapshot, source).expect("fixture should write");
+  fs::write(directory.0.join("package.json"), r#"{"dependencies":{"@calcit/procs":"0.1.0"}}"#).expect("package manifest should write");
+
+  let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
+  assert!(!output.status.success());
+  let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout should contain one JSON value");
+  assert_eq!(value["data"]["preflight"]["status"], "failed");
+  assert!(
+    value["data"]["preflight"]["diagnostics"]
+      .as_array()
+      .expect("preflight diagnostics should be an array")
+      .iter()
+      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_PROCS_VERSION"),
+    "expected E_PREFLIGHT_PROCS_VERSION in {value}"
+  );
+}

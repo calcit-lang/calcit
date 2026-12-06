@@ -38,15 +38,17 @@ Calcit 鼓励**“顶层 `defref` 集中持有状态 + 纯函数计算视图与�
 
 ## 2. 浏览器前端热模块替换（`calcit js -w` + Vite HMR）
 
-`calcit js -w` 增量重写 `js-out/*.mjs` 并在编译出错时更新 `js-out/calcit.build-errors.mjs`。前端入口通过 Vite `import.meta.hot.accept` 触发 `reload_$x_()`：
+`calcit js -w` 按命名空间将共享运行时输出为单一 `js-out/$runtime.mjs`，并为每个命名空间生成轻量的 `<ns>.mjs` 与 `<ns>.mjs.map`，同时生成纯同步浏览器入口 `js-out/index.mjs`（导出 `main_$x_` 与 `reload_$x_`）与命令行运行入口 `js-out/main.mjs`。增量编译按字节内容比对写盘：未发生变化的模块保留原有 mtime，仅被修改的命名空间触发 Vite HMR 重载；已移除的命名空间会自动清理对应的过期 `<ns>.mjs` 与 `<ns>.mjs.map`，同时保留 `js-out/calcit.build-errors.mjs` 与非 Calcit 生成的用户文件。
+
+前端入口通过 Vite `import.meta.hot.accept` 监听 `js-out/index.mjs` 并触发 `reload_$x_()`：
 
 ```js
-import { main_$x_ } from "./js-out/app.main.mjs";
+import { main_$x_ } from "./js-out/index.mjs";
 
 main_$x_();
 
 if (import.meta.hot) {
-  import.meta.hot.accept("./js-out/app.main.mjs", (mod) => {
+  import.meta.hot.accept("./js-out/index.mjs", (mod) => {
     mod?.reload_$x_();
   });
 }

@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -48,20 +47,9 @@ fn closed_specialization_native_and_js_parity() {
   let fixture = manifest_dir.join("tests/fixtures/js-closed-specialization.cirru");
   assert!(fixture.exists(), "missing fixture: {}", fixture.display());
 
-  let procs_bundle = manifest_dir.join("lib/calcit.procs.mjs");
-  assert!(
-    procs_bundle.exists(),
-    "missing compiled TS runtime {}; run `yarn compile` before running JS CLI tests",
-    procs_bundle.display()
-  );
-
   let temp = TempDir::new("calcit-js-closed-spec");
   let emit_dir = temp.path().join("js-out");
   fs::create_dir_all(&emit_dir).expect("create js-out dir");
-
-  let procs_scope = temp.path().join("node_modules/@calcit");
-  fs::create_dir_all(&procs_scope).expect("create node_modules/@calcit");
-  symlink(&manifest_dir, procs_scope.join("procs")).expect("symlink @calcit/procs");
 
   let calcit_bin = env!("CARGO_BIN_EXE_calcit");
 

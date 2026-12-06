@@ -1,4 +1,3 @@
-pub mod gen_stack;
 pub(crate) mod source_map;
 mod symbols;
 
@@ -15,8 +14,29 @@ pub fn escape_symbol_for_js(name: &str) -> String {
   escape_var(name)
 }
 
-pub fn unescape_symbol_from_js(name: &str) -> String {
-  symbols::unescape_var(name)
+pub(crate) fn format_calcit_defn_source_uri(ns: &str, def: &str, source_content: &str) -> String {
+  let (module, version) = if let Some(owner) = JS_NAMESPACE_SOURCES.read().expect("read JavaScript namespace sources").get(ns) {
+    (
+      owner.module.clone(),
+      if owner.version.is_empty() {
+        "unversioned".to_owned()
+      } else {
+        owner.version.clone()
+      },
+    )
+  } else {
+    (ns.split('.').next().unwrap_or("app").to_owned(), "unversioned".to_owned())
+  };
+  let mut hasher = Md5::new();
+  hasher.update(source_content.as_bytes());
+  let hash = hex::encode(hasher.finalize());
+  format!(
+    "calcit://{}@{}/{}/{}/defn.cirru?hash={hash}",
+    ffi_source_uri_part(&module, false),
+    ffi_source_uri_part(&version, false),
+    ffi_source_uri_part(ns, false),
+    ffi_source_uri_part(def, false),
+  )
 }
 
 static JS_NAMESPACE_SOURCES: LazyLock<RwLock<std::collections::HashMap<String, calcit_core::JsNamespaceSource>>> =

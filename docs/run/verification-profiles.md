@@ -110,7 +110,7 @@ Human 输出是简洁 Markdown，按 entry/check 使用 heading 和列表。Calc
 每个已运行 check 都包含 `check`、`entry`、`target`、`revision`、`status` 和带稳定 `code` 的 diagnostics。Profile 不存在、schema 无效、entry 不存在或 check 未知时，在运行检查前返回 `E_VERIFY_CONFIG`；EDN 或显式选择的 JSON stdout 仍是一个完整 envelope。
 
 `preflight` 在检查前汇总 Snapshot path/revision、entry/target、运行中的 Calcit、`deps.cirru :calcit-version`，以及项目已声明时的
-`@calcit/procs` 版本链（`package.json`、已安装 package 与 `yarn.lock`）。Calcit 与 `@calcit/procs` 要求精确同步；显式 host
+`@calcit/procs` 版本链（`package.json`、已安装 package 与 `yarn.lock`）。Typed Core JS 默认输出自包含的 `$runtime.mjs`，不依赖 `@calcit/procs`；仅当 Snapshot 或其模块显式引用 `@calcit/procs` 时才要求 `@calcit/procs` 与当前 Calcit 版本精确同步，未引用时报告 `unused` 而不阻断预检。显式 host
 requirement 使用 SemVer range。包括 `caps` 在内的 host 工具都只在显式声明 requirement 后探测；缺失或版本不符会阻断。
 版本矛盾产生 `E_PREFLIGHT_CALCIT_VERSION`、`E_PREFLIGHT_PROCS_VERSION`、`E_PREFLIGHT_HOST_VERSION` 或
 `E_PREFLIGHT_HOST_MISSING`，并给出 evidence source 与下一步；外部 gate 始终报告 `caller-required`、`executed: false`。
