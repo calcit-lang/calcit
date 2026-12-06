@@ -2351,6 +2351,27 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           })
           .map(resolve_program_trait_refs_for_body),
 
+        Calcit::Syntax(CalcitSyntax::TryJsCast, _) => xs.get(2).map(|form| {
+          let lexical_generics =
+            crate::calcit::type_annotation::free_type_variable_names(&scope_types.values().cloned().collect::<Vec<_>>());
+          let desugared = if matches!(form, Calcit::Trait(_)) {
+            None
+          } else {
+            crate::calcit::type_expr::desugar_quoted_form(form)
+              .or_else(|| crate::calcit::type_expr::desugar_bare_form(form))
+              .and_then(Result::ok)
+          };
+          let parsed_form = desugared.as_ref().unwrap_or(form);
+          let target = resolve_program_trait_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(
+            parsed_form,
+            &lexical_generics,
+          ));
+          Arc::new(CalcitTypeAnnotation::TypeRef(
+            Arc::from("calcit.core/Option"),
+            Arc::new(vec![target]),
+          ))
+        }),
+
         Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs
           .get(2)
           .map(|form| CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[])),

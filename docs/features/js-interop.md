@@ -1,6 +1,6 @@
 ---
 title: "JavaScript Interop"
-summary: "JavaScript 宿主互操作规范：:js-ffi 边界、defexternal/js-cast、JsNullish、Promise/js-await 与模块内嵌 JS"
+summary: "JavaScript 宿主互操作规范：:js-ffi 边界、defexternal/js-cast/try-js-cast、JsNullish、Promise/js-await 与模块内嵌 JS"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -11,7 +11,9 @@ aliases:
   - "js-await"
   - "defexternal"
   - "js-cast"
+  - "try-js-cast"
 entry_for:
+  - "try-js-cast"
   - "js-await"
   - "js-get"
   - "js-set"
@@ -29,16 +31,17 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 
 | 类型 / 原语 | 语义角色 | 严格检查规则 |
 | --- | --- | --- |
-| `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_UNTYPED_JS_OBJECT_ACCESS`），须先 `js-cast` 为 `defexternal` |
+| `JsObject` | 不透明外部 JS 引用句柄 | 禁止对字面量键裸调 `.-foo`/`.!foo`（报 `E_UNTYPED_JS_OBJECT_ACCESS`），须先 `js-cast` 或 `try-js-cast` 为 `defexternal` |
 | `JsNullish<T>` | JS `null` / `undefined` 可空边界 | 必须用 `js-present?` / `js-nullish?` 或 `js-nullish->option` 收窄（传给 `nil?` 报 `E_JS_FFI_NULLABLE_PREDICATE`） |
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
-| `js-cast val Host` | 运行期检查字段存在与方法可调用 | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
+| `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
+| `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 | `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
 
-## 2. `defexternal` + `js-cast` 强类型宿主适配器
+## 2. `defexternal` + `js-cast` / `try-js-cast` 强类型宿主适配器
 
-推荐用 `defexternal` 一次性声明宿主成员、方法签名与 `:target`，再通过 `js-cast` 转换（转换后沿用标准 Calcit `.method` 静态派发，宿主句柄比较引用相等请用 `identical?` 而非 `=`）：
+推荐用 `defexternal` 一次性声明宿主成员、方法签名与 `:target`，再通过 `js-cast`（确知必满足契约时）或 `try-js-cast`（需非抛错分支收窄时）转换。转换后沿用标准 Calcit `.method` 静态派发，宿主句柄比较引用相等使用 `identical?`：
 
 ```cirru.no-check
 defexternal DomElementHost (:target :browser)
@@ -47,6 +50,11 @@ defexternal DomElementHost (:target :browser)
   :text-content String
   .query $ Fn DomElementHost String $ -> (JsNullish DomElementHost)
   .set-attr! $ Fn DomElementHost String String $ -> Unit
+
+defexternal DomCanvasElementHost (:target :browser) (requires DomElementHost)
+  :names $ {} (:get-context |getContext)
+  :width Number
+  .get-context $ Fn DomCanvasElementHost String $ -> (JsNullish JsObject)
 
 defn update-banner! (raw-root label)
   hint-fn $ Fn JsObject String (-> Bool) (:features :js-ffi)
@@ -57,9 +65,15 @@ defn update-banner! (raw-root label)
       (:some el)
         do (js-set el :text-content label) (el .set-attr! |data-ready |true) true
       (:none) false
+
+defn canvas-width (el)
+  hint-fn $ Fn DomElementHost (-> (Option Number)) (:features :js-ffi)
+  match (try-js-cast el DomCanvasElementHost)
+    (:some canvas) (Some (canvas :width))
+    (:none) None
 ```
 
-若宿主结果含可选附加属性（如部分返回对象缺少某属性名），可拆分为基础 `defexternal` 与扩展 `defexternal`，用 `js/Reflect.has` 判断后再二次 `js-cast`。
+对可选宿主子类型（如 `DomElementHost -> Option<DomCanvasElementHost>`）或不确定来源的 `JsObject`，直接使用 `try-js-cast` 配合 `match` / `let-some?` 收窄，无需 `try`、动态类型谓词或 `unsafe-coerce`。
 
 ## 3. npm ESM 导入、Node `Buffer` 与 `JsString`
 
@@ -167,7 +181,13 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 | --- | --- | --- |
 | `E_JS_FFI_FEATURE_REQUIRED` | 在未标注 `:js-ffi` 的函数体内执行宿主操作 | 下沉到带 `:features :js-ffi` 的小型适配器函数 |
 | `E_JS_FFI_TARGET_MISMATCH` | `:browser` 与 `:node` 绑定在错误入口混用 | 拆分共享核心命名空间与宿主专属入口 |
-| `E_UNTYPED_JS_OBJECT_ACCESS` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` |
+| `E_UNTYPED_JS_OBJECT_ACCESS` | 对裸 `JsObject` 访问静态字面量属性/方法 | 声明最小 `defexternal` 并使用 `js-cast` 或 `try-js-cast` |
 | `E_JS_FFI_NULLABLE_DEREF` | 直接解引用 `JsNullish<T>` | 先用 `js-present?` / `js-nullish->option` 收窄或改用 `.?-`/`.?!` |
 | `E_JS_FFI_FIELD_READONLY` | 向未列入 `:writable` 的外部字段调用 `js-set` | 核实宿主允许写入后加入 `:writable` 集合 |
-| `E_UNSCOPED_UNSAFE_COERCE` | 在非 `:js-ffi` / `:erased-cache` 作用域调用 `unsafe-coerce` | 优先改用 `js-cast` 或受检 decoder |
+| `E_UNSCOPED_UNSAFE_COERCE` | 在非 `:js-ffi` / `:erased-cache` 作用域调用 `unsafe-coerce` | 优先改用 `js-cast`、`try-js-cast` 或受检 decoder |
+
+## 限制
+
+- `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
+- `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
+- `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。

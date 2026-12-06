@@ -289,6 +289,7 @@ fn classify_list_call_evidence(
       CalcitSyntax::AssertType
       | CalcitSyntax::UnsafeCoerce
       | CalcitSyntax::JsCast
+      | CalcitSyntax::TryJsCast
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
       | CalcitSyntax::DecodeMapAs
@@ -493,6 +494,7 @@ fn visit_checked_nodes(expr: &Calcit, scope: &ScopeTypes, namespace: &str, visit
       CalcitSyntax::AssertType
       | CalcitSyntax::UnsafeCoerce
       | CalcitSyntax::JsCast
+      | CalcitSyntax::TryJsCast
       | CalcitSyntax::ParseCirruEdnAs
       | CalcitSyntax::TryParseCirruEdnAs
       | CalcitSyntax::DecodeMapAs

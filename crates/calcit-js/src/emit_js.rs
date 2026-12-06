@@ -1058,9 +1058,12 @@ fn gen_call_code(
           )),
           None => Err(String::from("unsafe-coerce expected a value")),
         },
-        CalcitSyntax::JsCast => {
+        syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast) => {
+          let is_try = matches!(syn, CalcitSyntax::TryJsCast);
+          let syntax_name = syn.as_ref();
+          let proc_name = if is_try { "try_js_cast" } else { "js_cast" };
           let (Some(value), Some(Calcit::Trait(trait_def))) = (body.first(), body.get(1)) else {
-            return Err(String::from("js-cast requires its resolved external-object trait"));
+            return Err(format!("{syntax_name} requires its resolved external-object trait"));
           };
           let mut fields = BTreeSet::new();
           let mut methods = BTreeSet::new();
@@ -1080,7 +1083,7 @@ fn gen_call_code(
           }
           let value_code = to_js_code(value, ns, local_defs, file_imports, tags, None)?;
           let call = format!(
-            "{}js_cast({value_code}, {}, [{}], [{}])",
+            "{}{proc_name}({value_code}, {}, [{}], [{}])",
             get_proc_prefix(ns),
             escape_cirru_str(&trait_def.origin_label()),
             fields.into_iter().collect::<Vec<_>>().join(", "),

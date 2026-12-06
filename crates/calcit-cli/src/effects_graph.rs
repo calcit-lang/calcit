@@ -119,6 +119,7 @@ const HIDDEN_CORE_SYNTAX_TAGS: &[(CalcitSyntax, &[&str])] = &[
   (CalcitSyntax::DefWasmExport, &[]),
   (CalcitSyntax::DefWasmImport, &[]),
   (CalcitSyntax::JsCast, &[]),
+  (CalcitSyntax::TryJsCast, &[]),
   (CalcitSyntax::ParseCirruEdnAs, &[]),
   (CalcitSyntax::AnyBox, &[]),
   (CalcitSyntax::AnyDowncast, &[]),

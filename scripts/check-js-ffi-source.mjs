@@ -483,6 +483,40 @@ try {
   }
   const trappingCallable = new Proxy(callable, { getOwnPropertyDescriptor() { throw underlying; } });
   assert.throws(() => hostModule.checked_counter_host(trappingCallable), error => error instanceof TypeError && error.cause === underlying);
+  // `try_js_cast` shares `js_cast` validation without throwing on mismatches, cyclic objects, or hostile proxies.
+  for (const validHost of [host, inherited, fieldGetter, declaredTrust, callable, CounterClass, DerivedCounter]) {
+    const matched = procs.try_js_cast(validHost, "app.main/CounterHost", ["total-value"], ["add"]);
+    assert.equal(matched.tag.value, "some");
+    assert.equal(matched.extra[0], validHost);
+  }
+  const cyclicNonHost = {};
+  cyclicNonHost.self = cyclicNonHost;
+  for (const invalidHost of [
+    null,
+    undefined,
+    1,
+    "host",
+    true,
+    [1, 2],
+    {},
+    cyclicNonHost,
+    { "total-value": 3, add: 7 },
+    Object.assign(function partial() {}, { "total-value": 3 }),
+    Object.assign(() => 0, { add() { return 0; } }),
+    procs._$L_(3),
+    procs.newTag("host"),
+    new Uint8Array(1),
+    Buffer.from("5L2g5aW9", "base64"),
+    foreignBuffer,
+    hostile,
+    trapping,
+    trappingCallable,
+    ...calcitFunctions,
+  ]) {
+    const missed = procs.try_js_cast(invalidHost, "app.main/CounterHost", ["total-value"], ["add"]);
+    assert.equal(missed.tag.value, "none");
+    assert.equal(missed.extra.length, 0);
+  }
   const castNative = spawnSync(binary, [moduleSnapshot, "test", "app.main/checked-counter-host", "--name", "mapped-field", "--format", "json"],
     { cwd: fixture, encoding: "utf8" });
   assert.notEqual(castNative.status, 0);

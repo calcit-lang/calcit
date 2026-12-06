@@ -1471,3 +1471,393 @@ for (const nonHost of [42, "str", true, null, undefined, new Uint8Array([1, 2])]
     .expect("node command should run");
   assert_success(&node_run, "Node js-callable boundary execution");
 }
+
+#[test]
+fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+
+  let snapshot_source = r#"
+{}
+  :about "|test snapshot for try-js-cast checked boundary (#3221)"
+  :package |try-js-cast-demo
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'DomElementHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal DomElementHost (:target :node)
+            :names $ {} (:tag-name |tagName) (:get-attr |getAttribute)
+            :tag-name String
+            .get-attr $ Fn DomElementHost String (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'DomCanvasElementHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal DomCanvasElementHost (:target :node) (requires DomElementHost)
+            :names $ {} (:get-context-kind |getContextKind)
+            :width Number
+            .get-context-kind $ Fn DomCanvasElementHost String (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'try-as-element $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn try-as-element (raw)
+            hint-fn $ Fn JsObject (-> (Option DomElementHost)) (:features :js-ffi)
+            try-js-cast raw DomElementHost
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> (Option DomElementHost)) (:features :js-ffi)
+        'canvas-summary $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn canvas-summary (el)
+            hint-fn $ Fn DomElementHost (-> (Option String)) (:features :js-ffi)
+            match (try-js-cast el DomCanvasElementHost)
+              (:some canvas)
+                Some $ str (canvas :tag-name) |: (canvas :width) |: (canvas .get-context-kind |2d) |: (canvas .get-attr |id)
+              (:none) None
+          :examples $ []
+          :schema $ quote $ Fn DomElementHost (-> (Option String)) (:features :js-ffi)
+        'describe-raw-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn describe-raw-host (raw)
+            hint-fn $ Fn JsObject (-> String) (:features :js-ffi)
+            match (try-as-element raw)
+              (:some el)
+                match (canvas-summary el)
+                  (:some info) (str |canvas= info)
+                  (:none) (str |element= (el :tag-name) |: (el .get-attr |id))
+              (:none) |not-element
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> String) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            assert= |not-element (describe-raw-host (js-object (:plain 1)))
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&snapshot, snapshot_source).expect("write try-js-cast snapshot");
+
+  // 1. Check-only succeeds cleanly with zero warnings (no W_RUNTIME_TYPE_PREDICATE) and zero unsafe-coerce.
+  for check_args in [&["js", "--check-only"][..], &["--check-only", "--all-defs"][..]] {
+    let check = run_calcit(&snapshot, check_args);
+    assert_success(&check, "calcit check-only for try-js-cast");
+    let check_stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(
+      !check_stderr.contains("W_RUNTIME_TYPE_PREDICATE"),
+      "try-js-cast boundary must not emit W_RUNTIME_TYPE_PREDICATE:\n{check_stderr}"
+    );
+  }
+
+  let unsafe_audit = run_calcit(&snapshot, &["analyze", "weak-types", "--only", "unsafe-coerce", "--format", "json"]);
+  assert_success(&unsafe_audit, "analyze weak-types --only unsafe-coerce");
+  let audit_json: serde_json::Value = serde_json::from_slice(&unsafe_audit.stdout).expect("valid weak-types JSON");
+  assert_eq!(
+    audit_json["summary"]["by_kind"]["unsafe-coerce"].as_u64().unwrap_or(0),
+    0,
+    "try-js-cast adapter must require zero unsafe-coerce: {audit_json}"
+  );
+
+  // 2. Negative static checks: missing :js-ffi, non-external trait, primitive target, arity, browser/node target mismatch, --static-core, native, and WASM.
+  let missing_feature_snapshot = directory.path().join("missing-feature.cirru");
+  fs::write(
+    &missing_feature_snapshot,
+    r#"
+{}
+  :about "|try-js-cast missing :js-ffi"
+  :package |try-js-cast-missing-feature
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'NodeHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal NodeHost (:target :node)
+            :id String
+          :schema $ quote Trait
+        'bad-narrow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-narrow (raw)
+            try-js-cast raw NodeHost
+          :schema $ quote $ Fn JsObject (-> (Option NodeHost))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ $ bad-narrow (js-object))) &unit
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write missing-feature snapshot");
+  let missing_feature = run_calcit(&missing_feature_snapshot, &["js", "--check-only"]);
+  assert!(!missing_feature.status.success(), "try-js-cast without :js-ffi must fail");
+  let missing_feature_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&missing_feature.stdout),
+    String::from_utf8_lossy(&missing_feature.stderr)
+  );
+  assert!(
+    missing_feature_out.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_out}"
+  );
+
+  for (label, target_defs, cast_expr, expected_code) in [
+    (
+      "plain-calcit-trait",
+      r#"
+        'PlainTrait $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait PlainTrait
+            .label $ Fn Self (-> String)
+          :schema $ quote Trait
+"#,
+      "try-js-cast raw PlainTrait",
+      "E_JS_CAST_TARGET",
+    ),
+    ("primitive-target", "", "try-js-cast raw Number", "E_JS_CAST_TARGET"),
+    ("unknown-target", "", "try-js-cast raw UnknownHost", "E_JS_CAST_TARGET"),
+    ("wrong-arity", "", "try-js-cast raw", "E_JS_CAST_ARITY"),
+    (
+      "browser-target-on-node-entry",
+      r#"
+        'BrowserOnlyHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal BrowserOnlyHost (:target :browser)
+            :href String
+          :schema $ quote Trait
+"#,
+      "try-js-cast raw BrowserOnlyHost",
+      "E_JS_FFI_TARGET_MISMATCH",
+    ),
+  ] {
+    let neg_snapshot = directory.path().join(format!("neg-{label}.cirru"));
+    fs::write(
+      &neg_snapshot,
+      format!(
+        r#"
+{{}}
+  :about "|try-js-cast negative {label}"
+  :package |try-js-cast-neg
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {{}} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+{target_defs}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                raw $ js-object
+                _ $ {cast_expr}
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{{}} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#
+      ),
+    )
+    .expect("write negative try-js-cast snapshot");
+    let neg_res = run_calcit(&neg_snapshot, &["js", "--check-only"]);
+    assert!(!neg_res.status.success(), "{label} must fail static check");
+    let neg_out = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&neg_res.stdout),
+      String::from_utf8_lossy(&neg_res.stderr)
+    );
+    assert!(
+      neg_out.contains(expected_code),
+      "expected {expected_code} for {label}, got:\n{neg_out}"
+    );
+  }
+
+  let static_core_check = run_calcit(&snapshot, &["--check-only", "--static-core"]);
+  assert!(
+    !static_core_check.status.success(),
+    "try-js-cast must be rejected under --static-core"
+  );
+
+  let native_snapshot = directory.path().join("native-reject.cirru");
+  fs::write(
+    &native_snapshot,
+    r#"
+{}
+  :about "|try-js-cast native rejection"
+  :package |try-js-cast-native
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'NodeHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal NodeHost (:target :node)
+            :id String
+          :schema $ quote Trait
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ try-js-cast (unsafe-coerce 1 JsObject) NodeHost
+              , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native-reject snapshot");
+  let native_run = run_calcit(&native_snapshot, &[]);
+  assert!(!native_run.status.success(), "try-js-cast must fail in native runtime");
+  let native_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_run.stdout),
+    String::from_utf8_lossy(&native_run.stderr)
+  );
+  assert!(
+    native_out.contains("try-js-cast is unavailable in the native runtime"),
+    "unexpected native rejection output:\n{native_out}"
+  );
+
+  let wasm_check = run_calcit(&snapshot, &["wasm"]);
+  assert!(!wasm_check.status.success(), "try-js-cast must be rejected on WASM");
+  let wasm_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&wasm_check.stdout),
+    String::from_utf8_lossy(&wasm_check.stderr)
+  );
+  assert!(
+    wasm_out.contains("E_WASM_UNSUPPORTED_JS_FFI") && wasm_out.contains("try-js-cast"),
+    "expected E_WASM_UNSUPPORTED_JS_FFI mentioning try-js-cast, got:\n{wasm_out}"
+  );
+
+  // 3. Emit JS and execute under Node.js against matching hosts, subtype narrowing, primitives, Uint8Array/Buffer, missing members, cyclic objects, and throwing Proxies.
+  let emit_dir = directory.path().join("js-out");
+  let emit_js = run_calcit(&snapshot, &["js", "--emit-path", emit_dir.to_str().expect("emit dir utf-8")]);
+  assert_success(&emit_js, "calcit js for try-js-cast");
+
+  let script = r#"
+import assert from "node:assert/strict";
+import { mkdir, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { runInNewContext } from "node:vm";
+
+const projectPath = process.env.CALCIT_JS_PROJECT_PATH;
+const emitPath = process.env.CALCIT_JS_EMIT_PATH;
+const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
+const packageScope = join(projectPath, "node_modules", "@calcit");
+await mkdir(packageScope, { recursive: true });
+await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
+const { js_cast, try_js_cast, _$L_ } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
+const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
+await generated.main_$x_();
+
+const divElement = {
+  tagName: "DIV",
+  getAttribute(name) {
+    return name === "id" ? "hero" : "";
+  },
+};
+
+const canvasElement = {
+  tagName: "CANVAS",
+  width: 320,
+  getAttribute(name) {
+    return name === "id" ? "stage" : "";
+  },
+  getContextKind(kind) {
+    return `${kind}-ctx`;
+  },
+};
+// Real DOM nodes contain parent/child cycles; cyclic valid and invalid objects must never throw.
+canvasElement.self = canvasElement;
+
+const matchedEl = generated.try_as_element(divElement);
+assert.equal(matchedEl.tag.value, "some");
+assert.equal(matchedEl.extra[0], divElement);
+assert.equal(generated.canvas_summary(divElement).tag.value, "none");
+assert.equal(generated.describe_raw_host(divElement), "element=DIV:hero");
+
+const matchedCanvasAsEl = generated.try_as_element(canvasElement);
+assert.equal(matchedCanvasAsEl.tag.value, "some");
+assert.equal(matchedCanvasAsEl.extra[0], canvasElement);
+const canvasSummary = generated.canvas_summary(canvasElement);
+assert.equal(canvasSummary.tag.value, "some");
+assert.equal(canvasSummary.extra[0], "CANVAS:320:2d-ctx:stage");
+assert.equal(generated.describe_raw_host(canvasElement), "canvas=CANVAS:320:2d-ctx:stage");
+
+const cyclicInvalid = { tagName: "SPAN" };
+cyclicInvalid.self = cyclicInvalid;
+
+const crossRealmBytes = runInNewContext("new Uint8Array([9, 8])");
+crossRealmBytes.tagName = "CANVAS";
+crossRealmBytes.getAttribute = () => "forged";
+
+const throwingGetter = {
+  tagName: "DIV",
+  get getAttribute() {
+    throw new Error("boom getter");
+  },
+};
+const throwingProxy = new Proxy(divElement, {
+  has() {
+    throw new Error("boom has");
+  },
+});
+
+const invalidCandidates = [
+  null,
+  undefined,
+  0,
+  42,
+  Number.NaN,
+  "",
+  "div",
+  true,
+  false,
+  Symbol("sym"),
+  10n,
+  [],
+  [1, 2],
+  new Uint8Array([1, 2]),
+  Buffer.from("hello"),
+  crossRealmBytes,
+  _$L_(1, 2),
+  {},
+  { tagName: "DIV" },
+  { getAttribute: () => "x" },
+  { tagName: "DIV", getAttribute: "not-a-fn" },
+  cyclicInvalid,
+  throwingGetter,
+  throwingProxy,
+  function plainFn() {},
+];
+
+for (const candidate of invalidCandidates) {
+  const opt = generated.try_as_element(candidate);
+  assert.equal(opt.tag.value, "none");
+  assert.equal(opt.extra.length, 0);
+  assert.equal(generated.describe_raw_host(candidate), "not-element");
+  assert.throws(() => js_cast(candidate, "DomElementHost", ["tagName"], ["getAttribute"]));
+  assert.equal(try_js_cast(candidate, "DomElementHost", ["tagName"], ["getAttribute"]).tag.value, "none");
+}
+"#;
+
+  let node_run = Command::new("node")
+    .current_dir(env!("CARGO_MANIFEST_DIR"))
+    .arg("--input-type=module")
+    .arg("--eval")
+    .arg(script)
+    .env("CALCIT_JS_PROJECT_PATH", directory.path())
+    .env("CALCIT_JS_EMIT_PATH", &emit_dir)
+    .env("CALCIT_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
+    .output()
+    .expect("node command should run");
+  assert_success(&node_run, "Node try-js-cast boundary execution");
+}

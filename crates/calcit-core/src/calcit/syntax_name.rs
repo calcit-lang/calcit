@@ -83,6 +83,9 @@ pub enum CalcitSyntax {
   /// Check a JavaScript host object's declared external-trait member shape.
   #[strum(serialize = "js-cast")]
   JsCast,
+  /// Non-throwing check of a JavaScript host object's declared external-trait member shape, returning Option.
+  #[strum(serialize = "try-js-cast")]
+  TryJsCast,
   /// Parse Cirru EDN and deeply validate/construct the declared closed type.
   #[strum(serialize = "parse-cirru-edn-as")]
   ParseCirruEdnAs,
@@ -189,7 +192,7 @@ impl CalcitSyntax {
             param_types: vec![Arc::clone(&value_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&value_t),
           }),
-          UnsafeCoerce | JsCast | DecodeMapAs | TryDecodeMapAs | EncodeMapAs => Some(SyntaxTypeSignature {
+          UnsafeCoerce | JsCast | TryJsCast | DecodeMapAs | TryDecodeMapAs | EncodeMapAs => Some(SyntaxTypeSignature {
             param_names: vec!["value", "type"],
             param_types: vec![Arc::clone(&dyn_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&dyn_t),
