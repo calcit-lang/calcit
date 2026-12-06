@@ -318,6 +318,9 @@ pub struct EmitWasmCommand {
   /// validate the core module without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
+  /// preview: emit standalone linear-memory WebAssembly via Typed Core IR and Perceus RC
+  #[argh(switch, long = "perceus")]
+  pub perceus: bool,
 }
 
 /// emit a WebAssembly command module for a WASI host
@@ -2354,6 +2357,17 @@ mod wasm_command_tests {
     assert_eq!(options.emit_path.as_deref(), Some("target/core"));
     assert_eq!(options.boundary, "native");
     assert!(options.check_only);
+    assert!(!options.perceus);
+
+    let perceus_wasm = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasm", "--perceus", "-o", "dist/perceus.wasm"])
+      .expect("parse calcit <snapshot> wasm --perceus");
+    assert_eq!(perceus_wasm.input, "app.cirru");
+    let Some(CalcitCommand::EmitWasm(perceus_opts)) = perceus_wasm.subcommand else {
+      panic!("expected wasm subcommand");
+    };
+    assert!(perceus_opts.perceus);
+    assert_eq!(perceus_opts.output.as_deref(), Some("dist/perceus.wasm"));
+    assert_eq!(perceus_opts.boundary, "native");
 
     let component =
       ToplevelCalcit::from_args(&["calcit"], &["wasm", "app.cirru", "--boundary", "component"]).expect("parse component boundary");

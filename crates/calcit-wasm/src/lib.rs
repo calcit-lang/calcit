@@ -8,4 +8,5 @@ pub use emit_wasm::{
   WasiWorld, WasmBoundary, WasmTarget, check_wasi_component, check_wasm_command_component, emit_wasm, emit_wasm_with_world,
   validate_wasm_boundary, validate_wasm_boundary_with_world, validate_wasm_target, validate_wasm_target_with_world,
 };
+pub use perceus_codegen::{PerceusCodegenError, PerceusWasmOptions, emit_perceus_program_to_wasm, emit_perceus_wasm_module};
 pub use wasm_cli::{WasmCliOptions, run};

@@ -432,6 +432,214 @@ fn resolve_public_wasm_options(
   })
 }
 
+#[cfg(feature = "wasm")]
+fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), String> {
+  if options.boundary != calcit::wasm::WasmBoundary::Native {
+    return Err("`calcit wasm --perceus` emits standalone linear-memory core modules and requires `--boundary native`.".to_owned());
+  }
+  if let Some(output_file) = options.output_file.as_deref()
+    && (output_file.trim().is_empty()
+      || output_file.ends_with('/')
+      || output_file.ends_with('\\')
+      || std::path::Path::new(output_file).is_dir())
+  {
+    return Err(format!(
+      "`--output` expects a file path such as `build/program.wasm`, got `{output_file}`; use `--emit-path` for a directory."
+    ));
+  }
+
+  let started_time = Instant::now();
+  let core_snapshot = calcit::load_core_snapshot()?;
+  let input_path = PathBuf::from(&options.input);
+  calcit::validate_snapshot_path(&input_path)?;
+  if !input_path.exists() {
+    return Err(format!("{} does not exist", input_path.display()));
+  }
+
+  let mut content = fs::read_to_string(&input_path).map_err(|e| format!("Failed to read '{}': {e}", input_path.display()))?;
+  strip_shebang(&mut content);
+  let input_path_str = input_path.to_string_lossy().to_string();
+  let data = cirru_edn::parse(&content).map_err(|e| {
+    eprintln!("\nFailed to parse entry file '{}':", input_path.display());
+    eprintln!("{e}");
+    format!("Failed to parse entry file '{}'", input_path.display())
+  })?;
+  let mut snapshot = snapshot::load_snapshot_data(&data, &input_path_str)?;
+  let project_namespaces: HashSet<String> = snapshot.files.keys().cloned().collect();
+  let mut target_namespaces: HashSet<String> = project_namespaces.iter().filter(|ns| !ns.ends_with(".$meta")).cloned().collect();
+
+  snapshot.select_entry(options.entry.as_deref())?;
+  if options.entry.is_some() && !calcit::quiet_tool_output() {
+    println!("running entry: {}", snapshot.active_entry_name());
+  }
+
+  let base_dir = input_path.parent().unwrap_or_else(|| std::path::Path::new("."));
+  let module_folder = calcit::project_module_folder(base_dir);
+  let module_paths = snapshot.active_entry()?.modules.clone();
+  for module_path in &module_paths {
+    let loaded = calcit::load_module(module_path, base_dir, &module_folder)?;
+    if !snapshot::ModuleTarget::supports(&loaded.targets, snapshot::ModuleTarget::Wasm) {
+      let declared = loaded
+        .targets
+        .iter()
+        .map(|target| format!(":{}", target.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+      return Err(format!(
+        "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:wasm`",
+        snapshot::MODULE_TARGET_INCOMPATIBLE_ERROR,
+        loaded.package
+      ));
+    }
+    target_namespaces.extend(loaded.files.keys().filter(|ns| !ns.ends_with(".$meta")).cloned());
+    calcit::merge_project_module_files(&mut snapshot, &loaded, module_path)?;
+  }
+
+  apply_strict_feature_policy_defaults(&mut snapshot)?;
+  let selected_entry = snapshot.active_entry()?.clone();
+  let init_fn = options.init_fn.as_deref().unwrap_or(&selected_entry.init_fn);
+  let reload_fn = options.reload_fn.as_deref().unwrap_or(&selected_entry.reload_fn);
+  let (init_ns, init_def) = util::string::extract_ns_def(init_fn)?;
+  let (reload_ns, reload_def) = util::string::extract_ns_def(reload_fn)?;
+
+  attach_missing_core_namespaces(&mut snapshot, core_snapshot);
+  runner::preprocess::set_project_namespaces(&project_namespaces);
+  drop(runner::preprocess::take_advisories());
+  push_snapshot_level_advisories(&snapshot, &project_namespaces);
+  reject_legacy_quoted_declarations(&snapshot, &project_namespaces)?;
+
+  {
+    let mut prgm = program::PROGRAM_CODE_DATA.write().expect("open program data");
+    *prgm = program::extract_program_data(&snapshot)?;
+  }
+
+  codegen::set_codegen_mode(true);
+  let bootstrap_warnings = RefCell::new(Vec::new());
+  let call_stack = CallStackList::default();
+  runner::preprocess::ensure_ns_def_compiled(
+    calcit::calcit::CORE_NS,
+    calcit::calcit::BUILTIN_IMPLS_ENTRY,
+    &bootstrap_warnings,
+    &call_stack,
+  )
+  .map_err(|e| e.msg)?;
+
+  let check_warnings = RefCell::new(Vec::new());
+  runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &check_warnings, &call_stack).map_err(|failure| {
+    let headline = failure.headline();
+    let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+    format!("Failed to preprocess `{init_ns}/{init_def}`: {headline}")
+  })?;
+  runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
+    let headline = failure.headline();
+    let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+    format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
+  })?;
+
+  let mut ordered_namespaces: Vec<&String> = target_namespaces.iter().collect();
+  ordered_namespaces.sort();
+  for ns in ordered_namespaces {
+    let mut def_names = program::list_source_def_names(ns);
+    def_names.sort();
+    for def_name in &def_names {
+      runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
+        let headline = failure.headline();
+        let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+        format!("Failed to preprocess `{ns}/{def_name}`: {headline}")
+      })?;
+    }
+  }
+
+  let include_core = project_namespaces.contains(calcit::calcit::CORE_NS);
+  let (blocking_advisories, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
+  check_warnings.borrow_mut().extend(blocking_advisories);
+  let warnings: Vec<LocatedWarning> = check_warnings
+    .into_inner()
+    .into_iter()
+    .filter(|w| include_core || w.location().ns.as_ref() != calcit::calcit::CORE_NS)
+    .collect();
+  if !warnings.is_empty() {
+    eprintln!("\n{} ({} errors)", "Errors:".red(), warnings.len());
+    LocatedWarning::print_list(&warnings);
+    return Err(format!("Found {} error(s) during preprocessing", warnings.len()));
+  }
+  let advisories: Vec<LocatedWarning> = advisories
+    .into_iter()
+    .filter(|w| include_core || w.location().ns.as_ref() != calcit::calcit::CORE_NS)
+    .collect();
+  if !advisories.is_empty() {
+    eprintln!("\n{} ({} notes, the check still passes)", "Notes:".yellow(), advisories.len());
+    LocatedWarning::print_list(&advisories);
+  }
+
+  let compiled = program::clone_compiled_program_snapshot()?;
+  let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
+  let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
+  if !lint_errors.is_empty() {
+    let details = lint_errors
+      .iter()
+      .map(|err| format!("{} [{}]: {}", err.owner, err.kind, err.message))
+      .collect::<Vec<_>>()
+      .join("\n  - ");
+    return Err(format!(
+      "calcit wasm --perceus rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
+      lint_errors.len(),
+      details
+    ));
+  }
+
+  let audit = calcit::typed_ir::audit_static_core_ir(&typed_program);
+  if !audit.is_clean_static_core() {
+    let mut details = Vec::new();
+    for item in &audit.js_host_boundary_expressions {
+      details.push(format!("JS/host boundary construct: {item}"));
+    }
+    for item in &audit.opaque_expressions {
+      details.push(format!("unsupported opaque construct: {item}"));
+    }
+    for item in &audit.dynamic_expressions {
+      details.push(format!("untyped Dynamic expression: {item}"));
+    }
+    return Err(format!(
+      "calcit wasm --perceus requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
+      details.len(),
+      details.join("\n  - ")
+    ));
+  }
+
+  let wasm_bytes = calcit_wasm::emit_perceus_wasm_module(
+    &typed_program,
+    &calcit_wasm::PerceusWasmOptions {
+      entry: Some((init_ns, init_def)),
+      ..Default::default()
+    },
+  )
+  .map_err(|err| format!("calcit wasm --perceus failed: {err}"))?;
+
+  let duration_ms = Instant::now().duration_since(started_time).as_micros() as f64 / 1000.0;
+  if options.check_only {
+    println!("\n{} {}", "✓ Check passed".green().bold(), format!("({duration_ms}ms)").dimmed());
+    return Ok(());
+  }
+
+  let out_path = if let Some(output_file) = options.output_file.as_deref() {
+    let path = PathBuf::from(output_file);
+    if let Some(parent) = path.parent()
+      && !parent.as_os_str().is_empty()
+    {
+      fs::create_dir_all(parent).map_err(|e| format!("Failed to create output directory '{}': {e}", parent.display()))?;
+    }
+    path
+  } else {
+    let dir = PathBuf::from(&options.emit_path);
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create emit directory '{}': {e}", dir.display()))?;
+    dir.join("program.wasm")
+  };
+  fs::write(&out_path, &wasm_bytes).map_err(|e| format!("Failed to write WebAssembly module '{}': {e}", out_path.display()))?;
+  println!("emitted: {} ({} bytes, {duration_ms}ms)", out_path.display(), wasm_bytes.len());
+  Ok(())
+}
+
 /// The public-definition check that `--check-only --ns` runs.
 fn run_public_check(
   options: &cli_args::CheckPublicCommand,
@@ -651,6 +859,9 @@ fn run_cli() -> Result<(), String> {
         command.check_only,
       )?;
       options.boundary = command.boundary.parse()?;
+      if command.perceus {
+        return run_perceus_wasm_cli(&options);
+      }
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
     }
     #[cfg(feature = "wasm")]
