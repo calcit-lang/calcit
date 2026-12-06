@@ -47,8 +47,6 @@ for (const [source, expected] of [["true", "true"], [":ready", "ready"], ["0.5",
 const output = await mkdtemp(join(tmpdir(), "calcit-typed-string-conversions-"));
 try {
   await symlink(resolve("node_modules"), join(output, "node_modules"), "dir");
-  execFileSync(binary, ["--no-proof-audit", "--emit-path", output, snapshot, "js"], { stdio: "pipe" });
-  const core = await import(pathToFileURL(join(output, "calcit.core.mjs")).href);
   const runtime = await import(pathToFileURL(resolve("lib/calcit.procs.mjs")).href);
 
   // Execute the same attached method assertions on native and generated JS.
@@ -75,6 +73,7 @@ try {
   execFileSync(binary, methodEntry, { stdio: "pipe" });
   const methodOutput = join(output, "methods-js");
   execFileSync(binary, [...methodEntry, "--emit-path", methodOutput, "js"], { stdio: "pipe" });
+  const core = await import(pathToFileURL(join(methodOutput, "calcit.core.mjs")).href);
   // Each generated program owns its reachable builtin-impl registry.
   const methodModule = pathToFileURL(join(methodOutput, "calcit.conversion-contracts.mjs")).href;
   execFileSync(process.execPath, ["--input-type=module", "-e",
@@ -131,9 +130,9 @@ try {
   }
   const tag = core.to_tag("ready");
   const symbol = core.to_symbol("ready");
-  assert.ok(tag instanceof runtime.CalcitTag);
-  assert.equal(tag.value, "ready");
-  assert.ok(symbol instanceof runtime.CalcitSymbol);
+  assert.equal(typeof tag, "symbol");
+  assert.equal(Symbol.keyFor(tag), ":ready");
+  assert.equal(symbol.__kind, "symbol");
   assert.equal(symbol.value, "ready");
   for (const [value, expected] of [
     [false, "false"],
@@ -162,7 +161,7 @@ try {
   assert.equal(withNilSet.len(), 1);
   assert.equal(runtime._$n_exclude(withNilSet, null).len(), 0);
   const traitsOutput = join(output, "traits-js");
-  execFileSync(binary, ["--emit-path", traitsOutput, "calcit/test-traits.cirru", "js"], { stdio: "pipe" });
+  execFileSync(binary, ["--init-fn", "test-traits.main/test-to-string-custom", "--reload-fn", "test-traits.main/test-to-string-custom", "--emit-path", traitsOutput, "calcit/test-traits.cirru", "js"], { stdio: "pipe" });
   const traits = await import(pathToFileURL(join(traitsOutput, "test-traits.main.mjs")).href);
   assert.equal(traits.test_to_string_custom(), "Person:Alice", "generated JS to-string must dispatch a nominal ToString implementation");
   const list = new runtime.CalcitSliceList([1, "a"]);

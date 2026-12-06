@@ -1606,7 +1606,12 @@ try {
   conversionRun("query", "config", "--format", "json");
   const conversionMeta = JSON.parse(conversionRun("query", "def", "calcit.core/to-calcit-data", "--format", "json").stdout).data;
   assert.equal(conversionMeta.examples.length, 5);
-  const conversionCode = ["defn", "verify-examples", [], ...conversionMeta.examples.slice(2), "&unit"];
+  const typedConversionExamples = conversionMeta.examples.slice(2).map(example => {
+    const [, expected, call] = example;
+    const targetType = expected[1] === "|:keyword" ? ["List", "String"] : ["List", "Tag"];
+    return ["assert=", expected, ["decode-map-as", call, targetType]];
+  });
+  const conversionCode = ["defn", "verify-examples", [], ...typedConversionExamples, "&unit"];
   const conversionOps = [
     ["edit", "add-ns", "calcit.query-conversion"],
     ["edit", "def", "calcit.query-conversion/verify-examples", "--input-format", "json-ast", "--code", JSON.stringify(conversionCode)],

@@ -77,39 +77,39 @@ fn match_on_destruct_list_of_local_skips_intermediate_enum() {
   for name in ["sum_list", "first_or", "rest_size", "head_plus_one"] {
     let body = exported_function(&module, name);
     assert!(
-      !body.contains("destruct_list") && !body.contains("_$n_enum_$o_nth") && !body.contains("ListDestruct"),
+      !body.contains("$destructList") && !body.contains("ListDestruct"),
       "{name} must not build or read a ListDestruct:\n{body}"
     );
     assert!(
-      body.contains("_$n_list_$o_empty_$q_(xs)"),
+      body.contains("if ((xs).length === 0)"),
       "{name} must test the list directly:\n{body}"
     );
   }
 
   // Return position needs no closure; both binders read the subject directly.
   let sum_list = exported_function(&module, "sum_list");
-  assert!(!sum_list.contains("function _fn_"), "{sum_list}");
-  assert!(sum_list.contains("let h = $clt._$n_list_$o_nth(xs, 0);"), "{sum_list}");
-  assert!(sum_list.contains("let t = $clt._$n_list_$o_rest(xs);"), "{sum_list}");
+  assert!(!sum_list.contains("(() =>"), "{sum_list}");
+  assert!(sum_list.contains("const h = (xs)[0];"), "{sum_list}");
+  assert!(sum_list.contains("const t = (xs).slice(1);"), "{sum_list}");
 
   // `_` binders compute nothing.
   let first_or = exported_function(&module, "first_or");
-  assert!(!first_or.contains("_$n_list_$o_rest"), "{first_or}");
+  assert!(!first_or.contains(".slice(1)"), "{first_or}");
   let rest_size = exported_function(&module, "rest_size");
-  assert!(!rest_size.contains("_$n_list_$o_nth"), "{rest_size}");
+  assert!(!rest_size.contains("[0]"), "{rest_size}");
 
   // A binder that shadows the subject keeps the generic enum path.
   let shadowed = exported_function(&module, "shadowed_subject");
-  assert!(shadowed.contains("destruct_list(xs)"), "{shadowed}");
+  assert!(shadowed.contains("$destructList(xs)"), "{shadowed}");
 
   // `a_b` and the subject `a-b` escape to the same JS name, which the fused
-  // `let a_b = nth(a_b, 0)` would read in its temporal dead zone.
+  // `const a_b = (a_b)[0]` would read in its temporal dead zone.
   let escaped = exported_function(&module, "escaped_shadow");
-  assert!(escaped.contains("destruct_list(a_b)"), "{escaped}");
+  assert!(escaped.contains("$destructList(a_b)"), "{escaped}");
 
   // Head and tail binders sharing a name also keep the generic path, which
   // binds only the later one (the value native sees) instead of redeclaring it.
   let same = exported_function(&module, "same_binders");
-  assert!(same.contains("destruct_list(xs)"), "{same}");
-  assert_eq!(same.matches("let h = ").count(), 1, "{same}");
+  assert!(same.contains("$destructList(xs)"), "{same}");
+  assert_eq!(same.matches("const h = ").count(), 1, "{same}");
 }

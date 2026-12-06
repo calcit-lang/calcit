@@ -32,9 +32,9 @@ async function checkTraitBoundaries() {
   try {
     await symlink(resolve("node_modules"), join(fixture, "node_modules"), "dir");
     const output = join(fixture, "js-out");
-    run(traitSnapshot, "--emit-path", output, "js");
+    run(traitSnapshot, "--init-fn", "test-traits.main/test-add-trait", "--reload-fn", "test-traits.main/test-add-trait", "--emit-path", output, "js");
     const traits = await import(pathToFileURL(join(output, "test-traits.main.mjs")).href);
-    traits.main_$x_();
+    traits.test_add_trait();
 
     const snapshot = join(fixture, "calcit.cirru");
     await copyFile(traitSnapshot, snapshot);

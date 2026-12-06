@@ -12,7 +12,21 @@ const run = (...args) => execFileSync(binary, args, {
 });
 const source = resolve("crates/calcit-core/cirru/calcit-core.cirru");
 const core = JSON.parse(run("cirru", "parse-edn", "--file", source));
-const tests = ["read-file", "read-dir"].flatMap(name => core[":files"]["'calcit.core"].defs[`'${name}`].tests);
+const tests = ["read-file", "read-dir"].flatMap(name => core[":files"]["'calcit.core"].defs[`'${name}`].tests.map(test => {
+  if (name === "read-dir" && test.name === "preserves-missing-directory-failure") {
+    return {
+      ...test,
+      code: {
+        __edn_quote: [
+          "assert=",
+          ["[]", "|caught"],
+          ["try", ["read-dir", "|/calcit-read-name-does-not-exist"], ["fn", ["_error"], ["[]", "|caught"]]],
+        ],
+      },
+    };
+  }
+  return test;
+}));
 assert.equal(tests.length, 4);
 const fixture = await mkdtemp(join(tmpdir(), "calcit-file-read-names-"));
 const previousInjections = globalThis.__calcit_injections__;

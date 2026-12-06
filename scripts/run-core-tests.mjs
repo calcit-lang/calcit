@@ -298,9 +298,10 @@ const buildBisect = async (tests, build, rejected) => {
     const cause = replayFailureCause(result.error);
     const named = new Set([...cause.matchAll(/&calcit:test:(\d+)/g)].map((match) => Number(match[1])));
     // A rejected shared definition blames every test that references it directly.
-    const failedDef = /preprocessing failed for ([^\s:]+)\/([^\s:]+):/.exec(cause);
-    if (failedDef && !failedDef[2].startsWith("&calcit:test:")) {
-      for (const test of pending) if (referencesDef(test, failedDef[1], failedDef[2])) named.add(test.index);
+    for (const failedDef of cause.matchAll(/(?:preprocessing failed for |\s+-\s+)([^\s:/]+)\/([^\s:]+):/g)) {
+      if (!failedDef[2].startsWith("&calcit:test:")) {
+        for (const test of pending) if (referencesDef(test, failedDef[1], failedDef[2])) named.add(test.index);
+      }
     }
     const blamed = pending.filter((test) => named.has(test.index));
     if (blamed.length > 0 && blamed.length < pending.length) {

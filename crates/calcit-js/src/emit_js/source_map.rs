@@ -1,7 +1,7 @@
 use base64::Engine;
 use serde_json::json;
 
-pub(super) struct FfiLineMapping {
+pub(crate) struct FfiLineMapping {
   pub generated_line: usize,
   pub original_line: usize,
   pub original_first_column: usize,
@@ -10,7 +10,7 @@ pub(super) struct FfiLineMapping {
   pub source_content: String,
 }
 
-pub(super) fn js_line_slices(value: &str) -> Vec<&str> {
+pub(crate) fn js_line_slices(value: &str) -> Vec<&str> {
   let mut lines = Vec::new();
   let mut characters = value.char_indices().peekable();
   let mut start = 0;
@@ -57,7 +57,7 @@ fn vlq(mut value: i64) -> String {
   result
 }
 
-pub(super) fn source_map_comment(file_name: &str, generated_prefix_lines: usize, mappings: &[FfiLineMapping]) -> String {
+pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize, mappings: &[FfiLineMapping]) -> String {
   let mut segments = vec![];
   let mut sources = vec![];
   let mut sources_content = vec![];

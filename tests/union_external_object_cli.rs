@@ -392,18 +392,18 @@ const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).hre
 await generated.main_$x_();
 
 const cirruRes = generated.decode_base64_utf8("Q2lycnU=");
-assert.equal(cirruRes.tag.value, "ok");
-assert.equal(cirruRes.extra[0], "Cirru");
+assert.equal(cirruRes.tag, "ok");
+assert.equal(cirruRes.fields[0], "Cirru");
 
 const okRes = generated.decode_base64_utf8("5L2g5aW9");
-assert.equal(okRes.tag.value, "ok");
-assert.equal(okRes.extra[0], "你好");
+assert.equal(okRes.tag, "ok");
+assert.equal(okRes.fields[0], "你好");
 
 // Node Buffer must be isolated into an owned plain Uint8Array so mutating the Node slab cannot affect Calcit Buffer.
 const nodeBuf = Buffer.from("Q2lycnU=", "base64");
 const rawBufRes = generated.decode_host_buffer_raw(nodeBuf);
-assert.equal(rawBufRes.tag.value, "ok");
-const isolated = rawBufRes.extra[0];
+assert.equal(rawBufRes.tag, "ok");
+const isolated = rawBufRes.fields[0];
 assert.equal(Object.getPrototypeOf(isolated), Uint8Array.prototype);
 assert.equal(Buffer.isBuffer(isolated), false);
 assert.equal(isolated.byteOffset, 0);
@@ -414,9 +414,9 @@ assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(isolated), "Cirru"
 // Sliced Uint8Array views must also be isolated from their backing ArrayBuffer.
 const backing = new Uint8Array([0, 67, 105, 114, 114, 117, 0]);
 const sliceRes = generated.decode_host_buffer_raw(backing.subarray(1, 6));
-assert.equal(sliceRes.tag.value, "ok");
+assert.equal(sliceRes.tag, "ok");
 backing[1] = 0x58;
-assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(sliceRes.extra[0]), "Cirru");
+assert.equal(new TextDecoder("utf-8", { fatal: true }).decode(sliceRes.fields[0]), "Cirru");
 
 // Cross-realm Uint8Array must be accepted and isolated into a local Uint8Array by try-decode-map-as,
 // while non-copying validate_data_shape guards still reject foreign-realm Uint8Arrays to stay aligned with buffer?.
@@ -427,23 +427,23 @@ assert.equal(foreignBytes instanceof Uint8Array, false);
 assert.equal(procs.validate_data_shape(foreignBytes, bufferShape), false);
 assert.equal(procs.validate_data_shape(isolated, bufferShape), true);
 const foreignDecoded = generated.decode_host_buffer_checked(foreignBytes);
-assert.equal(foreignDecoded.tag.value, "ok");
-assert.equal(foreignDecoded.extra[0], "Cirru");
+assert.equal(foreignDecoded.tag, "ok");
+assert.equal(foreignDecoded.fields[0], "Cirru");
 
 // BOM must be preserved and malformed UTF-8 must return :err rather than U+FFFD replacement.
 const bomRes = generated.decode_host_buffer_checked(Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
-assert.equal(bomRes.tag.value, "ok");
-assert.equal(bomRes.extra[0], "\ufeffa");
+assert.equal(bomRes.tag, "ok");
+assert.equal(bomRes.fields[0], "\ufeffa");
 
 for (const bad of [Buffer.from([0xff, 0xfe]), new Uint8Array([0xff]), Buffer.from([0xed, 0xa0, 0x80])]) {
   const errRes = generated.decode_host_buffer_checked(bad);
-  assert.equal(errRes.tag.value, "err", "invalid UTF-8 bytes must return Result :err");
-  assert.ok(!errRes.extra[0].includes("\ufffd"), "invalid UTF-8 must not silently decode to U+FFFD");
+  assert.equal(errRes.tag, "err", "invalid UTF-8 bytes must return Result :err");
+  assert.ok(!errRes.fields[0].includes("\ufffd"), "invalid UTF-8 must not silently decode to U+FFFD");
 }
 
 for (const nonBuffer of [{}, null, undefined, "hello", 42, new DataView(new ArrayBuffer(4)), new Uint16Array([1, 2])]) {
   const errRes = generated.decode_host_buffer_checked(nonBuffer);
-  assert.equal(errRes.tag.value, "err", `non-buffer ${String(nonBuffer)} must return Result :err`);
+  assert.equal(errRes.tag, "err", `non-buffer ${String(nonBuffer)} must return Result :err`);
 }
 
 // js-cast must continue to reject plain Uint8Array, Node Buffer, and cross-realm Uint8Array with actionable guidance.
@@ -542,10 +542,10 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
           :schema $ quote $ Fn String (-> String)
         'try-cast-string-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn try-cast-string-host (raw)
-            hint-fn $ Fn Dynamic (-> app.main/StringHost) (:features :js-ffi)
+            hint-fn $ Fn JsObject (-> app.main/StringHost) (:features :js-ffi)
             js-cast raw 'StringHost
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> app.main/StringHost) (:features :js-ffi)
+          :schema $ quote $ Fn JsObject (-> app.main/StringHost) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             hint-fn $ Fn (-> Unit) (:features :js-ffi)
@@ -903,16 +903,16 @@ assert.equal(generated.to_lower_js("Hello-WORLD"), "hello-world");
 // Checked UTF-16 code unit reader (.char-code-at) returning Option Number without leaking NaN.
 for (const sample of ["a", "ß", "é", "🐈", "ab"]) {
   const res = generated.keyboard_code_js(sample);
-  assert.equal(res.tag.value, "some");
-  assert.equal(res.extra[0], sample.toUpperCase().charCodeAt(0));
+  assert.equal(res.tag, "some");
+  assert.equal(res.fields[0], sample.toUpperCase().charCodeAt(0));
 }
-assert.equal(generated.keyboard_code_js("").tag.value, "none");
-assert.equal(generated.char_code_at_js("🐈", 0).extra[0], 0xd83d);
-assert.equal(generated.char_code_at_js("🐈", 1).extra[0], 0xdc08);
-assert.equal(generated.char_code_at_js("🐈", 2).tag.value, "none");
-assert.equal(generated.char_code_at_js("", 0).tag.value, "none");
+assert.equal(generated.keyboard_code_js("").tag, "none");
+assert.equal(generated.char_code_at_js("🐈", 0).fields[0], 0xd83d);
+assert.equal(generated.char_code_at_js("🐈", 1).fields[0], 0xdc08);
+assert.equal(generated.char_code_at_js("🐈", 2).tag, "none");
+assert.equal(generated.char_code_at_js("", 0).tag, "none");
 for (const badIdx of [-1, 1.5, 2, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-  assert.equal(generated.char_code_at_js("ab", badIdx).tag.value, "none");
+  assert.equal(generated.char_code_at_js("ab", badIdx).tag, "none");
 }
 
 // Negative: js_cast must STILL reject string primitives and general non-objects.
@@ -1757,7 +1757,7 @@ const runtimeRoot = process.env.CALCIT_RUNTIME_ROOT;
 const packageScope = join(projectPath, "node_modules", "@calcit");
 await mkdir(packageScope, { recursive: true });
 await symlink(runtimeRoot, join(packageScope, "procs"), process.platform === "win32" ? "junction" : "dir");
-const { js_cast, try_js_cast, _$L_ } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
+const { js_cast, _$L_ } = await import(pathToFileURL(join(runtimeRoot, "lib/calcit.procs.mjs")).href);
 const generated = await import(pathToFileURL(join(emitPath, "app.main.mjs")).href);
 await generated.main_$x_();
 
@@ -1782,17 +1782,17 @@ const canvasElement = {
 canvasElement.self = canvasElement;
 
 const matchedEl = generated.try_as_element(divElement);
-assert.equal(matchedEl.tag.value, "some");
-assert.equal(matchedEl.extra[0], divElement);
-assert.equal(generated.canvas_summary(divElement).tag.value, "none");
+assert.equal(matchedEl.tag, "some");
+assert.equal(matchedEl.fields[0], divElement);
+assert.equal(generated.canvas_summary(divElement).tag, "none");
 assert.equal(generated.describe_raw_host(divElement), "element=DIV:hero");
 
 const matchedCanvasAsEl = generated.try_as_element(canvasElement);
-assert.equal(matchedCanvasAsEl.tag.value, "some");
-assert.equal(matchedCanvasAsEl.extra[0], canvasElement);
+assert.equal(matchedCanvasAsEl.tag, "some");
+assert.equal(matchedCanvasAsEl.fields[0], canvasElement);
 const canvasSummary = generated.canvas_summary(canvasElement);
-assert.equal(canvasSummary.tag.value, "some");
-assert.equal(canvasSummary.extra[0], "CANVAS:320:2d-ctx:stage");
+assert.equal(canvasSummary.tag, "some");
+assert.equal(canvasSummary.fields[0], "CANVAS:320:2d-ctx:stage");
 assert.equal(generated.describe_raw_host(canvasElement), "canvas=CANVAS:320:2d-ctx:stage");
 
 const cyclicInvalid = { tagName: "SPAN" };
@@ -1844,11 +1844,10 @@ const invalidCandidates = [
 
 for (const candidate of invalidCandidates) {
   const opt = generated.try_as_element(candidate);
-  assert.equal(opt.tag.value, "none");
-  assert.equal(opt.extra.length, 0);
+  assert.equal(opt.tag, "none");
+  assert.equal(opt.fields.length, 0);
   assert.equal(generated.describe_raw_host(candidate), "not-element");
   assert.throws(() => js_cast(candidate, "DomElementHost", ["tagName"], ["getAttribute"]));
-  assert.equal(try_js_cast(candidate, "DomElementHost", ["tagName"], ["getAttribute"]).tag.value, "none");
 }
 "#;
 
