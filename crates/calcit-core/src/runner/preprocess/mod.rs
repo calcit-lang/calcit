@@ -745,6 +745,10 @@ thread_local! {
   static PROOF_ERROR_COLLECTOR: RefCell<Option<ProofErrorCollector>> = const { RefCell::new(None) };
   /// Active while verifying a function body against an individual `:cases` clause.
   static IN_CASE_BODY_VERIFICATION: Cell<bool> = const { Cell::new(false) };
+  /// Records every non-core `ns/def` entered during `ensure_ns_def_preprocessed` (#3260).
+  static VISITED_DEFS_TRACE: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+  /// Verified isolated `:js-ffi` definitions reusable by unreachable non-JS callers (#3260).
+  static ISOLATED_JS_FFI_REUSE_ALLOW: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
   #[cfg(test)]
   static TEST_WARN_DYN_METHOD: Cell<bool> = const { Cell::new(false) };
   #[cfg(test)]
@@ -753,6 +757,59 @@ thread_local! {
   static TEST_STRICT_TYPES: Cell<bool> = const { Cell::new(false) };
   #[cfg(test)]
   static TEST_PROJECT_NAMESPACES: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
+}
+
+type CompiledDefTargetMap = HashMap<(Arc<str>, Arc<str>), (usize, Option<crate::snapshot::SnapshotTarget>)>;
+
+static COMPILED_DEF_TARGETS: std::sync::LazyLock<std::sync::RwLock<CompiledDefTargetMap>> =
+  std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+struct CompiledDefTargetsCheckpoint(CompiledDefTargetMap);
+
+impl CompiledDefTargetsCheckpoint {
+  fn capture() -> Self {
+    Self(COMPILED_DEF_TARGETS.read().expect("read compiled def targets").clone())
+  }
+}
+
+impl Drop for CompiledDefTargetsCheckpoint {
+  fn drop(&mut self) {
+    *COMPILED_DEF_TARGETS.write().expect("write compiled def targets") = std::mem::take(&mut self.0);
+  }
+}
+
+/// Record every non-core `ns/def` entered by `ensure_ns_def_compiled` inside `f`,
+/// including definitions reached only after macro expansion (#3260).
+pub fn with_visited_defs_trace<R>(f: impl FnOnce() -> R) -> (R, HashSet<String>) {
+  struct Guard(Option<HashSet<String>>);
+  impl Drop for Guard {
+    fn drop(&mut self) {
+      VISITED_DEFS_TRACE.with(|cell| {
+        *cell.borrow_mut() = self.0.take();
+      });
+    }
+  }
+  let previous = VISITED_DEFS_TRACE.with(|cell| cell.borrow_mut().replace(HashSet::new()));
+  let _guard = Guard(previous);
+  let out = f();
+  let visited = VISITED_DEFS_TRACE.with(|cell| cell.borrow().clone().unwrap_or_default());
+  (out, visited)
+}
+
+/// Scope a set of verified isolated `:js-ffi` definitions (`ns/def`) that unreachable
+/// non-JS callers may reuse from cache without re-compiling under the non-JS target (#3260).
+pub fn with_isolated_js_ffi_reuse<R>(allowed: &HashSet<String>, f: impl FnOnce() -> R) -> R {
+  struct Guard(Option<HashSet<String>>);
+  impl Drop for Guard {
+    fn drop(&mut self) {
+      ISOLATED_JS_FFI_REUSE_ALLOW.with(|cell| {
+        *cell.borrow_mut() = self.0.take();
+      });
+    }
+  }
+  let previous = ISOLATED_JS_FFI_REUSE_ALLOW.with(|cell| cell.borrow_mut().replace(allowed.clone()));
+  let _guard = Guard(previous);
+  f()
 }
 
 /// Run an explicit assertion audit without changing ordinary compilation policy.
@@ -769,6 +826,7 @@ pub fn with_assertion_proof<R>(f: impl FnOnce() -> R) -> R {
   }
   let outer = !REQUIRE_ASSERTION_PROOF.with(Cell::get);
   let _compiled_checkpoint = outer.then(program::checkpoint_compiled_program);
+  let _targets_checkpoint = outer.then(CompiledDefTargetsCheckpoint::capture);
   let _slot_checkpoint = outer.then(calcit::checkpoint_type_slot_declarations);
   let _audit_proven = outer.then(|| {
     AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
@@ -782,6 +840,7 @@ pub fn with_assertion_proof<R>(f: impl FnOnce() -> R) -> R {
 /// preflight (JS codegen must not reuse native-compiled definitions).
 pub fn with_restored_compiled_program<R>(f: impl FnOnce() -> R) -> R {
   let _compiled_checkpoint = program::checkpoint_compiled_program();
+  let _targets_checkpoint = CompiledDefTargetsCheckpoint::capture();
   let _slot_checkpoint = calcit::checkpoint_type_slot_declarations();
   f()
 }
@@ -858,9 +917,50 @@ fn is_macro_owned_warning(warning: &LocatedWarning) -> bool {
   )
 }
 
-/// A compiled dependency is reusable outside audits, or once this audit re-proved it.
+fn compiled_def_target_matches(ns: &str, def: &str, compiled: &program::CompiledDef) -> bool {
+  if calcit::is_bundled_core_ns(ns) {
+    return true;
+  }
+  let doc_ptr = Arc::as_ptr(&compiled.doc).cast::<u8>() as usize;
+  let saved = COMPILED_DEF_TARGETS
+    .read()
+    .expect("read compiled def targets")
+    .get(&(Arc::from(ns), Arc::from(def)))
+    .copied();
+  let Some((saved_ptr, compiled_target)) = saved.filter(|(ptr, _)| *ptr == doc_ptr) else {
+    return true;
+  };
+  let _ = saved_ptr;
+  let active_target = program::active_entry_target();
+  if compiled_target == active_target {
+    return true;
+  }
+  // Allow an unreachable non-JS caller to reuse a verified isolated `:js-ffi` adapter
+  // explicitly admitted by the current check scope. Never bypass when `active_target`
+  // is a JS target (`:browser` vs `:node`), so cross-JS-target references always run a
+  // cold target check (#3260).
+  if matches!(
+    compiled_target,
+    Some(crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node)
+  ) && !matches!(
+    active_target,
+    Some(crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node)
+  ) {
+    let fqn = format!("{ns}/{def}");
+    if ISOLATED_JS_FFI_REUSE_ALLOW.with(|allow| allow.borrow().as_ref().is_some_and(|set| set.contains(&fqn))) {
+      return true;
+    }
+  }
+  false
+}
+
+/// A compiled dependency is reusable outside audits, or once this audit re-proved it,
+/// provided it was compiled under a compatible target (#3260).
 fn compiled_def_is_reusable(ns: &str, def: &str) -> bool {
-  program::lookup_compiled_def(ns, def).is_some()
+  let Some(compiled) = program::lookup_compiled_def(ns, def) else {
+    return false;
+  };
+  compiled_def_target_matches(ns, def, &compiled)
     && (!REQUIRE_ASSERTION_PROOF.with(Cell::get)
       || skips_default_proof(ns)
       || AUDIT_PROVEN_DEFS.with(|proven| proven.borrow().contains(&(Arc::from(ns), Arc::from(def)))))
@@ -2184,6 +2284,8 @@ fn store_preprocessed_compiled_output(
   let codegen_form = resolved_code.to_owned();
   let deps = program::collect_compiled_deps(&codegen_form);
   let type_summary = calcit::CalcitTypeAnnotation::summarize_code(source_code).map(Arc::from);
+  let doc: Arc<str> = program::lookup_def_doc(ns, def).map(Arc::from).unwrap_or_else(|| Arc::from(""));
+  let doc_ptr = Arc::as_ptr(&doc).cast::<u8>() as usize;
   program::store_compiled_output(
     ns,
     def,
@@ -2196,10 +2298,14 @@ fn store_preprocessed_compiled_output(
       source_code: Some(source_code.to_owned()),
       schema,
       proven_guard,
-      doc: program::lookup_def_doc(ns, def).map(Arc::from).unwrap_or_else(|| Arc::from("")),
+      doc,
       examples: program::lookup_def_examples(ns, def).unwrap_or_default(),
     },
   );
+  COMPILED_DEF_TARGETS
+    .write()
+    .expect("write compiled def targets")
+    .insert((Arc::from(ns), Arc::from(def)), (doc_ptr, program::active_entry_target()));
   Ok(())
 }
 
@@ -2355,6 +2461,14 @@ fn ensure_ns_def_preprocessed(
 ) -> Result<(), CalcitErr> {
   let ns = raw_ns;
   let def = raw_def;
+
+  if !calcit::is_bundled_core_ns(ns) {
+    VISITED_DEFS_TRACE.with(|trace| {
+      if let Some(set) = trace.borrow_mut().as_mut() {
+        set.insert(format!("{ns}/{def}"));
+      }
+    });
+  }
 
   // Check references before the compiled cache: host-specific functions must
   // not escape as values into an entry with a different target.
