@@ -323,8 +323,10 @@ pub fn emit_typed_js_to_dir(
        \x20\x20const entryArg = globalThis.process.argv[1];\n\
        \x20\x20if (typeof entryArg !== \"string\" || entryArg.length === 0) return false;\n\
        \x20\x20try {{\n\
-       \x20\x20\x20\x20const fsMod = await import(\"node:fs\");\n\
-       \x20\x20\x20\x20const urlMod = await import(\"node:url\");\n\
+       \x20\x20\x20\x20const __fsSpec = \"node:\" + \"fs\";\n\
+       \x20\x20\x20\x20const __urlSpec = \"node:\" + \"url\";\n\
+       \x20\x20\x20\x20const fsMod = await import(/* @vite-ignore */ __fsSpec);\n\
+       \x20\x20\x20\x20const urlMod = await import(/* @vite-ignore */ __urlSpec);\n\
        \x20\x20\x20\x20return urlMod.pathToFileURL(fsMod.realpathSync(entryArg)).href === import.meta.url;\n\
        \x20\x20}} catch {{\n\
        \x20\x20\x20\x20return false;\n\
@@ -4795,6 +4797,11 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
     let index_src = std::fs::read_to_string(&index_mjs).expect("read index.mjs");
     assert!(index_src.contains("export function main_$x_"), "got:\n{index_src}");
     assert!(index_src.contains("export function reload_$x_"), "got:\n{index_src}");
+    assert!(index_src.contains("/* @vite-ignore */"), "got:\n{index_src}");
+    assert!(
+      !index_src.contains("\"node:fs\"") && !index_src.contains("\"node:url\""),
+      "index.mjs must not contain static node:* import string literals that trip browser bundlers:\n{index_src}"
+    );
 
     let check = Command::new("node").arg("--version").output();
     if check.is_ok_and(|o| o.status.success()) {
