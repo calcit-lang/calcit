@@ -7554,4 +7554,352 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   let alt_entry_json: serde_json::Value = serde_json::from_slice(&alt_entry_ns.stdout).expect("parse alt-entry ns json");
   assert_eq!(alt_entry_json["data"]["summary"]["definitions_selected"], 2, "{alt_entry_json}");
   assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+
+  // 11. Incomplete non-JS entry scan (earlier hard error before macro call `(emit-to-js 1)`)
+  //     must conservatively decline JS isolation rather than trusting a partial reachability set.
+  let incomplete_scan_snapshot = directory.0.join("incomplete-native-scan.cirru");
+  fs::copy(&macro_reach_snapshot, &incomplete_scan_snapshot).expect("copy macro_reach_snapshot");
+  assert_success(
+    &run_calcit(
+      &incomplete_scan_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (let ((_ (calcit.js/js-array 1)) (_ (emit-to-js 1))) (println (add-one 1)))",
+      ],
+    ),
+    "insert earlier hard error before emit-to-js in native main!",
+  );
+  let incomplete_scan_ns = run_calcit(
+    &incomplete_scan_snapshot,
+    &["--check-only", "--ns", "repro.core", "--format", "json"],
+  );
+  assert!(
+    !incomplete_scan_ns.status.success(),
+    "incomplete native reachability scan must decline JS isolation for --ns repro.core"
+  );
+  assert!(String::from_utf8_lossy(&incomplete_scan_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+
+  // 12. Per-entry macro-discovered roots in multi-entry `--all-defs` stay on the entry that reached them
+  //     (`:wasm` allows `:dbg`, `:default` `:native` forbids `:dbg`).
+  let multi_entry_macro_snapshot = directory.0.join("multi-entry-per-entry-macro.cirru");
+  fs::write(
+    &multi_entry_macro_snapshot,
+    r#"{}
+  :package |repro
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)
+      :feature-policy $ {} (:dbg :error)
+      :modules $ []
+      :type-slots $ {}
+    :wasm $ {} (:description |) (:init-fn 'repro.wasm/main!) (:mode :native) (:reload-fn 'repro.wasm/reload!) (:target :wasm)
+      :feature-policy $ {} (:dbg :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'repro.core $ %{} 'FileEntry
+      :defs $ {}
+        'add-one $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-one (x) (+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'to-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-js (x) (calcit.js/js-array x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.core
+    'repro.wasm-only $ %{} 'FileEntry
+      :defs $ {}
+        'trace-id $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn trace-id (x) (let ((_ (dbg x))) x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.wasm-only
+    'repro.wasm $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.wasm
+    'repro.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (let ((_ (repro.core/add-one 1))) &unit)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.main
+          :require $ repro.core :as repro.core
+"#,
+  )
+  .expect("write multi-entry per-entry macro snapshot");
+  assert_success(
+    &run_calcit(
+      &multi_entry_macro_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.wasm/emit-trace",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro emit-trace (x) $ let ((head (turn-symbol (str \"|repro.wasm-only/\" \"|trace-id\")))) $ quasiquote (~head ~x)",
+      ],
+    ),
+    "add emit-trace macro to repro.wasm",
+  );
+  assert_success(
+    &run_calcit(
+      &multi_entry_macro_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.wasm/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (let ((_ (emit-trace 1))) &unit)",
+      ],
+    ),
+    "call emit-trace from repro.wasm/main!",
+  );
+  let multi_macro_out = run_calcit(&multi_entry_macro_snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert_success(
+    &multi_macro_out,
+    "wasm-only macro-reached helper must be checked under :wasm policy, not :default :native policy",
+  );
+  let multi_macro_json: serde_json::Value = serde_json::from_slice(&multi_macro_out.stdout).expect("parse multi-entry macro json");
+  let multi_defs = multi_macro_json["data"]["definitions"].as_array().expect("definitions array");
+  assert!(
+    multi_defs
+      .iter()
+      .any(|row| row["definition"] == "repro.wasm-only/trace-id" && row["status"] == "passed"),
+    "{multi_macro_json}"
+  );
+  assert!(
+    multi_defs
+      .iter()
+      .any(|row| row["definition"] == "repro.core/to-js" && row["status"] == "passed"),
+    "{multi_macro_json}"
+  );
+
+  // 13. Shadowed `:refer` import of `to-js` in `:native` `main!` does NOT mark `repro.core/to-js` non-JS-reachable!
+  let shadowed_native_snapshot = directory.0.join("shadowed-native-import.cirru");
+  fs::write(
+    &shadowed_native_snapshot,
+    migrated_source
+      .replace(
+        ":require $ repro.core :refer $ add-one",
+        ":require $ repro.core :refer $ add-one to-js",
+      )
+      .replace(
+        "defn main! () $ println (add-one 1)",
+        "defn main! () $ let ((to-js 1)) $ println (add-one to-js)",
+      ),
+  )
+  .expect("write shadowed native import snapshot");
+  assert_success(
+    &run_calcit(
+      &shadowed_native_snapshot,
+      &["--check-only", "--ns", "repro.core", "--format", "json"],
+    ),
+    "shadowed to-js import in native main! must not block --ns repro.core isolation",
+  );
+  assert_success(
+    &run_calcit(&shadowed_native_snapshot, &["--check-only", "--all-defs", "--format", "json"]),
+    "shadowed to-js import in native main! must not block --all-defs isolation",
+  );
+
+  // 14. Shadowed `:refer` import of an unselected broken `:js-ffi` adapter in `--check-only --ns repro.wrap`
+  //     must NOT compile the unused unselected adapter!
+  let shadowed_unselected_snapshot = directory.0.join("shadowed-unselected-adapter.cirru");
+  fs::copy(&snapshot, &shadowed_unselected_snapshot).expect("copy snapshot for shadowed unselected adapter");
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/broken-to-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn broken-to-js (x) (calcit.js/js-get (calcit.js/js-array x) |0)",
+      ],
+    ),
+    "add broken unselected :js-ffi adapter",
+  );
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &[
+        "edit",
+        "schema",
+        "repro.core/broken-to-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> JsObject) (:features :js-ffi)",
+      ],
+    ),
+    "set :js-ffi schema on broken-to-js",
+  );
+  assert_success(
+    &run_calcit(&shadowed_unselected_snapshot, &["edit", "add-ns", "repro.wrap"]),
+    "add repro.wrap namespace",
+  );
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &[
+        "edit",
+        "add-import",
+        "repro.wrap",
+        "--code",
+        "quote $ repro.core :refer $ add-one broken-to-js",
+      ],
+    ),
+    "add repro.core import in repro.wrap",
+  );
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.wrap/use-shadowed",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn use-shadowed (x) (let ((broken-to-js x)) (add-one broken-to-js))",
+      ],
+    ),
+    "add use-shadowed shadowing broken-to-js",
+  );
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &[
+        "edit",
+        "schema",
+        "repro.wrap/use-shadowed",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> Number)",
+      ],
+    ),
+    "set schema on use-shadowed",
+  );
+  assert_success(
+    &run_calcit(
+      &shadowed_unselected_snapshot,
+      &["--check-only", "--ns", "repro.wrap", "--format", "json"],
+    ),
+    "shadowed import of broken unselected :js-ffi adapter must not fail --ns repro.wrap",
+  );
+
+  // 15. Selected wrapper in `repro.wrap` reaching unselected `repro.core/to-js` ONLY via macro expansion
+  //     must still check `repro.core/to-js` under JS capability semantics in `--check-only --ns repro.wrap`!
+  let macro_unselected_snapshot = directory.0.join("macro-unselected-adapter.cirru");
+  fs::copy(&snapshot, &macro_unselected_snapshot).expect("copy snapshot for macro unselected adapter");
+  assert_success(
+    &run_calcit(&macro_unselected_snapshot, &["edit", "add-ns", "repro.wrap"]),
+    "add repro.wrap namespace",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_unselected_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.wrap/emit-core-to-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro emit-core-to-js (x) $ let ((head (turn-symbol (str \"|repro.core/\" \"|to-js\")))) $ quasiquote (~head ~x)",
+      ],
+    ),
+    "add emit-core-to-js macro in repro.wrap",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_unselected_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.wrap/wrap-via-macro",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn wrap-via-macro (x) (emit-core-to-js x)",
+      ],
+    ),
+    "add wrap-via-macro calling emit-core-to-js",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_unselected_snapshot,
+      &[
+        "edit",
+        "schema",
+        "repro.wrap/wrap-via-macro",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> JsObject)",
+      ],
+    ),
+    "set schema on wrap-via-macro",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_unselected_snapshot,
+      &["--check-only", "--ns", "repro.wrap", "--format", "json"],
+    ),
+    "macro-constructed call to unselected isolated :js-ffi adapter must pass --ns repro.wrap",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_unselected_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/to-js",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn to-js (x) (calcit.js/js-get (calcit.js/js-array x) |0)",
+      ],
+    ),
+    "inject JS FFI error into unselected macro-reached to-js",
+  );
+  let macro_unselected_bad = run_calcit(
+    &macro_unselected_snapshot,
+    &["--check-only", "--ns", "repro.wrap", "--format", "json"],
+  );
+  assert!(
+    !macro_unselected_bad.status.success(),
+    "error inside unselected macro-reached :js-ffi adapter must fail --ns repro.wrap"
+  );
+  assert!(String::from_utf8_lossy(&macro_unselected_bad.stdout).contains("E_UNTYPED_JS_OBJECT_ACCESS"));
 }
