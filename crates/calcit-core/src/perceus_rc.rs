@@ -861,8 +861,16 @@ impl<'a> FnLowerCtx<'a> {
       }
 
       TypedExprKind::Let { binding, init, body } => {
+        // Seed a `ReuseCandidate` before binding `binding_local` if `reuse` is empty and `init`
+        // borrows a last-use nominal `Struct` local that is reconstructed in tail position of `body`.
         let p_binding = PerceusParam::from_typed(binding);
         let binding_local = p_binding.local();
+        let seeded_reuse = if reuse.is_none() {
+          self.find_let_struct_reuse_candidate(init, body, &binding_local, live_out)
+        } else {
+          None
+        };
+
         let prev_type = self.local_types.insert(binding_local.clone(), binding.ty.clone());
 
         // Handle shadowing: if an outer local with the same id is live after this `Let`,
@@ -874,7 +882,7 @@ impl<'a> FnLowerCtx<'a> {
         }
 
         // Only forward `reuse` into `body` if `binding` does not shadow the reuse local.
-        let body_reuse = reuse.filter(|cand| cand.local != binding_local);
+        let body_reuse = reuse.filter(|cand| cand.local != binding_local).or(seeded_reuse.as_ref());
         let (mut lowered_body, mut live_body) = self.lower_sequence(body, &body_live_out, body_reuse);
         if lowered_body.is_empty() {
           lowered_body.push(PerceusExpr::new(
@@ -1084,50 +1092,132 @@ impl<'a> FnLowerCtx<'a> {
       }
 
       TypedExprKind::StructConstruct { struct_def, fields } => {
-        let can_reuse = reuse.filter(|cand| {
-          !live_out.contains(&cand.local)
-            && same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def.as_ref(), &expr.ty)
-            && !fields.iter().any(|(_, v)| expr_mentions_local(v, &cand.local))
-        });
+        let chosen_cand = reuse
+          .filter(|cand| {
+            !live_out.contains(&cand.local)
+              && same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def.as_ref(), &expr.ty)
+              && !fields.iter().any(|(_, v)| expr_consumes_local(v, &cand.local))
+          })
+          .cloned()
+          .or_else(|| self.find_fields_struct_reuse_candidate(fields, struct_def.as_ref(), &expr.ty, live_out));
 
-        let mut current_live = live_out.clone();
-        let mut lowered_fields_rev = Vec::with_capacity(fields.len());
-        for (tag, val) in fields.iter().rev() {
-          let (lowered_val, next_live) = self.lower_expr(val, &current_live, None);
-          current_live = next_live;
-          lowered_fields_rev.push((tag.clone(), lowered_val));
-        }
-        lowered_fields_rev.reverse();
+        if let Some(cand) = chosen_cand {
+          let any_field_borrows_cand = fields.iter().any(|(_, v)| expr_mentions_local(v, &cand.local));
+          if !any_field_borrows_cand {
+            let mut current_live = live_out.clone();
+            let mut lowered_fields_rev = Vec::with_capacity(fields.len());
+            for (tag, val) in fields.iter().rev() {
+              let (lowered_val, next_live) = self.lower_expr(val, &current_live, None);
+              current_live = next_live;
+              lowered_fields_rev.push((tag.clone(), lowered_val));
+            }
+            lowered_fields_rev.reverse();
 
-        if let Some(cand) = can_reuse {
-          let token = self.alloc_reuse_token();
-          self.stats.total_reuses += 1;
-          current_live.insert(cand.local.clone());
-          let alloc = PerceusExpr::new(
-            expr.ty.clone(),
-            PerceusExprKind::ReuseAlloc {
-              token,
-              layout: ReuseLayout::Struct {
-                struct_def: struct_def.clone(),
-                ty: expr.ty.clone(),
+            let token = self.alloc_reuse_token();
+            self.stats.total_reuses += 1;
+            current_live.insert(cand.local.clone());
+            let alloc = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::ReuseAlloc {
+                token,
+                layout: ReuseLayout::Struct {
+                  struct_def: struct_def.clone(),
+                  ty: expr.ty.clone(),
+                },
+                kind: ReuseAllocKind::StructConstruct {
+                  struct_def: struct_def.clone(),
+                  fields: lowered_fields_rev,
+                },
               },
-              kind: ReuseAllocKind::StructConstruct {
-                struct_def: struct_def.clone(),
-                fields: lowered_fields_rev,
+            );
+            let wrapped = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::DropReuse {
+                local: cand.local,
+                ty: cand.ty,
+                token,
+                body: Box::new(alloc),
               },
-            },
-          );
-          let wrapped = PerceusExpr::new(
-            expr.ty.clone(),
-            PerceusExprKind::DropReuse {
-              local: cand.local.clone(),
-              ty: cand.ty.clone(),
-              token,
-              body: Box::new(alloc),
-            },
-          );
-          (wrapped, current_live)
+            );
+            (wrapped, current_live)
+          } else {
+            // Hoist field evaluations into temporary `Let` bindings before `DropReuse(cand.local)`
+            // so `cand.local` is borrowed while alive and then reused in-place with zero extra Dups.
+            let mut temp_params: Vec<(PerceusParam, &TypedExpr)> = Vec::with_capacity(fields.len());
+            let mut reuse_fields: Vec<(EdnTag, PerceusExpr)> = Vec::with_capacity(fields.len());
+            for (tag, val) in fields {
+              let tmp = self.alloc_temp_param("fld", val.ty.clone());
+              reuse_fields.push((
+                tag.clone(),
+                PerceusExpr::new(
+                  val.ty.clone(),
+                  PerceusExprKind::Local {
+                    sym: tmp.sym.clone(),
+                    idx: tmp.idx,
+                  },
+                ),
+              ));
+              temp_params.push((tmp, val));
+            }
+
+            let token = self.alloc_reuse_token();
+            self.stats.total_reuses += 1;
+            let alloc = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::ReuseAlloc {
+                token,
+                layout: ReuseLayout::Struct {
+                  struct_def: struct_def.clone(),
+                  ty: expr.ty.clone(),
+                },
+                kind: ReuseAllocKind::StructConstruct {
+                  struct_def: struct_def.clone(),
+                  fields: reuse_fields,
+                },
+              },
+            );
+            let mut current_expr = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::DropReuse {
+                local: cand.local.clone(),
+                ty: cand.ty,
+                token,
+                body: Box::new(alloc),
+              },
+            );
+
+            let mut current_live = live_out.clone();
+            current_live.insert(cand.local);
+            for (tmp, _) in &temp_params {
+              current_live.insert(tmp.local());
+            }
+
+            for (tmp, val) in temp_params.into_iter().rev() {
+              let tmp_local = tmp.local();
+              current_live.remove(&tmp_local);
+              let (init_p, live_before_init) = self.lower_expr(val, &current_live, None);
+              current_live = live_before_init;
+              current_expr = PerceusExpr::new(
+                expr.ty.clone(),
+                PerceusExprKind::Let {
+                  binding: tmp,
+                  init: Box::new(init_p),
+                  body: vec![current_expr],
+                },
+              );
+            }
+
+            (current_expr, current_live)
+          }
         } else {
+          let mut current_live = live_out.clone();
+          let mut lowered_fields_rev = Vec::with_capacity(fields.len());
+          for (tag, val) in fields.iter().rev() {
+            let (lowered_val, next_live) = self.lower_expr(val, &current_live, None);
+            current_live = next_live;
+            lowered_fields_rev.push((tag.clone(), lowered_val));
+          }
+          lowered_fields_rev.reverse();
           (
             PerceusExpr::new(
               expr.ty.clone(),
@@ -1228,44 +1318,129 @@ impl<'a> FnLowerCtx<'a> {
         let can_reuse = reuse.filter(|cand| {
           !live_out.contains(&cand.local)
             && same_nominal_enum(cand.enum_def.as_ref(), &cand.ty, enum_def.as_ref(), &expr.ty)
-            && !payloads.iter().any(|p| expr_mentions_local(p, &cand.local))
+            && !payloads.iter().any(|p| expr_consumes_local(p, &cand.local))
         });
 
-        let (lowered_payloads, mut live_in) = self.lower_expr_list(payloads, live_out);
-
         if let Some(cand) = can_reuse {
-          let token = self.alloc_reuse_token();
-          self.stats.total_reuses += 1;
-          live_in.insert(cand.local.clone());
-          let alloc = PerceusExpr::new(
-            expr.ty.clone(),
-            PerceusExprKind::ReuseAlloc {
-              token,
-              layout: ReuseLayout::Enum {
-                enum_def: enum_def.clone(),
-                variant: variant.clone(),
-                variant_index: *variant_index,
-                ty: expr.ty.clone(),
+          let any_payload_borrows_cand = payloads.iter().any(|p| expr_mentions_local(p, &cand.local));
+          if !any_payload_borrows_cand {
+            let (lowered_payloads, mut live_in) = self.lower_expr_list(payloads, live_out);
+            let token = self.alloc_reuse_token();
+            self.stats.total_reuses += 1;
+            live_in.insert(cand.local.clone());
+            let alloc = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::ReuseAlloc {
+                token,
+                layout: ReuseLayout::Enum {
+                  enum_def: enum_def.clone(),
+                  variant: variant.clone(),
+                  variant_index: *variant_index,
+                  ty: expr.ty.clone(),
+                },
+                kind: ReuseAllocKind::EnumConstruct {
+                  enum_def: enum_def.clone(),
+                  variant: variant.clone(),
+                  variant_index: *variant_index,
+                  payloads: lowered_payloads,
+                },
               },
-              kind: ReuseAllocKind::EnumConstruct {
-                enum_def: enum_def.clone(),
-                variant: variant.clone(),
-                variant_index: *variant_index,
-                payloads: lowered_payloads,
+            );
+            let wrapped = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::DropReuse {
+                local: cand.local.clone(),
+                ty: cand.ty.clone(),
+                token,
+                body: Box::new(alloc),
               },
-            },
-          );
-          let wrapped = PerceusExpr::new(
-            expr.ty.clone(),
-            PerceusExprKind::DropReuse {
-              local: cand.local.clone(),
-              ty: cand.ty.clone(),
-              token,
-              body: Box::new(alloc),
-            },
-          );
-          (wrapped, live_in)
+            );
+            (wrapped, live_in)
+          } else {
+            // Hoist payload evaluations into temporary `Let` bindings before `DropReuse(cand.local)`
+            // so payloads may borrow `cand.local` while alive without forfeiting in-place reuse.
+            let mut temp_params: Vec<(PerceusParam, &TypedExpr)> = Vec::with_capacity(payloads.len());
+            let mut reuse_payloads: Vec<PerceusExpr> = Vec::with_capacity(payloads.len());
+            for p in payloads {
+              let tmp = self.alloc_temp_param("pay", p.ty.clone());
+              reuse_payloads.push(PerceusExpr::new(
+                p.ty.clone(),
+                PerceusExprKind::Local {
+                  sym: tmp.sym.clone(),
+                  idx: tmp.idx,
+                },
+              ));
+              temp_params.push((tmp, p));
+            }
+
+            let token = self.alloc_reuse_token();
+            self.stats.total_reuses += 1;
+            let alloc = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::ReuseAlloc {
+                token,
+                layout: ReuseLayout::Enum {
+                  enum_def: enum_def.clone(),
+                  variant: variant.clone(),
+                  variant_index: *variant_index,
+                  ty: expr.ty.clone(),
+                },
+                kind: ReuseAllocKind::EnumConstruct {
+                  enum_def: enum_def.clone(),
+                  variant: variant.clone(),
+                  variant_index: *variant_index,
+                  payloads: reuse_payloads,
+                },
+              },
+            );
+            let mut current_expr = PerceusExpr::new(
+              expr.ty.clone(),
+              PerceusExprKind::DropReuse {
+                local: cand.local.clone(),
+                ty: cand.ty.clone(),
+                token,
+                body: Box::new(alloc),
+              },
+            );
+
+            let mut current_live = live_out.clone();
+            current_live.insert(cand.local.clone());
+            for (tmp, _) in &temp_params {
+              current_live.insert(tmp.local());
+            }
+
+            for (tmp, p) in temp_params.into_iter().rev() {
+              let tmp_local = tmp.local();
+              current_live.remove(&tmp_local);
+              let (init_p, live_before_init) = self.lower_expr(p, &current_live, None);
+              current_live = live_before_init;
+              current_expr = PerceusExpr::new(
+                expr.ty.clone(),
+                PerceusExprKind::Let {
+                  binding: tmp,
+                  init: Box::new(init_p),
+                  body: vec![current_expr],
+                },
+              );
+            }
+
+            (current_expr, current_live)
+          }
         } else {
+          // If this `EnumConstruct` does not consume `reuse` itself (e.g. `Result :ok (Manifest ...)`
+          // inside a `Let` that seeded a `Struct` candidate), forward `reuse` to the final payload
+          // when earlier payloads do not consume `cand.local`.
+          let tail_reuse = reuse
+            .filter(|cand| !payloads.is_empty() && !payloads[..payloads.len() - 1].iter().any(|p| expr_consumes_local(p, &cand.local)));
+          let mut current_live = live_out.clone();
+          let mut lowered_rev = Vec::with_capacity(payloads.len());
+          for (idx, p) in payloads.iter().enumerate().rev() {
+            let p_reuse = if idx + 1 == payloads.len() { tail_reuse } else { None };
+            let (lowered_p, next_live) = self.lower_expr(p, &current_live, p_reuse);
+            current_live = next_live;
+            lowered_rev.push(lowered_p);
+          }
+          lowered_rev.reverse();
           (
             PerceusExpr::new(
               expr.ty.clone(),
@@ -1273,10 +1448,10 @@ impl<'a> FnLowerCtx<'a> {
                 enum_def: enum_def.clone(),
                 variant: variant.clone(),
                 variant_index: *variant_index,
-                payloads: lowered_payloads,
+                payloads: lowered_rev,
               },
             ),
-            live_in,
+            current_live,
           )
         }
       }
@@ -1811,11 +1986,12 @@ impl<'a> FnLowerCtx<'a> {
         }
       }
 
-      // Prefer reusing the last-use scrutinee if not shadowed by pattern bindings;
-      // otherwise forward outer reuse if available.
+      // Prefer reusing the last-use scrutinee when this arm can actually reuse it and it is
+      // not shadowed by pattern bindings; otherwise preserve an outer reuse candidate (such
+      // as a `Let`-seeded nominal `Struct`) when not shadowed.
       let arm_reuse = scrut_reuse_cand
         .as_ref()
-        .filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local))
+        .filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local) && tail_can_reuse_candidate(&arm.body, cand))
         .or_else(|| outer_reuse.filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local)));
 
       let (mut arm_body, mut live_arm) = self.lower_expr(&arm.body, &arm_live_out, arm_reuse);
@@ -1922,6 +2098,175 @@ impl<'a> FnLowerCtx<'a> {
     );
     (node, live_in)
   }
+
+  fn collect_borrowed_struct_candidates(
+    &self,
+    expr: &TypedExpr,
+    shadowed: &HashSet<PerceusLocal>,
+    seen: &mut HashSet<PerceusLocal>,
+    out: &mut Vec<ReuseCandidate>,
+  ) {
+    match &expr.kind {
+      TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+      TypedExprKind::Local { .. } => {}
+      TypedExprKind::StructFieldGet { target, .. } => {
+        if let TypedExprKind::Local { sym, idx } = &target.kind {
+          let local = PerceusLocal::new(sym.clone(), *idx);
+          if !shadowed.contains(&local) && !seen.contains(&local) {
+            let bound_ty = self.local_types.get(&local).cloned().unwrap_or_else(|| target.ty.clone());
+            if classify_ownership(bound_ty.as_ref()).is_heap_managed() {
+              let struct_def = target.ty.resolve_to_struct().or_else(|| bound_ty.resolve_to_struct()).map(Arc::new);
+              if struct_def.is_some() {
+                seen.insert(local.clone());
+                out.push(ReuseCandidate {
+                  local,
+                  ty: bound_ty,
+                  enum_def: None,
+                  struct_def,
+                });
+              }
+            }
+          }
+        } else {
+          self.collect_borrowed_struct_candidates(target, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::Let { binding, init, body } => {
+        self.collect_borrowed_struct_candidates(init, shadowed, seen, out);
+        let mut inner_shadowed = shadowed.clone();
+        inner_shadowed.insert(PerceusLocal::from_param(binding));
+        for e in body {
+          self.collect_borrowed_struct_candidates(e, &inner_shadowed, seen, out);
+        }
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        self.collect_borrowed_struct_candidates(cond, shadowed, seen, out);
+        self.collect_borrowed_struct_candidates(then_branch, shadowed, seen, out);
+        self.collect_borrowed_struct_candidates(else_branch, shadowed, seen, out);
+      }
+      TypedExprKind::Recur(args)
+      | TypedExprKind::Do(args)
+      | TypedExprKind::CallDirect { args, .. }
+      | TypedExprKind::CallProc { args, .. }
+      | TypedExprKind::ListLiteral { elements: args, .. }
+      | TypedExprKind::TupleLiteral { elements: args }
+      | TypedExprKind::SetLiteral { elements: args, .. }
+      | TypedExprKind::EnumConstruct { payloads: args, .. } => {
+        for a in args {
+          self.collect_borrowed_struct_candidates(a, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::CallDynamic { callee, args } => {
+        self.collect_borrowed_struct_candidates(callee, shadowed, seen, out);
+        for a in args {
+          self.collect_borrowed_struct_candidates(a, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::CallMethod { receiver, args, .. } => {
+        self.collect_borrowed_struct_candidates(receiver, shadowed, seen, out);
+        for a in args {
+          self.collect_borrowed_struct_candidates(a, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::TraitCall {
+        trait_ref, receiver, args, ..
+      } => {
+        self.collect_borrowed_struct_candidates(trait_ref, shadowed, seen, out);
+        self.collect_borrowed_struct_candidates(receiver, shadowed, seen, out);
+        for a in args {
+          self.collect_borrowed_struct_candidates(a, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::StructConstruct { fields, .. } => {
+        for (_, v) in fields {
+          self.collect_borrowed_struct_candidates(v, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::StructFieldUpdate { target, updates } => {
+        self.collect_borrowed_struct_candidates(target, shadowed, seen, out);
+        for u in updates {
+          self.collect_borrowed_struct_candidates(&u.value, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::Match { scrutinee, arms, .. } => {
+        self.collect_borrowed_struct_candidates(scrutinee, shadowed, seen, out);
+        for arm in arms {
+          let mut arm_shadowed = shadowed.clone();
+          if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+            for b in bindings {
+              arm_shadowed.insert(PerceusLocal::from_param(b));
+            }
+          }
+          self.collect_borrowed_struct_candidates(&arm.body, &arm_shadowed, seen, out);
+        }
+      }
+      TypedExprKind::TupleNth { tuple, .. } => self.collect_borrowed_struct_candidates(tuple, shadowed, seen, out),
+      TypedExprKind::MapLiteral { entries, .. } => {
+        for (k, v) in entries {
+          self.collect_borrowed_struct_candidates(k, shadowed, seen, out);
+          self.collect_borrowed_struct_candidates(v, shadowed, seen, out);
+        }
+      }
+      TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+        self.collect_borrowed_struct_candidates(value, shadowed, seen, out);
+      }
+      TypedExprKind::AnyDowncast { boxed, .. } => self.collect_borrowed_struct_candidates(boxed, shadowed, seen, out),
+      TypedExprKind::Lambda(_) => {}
+      TypedExprKind::ResetRef { target, value } => {
+        self.collect_borrowed_struct_candidates(target, shadowed, seen, out);
+        self.collect_borrowed_struct_candidates(value, shadowed, seen, out);
+      }
+      TypedExprKind::JsHostBoundary(op) => {
+        op.for_each_child(|c| self.collect_borrowed_struct_candidates(c, shadowed, seen, out));
+      }
+    }
+  }
+
+  fn find_fields_struct_reuse_candidate(
+    &self,
+    fields: &[(EdnTag, TypedExpr)],
+    struct_def: Option<&Arc<CalcitStructDef>>,
+    expr_ty: &Arc<CalcitTypeAnnotation>,
+    live_out: &LiveSet,
+  ) -> Option<ReuseCandidate> {
+    let shadowed = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    for (_, val) in fields {
+      self.collect_borrowed_struct_candidates(val, &shadowed, &mut seen, &mut candidates);
+    }
+    candidates.into_iter().find(|cand| {
+      !live_out.contains(&cand.local)
+        && same_nominal_struct(cand.struct_def.as_ref(), &cand.ty, struct_def, expr_ty)
+        && !fields.iter().any(|(_, v)| expr_consumes_local(v, &cand.local))
+    })
+  }
+
+  fn find_let_struct_reuse_candidate(
+    &self,
+    init: &TypedExpr,
+    body: &[TypedExpr],
+    binding_local: &PerceusLocal,
+    live_out: &LiveSet,
+  ) -> Option<ReuseCandidate> {
+    let tail = body.last()?;
+    let pre_tail = &body[..body.len() - 1];
+    let shadowed = HashSet::new();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    self.collect_borrowed_struct_candidates(init, &shadowed, &mut seen, &mut candidates);
+    candidates.into_iter().find(|cand| {
+      cand.local != *binding_local
+        && !live_out.contains(&cand.local)
+        && !expr_consumes_local(init, &cand.local)
+        && !pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local))
+        && tail_constructs_same_struct(tail, &cand.local, cand.struct_def.as_ref(), &cand.ty)
+    })
+  }
 }
 
 fn wrap_expr_with_drops(
@@ -1966,6 +2311,75 @@ fn wrap_sequence_with_drops(
   vec![wrap_expr_with_drops(do_expr, drops, stats)]
 }
 
+const MIN_NOMINAL_CELL_BYTES: usize = 16;
+
+fn nominal_enum_cell_bytes(def: &CalcitEnumDef) -> usize {
+  let max_arity = def.variants().iter().map(|v| v.arity()).max().unwrap_or(0);
+  (16 + max_arity * 8).max(MIN_NOMINAL_CELL_BYTES)
+}
+
+fn nominal_struct_cell_bytes(def: &CalcitStructDef) -> usize {
+  (8 + def.fields.len() * 8).max(MIN_NOMINAL_CELL_BYTES)
+}
+
+fn is_builtin_option_enum(def: &CalcitEnumDef) -> bool {
+  def.variants().len() == 2 && def.find_variant_by_name("some").is_some() && def.find_variant_by_name("none").is_some()
+}
+
+fn is_builtin_result_enum(def: &CalcitEnumDef) -> bool {
+  def.variants().len() == 2 && def.find_variant_by_name("ok").is_some() && def.find_variant_by_name("err").is_some()
+}
+
+fn canonical_enum_def_ref(def: &CalcitEnumDef, ty: &CalcitTypeAnnotation) -> Option<String> {
+  if let Some(raw_ref) = def.definition_ref().map(AsRef::as_ref) {
+    if matches!(raw_ref, "Option" | "calcit.core/Option") && is_builtin_option_enum(def) {
+      return Some("calcit.core/Option".to_owned());
+    }
+    if matches!(raw_ref, "Result" | "calcit.core/Result") && is_builtin_result_enum(def) {
+      return Some("calcit.core/Result".to_owned());
+    }
+    if raw_ref.contains('/') {
+      return Some(raw_ref.to_owned());
+    }
+  }
+  if let CalcitTypeAnnotation::TypeRef(name, _) = ty {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    if matches!(stripped, "Option" | "calcit.core/Option") && is_builtin_option_enum(def) {
+      return Some("calcit.core/Option".to_owned());
+    }
+    if matches!(stripped, "Result" | "calcit.core/Result") && is_builtin_result_enum(def) {
+      return Some("calcit.core/Result".to_owned());
+    }
+    if stripped.contains('/') {
+      return Some(stripped.to_owned());
+    }
+  }
+  if def.definition_ref().is_none() {
+    if def.name().ref_str() == "Option" && is_builtin_option_enum(def) {
+      return Some("calcit.core/Option".to_owned());
+    }
+    if def.name().ref_str() == "Result" && is_builtin_result_enum(def) {
+      return Some("calcit.core/Result".to_owned());
+    }
+  }
+  def.definition_ref().map(|r| r.to_string())
+}
+
+fn canonical_struct_def_ref(def: &CalcitStructDef, ty: &CalcitTypeAnnotation) -> Option<String> {
+  if let Some(raw_ref) = def.definition_ref.as_deref()
+    && raw_ref.contains('/')
+  {
+    return Some(raw_ref.to_owned());
+  }
+  if let CalcitTypeAnnotation::TypeRef(name, _) = ty {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    if stripped.contains('/') {
+      return Some(stripped.to_owned());
+    }
+  }
+  def.definition_ref.as_deref().map(str::to_owned)
+}
+
 fn same_nominal_enum(
   a_def: Option<&Arc<CalcitEnumDef>>,
   a_ty: &Arc<CalcitTypeAnnotation>,
@@ -1975,9 +2389,38 @@ fn same_nominal_enum(
   let resolved_a = a_def.cloned().or_else(|| a_ty.resolve_to_enum().map(Arc::new));
   let resolved_b = b_def.cloned().or_else(|| b_ty.resolve_to_enum().map(Arc::new));
   match (resolved_a, resolved_b) {
-    (Some(ea), Some(eb)) => Arc::ptr_eq(&ea, &eb) || (ea.name() == eb.name() && ea.variants().len() == eb.variants().len()),
+    (Some(ea), Some(eb)) => {
+      if nominal_enum_cell_bytes(&ea) != nominal_enum_cell_bytes(&eb) || ea.variants().len() != eb.variants().len() {
+        return false;
+      }
+      if !ea
+        .variants()
+        .iter()
+        .zip(eb.variants().iter())
+        .all(|(va, vb)| va.tag == vb.tag && va.arity() == vb.arity())
+      {
+        return false;
+      }
+      if Arc::ptr_eq(&ea, &eb) {
+        return true;
+      }
+      match (canonical_enum_def_ref(&ea, a_ty), canonical_enum_def_ref(&eb, b_ty)) {
+        (Some(ra), Some(rb)) => ra == rb,
+        _ => false,
+      }
+    }
     _ => match (a_ty.as_ref(), b_ty.as_ref()) {
-      (CalcitTypeAnnotation::TypeRef(na, _), CalcitTypeAnnotation::TypeRef(nb, _)) => na == nb,
+      (CalcitTypeAnnotation::TypeRef(na, args_a), CalcitTypeAnnotation::TypeRef(nb, args_b)) => {
+        fn canon_enum_type_ref(raw: &str) -> Option<&str> {
+          match raw.trim_start_matches('\'').trim_start_matches(':') {
+            "Option" | "calcit.core/Option" => Some("calcit.core/Option"),
+            "Result" | "calcit.core/Result" => Some("calcit.core/Result"),
+            s if s.contains('/') => Some(s),
+            _ => None,
+          }
+        }
+        args_a.len() == args_b.len() && matches!((canon_enum_type_ref(na), canon_enum_type_ref(nb)), (Some(qa), Some(qb)) if qa == qb)
+      }
       _ => false,
     },
   }
@@ -1992,11 +2435,107 @@ fn same_nominal_struct(
   let resolved_a = a_def.cloned().or_else(|| a_ty.resolve_to_struct().map(Arc::new));
   let resolved_b = b_def.cloned().or_else(|| b_ty.resolve_to_struct().map(Arc::new));
   match (resolved_a, resolved_b) {
-    (Some(sa), Some(sb)) => Arc::ptr_eq(&sa, &sb) || (sa.name == sb.name && sa.fields == sb.fields),
-    _ => match (a_ty.as_ref(), b_ty.as_ref()) {
-      (CalcitTypeAnnotation::TypeRef(na, _), CalcitTypeAnnotation::TypeRef(nb, _)) => na == nb,
-      _ => false,
-    },
+    (Some(sa), Some(sb)) => {
+      if nominal_struct_cell_bytes(&sa) != nominal_struct_cell_bytes(&sb) || sa.fields != sb.fields {
+        return false;
+      }
+      if Arc::ptr_eq(&sa, &sb) {
+        return true;
+      }
+      match (canonical_struct_def_ref(&sa, a_ty), canonical_struct_def_ref(&sb, b_ty)) {
+        (Some(ra), Some(rb)) => ra == rb,
+        _ => false,
+      }
+    }
+    _ => false,
+  }
+}
+
+fn tail_can_reuse_candidate(expr: &TypedExpr, cand: &ReuseCandidate) -> bool {
+  if cand.enum_def.is_some() {
+    tail_constructs_same_enum(expr, &cand.local, cand.enum_def.as_ref(), &cand.ty)
+  } else if cand.struct_def.is_some() {
+    tail_constructs_same_struct(expr, &cand.local, cand.struct_def.as_ref(), &cand.ty)
+  } else {
+    false
+  }
+}
+
+fn tail_constructs_same_enum(
+  expr: &TypedExpr,
+  cand_local: &PerceusLocal,
+  cand_def: Option<&Arc<CalcitEnumDef>>,
+  cand_ty: &Arc<CalcitTypeAnnotation>,
+) -> bool {
+  match &expr.kind {
+    TypedExprKind::EnumConstruct { enum_def, payloads, .. } => {
+      same_nominal_enum(cand_def, cand_ty, enum_def.as_ref(), &expr.ty) && !payloads.iter().any(|p| expr_consumes_local(p, cand_local))
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      PerceusLocal::from_param(binding) != *cand_local
+        && !expr_consumes_local(init, cand_local)
+        && body.split_last().is_some_and(|(tail, pre)| {
+          !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_enum(tail, cand_local, cand_def, cand_ty)
+        })
+    }
+    TypedExprKind::Do(items) => items.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_enum(tail, cand_local, cand_def, cand_ty)
+    }),
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      tail_constructs_same_enum(then_branch, cand_local, cand_def, cand_ty)
+        || tail_constructs_same_enum(else_branch, cand_local, cand_def, cand_ty)
+    }
+    TypedExprKind::Match { arms, .. } => arms.iter().any(|arm| {
+      let shadowed = match &arm.pattern {
+        TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| PerceusLocal::from_param(b) == *cand_local),
+        TypedMatchPattern::Wildcard => false,
+      };
+      !shadowed && tail_constructs_same_enum(&arm.body, cand_local, cand_def, cand_ty)
+    }),
+    _ => false,
+  }
+}
+
+fn tail_constructs_same_struct(
+  expr: &TypedExpr,
+  cand_local: &PerceusLocal,
+  cand_def: Option<&Arc<CalcitStructDef>>,
+  cand_ty: &Arc<CalcitTypeAnnotation>,
+) -> bool {
+  match &expr.kind {
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      same_nominal_struct(cand_def, cand_ty, struct_def.as_ref(), &expr.ty)
+        && !fields.iter().any(|(_, v)| expr_consumes_local(v, cand_local))
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      PerceusLocal::from_param(binding) != *cand_local
+        && !expr_consumes_local(init, cand_local)
+        && body.split_last().is_some_and(|(tail, pre)| {
+          !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+        })
+    }
+    TypedExprKind::Do(items) => items.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+    }),
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      tail_constructs_same_struct(then_branch, cand_local, cand_def, cand_ty)
+        || tail_constructs_same_struct(else_branch, cand_local, cand_def, cand_ty)
+    }
+    TypedExprKind::Match { arms, .. } => arms.iter().any(|arm| {
+      let shadowed = match &arm.pattern {
+        TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| PerceusLocal::from_param(b) == *cand_local),
+        TypedMatchPattern::Wildcard => false,
+      };
+      !shadowed && tail_constructs_same_struct(&arm.body, cand_local, cand_def, cand_ty)
+    }),
+    TypedExprKind::EnumConstruct { payloads, .. } => payloads.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|p| expr_consumes_local(p, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+    }),
+    _ => false,
   }
 }
 
@@ -2114,7 +2653,15 @@ fn expr_consumes_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
     }
     TypedExprKind::EnumConstruct { payloads, .. } => payloads.iter().any(|p| expr_consumes_local(p, target)),
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      expr_mentions_local(scrutinee, target)
+      let scrut_consumes = if let TypedExprKind::Local { sym, idx } = &scrutinee.kind
+        && *idx == target.idx
+        && *sym == target.sym
+      {
+        false
+      } else {
+        expr_consumes_local(scrutinee, target)
+      };
+      scrut_consumes
         || arms.iter().any(|arm| {
           let shadowed = match &arm.pattern {
             TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| PerceusLocal::from_param(b) == *target),
@@ -3730,6 +4277,7 @@ mod tests {
     for rel_path in [
       "calcit/test.cirru",
       "calcit/test-wasm.cirru",
+      "examples/wasi-command/calcit.cirru",
       "examples/wasmcloud-http/calcit.cirru",
       "examples/wasi-http-db/calcit.cirru",
     ] {
@@ -3792,7 +4340,332 @@ mod tests {
       if let Err(errors) = verify_perceus_program(&perceus) {
         panic!("expected 0 Perceus verification errors on `{rel_path}`, got: {errors:?}");
       }
+      if rel_path == "examples/wasi-command/calcit.cirru" {
+        assert!(
+          perceus.stats.total_reuses >= 1,
+          "expected StructConstruct in-place reuse on `examples/wasi-command/calcit.cirru`, got {:?}",
+          perceus.stats
+        );
+      }
     }
     program::configure_entry_target(None);
+  }
+
+  #[test]
+  fn cross_namespace_enums_and_structs_with_same_short_name_never_unsoundly_reuse() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |perceus-cross-ns)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bridge/main!) (:mode :native) (:reload-fn 'demo.bridge/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'ns1.wire $ %{} 'FileEntry
+      :defs $ {}
+        'Msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Msg (:ping) (:pong)
+          :examples $ []
+          :schema nil
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:id Number) (:tag String)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns ns1.wire
+    'ns2.wire $ %{} 'FileEntry
+      :defs $ {}
+        'Msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Msg (:ping Number Number Number) (:pong)
+          :examples $ []
+          :schema nil
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:id Number) (:tag String)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns ns2.wire
+    'demo.bridge $ %{} 'FileEntry
+      :defs $ {}
+        'convert-msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn convert-msg (m)
+            match m
+              (:ping) (ns2.wire/Msg :ping 10 20 30)
+              (:pong) (ns2.wire/Msg :pong)
+          :examples $ []
+          :schema $ quote $ Fn ns1.wire/Msg (-> ns2.wire/Msg)
+        'convert-packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn convert-packet (p)
+            ns2.wire/Packet :id (&+ (:id p) 1) :tag (:tag p)
+          :examples $ []
+          :schema $ quote $ Fn ns1.wire/Packet (-> ns2.wire/Packet)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m2 $ convert-msg (ns1.wire/Msg :ping)
+                p2 $ convert-packet (ns1.wire/Packet :id 4 :tag |ok)
+              match m2
+                (:ping a b c) (&+ (&+ a b) (&+ c (:id p2)))
+                (:pong) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bridge
+          :require
+            ns1.wire :as ns1.wire
+            ns2.wire :as ns2.wire
+"#;
+
+    let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from(["ns1.wire".to_owned(), "ns2.wire".to_owned(), "demo.bridge".to_owned()]);
+    preprocess::set_project_namespaces(&project_ns);
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+      *data = program::extract_program_data(&snap).expect("extract program data");
+    }
+    let core_warnings = RefCell::new(vec![]);
+    preprocess::ensure_ns_def_compiled(
+      crate::calcit::CORE_NS,
+      crate::calcit::BUILTIN_IMPLS_ENTRY,
+      &core_warnings,
+      &CallStackList::default(),
+    )
+    .expect("bootstrap core impls");
+    let warnings = RefCell::new(vec![]);
+    for (ns, def) in [
+      ("ns1.wire", "Msg"),
+      ("ns1.wire", "Packet"),
+      ("ns2.wire", "Msg"),
+      ("ns2.wire", "Packet"),
+      ("demo.bridge", "convert-msg"),
+      ("demo.bridge", "convert-packet"),
+      ("demo.bridge", "main!"),
+    ] {
+      preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).expect("preprocess def");
+    }
+    let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+    let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+    let perceus = lower_perceus_program(&typed);
+    verify_perceus_program(&perceus).expect("cross-ns conversion must verify");
+
+    let conv_msg = get_fn(&perceus, "demo.bridge", "convert-msg");
+    assert_eq!(
+      conv_msg.stats.total_reuses, 0,
+      "cross-namespace `ns1.wire/Msg` (16B) -> `ns2.wire/Msg` (40B) MUST NEVER reuse in place"
+    );
+    let conv_pkt = get_fn(&perceus, "demo.bridge", "convert-packet");
+    assert_eq!(
+      conv_pkt.stats.total_reuses, 0,
+      "cross-namespace `ns1.wire/Packet` -> `ns2.wire/Packet` MUST NEVER reuse across distinct definitions"
+    );
+  }
+
+  #[test]
+  fn struct_construct_and_enum_construct_hoist_borrows_for_inplace_reuse() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |perceus-hoist-reuse)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hoist/main!) (:mode :native) (:reload-fn 'demo.hoist/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hoist
+    %{} 'FileEntry
+      :defs $ {}
+        'Manifest $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Manifest (:name String) (:enabled Bool) (:revision Number)
+          :examples $ []
+          :schema nil
+        'Step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Step (:val Number) (:done Number)
+          :examples $ []
+          :schema nil
+        'rebuild-direct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebuild-direct (prefix m rev)
+            Manifest :name (&str:concat prefix (:name m)) :enabled (:enabled m) :revision rev
+          :examples $ []
+          :schema $ quote $ Fn String Manifest Number (-> Manifest)
+        'rebuild-let-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebuild-let-result (prefix m)
+            let
+                name $ :name m
+                rev $ :revision m
+              if (&< rev 0)
+                Result :err |bad
+                Result :ok $ Manifest :name (&str:concat prefix name) :enabled (:enabled m) :revision (&+ rev 1)
+          :examples $ []
+          :schema $ quote $ Fn String Manifest (-> (Result Manifest String))
+        'advance-step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance-step (s)
+            match s
+              (:val x)
+                Step :done $ &+ x
+                  match s
+                    (:val y) y
+                    (:done z) z
+              (:done z) (Step :done z)
+          :examples $ []
+          :schema $ quote $ Fn Step (-> Step)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m1 $ rebuild-direct |pre- (Manifest :name |app :enabled true :revision 1) 2
+                res $ rebuild-let-result |prod- m1
+                st $ advance-step (Step :val 5)
+              match res
+                (:ok m2)
+                  match st
+                    (:val v) v
+                    (:done d) (&+ d (:revision m2))
+                (:err _) -1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hoist
+"#;
+    let perceus = compile_and_lower_perceus(
+      snapshot_text,
+      "demo.hoist",
+      &["Manifest", "Step", "rebuild-direct", "rebuild-let-result", "advance-step", "main!"],
+    );
+    verify_perceus_program(&perceus).expect("hoisted StructConstruct & EnumConstruct reuse must verify with 0 errors");
+
+    let direct_fn = get_fn(&perceus, "demo.hoist", "rebuild-direct");
+    assert_eq!(direct_fn.stats.total_reuses, 1);
+    assert!(
+      direct_fn.body.iter().any(|e| expr_contains(e, &|n| matches!(
+        &n.kind,
+        PerceusExprKind::ReuseAlloc {
+          kind: ReuseAllocKind::StructConstruct { .. },
+          ..
+        }
+      ))),
+      "rebuild-direct must emit ReuseAlloc(StructConstruct)"
+    );
+
+    let let_fn = get_fn(&perceus, "demo.hoist", "rebuild-let-result");
+    assert_eq!(let_fn.stats.total_reuses, 1);
+    assert!(
+      let_fn.body.iter().any(|e| expr_contains(e, &|n| matches!(
+        &n.kind,
+        PerceusExprKind::ReuseAlloc {
+          kind: ReuseAllocKind::StructConstruct { .. },
+          ..
+        }
+      ))),
+      "rebuild-let-result must emit ReuseAlloc(StructConstruct)"
+    );
+
+    let step_fn = get_fn(&perceus, "demo.hoist", "advance-step");
+    assert_eq!(
+      step_fn.stats.total_reuses, 2,
+      "both Match arms of advance-step (including payload borrowing scrutinee `s`) must emit ReuseAlloc(EnumConstruct)"
+    );
+  }
+
+  #[test]
+  fn let_seeded_struct_reuse_survives_enum_match_and_identity_else_and_if_cond_dup() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |perceus-nested-reuse-edges)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.edges/main!) (:mode :native) (:reload-fn 'demo.edges/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.edges
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Choice (:num Number) (:empty)
+          :examples $ []
+          :schema nil
+        'positive-choice? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn positive-choice? (c)
+            match c
+              (:num n) (&> n 0)
+              (:empty) false
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> Bool)
+        'clamp-choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn clamp-choice (c)
+            match c
+              (:num n)
+                if (positive-choice? c) (Choice :num n) (Choice :num 0)
+              (:empty) (Choice :empty)
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> Choice)
+        'bump-if-flag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-if-flag (flag p)
+            let
+                x $ :x p
+                y $ :y p
+              if flag (Point :x (&+ x 1) :y y) p
+          :examples $ []
+          :schema $ quote $ Fn Bool Point (-> Point)
+        'apply-opt-dx $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-opt-dx (p opt)
+            let
+                x $ :x p
+                y $ :y p
+              match opt
+                (:some dx) (Point :x (&+ x dx) :y y)
+                (:none) p
+          :examples $ []
+          :schema $ quote $ Fn Point (Option Number) (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                c2 $ clamp-choice (Choice :num -5)
+                p1 $ bump-if-flag true (Point :x 1 :y 2)
+                p2 $ apply-opt-dx p1 (Option :some 10)
+              match c2
+                (:num n) (&+ n (&+ (:x p2) (:y p2)))
+                (:empty) -1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.edges
+"#;
+    let perceus = compile_and_lower_perceus(
+      snapshot_text,
+      "demo.edges",
+      &[
+        "Point",
+        "Choice",
+        "positive-choice?",
+        "clamp-choice",
+        "bump-if-flag",
+        "apply-opt-dx",
+        "main!",
+      ],
+    );
+    verify_perceus_program(&perceus).expect("nested reuse edges must verify with 0 errors");
+
+    let clamp_fn = get_fn(&perceus, "demo.edges", "clamp-choice");
+    assert_eq!(
+      clamp_fn.stats.total_reuses, 3,
+      "If branches inside Match must keep EnumConstruct reuse even when `cond` consumes a Dup of `c`"
+    );
+
+    let bump_fn = get_fn(&perceus, "demo.edges", "bump-if-flag");
+    assert_eq!(
+      bump_fn.stats.total_reuses, 1,
+      "`let` projection + `if flag (Point ...) p` must reuse `p` in the reconstructing branch"
+    );
+
+    let opt_fn = get_fn(&perceus, "demo.edges", "apply-opt-dx");
+    assert_eq!(
+      opt_fn.stats.total_reuses, 1,
+      "outer `Let`-seeded Point candidate must survive inner `Match` on `Option` when arm constructs `Point`"
+    );
   }
 }

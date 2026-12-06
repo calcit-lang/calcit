@@ -871,3 +871,591 @@ fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
     "unused defmacro with mismatched schema arity must fail preprocessing"
   );
 }
+
+#[test]
+fn cli_wasm_perceus_cross_namespace_mismatched_nominal_conversion_zero_corruption() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("cross_ns_msg.cirru");
+  let out_wasm = root.path().join("cross_ns_msg.wasm");
+
+  let snapshot = r#"{} (:package |perceus-cross-ns-msg)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'ns1.proto $ %{} 'FileEntry
+      :defs $ {}
+        'Msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Msg (:ping) (:pong)
+          :examples $ []
+          :schema nil
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:code Number)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns ns1.proto
+    'ns2.proto $ %{} 'FileEntry
+      :defs $ {}
+        'Msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Msg (:ping Number String Number) (:pong Number Number Number)
+          :examples $ []
+          :schema nil
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:code Number) (:label String) (:weight Number) (:ok Bool)
+          :examples $ []
+          :schema nil
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns ns2.proto
+    'demo.main $ %{} 'FileEntry
+      :defs $ {}
+        'upgrade-msg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn upgrade-msg (m)
+            match m
+              (:ping) (ns2.proto/Msg :ping 10 (&str:concat |al |pha) 30)
+              (:pong) (ns2.proto/Msg :pong 1 2 3)
+          :examples $ []
+          :schema $ quote $ Fn ns1.proto/Msg (-> ns2.proto/Msg)
+        'upgrade-pkt $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn upgrade-pkt (p)
+            ns2.proto/Packet :code (&+ (:code p) 5) :label (&str:concat |pkt- (str (:code p))) :weight 7 :ok true
+          :examples $ []
+          :schema $ quote $ Fn ns1.proto/Packet (-> ns2.proto/Packet)
+        'stress-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn stress-loop (n acc)
+            if (&<= n 0) acc
+              let
+                  m1 $ ns1.proto/Msg :ping
+                  guard-pkt $ ns1.proto/Packet :code 99
+                  m2 $ upgrade-msg m1
+                  p2 $ upgrade-pkt guard-pkt
+                  step $ match m2
+                    (:ping a tag b) (&+ (&+ a b) (&+ (&str:count tag) (&+ (:code p2) (:weight p2))))
+                    (:pong x y z) (&+ x (&+ y z))
+                recur (&- n 1) (&+ acc step)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            stress-loop 100 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+          :require
+            ns1.proto :as ns1.proto
+            ns2.proto :as ns2.proto
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write cross_ns_msg snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "cross-namespace nominal conversion build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let stats = execute_perceus_wasm(&fs::read(&out_wasm).expect("read cross_ns_msg.wasm"));
+  // Each iteration: (10 + 30) + 5 ("alpha") + (104 + 7) = 156; 100 iterations => 15600
+  assert_eq!(stats.result, 15600.0);
+  assert_eq!(
+    stats.live_allocs, 0,
+    "cross-namespace 16B -> 40B conversion must finish with 0 live_allocs"
+  );
+}
+
+#[test]
+fn cli_wasm_perceus_large_block_alloc_free_loop_recycles_4kib_and_64kib_flat_memory() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("large_alloc_loop.cirru");
+  let out_wasm = root.path().join("large_alloc_loop.wasm");
+
+  // Allocates and drops both > 4 KiB and > 64 KiB strings AND > 4 KiB and > 64 KiB lists
+  // across 1,000 iterations, verifying `__perceus_live_allocs() == 0` and flat `memory.size`.
+  let snapshot = r#"{} (:package |perceus-large-alloc-loop)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.large/main!) (:mode :native) (:reload-fn 'demo.large/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.large
+    %{} 'FileEntry
+      :defs $ {}
+        'double-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn double-str (s steps)
+            if (&<= steps 0) s
+              recur (&str:concat s s) (&- steps 1)
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> String)
+        'grow-list $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn grow-list (n acc)
+            if (&<= n 0) acc
+              recur (&- n 1) (.append acc n)
+          :examples $ []
+          :schema $ quote $ Fn Number (List Number) (-> (List Number))
+        'one-round $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn one-round ()
+            let
+                seed |0123456789abcdef0123456789abcdef
+                str-5k $ double-str seed 8
+                str-70k $ double-str |0123456789abcdef0123 12
+                xs-5k $ grow-list 600 ([])
+                xs-70k $ grow-list 4500 ([])
+              &+
+                &+ (&str:count str-5k) (&str:count str-70k)
+                &+ (count xs-5k) (count xs-70k)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'run-loops $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-loops (iters acc)
+            if (&<= iters 0) acc
+              recur (&- iters 1) (&+ acc (one-round))
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            run-loops 1000 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.large
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write large_alloc_loop snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "large-block Perceus build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&out_wasm).expect("read large_alloc_loop.wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile large_alloc_loop.wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate large_alloc_loop.wasm");
+
+  let memory = instance.get_memory(&mut store, "memory").expect("exported linear memory");
+  let one_round = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.large/one-round")
+    .expect("exported demo.large/one-round");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("exported main");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs");
+  let heap_ptr_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("exported __perceus_heap_ptr");
+
+  // Warm up allocator with 1 round (> 4 KiB & > 64 KiB strings and > 4 KiB & > 64 KiB lists).
+  // Note: grow-list 4500 doubles capacity 4 -> ... -> 4096 -> 8192 slots = 65,552 bytes (> 64 KiB)!
+  let single = one_round.call(&mut store, ()).expect("execute warmup round");
+  // str-5k = 32 * 256 = 8192; str-70k = 20 * 4096 = 81920; xs-5k = 600; xs-70k = 4500 => 95212
+  assert_eq!(single, 95212.0);
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after warmup"), 0);
+
+  let pages_after_warmup = memory.size(&store);
+  let heap_ptr_after_warmup = heap_ptr_fn.call(&mut store, ()).expect("heap_ptr after warmup");
+
+  // Execute 1,000 full iterations (~200+ MiB of large-block churn if leaked!).
+  let total = main_fn.call(&mut store, ()).expect("execute 1,000 large-block iterations");
+  assert_eq!(total, 95_212_000.0);
+  assert_eq!(
+    live_fn.call(&mut store, ()).expect("live after 1,000 iterations"),
+    0,
+    "expected 0 live_allocs after 1,000 large-block iterations"
+  );
+
+  let pages_after_1000 = memory.size(&store);
+  let heap_ptr_after_1000 = heap_ptr_fn.call(&mut store, ()).expect("heap_ptr after 1,000 iterations");
+  assert_eq!(
+    pages_after_1000, pages_after_warmup,
+    "WASM linear memory grew from {pages_after_warmup} to {pages_after_1000} pages across 1,000 iterations (large blocks leaked!)"
+  );
+  assert_eq!(
+    heap_ptr_after_1000, heap_ptr_after_warmup,
+    "bump $heap_ptr grew from {heap_ptr_after_warmup} to {heap_ptr_after_1000} instead of recycling coalesced large blocks"
+  );
+}
+
+#[test]
+fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("inplace_reuse_suite.cirru");
+  let out_wasm = root.path().join("inplace_reuse_suite.wasm");
+
+  let snapshot = r#"{} (:package |perceus-inplace-reuse-suite)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.reuse/main!) (:mode :native) (:reload-fn 'demo.reuse/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.reuse
+    %{} 'FileEntry
+      :defs $ {}
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Score Number
+          :examples $ []
+          :schema nil
+        'Scalable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Scalable
+            .scale-score $ Fn Self Number (-> Self)
+          :examples $ []
+          :schema nil
+        'Number:Scalable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def Number:Scalable
+            &impl::new Scalable $ :: :scale-score
+              fn (self factor) (&* self factor)
+          :examples $ []
+          :schema $ quote Impl
+        'Manifest $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Manifest (:name String) (:enabled Bool) (:revision Number) (:impls Scalable)
+          :examples $ []
+          :schema nil
+        'ManifestImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Manifest Scalable
+            .scale-score $ fn (self factor)
+              Manifest :name (:name self) :enabled (:enabled self) :revision (&* (:revision self) factor)
+          :examples $ []
+          :schema nil
+        'Step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Step (:active Number) (:done Number)
+          :examples $ []
+          :schema nil
+        'rebuild-manifest $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn rebuild-manifest (prefix m)
+            let
+                scaled $ .scale-score m 2
+                name $ :name scaled
+                rev $ :revision scaled
+              Manifest :name (&str:concat prefix name) :enabled (:enabled scaled) :revision rev
+          :examples $ []
+          :schema $ quote $ Fn String Manifest (-> Manifest)
+        'advance-step $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn advance-step (s)
+            match s
+              (:active x)
+                Step :done $ &+ x
+                  match s
+                    (:active y) y
+                    (:done z) z
+              (:done z) (Step :done z)
+          :examples $ []
+          :schema $ quote $ Fn Step (-> Step)
+        'apply-once-closure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-once-closure (m)
+            let
+                updater $ fn (delta)
+                  hint-fn $ Fn Number (-> Manifest)
+                  Manifest :name (&str:concat |clos- (:name m)) :enabled (:enabled m) :revision (&+ (:revision m) delta)
+              updater 5
+          :examples $ []
+          :schema $ quote $ Fn Manifest (-> Manifest)
+        'test-struct-and-closure $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn test-struct-and-closure ()
+            let
+                m0 $ Manifest :name (&str:concat |ap |i) :enabled true :revision 3
+                m1 $ rebuild-manifest |prod- m0
+                m2 $ apply-once-closure m1
+                st $ advance-step (Step :active 7)
+                st-val $ match st
+                  (:active v) v
+                  (:done d) d
+              &+ (&+ (&str:count (:name m2)) (:revision m2)) st-val
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'test-list-ops $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn test-list-ops ()
+            let
+                nums0 $ [] 1 2 3 4
+                nums1 $ map nums0 $ fn (x)
+                  hint-fn $ Fn Number (-> Number)
+                  &* x 10
+                nums2 $ filter nums1 $ fn (x)
+                  hint-fn $ Fn Number (-> Bool)
+                  &>= x 20
+                nums3 $ reverse nums2
+                nums4 $ assoc nums3 0 99
+                strs1 $ map nums4 $ fn (x)
+                  hint-fn $ Fn Number (-> String)
+                  str |v x
+                strs2 $ map strs1 $ fn (s)
+                  hint-fn $ Fn String (-> String)
+                  &str:concat s |!
+                strs3 $ filter strs2 $ fn (s)
+                  hint-fn $ Fn String (-> Bool)
+                  not (&= s |v30!)
+                strs4 $ reverse strs3
+                strs5 $ assoc strs4 0 (&str:concat |head |!)
+                lens $ map strs5 $ fn (s)
+                  hint-fn $ Fn String (-> Number)
+                  &str:count s
+                shared-src $ [] (&str:concat |keep |1) (&str:concat |keep |2)
+                shared-rev $ reverse shared-src
+                shared-filt $ filter shared-src $ fn (s)
+                  hint-fn $ Fn String (-> Bool)
+                  &= s |keep2
+                shared-map $ map shared-src $ fn (s)
+                  hint-fn $ Fn String (-> Number)
+                  &str:count s
+                shared-intact $ if (and (&= (&list:nth shared-src 0) |keep1) (&= (count shared-filt) 1)) 3 0
+                sum-lens $ reduce lens 0 $ fn (acc n)
+                  hint-fn $ Fn Number Number (-> Number)
+                  &+ acc n
+                sum-shared $ reduce shared-map 0 $ fn (acc n)
+                  hint-fn $ Fn Number Number (-> Number)
+                  &+ acc n
+              &+ shared-intact (&+ sum-lens (&+ sum-shared (&str:count (&list:nth shared-rev 0))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &+ (test-struct-and-closure) (test-list-ops)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.reuse
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write inplace_reuse_suite snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "inplace reuse suite build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&out_wasm).expect("read inplace_reuse_suite.wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile inplace_reuse_suite.wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate inplace_reuse_suite.wasm");
+
+  let struct_clos_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.reuse/test-struct-and-closure")
+    .expect("exported test-struct-and-closure");
+  let list_ops_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.reuse/test-list-ops")
+    .expect("exported test-list-ops");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs");
+  let reuse_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_reuse_hits")
+    .expect("exported __perceus_reuse_hits");
+
+  // 1. Verify StructConstruct + ImplDef Self without hint-fn (both Score:Scalable scalar & ManifestImpl nominal)
+  //    + unique-capture closure unboxing + EnumConstruct borrow hoisting:
+  // m0 = ("api", true, 3) -> scaled = ("api", true, 6) [ManifestImpl .scale-score StructConstruct reuse #1]
+  // -> m1 = ("prod-api", true, 6) [rebuild-manifest Let-seeded StructConstruct reuse #2]
+  // -> m2 = ("clos-prod-api" len 13, true, 11) [closure unboxes m1 with rc==1 -> inner StructConstruct reuse #3]
+  // st = Step::active(7) -> Step::done(14) [borrow-hoisting EnumConstruct reuse #4]
+  // result = 13 + 11 + 14 = 38
+  let r1 = struct_clos_fn.call(&mut store, ()).expect("run test-struct-and-closure");
+  assert_eq!(r1, 38.0);
+  let reuse_after_sc = reuse_fn.call(&mut store, ()).expect("read reuse_hits after struct/closure");
+  assert_eq!(
+    reuse_after_sc, 4,
+    "expected 4 reuse hits (ImplDef Self StructConstruct + Let-seeded StructConstruct + unique-capture closure StructConstruct + EnumConstruct), got {reuse_after_sc}"
+  );
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after struct/closure"), 0);
+
+  // 2. Verify rc == 1 List map (S->S, S->H, H->H, H->S), filter (S & H), reverse (S & H), assoc (S & H), plus shared rc > 1 safety:
+  // nums0=[1,2,3,4] -> nums1=[10,20,30,40] (map S->S #1) -> nums2=[20,30,40] (filter S #2)
+  // -> nums3=[40,30,20] (reverse S #3) -> nums4=[99,30,20] (assoc S #4)
+  // -> strs1=["v99","v30","v20"] (map S->H #5) -> strs2=["v99!","v30!","v20!"] (map H->H #6)
+  // -> strs3=["v99!","v20!"] (filter H #7) -> strs4=["v20!","v99!"] (reverse H #8)
+  // -> strs5=["head!","v99!"] (assoc H #9) -> lens=[5,4] (map H->S #10)
+  // shared-intact = 3, sum-lens = 9, sum-shared = 5 + 5 = 10, nth(shared-rev, 0) = "keep2" (len 5) => 27
+  let r2 = list_ops_fn.call(&mut store, ()).expect("run test-list-ops");
+  assert_eq!(r2, 27.0);
+  let reuse_after_list = reuse_fn.call(&mut store, ()).expect("read reuse_hits after list ops");
+  assert_eq!(
+    reuse_after_list - reuse_after_sc,
+    10,
+    "expected 10 in-place List reuse hits across scalar/heap map, filter, reverse, and assoc"
+  );
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after list ops"), 0);
+}
+
+#[test]
+fn cli_wasm_perceus_interleaved_large_block_teardown_and_foreign_shadow_defimpl() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("interleaved_large_teardown.cirru");
+  let out_wasm = root.path().join("interleaved_large_teardown.wasm");
+
+  // 1. `alpha.foreign` defines `defstruct Badge` (sorted before `demo.interleaved` in BTreeMap!),
+  //    while `demo.interleaved` defines `defenum Badge (:impls Rankable)` + `defimpl Badge Rankable`
+  //    using `Self`, verifying `resolve_impl_receiver_type_in_ns` checks local qualified definitions first.
+  // 2. Allocates a 4,000-element `List<Entry>` where every `Entry` is a small 24-byte struct wrapping
+  //    a non-coalescible ~1,100-byte large `String` (`4,000` interleaved large blocks), tears down the
+  //    entire list in ascending allocation order via O(1) roving-finger `$free`, and repeats a second
+  //    4,000-element wave to prove flat WASM `memory.size` and fast O(N) teardown!
+  let snapshot = r#"{} (:package |perceus-interleaved-large-teardown)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.interleaved/main!) (:mode :native) (:reload-fn 'demo.interleaved/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'alpha.foreign $ %{} 'FileEntry
+      :defs $ {}
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Badge (:unused String) (:extra Number)
+          :examples $ []
+          :schema nil
+        'touch-foreign $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn touch-foreign ()
+            :extra (Badge :unused |x :extra 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns alpha.foreign
+    'demo.interleaved $ %{} 'FileEntry
+      :defs $ {}
+        'Rankable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Rankable
+            .rank-val $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Badge (:gold Number) (:silver Number) (:impls Rankable)
+          :examples $ []
+          :schema nil
+        'Badge:Rankable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Badge Rankable
+            .rank-val $ fn (self)
+              match self
+                (:gold n) (&* n 2)
+                (:silver n) n
+          :examples $ []
+          :schema nil
+        'Entry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Entry (:id Number) (:payload String)
+          :examples $ []
+          :schema nil
+        'make-1100b-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-1100b-str (seed steps)
+            if (&<= steps 0) seed
+              recur (&str:concat seed seed) (&- steps 1)
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> String)
+        'build-interleaved $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-interleaved (n base-1100 acc)
+            if (&<= n 0) acc
+              let
+                  fresh-1100 $ &str:concat base-1100 |!
+                  item $ Entry :id n :payload fresh-1100
+                recur (&- n 1) base-1100 (.append acc item)
+          :examples $ []
+          :schema $ quote $ Fn Number String (List Entry) (-> (List Entry))
+        'wave $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wave ()
+            let
+                base $ make-1100b-str |0123456789abcdef0123456789abcdef012 5
+                items $ build-interleaved 4000 base ([])
+              count items
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                w1 $ wave
+                b $ Badge :gold 5
+              &+ w1 (&+ (.rank-val b) (alpha.foreign/touch-foreign))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.interleaved
+          :require
+            alpha.foreign :as alpha.foreign
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write interleaved snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "interleaved large teardown build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&out_wasm).expect("read interleaved_large_teardown.wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile interleaved_large_teardown.wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate interleaved_large_teardown.wasm");
+
+  let memory = instance.get_memory(&mut store, "memory").expect("exported linear memory");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("exported main");
+  let wave_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.interleaved/wave")
+    .expect("exported wave");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs");
+
+  let t0 = std::time::Instant::now();
+  // Wave 1 (via main!): 4000 + (5 * 2) + 1 = 4011
+  let r1 = main_fn.call(&mut store, ()).expect("execute main (wave 1)");
+  assert_eq!(r1, 4011.0);
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after wave 1"), 0);
+  let pages_after_wave1 = memory.size(&store);
+
+  // Wave 2: re-allocates and tears down another 4,000 interleaved ~1,136-byte blocks;
+  // all 4,000 non-coalesced free blocks must be recycled with 0 page growth and O(N) runtime!
+  let r2 = wave_fn.call(&mut store, ()).expect("execute wave 2");
+  let elapsed = t0.elapsed();
+  assert_eq!(r2, 4000.0);
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after wave 2"), 0);
+  let pages_after_wave2 = memory.size(&store);
+  assert_eq!(
+    pages_after_wave2, pages_after_wave1,
+    "4,000 interleaved ~1.1 KiB blocks must be recycled without growing linear memory ({pages_after_wave1} -> {pages_after_wave2} pages)"
+  );
+  assert!(
+    elapsed.as_secs_f64() < 5.0,
+    "roving-finger teardown of 2 x 4,000 interleaved large blocks should finish in milliseconds, took {elapsed:?}"
+  );
+}
