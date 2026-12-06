@@ -63,6 +63,19 @@ fn analyze_typed_ir_passes_strict_on_wasmcloud_http_example_with_equivalent_edn_
   assert_eq!(json_doc["data"]["audit"]["findings_count"], 0);
   assert_eq!(json_doc["data"]["audit"]["dynamic_expressions"], serde_json::json!([]));
   assert_eq!(json_doc["data"]["audit"]["opaque_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["core_lint"]["verified"], true);
+  assert_eq!(json_doc["data"]["core_lint"]["error_count"], 0);
+  assert_eq!(json_doc["data"]["core_lint"]["errors"], serde_json::json!([]));
+  assert!(
+    json_doc["data"]["core_lint"]["definitions_checked"].as_u64().unwrap_or(0) >= 8,
+    "expected checked definitions in wasmcloud-http, got: {}",
+    json_doc["data"]["core_lint"]
+  );
+  assert!(
+    json_doc["data"]["core_lint"]["expressions_checked"].as_u64().unwrap_or(0) >= 20,
+    "expected checked expressions in wasmcloud-http, got: {}",
+    json_doc["data"]["core_lint"]
+  );
   assert_eq!(json_doc["data"]["perceus"]["verified"], true);
   assert_eq!(json_doc["data"]["perceus"]["errors"], serde_json::json!([]));
   assert!(
@@ -92,7 +105,9 @@ fn analyze_typed_ir_passes_strict_on_wasmcloud_http_example_with_equivalent_edn_
     "expected human output with --ns app.main --strict to succeed:\nstdout:\n{human_stdout}\nstderr:\n{human_stderr}"
   );
   assert!(human_stdout.contains("# Typed Core IR & Perceus RC Analysis"));
+  assert!(human_stdout.contains("## Core Lint Type Verification"));
   assert!(human_stdout.contains("- clean: true"));
+  assert!(human_stdout.contains("- error count: 0"));
   assert!(human_stdout.contains("- verified: true"));
 
   let missing_ns = run_calcit(home.path(), &snapshot, &["analyze", "typed-ir", "--ns", "app.missing"]);
@@ -151,6 +166,8 @@ fn analyze_typed_ir_reports_inplace_reuse_on_last_use_struct_update() {
 
   let doc: serde_json::Value = serde_json::from_str(stdout.trim()).expect("stdout should parse as JSON");
   assert_eq!(doc["data"]["audit"]["clean"], true);
+  assert_eq!(doc["data"]["core_lint"]["verified"], true);
+  assert_eq!(doc["data"]["core_lint"]["error_count"], 0);
   assert_eq!(doc["data"]["perceus"]["verified"], true);
   assert!(
     doc["data"]["perceus"]["total_reuses"].as_u64().unwrap_or(0) >= 1,
@@ -210,6 +227,31 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
   assert!(
     dyn_locs.iter().any(|loc| loc.as_str() == Some("demo.bad/bad-dyn")),
     "expected demo.bad/bad-dyn in dynamic_expressions, got: {dyn_locs:?}"
+  );
+  assert_eq!(non_strict_doc["data"]["core_lint"]["verified"], false);
+  assert!(
+    non_strict_doc["data"]["core_lint"]["error_count"].as_u64().unwrap_or(0) >= 1,
+    "expected Core Lint error_count >= 1, got: {}",
+    non_strict_doc["data"]["core_lint"]
+  );
+  let lint_errors = non_strict_doc["data"]["core_lint"]["errors"]
+    .as_array()
+    .expect("core_lint.errors should be an array");
+  assert!(
+    lint_errors
+      .iter()
+      .any(|err| err["owner"] == "demo.bad/bad-dyn" && err["kind"] == "dynamic-leakage"),
+    "expected dynamic-leakage Core Lint error on demo.bad/bad-dyn, got: {lint_errors:?}"
+  );
+
+  let non_strict_edn = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "edn"]);
+  let non_strict_edn_stdout = String::from_utf8_lossy(&non_strict_edn.stdout);
+  assert!(non_strict_edn.status.success());
+  let parsed_edn = cirru_edn::parse(non_strict_edn_stdout.trim()).expect("parse non-strict EDN");
+  assert_eq!(
+    parsed_edn,
+    json_envelope_as_edn(&non_strict_doc),
+    "failing EDN and JSON envelopes must also be semantically equivalent"
   );
 
   let strict = run_calcit(
