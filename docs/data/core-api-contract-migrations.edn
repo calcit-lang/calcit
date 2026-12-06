@@ -1,6 +1,27 @@
 
 {}
   :migrations $ []
+    {} (:family |definitions)
+      :reason "|swap!_macro_signature_migrated_from_Dynamic_to_closed_Syntax_and_generic_Ref_T"
+      :version |0.61.0
+      :before $ {} (:declaration nil) (:name 'calcit.core/swap!) (:runtime-arity nil)
+        :schema $ quote $ :: 'Macro
+          {}
+            :capabilities $ #{}
+            :expansion $ :: 'Expr 'Dynamic
+            :required $ []
+              :: 'Expr $ :: 'Ref 'Dynamic
+              :: 'Expr 'Fn
+            :rest $ :: 'Expr 'Dynamic
+      :after $ {} (:declaration nil) (:name 'calcit.core/swap!) (:runtime-arity nil)
+        :schema $ quote $ :: 'Macro
+          {} (:rest 'Syntax)
+            :capabilities $ #{}
+            :expansion $ :: 'Expr 'T
+            :generics $ [] 'T
+            :required $ []
+              :: 'Expr $ :: 'Ref 'T
+              :: 'Expr 'Fn
     {} (:family |definitions) (:issue |#3016)
       :reason "|nominal_enum_definitions_declare_explicit_EnumDef_schema_instead_of_implicit_Dynamic"
       :version |0.51.0

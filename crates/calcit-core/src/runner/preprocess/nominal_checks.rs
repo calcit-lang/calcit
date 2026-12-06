@@ -376,22 +376,40 @@ pub(super) fn reject_opaque_js_callable_construction(
   call_stack: &CallStackList,
   location: Option<NodeLocation>,
 ) -> Result<(), CalcitErr> {
-  let is_js_callable = |value: &Calcit| match value {
-    Calcit::Import(CalcitImport { ns, def, .. }) => ns.as_ref() == calcit::CORE_NS && def.as_ref() == "JsCallable",
-    Calcit::StructDef(struct_def) => struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable"),
-    _ => false,
+  let opaque_js_kind = |value: &Calcit| -> Option<&'static str> {
+    match value {
+      Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS => match def.as_ref() {
+        "JsCallable" => Some("JsCallable"),
+        "JsValue" => Some("JsValue"),
+        _ => None,
+      },
+      Calcit::StructDef(struct_def) => match struct_def.definition_ref.as_deref() {
+        Some("calcit.core/JsCallable") => Some("JsCallable"),
+        Some("calcit.core/JsValue") => Some("JsValue"),
+        _ => None,
+      },
+      _ => None,
+    }
   };
-  let constructs_callable =
-    is_js_callable(head) || matches!(head, Calcit::Proc(CalcitProc::NativeStruct)) && args.first().is_some_and(is_js_callable);
-  if !constructs_callable {
+  let constructed = opaque_js_kind(head).or_else(|| {
+    if matches!(head, Calcit::Proc(CalcitProc::NativeStruct)) {
+      args.first().and_then(opaque_js_kind)
+    } else {
+      None
+    }
+  });
+  let Some(kind) = constructed else {
     return Ok(());
-  }
-  Err(CalcitErr::use_msg_stack_location(
-    CalcitErrKind::Type,
-    "JsCallable is an opaque JavaScript callable handle and cannot be constructed directly; validate a JS function with `js-callable` at the `:js-ffi` boundary",
-    call_stack,
-    location,
-  ))
+  };
+  let msg = match kind {
+    "JsCallable" => {
+      "JsCallable is an opaque JavaScript callable handle and cannot be constructed directly; validate a JS function with `js-callable` at the `:js-ffi` boundary"
+    }
+    _ => {
+      "JsValue is an opaque JavaScript host value and cannot be constructed directly; wrap a host boundary value with `js-value:from` at the `:js-ffi` boundary"
+    }
+  };
+  Err(CalcitErr::use_msg_stack_location(CalcitErrKind::Type, msg, call_stack, location))
 }
 
 pub(super) fn reject_raw_primitive_in_strict_source(

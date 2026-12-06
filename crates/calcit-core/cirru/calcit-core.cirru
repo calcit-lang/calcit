@@ -6237,6 +6237,12 @@
           :examples $ []
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
+        'JsValue $ %{} 'CodeEntry
+          :doc "|Opaque JavaScript host value boundary (`:js-ffi`). Wrap an untyped host boundary value via `js-value:from` or an `:ffi :js` / `defexternal` binding, then narrow without throwing via `js-value:as-string`, `js-value:as-number`, `js-value:as-bool`, `js-value:as-object`, or `js-value:nullish?`."
+          :code $ quote $ def JsValue (defstruct JsValue)
+          :examples $ []
+          :schema $ quote StructDef
+          :tags $ #{} :core :data :interop
         'JsonValue $ %{} 'CodeEntry
           :doc "|Closed recursive nominal JSON value ADT across Native, JS, and WASM/WASI without Dynamic. Variants: :null, :bool Bool, :number Number, :string String, :array (List JsonValue), :object (Map String JsonValue). Use `json:parse` to parse JSON text into `Result JsonValue String`, and `.to-json` / `.to-json-pretty` (or `json:stringify` / `json:pretty`) to format."
           :code $ quote $ def JsonValue
@@ -13344,6 +13350,56 @@
           :examples $ []
           :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
           :tags $ #{} :internal :interop
+        'js-value:as-bool $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript boolean narrower on `JsValue`: returns `Some` when `typeof v === \"boolean\"`, or `None` otherwise."
+          :code $ quote $ defn js-value:as-bool (v)
+            raise "|js-value:as-bool is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option Bool
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:as-number $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript finite number narrower on `JsValue`: returns `Some` when `typeof v === \"number\" && Number.isFinite(v)`, or `None` for `NaN`, `Infinity`, `-Infinity`, and non-numbers."
+          :code $ quote $ defn js-value:as-number (v)
+            raise "|js-value:as-number is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option Number
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:as-object $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript host object narrower on `JsValue`: returns `Some` for non-null JavaScript host objects while rejecting primitives, arrays, `Map`/`Set`, `Uint8Array`/`Buffer`, and Calcit runtime structures so it composes directly with `try-js-cast`."
+          :code $ quote $ defn js-value:as-object (v)
+            raise "|js-value:as-object is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option JsObject
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:as-string $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript string narrower on `JsValue`: returns `Some` when `typeof v === \"string\"`, or `None` otherwise."
+          :code $ quote $ defn js-value:as-string (v)
+            raise "|js-value:as-string is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option String
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:from $ %{} 'CodeEntry
+          :doc "|Wrap a boundary value as an opaque `JsValue` inside a `:js-ffi` adapter without introducing `Dynamic` or runtime reflection predicates."
+          :code $ quote $ defn js-value:from (x)
+            raise "|js-value:from is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn T (-> JsValue) (:generics T) (:features :js-ffi)
+          :tags $ #{} :interop
+        'js-value:nullish? $ %{} 'CodeEntry
+          :doc "|Return `true` when an opaque `JsValue` is JavaScript `null` or `undefined`, and `false` otherwise."
+          :code $ quote $ defn js-value:nullish? (v)
+            raise "|js-value:nullish? is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> Bool) (:features :js-ffi)
+          :tags $ #{} :interop
         'json-parse $ %{} 'CodeEntry
           :doc "|internal function for parsing JSON text\nSyntax: (json-parse text)\nParams: text (string)\nReturns: Calcit data\nParses JSON text into Calcit values. JSON object keys become tags, arrays become lists, and null becomes nil"
           :code $ quote &runtime-implementation
@@ -16713,17 +16769,27 @@
             quote $ do (defref *state 1) (swap! *state + 2)
               assert= 3 $ deref *state
           :schema $ quote $ Macro
-            Expr $ Ref Dynamic
+            Expr $ Ref T
             Expr Fn
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+            & Syntax
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro :state
-          :tests $ [] $ %{} 'TestEntry (:name |expanded-result-is-the-assigned-value)
-            :code $ quote $ let
-                source $ ref 1
-              assert= 2 $ swap! source inc
-              assert= 2 $ deref source
-            :tags $ #{} :core :reset-proof :types :unit
+          :tests $ []
+            %{} 'TestEntry (:name |expanded-result-is-the-assigned-value)
+              :code $ quote $ let
+                  source $ ref 1
+                assert= 2 $ swap! source inc
+                assert= 2 $ deref source
+              :tags $ #{} :core :reset-proof :types :unit
+            %{} 'TestEntry (:name |preserves-typed-ref-with-extra-args)
+              :code $ quote $ let
+                  counter $ ref 10
+                  updated $ swap! counter + 5 7
+                assert-type updated Number
+                assert= 22 updated
+                assert= 22 $ deref counter
+              :tags $ #{} :core :reset-proof :types :unit
         'symbol? $ %{} 'CodeEntry
           :doc "|Predicate that checks whether a value is a symbol literal (as opposed to strings, keywords, or other data)."
           :code $ quote &runtime-implementation

@@ -944,6 +944,15 @@ impl GraphBuilder {
         "JsCallable is an opaque JavaScript callable handle; validate a JS function with `js-callable` at the `:js-ffi` boundary",
       ));
     }
+    if nominal.definition_ref.as_deref() == Some("calcit.core/JsValue")
+      || nominal_path
+        .as_ref()
+        .is_some_and(|(ns, def)| ns.as_ref() == super::CORE_NS && def.as_ref() == "JsValue")
+    {
+      return Err(unsupported_type(
+        "JsValue is an opaque JavaScript host value; narrow it with `js-value:as-*` or `js-value:nullish?` at the `:js-ffi` boundary",
+      ));
+    }
     validate_generic_application(&nominal.name.to_string(), &nominal.generics, args)?;
     if nominal.fields.len() != nominal.field_types.len() {
       return Err(DataShapeError::new(format!(

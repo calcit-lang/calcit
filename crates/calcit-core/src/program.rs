@@ -1187,11 +1187,11 @@ pub fn configure_active_entry_type_slots(s: &Snapshot) -> Result<(), String> {
 
 /// Validate against the assembled source graph, including simultaneous reload changes.
 fn validate_program_js_sources(program: &ProgramCodeData) -> Result<(), String> {
-  use crate::js_ffi_source::{ffi_host_target_matches, ffi_host_type_path, is_core_js_callable_type_in, validate_js_source_with};
+  use crate::js_ffi_source::{ffi_host_target_matches, ffi_host_type_path, is_core_js_ffi_opaque_type_in, validate_js_source_with};
   let has_head = |code: &Calcit, expected: &str| matches!(code, Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol {sym,..}) if sym.as_ref() == expected));
   let resolve = |value: &CalcitTypeAnnotation, target, owner: &str, file: &ProgramFileData| {
     let has_def = |ns: &str, def: &str| program.get(ns).is_some_and(|f| f.defs.contains_key(def));
-    if is_core_js_callable_type_in(value, owner, &file.import_map, has_def) {
+    if is_core_js_ffi_opaque_type_in(value, owner, &file.import_map, has_def) {
       return true;
     }
     let Some((ns, name)) = ffi_host_type_path(value, owner, &file.import_map, has_def) else {

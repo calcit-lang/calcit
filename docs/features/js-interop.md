@@ -1,6 +1,6 @@
 ---
 title: "JavaScript Interop"
-summary: "JavaScript 宿主互操作规范：Typed Core + :js-ffi 外在块边界、defexternal/js-cast/try-js-cast、JsCallable/JsString、封闭存在类型 Any 与 typed-ir 就绪审计"
+summary: "JavaScript 宿主互操作规范：Typed Core + :js-ffi 外在块边界、defexternal/js-cast/try-js-cast、JsValue/JsCallable/JsString、封闭存在类型 Any 与 typed-ir 就绪审计"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -12,11 +12,18 @@ aliases:
   - "defexternal"
   - "js-cast"
   - "try-js-cast"
+  - "js-value"
   - "js-callable"
   - "js-string"
   - "typed-ir js"
 entry_for:
   - "try-js-cast"
+  - "js-value:from"
+  - "js-value:as-string"
+  - "js-value:as-number"
+  - "js-value:as-bool"
+  - "js-value:as-object"
+  - "js-value:nullish?"
   - "js-callable"
   - "js-string"
   - "js-await"
@@ -41,6 +48,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
+| `JsValue`（`js-value:*`） | 任意未知 JS 值的不透明受检收窄块 | 通过 `js-value:from` 或 `:ffi :js` / `defexternal` 进入，用 `js-value:as-string` / `as-number` / `as-bool` / `as-object` / `nullish?` 非抛错收窄为 `Option` 或 `Bool`，零 `Dynamic`、零 `W_RUNTIME_TYPE_PREDICATE` |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 | `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
 | `Any`（`any:box` / `any:downcast`） | 应用内封闭存在类型装箱 | 用 `any:box v` 封存闭合静态类型值与编译期规范类型标识，用 `any:downcast boxed Type` 还原为 `Option Type`，替代开放 `Dynamic` |
@@ -136,6 +144,34 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
     .extend! factory plugin
 ```
 
+- **任意未知 JS 值的非抛错受检收窄（`JsValue` / `js-value:*`）**：
+  - 当 `:js-ffi` 适配函数读取未知类型的宿主返回值或属性（例如 `Reflect.get`、`postMessage` 事件 `data`、配置项字段）时，使用不透明边界类型 `JsValue` 及其非抛错收窄函数替代 `string?` / `number?` / `bool?` / `type-of` 动态谓词，实现零 `Dynamic` 与零 `W_RUNTIME_TYPE_PREDICATE`：
+    - `js-value:from`：`Fn T (-> JsValue) (:generics T) (:features :js-ffi)`，将宿主边界值封装为 `JsValue`（`:ffi :js` 与 `defexternal` 签名也可直接声明 `JsValue` 参数或返回值）。
+    - `js-value:nullish?`：`Fn JsValue (-> Bool) (:features :js-ffi)`，当值为 `null` 或 `undefined` 时返回 `true`。
+    - `js-value:as-string`：`Fn JsValue (-> (Option String)) (:features :js-ffi)`，`typeof v === "string"` 时返回 `Some`。
+    - `js-value:as-number`：`Fn JsValue (-> (Option Number)) (:features :js-ffi)`，仅在有限数值（`typeof v === "number" && Number.isFinite(v)`）时返回 `Some`，`NaN` 与 `±Infinity` 返回 `None`。
+    - `js-value:as-bool`：`Fn JsValue (-> (Option Bool)) (:features :js-ffi)`，`typeof v === "boolean"` 时返回 `Some`。
+    - `js-value:as-object`：`Fn JsValue (-> (Option JsObject)) (:features :js-ffi)`，仅对非空 JS 宿主对象返回 `Some`，自动排除原语、JS 数组、`Map`/`Set`、`Uint8Array`/`Buffer` 与 Calcit 运行时名义结构，可直接衔接 `try-js-cast`。
+
+```cirru.no-check
+defexternal MetricsHost (:target :browser)
+  :score Number
+
+defn decode-host-score (raw)
+  hint-fn $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
+  if (js-value:nullish? raw)
+    Result :err |nullish-payload
+    match (js-value:as-number raw)
+      (:some n) (Result :ok n)
+      (:none)
+        match (js-value:as-object raw)
+          (:some obj)
+            match (try-js-cast obj MetricsHost)
+              (:some host) (Result :ok (host :score))
+              (:none) (Result :err |missing-score-field)
+          (:none) (Result :err |unsupported-js-value)
+```
+
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）
 
 异步函数在签名中标注 `:async`（局部函数用 `hint-fn Async` 或完整带 `:async` 的 `Fn`），返回类型直接写 `await` 解包后的类型 `T`；未通过 `js-await` 消费异步返回值会报 `E_ASYNC_INVOCATION_REQUIRES_AWAIT`：
@@ -170,7 +206,7 @@ defn poll-once (url)
 
 `calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`，`--typed-ir` 保留为兼容无操作开关）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
 
-1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 操作（`ns :import`、`try-js-cast`、`js-cast`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
+1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsValue`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 或核心 `:js-ffi` 边界调用（`ns :import`、`try-js-cast`、`js-cast`、`js-value:*`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
 2. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
 3. **封闭存在类型 `Any` 承接应用内异构槽位**：当组件缓存、命令载荷或插件上下文需要在不引入 `Dynamic` 的前提下存放多种闭合 Calcit 类型时，使用 `any:box` 装箱并通过 `any:downcast` 非抛错还原为 `Option<T>`：
 
@@ -240,4 +276,5 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 - `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
 - `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
 - `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。
+- `JsValue` 与 `js-value:*` 属于 `:js-ffi` 宿主边界能力，不可直接构造 `(JsValue)`、不可通过 `any:box` 或 `DataShape` 序列化，在 Native、`--static-core` 与 WASM/WASI 目标下均被拒绝。
 - `calcit js`（含 `:mode :js` 入口与 `calcit js --check-only`）要求入口可达定义不含未收窄的 `Dynamic` 类型、未降级 `Opaque` 节点与 `defwasm-import`，且所有 JavaScript 宿主边界均由定义级 `:features :js-ffi` 或入口 `:feature-policy (:js-ffi :allow)` 显式授权。

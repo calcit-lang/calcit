@@ -2001,3 +2001,137 @@ fn typed_ir_js_shared_runtime_incremental_hmr_tla_free_index_and_defn_source_map
   assert!(run_main_v2.status.success());
   assert_eq!(String::from_utf8_lossy(&run_main_v2.stdout).trim(), "HMR_OUT=125");
 }
+
+#[test]
+fn typed_ir_js_executes_js_value_narrowers_and_try_js_cast_composition() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-js-value-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.jsv/main!) (:mode :js) (:reload-fn 'demo.jsv/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.jsv
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'BadgeHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal BadgeHost (:target :node)
+            :label String
+            :count Number
+          :examples $ []
+          :schema $ quote Trait
+        'make-nan $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-nan () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Number.NaN")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-inf $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-inf () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Number.POSITIVE_INFINITY")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-undef $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-undef () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => undefined")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-null $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-null () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => null")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-throwing-proxy $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-throwing-proxy () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new Proxy({}, { has() { throw new Error('proxy-trap'); } })")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'classify-js-value $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn classify-js-value (v)
+            if (js-value:nullish? v) |nullish
+              match (js-value:as-string v)
+                (:some s) (str |str: s)
+                (:none)
+                  match (js-value:as-number v)
+                    (:some n) (str |num: (to-string n))
+                    (:none)
+                      match (js-value:as-bool v)
+                        (:some b) (str |bool: (to-string b))
+                        (:none)
+                          match (js-value:as-object v)
+                            (:some obj)
+                              match (try-js-cast obj BadgeHost)
+                                (:some badge) (str |badge: (.-label badge) |: (to-string (.-count badge)))
+                                (:none) |plain-obj
+                            (:none) |other
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> String) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                as-str-fn js-value:as-string
+                from-fn js-value:from
+                badge-raw $ calcit.js/&js-object :label |pro :count 7
+                plain-raw $ calcit.js/&js-object :x 1
+              assert= (Some |direct) (as-str-fn (from-fn |direct))
+              assert= |str:hello $ classify-js-value (js-value:from |hello)
+              assert= |num:42 $ classify-js-value (js-value:from 42)
+              assert= |other $ classify-js-value (make-nan)
+              assert= |other $ classify-js-value (make-inf)
+              assert= |bool:true $ classify-js-value (js-value:from true)
+              assert= |bool:false $ classify-js-value (js-value:from false)
+              assert= |nullish $ classify-js-value (make-null)
+              assert= |nullish $ classify-js-value (make-undef)
+              assert= |badge:pro:7 $ classify-js-value (js-value:from badge-raw)
+              assert= |plain-obj $ classify-js-value (js-value:from plain-raw)
+              assert= |other $ classify-js-value (js-value:from ([] 1 2))
+              assert= |other $ classify-js-value (js-value:from (&{} :a 1))
+              assert= |other $ classify-js-value (js-value:from (#{} 1 2))
+              assert= |other $ classify-js-value (js-value:from (&buffer 1 2))
+              assert= |other $ classify-js-value (js-value:from (Point :x 9))
+              assert= |other $ classify-js-value (js-value:from (Some 3))
+              assert= |other $ classify-js-value (make-throwing-proxy)
+              println |JS_VALUE_OK
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.jsv
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write js-value snapshot");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_out.stdout).contains("JS_VALUE_OK"),
+    "expected JS_VALUE_OK in stdout, got:\n{}",
+    String::from_utf8_lossy(&node_out.stdout)
+  );
+}

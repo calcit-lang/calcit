@@ -58,7 +58,7 @@
         'checked-counter-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-counter-host (value) (js-cast value 'CounterHost)
           :examples $ []
-          :schema $ quote $ Fn JsObject (-> app.main/CounterHost) (:features :js-ffi)
+          :schema $ quote $ Fn JsObject (-> CounterHost) (:features :js-ffi)
           :tests $ []
             %{} 'TestEntry (:name |mapped-field)
               :code $ quote $ let
@@ -127,7 +127,7 @@
         'checked-rest-host $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn checked-rest-host (value) (js-cast value 'RestHost)
           :examples $ []
-          :schema $ quote $ Fn JsObject (-> app.main/RestHost) (:features :js-ffi)
+          :schema $ quote $ Fn JsObject (-> RestHost) (:features :js-ffi)
         'count-a $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn count-a () 0
           :examples $ []
@@ -143,7 +143,7 @@
         'counter-add $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn counter-add (host amount) (host .add! amount)
           :examples $ []
-          :schema $ quote $ Fn app.main/CounterHost Number (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn CounterHost Number (-> Number) (:features :js-ffi)
           :tests $ []
             %{} 'TestEntry (:name |declared-method-result-and-once-only-argument)
               :code $ quote $ let
@@ -168,12 +168,12 @@
         'counter-add-prefix $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn counter-add-prefix (host amount) (.add! host amount)
           :examples $ []
-          :schema $ quote $ Fn app.main/CounterHost Number (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn CounterHost Number (-> Number) (:features :js-ffi)
         'counter-total $ %{} 'CodeEntry
           :doc "|Accepts any CounterHost, including traits that require it"
           :code $ quote $ defn counter-total (host) (host :total)
           :examples $ []
-          :schema $ quote $ Fn app.main/CounterHost (-> Number) (:features :js-ffi)
+          :schema $ quote $ Fn CounterHost (-> Number) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             assert= 3 $ plus-one 2
@@ -200,6 +200,44 @@
           :ffi $ {} (:target :node)
             :js $ {} $ :file |js-ffi-assets/rest-host.js
           :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'narrow-js-value $ %{} 'CodeEntry
+          :doc "|Narrow an opaque JsValue without runtime reflection predicates or Dynamic."
+          :code $ quote $ defn narrow-js-value (raw)
+            if (js-value:nullish? raw) |nullish $ match (js-value:as-string raw)
+              (:some s) (str |s: s)
+              (:none)
+                match (js-value:as-number raw)
+                  (:some n)
+                    str |n: $ to-string n
+                  (:none)
+                    match (js-value:as-bool raw)
+                      (:some b)
+                        str |b: $ to-string b
+                      (:none)
+                        match (js-value:as-object raw)
+                          (:some obj)
+                            match (try-js-cast obj CounterHost)
+                              (:some host)
+                                str |counter: $ to-string $ host :total
+                              (:none) |obj
+                          (:none) |other
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> String) (:features :js-ffi)
+          :tests $ [] $ %{} 'TestEntry (:name |narrows-primitives-nullish-and-hosts)
+            :code $ quote $ let
+                check! $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :js-ffi)
+                  assert= |s:hi $ narrow-js-value $ js-value:from |hi
+                  assert= |n:12 $ narrow-js-value $ js-value:from 12
+                  assert= |b:true $ narrow-js-value $ js-value:from true
+                  assert= |nullish $ narrow-js-value $ js-value:from nil
+                  assert= |nullish $ narrow-js-value $ js-value:from &unit
+                  assert= |counter:5 $ narrow-js-value $ js-value:from (make-counter-host 5)
+                  assert= |obj $ narrow-js-value $ js-value:from (calcit.js/&js-object :x 1)
+                  assert= |other $ narrow-js-value $ js-value:from ([] 1 2)
+                  , &unit
+              check!
+            :tags $ #{} :js-ffi :unit
         'plus-one $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn plus-one (x) x
           :examples $ []
@@ -219,7 +257,7 @@
         'rest-host-output $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn rest-host-output (host items) (.emit host & items)
           :examples $ []
-          :schema $ quote $ Fn app.main/RestHost (List String) (-> String) (:features :js-ffi)
+          :schema $ quote $ Fn RestHost (List String) (-> String) (:features :js-ffi)
           :tests $ []
             %{} 'TestEntry (:name |no-rest)
               :code $ quote $ let

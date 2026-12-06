@@ -236,6 +236,11 @@ fn canonical_type_key_inner(
     }
 
     CalcitTypeAnnotation::Struct(struct_def, args) => {
+      if struct_def.definition_ref.as_deref() == Some("calcit.core/JsValue") {
+        return Err(CanonicalTypeIdError::open_type(
+          "`JsValue` is an untyped JavaScript host boundary and cannot be boxed into or downcast from `Any`; narrow it with `js-value:as-*` first",
+        ));
+      }
       let name = nominal_label(struct_def.definition_ref.as_deref(), None, struct_def.name.ref_str());
       canonical_nominal_args(
         "struct",
@@ -248,6 +253,11 @@ fn canonical_type_key_inner(
       )
     }
     CalcitTypeAnnotation::StructValue(struct_def) => {
+      if struct_def.definition_ref.as_deref() == Some("calcit.core/JsValue") {
+        return Err(CanonicalTypeIdError::open_type(
+          "`JsValue` is an untyped JavaScript host boundary and cannot be boxed into or downcast from `Any`; narrow it with `js-value:as-*` first",
+        ));
+      }
       let name = nominal_label(struct_def.definition_ref.as_deref(), None, struct_def.name.ref_str());
       canonical_nominal_args("struct", &name, struct_def.generics.len(), &[], visiting, visited_aliases, depth)
     }
@@ -286,8 +296,23 @@ fn canonical_type_key_inner(
     }
 
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
+      if matches!(raw_name.trim_start_matches('\''), "JsValue" | "calcit.core/JsValue")
+        && (raw_name.trim_start_matches('\'') == "calcit.core/JsValue"
+          || ty
+            .resolve_to_struct()
+            .is_some_and(|s| s.definition_ref.as_deref() == Some("calcit.core/JsValue")))
+      {
+        return Err(CanonicalTypeIdError::open_type(
+          "`JsValue` is an untyped JavaScript host boundary and cannot be boxed into or downcast from `Any`; narrow it with `js-value:as-*` first",
+        ));
+      }
       if let Some((struct_def, ref_pair)) = ty.resolve_to_struct_with_ref() {
         let name = nominal_label(struct_def.definition_ref.as_deref(), ref_pair.as_ref(), struct_def.name.ref_str());
+        if name == "calcit.core/JsValue" {
+          return Err(CanonicalTypeIdError::open_type(
+            "`JsValue` is an untyped JavaScript host boundary and cannot be boxed into or downcast from `Any`; narrow it with `js-value:as-*` first",
+          ));
+        }
         return canonical_nominal_args(
           "struct",
           &name,

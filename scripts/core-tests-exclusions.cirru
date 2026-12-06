@@ -737,6 +737,7 @@
       |calcit.core/reset!#empty-initializer-needs-explicit-payload "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/reset!#opaque-function-storage-is-reflexive "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/swap!#expanded-result-is-the-assigned-value "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
+      |calcit.core/swap!#preserves-typed-ref-with-extra-args "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/update#evaluates-arguments-once-in-order "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/update-in#empty-path-evaluates-receiver-and-updater-once "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"
       |calcit.core/when#short-circuits-side-effects "|unsupported: E_WASM_TARGET: test uses local mutable `ref`, not supported in the WASI microservice profile (Part of #3153)"

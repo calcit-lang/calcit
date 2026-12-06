@@ -2891,7 +2891,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "swap!" => assert!(matches!(
         signature.required_inputs.as_slice(),
         [crate::calcit::MacroSyntaxType::Expr(reference), crate::calcit::MacroSyntaxType::Expr(function)]
-          if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(value, _) if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic))
+          if matches!(reference.as_ref(), CalcitTypeAnnotation::Ref(value, _) if matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
             && matches!(function.as_ref(), CalcitTypeAnnotation::DynFn)
       )),
       _ => unreachable!(),
@@ -2904,15 +2904,12 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
           if matches!(output.as_ref(), CalcitTypeAnnotation::Custom(kind) if kind.as_ref() == &Calcit::tag("struct"))
       ));
     } else if def_name == "swap!" {
-      assert!(matches!(
-        signature.rest_input,
-        Some(crate::calcit::MacroSyntaxType::Expr(ref value))
-          if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
-      ));
+      assert_eq!(signature.generics.as_slice(), &[Arc::from("T")]);
+      assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       assert!(matches!(
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref output)
-          if matches!(output.as_ref(), CalcitTypeAnnotation::Dynamic)
+          if matches!(output.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
       ));
     } else {
       assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
