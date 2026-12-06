@@ -453,14 +453,14 @@ pub(super) fn find_unsupported_wasm_runtime_construct(expr: &Calcit, label: &str
 
 pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, label: &str, target: WasmTarget) -> Option<String> {
   match expr {
-    Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast), _) => {
+    Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast), _) => {
       if *syn == CalcitSyntax::Try {
         Some(format!(
           "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) or `Option` for recoverable errors and reserve `raise` for unrecoverable traps"
         ))
       } else {
         Some(format!(
-          "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `js-cast`, which is not supported on WASM/WASI"
+          "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `{syn}`, which is not supported on WASM/WASI"
         ))
       }
     }
@@ -1648,5 +1648,25 @@ mod tests {
       impl_err.contains("E_WASM_TARGET") && impl_err.contains("local mutable `ref`"),
       "{impl_err}"
     );
+
+    for (syntax, expected_name) in [(CalcitSyntax::JsCast, "`js-cast`"), (CalcitSyntax::TryJsCast, "`try-js-cast`")] {
+      let cast_prog = main_program(
+        vec![Calcit::from(vec![
+          Calcit::Syntax(syntax, Arc::from(ns)),
+          Calcit::Nil,
+          Calcit::tag("WidgetHost"),
+        ])],
+        vec![],
+        vec![],
+      );
+      for target in [WasmTarget::Core, WasmTarget::Wasi] {
+        let cast_err = validate_wasm_target_in_program(&cast_prog, ns, "main!", target, WasiWorld::Command)
+          .expect_err("WASM/WASI must reject JS-FFI cast syntax");
+        assert!(
+          cast_err.contains("E_WASM_UNSUPPORTED_JS_FFI") && cast_err.contains(expected_name),
+          "expected E_WASM_UNSUPPORTED_JS_FFI mentioning {expected_name}, got: {cast_err}"
+        );
+      }
+    }
   }
 }

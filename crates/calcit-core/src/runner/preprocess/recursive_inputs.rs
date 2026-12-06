@@ -150,6 +150,7 @@ fn prepare(expr: &Calcit, mut ctx: PreprocessContext, constraints: &mut Constrai
       | CalcitSyntax::EncodeMapAs
       | CalcitSyntax::UnsafeCoerce
       | CalcitSyntax::JsCast
+      | CalcitSyntax::TryJsCast
       | CalcitSyntax::DynBox,
       _,
     ) => {

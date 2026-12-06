@@ -9,7 +9,13 @@ use super::*;
 use crate::calcit::NullableOrigin;
 
 /// Keep host capability checking distinct from both data decoding and unchecked casts.
-pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut PreprocessContext) -> Result<Calcit, CalcitErr> {
+pub(super) fn preprocess_js_cast(
+  syntax: CalcitSyntax,
+  head_ns: &str,
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+) -> Result<Calcit, CalcitErr> {
+  let syntax_name = syntax.as_ref();
   let location = args.first().and_then(Calcit::get_location);
   let fail =
     |kind, code: &str, message| CalcitErr::use_msg_stack_location_with_code(kind, message, code, ctx.call_stack, location.clone());
@@ -17,11 +23,11 @@ pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut Pre
     return Err(fail(
       CalcitErrKind::Arity,
       "E_JS_CAST_ARITY",
-      String::from("js-cast expects a value and an external-object trait"),
+      format!("{syntax_name} expects a value and an external-object trait"),
     ));
   }
   super::static_core::check_js_ffi_operation(
-    "`js-cast`",
+    &format!("`{syntax_name}`"),
     ctx.file_ns,
     &super::current_compiling_def_name(ctx.file_ns),
     location.clone(),
@@ -30,21 +36,21 @@ pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut Pre
   if !current_function_has_js_ffi_feature() {
     return Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
-      "js-cast requires a lexical :js-ffi feature on the adapter function",
+      format!("{syntax_name} requires a lexical :js-ffi feature on the adapter function"),
       "E_JS_FFI_FEATURE_REQUIRED",
       ctx.call_stack,
       location,
     ));
   }
   let target = resolve_program_trait_refs_for_body(resolve_namespace_type_refs_for_body(
-    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugar_decoder_type_form("js-cast", args, ctx)?, &[]),
+    CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugar_decoder_type_form(syntax_name, args, ctx)?, &[]),
     ctx.file_ns,
   ));
   let CalcitTypeAnnotation::Trait(trait_def) = target.as_ref() else {
     return Err(fail(
       CalcitErrKind::Type,
       "E_JS_CAST_TARGET",
-      String::from("js-cast target must be a declared external-object trait"),
+      format!("{syntax_name} target must be a declared external-object trait"),
     ));
   };
   trait_def
@@ -58,14 +64,14 @@ pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut Pre
       return Err(fail(
         CalcitErrKind::Type,
         "E_JS_CAST_TARGET",
-        format!("js-cast target {} is not an external-object trait", required.origin_label()),
+        format!("{syntax_name} target {} is not an external-object trait", required.origin_label()),
       ));
     }
     if let Some((ns, def)) = required.definition_ref.as_deref().and_then(|path| path.rsplit_once('/'))
       && let Some(ffi) = program::lookup_def_ffi(ns, def)
       && let Some(target) = ffi_metadata_target(&ffi)
     {
-      validate_js_ffi_target(target, "js-cast", location.clone(), ctx.file_ns, def, ctx.call_stack)?;
+      validate_js_ffi_target(target, syntax_name, location.clone(), ctx.file_ns, def, ctx.call_stack)?;
     }
   }
   let value = preprocess_expr(
@@ -77,7 +83,7 @@ pub(super) fn preprocess_js_cast(head_ns: &str, args: &CalcitList, ctx: &mut Pre
     ctx.call_stack,
   )?;
   Ok(Calcit::from(vec![
-    Calcit::Syntax(CalcitSyntax::JsCast, Arc::from(head_ns)),
+    Calcit::Syntax(syntax, Arc::from(head_ns)),
     value,
     target.to_calcit(),
   ]))
@@ -792,4 +798,134 @@ fn current_function_has_feature(name: &str) -> bool {
       .as_ref()
       .is_some_and(|features| features.iter().any(|feature| feature.ref_str() == name))
   })
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::builtins;
+  use crate::calcit::{CalcitScope, CalcitTrait};
+  use crate::data::cirru::code_to_calcit;
+  use cirru_parser::Cirru;
+
+  #[test]
+  fn try_js_cast_parses_rejects_native_and_infers_option_external_trait() {
+    let parsed = code_to_calcit(
+      &Cirru::List(vec![Cirru::leaf("try-js-cast"), Cirru::leaf("raw"), Cirru::leaf("WidgetHost")]),
+      "app.main",
+      "narrow-widget",
+      vec![],
+    )
+    .expect("try-js-cast syntax should parse");
+    let Calcit::List(items) = &parsed else {
+      panic!("expected list form, got {parsed}");
+    };
+    assert!(matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::TryJsCast, _))));
+
+    let args = CalcitList::from(&[Calcit::Nil, Calcit::tag("WidgetHost")][..]);
+    let native_err = builtins::handle_syntax(
+      &CalcitSyntax::TryJsCast,
+      &args.view(),
+      &CalcitScope::default(),
+      "app.main",
+      &CallStackList::default(),
+    )
+    .expect_err("native runtime must reject try-js-cast");
+    assert!(
+      native_err.msg.contains("try-js-cast is unavailable in the native runtime"),
+      "unexpected native error: {}",
+      native_err.msg
+    );
+
+    let trait_def = Arc::new(
+      CalcitTrait::new(
+        EdnTag::new("WidgetHost"),
+        vec![EdnTag::new("label")],
+        vec![Arc::new(CalcitTypeAnnotation::String)],
+      )
+      .with_definition_ref("app.main", "WidgetHost"),
+    );
+    let lowered_try = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::TryJsCast, Arc::from("app.main")),
+      Calcit::Nil,
+      Calcit::Trait(trait_def),
+    ]);
+    let inferred = super::super::type_inference::infer_static_type_from_expr(&lowered_try).expect("try-js-cast static type");
+    assert!(
+      matches!(
+        inferred.as_ref(),
+        CalcitTypeAnnotation::TypeRef(name, args)
+          if name.as_ref() == "calcit.core/Option"
+            && args.len() == 1
+            && matches!(args[0].as_ref(), CalcitTypeAnnotation::Trait(found) if found.definition_ref.as_deref() == Some("app.main/WidgetHost"))
+      ),
+      "expected Option<WidgetHost>, got {inferred:?}"
+    );
+  }
+
+  #[test]
+  fn preprocess_try_js_cast_enforces_arity_feature_and_external_trait_contracts() {
+    let scope_defs: HashSet<Arc<str>> = HashSet::new();
+    let mut scope_types = ScopeTypes::default();
+    let warnings = RefCell::new(Vec::new());
+    let call_stack = CallStackList::default();
+
+    let mut ctx = PreprocessContext::new(&scope_defs, &mut scope_types, "app.main", &warnings, &call_stack);
+    let arity_err = preprocess_js_cast(CalcitSyntax::TryJsCast, "app.main", &CalcitList::from(&[Calcit::Nil][..]), &mut ctx)
+      .expect_err("single-arg try-js-cast must fail arity check");
+    assert_eq!(arity_err.code.as_deref(), Some("E_JS_CAST_ARITY"));
+    assert!(arity_err.msg.contains("try-js-cast expects a value and an external-object trait"));
+
+    let missing_feature_err = preprocess_js_cast(
+      CalcitSyntax::TryJsCast,
+      "app.main",
+      &CalcitList::from(
+        &[
+          Calcit::Nil,
+          Calcit::Symbol {
+            sym: Arc::from("Number"),
+            info: Arc::new(CalcitSymbolInfo {
+              at_ns: Arc::from("app.main"),
+              at_def: Arc::from("narrow"),
+            }),
+            location: None,
+          },
+        ][..],
+      ),
+      &mut ctx,
+    )
+    .expect_err("try-js-cast without lexical :js-ffi must fail");
+    assert_eq!(missing_feature_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+    assert!(missing_feature_err.msg.contains("try-js-cast requires a lexical :js-ffi feature"));
+
+    let non_trait_err = CURRENT_FN_FEATURES.with(|cell| {
+      let prev = cell.replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))));
+      let result = preprocess_js_cast(
+        CalcitSyntax::TryJsCast,
+        "app.main",
+        &CalcitList::from(
+          &[
+            Calcit::Nil,
+            Calcit::Symbol {
+              sym: Arc::from("Number"),
+              info: Arc::new(CalcitSymbolInfo {
+                at_ns: Arc::from("app.main"),
+                at_def: Arc::from("narrow"),
+              }),
+              location: None,
+            },
+          ][..],
+        ),
+        &mut ctx,
+      );
+      cell.replace(prev);
+      result.expect_err("try-js-cast targeting primitive Number must fail")
+    });
+    assert_eq!(non_trait_err.code.as_deref(), Some("E_JS_CAST_TARGET"));
+    assert!(
+      non_trait_err
+        .msg
+        .contains("try-js-cast target must be a declared external-object trait")
+    );
+  }
 }

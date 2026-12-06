@@ -247,6 +247,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
     || matches!(
       definition,
       "js-cast"
+        | "try-js-cast"
         | "js-object"
         | "js-string"
         | "js-string:to-upper-case"
@@ -796,7 +797,7 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && matches!(head, Some("defwasm-import" | "defwasm-export")) {
         return Some(ApiLayer::WasiHostBoundary);
       }
-      if !quoted && head == Some("js-cast") {
+      if !quoted && matches!(head, Some("js-cast" | "try-js-cast")) {
         return Some(ApiLayer::JsFfiBoundary);
       }
       if !quoted && head == Some("hint-fn") {
@@ -1713,8 +1714,8 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `let?` / `match` instead"),
       expr.get_location(),
     )),
-    Calcit::Syntax(CalcitSyntax::JsCast, _) => Some((
-      format!("`js-cast` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
+    Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast), _) => Some((
+      format!("`{syn}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
     Calcit::Syntax(CalcitSyntax::DefWasmImport | CalcitSyntax::DefWasmExport, _) => Some((
@@ -2761,6 +2762,11 @@ mod tests {
         "js-cast",
         "bad-cast",
         "defn bad-cast (x)\n  hint-fn $ Fn String (-> JsObject)\n  js-cast x JsObject",
+      ),
+      (
+        "try-js-cast",
+        "bad-try-cast",
+        "defn bad-try-cast (x)\n  hint-fn $ Fn String (-> (Option JsObject))\n  try-js-cast x JsObject",
       ),
       (
         "js-ffi feature tag",

@@ -1742,6 +1742,7 @@ fn is_js_host_head(head: &str) -> bool {
         | "to-js-data"
         | "&raw-code"
         | "js-cast"
+        | "try-js-cast"
         | "unsafe-coerce"
     )
 }

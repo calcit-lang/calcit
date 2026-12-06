@@ -177,13 +177,14 @@ const hasHostOwnedMember = (value: Function, member: string): boolean => {
   return false;
 };
 
-/** Check host member shape without invoking methods or claiming their signature is verified. */
-export const js_cast = (value: unknown, trait: string, fields: readonly string[], methods: readonly string[]): object => {
-  const fail = (detail: string, cause?: unknown): never => {
-    const error = new TypeError(`js-cast ${trait}: ${detail}`);
-    Object.defineProperty(error, "cause", { value: cause, configurable: true });
-    throw error;
-  };
+type JsCastFailure = { readonly detail: string; readonly cause?: unknown };
+
+/** Shared runtime host-shape validator backing both `js_cast` and `try_js_cast` so their predicates never drift. */
+const validateJsCast = (
+  value: unknown,
+  fields: readonly string[],
+  methods: readonly string[],
+): JsCastFailure | null => {
   // Calcit objects (including Buffers) are not interchangeable with external handles.
   // Keep the runtime's own value classification authoritative instead of another registry.
   let host: boolean;
@@ -200,31 +201,57 @@ export const js_cast = (value: unknown, trait: string, fields: readonly string[]
         && !(value instanceof CalcitRecur) && type_of(value).value === "js-object";
     }
   } catch (cause) {
-    return fail("host classification failed", cause);
+    return { detail: "host classification failed", cause };
   }
   if (isBufferLike) {
-    return fail("expected a JavaScript host object (got Buffer/Uint8Array; use try-decode-map-as ... Buffer and .to-utf8 instead of js-cast)");
+    return {
+      detail:
+        "expected a JavaScript host object (got Buffer/Uint8Array; use try-decode-map-as ... Buffer and .to-utf8 instead of js-cast)",
+    };
   }
-  if (!host || value === null || (typeof value !== "object" && typeof value !== "function")) return fail("expected a JavaScript host object");
+  if (!host || value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return { detail: "expected a JavaScript host object" };
+  }
   for (const field of fields) {
     let present: boolean;
     try {
       present = field in value;
     } catch (cause) {
-      return fail(`field ${JSON.stringify(field)} lookup failed`, cause);
+      return { detail: `field ${JSON.stringify(field)} lookup failed`, cause };
     }
-    if (!present) return fail(`missing field ${JSON.stringify(field)}`);
+    if (!present) return { detail: `missing field ${JSON.stringify(field)}` };
   }
   for (const method of methods) {
     let member: unknown;
     try {
       member = Reflect.get(value, method);
     } catch (cause) {
-      return fail(`method ${JSON.stringify(method)} lookup failed`, cause);
+      return { detail: `method ${JSON.stringify(method)} lookup failed`, cause };
     }
-    if (typeof member !== "function") return fail(`method ${JSON.stringify(method)} is not callable`);
+    if (typeof member !== "function") return { detail: `method ${JSON.stringify(method)} is not callable` };
   }
-  return value;
+  return null;
+};
+
+/** Check host member shape without invoking methods or claiming their signature is verified. */
+export const js_cast = (value: unknown, trait: string, fields: readonly string[], methods: readonly string[]): object => {
+  const failure = validateJsCast(value, fields, methods);
+  if (failure !== null) {
+    const error = new TypeError(`js-cast ${trait}: ${failure.detail}`);
+    Object.defineProperty(error, "cause", { value: failure.cause, configurable: true });
+    throw error;
+  }
+  return value as object;
+};
+
+/** Non-throwing checked host narrower returning `Option :some(value)` on match and `Option :none` on mismatch. */
+export const try_js_cast = (
+  value: unknown,
+  _trait: string,
+  fields: readonly string[],
+  methods: readonly string[],
+): CalcitEnumValue => {
+  return validateJsCast(value, fields, methods) === null ? option_some(value as CalcitValue) : option_none();
 };
 
 const list_items = (item: CalcitValue): CalcitValue[] => {
