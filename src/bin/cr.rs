@@ -762,9 +762,199 @@ fn normalize_perceus_typed_expr(expr: &mut calcit::typed_ir::TypedExpr, ns: &str
 }
 
 #[cfg(feature = "wasm")]
-fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProgram) {
+fn substitute_self_in_typed_fn(f: &mut calcit::typed_ir::TypedFn, concrete_self: &Arc<calcit::CalcitTypeAnnotation>) {
+  for p in &mut f.params {
+    p.ty = substitute_self_type_in_ann(&p.ty, concrete_self);
+  }
+  if let Some(rp) = &mut f.rest_param {
+    rp.ty = substitute_self_type_in_ann(&rp.ty, concrete_self);
+  }
+  f.return_ty = substitute_self_type_in_ann(&f.return_ty, concrete_self);
+  for e in &mut f.body {
+    substitute_self_in_typed_expr(e, concrete_self);
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn substitute_self_in_typed_expr(expr: &mut calcit::typed_ir::TypedExpr, concrete_self: &Arc<calcit::CalcitTypeAnnotation>) {
+  use calcit::typed_ir::TypedExprKind;
+
+  expr.ty = substitute_self_type_in_ann(&expr.ty, concrete_self);
+  match &mut expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      binding.ty = substitute_self_type_in_ann(&binding.ty, concrete_self);
+      substitute_self_in_typed_expr(init, concrete_self);
+      for e in body {
+        substitute_self_in_typed_expr(e, concrete_self);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      substitute_self_in_typed_expr(cond, concrete_self);
+      substitute_self_in_typed_expr(then_branch, concrete_self);
+      substitute_self_in_typed_expr(else_branch, concrete_self);
+    }
+    TypedExprKind::Recur(items) | TypedExprKind::Do(items) | TypedExprKind::TupleLiteral { elements: items } => {
+      for e in items {
+        substitute_self_in_typed_expr(e, concrete_self);
+      }
+    }
+    TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      *elem_ty = substitute_self_type_in_ann(elem_ty, concrete_self);
+      for e in elements {
+        substitute_self_in_typed_expr(e, concrete_self);
+      }
+    }
+    TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
+      *key_ty = substitute_self_type_in_ann(key_ty, concrete_self);
+      *val_ty = substitute_self_type_in_ann(val_ty, concrete_self);
+      for (k, v) in entries {
+        substitute_self_in_typed_expr(k, concrete_self);
+        substitute_self_in_typed_expr(v, concrete_self);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. }
+    | TypedExprKind::CallProc { args, .. }
+    | TypedExprKind::EnumConstruct { payloads: args, .. } => {
+      for a in args {
+        substitute_self_in_typed_expr(a, concrete_self);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      substitute_self_in_typed_expr(callee, concrete_self);
+      for a in args {
+        substitute_self_in_typed_expr(a, concrete_self);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      substitute_self_in_typed_expr(receiver, concrete_self);
+      for a in args {
+        substitute_self_in_typed_expr(a, concrete_self);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      substitute_self_in_typed_expr(trait_ref, concrete_self);
+      substitute_self_in_typed_expr(receiver, concrete_self);
+      for a in args {
+        substitute_self_in_typed_expr(a, concrete_self);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        substitute_self_in_typed_expr(v, concrete_self);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
+      substitute_self_in_typed_expr(target, concrete_self);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      substitute_self_in_typed_expr(target, concrete_self);
+      for u in updates {
+        substitute_self_in_typed_expr(&mut u.value, concrete_self);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      substitute_self_in_typed_expr(scrutinee, concrete_self);
+      for arm in arms {
+        if let calcit::typed_ir::TypedMatchPattern::Variant { bindings, .. } = &mut arm.pattern {
+          for b in bindings {
+            b.ty = substitute_self_type_in_ann(&b.ty, concrete_self);
+          }
+        }
+        substitute_self_in_typed_expr(&mut arm.body, concrete_self);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      substitute_self_in_typed_expr(value, concrete_self);
+    }
+    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
+      *target_ty = substitute_self_type_in_ann(target_ty, concrete_self);
+      substitute_self_in_typed_expr(boxed, concrete_self);
+    }
+    TypedExprKind::Lambda(f) => substitute_self_in_typed_fn(f, concrete_self),
+    TypedExprKind::ResetRef { target, value } => {
+      substitute_self_in_typed_expr(target, concrete_self);
+      substitute_self_in_typed_expr(value, concrete_self);
+    }
+    _ => {}
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn resolve_impl_receiver_type_in_ns(
+  def_name: &str,
+  ns: &str,
+  named_structs: &std::collections::HashMap<String, Arc<calcit::calcit::CalcitStructDef>>,
+  named_enums: &std::collections::HashMap<String, Arc<calcit::calcit::CalcitEnumDef>>,
+) -> Option<Arc<calcit::CalcitTypeAnnotation>> {
   use calcit::CalcitTypeAnnotation;
-  use calcit::typed_ir::TypedDefKind;
+
+  let (type_short, _) = def_name.split_once(':')?;
+  match type_short {
+    "Number" => return Some(Arc::new(CalcitTypeAnnotation::Number)),
+    "String" => return Some(Arc::new(CalcitTypeAnnotation::String)),
+    "Bool" => return Some(Arc::new(CalcitTypeAnnotation::Bool)),
+    "Tag" => return Some(Arc::new(CalcitTypeAnnotation::Tag)),
+    "Nil" => return Some(Arc::new(CalcitTypeAnnotation::Nil)),
+    "Unit" => return Some(Arc::new(CalcitTypeAnnotation::Unit)),
+    _ => {
+      if let Some(num_ty) = calcit::calcit::CalcitNumericRefinement::from_name(type_short) {
+        return Some(Arc::new(CalcitTypeAnnotation::Numeric(num_ty)));
+      }
+    }
+  }
+  let qualified = format!("{ns}/{type_short}");
+  if let Some(s) = named_structs.get(&qualified).or_else(|| named_structs.get(type_short)) {
+    return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+  }
+  if let Some(e) = named_enums.get(&qualified).or_else(|| named_enums.get(type_short)) {
+    return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+  }
+  let cand = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new())));
+  let expanded = expand_perceus_type_aliases_in_ns(&cand, ns);
+  if !Arc::ptr_eq(&expanded, &cand) && expanded.as_ref() != cand.as_ref() {
+    return Some(expanded);
+  }
+  None
+}
+
+#[cfg(feature = "wasm")]
+fn is_self_type_ann(ty: &calcit::CalcitTypeAnnotation) -> bool {
+  use calcit::CalcitTypeAnnotation;
+  match ty {
+    CalcitTypeAnnotation::TypeVar(v) => v.as_ref() == "Self",
+    CalcitTypeAnnotation::TypeRef(n, _) => n.trim_start_matches('\'').trim_start_matches(':') == "Self",
+    _ => false,
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProgram) {
+  use calcit::typed_ir::{TypedDefKind, TypedExprKind};
+
+  let mut named_structs = std::collections::HashMap::new();
+  let mut named_enums = std::collections::HashMap::new();
+  for (ns_arc, module) in &program.modules {
+    let ns = ns_arc.as_ref();
+    for (def_name, def) in &module.defs {
+      match &def.kind {
+        TypedDefKind::StructDef(s) => {
+          named_structs.insert(format!("{ns}/{def_name}"), s.clone());
+          named_structs.entry(def_name.to_string()).or_insert_with(|| s.clone());
+        }
+        TypedDefKind::EnumDef(e) => {
+          named_enums.insert(format!("{ns}/{def_name}"), e.clone());
+          named_enums.entry(def_name.to_string()).or_insert_with(|| e.clone());
+        }
+        _ => {}
+      }
+    }
+  }
 
   for (ns_arc, module) in &mut program.modules {
     let ns = ns_arc.as_ref();
@@ -773,20 +963,24 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
       match &mut def.kind {
         TypedDefKind::Function(f) => {
           normalize_perceus_typed_fn(f, ns);
-          if def_name.contains(":impl-")
-            && f.params.first().is_some_and(|p0| match p0.ty.as_ref() {
-              CalcitTypeAnnotation::TypeVar(v) => v.as_ref() == "Self",
-              CalcitTypeAnnotation::TypeRef(n, _) => n.trim_start_matches('\'').trim_start_matches(':') == "Self",
-              _ => false,
-            })
-          {
-            let p0_sym = f.params[0].sym.clone();
-            let p0_idx = f.params[0].idx;
-            if let Some(concrete_self) = f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0_sym, p0_idx)) {
-              for p in &mut f.params {
-                p.ty = substitute_self_type_in_ann(&p.ty, &concrete_self);
+          if def_name.contains(":impl-") && !f.params.is_empty() {
+            let p0 = &f.params[0];
+            let p0_sym = p0.sym.clone();
+            let p0_idx = p0.idx;
+            let concrete_self = resolve_impl_receiver_type_in_ns(def_name, ns, &named_structs, &named_enums).or_else(|| {
+              if is_self_type_ann(p0.ty.as_ref()) {
+                f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0_sym, p0_idx))
+              } else if !matches!(
+                p0.ty.as_ref(),
+                calcit::CalcitTypeAnnotation::Dynamic | calcit::CalcitTypeAnnotation::Never
+              ) {
+                Some(p0.ty.clone())
+              } else {
+                None
               }
-              f.return_ty = substitute_self_type_in_ann(&f.return_ty, &concrete_self);
+            });
+            if let Some(concrete_self) = concrete_self {
+              substitute_self_in_typed_fn(f, &concrete_self);
               def.schema = substitute_self_type_in_ann(&def.schema, &concrete_self);
             }
           }
@@ -807,8 +1001,27 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
           *s = Arc::new(cloned);
         }
         TypedDefKind::ImplDef(imp) => {
+          let def_recv = resolve_impl_receiver_type_in_ns(def_name, ns, &named_structs, &named_enums);
           for (_, m_expr) in &mut imp.methods {
             normalize_perceus_typed_expr(m_expr, ns);
+            if let TypedExprKind::Lambda(f) = &mut m_expr.kind {
+              let body_recv = f.params.first().and_then(|p0| {
+                if is_self_type_ann(p0.ty.as_ref()) {
+                  f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0.sym, p0.idx))
+                } else if !matches!(
+                  p0.ty.as_ref(),
+                  calcit::CalcitTypeAnnotation::Dynamic | calcit::CalcitTypeAnnotation::Never
+                ) {
+                  Some(p0.ty.clone())
+                } else {
+                  None
+                }
+              });
+              if let Some(concrete_self) = def_recv.clone().or(body_recv) {
+                substitute_self_in_typed_fn(f, &concrete_self);
+                m_expr.ty = substitute_self_type_in_ann(&m_expr.ty, &concrete_self);
+              }
+            }
           }
         }
         TypedDefKind::Const(e) => normalize_perceus_typed_expr(e, ns),

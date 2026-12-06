@@ -585,12 +585,26 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
 // ---------------------------------------------------------------------------
 
 /// Free-list bucket table lives at `64..576` (128 `i32` head pointers for
-/// 8-byte size classes up to 1016 bytes). Heap bump allocation starts at 1024.
+/// 8-byte size classes up to 1016 bytes). Address-ordered coalescing large-block
+/// (`>= 1024` bytes) free-list head lives at `640`. Heap bump allocation starts at 1024.
 const FREE_LIST_TABLE_BASE: i32 = 64;
 const FREE_LIST_BUCKETS: i32 = 128;
 const FREE_LIST_MAX_BYTES: i32 = FREE_LIST_BUCKETS * 8;
+const LARGE_BLOCK_SIZE_TAG: i32 = 0xFFFF;
+const LARGE_BLOCK_KIND_ONLY: i32 = LARGE_BLOCK_SIZE_TAG << 16;
+const LARGE_BLOCK_PREFIX_BYTES: i32 = 8;
+const LARGE_BLOCK_MIN_SPLIT_REM: i32 = FREE_LIST_MAX_BYTES + LARGE_BLOCK_PREFIX_BYTES;
+const LARGE_FREE_LIST_HEAD: i32 = 640;
 const HEAP_BASE: i32 = 1024;
 const MIN_ALLOC_BYTES: i32 = 16;
+
+fn compute_header_size_tag(total_bytes: i32) -> i32 {
+  if total_bytes < FREE_LIST_MAX_BYTES {
+    total_bytes
+  } else {
+    LARGE_BLOCK_SIZE_TAG
+  }
+}
 
 /// Built-in heap object descriptor IDs stored in `header_word1 & 0xFFFF`.
 const DESC_STRING: i32 = 1;
@@ -2171,7 +2185,7 @@ impl TypeRegistry {
     }
     let desc_id = self.alloc_desc_id();
     let total_bytes = (8 + (fields.len() as i32) * 8).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.structs.len();
     self.structs.push(StructLayout {
@@ -2197,7 +2211,7 @@ impl TypeRegistry {
     let desc_id = self.alloc_desc_id();
     let max_arity = variants.iter().map(|v| v.payloads.len()).max().unwrap_or(0);
     let total_bytes = (16 + (max_arity as i32) * 8).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.enums.len();
     self.enums.push(EnumLayout {
@@ -2239,7 +2253,7 @@ impl TypeRegistry {
     let has_heap = captures.iter().any(|(_, own)| own.is_heap_managed());
     let desc_id = if has_heap { self.alloc_desc_id() } else { DESC_CLOSURE_SCALAR };
     let total_bytes = (16 + (captures.len() as i32) * 8).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
     let idx = self.closures.len();
     self.closures.push(ClosureLayout {
@@ -2441,7 +2455,13 @@ impl TypeRegistry {
       "Tag" => Some(Arc::new(CalcitTypeAnnotation::Tag)),
       "Nil" => Some(Arc::new(CalcitTypeAnnotation::Nil)),
       "Unit" => Some(Arc::new(CalcitTypeAnnotation::Unit)),
-      _ => None,
+      _ => {
+        if let Some(num_ty) = calcit_core::calcit::CalcitNumericRefinement::from_name(type_short) {
+          return Some(Arc::new(CalcitTypeAnnotation::Numeric(num_ty)));
+        }
+        let cand = CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new()));
+        unwrap_schema_alias(&cand)
+      }
     }
   }
 
@@ -3568,21 +3588,28 @@ impl TypeRegistry {
 // ---------------------------------------------------------------------------
 
 /// `$alloc(bytes: i32) -> i32`:
-/// Aligns `bytes` to 8 bytes (min 16), pops from the size-class free list when
-/// available, or bump-allocates (growing linear memory on demand).
+/// Aligns `bytes` to 8 bytes (min 16):
+/// - Small blocks (`16..=1016` bytes): pops from the exact 8-byte size-class free list
+///   or bump-allocates directly.
+/// - Large blocks (`>= 1024` bytes, full `u32` capacity): searches/splits the
+///   address-ordered coalescing large-block free list, or bump-allocates an 8-byte
+///   prefix `[usable_bytes: u32, 0: u32]` immediately before the 8-byte aligned `ptr`.
+///
 /// Initializes `rc = 1` and increments `$live_allocs` and `$total_allocs`.
 fn build_rt_alloc() -> Function {
   // Param 0: bytes (i32)
   // Local 1: bucket (i32)
-  // Local 2: head_addr (i32)
-  // Local 3: ptr (i32)
-  // Local 4: new_end (i32)
-  // Local 5: cur_bytes (i32)
-  let mut f = Function::new([(5, ValType::I32)]);
+  // Local 2: head_or_prev (i32)
+  // Local 3: ptr_or_cur (i32)
+  // Local 4: new_end_or_usable (i32)
+  // Local 5: cur_bytes_or_split (i32)
+  // Local 6: chunk_bytes (i32)
+  // Local 7: next_raw (i32)
+  let mut f = Function::new([(7, ValType::I32)]);
 
-  // Trap on negative sizes or sizes that would overflow 8-byte alignment (`(bytes as u32) > (i32::MAX - 7) as u32`).
+  // Trap on negative sizes or sizes that would overflow 8-byte alignment + 8-byte large prefix.
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Const(i32::MAX - 7));
+  f.instruction(&Instruction::I32Const(i32::MAX - 15));
   f.instruction(&Instruction::I32GtU);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::Unreachable);
@@ -3596,10 +3623,10 @@ fn build_rt_alloc() -> Function {
   f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::LocalSet(0));
 
-  // if bytes < MIN_ALLOC_BYTES { bytes = MIN_ALLOC_BYTES }
+  // if bytes <u MIN_ALLOC_BYTES { bytes = MIN_ALLOC_BYTES }
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(MIN_ALLOC_BYTES));
-  f.instruction(&Instruction::I32LtS);
+  f.instruction(&Instruction::I32LtU);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::I32Const(MIN_ALLOC_BYTES));
   f.instruction(&Instruction::LocalSet(0));
@@ -3611,7 +3638,7 @@ fn build_rt_alloc() -> Function {
   f.instruction(&Instruction::I32ShrU);
   f.instruction(&Instruction::LocalSet(1));
 
-  // Try free list when bucket < FREE_LIST_BUCKETS.
+  // Small blocks (`bytes < 1024`): segregated 8-byte size classes.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(FREE_LIST_BUCKETS));
   f.instruction(&Instruction::I32LtU);
@@ -3636,12 +3663,17 @@ fn build_rt_alloc() -> Function {
       f.instruction(&Instruction::I32Load(mem_i32(0)));
       f.instruction(&Instruction::I32Store(mem_i32(0)));
 
-      // Initialize rc = 1
+      // Initialize rc = 1 and size_tag = bytes
       f.instruction(&Instruction::LocalGet(3));
       f.instruction(&Instruction::I32Const(1));
       f.instruction(&Instruction::I32Store(mem_i32(0)));
 
-      // live_allocs += 1; total_allocs += 1
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+
       emit_inc_global(&mut f, GLOBAL_LIVE_ALLOCS);
       emit_inc_global(&mut f, GLOBAL_TOTAL_ALLOCS);
 
@@ -3649,13 +3681,187 @@ fn build_rt_alloc() -> Function {
       f.instruction(&Instruction::Return);
     }
     f.instruction(&Instruction::End);
+
+    // Bump-allocate small block from $heap_ptr.
+    f.instruction(&Instruction::GlobalGet(GLOBAL_HEAP_PTR));
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalTee(4));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::Unreachable);
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::MemorySize(0));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Shl);
+    f.instruction(&Instruction::LocalSet(5));
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::I32Const(65535));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::I32ShrU);
+      f.instruction(&Instruction::MemoryGrow(0));
+      f.instruction(&Instruction::I32Const(-1));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::Unreachable);
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::GlobalSet(GLOBAL_HEAP_PTR));
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Shl);
+    f.instruction(&Instruction::I32Store(mem_i32(4)));
+
+    emit_inc_global(&mut f, GLOBAL_LIVE_ALLOCS);
+    emit_inc_global(&mut f, GLOBAL_TOTAL_ALLOCS);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::Return);
   }
   f.instruction(&Instruction::End);
 
-  // Bump-allocate from $heap_ptr.
+  // Large blocks (`bytes >= 1024`): search address-ordered coalescing free list.
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(2)); // prev_raw = 0
+  f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
+  f.instruction(&Instruction::I32Load(mem_i32(0)));
+  f.instruction(&Instruction::LocalSet(3)); // cur_raw = head
+
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  {
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::BrIf(1));
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Load(mem_i32(0)));
+    f.instruction(&Instruction::LocalSet(4)); // cur_usable
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Load(mem_i32(8)));
+    f.instruction(&Instruction::LocalSet(7)); // next_raw
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      // Split remainder when `cur_usable - bytes >= LARGE_BLOCK_MIN_SPLIT_REM` (1032).
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Sub);
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_MIN_SPLIT_REM));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        // split_raw = cur_raw + 8 + bytes
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalTee(5));
+
+        // split_raw.usable = (cur_usable - bytes) - 8
+        f.instruction(&Instruction::LocalGet(4));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Store(mem_i32(4)));
+
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::LocalSet(7));
+
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::LocalGet(0));
+        f.instruction(&Instruction::I32Store(mem_i32(0)));
+      }
+      f.instruction(&Instruction::End);
+
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+      }
+      f.instruction(&Instruction::Else);
+      {
+        f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32Store(mem_i32(0)));
+      }
+      f.instruction(&Instruction::End);
+
+      // ptr = cur_raw + 8
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalTee(3));
+      f.instruction(&Instruction::I32Const(1));
+      f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_KIND_ONLY));
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+
+      emit_inc_global(&mut f, GLOBAL_LIVE_ALLOCS);
+      emit_inc_global(&mut f, GLOBAL_TOTAL_ALLOCS);
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::LocalSet(2));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::LocalSet(3));
+    f.instruction(&Instruction::Br(0));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  // Bump-allocate large block: chunk_bytes = bytes + 8
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(6));
+
   f.instruction(&Instruction::GlobalGet(GLOBAL_HEAP_PTR));
   f.instruction(&Instruction::LocalTee(3));
-  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalTee(4));
   f.instruction(&Instruction::LocalGet(3));
@@ -3664,19 +3870,16 @@ fn build_rt_alloc() -> Function {
   f.instruction(&Instruction::Unreachable);
   f.instruction(&Instruction::End);
 
-  // cur_bytes = memory.size << 16
   f.instruction(&Instruction::MemorySize(0));
   f.instruction(&Instruction::I32Const(16));
   f.instruction(&Instruction::I32Shl);
   f.instruction(&Instruction::LocalSet(5));
 
-  // Grow memory if new_end > cur_bytes.
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32GtU);
   f.instruction(&Instruction::If(BlockType::Empty));
   {
-    // needed_pages = ((new_end - cur_bytes) + 65535) >> 16
     f.instruction(&Instruction::LocalGet(4));
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::I32Sub);
@@ -3693,14 +3896,29 @@ fn build_rt_alloc() -> Function {
   }
   f.instruction(&Instruction::End);
 
-  // Advance $heap_ptr.
   f.instruction(&Instruction::LocalGet(4));
   f.instruction(&Instruction::GlobalSet(GLOBAL_HEAP_PTR));
 
-  // Initialize rc = 1.
+  // Prefix at raw_ptr: [bytes: u32, 0: u32]
   f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(mem_i32(4)));
+
+  // Object pointer = raw_ptr + 8
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(3));
   f.instruction(&Instruction::I32Const(1));
   f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::I32Const(LARGE_BLOCK_KIND_ONLY));
+  f.instruction(&Instruction::I32Store(mem_i32(4)));
 
   emit_inc_global(&mut f, GLOBAL_LIVE_ALLOCS);
   emit_inc_global(&mut f, GLOBAL_TOTAL_ALLOCS);
@@ -3711,15 +3929,18 @@ fn build_rt_alloc() -> Function {
 }
 
 /// `$free(ptr: i32)`:
-/// Pushes `ptr` onto the size-class free list (read from header's `kind_and_size`)
-/// and decrements `$live_allocs`.
+/// Returns `ptr` to either the small size-class free list (`< 1024` bytes) or the
+/// address-ordered coalescing large-block free list (`>= 1024` bytes), and decrements `$live_allocs`.
 fn build_rt_free() -> Function {
   // Param 0: ptr (i32)
   // Local 1: bucket (i32)
-  // Local 2: head_addr (i32)
-  let mut f = Function::new([(2, ValType::I32)]);
+  // Local 2: head_or_prev (i32)
+  // Local 3: raw_ptr (i32)
+  // Local 4: cur_raw (i32)
+  // Local 5: usable (i32)
+  let mut f = Function::new([(5, ValType::I32)]);
 
-  // bucket = ((load_i32(ptr + 4) >> 16) & 0xFFFF) >> 3
+  // bucket = ((load_i32(ptr + 4) >>> 16) & 0xFFFF) >>> 3
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Load(mem_i32(4)));
   f.instruction(&Instruction::I32Const(16));
@@ -3750,6 +3971,127 @@ fn build_rt_free() -> Function {
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Store(mem_i32(0)));
+  }
+  f.instruction(&Instruction::Else);
+  {
+    // raw_ptr = ptr - 8
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::LocalSet(3));
+
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(2)); // prev_raw = 0
+    f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
+    f.instruction(&Instruction::I32Load(mem_i32(0)));
+    f.instruction(&Instruction::LocalSet(4)); // cur_raw = head
+
+    // Find insertion point in address-ordered free list: stop when cur_raw == 0 || cur_raw >=u raw_ptr
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32GeU);
+      f.instruction(&Instruction::I32Or);
+      f.instruction(&Instruction::BrIf(1));
+
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::LocalSet(2));
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(4));
+      f.instruction(&Instruction::Br(0));
+    }
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+
+    // Coalesce with immediate successor `cur_raw` if `cur_raw != 0 && raw_ptr + 8 + usable == cur_raw`.
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Load(mem_i32(0)));
+    f.instruction(&Instruction::LocalSet(5));
+
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(5));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Load(mem_i32(0)));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+    }
+    f.instruction(&Instruction::Else);
+    {
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+    }
+    f.instruction(&Instruction::End);
+
+    // Link or coalesce with predecessor `prev_raw`.
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Load(mem_i32(0)));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Eq);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::I32Load(mem_i32(0)));
+        f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Load(mem_i32(0)));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+      }
+      f.instruction(&Instruction::Else);
+      {
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Store(mem_i32(8)));
+      }
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::Else);
+    {
+      f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::I32Store(mem_i32(0)));
+    }
+    f.instruction(&Instruction::End);
   }
   f.instruction(&Instruction::End);
 
@@ -4106,21 +4448,116 @@ fn build_rt_rc_drop_reuse() -> Function {
 }
 
 /// `$alloc_reuse(reuse_ptr: i32, bytes: i32) -> i32`:
-/// Reuses `reuse_ptr` (incrementing `$reuse_hits`) when non-zero, else calls `$alloc(bytes)`.
+/// When `reuse_ptr != 0`, verifies that the reused block's byte capacity matches
+/// `bytes` (both for `< 1024`B small blocks and `>= 1024`B large blocks).
+/// If matched, increments `$reuse_hits` and returns `reuse_ptr`; if mismatched,
+/// frees `reuse_ptr` via `$free` and falls back to `$alloc(bytes)`.
 fn build_rt_alloc_reuse() -> Function {
-  let mut f = Function::new([]);
+  // Param 0: reuse_ptr (i32)
+  // Param 1: bytes (i32)
+  // Local 2: aligned_bytes (i32)
+  // Local 3: size_tag (i32)
+  // Local 4: old_cap (i32)
+  let mut f = Function::new([(3, ValType::I32)]);
+
   f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-  {
-    emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
-    f.instruction(&Instruction::LocalGet(0));
-  }
-  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::If(BlockType::Empty));
   {
     f.instruction(&Instruction::LocalGet(1));
-    f.instruction(&Instruction::Call(FN_ALLOC));
+    f.instruction(&Instruction::I32Const(i32::MAX - 15));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      // aligned_bytes = max((bytes + 7) & -8, MIN_ALLOC_BYTES)
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Const(7));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Const(-8));
+      f.instruction(&Instruction::I32And);
+      f.instruction(&Instruction::LocalTee(2));
+      f.instruction(&Instruction::I32Const(MIN_ALLOC_BYTES));
+      f.instruction(&Instruction::I32LtU);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(MIN_ALLOC_BYTES));
+      f.instruction(&Instruction::LocalSet(2));
+      f.instruction(&Instruction::End);
+
+      // size_tag = load_i32(reuse_ptr + 4) >>> 16
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(4)));
+      f.instruction(&Instruction::I32Const(16));
+      f.instruction(&Instruction::I32ShrU);
+      f.instruction(&Instruction::LocalSet(3));
+
+      f.instruction(&Instruction::LocalGet(2));
+      f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      f.instruction(&Instruction::I32LtU);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      {
+        // Small block target: require exact size_tag == aligned_bytes
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Store(mem_i32(0)));
+          emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::Return);
+        }
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::Else);
+      {
+        // Large block target: require size_tag >= FREE_LIST_MAX_BYTES and old_cap in [aligned_bytes, aligned_bytes + 1032)
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(0));
+          f.instruction(&Instruction::I32Const(LARGE_BLOCK_PREFIX_BYTES));
+          f.instruction(&Instruction::I32Sub);
+          f.instruction(&Instruction::I32Load(mem_i32(0)));
+          f.instruction(&Instruction::LocalTee(4));
+          f.instruction(&Instruction::LocalGet(2));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          {
+            f.instruction(&Instruction::LocalGet(4));
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(LARGE_BLOCK_MIN_SPLIT_REM));
+            f.instruction(&Instruction::I32LtU);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            {
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::I32Const(1));
+              f.instruction(&Instruction::I32Store(mem_i32(0)));
+              emit_inc_global(&mut f, GLOBAL_REUSE_HITS);
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::Return);
+            }
+            f.instruction(&Instruction::End);
+          }
+          f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::End);
+    }
+    f.instruction(&Instruction::End);
+
+    // Mismatched capacity: reclaim old shell before allocating fresh block.
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::Call(FN_FREE));
   }
   f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::Call(FN_ALLOC));
   f.instruction(&Instruction::End);
   f
 }
@@ -4141,7 +4578,7 @@ fn emit_inc_global(f: &mut Function, global_idx: u32) {
 
 fn emit_header_word1_const_desc(f: &mut Function, aligned_bytes_local: u32, desc_id: i32) {
   f.instruction(&Instruction::LocalGet(aligned_bytes_local));
-  f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+  f.instruction(&Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
   f.instruction(&Instruction::LocalGet(aligned_bytes_local));
   f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
   f.instruction(&Instruction::I32LtU);
@@ -4154,7 +4591,7 @@ fn emit_header_word1_const_desc(f: &mut Function, aligned_bytes_local: u32, desc
 
 fn emit_header_word1_local_desc(f: &mut Function, aligned_bytes_local: u32, desc_id_local: u32) {
   f.instruction(&Instruction::LocalGet(aligned_bytes_local));
-  f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
+  f.instruction(&Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
   f.instruction(&Instruction::LocalGet(aligned_bytes_local));
   f.instruction(&Instruction::I32Const(FREE_LIST_MAX_BYTES));
   f.instruction(&Instruction::I32LtU);
@@ -7898,7 +8335,7 @@ impl<'a> FnCodegen<'a> {
     let desc_id = if is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
     let len = elements.len() as i32;
     let total_bytes = (16 + len * 8).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
     let ptr = self.alloc_local(ValType::I32);
@@ -8336,9 +8773,9 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::Call(FN_ALLOC));
       self.emit(Instruction::LocalTee(dst_tmp));
 
-      // (min(total_bytes, FREE_LIST_MAX_BYTES) << 16) | desc_id
+      // (select(total_bytes, LARGE_BLOCK_SIZE_TAG, total_bytes <u FREE_LIST_MAX_BYTES) << 16) | desc_id
       self.emit(Instruction::LocalGet(total_bytes));
-      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
       self.emit(Instruction::LocalGet(total_bytes));
       self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
       self.emit(Instruction::I32LtU);
@@ -8585,102 +9022,192 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Load(mem_i32(8)));
     self.emit(Instruction::LocalSet(len_tmp));
 
-    let total_bytes = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalGet(len_tmp));
-    self.emit(Instruction::I32Const(3));
-    self.emit(Instruction::I32Shl);
-    self.emit(Instruction::I32Const(16));
-    self.emit(Instruction::I32Add);
-    self.emit(Instruction::LocalTee(total_bytes));
-
-    let dst_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::Call(FN_ALLOC));
-    self.emit(Instruction::LocalTee(dst_tmp));
-
-    self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
-    self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
-    self.emit(Instruction::I32LtU);
-    self.emit(Instruction::Select);
-    self.emit(Instruction::I32Const(16));
-    self.emit(Instruction::I32Shl);
-    self.emit(Instruction::I32Const(out_desc_id & 0xFFFF));
-    self.emit(Instruction::I32Or);
-    self.emit(Instruction::I32Store(mem_i32(4)));
-
-    self.emit(Instruction::LocalGet(dst_tmp));
-    self.emit(Instruction::LocalGet(len_tmp));
-    self.emit(Instruction::I32Store(mem_i32(8)));
-
-    self.emit(Instruction::LocalGet(dst_tmp));
-    self.emit(Instruction::LocalGet(len_tmp));
-    self.emit(Instruction::I32Store(mem_i32(12)));
-
     let sig_idx = self.intern_sig(vec![ValType::I32, in_val_ty], vec![out_val_ty]);
-    let i_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::LocalSet(i_tmp));
 
-    self.emit(Instruction::Block(BlockType::Empty));
-    self.emit(Instruction::Loop(BlockType::Empty));
-    self.block_depth += 2;
+    // When `xs.rc == 1`, map uniform 8-byte slots in place and update descriptor kind.
+    self.emit(Instruction::LocalGet(xs_tmp));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
     {
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::LocalGet(len_tmp));
-      self.emit(Instruction::I32GeU);
-      self.emit(Instruction::BrIf(1));
+      let i_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(i_tmp));
 
-      let elem_tmp = self.alloc_local(in_val_ty);
-      self.emit(Instruction::LocalGet(xs_tmp));
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, in_val_ty);
-      self.emit(Instruction::LocalSet(elem_tmp));
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
 
-      if in_is_heap {
-        self.emit(Instruction::LocalGet(elem_tmp));
+        let elem_tmp = self.alloc_local(in_val_ty);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, in_val_ty);
+        self.emit(Instruction::LocalSet(elem_tmp));
+
+        // Transfer xs[i]'s 1 owned reference directly into `fn_tmp(elem_tmp)` without $rc_dup,
+        // enabling in-place reuse inside `fn_tmp` when the element itself has rc == 1.
+        self.emit(Instruction::LocalGet(fn_tmp));
         self.emit(Instruction::Call(FN_RC_DUP));
+
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::LocalGet(elem_tmp));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: sig_idx,
+          table_index: 0,
+        });
+        let mapped_tmp = self.alloc_local(out_val_ty);
+        self.emit(Instruction::LocalSet(mapped_tmp));
+
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(mapped_tmp));
+        self.emit_store_slot(16, out_val_ty);
+
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(i_tmp));
+        self.emit(Instruction::Br(0));
       }
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::Call(FN_RC_DUP));
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      // Update descriptor kind (`DESC_LIST_SCALAR` <-> `DESC_LIST_HEAP`) while preserving size_tag.
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::I32Load(mem_i32(4)));
+      self.emit(Instruction::I32Const(-65536));
+      self.emit(Instruction::I32And);
+      self.emit(Instruction::I32Const(out_desc_id & 0xFFFF));
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::I32Store(mem_i32(4)));
 
       self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::LocalGet(elem_tmp));
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::CallIndirect {
-        type_index: sig_idx,
-        table_index: 0,
-      });
-      let mapped_tmp = self.alloc_local(out_val_ty);
-      self.emit(Instruction::LocalSet(mapped_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
 
-      self.emit(Instruction::LocalGet(dst_tmp));
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit(Instruction::LocalGet(mapped_tmp));
-      self.emit_store_slot(16, out_val_ty);
-
-      self.emit(Instruction::LocalGet(i_tmp));
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
       self.emit(Instruction::I32Const(1));
       self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+
+      self.emit(Instruction::LocalGet(xs_tmp));
+    }
+    self.emit(Instruction::Else);
+    {
+      let total_bytes = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalTee(total_bytes));
+
+      let dst_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(dst_tmp));
+
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::Select);
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(out_desc_id & 0xFFFF));
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::I32Store(mem_i32(4)));
+
+      self.emit(Instruction::LocalGet(dst_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(dst_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Store(mem_i32(12)));
+
+      let i_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
       self.emit(Instruction::LocalSet(i_tmp));
-      self.emit(Instruction::Br(0));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+
+        let elem_tmp = self.alloc_local(in_val_ty);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, in_val_ty);
+        self.emit(Instruction::LocalSet(elem_tmp));
+
+        if in_is_heap {
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::LocalGet(elem_tmp));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: sig_idx,
+          table_index: 0,
+        });
+        let mapped_tmp = self.alloc_local(out_val_ty);
+        self.emit(Instruction::LocalSet(mapped_tmp));
+
+        self.emit(Instruction::LocalGet(dst_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(mapped_tmp));
+        self.emit_store_slot(16, out_val_ty);
+
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(i_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(dst_tmp));
     }
     self.emit(Instruction::End);
-    self.emit(Instruction::End);
-    self.block_depth -= 2;
-
-    self.emit(Instruction::LocalGet(fn_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(xs_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(dst_tmp));
+    self.block_depth -= 1;
     Ok(())
   }
 
@@ -8721,122 +9248,227 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Load(mem_i32(8)));
     self.emit(Instruction::LocalSet(len_tmp));
 
-    let total_bytes = self.alloc_local(ValType::I32);
-    self.emit(Instruction::LocalGet(len_tmp));
-    self.emit(Instruction::I32Const(3));
-    self.emit(Instruction::I32Shl);
-    self.emit(Instruction::I32Const(16));
-    self.emit(Instruction::I32Add);
-    self.emit(Instruction::LocalTee(total_bytes));
-
-    let dst_tmp = self.alloc_local(ValType::I32);
-    self.emit(Instruction::Call(FN_ALLOC));
-    self.emit(Instruction::LocalTee(dst_tmp));
-
-    self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
-    self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
-    self.emit(Instruction::I32LtU);
-    self.emit(Instruction::Select);
-    self.emit(Instruction::I32Const(16));
-    self.emit(Instruction::I32Shl);
-    self.emit(Instruction::I32Const(desc_id & 0xFFFF));
-    self.emit(Instruction::I32Or);
-    self.emit(Instruction::I32Store(mem_i32(4)));
-
-    self.emit(Instruction::LocalGet(dst_tmp));
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::I32Store(mem_i32(8)));
-
-    self.emit(Instruction::LocalGet(dst_tmp));
-    self.emit(Instruction::LocalGet(len_tmp));
-    self.emit(Instruction::I32Store(mem_i32(12)));
-
     let sig_idx = self.intern_sig(vec![ValType::I32, elem_val_ty], vec![ValType::I32]);
-    let i_tmp = self.alloc_local(ValType::I32);
-    let out_len = self.alloc_local(ValType::I32);
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::LocalSet(i_tmp));
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::LocalSet(out_len));
 
-    self.emit(Instruction::Block(BlockType::Empty));
-    self.emit(Instruction::Loop(BlockType::Empty));
-    self.block_depth += 2;
+    // When `xs.rc == 1`, compact kept elements in place using a write cursor and `$rc_drop` rejected heap items.
+    self.emit(Instruction::LocalGet(xs_tmp));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
     {
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::LocalGet(len_tmp));
-      self.emit(Instruction::I32GeU);
-      self.emit(Instruction::BrIf(1));
+      let i_tmp = self.alloc_local(ValType::I32);
+      let out_len = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(i_tmp));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(out_len));
 
-      let elem_tmp = self.alloc_local(elem_val_ty);
-      self.emit(Instruction::LocalGet(xs_tmp));
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, elem_val_ty);
-      self.emit(Instruction::LocalSet(elem_tmp));
-
-      if elem_is_heap {
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit(Instruction::Call(FN_RC_DUP));
-      }
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::Call(FN_RC_DUP));
-
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::LocalGet(elem_tmp));
-      self.emit(Instruction::LocalGet(fn_tmp));
-      self.emit(Instruction::I32Load(mem_i32(8)));
-      self.emit(Instruction::CallIndirect {
-        type_index: sig_idx,
-        table_index: 0,
-      });
-
-      self.emit(Instruction::If(BlockType::Empty));
-      self.block_depth += 1;
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
       {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+
+        let elem_tmp = self.alloc_local(elem_val_ty);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, elem_val_ty);
+        self.emit(Instruction::LocalSet(elem_tmp));
+
         if elem_is_heap {
           self.emit(Instruction::LocalGet(elem_tmp));
           self.emit(Instruction::Call(FN_RC_DUP));
         }
-        self.emit(Instruction::LocalGet(dst_tmp));
-        self.emit(Instruction::LocalGet(out_len));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::LocalGet(elem_tmp));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: sig_idx,
+          table_index: 0,
+        });
+
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          self.emit(Instruction::LocalGet(xs_tmp));
+          self.emit(Instruction::LocalGet(out_len));
+          self.emit(Instruction::I32Const(3));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit_store_slot(16, elem_val_ty);
+
+          self.emit(Instruction::LocalGet(out_len));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(out_len));
+        }
+        self.emit(Instruction::Else);
+        {
+          if elem_is_heap {
+            self.emit(Instruction::LocalGet(elem_tmp));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(i_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::LocalGet(out_len));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+
+      self.emit(Instruction::LocalGet(xs_tmp));
+    }
+    self.emit(Instruction::Else);
+    {
+      let total_bytes = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Const(3));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::LocalTee(total_bytes));
+
+      let dst_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::Call(FN_ALLOC));
+      self.emit(Instruction::LocalTee(dst_tmp));
+
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
+      self.emit(Instruction::LocalGet(total_bytes));
+      self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+      self.emit(Instruction::I32LtU);
+      self.emit(Instruction::Select);
+      self.emit(Instruction::I32Const(16));
+      self.emit(Instruction::I32Shl);
+      self.emit(Instruction::I32Const(desc_id & 0xFFFF));
+      self.emit(Instruction::I32Or);
+      self.emit(Instruction::I32Store(mem_i32(4)));
+
+      self.emit(Instruction::LocalGet(dst_tmp));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(dst_tmp));
+      self.emit(Instruction::LocalGet(len_tmp));
+      self.emit(Instruction::I32Store(mem_i32(12)));
+
+      let i_tmp = self.alloc_local(ValType::I32);
+      let out_len = self.alloc_local(ValType::I32);
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(i_tmp));
+      self.emit(Instruction::I32Const(0));
+      self.emit(Instruction::LocalSet(out_len));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+
+        let elem_tmp = self.alloc_local(elem_val_ty);
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(i_tmp));
         self.emit(Instruction::I32Const(3));
         self.emit(Instruction::I32Shl);
         self.emit(Instruction::I32Add);
-        self.emit(Instruction::LocalGet(elem_tmp));
-        self.emit_store_slot(16, elem_val_ty);
+        self.emit_load_slot(16, elem_val_ty);
+        self.emit(Instruction::LocalSet(elem_tmp));
 
-        self.emit(Instruction::LocalGet(out_len));
+        if elem_is_heap {
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::LocalGet(elem_tmp));
+        self.emit(Instruction::LocalGet(fn_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: sig_idx,
+          table_index: 0,
+        });
+
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          if elem_is_heap {
+            self.emit(Instruction::LocalGet(elem_tmp));
+            self.emit(Instruction::Call(FN_RC_DUP));
+          }
+          self.emit(Instruction::LocalGet(dst_tmp));
+          self.emit(Instruction::LocalGet(out_len));
+          self.emit(Instruction::I32Const(3));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(elem_tmp));
+          self.emit_store_slot(16, elem_val_ty);
+
+          self.emit(Instruction::LocalGet(out_len));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(out_len));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+
+        self.emit(Instruction::LocalGet(i_tmp));
         self.emit(Instruction::I32Const(1));
         self.emit(Instruction::I32Add);
-        self.emit(Instruction::LocalSet(out_len));
+        self.emit(Instruction::LocalSet(i_tmp));
+        self.emit(Instruction::Br(0));
       }
       self.emit(Instruction::End);
-      self.block_depth -= 1;
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
 
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(1));
-      self.emit(Instruction::I32Add);
-      self.emit(Instruction::LocalSet(i_tmp));
-      self.emit(Instruction::Br(0));
+      self.emit(Instruction::LocalGet(dst_tmp));
+      self.emit(Instruction::LocalGet(out_len));
+      self.emit(Instruction::I32Store(mem_i32(8)));
+
+      self.emit(Instruction::LocalGet(fn_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(dst_tmp));
     }
     self.emit(Instruction::End);
-    self.emit(Instruction::End);
-    self.block_depth -= 2;
-
-    self.emit(Instruction::LocalGet(dst_tmp));
-    self.emit(Instruction::LocalGet(out_len));
-    self.emit(Instruction::I32Store(mem_i32(8)));
-
-    self.emit(Instruction::LocalGet(fn_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(xs_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(dst_tmp));
+    self.block_depth -= 1;
     Ok(())
   }
 
@@ -9043,7 +9675,7 @@ impl<'a> FnCodegen<'a> {
     let desc_id = if is_heap { DESC_SET_HEAP } else { DESC_SET_SCALAR };
     let cap = elements.len() as i32;
     let total_bytes = (16 + cap * 8).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
     let ptr = self.alloc_local(ValType::I32);
@@ -9458,7 +10090,7 @@ impl<'a> FnCodegen<'a> {
     );
     let cap = entries.len() as i32;
     let total_bytes = (16 + cap * 16).max(MIN_ALLOC_BYTES);
-    let size_tag = total_bytes.min(FREE_LIST_MAX_BYTES);
+    let size_tag = compute_header_size_tag(total_bytes);
     let kind_and_size = (size_tag << 16) | (desc_id & 0xFFFF);
 
     let mut ptr = self.alloc_local(ValType::I32);
@@ -12166,7 +12798,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalTee(dst));
 
     self.emit(Instruction::LocalGet(aligned));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+    self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
     self.emit(Instruction::LocalGet(aligned));
     self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
     self.emit(Instruction::I32LtU);
@@ -12808,7 +13440,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalTee(dst));
 
     self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+    self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
     self.emit(Instruction::LocalGet(total_bytes));
     self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
     self.emit(Instruction::I32LtU);
@@ -13816,7 +14448,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::LocalTee(dst));
 
     self.emit(Instruction::LocalGet(total_bytes));
-    self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
+    self.emit(Instruction::I32Const(LARGE_BLOCK_SIZE_TAG));
     self.emit(Instruction::LocalGet(total_bytes));
     self.emit(Instruction::I32Const(FREE_LIST_MAX_BYTES));
     self.emit(Instruction::I32LtU);
@@ -13930,6 +14562,12 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Add);
       self.emit(Instruction::LocalGet(val_tmp));
       self.emit_store_slot(16, elem_val_ty);
+
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
+
       self.emit(Instruction::LocalGet(xs_tmp));
     }
     self.emit(Instruction::Else);
@@ -14288,59 +14926,153 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Load(mem_i32(8)));
     self.emit(Instruction::LocalSet(len_tmp));
 
-    let dst = self.emit_alloc_list_of_len(len_tmp, desc_id);
-    let i_tmp = self.alloc_local(ValType::I32);
-    let val_tmp = self.alloc_local(elem_val_ty);
-    self.emit(Instruction::I32Const(0));
-    self.emit(Instruction::LocalSet(i_tmp));
-
-    self.emit(Instruction::Block(BlockType::Empty));
-    self.emit(Instruction::Loop(BlockType::Empty));
-    self.block_depth += 2;
+    // When `xs.rc == 1`, reverse uniform 8-byte slots in place with a two-pointer swap.
+    self.emit(Instruction::LocalGet(xs_tmp));
+    self.emit(Instruction::I32Load(mem_i32(0)));
+    self.emit(Instruction::I32Const(1));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
     {
-      self.emit(Instruction::LocalGet(i_tmp));
       self.emit(Instruction::LocalGet(len_tmp));
-      self.emit(Instruction::I32GeU);
-      self.emit(Instruction::BrIf(1));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32GtU);
+      self.emit(Instruction::If(BlockType::Empty));
+      self.block_depth += 1;
+      {
+        let lo = self.alloc_local(ValType::I32);
+        let hi = self.alloc_local(ValType::I32);
+        let lo_addr = self.alloc_local(ValType::I32);
+        let hi_addr = self.alloc_local(ValType::I32);
+        let lo_val = self.alloc_local(elem_val_ty);
+        let hi_val = self.alloc_local(elem_val_ty);
+
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(lo));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::LocalSet(hi));
+
+        self.emit(Instruction::Block(BlockType::Empty));
+        self.emit(Instruction::Loop(BlockType::Empty));
+        self.block_depth += 2;
+        {
+          self.emit(Instruction::LocalGet(lo));
+          self.emit(Instruction::LocalGet(hi));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::BrIf(1));
+
+          self.emit(Instruction::LocalGet(xs_tmp));
+          self.emit(Instruction::LocalGet(lo));
+          self.emit(Instruction::I32Const(3));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalTee(lo_addr));
+          self.emit_load_slot(16, elem_val_ty);
+          self.emit(Instruction::LocalSet(lo_val));
+
+          self.emit(Instruction::LocalGet(xs_tmp));
+          self.emit(Instruction::LocalGet(hi));
+          self.emit(Instruction::I32Const(3));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalTee(hi_addr));
+          self.emit_load_slot(16, elem_val_ty);
+          self.emit(Instruction::LocalSet(hi_val));
+
+          self.emit(Instruction::LocalGet(lo_addr));
+          self.emit(Instruction::LocalGet(hi_val));
+          self.emit_store_slot(16, elem_val_ty);
+
+          self.emit(Instruction::LocalGet(hi_addr));
+          self.emit(Instruction::LocalGet(lo_val));
+          self.emit_store_slot(16, elem_val_ty);
+
+          self.emit(Instruction::LocalGet(lo));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(lo));
+
+          self.emit(Instruction::LocalGet(hi));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(hi));
+
+          self.emit(Instruction::Br(0));
+        }
+        self.emit(Instruction::End);
+        self.emit(Instruction::End);
+        self.block_depth -= 2;
+      }
+      self.emit(Instruction::End);
+      self.block_depth -= 1;
+
+      self.emit(Instruction::GlobalGet(GLOBAL_REUSE_HITS));
+      self.emit(Instruction::I32Const(1));
+      self.emit(Instruction::I32Add);
+      self.emit(Instruction::GlobalSet(GLOBAL_REUSE_HITS));
 
       self.emit(Instruction::LocalGet(xs_tmp));
-      self.emit(Instruction::LocalGet(len_tmp));
-      self.emit(Instruction::I32Const(1));
-      self.emit(Instruction::I32Sub);
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Sub);
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit_load_slot(16, elem_val_ty);
-      self.emit(Instruction::LocalSet(val_tmp));
-
-      if elem_is_heap {
-        self.emit(Instruction::LocalGet(val_tmp));
-        self.emit(Instruction::Call(FN_RC_DUP));
-      }
-
-      self.emit(Instruction::LocalGet(dst));
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(3));
-      self.emit(Instruction::I32Shl);
-      self.emit(Instruction::I32Add);
-      self.emit(Instruction::LocalGet(val_tmp));
-      self.emit_store_slot(16, elem_val_ty);
-
-      self.emit(Instruction::LocalGet(i_tmp));
-      self.emit(Instruction::I32Const(1));
-      self.emit(Instruction::I32Add);
+    }
+    self.emit(Instruction::Else);
+    {
+      let dst = self.emit_alloc_list_of_len(len_tmp, desc_id);
+      let i_tmp = self.alloc_local(ValType::I32);
+      let val_tmp = self.alloc_local(elem_val_ty);
+      self.emit(Instruction::I32Const(0));
       self.emit(Instruction::LocalSet(i_tmp));
-      self.emit(Instruction::Br(0));
+
+      self.emit(Instruction::Block(BlockType::Empty));
+      self.emit(Instruction::Loop(BlockType::Empty));
+      self.block_depth += 2;
+      {
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32GeU);
+        self.emit(Instruction::BrIf(1));
+
+        self.emit(Instruction::LocalGet(xs_tmp));
+        self.emit(Instruction::LocalGet(len_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Sub);
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit_load_slot(16, elem_val_ty);
+        self.emit(Instruction::LocalSet(val_tmp));
+
+        if elem_is_heap {
+          self.emit(Instruction::LocalGet(val_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+
+        self.emit(Instruction::LocalGet(dst));
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(3));
+        self.emit(Instruction::I32Shl);
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit_store_slot(16, elem_val_ty);
+
+        self.emit(Instruction::LocalGet(i_tmp));
+        self.emit(Instruction::I32Const(1));
+        self.emit(Instruction::I32Add);
+        self.emit(Instruction::LocalSet(i_tmp));
+        self.emit(Instruction::Br(0));
+      }
+      self.emit(Instruction::End);
+      self.emit(Instruction::End);
+      self.block_depth -= 2;
+
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(dst));
     }
     self.emit(Instruction::End);
-    self.emit(Instruction::End);
-    self.block_depth -= 2;
-
-    self.emit(Instruction::LocalGet(xs_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
-    self.emit(Instruction::LocalGet(dst));
+    self.block_depth -= 1;
     Ok(())
   }
 
@@ -14826,7 +15558,10 @@ fn compile_lambda_fn(
 
   let ret_ty = wasm_val_type(entry.ret_eff_ty.as_ref());
   let has_recur = entry.func.body.iter().any(expr_contains_recur);
+  let shared_env_local = cg.alloc_local(ValType::I32);
   if has_recur {
+    cg.emit(Instruction::LocalGet(0));
+    cg.emit(Instruction::LocalSet(shared_env_local));
     cg.emit(Instruction::Loop(BlockType::Result(ret_ty)));
     cg.block_depth += 1;
     cg.recur_loop_depth = Some(cg.block_depth);
@@ -14843,22 +15578,58 @@ fn compile_lambda_fn(
     cg.emit(Instruction::End);
     cg.block_depth -= 1;
   } else {
-    for &(i, wasm_idx, cap_val_ty, cap_own) in &cap_slots {
+    for &(i, wasm_idx, cap_val_ty, _) in &cap_slots {
       cg.emit(Instruction::LocalGet(0));
       cg.emit_load_slot(ClosureLayout::capture_offset(i), cap_val_ty);
       cg.emit(Instruction::LocalSet(wasm_idx));
-      if cap_own.is_heap_managed() {
-        cg.emit(Instruction::LocalGet(wasm_idx));
-        cg.emit(Instruction::Call(FN_RC_DUP));
-      }
     }
+    // When `env_ptr != 0 && env_ptr.rc == 1`, transfer capture ownership directly into
+    // WASM locals and `$free(env_ptr)` in the prologue so captured values keep `rc == 1`.
+    cg.emit(Instruction::LocalGet(0));
+    cg.emit(Instruction::If(BlockType::Empty));
+    cg.block_depth += 1;
+    {
+      cg.emit(Instruction::LocalGet(0));
+      cg.emit(Instruction::I32Load(mem_i32(0)));
+      cg.emit(Instruction::I32Const(1));
+      cg.emit(Instruction::I32Eq);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      {
+        cg.emit(Instruction::LocalGet(0));
+        cg.emit(Instruction::Call(FN_FREE));
+        cg.emit(Instruction::I32Const(0));
+        cg.emit(Instruction::LocalSet(shared_env_local));
+      }
+      cg.emit(Instruction::Else);
+      {
+        for &(_, wasm_idx, _, cap_own) in &cap_slots {
+          if cap_own.is_heap_managed() {
+            cg.emit(Instruction::LocalGet(wasm_idx));
+            cg.emit(Instruction::Call(FN_RC_DUP));
+          }
+        }
+        cg.emit(Instruction::LocalGet(0));
+        cg.emit(Instruction::LocalSet(shared_env_local));
+      }
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+    cg.emit(Instruction::End);
+    cg.block_depth -= 1;
+
     cg.emit_sequence(&entry.func.body)?;
   }
 
   let ret_tmp = cg.alloc_local(ret_ty);
   cg.emit(Instruction::LocalSet(ret_tmp));
-  cg.emit(Instruction::LocalGet(0));
+  cg.emit(Instruction::LocalGet(shared_env_local));
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  cg.emit(Instruction::LocalGet(shared_env_local));
   cg.emit(Instruction::Call(FN_RC_DROP));
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
   cg.emit(Instruction::LocalGet(ret_tmp));
   Ok(cg.finish())
 }
@@ -16747,6 +17518,129 @@ mod tests {
     assert_eq!(
       metrics.live_allocs, 0,
       "replace, Unicode trim, &str, and pow must leave 0 live_allocs"
+    );
+  }
+
+  #[test]
+  fn alloc_reuse_runtime_guard_rejects_undersized_cell_without_memory_corruption() {
+    let _guard = program::lock_program_test_state();
+    // Compile SmallMsg (16B) and BigMsg (40B), then rewrite `upgrade` in Perceus IR to
+    // force `DropReuse(SmallMsg) -> ReuseAlloc(BigMsg)` so `$alloc_reuse`'s runtime
+    // byte-capacity guard (`16 != 40` -> `$free(reuse_ptr)` + `$alloc(40)`) is exercised directly!
+    let snapshot = r#"{} (:package |wasm-perceus-reuse-guard)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.guard/main!) (:mode :native) (:reload-fn 'demo.guard/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.guard
+    %{} 'FileEntry
+      :defs $ {}
+        'SmallMsg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum SmallMsg (:ping)
+          :examples $ []
+          :schema nil
+        'BigMsg $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum BigMsg (:triple Number Number Number)
+          :examples $ []
+          :schema nil
+        'upgrade $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn upgrade (s)
+            BigMsg :triple 10 20 12
+          :examples $ []
+          :schema $ quote $ Fn SmallMsg (-> BigMsg)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                s $ SmallMsg :ping
+                sentinel $ SmallMsg :ping
+                b $ upgrade s
+                sentinel-ok $ match sentinel
+                  (:ping) 0
+              match b
+                (:triple x y z) (&+ sentinel-ok (&+ x (&+ y z)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.guard
+"#;
+    let mut perceus = compile_snapshot_to_perceus(snapshot, "demo.guard", &["SmallMsg", "BigMsg", "upgrade", "main!"]);
+    {
+      let upg_def = perceus
+        .modules
+        .get_mut("demo.guard")
+        .and_then(|m| m.defs.get_mut("upgrade"))
+        .expect("upgrade def");
+      let PerceusDefKind::Function(upg_fn) = &mut upg_def.kind else {
+        panic!("expected Function");
+      };
+      let s_param = upg_fn.params[0].clone();
+      // Replace `Drop(s, EnumConstruct(BigMsg::triple(...)))` with `DropReuse(s, tok0, ReuseAlloc(tok0, BigMsg::triple(...)))`.
+      let orig = upg_fn.body.pop().expect("upgrade body");
+      let PerceusExprKind::Drop { body: inner, .. } = orig.kind else {
+        panic!("expected entry Drop on unused `s`, got {:?}", orig.kind);
+      };
+      let big_ty = inner.ty.clone();
+      let PerceusExprKind::EnumConstruct {
+        enum_def,
+        variant,
+        variant_index,
+        payloads,
+      } = inner.kind
+      else {
+        panic!("expected EnumConstruct");
+      };
+      let tok = ReuseToken(0);
+      let forced_reuse = PerceusExpr {
+        ty: big_ty.clone(),
+        ownership: RcOwnershipClass::HeapManaged,
+        kind: PerceusExprKind::DropReuse {
+          local: s_param.local(),
+          ty: s_param.ty,
+          token: tok,
+          body: Box::new(PerceusExpr {
+            ty: big_ty.clone(),
+            ownership: RcOwnershipClass::HeapManaged,
+            kind: PerceusExprKind::ReuseAlloc {
+              token: tok,
+              layout: ReuseLayout::Enum {
+                enum_def: enum_def.clone(),
+                variant: variant.clone(),
+                variant_index,
+                ty: big_ty,
+              },
+              kind: ReuseAllocKind::EnumConstruct {
+                enum_def,
+                variant,
+                variant_index,
+                payloads,
+              },
+            },
+          }),
+        },
+      };
+      upg_fn.body.push(forced_reuse);
+    }
+    verify_perceus_program(&perceus).expect("forced DropReuse -> ReuseAlloc program must still pass Perceus ownership verifier");
+
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.guard".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit forced reuse guard wasm");
+
+    let metrics = run_wasm_main_f64(&wasm);
+    assert_eq!(
+      metrics.result, 42.0,
+      "sentinel adjacent to 16B cell must remain uncorrupted when BigMsg allocates 40B"
+    );
+    assert_eq!(metrics.reuse_hits, 0, "mismatched 16B -> 40B reuse must NOT record a reuse hit");
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "mismatched 16B shell must be freed cleanly without leaking live_allocs"
     );
   }
 }
