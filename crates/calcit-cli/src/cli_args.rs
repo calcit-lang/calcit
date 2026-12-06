@@ -357,6 +357,9 @@ pub struct EmitWasiCommand {
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
+  /// preview: emit standalone linear-memory WASI Preview 1 command module via Typed Core IR and Perceus RC
+  #[argh(switch, long = "perceus")]
+  pub perceus: bool,
 }
 
 /// diagnostic compiler output; not an application execution target
@@ -2517,5 +2520,23 @@ mod wasm_command_tests {
     };
     assert!(!default_options.typed_ir);
     assert_eq!(default_options.emit_path, None);
+  }
+
+  #[test]
+  fn parses_wasi_perceus_option() {
+    let command = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi", "--perceus", "-o", "dist/app.wasm"])
+      .expect("parse wasi --perceus -o");
+    assert_eq!(command.input, "app.cirru");
+    let Some(CalcitCommand::EmitWasi(options)) = command.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert!(options.perceus);
+    assert_eq!(options.output.as_deref(), Some("dist/app.wasm"));
+
+    let default_wasi = ToplevelCalcit::from_args(&["calcit"], &["app.cirru", "wasi"]).expect("parse default wasi");
+    let Some(CalcitCommand::EmitWasi(default_options)) = default_wasi.subcommand else {
+      panic!("expected wasi subcommand");
+    };
+    assert!(!default_options.perceus);
   }
 }

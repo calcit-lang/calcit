@@ -433,8 +433,28 @@ fn resolve_public_wasm_options(
 }
 
 #[cfg(feature = "wasm")]
-fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), String> {
-  if options.boundary != calcit::wasm::WasmBoundary::Native {
+fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -> Result<(), String> {
+  let cmd_label = if is_wasi {
+    "calcit wasi --perceus"
+  } else {
+    "calcit wasm --perceus"
+  };
+  if is_wasi {
+    if options.world != calcit::wasm::WasiWorld::Command {
+      return Err("`calcit wasi --perceus` currently supports `--world command` only.".to_owned());
+    }
+    if options.emit_core {
+      return Err(
+        "`calcit wasi --perceus` already emits a standalone linear-memory WASI command module; omit `--emit-core`.".to_owned(),
+      );
+    }
+    if options.boundary != calcit::wasm::WasmBoundary::Native {
+      return Err(
+        "`calcit wasi --perceus` emits a standalone linear-memory WASI Preview 1 command module and cannot be combined with `--boundary component`."
+          .to_owned(),
+      );
+    }
+  } else if options.boundary != calcit::wasm::WasmBoundary::Native {
     return Err("`calcit wasm --perceus` emits standalone linear-memory core modules and requires `--boundary native`.".to_owned());
   }
   if let Some(output_file) = options.output_file.as_deref()
@@ -536,12 +556,37 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
     format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
   })?;
 
+  let is_compile_only_code = |code: &cirru_parser::Cirru| -> bool {
+    let inner = match code {
+      cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(h)) if h.as_ref() == "quote") => {
+        items.get(1).unwrap_or(code)
+      }
+      other => other,
+    };
+    matches!(
+      inner,
+      cirru_parser::Cirru::List(items)
+        if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if matches!(head.as_ref(), "deftype" | "defmacro"))
+    )
+  };
+
   let mut ordered_namespaces: Vec<&String> = target_namespaces.iter().collect();
   ordered_namespaces.sort();
   for ns in ordered_namespaces {
     let mut def_names = program::list_source_def_names(ns);
     def_names.sort();
     for def_name in &def_names {
+      let is_compile_only = snapshot
+        .files
+        .get(ns)
+        .and_then(|f| {
+          let key: &str = def_name;
+          f.defs.get(key)
+        })
+        .is_some_and(|entry| is_compile_only_code(&entry.code));
+      if is_compile_only {
+        continue;
+      }
       runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
         let headline = failure.headline();
         let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
@@ -573,35 +618,29 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
   }
 
   let compiled = program::clone_compiled_program_snapshot()?;
-  let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
-  let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
-  if !lint_errors.is_empty() {
-    let details = lint_errors
-      .iter()
-      .map(|err| format!("{} [{}]: {}", err.owner, err.kind, err.message))
-      .collect::<Vec<_>>()
-      .join("\n  - ");
-    return Err(format!(
-      "calcit wasm --perceus rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
-      lint_errors.len(),
-      details
-    ));
+  let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
+  for (ns, module) in &mut typed_program.modules {
+    if let Some(file) = snapshot.files.get(ns.as_ref()) {
+      module
+        .defs
+        .retain(|def_name, _| !file.defs.get(def_name.as_ref()).is_some_and(|e| is_compile_only_code(&e.code)));
+    }
   }
 
   let audit = calcit::typed_ir::audit_static_core_ir(&typed_program);
   if !audit.is_clean_static_core() {
     let mut details = Vec::new();
     for item in &audit.js_host_boundary_expressions {
-      details.push(format!("JS/host boundary construct: {item}"));
+      details.push(format!("{item} [js-host-boundary]: JS/host boundary construct"));
     }
     for item in &audit.opaque_expressions {
-      details.push(format!("unsupported opaque construct: {item}"));
+      details.push(format!("{item} [opaque-node]: unsupported opaque construct"));
     }
     for item in &audit.dynamic_expressions {
-      details.push(format!("untyped Dynamic expression: {item}"));
+      details.push(format!("{item} [dynamic-leakage]: untyped Dynamic expression"));
     }
     return Err(format!(
-      "calcit wasm --perceus requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
+      "{cmd_label} requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
       details.len(),
       details.join("\n  - ")
     ));
@@ -611,10 +650,11 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
     &typed_program,
     &calcit_wasm::PerceusWasmOptions {
       entry: Some((init_ns, init_def)),
+      wasi: is_wasi,
       ..Default::default()
     },
   )
-  .map_err(|err| format!("calcit wasm --perceus failed: {err}"))?;
+  .map_err(|err| format!("{cmd_label} failed: {err}"))?;
 
   let duration_ms = Instant::now().duration_since(started_time).as_micros() as f64 / 1000.0;
   if options.check_only {
@@ -860,7 +900,7 @@ fn run_cli() -> Result<(), String> {
       )?;
       options.boundary = command.boundary.parse()?;
       if command.perceus {
-        return run_perceus_wasm_cli(&options);
+        return run_perceus_wasm_cli(&options, false);
       }
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
     }
@@ -882,9 +922,21 @@ fn run_cli() -> Result<(), String> {
         command.entry.as_deref(),
         command.check_only,
       )?;
-      options.boundary = command.boundary.parse()?;
       options.world = command.world.parse()?;
       options.emit_core = command.emit_core;
+      if command.perceus {
+        let explicit_boundary = raw_args
+          .iter()
+          .skip_while(|arg| arg.as_str() != "wasi")
+          .any(|arg| arg == "--boundary" || arg.starts_with("--boundary="));
+        options.boundary = if explicit_boundary {
+          command.boundary.parse()?
+        } else {
+          calcit::wasm::WasmBoundary::Native
+        };
+        return run_perceus_wasm_cli(&options, true);
+      }
+      options.boundary = command.boundary.parse()?;
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
     }
     #[cfg(not(feature = "wasm"))]
