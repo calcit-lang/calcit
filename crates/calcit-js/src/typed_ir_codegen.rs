@@ -122,7 +122,7 @@ pub fn emit_typed_modules_to_js(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
 ) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
-  emit_typed_modules_to_js_internal(program, options, None, None, true)
+  emit_typed_modules_to_js_internal(program, options, None, None, false)
     .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
 }
 
@@ -612,6 +612,10 @@ fn file_starts_with_namespace_header(path: &Path) -> bool {
   prefix[..read_len].starts_with(b"// namespace: ")
 }
 
+fn is_generated_calcit_source_map(path: &Path) -> bool {
+  std::fs::read_to_string(path).is_ok_and(|s| s.contains("\"calcit://"))
+}
+
 fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<PathBuf>) {
   let Ok(entries) = std::fs::read_dir(emit_path) else {
     return;
@@ -646,7 +650,7 @@ fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<Pa
       if file_starts_with_namespace_header(&path) {
         let _ = std::fs::remove_file(&path);
         let map_path = emit_path.join(format!("{file_name}.map"));
-        if !active_files.contains(&map_path) && map_path.is_file() {
+        if !active_files.contains(&map_path) && map_path.is_file() && is_generated_calcit_source_map(&map_path) {
           let _ = std::fs::remove_file(&map_path);
         }
       }
@@ -654,9 +658,7 @@ fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<Pa
       && mjs_name.ends_with(".mjs")
     {
       let mjs_path = emit_path.join(mjs_name);
-      if (!mjs_path.exists() || file_starts_with_namespace_header(&mjs_path))
-        && std::fs::read_to_string(&path).is_ok_and(|s| s.contains("\"calcit://"))
-      {
+      if (!mjs_path.exists() || file_starts_with_namespace_header(&mjs_path)) && is_generated_calcit_source_map(&path) {
         let _ = std::fs::remove_file(&path);
       }
     }
@@ -1265,6 +1267,8 @@ struct EmitContext<'a> {
   unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&'a BTreeSet<(Arc<str>, Arc<str>)>>,
   ffi_line_mappings: Vec<crate::emit_js::source_map::FfiLineMapping>,
+  tracked_out_bytes: usize,
+  tracked_out_lines: usize,
 }
 
 impl<'a> EmitContext<'a> {
@@ -1288,7 +1292,26 @@ impl<'a> EmitContext<'a> {
       unreached_wasm_imports: None,
       reachable_defs: None,
       ffi_line_mappings: Vec::new(),
+      tracked_out_bytes: 0,
+      tracked_out_lines: 0,
     }
+  }
+
+  fn current_generated_line(&mut self, out: &str) -> usize {
+    if out.len() < self.tracked_out_bytes {
+      self.tracked_out_bytes = 0;
+      self.tracked_out_lines = 0;
+    }
+    if out.len() > self.tracked_out_bytes {
+      let split_crlf = self.tracked_out_bytes > 0
+        && out.as_bytes()[self.tracked_out_bytes - 1] == b'\r'
+        && out.as_bytes()[self.tracked_out_bytes] == b'\n';
+      let delta = &out[self.tracked_out_bytes..];
+      let added = crate::emit_js::source_map::js_line_slices(delta).len() - 1;
+      self.tracked_out_lines += if split_crlf { added.saturating_sub(1) } else { added };
+      self.tracked_out_bytes = out.len();
+    }
+    self.tracked_out_lines
   }
 
   fn note_type_owner_module(&mut self, qualified_id: &str) {
@@ -1397,6 +1420,8 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
       let saved_self_aliases = ctx.self_aliases.clone();
       let saved_err_len = ctx.errors.len();
       let saved_ffi_len = ctx.ffi_line_mappings.len();
+      let saved_tracked_bytes = ctx.tracked_out_bytes;
+      let saved_tracked_lines = ctx.tracked_out_lines;
       let saved_out_len = out.len();
       emit_typed_def(def, ctx, out);
       if ctx.errors.len() > saved_err_len {
@@ -1406,6 +1431,8 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
         ctx.self_aliases = saved_self_aliases;
         ctx.errors.truncate(saved_err_len);
         ctx.ffi_line_mappings.truncate(saved_ffi_len);
+        ctx.tracked_out_bytes = saved_tracked_bytes;
+        ctx.tracked_out_lines = saved_tracked_lines;
         out.truncate(saved_out_len);
       } else if out.len() > saved_out_len {
         emitted_defs.insert(def.name.clone());
@@ -1542,7 +1569,8 @@ fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mu
   }
 
   let async_kw = if typed_fn.is_async { "async " } else { "" };
-  let generated_line = crate::emit_js::source_map::js_line_slices(out).len() - 1;
+  let record_defn_map = def.ns.as_ref() != CORE_NS;
+  let generated_line = record_defn_map.then(|| ctx.current_generated_line(out));
   let fn_start_byte = out.len();
   let _ = writeln!(out, "export {async_kw}function {js_name}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
@@ -1557,7 +1585,7 @@ fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mu
   }
   out.push_str("}\n");
 
-  if def.ns.as_ref() != CORE_NS {
+  if let Some(generated_line) = generated_line {
     let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
     let source_content = format_calcit_defn_source(&def.ns, &def.name, typed_fn);
     let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
@@ -1583,7 +1611,7 @@ fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &TypedFn) -> St
   {
     let wrapped = calcit_core::calcit::Calcit::from(vec![calcit_core::calcit::Calcit::CirruQuote(cirru_node)]);
     if let Ok(calcit_core::calcit::Calcit::Str(formatted)) = calcit_core::builtins::meta::format_cirru(&[wrapped]) {
-      let trimmed = formatted.trim_end_matches('\n');
+      let trimmed = formatted.trim_matches('\n');
       if !trimmed.is_empty() {
         return format!("{trimmed}\n");
       }
@@ -2633,7 +2661,7 @@ fn emit_js_ffi_function_def(
   } else {
     let _ = writeln!(out, "export const {js_name} = (({}) => (", aliases.join(", "));
   }
-  let generated_line = crate::emit_js::source_map::js_line_slices(out).len() - 1;
+  let generated_line = ctx.current_generated_line(out);
   ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
     generated_line,
     original_line: expr.original_start_line,
@@ -9180,6 +9208,10 @@ mod tests {
     let per_module = emit_typed_modules_to_js(&program, &TypedJsEmitOptions::default()).expect("emit per-module JS");
     assert_eq!(per_module.len(), 2);
     assert!(per_module["demo.a"].contains("export const helper = 41;"));
+    assert!(
+      per_module["demo.a"].contains("function $builtinTraitVtable") && !per_module["demo.a"].contains("./$runtime.mjs"),
+      "public emit_typed_modules_to_js wrapper must stay self-contained without requiring ./$runtime.mjs"
+    );
     assert!(
       per_module["demo.b"].contains("import { helper as demo$dot_a__helper }")
         || per_module["demo.b"].contains("import { helper as demo$dota__helper }")

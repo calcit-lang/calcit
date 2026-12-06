@@ -1816,8 +1816,8 @@ fn typed_ir_js_shared_runtime_incremental_hmr_tla_free_index_and_defn_source_map
       .as_array()
       .expect("sourcesContent array")
       .iter()
-      .any(|c| c.as_str().is_some_and(|t| t.contains("defn fail-here!"))),
-    "expected formatted Cirru defn in sourcesContent, got: {main_map_val}"
+      .any(|c| c.as_str().is_some_and(|t| t.starts_with("defn fail-here!"))),
+    "expected formatted Cirru defn without leading blank line in sourcesContent, got: {main_map_val}"
   );
   assert!(
     main_map_val["names"]
@@ -1844,14 +1844,35 @@ fn typed_ir_js_shared_runtime_incremental_hmr_tla_free_index_and_defn_source_map
     .expect("run node --enable-source-maps");
   assert!(probe_out.status.success());
   let probe_stdout = String::from_utf8_lossy(&probe_out.stdout);
+  let fail_source_text = main_map_val["sourcesContent"]
+    .as_array()
+    .expect("sourcesContent array")
+    .iter()
+    .find_map(|c| c.as_str().filter(|t| t.starts_with("defn fail-here!")))
+    .expect("expected fail-here! Cirru source starting at line 1 without leading newline");
+  let fail_source_lines: Vec<&str> = fail_source_text.lines().collect();
   assert!(
-    probe_stdout.contains("/hmr.main/fail-here%21/defn.cirru"),
-    "expected --enable-source-maps stack trace to map to Calcit defn source URI, got:\n{probe_stdout}"
+    fail_source_lines.get(1).is_some_and(|l| l.trim_start().starts_with("if flag")),
+    "expected line 2 of fail-here! Cirru source to be body `if flag`, got: {fail_source_lines:?}"
+  );
+  assert!(
+    probe_stdout.contains("/hmr.main/fail-here%21/defn.cirru") && probe_stdout.contains(":2:"),
+    "expected --enable-source-maps stack trace to map to body line 2 (`if flag`) rather than line 1 header, got:\n{probe_stdout}"
   );
 
   // (b) Re-emitting after editing `hmr.edit` and deleting `hmr.remove` preserves unchanged mtimes and removes stale artifacts!
   let custom_user_mjs = emit_path.join("user-custom-helper.mjs");
   fs::write(&custom_user_mjs, "export const customHelper = 1;\n").expect("write custom user file");
+  // Also place a user-owned `.mjs.map` next to an inactive Calcit namespace (`hmr.user-map-ns.mjs`)
+  // to verify `cleanup_stale_namespace_artifacts` removes the stale `.mjs` without deleting a non-Calcit `.mjs.map`!
+  let stale_with_user_map_mjs = emit_path.join("hmr.user-map-ns.mjs");
+  let user_owned_adjacent_map = emit_path.join("hmr.user-map-ns.mjs.map");
+  fs::write(&stale_with_user_map_mjs, "// namespace: hmr.user-map-ns\nexport const x = 1;\n").expect("write stale ns mjs");
+  fs::write(
+    &user_owned_adjacent_map,
+    r#"{"version":3,"file":"hmr.user-map-ns.mjs","sources":["handwritten.js"],"mappings":"AAAA"}"#,
+  )
+  .expect("write user-owned adjacent map");
   let backdated = SystemTime::now() - Duration::from_secs(60);
   for tracked in [
     &runtime_mjs,
@@ -1962,6 +1983,14 @@ fn typed_ir_js_shared_runtime_incremental_hmr_tla_free_index_and_defn_source_map
   // Removed namespace `.mjs` and `.mjs.map` cleaned up, while user and error files stay intact!
   assert!(!remove_mjs.exists(), "deleted namespace hmr.remove.mjs must be removed");
   assert!(!remove_map.exists(), "deleted namespace hmr.remove.mjs.map must be removed");
+  assert!(
+    !stale_with_user_map_mjs.exists(),
+    "inactive generated namespace mjs must be removed"
+  );
+  assert!(
+    user_owned_adjacent_map.is_file(),
+    "user-supplied .mjs.map without calcit:// source URI must be preserved"
+  );
   assert!(custom_user_mjs.is_file(), "non-Calcit user file must not be deleted");
   assert!(
     emit_path.join("calcit.build-errors.mjs").is_file(),

@@ -620,3 +620,59 @@ fn preflight_enforces_procs_version_when_snapshot_ffi_imports_calcit_procs() {
     "expected E_PREFLIGHT_PROCS_VERSION in {value}"
   );
 }
+
+#[test]
+fn preflight_ignores_plain_string_literals_mentioning_calcit_procs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let source = snapshot_source(VALID_ENTRIES).replace(
+    ":code $ quote $ defn main! () &unit",
+    ":code $ quote $ defn main! ()\n            let ((_note |@calcit/procs)) &unit",
+  );
+  fs::write(&snapshot, source).expect("fixture should write");
+  fs::write(directory.0.join("package.json"), r#"{}"#).expect("empty package manifest should write");
+  fs::write(
+    directory.0.join("notes.mjs"),
+    "// import { init_tags } from \"@calcit/procs\";\nexport const note = \"@calcit/procs\";\n",
+  )
+  .expect("non-import host JS note should write");
+
+  let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
+  assert!(
+    output.status.success(),
+    "ordinary string literals or comments mentioning @calcit/procs must not trigger E_PREFLIGHT_PROCS_VERSION:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout should contain one JSON value");
+  assert_eq!(value["data"]["preflight"]["status"], "passed");
+  assert!(value["data"]["preflight"]["diagnostics"].as_array().is_some_and(Vec::is_empty));
+}
+
+#[test]
+fn preflight_enforces_procs_version_when_host_js_imports_calcit_procs() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::write(&snapshot, snapshot_source(VALID_ENTRIES)).expect("fixture should write");
+  fs::write(directory.0.join("package.json"), r#"{"dependencies":{"@calcit/procs":"0.1.0"}}"#).expect("package manifest should write");
+  let host_src_dir = directory.0.join("src");
+  fs::create_dir_all(&host_src_dir).expect("host src dir should create");
+  fs::write(
+    host_src_dir.join("host.mjs"),
+    "import { init_tags } from \"@calcit/procs\";\ninit_tags();\n",
+  )
+  .expect("host JS should write");
+
+  let output = run_calcit(&snapshot, &["analyze", "verify", "--profile", "release", "--format", "json"]);
+  assert!(!output.status.success());
+  let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("stdout should contain one JSON value");
+  assert_eq!(value["data"]["preflight"]["status"], "failed");
+  assert!(
+    value["data"]["preflight"]["diagnostics"]
+      .as_array()
+      .expect("preflight diagnostics should be an array")
+      .iter()
+      .any(|diagnostic| diagnostic["code"] == "E_PREFLIGHT_PROCS_VERSION"),
+    "expected E_PREFLIGHT_PROCS_VERSION when host JS imports @calcit/procs, got {value}"
+  );
+}

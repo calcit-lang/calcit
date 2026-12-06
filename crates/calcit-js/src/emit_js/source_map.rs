@@ -79,11 +79,13 @@ pub(crate) fn source_map_json(file_name: &str, generated_prefix_lines: usize, ma
       }
     });
     if mapping.line_only {
-      let orig_line_count = js_line_slices(&mapping.source_content)
-        .into_iter()
-        .filter(|l| !l.is_empty())
-        .count()
-        .max(1);
+      let source_slices = js_line_slices(&mapping.source_content);
+      let orig_line_count = if source_slices.last() == Some(&"") {
+        source_slices.len().saturating_sub(1)
+      } else {
+        source_slices.len()
+      }
+      .max(1);
       for (offset, line) in js_line_slices(&mapping.code).iter().enumerate() {
         let gen_line = generated_prefix_lines + mapping.generated_line + offset;
         let orig_line = mapping.original_line + offset.min(orig_line_count - 1);
