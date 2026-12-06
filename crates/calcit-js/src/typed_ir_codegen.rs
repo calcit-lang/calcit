@@ -106,6 +106,14 @@ pub fn emit_typed_modules_to_js(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
 ) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
+  emit_typed_modules_to_js_internal(program, options, None)
+}
+
+fn emit_typed_modules_to_js_internal(
+  program: &TypedProgram,
+  options: &TypedJsEmitOptions,
+  unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
+) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
   if options.strict_audit {
     check_static_core_audit(program)?;
   }
@@ -115,6 +123,7 @@ pub fn emit_typed_modules_to_js(
 
   for (ns, module) in &program.modules {
     let mut ctx = EmitContext::new(program, false, Some(ns.clone()));
+    ctx.unreached_wasm_imports = unreached_wasm_imports;
     let mut body = String::new();
     emit_module_definitions(module, &mut ctx, &mut body);
 
@@ -174,8 +183,6 @@ pub fn emit_typed_js_to_dir(
   emit_path: &Path,
   options: &TypedJsEmitOptions,
 ) -> Result<Vec<PathBuf>, Vec<String>> {
-  let modules = emit_typed_modules_to_js(program, options)?;
-
   let Some(entry_module) = program.modules.get(init_ns) else {
     return Err(vec![format!(
       "typed-ir JS entry namespace `{init_ns}` not found in lowered program"
@@ -188,6 +195,23 @@ pub fn emit_typed_js_to_dir(
   };
 
   let reload_target = resolve_reload_entry(program, init_ns, init_def, options)?;
+  let reachable_modules = collect_reachable_modules(program, init_ns, reload_target.as_ref().map(|(r_ns, _, _)| *r_ns));
+  let pruned_program = TypedProgram {
+    modules: program
+      .modules
+      .iter()
+      .filter(|(ns, _)| reachable_modules.contains(ns.as_ref()))
+      .map(|(k, v)| (k.clone(), v.clone()))
+      .collect(),
+    external_schemas: program.external_schemas.clone(),
+  };
+  let unreached_wasm_imports = collect_unreached_wasm_imports(
+    &pruned_program,
+    init_ns,
+    init_def,
+    reload_target.as_ref().map(|(r_ns, r_def, _)| (*r_ns, *r_def)),
+  );
+  let modules = emit_typed_modules_to_js_internal(&pruned_program, options, Some(&unreached_wasm_imports))?;
 
   std::fs::create_dir_all(emit_path).map_err(|e| {
     vec![format!(
@@ -198,14 +222,21 @@ pub fn emit_typed_js_to_dir(
 
   let mut written = Vec::with_capacity(modules.len() + 2);
   for (ns, js_code) in &modules {
-    let file_path = emit_path.join(format!("{}.mjs", mangle_file_stem(ns)));
+    let stem = mangle_file_stem(ns);
+    let file_path = emit_path.join(format!("{stem}.mjs"));
     std::fs::write(&file_path, js_code).map_err(|e| vec![format!("failed to write {}: {e}", file_path.display())])?;
     written.push(file_path);
+    if stem != ns.as_ref() && !ns.contains(['/', '\\']) && ns.as_ref() != "index" && ns.as_ref() != "main" {
+      let literal_ns_path = emit_path.join(format!("{ns}.mjs"));
+      let reexport_js = format!("export * from {};\n", js_string(&format!("./{stem}.mjs")));
+      std::fs::write(&literal_ns_path, reexport_js).map_err(|e| vec![format!("failed to write {}: {e}", literal_ns_path.display())])?;
+      written.push(literal_ns_path);
+    }
   }
 
   let entry_stem = mangle_file_stem(init_ns);
   let mut impl_imports = String::new();
-  for (ns, module) in &program.modules {
+  for (ns, module) in &pruned_program.modules {
     if ns.as_ref() == init_ns {
       continue;
     }
@@ -583,6 +614,287 @@ fn collect_referenced_defs(expr: &TypedExpr, out: &mut HashSet<(Arc<str>, Arc<st
   }
 }
 
+fn collect_reachable_modules(program: &TypedProgram, init_ns: &str, reload_ns: Option<&str>) -> HashSet<String> {
+  let mut reachable: HashSet<String> = HashSet::new();
+  let mut queue: Vec<String> = vec![init_ns.to_owned()];
+  if let Some(r_ns) = reload_ns {
+    queue.push(r_ns.to_owned());
+  }
+  while let Some(ns) = queue.pop() {
+    if !reachable.insert(ns.clone()) {
+      continue;
+    }
+    let Some(module) = program.modules.get(ns.as_str()) else {
+      continue;
+    };
+    let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+    for def in module.defs.values() {
+      match &def.kind {
+        TypedDefKind::Function(f) => {
+          for expr in &f.body {
+            collect_referenced_defs(expr, &mut refs);
+            collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => {
+          collect_referenced_defs(init, &mut refs);
+          collect_type_owner_namespaces_in_expr(init, program, &mut queue);
+        }
+        TypedDefKind::ImplDef(imp) => {
+          for (_, expr) in &imp.methods {
+            collect_referenced_defs(expr, &mut refs);
+            collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
+          }
+        }
+        TypedDefKind::Const(expr) => {
+          collect_referenced_defs(expr, &mut refs);
+          collect_type_owner_namespaces_in_expr(expr, program, &mut queue);
+        }
+        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
+    for (dep_ns, _) in refs {
+      if program.modules.contains_key(dep_ns.as_ref()) && !reachable.contains(dep_ns.as_ref()) {
+        queue.push(dep_ns.to_string());
+      }
+    }
+  }
+  // Keep any module providing a `defimpl` for a type or trait defined in a reachable module.
+  for (ns, module) in &program.modules {
+    if reachable.contains(ns.as_ref()) {
+      continue;
+    }
+    let has_relevant_impl = module.defs.values().any(|d| {
+      if let TypedDefKind::ImplDef(imp) = &d.kind {
+        let qualified_target = d
+          .name
+          .split_once(':')
+          .map(|(type_short, _)| resolve_nominal_type_id(program, ns, type_short));
+        let target_owner = qualified_target.as_deref().and_then(|id| id.split_once('/').map(|(o, _)| o));
+        let trait_owner = imp
+          .origin
+          .as_ref()
+          .and_then(|t| t.definition_ref.as_deref().and_then(|id| id.split_once('/').map(|(o, _)| o)));
+        target_owner.is_some_and(|o| reachable.contains(o)) || trait_owner.is_some_and(|o| reachable.contains(o))
+      } else {
+        false
+      }
+    });
+    if has_relevant_impl {
+      reachable.insert(ns.to_string());
+    }
+  }
+  reachable
+}
+
+fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &TypedProgram, queue: &mut Vec<String>) {
+  let mut push_id = |id: &str| {
+    if let Some((owner_ns, _)) = id.split_once('/')
+      && owner_ns != CORE_NS
+      && program.modules.contains_key(owner_ns)
+    {
+      queue.push(owner_ns.to_owned());
+    }
+  };
+  match &expr.kind {
+    TypedExprKind::StructConstruct {
+      struct_def: Some(s),
+      fields,
+    } => {
+      push_id(&struct_id(s, None, None));
+      for (_, v) in fields {
+        collect_type_owner_namespaces_in_expr(v, program, queue);
+      }
+    }
+    TypedExprKind::EnumConstruct {
+      enum_def: Some(e),
+      payloads,
+      ..
+    } => {
+      push_id(&enum_id(e, None, None));
+      for p in payloads {
+        collect_type_owner_namespaces_in_expr(p, program, queue);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      trait_ref,
+      receiver,
+      args,
+      ..
+    } => {
+      if let Some(t) = trait_def {
+        push_id(&trait_id(t, "", t.name.ref_str()));
+      }
+      collect_type_owner_namespaces_in_expr(trait_ref, program, queue);
+      collect_type_owner_namespaces_in_expr(receiver, program, queue);
+      for a in args {
+        collect_type_owner_namespaces_in_expr(a, program, queue);
+      }
+    }
+    TypedExprKind::DynBox { value, trait_def } => {
+      push_id(&trait_id(trait_def, "", trait_def.name.ref_str()));
+      collect_type_owner_namespaces_in_expr(value, program, queue);
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      collect_type_owner_namespaces_in_expr(init, program, queue);
+      for b in body {
+        collect_type_owner_namespaces_in_expr(b, program, queue);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_type_owner_namespaces_in_expr(cond, program, queue);
+      collect_type_owner_namespaces_in_expr(then_branch, program, queue);
+      collect_type_owner_namespaces_in_expr(else_branch, program, queue);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. } => {
+      for x in xs {
+        collect_type_owner_namespaces_in_expr(x, program, queue);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_type_owner_namespaces_in_expr(callee, program, queue);
+      for a in args {
+        collect_type_owner_namespaces_in_expr(a, program, queue);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_type_owner_namespaces_in_expr(receiver, program, queue);
+      for a in args {
+        collect_type_owner_namespaces_in_expr(a, program, queue);
+      }
+    }
+    TypedExprKind::StructConstruct { struct_def: None, fields } => {
+      for (_, v) in fields {
+        collect_type_owner_namespaces_in_expr(v, program, queue);
+      }
+    }
+    TypedExprKind::EnumConstruct {
+      enum_def: None, payloads, ..
+    } => {
+      for p in payloads {
+        collect_type_owner_namespaces_in_expr(p, program, queue);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      collect_type_owner_namespaces_in_expr(target, program, queue);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_type_owner_namespaces_in_expr(target, program, queue);
+      for u in updates {
+        collect_type_owner_namespaces_in_expr(&u.value, program, queue);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_type_owner_namespaces_in_expr(scrutinee, program, queue);
+      for arm in arms {
+        collect_type_owner_namespaces_in_expr(&arm.body, program, queue);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_type_owner_namespaces_in_expr(k, program, queue);
+        collect_type_owner_namespaces_in_expr(v, program, queue);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for item in &f.body {
+        collect_type_owner_namespaces_in_expr(item, program, queue);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_type_owner_namespaces_in_expr(target, program, queue);
+      collect_type_owner_namespaces_in_expr(value, program, queue);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|child| collect_type_owner_namespaces_in_expr(child, program, queue));
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+  }
+}
+
+fn collect_unreached_wasm_imports(
+  program: &TypedProgram,
+  init_ns: &str,
+  init_def: &str,
+  reload_entry: Option<(&str, &str)>,
+) -> HashSet<(Arc<str>, Arc<str>)> {
+  let mut reachable_defs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from(init_ns), Arc::from(init_def))];
+  if let Some((r_ns, r_def)) = reload_entry {
+    queue.push((Arc::from(r_ns), Arc::from(r_def)));
+  }
+  for (ns, module) in &program.modules {
+    for (name, def) in &module.defs {
+      if matches!(
+        def.kind,
+        TypedDefKind::GlobalRef { .. } | TypedDefKind::Const(_) | TypedDefKind::ImplDef(_)
+      ) {
+        queue.push((ns.clone(), name.clone()));
+      }
+    }
+  }
+  while let Some((ns, name)) = queue.pop() {
+    if !reachable_defs.insert((ns.clone(), name.clone())) {
+      continue;
+    }
+    let Some(def) = program.modules.get(ns.as_ref()).and_then(|m| m.defs.get(name.as_ref())) else {
+      continue;
+    };
+    let mut refs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+    match &def.kind {
+      TypedDefKind::Function(f) => {
+        for expr in &f.body {
+          collect_referenced_defs(expr, &mut refs);
+        }
+      }
+      TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut refs),
+      TypedDefKind::ImplDef(imp) => {
+        for (_, expr) in &imp.methods {
+          collect_referenced_defs(expr, &mut refs);
+        }
+      }
+      TypedDefKind::Const(expr) => collect_referenced_defs(expr, &mut refs),
+      TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+    }
+    for pair in refs {
+      if !reachable_defs.contains(&pair) {
+        queue.push(pair);
+      }
+    }
+  }
+
+  let mut unreached = HashSet::new();
+  for (ns, module) in &program.modules {
+    for (name, def) in &module.defs {
+      if let TypedDefKind::Function(f) = &def.kind
+        && matches!(f.export_kind, TypedExportKind::WasmImport { .. })
+        && !reachable_defs.contains(&(ns.clone(), name.clone()))
+      {
+        unreached.insert((ns.clone(), name.clone()));
+      }
+    }
+  }
+  unreached
+}
+
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
   let audit = audit_typed_js_target_ir(program);
   if audit.is_clean_static_core() {
@@ -619,6 +931,10 @@ struct EmitContext<'a> {
   /// Lexical bindings currently in scope in enclosing blocks/functions, used to
   /// avoid JS Temporal Dead Zone errors when `let` shadows an outer name.
   in_scope: HashSet<String>,
+  /// In directory-bundle mode (`emit_typed_js_to_dir`), unreferenced `WasmImport`
+  /// definitions emit a throwing stub so unrelated host imports in the same
+  /// namespace do not block JS compilation of static-core entrypoints.
+  unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
 }
 
 impl<'a> EmitContext<'a> {
@@ -637,6 +953,7 @@ impl<'a> EmitContext<'a> {
       tmp_counter: 0,
       recur_params: None,
       in_scope: HashSet::new(),
+      unreached_wasm_imports: None,
     }
   }
 
@@ -702,6 +1019,25 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
   for def in traits.into_iter().chain(types).chain(fns).chain(impls).chain(refs).chain(consts) {
     emit_typed_def(def, ctx, out);
   }
+
+  if ctx.current_module_only.is_some() {
+    let primary_names: HashSet<String> = module.defs.keys().map(|name| mangle_ident(name)).collect();
+    let mut exported_aliases: HashSet<String> = HashSet::new();
+    for def in module.defs.values() {
+      if calcit_core::util::string::has_ns_part(&def.name) {
+        continue;
+      }
+      let js_name = mangle_ident(&def.name);
+      let compat_name = crate::emit_js::escape_symbol_for_js(&def.name);
+      if compat_name != js_name
+        && is_valid_js_prop_ident(&compat_name)
+        && !primary_names.contains(&compat_name)
+        && exported_aliases.insert(compat_name.clone())
+      {
+        let _ = writeln!(out, "export {{ {js_name} as {compat_name} }};");
+      }
+    }
+  }
 }
 
 fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
@@ -741,7 +1077,7 @@ fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
       );
     }
     TypedDefKind::Function(typed_fn) => {
-      emit_function_def(&js_name, typed_fn, ctx, out);
+      emit_function_def(def, &js_name, typed_fn, ctx, out);
     }
     TypedDefKind::ImplDef(impl_def) => {
       emit_impl_def(def, &js_name, impl_def, ctx, out);
@@ -762,7 +1098,7 @@ fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
   }
 }
 
-fn emit_function_def(js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
+fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_>, out: &mut String) {
   match &typed_fn.export_kind {
     TypedExportKind::Normal => {}
     TypedExportKind::WasmExport { interface, symbol } => {
@@ -773,6 +1109,14 @@ fn emit_function_def(js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_
       }
     }
     TypedExportKind::WasmImport { module, symbol } => {
+      if ctx
+        .unreached_wasm_imports
+        .is_some_and(|allowed| allowed.contains(&(def.ns.clone(), def.name.clone())))
+      {
+        let msg = js_string(&format!("WasmImport `{module}#{symbol}` is unavailable in JavaScript"));
+        let _ = writeln!(out, "export function {js_name}() {{\n  throw new Error({msg});\n}}");
+        return;
+      }
       ctx.push_error(format!("unsupported WasmImport `{module}#{symbol}` in typed-ir JS codegen"));
       return;
     }
@@ -1610,13 +1954,47 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "Err" => "$err".to_owned(),
     "Option" => "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/Option\", variants: [\"some\", \"none\"] })".to_owned(),
     "Result" => "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/Result\", variants: [\"ok\", \"err\"] })".to_owned(),
+    "MapEntryDecision" => {
+      "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/MapEntryDecision\", variants: [\"drop\", \"keep\"] })".to_owned()
+    }
+    "ListDestruct" => {
+      "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/ListDestruct\", variants: [\"none\", \"some\"] })".to_owned()
+    }
+    "do" => "undefined".to_owned(),
+    "destruct-list" => "$destructList".to_owned(),
     "JsString" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsString\", fields: [\"value\"] })".to_owned(),
     "JsCallable" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsCallable\", fields: [] })".to_owned(),
     "inc" => "(($x) => $x + 1)".to_owned(),
     "dec" => "(($x) => $x - 1)".to_owned(),
     "negate" => "(($x) => -$x)".to_owned(),
     "abs" => "Math.abs".to_owned(),
+    "pow" => "Math.pow".to_owned(),
+    "sin" => "Math.sin".to_owned(),
+    "cos" => "Math.cos".to_owned(),
+    "sqrt" => "Math.sqrt".to_owned(),
+    "round" => "Math.round".to_owned(),
+    "floor" => "Math.floor".to_owned(),
+    "ceil" => "Math.ceil".to_owned(),
     "identity" => "(($x) => $x)".to_owned(),
+    "type-of" => "$typeOf".to_owned(),
+    "contains-field?" => "$structContainsField".to_owned(),
+    "contains-index?" => "$containsIndex".to_owned(),
+    "filter-map" => "$filterMap".to_owned(),
+    "filter-map-kv" => "$filterMapKv".to_owned(),
+    "mapcat" => "$flatMap".to_owned(),
+    "filter-not" => "$filterNot".to_owned(),
+    "number?" => "(($v) => typeof $v === \"number\")".to_owned(),
+    "string?" => "(($v) => typeof $v === \"string\")".to_owned(),
+    "bool?" => "(($v) => typeof $v === \"boolean\")".to_owned(),
+    "nil?" => "(($v) => $v === null)".to_owned(),
+    "tag?" => "(($v) => typeof $v === \"symbol\")".to_owned(),
+    "list?" => "Array.isArray".to_owned(),
+    "map?" => "(($v) => $v instanceof Map)".to_owned(),
+    "set?" => "(($v) => $v instanceof Set)".to_owned(),
+    "fn?" => "(($v) => typeof $v === \"function\")".to_owned(),
+    "struct?" => "$isStruct".to_owned(),
+    "enum?" => "$isEnum".to_owned(),
+    "integer?" => "Number.isInteger".to_owned(),
     "deref" => "$deref".to_owned(),
     "reset!" => "$resetRef".to_owned(),
     "swap!" => "$swapRef".to_owned(),
@@ -1715,6 +2093,41 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("dec", [x]) => format!("(({x}) - 1)"),
     ("negate", [x]) => format!("(-({x}))"),
     ("abs", [x]) => format!("Math.abs({x})"),
+    ("pow", [a, b]) => format!("Math.pow({a}, {b})"),
+    ("sin", [x]) => format!("Math.sin({x})"),
+    ("cos", [x]) => format!("Math.cos({x})"),
+    ("sqrt", [x]) => format!("Math.sqrt({x})"),
+    ("round", [x]) => format!("Math.round({x})"),
+    ("floor", [x]) => format!("Math.floor({x})"),
+    ("ceil", [x]) => format!("Math.ceil({x})"),
+    ("&call-spread", [callee, rest @ ..]) if !rest.is_empty() => format!("$callSpread({callee}, {})", rest.join(", ")),
+    ("apply", [f, xs]) => format!("$apply({f}, {xs})"),
+    ("&list:apply", [xs, f]) => format!("$listApply({xs}, {f})"),
+    ("parse-cirru-edn-as", [s, shape]) => format!("$parseCirruEdnAs({s}, {shape})"),
+    ("try-parse-cirru-edn-as", [s, shape]) => format!("$tryParseCirruEdnAs({s}, {shape})"),
+    ("decode-map-as", [v, shape]) => format!("$decodeMapAs({v}, {shape})"),
+    ("try-decode-map-as", [v, shape]) => format!("$tryDecodeMapAs({v}, {shape})"),
+    ("encode-map-as", [v, shape]) => format!("$encodeMapAs({v}, {shape})"),
+    ("contains-field?", [s, k]) => format!("$structContainsField({s}, {k})"),
+    ("contains-index?", [coll, idx]) => format!("$containsIndex({coll}, {idx})"),
+    ("filter-map", [xs, f]) => format!("$filterMap({xs}, {f})"),
+    ("filter-map-kv", [m, f]) => format!("$filterMapKv({m}, {f})"),
+    ("mapcat", [xs, f]) => format!("$flatMap({xs}, {f})"),
+    ("filter-not", [xs, f]) => format!("$filterNot({xs}, {f})"),
+    ("type-of", [v]) => format!("$typeOf({v})"),
+    ("number?", [v]) => format!("(typeof ({v}) === \"number\")"),
+    ("string?", [v]) => format!("(typeof ({v}) === \"string\")"),
+    ("bool?", [v]) => format!("(typeof ({v}) === \"boolean\")"),
+    ("nil?", [v]) => format!("(({v}) === null)"),
+    ("tag?", [v]) => format!("(typeof ({v}) === \"symbol\")"),
+    ("list?", [v]) => format!("Array.isArray({v})"),
+    ("map?", [v]) => format!("(({v}) instanceof Map)"),
+    ("set?", [v]) => format!("(({v}) instanceof Set)"),
+    ("fn?", [v]) => format!("(typeof ({v}) === \"function\")"),
+    ("struct?", [v]) => format!("$isStruct({v})"),
+    ("enum?", [v]) => format!("$isEnum({v})"),
+    ("integer?", [v]) => format!("Number.isInteger({v})"),
+    ("blank?", [s]) => format!("(({s}).trim().length === 0)"),
     ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
     ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
     ("+", []) => "0".to_owned(),
@@ -1778,6 +2191,13 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("subs", [s, start, end]) => format!("$strSlice({s}, {start}, {end})"),
     ("count", [x]) => format!("$count({x})"),
     ("empty?", [x]) => format!("$isEmpty({x})"),
+    ("empty", [x]) => format!("$emptyColl({x})"),
+    ("&list:empty", [x]) => format!("(({x}), [])"),
+    ("&map:empty", [x]) => format!("(({x}), new Map())"),
+    ("&set:empty", [x]) => format!("(({x}), new Set())"),
+    ("destruct-list", [xs]) => format!("$destructList({xs})"),
+    ("&list:max" | "&set:max", [xs]) => format!("$collMax({xs})"),
+    ("&list:min" | "&set:min", [xs]) => format!("$collMin({xs})"),
     ("first", [x]) => format!("$first({x})"),
     ("last", [xs]) => format!("$listLast({xs})"),
     ("rest", [x]) => format!("$rest({x})"),
@@ -1888,12 +2308,23 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("option:none?", [opt]) => format!("(({opt}).tag === \"none\")"),
     ("option:unwrap", [opt]) => format!("$optionUnwrap({opt})"),
     ("option:unwrap-or", [opt, fb]) => format!("$optionUnwrapOr({opt}, {fb})"),
+    ("option:unwrap-or-else", [opt, f]) => format!("$optionUnwrapOrElse({opt}, {f})"),
+    ("option:or", [opt, other]) => format!("$optionOr({opt}, {other})"),
+    ("option:or-else", [opt, f]) => format!("$optionOrElse({opt}, {f})"),
+    ("option:filter", [opt, f]) => format!("$optionFilter({opt}, {f})"),
+    ("option:ok-or", [opt, err]) => format!("$optionOkOr({opt}, {err})"),
+    ("option:ok-or-else", [opt, f]) => format!("$optionOkOrElse({opt}, {f})"),
+    ("option:fold", [opt, none_val, some_f]) => format!("$optionFold({opt}, {none_val}, {some_f})"),
     ("option:map", [opt, f]) => format!("$optionMap({opt}, {f})"),
     ("option:and-then", [opt, f]) => format!("$optionAndThen({opt}, {f})"),
     ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
     ("result:err?", [res]) => format!("(({res}).tag === \"err\")"),
     ("result:unwrap", [res]) => format!("$resultUnwrap({res})"),
+    ("result:unwrap-err", [res]) => format!("$resultUnwrapErr({res})"),
     ("result:unwrap-or", [res, fb]) => format!("$resultUnwrapOr({res}, {fb})"),
+    ("result:unwrap-or-else", [res, f]) => format!("$resultUnwrapOrElse({res}, {f})"),
+    ("result:ok", [res]) => format!("$resultOk({res})"),
+    ("result:err", [res]) => format!("$resultErr({res})"),
     ("result:map", [res, f]) => format!("$resultMap({res}, {f})"),
     ("result:map-err", [res, f]) => format!("$resultMapErr({res}, {f})"),
     ("result:and-then", [res, f]) => format!("$resultAndThen({res}, {f})"),
@@ -2031,7 +2462,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     }
     NativeNumberFract => check_unary(proc, &emitted, ctx, |a| format!("$fract({a})")),
     NativeNumberFormat => check_binary(proc, &emitted, ctx, |a, n| format!("({a}).toFixed({n})")),
-    NativeNumberDisplayBy => check_binary(proc, &emitted, ctx, |a, base| format!("({a}).toString({base})")),
+    NativeNumberDisplayBy => check_binary(proc, &emitted, ctx, |a, base| format!("$displayNumberBy({a}, {base})")),
+    NativeNumberFits => check_binary(proc, &emitted, ctx, |a, tag| format!("$numberFits({a}, {tag})")),
     Round => check_unary(proc, &emitted, ctx, |a| format!("Math.round({a})")),
     Floor => check_unary(proc, &emitted, ctx, |a| format!("Math.floor({a})")),
     Ceil => check_unary(proc, &emitted, ctx, |a| format!("Math.ceil({a})")),
@@ -2229,6 +2661,10 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
     NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
+    NativeStructDefinition => check_unary(proc, &emitted, ctx, |s| format!("$structDefinition({s})")),
+    NativeStructFieldTag => check_binary(proc, &emitted, ctx, |s, idx| format!("$structFieldTag({s}, {idx})")),
+    NativeStructGetName => check_unary(proc, &emitted, ctx, |s| format!("$structGetName({s})")),
+    NativeStructMatches => check_binary(proc, &emitted, ctx, |a, b| format!("$structMatches({a}, {b})")),
     NativeEnum => {
       if emitted.is_empty() {
         ctx.push_error(format!("proc `{proc}` expects at least 1 argument, got 0"));
@@ -2283,6 +2719,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       let msg = emitted.first().cloned().unwrap_or_else(|| js_string(&format!("trap: {proc}")));
       format!("$raise({msg})")
     }
+    NativeHash => check_unary(proc, &emitted, ctx, |v| format!("$hash({v})")),
+    TypeOf => check_unary(proc, &emitted, ctx, |v| format!("$typeOf({v})")),
     TurnTag => check_unary(proc, &emitted, ctx, |v| format!("Symbol.for(\":\" + $turnStr({v}))")),
     NativeGetCalcitBackend | NativeGetCalcitRunningMode => "\"js\"".to_owned(),
 
@@ -2342,6 +2780,9 @@ fn struct_id(s: &CalcitStructDef, fallback_ns: Option<&str>, fallback_name: Opti
 
 fn enum_id(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name: Option<&str>) -> String {
   if let Some(def_ref) = e.definition_ref() {
+    if def_ref.as_ref() == "calcit.core/AnonymousEnum" {
+      return "AnonymousEnum".to_owned();
+    }
     def_ref.to_string()
   } else if let (Some(ns), Some(name)) = (fallback_ns, fallback_name) {
     format!("{ns}/{name}")
@@ -2563,10 +3004,17 @@ function $traitCall(traitName, method, receiver, ...args) {
     if (method === "to-string") return $turnStr(receiver);
     return $callMethod(receiver, method, ...args);
   }
-  const vtable = $lookupImpl(receiver, traitName);
-  const fn = vtable[method];
-  if (typeof fn !== "function") throw new Error(`Missing method ${method} on trait ${traitName}`);
-  return fn(receiver, ...args);
+  const table = $implsByType.get(typeName);
+  const vtable = table && table.get(traitName);
+  if (vtable) {
+    const fn = vtable[method];
+    if (typeof fn !== "function") throw new Error(`Missing method ${method} on trait ${traitName}`);
+    return fn(receiver, ...args);
+  }
+  if (traitName.startsWith("calcit.core/")) {
+    return $callMethod(receiver, method, ...args);
+  }
+  throw new Error(`Missing impl of trait ${traitName} for ${typeName}`);
 }
 
 function $callMethod(receiver, method, ...args) {
@@ -2601,8 +3049,16 @@ function $callMethod(receiver, method, ...args) {
       case "none?": return receiver.tag === "none";
       case "unwrap": return $optionUnwrap(receiver);
       case "unwrap-or": return $optionUnwrapOr(receiver, args[0]);
+      case "unwrap-or-else": return $optionUnwrapOrElse(receiver, args[0]);
+      case "or": return receiver.tag === "some" ? receiver : args[0];
+      case "or-else": return receiver.tag === "some" ? receiver : args[0]();
+      case "filter": return $optionFilter(receiver, args[0]);
+      case "ok-or": return $optionOkOr(receiver, args[0]);
+      case "ok-or-else": return $optionOkOrElse(receiver, args[0]);
+      case "fold": return $optionFold(receiver, args[0], args[1]);
       case "map": return $optionMap(receiver, args[0]);
       case "and-then": return $optionAndThen(receiver, args[0]);
+      case "eq?": return $eq(receiver, args[0]);
     }
   }
   if (receiver && receiver.__enum === "calcit.core/Result") {
@@ -2610,10 +3066,15 @@ function $callMethod(receiver, method, ...args) {
       case "ok?": return receiver.tag === "ok";
       case "err?": return receiver.tag === "err";
       case "unwrap": return $resultUnwrap(receiver);
+      case "unwrap-err": return $resultUnwrapErr(receiver);
       case "unwrap-or": return $resultUnwrapOr(receiver, args[0]);
+      case "unwrap-or-else": return $resultUnwrapOrElse(receiver, args[0]);
+      case "ok": return receiver.tag === "ok" ? $some(receiver.fields[0]) : $none;
+      case "err": return receiver.tag === "err" ? $some(receiver.fields[0]) : $none;
       case "map": return $resultMap(receiver, args[0]);
       case "map-err": return $resultMapErr(receiver, args[0]);
       case "and-then": return $resultAndThen(receiver, args[0]);
+      case "eq?": return $eq(receiver, args[0]);
     }
   }
   if (receiver instanceof Uint8Array) {
@@ -2621,6 +3082,7 @@ function $callMethod(receiver, method, ...args) {
       case "len":
       case "count": return receiver.length;
       case "empty?": return receiver.length === 0;
+      case "empty": return new Uint8Array(0);
       case "to-utf8": return $bufferToUtf8(receiver);
       case "eq?": return $eq(receiver, args[0]);
     }
@@ -2630,6 +3092,9 @@ function $callMethod(receiver, method, ...args) {
       case "len":
       case "count": return receiver.length;
       case "empty?": return receiver.length === 0;
+      case "empty": return [];
+      case "max": return $collMax(receiver);
+      case "min": return $collMin(receiver);
       case "first": return $listFirst(receiver);
       case "last": return $listLast(receiver);
       case "rest": return receiver.slice(1);
@@ -2648,6 +3113,7 @@ function $callMethod(receiver, method, ...args) {
       case "interpose": return $intersperse(receiver, args[0]);
       case "join-string":
       case "join-str": return $joinString(receiver, args[0]);
+      case "apply": return $listApply(receiver, args[0]);
       case "assoc": return $listAssoc(receiver, args[0], args[1]);
       case "assoc-before": return $listAssocBefore(receiver, args[0], args[1]);
       case "assoc-after": return $listAssocAfter(receiver, args[0], args[1]);
@@ -2657,7 +3123,11 @@ function $callMethod(receiver, method, ...args) {
       case "includes?": return $listIncludes(receiver, args[0]);
       case "map": return $listMap(receiver, args[0]);
       case "map-indexed": return $listMapIndexed(receiver, args[0]);
+      case "flat-map":
+      case "mapcat": return $flatMap(receiver, args[0]);
       case "filter": return $listFilter(receiver, args[0]);
+      case "filter-not": return $filterNot(receiver, args[0]);
+      case "filter-map": return $filterMap(receiver, args[0]);
       case "fold":
       case "foldl":
       case "reduce": return $listFoldl(receiver, args[0], args[1]);
@@ -2681,6 +3151,9 @@ function $callMethod(receiver, method, ...args) {
       case "len":
       case "count": return receiver.size;
       case "empty?": return receiver.size === 0;
+      case "empty": return new Set();
+      case "max": return $collMax(receiver);
+      case "min": return $collMin(receiver);
       case "contains?":
       case "includes?": return $setHas(receiver, args[0]);
       case "include": return $setInclude(receiver, ...args);
@@ -2701,6 +3174,7 @@ function $callMethod(receiver, method, ...args) {
       case "len":
       case "count": return receiver.size;
       case "empty?": return receiver.size === 0;
+      case "empty": return new Map();
       case "get": return $mapGet(receiver, args[0]);
       case "contains?":
       case "contains-key?": return $mapHas(receiver, args[0]);
@@ -2718,7 +3192,10 @@ function $callMethod(receiver, method, ...args) {
       case "to-map": return receiver;
       case "map": return $mapMap(receiver, args[0]);
       case "map-list": return $mapMapList(receiver, args[0]);
+      case "map-list-kv": return $mapMapListKv(receiver, args[0]);
       case "filter": return $mapFilter(receiver, args[0]);
+      case "filter-map-kv": return $filterMapKv(receiver, args[0]);
+      case "foldl-kv": return $mapFoldKv(receiver, args[0], args[1]);
       case "destruct": return $mapDestruct(receiver);
       case "eq?": return $eq(receiver, args[0]);
     }
@@ -2757,6 +3234,7 @@ function $callMethod(receiver, method, ...args) {
       case "escape": return JSON.stringify(receiver);
       case "pad-left": return $strPadLeft(receiver, args[0], args[1]);
       case "pad-right": return $strPadRight(receiver, args[0], args[1]);
+      case "get-char-code": return $getCharCode(receiver);
       case "to-string": return receiver;
       case "eq?": return receiver === args[0];
     }
@@ -2774,7 +3252,8 @@ function $callMethod(receiver, method, ...args) {
       case "pow": return Math.pow(receiver, args[0]);
       case "integer?": return Number.isInteger(receiver);
       case "format": return receiver.toFixed(args[0]);
-      case "display-by": return receiver.toString(args[0]);
+      case "display-by": return $displayNumberBy(receiver, args[0]);
+      case "fits?": return $numberFits(receiver, args[0]);
       case "to-string": return $formatNumber(receiver);
       case "eq?": return $eq(receiver, args[0]);
     }
@@ -2785,8 +3264,20 @@ function $callMethod(receiver, method, ...args) {
   }
   if ($isStruct(receiver) || $isEnum(receiver)) {
     if (method === "eq?") return $eq(receiver, args[0]);
-    if (method === "count") return $count(receiver);
-    if (method === "contains?" && $isStruct(receiver)) return $structContains(receiver, args[0]);
+    if (method === "len" || method === "count") return $count(receiver);
+    if ($isStruct(receiver)) {
+      if (method === "contains?") return $structContains(receiver, args[0]);
+      if (method === "contains-field?") return $structContainsField(receiver, args[0]);
+      if (method === "to-map") return $structToMap(receiver);
+      if (method === "to-pairs") return $toPairs(receiver);
+    }
+    if ($isEnum(receiver)) {
+      if (method === "contains?") return $enumContains(receiver, args[0]);
+      if (method === "contains-index?") return $containsIndex(receiver, args[0]);
+      if (method === "nth" || method === "get") return $nth(receiver, args[0]);
+      if (method === "assoc") return $enumAssoc(receiver, args[0], args[1]);
+      if (method === "update") return $update(receiver, args[0], args[1]);
+    }
   }
   throw new Error(`Unsupported method .${method} on value`);
 }
@@ -2892,6 +3383,7 @@ function $toStr(v) {
   if (v === undefined) return "&unit";
   if (typeof v === "number") return $formatNumber(v);
   if (typeof v === "symbol") return Symbol.keyFor(v) ?? v.toString();
+  if (typeof v === "function") return v.name ? `(&fn ${v.name})` : "(&fn)";
   if (v instanceof Uint8Array) {
     if (v.length === 0) return "(&buffer)";
     return "(&buffer " + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join(" ") + ")";
@@ -2949,6 +3441,9 @@ function $eq(a, b) {
     for (const k of keysA) if (!$eq(a[k], b[k])) return false;
     return true;
   }
+  if ("__kind" in a && "__kind" in b && (a.__kind === "struct-def" || a.__kind === "enum-def" || a.__kind === "trait-def")) {
+    return a.__kind === b.__kind && a.name === b.name;
+  }
   return false;
 }
 
@@ -2983,8 +3478,9 @@ function $strFirst(s) {
 }
 
 function $strNth(s, idx) {
+  if (!Number.isInteger(idx) || idx < 0) return $none;
   const chars = Array.from(s);
-  return idx >= 0 && idx < chars.length ? $some(chars[idx]) : $none;
+  return idx < chars.length ? $some(chars[idx]) : $none;
 }
 
 function $listFirst(xs) {
@@ -3392,6 +3888,9 @@ function $update(coll, k, f) {
     if (!Number.isInteger(k) || k < 0 || k >= coll.length) return coll;
     return $listAssoc(coll, k, f(coll[k]));
   }
+  if ($isEnum(coll)) {
+    return $enumAssoc(coll, k, f($tupleNth(coll, k)));
+  }
   throw new Error("update unsupported on receiver");
 }
 
@@ -3401,6 +3900,7 @@ function $contains(coll, k) {
   if (Array.isArray(coll)) return $listContains(coll, k);
   if (typeof coll === "string") return $strContains(coll, k);
   if ($isStruct(coll)) return $structContains(coll, k);
+  if ($isEnum(coll)) return $enumContains(coll, k);
   return false;
 }
 
@@ -4032,6 +4532,738 @@ function $jsNullish(value, negate) {
 function $jsNullishToOption(value) {
   return value === null || value === undefined ? $none : $some(value);
 }
+
+function $callSpread(callee, ...parts) {
+  if (parts.length === 0) return callee();
+  const spreadList = parts[parts.length - 1];
+  if (!Array.isArray(spreadList)) {
+    throw new TypeError(`&call-spread expected a List as final spread argument, got ${$toStr(spreadList)}`);
+  }
+  return callee(...parts.slice(0, -1), ...spreadList);
+}
+
+function $apply(f, xs) {
+  return f(...xs);
+}
+
+function $listApply(xs, fs) {
+  const out = [];
+  for (const f of fs) {
+    for (const x of xs) out.push(f(x));
+  }
+  return out;
+}
+
+function $optionUnwrapOrElse(opt, f) {
+  return opt && opt.tag === "some" ? opt.fields[0] : f();
+}
+
+function $optionOr(opt, other) {
+  return opt && opt.tag === "some" ? opt : other;
+}
+
+function $optionOrElse(opt, f) {
+  return opt && opt.tag === "some" ? opt : f();
+}
+
+function $optionFilter(opt, f) {
+  return opt && opt.tag === "some" && f(opt.fields[0]) ? opt : $none;
+}
+
+function $optionOkOr(opt, err) {
+  return opt && opt.tag === "some" ? $ok(opt.fields[0]) : $err(err);
+}
+
+function $optionOkOrElse(opt, f) {
+  return opt && opt.tag === "some" ? $ok(opt.fields[0]) : $err(f());
+}
+
+function $optionFold(opt, onNone, onSome) {
+  return opt && opt.tag === "some" ? onSome(opt.fields[0]) : onNone();
+}
+
+function $resultUnwrapErr(res) {
+  if (res && res.tag === "err") return res.fields[0];
+  throw new Error(`result:unwrap-err called on Result :ok: ${$toStr(res?.fields?.[0])}`);
+}
+
+function $resultUnwrapOrElse(res, f) {
+  return res && res.tag === "ok" ? res.fields[0] : f(res?.fields?.[0]);
+}
+
+function $resultOk(res) {
+  return res && res.tag === "ok" ? $some(res.fields[0]) : $none;
+}
+
+function $resultErr(res) {
+  return res && res.tag === "err" ? $some(res.fields[0]) : $none;
+}
+
+function $flatMap(xs, f) {
+  const out = [];
+  for (const item of xs) {
+    const chunk = f(item);
+    if (Array.isArray(chunk)) out.push(...chunk);
+    else for (const el of chunk) out.push(el);
+  }
+  return out;
+}
+
+function $filterNot(coll, f) {
+  return $filter(coll, ($x) => !f($x));
+}
+
+function $filterMap(xs, f) {
+  const out = [];
+  for (const item of xs) {
+    const res = f(item);
+    if (res && res.tag === "some") out.push(res.fields[0]);
+  }
+  return out;
+}
+
+function $filterMapKv(m, f) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    const decision = f(k, v);
+    if (decision && decision.tag === "keep") {
+      const hit = $mapFindKey(out, decision.fields[0]);
+      out.set(hit.found ? hit.key : decision.fields[0], decision.fields[1]);
+    }
+  }
+  return out;
+}
+
+function $displayNumberBy(n, base) {
+  if (!Number.isInteger(n) || n < 0 || !Number.isSafeInteger(n)) {
+    throw new Error(`&number:display-by expected a non-negative integer, got ${$toStr(n)}`);
+  }
+  if (base === 2) return "0b" + n.toString(2);
+  if (base === 8) return "0o" + n.toString(8);
+  if (base === 16) return "0x" + n.toString(16);
+  throw new Error(`&number:display-by expected base 2, 8, or 16, got ${$toStr(base)}`);
+}
+
+function $numberFits(n, tag) {
+  if (typeof n !== "number") return false;
+  const kind = typeof tag === "symbol" ? (Symbol.keyFor(tag) ?? "").replace(/^:/, "") : String(tag);
+  if (kind === "f32" || kind === "f64") return Number.isFinite(n);
+  if (!Number.isInteger(n)) return false;
+  switch (kind) {
+    case "i8": return n >= -128 && n <= 127;
+    case "i16": return n >= -32768 && n <= 32767;
+    case "i32": return n >= -2147483648 && n <= 2147483647;
+    case "i64":
+    case "isize": return Number.isSafeInteger(n);
+    case "u8": return n >= 0 && n <= 255;
+    case "u16": return n >= 0 && n <= 65535;
+    case "u32": return n >= 0 && n <= 4294967295;
+    case "u64":
+    case "usize": return n >= 0 && Number.isSafeInteger(n);
+    default: throw new Error(`&number:fits? unsupported numeric kind: ${kind}`);
+  }
+}
+
+function $enumContains(e, k) {
+  if (typeof k !== "number") {
+    throw new TypeError(`Enum .contains? expected a Number index, got ${$toStr(k)}`);
+  }
+  return Number.isInteger(k) && k >= 0 && k <= e.fields.length;
+}
+
+function $structContainsField(s, k) {
+  if (!$isStruct(s)) throw new TypeError(`contains-field? expected a Struct, got ${$toStr(s)}`);
+  if (typeof k !== "symbol") throw new TypeError(`contains-field? expected a Tag field key, got ${$toStr(k)}`);
+  return $structContains(s, k);
+}
+
+function $containsIndex(coll, idx) {
+  if (typeof idx !== "number") throw new TypeError(`contains-index? expected a Number index, got ${$toStr(idx)}`);
+  if (!Number.isInteger(idx) || idx < 0) return false;
+  if (Array.isArray(coll)) return idx < coll.length;
+  if (typeof coll === "string") return idx < Array.from(coll).length;
+  if ($isEnum(coll)) return idx <= coll.fields.length;
+  throw new TypeError(`contains-index? unsupported on ${$toStr(coll)}`);
+}
+
+function $structDefinition(s) {
+  if (!$isStruct(s)) return $none;
+  const fields = Object.keys(s).filter((k) => k !== "__struct").sort();
+  return $some(Object.freeze({ __kind: "struct-def", name: s.__struct, fields }));
+}
+
+function $structFieldTag(s, idx) {
+  const def = $isStruct(s)
+    ? Object.keys(s).filter((k) => k !== "__struct").sort()
+    : (s && s.__kind === "struct-def" ? s.fields : null);
+  if (!def) throw new TypeError(`&struct:field-tag expected a struct or struct-def, got ${$toStr(s)}`);
+  if (!Number.isInteger(idx) || idx < 0 || idx >= def.length) {
+    throw new RangeError(`&struct:field-tag index ${idx} out of range for ${def.length} fields`);
+  }
+  return Symbol.for(":" + def[idx]);
+}
+
+function $structGetName(s) {
+  const raw = $isStruct(s) ? s.__struct : (s && s.__kind === "struct-def" ? s.name : null);
+  if (!raw) throw new TypeError(`&struct:get-name expected a struct or struct-def, got ${$toStr(s)}`);
+  const shortName = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  return Symbol.for(":" + shortName);
+}
+
+function $structMatches(a, b) {
+  const nameA = $isStruct(a) ? a.__struct : (a && a.__kind === "struct-def" ? a.name : null);
+  const nameB = $isStruct(b) ? b.__struct : (b && b.__kind === "struct-def" ? b.name : null);
+  return Boolean(nameA && nameB && nameA === nameB);
+}
+
+function $typeOf(v) {
+  if (v === null) return Symbol.for(":nil");
+  if (v === undefined) return Symbol.for(":unit");
+  if (typeof v === "boolean") return Symbol.for(":bool");
+  if (typeof v === "number") return Symbol.for(":number");
+  if (typeof v === "string") return Symbol.for(":string");
+  if (typeof v === "symbol") return Symbol.for(":tag");
+  if (typeof v === "function") return Symbol.for(":fn");
+  if (Array.isArray(v)) return Symbol.for(":list");
+  if (v instanceof Map) return Symbol.for(":map");
+  if (v instanceof Set) return Symbol.for(":set");
+  if (v instanceof Uint8Array) return Symbol.for(":buffer");
+  if ($isRef(v)) return Symbol.for(":ref");
+  if ($isStruct(v)) return Symbol.for(":struct");
+  if ($isEnum(v)) return Symbol.for(":enum");
+  if (v && v.__kind === "any") return Symbol.for(":any-box");
+  if (v && v.__kind === "struct-def") return Symbol.for(":struct-def");
+  if (v && v.__kind === "enum-def") return Symbol.for(":enum-def");
+  if (v && v.__kind === "trait-def") return Symbol.for(":trait");
+  if (v && v.__kind === "impl-def") return Symbol.for(":impl");
+  return Symbol.for(":js-object");
+}
+
+function $fnv1a32(str, seed = 0x811c9dc5) {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function $mixHash(acc, item) {
+  let h = (acc ^ (item >>> 0)) >>> 0;
+  h = Math.imul(h, 0x01000193) >>> 0;
+  return h;
+}
+
+function $hash(v) {
+  if (v === null) return 0x10000001;
+  if (v === undefined) return 0x10000002;
+  if (typeof v === "boolean") return v ? 0x10000003 : 0x10000004;
+  if (typeof v === "number") {
+    if (Number.isNaN(v)) return 0x7ff80000;
+    if (v === 0) return 0x20000000;
+    return $fnv1a32("n:" + String(v));
+  }
+  if (typeof v === "string") return $fnv1a32("s:" + v);
+  if (typeof v === "symbol") return $fnv1a32("t:" + (Symbol.keyFor(v) ?? String(v)));
+  if (Array.isArray(v)) {
+    let h = 0x30000001;
+    for (const el of v) h = $mixHash(h, $hash(el));
+    return h;
+  }
+  if (v instanceof Uint8Array) {
+    let h = 0x30000002;
+    for (const b of v) h = $mixHash(h, b);
+    return h;
+  }
+  if (v instanceof Set) {
+    let sum = 0;
+    for (const el of v) sum = (sum + $hash(el)) >>> 0;
+    return $mixHash(0x30000003, sum);
+  }
+  if (v instanceof Map) {
+    let sum = 0;
+    for (const [k, val] of v) sum = (sum + $mixHash($hash(k), $hash(val))) >>> 0;
+    return $mixHash(0x30000004, sum);
+  }
+  if ($isStruct(v)) {
+    let h = $fnv1a32("st:" + v.__struct);
+    for (const k of Object.keys(v).sort()) {
+      if (k !== "__struct") h = $mixHash($mixHash(h, $fnv1a32(k)), $hash(v[k]));
+    }
+    return h;
+  }
+  if ($isEnum(v)) {
+    let h = $mixHash($fnv1a32("en:" + v.__enum), $fnv1a32(String(v.tag)));
+    for (const f of v.fields) h = $mixHash(h, $hash(f));
+    return h;
+  }
+  return 0x40000000;
+}
+
+const $shapeCache = new Map();
+function $loadShapeGraph(shapeJson) {
+  let g = $shapeCache.get(shapeJson);
+  if (!g) {
+    g = JSON.parse(shapeJson);
+    $shapeCache.set(shapeJson, g);
+  }
+  return g;
+}
+
+function $unquoteCirruLeaf(tok) {
+  return typeof tok === "string" && tok.startsWith("\"") ? JSON.parse(tok) : tok;
+}
+
+function $parseEdnScalar(rawTok) {
+  const tok = $unquoteCirruLeaf(rawTok);
+  if (tok === "nil") return null;
+  if (tok === "true") return true;
+  if (tok === "false") return false;
+  if (tok.startsWith(":")) return Symbol.for(tok);
+  if (tok.startsWith("|") || tok.startsWith("\"")) return tok.slice(1);
+  if (tok.startsWith("'")) return tok.slice(1);
+  if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(tok)) return Number(tok);
+  throw new Error(`Invalid Cirru EDN token: ${rawTok}`);
+}
+
+function $tokenizeEdnLine(line) {
+  const tokens = [];
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    if (ch === " " || ch === "\t" || ch === ",") {
+      i++;
+      continue;
+    }
+    if (ch === ";") break;
+    if (ch === "(" || ch === ")") {
+      tokens.push(ch);
+      i++;
+      continue;
+    }
+    if (ch === "\"") {
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === "\\") j += 2;
+        else if (line[j] === "\"") {
+          j++;
+          break;
+        } else j++;
+      }
+      tokens.push(line.slice(i, j));
+      i = j;
+      continue;
+    }
+    let j = i;
+    while (j < line.length && line[j] !== " " && line[j] !== "\t" && line[j] !== "(" && line[j] !== ")") {
+      j++;
+    }
+    tokens.push(line.slice(i, j));
+    i = j;
+  }
+  return tokens;
+}
+
+function $parseCirruTree(raw) {
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
+  const lines = [];
+  for (const line of rawLines) {
+    let indent = 0;
+    while (indent < line.length && line[indent] === " ") indent++;
+    const rest = line.slice(indent);
+    if (rest.trim().length === 0 || rest.trimStart().startsWith(";")) continue;
+    lines.push({ indent, tokens: $tokenizeEdnLine(rest) });
+  }
+  if (lines.length === 0) throw new Error("Empty Cirru EDN input");
+
+  function parseInlineTokens(tokens, posRef) {
+    const items = [];
+    while (posRef.idx < tokens.length) {
+      const tok = tokens[posRef.idx++];
+      if (tok === ")") break;
+      if (tok === "$") {
+        items.push(parseInlineTokens(tokens, posRef));
+        break;
+      }
+      if (tok === "(") {
+        items.push(parseInlineTokens(tokens, posRef));
+      } else {
+        items.push(tok);
+      }
+    }
+    return items;
+  }
+
+  function parseBlock(lineIdxRef, minIndent) {
+    const line = lines[lineIdxRef.idx++];
+    const posRef = { idx: 0 };
+    const headItems = parseInlineTokens(line.tokens, posRef);
+    while (lineIdxRef.idx < lines.length && lines[lineIdxRef.idx].indent > line.indent) {
+      headItems.push(parseBlock(lineIdxRef, lines[lineIdxRef.idx].indent));
+    }
+    if (headItems.length === 1 && !Array.isArray(headItems[0]) && line.indent === minIndent && !raw.trimStart().startsWith("(")) {
+      const only = headItems[0];
+      if (only !== "{}" && only !== "[]" && only !== '#{}') return only;
+    }
+    return headItems;
+  }
+
+  const ref = { idx: 0 };
+  return parseBlock(ref, lines[0].indent);
+}
+
+function $evalEdnNode(node) {
+  if (!Array.isArray(node)) return $parseEdnScalar(node);
+  if (node.length === 0) return [];
+  const head = $unquoteCirruLeaf(node[0]);
+  if (head === "[]") return node.slice(1).map($evalEdnNode);
+  if (head === '#{}') return $setInclude(new Set(), ...node.slice(1).map($evalEdnNode));
+  if (head === "{}") {
+    const out = new Map();
+    for (const entry of node.slice(1)) {
+      if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid map entry in Cirru EDN");
+      const k = $evalEdnNode(entry[0]);
+      const v = $evalEdnNode(entry[1]);
+      const hit = $mapFindKey(out, k);
+      out.set(hit.found ? hit.key : k, v);
+    }
+    return out;
+  }
+  if (head === "::") {
+    const tagVal = $evalEdnNode(node[1]);
+    const fields = node.slice(2).map($evalEdnNode);
+    return $anonEnum(tagVal, ...fields);
+  }
+  if (head === "%::") {
+    const rawEnum = $evalEdnNode(node[1]);
+    const enumName = typeof rawEnum === "symbol" ? (Symbol.keyFor(rawEnum) ?? "").replace(/^:/, "") : String(rawEnum);
+    const tagSym = $evalEdnNode(node[2]);
+    const tag = typeof tagSym === "symbol" ? (Symbol.keyFor(tagSym) ?? "").replace(/^:/, "") : String(tagSym);
+    const fields = node.slice(3).map($evalEdnNode);
+    return Object.freeze({ __enum: enumName, tag, fields });
+  }
+  if (head === "%{}") {
+    const rawStruct = $evalEdnNode(node[1]);
+    const structName = typeof rawStruct === "symbol" ? (Symbol.keyFor(rawStruct) ?? "").replace(/^:/, "") : String(rawStruct);
+    const obj = { __struct: structName };
+    for (const entry of node.slice(2)) {
+      if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid record entry in Cirru EDN");
+      const k = $evalEdnNode(entry[0]);
+      const field = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
+      obj[field] = $evalEdnNode(entry[1]);
+    }
+    return Object.freeze(obj);
+  }
+  if (head === "quote") return $unquoteCirruLeaf(node[1]);
+  if (head === "do" && node.length === 2) return $evalEdnNode(node[1]);
+  return node.map($evalEdnNode);
+}
+
+function $decodeWithNode(val, nodeIdx, nodes, path) {
+  const node = nodes[nodeIdx];
+  switch (node.k) {
+    case "dynamic":
+      return val;
+    case "unit":
+      if (val === undefined || val === null) return undefined;
+      throw new Error(`${path}: expected Unit, got ${$toStr(val)}`);
+    case "nil":
+      if (val === null) return null;
+      throw new Error(`${path}: expected Nil, got ${$toStr(val)}`);
+    case "bool":
+      if (typeof val === "boolean") return val;
+      throw new Error(`${path}: expected Bool, got ${$toStr(val)}`);
+    case "number":
+      if (typeof val === "number" && !Number.isNaN(val)) return val;
+      throw new Error(`${path}: expected Number, got ${$toStr(val)}`);
+    case "numeric":
+      if (typeof val === "number" && $numberFits(val, node.kind)) return val;
+      throw new Error(`${path}: expected ${node.kind}, got ${$toStr(val)}`);
+    case "string":
+    case "symbol":
+      if (typeof val === "string") return val;
+      throw new Error(`${path}: expected String, got ${$toStr(val)}`);
+    case "tag":
+      if (typeof val === "symbol") return val;
+      if (typeof val === "string") return Symbol.for(":" + val.replace(/^:/, ""));
+      throw new Error(`${path}: expected Tag, got ${$toStr(val)}`);
+    case "buffer":
+      if (val instanceof Uint8Array) return val;
+      throw new Error(`${path}: expected Buffer, got ${$toStr(val)}`);
+    case "quote":
+    case "ffi_resource":
+      return val;
+    case "ref":
+      return $isRef(val) ? new $Ref($decodeWithNode(val.value, node.inner, nodes, path)) : new $Ref($decodeWithNode(val, node.inner, nodes, path));
+    case "map_option":
+      if (val === null || val === undefined) return $none;
+      if ($isEnum(val) && val.__enum === "calcit.core/Option") {
+        return val.tag === "none" ? $none : $some($decodeWithNode(val.fields[0], node.inner, nodes, path));
+      }
+      return $some($decodeWithNode(val, node.inner, nodes, path));
+    case "list":
+      if (!Array.isArray(val)) throw new Error(`${path}: expected List, got ${$toStr(val)}`);
+      return val.map((el, i) => $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`));
+    case "set": {
+      const items = val instanceof Set ? Array.from(val) : (Array.isArray(val) ? val : null);
+      if (!items) throw new Error(`${path}: expected Set, got ${$toStr(val)}`);
+      return $setInclude(new Set(), ...items.map((el, i) => $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`)));
+    }
+    case "tuple":
+      if (!Array.isArray(val) || val.length !== node.slots.length) {
+        throw new Error(`${path}: expected Tuple of length ${node.slots.length}`);
+      }
+      return node.slots.map((elemIdx, i) => $decodeWithNode(val[i], elemIdx, nodes, `${path}[${i}]`));
+    case "map": {
+      if (!(val instanceof Map)) throw new Error(`${path}: expected Map, got ${$toStr(val)}`);
+      const out = new Map();
+      for (const [k, v] of val) {
+        const dk = $decodeWithNode(k, node.key, nodes, `${path}.<key>`);
+        const dv = $decodeWithNode(v, node.value, nodes, `${path}[${$toStr(k)}]`);
+        const hit = $mapFindKey(out, dk);
+        out.set(hit.found ? hit.key : dk, dv);
+      }
+      return out;
+    }
+    case "struct": {
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      if ($isStruct(val)) {
+        if (val.__struct !== node.id && val.__struct !== shortExpected) {
+          throw new Error(`${path}: expected struct ${node.id}, got ${val.__struct}`);
+        }
+        const out = { __struct: node.id };
+        for (const [fName, fTy] of node.fields) {
+          if (!Object.prototype.hasOwnProperty.call(val, fName)) {
+            if (nodes[fTy]?.k === "map_option") {
+              out[fName] = $none;
+              continue;
+            }
+            throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
+          }
+          out[fName] = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`);
+        }
+        return Object.freeze(out);
+      }
+      const isMap = val instanceof Map;
+      const isPlain = val !== null && typeof val === "object" && !Array.isArray(val) && !isMap && !$isStruct(val) && !$isEnum(val);
+      if (!isMap && !isPlain) throw new Error(`${path}: expected Map or Struct for ${node.id}, got ${$toStr(val)}`);
+      const out = { __struct: node.id };
+      for (const [fName, fTy] of node.fields) {
+        let present = false;
+        let rawFieldVal = undefined;
+        if (isMap) {
+          const symKey = Symbol.for(":" + fName);
+          if (val.has(symKey)) {
+            present = true;
+            rawFieldVal = val.get(symKey);
+          } else if (val.has(fName)) {
+            present = true;
+            rawFieldVal = val.get(fName);
+          }
+        } else if (Object.prototype.hasOwnProperty.call(val, fName)) {
+          present = true;
+          rawFieldVal = val[fName];
+        }
+        if (!present) {
+          if (nodes[fTy]?.k === "map_option") {
+            out[fName] = $none;
+            continue;
+          }
+          throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
+        }
+        out[fName] = $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`);
+      }
+      return Object.freeze(out);
+    }
+    case "enum": {
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      let vTag = null;
+      let rawPayloads = [];
+      if (typeof val === "symbol") {
+        vTag = (Symbol.keyFor(val) ?? "").replace(/^:/, "");
+      } else if (typeof val === "string") {
+        vTag = val.replace(/^:/, "");
+      } else if ($isEnum(val)) {
+        if (val.__enum !== "AnonymousEnum" && val.__enum !== node.id && val.__enum !== shortExpected) {
+          throw new Error(`${path}: expected enum ${node.id}, got ${val.__enum}`);
+        }
+        vTag = String(val.tag).replace(/^:/, "");
+        rawPayloads = val.fields;
+      } else if (Array.isArray(val) && val.length >= 1) {
+        const h = val[0];
+        vTag = typeof h === "symbol" ? (Symbol.keyFor(h) ?? "").replace(/^:/, "") : String(h).replace(/^:/, "");
+        rawPayloads = val.slice(1);
+      } else if (val instanceof Map) {
+        const tagEntry = val.get(Symbol.for(":tag")) ?? val.get("tag");
+        if (tagEntry !== undefined) {
+          vTag = typeof tagEntry === "symbol" ? (Symbol.keyFor(tagEntry) ?? "").replace(/^:/, "") : String(tagEntry).replace(/^:/, "");
+          const argsEntry = val.get(Symbol.for(":args")) ?? val.get("args") ?? val.get(Symbol.for(":payload")) ?? val.get("payload");
+          if (Array.isArray(argsEntry)) rawPayloads = argsEntry;
+          else if (argsEntry !== undefined) rawPayloads = [argsEntry];
+        } else if (val.size === 1) {
+          const [[k, v]] = Array.from(val.entries());
+          vTag = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k).replace(/^:/, "");
+          rawPayloads = Array.isArray(v) ? v : (v === null || v === undefined ? [] : [v]);
+        }
+      }
+      const spec = node.variants.find((vr) => vr[0] === vTag);
+      if (!spec) throw new Error(`${path}: unknown variant :${vTag} for ${node.id}`);
+      const specPayloads = spec[1];
+      if (rawPayloads.length !== specPayloads.length) {
+        throw new Error(`${path}: variant :${vTag} expected ${specPayloads.length} payload(s), got ${rawPayloads.length}`);
+      }
+      const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`));
+      return Object.freeze({ __enum: node.id, tag: spec[0], fields: decodedPayloads });
+    }
+    case "union": {
+      for (const memberIdx of node.members) {
+        try {
+          return $decodeWithNode(val, memberIdx, nodes, path);
+        } catch (_) {}
+      }
+      throw new Error(`${path}: value did not match any union arm of ${node.name}`);
+    }
+    default:
+      throw new Error(`Unsupported DataShape node kind: ${node?.k}`);
+  }
+}
+
+function $encodeWithNode(val, nodeIdx, nodes) {
+  const node = nodes[nodeIdx];
+  switch (node.k) {
+    case "unit":
+    case "nil":
+      return null;
+    case "dynamic":
+    case "bool":
+    case "number":
+    case "numeric":
+    case "string":
+    case "symbol":
+    case "tag":
+    case "buffer":
+    case "quote":
+    case "ffi_resource":
+      return val;
+    case "ref":
+      return $encodeWithNode($isRef(val) ? val.value : val, node.inner, nodes);
+    case "map_option":
+      if (val === null || val === undefined) return null;
+      if ($isEnum(val) && val.__enum === "calcit.core/Option") {
+        return val.tag === "none" ? null : $encodeWithNode(val.fields[0], node.inner, nodes);
+      }
+      return $encodeWithNode(val, node.inner, nodes);
+    case "list":
+      return val.map((el) => $encodeWithNode(el, node.inner, nodes));
+    case "set":
+      return $setInclude(new Set(), ...Array.from(val, (el) => $encodeWithNode(el, node.inner, nodes)));
+    case "tuple":
+      return node.slots.map((elemIdx, i) => $encodeWithNode(val[i], elemIdx, nodes));
+    case "map": {
+      const out = new Map();
+      for (const [k, v] of val) {
+        const ek = $encodeWithNode(k, node.key, nodes);
+        const ev = $encodeWithNode(v, node.value, nodes);
+        const hit = $mapFindKey(out, ek);
+        out.set(hit.found ? hit.key : ek, ev);
+      }
+      return out;
+    }
+    case "struct": {
+      const out = new Map();
+      for (const [fName, fTy] of node.fields) {
+        out.set(Symbol.for(":" + fName), $encodeWithNode(val[fName], fTy, nodes));
+      }
+      return out;
+    }
+    case "enum": {
+      const spec = node.variants.find((vr) => vr[0] === val.tag);
+      const tagSym = Symbol.for(":" + val.tag);
+      if (!spec || spec[1].length === 0) return tagSym;
+      const encodedPayloads = spec[1].map((pIdx, i) => $encodeWithNode(val.fields[i], pIdx, nodes));
+      return $anonEnum(tagSym, ...encodedPayloads);
+    }
+    default:
+      return val;
+  }
+}
+
+function $tryParseCirruEdnAs(raw, shapeJson) {
+  try {
+    if (typeof raw !== "string") return $err(`expected String input, got ${$toStr(raw)}`);
+    const tree = $parseCirruTree(raw);
+    const ednVal = $evalEdnNode(tree);
+    const g = $loadShapeGraph(shapeJson);
+    return $ok($decodeWithNode(ednVal, g.root, g.nodes, "$"));
+  } catch (err) {
+    return $err(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function $parseCirruEdnAs(raw, shapeJson) {
+  const res = $tryParseCirruEdnAs(raw, shapeJson);
+  if (res.tag === "ok") return res.fields[0];
+  throw new Error(`parse-cirru-edn-as failed: ${res.fields[0]}`);
+}
+
+function $tryDecodeMapAs(val, shapeJson) {
+  try {
+    const g = $loadShapeGraph(shapeJson);
+    return $ok($decodeWithNode(val, g.root, g.nodes, "$"));
+  } catch (err) {
+    return $err(err instanceof Error ? err.message : String(err));
+  }
+}
+
+function $decodeMapAs(val, shapeJson) {
+  const res = $tryDecodeMapAs(val, shapeJson);
+  if (res.tag === "ok") return res.fields[0];
+  throw new Error(`decode-map-as failed: ${res.fields[0]}`);
+}
+
+function $encodeMapAs(val, shapeJson) {
+  const g = $loadShapeGraph(shapeJson);
+  return $encodeWithNode(val, g.root, g.nodes);
+}
+
+function $destructList(xs) {
+  if (xs.length === 0) {
+    return Object.freeze({ __enum: "calcit.core/ListDestruct", tag: "none", fields: [] });
+  }
+  return Object.freeze({ __enum: "calcit.core/ListDestruct", tag: "some", fields: [xs[0], xs.slice(1)] });
+}
+
+function $emptyColl(v) {
+  if (Array.isArray(v)) return [];
+  if (v instanceof Map) return new Map();
+  if (v instanceof Set) return new Set();
+  if (typeof v === "string") return "";
+  throw new Error(`empty unsupported on value: ${$toStr(v)}`);
+}
+
+function $collMax(xs) {
+  let has = false;
+  let best = undefined;
+  for (const x of xs) {
+    if (!has || x > best) {
+      best = x;
+      has = true;
+    }
+  }
+  return has ? $some(best) : $none;
+}
+
+function $collMin(xs) {
+  let has = false;
+  let best = undefined;
+  for (const x of xs) {
+    if (!has || x < best) {
+      best = x;
+      has = true;
+    }
+  }
+  return has ? $some(best) : $none;
+}
 "#;
 
 #[cfg(test)]
@@ -4387,7 +5619,10 @@ mod tests {
         defs,
       },
     );
-    let program = TypedProgram { modules };
+    let program = TypedProgram {
+      modules,
+      ..Default::default()
+    };
 
     // Strict mode catches Opaque during audit.
     let strict_err = emit_typed_program_to_js(&program).expect_err("expected strict audit error");
@@ -4482,7 +5717,10 @@ mod tests {
         defs: mod_b_defs,
       },
     );
-    let program = TypedProgram { modules };
+    let program = TypedProgram {
+      modules,
+      ..Default::default()
+    };
 
     let per_module = emit_typed_modules_to_js(&program, &TypedJsEmitOptions::default()).expect("emit per-module JS");
     assert_eq!(per_module.len(), 2);

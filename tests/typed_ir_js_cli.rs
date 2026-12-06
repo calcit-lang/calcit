@@ -827,3 +827,567 @@ fn typed_ir_js_cli_native_vs_node_parity_for_defref_watches_lifecycle_collection
   // After main!(): *store went 10 -> 15 -> 30 -> 33; reload!() swaps +100 => 133!
   assert_eq!(lifecycle_lines[6], "PARITY:reload=133");
 }
+
+fn run_calcit_analyze_typed_ir_json(home: &Path, snapshot: &Path, ns: Option<&str>) -> serde_json::Value {
+  let mut cmd = Command::new(env!("CARGO_BIN_EXE_calcit"));
+  cmd
+    .env("HOME", home)
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(snapshot)
+    .args(["analyze", "typed-ir"]);
+  if let Some(target_ns) = ns {
+    cmd.args(["--ns", target_ns]);
+  }
+  cmd.args(["--format", "json"]);
+  let out = cmd.output().expect("run calcit analyze typed-ir --format json");
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    out.status.success(),
+    "analyze typed-ir failed (ns={ns:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  let envelope: serde_json::Value = serde_json::from_str(stdout.trim())
+    .unwrap_or_else(|e| panic!("failed to parse analyze typed-ir JSON (ns={ns:?}): {e}\nstdout:\n{stdout}"));
+  envelope["data"].clone()
+}
+
+#[test]
+fn test_wasm_cirru_analyze_typed_ir_reports_portable_ready_and_static_core_js_ready() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let test_wasm_snapshot = Path::new(env!("CARGO_MANIFEST_DIR")).join("calcit/test-wasm.cirru");
+
+  // 1. Entry namespace `test-wasm.main`: 0 dynamic, 0 opaque, 0 Core Lint errors, 0 Perceus errors,
+  //    `portable_ready == true`, and only the explicit `host-string-upcase` WasmImport flagged on JS target.
+  let main_report = run_calcit_analyze_typed_ir_json(root.path(), &test_wasm_snapshot, Some("test-wasm.main"));
+  assert_eq!(
+    main_report["portable_ready"].as_bool(),
+    Some(true),
+    "expected test-wasm.main portable_ready == true, got:\n{main_report}"
+  );
+  assert_eq!(main_report["audit"]["dynamic_expressions"], serde_json::json!([]));
+  assert_eq!(main_report["audit"]["opaque_expressions"], serde_json::json!([]));
+  assert_eq!(main_report["core_lint"]["blocking_error_count"].as_u64(), Some(0));
+  assert_eq!(main_report["core_lint"]["errors"], serde_json::json!([]));
+  assert_eq!(main_report["perceus"]["verified"].as_bool(), Some(true));
+  assert_eq!(main_report["perceus"]["errors"], serde_json::json!([]));
+  assert_eq!(
+    main_report["js_target"]["wasm_import_expressions"],
+    serde_json::json!(["test-wasm.main/host-string-upcase"])
+  );
+
+  // 2. All static-core helper namespaces achieve `portable_ready == true` AND `js_target.ready == true`.
+  for helper_ns in [
+    "test-wasm.helper",
+    "test-wasm.layout",
+    "test-wasm.nominal",
+    "test-wasm.zzz-collision",
+  ] {
+    let report = run_calcit_analyze_typed_ir_json(root.path(), &test_wasm_snapshot, Some(helper_ns));
+    assert_eq!(
+      report["portable_ready"].as_bool(),
+      Some(true),
+      "expected {helper_ns} portable_ready == true, got:\n{report}"
+    );
+    assert_eq!(
+      report["js_target"]["ready"].as_bool(),
+      Some(true),
+      "expected {helper_ns} js_target.ready == true, got:\n{report}"
+    );
+    assert_eq!(report["audit"]["dynamic_expressions"], serde_json::json!([]));
+    assert_eq!(report["audit"]["opaque_expressions"], serde_json::json!([]));
+    assert_eq!(report["core_lint"]["errors"], serde_json::json!([]));
+  }
+
+  // 3. Intentional negative-test namespace `test-wasm.specialization-fail` remains rejected by Core Lint.
+  let neg_report = run_calcit_analyze_typed_ir_json(root.path(), &test_wasm_snapshot, Some("test-wasm.specialization-fail"));
+  assert_eq!(neg_report["portable_ready"].as_bool(), Some(false));
+  assert!(
+    neg_report["core_lint"]["blocking_error_count"].as_u64().unwrap_or(0) >= 1,
+    "expected Core Lint to reject test-wasm.specialization-fail, got:\n{neg_report}"
+  );
+}
+
+#[test]
+fn test_wasm_cirru_compiles_and_executes_under_typed_ir_js_with_native_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let emit_path = root.path().join("js-out");
+  let test_wasm_snapshot = Path::new(env!("CARGO_MANIFEST_DIR")).join("calcit/test-wasm.cirru");
+
+  // 1. Run Native `calcit calcit/test-wasm.cirru`.
+  let native_out = run_calcit_native(root.path(), &test_wasm_snapshot);
+  let native_stdout = String::from_utf8_lossy(&native_out.stdout);
+  let native_stderr = String::from_utf8_lossy(&native_out.stderr);
+  assert!(
+    native_out.status.success(),
+    "native calcit/test-wasm.cirru failed:\nstdout:\n{native_stdout}\nstderr:\n{native_stderr}"
+  );
+  let native_last_line = native_stdout
+    .lines()
+    .rev()
+    .map(str::trim)
+    .find(|l| !l.is_empty() && !l.starts_with("took "))
+    .expect("native output line");
+
+  // 2. Compile `calcit calcit/test-wasm.cirru js --typed-ir --emit-path <emit_path>`.
+  let js_compile = run_calcit_js_typed_ir(root.path(), &test_wasm_snapshot, &emit_path);
+  let compile_stdout = String::from_utf8_lossy(&js_compile.stdout);
+  let compile_stderr = String::from_utf8_lossy(&js_compile.stderr);
+  assert!(
+    js_compile.status.success(),
+    "calcit calcit/test-wasm.cirru js --typed-ir failed:\nstdout:\n{compile_stdout}\nstderr:\n{compile_stderr}"
+  );
+
+  let index_mjs = emit_path.join("index.mjs");
+  let main_runner_mjs = emit_path.join("main.mjs");
+  let ns_main_mjs = emit_path.join("test-wasm.main.mjs");
+  let ns_helper_mjs = emit_path.join("test-wasm.helper.mjs");
+  let ns_layout_mjs = emit_path.join("test-wasm.layout.mjs");
+  let ns_nominal_mjs = emit_path.join("test-wasm.nominal.mjs");
+  let ns_unreachable_neg = emit_path.join("test-wasm.specialization-fail.mjs");
+
+  for expected_file in [
+    &index_mjs,
+    &main_runner_mjs,
+    &ns_main_mjs,
+    &ns_helper_mjs,
+    &ns_layout_mjs,
+    &ns_nominal_mjs,
+  ] {
+    assert!(expected_file.is_file(), "missing emitted module {}", expected_file.display());
+  }
+  assert!(
+    !ns_unreachable_neg.exists(),
+    "unimported negative-test namespace should be pruned from emitted JS output"
+  );
+
+  // 3. Execute `node index.mjs` and assert exit 0 + exact parity with Native `main!`.
+  let node_index = Command::new("node").arg(&index_mjs).output().expect("execute node on index.mjs");
+  let node_index_stdout = String::from_utf8_lossy(&node_index.stdout);
+  let node_index_stderr = String::from_utf8_lossy(&node_index.stderr);
+  assert!(
+    node_index.status.success(),
+    "node index.mjs failed:\nstdout:\n{node_index_stdout}\nstderr:\n{node_index_stderr}"
+  );
+  assert_eq!(node_index_stdout.trim(), native_last_line);
+
+  // 4. Import `test-wasm.main.mjs` directly (`run-core-tests.mjs`-style `${ns}.mjs` ESM import),
+  //    execute every exported zero-arg `test_*` function (plus variadic `sum_rest_forward`),
+  //    and assert 100% value-for-value parity with Native `calcit eval --dep ./calcit/test-wasm.cirru`!
+  let driver_path = root.path().join("verify-test-wasm-ns.mjs");
+  let ns_main_url_json = serde_json::to_string(&ns_main_mjs.to_string_lossy().as_ref()).expect("json path");
+  let driver_js = format!(
+    r#"import {{ pathToFileURL }} from "node:url";
+const mod = await import(pathToFileURL({ns_main_url_json}).href);
+if (mod.sum_rest_forward(1, 2, 3, 4) !== 10) {{
+  throw new Error("sum_rest_forward mismatch: " + mod.sum_rest_forward(1, 2, 3, 4));
+}}
+const keys = Object.keys(mod)
+  .filter((k) => k.startsWith("test_") && !k.includes("$") && typeof mod[k] === "function" && mod[k].length === 0)
+  .sort();
+const okResults = [];
+const threwNames = [];
+const origLog = console.log;
+for (const k of keys) {{
+  try {{
+    console.log = () => {{}};
+    let val;
+    try {{
+      val = mod[k]();
+    }} finally {{
+      console.log = origLog;
+    }}
+    okResults.push([k, String(val)]);
+  }} catch (_err) {{
+    threwNames.push(k);
+  }}
+}}
+console.log(JSON.stringify({{ okResults, threwNames }}));
+"#
+  );
+  fs::write(&driver_path, driver_js).expect("write node ns driver");
+
+  let node_ns_out = Command::new("node")
+    .arg(&driver_path)
+    .output()
+    .expect("execute node test-wasm.main.mjs driver");
+  let node_ns_stdout = String::from_utf8_lossy(&node_ns_out.stdout);
+  let node_ns_stderr = String::from_utf8_lossy(&node_ns_out.stderr);
+  assert!(
+    node_ns_out.status.success(),
+    "node test-wasm.main.mjs driver failed:\nstdout:\n{node_ns_stdout}\nstderr:\n{node_ns_stderr}"
+  );
+
+  let parsed: serde_json::Value = serde_json::from_str(node_ns_stdout.trim()).expect("parse node driver JSON");
+  let ok_results = parsed["okResults"].as_array().expect("okResults array");
+  assert!(
+    ok_results.len() >= 150,
+    "expected at least 150 zero-arg test_* functions in test-wasm.main.mjs, got {}",
+    ok_results.len()
+  );
+
+  let mut eval_lines = Vec::with_capacity(ok_results.len() + 1);
+  eval_lines.push("println (str |@@sum_rest_forward= (test-wasm.main/sum-rest-forward 1 2 3 4))".to_owned());
+  for pair in ok_results {
+    let js_name = pair[0].as_str().expect("js fn name");
+    let calcit_name = js_name.replace('_', "-");
+    eval_lines.push(format!("println (str |@@{js_name}= (test-wasm.main/{calcit_name}))"));
+  }
+  let native_eval = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(env!("CARGO_MANIFEST_DIR"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["eval", "--dep", "./calcit/test-wasm.cirru", &eval_lines.join("\n")])
+    .output()
+    .expect("run native calcit eval on test-wasm.main functions");
+  let native_eval_stdout = String::from_utf8_lossy(&native_eval.stdout);
+  let native_eval_stderr = String::from_utf8_lossy(&native_eval.stderr);
+  assert!(
+    native_eval.status.success(),
+    "native calcit eval failed:\nstdout:\n{native_eval_stdout}\nstderr:\n{native_eval_stderr}"
+  );
+
+  let mut native_values = std::collections::HashMap::new();
+  for line in native_eval_stdout.lines() {
+    if let Some(rest) = line.strip_prefix("@@")
+      && let Some((k, v)) = rest.split_once('=')
+    {
+      native_values.insert(k.to_owned(), v.to_owned());
+    }
+  }
+  assert_eq!(native_values.get("sum_rest_forward").map(String::as_str), Some("10"));
+  for pair in ok_results {
+    let js_name = pair[0].as_str().expect("js fn name");
+    let js_val = pair[1].as_str().expect("js fn return value");
+    let native_val = native_values
+      .get(js_name)
+      .unwrap_or_else(|| panic!("missing native eval result for {js_name}"));
+    assert_eq!(js_val, native_val, "Native vs Typed Core JS mismatch on test-wasm.main/{js_name}");
+  }
+}
+
+#[test]
+fn typed_ir_js_cli_executes_any_box_and_any_downcast_with_native_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-any-box-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'anybox.main/main!) (:mode :native) (:reload-fn 'anybox.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'anybox.other $ %{} 'FileEntry
+      :defs $ {}
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:code Number)
+          :examples $ []
+          :schema nil
+        'make-other-packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-other-packet (n)
+            Packet :code n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Packet)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns anybox.other
+    'anybox.extra+ns $ %{} 'FileEntry
+      :defs $ {}
+        'extra-bonus? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn extra-bonus? (n)
+            > n 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Bool)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns anybox.extra+ns
+    'anybox.main $ %{} 'FileEntry
+      :defs $ {}
+        'Packet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Packet (:code Number)
+          :examples $ []
+          :schema nil
+        'Outcome $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Outcome (:ok Number) (:fail String)
+          :examples $ []
+          :schema nil
+        '&calcit:test:0 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn &calcit:test:0 ()
+            let
+                boxed-num $ any:box 42
+                hit-num $ .unwrap-or (any:downcast boxed-num Number) -1
+                miss-str $ match (any:downcast boxed-num String)
+                  (:some _) 0
+                  (:none) 10
+                miss-bool $ match (any:downcast boxed-num Bool)
+                  (:some _) 0
+                  (:none) 20
+                boxed-tag $ any:box :ready
+                hit-tag $ match (any:downcast boxed-tag Tag)
+                  (:some t) (if (= t :ready) 5 0)
+                  (:none) 0
+                local-pkt $ any:box (Packet :code 7)
+                other-pkt $ any:box (make-other-packet 99)
+                hit-local-pkt $ match (any:downcast local-pkt Packet)
+                  (:some p) (:code p)
+                  (:none) -100
+                cross-ns-pkt-miss $ match (any:downcast other-pkt Packet)
+                  (:some _) -200
+                  (:none) 30
+                hit-other-pkt $ match (any:downcast other-pkt other/Packet)
+                  (:some p) (:code p)
+                  (:none) -300
+                boxed-enum $ any:box (Outcome :ok 11)
+                hit-enum $ match (any:downcast boxed-enum Outcome)
+                  (:some out)
+                    match out
+                      (:ok v) v
+                      (:fail _) -1
+                  (:none) -2
+                boxed-nums $ any:box ([] 3 4 5)
+                hit-nums $ match (any:downcast boxed-nums (List Number))
+                  (:some xs) (reduce xs 0 +)
+                  (:none) -400
+                miss-strs $ match (any:downcast boxed-nums (List String))
+                  (:some _) -500
+                  (:none) 40
+                boxed-map $ any:box (&{} :a 6 :b 8)
+                hit-map $ match (any:downcast boxed-map (Map Tag Number))
+                  (:some m) (.unwrap-or (.get m :b) 0)
+                  (:none) -600
+                miss-map $ match (any:downcast boxed-map (Map Tag String))
+                  (:some _) -700
+                  (:none) 50
+                extra-ok $ if (extra-bonus? hit-num) 1 0
+              + hit-num miss-str miss-bool hit-tag hit-local-pkt cross-ns-pkt-miss hit-other-pkt hit-enum hit-nums miss-strs hit-map miss-map extra-ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (str |PARITY:any= (to-string (&calcit:test:0)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns anybox.main
+          :require
+            anybox.other :as other
+            anybox.other :refer $ make-other-packet
+            anybox.extra+ns :refer $ extra-bonus?
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write any:box snapshot");
+
+  // 1. Whole-program `analyze typed-ir --format json` must report `portable_ready == true` and `js_target.ready == true`.
+  let report = run_calcit_analyze_typed_ir_json(root.path(), &snapshot_path, None);
+  assert_eq!(report["portable_ready"].as_bool(), Some(true), "report:\n{report}");
+  assert_eq!(report["js_target"]["ready"].as_bool(), Some(true), "report:\n{report}");
+
+  // 2. Native execution baseline.
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  let native_stdout = String::from_utf8_lossy(&native_out.stdout);
+  let native_stderr = String::from_utf8_lossy(&native_out.stderr);
+  assert!(
+    native_out.status.success(),
+    "native any:box run failed:\nstdout:\n{native_stdout}\nstderr:\n{native_stderr}"
+  );
+  let native_lines = extract_parity_lines(&native_stdout);
+  // 42 + 10 + 20 + 5 + 7 + 30 + 99 + 11 + 12 + 40 + 8 + 50 + 1 = 335
+  assert_eq!(native_lines, vec!["PARITY:any=335"]);
+
+  // 3. Compile `js --typed-ir` and run `index.mjs` + `${ns}.mjs` (`escape_symbol_for_js` export naming!).
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  let compile_stdout = String::from_utf8_lossy(&js_compile.stdout);
+  let compile_stderr = String::from_utf8_lossy(&js_compile.stderr);
+  assert!(
+    js_compile.status.success(),
+    "js --typed-ir compile failed:\nstdout:\n{compile_stdout}\nstderr:\n{compile_stderr}"
+  );
+
+  let index_mjs = emit_path.join("index.mjs");
+  let main_ns_mjs = emit_path.join("anybox.main.mjs");
+  let literal_extra_ns_mjs = emit_path.join("anybox.extra+ns.mjs");
+  assert!(main_ns_mjs.is_file(), "missing {}", main_ns_mjs.display());
+  assert!(
+    literal_extra_ns_mjs.is_file(),
+    "missing literal ${{ns}}.mjs re-export {}",
+    literal_extra_ns_mjs.display()
+  );
+
+  let node_index = Command::new("node").arg(&index_mjs).output().expect("run node index.mjs");
+  assert!(node_index.status.success());
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_index.stdout));
+  assert_eq!(native_lines, node_lines);
+
+  // Verify `run-core-tests.mjs` export contract: `compiled["_$n_calcit_$o_test_$o_0"]()` on `anybox.main.mjs`
+  // and `compiled["extra_bonus_$q_"](10)` on `anybox.extra+ns.mjs`!
+  let compat_driver = root.path().join("verify-compat-exports.mjs");
+  fs::write(
+    &compat_driver,
+    format!(
+      r#"import {{ pathToFileURL }} from "node:url";
+const mainMod = await import(pathToFileURL({}).href);
+const extraMod = await import(pathToFileURL({}).href);
+if (mainMod._$n_calcit_$o_test_$o_0() !== 335) {{
+  throw new Error("unexpected _$n_calcit_$o_test_$o_0 result");
+}}
+if (extraMod.extra_bonus_$q_(10) !== true || extraMod.extra_bonus_$q_(0) !== false) {{
+  throw new Error("unexpected extra_bonus_$q_ result on literal ${{ns}}.mjs");
+}}
+console.log("COMPAT_OK");
+"#,
+      serde_json::to_string(&main_ns_mjs.to_string_lossy().as_ref()).expect("json"),
+      serde_json::to_string(&literal_extra_ns_mjs.to_string_lossy().as_ref()).expect("json"),
+    ),
+  )
+  .expect("write compat driver");
+  let compat_out = Command::new("node").arg(&compat_driver).output().expect("run compat driver");
+  let compat_stdout = String::from_utf8_lossy(&compat_out.stdout);
+  let compat_stderr = String::from_utf8_lossy(&compat_out.stderr);
+  assert!(
+    compat_out.status.success() && compat_stdout.trim() == "COMPAT_OK",
+    "compat driver failed:\nstdout:\n{compat_stdout}\nstderr:\n{compat_stderr}"
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-eval-order-and-edn)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.order/main!) (:mode :native) (:reload-fn 'demo.order/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.order
+    %{} 'FileEntry
+      :defs $ {}
+        '*trace $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *trace ([] :init)
+          :examples $ []
+          :schema $ quote $ Ref (List Tag)
+        'mark! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark! (tag val)
+            let
+                _ $ swap! *trace append tag
+              , val
+          :examples $ []
+          :schema $ quote $ Fn Tag Number (-> Number) (:features :state)
+        'mark-opt! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark-opt! (tag opt)
+            let
+                _ $ swap! *trace append tag
+              , opt
+          :examples $ []
+          :schema $ quote $ Fn Tag (Option Number) (-> (Option Number)) (:features :state)
+        'mark-res! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark-res! (tag res)
+            let
+                _ $ swap! *trace append tag
+              , res
+          :examples $ []
+          :schema $ quote $ Fn Tag (Result Number Number) (-> (Result Number Number)) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                o1 $ .or-else (mark-opt! :or-lhs (Some 10))
+                  fn ()
+                    hint-fn $ Fn (-> (Option Number)) (:features :state)
+                    mark-opt! :or-rhs (Some 20)
+                r1 $ .ok-or (mark-opt! :ok-lhs (Some 30)) (mark! :ok-rhs 40)
+                f1 $ .fold (mark-opt! :fold-opt (Some 5))
+                  fn ()
+                    hint-fn $ Fn (-> Number) (:features :state)
+                    mark! :fold-none 99
+                  fn (x)
+                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    mark! :fold-some (+ x 1)
+                f2 $ .fold (mark-opt! :fold-opt-none None)
+                  fn ()
+                    hint-fn $ Fn (-> Number) (:features :state)
+                    mark! :fold-none-hit 77
+                  fn (x)
+                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    mark! :fold-some-miss (+ x 1)
+                ro $ .ok (mark-res! :res-ok (Result :ok 7))
+                re $ .err (mark-res! :res-err (Result :err 8))
+                ap-list $ .apply
+                  let
+                      _ $ swap! *trace append :apply-xs
+                    [] 3 4
+                  let
+                      _ $ swap! *trace append :apply-fs
+                    []
+                      fn (n)
+                        hint-fn $ Fn Number (-> Number)
+                        + n 10
+                      fn (n)
+                        hint-fn $ Fn Number (-> Number)
+                        * n 2
+                ap $ reduce ap-list 0 +
+                quoted-str $ parse-cirru-edn-as "|do \"|hello world\"" String
+                quoted-tags $ parse-cirru-edn-as "|[] \":my tag\" :plain" (List Tag)
+                trace-strs $ map (deref *trace)
+                  fn (t)
+                    hint-fn $ Fn Tag (-> String)
+                    str t
+                trace-str $ .join-string trace-strs |,
+              println (str |PARITY:trace= trace-str)
+              println
+                str |PARITY:vals=
+                  to-string (.unwrap-or o1 0)
+                  , |: (to-string (.unwrap-or r1 0))
+                  , |: (to-string (+ f1 f2))
+                  , |: (to-string (.unwrap-or ro 0))
+                  , |: (to-string (.unwrap-or re 0))
+                  , |: (to-string ap)
+                  , |: quoted-str
+                  , |# (to-string (&str:count quoted-str))
+                  , |: (to-string (&list:count quoted-tags))
+                  , |: (str (.unwrap-or (first quoted-tags) :missing))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.order
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write eval-order snapshot");
+
+  let report = run_calcit_analyze_typed_ir_json(root.path(), &snapshot_path, None);
+  assert_eq!(report["portable_ready"].as_bool(), Some(true), "report:\n{report}");
+  assert_eq!(report["js_target"]["ready"].as_bool(), Some(true), "report:\n{report}");
+
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  assert!(
+    native_out.status.success(),
+    "native run failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
+  assert_eq!(native_lines.len(), 2);
+  assert!(native_lines[1].contains(":hello world#11:2::my tag"), "got: {native_lines:?}");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js --typed-ir compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
+  assert_eq!(native_lines, node_lines);
+}
