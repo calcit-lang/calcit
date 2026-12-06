@@ -697,4 +697,47 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
     assert_eq!(String::from_utf8_lossy(&cli_run.stdout), "hello Ada:36 true :done\n");
     assert_eq!(String::from_utf8_lossy(&cli_run.stderr), "stderr-ok 42\n");
   }
+
+  // 6. Core Lint remains active on both `wasm --perceus` and `wasi --perceus` (e.g. Dynamic leakage).
+  let dyn_snap = root.path().join("dyn_leak.cirru");
+  let dyn_snapshot = r#"{} (:package |perceus-core-lint-reject)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :native) (:reload-fn 'demo.bad/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bad
+    %{} 'FileEntry
+      :defs $ {}
+        'take-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn take-dyn (x) 0
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ take-dyn 1
+              println |hi
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  fs::write(&dyn_snap, dyn_snapshot).expect("write dyn_leak snapshot");
+  for subcmd in ["wasm", "wasi"] {
+    let bad = run_calcit(
+      root.path(),
+      &[dyn_snap.to_str().expect("utf8"), subcmd, "--perceus", "--check-only"],
+    );
+    assert!(
+      !bad.status.success(),
+      "Core Lint must reject Dynamic parameter on {subcmd} --perceus"
+    );
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+      bad_stderr.contains("rejected unsupported host or untyped construct(s) in Typed Core IR")
+        && bad_stderr.contains("[dynamic-leakage]"),
+      "expected Core Lint rejection on {subcmd} --perceus, got:\n{bad_stderr}"
+    );
+  }
 }
