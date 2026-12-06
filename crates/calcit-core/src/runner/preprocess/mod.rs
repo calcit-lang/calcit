@@ -745,6 +745,10 @@ thread_local! {
   static PROOF_ERROR_COLLECTOR: RefCell<Option<ProofErrorCollector>> = const { RefCell::new(None) };
   /// Active while verifying a function body against an individual `:cases` clause.
   static IN_CASE_BODY_VERIFICATION: Cell<bool> = const { Cell::new(false) };
+  /// Records every non-core `ns/def` entered during `ensure_ns_def_preprocessed` (#3260).
+  static VISITED_DEFS_TRACE: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+  /// Scoped configuration for checking unreachable `:features :js-ffi` definitions on demand (#3260).
+  static ISOLATED_JS_FFI_SCOPE: RefCell<Option<IsolatedJsFfiScopeConfig>> = const { RefCell::new(None) };
   #[cfg(test)]
   static TEST_WARN_DYN_METHOD: Cell<bool> = const { Cell::new(false) };
   #[cfg(test)]
@@ -753,6 +757,187 @@ thread_local! {
   static TEST_STRICT_TYPES: Cell<bool> = const { Cell::new(false) };
   #[cfg(test)]
   static TEST_PROJECT_NAMESPACES: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
+}
+
+type CompiledDefTargetMap = HashMap<(Arc<str>, Arc<str>), (usize, Option<crate::snapshot::SnapshotTarget>)>;
+
+static COMPILED_DEF_TARGETS: std::sync::LazyLock<std::sync::RwLock<CompiledDefTargetMap>> =
+  std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+struct CompiledDefTargetsCheckpoint(CompiledDefTargetMap);
+
+impl CompiledDefTargetsCheckpoint {
+  fn capture() -> Self {
+    Self(COMPILED_DEF_TARGETS.read().expect("read compiled def targets").clone())
+  }
+}
+
+impl Drop for CompiledDefTargetsCheckpoint {
+  fn drop(&mut self) {
+    *COMPILED_DEF_TARGETS.write().expect("write compiled def targets") = std::mem::take(&mut self.0);
+  }
+}
+
+/// Record every non-core `ns/def` entered by `ensure_ns_def_compiled` inside `f`,
+/// including definitions reached only after macro expansion (#3260).
+pub fn with_visited_defs_trace<R>(f: impl FnOnce() -> R) -> (R, HashSet<String>) {
+  struct Guard(Option<HashSet<String>>);
+  impl Drop for Guard {
+    fn drop(&mut self) {
+      VISITED_DEFS_TRACE.with(|cell| {
+        *cell.borrow_mut() = self.0.take();
+      });
+    }
+  }
+  let previous = VISITED_DEFS_TRACE.with(|cell| cell.borrow_mut().replace(HashSet::new()));
+  let _guard = Guard(previous);
+  let out = f();
+  let visited = VISITED_DEFS_TRACE.with(|cell| cell.borrow().clone().unwrap_or_default());
+  (out, visited)
+}
+
+/// Configuration for scoping JS capability checking on unreachable definitions that
+/// explicitly declare `:js-ffi` in their own schema `:features` (#3260).
+#[derive(Clone)]
+pub struct IsolatedJsFfiScopeConfig {
+  pub base_target: Option<crate::snapshot::SnapshotTarget>,
+  pub base_codegen_mode: bool,
+  pub base_feature_policy: HashMap<String, crate::snapshot::FeaturePolicy>,
+  pub non_js_reachable: HashSet<String>,
+  pub fallback_js_targets: HashMap<String, crate::snapshot::SnapshotTarget>,
+}
+
+fn schema_has_js_ffi_feature(schema: &CalcitTypeAnnotation) -> bool {
+  match schema {
+    CalcitTypeAnnotation::Fn(fn_annot) => fn_annot.features.iter().any(|tag| tag.ref_str() == "js-ffi"),
+    CalcitTypeAnnotation::Macro(signature) => signature.features.iter().any(|tag| tag.ref_str() == "js-ffi"),
+    _ => schema
+      .resolve_to_fn()
+      .is_some_and(|fn_annot| fn_annot.features.iter().any(|tag| tag.ref_str() == "js-ffi")),
+  }
+}
+
+struct IsolatedJsFfiDefGuard {
+  prev_target: Option<crate::snapshot::SnapshotTarget>,
+  prev_codegen_mode: bool,
+  prev_feature_policy: Option<HashMap<String, crate::snapshot::FeaturePolicy>>,
+}
+
+impl IsolatedJsFfiDefGuard {
+  fn enter(ns: &str, def: &str) -> Option<Self> {
+    if static_core::static_core_mode() || calcit::is_bundled_core_ns(ns) {
+      return None;
+    }
+    ISOLATED_JS_FFI_SCOPE.with(|cell| {
+      let borrow = cell.borrow();
+      let config = borrow.as_ref()?;
+      if matches!(
+        config.base_target,
+        Some(crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node)
+      ) {
+        return None;
+      }
+      let fqn = format!("{ns}/{def}");
+      let reachable_from_non_js = config.non_js_reachable.contains(&fqn);
+      let schema = program::lookup_def_schema(ns, def);
+      let eligible = !reachable_from_non_js && schema_has_js_ffi_feature(schema.as_ref());
+      let active_target = program::active_entry_target();
+
+      if eligible {
+        if matches!(
+          active_target,
+          Some(crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node)
+        ) {
+          return None;
+        }
+        let js_target = program::lookup_def_ffi(ns, def)
+          .and_then(|ffi| crate::snapshot::parse_ffi_target(&ffi).ok().flatten())
+          .filter(|target| {
+            matches!(
+              target,
+              crate::snapshot::SnapshotTarget::Browser | crate::snapshot::SnapshotTarget::Node
+            )
+          })
+          .or_else(|| config.fallback_js_targets.get(&fqn).copied())
+          .unwrap_or(crate::snapshot::SnapshotTarget::Browser);
+        let prev_codegen_mode = codegen::codegen_mode();
+        let prev_feature_policy = if program::active_feature_policy("js-ffi") != crate::snapshot::FeaturePolicy::Error {
+          let prev = config.base_feature_policy.clone();
+          let mut strict = config.base_feature_policy.clone();
+          strict.insert("js-ffi".to_owned(), crate::snapshot::FeaturePolicy::Error);
+          program::configure_entry_feature_policy(&strict);
+          Some(prev)
+        } else {
+          None
+        };
+        program::configure_entry_target(Some(js_target));
+        codegen::set_codegen_mode(true);
+        Some(Self {
+          prev_target: active_target,
+          prev_codegen_mode,
+          prev_feature_policy,
+        })
+      } else if active_target != config.base_target || codegen::codegen_mode() != config.base_codegen_mode {
+        if !reachable_from_non_js && program::lookup_def_ffi(ns, def).is_some() {
+          return None;
+        }
+        let prev_codegen_mode = codegen::codegen_mode();
+        let prev_js_policy = program::active_feature_policy("js-ffi");
+        let prev_feature_policy = if config
+          .base_feature_policy
+          .get("js-ffi")
+          .copied()
+          .unwrap_or(crate::snapshot::FeaturePolicy::Error)
+          != prev_js_policy
+        {
+          let mut prev = config.base_feature_policy.clone();
+          prev.insert("js-ffi".to_owned(), prev_js_policy);
+          program::configure_entry_feature_policy(&config.base_feature_policy);
+          Some(prev)
+        } else {
+          None
+        };
+        program::configure_entry_target(config.base_target);
+        codegen::set_codegen_mode(config.base_codegen_mode);
+        Some(Self {
+          prev_target: active_target,
+          prev_codegen_mode,
+          prev_feature_policy,
+        })
+      } else {
+        None
+      }
+    })
+  }
+}
+
+impl Drop for IsolatedJsFfiDefGuard {
+  fn drop(&mut self) {
+    program::configure_entry_target(self.prev_target);
+    codegen::set_codegen_mode(self.prev_codegen_mode);
+    if let Some(policy) = &self.prev_feature_policy {
+      program::configure_entry_feature_policy(policy);
+    }
+  }
+}
+
+/// Enable target-aware JS capability scoping for unreachable `:features :js-ffi`
+/// definitions encountered directly or via macro expansion inside `f` (#3260).
+pub fn with_isolated_js_ffi_scope<R>(config: Option<IsolatedJsFfiScopeConfig>, f: impl FnOnce() -> R) -> R {
+  struct Guard(Option<IsolatedJsFfiScopeConfig>);
+  impl Drop for Guard {
+    fn drop(&mut self) {
+      ISOLATED_JS_FFI_SCOPE.with(|cell| {
+        *cell.borrow_mut() = self.0.take();
+      });
+    }
+  }
+  let previous = ISOLATED_JS_FFI_SCOPE.with(|cell| {
+    let mut slot = cell.borrow_mut();
+    std::mem::replace(&mut *slot, config)
+  });
+  let _guard = Guard(previous);
+  f()
 }
 
 /// Run an explicit assertion audit without changing ordinary compilation policy.
@@ -769,6 +954,7 @@ pub fn with_assertion_proof<R>(f: impl FnOnce() -> R) -> R {
   }
   let outer = !REQUIRE_ASSERTION_PROOF.with(Cell::get);
   let _compiled_checkpoint = outer.then(program::checkpoint_compiled_program);
+  let _targets_checkpoint = outer.then(CompiledDefTargetsCheckpoint::capture);
   let _slot_checkpoint = outer.then(calcit::checkpoint_type_slot_declarations);
   let _audit_proven = outer.then(|| {
     AUDIT_PROVEN_DEFS.with(|proven| proven.borrow_mut().clear());
@@ -782,6 +968,7 @@ pub fn with_assertion_proof<R>(f: impl FnOnce() -> R) -> R {
 /// preflight (JS codegen must not reuse native-compiled definitions).
 pub fn with_restored_compiled_program<R>(f: impl FnOnce() -> R) -> R {
   let _compiled_checkpoint = program::checkpoint_compiled_program();
+  let _targets_checkpoint = CompiledDefTargetsCheckpoint::capture();
   let _slot_checkpoint = calcit::checkpoint_type_slot_declarations();
   f()
 }
@@ -858,9 +1045,29 @@ fn is_macro_owned_warning(warning: &LocatedWarning) -> bool {
   )
 }
 
-/// A compiled dependency is reusable outside audits, or once this audit re-proved it.
+fn compiled_def_target_matches(ns: &str, def: &str, compiled: &program::CompiledDef) -> bool {
+  if calcit::is_bundled_core_ns(ns) {
+    return true;
+  }
+  let doc_ptr = Arc::as_ptr(&compiled.doc).cast::<u8>() as usize;
+  let saved = COMPILED_DEF_TARGETS
+    .read()
+    .expect("read compiled def targets")
+    .get(&(Arc::from(ns), Arc::from(def)))
+    .copied();
+  let Some((_, compiled_target)) = saved.filter(|(ptr, _)| *ptr == doc_ptr) else {
+    return true;
+  };
+  compiled_target == program::active_entry_target()
+}
+
+/// A compiled dependency is reusable outside audits, or once this audit re-proved it,
+/// provided it was compiled under a compatible target (#3260).
 fn compiled_def_is_reusable(ns: &str, def: &str) -> bool {
-  program::lookup_compiled_def(ns, def).is_some()
+  let Some(compiled) = program::lookup_compiled_def(ns, def) else {
+    return false;
+  };
+  compiled_def_target_matches(ns, def, &compiled)
     && (!REQUIRE_ASSERTION_PROOF.with(Cell::get)
       || skips_default_proof(ns)
       || AUDIT_PROVEN_DEFS.with(|proven| proven.borrow().contains(&(Arc::from(ns), Arc::from(def)))))
@@ -2184,6 +2391,8 @@ fn store_preprocessed_compiled_output(
   let codegen_form = resolved_code.to_owned();
   let deps = program::collect_compiled_deps(&codegen_form);
   let type_summary = calcit::CalcitTypeAnnotation::summarize_code(source_code).map(Arc::from);
+  let doc: Arc<str> = program::lookup_def_doc(ns, def).map(Arc::from).unwrap_or_else(|| Arc::from(""));
+  let doc_ptr = Arc::as_ptr(&doc).cast::<u8>() as usize;
   program::store_compiled_output(
     ns,
     def,
@@ -2196,10 +2405,14 @@ fn store_preprocessed_compiled_output(
       source_code: Some(source_code.to_owned()),
       schema,
       proven_guard,
-      doc: program::lookup_def_doc(ns, def).map(Arc::from).unwrap_or_else(|| Arc::from("")),
+      doc,
       examples: program::lookup_def_examples(ns, def).unwrap_or_default(),
     },
   );
+  COMPILED_DEF_TARGETS
+    .write()
+    .expect("write compiled def targets")
+    .insert((Arc::from(ns), Arc::from(def)), (doc_ptr, program::active_entry_target()));
   Ok(())
 }
 
@@ -2355,6 +2568,16 @@ fn ensure_ns_def_preprocessed(
 ) -> Result<(), CalcitErr> {
   let ns = raw_ns;
   let def = raw_def;
+
+  if !calcit::is_bundled_core_ns(ns) {
+    VISITED_DEFS_TRACE.with(|trace| {
+      if let Some(set) = trace.borrow_mut().as_mut() {
+        set.insert(format!("{ns}/{def}"));
+      }
+    });
+  }
+
+  let _isolated_js_guard = IsolatedJsFfiDefGuard::enter(ns, def);
 
   // Check references before the compiled cache: host-specific functions must
   // not escape as values into an entry with a different target.

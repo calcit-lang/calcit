@@ -3,6 +3,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Instant;
 
 use crate::cli_args::CheckPublicCommand;
+use calcit_core::ProgramEntries;
 use calcit_core::calcit::{CalcitErr, LocatedWarning};
 use calcit_core::call_stack::CallStackList;
 use calcit_core::runner;
@@ -54,6 +55,54 @@ fn definition_target(entry: &snapshot::CodeEntry) -> Result<Option<SnapshotTarge
     return Ok(None);
   };
   snapshot::parse_ffi_target(ffi)
+}
+
+fn resolve_cli_public_check_context(snapshot: &snapshot::Snapshot) -> (Option<ProgramEntries>, Option<std::path::PathBuf>) {
+  use argh::FromArgs;
+  let raw_args = std::env::args_os()
+    .map(|arg| arg.to_string_lossy().into_owned())
+    .collect::<Vec<_>>();
+  let Some((bin, rest)) = raw_args.split_first() else {
+    return (None, None);
+  };
+  let rest_refs = rest.iter().map(String::as_str).collect::<Vec<_>>();
+  let Ok(parsed) = crate::cli_args::ToplevelCalcit::from_args(&[bin.as_str()], &rest_refs) else {
+    return (None, None);
+  };
+  let is_check_only =
+    parsed.check_only || matches!(&parsed.subcommand, Some(crate::cli_args::CalcitCommand::EmitJs(js_opts)) if js_opts.check_only);
+  if !is_check_only || parsed.ns.is_empty() {
+    return (None, None);
+  }
+  let Ok(selected_entry) = snapshot.active_entry() else {
+    return (None, None);
+  };
+  let init_fn = parsed.init_fn.as_deref().unwrap_or(&selected_entry.init_fn);
+  let reload_fn = parsed.reload_fn.as_deref().unwrap_or(&selected_entry.reload_fn);
+  let entries = calcit_core::util::string::extract_ns_def(init_fn)
+    .and_then(|(init_ns, init_def)| {
+      calcit_core::util::string::extract_ns_def(reload_fn).map(|(reload_ns, reload_def)| ProgramEntries {
+        init_fn: std::sync::Arc::from(init_fn),
+        reload_fn: std::sync::Arc::from(reload_fn),
+        init_ns: init_ns.into(),
+        init_def: init_def.into(),
+        reload_ns: reload_ns.into(),
+        reload_def: reload_def.into(),
+      })
+    })
+    .ok();
+  let input_path = std::path::Path::new(&parsed.input);
+  let base_dir = input_path
+    .parent()
+    .map(|dir| {
+      if dir.as_os_str().is_empty() {
+        std::path::PathBuf::from(".")
+      } else {
+        dir.to_path_buf()
+      }
+    })
+    .or_else(|| Some(std::path::PathBuf::from(".")));
+  (entries, base_dir)
 }
 
 fn error_diagnostic(error: &CalcitErr, definition_id: &str) -> Value {
@@ -128,7 +177,9 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let _static_core = options.static_core.then(runner::preprocess::StaticCoreModeGuard::enabled);
   let started = Instant::now();
   let requested_namespaces = options.ns.iter().cloned().collect::<BTreeSet<_>>();
-  let active_target = snapshot.active_entry()?.target;
+  let active_entry = snapshot.active_entry()?;
+  let active_target = active_entry.target;
+  let active_feature_policy = &active_entry.feature_policy;
   let mut diagnostics = Vec::<Value>::new();
   let mut selected = Vec::<(String, String, &snapshot::CodeEntry)>::new();
 
@@ -201,6 +252,24 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let mut checked_definition_ids = Vec::<String>::new();
   let mut prepared = Vec::<PreparedDefinition>::new();
 
+  let include_core = requested_namespaces.iter().any(|ns| calcit_core::calcit::is_bundled_core_ns(ns));
+  let (cli_entries, cli_base_dir) = resolve_cli_public_check_context(snapshot);
+  let non_js_reachable =
+    if selection_complete && !options.static_core && active_target.is_some() && !crate::strict_check::is_js_target(active_target) {
+      crate::strict_check::collect_non_js_reachable_definitions(
+        snapshot,
+        crate::strict_check::NonJsReachabilityOptions {
+          selected_entries: cli_entries.as_ref(),
+          base_dir: cli_base_dir.as_deref(),
+          include_core,
+          intrinsics: None,
+        },
+      )?
+      .map(|reachability| reachability.all_non_js)
+    } else {
+      None
+    };
+
   if options.static_core || active_target.is_some() {
     for (namespace, definition, entry) in selected {
       let id = format!("{namespace}/{definition}");
@@ -248,8 +317,21 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
         });
         continue;
       }
+      let eligible_isolated_js_ffi = !options.static_core
+        && !crate::strict_check::is_js_target(active_target)
+        && non_js_reachable.as_ref().is_some_and(|set| !set.contains(&id))
+        && crate::strict_check::schema_declares_js_ffi_feature(entry.schema.as_ref());
+      let effective_target = if eligible_isolated_js_ffi {
+        Some(
+          declared_target
+            .filter(|t| matches!(t, SnapshotTarget::Browser | SnapshotTarget::Node))
+            .unwrap_or(SnapshotTarget::Browser),
+        )
+      } else {
+        active_target
+      };
       if !options.static_core
-        && let Some(target) = active_target
+        && let Some(target) = effective_target
         && let Some(expected) = declared_target
         && expected != target
       {
@@ -291,42 +373,62 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
   let preflight_ready =
     selection_complete && (options.static_core || active_target.is_some()) && prepared.iter().all(|row| !row.rejected);
 
-  for row in prepared {
-    if preflight_ready {
-      let PreparedDefinition {
-        id,
-        namespace,
-        definition,
-        kind,
-        declared_target,
-        runtime_intrinsic,
-        ..
-      } = row;
-      checked_definition_ids.push(id.clone());
-      let status = if runtime_intrinsic {
-        "intrinsic"
+  let isolated_scope_config = if preflight_ready
+    && !options.static_core
+    && active_target.is_some()
+    && !crate::strict_check::is_js_target(active_target)
+    && let Some(non_js_set) = non_js_reachable
+  {
+    let fallback_js_targets = crate::strict_check::collect_isolated_fallback_js_targets(snapshot, &non_js_set)?;
+    Some(runner::preprocess::IsolatedJsFfiScopeConfig {
+      base_target: active_target,
+      base_codegen_mode: calcit_core::codegen::codegen_mode(),
+      base_feature_policy: active_feature_policy.clone(),
+      non_js_reachable: non_js_set,
+      fallback_js_targets,
+    })
+  } else {
+    None
+  };
+
+  runner::preprocess::with_isolated_js_ffi_scope(isolated_scope_config.clone(), || {
+    for row in prepared {
+      if preflight_ready {
+        let PreparedDefinition {
+          id,
+          namespace,
+          definition,
+          kind,
+          declared_target,
+          runtime_intrinsic,
+          ..
+        } = row;
+        checked_definition_ids.push(id.clone());
+        let status = if runtime_intrinsic {
+          "intrinsic"
+        } else {
+          check_definition(&namespace, &definition, &id, &warnings, &mut diagnostics)
+        };
+        results.push(DefinitionResult {
+          id,
+          namespace,
+          definition,
+          kind,
+          declared_target,
+          status,
+        });
       } else {
-        check_definition(&namespace, &definition, &id, &warnings, &mut diagnostics)
-      };
-      results.push(DefinitionResult {
-        id,
-        namespace,
-        definition,
-        kind,
-        declared_target,
-        status,
-      });
-    } else {
-      results.push(DefinitionResult {
-        id: row.id,
-        namespace: row.namespace,
-        definition: row.definition,
-        kind: row.kind,
-        declared_target: row.declared_target,
-        status: if row.rejected { "rejected" } else { "not_checked" },
-      });
+        results.push(DefinitionResult {
+          id: row.id,
+          namespace: row.namespace,
+          definition: row.definition,
+          kind: row.kind,
+          declared_target: row.declared_target,
+          status: if row.rejected { "rejected" } else { "not_checked" },
+        });
+      }
     }
-  }
+  });
 
   // The default proof audit re-checks the definitions that passed the ordinary
   // check, so ordinary rejections keep their own diagnostics (#2121). Without
@@ -353,35 +455,37 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
       })
       .collect::<HashSet<_>>();
     runner::preprocess::check_with_default_proof(&audit_warnings, || {
-      for row in results
-        .iter_mut()
-        .filter(|row| row.status == "passed" && !warned_definitions.contains(&(row.namespace.clone(), row.definition.clone())))
-      {
-        let mut row_diagnostics = Vec::new();
-        let warning_count = audit_warnings.borrow().len();
-        let status = check_definition(&row.namespace, &row.definition, &row.id, &audit_warnings, &mut row_diagnostics);
-        // Recompiling a dependency that already reported its own warnings
-        // fails again inside it; that failure belongs to the dependency's row.
+      runner::preprocess::with_isolated_js_ffi_scope(isolated_scope_config, || {
         let inside_warned_dependency = |diagnostic: &Value| {
           diagnostic["location"]["ns"]
             .as_str()
             .zip(diagnostic["location"]["def"].as_str())
             .is_some_and(|(ns, def)| warned_definitions.contains(&(ns.to_owned(), def.to_owned())))
         };
-        if status == "failed" && row_diagnostics.iter().all(inside_warned_dependency) {
-          continue;
+        for row in &mut results {
+          if row.status != "passed" || warned_definitions.contains(&(row.namespace.clone(), row.definition.clone())) {
+            continue;
+          }
+          let mut row_diagnostics = Vec::new();
+          let warning_count = audit_warnings.borrow().len();
+          let status = check_definition(&row.namespace, &row.definition, &row.id, &audit_warnings, &mut row_diagnostics);
+          // Recompiling a dependency that already reported its own warnings
+          // fails again inside it; that failure belongs to the dependency's row.
+          if status == "failed" && row_diagnostics.iter().all(inside_warned_dependency) {
+            continue;
+          }
+          // Likewise, warnings replayed from such a dependency stay on its row.
+          if status == "warning"
+            && audit_warnings.borrow()[warning_count..]
+              .iter()
+              .all(|warning| inside_warned_dependency(&warning.as_json()))
+          {
+            continue;
+          }
+          row.status = status;
+          diagnostics.extend(row_diagnostics);
         }
-        // Likewise, warnings replayed from such a dependency stay on its row.
-        if status == "warning"
-          && audit_warnings.borrow()[warning_count..]
-            .iter()
-            .all(|warning| inside_warned_dependency(&warning.as_json()))
-        {
-          continue;
-        }
-        row.status = status;
-        diagnostics.extend(row_diagnostics);
-      }
+      });
     });
     // Re-checked dependencies repeat warnings the ordinary pass already recorded.
     let mut warnings = warnings.borrow_mut();
@@ -438,7 +542,12 @@ pub fn run(options: &CheckPublicCommand, snapshot: &snapshot::Snapshot, project_
       diagnostics.push(diagnostic);
     }
   }
-  diagnostics.extend(warnings.borrow().iter().map(warning_diagnostic));
+  for warning in warnings.borrow().iter() {
+    let diagnostic = warning_diagnostic(warning);
+    if !diagnostics.contains(&diagnostic) {
+      diagnostics.push(diagnostic);
+    }
+  }
   // A dependency may already have been compiled through an earlier root.
   // Its cached success does not erase warnings owned by its source definition.
   let warned_definitions = diagnostics

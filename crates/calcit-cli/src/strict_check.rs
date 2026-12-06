@@ -205,9 +205,16 @@ struct EntryCheckContext {
   init_def: String,
   reload_ns: String,
   reload_def: String,
+  mode: snapshot::SnapshotRunMode,
   target: Option<SnapshotTarget>,
   type_slots: HashMap<String, String>,
   feature_policy: HashMap<String, FeaturePolicy>,
+}
+
+#[derive(Default)]
+pub(crate) struct NonJsReachability {
+  pub all_non_js: HashSet<String>,
+  pub by_entry: HashMap<String, HashSet<String>>,
 }
 
 /// Extra roots for the all-definitions scope: every definition of the project namespaces.
@@ -224,6 +231,9 @@ pub struct AllDefsScope {
   entry_contexts: Vec<EntryCheckContext>,
   /// Declared `:ffi :target` metadata across all loaded definitions (project + dependencies).
   declared_targets: HashMap<String, SnapshotTarget>,
+  /// Definitions transitively reachable from any non-JS entry in the snapshot (#3260),
+  /// or `None` when a non-JS entry could not be completely resolved so isolation is declined.
+  non_js_reachability: Option<NonJsReachability>,
 }
 
 impl AllDefsScope {
@@ -297,11 +307,23 @@ impl AllDefsScope {
         init_def,
         reload_ns,
         reload_def,
+        mode: entry.mode,
         target: entry.target,
         type_slots: entry.type_slots.clone(),
         feature_policy,
       });
     }
+
+    let include_core = roots.iter().any(|(ns, _)| calcit_core::calcit::is_bundled_core_ns(ns));
+    let non_js_reachability = collect_non_js_reachable_definitions(
+      snapshot,
+      NonJsReachabilityOptions {
+        selected_entries: Some(selected_entries),
+        base_dir: None,
+        include_core,
+        intrinsics: Some(&intrinsics),
+      },
+    )?;
 
     Ok(AllDefsScope {
       roots,
@@ -309,6 +331,7 @@ impl AllDefsScope {
       intrinsics,
       entry_contexts,
       declared_targets,
+      non_js_reachability,
     })
   }
 
@@ -347,6 +370,305 @@ impl Drop for EntryContextGuard {
     program::configure_entry_feature_policy(&self.feature_policy);
     calcit_core::calcit::install_entry_type_slots(std::mem::take(&mut self.type_slots));
   }
+}
+
+pub(crate) fn is_js_target(target: Option<SnapshotTarget>) -> bool {
+  matches!(target, Some(SnapshotTarget::Browser | SnapshotTarget::Node))
+}
+
+pub(crate) fn is_non_js_entry(target: Option<SnapshotTarget>, mode: snapshot::SnapshotRunMode) -> bool {
+  match target {
+    Some(SnapshotTarget::Browser | SnapshotTarget::Node) => false,
+    Some(SnapshotTarget::Native | SnapshotTarget::Wasm) => true,
+    None => mode != snapshot::SnapshotRunMode::Js,
+  }
+}
+
+pub(crate) fn schema_declares_js_ffi_feature(schema: &CalcitTypeAnnotation) -> bool {
+  match schema {
+    CalcitTypeAnnotation::Fn(fn_annot) => fn_annot.features.iter().any(|tag| tag.ref_str() == "js-ffi"),
+    CalcitTypeAnnotation::Macro(signature) => signature.features.iter().any(|tag| tag.ref_str() == "js-ffi"),
+    _ => schema
+      .resolve_to_fn()
+      .is_some_and(|fn_annot| fn_annot.features.iter().any(|tag| tag.ref_str() == "js-ffi")),
+  }
+}
+
+pub(crate) fn is_isolated_js_ffi_definition(fqn: &str, non_js_reachable: &HashSet<String>) -> bool {
+  if runner::preprocess::static_core_mode() || is_js_target(program::active_entry_target()) || non_js_reachable.contains(fqn) {
+    return false;
+  }
+  let Some((ns, def)) = fqn.split_once('/') else {
+    return false;
+  };
+  let schema = program::lookup_def_schema(ns, def);
+  schema_declares_js_ffi_feature(schema.as_ref())
+}
+
+pub(crate) struct NonJsReachabilityOptions<'a> {
+  pub selected_entries: Option<&'a ProgramEntries>,
+  pub base_dir: Option<&'a std::path::Path>,
+  pub include_core: bool,
+  pub intrinsics: Option<&'a HashSet<String>>,
+}
+
+struct AdvisoryRestoreGuard(Vec<LocatedWarning>);
+
+impl AdvisoryRestoreGuard {
+  fn capture() -> Self {
+    Self(runner::preprocess::take_advisories())
+  }
+}
+
+impl Drop for AdvisoryRestoreGuard {
+  fn drop(&mut self) {
+    let _ = runner::preprocess::take_advisories();
+    for advisory in std::mem::take(&mut self.0) {
+      runner::preprocess::push_advisory(advisory);
+    }
+  }
+}
+
+struct ProgramCodeOverlayGuard(program::ProgramCodeData);
+
+impl Drop for ProgramCodeOverlayGuard {
+  fn drop(&mut self) {
+    if let Ok(mut prgm) = program::PROGRAM_CODE_DATA.write() {
+      *prgm = std::mem::take(&mut self.0);
+    }
+  }
+}
+
+/// Collect all definitions transitively reachable (with lexical scoping and macro
+/// expansion) from each non-JS entry in `snapshot`. Returns `Ok(None)` when any non-JS
+/// entry's modules, root definitions, or preprocessing scan cannot complete cleanly, so
+/// callers conservatively decline JS FFI isolation (#3260).
+pub(crate) fn collect_non_js_reachable_definitions(
+  snapshot: &snapshot::Snapshot,
+  opts: NonJsReachabilityOptions<'_>,
+) -> Result<Option<NonJsReachability>, String> {
+  if runner::preprocess::static_core_mode() {
+    return Ok(Some(NonJsReachability::default()));
+  }
+  let has_any_js_ffi_schema = snapshot
+    .files
+    .values()
+    .flat_map(|file| file.defs.values())
+    .any(|entry| schema_declares_js_ffi_feature(entry.schema.as_ref()));
+  if !has_any_js_ffi_schema {
+    return Ok(Some(NonJsReachability::default()));
+  }
+
+  let selected_name = snapshot.active_entry_name();
+  let active_modules: HashSet<&str> = snapshot
+    .active_entry()
+    .map(|entry| entry.modules.iter().map(String::as_str).collect())
+    .unwrap_or_default();
+
+  let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
+  entry_names.sort();
+
+  struct NonJsEntrySpec {
+    name: String,
+    target: Option<SnapshotTarget>,
+    type_slots: HashMap<String, String>,
+    feature_policy: HashMap<String, FeaturePolicy>,
+    init_pair: (String, String),
+    reload_pair: (String, String),
+  }
+
+  let mut non_js_entries = Vec::new();
+  let mut extra_module_paths = Vec::<String>::new();
+
+  for name in entry_names {
+    let entry = &snapshot.entries[&name];
+    if !is_non_js_entry(entry.target, entry.mode) {
+      continue;
+    }
+    let (init_pair, reload_pair) = if let Some(selected) = opts.selected_entries.filter(|_| name == selected_name) {
+      (
+        (selected.init_ns.to_string(), selected.init_def.to_string()),
+        (selected.reload_ns.to_string(), selected.reload_def.to_string()),
+      )
+    } else {
+      let Ok(init_pair) = calcit_core::util::string::extract_ns_def(&entry.init_fn) else {
+        return Ok(None);
+      };
+      let Ok(reload_pair) = calcit_core::util::string::extract_ns_def(&entry.reload_fn) else {
+        return Ok(None);
+      };
+      (init_pair, reload_pair)
+    };
+    for module_path in &entry.modules {
+      if !active_modules.contains(module_path.as_str()) && !extra_module_paths.contains(module_path) {
+        extra_module_paths.push(module_path.clone());
+      }
+    }
+    let mut feature_policy = entry.feature_policy.clone();
+    feature_policy.entry("js-ffi".to_owned()).or_insert(FeaturePolicy::Error);
+    non_js_entries.push(NonJsEntrySpec {
+      name,
+      target: entry.target,
+      type_slots: entry.type_slots.clone(),
+      feature_policy,
+      init_pair,
+      reload_pair,
+    });
+  }
+
+  if non_js_entries.is_empty() {
+    return Ok(Some(NonJsReachability::default()));
+  }
+
+  let _advisory_guard = AdvisoryRestoreGuard::capture();
+  let _silence = crate::ProgramOutputGuard::new(false, true);
+  let initial_policy = snapshot
+    .active_entry()
+    .map(|entry| entry.feature_policy.clone())
+    .unwrap_or_default();
+  let _entry_guard = EntryContextGuard::capture(&initial_policy);
+
+  let mut _program_overlay: Option<ProgramCodeOverlayGuard> = None;
+  if !extra_module_paths.is_empty()
+    && let Some(base_dir) = opts.base_dir
+  {
+    let module_folder = calcit_core::project_module_folder(base_dir);
+    let mut temp_snapshot = snapshot.clone();
+    for module_path in &extra_module_paths {
+      let Ok(loaded) = crate::cli_handlers::load_module_with_sources_silent(module_path, base_dir, &module_folder) else {
+        return Ok(None);
+      };
+      if calcit_core::merge_project_module_files(&mut temp_snapshot, &loaded.snapshot, module_path).is_err() {
+        return Ok(None);
+      }
+    }
+    let Ok(new_data) = program::extract_program_data_silent(&temp_snapshot) else {
+      return Ok(None);
+    };
+    let previous = {
+      let mut prgm = program::PROGRAM_CODE_DATA.write().map_err(|e| format!("open program data: {e}"))?;
+      std::mem::replace(&mut *prgm, new_data)
+    };
+    _program_overlay = Some(ProgramCodeOverlayGuard(previous));
+  }
+
+  for spec in &non_js_entries {
+    for (ns, def) in [&spec.init_pair, &spec.reload_pair] {
+      if !program::has_def_code(ns, def) {
+        return Ok(None);
+      }
+    }
+  }
+
+  let mut all_non_js = HashSet::new();
+  let mut by_entry = HashMap::new();
+
+  // Preprocess each non-JS entry inside a restored checkpoint so lexical shadowing
+  // is respected and macro-expanded dependencies are recorded per entry (#3260).
+  // If any non-JS entry fails preprocessing, abort with `Ok(None)` rather than
+  // trusting a partial reachability set.
+  for spec in &non_js_entries {
+    program::configure_entry_target(spec.target);
+    program::configure_entry_feature_policy(&spec.feature_policy);
+    if calcit_core::calcit::configure_entry_type_slots(&spec.type_slots).is_err() {
+      return Ok(None);
+    }
+    let mut scan_failed = false;
+    let (post_macro, visited) = runner::preprocess::with_restored_compiled_program(|| {
+      let builtin_warnings = RefCell::new(Vec::new());
+      if runner::preprocess::ensure_ns_def_compiled(
+        calcit_core::calcit::CORE_NS,
+        calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+        &builtin_warnings,
+        &CallStackList::default(),
+      )
+      .is_err()
+      {
+        scan_failed = true;
+        return (HashSet::new(), HashSet::new());
+      }
+      let mut post_macro_defs = HashSet::new();
+      let ((), visited) = runner::preprocess::with_visited_defs_trace(|| {
+        for (ns, def) in [&spec.init_pair, &spec.reload_pair] {
+          let warnings = RefCell::new(Vec::new());
+          if runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).is_err() {
+            scan_failed = true;
+            break;
+          }
+          record_compiled_reachability(ns, def, &mut post_macro_defs);
+        }
+      });
+      if !scan_failed {
+        for fqn in &visited {
+          if let Some((v_ns, v_def)) = fqn.split_once('/') {
+            record_compiled_reachability(v_ns, v_def, &mut post_macro_defs);
+          }
+        }
+      }
+      (post_macro_defs, visited)
+    });
+    if scan_failed {
+      return Ok(None);
+    }
+
+    let mut entry_set = HashSet::new();
+    let root_fqns = [
+      format!("{}/{}", spec.init_pair.0, spec.init_pair.1),
+      format!("{}/{}", spec.reload_pair.0, spec.reload_pair.1),
+    ];
+    for fqn in root_fqns.into_iter().chain(visited).chain(post_macro) {
+      if opts.intrinsics.is_some_and(|intrinsics| intrinsics.contains(&fqn)) {
+        continue;
+      }
+      if !opts.include_core
+        && let Some((ns, _)) = fqn.rsplit_once('/')
+        && calcit_core::calcit::is_bundled_core_ns(ns)
+      {
+        continue;
+      }
+      entry_set.insert(fqn);
+    }
+    all_non_js.extend(entry_set.iter().cloned());
+    by_entry.insert(spec.name.clone(), entry_set);
+  }
+
+  Ok(Some(NonJsReachability { all_non_js, by_entry }))
+}
+
+pub(crate) fn collect_isolated_fallback_js_targets(
+  snapshot: &snapshot::Snapshot,
+  non_js_reachable: &HashSet<String>,
+) -> Result<HashMap<String, SnapshotTarget>, String> {
+  let mut declared_targets = HashMap::new();
+  let mut has_node_target = false;
+  let mut candidate_roots = Vec::new();
+  for (ns, file) in &snapshot.files {
+    for (def, entry) in &file.defs {
+      let fqn = format!("{ns}/{def}");
+      let own_target = entry.ffi.as_ref().and_then(|ffi| snapshot::parse_ffi_target(ffi).ok().flatten());
+      if let Some(target) = own_target {
+        if target == SnapshotTarget::Node {
+          has_node_target = true;
+        }
+        declared_targets.insert(fqn, target);
+      } else if !non_js_reachable.contains(&fqn) && schema_declares_js_ffi_feature(entry.schema.as_ref()) {
+        candidate_roots.push((ns.clone(), def.clone()));
+      }
+    }
+  }
+  if !has_node_target || candidate_roots.is_empty() {
+    return Ok(HashMap::new());
+  }
+  let include_core = candidate_roots.iter().any(|(ns, _)| calcit_core::calcit::is_bundled_core_ns(ns));
+  let (graph, _) = build_graph_for_roots(&candidate_roots, include_core, None)?;
+  let mut fallback_targets = HashMap::new();
+  for (ns, def) in candidate_roots {
+    let fqn = format!("{ns}/{def}");
+    if let Some(target) = single_referenced_js_target(&fqn, &graph, Some(&declared_targets)) {
+      fallback_targets.insert(fqn, target);
+    }
+  }
+  Ok(fallback_targets)
 }
 
 fn resolve_type_ref_fqn(current_ns: &str, raw_name: &str) -> String {
@@ -483,7 +805,7 @@ fn push_unique_warning(warnings: &mut Vec<LocatedWarning>, warning: LocatedWarni
 }
 
 /// Build the dependency graph for a specific list of roots, excluding core runtime intrinsics.
-fn build_graph_for_roots(
+pub(crate) fn build_graph_for_roots(
   roots: &[(String, String)],
   include_core: bool,
   intrinsics: Option<&HashSet<String>>,
@@ -620,8 +942,59 @@ fn take_definition_outcome(
   }
 }
 
-fn check_definitions(graph: &DefinitionGraph, components: &[Vec<String>]) -> Vec<DefinitionResult> {
-  let mut statuses = BTreeMap::new();
+#[derive(Clone, Copy)]
+struct JsIsolationContext<'a> {
+  non_js_reachable: &'a HashSet<String>,
+  base_feature_policy: &'a HashMap<String, FeaturePolicy>,
+  declared_targets: Option<&'a HashMap<String, SnapshotTarget>>,
+}
+
+fn single_referenced_js_target(
+  fqn: &str,
+  graph: &DefinitionGraph,
+  declared_targets: Option<&HashMap<String, SnapshotTarget>>,
+) -> Option<SnapshotTarget> {
+  let declared_targets = declared_targets?;
+  let mut targets = Vec::new();
+  for node in transitive_nodes_from(fqn, graph) {
+    if let Some(&target) = declared_targets.get(&node) {
+      push_unique_target(&mut targets, target);
+    }
+    if let Some((node_ns, node_def)) = node.rsplit_once('/') {
+      let schema = program::lookup_def_schema(node_ns, node_def);
+      collect_schema_declared_targets(node_ns, schema.as_ref(), declared_targets, &mut targets);
+    }
+  }
+  (targets.len() == 1)
+    .then(|| targets[0])
+    .filter(|target| is_js_target(Some(*target)))
+}
+
+fn record_compiled_reachability(ns: &str, def: &str, reachable: &mut HashSet<String>) {
+  let mut queue = VecDeque::from([(Arc::<str>::from(ns), Arc::<str>::from(def))]);
+  while let Some((cur_ns, cur_def)) = queue.pop_front() {
+    let Some(compiled) = program::lookup_compiled_def(&cur_ns, &cur_def) else {
+      continue;
+    };
+    for (dep_ns, dep_def) in program::collect_compiled_dep_names(&compiled.preprocessed_code) {
+      if calcit_core::calcit::is_bundled_core_ns(&dep_ns) {
+        continue;
+      }
+      let fqn = format!("{dep_ns}/{dep_def}");
+      if reachable.insert(fqn) {
+        queue.push_back((dep_ns, dep_def));
+      }
+    }
+  }
+}
+
+fn check_definitions_inner(
+  graph: &DefinitionGraph,
+  components: &[Vec<String>],
+  sort_isolated_first: Option<&HashSet<String>>,
+  statuses: &mut BTreeMap<String, &'static str>,
+  mut discover_reachable: Option<&mut HashSet<String>>,
+) -> Vec<DefinitionResult> {
   let mut results = Vec::new();
 
   for component in components {
@@ -650,7 +1023,14 @@ fn check_definitions(graph: &DefinitionGraph, components: &[Vec<String>]) -> Vec
 
     let mut confirmed = BTreeMap::<String, Vec<CheckDiagnostic>>::new();
     let mut cascaded = BTreeMap::<String, Vec<CheckDiagnostic>>::new();
-    for definition in component {
+    let mut ordered_component: Vec<&String> = component.iter().collect();
+    if let Some(non_js_reachable) = sort_isolated_first
+      && ordered_component.len() > 1
+    {
+      ordered_component.sort_by_key(|definition| !is_isolated_js_ffi_definition(definition, non_js_reachable));
+    }
+
+    for definition in ordered_component {
       let Some((ns, def)) = definition.split_once('/') else {
         cascaded.entry(definition.clone()).or_default().push(CheckDiagnostic {
           severity: "error",
@@ -668,6 +1048,14 @@ fn check_definitions(graph: &DefinitionGraph, components: &[Vec<String>]) -> Vec
 
       let warnings = RefCell::new(Vec::new());
       let outcome = runner::preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default());
+      if let Some(reachable) = discover_reachable.as_deref_mut() {
+        record_compiled_reachability(ns, def, reachable);
+        if let Err(error) = &outcome
+          && let Some(loc) = &error.location
+        {
+          reachable.insert(format!("{}/{}", loc.ns, loc.def));
+        }
+      }
       runner::preprocess::drop_macro_owned_proof_warnings(&warnings, 0);
       for diagnostic in warnings.borrow().iter().map(warning_diagnostic) {
         if component_set.contains(&diagnostic.definition) {
@@ -713,6 +1101,65 @@ fn check_definitions(graph: &DefinitionGraph, components: &[Vec<String>]) -> Vec
     }
   }
   results
+}
+
+fn check_definitions(
+  graph: &DefinitionGraph,
+  components: &[Vec<String>],
+  isolation: Option<JsIsolationContext<'_>>,
+) -> (Vec<DefinitionResult>, Option<HashSet<String>>) {
+  let Some(iso) = isolation.filter(|_| !runner::preprocess::static_core_mode() && !is_js_target(program::active_entry_target())) else {
+    let mut statuses = BTreeMap::new();
+    return (check_definitions_inner(graph, components, None, &mut statuses, None), None);
+  };
+
+  let mut reachable_components = Vec::new();
+  let mut unreachable_components = Vec::new();
+  for component in components {
+    if component.iter().any(|definition| iso.non_js_reachable.contains(definition)) {
+      reachable_components.push(component.clone());
+    } else {
+      unreachable_components.push(component.clone());
+    }
+  }
+
+  let mut statuses = BTreeMap::new();
+  let mut expanded_reachable = iso.non_js_reachable.clone();
+  let reachable_results = check_definitions_inner(graph, &reachable_components, None, &mut statuses, Some(&mut expanded_reachable));
+  let mut fallback_js_targets = HashMap::new();
+  for definition in unreachable_components.iter().flatten() {
+    if is_isolated_js_ffi_definition(definition, &expanded_reachable)
+      && !iso.declared_targets.is_some_and(|dt| dt.contains_key(definition))
+      && let Some(target) = single_referenced_js_target(definition, graph, iso.declared_targets)
+    {
+      fallback_js_targets.insert(definition.clone(), target);
+    }
+  }
+  let scope_config = runner::preprocess::IsolatedJsFfiScopeConfig {
+    base_target: program::active_entry_target(),
+    base_codegen_mode: calcit_core::codegen::codegen_mode(),
+    base_feature_policy: iso.base_feature_policy.clone(),
+    non_js_reachable: expanded_reachable.clone(),
+    fallback_js_targets,
+  };
+  let unreachable_results = runner::preprocess::with_isolated_js_ffi_scope(Some(scope_config), || {
+    check_definitions_inner(graph, &unreachable_components, Some(&expanded_reachable), &mut statuses, None)
+  });
+
+  let mut by_definition = reachable_results
+    .into_iter()
+    .chain(unreachable_results)
+    .map(|result| (result.definition.clone(), result))
+    .collect::<HashMap<_, _>>();
+  let mut ordered = Vec::with_capacity(by_definition.len());
+  for component in components {
+    for definition in component {
+      if let Some(result) = by_definition.remove(definition) {
+        ordered.push(result);
+      }
+    }
+  }
+  (ordered, Some(expanded_reachable))
 }
 
 /// Marks passed definitions blocked when a definition they depend on failed
@@ -975,8 +1422,9 @@ fn apply_broad_type_errors(
 fn run_graph_pass(
   graph: &DefinitionGraph,
   definitions: &[Vec<String>],
+  isolation: Option<JsIsolationContext<'_>>,
 ) -> (Vec<DefinitionResult>, Vec<LocatedWarning>, Vec<LocatedWarning>) {
-  let mut results = check_definitions(graph, definitions);
+  let (mut results, expanded_reachable) = check_definitions(graph, definitions, isolation);
   let (broad_type_errors, advisories) = runner::preprocess::split_blocking_advisories(runner::preprocess::take_advisories());
   // The proof audit re-checks the components that passed the ordinary check,
   // so ordinary rejections keep their own diagnostics (#2121). It runs even
@@ -997,7 +1445,12 @@ fn run_graph_pass(
       .cloned()
       .collect::<Vec<_>>();
     if !passed_components.is_empty() {
-      let mut audited = runner::preprocess::with_default_proof(|| check_definitions(graph, &passed_components))
+      let audit_isolation = isolation.map(|iso| JsIsolationContext {
+        non_js_reachable: expanded_reachable.as_ref().unwrap_or(iso.non_js_reachable),
+        base_feature_policy: iso.base_feature_policy,
+        declared_targets: iso.declared_targets,
+      });
+      let mut audited = runner::preprocess::with_default_proof(|| check_definitions(graph, &passed_components, audit_isolation).0)
         .into_iter()
         .map(|result| (result.definition.clone(), result))
         .collect::<HashMap<_, _>>();
@@ -1044,17 +1497,50 @@ fn assign_unwired_entry_owner(
 ) -> usize {
   let fqn = format!("{ns}/{def}");
 
+  let declares_js_ffi =
+    !runner::preprocess::static_core_mode() && schema_declares_js_ffi_feature(program::lookup_def_schema(ns, def).as_ref());
+  let own_declared_target = scope.declared_targets.get(&fqn).copied();
+
+  let mut referenced_targets = Vec::new();
+  for node in transitive_nodes_from(&fqn, unwired_graph) {
+    if let Some(&target) = scope.declared_targets.get(&node) {
+      push_unique_target(&mut referenced_targets, target);
+    }
+    if let Some((node_ns, node_def)) = node.rsplit_once('/') {
+      let schema = program::lookup_def_schema(node_ns, node_def);
+      collect_schema_declared_targets(node_ns, schema.as_ref(), &scope.declared_targets, &mut referenced_targets);
+    }
+  }
+
   // 1. Own declared `:ffi :target` on the definition itself.
-  if let Some(&target) = scope.declared_targets.get(&fqn)
-    && let Some(idx) = find_entry_with_target(&scope.entry_contexts, target)
-  {
-    return idx;
+  if let Some(target) = own_declared_target {
+    if let Some(idx) = find_entry_with_target(&scope.entry_contexts, target) {
+      return idx;
+    }
+    // When an isolated `:js-ffi` adapter declares a specific JS target (e.g. `:node`)
+    // that has no matching entry, route it to a non-JS entry (if any) so `JsFfiCapabilityScope`
+    // checks it under its declared target rather than a conflicting JS entry (#3260).
+    if declares_js_ffi
+      && is_js_target(Some(target))
+      && let Some(idx) = scope.entry_contexts.iter().position(|ctx| is_non_js_entry(ctx.target, ctx.mode))
+    {
+      return idx;
+    }
   }
 
   // 2. Exclusive namespace owner: all reached definitions in `ns` share one target.
+  // An unwired `:features :js-ffi` adapter in a cross-target namespace is not owned by a
+  // non-JS target, nor by a conflicting JS target when an unambiguous target has no entry (#3260).
+  let unambiguous_unmatched_js_ref = declares_js_ffi
+    && referenced_targets.len() == 1
+    && is_js_target(Some(referenced_targets[0]))
+    && find_entry_with_target(&scope.entry_contexts, referenced_targets[0]).is_none();
   if let Some(targets) = ns_entry_targets.get(ns)
     && targets.len() == 1
     && let Some(&target) = targets.first()
+    && (!declares_js_ffi || is_js_target(Some(target)))
+    && own_declared_target.is_none_or(|decl| decl == target)
+    && !(unambiguous_unmatched_js_ref && referenced_targets[0] != target)
   {
     if let Some(indices) = ns_entry_indices.get(ns)
       && let Some(&idx) = indices.iter().find(|&&idx| scope.entry_contexts[idx].target == Some(target))
@@ -1069,24 +1555,30 @@ fn assign_unwired_entry_owner(
   // 3. Unambiguous `:ffi :target` referenced by the definition's transitive call
   // graph or schemas. Conflicting targets (len > 1) fall back to the selected entry
   // so `E_JS_FFI_TARGET_MISMATCH` is still reported.
-  let mut referenced_targets = Vec::new();
-  for node in transitive_nodes_from(&fqn, unwired_graph) {
-    if let Some(&target) = scope.declared_targets.get(&node) {
-      push_unique_target(&mut referenced_targets, target);
-    }
-    if let Some((node_ns, node_def)) = node.rsplit_once('/') {
-      let schema = program::lookup_def_schema(node_ns, node_def);
-      collect_schema_declared_targets(node_ns, schema.as_ref(), &scope.declared_targets, &mut referenced_targets);
-    }
-  }
   if referenced_targets.len() == 1
     && let Some(&target) = referenced_targets.first()
-    && let Some(idx) = find_entry_with_target(&scope.entry_contexts, target)
+  {
+    if let Some(idx) = find_entry_with_target(&scope.entry_contexts, target) {
+      return idx;
+    }
+    if declares_js_ffi
+      && is_js_target(Some(target))
+      && let Some(idx) = scope.entry_contexts.iter().position(|ctx| is_non_js_entry(ctx.target, ctx.mode))
+    {
+      return idx;
+    }
+  }
+
+  // 4. Unwired `:features :js-ffi` adapter without a target constraint prefers a JS entry (#3260).
+  if declares_js_ffi
+    && own_declared_target.is_none()
+    && referenced_targets.is_empty()
+    && let Some(idx) = scope.entry_contexts.iter().position(|ctx| is_js_target(ctx.target))
   {
     return idx;
   }
 
-  // 4. Default fallback: selected entry.
+  // 5. Default fallback: selected entry.
   0
 }
 
@@ -1127,6 +1619,31 @@ fn run_multi_entry_all_defs(scope: &AllDefsScope) -> Result<MultiEntryCheckOutco
         ns_entry_indices.entry(ns.to_owned()).or_default().insert(idx);
         if let Some(target) = ctx.target {
           push_unique_target(ns_entry_targets.entry(ns.to_owned()).or_default(), target);
+        }
+      }
+    }
+    if is_non_js_entry(ctx.target, ctx.mode)
+      && let Some(entry_set) = scope.non_js_reachability.as_ref().and_then(|r| r.by_entry.get(&ctx.name))
+    {
+      let mut extra_fqns = entry_set.iter().collect::<Vec<_>>();
+      extra_fqns.sort();
+      for fqn in extra_fqns {
+        reached_definitions.insert(fqn.clone());
+        if let Some((ns, _)) = fqn.rsplit_once('/')
+          && scope.project_namespaces.contains(ns)
+        {
+          ns_entry_indices.entry(ns.to_owned()).or_default().insert(idx);
+          if let Some(target) = ctx.target {
+            push_unique_target(ns_entry_targets.entry(ns.to_owned()).or_default(), target);
+          }
+        }
+        if !graph.contains_key(fqn)
+          && let Some((ns, def)) = fqn.split_once('/')
+        {
+          let pair = (ns.to_owned(), def.to_owned());
+          if !roots.contains(&pair) {
+            roots.push(pair);
+          }
         }
       }
     }
@@ -1184,8 +1701,13 @@ fn run_multi_entry_all_defs(scope: &AllDefsScope) -> Result<MultiEntryCheckOutco
     calcit_core::calcit::configure_entry_type_slots(&ctx.type_slots)
       .map_err(|message| format!("entries.{}.type-slots: {message}", ctx.name))?;
 
+    let isolation = scope.non_js_reachability.as_ref().map(|reachability| JsIsolationContext {
+      non_js_reachable: &reachability.all_non_js,
+      base_feature_policy: &ctx.feature_policy,
+      declared_targets: Some(&scope.declared_targets),
+    });
     let (mut entry_results, entry_broad_errors, entry_advisories) =
-      runner::preprocess::with_restored_compiled_program(|| run_graph_pass(&entry_graph, &entry_components));
+      runner::preprocess::with_restored_compiled_program(|| run_graph_pass(&entry_graph, &entry_components, isolation));
     apply_broad_type_errors(&entry_graph, &entry_components, &mut entry_results, &entry_broad_errors);
     for advisory in entry_advisories {
       push_unique_warning(&mut all_advisories, advisory);
@@ -1230,7 +1752,15 @@ pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefs
     }
     _ => {
       let (graph, definitions) = reachable_definitions(entries, all_defs)?;
-      let (mut results, broad_type_errors, advisories) = run_graph_pass(&graph, &definitions);
+      let isolation = all_defs.and_then(|scope| {
+        let reachability = scope.non_js_reachability.as_ref()?;
+        scope.entry_contexts.first().map(|ctx| JsIsolationContext {
+          non_js_reachable: &reachability.all_non_js,
+          base_feature_policy: &ctx.feature_policy,
+          declared_targets: Some(&scope.declared_targets),
+        })
+      });
+      let (mut results, broad_type_errors, advisories) = run_graph_pass(&graph, &definitions, isolation);
       apply_broad_type_errors(&graph, &definitions, &mut results, &broad_type_errors);
       (
         vec![entries.init_fn.to_string(), entries.reload_fn.to_string()],
