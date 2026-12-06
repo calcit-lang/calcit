@@ -6932,6 +6932,8 @@ fn specialize_callback_expr_arg(
     TypedExprKind::Lambda(lambda) => {
       if matches!(raw_arg, Calcit::Proc(_)) {
         is_dynamic_expr_type(&arg.ty)
+          || (lambda.params.len() == expected_params.len()
+            && (lambda.params.iter().any(|p| p.ty.contains_type_var()) || lambda.return_ty.contains_type_var()))
       } else {
         (lambda.params.len() == expected_params.len() || (lambda.rest_param.is_some() && lambda.params.len() <= expected_params.len()))
           && (lambda
@@ -6964,10 +6966,14 @@ fn specialize_callback_expr_arg(
         });
       }
       let ret_ty = infer_proc_return_type(*proc, &call_args);
-      let return_ty = expected_return
-        .filter(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never))
-        .cloned()
-        .unwrap_or_else(|| ret_ty.clone());
+      let return_ty = if is_dynamic_expr_type(&ret_ty) {
+        expected_return
+          .filter(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never) && !t.contains_type_var())
+          .cloned()
+          .unwrap_or_else(|| ret_ty.clone())
+      } else {
+        ret_ty.clone()
+      };
       let lambda = TypedFn {
         params,
         rest_param: None,
