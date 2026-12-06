@@ -12,6 +12,7 @@ pub mod project_state;
 pub mod runner;
 pub mod snapshot;
 pub mod typed_ir;
+pub mod typed_ir_lint;
 pub mod util;
 pub mod wasm;
 
