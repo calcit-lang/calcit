@@ -17,8 +17,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+use base64::Engine as _;
 
 use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait};
 use calcit_core::js_ffi_source::JsFfiSource;
@@ -96,8 +99,21 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
     out.push_str(RUNTIME_PREAMBLE);
     out.push('\n');
   }
+  let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
   out.push_str(&body);
+  if !ctx.ffi_line_mappings.is_empty() {
+    out.push_str(&crate::emit_js::source_map::source_map_comment(
+      "bundle.mjs",
+      prefix_lines,
+      &ctx.ffi_line_mappings,
+    ));
+  }
   Ok(out)
+}
+
+struct EmittedJsModule {
+  js_code: String,
+  source_map_json: Option<String>,
 }
 
 /// Compile each namespace in a [`TypedProgram`] into its own ES Module string,
@@ -106,7 +122,8 @@ pub fn emit_typed_modules_to_js(
   program: &TypedProgram,
   options: &TypedJsEmitOptions,
 ) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
-  emit_typed_modules_to_js_internal(program, options, None, None)
+  emit_typed_modules_to_js_internal(program, options, None, None, false)
+    .map(|modules| modules.into_iter().map(|(ns, m)| (ns, m.js_code)).collect())
 }
 
 fn emit_typed_modules_to_js_internal(
@@ -114,7 +131,8 @@ fn emit_typed_modules_to_js_internal(
   options: &TypedJsEmitOptions,
   unreached_wasm_imports: Option<&HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&BTreeSet<(Arc<str>, Arc<str>)>>,
-) -> Result<BTreeMap<Arc<str>, String>, Vec<String>> {
+  shared_runtime: bool,
+) -> Result<BTreeMap<Arc<str>, EmittedJsModule>, Vec<String>> {
   if options.strict_audit && reachable_defs.is_none() {
     check_static_core_audit(program)?;
   }
@@ -138,8 +156,21 @@ fn emit_typed_modules_to_js_internal(
       continue;
     }
 
+    if ns.as_ref() == CORE_NS && options.include_runtime_preamble {
+      append_filtered_core_shim_exports(&emitted_defs, &mut body);
+    }
+
+    let used_runtime_helpers = if options.include_runtime_preamble && shared_runtime {
+      collect_used_runtime_helpers(&body)
+    } else {
+      Vec::new()
+    };
+
     let mut out = String::new();
     let _ = writeln!(out, "// namespace: {ns}");
+    if !used_runtime_helpers.is_empty() {
+      let _ = writeln!(out, "import {{ {} }} from \"./$runtime.mjs\";", used_runtime_helpers.join(", "));
+    }
     for line in &ctx.js_module_imports {
       let _ = writeln!(out, "{line}");
     }
@@ -161,26 +192,35 @@ fn emit_typed_modules_to_js_internal(
         let _ = writeln!(out, "import {};", js_string(&dep_file));
       }
     }
-    if !ctx.js_module_imports.is_empty() || !ctx.external_imports.is_empty() || !ctx.side_effect_imports.is_empty() {
+    if !used_runtime_helpers.is_empty()
+      || !ctx.js_module_imports.is_empty()
+      || !ctx.external_imports.is_empty()
+      || !ctx.side_effect_imports.is_empty()
+    {
       out.push('\n');
     }
-    if options.include_runtime_preamble {
+    if options.include_runtime_preamble && !shared_runtime {
       out.push_str(RUNTIME_PREAMBLE);
       out.push('\n');
     }
     let prefix_lines = crate::emit_js::source_map::js_line_slices(&out).len() - 1;
     out.push_str(&body);
-    if ns.as_ref() == CORE_NS && options.include_runtime_preamble {
-      append_filtered_core_shim_exports(&emitted_defs, &mut out);
-    }
-    if !ctx.ffi_line_mappings.is_empty() {
-      out.push_str(&crate::emit_js::source_map::source_map_comment(
-        &format!("{}.mjs", mangle_file_stem(ns)),
-        prefix_lines,
-        &ctx.ffi_line_mappings,
-      ));
-    }
-    results.insert(ns.clone(), out);
+    let source_map_json = if !ctx.ffi_line_mappings.is_empty() {
+      let file_name = format!("{}.mjs", mangle_file_stem(ns));
+      let raw_json = crate::emit_js::source_map::source_map_json(&file_name, prefix_lines, &ctx.ffi_line_mappings);
+      let encoded = base64::engine::general_purpose::STANDARD.encode(&raw_json);
+      let _ = writeln!(out, "\n//# sourceMappingURL=data:application/json;base64,{encoded}");
+      Some(raw_json)
+    } else {
+      None
+    };
+    results.insert(
+      ns.clone(),
+      EmittedJsModule {
+        js_code: out,
+        source_map_json,
+      },
+    );
   }
 
   for (ns, ext_imports) in &imports_by_ns {
@@ -210,7 +250,7 @@ struct PreparedTypedJsProgram<'a> {
   entry_def: &'a TypedDef,
   reload_target: Option<(&'a str, &'a str, &'a TypedDef)>,
   pruned_program: TypedProgram,
-  modules: BTreeMap<Arc<str>, String>,
+  modules: BTreeMap<Arc<str>, EmittedJsModule>,
 }
 
 fn prepare_typed_js_program<'a>(
@@ -257,7 +297,8 @@ fn prepare_typed_js_program<'a>(
     init_def,
     reload_target.as_ref().map(|(r_ns, r_def, _)| (*r_ns, *r_def)),
   );
-  let modules = emit_typed_modules_to_js_internal(&pruned_program, options, Some(&unreached_wasm_imports), Some(&reachable_defs))?;
+  let modules =
+    emit_typed_modules_to_js_internal(&pruned_program, options, Some(&unreached_wasm_imports), Some(&reachable_defs), true)?;
   Ok(PreparedTypedJsProgram {
     entry_def,
     reload_target,
@@ -278,10 +319,11 @@ pub fn check_typed_js_emission(
   prepare_typed_js_program(program, init_ns, init_def, options).map(|_| ())
 }
 
-/// Emit a [`TypedProgram`] into per-namespace `.mjs` files plus an `index.mjs`
-/// lifecycle entry bundle (exporting `main_$x_`, optional `reload_$x_`, and
-/// supporting direct `node index.mjs` execution) and a `main.mjs` CLI runner
-/// inside `emit_path`, returning the written file paths in deterministic order.
+/// Emit a [`TypedProgram`] into a shared `./$runtime.mjs`, per-namespace `.mjs`
+/// (and `.mjs.map`) files, a synchronous `index.mjs` lifecycle entry bundle
+/// (exporting `main_$x_` and optional `reload_$x_`), and a `main.mjs` CLI runner
+/// inside `emit_path`, writing only modified files and cleaning up removed
+/// namespace artifacts. Returns the written file paths in deterministic order.
 pub fn emit_typed_js_to_dir(
   program: &TypedProgram,
   init_ns: &str,
@@ -303,31 +345,46 @@ pub fn emit_typed_js_to_dir(
     )]
   })?;
 
-  let mut written = Vec::with_capacity(modules.len() + 3);
-  for (ns, js_code) in &modules {
+  let mut planned_writes: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(modules.len() * 2 + 4);
+  let mut active_files: HashSet<PathBuf> = HashSet::with_capacity(modules.len() * 2 + 4);
+
+  if options.include_runtime_preamble {
+    let runtime_path = emit_path.join("$runtime.mjs");
+    planned_writes.push((runtime_path.clone(), shared_runtime_mjs().as_bytes().to_vec()));
+    active_files.insert(runtime_path);
+  }
+
+  for (ns, emitted_mod) in &modules {
     let stem = mangle_file_stem(ns);
     let file_path = emit_path.join(format!("{stem}.mjs"));
-    std::fs::write(&file_path, js_code).map_err(|e| vec![format!("failed to write {}: {e}", file_path.display())])?;
-    written.push(file_path);
-    if stem != ns.as_ref() && !ns.contains(['/', '\\']) && ns.as_ref() != "index" && ns.as_ref() != "main" {
+    planned_writes.push((file_path.clone(), emitted_mod.js_code.as_bytes().to_vec()));
+    active_files.insert(file_path);
+    if let Some(map_json) = &emitted_mod.source_map_json {
+      let map_path = emit_path.join(format!("{stem}.mjs.map"));
+      planned_writes.push((map_path.clone(), map_json.as_bytes().to_vec()));
+      active_files.insert(map_path);
+    }
+    if stem != ns.as_ref() && !ns.contains(['/', '\\']) && !matches!(ns.as_ref(), "index" | "main" | "$runtime") {
       let literal_ns_path = emit_path.join(format!("{ns}.mjs"));
-      let reexport_js = format!("export * from {};\n", js_string(&format!("./{stem}.mjs")));
-      std::fs::write(&literal_ns_path, reexport_js).map_err(|e| vec![format!("failed to write {}: {e}", literal_ns_path.display())])?;
-      written.push(literal_ns_path);
+      let reexport_js = format!("// namespace: {ns}\nexport * from {};\n", js_string(&format!("./{stem}.mjs")));
+      planned_writes.push((literal_ns_path.clone(), reexport_js.into_bytes()));
+      active_files.insert(literal_ns_path);
     }
   }
   if !modules.contains_key(CORE_NS) {
     let core_path = emit_path.join("calcit.core.mjs");
     let mut core_js = String::from("// namespace: calcit.core\n");
     if options.include_runtime_preamble {
-      core_js.push_str(RUNTIME_PREAMBLE);
-      core_js.push('\n');
+      let used_rt = collect_used_runtime_helpers(CORE_SHIM_EXPORTS);
+      if !used_rt.is_empty() {
+        let _ = writeln!(core_js, "import {{ {} }} from \"./$runtime.mjs\";\n", used_rt.join(", "));
+      }
       core_js.push_str(CORE_SHIM_EXPORTS);
     } else {
       core_js.push_str("export {};\n");
     }
-    std::fs::write(&core_path, core_js).map_err(|e| vec![format!("failed to write {}: {e}", core_path.display())])?;
-    written.push(core_path);
+    planned_writes.push((core_path.clone(), core_js.into_bytes()));
+    active_files.insert(core_path);
   }
 
   let entry_stem = mangle_file_stem(init_ns);
@@ -439,38 +496,46 @@ pub fn emit_typed_js_to_dir(
     }
 
     let entry_is_async = matches!(&entry_def.kind, TypedDefKind::Function(f) if f.is_async);
-    let main_call_expr = if entry_is_async { "await main_$x_()" } else { "main_$x_()" };
+    let direct_invoke_body = if entry_is_async {
+      "  Promise.resolve(main_$x_()).then((__result) => {\n    if (__result !== undefined) {\n      console.log(__result);\n    }\n  });\n"
+    } else {
+      "  const __result = main_$x_();\n  if (__result !== undefined) {\n    console.log(__result);\n  }\n"
+    };
     let index_js = format!(
       "// Calcit Typed Core IR — entry bundle for {init_ns}/{init_def}\n\
        {impl_imports}\
        {index_imports}\n\
        {lifecycle_exports}\n\
-       const __isDirectNodeRun = await (async () => {{\n\
-       \x20\x20if (typeof globalThis.process !== \"object\" || globalThis.process === null || !Array.isArray(globalThis.process.argv)) {{\n\
-       \x20\x20\x20\x20return false;\n\
-       \x20\x20}}\n\
-       \x20\x20const entryArg = globalThis.process.argv[1];\n\
-       \x20\x20if (typeof entryArg !== \"string\" || entryArg.length === 0) return false;\n\
+       const __isDirectNodeRun = (() => {{\n\
+       \x20\x20const proc = globalThis.process;\n\
+       \x20\x20if (typeof proc !== \"object\" || proc === null || !Array.isArray(proc.argv)) return false;\n\
+       \x20\x20const entryArg = proc.argv[1];\n\
+       \x20\x20if (typeof entryArg !== \"string\" || entryArg.length === 0 || typeof import.meta?.url !== \"string\") return false;\n\
        \x20\x20try {{\n\
-       \x20\x20\x20\x20const __fsSpec = \"node:\" + \"fs\";\n\
-       \x20\x20\x20\x20const __urlSpec = \"node:\" + \"url\";\n\
-       \x20\x20\x20\x20const fsMod = await import(/* @vite-ignore */ __fsSpec);\n\
-       \x20\x20\x20\x20const urlMod = await import(/* @vite-ignore */ __urlSpec);\n\
-       \x20\x20\x20\x20return urlMod.pathToFileURL(fsMod.realpathSync(entryArg)).href === import.meta.url;\n\
+       \x20\x20\x20\x20let selfPath = decodeURIComponent(new URL(import.meta.url).pathname);\n\
+       \x20\x20\x20\x20if (/^\\/[A-Za-z]:\\//.test(selfPath)) selfPath = selfPath.slice(1);\n\
+       \x20\x20\x20\x20const raw = entryArg.replace(/\\\\/g, \"/\");\n\
+       \x20\x20\x20\x20const base = typeof proc.cwd === \"function\" ? proc.cwd().replace(/\\\\/g, \"/\") : \"\";\n\
+       \x20\x20\x20\x20const joined = raw.startsWith(\"/\") || /^[A-Za-z]:\\//.test(raw) ? raw : `${{base}}/${{raw}}`;\n\
+       \x20\x20\x20\x20const segs = [];\n\
+       \x20\x20\x20\x20for (const part of joined.split(\"/\")) {{\n\
+       \x20\x20\x20\x20\x20\x20if (part === \"\" || part === \".\") continue;\n\
+       \x20\x20\x20\x20\x20\x20if (part === \"..\") segs.pop();\n\
+       \x20\x20\x20\x20\x20\x20else segs.push(part);\n\
+       \x20\x20\x20\x20}}\n\
+       \x20\x20\x20\x20const entryPath = (/^[A-Za-z]:$/.test(segs[0] ?? \"\") ? \"\" : \"/\") + segs.join(\"/\");\n\
+       \x20\x20\x20\x20const stripPrivate = (p) => (p.startsWith(\"/private/\") ? p.slice(\"/private\".length) : p);\n\
+       \x20\x20\x20\x20return stripPrivate(selfPath) === stripPrivate(entryPath);\n\
        \x20\x20}} catch {{\n\
        \x20\x20\x20\x20return false;\n\
        \x20\x20}}\n\
        }})();\n\
        if (__isDirectNodeRun) {{\n\
-       \x20\x20const __result = {main_call_expr};\n\
-       \x20\x20if (__result !== undefined) {{\n\
-       \x20\x20\x20\x20console.log(__result);\n\
-       \x20\x20}}\n\
-       }}\n"
+       {direct_invoke_body}}}\n"
     );
     let index_path = emit_path.join("index.mjs");
-    std::fs::write(&index_path, index_js).map_err(|e| vec![format!("failed to write {}: {e}", index_path.display())])?;
-    written.push(index_path);
+    planned_writes.push((index_path.clone(), index_js.into_bytes()));
+    active_files.insert(index_path);
   }
 
   if entry_stem != "main" {
@@ -504,11 +569,100 @@ pub fn emit_typed_js_to_dir(
       )
     };
     let runner_path = emit_path.join("main.mjs");
-    std::fs::write(&runner_path, runner_js).map_err(|e| vec![format!("failed to write {}: {e}", runner_path.display())])?;
-    written.push(runner_path);
+    planned_writes.push((runner_path.clone(), runner_js.into_bytes()));
+    active_files.insert(runner_path);
   }
 
+  for (path, _) in &planned_writes {
+    if path.is_dir() {
+      return Err(vec![format!("failed to write {}: path is a directory", path.display())]);
+    }
+  }
+
+  let mut written = Vec::with_capacity(planned_writes.len());
+  for (path, bytes) in planned_writes {
+    if write_file_if_changed(&path, &bytes).map_err(|e| vec![e])? {
+      written.push(path);
+    }
+  }
+
+  cleanup_stale_namespace_artifacts(emit_path, &active_files);
+
   Ok(written)
+}
+
+fn write_file_if_changed(path: &Path, content: &[u8]) -> Result<bool, String> {
+  if let Ok(existing) = std::fs::read(path)
+    && existing == content
+  {
+    return Ok(false);
+  }
+  std::fs::write(path, content).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+  Ok(true)
+}
+
+fn file_starts_with_namespace_header(path: &Path) -> bool {
+  let Ok(mut file) = std::fs::File::open(path) else {
+    return false;
+  };
+  let mut prefix = [0_u8; 16];
+  let Ok(read_len) = file.read(&mut prefix) else {
+    return false;
+  };
+  prefix[..read_len].starts_with(b"// namespace: ")
+}
+
+fn is_generated_calcit_source_map(path: &Path) -> bool {
+  std::fs::read_to_string(path).is_ok_and(|s| s.contains("\"calcit://"))
+}
+
+fn cleanup_stale_namespace_artifacts(emit_path: &Path, active_files: &HashSet<PathBuf>) {
+  let Ok(entries) = std::fs::read_dir(emit_path) else {
+    return;
+  };
+  for entry in entries.flatten() {
+    let Ok(file_type) = entry.file_type() else {
+      continue;
+    };
+    if !file_type.is_file() {
+      continue;
+    }
+    let path = entry.path();
+    if active_files.contains(&path) {
+      continue;
+    }
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+      continue;
+    };
+    if matches!(
+      file_name,
+      "$runtime.mjs"
+        | "calcit.core.mjs"
+        | "calcit.core.mjs.map"
+        | "index.mjs"
+        | "main.mjs"
+        | "calcit.build-errors.mjs"
+        | "compile-errors.mjs"
+    ) {
+      continue;
+    }
+    if file_name.ends_with(".mjs") {
+      if file_starts_with_namespace_header(&path) {
+        let _ = std::fs::remove_file(&path);
+        let map_path = emit_path.join(format!("{file_name}.map"));
+        if !active_files.contains(&map_path) && map_path.is_file() && is_generated_calcit_source_map(&map_path) {
+          let _ = std::fs::remove_file(&map_path);
+        }
+      }
+    } else if let Some(mjs_name) = file_name.strip_suffix(".map")
+      && mjs_name.ends_with(".mjs")
+    {
+      let mjs_path = emit_path.join(mjs_name);
+      if (!mjs_path.exists() || file_starts_with_namespace_header(&mjs_path)) && is_generated_calcit_source_map(&path) {
+        let _ = std::fs::remove_file(&path);
+      }
+    }
+  }
 }
 
 fn resolve_reload_entry<'a>(
@@ -1113,6 +1267,8 @@ struct EmitContext<'a> {
   unreached_wasm_imports: Option<&'a HashSet<(Arc<str>, Arc<str>)>>,
   reachable_defs: Option<&'a BTreeSet<(Arc<str>, Arc<str>)>>,
   ffi_line_mappings: Vec<crate::emit_js::source_map::FfiLineMapping>,
+  tracked_out_bytes: usize,
+  tracked_out_lines: usize,
 }
 
 impl<'a> EmitContext<'a> {
@@ -1136,7 +1292,26 @@ impl<'a> EmitContext<'a> {
       unreached_wasm_imports: None,
       reachable_defs: None,
       ffi_line_mappings: Vec::new(),
+      tracked_out_bytes: 0,
+      tracked_out_lines: 0,
     }
+  }
+
+  fn current_generated_line(&mut self, out: &str) -> usize {
+    if out.len() < self.tracked_out_bytes {
+      self.tracked_out_bytes = 0;
+      self.tracked_out_lines = 0;
+    }
+    if out.len() > self.tracked_out_bytes {
+      let split_crlf = self.tracked_out_bytes > 0
+        && out.as_bytes()[self.tracked_out_bytes - 1] == b'\r'
+        && out.as_bytes()[self.tracked_out_bytes] == b'\n';
+      let delta = &out[self.tracked_out_bytes..];
+      let added = crate::emit_js::source_map::js_line_slices(delta).len() - 1;
+      self.tracked_out_lines += if split_crlf { added.saturating_sub(1) } else { added };
+      self.tracked_out_bytes = out.len();
+    }
+    self.tracked_out_lines
   }
 
   fn note_type_owner_module(&mut self, qualified_id: &str) {
@@ -1245,6 +1420,8 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
       let saved_self_aliases = ctx.self_aliases.clone();
       let saved_err_len = ctx.errors.len();
       let saved_ffi_len = ctx.ffi_line_mappings.len();
+      let saved_tracked_bytes = ctx.tracked_out_bytes;
+      let saved_tracked_lines = ctx.tracked_out_lines;
       let saved_out_len = out.len();
       emit_typed_def(def, ctx, out);
       if ctx.errors.len() > saved_err_len {
@@ -1254,6 +1431,8 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
         ctx.self_aliases = saved_self_aliases;
         ctx.errors.truncate(saved_err_len);
         ctx.ffi_line_mappings.truncate(saved_ffi_len);
+        ctx.tracked_out_bytes = saved_tracked_bytes;
+        ctx.tracked_out_lines = saved_tracked_lines;
         out.truncate(saved_out_len);
       } else if out.len() > saved_out_len {
         emitted_defs.insert(def.name.clone());
@@ -1390,6 +1569,9 @@ fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mu
   }
 
   let async_kw = if typed_fn.is_async { "async " } else { "" };
+  let record_defn_map = def.ns.as_ref() != CORE_NS;
+  let generated_line = record_defn_map.then(|| ctx.current_generated_line(out));
+  let fn_start_byte = out.len();
   let _ = writeln!(out, "export {async_kw}function {js_name}({params_str}) {{");
   let prev_scope = ctx.in_scope.clone();
   let mut bound: HashSet<String> = param_names.into_iter().collect();
@@ -1403,8 +1585,45 @@ fn emit_function_def(def: &TypedDef, js_name: &str, typed_fn: &TypedFn, ctx: &mu
   }
   out.push_str("}\n");
 
+  if let Some(generated_line) = generated_line {
+    let emitted_fn_code = out[fn_start_byte..].trim_end_matches('\n').to_owned();
+    let source_content = format_calcit_defn_source(&def.ns, &def.name, typed_fn);
+    let source_name = crate::emit_js::format_calcit_defn_source_uri(&def.ns, &def.name, &source_content);
+    ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
+      generated_line,
+      original_line: 0,
+      original_first_column: 0,
+      code: emitted_fn_code,
+      source_name,
+      source_content,
+      symbol_name: Some(format!("{}/{}", def.ns, def.name)),
+      line_only: true,
+    });
+  }
+
   ctx.in_scope = prev_scope;
   ctx.recur_params = prev_recur;
+}
+
+fn format_calcit_defn_source(ns: &str, def_name: &str, typed_fn: &TypedFn) -> String {
+  if let Some(code) = calcit_core::program::lookup_def_code(ns, def_name)
+    && let Ok(cirru_node) = calcit_core::data::cirru::calcit_to_cirru(&code)
+  {
+    let wrapped = calcit_core::calcit::Calcit::from(vec![calcit_core::calcit::Calcit::CirruQuote(cirru_node)]);
+    if let Ok(calcit_core::calcit::Calcit::Str(formatted)) = calcit_core::builtins::meta::format_cirru(&[wrapped]) {
+      let trimmed = formatted.trim_matches('\n');
+      if !trimmed.is_empty() {
+        return format!("{trimmed}\n");
+      }
+    }
+  }
+  let mut params: Vec<&str> = typed_fn.params.iter().map(|p| p.sym.as_ref()).collect();
+  let rest_rendered;
+  if let Some(rest) = &typed_fn.rest_param {
+    rest_rendered = format!("& {}", rest.sym);
+    params.push(&rest_rendered);
+  }
+  format!("defn {def_name} ({})\n", params.join(" "))
 }
 
 fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplDef, ctx: &mut EmitContext<'_>, out: &mut String) {
@@ -2442,7 +2661,7 @@ fn emit_js_ffi_function_def(
   } else {
     let _ = writeln!(out, "export const {js_name} = (({}) => (", aliases.join(", "));
   }
-  let generated_line = crate::emit_js::source_map::js_line_slices(out).len() - 1;
+  let generated_line = ctx.current_generated_line(out);
   ctx.ffi_line_mappings.push(crate::emit_js::source_map::FfiLineMapping {
     generated_line,
     original_line: expr.original_start_line,
@@ -2450,6 +2669,8 @@ fn emit_js_ffi_function_def(
     code: expr.code.clone(),
     source_name: expr.source_name,
     source_content: expr.original,
+    symbol_name: Some(format!("{}/{}", def.ns, def.name)),
+    line_only: false,
   });
   let _ = writeln!(out, "{}", expr.code);
   if modules.is_empty() {
@@ -8447,6 +8668,74 @@ fn append_filtered_core_shim_exports(emitted_defs: &HashSet<Arc<str>>, out: &mut
   }
 }
 
+fn runtime_exported_symbols() -> &'static BTreeSet<String> {
+  static SYMBOLS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    let mut set = BTreeSet::new();
+    for line in RUNTIME_PREAMBLE.lines() {
+      let rest = line
+        .strip_prefix("const ")
+        .or_else(|| line.strip_prefix("let "))
+        .or_else(|| line.strip_prefix("var "))
+        .or_else(|| line.strip_prefix("function "))
+        .or_else(|| line.strip_prefix("async function "))
+        .or_else(|| line.strip_prefix("class "));
+      let Some(rest) = rest else {
+        continue;
+      };
+      let ident: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+      if ident.starts_with('$') {
+        set.insert(ident);
+      }
+    }
+    set
+  });
+  &SYMBOLS
+}
+
+fn shared_runtime_mjs() -> &'static str {
+  static RUNTIME_MJS: LazyLock<String> = LazyLock::new(|| {
+    let mut out = String::with_capacity(RUNTIME_PREAMBLE.len() + 4096);
+    out.push_str(RUNTIME_PREAMBLE);
+    if !out.ends_with('\n') {
+      out.push('\n');
+    }
+    let exports: Vec<&str> = runtime_exported_symbols().iter().map(String::as_str).collect();
+    let _ = writeln!(out, "export {{ {} }};", exports.join(", "));
+    out
+  });
+  &RUNTIME_MJS
+}
+
+fn collect_used_runtime_helpers(js_code: &str) -> Vec<&'static str> {
+  let known = runtime_exported_symbols();
+  let bytes = js_code.as_bytes();
+  let mut used: BTreeSet<&'static str> = BTreeSet::new();
+  let mut idx = 0;
+  while idx < bytes.len() {
+    if bytes[idx] == b'$' {
+      let preceded_by_ident_or_dot =
+        idx > 0 && (bytes[idx - 1].is_ascii_alphanumeric() || matches!(bytes[idx - 1], b'_' | b'$' | b'.'));
+      let mut end = idx + 1;
+      while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'$')) {
+        end += 1;
+      }
+      if !preceded_by_ident_or_dot
+        && end > idx + 1
+        && let Some(found) = known.get(&js_code[idx..end])
+      {
+        used.insert(found.as_str());
+      }
+      idx = end;
+    } else {
+      idx += 1;
+    }
+  }
+  used.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -8920,6 +9209,10 @@ mod tests {
     assert_eq!(per_module.len(), 2);
     assert!(per_module["demo.a"].contains("export const helper = 41;"));
     assert!(
+      per_module["demo.a"].contains("function $builtinTraitVtable") && !per_module["demo.a"].contains("./$runtime.mjs"),
+      "public emit_typed_modules_to_js wrapper must stay self-contained without requiring ./$runtime.mjs"
+    );
+    assert!(
       per_module["demo.b"].contains("import { helper as demo$dot_a__helper }")
         || per_module["demo.b"].contains("import { helper as demo$dota__helper }")
     );
@@ -9229,10 +9522,9 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
     let index_src = std::fs::read_to_string(&index_mjs).expect("read index.mjs");
     assert!(index_src.contains("export function main_$x_"), "got:\n{index_src}");
     assert!(index_src.contains("export function reload_$x_"), "got:\n{index_src}");
-    assert!(index_src.contains("/* @vite-ignore */"), "got:\n{index_src}");
     assert!(
-      !index_src.contains("\"node:fs\"") && !index_src.contains("\"node:url\""),
-      "index.mjs must not contain static node:* import string literals that trip browser bundlers:\n{index_src}"
+      !index_src.contains("await ") && !index_src.contains("import(") && !index_src.contains("node:"),
+      "index.mjs must be a synchronous ES module with zero top-level await and zero node:* imports:\n{index_src}"
     );
 
     let check = Command::new("node").arg("--version").output();

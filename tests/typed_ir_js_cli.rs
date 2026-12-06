@@ -1642,3 +1642,362 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
   let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
   assert_eq!(native_lines, node_lines);
 }
+
+#[test]
+fn typed_ir_js_shared_runtime_incremental_hmr_tla_free_index_and_defn_source_maps() {
+  use std::time::{Duration, SystemTime};
+
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot_v1 = r#"{} (:package |typed-ir-hmr-runtime)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'hmr.main/main!) (:mode :js) (:reload-fn 'hmr.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'hmr.keep $ %{} 'FileEntry
+      :defs $ {}
+        'keep-base $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn keep-base ()
+            , 100
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.keep
+    'hmr.edit $ %{} 'FileEntry
+      :defs $ {}
+        'edit-delta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn edit-delta ()
+            , 10
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.edit
+    'hmr.remove $ %{} 'FileEntry
+      :defs $ {}
+        'legacy-bonus $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn legacy-bonus ()
+            , 7
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.remove
+    'hmr.main $ %{} 'FileEntry
+      :defs $ {}
+        'fail-here! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fail-here! (flag)
+            if flag
+              raise |boom-from-defn
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ fail-here! false
+                total $ + (keep-base) (edit-delta) (legacy-bonus)
+              println (str |HMR_OUT= (to-string total))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! ()
+            println (str |HMR_RELOAD= (to-string (+ (keep-base) (edit-delta))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.main
+          :require
+            hmr.keep :refer $ keep-base
+            hmr.edit :refer $ edit-delta
+            hmr.remove :refer $ legacy-bonus
+"#;
+
+  fs::write(&snapshot_path, snapshot_v1).expect("write v1 snapshot");
+  let build1 = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    build1.status.success(),
+    "initial js build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build1.stdout),
+    String::from_utf8_lossy(&build1.stderr)
+  );
+
+  let runtime_mjs = emit_path.join("$runtime.mjs");
+  let core_mjs = emit_path.join("calcit.core.mjs");
+  let keep_mjs = emit_path.join("hmr.keep.mjs");
+  let keep_map = emit_path.join("hmr.keep.mjs.map");
+  let edit_mjs = emit_path.join("hmr.edit.mjs");
+  let edit_map = emit_path.join("hmr.edit.mjs.map");
+  let remove_mjs = emit_path.join("hmr.remove.mjs");
+  let remove_map = emit_path.join("hmr.remove.mjs.map");
+  let main_ns_mjs = emit_path.join("hmr.main.mjs");
+  let main_ns_map = emit_path.join("hmr.main.mjs.map");
+  let index_mjs = emit_path.join("index.mjs");
+  let runner_mjs = emit_path.join("main.mjs");
+
+  // (a) `$runtime.mjs` is emitted once and `<ns>.mjs` + `calcit.core.mjs` are tiny (< 5 KB) instead of > 146 KB!
+  assert!(runtime_mjs.is_file(), "expected shared $runtime.mjs");
+  let runtime_size = fs::metadata(&runtime_mjs).expect("stat $runtime.mjs").len();
+  assert!(
+    runtime_size > 100_000,
+    "$runtime.mjs should hold shared runtime helpers, got {runtime_size}B"
+  );
+  for compact_mod in [&keep_mjs, &edit_mjs, &remove_mjs, &main_ns_mjs, &core_mjs] {
+    let meta = fs::metadata(compact_mod).unwrap_or_else(|e| panic!("stat {}: {e}", compact_mod.display()));
+    assert!(
+      meta.len() < 5_000,
+      "expected {} to be < 5 KB without duplicated runtime preamble, got {} bytes",
+      compact_mod.display(),
+      meta.len()
+    );
+    let src = fs::read_to_string(compact_mod).expect("read compact module");
+    assert!(
+      !src.contains("function $builtinTraitVtable"),
+      "{} must not inline RUNTIME_PREAMBLE",
+      compact_mod.display()
+    );
+  }
+  let main_ns_src = fs::read_to_string(&main_ns_mjs).expect("read hmr.main.mjs");
+  assert!(
+    main_ns_src.contains("from \"./$runtime.mjs\""),
+    "hmr.main.mjs should import shared helpers from ./$runtime.mjs:\n{main_ns_src}"
+  );
+
+  // (c) `index.mjs` has zero `await ` at top level (and anywhere) and zero `node:` imports while executing cleanly!
+  let index_src = fs::read_to_string(&index_mjs).expect("read index.mjs");
+  assert!(
+    !index_src.contains("await ") && !index_src.contains("node:") && !index_src.contains("import("),
+    "index.mjs must have zero top-level await, zero node:* imports, and zero dynamic import():\n{index_src}"
+  );
+  let run_main_v1 = Command::new("node").arg(&runner_mjs).output().expect("run node main.mjs");
+  assert!(run_main_v1.status.success());
+  assert_eq!(String::from_utf8_lossy(&run_main_v1.stdout).trim(), "HMR_OUT=117");
+
+  let run_index_v1 = Command::new("node").arg(&index_mjs).output().expect("run node index.mjs");
+  assert!(run_index_v1.status.success());
+  assert_eq!(String::from_utf8_lossy(&run_index_v1.stdout).trim(), "HMR_OUT=117");
+
+  // Also verify importing `index.mjs` from another script named `index.mjs` does NOT auto-run `main_$x_`!
+  let consumer_dir = root.path().join("consumer");
+  fs::create_dir_all(&consumer_dir).expect("create consumer dir");
+  let consumer_index = consumer_dir.join("index.mjs");
+  fs::write(
+    &consumer_index,
+    format!(
+      "import {{ main_$x_, reload_$x_ }} from {};\nconsole.log('IMPORTED_CLEAN');\nmain_$x_();\nreload_$x_();\n",
+      serde_json::to_string(&index_mjs.to_string_lossy().as_ref()).expect("json path")
+    ),
+  )
+  .expect("write consumer/index.mjs");
+  let consumer_out = Command::new("node").arg(&consumer_index).output().expect("run consumer/index.mjs");
+  assert!(consumer_out.status.success());
+  let consumer_lines: Vec<&str> = std::str::from_utf8(&consumer_out.stdout).expect("utf8").lines().collect();
+  assert_eq!(consumer_lines, vec!["IMPORTED_CLEAN", "HMR_OUT=117", "HMR_RELOAD=110"]);
+
+  // (d) `.mjs.map` maps Calcit `defn`s accurately (including Node `--enable-source-maps` stack frames)!
+  for map_file in [&keep_map, &edit_map, &remove_map, &main_ns_map] {
+    assert!(map_file.is_file(), "expected source map sidecar {}", map_file.display());
+  }
+  let main_map_val: serde_json::Value =
+    serde_json::from_str(&fs::read_to_string(&main_ns_map).expect("read hmr.main.mjs.map")).expect("parse hmr.main.mjs.map");
+  assert_eq!(main_map_val["version"], 3);
+  assert_eq!(main_map_val["file"], "hmr.main.mjs");
+  let sources = main_map_val["sources"].as_array().expect("sources array");
+  assert!(
+    sources
+      .iter()
+      .any(|s| s.as_str().is_some_and(|u| u.contains("/hmr.main/fail-here%21/defn.cirru"))),
+    "expected fail-here! defn URI in sources, got: {sources:?}"
+  );
+  assert!(
+    main_map_val["sourcesContent"]
+      .as_array()
+      .expect("sourcesContent array")
+      .iter()
+      .any(|c| c.as_str().is_some_and(|t| t.starts_with("defn fail-here!"))),
+    "expected formatted Cirru defn without leading blank line in sourcesContent, got: {main_map_val}"
+  );
+  assert!(
+    main_map_val["names"]
+      .as_array()
+      .expect("names array")
+      .iter()
+      .any(|n| n.as_str() == Some("hmr.main/fail-here!")),
+    "expected hmr.main/fail-here! in names, got: {main_map_val}"
+  );
+
+  let stack_probe = root.path().join("probe-sourcemap.mjs");
+  fs::write(
+    &stack_probe,
+    format!(
+      "import {{ fail_here$bang }} from {};\ntry {{ fail_here$bang(true); }} catch (e) {{ console.log(String(e.stack)); }}\n",
+      serde_json::to_string(&main_ns_mjs.to_string_lossy().as_ref()).expect("json")
+    ),
+  )
+  .expect("write stack_probe");
+  let probe_out = Command::new("node")
+    .arg("--enable-source-maps")
+    .arg(&stack_probe)
+    .output()
+    .expect("run node --enable-source-maps");
+  assert!(probe_out.status.success());
+  let probe_stdout = String::from_utf8_lossy(&probe_out.stdout);
+  let fail_source_text = main_map_val["sourcesContent"]
+    .as_array()
+    .expect("sourcesContent array")
+    .iter()
+    .find_map(|c| c.as_str().filter(|t| t.starts_with("defn fail-here!")))
+    .expect("expected fail-here! Cirru source starting at line 1 without leading newline");
+  let fail_source_lines: Vec<&str> = fail_source_text.lines().collect();
+  assert!(
+    fail_source_lines.get(1).is_some_and(|l| l.trim_start().starts_with("if flag")),
+    "expected line 2 of fail-here! Cirru source to be body `if flag`, got: {fail_source_lines:?}"
+  );
+  assert!(
+    probe_stdout.contains("/hmr.main/fail-here%21/defn.cirru") && probe_stdout.contains(":2:"),
+    "expected --enable-source-maps stack trace to map to body line 2 (`if flag`) rather than line 1 header, got:\n{probe_stdout}"
+  );
+
+  // (b) Re-emitting after editing `hmr.edit` and deleting `hmr.remove` preserves unchanged mtimes and removes stale artifacts!
+  let custom_user_mjs = emit_path.join("user-custom-helper.mjs");
+  fs::write(&custom_user_mjs, "export const customHelper = 1;\n").expect("write custom user file");
+  // Also place a user-owned `.mjs.map` next to an inactive Calcit namespace (`hmr.user-map-ns.mjs`)
+  // to verify `cleanup_stale_namespace_artifacts` removes the stale `.mjs` without deleting a non-Calcit `.mjs.map`!
+  let stale_with_user_map_mjs = emit_path.join("hmr.user-map-ns.mjs");
+  let user_owned_adjacent_map = emit_path.join("hmr.user-map-ns.mjs.map");
+  fs::write(&stale_with_user_map_mjs, "// namespace: hmr.user-map-ns\nexport const x = 1;\n").expect("write stale ns mjs");
+  fs::write(
+    &user_owned_adjacent_map,
+    r#"{"version":3,"file":"hmr.user-map-ns.mjs","sources":["handwritten.js"],"mappings":"AAAA"}"#,
+  )
+  .expect("write user-owned adjacent map");
+  let backdated = SystemTime::now() - Duration::from_secs(60);
+  for tracked in [
+    &runtime_mjs,
+    &core_mjs,
+    &keep_mjs,
+    &keep_map,
+    &edit_mjs,
+    &edit_map,
+    &main_ns_mjs,
+    &main_ns_map,
+    &index_mjs,
+    &runner_mjs,
+    &custom_user_mjs,
+  ] {
+    let f = fs::File::options().write(true).open(tracked).expect("open for set_modified");
+    f.set_modified(backdated).expect("set backdated mtime");
+  }
+  let keep_mtime_before = fs::metadata(&keep_mjs).unwrap().modified().unwrap();
+  let keep_map_mtime_before = fs::metadata(&keep_map).unwrap().modified().unwrap();
+  let runtime_mtime_before = fs::metadata(&runtime_mjs).unwrap().modified().unwrap();
+  let core_mtime_before = fs::metadata(&core_mjs).unwrap().modified().unwrap();
+  let index_mtime_before = fs::metadata(&index_mjs).unwrap().modified().unwrap();
+  let runner_mtime_before = fs::metadata(&runner_mjs).unwrap().modified().unwrap();
+
+  let snapshot_v2 = r#"{} (:package |typed-ir-hmr-runtime)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'hmr.main/main!) (:mode :js) (:reload-fn 'hmr.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'hmr.keep $ %{} 'FileEntry
+      :defs $ {}
+        'keep-base $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn keep-base ()
+            , 100
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.keep
+    'hmr.edit $ %{} 'FileEntry
+      :defs $ {}
+        'edit-delta $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn edit-delta ()
+            , 25
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.edit
+    'hmr.main $ %{} 'FileEntry
+      :defs $ {}
+        'fail-here! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fail-here! (flag)
+            if flag
+              raise |boom-from-defn
+              , 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ fail-here! false
+                total $ + (keep-base) (edit-delta)
+              println (str |HMR_OUT= (to-string total))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! ()
+            println (str |HMR_RELOAD= (to-string (+ (keep-base) (edit-delta))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns hmr.main
+          :require
+            hmr.keep :refer $ keep-base
+            hmr.edit :refer $ edit-delta
+"#;
+
+  fs::write(&snapshot_path, snapshot_v2).expect("write v2 snapshot");
+  let build2 = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  let build2_stdout = String::from_utf8_lossy(&build2.stdout);
+  assert!(
+    build2.status.success(),
+    "incremental js build failed:\nstdout:\n{build2_stdout}\nstderr:\n{}",
+    String::from_utf8_lossy(&build2.stderr)
+  );
+
+  // Unchanged files keep exact mtimes!
+  assert_eq!(fs::metadata(&keep_mjs).unwrap().modified().unwrap(), keep_mtime_before);
+  assert_eq!(fs::metadata(&keep_map).unwrap().modified().unwrap(), keep_map_mtime_before);
+  assert_eq!(fs::metadata(&runtime_mjs).unwrap().modified().unwrap(), runtime_mtime_before);
+  assert_eq!(fs::metadata(&core_mjs).unwrap().modified().unwrap(), core_mtime_before);
+  assert_eq!(fs::metadata(&index_mjs).unwrap().modified().unwrap(), index_mtime_before);
+  assert_eq!(fs::metadata(&runner_mjs).unwrap().modified().unwrap(), runner_mtime_before);
+
+  // Edited modules updated!
+  assert!(fs::metadata(&edit_mjs).unwrap().modified().unwrap() > keep_mtime_before);
+  assert!(fs::metadata(&main_ns_mjs).unwrap().modified().unwrap() > keep_mtime_before);
+  assert!(
+    !build2_stdout.contains("hmr.keep.mjs"),
+    "unchanged hmr.keep.mjs must not be rewritten:\n{build2_stdout}"
+  );
+  assert!(
+    build2_stdout.contains("hmr.edit.mjs"),
+    "modified hmr.edit.mjs must be written:\n{build2_stdout}"
+  );
+
+  // Removed namespace `.mjs` and `.mjs.map` cleaned up, while user and error files stay intact!
+  assert!(!remove_mjs.exists(), "deleted namespace hmr.remove.mjs must be removed");
+  assert!(!remove_map.exists(), "deleted namespace hmr.remove.mjs.map must be removed");
+  assert!(
+    !stale_with_user_map_mjs.exists(),
+    "inactive generated namespace mjs must be removed"
+  );
+  assert!(
+    user_owned_adjacent_map.is_file(),
+    "user-supplied .mjs.map without calcit:// source URI must be preserved"
+  );
+  assert!(custom_user_mjs.is_file(), "non-Calcit user file must not be deleted");
+  assert!(
+    emit_path.join("calcit.build-errors.mjs").is_file(),
+    "calcit.build-errors.mjs must be preserved"
+  );
+
+  let run_main_v2 = Command::new("node").arg(&runner_mjs).output().expect("run node main.mjs v2");
+  assert!(run_main_v2.status.success());
+  assert_eq!(String::from_utf8_lossy(&run_main_v2.stdout).trim(), "HMR_OUT=125");
+}

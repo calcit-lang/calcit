@@ -37,10 +37,6 @@ fn js_codegen_creates_nested_output_and_only_reports_written_artifacts() {
 fn generated_core_graphs_preserve_each_others_nominal_builtin_dispatch() {
   // Module loading and shared-runtime lifetime are JS host boundaries, not
   // operations that an ordinary Calcit definition test can express.
-  assert!(
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/calcit.procs.mjs").is_file(),
-    "lib/calcit.procs.mjs is missing; run `yarn compile` before `cargo test`"
-  );
   let root = tempfile::tempdir().expect("temporary graph root");
   let graphs = [root.path().join("graph-a"), root.path().join("graph-b")];
   for graph in &graphs {
@@ -84,7 +80,6 @@ assert.equal(typeof secondApp.manifest_main_$x_, "function");
       .current_dir(env!("CARGO_MANIFEST_DIR"))
       .args(["--input-type=module", "--eval", script])
       .env("CALCIT_GRAPH_ROOT", root.path())
-      .env("CALCIT_RUNTIME_ROOT", env!("CARGO_MANIFEST_DIR"))
       .env("CALCIT_GRAPH_ORDER", serde_json::to_string(&order).unwrap())
       .output()
       .expect("Node should load the generated graphs");

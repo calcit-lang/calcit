@@ -162,6 +162,246 @@ fn read_declared_calcit_version(base_dir: &Path) -> Result<Option<(String, Strin
   Ok(Some((declared, path.display().to_string())))
 }
 
+fn is_procs_specifier(raw: &str) -> bool {
+  let trimmed = raw.strip_prefix('|').or_else(|| raw.strip_prefix('\'')).unwrap_or(raw);
+  trimmed == "@calcit/procs" || trimmed.starts_with("@calcit/procs/")
+}
+
+fn ns_code_imports_procs(ns_code: &cirru_parser::Cirru) -> bool {
+  let cirru_parser::Cirru::List(xs) = ns_code else {
+    return false;
+  };
+  let [head, _, cirru_parser::Cirru::List(require_nodes)] = xs.as_slice() else {
+    return false;
+  };
+  if !head.eq_leaf("ns") || require_nodes.first().is_none_or(|n| !n.eq_leaf(":require")) {
+    return false;
+  }
+  for rule_node in &require_nodes[1..] {
+    if let Ok(pairs) = program::extract_import_rule(rule_node) {
+      for (_, rule) in pairs {
+        let target_ns = match rule.as_ref() {
+          program::ImportRule::NsAs(ns) | program::ImportRule::NsReferDef(ns, _) | program::ImportRule::NsDefault(ns) => ns.as_ref(),
+        };
+        if is_procs_specifier(target_ns) {
+          return true;
+        }
+      }
+    } else if let cirru_parser::Cirru::List(items) = rule_node {
+      let head_leaf = match items.as_slice() {
+        [first, sec, ..] if first.eq_leaf("[]") => Some(sec),
+        [first, ..] => Some(first),
+        [] => None,
+      };
+      if let Some(cirru_parser::Cirru::Leaf(spec)) = head_leaf
+        && is_procs_specifier(spec)
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn ffi_metadata_imports_procs(ffi: &cirru_edn::Edn) -> bool {
+  if let Ok(Some(js_impl)) = calcit_core::js_ffi_source::parse_js_source(ffi) {
+    return js_impl.modules.iter().any(|(_, spec)| is_procs_specifier(spec));
+  }
+  let Some(js) = snapshot::ffi_metadata_value(ffi, "js") else {
+    return false;
+  };
+  let Some(modules) = snapshot::ffi_metadata_value(js, "modules") else {
+    return false;
+  };
+  match modules {
+    cirru_edn::Edn::Map(entries) => entries.0.values().any(|v| match v {
+      cirru_edn::Edn::Str(s) | cirru_edn::Edn::Symbol(s) => is_procs_specifier(s),
+      _ => false,
+    }),
+    cirru_edn::Edn::Struct(rec) => rec.pairs.iter().any(|(_, v)| match v {
+      cirru_edn::Edn::Str(s) | cirru_edn::Edn::Symbol(s) => is_procs_specifier(s),
+      _ => false,
+    }),
+    _ => false,
+  }
+}
+
+fn js_source_imports_procs(src: &str) -> bool {
+  #[derive(Clone, Copy, PartialEq, Eq)]
+  enum SpecState {
+    Idle,
+    SawImportOrFrom,
+    SawRequireIdent,
+    ExpectCallArg,
+  }
+
+  let bytes = src.as_bytes();
+  let mut i = 0;
+  let mut state = SpecState::Idle;
+  while i < bytes.len() {
+    let b = bytes[i];
+    if b.is_ascii_whitespace() {
+      i += 1;
+      continue;
+    }
+    if b == b'/' && i + 1 < bytes.len() {
+      if bytes[i + 1] == b'/' {
+        i += 2;
+        while i < bytes.len() && bytes[i] != b'\n' {
+          i += 1;
+        }
+        continue;
+      }
+      if bytes[i + 1] == b'*' {
+        i += 2;
+        while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+          i += 1;
+        }
+        i = (i + 2).min(bytes.len());
+        continue;
+      }
+    }
+    if b == b'"' || b == b'\'' || b == b'`' {
+      let quote = b;
+      let start = i + 1;
+      i += 1;
+      let mut has_interp = false;
+      while i < bytes.len() {
+        if bytes[i] == b'\\' {
+          i = (i + 2).min(bytes.len());
+          continue;
+        }
+        if quote == b'`' && bytes[i] == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+          has_interp = true;
+        }
+        if bytes[i] == quote {
+          break;
+        }
+        i += 1;
+      }
+      let spec = &src[start..i.min(bytes.len())];
+      if i < bytes.len() {
+        i += 1;
+      }
+      if !has_interp
+        && matches!(state, SpecState::SawImportOrFrom | SpecState::ExpectCallArg)
+        && (spec == "@calcit/procs" || spec.starts_with("@calcit/procs/"))
+      {
+        return true;
+      }
+      state = SpecState::Idle;
+      continue;
+    }
+    if b == b'(' {
+      state = match state {
+        SpecState::SawImportOrFrom | SpecState::SawRequireIdent => SpecState::ExpectCallArg,
+        _ => SpecState::Idle,
+      };
+      i += 1;
+      continue;
+    }
+    if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
+      let prev_dot = i > 0 && bytes[i - 1] == b'.';
+      let start = i;
+      i += 1;
+      while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$') {
+        i += 1;
+      }
+      let ident = &src[start..i];
+      state = if prev_dot {
+        SpecState::Idle
+      } else {
+        match ident {
+          "from" | "import" => SpecState::SawImportOrFrom,
+          "require" => SpecState::SawRequireIdent,
+          _ => SpecState::Idle,
+        }
+      };
+      continue;
+    }
+    state = SpecState::Idle;
+    i += 1;
+  }
+  false
+}
+
+fn workspace_host_js_imports_procs(dir: &Path) -> bool {
+  const MAX_HOST_JS_BYTES: u64 = 4 * 1024 * 1024;
+  let Ok(entries) = fs::read_dir(dir) else {
+    return false;
+  };
+  for entry in entries.flatten() {
+    let Ok(ft) = entry.file_type() else {
+      continue;
+    };
+    let path = entry.path();
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+      continue;
+    };
+    if ft.is_dir() {
+      if name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build" | "js-out" | "coverage") {
+        continue;
+      }
+      if workspace_host_js_imports_procs(&path) {
+        return true;
+      }
+    } else if ft.is_file() {
+      let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        continue;
+      };
+      if !matches!(ext, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx") {
+        continue;
+      }
+      if entry.metadata().is_ok_and(|m| m.len() <= MAX_HOST_JS_BYTES)
+        && let Ok(src) = fs::read_to_string(&path)
+        && !src.starts_with("// namespace: ")
+        && js_source_imports_procs(&src)
+      {
+        return true;
+      }
+    }
+  }
+  false
+}
+
+fn snapshot_requires_calcit_procs(snapshot: &snapshot::Snapshot, base_dir: &Path, active_entries: &[String]) -> bool {
+  if snapshot
+    .verification
+    .external_gates
+    .iter()
+    .any(|gate| gate.contains("@calcit/procs") || gate == "procs-sync")
+  {
+    return true;
+  }
+  let files_mention_procs = |snap: &snapshot::Snapshot| -> bool {
+    snap.files.values().any(|file| {
+      ns_code_imports_procs(&file.ns.code)
+        || file
+          .defs
+          .values()
+          .any(|def| def.ffi.as_ref().is_some_and(ffi_metadata_imports_procs))
+    })
+  };
+  if files_mention_procs(snapshot) {
+    return true;
+  }
+  let module_folder = calcit_core::project_module_folder(base_dir);
+  let mut checked_modules = HashSet::new();
+  for entry_name in active_entries {
+    if let Some(entry) = snapshot.entries.get(entry_name) {
+      for module_path in &entry.modules {
+        if checked_modules.insert(module_path.clone())
+          && let Ok(loaded) = calcit_core::load_module(module_path, base_dir, &module_folder)
+          && files_mention_procs(&loaded)
+        {
+          return true;
+        }
+      }
+    }
+  }
+  workspace_host_js_imports_procs(base_dir)
+}
+
 fn package_requirement(value: &serde_json::Value) -> Option<String> {
   ["dependencies", "devDependencies"]
     .iter()
@@ -276,45 +516,81 @@ pub(crate) fn collect_preflight(
     },
   });
 
-  if let Some(ProcsEvidence {
-    declared,
-    installed,
-    locked,
-    sources,
-  }) = read_procs_evidence(base_dir)?
-  {
-    let exact_declared = semver::Version::parse(declared.strip_prefix("npm:").unwrap_or(&declared)).ok();
-    let installed_version = installed.as_deref().and_then(|value| semver::Version::parse(value).ok());
-    let locked_version = locked.as_deref().and_then(|value| semver::Version::parse(value).ok());
-    let calcit_version = semver::Version::parse(&current_calcit).expect("crate version should be semantic");
-    let matched = exact_declared.as_ref() == Some(&calcit_version)
-      && installed_version.as_ref().is_none_or(|version| version == &calcit_version)
-      && locked_version.as_ref().is_none_or(|version| version == &calcit_version);
-    if !matched {
+  let procs_required = snapshot_requires_calcit_procs(snapshot, base_dir, active_entries);
+  match read_procs_evidence(base_dir)? {
+    Some(ProcsEvidence {
+      declared,
+      installed,
+      locked,
+      sources,
+    }) => {
+      let exact_declared = semver::Version::parse(declared.strip_prefix("npm:").unwrap_or(&declared)).ok();
+      let installed_version = installed.as_deref().and_then(|value| semver::Version::parse(value).ok());
+      let locked_version = locked.as_deref().and_then(|value| semver::Version::parse(value).ok());
+      let calcit_version = semver::Version::parse(&current_calcit).expect("crate version should be semantic");
+      let matched = exact_declared.as_ref() == Some(&calcit_version)
+        && installed_version.as_ref().is_none_or(|version| version == &calcit_version)
+        && locked_version.as_ref().is_none_or(|version| version == &calcit_version);
+      if !matched && procs_required {
+        diagnostics.push(preflight_diagnostic(
+          "E_PREFLIGHT_PROCS_VERSION",
+          format!("@calcit/procs must resolve exactly to the running Calcit version {current_calcit}."),
+          serde_json::json!({
+            "tool": "@calcit/procs",
+            "declared": declared,
+            "installed": installed,
+            "locked": locked,
+            "calcit": current_calcit
+          }),
+        ));
+      }
+      tools.push(PreflightToolEvidence {
+        tool: "@calcit/procs".to_owned(),
+        declared: Some(declared),
+        observed: installed.or(locked),
+        sources,
+        status: if matched {
+          "matched"
+        } else if procs_required {
+          "mismatch"
+        } else {
+          "unused"
+        }
+        .to_owned(),
+        next: if matched {
+          "No action required.".to_owned()
+        } else if procs_required {
+          format!("Pin @calcit/procs to {current_calcit}, refresh the lockfile, and install dependencies.")
+        } else {
+          "Typed Core JS emits a self-contained $runtime.mjs without @calcit/procs; remove the unused @calcit/procs dependency from package.json.".to_owned()
+        },
+      });
+    }
+    None if procs_required && base_dir.join("package.json").is_file() => {
+      let pkg_source = base_dir.join("package.json").display().to_string();
       diagnostics.push(preflight_diagnostic(
         "E_PREFLIGHT_PROCS_VERSION",
-        format!("@calcit/procs must resolve exactly to the running Calcit version {current_calcit}."),
+        format!("Snapshot imports @calcit/procs, which must be pinned to {current_calcit} in package.json."),
         serde_json::json!({
           "tool": "@calcit/procs",
-          "declared": declared,
-          "installed": installed,
-          "locked": locked,
+          "declared": serde_json::Value::Null,
+          "installed": serde_json::Value::Null,
+          "locked": serde_json::Value::Null,
           "calcit": current_calcit
         }),
       ));
+      tools.push(PreflightToolEvidence {
+        tool: "@calcit/procs".to_owned(),
+        declared: None,
+        observed: None,
+        sources: vec![pkg_source],
+        status: "mismatch".to_owned(),
+        next: format!(
+          "Add @calcit/procs pinned to {current_calcit} in package.json, or migrate to Typed Core JS without @calcit/procs."
+        ),
+      });
     }
-    tools.push(PreflightToolEvidence {
-      tool: "@calcit/procs".to_owned(),
-      declared: Some(declared),
-      observed: installed.or(locked),
-      sources,
-      status: if matched { "matched" } else { "mismatch" }.to_owned(),
-      next: if matched {
-        "No action required.".to_owned()
-      } else {
-        format!("Pin @calcit/procs to {current_calcit}, refresh the lockfile, and install dependencies.")
-      },
-    });
+    None => {}
   }
 
   let declared_hosts = snapshot

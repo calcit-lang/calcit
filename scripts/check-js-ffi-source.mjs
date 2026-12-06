@@ -627,7 +627,7 @@ try {
   assert.notEqual(thrown.status, 0, "a JS FFI exception must propagate through the Calcit wrapper");
   assert.match(thrown.stderr, /ffi-intentional/);
   assert.match(thrown.stderr, /calcit:\/\/app@[^/]*\/app\.main\/plus-two\/file\/js-ffi-assets\/add-two\.js\?hash=[a-f0-9]+:4:9/);
-  assert.match(thrown.stderr, /app\.api\.mjs/);
+  assert.match(thrown.stderr, /calcit:\/\/app@[^/]*\/app\.api\/plus-four\/defn\.cirru\?hash=[a-f0-9]+:2:1/);
   assert.match(await readFile(join(rebuilt, "app.main.mjs"), "utf8"), /JS FFI: app\.main\/plus-two/);
   const moduleSnapshotSource = await readFile(moduleSnapshot, "utf8");
   await writeFile(moduleSnapshot, moduleSnapshotSource.replace("|node:path", "|missing-ffi-package-1362"));

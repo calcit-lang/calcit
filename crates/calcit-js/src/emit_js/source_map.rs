@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde_json::json;
 
+#[derive(Clone, Debug)]
 pub(crate) struct FfiLineMapping {
   pub generated_line: usize,
   pub original_line: usize,
@@ -8,6 +9,8 @@ pub(crate) struct FfiLineMapping {
   pub code: String,
   pub source_name: String,
   pub source_content: String,
+  pub symbol_name: Option<String>,
+  pub line_only: bool,
 }
 
 pub(crate) fn js_line_slices(value: &str) -> Vec<&str> {
@@ -57,24 +60,55 @@ fn vlq(mut value: i64) -> String {
   result
 }
 
-pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize, mappings: &[FfiLineMapping]) -> String {
-  let mut segments = vec![];
+pub(crate) fn source_map_json(file_name: &str, generated_prefix_lines: usize, mappings: &[FfiLineMapping]) -> String {
+  let mut segments: Vec<(usize, usize, usize, usize, usize, Option<usize>)> = vec![];
   let mut sources = vec![];
   let mut sources_content = vec![];
+  let mut names = vec![];
   for mapping in mappings {
     let source_index = sources.len();
     sources.push(mapping.source_name.clone());
     sources_content.push(mapping.source_content.clone());
-    for (offset, line) in js_line_slices(&mapping.code).iter().enumerate() {
-      let original_column_offset = if offset == 0 { mapping.original_first_column } else { 0 };
-      for column in 0..=line.encode_utf16().count() {
-        segments.push((
-          generated_prefix_lines + mapping.generated_line + offset,
-          column,
-          source_index,
-          mapping.original_line + offset,
-          original_column_offset + column,
-        ));
+    let name_index = mapping.symbol_name.as_ref().map(|sym| {
+      if let Some(existing) = names.iter().position(|n| n == sym) {
+        existing
+      } else {
+        let idx = names.len();
+        names.push(sym.clone());
+        idx
+      }
+    });
+    if mapping.line_only {
+      let source_slices = js_line_slices(&mapping.source_content);
+      let orig_line_count = if source_slices.last() == Some(&"") {
+        source_slices.len().saturating_sub(1)
+      } else {
+        source_slices.len()
+      }
+      .max(1);
+      for (offset, line) in js_line_slices(&mapping.code).iter().enumerate() {
+        let gen_line = generated_prefix_lines + mapping.generated_line + offset;
+        let orig_line = mapping.original_line + offset.min(orig_line_count - 1);
+        let seg_name = if offset == 0 { name_index } else { None };
+        segments.push((gen_line, 0, source_index, orig_line, mapping.original_first_column, seg_name));
+        let indent_utf16 = line[..line.len() - line.trim_start().len()].encode_utf16().count();
+        if indent_utf16 > 0 {
+          segments.push((gen_line, indent_utf16, source_index, orig_line, mapping.original_first_column, None));
+        }
+      }
+    } else {
+      for (offset, line) in js_line_slices(&mapping.code).iter().enumerate() {
+        let original_column_offset = if offset == 0 { mapping.original_first_column } else { 0 };
+        for column in 0..=line.encode_utf16().count() {
+          segments.push((
+            generated_prefix_lines + mapping.generated_line + offset,
+            column,
+            source_index,
+            mapping.original_line + offset,
+            original_column_offset + column,
+            if offset == 0 && column == 0 { name_index } else { None },
+          ));
+        }
       }
     }
   }
@@ -85,7 +119,8 @@ pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize,
   let mut previous_source = 0_i64;
   let mut previous_original_line = 0_i64;
   let mut previous_original_column = 0_i64;
-  for (line, column, source, original_line, original_column) in segments {
+  let mut previous_name = 0_i64;
+  for (line, column, source, original_line, original_column, name_idx) in segments {
     while generated_line < line {
       encoded.push(';');
       generated_line += 1;
@@ -98,6 +133,10 @@ pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize,
     encoded.push_str(&vlq(source as i64 - previous_source));
     encoded.push_str(&vlq(original_line as i64 - previous_original_line));
     encoded.push_str(&vlq(original_column as i64 - previous_original_column));
+    if let Some(n_idx) = name_idx {
+      encoded.push_str(&vlq(n_idx as i64 - previous_name));
+      previous_name = n_idx as i64;
+    }
     previous_generated_column = column as i64;
     previous_source = source as i64;
     previous_original_line = original_line as i64;
@@ -108,10 +147,15 @@ pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize,
     "file": file_name,
     "sources": sources,
     "sourcesContent": sources_content,
-    "names": [],
+    "names": names,
     "mappings": encoded,
   });
-  let data = base64::engine::general_purpose::STANDARD.encode(map.to_string());
+  map.to_string()
+}
+
+pub(crate) fn source_map_comment(file_name: &str, generated_prefix_lines: usize, mappings: &[FfiLineMapping]) -> String {
+  let raw_json = source_map_json(file_name, generated_prefix_lines, mappings);
+  let data = base64::engine::general_purpose::STANDARD.encode(raw_json);
   format!("\n//# sourceMappingURL=data:application/json;base64,{data}\n")
 }
 
@@ -132,6 +176,8 @@ mod tests {
           code: "ab\nc".to_owned(),
           source_name: "calcit://app@0.1/app.main/a/inline".to_owned(),
           source_content: "\n(x) => {\n  throw x\n}".to_owned(),
+          symbol_name: None,
+          line_only: false,
         },
         FfiLineMapping {
           generated_line: 8,
@@ -140,6 +186,8 @@ mod tests {
           code: "x".to_owned(),
           source_name: "calcit://app@0.1/app.main/b/file/a.js".to_owned(),
           source_content: "(x) => x".to_owned(),
+          symbol_name: None,
+          line_only: false,
         },
       ],
     );
