@@ -3227,10 +3227,8 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
         expr.ty = expected.clone();
       }
     }
-    CalcitTypeAnnotation::Map(k_expected, v_expected) => {
-      if let TypedExprKind::MapLiteral { key_ty, val_ty, entries } = &mut expr.kind
-        && !entries.is_empty()
-      {
+    CalcitTypeAnnotation::Map(k_expected, v_expected) => match &mut expr.kind {
+      TypedExprKind::MapLiteral { key_ty, val_ty, entries } if !entries.is_empty() => {
         for (k, v) in entries.iter_mut() {
           coerce_expr_to_expected_type(k, k_expected);
           coerce_expr_to_expected_type(v, v_expected);
@@ -3239,7 +3237,48 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
         *val_ty = v_expected.clone();
         expr.ty = expected.clone();
       }
-    }
+      TypedExprKind::CallMethod { receiver, method, args } if method.as_ref() == "merge" && args.len() == 1 => {
+        coerce_expr_to_expected_type(receiver, expected);
+        coerce_expr_to_expected_type(&mut args[0], expected);
+        if !is_dynamic_expr_type(&receiver.ty)
+          && !is_dynamic_expr_type(&args[0].ty)
+          && receiver.ty.as_ref().is_proven_for(expected.as_ref())
+          && args[0].ty.as_ref().is_proven_for(expected.as_ref())
+        {
+          expr.ty = expected.clone();
+        }
+      }
+      TypedExprKind::CallProc {
+        proc: CalcitProc::NativeMerge,
+        args,
+      } if args.len() == 2 => {
+        coerce_expr_to_expected_type(&mut args[0], expected);
+        coerce_expr_to_expected_type(&mut args[1], expected);
+        if !is_dynamic_expr_type(&args[0].ty)
+          && !is_dynamic_expr_type(&args[1].ty)
+          && args[0].ty.as_ref().is_proven_for(expected.as_ref())
+          && args[1].ty.as_ref().is_proven_for(expected.as_ref())
+        {
+          expr.ty = expected.clone();
+        }
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == CORE_NS && matches!(callee_def.as_ref(), "merge" | "&merge") && args.len() == 2 => {
+        coerce_expr_to_expected_type(&mut args[0], expected);
+        coerce_expr_to_expected_type(&mut args[1], expected);
+        if !is_dynamic_expr_type(&args[0].ty)
+          && !is_dynamic_expr_type(&args[1].ty)
+          && args[0].ty.as_ref().is_proven_for(expected.as_ref())
+          && args[1].ty.as_ref().is_proven_for(expected.as_ref())
+        {
+          expr.ty = expected.clone();
+        }
+      }
+      _ => {}
+    },
     _ => {}
   }
 }
@@ -5928,11 +5967,17 @@ fn lower_call_spread_expr(
           });
         }
         CalcitTypeAnnotation::Tuple(slots) => {
-          for slot in slots.iter() {
-            synth_args.push(TypedExpr {
-              ty: slot.clone(),
-              kind: TypedExprKind::Literal(TypedLiteral::Unit),
-            });
+          if let TypedExprKind::TupleLiteral { elements } = &lowered.kind
+            && elements.len() == slots.len()
+          {
+            synth_args.extend(elements.iter().cloned());
+          } else {
+            for slot in slots.iter() {
+              synth_args.push(TypedExpr {
+                ty: slot.clone(),
+                kind: TypedExprKind::Literal(TypedLiteral::Unit),
+              });
+            }
           }
         }
         _ => {
@@ -6136,7 +6181,38 @@ fn lower_call_spread_expr(
       },
     };
   }
-  let callee = lower_expr(raw_callee, scope, compiled);
+  if let Calcit::Import(imp) = raw_callee
+    && imp.ns.as_ref() == CORE_NS
+    && imp.def.as_ref() == "nth"
+    && all_fixed_slots
+    && synth_args.len() == 2
+    && let CalcitTypeAnnotation::Tuple(slots) = CalcitTypeAnnotation::expand_schema_alias(&synth_args[0].ty).as_ref()
+    && let TypedExprKind::Literal(TypedLiteral::Number(n)) = synth_args[1].kind
+    && n >= 0.0
+    && n.fract() == 0.0
+    && let Some(slot_ty) = slots.get(n as usize).cloned()
+  {
+    let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
+    call_args.push(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(CalcitProc::NativeListNth.as_ref()))),
+    });
+    call_args.extend(fixed_prefix_args);
+    call_args.push(tail_args_list);
+    return TypedExpr {
+      ty: if any_arg_diverges {
+        Arc::new(CalcitTypeAnnotation::Never)
+      } else {
+        slot_ty
+      },
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: call_args,
+      },
+    };
+  }
+  let mut callee = lower_expr(raw_callee, scope, compiled);
   let base_ty = if let Calcit::Import(imp) = raw_callee {
     let imported_ret = infer_import_call_return_type(imp, &callee.ty, &synth_args);
     if !matches!(imported_ret.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -6167,6 +6243,32 @@ fn lower_call_spread_expr(
       })
       .unwrap_or_else(|| DYNAMIC_TYPE.clone())
   };
+  if matches!(raw_callee, Calcit::Import(_))
+    && is_dynamic_expr_type(&callee.ty)
+    && !is_dynamic_expr_type(&base_ty)
+    && synth_args.iter().all(|a| !is_dynamic_expr_type(&a.ty))
+  {
+    let (arg_types, rest_type) = if all_fixed_slots {
+      (synth_args.iter().map(|a| a.ty.clone()).collect(), None)
+    } else if let CalcitTypeAnnotation::List(elem) = CalcitTypeAnnotation::expand_schema_alias(&tail_args_list.ty).as_ref() {
+      (fixed_prefix_args.iter().map(|a| a.ty.clone()).collect(), Some(elem.clone()))
+    } else {
+      (synth_args.iter().map(|a| a.ty.clone()).collect(), None)
+    };
+    callee.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types,
+      return_type: base_ty.clone(),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type,
+      features: Arc::new(HashSet::new()),
+    })));
+  }
   let ty = if any_arg_diverges {
     Arc::new(CalcitTypeAnnotation::Never)
   } else {

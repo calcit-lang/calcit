@@ -2730,7 +2730,11 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "unix-time-ms" => "$unixTimeMs".to_owned(),
     "wait-ms" => "(($ms) => $waitMs($ms, \"wait-ms failed\"))".to_owned(),
     "secure-random-bytes" => "(($n) => $secureRandomBytes($n, \"secure-random-bytes failed\"))".to_owned(),
-    "read-stdin-text" => "(() => $readStdinText(\"read-stdin-text failed\"))".to_owned(),
+    "read-stdin-text" => {
+      "(() => $readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\"))".to_owned()
+    }
+    "enum-definition" => "$enumDefinition".to_owned(),
+    "struct-definition" => "$structDefinition".to_owned(),
     "read-file" => "$readFile".to_owned(),
     "write-file" => "$writeFile".to_owned(),
     "read-dir" => "$readDir".to_owned(),
@@ -3268,7 +3272,11 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("read-dir", [p, rec]) => format!("$readDir({p}, {rec})"),
     ("try-read-dir", [p]) => format!("$tryReadDirStrings({p})"),
     ("try-read-dir", [p, rec]) => format!("$tryReadDirStrings({p}, {rec})"),
-    ("read-stdin-text", []) => "$readStdinText(\"read-stdin-text failed\")".to_owned(),
+    ("read-stdin-text", []) => {
+      "$readStdinText(\"read-stdin-text failed: host read error, invalid UTF-8, or input exceeds 4 MiB\")".to_owned()
+    }
+    ("enum-definition", [e]) => format!("$enumDefinition({e})"),
+    ("struct-definition", [s]) => format!("$structDefinition({s})"),
     ("get-args", []) => "$getArgs()".to_owned(),
     ("get-env", [k]) => format!("$getEnv({k})"),
     ("quit!", [code]) => format!("$quit({code})"),
@@ -5113,7 +5121,7 @@ function $cmpUnicode(a, b) {
 }
 
 function $fract(n) {
-  return n - Math.trunc(n);
+  return n - Math.floor(n);
 }
 
 function $strContains(s, idx) {
@@ -5181,12 +5189,17 @@ function $listSliceStrict(xs, start, end) {
   if (!Number.isInteger(start) || start < 0) {
     throw new RangeError(`&list:slice invalid start index ${start}`);
   }
-  if (end === undefined) return xs.slice(start);
-  if (!Number.isInteger(end) || end < 0) {
-    throw new RangeError(`&list:slice invalid end index ${end}`);
+  const stop = end === undefined ? xs.length : end;
+  if (!Number.isInteger(stop) || stop < 0) {
+    throw new RangeError(`&list:slice invalid end index ${stop}`);
   }
-  if (start >= end) return [];
-  return xs.slice(start, end);
+  if (start > stop) {
+    throw new RangeError(`Invalid slice range ${start}..${stop}`);
+  }
+  if (stop > xs.length) {
+    throw new RangeError(`Slice range too large ${stop} for list of size ${xs.length}`);
+  }
+  return xs.slice(start, stop);
 }
 
 function $listAssoc(xs, idx, val) {
@@ -5604,6 +5617,14 @@ function $get(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
   if (typeof coll === "string") return $strNth(coll, k);
+  if ($isEnum(coll)) return $nth(coll, k);
+  if ($isStruct(coll)) {
+    if (!$structContains(coll, k)) return $none;
+    const key = typeof k === "symbol"
+      ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
+      : (k !== null && typeof k === "object" && k.__kind === "symbol" ? k.value : String(k));
+    return $some(coll[key]);
+  }
   return $none;
 }
 
@@ -5611,6 +5632,16 @@ function $assoc(coll, ...args) {
   if (coll instanceof Map) return $mapAssoc(coll, ...args);
   if (Array.isArray(coll) && args.length === 2) return $listAssoc(coll, args[0], args[1]);
   if ($isEnum(coll) && args.length === 2) return $enumAssoc(coll, args[0], args[1]);
+  if ($isStruct(coll) && args.length === 2) {
+    const k = args[0];
+    const key = typeof k === "symbol"
+      ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
+      : (k !== null && typeof k === "object" && k.__kind === "symbol" ? k.value : String(k));
+    if (key === "__struct" || !Object.prototype.hasOwnProperty.call(coll, key)) {
+      throw new Error(`&struct:assoc unknown field :${key} on ${coll.__struct}`);
+    }
+    return Object.freeze({ ...coll, [key]: args[1] });
+  }
   throw new Error("assoc unsupported on receiver");
 }
 
@@ -5634,6 +5665,13 @@ function $update(coll, k, f) {
   }
   if ($isEnum(coll)) {
     return $enumAssoc(coll, k, f($tupleNth(coll, k)));
+  }
+  if ($isStruct(coll)) {
+    if (!$structContains(coll, k)) return coll;
+    const key = typeof k === "symbol"
+      ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
+      : (k !== null && typeof k === "object" && k.__kind === "symbol" ? k.value : String(k));
+    return Object.freeze({ ...coll, [key]: f(coll[key]) });
   }
   throw new Error("update unsupported on receiver");
 }
@@ -6581,6 +6619,7 @@ function $applyProc(procName, ...parts) {
     case "&*": return argsArr.reduce(($a, $b) => $a * $b, 1);
     case "&/": return argsArr.length === 1 ? (1 / argsArr[0]) : argsArr.slice(1).reduce(($a, $b) => $a / $b, argsArr[0]);
     case "&list:concat": return [].concat(...argsArr);
+    case "&list:nth": return $listNthStrict(argsArr[0], argsArr[1]);
     case "&map:dissoc": return $mapDissoc(...argsArr);
     case "&map:assoc": return $mapAssoc(...argsArr);
     case "&include": return $setInclude(...argsArr);
@@ -7035,21 +7074,30 @@ function $evalEdnNode(node) {
     return out;
   }
   if (head === "::") {
-    const tagVal = $evalEdnNode(node[1]);
+    const rawTag = $evalEdnNode(node[1]);
+    const tagName = typeof rawTag === "symbol"
+      ? (Symbol.keyFor(rawTag) ?? "").replace(/^:/, "")
+      : (rawTag && rawTag.__kind === "symbol" ? rawTag.value : String(rawTag));
     const fields = node.slice(2).map($evalEdnNode);
-    return $anonEnum(tagVal, ...fields);
+    return $anonEnum(Symbol.for(":" + tagName), ...fields);
   }
   if (head === "%::") {
     const rawEnum = $evalEdnNode(node[1]);
-    const enumName = typeof rawEnum === "symbol" ? (Symbol.keyFor(rawEnum) ?? "").replace(/^:/, "") : String(rawEnum);
+    const enumName = typeof rawEnum === "symbol"
+      ? (Symbol.keyFor(rawEnum) ?? "").replace(/^:/, "")
+      : (rawEnum && rawEnum.__kind === "symbol" ? rawEnum.value : String(rawEnum));
     const tagSym = $evalEdnNode(node[2]);
-    const tag = typeof tagSym === "symbol" ? (Symbol.keyFor(tagSym) ?? "").replace(/^:/, "") : String(tagSym);
+    const tag = typeof tagSym === "symbol"
+      ? (Symbol.keyFor(tagSym) ?? "").replace(/^:/, "")
+      : (tagSym && tagSym.__kind === "symbol" ? tagSym.value : String(tagSym));
     const fields = node.slice(3).map($evalEdnNode);
     return Object.freeze({ __enum: enumName, tag, fields });
   }
   if (head === "%{}") {
     const rawStruct = $evalEdnNode(node[1]);
-    const structName = typeof rawStruct === "symbol" ? (Symbol.keyFor(rawStruct) ?? "").replace(/^:/, "") : String(rawStruct);
+    const structName = typeof rawStruct === "symbol"
+      ? (Symbol.keyFor(rawStruct) ?? "").replace(/^:/, "")
+      : (rawStruct && rawStruct.__kind === "symbol" ? rawStruct.value : String(rawStruct));
     const obj = { __struct: structName };
     for (const entry of node.slice(2)) {
       if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid record entry in Cirru EDN");
@@ -8011,7 +8059,7 @@ function $toCirruEdnTree(v) {
     const full = v.__struct;
     const short = full.includes("/") ? full.slice(full.lastIndexOf("/") + 1) : full;
     const keys = Object.keys(v).filter((k) => k !== "__struct").sort();
-    return ["%{}", ":" + short, ...keys.map((k) => [":" + k, $toCirruEdnTree(v[k])])];
+    return ["%{}", "'" + short, ...keys.map((k) => [":" + k, $toCirruEdnTree(v[k])])];
   }
   if ($isEnum(v)) {
     if (v.__enum === "calcit.core/EdnValue") {
@@ -8028,10 +8076,10 @@ function $toCirruEdnTree(v) {
       }
     }
     if (v.__enum === "AnonymousEnum") {
-      return ["::", ":" + v.tag, ...v.fields.map($toCirruEdnTree)];
+      return ["::", "'" + v.tag, ...v.fields.map($toCirruEdnTree)];
     }
     const short = v.__enum.includes("/") ? v.__enum.slice(v.__enum.lastIndexOf("/") + 1) : v.__enum;
-    return ["%::", ":" + short, ":" + v.tag, ...v.fields.map($toCirruEdnTree)];
+    return ["%::", "'" + short, "'" + v.tag, ...v.fields.map($toCirruEdnTree)];
   }
   return "|" + String(v);
 }
@@ -8246,15 +8294,28 @@ mod tests {
   /// Run emitted ES module source in Node.js (when `node` is installed in PATH)
   /// with a small driver snippet appended and return trimmed stdout.
   fn run_in_node(module_js: &str, driver_js: &str) -> Option<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
     let check = Command::new("node").arg("--version").output().ok()?;
     if !check.status.success() {
       return None;
     }
     let combined = format!("{module_js}\n{driver_js}\n");
-    let output = Command::new("node")
-      .args(["--input-type=module", "-e", &combined])
-      .output()
+    let mut child = Command::new("node")
+      .args(["--input-type=module", "-"])
+      .stdin(Stdio::piped())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped())
+      .spawn()
       .expect("spawn node");
+    child
+      .stdin
+      .take()
+      .expect("node stdin")
+      .write_all(combined.as_bytes())
+      .expect("write JS module to node stdin");
+    let output = child.wait_with_output().expect("wait for node");
     assert!(
       output.status.success(),
       "node execution failed:\n--- stdout ---\n{}\n--- stderr ---\n{}\n--- js ---\n{}",

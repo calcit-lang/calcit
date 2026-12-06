@@ -5135,6 +5135,60 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
                 println |indexed-ok
                 , &unit
           :schema $ quote $ Fn (-> Unit) (:features :state :io)
+        |js-main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn js-main! ()
+              let
+                  f-list $ fn (xs) (hint-fn (Fn (List Number) (-> (Option Number)))) (first xs)
+                  f-chain f-list
+                  l-list $ fn (xs) (hint-fn (Fn (List Number) (-> (Option Number)))) (last xs)
+                  n-list $ fn (xs i) (hint-fn (Fn (List Number) Number (-> (Option Number)))) (nth xs i)
+                  g-map $ fn (m k) (hint-fn (Fn (Map Tag Number) Tag (-> (Option Number)))) (get m k)
+                  f-str $ fn (s) (hint-fn (Fn String (-> (Option String)))) (first s)
+                  l-str $ fn (s) (hint-fn (Fn String (-> (Option String)))) (last s)
+                  n-str $ fn (s i) (hint-fn (Fn String Number (-> (Option String)))) (nth s i)
+                  tup $ assert-type ([] 7 |ok) (Tuple Number String)
+                assert-type (f-list ([] 4)) (Option Number)
+                assert-type (g-map ({} (:a 1)) :a) (Option Number)
+                assert-type (nth tup 0) Number
+                assert-type (nth & $ [] tup 0) Number
+                assert= (Some 4) (f-list ([] 4))
+                assert= (Some 4) (f-chain ([] 4))
+                assert= (Some 5) (l-list ([] 4 5))
+                assert= (Some 5) (n-list ([] 4 5) 1)
+                assert= None (n-list ([] 4 5) 9)
+                assert= (Some 1) (g-map ({} (:a 1)) :a)
+                assert= None (g-map ({} (:a 1)) :missing)
+                assert= (Some |a) (f-str |abc)
+                assert= (Some |c) (l-str |abc)
+                assert= (Some |b) (n-str |abc 1)
+                assert= 7 (nth tup 0)
+                assert= 7 (nth & $ [] tup 0)
+                assert= (Some 4) (first & $ [] ([] 4))
+                assert= (Some 5) (last & $ [] ([] 4 5))
+                assert= None (nth & $ [] ([] 4 5) 9)
+                assert= (Some 1) (get & $ [] ({} (:a 1)) :a)
+                assert= None (get & $ [] ({} (:a 1)) :missing)
+                assert= (Some 1) (g-map & $ [] ({} (:a 1)) :a)
+                reset! *eval-count 0
+                assert= (Some 4) (f-list (next-list!))
+                assert= 1 @*eval-count
+                assert= (Some 4) (first & $ [] (next-list!))
+                assert= 2 @*eval-count
+                assert= (Some 5) (l-list (next-list!))
+                assert= 3 @*eval-count
+                assert= (Some 4) (n-list (next-list!) 0)
+                assert= 4 @*eval-count
+                assert= (Some 10) (g-map (next-map!) (next-key!))
+                assert= 6 @*eval-count
+                assert= (Some 10) (get & $ [] (next-map!) (next-key!))
+                assert= 8 @*eval-count
+                let ((shadowed (fn (x) (hint-fn (Fn Number (-> Number))) x)))
+                  assert= 42 (shadowed 42)
+                assert= :shadow-ok (shadow/run-shadowed)
+                println |indexed-ok
+                , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :state :io)
         |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn reload! () &unit
@@ -5164,15 +5218,38 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
     String::from_utf8_lossy(&native_run.stdout)
   );
 
+  let open_js_out = tempfile::tempdir_in("target").expect("temporary open JS output directory");
+  let open_js_build = run_calcit(&snapshot, &["--emit-path", open_js_out.path().to_str().unwrap(), "js"]);
+  assert!(
+    !open_js_build.status.success(),
+    "open Dynamic indexed cases must be rejected by Typed Core JS"
+  );
+  assert!(
+    String::from_utf8_lossy(&open_js_build.stderr).contains("static-core audit rejected expression with Dynamic type"),
+    "{}",
+    String::from_utf8_lossy(&open_js_build.stderr)
+  );
+
   let js_out = tempfile::tempdir_in("target").expect("temporary JS output directory");
-  let js_build = run_calcit(&snapshot, &["--emit-path", js_out.path().to_str().unwrap(), "js"]);
-  assert_success(&js_build, "valid indexed cases must compile to JS");
+  let js_build = run_calcit(
+    &snapshot,
+    &[
+      "--init-fn",
+      "demo.main/js-main!",
+      "--reload-fn",
+      "demo.main/reload!",
+      "--emit-path",
+      js_out.path().to_str().unwrap(),
+      "js",
+    ],
+  );
+  assert_success(&js_build, "valid static indexed cases must compile to JS");
   let module = fs::canonicalize(js_out.path().join("demo.main.mjs")).expect("generated JS module exists");
   let node_run = Command::new("node")
     .args([
       "--input-type=module",
       "-e",
-      "import { pathToFileURL } from 'node:url'; import(pathToFileURL(process.env.INDEXED_TEST_MODULE).href).then(m => m.main_$x_())",
+      "import { pathToFileURL } from 'node:url'; import(pathToFileURL(process.env.INDEXED_TEST_MODULE).href).then(m => m.js_main_$x_())",
     ])
     .env("INDEXED_TEST_MODULE", &module)
     .output()
@@ -5455,6 +5532,57 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
                 assert= true $ try (do (dissoc dyn-list) false) (fn (e) (hint-fn (Fn String (-> Bool))) (.includes? e "|dissoc on a list expected exactly one index"))
                 , &unit
           :schema $ quote $ Fn (-> Unit)
+        |js-main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote
+            defn js-main! ()
+              let
+                  xs $ [] 5 9
+                  xs1 $ assoc xs 0 11
+                  xs2 $ update xs1 1 (fn (n) (+ n 1))
+                  xs3 $ dissoc xs2 0
+                  m $ {} (:a 1) (:b 2) (:c 3)
+                  m1 $ assoc m :d 4
+                  m2 $ update m1 :a (fn (n) (+ n 10))
+                  m3 $ dissoc m2 :b :c
+                  m4 $ dissoc m :missing
+                  tup $ assert-type ([] 1 2) (Tuple Number Number)
+                  tup-assoc $ assoc tup 0 9
+                  tup-dissoc $ dissoc tup 1
+                  p $ Point :x 3 :label |hi
+                  p1 $ assoc p :x 8
+                  p2 $ update p1 :label (fn (s) (&str:concat s |!))
+                  b $ Box :item 7
+                  b1 $ assoc b 1 20
+                  calls $ ref 0
+                  order-assoc $ assoc
+                    do (assert= 0 @calls) (swap! calls inc) ([] 1 2)
+                    do (assert= 1 @calls) (swap! calls inc) 0
+                    do (assert= 2 @calls) (swap! calls inc) 9
+                  order-update $ update
+                    do (assert= 3 @calls) (swap! calls inc) ({} (:k 1))
+                    do (assert= 4 @calls) (swap! calls inc) :k
+                    do
+                      assert= 5 @calls
+                      swap! calls inc
+                      fn (v) (assert= 6 @calls) (swap! calls inc) (+ v 5)
+                  order-dissoc $ dissoc
+                    do (assert= 7 @calls) (swap! calls inc) ({} (:a 1) (:b 2) (:c 3))
+                    do (assert= 8 @calls) (swap! calls inc) :a
+                    do (assert= 9 @calls) (swap! calls inc) :b
+                assert= ([] 10) xs3
+                assert= ({} (:a 11) (:d 4)) m3
+                assert= m m4
+                assert= ([] 9 2) tup-assoc
+                assert= ([] 1) tup-dissoc
+                assert= 8 (:x p1)
+                assert= |hi! (:label p2)
+                assert= (Box :item 20) b1
+                assert= ([] 9 2) order-assoc
+                assert= ({} (:k 6)) order-update
+                assert= ({} (:c 3)) order-dissoc
+                assert= 10 @calls
+                , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :state)
         |reload! $ %{} :CodeEntry (:doc |) (:examples $ [])
           :code $ quote
             defn reload! () &unit
@@ -5471,28 +5599,44 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
   );
   assert_success(&run_calcit(&snapshot, &[]), "valid collection updates must run cleanly on native");
 
+  let open_js_out = directory.0.join("open-js-out");
+  let open_js = run_calcit(&snapshot, &["--emit-path", open_js_out.to_str().unwrap(), "js"]);
+  assert!(
+    !open_js.status.success(),
+    "open Dynamic collection update cases must be rejected by Typed Core JS"
+  );
+  assert!(
+    String::from_utf8_lossy(&open_js.stderr).contains("static-core audit rejected expression with Dynamic type"),
+    "{}",
+    String::from_utf8_lossy(&open_js.stderr)
+  );
+
   let js_out = directory.0.join("js-out");
   assert_success(
-    &run_calcit(&snapshot, &["--emit-path", js_out.to_str().unwrap(), "js"]),
-    "valid collection updates must emit JS cleanly",
+    &run_calcit(
+      &snapshot,
+      &[
+        "--init-fn",
+        "demo.main/js-main!",
+        "--reload-fn",
+        "demo.main/reload!",
+        "--emit-path",
+        js_out.to_str().unwrap(),
+        "js",
+      ],
+    ),
+    "valid closed collection updates must emit JS cleanly",
   );
-  let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-  if manifest_dir.join("lib").join("calcit.procs.mjs").exists() {
-    let package_scope = directory.0.join("node_modules").join("@calcit");
-    fs::create_dir_all(&package_scope).expect("create @calcit node_modules scope");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(manifest_dir, package_scope.join("procs")).expect("symlink @calcit/procs");
-    let js_run = Command::new("node")
-      .current_dir(&directory.0)
-      .args([
-        "--input-type=module",
-        "-e",
-        "import { main_$x_ } from './js-out/demo.main.mjs'; main_$x_();",
-      ])
-      .output()
-      .expect("node should execute emitted JS");
-    assert_success(&js_run, "valid collection updates must run cleanly in generated JS");
-  }
+  let js_run = Command::new("node")
+    .current_dir(&directory.0)
+    .args([
+      "--input-type=module",
+      "-e",
+      "import { js_main_$x_ } from './js-out/demo.main.mjs'; js_main_$x_();",
+    ])
+    .output()
+    .expect("node should execute emitted JS");
+  assert_success(&js_run, "valid closed collection updates must run cleanly in generated JS");
 
   for (expr, expected_code) in [
     ("assoc 42 :x 1", "E_FN_ARG_TYPE_MISMATCH"),

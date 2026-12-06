@@ -4162,11 +4162,24 @@ fn verify_spread_intrinsic_direct_call(
           }
           return Some(synth_tuple);
         }
+        let unpacked_raw: Option<Vec<TypedExpr>> = raw_args.and_then(|ra| {
+          let tail_expr = ra.last()?;
+          let TypedExprKind::TupleLiteral { elements } = &tail_expr.kind else {
+            return None;
+          };
+          if elements.len() != slots.len() || ra.len() < 2 {
+            return None;
+          }
+          let mut out = Vec::with_capacity(ra.len() - 2 + elements.len());
+          out.extend(ra[1..ra.len() - 1].iter().cloned());
+          out.extend(elements.iter().cloned());
+          Some(out)
+        });
         let synth_ret = verify_proc_call(
           ctx,
           proc,
           CallLintArgs {
-            raw_args: None,
+            raw_args: unpacked_raw.as_deref(),
             arg_tys: &all_args,
             scope,
           },
@@ -4463,7 +4476,30 @@ fn verify_proc_call(
       }
       match list_arg.as_ref() {
         CalcitTypeAnnotation::List(elem) => return Some(elem.clone()),
-        CalcitTypeAnnotation::Tuple(items) => return join_homogeneous_elements(ctx, label, items, errors),
+        CalcitTypeAnnotation::Tuple(items) => {
+          if let Some(TypedExprKind::Literal(TypedLiteral::Number(n))) = raw_args.and_then(|a| a.get(1)).map(|e| &e.kind) {
+            if *n >= 0.0 && n.fract() == 0.0 {
+              if let Some(slot) = items.get(*n as usize) {
+                return Some(slot.clone());
+              }
+              push_err(
+                errors,
+                ctx.owner,
+                CoreLintErrorKind::TypeMismatch,
+                format!("`&list:nth` tuple index {n} out of bounds for tuple of length {}", items.len()),
+              );
+              return None;
+            }
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!("`&list:nth` tuple index `{n}` must be a non-negative integer"),
+            );
+            return None;
+          }
+          return join_homogeneous_elements(ctx, label, items, errors);
+        }
         _ => {
           push_err(
             errors,
@@ -6894,13 +6930,41 @@ mod tests {
         args: vec![str_lit("&+"), num_list_lit],
       },
     };
+    let tup_num_str = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), str_ty()]))),
+      kind: TypedExprKind::TupleLiteral {
+        elements: vec![num_lit(7.0), str_lit("ok")],
+      },
+    };
+    let spread_tup_args = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tup_num_str.ty.clone(), num_ty()]))),
+      kind: TypedExprKind::TupleLiteral {
+        elements: vec![tup_num_str, num_lit(1.0)],
+      },
+    };
+    let forged_tuple_nth = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![str_lit("&list:nth"), spread_tup_args],
+      },
+    };
 
     let bad_program = single_fn_program(
       "test.lint",
       "bad-spread-intrinsics",
       vec![],
       num_ty(),
-      vec![too_few_args, bad_name_ty, bad_tail_ty, dyn_leak, forged_proc_ret, num_lit(0.0)],
+      vec![
+        too_few_args,
+        bad_name_ty,
+        bad_tail_ty,
+        dyn_leak,
+        forged_proc_ret,
+        forged_tuple_nth,
+        num_lit(0.0),
+      ],
     );
     let errs = verify_typed_program(&bad_program).expect_err("must reject malformed/forged spread intrinsics");
     assert!(
@@ -6928,6 +6992,12 @@ mod tests {
         .iter()
         .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("synthesizes `:number`, expected `:string`")),
       "expected forged &apply-proc return TypeMismatch, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("synthesizes `:string`, expected `:number`")),
+      "expected forged tuple &list:nth return TypeMismatch, got: {errs:?}"
     );
   }
 }
