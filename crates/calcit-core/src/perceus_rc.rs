@@ -1191,6 +1191,38 @@ impl FnLowerCtx {
         )
       }
 
+      TypedExprKind::TupleLiteral { elements } => {
+        let (lowered_elements, live_in) = self.lower_expr_list(elements, live_out);
+        (
+          PerceusExpr::new(
+            expr.ty.clone(),
+            PerceusExprKind::ListLiteral {
+              elem_ty: expr.ty.clone(),
+              elements: lowered_elements,
+            },
+          ),
+          live_in,
+        )
+      }
+
+      TypedExprKind::TupleNth { tuple, index } => {
+        let (lowered_tuple, live_in) = self.lower_expr(tuple, live_out, None);
+        let idx_expr = PerceusExpr::new(
+          Arc::new(CalcitTypeAnnotation::Number),
+          PerceusExprKind::Literal(TypedLiteral::Number(*index as f64)),
+        );
+        (
+          PerceusExpr::new(
+            expr.ty.clone(),
+            PerceusExprKind::CallProc {
+              proc: crate::calcit::CalcitProc::NativeListNth,
+              args: vec![lowered_tuple, idx_expr],
+            },
+          ),
+          live_in,
+        )
+      }
+
       TypedExprKind::SetLiteral { elem_ty, elements } => {
         let (lowered_elements, live_in) = self.lower_expr_list(elements, live_out);
         (
@@ -1868,9 +1900,10 @@ fn expr_mentions_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
           !shadowed && expr_mentions_local(&arm.body, target)
         })
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
-      elements.iter().any(|e| expr_mentions_local(e, target))
-    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(|e| expr_mentions_local(e, target)),
+    TypedExprKind::TupleNth { tuple, .. } => expr_mentions_local(tuple, target),
     TypedExprKind::MapLiteral { entries, .. } => entries
       .iter()
       .any(|(k, v)| expr_mentions_local(k, target) || expr_mentions_local(v, target)),
@@ -1943,9 +1976,10 @@ fn expr_consumes_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
           !shadowed && expr_consumes_local(&arm.body, target)
         })
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
-      elements.iter().any(|e| expr_consumes_local(e, target))
-    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(|e| expr_consumes_local(e, target)),
+    TypedExprKind::TupleNth { tuple, .. } => expr_consumes_local(tuple, target),
     TypedExprKind::MapLiteral { entries, .. } => entries
       .iter()
       .any(|(k, v)| expr_consumes_local(k, target) || expr_consumes_local(v, target)),
@@ -2066,11 +2100,14 @@ fn collect_free_locals_in_expr(
         collect_free_locals_in_expr(&arm.body, &arm_bound, free);
       }
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => {
       for e in elements {
         collect_free_locals_in_expr(e, bound, free);
       }
     }
+    TypedExprKind::TupleNth { tuple, .. } => collect_free_locals_in_expr(tuple, bound, free),
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
         collect_free_locals_in_expr(k, bound, free);

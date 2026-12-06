@@ -28,11 +28,11 @@ use calcit_core::typed_ir::{
   audit_typed_js_target_ir,
 };
 
-/// Configuration options for [`emit_typed_program_to_js_with_options`] and
-/// [`emit_typed_modules_to_js`].
+/// Configuration options for [`emit_typed_program_to_js_with_options`],
+/// [`emit_typed_modules_to_js`], and [`emit_typed_js_to_dir`].
 #[derive(Clone, Debug)]
 pub struct TypedJsEmitOptions {
-  /// When `true` (default), run [`audit_static_core_ir`] first and reject any
+  /// When `true` (default), run [`audit_typed_js_target_ir`] first and reject any
   /// program that still contains `Dynamic` types or `Opaque` expressions.
   ///
   /// Note: even when `strict_audit` is `false`, `TypedExprKind::Opaque` nodes
@@ -42,6 +42,12 @@ pub struct TypedJsEmitOptions {
   /// When `true` (default), prepend the minimal pure-JS runtime helper preamble
   /// so the emitted ES module can execute standalone under Node.js or browsers.
   pub include_runtime_preamble: bool,
+  /// Optional reload lifecycle target (`"<ns>/<def>"` or `"<def>"` in `init_ns`)
+  /// exported as `reload_$x_` from the generated `index.mjs` entry module.
+  /// When `None`, [`emit_typed_js_to_dir`] automatically wires `reload_$x_` if a
+  /// reload definition (`reload!` or unreferenced reload entry root) is present
+  /// in the lowered program.
+  pub reload_fn: Option<String>,
 }
 
 impl Default for TypedJsEmitOptions {
@@ -49,6 +55,7 @@ impl Default for TypedJsEmitOptions {
     Self {
       strict_audit: true,
       include_runtime_preamble: true,
+      reload_fn: None,
     }
   }
 }
@@ -156,9 +163,10 @@ pub fn emit_typed_modules_to_js(
   Ok(results)
 }
 
-/// Emit a [`TypedProgram`] into per-namespace `.mjs` files plus a `main.mjs`
-/// entry runner inside `emit_path`, returning the written file paths in
-/// deterministic order.
+/// Emit a [`TypedProgram`] into per-namespace `.mjs` files plus an `index.mjs`
+/// lifecycle entry bundle (exporting `main_$x_`, optional `reload_$x_`, and
+/// supporting direct `node index.mjs` execution) and a `main.mjs` CLI runner
+/// inside `emit_path`, returning the written file paths in deterministic order.
 pub fn emit_typed_js_to_dir(
   program: &TypedProgram,
   init_ns: &str,
@@ -179,6 +187,8 @@ pub fn emit_typed_js_to_dir(
     )]);
   };
 
+  let reload_target = resolve_reload_entry(program, init_ns, init_def, options)?;
+
   std::fs::create_dir_all(emit_path).map_err(|e| {
     vec![format!(
       "failed to prepare JavaScript output directory {}: {e}",
@@ -186,7 +196,7 @@ pub fn emit_typed_js_to_dir(
     )]
   })?;
 
-  let mut written = Vec::with_capacity(modules.len() + 1);
+  let mut written = Vec::with_capacity(modules.len() + 2);
   for (ns, js_code) in &modules {
     let file_path = emit_path.join(format!("{}.mjs", mangle_file_stem(ns)));
     std::fs::write(&file_path, js_code).map_err(|e| vec![format!("failed to write {}: {e}", file_path.display())])?;
@@ -194,38 +204,381 @@ pub fn emit_typed_js_to_dir(
   }
 
   let entry_stem = mangle_file_stem(init_ns);
-  if entry_stem != "main" {
+  let mut impl_imports = String::new();
+  for (ns, module) in &program.modules {
+    if ns.as_ref() == init_ns {
+      continue;
+    }
+    if reload_target.as_ref().is_some_and(|(r_ns, _, _)| *r_ns == ns.as_ref()) {
+      continue;
+    }
+    if module.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))) {
+      let dep_file = format!("./{}.mjs", mangle_file_stem(ns));
+      let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
+    }
+  }
+
+  if entry_stem != "index" {
     let entry_ident = mangle_ident(init_def);
-    let invoke = match &entry_def.kind {
-      TypedDefKind::Function(_) => "const __result = __calcit_entry();\n",
-      _ => "const __result = __calcit_entry;\n",
-    };
-    let mut impl_imports = String::new();
-    for (ns, module) in &program.modules {
-      if ns.as_ref() == init_ns {
-        continue;
+    let mut index_imports = String::new();
+    let mut lifecycle_exports = String::new();
+
+    match reload_target {
+      Some((reload_ns, reload_def, _)) if reload_ns == init_ns && reload_def == init_def => {
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return main_$x_(...args);\n}\n");
       }
-      if module.defs.values().any(|d| matches!(d.kind, TypedDefKind::ImplDef(_))) {
-        let dep_file = format!("./{}.mjs", mangle_file_stem(ns));
-        let _ = writeln!(impl_imports, "import {};", js_string(&dep_file));
+      Some((reload_ns, reload_def, reload_typed_def)) if reload_ns == init_ns => {
+        let reload_ident = mangle_ident(reload_def);
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init, {reload_ident} as __calcit_reload }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        match &reload_typed_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return __calcit_reload(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function reload_$x_() {\n  return __calcit_reload;\n}\n");
+          }
+        }
+      }
+      Some((reload_ns, reload_def, reload_typed_def)) => {
+        let reload_stem = mangle_file_stem(reload_ns);
+        let reload_ident = mangle_ident(reload_def);
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        let _ = writeln!(
+          index_imports,
+          "import {{ {reload_ident} as __calcit_reload }} from {};",
+          js_string(&format!("./{reload_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
+        match &reload_typed_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function reload_$x_(...args) {\n  return __calcit_reload(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function reload_$x_() {\n  return __calcit_reload;\n}\n");
+          }
+        }
+      }
+      None => {
+        let _ = writeln!(
+          index_imports,
+          "import {{ {entry_ident} as __calcit_init }} from {};",
+          js_string(&format!("./{entry_stem}.mjs"))
+        );
+        match &entry_def.kind {
+          TypedDefKind::Function(_) => {
+            lifecycle_exports.push_str("export function main_$x_(...args) {\n  return __calcit_init(...args);\n}\n");
+          }
+          _ => {
+            lifecycle_exports.push_str("export function main_$x_() {\n  return __calcit_init;\n}\n");
+          }
+        }
       }
     }
-    let runner_js = format!(
-      "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+
+    let index_js = format!(
+      "// Calcit Typed Core IR — entry bundle for {init_ns}/{init_def}\n\
        {impl_imports}\
-       import {{ {entry_ident} as __calcit_entry }} from {};\n\n\
-       {invoke}\
-       if (__result !== undefined) {{\n\
-       \x20\x20console.log(__result);\n\
-       }}\n",
-      js_string(&format!("./{entry_stem}.mjs")),
+       {index_imports}\n\
+       {lifecycle_exports}\n\
+       const __isDirectNodeRun = await (async () => {{\n\
+       \x20\x20if (typeof globalThis.process !== \"object\" || globalThis.process === null || !Array.isArray(globalThis.process.argv)) {{\n\
+       \x20\x20\x20\x20return false;\n\
+       \x20\x20}}\n\
+       \x20\x20const entryArg = globalThis.process.argv[1];\n\
+       \x20\x20if (typeof entryArg !== \"string\" || entryArg.length === 0) return false;\n\
+       \x20\x20try {{\n\
+       \x20\x20\x20\x20const fsMod = await import(\"node:fs\");\n\
+       \x20\x20\x20\x20const urlMod = await import(\"node:url\");\n\
+       \x20\x20\x20\x20return urlMod.pathToFileURL(fsMod.realpathSync(entryArg)).href === import.meta.url;\n\
+       \x20\x20}} catch {{\n\
+       \x20\x20\x20\x20return false;\n\
+       \x20\x20}}\n\
+       }})();\n\
+       if (__isDirectNodeRun) {{\n\
+       \x20\x20const __result = main_$x_();\n\
+       \x20\x20if (__result !== undefined) {{\n\
+       \x20\x20\x20\x20console.log(__result);\n\
+       \x20\x20}}\n\
+       }}\n"
     );
+    let index_path = emit_path.join("index.mjs");
+    std::fs::write(&index_path, index_js).map_err(|e| vec![format!("failed to write {}: {e}", index_path.display())])?;
+    written.push(index_path);
+  }
+
+  if entry_stem != "main" {
+    let runner_js = if entry_stem != "index" {
+      format!(
+        "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+         import {{ main_$x_ }} from \"./index.mjs\";\n\n\
+         const __result = main_$x_();\n\
+         if (__result !== undefined) {{\n\
+         \x20\x20console.log(__result);\n\
+         }}\n"
+      )
+    } else {
+      let entry_ident = mangle_ident(init_def);
+      let invoke = match &entry_def.kind {
+        TypedDefKind::Function(_) => "const __result = __calcit_entry();\n",
+        _ => "const __result = __calcit_entry;\n",
+      };
+      format!(
+        "// Calcit Typed Core IR — entry runner for {init_ns}/{init_def}\n\
+         {impl_imports}\
+         import {{ {entry_ident} as __calcit_entry }} from {};\n\n\
+         {invoke}\
+         if (__result !== undefined) {{\n\
+         \x20\x20console.log(__result);\n\
+         }}\n",
+        js_string(&format!("./{entry_stem}.mjs")),
+      )
+    };
     let runner_path = emit_path.join("main.mjs");
     std::fs::write(&runner_path, runner_js).map_err(|e| vec![format!("failed to write {}: {e}", runner_path.display())])?;
     written.push(runner_path);
   }
 
   Ok(written)
+}
+
+fn resolve_reload_entry<'a>(
+  program: &'a TypedProgram,
+  init_ns: &'a str,
+  init_def: &'a str,
+  options: &TypedJsEmitOptions,
+) -> Result<Option<(&'a str, &'a str, &'a TypedDef)>, Vec<String>> {
+  if let Some(raw_spec) = options.reload_fn.as_deref() {
+    let (reload_ns, reload_def) = match raw_spec.split_once('/') {
+      Some((ns, def)) => (ns, def),
+      None => (init_ns, raw_spec),
+    };
+    let Some(module) = program.modules.get(reload_ns) else {
+      return Err(vec![format!(
+        "typed-ir JS reload namespace `{reload_ns}` not found in lowered program"
+      )]);
+    };
+    let Some(def) = module.defs.get(reload_def) else {
+      return Err(vec![format!(
+        "typed-ir JS reload definition `{reload_ns}/{reload_def}` not found in lowered program"
+      )]);
+    };
+    return Ok(Some((module.namespace.as_ref(), def.name.as_ref(), def)));
+  }
+
+  // Auto-detect reload entry in lowered program when not explicitly overridden:
+  // 1. Canonical `<init_ns>/reload!`
+  if init_def != "reload!"
+    && let Some(entry_mod) = program.modules.get(init_ns)
+    && let Some(def) = entry_mod.defs.get("reload!")
+  {
+    return Ok(Some((entry_mod.namespace.as_ref(), def.name.as_ref(), def)));
+  }
+
+  // 2. Unique `<other_ns>/reload!` across lowered modules
+  let reload_named: Vec<(&str, &str, &TypedDef)> = program
+    .modules
+    .values()
+    .filter_map(|m| {
+      m.defs.get("reload!").and_then(|d| {
+        if m.namespace.as_ref() == init_ns && d.name.as_ref() == init_def {
+          None
+        } else {
+          Some((m.namespace.as_ref(), d.name.as_ref(), d))
+        }
+      })
+    })
+    .collect();
+  if let [(r_ns, r_def, def)] = reload_named.as_slice() {
+    return Ok(Some((*r_ns, *r_def, *def)));
+  }
+
+  // 3. Unique unreferenced root function compiled alongside `init_fn` (custom `:reload-fn 'ns/on-reload!`)
+  let mut referenced: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      match &def.kind {
+        TypedDefKind::Function(f) => {
+          for expr in &f.body {
+            collect_referenced_defs(expr, &mut referenced);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut referenced),
+        TypedDefKind::ImplDef(imp) => {
+          for (_, expr) in &imp.methods {
+            collect_referenced_defs(expr, &mut referenced);
+          }
+        }
+        TypedDefKind::Const(expr) => collect_referenced_defs(expr, &mut referenced),
+        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
+  }
+  let mut unreferenced_roots = Vec::new();
+  for module in program.modules.values() {
+    for def in module.defs.values() {
+      if module.namespace.as_ref() == init_ns && def.name.as_ref() == init_def {
+        continue;
+      }
+      if let TypedDefKind::Function(f) = &def.kind
+        && matches!(f.export_kind, TypedExportKind::Normal)
+        && !referenced.contains(&(def.ns.clone(), def.name.clone()))
+      {
+        unreferenced_roots.push((module.namespace.as_ref(), def.name.as_ref(), def));
+      }
+    }
+  }
+  if let [(r_ns, r_def, def)] = unreferenced_roots.as_slice() {
+    return Ok(Some((*r_ns, *r_def, *def)));
+  }
+
+  Ok(None)
+}
+
+fn collect_referenced_defs(expr: &TypedExpr, out: &mut HashSet<(Arc<str>, Arc<str>)>) {
+  match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      out.insert((ns.clone(), def.clone()));
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      out.insert((callee_ns.clone(), callee_def.clone()));
+      for arg in args {
+        collect_referenced_defs(arg, out);
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      collect_referenced_defs(init, out);
+      for item in body {
+        collect_referenced_defs(item, out);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_referenced_defs(cond, out);
+      collect_referenced_defs(then_branch, out);
+      collect_referenced_defs(else_branch, out);
+    }
+    TypedExprKind::Do(items) | TypedExprKind::Recur(items) | TypedExprKind::CallProc { args: items, .. } => {
+      for item in items {
+        collect_referenced_defs(item, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_referenced_defs(callee, out);
+      for arg in args {
+        collect_referenced_defs(arg, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_referenced_defs(receiver, out);
+      for arg in args {
+        collect_referenced_defs(arg, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_referenced_defs(trait_ref, out);
+      collect_referenced_defs(receiver, out);
+      for arg in args {
+        collect_referenced_defs(arg, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_referenced_defs(v, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } => collect_referenced_defs(target, out),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_referenced_defs(target, out);
+      for u in updates {
+        collect_referenced_defs(&u.value, out);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        collect_referenced_defs(p, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_referenced_defs(scrutinee, out);
+      for arm in arms {
+        collect_referenced_defs(&arm.body, out);
+      }
+    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => {
+      for el in elements {
+        collect_referenced_defs(el, out);
+      }
+    }
+    TypedExprKind::TupleNth { tuple, .. } => collect_referenced_defs(tuple, out),
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_referenced_defs(k, out);
+        collect_referenced_defs(v, out);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => collect_referenced_defs(value, out),
+    TypedExprKind::AnyDowncast { boxed, .. } => collect_referenced_defs(boxed, out),
+    TypedExprKind::Lambda(f) => {
+      for item in &f.body {
+        collect_referenced_defs(item, out);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_referenced_defs(target, out);
+      collect_referenced_defs(value, out);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|child| collect_referenced_defs(child, out));
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
 }
 
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
@@ -393,7 +746,12 @@ fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
     }
     TypedDefKind::GlobalRef { init, .. } => {
       let init_js = emit_expr(init, ctx);
-      let _ = writeln!(out, "export const {js_name} = {{ __kind: \"ref\", value: {init_js} }};");
+      let ref_path = format!("{}/{}", def.ns, def.name);
+      let _ = writeln!(
+        out,
+        "export const {js_name} = $defref({}, () => ({init_js}));",
+        js_string(&ref_path)
+      );
     }
     TypedDefKind::Const(expr) => {
       let expr_js = emit_expr(expr, ctx);
@@ -555,7 +913,10 @@ fn expr_has_recur(expr: &TypedExpr) -> bool {
     TypedExprKind::StructFieldGet { target, .. } => expr_has_recur(target),
     TypedExprKind::StructFieldUpdate { target, updates } => expr_has_recur(target) || updates.iter().any(|u| expr_has_recur(&u.value)),
     TypedExprKind::EnumConstruct { payloads, .. } => payloads.iter().any(expr_has_recur),
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(expr_has_recur),
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(expr_has_recur),
+    TypedExprKind::TupleNth { tuple, .. } => expr_has_recur(tuple),
     TypedExprKind::MapLiteral { entries, .. } => entries.iter().any(|(k, v)| expr_has_recur(k) || expr_has_recur(v)),
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => expr_has_recur(value),
     TypedExprKind::AnyDowncast { boxed, .. } => expr_has_recur(boxed),
@@ -859,27 +1220,41 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         payload_js.join(", ")
       )
     }
-    TypedExprKind::ListLiteral { elements, .. } => {
+    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => {
       let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
       format!("[{}]", elems_js.join(", "))
     }
-    TypedExprKind::MapLiteral { entries, .. } => {
+    TypedExprKind::TupleNth { tuple, index } => {
+      let tuple_js = emit_expr(tuple, ctx);
+      format!("({tuple_js})[{index}]")
+    }
+    TypedExprKind::MapLiteral { key_ty, entries, .. } => {
       if entries.is_empty() {
         "new Map()".to_owned()
-      } else {
+      } else if is_primitive_js_key_type(key_ty) {
         let pairs: Vec<String> = entries
           .iter()
           .map(|(k, v)| format!("[{}, {}]", emit_expr(k, ctx), emit_expr(v, ctx)))
           .collect();
         format!("new Map([{}])", pairs.join(", "))
+      } else {
+        let mut flat = Vec::with_capacity(entries.len() * 2);
+        for (k, v) in entries {
+          flat.push(emit_expr(k, ctx));
+          flat.push(emit_expr(v, ctx));
+        }
+        format!("$mapAssoc(new Map(), {})", flat.join(", "))
       }
     }
-    TypedExprKind::SetLiteral { elements, .. } => {
+    TypedExprKind::SetLiteral { elem_ty, elements } => {
       if elements.is_empty() {
         "new Set()".to_owned()
-      } else {
+      } else if is_primitive_js_key_type(elem_ty) {
         let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
         format!("new Set([{}])", elems_js.join(", "))
+      } else {
+        let elems_js: Vec<String> = elements.iter().map(|e| emit_expr(e, ctx)).collect();
+        format!("$setInclude(new Set(), {})", elems_js.join(", "))
       }
     }
     TypedExprKind::TypeValue(tv) => match tv {
@@ -1240,19 +1615,68 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "negate" => "(($x) => -$x)".to_owned(),
     "abs" => "Math.abs".to_owned(),
     "identity" => "(($x) => $x)".to_owned(),
-    "deref" => "(($r) => $r.value)".to_owned(),
-    "str" | "to-string" => "$toStr".to_owned(),
+    "deref" => "$deref".to_owned(),
+    "reset!" => "$resetRef".to_owned(),
+    "swap!" => "$swapRef".to_owned(),
+    "add-watch!" | "add-watch" => "$addWatch".to_owned(),
+    "remove-watch!" | "remove-watch" => "$removeWatch".to_owned(),
+    "str" => "$toStr".to_owned(),
+    "to-string" => "$turnStr".to_owned(),
     "count" => "$count".to_owned(),
     "empty?" => "$isEmpty".to_owned(),
     "first" => "$first".to_owned(),
     "last" => "$listLast".to_owned(),
     "rest" => "$rest".to_owned(),
+    "butlast" => "(($xs) => $xs.slice(0, -1))".to_owned(),
+    "reverse" => "$listReverse".to_owned(),
+    "take" => "$listTake".to_owned(),
+    "take-last" => "$listTakeLast".to_owned(),
+    "drop" => "$listDrop".to_owned(),
     "nth" => "$nth".to_owned(),
     "get" => "$get".to_owned(),
+    "assoc" => "$assoc".to_owned(),
+    "dissoc" => "$dissoc".to_owned(),
+    "contains?" => "$contains".to_owned(),
+    "includes?" => "$includes".to_owned(),
+    "keys" | "&map:keys" => "(($m) => new Set($m.keys()))".to_owned(),
+    "values" | "vals" | "&map:vals" => "(($m) => Array.from($m.values()))".to_owned(),
+    "distinct-values" => "$mapDistinctValues".to_owned(),
+    "to-pairs" => "$toPairs".to_owned(),
+    "pairs-map" => "$pairsMap".to_owned(),
+    "merge" | "&merge" => "$mapMerge".to_owned(),
+    "&map:map-list" | "map-list" => "$mapMapList".to_owned(),
+    "map-list-kv" => "$mapMapListKv".to_owned(),
+    "include" => "$setInclude".to_owned(),
+    "exclude" => "$setExclude".to_owned(),
+    "union" => "$setUnion".to_owned(),
+    "difference" => "$setDiff".to_owned(),
+    "intersection" => "$setInter".to_owned(),
+    "to-list" => "$toList".to_owned(),
+    "buffer:to-utf8" | "buffer-to-utf8" => "$bufferToUtf8".to_owned(),
+    "str:to-utf8-bytes" | "string-to-utf8" => "$utf8Encode".to_owned(),
+    "buffer?" => "(($v) => $v instanceof Uint8Array)".to_owned(),
+    "ref?" => "$isRef".to_owned(),
+    "non-nil?" => "(($v) => $v !== null)".to_owned(),
+    "starts-with?" => "$startsWith".to_owned(),
+    "ends-with?" => "$endsWith".to_owned(),
+    "split" => "$strSplit".to_owned(),
+    "split-lines" => "$splitLines".to_owned(),
+    "replace" | "str-replace" | "&str:replace" => "$strReplace".to_owned(),
+    "subs" => "$strSlice".to_owned(),
+    "join" | "join-str" | "join-string" => "$joinString".to_owned(),
+    "interpose" | "intersperse" => "$intersperse".to_owned(),
+    "zipmap" => "$zipmap".to_owned(),
+    "group-by" => "$groupBy".to_owned(),
+    "frequencies" => "$frequencies".to_owned(),
+    "try-parse-float" | "&parse-float" => "$tryParseFloat".to_owned(),
+    "parse-float" => "$parseFloatResult".to_owned(),
+    "str-find-index" => "$strFindIndexOpt".to_owned(),
     "concat" => "((...$xs) => [].concat(...$xs))".to_owned(),
     "slice" => "$slice".to_owned(),
     "map" => "$map".to_owned(),
     "filter" => "$filter".to_owned(),
+    "fold" | "foldl" | "reduce" => "$listFoldl".to_owned(),
+    "each" => "$each".to_owned(),
     "+" => "((...$xs) => $xs.reduce(($a, $b) => $a + $b, 0))".to_owned(),
     "-" => "(($x, ...$ys) => $ys.length === 0 ? -$x : $ys.reduce(($a, $b) => $a - $b, $x))".to_owned(),
     "*" => "((...$xs) => $xs.reduce(($a, $b) => $a * $b, 1))".to_owned(),
@@ -1269,7 +1693,17 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
 fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
   let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
   match (def, emitted.as_slice()) {
-    ("deref", [r]) => format!("({r}).value"),
+    ("deref", [r]) => format!("$deref({r})"),
+    ("reset!", [r, v]) => format!("$resetRef({r}, {v})"),
+    ("swap!", [r, f, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("$swapRef({r}, {f})")
+      } else {
+        format!("$swapRef({r}, {f}, {})", rest.join(", "))
+      }
+    }
+    ("add-watch!" | "add-watch", [r, k, f]) => format!("$addWatch({r}, {k}, {f})"),
+    ("remove-watch!" | "remove-watch", [r, k]) => format!("$removeWatch({r}, {k})"),
     ("Some", [v]) => format!("$some({v})"),
     ("Ok", [v]) => format!("$ok({v})"),
     ("Err", [e]) => format!("$err({e})"),
@@ -1308,47 +1742,143 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("=", xs) if xs.len() > 2 => format!("$eqAll({})", xs.join(", ")),
     ("not=" | "/=", [a, b]) => format!("(!$eq({a}, {b}))"),
     ("<", [a, b]) => format!("(({a}) < ({b}))"),
+    ("<", xs) if xs.len() > 2 => format!("$ltChain({})", xs.join(", ")),
     (">", [a, b]) => format!("(({a}) > ({b}))"),
+    (">", xs) if xs.len() > 2 => format!("$gtChain({})", xs.join(", ")),
     ("<=" | "&<=", [a, b]) => format!("(({a}) <= ({b}))"),
+    ("<=", xs) if xs.len() > 2 => format!("$leChain({})", xs.join(", ")),
     (">=" | "&>=", [a, b]) => format!("(({a}) >= ({b}))"),
+    (">=", xs) if xs.len() > 2 => format!("$geChain({})", xs.join(", ")),
+    ("non-nil?", [v]) => format!("(({v}) !== null)"),
+    ("ref?", [v]) => format!("$isRef({v})"),
+    ("buffer?", [v]) => format!("(({v}) instanceof Uint8Array)"),
     ("str", []) => "\"\"".to_owned(),
-    ("str" | "to-string", [x]) => format!("$toStr({x})"),
+    ("to-string", [x]) => format!("$turnStr({x})"),
+    ("str", [x]) => format!("$toStr({x})"),
     ("str", xs) => {
       let parts: Vec<String> = xs.iter().map(|x| format!("$toStr({x})")).collect();
       format!("({})", parts.join(" + "))
     }
     ("str-spaced" | "&str-spaced", xs) => format!("$strSpaced({})", xs.join(", ")),
-    ("join" | "join-str" | "join-string", [xs, sep]) => format!("({xs}).map($toStr).join({sep})"),
-    ("subs", [s, start]) => format!("Array.from({s}).slice({start}).join(\"\")"),
-    ("subs", [s, start, end]) => format!("Array.from({s}).slice({start}, {end}).join(\"\")"),
+    ("starts-with?", [s, pat]) => format!("$startsWith({s}, {pat})"),
+    ("ends-with?", [s, pat]) => format!("$endsWith({s}, {pat})"),
+    ("split", [s, sep]) => format!("$strSplit({s}, {sep})"),
+    ("split-lines", [s]) => format!("$splitLines({s})"),
+    ("replace" | "str-replace" | "&str:replace", [s, from, to]) => format!("$strReplace({s}, {from}, {to})"),
+    ("strip-prefix", [s, p]) => format!("$stripPrefix({s}, {p})"),
+    ("strip-suffix", [s, p]) => format!("$stripSuffix({s}, {p})"),
+    ("str-find-index", [s, sub]) => format!("$strFindIndexOpt({s}, {sub})"),
+    ("try-parse-float" | "&parse-float", [s]) => format!("$tryParseFloat({s})"),
+    ("parse-float", [s]) => format!("$parseFloatResult({s})"),
+    ("join" | "join-str" | "join-string", [xs, sep]) => format!("$joinString({xs}, {sep})"),
+    ("interpose" | "intersperse", [xs, sep]) => format!("$intersperse({xs}, {sep})"),
+    ("subs", [s, start]) => format!("$strSlice({s}, {start})"),
+    ("subs", [s, start, end]) => format!("$strSlice({s}, {start}, {end})"),
     ("count", [x]) => format!("$count({x})"),
     ("empty?", [x]) => format!("$isEmpty({x})"),
     ("first", [x]) => format!("$first({x})"),
     ("last", [xs]) => format!("$listLast({xs})"),
     ("rest", [x]) => format!("$rest({x})"),
     ("butlast", [xs]) => format!("({xs}).slice(0, -1)"),
-    ("reverse", [xs]) => format!("[...({xs})].reverse()"),
+    ("reverse", [xs]) => format!("$listReverse({xs})"),
+    ("take", [xs, n]) => format!("$listTake({xs}, {n})"),
+    ("take-last", [xs, n]) => format!("$listTakeLast({xs}, {n})"),
+    ("drop", [xs, n]) => format!("$listDrop({xs}, {n})"),
+    ("append", [xs, item]) => format!("[...({xs}), {item}]"),
+    ("prepend", [xs, item]) => format!("[{item}, ...({xs})]"),
+    ("range", xs) if (1..=3).contains(&xs.len()) => format!("$range({})", xs.join(", ")),
+    ("sort", [xs]) => format!("$listSort({xs}, $compare)"),
+    ("sort", [xs, cmp]) => format!("$listSort({xs}, {cmp})"),
     ("nth", [x, idx]) => format!("$nth({x}, {idx})"),
     ("get", [m, k]) => format!("$get({m}, {k})"),
     ("assoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$assoc({coll}, {})", rest.join(", ")),
     ("dissoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$dissoc({coll}, {})", rest.join(", ")),
+    ("update", [coll, k, f]) => format!("$update({coll}, {k}, {f})"),
     ("contains?", [coll, k]) => format!("$contains({coll}, {k})"),
     ("includes?", [coll, v]) => format!("$includes({coll}, {v})"),
+    ("keys" | "&map:keys", [m]) => format!("new Set(({m}).keys())"),
+    ("values" | "vals" | "&map:vals", [m]) => format!("Array.from(({m}).values())"),
+    ("distinct-values", [m]) => format!("$mapDistinctValues({m})"),
+    ("to-pairs", [m]) => format!("$toPairs({m})"),
+    ("&map:to-list", [m]) => format!("Array.from(({m}).entries())"),
+    ("pairs-map", [xs]) => format!("$pairsMap({xs})"),
+    ("merge", [first, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("$mapMerge({first})")
+      } else {
+        format!("$mapMerge({first}, {})", rest.join(", "))
+      }
+    }
+    ("&map:map-list" | "map-list", [m, f]) => format!("$mapMapList({m}, {f})"),
+    ("map-list-kv", [m, f]) => format!("$mapMapListKv({m}, {f})"),
+    ("include", [s, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("new Set({s})")
+      } else {
+        format!("$setInclude({s}, {})", rest.join(", "))
+      }
+    }
+    ("exclude", [s, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("new Set({s})")
+      } else {
+        format!("$setExclude({s}, {})", rest.join(", "))
+      }
+    }
+    ("union", [s, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("new Set({s})")
+      } else {
+        format!("$setUnion({s}, {})", rest.join(", "))
+      }
+    }
+    ("difference", [s, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("new Set({s})")
+      } else {
+        format!("$setDiff({s}, {})", rest.join(", "))
+      }
+    }
+    ("intersection", [s, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("new Set({s})")
+      } else {
+        format!("$setInter({s}, {})", rest.join(", "))
+      }
+    }
+    ("to-list" | "&set:to-list", [coll]) => format!("$toList({coll})"),
+    ("zipmap", [ks, vs]) => format!("$zipmap({ks}, {vs})"),
+    ("group-by", [xs, f]) => format!("$groupBy({xs}, {f})"),
+    ("frequencies", [xs]) => format!("$frequencies({xs})"),
+    ("buffer:to-utf8" | "buffer-to-utf8", [b]) => format!("$bufferToUtf8({b})"),
+    ("str:to-utf8-bytes" | "string-to-utf8", [s]) => format!("$utf8Encode({s})"),
+    ("::" | "&::", [tag, rest @ ..]) => {
+      if rest.is_empty() {
+        format!("$anonEnum({tag})")
+      } else {
+        format!("$anonEnum({tag}, {})", rest.join(", "))
+      }
+    }
+    ("&tuple:nth", [t, idx]) => format!("$tupleNth({t}, {idx})"),
     ("concat", []) => "[]".to_owned(),
     ("concat", xs) => format!("[].concat({})", xs.join(", ")),
     ("slice" | "&slice-list" | "&slice-string", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
     ("slice" | "&slice-list" | "&slice-string", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
-    ("&list:map", [xs, f]) => format!("({xs}).map(($item) => ({f})($item))"),
-    ("&list:filter", [xs, f]) => format!("({xs}).filter(($item) => Boolean(({f})($item)))"),
+    ("&list:map", [xs, f]) => format!("$listMap({xs}, {f})"),
+    ("&list:filter", [xs, f]) => format!("$listFilter({xs}, {f})"),
     ("&set:map", [xs, f]) => format!("$setMap({xs}, {f})"),
     ("&set:filter", [xs, f]) => format!("$setFilter({xs}, {f})"),
     ("&map:map", [xs, f]) => format!("$mapMap({xs}, {f})"),
     ("&map:filter", [xs, f]) => format!("$mapFilter({xs}, {f})"),
     ("map", [xs, f]) => format!("$map({xs}, {f})"),
     ("filter", [xs, f]) => format!("$filter({xs}, {f})"),
-    ("map-indexed", [xs, f]) => format!("({xs}).map(($item, $idx) => ({f})($idx, $item))"),
+    ("map-indexed", [xs, f]) => format!("$listMapIndexed({xs}, {f})"),
     ("zip-with", [xs, ys, f]) => format!("$zipWith({xs}, {ys}, {f})"),
-    ("reduce", [xs, init, f]) => format!("({xs}).reduce(($acc, $item) => ({f})($acc, $item), {init})"),
+    ("fold" | "foldl" | "reduce", [xs, init, f]) => format!("$listFoldl({xs}, {init}, {f})"),
+    ("each", [xs, f]) => format!("$each({xs}, {f})"),
+    ("find", [xs, f]) => format!("$listFind({xs}, {f})"),
+    ("find-index", [xs, f]) => format!("$listFindIndex({xs}, {f})"),
+    ("index-of", [xs, item]) => format!("$listIndexOf({xs}, {item})"),
     ("any?", [xs, f]) => format!("$any({xs}, {f})"),
     ("every?", [xs, f]) => format!("$every({xs}, {f})"),
     ("distinct", [xs]) => format!("$listDistinct({xs})"),
@@ -1357,11 +1887,14 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("option:unwrap", [opt]) => format!("$optionUnwrap({opt})"),
     ("option:unwrap-or", [opt, fb]) => format!("$optionUnwrapOr({opt}, {fb})"),
     ("option:map", [opt, f]) => format!("$optionMap({opt}, {f})"),
+    ("option:and-then", [opt, f]) => format!("$optionAndThen({opt}, {f})"),
     ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
     ("result:err?", [res]) => format!("(({res}).tag === \"err\")"),
     ("result:unwrap", [res]) => format!("$resultUnwrap({res})"),
     ("result:unwrap-or", [res, fb]) => format!("$resultUnwrapOr({res}, {fb})"),
     ("result:map", [res, f]) => format!("$resultMap({res}, {f})"),
+    ("result:map-err", [res, f]) => format!("$resultMapErr({res}, {f})"),
+    ("result:and-then", [res, f]) => format!("$resultAndThen({res}, {f})"),
     ("println" | "echo", xs) => {
       let parts: Vec<String> = xs.iter().map(|x| format!("$printable({x})")).collect();
       format!("(console.log({}), undefined)", parts.join(", "))
@@ -1522,15 +2055,16 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
 
     // Strings
     NativeStrConcat => check_binary(proc, &emitted, ctx, |a, b| format!("($toStr({a}) + $toStr({b}))")),
-    NativeStr | TurnString => check_unary(proc, &emitted, ctx, |a| format!("$toStr({a})")),
+    NativeStr => check_unary(proc, &emitted, ctx, |a| format!("$toStr({a})")),
+    TurnString => check_unary(proc, &emitted, ctx, |a| format!("$turnStr({a})")),
     NativeStrCompare => check_binary(proc, &emitted, ctx, |a, b| format!("$compare({a}, {b})")),
     NativeStrCount => check_unary(proc, &emitted, ctx, |a| format!("Array.from({a}).length")),
     NativeStrUtf8ByteCount => check_unary(proc, &emitted, ctx, |a| format!("$utf8ByteCount({a})")),
     NativeStrEmpty => check_unary(proc, &emitted, ctx, |a| format!("(({a}).length === 0)")),
     NativeStrContains => check_binary(proc, &emitted, ctx, |s, idx| format!("$strContains({s}, {idx})")),
     NativeStrIncludes => check_binary(proc, &emitted, ctx, |s, sub| format!("({s}).includes({sub})")),
-    StartsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).startsWith({p})")),
-    EndsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).endsWith({p})")),
+    StartsWith => check_binary(proc, &emitted, ctx, |s, p| format!("$startsWith({s}, {p})")),
+    EndsWith => check_binary(proc, &emitted, ctx, |s, p| format!("$endsWith({s}, {p})")),
     Trim => match emitted.as_slice() {
       [s] => format!("({s}).trim()"),
       [s, ch] => format!("$strTrim({s}, {ch})"),
@@ -1544,25 +2078,25 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStrEscape => check_unary(proc, &emitted, ctx, |s| format!("JSON.stringify({s})")),
     NativeStrPadLeft => check_ternary(proc, &emitted, ctx, |s, n, pat| format!("$strPadLeft({s}, {n}, {pat})")),
     NativeStrPadRight => check_ternary(proc, &emitted, ctx, |s, n, pat| format!("$strPadRight({s}, {n}, {pat})")),
-    Split => check_binary(proc, &emitted, ctx, |s, sep| format!("({s}).split({sep})")),
-    SplitLines => check_unary(proc, &emitted, ctx, |s| format!("({s}).split(/\\r?\\n/)")),
-    NativeStrReplace => check_ternary(proc, &emitted, ctx, |s, from, to| format!("({s}).replaceAll({from}, {to})")),
+    Split => check_binary(proc, &emitted, ctx, |s, sep| format!("$strSplit({s}, {sep})")),
+    SplitLines => check_unary(proc, &emitted, ctx, |s| format!("$splitLines({s})")),
+    NativeStrReplace => check_ternary(proc, &emitted, ctx, |s, from, to| format!("$strReplace({s}, {from}, {to})")),
     NativeStrSlice => match emitted.as_slice() {
-      [s, start] => format!("Array.from({s}).slice({start}).join(\"\")"),
-      [s, start, end] => format!("Array.from({s}).slice({start}, {end}).join(\"\")"),
+      [s, start] => format!("$strSlice({s}, {start})"),
+      [s, start, end] => format!("$strSlice({s}, {start}, {end})"),
       _ => {
         ctx.push_error(format!("proc `{proc}` expects 2 or 3 arguments, got {}", emitted.len()));
         "undefined".to_owned()
       }
     },
-    NativeStrFindIndex => check_binary(proc, &emitted, ctx, |s, sub| format!("({s}).indexOf({sub})")),
+    NativeStrFindIndex => check_binary(proc, &emitted, ctx, |s, sub| format!("$strFindIndex({s}, {sub})")),
     NativeStrFirst => check_unary(proc, &emitted, ctx, |s| format!("$strFirst({s})")),
     NativeStrRest => check_unary(proc, &emitted, ctx, |s| format!("Array.from({s}).slice(1).join(\"\")")),
     NativeStrNth => check_binary(proc, &emitted, ctx, |s, idx| format!("$strNth({s}, {idx})")),
     IsBlank => check_unary(proc, &emitted, ctx, |s| format!("(({s}).trim().length === 0)")),
     NativeJsStrToUpperCase => check_unary(proc, &emitted, ctx, |s| format!("({s}).toUpperCase()")),
     NativeJsStrToLowerCase => check_unary(proc, &emitted, ctx, |s| format!("({s}).toLowerCase()")),
-    ParseFloat => check_unary(proc, &emitted, ctx, |s| format!("Number.parseFloat({s})")),
+    ParseFloat => check_unary(proc, &emitted, ctx, |s| format!("$tryParseFloat({s})")),
 
     // Lists
     List => format!("[{}]", emitted.join(", ")),
@@ -1576,7 +2110,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeListAppend | Append => check_binary(proc, &emitted, ctx, |xs, item| format!("[...({xs}), {item}]")),
     NativeListPrepend | Prepend => check_binary(proc, &emitted, ctx, |xs, item| format!("[{item}, ...({xs})]")),
     NativeListConcat => format!("[].concat({})", emitted.join(", ")),
-    NativeListReverse => check_unary(proc, &emitted, ctx, |xs| format!("[...({xs})].reverse()")),
+    NativeListReverse => check_unary(proc, &emitted, ctx, |xs| format!("$listReverse({xs})")),
     NativeListSlice => match emitted.as_slice() {
       [xs, start] => format!("({xs}).slice({start})"),
       [xs, start, end] => format!("({xs}).slice({start}, {end})"),
@@ -1599,10 +2133,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       }
     },
     NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listContains({xs}, {idx})")),
-    NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("({xs}).some(($el) => $eq($el, {item}))")),
-    NativeListFoldl | Foldl => check_ternary(proc, &emitted, ctx, |xs, init, f| {
-      format!("({xs}).reduce(($acc, $item) => ({f})($acc, $item), {init})")
-    }),
+    NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("$listIncludes({xs}, {item})")),
+    NativeListFoldl | Foldl => check_ternary(proc, &emitted, ctx, |xs, init, f| format!("$listFoldl({xs}, {init}, {f})")),
     NativeListFoldlShortcut => {
       if emitted.len() != 4 {
         ctx.push_error(format!("proc `{proc}` expects 4 arguments, got {}", emitted.len()));
@@ -1610,11 +2142,11 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       }
       format!("$listFoldlShortcut({}, {}, {}, {})", emitted[0], emitted[1], emitted[2], emitted[3])
     }
-    NativeListToSet => check_unary(proc, &emitted, ctx, |xs| format!("new Set({xs})")),
+    NativeListToSet => check_unary(proc, &emitted, ctx, |xs| format!("$listToSet({xs})")),
     NativeListRange | Range => format!("$range({})", emitted.join(", ")),
     NativeBufListNew => format!("[{}]", emitted.join(", ")),
-    NativeBufListPush => check_binary(proc, &emitted, ctx, |b, x| format!("(({b}).push({x}), {b})")),
-    NativeBufListConcat => check_binary(proc, &emitted, ctx, |b, xs| format!("(({b}).push(...({xs})), {b})")),
+    NativeBufListPush => check_binary(proc, &emitted, ctx, |b, x| format!("$bufListPush({b}, {x})")),
+    NativeBufListConcat => check_binary(proc, &emitted, ctx, |b, xs| format!("$bufListConcat({b}, {xs})")),
     NativeBufListToList => check_unary(proc, &emitted, ctx, |b| format!("({b}).slice()")),
     NativeBufListCount => check_unary(proc, &emitted, ctx, |b| format!("({b}).length")),
 
@@ -1653,14 +2185,21 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       format!("$mapDissoc({})", emitted.join(", "))
     }
     NativeMerge => check_binary(proc, &emitted, ctx, |a, b| format!("$mapMerge({a}, {b})")),
-    NativeMapKeys => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).keys())")),
+    NativeMapKeys => check_unary(proc, &emitted, ctx, |m| format!("new Set(({m}).keys())")),
     NativeMapVals => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).values())")),
-    NativeMapToList | ToPairs => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).entries())")),
+    NativeMapToList => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).entries())")),
+    ToPairs => check_unary(proc, &emitted, ctx, |m| format!("$toPairs({m})")),
     NativeMapFoldKv => check_ternary(proc, &emitted, ctx, |m, init, f| format!("$mapFoldKv({m}, {init}, {f})")),
     NativeMapDestruct => check_unary(proc, &emitted, ctx, |m| format!("$mapDestruct({m})")),
 
     // Sets
-    Set => format!("new Set([{}])", emitted.join(", ")),
+    Set => {
+      if emitted.is_empty() {
+        "new Set()".to_owned()
+      } else {
+        format!("$setInclude(new Set(), {})", emitted.join(", "))
+      }
+    }
     NativeSetCount => check_unary(proc, &emitted, ctx, |s| format!("({s}).size")),
     NativeSetEmpty => check_unary(proc, &emitted, ctx, |s| format!("(({s}).size === 0)")),
     NativeSetIncludes => check_binary(proc, &emitted, ctx, |s, x| format!("$setHas({s}, {x})")),
@@ -1684,21 +2223,45 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeSetToList => check_unary(proc, &emitted, ctx, |s| format!("Array.from({s})")),
     NativeSetDestruct => check_unary(proc, &emitted, ctx, |s| format!("$setDestruct({s})")),
 
-    // Nominal struct/enum reflection procs
+    // Nominal struct/enum & anonymous tuple (`::`) procs
     NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
     NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
-    NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("({e}).fields.length")),
-    NativeEnumNth => check_binary(proc, &emitted, ctx, |e, idx| format!("({e}).fields[{idx}]")),
+    NativeEnum => {
+      if emitted.is_empty() {
+        ctx.push_error(format!("proc `{proc}` expects at least 1 argument, got 0"));
+        return "undefined".to_owned();
+      }
+      format!("$anonEnum({})", emitted.join(", "))
+    }
+    NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("(({e}).fields.length + 1)")),
+    NativeEnumNth => check_binary(proc, &emitted, ctx, |e, idx| format!("$tupleNth({e}, {idx})")),
+    NativeEnumAssoc => check_ternary(proc, &emitted, ctx, |e, idx, val| format!("$enumAssoc({e}, {idx}, {val})")),
 
     // Buffers
+    NativeBuffer => {
+      if emitted.is_empty() {
+        "new Uint8Array(0)".to_owned()
+      } else {
+        format!("$buffer({})", emitted.join(", "))
+      }
+    }
     NativeBufferCount => check_unary(proc, &emitted, ctx, |b| format!("({b}).length")),
     NativeBufferFromUtf8 => check_unary(proc, &emitted, ctx, |s| format!("$utf8Encode({s})")),
-    NativeBufferToUtf8 => check_unary(proc, &emitted, ctx, |b| format!("$utf8Decode({b})")),
+    NativeBufferToUtf8 => match emitted.as_slice() {
+      [b] => format!("$bufferToUtf8({b})"),
+      [result_def, b] => format!("({result_def}, $bufferToUtf8({b}))"),
+      _ => {
+        ctx.push_error(format!("proc `{proc}` expects 1 or 2 arguments, got {}", emitted.len()));
+        "undefined".to_owned()
+      }
+    },
 
-    // Refs
-    Ref => check_unary(proc, &emitted, ctx, |v| format!("({{ __kind: \"ref\", value: {v} }})")),
-    AtomDeref => check_unary(proc, &emitted, ctx, |r| format!("({r}).value")),
+    // Refs & Watches
+    Ref => check_unary(proc, &emitted, ctx, |v| format!("new $Ref({v})")),
+    AtomDeref => check_unary(proc, &emitted, ctx, |r| format!("$deref({r})")),
+    AddWatch => check_ternary(proc, &emitted, ctx, |r, k, f| format!("$addWatch({r}, {k}, {f})")),
+    RemoveWatch => check_binary(proc, &emitted, ctx, |r, k| format!("$removeWatch({r}, {k})")),
 
     // Type predicates
     NilQuestion => check_unary(proc, &emitted, ctx, |v| format!("({v} === null)")),
@@ -1718,7 +2281,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       let msg = emitted.first().cloned().unwrap_or_else(|| js_string(&format!("trap: {proc}")));
       format!("$raise({msg})")
     }
-    TurnTag => check_unary(proc, &emitted, ctx, |v| format!("Symbol.for(\":\" + $toStr({v}))")),
+    TurnTag => check_unary(proc, &emitted, ctx, |v| format!("Symbol.for(\":\" + $turnStr({v}))")),
     NativeGetCalcitBackend | NativeGetCalcitRunningMode => "\"js\"".to_owned(),
 
     other => {
@@ -1755,6 +2318,14 @@ fn check_ternary(
     return "undefined".to_owned();
   }
   f(&emitted[0], &emitted[1], &emitted[2])
+}
+
+fn is_primitive_js_key_type(ty: &calcit_core::calcit::CalcitTypeAnnotation) -> bool {
+  use calcit_core::calcit::CalcitTypeAnnotation as T;
+  matches!(
+    T::expand_schema_alias(&Arc::new(ty.clone())).as_ref(),
+    T::Unit | T::Nil | T::Bool | T::Number | T::Numeric(_) | T::String | T::Tag | T::Never
+  )
 }
 
 fn struct_id(s: &CalcitStructDef, fallback_ns: Option<&str>, fallback_name: Option<&str>) -> String {
@@ -1982,6 +2553,14 @@ function $traitCall(traitName, method, receiver, ...args) {
     if (typeof fn !== "function") throw new Error(`Missing method ${method} on dyn ${traitName}`);
     return fn(receiver.value, ...args);
   }
+  const typeName = $typeNameOf(receiver);
+  if (!typeName) {
+    if (method === "eq?") return $eq(receiver, args[0]);
+    if (method === "compare") return $compare(receiver, args[0]);
+    if (method === "len" || method === "count") return $count(receiver);
+    if (method === "to-string") return $turnStr(receiver);
+    return $callMethod(receiver, method, ...args);
+  }
   const vtable = $lookupImpl(receiver, traitName);
   const fn = vtable[method];
   if (typeof fn !== "function") throw new Error(`Missing method ${method} on trait ${traitName}`);
@@ -2005,8 +2584,14 @@ function $callMethod(receiver, method, ...args) {
       }
     }
   }
-  if (receiver && receiver.__kind === "ref" && method === "deref" && args.length === 0) {
-    return receiver.value;
+  if ($isRef(receiver)) {
+    switch (method) {
+      case "deref": return receiver.value;
+      case "add-watch":
+      case "add-watch!": return $addWatch(receiver, args[0], args[1]);
+      case "remove-watch":
+      case "remove-watch!": return $removeWatch(receiver, args[0]);
+    }
   }
   if (receiver && receiver.__enum === "calcit.core/Option") {
     switch (method) {
@@ -2015,6 +2600,7 @@ function $callMethod(receiver, method, ...args) {
       case "unwrap": return $optionUnwrap(receiver);
       case "unwrap-or": return $optionUnwrapOr(receiver, args[0]);
       case "map": return $optionMap(receiver, args[0]);
+      case "and-then": return $optionAndThen(receiver, args[0]);
     }
   }
   if (receiver && receiver.__enum === "calcit.core/Result") {
@@ -2024,10 +2610,22 @@ function $callMethod(receiver, method, ...args) {
       case "unwrap": return $resultUnwrap(receiver);
       case "unwrap-or": return $resultUnwrapOr(receiver, args[0]);
       case "map": return $resultMap(receiver, args[0]);
+      case "map-err": return $resultMapErr(receiver, args[0]);
+      case "and-then": return $resultAndThen(receiver, args[0]);
+    }
+  }
+  if (receiver instanceof Uint8Array) {
+    switch (method) {
+      case "len":
+      case "count": return receiver.length;
+      case "empty?": return receiver.length === 0;
+      case "to-utf8": return $bufferToUtf8(receiver);
+      case "eq?": return $eq(receiver, args[0]);
     }
   }
   if (Array.isArray(receiver)) {
     switch (method) {
+      case "len":
       case "count": return receiver.length;
       case "empty?": return receiver.length === 0;
       case "first": return $listFirst(receiver);
@@ -2037,57 +2635,90 @@ function $callMethod(receiver, method, ...args) {
       case "nth":
       case "get": return $nth(receiver, args[0]);
       case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
+      case "take": return $listTake(receiver, args[0]);
+      case "take-last": return $listTakeLast(receiver, args[0]);
+      case "drop": return $listDrop(receiver, args[0]);
       case "append": return [...receiver, args[0]];
       case "prepend": return [args[0], ...receiver];
       case "concat": return [].concat(receiver, ...args);
-      case "reverse": return [...receiver].reverse();
+      case "reverse": return $listReverse(receiver);
+      case "intersperse":
+      case "interpose": return $intersperse(receiver, args[0]);
+      case "join-string":
+      case "join-str": return $joinString(receiver, args[0]);
       case "assoc": return $listAssoc(receiver, args[0], args[1]);
+      case "assoc-before": return $listAssocBefore(receiver, args[0], args[1]);
+      case "assoc-after": return $listAssocAfter(receiver, args[0], args[1]);
       case "dissoc": return $listDissoc(receiver, args[0]);
-      case "contains?": return $listContains(receiver, args[0]);
-      case "includes?": return receiver.some(($el) => $eq($el, args[0]));
-      case "map": return receiver.map(($item) => args[0]($item));
-      case "filter": return receiver.filter(($item) => Boolean(args[0]($item)));
+      case "contains?":
+      case "contains-index?": return $listContains(receiver, args[0]);
+      case "includes?": return $listIncludes(receiver, args[0]);
+      case "map": return $listMap(receiver, args[0]);
+      case "map-indexed": return $listMapIndexed(receiver, args[0]);
+      case "filter": return $listFilter(receiver, args[0]);
+      case "fold":
       case "foldl":
-      case "reduce": return receiver.reduce(($acc, $item) => args[1]($acc, $item), args[0]);
-      case "to-set": return new Set(receiver);
+      case "reduce": return $listFoldl(receiver, args[0], args[1]);
+      case "each": return $each(receiver, args[0]);
+      case "find": return $listFind(receiver, args[0]);
+      case "find-index": return $listFindIndex(receiver, args[0]);
+      case "index-of": return $listIndexOf(receiver, args[0]);
+      case "group-by": return $groupBy(receiver, args[0]);
+      case "pairs-map": return $pairsMap(receiver);
+      case "to-list": return receiver;
+      case "to-set": return $listToSet(receiver);
       case "distinct": return $listDistinct(receiver);
       case "sort": return $listSort(receiver, args.length > 0 ? args[0] : $compare);
       case "any?": return $any(receiver, args[0]);
       case "every?": return $every(receiver, args[0]);
+      case "eq?": return $eq(receiver, args[0]);
     }
   }
   if (receiver instanceof Set) {
     switch (method) {
+      case "len":
       case "count": return receiver.size;
       case "empty?": return receiver.size === 0;
+      case "contains?":
       case "includes?": return $setHas(receiver, args[0]);
       case "include": return $setInclude(receiver, ...args);
       case "exclude": return $setExclude(receiver, ...args);
-      case "union": return $setUnion(receiver, args[0]);
-      case "difference": return $setDiff(receiver, args[0]);
-      case "intersection": return $setInter(receiver, args[0]);
+      case "union": return $setUnion(receiver, ...args);
+      case "difference": return $setDiff(receiver, ...args);
+      case "intersection": return $setInter(receiver, ...args);
       case "to-list": return Array.from(receiver);
+      case "to-set": return receiver;
       case "map": return $setMap(receiver, args[0]);
       case "filter": return $setFilter(receiver, args[0]);
+      case "destruct": return $setDestruct(receiver);
+      case "eq?": return $eq(receiver, args[0]);
     }
   }
   if (receiver instanceof Map) {
     switch (method) {
+      case "len":
       case "count": return receiver.size;
       case "empty?": return receiver.size === 0;
       case "get": return $mapGet(receiver, args[0]);
-      case "contains?": return $mapHas(receiver, args[0]);
-      case "includes?": return $mapIncludes(receiver, args[0]);
+      case "contains?":
+      case "contains-key?": return $mapHas(receiver, args[0]);
+      case "includes?":
+      case "contains-value?": return $mapIncludes(receiver, args[0]);
       case "assoc": return $mapAssoc(receiver, ...args);
       case "dissoc": return $mapDissoc(receiver, ...args);
-      case "merge": return $mapMerge(receiver, args[0]);
-      case "keys": return Array.from(receiver.keys());
-      case "vals": return Array.from(receiver.values());
-      case "to-list":
-      case "to-pairs": return Array.from(receiver.entries());
+      case "merge": return $mapMerge(receiver, ...args);
+      case "keys": return new Set(receiver.keys());
+      case "vals":
+      case "values": return Array.from(receiver.values());
+      case "distinct-values": return $mapDistinctValues(receiver);
+      case "to-list": return Array.from(receiver.entries());
+      case "to-pairs": return $toPairs(receiver);
+      case "to-map": return receiver;
       case "map": return $mapMap(receiver, args[0]);
+      case "map-list": return $mapMapList(receiver, args[0]);
       case "filter": return $mapFilter(receiver, args[0]);
       case "destruct": return $mapDestruct(receiver);
+      case "eq?": return $eq(receiver, args[0]);
     }
     if (args.length === 0) {
       const key = Symbol.for(":" + method);
@@ -2096,27 +2727,36 @@ function $callMethod(receiver, method, ...args) {
   }
   if (typeof receiver === "string") {
     switch (method) {
+      case "len":
       case "count": return Array.from(receiver).length;
       case "utf8-byte-count": return $utf8ByteCount(receiver);
       case "empty?": return receiver.length === 0;
       case "blank?": return receiver.trim().length === 0;
       case "trim": return args.length === 0 ? receiver.trim() : $strTrim(receiver, args[0]);
-      case "split": return receiver.split(args[0]);
-      case "split-lines": return receiver.split(/\r?\n/);
-      case "starts-with?": return receiver.startsWith(args[0]);
-      case "ends-with?": return receiver.endsWith(args[0]);
+      case "split": return $strSplit(receiver, args[0]);
+      case "split-lines": return $splitLines(receiver);
+      case "starts-with?": return $startsWith(receiver, args[0]);
+      case "ends-with?": return $endsWith(receiver, args[0]);
+      case "strip-prefix": return $stripPrefix(receiver, args[0]);
+      case "strip-suffix": return $stripSuffix(receiver, args[0]);
       case "includes?": return receiver.includes(args[0]);
-      case "contains?": return $strContains(receiver, args[0]);
-      case "replace": return receiver.replaceAll(args[0], args[1]);
+      case "contains?":
+      case "contains-index?": return $strContains(receiver, args[0]);
+      case "replace": return $strReplace(receiver, args[0], args[1]);
       case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
       case "first": return $strFirst(receiver);
+      case "last": return $strLast(receiver);
       case "rest": return Array.from(receiver).slice(1).join("");
-      case "nth": return $strNth(receiver, args[0]);
-      case "find-index": return receiver.indexOf(args[0]);
+      case "nth":
+      case "get": return $strNth(receiver, args[0]);
+      case "find-index": return $strFindIndexOpt(receiver, args[0]);
+      case "parse-float": return $parseFloatResult(receiver);
+      case "to-utf8-bytes": return $utf8Encode(receiver);
       case "escape": return JSON.stringify(receiver);
       case "pad-left": return $strPadLeft(receiver, args[0], args[1]);
       case "pad-right": return $strPadRight(receiver, args[0], args[1]);
       case "to-string": return receiver;
+      case "eq?": return receiver === args[0];
     }
   }
   if (typeof receiver === "number") {
@@ -2133,8 +2773,18 @@ function $callMethod(receiver, method, ...args) {
       case "integer?": return Number.isInteger(receiver);
       case "format": return receiver.toFixed(args[0]);
       case "display-by": return receiver.toString(args[0]);
-      case "to-string": return String(receiver);
+      case "to-string": return $formatNumber(receiver);
+      case "eq?": return $eq(receiver, args[0]);
     }
+  }
+  if (typeof receiver === "boolean" || typeof receiver === "symbol") {
+    if (method === "to-string") return $turnStr(receiver);
+    if (method === "eq?") return receiver === args[0];
+  }
+  if ($isStruct(receiver) || $isEnum(receiver)) {
+    if (method === "eq?") return $eq(receiver, args[0]);
+    if (method === "count") return $count(receiver);
+    if (method === "contains?" && $isStruct(receiver)) return $structContains(receiver, args[0]);
   }
   throw new Error(`Unsupported method .${method} on value`);
 }
@@ -2150,24 +2800,114 @@ function $anyDowncast(boxed, typeKey, typeHash) {
   return $none;
 }
 
+class $Ref {
+  constructor(value, path = "") {
+    this.__kind = "ref";
+    this.path = path;
+    this.value = value;
+    this.watches = new Map();
+  }
+}
+
+function $isRef(v) {
+  return v instanceof $Ref || (v !== null && typeof v === "object" && v.__kind === "ref");
+}
+
+function $defref(path, initFactory) {
+  const reg = (globalThis[Symbol.for("calcit.typed_ir.refs")] ??= new Map());
+  if (reg.has(path)) return reg.get(path);
+  const cell = new $Ref(initFactory(), path);
+  reg.set(path, cell);
+  return cell;
+}
+
+function $deref(target) {
+  if (!$isRef(target)) throw new TypeError("deref expected a Ref");
+  return target.value;
+}
+
 function $resetRef(target, value) {
+  if (!$isRef(target)) throw new TypeError("reset! expected a Ref");
+  const prev = target.value;
   target.value = value;
+  if (target.watches && target.watches.size > 0) {
+    for (const watchFn of Array.from(target.watches.values())) {
+      watchFn(value, prev);
+    }
+  }
   return value;
+}
+
+function $swapRef(target, fn, ...args) {
+  if (!$isRef(target)) throw new TypeError("swap! expected a Ref");
+  if (typeof fn !== "function") throw new TypeError("swap! expected an updater function");
+  return $resetRef(target, fn(target.value, ...args));
+}
+
+function $watchKeyLabel(key) {
+  if (typeof key === "symbol") {
+    return (Symbol.keyFor(key) ?? String(key)).replace(/^:/, "");
+  }
+  return String(key);
+}
+
+function $addWatch(target, key, fn) {
+  if (!$isRef(target)) throw new TypeError("add-watch! expected a Ref");
+  if (typeof key !== "symbol") throw new TypeError("add-watch! expected a Tag key");
+  if (typeof fn !== "function") throw new TypeError("add-watch! expected a watcher function");
+  const watches = (target.watches ??= new Map());
+  if (watches.has(key)) {
+    throw new Error(`add-watch! failed: listener with key \`${$watchKeyLabel(key)}\` already existed`);
+  }
+  watches.set(key, fn);
+  return undefined;
+}
+
+function $removeWatch(target, key) {
+  if (!$isRef(target)) throw new TypeError("remove-watch! expected a Ref");
+  if (typeof key !== "symbol") throw new TypeError("remove-watch! expected a Tag key");
+  const watches = target.watches;
+  if (!watches || !watches.has(key)) {
+    throw new Error(`remove-watch! failed: listener with key \`${$watchKeyLabel(key)}\` not found`);
+  }
+  watches.delete(key);
+  return undefined;
 }
 
 function $raise(msg) {
   throw new Error($toStr(msg));
 }
 
+function $formatNumber(n) {
+  if (Object.is(n, -0)) return "-0";
+  if (n === Infinity) return "inf";
+  if (n === -Infinity) return "-inf";
+  return String(n);
+}
+
 function $toStr(v) {
   if (v === null) return "nil";
-  if (v === undefined) return "unit";
+  if (v === undefined) return "&unit";
+  if (typeof v === "number") return $formatNumber(v);
   if (typeof v === "symbol") return Symbol.keyFor(v) ?? v.toString();
+  if (v instanceof Uint8Array) {
+    if (v.length === 0) return "(&buffer)";
+    return "(&buffer " + Array.from(v, (b) => b.toString(16).padStart(2, "0")).join(" ") + ")";
+  }
   return String(v);
 }
 
+function $turnStr(v) {
+  if (v === null) throw new TypeError("&turn-string does not accept nil");
+  if (typeof v === "symbol") {
+    const key = Symbol.keyFor(v);
+    return key !== undefined ? key.replace(/^:/, "") : v.toString();
+  }
+  return $toStr(v);
+}
+
 function $eq(a, b) {
-  if (a === b) return true;
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
   if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
@@ -2193,7 +2933,11 @@ function $eq(a, b) {
     return true;
   }
   if ("__enum" in a && "__enum" in b) {
-    return a.__enum === b.__enum && a.tag === b.tag && $eq(a.fields, b.fields);
+    if (a.__enum !== b.__enum) return false;
+    const sameTag = ("tagVal" in a || "tagVal" in b)
+      ? $eq(a.tagVal !== undefined ? a.tagVal : Symbol.for(":" + a.tag), b.tagVal !== undefined ? b.tagVal : Symbol.for(":" + b.tag))
+      : a.tag === b.tag;
+    return sameTag && $eq(a.fields, b.fields);
   }
   if ("__struct" in a && "__struct" in b) {
     if (a.__struct !== b.__struct) return false;
@@ -2327,11 +3071,26 @@ function $mapDissoc(m, ...keys) {
   return next;
 }
 
-function $mapMerge(a, b) {
-  const next = new Map(a);
-  for (const [k, v] of b) {
-    const hit = $mapFindKey(next, k);
-    next.set(hit.found ? hit.key : k, v);
+function $mapMerge(base, ...others) {
+  if ($isStruct(base)) {
+    const patch = {};
+    for (const m of others) {
+      for (const [k, v] of m) {
+        const field = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
+        if (!Object.prototype.hasOwnProperty.call(base, field) || field === "__struct") {
+          throw new Error(`&map:merge invalid field \`${field}\` for struct ${base.__struct}`);
+        }
+        patch[field] = v;
+      }
+    }
+    return Object.freeze({ ...base, ...patch });
+  }
+  const next = new Map(base);
+  for (const m of others) {
+    for (const [k, v] of m) {
+      const hit = $mapFindKey(next, k);
+      next.set(hit.found ? hit.key : k, v);
+    }
   }
   return next;
 }
@@ -2369,30 +3128,41 @@ function $setExclude(s, ...xs) {
   return next;
 }
 
-function $setUnion(a, b) {
-  const next = new Set(a);
-  for (const x of b) {
-    if (!$setHas(next, x)) next.add(x);
+function $setUnion(base, ...others) {
+  const next = new Set(base);
+  for (const b of others) {
+    for (const x of b) {
+      if (!$setHas(next, x)) next.add(x);
+    }
   }
   return next;
 }
 
-function $setDiff(a, b) {
-  const next = new Set();
-  for (const x of a) if (!$setHas(b, x)) next.add(x);
-  return next;
+function $setDiff(base, ...others) {
+  let current = new Set(base);
+  for (const b of others) {
+    const next = new Set();
+    for (const x of current) if (!$setHas(b, x)) next.add(x);
+    current = next;
+  }
+  return current;
 }
 
-function $setInter(a, b) {
-  const next = new Set();
-  for (const x of a) if ($setHas(b, x)) next.add(x);
-  return next;
+function $setInter(base, ...others) {
+  let current = new Set(base);
+  for (const b of others) {
+    const next = new Set();
+    for (const x of current) if ($setHas(b, x)) next.add(x);
+    current = next;
+  }
+  return current;
 }
 
 let $textEncoder = null;
-let $textDecoder = null;
+let $fatalUtf8Decoder = null;
 
 function $utf8Encode(s) {
+  if (typeof s !== "string") throw new TypeError(`&buffer:from-utf8 expected a String, got ${$toStr(s)}`);
   if (!$textEncoder) $textEncoder = new TextEncoder();
   return $textEncoder.encode(s);
 }
@@ -2401,9 +3171,37 @@ function $utf8ByteCount(s) {
   return $utf8Encode(s).length;
 }
 
-function $utf8Decode(bytes) {
-  if (!$textDecoder) $textDecoder = new TextDecoder();
-  return $textDecoder.decode(bytes);
+function $buffer(...xs) {
+  const out = new Uint8Array(xs.length);
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    if (typeof x === "number") {
+      out[i] = Math.min(255, Math.max(0, Math.round(x)));
+    } else if (typeof x === "string") {
+      if (x.length !== 2 || !/^[0-9a-fA-F]{2}$/.test(x)) {
+        throw new Error(`&buffer expected a length 2 hex string, but received: ${x}`);
+      }
+      out[i] = Number.parseInt(x, 16);
+    } else {
+      throw new Error(`&buffer expected a number or hex string, but received: ${$toStr(x)}`);
+    }
+  }
+  return out;
+}
+
+function $bufferToUtf8(bytes) {
+  if (!(bytes instanceof Uint8Array)) {
+    throw new TypeError(`&buffer:to-utf8 expected a Buffer, got ${$toStr(bytes)}`);
+  }
+  try {
+    if (!$fatalUtf8Decoder) {
+      $fatalUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    }
+    return $ok($fatalUtf8Decoder.decode(bytes));
+  } catch (cause) {
+    const msg = cause instanceof Error ? cause.message : String(cause);
+    return $err(`invalid UTF-8 bytes: ${msg}`);
+  }
 }
 
 function $printable(v) {
@@ -2480,12 +3278,12 @@ function $count(v) {
   if (v instanceof Map || v instanceof Set) return v.size;
   if (typeof v === "string") return Array.from(v).length;
   if ($isStruct(v)) return Object.keys(v).length - 1;
-  if ($isEnum(v)) return v.fields.length;
+  if ($isEnum(v)) return v.fields.length + 1;
   throw new Error(`count unsupported on value: ${$toStr(v)}`);
 }
 
 function $isEmpty(v) {
-  if (Array.isArray(v)) return v.length === 0;
+  if (Array.isArray(v) || v instanceof Uint8Array) return v.length === 0;
   if (v instanceof Map || v instanceof Set) return v.size === 0;
   if (typeof v === "string") return v.length === 0;
   throw new Error(`empty? unsupported on value: ${$toStr(v)}`);
@@ -2503,23 +3301,74 @@ function $rest(v) {
   throw new Error(`rest unsupported on value: ${$toStr(v)}`);
 }
 
+function $strLast(s) {
+  const chars = Array.from(s);
+  return chars.length === 0 ? $none : $some(chars[chars.length - 1]);
+}
+
+function $anonEnum(tagVal, ...fields) {
+  const tag = typeof tagVal === "symbol"
+    ? (Symbol.keyFor(tagVal) ?? String(tagVal)).replace(/^:/, "")
+    : $toStr(tagVal);
+  return Object.freeze({ __enum: "AnonymousEnum", tag, tagVal, fields });
+}
+
+function $tupleNth(v, idx) {
+  if (!Number.isInteger(idx) || idx < 0) {
+    throw new RangeError(`tuple index must be a non-negative integer, got ${idx}`);
+  }
+  if (Array.isArray(v)) {
+    if (idx >= v.length) throw new RangeError(`tuple index ${idx} out of range for length ${v.length}`);
+    return v[idx];
+  }
+  if ($isEnum(v)) {
+    if (idx === 0) return v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag);
+    if (idx - 1 < v.fields.length) return v.fields[idx - 1];
+    throw new RangeError(`&enum:nth index out of range: ${idx}`);
+  }
+  throw new TypeError(`&tuple:nth expected a tuple or enum, got ${$toStr(v)}`);
+}
+
+function $enumAssoc(e, idx, val) {
+  if (!$isEnum(e)) throw new TypeError(`&enum:assoc expected an enum, got ${$toStr(e)}`);
+  if (!Number.isInteger(idx) || idx < 0) throw new RangeError(`&enum:assoc invalid index ${idx}`);
+  if (idx === 0) {
+    const tag = typeof val === "symbol" ? (Symbol.keyFor(val) ?? String(val)).replace(/^:/, "") : $toStr(val);
+    return Object.freeze({ __enum: e.__enum, tag, tagVal: val, fields: e.fields.slice() });
+  }
+  if (idx - 1 >= e.fields.length) throw new RangeError(`&enum:assoc index out of range: ${idx}`);
+  const nextFields = e.fields.slice();
+  nextFields[idx - 1] = val;
+  return Object.freeze({
+    __enum: e.__enum,
+    tag: e.tag,
+    ...(e.tagVal !== undefined ? { tagVal: e.tagVal } : {}),
+    fields: nextFields,
+  });
+}
+
 function $nth(v, idx) {
   if (!Number.isInteger(idx) || idx < 0) return $none;
   if (Array.isArray(v)) return idx < v.length ? $some(v[idx]) : $none;
   if (typeof v === "string") return $strNth(v, idx);
-  if ($isEnum(v)) return idx < v.fields.length ? $some(v.fields[idx]) : $none;
+  if ($isEnum(v)) {
+    if (idx === 0) return $some(v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag));
+    return idx - 1 < v.fields.length ? $some(v.fields[idx - 1]) : $none;
+  }
   return $none;
 }
 
 function $get(coll, k) {
   if (coll instanceof Map) return $mapGet(coll, k);
   if (Array.isArray(coll)) return $nth(coll, k);
+  if (typeof coll === "string") return $strNth(coll, k);
   return $none;
 }
 
 function $assoc(coll, ...args) {
   if (coll instanceof Map) return $mapAssoc(coll, ...args);
   if (Array.isArray(coll) && args.length === 2) return $listAssoc(coll, args[0], args[1]);
+  if ($isEnum(coll) && args.length === 2) return $enumAssoc(coll, args[0], args[1]);
   throw new Error("assoc unsupported on receiver");
 }
 
@@ -2529,8 +3378,24 @@ function $dissoc(coll, ...args) {
   throw new Error("dissoc unsupported on receiver");
 }
 
+function $update(coll, k, f) {
+  if (coll instanceof Map) {
+    const hit = $mapFindKey(coll, k);
+    if (!hit.found) return coll;
+    const next = new Map(coll);
+    next.set(hit.key, f(coll.get(hit.key)));
+    return next;
+  }
+  if (Array.isArray(coll)) {
+    if (!Number.isInteger(k) || k < 0 || k >= coll.length) return coll;
+    return $listAssoc(coll, k, f(coll[k]));
+  }
+  throw new Error("update unsupported on receiver");
+}
+
 function $contains(coll, k) {
   if (coll instanceof Map) return $mapHas(coll, k);
+  if (coll instanceof Set) return $setHas(coll, k);
   if (Array.isArray(coll)) return $listContains(coll, k);
   if (typeof coll === "string") return $strContains(coll, k);
   if ($isStruct(coll)) return $structContains(coll, k);
@@ -2709,6 +3574,10 @@ function $optionMap(opt, f) {
   return opt && opt.tag === "some" ? $some(f(opt.fields[0])) : $none;
 }
 
+function $optionAndThen(opt, f) {
+  return opt && opt.tag === "some" ? f(opt.fields[0]) : $none;
+}
+
 function $resultUnwrap(res) {
   if (res && res.tag === "ok") return res.fields[0];
   throw new Error(`result:unwrap called on Result :err: ${$toStr(res?.fields?.[0])}`);
@@ -2720,6 +3589,270 @@ function $resultUnwrapOr(res, fallback) {
 
 function $resultMap(res, f) {
   return res && res.tag === "ok" ? $ok(f(res.fields[0])) : res;
+}
+
+function $resultMapErr(res, f) {
+  return res && res.tag === "err" ? $err(f(res.fields[0])) : res;
+}
+
+function $resultAndThen(res, f) {
+  return res && res.tag === "ok" ? f(res.fields[0]) : res;
+}
+
+function $ltChain(...xs) {
+  for (let i = 1; i < xs.length; i++) if (!(xs[i - 1] < xs[i])) return false;
+  return true;
+}
+
+function $gtChain(...xs) {
+  for (let i = 1; i < xs.length; i++) if (!(xs[i - 1] > xs[i])) return false;
+  return true;
+}
+
+function $leChain(...xs) {
+  for (let i = 1; i < xs.length; i++) if (!(xs[i - 1] <= xs[i])) return false;
+  return true;
+}
+
+function $geChain(...xs) {
+  for (let i = 1; i < xs.length; i++) if (!(xs[i - 1] >= xs[i])) return false;
+  return true;
+}
+
+function $startsWith(s, pat) {
+  const left = typeof s === "symbol" ? (Symbol.keyFor(s) ?? "").replace(/^:/, "") : s;
+  const right = typeof pat === "symbol" ? (Symbol.keyFor(pat) ?? "").replace(/^:/, "") : pat;
+  return left.startsWith(right);
+}
+
+function $endsWith(s, pat) {
+  return s.endsWith(pat);
+}
+
+function $strSplit(s, sep) {
+  if (sep === "") return Array.from(s);
+  return s.split(sep).filter((piece) => piece !== "");
+}
+
+function $splitLines(s) {
+  if (s.length === 0) return [];
+  const trimmed = s.endsWith("\r\n") ? s.slice(0, -2) : (s.endsWith("\n") ? s.slice(0, -1) : s);
+  return trimmed.split(/\r?\n/);
+}
+
+function $strReplace(s, from, to) {
+  return s.replaceAll(from, to);
+}
+
+function $stripPrefix(s, p) {
+  return s.startsWith(p) ? s.slice(p.length) : s;
+}
+
+function $stripSuffix(s, p) {
+  return p.length > 0 && s.endsWith(p) ? s.slice(0, s.length - p.length) : s;
+}
+
+function $strSlice(s, start, end) {
+  const chars = Array.from(s);
+  const from = Math.max(0, start);
+  if (end === undefined) return chars.slice(from).join("");
+  if (from >= end) return "";
+  return chars.slice(from, end).join("");
+}
+
+function $strFindIndex(s, sub) {
+  const idx = s.indexOf(sub);
+  return idx === -1 ? -1 : Array.from(s.slice(0, idx)).length;
+}
+
+function $strFindIndexOpt(s, sub) {
+  const idx = $strFindIndex(s, sub);
+  return idx === -1 ? $none : $some(idx);
+}
+
+function $tryParseFloat(s) {
+  if (typeof s !== "string") throw new TypeError("&parse-float expected a String");
+  if (/^[+-]?nan$/i.test(s)) return $some(NaN);
+  if (/^[+-]?(?:inf|infinity)$/i.test(s)) return $some(s.startsWith("-") ? -Infinity : Infinity);
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(s)) return $none;
+  const val = Number(s);
+  return Number.isNaN(val) ? $none : $some(val);
+}
+
+function $parseFloatResult(s) {
+  const parsed = $tryParseFloat(s);
+  return parsed.tag === "some" ? $ok(parsed.fields[0]) : $err(s);
+}
+
+function $joinString(xs, sep) {
+  return xs.map($toStr).join(sep);
+}
+
+function $intersperse(xs, sep) {
+  if (xs.length <= 1) return xs.slice();
+  const out = new Array(xs.length * 2 - 1);
+  out[0] = xs[0];
+  for (let i = 1; i < xs.length; i++) {
+    out[i * 2 - 1] = sep;
+    out[i * 2] = xs[i];
+  }
+  return out;
+}
+
+function $listReverse(xs) {
+  return xs.slice().reverse();
+}
+
+function $listTake(xs, n) {
+  return n <= 0 ? [] : xs.slice(0, n);
+}
+
+function $listTakeLast(xs, n) {
+  if (n <= 0) return [];
+  return n >= xs.length ? xs.slice() : xs.slice(xs.length - n);
+}
+
+function $listDrop(xs, n) {
+  if (n <= 0) return xs.slice();
+  return n >= xs.length ? [] : xs.slice(n);
+}
+
+function $listIncludes(xs, item) {
+  return xs.some(($el) => $eq($el, item));
+}
+
+function $listMap(xs, f) {
+  return xs.map(($item) => f($item));
+}
+
+function $listMapIndexed(xs, f) {
+  return xs.map(($item, $idx) => f($idx, $item));
+}
+
+function $listFilter(xs, f) {
+  return xs.filter(($item) => Boolean(f($item)));
+}
+
+function $listFoldl(xs, init, f) {
+  return xs.reduce(($acc, $item) => f($acc, $item), init);
+}
+
+function $each(coll, f) {
+  for (const item of coll) f(item);
+  return undefined;
+}
+
+function $listFind(xs, f) {
+  for (const item of xs) if (f(item)) return $some(item);
+  return $none;
+}
+
+function $listFindIndex(xs, f) {
+  for (let i = 0; i < xs.length; i++) if (f(xs[i])) return $some(i);
+  return $none;
+}
+
+function $listIndexOf(xs, target) {
+  for (let i = 0; i < xs.length; i++) if ($eq(xs[i], target)) return $some(i);
+  return $none;
+}
+
+function $listToSet(xs) {
+  return $setInclude(new Set(), ...xs);
+}
+
+function $bufListPush(b, x) {
+  b.push(x);
+  return b;
+}
+
+function $bufListConcat(b, xs) {
+  b.push(...xs);
+  return b;
+}
+
+function $toList(coll) {
+  if (Array.isArray(coll)) return coll.slice();
+  if (coll instanceof Set) return Array.from(coll);
+  if (coll instanceof Map) return Array.from(coll.entries());
+  throw new Error("to-list unsupported on receiver");
+}
+
+function $toPairs(coll) {
+  if (coll instanceof Map) return new Set(Array.from(coll.entries()));
+  if ($isStruct(coll)) {
+    const out = new Set();
+    for (const k of Object.keys(coll)) {
+      if (k !== "__struct") out.add([Symbol.for(":" + k), coll[k]]);
+    }
+    return out;
+  }
+  throw new Error("to-pairs unsupported on receiver");
+}
+
+function $pairsMap(xs) {
+  const out = new Map();
+  for (const pair of xs) {
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new Error("pairs-map expected 2-element tuple entries");
+    }
+    const hit = $mapFindKey(out, pair[0]);
+    out.set(hit.found ? hit.key : pair[0], pair[1]);
+  }
+  return out;
+}
+
+function $mapDistinctValues(m) {
+  return $setInclude(new Set(), ...m.values());
+}
+
+function $mapMapList(m, f) {
+  const out = [];
+  for (const [k, v] of m) out.push(f([k, v]));
+  return out;
+}
+
+function $mapMapListKv(m, f) {
+  const out = [];
+  for (const [k, v] of m) out.push(f(k, v));
+  return out;
+}
+
+function $zipmap(ks, vs) {
+  const out = new Map();
+  const len = Math.min(ks.length, vs.length);
+  for (let i = 0; i < len; i++) {
+    const hit = $mapFindKey(out, ks[i]);
+    out.set(hit.found ? hit.key : ks[i], vs[i]);
+  }
+  return out;
+}
+
+function $groupBy(xs, f) {
+  const out = new Map();
+  for (const item of xs) {
+    const key = f(item);
+    const hit = $mapFindKey(out, key);
+    if (hit.found) {
+      out.get(hit.key).push(item);
+    } else {
+      out.set(key, [item]);
+    }
+  }
+  return out;
+}
+
+function $frequencies(xs) {
+  const out = new Map();
+  for (const item of xs) {
+    const hit = $mapFindKey(out, item);
+    if (hit.found) {
+      out.set(hit.key, out.get(hit.key) + 1);
+    } else {
+      out.set(item, 1);
+    }
+  }
+  return out;
 }
 
 const $typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)?.get;
@@ -3267,6 +4400,7 @@ mod tests {
       &TypedJsEmitOptions {
         strict_audit: false,
         include_runtime_preamble: true,
+        reload_fn: None,
       },
     )
     .expect_err("expected emitter errors for Opaque and unsupported proc");
@@ -3601,6 +4735,200 @@ console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
 "#;
     if let Some(stdout) = run_in_node(&js, driver) {
       assert_eq!(stdout, r#"{"result":120,"rejectedUint8":true,"rejectedMissing":true}"#);
+    }
+  }
+
+  #[test]
+  fn emits_reactive_defref_watches_and_index_mjs_lifecycle_bundle() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-lifecycle-watch)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.store/main!) (:mode :js) (:reload-fn 'demo.store/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.store
+    %{} 'FileEntry
+      :defs $ {}
+        '*count $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *count 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*deltas $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *deltas ([])
+          :examples $ []
+          :schema $ quote $ Ref (List Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ add-watch! *count :delta $ fn (next-val prev-val)
+                  hint-fn $ Fn Number Number (-> Unit) (:features :state)
+                  reset! *deltas (append (deref *deltas) (- next-val prev-val))
+                  , &unit
+                v1 $ swap! *count + 5
+                v2 $ swap! *count * 2
+              + v1 v2 (reduce (.deref *deltas) 0 +)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! ()
+            let
+                _ $ remove-watch! *count :delta
+                v3 $ swap! *count + 7
+              + v3 (reduce (.deref *deltas) 0 +)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.store
+"#;
+
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.store", &["*count", "*deltas", "main!", "reload!"]);
+    let out_dir = tempfile::tempdir().expect("create temp emit dir");
+    let written = emit_typed_js_to_dir(&ir, "demo.store", "main!", out_dir.path(), &TypedJsEmitOptions::default())
+      .expect("emit_typed_js_to_dir should succeed");
+
+    let index_mjs = out_dir.path().join("index.mjs");
+    let main_mjs = out_dir.path().join("main.mjs");
+    assert!(written.contains(&index_mjs), "expected index.mjs in {written:?}");
+    assert!(written.contains(&main_mjs), "expected main.mjs in {written:?}");
+
+    let index_src = std::fs::read_to_string(&index_mjs).expect("read index.mjs");
+    assert!(index_src.contains("export function main_$x_"), "got:\n{index_src}");
+    assert!(index_src.contains("export function reload_$x_"), "got:\n{index_src}");
+
+    let check = Command::new("node").arg("--version").output();
+    if check.is_ok_and(|o| o.status.success()) {
+      // 1. Direct execution `node index.mjs`:
+      // *count: 10 -> 15 (delta 5) -> 30 (delta 15), deltas = [5, 15] (sum 20)
+      // v1 + v2 + sum(deltas) = 15 + 30 + 20 = 65
+      let direct = Command::new("node").arg(&index_mjs).output().expect("run node index.mjs");
+      assert!(
+        direct.status.success(),
+        "node index.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&direct.stdout),
+        String::from_utf8_lossy(&direct.stderr)
+      );
+      assert_eq!(String::from_utf8_lossy(&direct.stdout).trim(), "65");
+
+      // 2. Lifecycle ESM import (`main_$x_` then `reload_$x_`) without double-executing on import:
+      // After `main_$x_()`: *count = 30, *deltas = [5, 15] => 65
+      // `reload_$x_()` removes watch `:delta`, swaps *count + 7 => 37, *deltas stays [5, 15] (sum 20) => 57
+      let driver_path = out_dir.path().join("driver.mjs");
+      std::fs::write(
+        &driver_path,
+        r#"import { main_$x_, reload_$x_ } from "./index.mjs";
+import { _$starcount } from "./demo.store.mjs";
+const beforeMain = _$starcount.value;
+const initRes = main_$x_();
+let dupErr = false;
+try {
+  // Re-calling main_$x_ without removing `:delta` must fail with duplicate watch key error!
+  main_$x_();
+} catch (e) {
+  dupErr = String(e).includes("already existed");
+}
+const reloadRes = reload_$x_();
+let missingErr = false;
+try {
+  reload_$x_();
+} catch (e) {
+  missingErr = String(e).includes("not found");
+}
+console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr }));
+"#,
+      )
+      .expect("write driver.mjs");
+      let lifecycle = Command::new("node").arg(&driver_path).output().expect("run driver.mjs");
+      assert!(
+        lifecycle.status.success(),
+        "node driver.mjs failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&lifecycle.stdout),
+        String::from_utf8_lossy(&lifecycle.stderr)
+      );
+      assert_eq!(
+        String::from_utf8_lossy(&lifecycle.stdout).trim(),
+        r#"{"beforeMain":10,"initRes":65,"dupErr":true,"reloadRes":57,"missingErr":true}"#
+      );
+    }
+
+    // 3. Explicit missing `options.reload_fn` returns a clear error.
+    let bad_reload = emit_typed_js_to_dir(
+      &ir,
+      "demo.store",
+      "main!",
+      out_dir.path(),
+      &TypedJsEmitOptions {
+        reload_fn: Some("demo.store/does-not-exist!".to_owned()),
+        ..TypedJsEmitOptions::default()
+      },
+    )
+    .expect_err("missing reload_fn must error");
+    assert!(
+      bad_reload.iter().any(|e| e.contains("demo.store/does-not-exist!")),
+      "got: {bad_reload:?}"
+    );
+  }
+
+  #[test]
+  fn emits_single_eval_helpers_and_anonymous_tuple_and_try_parse_float() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-helpers-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.helpers/main!) (:mode :native) (:reload-fn 'demo.helpers/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.helpers
+    %{} 'FileEntry
+      :defs $ {}
+        '*evals $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *evals 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'bump! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump! ()
+            swap! *evals inc
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'make-adder! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-adder! ()
+            let
+                k $ bump!
+              fn (x) (+ x k)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Fn Number (-> Number))) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                mapped $ &list:map ([] 10 20 30) (make-adder!)
+                has-target $ if (&list:includes? ([] 1 2 3 4) (bump!)) 1 0
+                folded $ foldl ([] 1 2 3) 0 $ let ((_ (bump!))) +
+                f1 $ match (&parse-float |12.5)
+                  (:some v) v
+                  (:none) 0
+                f2 $ match (&parse-float |12abc)
+                  (:some _v) 999
+                  (:none) 4
+                f3 $ match (parse-float |-3.5)
+                  (:ok v) v
+                  (:err _e) 0
+              + (reduce mapped 0 +) has-target folded f1 f2 f3 (.deref *evals)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.helpers
+"#;
+
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.helpers", &["*evals", "bump!", "make-adder!", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit helpers typed JS");
+    // Expected:
+    // 1. make-adder!() evaluated ONCE -> *evals = 1, mapped = [11, 21, 31] (sum = 63)
+    // 2. &list:includes? target bump!() evaluated ONCE -> *evals = 2, 2 in [1,2,3,4] => has-target = 1
+    // 3. foldl callback evaluated ONCE -> *evals = 3, folded = 6
+    // 4. f1 = 12.5, f2 = 4 ("12abc" rejected!), f3 = -3.5, *evals = 3
+    // total = 63 + 1 + 6 + 12.5 + 4 + (-3.5) + 3 = 86
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      assert_eq!(stdout, "86");
     }
   }
 }
