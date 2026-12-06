@@ -24,30 +24,48 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.61.0（规划中）JS FFI 命名空间 `calcit.js` 与模块 `:targets` 元数据
+## 0.61.0 Static Core 收紧、Typed Core IR / Perceus RC、WASI HTTP 与 Component ABI 扩展
 
-### 本阶段新增入口与迁移桥
+### 本版本的用户可见变化
 
-- **独立 JS FFI 命名空间 `calcit.js`**：21 个仅用于 JS 宿主的语法 helper（`aget`、`aset`、`js-get`、`js-set`、`js-delete`、`exists?`、`extract-cirru-edn`、`instance?`、`&js-object`、`js-array`、`js-await`、`load-console-formatter!`、`printable`、`new`、`set!`、`timeout-call`、`to-calcit-data`、`to-cirru-edn`、`to-js-data`、`&raw-code`、`js-for-await`）现可通过 `calcit.js/<name>`（或 `:require $ calcit.js :as j` 后 `j/<name>`）显式调用；在 Native 模式下调用 `calcit.js/*` 会直接报告 `E_JS_FFI_NATIVE_UNSUPPORTED`。
-- **受保护迁移规则 `js-ffi-namespace-v1`**：在当前版本旧裸名仍保持兼容，使用以下预览与应用命令可批量把裸 JS 语法 helper 迁移到 `calcit.js/<name>`（自动跳过局部变量、当前命名空间遮蔽定义与 `quote`）：
+- **独立 JS FFI 命名空间 `calcit.js` 与受检宿主边界**：
+  - 21 个仅用于 JS 宿主的语法 helper（`aget`、`aset`、`js-get`、`js-set`、`js-delete`、`exists?`、`extract-cirru-edn`、`instance?`、`&js-object`、`js-array`、`js-await`、`load-console-formatter!`、`printable`、`new`、`set!`、`timeout-call`、`to-calcit-data`、`to-cirru-edn`、`to-js-data`、`&raw-code`、`js-for-await`）现可通过 `calcit.js/<name>`（或 `:require $ calcit.js :as j` 后 `j/<name>`）显式调用；在 Native 模式下调用 `calcit.js/*` 会直接报告 `E_JS_FFI_NATIVE_UNSUPPORTED`。
+  - 提供受保护迁移规则 `js-ffi-namespace-v1`（当前版本旧裸名仍兼容，计划在下游迁移清零后的下一个非 patch 版本退役）：
 
 ```bash
 calcit calcit.cirru fix --rule js-ffi-namespace-v1 --format edn
 calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <revision>
 ```
 
-- **退役计划（P3，下一个非 patch 版本）**：确认活跃下游仓库与文档完成 `js-ffi-namespace-v1` 迁移清零后，在下一个非 patch 版本移除 `calcit.core` 中这 21 个 JS 语法 helper 的裸名入口，届时仅保留 `calcit.js/<name>`。
-- **新入口默认启用 `:feature-policy (:dynamic :error)` 与遗留动态特性收敛**：
-  - 使用 `calcit config add-entry`（不带 `--from`）创建的新入口默认写入 `:feature-policy $ {} (:dynamic :error)`，在编译期拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce` 与未标注 schema 的 `defref`（`E_DYNAMIC_BOUNDARY_REQUIRED`）；已有入口以及 `--from` 克隆入口保持原有策略。
-  - 若新入口暂时对接旧代码，可先调整为告警再逐步收口；无状态 WASI / wasmCloud 入口可同时开启 `:global-state :error`：
+  - 在 `:js-ffi` 边界新增 `JsStringOps` 的受检 UTF-16 code unit 读取方法 `.char-code-at`（签名 `Fn JsString Number -> (Option Number)`，空串或越界返回 `Option :none` 而不泄漏 `NaN`），以及原生 JS 函数句柄 `JsCallable` / `js-callable`（校验 `typeof value === "function"`，可直接传给外部对象方法而无需 `unsafe-coerce`）。
+  - Node `Buffer` 与跨 realm `Uint8Array` 在 `try-decode-map-as ... Buffer` 路径下统一拷贝为自有本地 `Uint8Array` 以避免共享池别名污染，同时 `js-cast` 拒绝 `Uint8Array` 时附带指向 `try-decode-map-as ... Buffer` 与 `.to-utf8` 的提示。
+  - `@calcit/procs` 改为惰性初始化 `TextEncoder` 并提供纯 ES UTF-8 回退，修复在受限 JS 宿主（如 JavaScriptCore / Node `vm`）加载时的顶层异常。
+- **新入口默认 `:feature-policy (:dynamic :error)`、无状态 `:global-state` 与 `--static-core` 收紧**：
+  - 使用 `calcit config add-entry`（不带 `--from`）创建的新入口默认写入 `:feature-policy $ {} (:dynamic :error)`，在编译期拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce`、匿名 `::`、宽松 `?{}` / `%{} _` 与未标注 schema 的 `defref`（`E_DYNAMIC_BOUNDARY_REQUIRED`）；已有入口以及 `--from` 克隆入口保持原有策略。
+  - 新增 `:feature-policy (:global-state :allow|:warn|:error)`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`），用于无状态 WASI / wasmCloud 入口禁止顶层 `defref` 与全局状态读写：
 
 ```bash
 calcit config set --entry <name> feature-policy.dynamic warn
 calcit config set --entry <name> feature-policy.global-state error
 ```
 
-  - 遗留动态特性按分阶段路线退役：`calcit.core/js-*` 迁移至 `calcit.js/*`（`js-ffi-namespace-v1`），`try` 迁移至 `Result` + `let?`，`add-watch!` 迁移至显式纯 `updater` / 投影，裸 `nil` / 隐式可空迁移至 `Option<T>` + `let-some?`（JS 宿主空值使用 `JsNullish<T>`），匿名 `::` / 动态 `%{}` 迁移至具名 `defenum` / `defstruct` 直接构造器。完整对照与检查命令见 [Static Portable Core](../features/static-portable-core.md) 与 [能力效应边界](../features/effects.md)。
+  - `--static-core` 同步收紧对 `add-watch!` / `remove-watch!`、`calcit.core/js-object`、限定/别名 `calcit.core/js-*` 语法原语与动态 `%{}` / `&%{}` 的拦截，并输出指向 `Result`、具名 `defstruct`/`defenum`、纯 `updater` 与 `calcit.js/*` 的迁移提示。完整对照见 [Static Portable Core](../features/static-portable-core.md) 与 [能力效应边界](../features/effects.md)。
 - **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
+- **统一 Typed Core IR、精简 JS 预览与 Perceus RC 分析/原型**：
+  - 新增 `calcit <entry> js --typed-ir [--emit-path <dir>]` 预览入口，直接从统一 Typed Core IR 生成 ES Module `.mjs` 与 `main.mjs`（默认 `calcit js` 路径保持不变），并通过 Native / WASM / `js --typed-ir` 三后端一致性测试验证。
+  - 新增 `calcit analyze typed-ir [--ns <ns>] [--strict] [--format human|edn|json]`，检查静态核心 IR 纯净度并输出 Perceus 引用计数与原地复用统计（`total-dups`、`total-drops`、`total-reuses`、`verified`）。
+  - 编译器内部新增线性内存 Perceus RC 与原地复用 WebAssembly 后端原型（独立于现有 `emit_wasm`），为后续无 borrow checker 的确定性内存回收奠定基础。
+- **WASI HTTP、wasmCloud 与 Component Canonical ABI 扩展**：
+  - `calcit wasi` / `calcit wasm` 新增 `--output` / `-o <file.wasm>`，支持直接输出到指定路径（例如 `examples/wasmcloud-http/` 与 `wasmcloud.toml` / `wadm.yaml` 工作流）。
+  - `defwasm-export` 支持在 `:ffi :wasm` 中声明 `:interface` 与 `:symbol` 以导出命名 WIT 接口。
+  - `calcit:http/upstream@0.1.0` 新增带自定义请求头校验的 `send-with-headers` 与多源白名单代理 `send-to`（`CALCIT_HTTP_UPSTREAMS=name=origin,...`，默认 fail-closed 防 SSRF），同时保留单源 `send` 兼容。
+  - `calcit wasi --world http` 新增流式处理模式（`Fn HttpRequest ReadableByteStream -> (Result HttpResponse String)`），支持通过 `consume-readable-byte-stream` 以恒定内存分块读取大体积请求体。
+  - Component Canonical ABI 与 `calcit ffi export --boundary component` 新增支持 WIT `char`、`tuple<...>`、超过 16 展平参数的线性内存参数块溢出（`param_ptr`）以及 `<=32` 位宽 `flags`。
+- **类型推导与诊断体验改进**：
+  - 通用泛型调用引入两阶段实参推导，使 `= :red (Color :red)` 与 `= (Color :red) :red` 及自定义泛型函数不再受参数顺序影响。
+  - `--check-only --all-defs --summary-only` 在继续省略通过定义的前提下，于 human / EDN / JSON 输出中保留可行动的 `message` 与可选 `hint`。
+  - `calcit analyze weak-types` 将显式 `(assert-type <expr> (JsNullish <T>))` 审阅的空值边界归类为 `code-nil:assert-type` + `intent = intentional-js-ffi`，不再触发 `W_NIL_TYPE_DEBT`。
+  - 底层类型定义构造器 `&struct-def:new`、`&enum-def:new`、`&union-def:new` 在 native 运行时统一要求 `Tag` 名称并校验枚举至少包含 1 个变体，与静态签名对齐；0 参 `(&buffer)` 与 `&buffer:count` 在三端行为统一；`&trait-call` 缺失 impl 时报告明确诊断。
 
 ## 0.58.0 Static Portable Core、双端全栈闭环、严格静态收紧与核心升级（#3143–#3163）
 

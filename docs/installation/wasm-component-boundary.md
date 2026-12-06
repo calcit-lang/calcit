@@ -111,10 +111,7 @@ calcit-bindgen validate "$out/interface.cirru" --wit ./wit
 
 0.15.1 已加入 monomorphic Struct record 的同步 core adapter：record 字段名称与嵌套类型来自单态化后的
 `defstruct` schema，Component ABI 边界顺序保留源码声明顺序（缺省时回退字母序）并与 Calcit 内部字母序槽位映射；record field layout 复用与 List/Option/Result 相同的递归 value walker；不会从运行时值猜测字段。
-Struct 参数按字段 flat shape 展开，多结果返回仍使用 Canonical ABI return area；lift/lower 都验证 canonical memory、
-Calcit 内部 field count 与 nominal struct tag。嵌套 Struct 以及字段中已经受支持的闭合类型共用同一套递归规则，
-generic 必须在边界处已经具体化。同步 direct adapter 会在 schema 阶段拒绝总计超过 16 个 flat values 的参数签名，
-在 indirect parameter lowering 完成前不会生成不符合 Canonical ABI 的 core 函数。
+Struct 参数按字段 flat shape 展开，多结果返回使用 Canonical ABI return area；当总展平参数超过 16 个时，导出与导入侧均按 Canonical ABI 规范自动溢出为线性内存参数块指针（`i32` `param_ptr`），并负责嵌套自有字段与参数块的回收。lift/lower 均验证 canonical memory、Calcit 内部 field count 与 nominal struct tag。嵌套 Struct、`Char`（Unicode 标量值 `0..=0x10FFFF` 排除代理区间）、`Tuple<T1, ...>`（按字段对齐/填充并拒绝空元组与 `Unit` 元素）、`<=32` 位宽 WIT `flags`（`u8`/`u16`/`u32`）以及已受支持的闭合类型共用同一套递归规则，generic 必须在边界处已经具体化。
 
 闭合单态 Enum 的 case 顺序在 Component ABI 边界来自源码声明顺序（缺省时回退字母序），并直接决定从零开始的外部 WIT discriminant，lift/lower 时按变体名称与内部字母序布局映射；无 payload、
 单 payload 和多 payload case 都使用同一套递归布局，多 payload 在 WIT 中由 consumer 表达为 tuple。payload 可以继续包含

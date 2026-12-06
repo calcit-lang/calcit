@@ -64,10 +64,11 @@ defn handle-request (req)
       :body $ HttpBody :text |not-found
 ```
 
-编译并直接用 `wasmtime serve` 启动：
+编译并直接用 `wasmtime serve` 启动（支持 `-o` / `--output <file.wasm>` 直接输出到指定文件，便于对接 `wasmcloud.toml` 与 `wadm.yaml`，完整无状态示例见 [`examples/wasmcloud-http/`](../../examples/wasmcloud-http/)）：
 
 ```bash
 calcit wasi calcit.cirru --entry http --world http --emit-path out
+calcit calcit.cirru wasi --world http --output build/component.wasm
 wasmtime serve --addr 127.0.0.1:8080 out/program.wasm
 ```
 
@@ -92,9 +93,31 @@ calcit wasi calcit.cirru --entry http --world http --emit-path out
 wasmtime serve -Scli=y --env APP_MODE=prod --addr 127.0.0.1:8080 out/program.wasm
 ```
 
+### 2.2 流式请求体处理（`ReadableByteStream`）
+
+当服务需要处理超过 4 MiB 预缓冲上限的大体积上传时，可将 `--world http` 入口签名声明为 `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))`。流式模式下，`HttpRequest` 的 `:body` 传入 `HttpBody :empty`，处理器通过 `consume-readable-byte-stream` 以恒定内存 `O(max-chunk-bytes)` 分块消费请求体，支持总量上限拦截（`StreamConsumeError :total-limit`）、回调返回 `false` 提前终止，并在 epilogue 自动释放未消费的底层流资源：
+
+```cirru.no-check
+defn handle-upload (req body-stream)
+  hint-fn $ Fn HttpRequest ReadableByteStream $ -> (Result HttpResponse String)
+  match (consume-readable-byte-stream body-stream 65536 8388608 (fn (_chunk) true))
+    (:ok total-bytes)
+      Result :ok $ HttpResponse (:status 200)
+        :headers $ []
+        :body $ HttpBody :text $ str |bytes: total-bytes
+    (:err _err)
+      Result :ok $ HttpResponse (:status 413)
+        :headers $ []
+        :body $ HttpBody :text |payload-too-large
+```
+
 ## 3. 服务内调用受控上游（`calcit:http/upstream@0.1.0`）
 
-当微服务需要转发或聚合固定上游时，用 `defwasm-import` 导入同步有界 `send` 接口（CLI 仅在入口可达 `send` 时自动组合出站适配器，请求与响应上限各 4 MiB）：
+当微服务需要转发或聚合固定上游时，用 `defwasm-import` 导入同步有界接口（CLI 仅在入口可达出站调用时自动组合出站适配器，请求与响应上限各 4 MiB）：
+
+- `send(verb, path, body, timeout-ms, max-bytes)`：使用单源环境变量 `CALCIT_HTTP_UPSTREAM`。
+- `send-with-headers(verb, path, headers, body, timeout-ms, max-bytes)`：传递自定义请求头（`List UpstreamHeader`），内置 RFC 9110 格式校验、hop-by-hop 受限头拦截（如 `Host`、`Transfer-Encoding`）以及数量/字节上限校验。
+- `send-to(upstream, verb, path, headers, body, timeout-ms, max-bytes)`：按多源白名单环境变量 `CALCIT_HTTP_UPSTREAMS=name=origin,...` 路由到指定具名上游，默认 fail-closed 拦截未列明名称与裸 URL（防止 SSRF）。
 
 ```cirru.no-check
 defenum UpstreamMethod (:get) (:post)
@@ -108,16 +131,16 @@ defstruct UpstreamResp (:body Buffer)
 defenum UpstreamErr (:capability-denied) (:deadline) (:invalid-limit) (:invalid-target) (:request-too-large) (:response-too-large) (:transport String)
 
 defwasm-import send-upstream (method path body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send
-
-; :schema $ quote $ Fn UpstreamMethod String Buffer UInt32 UInt32
-  -> $ Result UpstreamResp UpstreamErr
+defwasm-import send-upstream-headers (method path headers body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send-with-headers
+defwasm-import send-named-upstream (upstream method path headers body timeout-ms max-bytes) |calcit:http/upstream@0.1.0 |send-to
 ```
 
-通过环境变量授予唯一上游地址：
+通过环境变量授予单源或多源白名单上游地址：
 
 ```bash
 calcit wasi --entry http --world http --emit-path out
 wasmtime serve -Scli=y --env CALCIT_HTTP_UPSTREAM=http://127.0.0.1:8081 out/program.wasm
+wasmtime serve -Scli=y --env CALCIT_HTTP_UPSTREAMS=alpha=http://127.0.0.1:8081,beta=http://127.0.0.1:8082 out/program.wasm
 ```
 
 未配置 `CALCIT_HTTP_UPSTREAM` 时确定性返回 `:capability-denied`，越界响应返回 `:response-too-large`（完整示例见 `wasm-runtime/http-outgoing/examples/calcit/calcit.cirru`）。
