@@ -1414,8 +1414,58 @@ pub(super) fn macro_input_contract(signature: &MacroSignature, idx: usize) -> Op
 /// Core condition macros expand into `if`, where `check_if_condition_is_bool`
 /// produces uniform condition-specific errors without aborting on the first operand.
 pub(super) fn core_condition_macro_defers_bool_input(def_ns: &str, macro_name: &str) -> bool {
-  (def_ns == calcit::CORE_NS && matches!(macro_name, "and" | "or" | "when" | "when-not" | "if-not"))
+  (def_ns == calcit::CORE_NS
+    && matches!(
+      macro_name,
+      "and" | "or" | "when" | "when-not" | "if-not" | "assert" | "&assert-then"
+    ))
     || (def_ns == "calcit.test" && macro_name == "is")
+}
+
+/// Whether `signature`'s variadic `:rest (Expr T)` slot represents a sequential
+/// expression block whose final expression determines `T` (such as `do`), rather
+/// than requiring every non-tail side-effect expression to share `T`.
+pub(super) fn is_tail_polymorphic_rest_input(signature: &MacroSignature) -> bool {
+  let Some(MacroSyntaxType::Expr(rest_expected)) = &signature.rest_input else {
+    return false;
+  };
+  let CalcitTypeAnnotation::TypeVar(rest_var) = rest_expected.as_ref() else {
+    return false;
+  };
+  if !signature.generics.contains(rest_var) {
+    return false;
+  }
+  let used_in_fixed_inputs = signature
+    .required_inputs
+    .iter()
+    .chain(signature.optional_inputs.iter())
+    .any(|contract| match contract {
+      MacroSyntaxType::Expr(semantic) => {
+        semantic.any_component(|item| matches!(item, CalcitTypeAnnotation::TypeVar(v) if v == rest_var))
+      }
+      MacroSyntaxType::Syntax | MacroSyntaxType::SyntaxSymbol | MacroSyntaxType::SyntaxList => false,
+    });
+  if used_in_fixed_inputs {
+    return false;
+  }
+  match &signature.expansion {
+    MacroExpansionType::Expr(expansion) => {
+      matches!(expansion.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v == rest_var)
+    }
+    MacroExpansionType::Definition(_) | MacroExpansionType::Dynamic | MacroExpansionType::Declarations => false,
+  }
+}
+
+fn normalize_pre_expansion_macro_expr_type(annotation: Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  match annotation.as_ref() {
+    CalcitTypeAnnotation::Custom(custom) => match custom.as_ref() {
+      Calcit::Impl(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl")))),
+      Calcit::Trait(_) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait")))),
+      _ => annotation,
+    },
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(normalize_pre_expansion_macro_expr_type(inner.clone()))),
+    _ => annotation,
+  }
 }
 
 pub(super) fn validate_macro_call_inputs(
@@ -1449,6 +1499,7 @@ pub(super) fn validate_macro_call_inputs(
       call_location,
     ));
   }
+  let tail_polymorphic_rest = is_tail_polymorphic_rest_input(signature);
   for (idx, arg) in args.iter().enumerate() {
     let Some(contract) = macro_input_contract(signature, idx) else {
       continue;
@@ -1472,9 +1523,12 @@ pub(super) fn validate_macro_call_inputs(
         arg.get_location().or_else(|| call_location.clone()),
       ));
     }
+    if tail_polymorphic_rest && idx >= max && (idx + 1 < args.len() || args.iter().any(type_checking::may_rebind_local)) {
+      continue;
+    }
     if let MacroSyntaxType::Expr(expected) = contract
       && !(matches!(expected.as_ref(), CalcitTypeAnnotation::Bool) && core_condition_macro_defers_bool_input(def_ns, macro_name))
-      && let Some(actual) = infer_type_from_expr(arg, scope_types)
+      && let Some(actual) = infer_type_from_expr(arg, scope_types).map(normalize_pre_expansion_macro_expr_type)
       && !matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic)
       && !actual.as_ref().compatible_with_bindings(expected.as_ref(), &mut bindings)
     {
@@ -1577,11 +1631,12 @@ pub(super) fn validate_macro_expansion_result(
       {
         Ok(())
       } else {
+        let rendered_expected = expected.substitute_type_vars(&bindings);
         Err(CalcitErr::use_msg_stack_location_with_code(
           CalcitErrKind::Type,
           format!(
             "macro expansion-result violation in `{macro_name}`: expected Expr<{}>, got `{}`",
-            expected.to_brief_string(),
+            rendered_expected.to_brief_string(),
             actual.to_brief_string()
           ),
           "E_MACRO_EXPANSION_EXPR_TYPE",

@@ -4320,3 +4320,156 @@ fn dyn_trait_and_any_have_distinct_ordering() {
     dyn_show.cmp(&CalcitTypeAnnotation::Any).reverse()
   );
 }
+
+#[test]
+fn closed_syntax_type_annotation_parses_roundtrips_and_enforces_directional_proof() {
+  let syntax_form = Calcit::List(Arc::new(CalcitList::from(&[
+    Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+    symbol("Syntax"),
+  ])));
+  let parsed_syntax = CalcitTypeAnnotation::parse_type_annotation_form(&syntax_form);
+  assert_eq!(
+    parsed_syntax.as_ref(),
+    &CalcitTypeAnnotation::Syntax(Arc::new(MacroSyntaxType::Syntax))
+  );
+  assert_eq!(parsed_syntax.to_brief_string(), "Syntax");
+
+  let list_syntax_form = Calcit::List(Arc::new(CalcitList::from(&[symbol("::"), syntax_form.clone()])));
+  let list_syntax_applied = Calcit::List(Arc::new(CalcitList::from(&[
+    symbol("::"),
+    Calcit::List(Arc::new(CalcitList::from(&[
+      Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+      symbol("List"),
+    ]))),
+    syntax_form,
+  ])));
+  assert_eq!(CalcitTypeAnnotation::parse_type_annotation_form(&list_syntax_form), parsed_syntax);
+
+  let parsed_list_syntax = CalcitTypeAnnotation::parse_type_annotation_form(&list_syntax_applied);
+  assert_eq!(parsed_list_syntax.as_ref(), &CalcitTypeAnnotation::List(parsed_syntax.clone()));
+
+  // Round-trip `Syntax` through both EDN and Calcit, and parameterized `List Syntax` through schema EDN.
+  let syntax_via_calcit = CalcitTypeAnnotation::parse_type_annotation_form(&parsed_syntax.to_calcit());
+  assert_eq!(syntax_via_calcit, parsed_syntax);
+  for expected in [&parsed_syntax, &parsed_list_syntax] {
+    let via_edn = CalcitTypeAnnotation::parse_type_annotation_form(&CalcitTypeAnnotation::edn_type_to_calcit(&expected.to_type_edn()));
+    assert_eq!(&via_edn, expected);
+  }
+
+  // Directional closed-AST proofs: concrete syntax atoms and `List Syntax`
+  // prove `Syntax`, while `Syntax` requires an explicit boundary before concrete value types.
+  for atom in [
+    CalcitTypeAnnotation::Symbol,
+    CalcitTypeAnnotation::Tag,
+    CalcitTypeAnnotation::Number,
+    CalcitTypeAnnotation::String,
+    CalcitTypeAnnotation::Bool,
+    CalcitTypeAnnotation::Nil,
+  ] {
+    assert!(atom.is_proven_for(&parsed_syntax), "{atom:?} should prove Syntax");
+    assert!(
+      !parsed_syntax.is_proven_for(&atom),
+      "closed Syntax must not implicitly flow into {atom:?}"
+    );
+  }
+  assert!(parsed_list_syntax.is_proven_for(&parsed_syntax));
+  assert!(
+    !parsed_syntax.is_proven_for(&CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+    "closed Syntax must not implicitly flow into List<Number>"
+  );
+
+  // Proof-mode container checks against `Syntax` and `SyntaxList`:
+  // `List<Dynamic>` and tuples containing `Dynamic` require `Boundary::Dynamic`
+  // rather than silently proving, concrete AST lists prove, and `List<DynFn>` rejects.
+  let syntax_list_contract = CalcitTypeAnnotation::Syntax(Arc::new(MacroSyntaxType::SyntaxList));
+  let list_dynamic = CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone());
+  let tuple_with_dynamic = CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(CalcitTypeAnnotation::Symbol), DYNAMIC_TYPE.clone()]));
+  let list_symbol = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Symbol));
+  let list_number = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
+  let list_fn = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::DynFn));
+
+  for target in [parsed_syntax.as_ref(), &syntax_list_contract] {
+    assert_eq!(
+      list_dynamic.prove_with_bindings(target, &mut HashMap::new()),
+      TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
+    );
+    assert_eq!(
+      tuple_with_dynamic.prove_with_bindings(target, &mut HashMap::new()),
+      TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
+    );
+    assert_eq!(list_symbol.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Proven);
+    assert_eq!(list_number.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Proven);
+    assert_eq!(list_fn.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Mismatch);
+  }
+  assert_eq!(
+    parsed_syntax.prove_with_bindings(&syntax_list_contract, &mut HashMap::new()),
+    TypeProof::NeedsBoundary(TypeBoundaryReason::SyntaxValue)
+  );
+}
+
+#[test]
+fn impl_annotation_compatibility_accepts_origin_refinement_across_method_lowering() {
+  let show_tag = EdnTag::new("Show");
+  let method_tag = EdnTag::new("show");
+  let pre_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: show_tag.clone(),
+    origin: None,
+    fields: Arc::new(vec![method_tag.clone()]),
+    values: Arc::new(vec![Calcit::from(vec![symbol("fn"), Calcit::from(vec![symbol("self")])])]),
+  }))));
+  let show_trait = Arc::new(
+    CalcitTrait::new_runtime(show_tag.clone(), vec![method_tag.clone()], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("app.main", "Show"),
+  );
+  let post_lowered = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: show_tag,
+    origin: Some(show_trait),
+    fields: Arc::new(vec![method_tag]),
+    values: Arc::new(vec![Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::Defn, Arc::from("app.main")),
+      symbol("f%"),
+      Calcit::from(vec![symbol("self")]),
+    ])]),
+  }))));
+
+  assert!(
+    post_lowered.is_proven_for(&pre_lowered),
+    "post-lowered nominal impl should satisfy pre-lowered impl placeholder"
+  );
+  assert!(
+    pre_lowered.is_proven_for(&post_lowered),
+    "cycle-deferred impl placeholder with matching name and fields should match across macro lowering"
+  );
+
+  let conflicting_trait = Arc::new(
+    CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("other.ns", "Show"),
+  );
+  let conflicting_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: EdnTag::new("Show"),
+    origin: Some(conflicting_trait),
+    fields: Arc::new(vec![EdnTag::new("show")]),
+    values: Arc::new(vec![Calcit::Nil]),
+  }))));
+  assert!(
+    !post_lowered.is_proven_for(&conflicting_impl),
+    "impls from distinct qualified trait definitions must not conflate"
+  );
+
+  // Under `--check-only`, repeated evaluation of the same source `deftrait` can
+  // mint distinct `runtime_id`s with the same `definition_ref`.
+  let reevaluated_show_trait = Arc::new(
+    CalcitTrait::new_runtime(EdnTag::new("Show"), vec![EdnTag::new("show")], vec![DYNAMIC_TYPE.clone()])
+      .with_definition_ref("app.main", "Show"),
+  );
+  let reevaluated_impl = CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(Arc::new(CalcitImpl {
+    name: EdnTag::new("Show"),
+    origin: Some(reevaluated_show_trait),
+    fields: Arc::new(vec![EdnTag::new("show")]),
+    values: Arc::new(vec![Calcit::Nil]),
+  }))));
+  assert!(
+    post_lowered.is_proven_for(&reevaluated_impl),
+    "impls for the same nominal trait definition_ref must match across --check-only passes"
+  );
+}

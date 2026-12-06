@@ -1722,6 +1722,7 @@ impl CalcitTypeAnnotation {
               | "Enum"
               | "Trait"
               | "Impl"
+              | "Syntax"
           )
         {
           return base;
@@ -1959,6 +1960,7 @@ impl CalcitTypeAnnotation {
                   | "Enum"
                   | "Trait"
                   | "Impl"
+                  | "Syntax"
               )
             {
               return base;

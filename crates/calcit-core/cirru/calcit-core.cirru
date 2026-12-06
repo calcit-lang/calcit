@@ -34,14 +34,14 @@
                 Point $ defstruct Point (:x Number) (:y Number)
                 rec $ %{} Point (:x 1) (:y 2)
               assert= 1 $ :x rec
-          :schema $ quote $ Macro (Expr Dynamic) (& SyntaxList)
+          :schema $ quote $ Macro Syntax (& SyntaxList)
             -> $ Expr Struct
           :tags $ #{} :macro
         '& $ %{} 'CodeEntry
           :doc "|internal syntax for spreading in function definition and call\nSyntax: (& rest-args) in params or (f & args) in calls\nParams: varies based on context\nReturns: varies based on context\nMarks rest parameters or argument spreading"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :syntax
         '&%{} $ %{} 'CodeEntry
           :doc "|Internal native constructor for a struct value from a StructDef and field/value pairs."
@@ -212,8 +212,9 @@
                 eprintln "|Failed assertion:" $ format-to-lisp $ quote ~xs
                 raise $ ~ $ &str:concat (&str:concat message "| ") (format-to-lisp xs)
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic) (Expr Dynamic)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr M) (Expr Bool) (Expr T)
+            -> $ Expr T
+            :generics M T
           :tags $ #{} :internal :macro
         '&assert-traits $ %{} 'CodeEntry (:doc "|运行时检查值是否具有所需的名义 trait 实现，成功时返回原值。")
           :code $ quote &runtime-implementation
@@ -336,7 +337,7 @@
           :doc "|internal syntax for handling & spreading in function calls\nSyntax: (&call-spread fn args)\nParams: fn (function), args (list with spread)\nReturns: function call result\nHandles argument spreading in function calls"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Fn (& Syntax) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :syntax
         '&case $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defmacro &case (item default pattern & others)
@@ -350,8 +351,9 @@
               quasiquote $ if (&= ~item ~x) ~branch $ ~
                 if (&list:empty? others) default $ quasiquote $ &case ~item ~default ~@others
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic) SyntaxList (& SyntaxList)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (Expr B) SyntaxList (& SyntaxList)
+            -> $ Expr T
+            :generics A B T
           :tags $ #{} :internal :macro
         '&cirru-nth $ %{} 'CodeEntry
           :doc "|internal function for Cirru nth operation\nSyntax: (&cirru-nth cirru-list index)\nParams: cirru-list (cirru quote list), index (number)\nReturns: cirru node\nGets nth element from Cirru list node, errors if index is out of bounds"
@@ -551,7 +553,7 @@
               :code $ quote $ let
                   nums $ assert-type ([] 1 2 3) (List Number)
                   b-list $ any:box nums
-                  opt $ assert-type (Option :some 9) (Option Number)
+                  opt $ assert-type (Some 9) (Option Number)
                   b-opt $ any:box opt
                   res $ assert-type (Result :ok |done) (Result String Number)
                   b-res $ any:box res
@@ -1282,8 +1284,7 @@
                 n $ [] 1 2
                 reset! *seen $ append (deref *seen) n
               assert= ([] 1 2) (deref *seen)
-          :schema $ quote $ Macro SyntaxList
-            & $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxList (& Syntax)
             -> $ Expr Unit
           :tags $ #{} :effect :internal :macro
           :tests $ []
@@ -2937,7 +2938,7 @@
               x $ + 1 2
               * x 2
             quote $ assert= |done $ &let (label |done) label
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (& Syntax) (-> T) (:generics T)
           :tags $ #{} :builtin :internal :syntax
         '&list-match-internal $ %{} 'CodeEntry
           :doc "|Internal list walk: pass an already bound List, one empty-branch expression, a (head tail) pair, and the nonempty body expressions."
@@ -2950,9 +2951,9 @@
                   &list:slice ~v 1
                 &let () ~@branch2
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic) SyntaxList
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (Expr B) SyntaxList (& Syntax)
+            -> $ Expr T
+            :generics A B T
           :tags $ #{} :internal :macro
           :tests $ [] $ %{} 'TestEntry
             :name |uses-natural-branches-and-preserves-expression-order
@@ -5090,8 +5091,9 @@
                         ~@ $ &list:slice pair 2
                       &struct-match-internal ~value $ ~@ $ &list:rest body
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (& SyntaxList)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& SyntaxList)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :internal :macro
         '&struct:assoc $ %{} 'CodeEntry (:doc "|Associate a declared field on a struct value.")
           :code $ quote &runtime-implementation
@@ -5377,8 +5379,9 @@
           :examples $ []
             quote $ assert= 3 $ -> 1 inc inc
             quote $ assert= 9 $ -> 2 inc (* 3)
-          :schema $ quote $ Macro (Expr Dynamic) (& Syntax)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& Syntax)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
         '->% $ %{} 'CodeEntry (:doc "|pass value as `%` into several expressions")
           :code $ quote $ defmacro ->% (base & xs)
@@ -5390,9 +5393,9 @@
                     defn %->% (x) ([] '% x)
               quasiquote $ let ~pairs ~tail
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic)
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& Syntax)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
         '->> $ %{} 'CodeEntry
           :doc "|thread macro passing value at end of each expression"
@@ -5412,8 +5415,9 @@
                   &call-spread recur (append x0 base) & $ &list:rest xs
                   &call-spread recur ([] x0 base) & $ &list:rest xs
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (& Syntax)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& Syntax)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
         '/ $ %{} 'CodeEntry (:doc |dividing)
           :code $ quote $ defn / (x & ys)
@@ -5452,8 +5456,7 @@
           :examples $ []
             quote $ assert= (:: :point 1 2) (: :point 1 2)
             quote $ assert= (:: :name |calcit) (: |name |calcit)
-          :schema $ quote $ Macro Syntax
-            & $ Expr Dynamic
+          :schema $ quote $ Macro Syntax (& Syntax)
             -> $ Expr Enum
           :tags $ #{} :macro
         ':: $ %{} 'CodeEntry
@@ -5718,7 +5721,7 @@
                       {} $ |k 9
                       , Countable
                     dyn:box (#{} :x :y :z) Countable
-                    dyn:box (Option :some 7) Countable
+                    dyn:box (Some 7) Countable
                     dyn:box (Result :ok |yes) Countable
                     dyn:box (StreamConsumeError :total-limit) Countable
                     dyn:box
@@ -6094,13 +6097,13 @@
                   xs $ assert-type
                     [] (dyn:box 42 Hash) (dyn:box 16384 Hash) (dyn:box |hello Hash) (dyn:box :ready Hash) (dyn:box true Hash) (dyn:box nil Hash) (dyn:box &unit Hash)
                       dyn:box ([] 1 2) Hash
-                      dyn:box (Option :some 7) Hash
+                      dyn:box (Some 7) Hash
                       dyn:box (JsonValue :number 9) Hash
                     List $ Dyn Hash
                   hashes $ map xs $ fn (item) (.hash item)
                   expected $ [] (hash 42) (hash 16384) (hash |hello) (hash :ready) (hash true) (hash nil) (hash &unit)
                     hash $ [] 1 2
-                    hash $ Option :some 7
+                    hash $ Some 7
                     hash $ JsonValue :number 9
                 assert= expected hashes
                 assert= (hash 16384)
@@ -7056,8 +7059,9 @@
             quote $ assert "|x should be positive" $ > 1 0
             quote $ assert "|list should not be empty" $ not
               empty? $ [] 1
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic)
+          :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
+            :generics A B
           :tags $ #{} :control :log :macro
           :tests $ []
             %{} 'TestEntry (:name |keeps-unit-and-original-failure-text)
@@ -7092,14 +7096,15 @@
             quote $ assert-detect number? $ + 1 2
             quote $ assert-detect list? $ [] 1 2 3
             quote $ assert-detect even? $ * 2 5
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic)
+          :schema $ quote $ Macro (Expr F) (Expr T)
             -> $ Expr Unit
+            :generics F T
           :tags $ #{} :control :log :macro
         'assert-type $ %{} 'CodeEntry
           :doc "|internal syntax for type assertion at preprocessing stage\nSyntax: (assert-type expr type-expr)\nParams: expr (any), type-expr (type annotation)\nReturns: evaluated result of expr\nAsserts that expr matches the given type annotation during static analysis"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn T Syntax (-> T) (:generics T)
           :tags $ #{} :builtin :internal :meta :syntax
           :tests $ []
             %{} 'TestEntry (:name |proven-scalar)
@@ -7142,7 +7147,7 @@
                 let
                     keep-value $ fn (x)
                       hint-fn $ Fn T (-> T) (:generics T)
-                      assert-type x 'T
+                      assert-type x T
                   keep-value 3
               :tags $ #{} :assert-boundary :unit
             %{} 'TestEntry (:name |preserves-explicit-open-identity)
@@ -7180,8 +7185,9 @@
             quote $ assert= 4 $ + 2 2
             quote $ assert= |hello $ str |hel |lo
             quote $ assert= ([] 1 2 3) (range 1 4)
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic)
+          :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
+            :generics A B
           :tags $ #{} :control :log :macro
           :tests $ [] $ %{} 'TestEntry (:name |wrapped-raise-unit)
             :code $ quote $ let
@@ -7668,7 +7674,7 @@
               raise $ str-spaced "|case expects each pattern as pair, got:" patterns
             if
               every? patterns $ fn (pair)
-                hint-fn $ Fn List $ -> Bool
+                hint-fn $ Fn (List Syntax) (-> Bool)
                 &let
                   p $ &list:nth pair 0
                   or (tag? p) (string? p) (number? p) (bool? p)
@@ -7680,8 +7686,9 @@
                     raise $ str-spaced |case |found |no |matching |pattern |for: ~v
                     , ~@patterns
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (& SyntaxList)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& SyntaxList)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry (:name |matches-tag-or-falls-to-expression)
@@ -8047,7 +8054,8 @@
               true :fallback
             quote $ assert= :fallback $ cond (false :branch) (true :fallback)
           :schema $ quote $ Macro (& SyntaxList)
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |picks-first-truthy-clause)
             :code $ quote $ let
@@ -8658,7 +8666,8 @@
                 , %bound-form
           :examples $ []
           :schema $ quote $ Macro Syntax
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
         'data-definition-clause? $ %{} 'CodeEntry
           :doc "|Whether the first of the data-definition entries is the clause named by `tag`, such as `(:generics T)`."
@@ -8669,7 +8678,9 @@
                 not $ empty? entry
                 &= tag $ &list:nth entry 0
           :examples $ []
-          :schema $ quote $ Fn (List Dynamic) Tag (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn
+            List $ List Syntax
+            , Tag (-> Bool)
         'data-definition-clauses $ %{} 'CodeEntry
           :doc "|Read the leading `(:generics T …)` and `(:where (T Debug) …)` clauses of defstruct or defenum, the same clauses a `Fn` type takes, into the generics list and bounds map the macros expand. Entries without these clauses are returned unchanged."
           :code $ quote $ defn data-definition-clauses (entries)
@@ -8698,9 +8709,9 @@
                 raise "|`(:where …)` follows a `(:generics …)` clause, e.g. `(:generics T) (:where (T Debug))`"
                 , entries
           :examples $ []
-          :schema $ quote $ Fn (List Dynamic)
-            -> $ List Dynamic
-            :open :reflect
+          :schema $ quote $ Fn
+            List $ List Syntax
+            -> $ List $ List Syntax
         'data-definition-form $ %{} 'CodeEntry
           :doc "|Normalize wrapped forms used by data-definition macros"
           :code $ quote $ defn data-definition-form (entry)
@@ -8716,7 +8727,11 @@
                 raise "|data definition forms already receive a list from indentation; remove the extra outer parentheses"
                 , entry
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Dynamic) (:open :reflect)
+          :schema $ quote $ Fn Syntax (-> Syntax)
+            :cases
+              Fn (List Syntax)
+                -> $ List Syntax
+              Fn Syntax $ -> Syntax
         'data-definition-malformed-nesting? $ %{} 'CodeEntry
           :doc "|Detect suspicious nested forms that usually come from wrong indentation in data-definition macros"
           :code $ quote $ defn data-definition-malformed-nesting? (form)
@@ -8740,7 +8755,7 @@
                               &= 2 $ count items
               , false
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn Syntax (-> Bool)
         'data-definition-type-form $ %{} 'CodeEntry
           :doc "|Read one declared type of defstruct, defenum or defunion. A bare symbol is a type name and is quoted so the macro never evaluates it. Other forms, such as `'Number` or a compound type written `quote $ List Number`, pass through unchanged."
           :code $ quote $ defmacro data-definition-type-form (form)
@@ -8748,7 +8763,8 @@
               if (symbol? %type-form) ([] 'quote %type-form) %type-form
           :examples $ []
           :schema $ quote $ Macro Syntax
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
         'data-definition-type-forms $ %{} 'CodeEntry
           :doc "|Apply data-definition-type-form to each form of a list, such as the generic parameters of defstruct or defenum."
@@ -8759,7 +8775,8 @@
                 , %type-forms
           :examples $ []
           :schema $ quote $ Macro Syntax
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
         'data-definition-where-form? $ %{} 'CodeEntry
           :doc "|Detect optional where-map form after generic parameters in data-definition macros"
@@ -8776,7 +8793,7 @@
                       and (list? items)
                         &= 2 $ count items
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Bool) (:open :reflect)
+          :schema $ quote $ Fn (List Syntax) (-> Bool)
         'data-view $ %{} 'CodeEntry
           :doc "|Classify an open value as Data for exhaustive match. Scalar payloads are typed; collection elements and function/enum/struct/ref/other payloads stay Dynamic and need further evidence before concrete use."
           :code $ quote $ defn data-view (x)
@@ -9186,8 +9203,9 @@
         'def $ %{} 'CodeEntry (:doc "|special macro to expose value to definition")
           :code $ quote $ defmacro def (_name x) x
           :examples $ []
-          :schema $ quote $ Macro SyntaxSymbol (Expr Dynamic)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxSymbol (Expr T)
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
         'defenum $ %{} 'CodeEntry
           :doc "|Define an EnumDef with a closed set of variants."
@@ -9205,7 +9223,10 @@
                       list? first-variant
                       not $ &list:empty? first-variant
                       &= '{} $ &list:nth first-variant 0
-                    &list:rest first-variant
+                    &list:map (&list:rest first-variant)
+                      fn (item)
+                        hint-fn $ Fn Syntax $ -> (List Syntax)
+                        if (list? item) item $ raise "|defenum expects variants in list"
                     , variants
                   &let
                     first-variant $ if (empty? variants) ([]) (&list:nth variants 0)
@@ -9287,7 +9308,7 @@
                   :tagged T String
                   :none
                 ; 0.41 positional generics stay accepted until 0.43 $ #2700
-                quoted $ defenum Shape ([] T) (:circle Number)
+                quoted $ defenum Shape (:generics T) (:circle Number)
                   :poly $ List Number
                   :tagged T String
                   :none
@@ -9392,7 +9413,10 @@
                       list? first-pair
                       not $ &list:empty? first-pair
                       &= '{} $ &list:nth first-pair 0
-                    &list:rest first-pair
+                    &list:map (&list:rest first-pair)
+                      fn (item)
+                        hint-fn $ Fn Syntax $ -> (List Syntax)
+                        if (list? item) item $ raise "|defstruct expects pairs in list"
                     , pairs
                   &let
                     first-pair $ if (empty? pairs) ([]) (&list:nth pairs 0)
@@ -9425,11 +9449,14 @@
                                       &= 3 $ count items
                                     tag? $ &list:nth items 0
                               assert "|defstruct found malformed nested field syntax; check indentation around field pairs" $ every? field-pairs $ fn (pair)
+                                hint-fn $ Fn (List Syntax) (-> Bool)
                                 &let
                                   items $ data-definition-form pair
                                   not $ data-definition-malformed-nesting? $ &list:nth items 1
                               &let
                                 normalized $ map field-pairs $ fn (pair)
+                                  hint-fn $ Fn (List Syntax)
+                                    -> $ List Syntax
                                   &let
                                     items $ data-definition-form pair
                                     &let
@@ -9512,8 +9539,8 @@
                     :items $ List Item
                     :table $ Map String $ List Number
                   ; 0.41 positional generics and bounds stay accepted until 0.43 $ #2700
-                  quoted $ defstruct Box ([] T)
-                    {} $ T Debug
+                  quoted $ defstruct Box (:generics T)
+                    :where $ T Debug
                     :value T
                     :count Number 0
                     :items $ List Item
@@ -9603,7 +9630,7 @@
               n $ &list:count clauses
               &let
                 generics-clause? $ fn (form)
-                  hint-fn $ Fn Dynamic $ -> Bool
+                  hint-fn $ Fn Syntax $ -> Bool
                   if (list? form)
                     if
                       &> (&list:count form) 0
@@ -9619,7 +9646,8 @@
                     raise "|deftype expects (deftype Name Type) or (deftype Name (:generics A ...) Type)"
           :examples $ []
           :schema $ quote $ Macro Syntax (& Syntax)
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro :type
         'deftype-slot $ %{} 'CodeEntry
           :doc "|Declare a named compile-time type slot supplied by a library. Syntax: (deftype-slot :slot-name). Applications should bind the slot for each entry with calcit config set-type-slot; an unbound slot falls back to :dynamic."
@@ -10161,8 +10189,9 @@
             quote $ assert= 3 $ do (inc 1) (+ 1 2)
             quote $ assert= |world $ do (str |hello) (str |world)
           :schema $ quote $ Macro
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+            & $ Expr T
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry (:name |supports-multiple-fn-body-without-do)
@@ -10789,7 +10818,7 @@
           :doc "|internal syntax for evaluating code at runtime\nSyntax: (eval expr)\nParams: expr (quoted code)\nReturns: result of evaluation\nEvaluates quoted code in current environment"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Dynamic) (:open :reflect)
           :tags $ #{} :builtin :internal :interop :syntax
         'even? $ %{} 'CodeEntry (:doc "|check if number is even?")
           :code $ quote $ defn even? (n)
@@ -11354,7 +11383,8 @@
             quote $ filter ([] 1 2 3 4 5)
               fn (n) (> n 2)
           :schema $ quote $ Macro SyntaxList (& Syntax)
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |async-scope-keeps-local-callbacks-sync)
             :code $ quote $ let
@@ -11906,7 +11936,7 @@
           :doc "|internal syntax for generating unique symbols\nSyntax: (gensym) or (gensym prefix)\nParams: prefix (string, optional)\nReturns: unique symbol\nGenerates a unique symbol for macro hygiene"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (& String) (-> Symbol)
           :tags $ #{} :builtin :internal :syntax
         'get $ %{} 'CodeEntry
           :doc "|Optional lookup by key or index for open values, maps, and indexed collections. Returns Option<T>. A runtime Struct behind Dynamic supports tag/string/symbol field lookup and returns Option<Dynamic>; a statically known Struct must use (:field value) so the checker proves the field and its declared return type."
@@ -12286,7 +12316,7 @@
               assert= |text $ same |text
               assert= (Some 42)
                 same $ Some 42
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Unit)
           :tags $ #{} :async :builtin :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |callable-return-contract)
@@ -12702,7 +12732,10 @@
           :examples $ []
             quote $ if (> x 0) |positive |non-positive
             quote $ if (empty? xs) 0 $ count xs
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Bool T T (-> T) (:generics T)
+            :cases
+              Fn Bool Unit $ -> Unit
+              Fn Bool T T (-> T) (:generics T)
           :tags $ #{} :builtin :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |typed-bool-conditions-preserve-both-branches)
@@ -12841,9 +12874,9 @@
               , v |missing
             quote $ assert= |missing $ if-let (v None) v |missing
             quote $ assert= &unit $ if-let (_ None) (raise |unselected)
-          :schema $ quote $ Macro SyntaxList (Expr Dynamic)
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxList Syntax (& Syntax)
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry (:name |binds-open-option-payload)
@@ -12877,9 +12910,9 @@
           :examples $ []
             quote $ assert= 1 $ if-not false 1 2
             quote $ assert= &unit $ if-not true 1
-          :schema $ quote $ Macro (Expr Bool) (Expr Dynamic)
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr Bool) Syntax (& Syntax)
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry (:name |strict-bool-and-unit-two-arg)
@@ -13535,7 +13568,8 @@
                 a 10
               * a a
           :schema $ quote $ Macro SyntaxList (& Syntax)
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry (:name |new-binding-preserves-lexical-values)
@@ -13824,9 +13858,9 @@
           :examples $ []
             quote $ let[] (x y) ([] 1 2) (+ x y)
             quote $ let[] (head & tail) ([] 9 8 7) (count tail)
-          :schema $ quote $ Macro SyntaxList (Expr Dynamic)
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxList (Expr A) (& Syntax)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |destructures-positional-and-rest-bindings)
             :code $ quote $ do
@@ -13857,9 +13891,9 @@
                 Point $ defstruct Point (:x Number) (:y Number)
                 p $ Point :x 1 :y 2
               let{} (x y) p $ + x y
-          :schema $ quote $ Macro SyntaxList (Expr Dynamic)
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxList (Expr A) (& Syntax)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |destructures-struct-fields-by-name)
             :code $ quote $ let
@@ -13901,9 +13935,9 @@
               if (empty? xs) total $ recur
                 + total $ first xs
                 rest xs
-          :schema $ quote $ Macro SyntaxList
-            & $ Expr Dynamic
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
           :tests $ [] $ %{} 'TestEntry (:name |preserves-standalone-loop-effects)
             :code $ quote $ let
@@ -13924,19 +13958,19 @@
           :doc "|internal syntax for expanding macros until recursive calls are resolved\nSyntax: (macroexpand expr)\nParams: expr (macro call)\nReturns: fully expanded code\nExpands macros recursively until no more macro calls remain"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :meta :syntax
         'macroexpand-1 $ %{} 'CodeEntry
           :doc "|internal syntax for expanding macro just once for debugging\nSyntax: (macroexpand-1 expr)\nParams: expr (macro call)\nReturns: one-level expanded code\nExpands macro only one level for debugging purposes"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :meta :syntax
         'macroexpand-all $ %{} 'CodeEntry
           :doc "|internal syntax for expanding macro until macros inside are resolved\nSyntax: (macroexpand-all expr)\nParams: expr (code with macros)\nReturns: fully expanded code\nExpands all macros including nested ones"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :meta :syntax
         'map $ %{} 'CodeEntry
           :doc "|Collection mapping function. Applies a function to each element of a list, set, or map, returning a structure of the same shape."
@@ -14845,7 +14879,7 @@
           :code $ quote $ defn option:and-then (opt f)
             match opt
               (:some value) (f value)
-              (:none) (Option :none)
+              (:none) None
           :examples $ [] $ quote
             assert= (Some 4)
               (Some 2) .and-then $ fn (x)
@@ -14917,8 +14951,8 @@
           :code $ quote $ defn option:map (opt f)
             match opt
               (:some value)
-                Option :some $ f value
-              (:none) (Option :none)
+                Some $ f value
+              (:none) None
           :examples $ []
           :schema $ quote $ Fn (Option T)
             Fn T (-> U) (:features :pass)
@@ -15444,7 +15478,7 @@
           :examples $ []
             quote $ quasiquote $ &+ ~x 1
             quote $ quasiquote $ [] ~x ~@xs
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :syntax
         'quit! $ %{} 'CodeEntry
           :doc "|以指定状态码终止宿主进程。语法：(quit! exit-code)。exit-code 必须是 0..255 的整数；函数不会返回。"
@@ -15456,7 +15490,7 @@
           :doc "|internal syntax for turning code into quoted data\nSyntax: (quote expr)\nParams: expr (any code)\nReturns: quoted data structure\nPrevents evaluation and returns code as data"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> T) (:generics T)
           :tags $ #{} :builtin :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |function-tail-values)
@@ -15626,7 +15660,7 @@
           :doc "|internal function for tail recursion\nSyntax: (recur args...)\nParams: args (any, variable number)\nReturns: recur structure for tail call optimization\nEnables tail call optimization by marking recursive calls\nNotes: recur must be called directly in tail position of the enclosing function or loop body; tail position flows through if branches, the last form of let/do, match branch bodies and the try body. Other uses fail the check, and an escaping recur value is a runtime error."
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (& Syntax) (-> Never)
           :tags $ #{} :builtin :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |recurs-from-try-and-match-tail-positions)
@@ -16585,8 +16619,9 @@
                     &assert-then "|expected struct value to match" (struct? ~v#) (&struct-match-internal ~v# ~@body)
                 quasiquote $ &assert-then "|expected struct value to match" (struct? ~value) (&struct-match-internal ~value ~@body)
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (& SyntaxList)
-            -> $ Expr Dynamic
+          :schema $ quote $ Macro (Expr A) (& SyntaxList)
+            -> $ Expr T
+            :generics A T
           :tags $ #{} :macro
           :tests $ []
             %{} 'TestEntry
@@ -16983,7 +17018,10 @@
           :examples $ [] $ quote
             assert= |boom $ try (raise |boom)
               fn (message) message
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn T
+            Fn String $ -> T
+            -> T
+            :generics T
           :tags $ #{} :builtin :control :internal :syntax
           :tests $ []
             %{} 'TestEntry (:name |returns-body-on-success)
@@ -17458,7 +17496,7 @@
           :doc "||Explicitly attach a type annotation without a runtime validation.\\nSyntax: (unsafe-coerce value type-expr)\\nParams: value (any), type-expr (type annotation)\\nReturns: value unchanged\\nUse only at trusted FFI boundaries so downstream code can be statically checked. The declared type is not validated at runtime."
           :code $ quote $ def unsafe-coerce &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn A Syntax (-> T) (:generics A T)
           :tags $ #{} :builtin :internal :meta :syntax
         'unselect-keys $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn unselect-keys (m xs)
@@ -17869,8 +17907,7 @@
           :examples $ []
             quote $ when (&> 3 2) (println |ok)
             quote $ assert= &unit $ when false (println |skipped)
-          :schema $ quote $ Macro (Expr Bool)
-            & $ Expr Dynamic
+          :schema $ quote $ Macro (Expr Bool) (& Syntax)
             -> $ Expr Unit
           :tags $ #{} :macro
           :tests $ []
@@ -17907,9 +17944,9 @@
                 fn (~x)
                   Option :some $ do $ ~@ body
           :examples $ []
-          :schema $ quote $ Macro SyntaxList
-            & $ Expr Dynamic
-            -> $ Expr $ Option Dynamic
+          :schema $ quote $ Macro SyntaxList (& Syntax)
+            -> $ Expr $ Option T
+            :generics T
           :tags $ #{} :macro
         'when-not $ %{} 'CodeEntry
           :doc "|Conditional macro that evaluates its body expressions only when the Bool condition is false, always returning &unit (Unit)."
@@ -17918,8 +17955,7 @@
             quasiquote $ if ~condition &unit $ &let () ~@body &unit
           :examples $ [] $ quote
             assert= &unit $ when-not true $ raise |unselected
-          :schema $ quote $ Macro (Expr Bool)
-            & $ Expr Dynamic
+          :schema $ quote $ Macro (Expr Bool) (& Syntax)
             -> $ Expr Unit
           :tags $ #{} :macro
           :tests $ []
@@ -17973,7 +18009,8 @@
             with-gensyms (v)
               quasiquote $ &let (~v 1) ~v
           :schema $ quote $ Macro SyntaxList (& Syntax)
-            -> $ Expr Dynamic
+            -> $ Expr T
+            :generics T
           :tags $ #{} :macro
         'with-type-slot $ %{} 'CodeEntry
           :doc "|Compatibility form for a local compile-time type-slot override. Syntax: (with-type-slot (:slot-name TypeExpr) body...). The form is always erased during preprocessing; it evaluates bodies in order and returns the last value. New entry points should prefer :type-slots configuration."
@@ -18089,12 +18126,13 @@
           :code $ quote $ defmacro {,} (& body)
             &let
               xs $ &list:filter body $ defn &{,} (x)
-                hint-fn $ {} $ :return 'Bool
+                hint-fn $ Fn Syntax $ -> Bool
                 not $ &= x ',
               quasiquote $ pairs-map $ chunks ([] ~@xs) 2
           :examples $ []
           :schema $ quote $ Macro (& Syntax)
-            -> $ Expr $ Map Dynamic Dynamic
+            -> $ Expr $ Map K V
+            :generics K V
           :tags $ #{} :macro
         '{} $ %{} 'CodeEntry
           :doc "|macro for creating hashmaps\nSyntax: ({} (:key value) ...)\nParams: pairs (key-value pairs)\nReturns: hashmap\nCreates a hashmap from key-value pairs"
@@ -18111,19 +18149,20 @@
             quote $ {} (:a 1) (:b 2)
             quote $ {} (:name |Alice) (:age 30)
           :schema $ quote $ Macro (& SyntaxList)
-            -> $ Expr $ Map Dynamic Dynamic
+            -> $ Expr $ Map K V
+            :generics K V
           :tags $ #{} :macro
         '~ $ %{} 'CodeEntry
           :doc "|internal syntax for interpolating value in macro\nSyntax: (~ expr) inside quasiquote\nParams: expr (expression to evaluate)\nReturns: evaluated expression\nUnquotes expression inside quasiquote"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :syntax
         '~@ $ %{} 'CodeEntry
           :doc "|internal syntax for spreading interpolate value in macro\nSyntax: (~@ list-expr) inside quasiquote\nParams: list-expr (expression that evaluates to list)\nReturns: spliced list elements\nUnquotes and splices list elements inside quasiquote"
           :code $ quote &runtime-implementation
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn Syntax (-> Syntax)
           :tags $ #{} :builtin :internal :syntax
       :ns $ %{} 'NsEntry (:doc "|built-in function and macros in `calcit.core`")
         :code $ quote $ ns calcit.core
@@ -18370,8 +18409,9 @@
           :code $ quote $ defmacro is-not= (left right)
             quasiquote $ assert |Expected-values-to-differ: $ not (&= ~left ~right)
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic)
+          :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
+            :generics A B
           :tags $ #{} :control :macro :test
           :tests $ []
             %{} 'TestEntry (:name |accepts-different-values)
@@ -18387,8 +18427,9 @@
               &let () ~body false
               fn (error) true
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic)
+          :schema $ quote $ Macro (Expr T)
             -> $ Expr Unit
+            :generics T
           :tags $ #{} :control :macro :test
           :tests $ [] $ %{} 'TestEntry (:name |accepts-raised-errors)
             :code $ quote $ is-throws (raise |boom)
@@ -18398,8 +18439,9 @@
           :code $ quote $ defmacro is= (expected actual)
             quasiquote $ assert= ~expected ~actual
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic) (Expr Dynamic)
+          :schema $ quote $ Macro (Expr A) (Expr B)
             -> $ Expr Unit
+            :generics A B
           :tags $ #{} :control :macro :test
           :tests $ []
             %{} 'TestEntry (:name |compares-values)
@@ -18415,8 +18457,9 @@
               &let () ~body false
               fn (error) true
           :examples $ []
-          :schema $ quote $ Macro (Expr Dynamic)
+          :schema $ quote $ Macro (Expr T)
             -> $ Expr Bool
+            :generics T
           :tags $ #{} :control :macro :test
           :tests $ []
             %{} 'TestEntry (:name |detects-raised-errors)

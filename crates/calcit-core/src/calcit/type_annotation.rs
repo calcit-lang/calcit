@@ -1245,6 +1245,7 @@ impl CalcitTypeAnnotation {
       "set" | "Set" => Some("Set"),
       "fn" | "Fn" => Some("Fn"),
       "macro" | "Macro" => Some("Macro"),
+      "Syntax" => Some("Syntax"),
       // Lowercase `tuple` and `Record` are legacy input spellings of the
       // Enum/Struct value model. `Tuple` is the fixed-length positional type.
       "tuple" | "enum" | "Enum" => Some("Enum"),
@@ -1317,6 +1318,7 @@ impl CalcitTypeAnnotation {
       "Map" => Some(Self::Map(DYNAMIC_TYPE.clone(), DYNAMIC_TYPE.clone())),
       "Set" => Some(Self::Set(DYNAMIC_TYPE.clone())),
       "Fn" | "Macro" => Some(Self::DynFn),
+      "Syntax" => Some(Self::Syntax(Arc::new(MacroSyntaxType::Syntax))),
       "Enum" => Some(Self::AnonymousEnum),
       "Ref" => Some(Self::Ref(DYNAMIC_TYPE.clone(), FnOpenReasonNote(None))),
       "Buffer" => Some(Self::Buffer),
