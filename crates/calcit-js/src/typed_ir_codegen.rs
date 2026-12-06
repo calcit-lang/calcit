@@ -20,10 +20,12 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use calcit_core::calcit::{CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait};
+use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTrait};
+use calcit_core::js_ffi_source::JsFfiSource;
 use calcit_core::typed_ir::{
-  TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedLiteral, TypedMatchArm,
-  TypedMatchPattern, TypedModule, TypedParam, TypedProgram, TypedStructFieldUpdate, TypedTypeValue, audit_static_core_ir,
+  TypedDef, TypedDefKind, TypedExportKind, TypedExpr, TypedExprKind, TypedFn, TypedImplDef, TypedJsHostOp, TypedJsImportedBinding,
+  TypedLiteral, TypedMatchArm, TypedMatchPattern, TypedModule, TypedParam, TypedProgram, TypedStructFieldUpdate, TypedTypeValue,
+  audit_typed_js_target_ir,
 };
 
 /// Configuration options for [`emit_typed_program_to_js_with_options`] and
@@ -77,6 +79,12 @@ pub fn emit_typed_program_to_js_with_options(program: &TypedProgram, options: &T
   }
 
   let mut out = String::new();
+  if !ctx.js_module_imports.is_empty() {
+    for line in &ctx.js_module_imports {
+      let _ = writeln!(out, "{line}");
+    }
+    out.push('\n');
+  }
   if options.include_runtime_preamble {
     out.push_str(RUNTIME_PREAMBLE);
     out.push('\n');
@@ -110,6 +118,9 @@ pub fn emit_typed_modules_to_js(
 
     let mut out = String::new();
     let _ = writeln!(out, "// namespace: {ns}");
+    for line in &ctx.js_module_imports {
+      let _ = writeln!(out, "{line}");
+    }
     for (dep_ns, dep_defs) in &ctx.external_imports {
       let imports: Vec<String> = dep_defs
         .iter()
@@ -128,7 +139,7 @@ pub fn emit_typed_modules_to_js(
         let _ = writeln!(out, "import {};", js_string(&dep_file));
       }
     }
-    if !ctx.external_imports.is_empty() || !ctx.side_effect_imports.is_empty() {
+    if !ctx.js_module_imports.is_empty() || !ctx.external_imports.is_empty() || !ctx.side_effect_imports.is_empty() {
       out.push('\n');
     }
     if options.include_runtime_preamble {
@@ -218,7 +229,7 @@ pub fn emit_typed_js_to_dir(
 }
 
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
-  let audit = audit_static_core_ir(program);
+  let audit = audit_typed_js_target_ir(program);
   if audit.is_clean_static_core() {
     return Ok(());
   }
@@ -229,6 +240,11 @@ fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
   for owner in audit.opaque_expressions {
     errors.push(format!("{owner}: static-core audit rejected Opaque expression"));
   }
+  for owner in audit.js_host_boundary_expressions {
+    errors.push(format!(
+      "{owner}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
+    ));
+  }
   Err(errors)
 }
 
@@ -236,7 +252,9 @@ struct EmitContext<'a> {
   program: &'a TypedProgram,
   multi_module: bool,
   current_module_only: Option<Arc<str>>,
+  current_ns: Arc<str>,
   current_owner: String,
+  js_module_imports: BTreeSet<String>,
   external_imports: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
   side_effect_imports: BTreeSet<Arc<str>>,
   errors: Vec<String>,
@@ -250,11 +268,14 @@ struct EmitContext<'a> {
 
 impl<'a> EmitContext<'a> {
   fn new(program: &'a TypedProgram, multi_module: bool, current_module_only: Option<Arc<str>>) -> Self {
+    let current_ns = current_module_only.clone().unwrap_or_else(|| Arc::from(""));
     Self {
       program,
       multi_module,
       current_module_only,
+      current_ns,
       current_owner: String::new(),
+      js_module_imports: BTreeSet::new(),
       external_imports: BTreeMap::new(),
       side_effect_imports: BTreeSet::new(),
       errors: Vec::new(),
@@ -329,6 +350,7 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
 }
 
 fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
+  ctx.current_ns = def.ns.clone();
   ctx.current_owner = format!("{}/{}", def.ns, def.name);
   let js_name = ctx.top_level_ident(&def.ns, &def.name);
 
@@ -392,6 +414,10 @@ fn emit_function_def(js_name: &str, typed_fn: &TypedFn, ctx: &mut EmitContext<'_
     }
     TypedExportKind::WasmImport { module, symbol } => {
       ctx.push_error(format!("unsupported WasmImport `{module}#{symbol}` in typed-ir JS codegen"));
+      return;
+    }
+    TypedExportKind::JsFfi { source, modules, target } => {
+      emit_js_ffi_function_def(js_name, source, modules, *target, ctx, out);
       return;
     }
   }
@@ -534,6 +560,11 @@ fn expr_has_recur(expr: &TypedExpr) -> bool {
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => expr_has_recur(value),
     TypedExprKind::AnyDowncast { boxed, .. } => expr_has_recur(boxed),
     TypedExprKind::ResetRef { target, value } => expr_has_recur(target) || expr_has_recur(value),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut hit = false;
+      op.for_each_child(|c| hit = hit || expr_has_recur(c));
+      hit
+    }
   }
 }
 
@@ -712,7 +743,13 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
   match &expr.kind {
     TypedExprKind::Literal(lit) => emit_literal(lit),
     TypedExprKind::Local { sym, .. } => mangle_ident(sym),
-    TypedExprKind::GlobalRef { ns, def, .. } => ctx.top_level_ident(ns, def),
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ns.as_ref() == CORE_NS {
+        emit_core_global_ref(def.as_ref(), ctx)
+      } else {
+        ctx.top_level_ident(ns, def)
+      }
+    }
     TypedExprKind::Let { .. } | TypedExprKind::Match { .. } | TypedExprKind::Do(_) => {
       let mut block = String::new();
       let mut bound = HashSet::new();
@@ -740,9 +777,13 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       callee_def,
       args,
     } => {
-      let callee_js = ctx.top_level_ident(callee_ns, callee_def);
-      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
-      format!("{callee_js}({})", args_js.join(", "))
+      if callee_ns.as_ref() == CORE_NS {
+        emit_core_call_direct(callee_def.as_ref(), args, ctx)
+      } else {
+        let callee_js = ctx.top_level_ident(callee_ns, callee_def);
+        let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+        format!("{callee_js}({})", args_js.join(", "))
+      }
     }
     TypedExprKind::CallProc { proc, args } => emit_call_proc(*proc, args, ctx),
     TypedExprKind::CallDynamic { callee, args } => {
@@ -906,8 +947,434 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       let value_js = emit_expr(value, ctx);
       format!("$resetRef({target_js}, {value_js})")
     }
+    TypedExprKind::JsHostBoundary(op) => emit_js_host_boundary(op, ctx),
     TypedExprKind::Opaque(raw) => {
       ctx.push_error(format!("cannot emit Opaque expression in typed-ir JS codegen: {raw}"));
+      "undefined".to_owned()
+    }
+  }
+}
+
+fn emit_js_ffi_function_def(
+  js_name: &str,
+  source: &JsFfiSource,
+  modules: &[(String, String)],
+  target: Option<calcit_core::snapshot::SnapshotTarget>,
+  ctx: &mut EmitContext<'_>,
+  out: &mut String,
+) {
+  if let (Some(expected), Some(active)) = (target, calcit_core::program::active_entry_target())
+    && expected != active
+  {
+    return;
+  }
+  let raw_expr = match source {
+    JsFfiSource::Inline(code) => code.clone(),
+    JsFfiSource::File { path } => {
+      let Ok(cwd) = std::env::current_dir().and_then(|d| d.canonicalize()) else {
+        ctx.push_error(format!("cannot resolve workspace root for `:ffi :js` file `{path}`"));
+        return;
+      };
+      let candidate = cwd.join(path);
+      let Ok(canonical_source) = candidate.canonicalize() else {
+        ctx.push_error(format!("cannot resolve `:ffi :js` file `{}`", candidate.display()));
+        return;
+      };
+      if !canonical_source.starts_with(&cwd) || !canonical_source.is_file() {
+        ctx.push_error(format!("`:ffi :js` resource `{path}` escapes workspace root or is not a file"));
+        return;
+      }
+      match std::fs::read_to_string(&canonical_source) {
+        Ok(content) => content,
+        Err(err) => {
+          ctx.push_error(format!("failed to read `:ffi :js` resource `{path}`: {err}"));
+          return;
+        }
+      }
+    }
+  };
+  let code = raw_expr.trim().trim_end_matches(';').trim();
+  if code.is_empty()
+    || code
+      .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '$')
+      .any(|tok| matches!(tok, "import" | "export" | "require"))
+  {
+    ctx.push_error("`:ffi :js` source must be a single expression without import/export/require");
+    return;
+  }
+
+  if modules.is_empty() {
+    let _ = writeln!(out, "export const {js_name} = (\n{code}\n);");
+  } else {
+    let mut aliases = Vec::with_capacity(modules.len());
+    let mut bindings = Vec::with_capacity(modules.len());
+    for (idx, (alias, specifier)) in modules.iter().enumerate() {
+      let binding = format!("$ffi_{js_name}_{idx}");
+      ctx
+        .js_module_imports
+        .insert(format!("import * as {binding} from {};", js_string(specifier)));
+      aliases.push(alias.as_str());
+      bindings.push(binding);
+    }
+    let _ = writeln!(
+      out,
+      "export const {js_name} = (({}) => (\n{code}\n))({});",
+      aliases.join(", "),
+      bindings.join(", ")
+    );
+  }
+}
+
+fn qualify_js_global(code: &str, ctx: &EmitContext<'_>) -> String {
+  let root = code.split(['.', '?', '[']).next().unwrap_or(code);
+  if root.is_empty() || root == "globalThis" || !is_valid_js_prop_ident(root) {
+    return code.to_owned();
+  }
+  let local_collision = ctx.in_scope.contains(root);
+  let module_collision = ctx
+    .program
+    .modules
+    .get(&ctx.current_ns)
+    .is_some_and(|m| m.defs.keys().any(|d| mangle_ident(d) == root));
+  if local_collision || module_collision {
+    format!("globalThis.{code}")
+  } else {
+    code.to_owned()
+  }
+}
+
+fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> String {
+  match op {
+    TypedJsHostOp::Global { name } => qualify_js_global(name, ctx),
+    TypedJsHostOp::GlobalCall { name, args } => {
+      let callee = qualify_js_global(name, ctx);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      format!("{callee}({})", args_js.join(", "))
+    }
+    TypedJsHostOp::Typeof(inner) => format!("(typeof ({}))", emit_expr(inner, ctx)),
+    TypedJsHostOp::ModuleImport { specifier, binding, alias } => {
+      let local_ident = format!("$js_mod_{}", mangle_ident(alias));
+      let spec_str = js_string(specifier);
+      let import_line = match binding {
+        TypedJsImportedBinding::Default => format!("import {local_ident} from {spec_str};"),
+        TypedJsImportedBinding::Namespace => format!("import * as {local_ident} from {spec_str};"),
+        TypedJsImportedBinding::Named(named) => {
+          let export_name = js_prop_key(named);
+          format!("import {{ {export_name} as {local_ident} }} from {spec_str};")
+        }
+      };
+      ctx.js_module_imports.insert(import_line);
+      local_ident
+    }
+    TypedJsHostOp::New { ctor, args } => {
+      let ctor_js = emit_expr(ctor, ctx);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      format!("(new ({ctor_js})({}))", args_js.join(", "))
+    }
+    TypedJsHostOp::ObjectLiteral(pairs) => {
+      if pairs.is_empty() {
+        "({})".to_owned()
+      } else {
+        let mut flat = Vec::with_capacity(pairs.len() * 2);
+        for (k, v) in pairs {
+          flat.push(emit_expr(k, ctx));
+          flat.push(emit_expr(v, ctx));
+        }
+        format!("$jsObject({})", flat.join(", "))
+      }
+    }
+    TypedJsHostOp::ArrayLiteral(elems) => {
+      let elems_js: Vec<String> = elems.iter().map(|e| emit_expr(e, ctx)).collect();
+      format!("[{}]", elems_js.join(", "))
+    }
+    TypedJsHostOp::PropGet { target, prop, optional } => {
+      let target_js = emit_expr(target, ctx);
+      if *optional {
+        if is_valid_js_prop_ident(prop) {
+          format!("(({target_js})?.{prop} ?? null)")
+        } else {
+          format!("(({target_js})?.[{}] ?? null)", js_string(prop))
+        }
+      } else {
+        format_prop_access(&target_js, prop)
+      }
+    }
+    TypedJsHostOp::IndexGet {
+      target,
+      key,
+      nullish_coalesce,
+    } => {
+      let target_js = emit_expr(target, ctx);
+      let key_js = emit_expr(key, ctx);
+      format!("$jsIndexGet({target_js}, {key_js}, {nullish_coalesce})")
+    }
+    TypedJsHostOp::PropSet { target, prop, value } => {
+      let target_js = emit_expr(target, ctx);
+      let value_js = emit_expr(value, ctx);
+      format!("({} = ({value_js}))", format_prop_access(&target_js, prop))
+    }
+    TypedJsHostOp::IndexSet { target, key, value } => {
+      let target_js = emit_expr(target, ctx);
+      let key_js = emit_expr(key, ctx);
+      let value_js = emit_expr(value, ctx);
+      format!("$jsIndexSet({target_js}, {key_js}, {value_js})")
+    }
+    TypedJsHostOp::MethodCall {
+      receiver,
+      method,
+      args,
+      optional,
+    } => {
+      let recv_js = emit_expr(receiver, ctx);
+      let args_js: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+      let args_str = args_js.join(", ");
+      if *optional {
+        if is_valid_js_prop_ident(method) {
+          format!("(({recv_js})?.{method}?.({args_str}) ?? null)")
+        } else {
+          format!("(({recv_js})?.[{}]?.({args_str}) ?? null)", js_string(method))
+        }
+      } else if is_valid_js_prop_ident(method) {
+        format!("({recv_js}).{method}({args_str})")
+      } else {
+        format!("({recv_js})[{}]({args_str})", js_string(method))
+      }
+    }
+    TypedJsHostOp::JsCast {
+      value,
+      trait_label,
+      required_fields,
+      required_methods,
+      ..
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let fields_js: Vec<String> = required_fields.iter().map(|f| js_string(f)).collect();
+      let methods_js: Vec<String> = required_methods.iter().map(|m| js_string(m)).collect();
+      format!(
+        "$jsCast({val_js}, {}, [{}], [{}])",
+        js_string(trait_label),
+        fields_js.join(", "),
+        methods_js.join(", ")
+      )
+    }
+    TypedJsHostOp::TryJsCast {
+      value,
+      trait_label,
+      required_fields,
+      required_methods,
+      ..
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let fields_js: Vec<String> = required_fields.iter().map(|f| js_string(f)).collect();
+      let methods_js: Vec<String> = required_methods.iter().map(|m| js_string(m)).collect();
+      format!(
+        "$tryJsCast({val_js}, {}, [{}], [{}])",
+        js_string(trait_label),
+        fields_js.join(", "),
+        methods_js.join(", ")
+      )
+    }
+    TypedJsHostOp::JsStrCheck(val) => format!("$jsStrCheck({})", emit_expr(val, ctx)),
+    TypedJsHostOp::JsStringNew(val) => format!(
+      "Object.freeze({{ __struct: \"calcit.core/JsString\", value: $jsStrCheck({}) }})",
+      emit_expr(val, ctx)
+    ),
+    TypedJsHostOp::JsStrToUpperCase { value, unwrap_js_string } => {
+      format!("$jsStrUpper({}, {unwrap_js_string})", emit_expr(value, ctx))
+    }
+    TypedJsHostOp::JsStrToLowerCase { value, unwrap_js_string } => {
+      format!("$jsStrLower({}, {unwrap_js_string})", emit_expr(value, ctx))
+    }
+    TypedJsHostOp::JsStrReplace {
+      value,
+      pattern,
+      replacement,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrReplace({}, {}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(pattern, ctx),
+      emit_expr(replacement, ctx)
+    ),
+    TypedJsHostOp::JsStrReplaceRegex {
+      value,
+      regex,
+      callback,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrReplaceRegex({}, {}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(regex, ctx),
+      emit_expr(callback, ctx)
+    ),
+    TypedJsHostOp::JsStrCharCodeAt {
+      value,
+      index,
+      unwrap_js_string,
+    } => format!(
+      "$jsStrCharCodeAt({}, {}, {unwrap_js_string})",
+      emit_expr(value, ctx),
+      emit_expr(index, ctx)
+    ),
+    TypedJsHostOp::JsCallableCheck(val) => format!("$jsCallableCheck({})", emit_expr(val, ctx)),
+    TypedJsHostOp::InstanceOf { ctor, value } => {
+      format!("(({}) instanceof ({}))", emit_expr(value, ctx), emit_expr(ctor, ctx))
+    }
+    TypedJsHostOp::NullishCheck { value, negate } => format!("$jsNullish({}, {negate})", emit_expr(value, ctx)),
+    TypedJsHostOp::NullishToOption(val) => format!("$jsNullishToOption({})", emit_expr(val, ctx)),
+  }
+}
+
+fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
+  match def {
+    "None" => "$none".to_owned(),
+    "Some" => "$some".to_owned(),
+    "Ok" => "$ok".to_owned(),
+    "Err" => "$err".to_owned(),
+    "Option" => "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/Option\", variants: [\"some\", \"none\"] })".to_owned(),
+    "Result" => "Object.freeze({ __kind: \"enum-def\", name: \"calcit.core/Result\", variants: [\"ok\", \"err\"] })".to_owned(),
+    "JsString" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsString\", fields: [\"value\"] })".to_owned(),
+    "JsCallable" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsCallable\", fields: [] })".to_owned(),
+    "inc" => "(($x) => $x + 1)".to_owned(),
+    "dec" => "(($x) => $x - 1)".to_owned(),
+    "negate" => "(($x) => -$x)".to_owned(),
+    "abs" => "Math.abs".to_owned(),
+    "identity" => "(($x) => $x)".to_owned(),
+    "deref" => "(($r) => $r.value)".to_owned(),
+    "str" | "to-string" => "$toStr".to_owned(),
+    "count" => "$count".to_owned(),
+    "empty?" => "$isEmpty".to_owned(),
+    "first" => "$first".to_owned(),
+    "last" => "$listLast".to_owned(),
+    "rest" => "$rest".to_owned(),
+    "nth" => "$nth".to_owned(),
+    "get" => "$get".to_owned(),
+    "concat" => "((...$xs) => [].concat(...$xs))".to_owned(),
+    "slice" => "$slice".to_owned(),
+    "map" => "$map".to_owned(),
+    "filter" => "$filter".to_owned(),
+    "+" => "((...$xs) => $xs.reduce(($a, $b) => $a + $b, 0))".to_owned(),
+    "-" => "(($x, ...$ys) => $ys.length === 0 ? -$x : $ys.reduce(($a, $b) => $a - $b, $x))".to_owned(),
+    "*" => "((...$xs) => $xs.reduce(($a, $b) => $a * $b, 1))".to_owned(),
+    "/" => "(($x, ...$ys) => $ys.length === 0 ? (1 / $x) : $ys.reduce(($a, $b) => $a / $b, $x))".to_owned(),
+    "=" => "$eqAll".to_owned(),
+    "not=" | "/=" => "(($a, $b) => !$eq($a, $b))".to_owned(),
+    other => {
+      ctx.push_error(format!("unsupported `calcit.core/{other}` value reference in typed-ir JS codegen"));
+      "undefined".to_owned()
+    }
+  }
+}
+
+fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_>) -> String {
+  let emitted: Vec<String> = args.iter().map(|a| emit_expr(a, ctx)).collect();
+  match (def, emitted.as_slice()) {
+    ("deref", [r]) => format!("({r}).value"),
+    ("Some", [v]) => format!("$some({v})"),
+    ("Ok", [v]) => format!("$ok({v})"),
+    ("Err", [e]) => format!("$err({e})"),
+    ("identity", [x]) => format!("({x})"),
+    ("constantly", [x]) => format!("(($v) => () => $v)({x})"),
+    ("inc", [x]) => format!("(({x}) + 1)"),
+    ("dec", [x]) => format!("(({x}) - 1)"),
+    ("negate", [x]) => format!("(-({x}))"),
+    ("abs", [x]) => format!("Math.abs({x})"),
+    ("min" | "&min", [a, b]) => format!("Math.min({a}, {b})"),
+    ("max" | "&max", [a, b]) => format!("Math.max({a}, {b})"),
+    ("+", []) => "0".to_owned(),
+    ("+", [x]) => format!("(+({x}))"),
+    ("+", xs) => format!("({})", xs.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" + ")),
+    ("-", [x]) => format!("(-({x}))"),
+    ("-", [head, rest @ ..]) if !rest.is_empty() => {
+      let mut acc = format!("({head})");
+      for item in rest {
+        acc = format!("({acc} - ({item}))");
+      }
+      acc
+    }
+    ("*", []) => "1".to_owned(),
+    ("*", [x]) => format!("(+({x}))"),
+    ("*", xs) => format!("({})", xs.iter().map(|x| format!("({x})")).collect::<Vec<_>>().join(" * ")),
+    ("/", [x]) => format!("(1 / ({x}))"),
+    ("/", [head, rest @ ..]) if !rest.is_empty() => {
+      let mut acc = format!("({head})");
+      for item in rest {
+        acc = format!("({acc} / ({item}))");
+      }
+      acc
+    }
+    ("=", [_]) => "true".to_owned(),
+    ("=", [a, b]) => format!("$eq({a}, {b})"),
+    ("=", xs) if xs.len() > 2 => format!("$eqAll({})", xs.join(", ")),
+    ("not=" | "/=", [a, b]) => format!("(!$eq({a}, {b}))"),
+    ("<", [a, b]) => format!("(({a}) < ({b}))"),
+    (">", [a, b]) => format!("(({a}) > ({b}))"),
+    ("<=" | "&<=", [a, b]) => format!("(({a}) <= ({b}))"),
+    (">=" | "&>=", [a, b]) => format!("(({a}) >= ({b}))"),
+    ("str", []) => "\"\"".to_owned(),
+    ("str" | "to-string", [x]) => format!("$toStr({x})"),
+    ("str", xs) => {
+      let parts: Vec<String> = xs.iter().map(|x| format!("$toStr({x})")).collect();
+      format!("({})", parts.join(" + "))
+    }
+    ("str-spaced" | "&str-spaced", xs) => format!("$strSpaced({})", xs.join(", ")),
+    ("join" | "join-str" | "join-string", [xs, sep]) => format!("({xs}).map($toStr).join({sep})"),
+    ("subs", [s, start]) => format!("Array.from({s}).slice({start}).join(\"\")"),
+    ("subs", [s, start, end]) => format!("Array.from({s}).slice({start}, {end}).join(\"\")"),
+    ("count", [x]) => format!("$count({x})"),
+    ("empty?", [x]) => format!("$isEmpty({x})"),
+    ("first", [x]) => format!("$first({x})"),
+    ("last", [xs]) => format!("$listLast({xs})"),
+    ("rest", [x]) => format!("$rest({x})"),
+    ("butlast", [xs]) => format!("({xs}).slice(0, -1)"),
+    ("reverse", [xs]) => format!("[...({xs})].reverse()"),
+    ("nth", [x, idx]) => format!("$nth({x}, {idx})"),
+    ("get", [m, k]) => format!("$get({m}, {k})"),
+    ("assoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$assoc({coll}, {})", rest.join(", ")),
+    ("dissoc", [coll, rest @ ..]) if !rest.is_empty() => format!("$dissoc({coll}, {})", rest.join(", ")),
+    ("contains?", [coll, k]) => format!("$contains({coll}, {k})"),
+    ("includes?", [coll, v]) => format!("$includes({coll}, {v})"),
+    ("concat", []) => "[]".to_owned(),
+    ("concat", xs) => format!("[].concat({})", xs.join(", ")),
+    ("slice" | "&slice-list" | "&slice-string", [xs, start]) => format!("$slice({xs}, {start}, $none)"),
+    ("slice" | "&slice-list" | "&slice-string", [xs, start, end]) => format!("$slice({xs}, {start}, {end})"),
+    ("&list:map", [xs, f]) => format!("({xs}).map(($item) => ({f})($item))"),
+    ("&list:filter", [xs, f]) => format!("({xs}).filter(($item) => Boolean(({f})($item)))"),
+    ("&set:map", [xs, f]) => format!("$setMap({xs}, {f})"),
+    ("&set:filter", [xs, f]) => format!("$setFilter({xs}, {f})"),
+    ("&map:map", [xs, f]) => format!("$mapMap({xs}, {f})"),
+    ("&map:filter", [xs, f]) => format!("$mapFilter({xs}, {f})"),
+    ("map", [xs, f]) => format!("$map({xs}, {f})"),
+    ("filter", [xs, f]) => format!("$filter({xs}, {f})"),
+    ("map-indexed", [xs, f]) => format!("({xs}).map(($item, $idx) => ({f})($idx, $item))"),
+    ("zip-with", [xs, ys, f]) => format!("$zipWith({xs}, {ys}, {f})"),
+    ("reduce", [xs, init, f]) => format!("({xs}).reduce(($acc, $item) => ({f})($acc, $item), {init})"),
+    ("any?", [xs, f]) => format!("$any({xs}, {f})"),
+    ("every?", [xs, f]) => format!("$every({xs}, {f})"),
+    ("distinct", [xs]) => format!("$listDistinct({xs})"),
+    ("option:some?", [opt]) => format!("(({opt}).tag === \"some\")"),
+    ("option:none?", [opt]) => format!("(({opt}).tag === \"none\")"),
+    ("option:unwrap", [opt]) => format!("$optionUnwrap({opt})"),
+    ("option:unwrap-or", [opt, fb]) => format!("$optionUnwrapOr({opt}, {fb})"),
+    ("option:map", [opt, f]) => format!("$optionMap({opt}, {f})"),
+    ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
+    ("result:err?", [res]) => format!("(({res}).tag === \"err\")"),
+    ("result:unwrap", [res]) => format!("$resultUnwrap({res})"),
+    ("result:unwrap-or", [res, fb]) => format!("$resultUnwrapOr({res}, {fb})"),
+    ("result:map", [res, f]) => format!("$resultMap({res}, {f})"),
+    ("println" | "echo", xs) => {
+      let parts: Vec<String> = xs.iter().map(|x| format!("$printable({x})")).collect();
+      format!("(console.log({}), undefined)", parts.join(", "))
+    }
+    ("eprintln", xs) => {
+      let parts: Vec<String> = xs.iter().map(|x| format!("$printable({x})")).collect();
+      format!("(console.error({}), undefined)", parts.join(", "))
+    }
+    _ => {
+      ctx.push_error(format!(
+        "unsupported `calcit.core/{def}` call with {} argument(s) in typed-ir JS codegen",
+        emitted.len()
+      ));
       "undefined".to_owned()
     }
   }
@@ -1028,6 +1495,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       format!("({} % {})", emitted[0], emitted[1])
     }
     NativeNumberFract => check_unary(proc, &emitted, ctx, |a| format!("$fract({a})")),
+    NativeNumberFormat => check_binary(proc, &emitted, ctx, |a, n| format!("({a}).toFixed({n})")),
+    NativeNumberDisplayBy => check_binary(proc, &emitted, ctx, |a, base| format!("({a}).toString({base})")),
     Round => check_unary(proc, &emitted, ctx, |a| format!("Math.round({a})")),
     Floor => check_unary(proc, &emitted, ctx, |a| format!("Math.floor({a})")),
     Ceil => check_unary(proc, &emitted, ctx, |a| format!("Math.ceil({a})")),
@@ -1062,14 +1531,19 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStrIncludes => check_binary(proc, &emitted, ctx, |s, sub| format!("({s}).includes({sub})")),
     StartsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).startsWith({p})")),
     EndsWith => check_binary(proc, &emitted, ctx, |s, p| format!("({s}).endsWith({p})")),
-    Trim => {
-      if emitted.len() == 1 {
-        format!("({}).trim()", emitted[0])
-      } else {
-        ctx.push_error(format!("proc `{proc}` expects 1 argument in typed-ir JS codegen"));
+    Trim => match emitted.as_slice() {
+      [s] => format!("({s}).trim()"),
+      [s, ch] => format!("$strTrim({s}, {ch})"),
+      _ => {
+        ctx.push_error(format!("proc `{proc}` expects 1 or 2 arguments in typed-ir JS codegen"));
         "undefined".to_owned()
       }
-    }
+    },
+    GetCharCode => check_unary(proc, &emitted, ctx, |c| format!("$getCharCode({c})")),
+    CharFromCode => check_unary(proc, &emitted, ctx, |n| format!("$charFromCode({n})")),
+    NativeStrEscape => check_unary(proc, &emitted, ctx, |s| format!("JSON.stringify({s})")),
+    NativeStrPadLeft => check_ternary(proc, &emitted, ctx, |s, n, pat| format!("$strPadLeft({s}, {n}, {pat})")),
+    NativeStrPadRight => check_ternary(proc, &emitted, ctx, |s, n, pat| format!("$strPadRight({s}, {n}, {pat})")),
     Split => check_binary(proc, &emitted, ctx, |s, sep| format!("({s}).split({sep})")),
     SplitLines => check_unary(proc, &emitted, ctx, |s| format!("({s}).split(/\\r?\\n/)")),
     NativeStrReplace => check_ternary(proc, &emitted, ctx, |s, from, to| format!("({s}).replaceAll({from}, {to})")),
@@ -1112,16 +1586,50 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
       }
     },
     NativeListAssoc => check_ternary(proc, &emitted, ctx, |xs, idx, val| format!("$listAssoc({xs}, {idx}, {val})")),
+    NativeListAssocBefore => check_ternary(proc, &emitted, ctx, |xs, idx, val| format!("$listAssocBefore({xs}, {idx}, {val})")),
+    NativeListAssocAfter => check_ternary(proc, &emitted, ctx, |xs, idx, val| format!("$listAssocAfter({xs}, {idx}, {val})")),
     NativeListDissoc => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listDissoc({xs}, {idx})")),
+    NativeListDistinct => check_unary(proc, &emitted, ctx, |xs| format!("$listDistinct({xs})")),
+    NativeListSort | Sort => match emitted.as_slice() {
+      [xs] => format!("$listSort({xs}, $compare)"),
+      [xs, cmp] => format!("$listSort({xs}, {cmp})"),
+      _ => {
+        ctx.push_error(format!("proc `{proc}` expects 1 or 2 arguments, got {}", emitted.len()));
+        "undefined".to_owned()
+      }
+    },
     NativeListContains => check_binary(proc, &emitted, ctx, |xs, idx| format!("$listContains({xs}, {idx})")),
     NativeListIncludes => check_binary(proc, &emitted, ctx, |xs, item| format!("({xs}).some(($el) => $eq($el, {item}))")),
     NativeListFoldl | Foldl => check_ternary(proc, &emitted, ctx, |xs, init, f| {
       format!("({xs}).reduce(($acc, $item) => ({f})($acc, $item), {init})")
     }),
+    NativeListFoldlShortcut => {
+      if emitted.len() != 4 {
+        ctx.push_error(format!("proc `{proc}` expects 4 arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      format!("$listFoldlShortcut({}, {}, {}, {})", emitted[0], emitted[1], emitted[2], emitted[3])
+    }
     NativeListToSet => check_unary(proc, &emitted, ctx, |xs| format!("new Set({xs})")),
     NativeListRange | Range => format!("$range({})", emitted.join(", ")),
+    NativeBufListNew => format!("[{}]", emitted.join(", ")),
+    NativeBufListPush => check_binary(proc, &emitted, ctx, |b, x| format!("(({b}).push({x}), {b})")),
+    NativeBufListConcat => check_binary(proc, &emitted, ctx, |b, xs| format!("(({b}).push(...({xs})), {b})")),
+    NativeBufListToList => check_unary(proc, &emitted, ctx, |b| format!("({b}).slice()")),
+    NativeBufListCount => check_unary(proc, &emitted, ctx, |b| format!("({b}).length")),
 
     // Maps
+    NativeMap => {
+      if !emitted.len().is_multiple_of(2) {
+        ctx.push_error(format!("proc `{proc}` expects an even number of arguments, got {}", emitted.len()));
+        return "undefined".to_owned();
+      }
+      if emitted.is_empty() {
+        "new Map()".to_owned()
+      } else {
+        format!("$mapAssoc(new Map(), {})", emitted.join(", "))
+      }
+    }
     NativeMapCount => check_unary(proc, &emitted, ctx, |m| format!("({m}).size")),
     NativeMapEmpty => check_unary(proc, &emitted, ctx, |m| format!("(({m}).size === 0)")),
     NativeMapGet => check_binary(proc, &emitted, ctx, |m, k| format!("$mapGet({m}, {k})")),
@@ -1148,6 +1656,8 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeMapKeys => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).keys())")),
     NativeMapVals => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).values())")),
     NativeMapToList | ToPairs => check_unary(proc, &emitted, ctx, |m| format!("Array.from(({m}).entries())")),
+    NativeMapFoldKv => check_ternary(proc, &emitted, ctx, |m, init, f| format!("$mapFoldKv({m}, {init}, {f})")),
+    NativeMapDestruct => check_unary(proc, &emitted, ctx, |m| format!("$mapDestruct({m})")),
 
     // Sets
     Set => format!("new Set([{}])", emitted.join(", ")),
@@ -1172,11 +1682,14 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeDifference => check_binary(proc, &emitted, ctx, |a, b| format!("$setDiff({a}, {b})")),
     NativeSetIntersection => check_binary(proc, &emitted, ctx, |a, b| format!("$setInter({a}, {b})")),
     NativeSetToList => check_unary(proc, &emitted, ctx, |s| format!("Array.from({s})")),
+    NativeSetDestruct => check_unary(proc, &emitted, ctx, |s| format!("$setDestruct({s})")),
 
     // Nominal struct/enum reflection procs
     NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
+    NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
     NativeEnumCount => check_unary(proc, &emitted, ctx, |e| format!("({e}).fields.length")),
+    NativeEnumNth => check_binary(proc, &emitted, ctx, |e, idx| format!("({e}).fields[{idx}]")),
 
     // Buffers
     NativeBufferCount => check_unary(proc, &emitted, ctx, |b| format!("({b}).length")),
@@ -1427,6 +1940,8 @@ fn is_js_reserved(ident: &str) -> bool {
 const RUNTIME_PREAMBLE: &str = r#"// Calcit Typed Core IR — minimal static-core JS runtime preamble
 const $none = Object.freeze({ __enum: "calcit.core/Option", tag: "none", fields: [] });
 const $some = (v) => Object.freeze({ __enum: "calcit.core/Option", tag: "some", fields: [v] });
+const $ok = (v) => Object.freeze({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
+const $err = (e) => Object.freeze({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
 const $implsByType = (globalThis[Symbol.for("calcit.typed_ir.impls")] ??= new Map());
 
 function $registerImpl(typeName, traitName, methods) {
@@ -1490,9 +2005,136 @@ function $callMethod(receiver, method, ...args) {
       }
     }
   }
-  if (receiver instanceof Map && args.length === 0) {
-    const key = Symbol.for(":" + method);
-    return receiver.has(key) ? $some(receiver.get(key)) : $none;
+  if (receiver && receiver.__kind === "ref" && method === "deref" && args.length === 0) {
+    return receiver.value;
+  }
+  if (receiver && receiver.__enum === "calcit.core/Option") {
+    switch (method) {
+      case "some?": return receiver.tag === "some";
+      case "none?": return receiver.tag === "none";
+      case "unwrap": return $optionUnwrap(receiver);
+      case "unwrap-or": return $optionUnwrapOr(receiver, args[0]);
+      case "map": return $optionMap(receiver, args[0]);
+    }
+  }
+  if (receiver && receiver.__enum === "calcit.core/Result") {
+    switch (method) {
+      case "ok?": return receiver.tag === "ok";
+      case "err?": return receiver.tag === "err";
+      case "unwrap": return $resultUnwrap(receiver);
+      case "unwrap-or": return $resultUnwrapOr(receiver, args[0]);
+      case "map": return $resultMap(receiver, args[0]);
+    }
+  }
+  if (Array.isArray(receiver)) {
+    switch (method) {
+      case "count": return receiver.length;
+      case "empty?": return receiver.length === 0;
+      case "first": return $listFirst(receiver);
+      case "last": return $listLast(receiver);
+      case "rest": return receiver.slice(1);
+      case "butlast": return receiver.slice(0, -1);
+      case "nth":
+      case "get": return $nth(receiver, args[0]);
+      case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
+      case "append": return [...receiver, args[0]];
+      case "prepend": return [args[0], ...receiver];
+      case "concat": return [].concat(receiver, ...args);
+      case "reverse": return [...receiver].reverse();
+      case "assoc": return $listAssoc(receiver, args[0], args[1]);
+      case "dissoc": return $listDissoc(receiver, args[0]);
+      case "contains?": return $listContains(receiver, args[0]);
+      case "includes?": return receiver.some(($el) => $eq($el, args[0]));
+      case "map": return receiver.map(($item) => args[0]($item));
+      case "filter": return receiver.filter(($item) => Boolean(args[0]($item)));
+      case "foldl":
+      case "reduce": return receiver.reduce(($acc, $item) => args[1]($acc, $item), args[0]);
+      case "to-set": return new Set(receiver);
+      case "distinct": return $listDistinct(receiver);
+      case "sort": return $listSort(receiver, args.length > 0 ? args[0] : $compare);
+      case "any?": return $any(receiver, args[0]);
+      case "every?": return $every(receiver, args[0]);
+    }
+  }
+  if (receiver instanceof Set) {
+    switch (method) {
+      case "count": return receiver.size;
+      case "empty?": return receiver.size === 0;
+      case "includes?": return $setHas(receiver, args[0]);
+      case "include": return $setInclude(receiver, ...args);
+      case "exclude": return $setExclude(receiver, ...args);
+      case "union": return $setUnion(receiver, args[0]);
+      case "difference": return $setDiff(receiver, args[0]);
+      case "intersection": return $setInter(receiver, args[0]);
+      case "to-list": return Array.from(receiver);
+      case "map": return $setMap(receiver, args[0]);
+      case "filter": return $setFilter(receiver, args[0]);
+    }
+  }
+  if (receiver instanceof Map) {
+    switch (method) {
+      case "count": return receiver.size;
+      case "empty?": return receiver.size === 0;
+      case "get": return $mapGet(receiver, args[0]);
+      case "contains?": return $mapHas(receiver, args[0]);
+      case "includes?": return $mapIncludes(receiver, args[0]);
+      case "assoc": return $mapAssoc(receiver, ...args);
+      case "dissoc": return $mapDissoc(receiver, ...args);
+      case "merge": return $mapMerge(receiver, args[0]);
+      case "keys": return Array.from(receiver.keys());
+      case "vals": return Array.from(receiver.values());
+      case "to-list":
+      case "to-pairs": return Array.from(receiver.entries());
+      case "map": return $mapMap(receiver, args[0]);
+      case "filter": return $mapFilter(receiver, args[0]);
+      case "destruct": return $mapDestruct(receiver);
+    }
+    if (args.length === 0) {
+      const key = Symbol.for(":" + method);
+      return receiver.has(key) ? $some(receiver.get(key)) : $none;
+    }
+  }
+  if (typeof receiver === "string") {
+    switch (method) {
+      case "count": return Array.from(receiver).length;
+      case "utf8-byte-count": return $utf8ByteCount(receiver);
+      case "empty?": return receiver.length === 0;
+      case "blank?": return receiver.trim().length === 0;
+      case "trim": return args.length === 0 ? receiver.trim() : $strTrim(receiver, args[0]);
+      case "split": return receiver.split(args[0]);
+      case "split-lines": return receiver.split(/\r?\n/);
+      case "starts-with?": return receiver.startsWith(args[0]);
+      case "ends-with?": return receiver.endsWith(args[0]);
+      case "includes?": return receiver.includes(args[0]);
+      case "contains?": return $strContains(receiver, args[0]);
+      case "replace": return receiver.replaceAll(args[0], args[1]);
+      case "slice": return $slice(receiver, args[0], args.length > 1 ? args[1] : $none);
+      case "first": return $strFirst(receiver);
+      case "rest": return Array.from(receiver).slice(1).join("");
+      case "nth": return $strNth(receiver, args[0]);
+      case "find-index": return receiver.indexOf(args[0]);
+      case "escape": return JSON.stringify(receiver);
+      case "pad-left": return $strPadLeft(receiver, args[0], args[1]);
+      case "pad-right": return $strPadRight(receiver, args[0], args[1]);
+      case "to-string": return receiver;
+    }
+  }
+  if (typeof receiver === "number") {
+    switch (method) {
+      case "fract": return $fract(receiver);
+      case "rem": return receiver % args[0];
+      case "round": return Math.round(receiver);
+      case "floor": return Math.floor(receiver);
+      case "ceil": return Math.ceil(receiver);
+      case "sqrt": return Math.sqrt(receiver);
+      case "sin": return Math.sin(receiver);
+      case "cos": return Math.cos(receiver);
+      case "pow": return Math.pow(receiver, args[0]);
+      case "integer?": return Number.isInteger(receiver);
+      case "format": return receiver.toFixed(args[0]);
+      case "display-by": return receiver.toString(args[0]);
+      case "to-string": return String(receiver);
+    }
   }
   throw new Error(`Unsupported method .${method} on value`);
 }
@@ -1762,6 +2404,498 @@ function $utf8ByteCount(s) {
 function $utf8Decode(bytes) {
   if (!$textDecoder) $textDecoder = new TextDecoder();
   return $textDecoder.decode(bytes);
+}
+
+function $printable(v) {
+  if (typeof v === "string") return v;
+  return $toStr(v);
+}
+
+function $eqAll(...xs) {
+  for (let i = 1; i < xs.length; i++) {
+    if (!$eq(xs[0], xs[i])) return false;
+  }
+  return true;
+}
+
+function $strSpaced(...xs) {
+  const parts = [];
+  for (const x of xs) {
+    const s = $toStr(x);
+    if (s.length > 0) parts.push(s);
+  }
+  return parts.join(" ");
+}
+
+function $strTrim(s, ch) {
+  if (typeof ch !== "string" || Array.from(ch).length !== 1) {
+    throw new Error(`trim expected a single-character string, got ${$toStr(ch)}`);
+  }
+  const chars = Array.from(s);
+  let start = 0;
+  let end = chars.length;
+  while (start < end && chars[start] === ch) start++;
+  while (end > start && chars[end - 1] === ch) end--;
+  return chars.slice(start, end).join("");
+}
+
+function $strPadLeft(s, targetLen, pattern) {
+  const chars = Array.from(s);
+  const pat = Array.from(pattern);
+  if (pat.length === 0 || chars.length >= targetLen) return s;
+  const needed = targetLen - chars.length;
+  let pad = "";
+  for (let i = 0; i < needed; i++) pad += pat[i % pat.length];
+  return pad + s;
+}
+
+function $strPadRight(s, targetLen, pattern) {
+  const chars = Array.from(s);
+  const pat = Array.from(pattern);
+  if (pat.length === 0 || chars.length >= targetLen) return s;
+  const needed = targetLen - chars.length;
+  let pad = "";
+  for (let i = 0; i < needed; i++) pad += pat[i % pat.length];
+  return s + pad;
+}
+
+function $getCharCode(c) {
+  if (typeof c !== "string") throw new Error("get-char-code expected a string");
+  const code = c.codePointAt(0);
+  if (code === undefined || (code >= 0xd800 && code <= 0xdfff) || String.fromCodePoint(code) !== c) {
+    throw new Error("Expected a single Unicode scalar character");
+  }
+  return code;
+}
+
+function $charFromCode(n) {
+  if (!Number.isInteger(n) || n < 0 || n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) {
+    throw new Error("Expected a Unicode scalar value");
+  }
+  return String.fromCodePoint(n);
+}
+
+function $count(v) {
+  if (Array.isArray(v) || v instanceof Uint8Array) return v.length;
+  if (v instanceof Map || v instanceof Set) return v.size;
+  if (typeof v === "string") return Array.from(v).length;
+  if ($isStruct(v)) return Object.keys(v).length - 1;
+  if ($isEnum(v)) return v.fields.length;
+  throw new Error(`count unsupported on value: ${$toStr(v)}`);
+}
+
+function $isEmpty(v) {
+  if (Array.isArray(v)) return v.length === 0;
+  if (v instanceof Map || v instanceof Set) return v.size === 0;
+  if (typeof v === "string") return v.length === 0;
+  throw new Error(`empty? unsupported on value: ${$toStr(v)}`);
+}
+
+function $first(v) {
+  if (Array.isArray(v)) return $listFirst(v);
+  if (typeof v === "string") return $strFirst(v);
+  throw new Error(`first unsupported on value: ${$toStr(v)}`);
+}
+
+function $rest(v) {
+  if (Array.isArray(v)) return v.slice(1);
+  if (typeof v === "string") return Array.from(v).slice(1).join("");
+  throw new Error(`rest unsupported on value: ${$toStr(v)}`);
+}
+
+function $nth(v, idx) {
+  if (!Number.isInteger(idx) || idx < 0) return $none;
+  if (Array.isArray(v)) return idx < v.length ? $some(v[idx]) : $none;
+  if (typeof v === "string") return $strNth(v, idx);
+  if ($isEnum(v)) return idx < v.fields.length ? $some(v.fields[idx]) : $none;
+  return $none;
+}
+
+function $get(coll, k) {
+  if (coll instanceof Map) return $mapGet(coll, k);
+  if (Array.isArray(coll)) return $nth(coll, k);
+  return $none;
+}
+
+function $assoc(coll, ...args) {
+  if (coll instanceof Map) return $mapAssoc(coll, ...args);
+  if (Array.isArray(coll) && args.length === 2) return $listAssoc(coll, args[0], args[1]);
+  throw new Error("assoc unsupported on receiver");
+}
+
+function $dissoc(coll, ...args) {
+  if (coll instanceof Map) return $mapDissoc(coll, ...args);
+  if (Array.isArray(coll) && args.length === 1) return $listDissoc(coll, args[0]);
+  throw new Error("dissoc unsupported on receiver");
+}
+
+function $contains(coll, k) {
+  if (coll instanceof Map) return $mapHas(coll, k);
+  if (Array.isArray(coll)) return $listContains(coll, k);
+  if (typeof coll === "string") return $strContains(coll, k);
+  if ($isStruct(coll)) return $structContains(coll, k);
+  return false;
+}
+
+function $includes(coll, v) {
+  if (coll instanceof Set) return $setHas(coll, v);
+  if (coll instanceof Map) return $mapIncludes(coll, v);
+  if (Array.isArray(coll)) return coll.some(($el) => $eq($el, v));
+  if (typeof coll === "string") return coll.includes(v);
+  return false;
+}
+
+function $slice(xs, start, endOpt) {
+  const hasEnd = endOpt && typeof endOpt === "object" && endOpt.tag === "some";
+  const endIdx = hasEnd ? endOpt.fields[0] : (typeof endOpt === "number" ? endOpt : undefined);
+  if (Array.isArray(xs)) {
+    return endIdx === undefined ? xs.slice(start) : xs.slice(start, endIdx);
+  }
+  if (typeof xs === "string") {
+    const chars = Array.from(xs);
+    return (endIdx === undefined ? chars.slice(start) : chars.slice(start, endIdx)).join("");
+  }
+  throw new Error("slice unsupported on receiver");
+}
+
+function $listAssocBefore(xs, idx, val) {
+  return [...xs.slice(0, idx), val, ...xs.slice(idx)];
+}
+
+function $listAssocAfter(xs, idx, val) {
+  return [...xs.slice(0, idx + 1), val, ...xs.slice(idx + 1)];
+}
+
+function $listDistinct(xs) {
+  const out = [];
+  for (const item of xs) {
+    if (!out.some(($el) => $eq($el, item))) out.push(item);
+  }
+  return out;
+}
+
+function $listSort(xs, cmp) {
+  return [...xs].sort((a, b) => cmp(a, b));
+}
+
+function $listFoldlShortcut(xs, init, defaultVal, f) {
+  let state = init;
+  for (const item of xs) {
+    const res = f(state, item);
+    if (Array.isArray(res) && res.length >= 2) {
+      if (res[0]) return res[1];
+      state = res[1];
+    } else if ($isEnum(res)) {
+      if (res.tag === "true" || res.tag === true) return res.fields[0];
+      state = res.fields[0];
+    }
+  }
+  return defaultVal;
+}
+
+function $setMap(xs, f) {
+  let out = new Set();
+  for (const item of xs) {
+    const mapped = f(item);
+    if (!$setHas(out, mapped)) out.add(mapped);
+  }
+  return out;
+}
+
+function $setFilter(xs, f) {
+  const out = new Set();
+  for (const item of xs) {
+    if (f(item)) out.add(item);
+  }
+  return out;
+}
+
+function $mapMap(m, f) {
+  let out = new Map();
+  for (const [k, v] of m) {
+    const pair = f([k, v]);
+    if (!Array.isArray(pair) || pair.length !== 2) {
+      throw new Error("expected 2-element pair returned from map callback on Map");
+    }
+    const hit = $mapFindKey(out, pair[0]);
+    out.set(hit.found ? hit.key : pair[0], pair[1]);
+  }
+  return out;
+}
+
+function $mapFilter(m, f) {
+  const out = new Map();
+  for (const [k, v] of m) {
+    if (f([k, v])) out.set(k, v);
+  }
+  return out;
+}
+
+function $mapFoldKv(m, init, f) {
+  let acc = init;
+  for (const [k, v] of m) {
+    acc = f(acc, k, v);
+  }
+  return acc;
+}
+
+function $mapDestruct(m) {
+  const iter = m.entries().next();
+  if (iter.done) return $none;
+  const [k, v] = iter.value;
+  const rest = new Map(m);
+  rest.delete(k);
+  return $some([k, v, rest]);
+}
+
+function $setDestruct(s) {
+  const iter = s.values().next();
+  if (iter.done) return $none;
+  const elem = iter.value;
+  const rest = new Set(s);
+  rest.delete(elem);
+  return $some([elem, rest]);
+}
+
+function $structToMap(s) {
+  const out = new Map();
+  for (const k of Object.keys(s)) {
+    if (k !== "__struct") out.set(Symbol.for(":" + k), s[k]);
+  }
+  return out;
+}
+
+function $map(coll, f) {
+  if (Array.isArray(coll)) return coll.map(($item) => f($item));
+  if (coll instanceof Set) return $setMap(coll, f);
+  if (coll instanceof Map) return $mapMap(coll, f);
+  throw new Error("map unsupported on receiver");
+}
+
+function $filter(coll, f) {
+  if (Array.isArray(coll)) return coll.filter(($item) => Boolean(f($item)));
+  if (coll instanceof Set) return $setFilter(coll, f);
+  if (coll instanceof Map) return $mapFilter(coll, f);
+  throw new Error("filter unsupported on receiver");
+}
+
+function $zipWith(xs, ys, f) {
+  const len = Math.min(xs.length, ys.length);
+  const out = new Array(len);
+  for (let i = 0; i < len; i++) out[i] = f(xs[i], ys[i]);
+  return out;
+}
+
+function $any(xs, f) {
+  for (const item of xs) if (f(item)) return true;
+  return false;
+}
+
+function $every(xs, f) {
+  for (const item of xs) if (!f(item)) return false;
+  return true;
+}
+
+function $optionUnwrap(opt) {
+  if (opt && opt.tag === "some") return opt.fields[0];
+  throw new Error("option:unwrap called on Option :none");
+}
+
+function $optionUnwrapOr(opt, fallback) {
+  return opt && opt.tag === "some" ? opt.fields[0] : fallback;
+}
+
+function $optionMap(opt, f) {
+  return opt && opt.tag === "some" ? $some(f(opt.fields[0])) : $none;
+}
+
+function $resultUnwrap(res) {
+  if (res && res.tag === "ok") return res.fields[0];
+  throw new Error(`result:unwrap called on Result :err: ${$toStr(res?.fields?.[0])}`);
+}
+
+function $resultUnwrapOr(res, fallback) {
+  return res && res.tag === "ok" ? res.fields[0] : fallback;
+}
+
+function $resultMap(res, f) {
+  return res && res.tag === "ok" ? $ok(f(res.fields[0])) : res;
+}
+
+const $typedArrayTag = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag)?.get;
+const $fnIntrinsicMembers = new Set(["name", "length", "prototype", "arguments", "caller"]);
+
+function $isUint8ArrayView(value) {
+  return ArrayBuffer.isView(value) && $typedArrayTag?.call(value) === "Uint8Array";
+}
+
+function $hasHostOwnedMember(value, member) {
+  if ($fnIntrinsicMembers.has(member)) return false;
+  for (let holder = value; holder != null; holder = Reflect.getPrototypeOf(holder)) {
+    if (Object.prototype.hasOwnProperty.call(holder, member)) {
+      return holder !== Function.prototype && holder !== Object.prototype;
+    }
+  }
+  return false;
+}
+
+function $isCalcitInternalObject(value) {
+  if (Array.isArray(value) || value instanceof Map || value instanceof Set) return true;
+  if ("__struct" in value || "__enum" in value || "__kind" in value) return true;
+  return false;
+}
+
+function $validateJsCast(value, fields, methods) {
+  let host = false;
+  let isBufferLike = false;
+  try {
+    if (typeof value === "function") {
+      host = [...fields, ...methods].some((m) => $hasHostOwnedMember(value, m));
+    } else {
+      isBufferLike = $isUint8ArrayView(value);
+      host = value !== null && typeof value === "object" && !isBufferLike && !$isCalcitInternalObject(value);
+    }
+  } catch (cause) {
+    return { detail: "host classification failed", cause };
+  }
+  if (isBufferLike) {
+    return {
+      detail:
+        "expected a JavaScript host object (got Buffer/Uint8Array; use try-decode-map-as ... Buffer and .to-utf8 instead of js-cast)",
+    };
+  }
+  if (!host || value === null || (typeof value !== "object" && typeof value !== "function")) {
+    return { detail: "expected a JavaScript host object" };
+  }
+  for (const field of fields) {
+    let present = false;
+    try {
+      present = field in value;
+    } catch (cause) {
+      return { detail: `field ${JSON.stringify(field)} lookup failed`, cause };
+    }
+    if (!present) return { detail: `missing field ${JSON.stringify(field)}` };
+  }
+  for (const method of methods) {
+    let member;
+    try {
+      member = Reflect.get(value, method);
+    } catch (cause) {
+      return { detail: `method ${JSON.stringify(method)} lookup failed`, cause };
+    }
+    if (typeof member !== "function") return { detail: `method ${JSON.stringify(method)} is not callable` };
+  }
+  return null;
+}
+
+function $jsCast(value, traitLabel, fields, methods) {
+  const failure = $validateJsCast(value, fields, methods);
+  if (failure !== null) {
+    const error = new TypeError(`js-cast ${traitLabel}: ${failure.detail}`);
+    if (failure.cause !== undefined) {
+      Object.defineProperty(error, "cause", { value: failure.cause, configurable: true });
+    }
+    throw error;
+  }
+  return value;
+}
+
+function $tryJsCast(value, _traitLabel, fields, methods) {
+  return $validateJsCast(value, fields, methods) === null ? $some(value) : $none;
+}
+
+function $jsStrCheck(s, opName = "js-string") {
+  if (typeof s !== "string") {
+    throw new TypeError(`${opName} expected a JavaScript string primitive, got ${s === null ? "null" : typeof s}`);
+  }
+  return s;
+}
+
+function $jsStrUnwrap(v, unwrapStruct, opName) {
+  const raw = unwrapStruct && v && typeof v === "object" && v.__struct === "calcit.core/JsString" ? v.value : v;
+  return $jsStrCheck(raw, opName);
+}
+
+function $jsStrUpper(v, unwrapStruct) {
+  return $jsStrUnwrap(v, unwrapStruct, "&js-str:to-upper-case").toUpperCase();
+}
+
+function $jsStrLower(v, unwrapStruct) {
+  return $jsStrUnwrap(v, unwrapStruct, "&js-str:to-lower-case").toLowerCase();
+}
+
+function $jsStrReplace(v, pattern, replacement, unwrapStruct) {
+  const base = $jsStrUnwrap(v, unwrapStruct, "&js-str:replace");
+  const pat = $jsStrCheck(pattern, "&js-str:replace");
+  const rep = $jsStrCheck(replacement, "&js-str:replace");
+  return base.replace(pat, rep);
+}
+
+function $jsStrReplaceRegex(v, regex, callback, unwrapStruct) {
+  const base = $jsStrUnwrap(v, unwrapStruct, "&js-str:replace-regex");
+  if (!(regex instanceof RegExp)) {
+    throw new TypeError("&js-str:replace-regex expected a JavaScript RegExp");
+  }
+  if (typeof callback !== "function") {
+    throw new TypeError("&js-str:replace-regex expected a callback function");
+  }
+  return base.replace(regex, (matched) => $jsStrCheck(callback(matched), "&js-str:replace-regex callback return"));
+}
+
+function $jsStrCharCodeAt(v, idx, unwrapStruct) {
+  const base = $jsStrUnwrap(v, unwrapStruct, "&js-str:char-code-at");
+  if (typeof idx !== "number") {
+    throw new TypeError("&js-str:char-code-at expected a number index");
+  }
+  if (!Number.isInteger(idx) || idx < 0 || idx >= base.length) {
+    return $none;
+  }
+  return $some(base.charCodeAt(idx));
+}
+
+function $jsCallableCheck(value) {
+  if (typeof value !== "function") {
+    const kind = value === null ? "null" : typeof value;
+    throw new TypeError(`js-callable expected a JavaScript function, got ${kind}`);
+  }
+  return value;
+}
+
+function $jsKeyName(k) {
+  if (typeof k === "string" || typeof k === "number") return k;
+  if (typeof k === "symbol") {
+    const key = Symbol.keyFor(k);
+    if (key !== undefined) return key.startsWith(":") ? key.slice(1) : key;
+  }
+  throw new TypeError(`Invalid JavaScript property key: ${$toStr(k)}`);
+}
+
+function $jsObject(...kvs) {
+  const out = {};
+  for (let i = 0; i < kvs.length; i += 2) {
+    out[$jsKeyName(kvs[i])] = kvs[i + 1];
+  }
+  return out;
+}
+
+function $jsIndexGet(target, key, nullishCoalesce) {
+  const prop = $jsKeyName(key);
+  const val = target[prop];
+  return nullishCoalesce ? (val ?? null) : val;
+}
+
+function $jsIndexSet(target, key, value) {
+  const prop = $jsKeyName(key);
+  return (target[prop] = value);
+}
+
+function $jsNullish(value, negate) {
+  const isNullish = value === null || value === undefined;
+  return negate ? !isNullish : isNullish;
+}
+
+function $jsNullishToOption(value) {
+  return value === null || value === undefined ? $none : $some(value);
 }
 "#;
 
@@ -2324,6 +3458,149 @@ mod tests {
     // Each of the 3 procs must evaluate `next-idx!()` exactly once => total 3 calls.
     if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
       assert_eq!(stdout, "3");
+    }
+  }
+
+  #[test]
+  fn emits_and_executes_stdlib_hofs_deref_slice_and_strings() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-stdlib)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.stdlib/main!) (:mode :native) (:reload-fn 'demo.stdlib/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.stdlib
+    %{} 'FileEntry
+      :defs $ {}
+        '*state $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *state 5
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                init-val $ deref *state
+                _ $ reset! *state (+ init-val 10)
+                cur-val $ .deref *state
+                nums $ concat ([] 1 2) ([] 3 4 5)
+                mapped $ map nums $ fn (x) (* x 2)
+                filtered $ filter mapped $ fn (x) (> x 4)
+                sliced $ slice filtered 0 (Some 2)
+                summed $ reduce sliced 0 +
+                tag-set $ map (#{} 1 2 3) $ fn (x) (+ x 10)
+                kept-set $ filter tag-set $ fn (x) (>= x 12)
+                text $ slice (trim "|__hello-world__" "|_") 0 (Some 5)
+                joined $ join-string ([] text |ok) |:
+                all-pos $ if (and (every? sliced (fn (x) (> x 0))) (any? sliced (fn (x) (= x 8)))) 1 0
+              + cur-val summed (count kept-set) (count joined) all-pos
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.stdlib
+"#;
+
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.stdlib", &["*state", "main!"]);
+    let js = emit_typed_program_to_js(&ir).expect("emit stdlib typed JS");
+
+    // Expected calculation:
+    // cur-val = 5 + 10 = 15
+    // nums = [1, 2, 3, 4, 5] -> mapped = [2, 4, 6, 8, 10] -> filtered = [6, 8, 10]
+    // sliced = [6, 8] -> summed = 14
+    // tag-set = #{11, 12, 13} -> kept-set = #{12, 13} -> count = 2
+    // text = "hello", joined = "hello:ok" -> count = 8
+    // all-pos = 1
+    // total = 15 + 14 + 2 + 8 + 1 = 40
+    if let Some(stdout) = run_in_node(&js, "console.log(JSON.stringify(main$bang()));") {
+      assert_eq!(stdout, "40");
+    }
+  }
+
+  #[test]
+  fn emits_and_executes_js_host_boundaries_and_enforces_js_cast_checks() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-ffi-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ffi/main!) (:mode :js) (:reload-fn 'demo.ffi/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ffi
+    %{} 'FileEntry
+      :defs $ {}
+        'BoxHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal BoxHost (:target :node)
+            :names $ {} (:invoke-cb! |invokeCb)
+            :tag-name 'String
+            .invoke-cb! $ Fn BoxHost JsCallable (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'new-box-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn new-box-host (tag-name) (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(tagName) => ({ tagName, invokeCb(cb) { return cb(6); } })")
+          :schema $ quote $ Fn String (-> JsObject) (:features :js-ffi)
+        'new-cb $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn new-cb () (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => (x) => x * 7")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'cast-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn cast-box (raw)
+            js-cast raw BoxHost
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> BoxHost) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                box-host $ cast-box (new-box-host |ab-cd)
+                cb $ js-callable (new-cb)
+                n1 $ .invoke-cb! box-host cb
+                upper $ .to-upper-case (js-string (.-tag-name box-host))
+                rep $ .replace (js-string upper) |- |:
+                c0 $ match (.char-code-at (js-string rep) 0)
+                  (:some c) c
+                  (:none) 0
+                c-oob $ match (.char-code-at (js-string rep) 99)
+                  (:some c) c
+                  (:none) 3
+                typeof-bonus $ if (= (js/typeof cb) |function) 5 0
+              + n1 c0 c-oob (count rep) typeof-bonus
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ffi
+"#;
+
+    let ir = compile_and_lower_snapshot(
+      snapshot_text,
+      "demo.ffi",
+      &["BoxHost", "new-box-host", "new-cb", "cast-box", "main!"],
+    );
+    assert!(
+      !calcit_core::typed_ir::audit_static_core_ir(&ir).is_clean_static_core(),
+      "pure static-core audit must reject :js-ffi boundaries"
+    );
+    assert!(
+      audit_typed_js_target_ir(&ir).is_clean_static_core(),
+      "typed JS target audit must accept authorized :js-ffi boundaries"
+    );
+
+    let js = emit_typed_program_to_js(&ir).expect("emit :js-ffi typed JS");
+    // n1 = 42, upper = "AB-CD", rep = "AB:CD" (len 5), c0 = 65 ('A'), c-oob = 3, typeof-bonus = 5
+    // total = 42 + 65 + 3 + 5 + 5 = 120
+    let driver = r#"
+const result = main$bang();
+let rejectedUint8 = false;
+try { cast_box(new Uint8Array([1, 2])); } catch (e) { rejectedUint8 = /Buffer\/Uint8Array/.test(String(e)); }
+let rejectedMissing = false;
+try { cast_box({ tagName: "x" }); } catch (e) { rejectedMissing = /invokeCb/.test(String(e)); }
+console.log(JSON.stringify({ result, rejectedUint8, rejectedMissing }));
+"#;
+    if let Some(stdout) = run_in_node(&js, driver) {
+      assert_eq!(stdout, r#"{"result":120,"rejectedUint8":true,"rejectedMissing":true}"#);
     }
   }
 }

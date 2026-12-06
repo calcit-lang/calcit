@@ -52,6 +52,7 @@ pub enum CoreLintErrorKind {
   InvalidTraitOp,
   InvalidAnyOp,
   InvalidRecur,
+  JsHostBoundary,
 }
 
 impl CoreLintErrorKind {
@@ -69,6 +70,7 @@ impl CoreLintErrorKind {
       Self::InvalidTraitOp => "invalid-trait-op",
       Self::InvalidAnyOp => "invalid-any-op",
       Self::InvalidRecur => "invalid-recur",
+      Self::JsHostBoundary => "js-host-boundary",
     }
   }
 }
@@ -689,6 +691,14 @@ impl<'a> CoreLintEnv<'a> {
         self.harvest_expr(target, ns);
         self.harvest_expr(value, ns);
       }
+      TypedExprKind::JsHostBoundary(op) => {
+        if let crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } =
+          op
+        {
+          self.register_trait(None, trait_def);
+        }
+        op.for_each_child(|child| self.harvest_expr(child, ns));
+      }
     }
   }
 
@@ -932,20 +942,31 @@ impl<'a> CoreLintEnv<'a> {
         matches!(c.as_ref(), Calcit::Tag(t) if t.ref_str() == "trait")
       }
       (CalcitTypeAnnotation::Fn(f1), CalcitTypeAnnotation::Fn(f2)) => {
-        if f1.arg_types.len() != f2.arg_types.len() || f1.rest_type.is_some() != f2.rest_type.is_some() {
+        let arity_ok = match (f1.rest_type.is_some(), f2.rest_type.is_some()) {
+          (false, false) => f1.arg_types.len() == f2.arg_types.len(),
+          (true, _) => f1.arg_types.len() <= f2.arg_types.len(),
+          (false, true) => f1.arg_types.len() >= f2.arg_types.len(),
+        };
+        if !arity_ok {
           return false;
         }
-        let args_ok = f1
-          .arg_types
-          .iter()
-          .zip(f2.arg_types.iter())
-          .all(|(a1, a2)| self.is_subtype(a2, a1, current_ns));
+        let max_fixed = f1.arg_types.len().max(f2.arg_types.len());
+        for idx in 0..max_fixed {
+          let Some(expected) = f2.arg_types.get(idx).or(f2.rest_type.as_ref()) else {
+            continue;
+          };
+          let Some(actual) = f1.arg_types.get(idx).or(f1.rest_type.as_ref()) else {
+            return false;
+          };
+          if !self.is_subtype(expected, actual, current_ns) {
+            return false;
+          }
+        }
         let rest_ok = match (&f1.rest_type, &f2.rest_type) {
-          (None, None) => true,
+          (_, None) | (None, Some(_)) => true,
           (Some(r1), Some(r2)) => self.is_subtype(r2, r1, current_ns),
-          _ => false,
         };
-        args_ok && rest_ok && self.is_subtype(&f1.return_type, &f2.return_type, current_ns)
+        rest_ok && self.is_subtype(&f1.return_type, &f2.return_type, current_ns)
       }
       (CalcitTypeAnnotation::TypeVar(v1), CalcitTypeAnnotation::TypeVar(v2)) => v1 == v2,
       (CalcitTypeAnnotation::TypeRef(n1, args1), CalcitTypeAnnotation::TypeRef(n2, args2)) => {
@@ -1775,6 +1796,16 @@ fn verify_typed_fn(
   }
 
   if matches!(func.export_kind, TypedExportKind::WasmImport { .. }) {
+    return;
+  }
+
+  if matches!(func.export_kind, TypedExportKind::JsFfi { .. }) {
+    push_err(
+      errors,
+      owner,
+      CoreLintErrorKind::JsHostBoundary,
+      "`:ffi :js` function definition belongs to `:js-ffi` and is rejected in portable Static Core",
+    );
     return;
   }
 
@@ -2902,6 +2933,19 @@ fn verify_expr(
       }
       check_node_annotation(ctx, "`reset!`", &expr.ty, &val_ty, true, errors);
       Some(val_ty)
+    }
+
+    TypedExprKind::JsHostBoundary(op) => {
+      push_err(
+        errors,
+        owner,
+        CoreLintErrorKind::JsHostBoundary,
+        "`JsHostBoundary` expression belongs to `:js-ffi` and is rejected in portable Static Core",
+      );
+      op.for_each_child(|child| {
+        let _ = verify_expr(ctx, child, scope, report, errors);
+      });
+      None
     }
   }
 }
@@ -4956,6 +5000,79 @@ mod tests {
     assert!(
       dyn_errs.len() >= 2,
       "expected DynamicLeakage for both forged CallDirect and forged GlobalRef, got: {errs:?}"
+    );
+  }
+
+  #[test]
+  fn rejects_js_host_boundary_expr_and_js_ffi_export_in_portable_static_core() {
+    use crate::js_ffi_source::JsFfiSource;
+    use crate::typed_ir::{TypedDef, TypedDefKind, TypedEffects, TypedJsHostOp, TypedModule};
+    use std::collections::BTreeMap;
+
+    let js_expr = TypedExpr {
+      ty: str_ty(),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Typeof(Box::new(str_lit("hi")))),
+    };
+    let probe_fn = TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: str_ty(),
+      body: vec![js_expr],
+      export_kind: TypedExportKind::Normal,
+    };
+    let host_now_fn = TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: num_ty(),
+      body: vec![],
+      export_kind: TypedExportKind::JsFfi {
+        source: JsFfiSource::Inline("() => Date.now()".to_owned()),
+        modules: vec![],
+        target: None,
+      },
+    };
+    let mut defs = BTreeMap::new();
+    defs.insert(
+      Arc::from("probe-typeof"),
+      TypedDef {
+        ns: Arc::from("test.js_lint"),
+        name: Arc::from("probe-typeof"),
+        schema: fn_type_from_typed_fn(&probe_fn),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(probe_fn),
+      },
+    );
+    defs.insert(
+      Arc::from("host-now"),
+      TypedDef {
+        ns: Arc::from("test.js_lint"),
+        name: Arc::from("host-now"),
+        schema: fn_type_from_typed_fn(&host_now_fn),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(host_now_fn),
+      },
+    );
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("test.js_lint"),
+      TypedModule {
+        namespace: Arc::from("test.js_lint"),
+        defs,
+      },
+    );
+    let program = TypedProgram { modules };
+    let errs = verify_typed_program(&program).expect_err("portable Core Lint must reject :js-ffi boundaries");
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.owner == "test.js_lint/probe-typeof" && e.kind == CoreLintErrorKind::JsHostBoundary),
+      "expected JsHostBoundary on probe-typeof, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.owner == "test.js_lint/host-now" && e.kind == CoreLintErrorKind::JsHostBoundary),
+      "expected JsHostBoundary on host-now, got: {errs:?}"
     );
   }
 }

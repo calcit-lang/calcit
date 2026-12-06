@@ -1347,6 +1347,12 @@ impl FnLowerCtx {
           live_in,
         )
       }
+      TypedExprKind::JsHostBoundary(op) => {
+        let mut children = Vec::new();
+        op.for_each_child(|c| children.push(c.clone()));
+        let (lowered_children, live_in) = self.lower_expr_list(&children, live_out);
+        (PerceusExpr::new(expr.ty.clone(), PerceusExprKind::Do(lowered_children)), live_in)
+      }
     }
   }
 
@@ -1872,6 +1878,11 @@ fn expr_mentions_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
     TypedExprKind::AnyDowncast { boxed, .. } => expr_mentions_local(boxed, target),
     TypedExprKind::Lambda(f) => collect_free_locals_in_fn(f).into_iter().any(|(l, _)| l == *target),
     TypedExprKind::ResetRef { target: t, value } => expr_mentions_local(t, target) || expr_mentions_local(value, target),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut hit = false;
+      op.for_each_child(|c| hit = hit || expr_mentions_local(c, target));
+      hit
+    }
   }
 }
 
@@ -1942,6 +1953,11 @@ fn expr_consumes_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
     TypedExprKind::AnyDowncast { boxed, .. } => expr_consumes_local(boxed, target),
     TypedExprKind::Lambda(f) => collect_free_locals_in_fn(f).into_iter().any(|(l, _)| l == *target),
     TypedExprKind::ResetRef { target: t, value } => expr_consumes_local(t, target) || expr_consumes_local(value, target),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut hit = false;
+      op.for_each_child(|c| hit = hit || expr_consumes_local(c, target));
+      hit
+    }
   }
 }
 
@@ -2075,6 +2091,9 @@ fn collect_free_locals_in_expr(
     TypedExprKind::ResetRef { target, value } => {
       collect_free_locals_in_expr(target, bound, free);
       collect_free_locals_in_expr(value, bound, free);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| collect_free_locals_in_expr(c, bound, free));
     }
   }
 }
