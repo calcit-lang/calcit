@@ -942,9 +942,8 @@ impl<'a> FnLowerCtx<'a> {
         then_branch,
         else_branch,
       } => {
-        let branch_reuse = reuse.filter(|cand| !expr_consumes_local(cond, &cand.local));
-        let (mut then_p, live_then) = self.lower_expr(then_branch, live_out, branch_reuse);
-        let (mut else_p, live_else) = self.lower_expr(else_branch, live_out, branch_reuse);
+        let (mut then_p, live_then) = self.lower_expr(then_branch, live_out, reuse);
+        let (mut else_p, live_else) = self.lower_expr(else_branch, live_out, reuse);
 
         let mut live_branches: LiveSet = live_then.union(&live_else).cloned().collect();
 
@@ -1987,11 +1986,12 @@ impl<'a> FnLowerCtx<'a> {
         }
       }
 
-      // Prefer reusing the last-use scrutinee if not shadowed by pattern bindings;
-      // otherwise forward outer reuse if available.
+      // Prefer reusing the last-use scrutinee when this arm can actually reuse it and it is
+      // not shadowed by pattern bindings; otherwise preserve an outer reuse candidate (such
+      // as a `Let`-seeded nominal `Struct`) when not shadowed.
       let arm_reuse = scrut_reuse_cand
         .as_ref()
-        .filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local))
+        .filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local) && tail_can_reuse_candidate(&arm.body, cand))
         .or_else(|| outer_reuse.filter(|cand| !bound_params.iter().any(|b| b.local() == cand.local)));
 
       let (mut arm_body, mut live_arm) = self.lower_expr(&arm.body, &arm_live_out, arm_reuse);
@@ -2254,6 +2254,7 @@ impl<'a> FnLowerCtx<'a> {
     live_out: &LiveSet,
   ) -> Option<ReuseCandidate> {
     let tail = body.last()?;
+    let pre_tail = &body[..body.len() - 1];
     let shadowed = HashSet::new();
     let mut seen = HashSet::new();
     let mut candidates = Vec::new();
@@ -2262,7 +2263,7 @@ impl<'a> FnLowerCtx<'a> {
       cand.local != *binding_local
         && !live_out.contains(&cand.local)
         && !expr_consumes_local(init, &cand.local)
-        && !body.iter().any(|e| expr_consumes_local(e, &cand.local))
+        && !pre_tail.iter().any(|e| expr_consumes_local(e, &cand.local))
         && tail_constructs_same_struct(tail, &cand.local, cand.struct_def.as_ref(), &cand.ty)
     })
   }
@@ -2450,6 +2451,53 @@ fn same_nominal_struct(
   }
 }
 
+fn tail_can_reuse_candidate(expr: &TypedExpr, cand: &ReuseCandidate) -> bool {
+  if cand.enum_def.is_some() {
+    tail_constructs_same_enum(expr, &cand.local, cand.enum_def.as_ref(), &cand.ty)
+  } else if cand.struct_def.is_some() {
+    tail_constructs_same_struct(expr, &cand.local, cand.struct_def.as_ref(), &cand.ty)
+  } else {
+    false
+  }
+}
+
+fn tail_constructs_same_enum(
+  expr: &TypedExpr,
+  cand_local: &PerceusLocal,
+  cand_def: Option<&Arc<CalcitEnumDef>>,
+  cand_ty: &Arc<CalcitTypeAnnotation>,
+) -> bool {
+  match &expr.kind {
+    TypedExprKind::EnumConstruct { enum_def, payloads, .. } => {
+      same_nominal_enum(cand_def, cand_ty, enum_def.as_ref(), &expr.ty) && !payloads.iter().any(|p| expr_consumes_local(p, cand_local))
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      PerceusLocal::from_param(binding) != *cand_local
+        && !expr_consumes_local(init, cand_local)
+        && body.split_last().is_some_and(|(tail, pre)| {
+          !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_enum(tail, cand_local, cand_def, cand_ty)
+        })
+    }
+    TypedExprKind::Do(items) => items.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_enum(tail, cand_local, cand_def, cand_ty)
+    }),
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      tail_constructs_same_enum(then_branch, cand_local, cand_def, cand_ty)
+        || tail_constructs_same_enum(else_branch, cand_local, cand_def, cand_ty)
+    }
+    TypedExprKind::Match { arms, .. } => arms.iter().any(|arm| {
+      let shadowed = match &arm.pattern {
+        TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| PerceusLocal::from_param(b) == *cand_local),
+        TypedMatchPattern::Wildcard => false,
+      };
+      !shadowed && tail_constructs_same_enum(&arm.body, cand_local, cand_def, cand_ty)
+    }),
+    _ => false,
+  }
+}
+
 fn tail_constructs_same_struct(
   expr: &TypedExpr,
   cand_local: &PerceusLocal,
@@ -2457,16 +2505,20 @@ fn tail_constructs_same_struct(
   cand_ty: &Arc<CalcitTypeAnnotation>,
 ) -> bool {
   match &expr.kind {
-    TypedExprKind::StructConstruct { struct_def, .. } => same_nominal_struct(cand_def, cand_ty, struct_def.as_ref(), &expr.ty),
-    TypedExprKind::Let { binding, body, .. } => {
-      PerceusLocal::from_param(binding) != *cand_local
-        && body
-          .last()
-          .is_some_and(|tail| tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty))
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      same_nominal_struct(cand_def, cand_ty, struct_def.as_ref(), &expr.ty)
+        && !fields.iter().any(|(_, v)| expr_consumes_local(v, cand_local))
     }
-    TypedExprKind::Do(items) => items
-      .last()
-      .is_some_and(|tail| tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)),
+    TypedExprKind::Let { binding, init, body } => {
+      PerceusLocal::from_param(binding) != *cand_local
+        && !expr_consumes_local(init, cand_local)
+        && body.split_last().is_some_and(|(tail, pre)| {
+          !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+        })
+    }
+    TypedExprKind::Do(items) => items.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|e| expr_consumes_local(e, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+    }),
     TypedExprKind::If {
       then_branch, else_branch, ..
     } => {
@@ -2480,9 +2532,9 @@ fn tail_constructs_same_struct(
       };
       !shadowed && tail_constructs_same_struct(&arm.body, cand_local, cand_def, cand_ty)
     }),
-    TypedExprKind::EnumConstruct { payloads, .. } => payloads
-      .last()
-      .is_some_and(|tail| tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)),
+    TypedExprKind::EnumConstruct { payloads, .. } => payloads.split_last().is_some_and(|(tail, pre)| {
+      !pre.iter().any(|p| expr_consumes_local(p, cand_local)) && tail_constructs_same_struct(tail, cand_local, cand_def, cand_ty)
+    }),
     _ => false,
   }
 }
@@ -4513,6 +4565,107 @@ mod tests {
     assert_eq!(
       step_fn.stats.total_reuses, 2,
       "both Match arms of advance-step (including payload borrowing scrutinee `s`) must emit ReuseAlloc(EnumConstruct)"
+    );
+  }
+
+  #[test]
+  fn let_seeded_struct_reuse_survives_enum_match_and_identity_else_and_if_cond_dup() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |perceus-nested-reuse-edges)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.edges/main!) (:mode :native) (:reload-fn 'demo.edges/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.edges
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Choice (:num Number) (:empty)
+          :examples $ []
+          :schema nil
+        'positive-choice? $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn positive-choice? (c)
+            match c
+              (:num n) (&> n 0)
+              (:empty) false
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> Bool)
+        'clamp-choice $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn clamp-choice (c)
+            match c
+              (:num n)
+                if (positive-choice? c) (Choice :num n) (Choice :num 0)
+              (:empty) (Choice :empty)
+          :examples $ []
+          :schema $ quote $ Fn Choice (-> Choice)
+        'bump-if-flag $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bump-if-flag (flag p)
+            let
+                x $ :x p
+                y $ :y p
+              if flag (Point :x (&+ x 1) :y y) p
+          :examples $ []
+          :schema $ quote $ Fn Bool Point (-> Point)
+        'apply-opt-dx $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-opt-dx (p opt)
+            let
+                x $ :x p
+                y $ :y p
+              match opt
+                (:some dx) (Point :x (&+ x dx) :y y)
+                (:none) p
+          :examples $ []
+          :schema $ quote $ Fn Point (Option Number) (-> Point)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                c2 $ clamp-choice (Choice :num -5)
+                p1 $ bump-if-flag true (Point :x 1 :y 2)
+                p2 $ apply-opt-dx p1 (Option :some 10)
+              match c2
+                (:num n) (&+ n (&+ (:x p2) (:y p2)))
+                (:empty) -1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.edges
+"#;
+    let perceus = compile_and_lower_perceus(
+      snapshot_text,
+      "demo.edges",
+      &[
+        "Point",
+        "Choice",
+        "positive-choice?",
+        "clamp-choice",
+        "bump-if-flag",
+        "apply-opt-dx",
+        "main!",
+      ],
+    );
+    verify_perceus_program(&perceus).expect("nested reuse edges must verify with 0 errors");
+
+    let clamp_fn = get_fn(&perceus, "demo.edges", "clamp-choice");
+    assert_eq!(
+      clamp_fn.stats.total_reuses, 3,
+      "If branches inside Match must keep EnumConstruct reuse even when `cond` consumes a Dup of `c`"
+    );
+
+    let bump_fn = get_fn(&perceus, "demo.edges", "bump-if-flag");
+    assert_eq!(
+      bump_fn.stats.total_reuses, 1,
+      "`let` projection + `if flag (Point ...) p` must reuse `p` in the reconstructing branch"
+    );
+
+    let opt_fn = get_fn(&perceus, "demo.edges", "apply-opt-dx");
+    assert_eq!(
+      opt_fn.stats.total_reuses, 1,
+      "outer `Let`-seeded Point candidate must survive inner `Match` on `Option` when arm constructs `Point`"
     );
   }
 }

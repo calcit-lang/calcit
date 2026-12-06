@@ -466,7 +466,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     page_size_log2: None,
   });
 
-  // Global section: $heap_ptr, $live_allocs, $total_allocs, $reuse_hits.
+  // Global section: $heap_ptr, $live_allocs, $total_allocs, $reuse_hits, $large_free_finger.
   let mut global_sec = GlobalSection::new();
   global_sec.global(
     GlobalType {
@@ -476,7 +476,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     },
     &ConstExpr::i32_const(heap_start),
   );
-  for _ in 0..3 {
+  for _ in 0..4 {
     global_sec.global(
       GlobalType {
         val_type: ValType::I32,
@@ -640,6 +640,7 @@ const GLOBAL_HEAP_PTR: u32 = 0;
 const GLOBAL_LIVE_ALLOCS: u32 = 1;
 const GLOBAL_TOTAL_ALLOCS: u32 = 2;
 const GLOBAL_REUSE_HITS: u32 = 3;
+const GLOBAL_LARGE_FREE_FINGER: u32 = 4;
 
 const FN_ALLOC: u32 = 0;
 const FN_FREE: u32 = 1;
@@ -2441,28 +2442,47 @@ impl TypeRegistry {
   }
 
   fn resolve_short_receiver_type_in_ns(&self, ns: &str, type_short: &str) -> Option<Arc<CalcitTypeAnnotation>> {
-    let qualified = format!("{ns}/{type_short}");
-    if let Some(s) = self.named_structs.get(&qualified).or_else(|| self.named_structs.get(type_short)) {
-      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
-    }
-    if let Some(e) = self.named_enums.get(&qualified).or_else(|| self.named_enums.get(type_short)) {
-      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
-    }
     match type_short {
-      "Number" => Some(Arc::new(CalcitTypeAnnotation::Number)),
-      "String" => Some(Arc::new(CalcitTypeAnnotation::String)),
-      "Bool" => Some(Arc::new(CalcitTypeAnnotation::Bool)),
-      "Tag" => Some(Arc::new(CalcitTypeAnnotation::Tag)),
-      "Nil" => Some(Arc::new(CalcitTypeAnnotation::Nil)),
-      "Unit" => Some(Arc::new(CalcitTypeAnnotation::Unit)),
+      "Number" => return Some(Arc::new(CalcitTypeAnnotation::Number)),
+      "String" => return Some(Arc::new(CalcitTypeAnnotation::String)),
+      "Bool" => return Some(Arc::new(CalcitTypeAnnotation::Bool)),
+      "Tag" => return Some(Arc::new(CalcitTypeAnnotation::Tag)),
+      "Nil" => return Some(Arc::new(CalcitTypeAnnotation::Nil)),
+      "Unit" => return Some(Arc::new(CalcitTypeAnnotation::Unit)),
       _ => {
         if let Some(num_ty) = calcit_core::calcit::CalcitNumericRefinement::from_name(type_short) {
           return Some(Arc::new(CalcitTypeAnnotation::Numeric(num_ty)));
         }
-        let cand = CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new()));
-        unwrap_schema_alias(&cand)
       }
     }
+    let qualified = format!("{ns}/{type_short}");
+    if let Some(s) = self.named_structs.get(&qualified) {
+      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+    }
+    if let Some(e) = self.named_enums.get(&qualified) {
+      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+    }
+    if let Some((target_ns, target_def)) = calcit_core::program::resolve_type_name_in_ns(ns, type_short) {
+      let imported_q = format!("{target_ns}/{target_def}");
+      if let Some(s) = self.named_structs.get(&imported_q) {
+        return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+      }
+      if let Some(e) = self.named_enums.get(&imported_q) {
+        return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+      }
+      let cand = CalcitTypeAnnotation::TypeRef(Arc::from(imported_q.as_str()), Arc::new(Vec::new()));
+      if let Some(exp) = unwrap_schema_alias(&cand) {
+        return Some(exp);
+      }
+    }
+    if let Some(s) = self.named_structs.get(type_short) {
+      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+    }
+    if let Some(e) = self.named_enums.get(type_short) {
+      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+    }
+    let cand = CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new()));
+    unwrap_schema_alias(&cand)
   }
 
   fn collect_trait_method_slots(
@@ -3806,6 +3826,26 @@ fn build_rt_alloc() -> Function {
         f.instruction(&Instruction::LocalGet(3));
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+        // If roving finger pointed at `cur_raw`, advance it to `split_raw` (still in free list).
+        f.instruction(&Instruction::GlobalGet(GLOBAL_LARGE_FREE_FINGER));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_LARGE_FREE_FINGER));
+        f.instruction(&Instruction::End);
+      }
+      f.instruction(&Instruction::Else);
+      {
+        // Whole unlink of `cur_raw`: if roving finger pointed at `cur_raw`, step back to `prev_raw` (0 or valid node).
+        f.instruction(&Instruction::GlobalGet(GLOBAL_LARGE_FREE_FINGER));
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_LARGE_FREE_FINGER));
+        f.instruction(&Instruction::End);
       }
       f.instruction(&Instruction::End);
 
@@ -3980,11 +4020,31 @@ fn build_rt_free() -> Function {
     f.instruction(&Instruction::I32Sub);
     f.instruction(&Instruction::LocalSet(3));
 
+    // Start from roving finger when `finger != 0 && finger <u raw_ptr` so ascending-order
+    // teardowns run in strictly O(1) per `$free` while preserving exact adjacency coalescing.
+    f.instruction(&Instruction::GlobalGet(GLOBAL_LARGE_FREE_FINGER));
     f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::LocalSet(2)); // prev_raw = 0
-    f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
-    f.instruction(&Instruction::I32Load(mem_i32(0)));
-    f.instruction(&Instruction::LocalSet(4)); // cur_raw = head
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::GlobalGet(GLOBAL_LARGE_FREE_FINGER));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::GlobalGet(GLOBAL_LARGE_FREE_FINGER));
+      f.instruction(&Instruction::LocalTee(2));
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(4));
+    }
+    f.instruction(&Instruction::Else);
+    {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(2)); // prev_raw = 0
+      f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
+      f.instruction(&Instruction::I32Load(mem_i32(0)));
+      f.instruction(&Instruction::LocalSet(4)); // cur_raw = head
+    }
+    f.instruction(&Instruction::End);
 
     // Find insertion point in address-ordered free list: stop when cur_raw == 0 || cur_raw >=u raw_ptr
     f.instruction(&Instruction::Block(BlockType::Empty));
@@ -4076,12 +4136,18 @@ fn build_rt_free() -> Function {
         f.instruction(&Instruction::LocalGet(3));
         f.instruction(&Instruction::I32Load(mem_i32(8)));
         f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_LARGE_FREE_FINGER));
       }
       f.instruction(&Instruction::Else);
       {
         f.instruction(&Instruction::LocalGet(2));
         f.instruction(&Instruction::LocalGet(3));
         f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+        f.instruction(&Instruction::LocalGet(3));
+        f.instruction(&Instruction::GlobalSet(GLOBAL_LARGE_FREE_FINGER));
       }
       f.instruction(&Instruction::End);
     }
@@ -4090,6 +4156,9 @@ fn build_rt_free() -> Function {
       f.instruction(&Instruction::I32Const(LARGE_FREE_LIST_HEAD));
       f.instruction(&Instruction::LocalGet(3));
       f.instruction(&Instruction::I32Store(mem_i32(0)));
+
+      f.instruction(&Instruction::LocalGet(3));
+      f.instruction(&Instruction::GlobalSet(GLOBAL_LARGE_FREE_FINGER));
     }
     f.instruction(&Instruction::End);
   }

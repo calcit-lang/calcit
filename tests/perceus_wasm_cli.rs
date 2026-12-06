@@ -1309,3 +1309,153 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
   );
   assert_eq!(live_fn.call(&mut store, ()).expect("live after list ops"), 0);
 }
+
+#[test]
+fn cli_wasm_perceus_interleaved_large_block_teardown_and_foreign_shadow_defimpl() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("interleaved_large_teardown.cirru");
+  let out_wasm = root.path().join("interleaved_large_teardown.wasm");
+
+  // 1. `alpha.foreign` defines `defstruct Badge` (sorted before `demo.interleaved` in BTreeMap!),
+  //    while `demo.interleaved` defines `defenum Badge (:impls Rankable)` + `defimpl Badge Rankable`
+  //    using `Self`, verifying `resolve_impl_receiver_type_in_ns` checks local qualified definitions first.
+  // 2. Allocates a 4,000-element `List<Entry>` where every `Entry` is a small 24-byte struct wrapping
+  //    a non-coalescible ~1,100-byte large `String` (`4,000` interleaved large blocks), tears down the
+  //    entire list in ascending allocation order via O(1) roving-finger `$free`, and repeats a second
+  //    4,000-element wave to prove flat WASM `memory.size` and fast O(N) teardown!
+  let snapshot = r#"{} (:package |perceus-interleaved-large-teardown)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.interleaved/main!) (:mode :native) (:reload-fn 'demo.interleaved/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'alpha.foreign $ %{} 'FileEntry
+      :defs $ {}
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Badge (:unused String) (:extra Number)
+          :examples $ []
+          :schema nil
+        'touch-foreign $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn touch-foreign ()
+            :extra (Badge :unused |x :extra 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns alpha.foreign
+    'demo.interleaved $ %{} 'FileEntry
+      :defs $ {}
+        'Rankable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Rankable
+            .rank-val $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'Badge $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Badge (:gold Number) (:silver Number) (:impls Rankable)
+          :examples $ []
+          :schema nil
+        'Badge:Rankable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Badge Rankable
+            .rank-val $ fn (self)
+              match self
+                (:gold n) (&* n 2)
+                (:silver n) n
+          :examples $ []
+          :schema nil
+        'Entry $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Entry (:id Number) (:payload String)
+          :examples $ []
+          :schema nil
+        'make-1100b-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-1100b-str (seed steps)
+            if (&<= steps 0) seed
+              recur (&str:concat seed seed) (&- steps 1)
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> String)
+        'build-interleaved $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn build-interleaved (n base-1100 acc)
+            if (&<= n 0) acc
+              let
+                  fresh-1100 $ &str:concat base-1100 |!
+                  item $ Entry :id n :payload fresh-1100
+                recur (&- n 1) base-1100 (.append acc item)
+          :examples $ []
+          :schema $ quote $ Fn Number String (List Entry) (-> (List Entry))
+        'wave $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wave ()
+            let
+                base $ make-1100b-str |0123456789abcdef0123456789abcdef012 5
+                items $ build-interleaved 4000 base ([])
+              count items
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                w1 $ wave
+                b $ Badge :gold 5
+              &+ w1 (&+ (.rank-val b) (alpha.foreign/touch-foreign))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.interleaved
+          :require
+            alpha.foreign :as alpha.foreign
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write interleaved snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "interleaved large teardown build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(&out_wasm).expect("read interleaved_large_teardown.wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile interleaved_large_teardown.wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate interleaved_large_teardown.wasm");
+
+  let memory = instance.get_memory(&mut store, "memory").expect("exported linear memory");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("exported main");
+  let wave_fn = instance
+    .get_typed_func::<(), f64>(&mut store, "demo.interleaved/wave")
+    .expect("exported wave");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs");
+
+  let t0 = std::time::Instant::now();
+  // Wave 1 (via main!): 4000 + (5 * 2) + 1 = 4011
+  let r1 = main_fn.call(&mut store, ()).expect("execute main (wave 1)");
+  assert_eq!(r1, 4011.0);
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after wave 1"), 0);
+  let pages_after_wave1 = memory.size(&store);
+
+  // Wave 2: re-allocates and tears down another 4,000 interleaved ~1,136-byte blocks;
+  // all 4,000 non-coalesced free blocks must be recycled with 0 page growth and O(N) runtime!
+  let r2 = wave_fn.call(&mut store, ()).expect("execute wave 2");
+  let elapsed = t0.elapsed();
+  assert_eq!(r2, 4000.0);
+  assert_eq!(live_fn.call(&mut store, ()).expect("live after wave 2"), 0);
+  let pages_after_wave2 = memory.size(&store);
+  assert_eq!(
+    pages_after_wave2, pages_after_wave1,
+    "4,000 interleaved ~1.1 KiB blocks must be recycled without growing linear memory ({pages_after_wave1} -> {pages_after_wave2} pages)"
+  );
+  assert!(
+    elapsed.as_secs_f64() < 5.0,
+    "roving-finger teardown of 2 x 4,000 interleaved large blocks should finish in milliseconds, took {elapsed:?}"
+  );
+}

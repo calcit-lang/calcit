@@ -909,11 +909,25 @@ fn resolve_impl_receiver_type_in_ns(
     }
   }
   let qualified = format!("{ns}/{type_short}");
-  if let Some(s) = named_structs.get(&qualified).or_else(|| named_structs.get(type_short)) {
+  if let Some(s) = named_structs.get(&qualified) {
     return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
   }
-  if let Some(e) = named_enums.get(&qualified).or_else(|| named_enums.get(type_short)) {
+  if let Some(e) = named_enums.get(&qualified) {
     return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+  }
+  if let Some((target_ns, target_def)) = calcit::program::resolve_type_name_in_ns(ns, type_short) {
+    let imported_q = format!("{target_ns}/{target_def}");
+    if let Some(s) = named_structs.get(&imported_q) {
+      return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+    }
+    if let Some(e) = named_enums.get(&imported_q) {
+      return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+    }
+    let imported_cand = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(imported_q.as_str()), Arc::new(Vec::new())));
+    let imported_exp = expand_perceus_type_aliases_in_ns(&imported_cand, &target_ns);
+    if !Arc::ptr_eq(&imported_exp, &imported_cand) && imported_exp.as_ref() != imported_cand.as_ref() {
+      return Some(imported_exp);
+    }
   }
   let cand = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(qualified.as_str()), Arc::new(Vec::new())));
   let expanded = expand_perceus_type_aliases_in_ns(&cand, ns);
@@ -934,6 +948,26 @@ fn is_self_type_ann(ty: &calcit::CalcitTypeAnnotation) -> bool {
 }
 
 #[cfg(feature = "wasm")]
+fn infer_self_from_method_fn(
+  f: &calcit::typed_ir::TypedFn,
+  def_recv_fallback: Option<Arc<calcit::CalcitTypeAnnotation>>,
+) -> Option<Arc<calcit::CalcitTypeAnnotation>> {
+  let p0 = f.params.first()?;
+  if !is_self_type_ann(p0.ty.as_ref())
+    && !matches!(
+      p0.ty.as_ref(),
+      calcit::CalcitTypeAnnotation::Dynamic | calcit::CalcitTypeAnnotation::Never
+    )
+  {
+    return Some(p0.ty.clone());
+  }
+  f.body
+    .iter()
+    .find_map(|e| find_concrete_local_type_in_expr(e, &p0.sym, p0.idx))
+    .or(def_recv_fallback)
+}
+
+#[cfg(feature = "wasm")]
 fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProgram) {
   use calcit::typed_ir::{TypedDefKind, TypedExprKind};
 
@@ -945,11 +979,9 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
       match &def.kind {
         TypedDefKind::StructDef(s) => {
           named_structs.insert(format!("{ns}/{def_name}"), s.clone());
-          named_structs.entry(def_name.to_string()).or_insert_with(|| s.clone());
         }
         TypedDefKind::EnumDef(e) => {
           named_enums.insert(format!("{ns}/{def_name}"), e.clone());
-          named_enums.entry(def_name.to_string()).or_insert_with(|| e.clone());
         }
         _ => {}
       }
@@ -963,23 +995,9 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
       match &mut def.kind {
         TypedDefKind::Function(f) => {
           normalize_perceus_typed_fn(f, ns);
-          if def_name.contains(":impl-") && !f.params.is_empty() {
-            let p0 = &f.params[0];
-            let p0_sym = p0.sym.clone();
-            let p0_idx = p0.idx;
-            let concrete_self = resolve_impl_receiver_type_in_ns(def_name, ns, &named_structs, &named_enums).or_else(|| {
-              if is_self_type_ann(p0.ty.as_ref()) {
-                f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0_sym, p0_idx))
-              } else if !matches!(
-                p0.ty.as_ref(),
-                calcit::CalcitTypeAnnotation::Dynamic | calcit::CalcitTypeAnnotation::Never
-              ) {
-                Some(p0.ty.clone())
-              } else {
-                None
-              }
-            });
-            if let Some(concrete_self) = concrete_self {
+          if def_name.contains(":impl-") {
+            let def_recv = resolve_impl_receiver_type_in_ns(def_name, ns, &named_structs, &named_enums);
+            if let Some(concrete_self) = infer_self_from_method_fn(f, def_recv) {
               substitute_self_in_typed_fn(f, &concrete_self);
               def.schema = substitute_self_type_in_ann(&def.schema, &concrete_self);
             }
@@ -1004,23 +1022,11 @@ fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProg
           let def_recv = resolve_impl_receiver_type_in_ns(def_name, ns, &named_structs, &named_enums);
           for (_, m_expr) in &mut imp.methods {
             normalize_perceus_typed_expr(m_expr, ns);
-            if let TypedExprKind::Lambda(f) = &mut m_expr.kind {
-              let body_recv = f.params.first().and_then(|p0| {
-                if is_self_type_ann(p0.ty.as_ref()) {
-                  f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0.sym, p0.idx))
-                } else if !matches!(
-                  p0.ty.as_ref(),
-                  calcit::CalcitTypeAnnotation::Dynamic | calcit::CalcitTypeAnnotation::Never
-                ) {
-                  Some(p0.ty.clone())
-                } else {
-                  None
-                }
-              });
-              if let Some(concrete_self) = def_recv.clone().or(body_recv) {
-                substitute_self_in_typed_fn(f, &concrete_self);
-                m_expr.ty = substitute_self_type_in_ann(&m_expr.ty, &concrete_self);
-              }
+            if let TypedExprKind::Lambda(f) = &mut m_expr.kind
+              && let Some(concrete_self) = infer_self_from_method_fn(f, def_recv.clone())
+            {
+              substitute_self_in_typed_fn(f, &concrete_self);
+              m_expr.ty = substitute_self_type_in_ann(&m_expr.ty, &concrete_self);
             }
           }
         }
