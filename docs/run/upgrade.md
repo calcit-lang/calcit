@@ -53,7 +53,7 @@ calcit config set --entry <name> feature-policy.global-state error
 - **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
 - **统一 Typed Core IR、精简 JS 预览与 Perceus RC 分析/原型**：
   - 新增 `calcit <entry> js --typed-ir [--emit-path <dir>]` 预览入口，直接从统一 Typed Core IR 生成 ES Module `.mjs` 与 `main.mjs`（默认 `calcit js` 路径保持不变），并通过 Native / WASM / `js --typed-ir` 三后端一致性测试验证。
-  - 新增 `calcit analyze typed-ir [--ns <ns>] [--strict] [--format human|edn|json]`，检查静态核心 IR 纯净度并输出 Perceus 引用计数与原地复用统计（`total-dups`、`total-drops`、`total-reuses`、`verified`）。
+  - 新增 `calcit analyze typed-ir [--ns <ns>] [--strict] [--format human|edn|json]`，同时报告跨端静态核心就绪度（`:portable-ready`）与 Typed Core JS 切换就绪度（`:js-target-ready`），为 `Dynamic`、`Opaque` 与 `:js-ffi` 边界发现附带逐项 `:remedy` 迁移处方，并输出 Perceus 引用计数与原地复用统计（`total-dups`、`total-drops`、`total-reuses`、`verified`）。
   - 编译器内部新增线性内存 Perceus RC 与原地复用 WebAssembly 后端原型（独立于现有 `emit_wasm`），为后续无 borrow checker 的确定性内存回收奠定基础。
 - **WASI HTTP、wasmCloud 与 Component Canonical ABI 扩展**：
   - `calcit wasi` / `calcit wasm` 新增 `--output` / `-o <file.wasm>`，支持直接输出到指定路径（例如 `examples/wasmcloud-http/` 与 `wasmcloud.toml` / `wadm.yaml` 工作流）。
@@ -66,6 +66,120 @@ calcit config set --entry <name> feature-policy.global-state error
   - `--check-only --all-defs --summary-only` 在继续省略通过定义的前提下，于 human / EDN / JSON 输出中保留可行动的 `message` 与可选 `hint`。
   - `calcit analyze weak-types` 将显式 `(assert-type <expr> (JsNullish <T>))` 审阅的空值边界归类为 `code-nil:assert-type` + `intent = intentional-js-ffi`，不再触发 `W_NIL_TYPE_DEBT`。
   - 底层类型定义构造器 `&struct-def:new`、`&enum-def:new`、`&union-def:new` 在 native 运行时统一要求 `Tag` 名称并校验枚举至少包含 1 个变体，与静态签名对齐；0 参 `(&buffer)` 与 `&buffer:count` 在三端行为统一；`&trait-call` 缺失 impl 时报告明确诊断。
+
+### 迁移遗留动态 JS 代码到 Typed Core JS（`calcit js --typed-ir`）
+
+将既有 JavaScript 目标项目平滑迁移到 Typed Core JS 时，核心原则是**消除业务层 `Dynamic` 与未降级 `Opaque` 表达式，并将所有宿主操作收敛到带 `:features :js-ffi` 的类型化边界**（详见 [JavaScript 宿主互操作](../features/js-interop.md) 与 [Static Portable Core](../features/static-portable-core.md)）。
+
+#### 模式一：裸 `JsObject` 属性读取与异常分支 → `defexternal` + `try-js-cast` / `js-nullish->option`
+
+迁移前（裸调 `.-` / `.!`、混用 `nil?` 或 `unsafe-coerce`）：
+
+```cirru.no-check
+defn read-panel-width (raw-root)
+  hint-fn $ Fn Dynamic (-> Number)
+  let
+      box $ .!querySelector raw-root |.panel
+    if (nil? box) 0 (.-clientWidth box)
+```
+
+迁移后（将仅具备查询能力的根节点 `Document` 与带 `clientWidth` 的面板元素拆成两个最小 `defexternal` 契约，依次通过 `try-js-cast` 与 `js-nullish->option` 收窄并返回闭合 `Number`）：
+
+```cirru.no-check
+defexternal DomQueryRoot (:target :browser)
+  :names $ {} (:query |querySelector)
+  .query $ Fn DomQueryRoot String $ -> (JsNullish JsObject)
+
+defexternal DomPanel (:target :browser)
+  :names $ {} (:client-width |clientWidth)
+  :client-width Number
+
+defn read-panel-width (raw-root)
+  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  match (try-js-cast raw-root DomQueryRoot)
+    (:some root)
+      match (js-nullish->option (root .query |.panel))
+        (:some raw-panel)
+          match (try-js-cast raw-panel DomPanel)
+            (:some panel) (panel :client-width)
+            (:none) 0
+        (:none) 0
+    (:none) 0
+```
+
+#### 模式二：原生 JS 插件函数与字符串宿主方法 → `JsCallable` + `JsString`
+
+迁移前（用 `unsafe-coerce` 透传 JS 函数、直接对字符串调用未类型化宿主方法或泄漏 `NaN`）：
+
+```cirru.no-check
+defn setup-plugin-and-code! (raw-host raw-plugin title)
+  hint-fn $ Fn Dynamic Dynamic String (-> Dynamic) (:features :js-ffi)
+  do
+    .!use raw-host (unsafe-coerce raw-plugin JsObject)
+    .!charCodeAt (.!toUpperCase title) 0
+```
+
+迁移后（用 `js-callable` 校验原生 JS 函数句柄，用 `js-string` 调用受检 `.to-upper-case` 与返回 `Option Number` 的 `.char-code-at`）：
+
+```cirru.no-check
+defexternal AppHost (:target :browser)
+  .use $ Fn AppHost JsCallable (-> Unit)
+
+defn setup-plugin-and-code! (raw-host raw-plugin title)
+  hint-fn $ Fn JsObject JsObject String (-> (Option Number)) (:features :js-ffi)
+  let
+      host $ js-cast raw-host AppHost
+      plugin $ js-callable raw-plugin
+      upper $ .to-upper-case (js-string title)
+    .use host plugin
+    .char-code-at (js-string upper) 0
+```
+
+#### 模式三：应用内 `Dynamic` 载荷与异构缓存 → 封闭存在类型 `Any`（`any:box` / `any:downcast`）
+
+迁移前（用 `Map Tag Dynamic` 或 `Ref Dynamic (:open :cache)` 存放异构业务值，阻断 Typed Core IR 降级）：
+
+```cirru.no-check
+defn read-cached-port (cache)
+  hint-fn $ Fn (Map Tag Dynamic) (-> Number)
+  let
+      raw $ &map:get cache :port
+    if (number? raw) raw 8080
+```
+
+迁移后（改用闭合 `Map Tag Any` 配合 `any:box` 与 `any:downcast -> Option<T>`，在零 `Dynamic` 下安全还原具体类型）：
+
+```cirru
+let
+    cache $ &{} :port (any:box 3000) :host (any:box |localhost)
+    read-port $ fn (store key)
+      hint-fn $ Fn (Map Tag Any) Tag (-> Number)
+      match (.get store key)
+        (:some boxed)
+          .unwrap-or (any:downcast boxed Number) 8080
+        (:none) 8080
+  assert= 3000 $ read-port cache :port
+  assert= 8080 $ read-port cache :host
+  assert= 8080 $ read-port cache :missing
+```
+
+#### 模式四：使用 `calcit analyze typed-ir` 分层验收并切换至 `calcit js --typed-ir`
+
+```bash
+# 1. 自动迁移遗留裸名 JS FFI 助手到 calcit.js/*
+calcit calcit.cirru fix --rule js-ffi-namespace-v1 --format edn
+calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <revision>
+
+# 2. 对共享纯业务命名空间执行严格静态核心门禁（要求 :portable-ready 为 true）
+calcit calcit.cirru analyze typed-ir --ns app.domain --strict --format edn
+
+# 3. 对完整 JS 入口检查 Typed Core JS 切换就绪度（核对 :js-target-ready 与 :remedy）
+calcit calcit.cirru analyze typed-ir --format edn
+
+# 4. 当 :js-target-ready 为 true 时生成并运行 Typed Core ES Module
+calcit calcit.cirru js --typed-ir --emit-path js-out
+node js-out/main.mjs
+```
 
 ## 0.58.0 Static Portable Core、双端全栈闭环、严格静态收紧与核心升级（#3143–#3163）
 
@@ -3778,6 +3892,7 @@ definition-attached unit tests 时，应删除对应示例行并替换成项目�
 | entry 预处理 | `calcit --entry ... --check-only` | 配置、缺失定义、参数/返回值、数据与 trait 类型错误 | 错误或 warning 均阻断 |
 | 动态分派 | `calcit analyze weak-types --only dynamic-method --format json` | 动态 receiver 与无法专门化的方法；默认排除依赖和无关 FFI warning | 只读定位；`--deps` 可审计依赖，正确性由 entry 预处理判断 |
 | 静态债务 | `analyze weak-types [--only coverage\|deprecated-call] --format edn` | 覆盖率、dynamic、nil/Optional、废弃调用 | 报告本身不按命中数阻断 |
+| Typed Core IR 就绪度 | `analyze typed-ir [--ns <ns>] [--strict] --format edn` | `:portable-ready`、`:js-target-ready`、Core Lint、Perceus RC 与逐项 `:remedy` | 默认只读报告；传 `--strict` 按可移植静态核心阻断 |
 | 示例与测试 | `check-examples`、`docs check-md`、`calcit test --require-match` | API 示例、文档片段、definition-attached tests | 失败或未匹配测试时阻断 |
 | 行为与后端 | entry、Node/Vite、项目测试 | native/JS/FFI 的真实行为差异 | 由进程退出码阻断 |
 
@@ -3792,3 +3907,4 @@ call graph 的 `--show-unused` 只能作为 entry-relative 线索；公开 API �
 - Number 精确文本支持不允许把未经解码、无法证明 `ToString` 的开放 `Dynamic` 自动当作可转换值。
 - 二义的 trait 调用仍可能被静态拒绝。
 - 未证明的一等函数边界仍可能被静态拒绝。
+- `calcit js --typed-ir` 直接执行 Typed JS 目标 IR 审计（拒绝 `Dynamic`、`Opaque` 与未授权宿主边界）及代码生成校验（拒绝 `defwasm-import` 等非 JS 构造），切换前建议运行全量 `calcit analyze typed-ir` 一并完成独立 Core Lint 与 Perceus 引用计数验证。
