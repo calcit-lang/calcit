@@ -454,3 +454,74 @@ fn analyze_typed_ir_marks_authorized_js_ffi_try_js_cast_adapter_ready_for_typed_
     "--strict must remain backward-compatible and exit non-zero when portable static-core audit flags :js-ffi"
   );
 }
+
+#[test]
+fn analyze_typed_ir_marks_defwasm_import_not_ready_for_typed_js_with_remedy() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |typed-ir-wasm-import-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.wasi/main!) (:mode :native) (:reload-fn 'demo.wasi/main!) (:target :wasm)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.wasi
+    %{} 'FileEntry
+      :defs $ {}
+        'host-clock $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-clock () |demo:host/clock@0.1.0 |now
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (host-clock)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wasi
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write temp snapshot");
+
+  let json_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "json"]);
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+  assert!(
+    json_out.status.success(),
+    "expected analyze typed-ir on defwasm-import snapshot to exit 0:\nstdout:\n{json_stdout}\nstderr:\n{json_stderr}"
+  );
+
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("stdout should parse as JSON");
+  assert_eq!(json_doc["data"]["js_target_ready"], false);
+  assert_eq!(json_doc["data"]["js_target"]["ready"], false);
+  assert_eq!(json_doc["data"]["js_target"]["audit_clean"], false);
+  assert_eq!(
+    json_doc["data"]["js_target"]["wasm_import_expressions"],
+    serde_json::json!(["demo.wasi/host-clock"])
+  );
+  assert!(
+    json_doc["data"]["js_target"]["findings"].as_array().is_some_and(|items| {
+      items.iter().any(|item| {
+        item["owner"] == "demo.wasi/host-clock"
+          && item["kind"] == "wasm-import"
+          && item["remedy"]
+            .as_str()
+            .is_some_and(|r| r.contains("defwasm-import") && r.contains(":js-ffi"))
+      })
+    }),
+    "expected actionable wasm-import JS migration remedy, got: {}",
+    json_doc["data"]["js_target"]["findings"]
+  );
+
+  let edn_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "edn"]);
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success());
+  let edn_doc = cirru_edn::parse(edn_stdout.trim()).expect("parse EDN");
+  assert_eq!(edn_doc, json_envelope_as_edn(&json_doc));
+
+  let human_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir"]);
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(human_out.status.success());
+  assert!(human_stdout.contains("- js target ready: false"));
+  assert!(human_stdout.contains("- wasm import expressions:"));
+  assert!(human_stdout.contains("demo.wasi/host-clock"));
+  assert!(human_stdout.contains("defwasm-import"));
+}

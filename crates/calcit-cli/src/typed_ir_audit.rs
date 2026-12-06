@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashSet};
 use calcit_core::calcit::LocatedWarning;
 use calcit_core::call_stack::CallStackList;
 use calcit_core::perceus_rc::{PerceusStats, PerceusVerifyError, lower_perceus_program, verify_perceus_program};
-use calcit_core::typed_ir::{TypedIrAudit, audit_static_core_ir, audit_typed_js_target_ir, lower_compiled_program};
+use calcit_core::typed_ir::{
+  TypedDefKind, TypedExportKind, TypedIrAudit, TypedProgram, audit_static_core_ir, audit_typed_js_target_ir, lower_compiled_program,
+};
 use calcit_core::typed_ir_lint::{CoreLintError, CoreLintErrorKind, CoreLintReport, lint_typed_program};
 use calcit_core::{program, runner, snapshot};
 use serde::Serialize;
@@ -19,6 +21,7 @@ const REMEDY_DYNAMIC: &str = "Add explicit static schema/type annotations, or wr
 const REMEDY_OPAQUE: &str = "Declare a `defexternal` host trait and narrow at the boundary via non-throwing `try-js-cast` (`Option<H>`) or checked `js-cast`, or isolate host interop in `:js-ffi` bindings (`ns :import`, `JsString`, `JsCallable`).";
 const REMEDY_JS_HOST_BOUNDARY_PORTABLE: &str = "Authorized `:js-ffi` boundaries are valid for Typed Core JS (`calcit js --typed-ir`); for portable WASI/WASM static-core modules, move host interop into `:js-ffi` adapter namespaces.";
 const REMEDY_JS_HOST_BOUNDARY_UNAUTHORIZED: &str = "Add `(:features :js-ffi)` to the function schema (or move host interop into an authorized `:js-ffi` adapter namespace) before compiling with `calcit js --typed-ir`.";
+const REMEDY_WASM_IMPORT: &str = "Move `defwasm-import` declarations into a WASM/WASI host adapter namespace, and provide a `:js-ffi` adapter (`ns :import`, `defexternal`, or `:ffi :js`) for Typed Core JS (`calcit js --typed-ir`).";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -27,6 +30,7 @@ enum AuditFindingKind {
   Opaque,
   JsHostBoundary,
   UnauthorizedJsHostBoundary,
+  WasmImport,
 }
 
 impl AuditFindingKind {
@@ -36,6 +40,7 @@ impl AuditFindingKind {
       Self::Opaque => "opaque",
       Self::JsHostBoundary => "js-host-boundary",
       Self::UnauthorizedJsHostBoundary => "unauthorized-js-host-boundary",
+      Self::WasmImport => "wasm-import",
     }
   }
 
@@ -45,6 +50,7 @@ impl AuditFindingKind {
       Self::Opaque => REMEDY_OPAQUE,
       Self::JsHostBoundary => REMEDY_JS_HOST_BOUNDARY_PORTABLE,
       Self::UnauthorizedJsHostBoundary => REMEDY_JS_HOST_BOUNDARY_UNAUTHORIZED,
+      Self::WasmImport => REMEDY_WASM_IMPORT,
     }
   }
 }
@@ -76,6 +82,7 @@ struct JsTargetReadinessSection {
   dynamic_expressions: Vec<String>,
   opaque_expressions: Vec<String>,
   unauthorized_js_host_boundary_expressions: Vec<String>,
+  wasm_import_expressions: Vec<String>,
   allowed_js_host_boundary_count: usize,
   blocking_lint_error_count: usize,
   findings: Vec<AuditFindingEntry>,
@@ -135,6 +142,7 @@ fn collect_audit_findings(
   opaque_expressions: &[String],
   js_boundary_expressions: &[String],
   js_boundary_kind: AuditFindingKind,
+  wasm_import_expressions: &[String],
 ) -> Vec<AuditFindingEntry> {
   let mut unique = BTreeSet::new();
   for owner in dynamic_expressions {
@@ -146,6 +154,9 @@ fn collect_audit_findings(
   for owner in js_boundary_expressions {
     unique.insert((owner.clone(), js_boundary_kind));
   }
+  for owner in wasm_import_expressions {
+    unique.insert((owner.clone(), AuditFindingKind::WasmImport));
+  }
   unique
     .into_iter()
     .map(|(owner, kind)| AuditFindingEntry {
@@ -154,6 +165,31 @@ fn collect_audit_findings(
       remedy: kind.remedy(),
     })
     .collect()
+}
+
+fn collect_wasm_import_definitions(program: &TypedProgram) -> Vec<String> {
+  let mut imports = Vec::new();
+  for (ns, module) in &program.modules {
+    for (name, def) in &module.defs {
+      if let TypedDefKind::Function(func) = &def.kind
+        && matches!(func.export_kind, TypedExportKind::WasmImport { .. })
+      {
+        imports.push(format!("{ns}/{name}"));
+      }
+    }
+  }
+  imports
+}
+
+/// Match `CoreLintError.owner` against `audit_typed_js_target_ir` unauthorized owners.
+/// Audit records `ns/Impl` for `defimpl` definitions, whereas Core Lint reports `ns/Impl.method`.
+fn is_unauthorized_js_lint_owner(lint_owner: &str, unauthorized_js_owners: &HashSet<&str>) -> bool {
+  if unauthorized_js_owners.contains(lint_owner) {
+    return true;
+  }
+  unauthorized_js_owners
+    .iter()
+    .any(|audit_owner| lint_owner.strip_prefix(audit_owner).is_some_and(|rest| rest.starts_with('.')))
 }
 
 const fn remedy_for_core_lint_error(kind: CoreLintErrorKind, unauthorized_js_boundary: bool) -> &'static str {
@@ -199,10 +235,12 @@ const fn remedy_for_core_lint_error(kind: CoreLintErrorKind, unauthorized_js_bou
 }
 
 impl TypedIrReport {
+  #[allow(clippy::too_many_arguments)]
   fn from_results(
     namespaces: Vec<String>,
     audit: TypedIrAudit,
     js_audit: TypedIrAudit,
+    wasm_import_expressions: Vec<String>,
     lint_report: CoreLintReport,
     lint_errors: Vec<CoreLintError>,
     stats: PerceusStats,
@@ -215,6 +253,7 @@ impl TypedIrReport {
       &audit.opaque_expressions,
       &audit.js_host_boundary_expressions,
       AuditFindingKind::JsHostBoundary,
+      &[],
     );
 
     let unauthorized_js_owners: HashSet<&str> = js_audit.js_host_boundary_expressions.iter().map(String::as_str).collect();
@@ -227,18 +266,23 @@ impl TypedIrReport {
     let error_count = lint_errors.len();
     let js_host_boundary_count = lint_errors
       .iter()
-      .filter(|err| err.kind == CoreLintErrorKind::JsHostBoundary && !unauthorized_js_owners.contains(err.owner.as_str()))
+      .filter(|err| {
+        err.kind == CoreLintErrorKind::JsHostBoundary && !is_unauthorized_js_lint_owner(&err.owner, &unauthorized_js_owners)
+      })
       .count();
     let blocking_error_count = error_count.saturating_sub(js_host_boundary_count);
 
-    let js_audit_clean = js_audit.is_clean_static_core();
-    let js_findings_count =
-      js_audit.dynamic_expressions.len() + js_audit.opaque_expressions.len() + js_audit.js_host_boundary_expressions.len();
+    let js_audit_clean = js_audit.is_clean_static_core() && wasm_import_expressions.is_empty();
+    let js_findings_count = js_audit.dynamic_expressions.len()
+      + js_audit.opaque_expressions.len()
+      + js_audit.js_host_boundary_expressions.len()
+      + wasm_import_expressions.len();
     let js_findings = collect_audit_findings(
       &js_audit.dynamic_expressions,
       &js_audit.opaque_expressions,
       &js_audit.js_host_boundary_expressions,
       AuditFindingKind::UnauthorizedJsHostBoundary,
+      &wasm_import_expressions,
     );
 
     let perceus_verified = perceus_errors.is_empty();
@@ -249,7 +293,7 @@ impl TypedIrReport {
     let lint_entries: Vec<CoreLintErrorEntry> = lint_errors
       .into_iter()
       .map(|err| {
-        let unauthorized_js_boundary = unauthorized_js_owners.contains(err.owner.as_str());
+        let unauthorized_js_boundary = is_unauthorized_js_lint_owner(&err.owner, &unauthorized_js_owners);
         let remedy = remedy_for_core_lint_error(err.kind, unauthorized_js_boundary);
         CoreLintErrorEntry {
           owner: err.owner,
@@ -282,6 +326,7 @@ impl TypedIrReport {
         dynamic_expressions: js_audit.dynamic_expressions,
         opaque_expressions: js_audit.opaque_expressions,
         unauthorized_js_host_boundary_expressions: js_audit.js_host_boundary_expressions,
+        wasm_import_expressions,
         allowed_js_host_boundary_count,
         blocking_lint_error_count: blocking_error_count,
         findings: js_findings,
@@ -382,6 +427,12 @@ fn print_human(report: &TypedIrReport, revision: &str) {
       println!("  - {location}");
     }
   }
+  if !report.js_target.wasm_import_expressions.is_empty() {
+    println!("- wasm import expressions:");
+    for location in &report.js_target.wasm_import_expressions {
+      println!("  - {location}");
+    }
+  }
   if !report.js_target.findings.is_empty() {
     println!("- js target remedies:");
     for finding in &report.js_target.findings {
@@ -465,6 +516,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   let typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
   let audit = audit_static_core_ir(&typed_program);
   let js_audit = audit_typed_js_target_ir(&typed_program);
+  let wasm_import_expressions = collect_wasm_import_definitions(&typed_program);
   let (lint_report, lint_errors) = lint_typed_program(&typed_program);
   let perceus_program = lower_perceus_program(&typed_program);
   let perceus_errors = match verify_perceus_program(&perceus_program) {
@@ -476,6 +528,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     target_namespaces.into_iter().collect(),
     audit,
     js_audit,
+    wasm_import_expressions,
     lint_report,
     lint_errors,
     perceus_program.stats,
@@ -533,19 +586,23 @@ mod tests {
       expressions: 10,
       dynamic_expressions: vec![],
       opaque_expressions: vec!["demo.app/legacy-op".to_owned()],
-      js_host_boundary_expressions: vec!["demo.app/adapter".to_owned(), "demo.app/unauth".to_owned()],
+      js_host_boundary_expressions: vec![
+        "demo.app/adapter".to_owned(),
+        "demo.app/unauth".to_owned(),
+        "demo.app/MyImpl".to_owned(),
+      ],
     };
     let js_audit = TypedIrAudit {
-      definitions: 3,
-      expressions: 10,
+      definitions: 4,
+      expressions: 12,
       dynamic_expressions: vec![],
       opaque_expressions: vec!["demo.app/legacy-op".to_owned()],
-      js_host_boundary_expressions: vec!["demo.app/unauth".to_owned()],
+      js_host_boundary_expressions: vec!["demo.app/unauth".to_owned(), "demo.app/MyImpl".to_owned()],
     };
     let lint_report = CoreLintReport {
-      definitions_checked: 3,
-      functions_checked: 3,
-      expressions_checked: 10,
+      definitions_checked: 4,
+      functions_checked: 4,
+      expressions_checked: 12,
     };
     let lint_errors = vec![
       CoreLintError {
@@ -563,12 +620,18 @@ mod tests {
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary".to_owned(),
       },
+      CoreLintError {
+        owner: "demo.app/MyImpl.render".to_owned(),
+        kind: CoreLintErrorKind::JsHostBoundary,
+        message: "js host boundary in impl method".to_owned(),
+      },
     ];
 
     let report = TypedIrReport::from_results(
       vec!["demo.app".to_owned()],
       static_audit,
       js_audit,
+      vec!["demo.app/host-fetch".to_owned()],
       lint_report,
       lint_errors,
       PerceusStats::default(),
@@ -579,7 +642,7 @@ mod tests {
     assert!(!report.js_target_ready);
     assert_eq!(report.js_target.allowed_js_host_boundary_count, 1);
     assert_eq!(report.core_lint.js_host_boundary_count, 1);
-    assert_eq!(report.core_lint.blocking_error_count, 2);
+    assert_eq!(report.core_lint.blocking_error_count, 3);
     assert!(
       report
         .js_target
@@ -590,6 +653,13 @@ mod tests {
     assert!(report.js_target.findings.iter().any(|f| {
       f.owner == "demo.app/unauth" && f.kind == AuditFindingKind::UnauthorizedJsHostBoundary && f.remedy.contains("(:features :js-ffi)")
     }));
+    assert!(
+      report
+        .js_target
+        .findings
+        .iter()
+        .any(|f| { f.owner == "demo.app/host-fetch" && f.kind == AuditFindingKind::WasmImport && f.remedy.contains("defwasm-import") })
+    );
     let adapter_lint = report
       .core_lint
       .errors
@@ -604,5 +674,12 @@ mod tests {
       .find(|e| e.owner == "demo.app/unauth")
       .expect("unauth lint entry");
     assert!(unauth_lint.remedy.contains("(:features :js-ffi)"));
+    let unauth_impl_lint = report
+      .core_lint
+      .errors
+      .iter()
+      .find(|e| e.owner == "demo.app/MyImpl.render")
+      .expect("unauth impl method lint entry");
+    assert!(unauth_impl_lint.remedy.contains("(:features :js-ffi)"));
   }
 }

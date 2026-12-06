@@ -76,27 +76,33 @@ calcit config set --entry <name> feature-policy.global-state error
 迁移前（裸调 `.-` / `.!`、混用 `nil?` 或 `unsafe-coerce`）：
 
 ```cirru.no-check
-defn read-panel-width (raw-el)
+defn read-panel-width (raw-root)
   hint-fn $ Fn Dynamic (-> Number)
   let
-      box $ .!querySelector raw-el |.panel
+      box $ .!querySelector raw-root |.panel
     if (nil? box) 0 (.-clientWidth box)
 ```
 
-迁移后（声明 `defexternal` 宿主契约，用 `try-js-cast -> Option<H>` 与 `js-nullish->option` 收窄并返回闭合 `Number`）：
+迁移后（将仅具备查询能力的根节点 `Document` 与带 `clientWidth` 的面板元素拆成两个最小 `defexternal` 契约，依次通过 `try-js-cast` 与 `js-nullish->option` 收窄并返回闭合 `Number`）：
 
 ```cirru.no-check
-defexternal DomPanelHost (:target :browser)
-  :names $ {} (:query |querySelector) (:client-width |clientWidth)
-  :client-width Number
-  .query $ Fn DomPanelHost String $ -> (JsNullish DomPanelHost)
+defexternal DomQueryRoot (:target :browser)
+  :names $ {} (:query |querySelector)
+  .query $ Fn DomQueryRoot String $ -> (JsNullish JsObject)
 
-defn read-panel-width (raw-el)
+defexternal DomPanel (:target :browser)
+  :names $ {} (:client-width |clientWidth)
+  :client-width Number
+
+defn read-panel-width (raw-root)
   hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
-  match (try-js-cast raw-el DomPanelHost)
+  match (try-js-cast raw-root DomQueryRoot)
     (:some root)
       match (js-nullish->option (root .query |.panel))
-        (:some panel) (panel :client-width)
+        (:some raw-panel)
+          match (try-js-cast raw-panel DomPanel)
+            (:some panel) (panel :client-width)
+            (:none) 0
         (:none) 0
     (:none) 0
 ```
@@ -3901,4 +3907,4 @@ call graph 的 `--show-unused` 只能作为 entry-relative 线索；公开 API �
 - Number 精确文本支持不允许把未经解码、无法证明 `ToString` 的开放 `Dynamic` 自动当作可转换值。
 - 二义的 trait 调用仍可能被静态拒绝。
 - 未证明的一等函数边界仍可能被静态拒绝。
-- `calcit js --typed-ir` 仅接受 `:js-target-ready` 为 `true` 的零 `Dynamic`、零 `Opaque` 定义，未迁移完成的入口仍应继续使用默认 `calcit js` 路径。
+- `calcit js --typed-ir` 直接执行 Typed JS 目标 IR 审计（拒绝 `Dynamic`、`Opaque` 与未授权宿主边界）及代码生成校验（拒绝 `defwasm-import` 等非 JS 构造），切换前建议运行全量 `calcit analyze typed-ir` 一并完成独立 Core Lint 与 Perceus 引用计数验证。

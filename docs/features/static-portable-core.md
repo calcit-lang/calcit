@@ -109,7 +109,7 @@ calcit calcit.cirru analyze typed-ir --format edn
 | 报告字段（EDN） | 适用目标 | 判定规则 |
 | --- | --- | --- |
 | `:portable-ready` | 跨 Native / Typed Core JS / WASI 共享静态核心（`--strict` 退出码依据） | 静态核心 IR 审计零发现（无 `Dynamic`、无 `Opaque`、无 `JsHostBoundary`）、Core Lint 零错误、Perceus 校验通过 |
-| `:js-target-ready` | Typed Core JS 后端（`calcit <entry> js --typed-ir`） | 零 `Dynamic` 泄漏、零 `Opaque` 节点、Perceus 校验通过，且所有 `JsHostBoundary` 均位于显式声明 `:features :js-ffi` 的适配层内 |
+| `:js-target-ready` | Typed Core JS 后端（`calcit <entry> js --typed-ir`） | 零 `Dynamic` 泄漏、零 `Opaque` 节点、不含 `defwasm-import`、无阻塞性 Core Lint 错误（`:blocking-error-count` 为 `0`）、Perceus 校验通过，且所有 `JsHostBoundary` 均经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口 `:feature-policy (:js-ffi :allow)` 授权 |
 
 当共享核心模块混入宿主代码时，`:audit` 的 `:js-host-boundary` 条目会提示将宿主调用下沉到 `:js-ffi` 适配命名空间；当适配层或业务层仍残留 `Dynamic` 或 `Opaque` 时，`:js-target` 的 `:findings` 与 `:core-lint` 的 `:errors` 会给出补充显式静态 schema、改用封闭存在类型 `Any`（`any:box` / `any:downcast`）或声明 `defexternal` + `try-js-cast` 的具体迁移处方（完整示例见 [JavaScript 宿主互操作](js-interop.md)）。
 
