@@ -190,7 +190,6 @@ const WASM_ENUM_DEF_JS_EXCLUSIONS = new Set([
   "app.main/parameters#open-nominal-slot-keeps-scalar-values",
   "app.main/payload#anonymous-parameters",
   "app.main/probe-nested-paths#portable-nested-path-ops",
-  "app.main/same-definition?#builtin-producers",
   "app.main/scalar-change?#retains-live-operation-through-type-of-predicate",
   "app.main/walk#preserves-scalar-and-boxed-distinction",
   "app.main/walk-descend#descends-closed-and-open-instances",

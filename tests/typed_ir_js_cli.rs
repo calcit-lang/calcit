@@ -2135,3 +2135,103 @@ fn typed_ir_js_executes_js_value_narrowers_and_try_js_cast_composition() {
     String::from_utf8_lossy(&node_out.stdout)
   );
 }
+
+#[test]
+fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-cli-parity-3281)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.parity/main!) (:mode :js) (:reload-fn 'demo.parity/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.parity
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'WireRow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WireRow (:label String) (:score (Option Number))
+          :examples $ []
+          :schema $ quote StructDef
+        'decode-wire-row $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-wire-row (raw-json)
+            match (.parse-json raw-json)
+              (:ok payload) (try-decode-map-as payload WireRow)
+              (:err msg) (Result :err msg)
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result WireRow String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                tree $ parse-cirru "|defn add (a b)\n  + a b"
+                rows $ parse-cirru-list "|a b\nc (d e)"
+                one-line $ format-cirru-one-liner ([] |add |a ([] |inc |b))
+                multi-line $ format-cirru $ [] ([] |a |b)
+                t1 $ deftrait Marker
+                t2 $ deftrait Marker
+                s-num $ defstruct LocalRec (:v Number)
+                s-str $ defstruct LocalRec (:v String)
+                s-num-2 $ defstruct LocalRec (:v Number)
+                pt $ Point :x 10 :y 20
+                pt2 $ update pt :x inc
+                m0 $ &{} :a 1 :b 2 :c 3 :d 4
+                ks $ [] :b :d
+                m1 $ dissoc m0 :a & ks
+                m2 $ .dissoc m0 :a & ks
+                fmt-inc $ .map str inc
+                row0 $ WireRow :label |alpha :score (Some 9)
+                wire-str $ json-stringify $ encode-map-as row0 WireRow
+              assert= true (.list? tree)
+              assert= (Some ([] ([] |defn |add ([] |a |b) ([] |+ |a |b)))) (.to-list tree)
+              assert= 2 (count rows)
+              assert= "|add a $ inc b" one-line
+              assert= "|\na b\n" multi-line
+              assert= false (= t1 t2)
+              assert= true (< (&compare t1 t2) 0)
+              assert= false (= s-num s-str)
+              assert= true (= s-num s-num-2)
+              assert= 2 (count (#{} s-num s-str s-num-2))
+              assert= 11 (:x pt2)
+              assert= (&{} :c 3) m1
+              assert= (&{} :c 3) m2
+              assert= |8 (fmt-inc 7)
+              assert= (Result :ok row0) (decode-wire-row wire-str)
+              println |PARITY_3281_OK
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.parity
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write parity snapshot");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_out.stdout).contains("PARITY_3281_OK"),
+    "expected PARITY_3281_OK in stdout, got:\n{}",
+    String::from_utf8_lossy(&node_out.stdout)
+  );
+}
