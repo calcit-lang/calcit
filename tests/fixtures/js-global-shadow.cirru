@@ -33,10 +33,14 @@
           :schema $ quote $ Fn (-> Unit)
         'resolve-ctor $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn resolve-ctor ()
-            hint-fn $ Fn (-> (Option JsObject)) (:features :js-ffi)
+            hint-fn $ Fn
+              -> $ Option JsObject
+              :features :js-ffi
             js-nullish->option $ if (exists? js/Element) js/Element js/Error
           :examples $ []
-          :schema $ quote $ Fn (-> (Option JsObject)) (:features :js-ffi)
+          :schema $ quote $ Fn
+            -> $ Option JsObject
+            :features :js-ffi
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns js-global-shadow.main
           :require $ js-global-shadow.schema :refer $ Element

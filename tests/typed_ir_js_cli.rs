@@ -1391,3 +1391,74 @@ fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
   let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
   assert_eq!(native_lines, node_lines);
 }
+
+#[test]
+fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-enum-hash-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.enum-hash/main!) (:mode :native) (:reload-fn 'demo.enum-hash/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.enum-hash $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :io)
+            let
+                nom $ if false (:: :some 42) (Some 42)
+                anon $ if true (:: :some 42) (Some 42)
+                eq-ok $ &= nom anon
+                s $ #{} anon nom
+                m $ &{} anon |hit
+                hit $ match (&map:get m nom)
+                  (:some v) v
+                  (:none) |miss
+              println $ str |PARITY:
+                , (to-string eq-ok)
+                , |: (to-string (&set:count s))
+                , |: hit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.enum-hash
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write enum-hash snapshot");
+
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  assert!(
+    native_out.status.success(),
+    "native run failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
+  assert_eq!(native_lines, vec!["PARITY:true:1:hit".to_owned()]);
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
+  assert_eq!(native_lines, node_lines);
+}

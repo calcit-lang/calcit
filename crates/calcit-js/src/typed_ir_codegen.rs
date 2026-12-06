@@ -6865,7 +6865,8 @@ function $hash(v) {
     return h;
   }
   if ($isEnum(v)) {
-    let h = $mixHash($fnv1a32("en:" + v.__enum), $fnv1a32(String(v.tag)));
+    const tv = v.tagVal !== undefined ? v.tagVal : Symbol.for(":" + v.tag);
+    let h = $mixHash(0x30000005, $hash(tv));
     for (const f of v.fields) h = $mixHash(h, $hash(f));
     return h;
   }
