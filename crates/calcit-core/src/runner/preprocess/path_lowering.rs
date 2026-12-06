@@ -326,28 +326,32 @@ pub(super) fn generated_assoc_in_step(
   };
 
   let data = generated_path_symbol("typed_path_data", file_ns, call_stack)?;
-  let child = generated_path_symbol("typed_path_child", file_ns, call_stack)?;
-  let empty_map = || generated_call(vec![Calcit::Proc(CalcitProc::NativeMap)]);
-  let child_value = generated_if(
-    generated_call(vec![Calcit::Proc(CalcitProc::NativeMapContains), data.to_owned(), key.to_owned()]),
-    generated_core_call(
-      "option:unwrap",
-      vec![generated_call(vec![
-        Calcit::Proc(CalcitProc::NativeMapGet),
-        data.to_owned(),
-        key.to_owned(),
-      ])],
+  let updated_child = if rest.is_empty() {
+    value.to_owned()
+  } else {
+    let child = generated_path_symbol("typed_path_child", file_ns, call_stack)?;
+    let empty_map = || generated_call(vec![Calcit::Proc(CalcitProc::NativeMap)]);
+    let child_value = generated_if(
+      generated_call(vec![Calcit::Proc(CalcitProc::NativeMapContains), data.to_owned(), key.to_owned()]),
+      generated_core_call(
+        "option:unwrap",
+        vec![generated_call(vec![
+          Calcit::Proc(CalcitProc::NativeMapGet),
+          data.to_owned(),
+          key.to_owned(),
+        ])],
+        file_ns,
+      ),
+      empty_map(),
       file_ns,
-    ),
-    empty_map(),
-    file_ns,
-  );
-  let updated_child = generated_let(
-    child.to_owned(),
-    child_value,
-    generated_assoc_in_step(child, value, rest, file_ns, call_stack)?,
-    file_ns,
-  );
+    );
+    generated_let(
+      child.to_owned(),
+      child_value,
+      generated_assoc_in_step(child, value, rest, file_ns, call_stack)?,
+      file_ns,
+    )
+  };
   let assoc = generated_call(vec![
     Calcit::Proc(CalcitProc::NativeMapAssoc),
     data.to_owned(),

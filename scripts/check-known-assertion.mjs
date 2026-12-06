@@ -2157,7 +2157,7 @@ try {
           `non-Bool JS value must throw in choose_bool`);
       }
       const truthinessCode = await readFile(join(truthinessOutput, "calcit.core-truthiness.mjs"), "utf8");
-      assert.match(truthinessCode, /assert_bool\(condition\)/,
+      assert.match(truthinessCode, /\$assertBool\(condition\)/,
         "unchecked Bool parameter conditions must enforce runtime strict Bool check");
       assert.doesNotMatch(truthinessCode, /_calcit_truthy/, "conditional lowering must not require a new runtime export");
       assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);

@@ -164,7 +164,9 @@ calcit --disable-stack
 
 ### JS Codegen Options
 
-`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 按命名空间生成 ES Module `.mjs` 文件及 `main.mjs` 入口运行器，并对入口可达定义执行 Typed Core JS 静态核心与 `:js-ffi` 边界校验。配合全局 `--check-only` 可在不写出 `.mjs` 文件的情况下单独校验可达定义的 JS 目标就绪度：
+`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 按命名空间生成 ES Module `.mjs` 文件及 `main.mjs` 入口运行器，并对入口可达定义执行 Typed Core JS 静态核心与 `:js-ffi` 边界校验。
+
+与仅执行预处理、类型检查和证明审计的顶层 `calcit --check-only calcit.cirru` 不同，`calcit calcit.cirru js --check-only`（或 `calcit --check-only calcit.cirru js`）会额外执行 Typed Core IR 降级、可达定义 JS 目标边界检查与代码生成能力预演（包括拦截 JS 端不支持的底层原语），且不在磁盘创建或写入 `.mjs` 文件：
 
 ```bash
 calcit calcit.cirru js --emit-path dist/
@@ -183,10 +185,10 @@ calcit calcit.cirru js --emit-path dist/
 calcit calcit.cirru js --typed-ir --emit-path js-out/
 ```
 
-**--skip-arity-check**: 兼容保留的参数数量检查开关：
+**--skip-arity-check**: 顶层兼容保留开关，须置于 `<entry> js` 之前：
 
 ```bash
-calcit calcit.cirru js --skip-arity-check
+calcit --skip-arity-check calcit.cirru js
 ```
 
 ### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir`)

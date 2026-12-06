@@ -136,8 +136,77 @@ selected.forEach((test, index) => {
 
 // --- exclusions ------------------------------------------------------------
 
+// Intentional WASM open-`Dynamic` boxed-value ABI tests inside
+// `tests/fixtures/wasm-enum-definition.cirru` (scoped to this fixture because
+// multiple fixture snapshots share the generic `app.main` namespace).
+const WASM_ENUM_DEF_JS_EXCLUSIONS = new Set([
+  "app.main/Change#recover-open-number",
+  "app.main/Change#nominal-and-empty-branches",
+  "app.main/Change#match-known-map-operations",
+  "app.main/Change#reads-payload-from-mixed-match-results",
+  "app.main/Measurement#read-open-field-values",
+  "app.main/Pair#changing-payload-keeps-definition",
+  "app.main/advance#named-fold",
+  "app.main/apply-changes#tail-replaces-entire-map",
+  "app.main/apply-changes#preserves-empty-and-replaced-map-fields",
+  "app.main/apply-changes#consecutive-mixed-replacements",
+  "app.main/apply-many#replaces-and-preserves-scalars-across-empty-and-nonempty",
+  "app.main/collect-score-ops#preserves-change-payloads-through-conditional-append",
+  "app.main/concat-single-boxed-nil?#preserves-boxed-slot-storage",
+  "app.main/finish-operation#returns-map-on-terminal-branch",
+  "app.main/finish-operation#returns-value-after-recur",
+  "app.main/finish-operation#indexed-constructor-keeps-payload",
+  "app.main/finish-operation#destruct-preserves-common-constructor",
+  "app.main/indexed-value#caller-adds-payload",
+  "app.main/indexed-value#caller-rejects-false",
+  "app.main/indexed-value#list-roundtrip",
+  "app.main/indexed-value#recursive-roundtrip",
+  "app.main/indexed-value#recursive-value-can-change-kind",
+  "app.main/indexed-value#recursive-list-replaces-boxed-field",
+  "app.main/indexed-value#widening-preserves-returned-number",
+  "app.main/indexed-value#option-roundtrip",
+  "app.main/indexed-value#map-roundtrip",
+  "app.main/indexed-value#match-joins-boxed-and-raw",
+  "app.main/indexed-value#heterogeneous-map-roundtrip",
+  "app.main/indexed-value#compare-returned-scalar-by-kind",
+  "app.main/indexed-value#identical-reads-open-scalar-by-kind",
+  "app.main/indexed-value#open-map-update-preserves-values",
+  "app.main/maybe-map#generic-payload-retains-map-key",
+  "app.main/maybe-map#distinct-call-sites-retain-their-own-payloads",
+  "app.main/missing-at?#missing-is-distinct-from-zero-false-and-unit",
+  "app.main/mutual-boxed-a#mutual-boxed-dynamic",
+  "app.main/number-changes#applies-computed-replacement-or-empty-list",
+  "app.main/number-changes#concatenated-replacements",
+  "app.main/number-changes#reads-each-variant",
+  "app.main/number-changes#matches-aggregate-payloads-by-variant",
+  "app.main/number-changes#checked-arithmetic-on-lookup",
+  "app.main/number-changes#matches-transformed-operation",
+  "app.main/number-changes#disjoint-common-rows",
+  "app.main/open-boxed-containers-parity#boxed-cross-tier",
+  "app.main/parameters#closed-payload-crosses-call",
+  "app.main/parameters#fold-preserves-number-fields",
+  "app.main/parameters#immediate-call-layout",
+  "app.main/parameters#projects-compact-booleans",
+  "app.main/parameters#open-nominal-slot-keeps-scalar-values",
+  "app.main/payload#anonymous-parameters",
+  "app.main/probe-nested-paths#portable-nested-path-ops",
+  "app.main/same-definition?#builtin-producers",
+  "app.main/scalar-change?#retains-live-operation-through-type-of-predicate",
+  "app.main/walk#preserves-scalar-and-boxed-distinction",
+  "app.main/walk-descend#descends-closed-and-open-instances",
+  "app.main/walk-open#switches-open-value-across-mutual-recursion",
+  "app.main/zero-after-step?#same-loop-payload",
+]);
 const exclusionData = JSON.parse(run("cirru", "parse-edn", "--file", resolve(options.exclusions)));
 const exclusionProblems = [];
+const isWasmEnumDefinitionFixture = corePath.endsWith("wasm-enum-definition.cirru");
+if (isWasmEnumDefinitionFixture) {
+  for (const id of WASM_ENUM_DEF_JS_EXCLUSIONS) {
+    if (!allTests.some((test) => test.id === id)) {
+      exclusionProblems.push(`js ${id}: no such test in wasm-enum-definition.cirru (stale exclusion)`);
+    }
+  }
+}
 const exclusionFor = {};
 for (const backend of BACKENDS) {
   const section = exclusionData[`:${backend}`] ?? {};
@@ -156,6 +225,9 @@ for (const backend of BACKENDS) {
     if (known && !allTests.some((test) => test.id === id)) exclusionProblems.push(`${backend} ${id}: no such test (stale exclusion)`);
   }
   exclusionFor[backend] = (test) => {
+    if (backend === "js" && isWasmEnumDefinitionFixture && WASM_ENUM_DEF_JS_EXCLUSIONS.has(test.id)) {
+      return "unsupported: untyped-dynamic-rejected-by-typed-core-js: WASM open Dynamic boxed-value ABI fixture";
+    }
     if (testReasons.has(test.id)) return testReasons.get(test.id);
     const tag = test.tags.find((item) => tagReasons.has(item));
     return tag === undefined ? undefined : `tag :${tag}: ${tagReasons.get(tag)}`;

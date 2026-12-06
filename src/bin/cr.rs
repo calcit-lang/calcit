@@ -1766,9 +1766,7 @@ fn run_cli() -> Result<(), String> {
         .transpose()?;
       strict_check::run(&entries, &cli_args.format, all_defs_scope.as_ref(), cli_args.summary_only)
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
-      run_check_only(&entries)
-        .and_then(|()| validate_typed_js_check_only(&entries))
-        .inspect(|_| print_open_family_summary())
+      run_js_check_only(&entries).inspect(|_| print_open_family_summary())
     } else {
       // Only the plain check-only report carries the open-type summary.
       run_check_only(&entries).inspect(|_| print_open_family_summary())
@@ -3096,6 +3094,32 @@ fn report_broad_type_errors(blocking: Vec<LocatedWarning>) -> Result<(), String>
 }
 
 fn check_entries(entries: &ProgramEntries, emit_output: bool, prove: bool) -> Result<(), String> {
+  let started_time = check_entries_before_banner(entries, emit_output, prove)?;
+  if emit_output {
+    print_check_passed_banner(started_time);
+  }
+  Ok(())
+}
+
+fn print_check_passed_banner(started_time: Instant) {
+  let duration = Instant::now().duration_since(started_time);
+  println!(
+    "\n{} {}",
+    "✓ Check passed".green().bold(),
+    format!("({}ms)", duration.as_micros() as f64 / 1000.0).dimmed()
+  );
+}
+
+fn run_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
+  codegen::set_codegen_mode(true);
+  builtins::effects::modify_cli_running_mode(builtins::effects::CliRunningMode::Js)?;
+  let started_time = check_entries_before_banner(entries, true, true)?;
+  validate_typed_js_check_only(entries)?;
+  print_check_passed_banner(started_time);
+  Ok(())
+}
+
+fn check_entries_before_banner(entries: &ProgramEntries, emit_output: bool, prove: bool) -> Result<Instant, String> {
   let started_time = Instant::now();
   let check_warnings: &RefCell<Vec<LocatedWarning>> = &RefCell::new(vec![]);
 
@@ -3163,16 +3187,8 @@ fn check_entries(entries: &ProgramEntries, emit_output: bool, prove: bool) -> Re
     eprintln!("\n{} ({} notes, the check still passes)", "Notes:".yellow(), advisories.len());
     LocatedWarning::print_list(&advisories);
   }
-  let duration = Instant::now().duration_since(started_time);
-  if emit_output {
-    println!(
-      "\n{} {}",
-      "✓ Check passed".green().bold(),
-      format!("({}ms)", duration.as_micros() as f64 / 1000.0).dimmed()
-    );
-  }
 
-  Ok(())
+  Ok(started_time)
 }
 
 /// `calcit eval --dep` has no project entry of its own, so the eval entry takes
@@ -3221,17 +3237,19 @@ fn js_codegen_target(_subcommand: &Option<CalcitCommand>) -> CodegenTarget {
 fn validate_typed_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
   let compiled = program::clone_reachable_compiled_program_snapshot()?;
   let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
-  let mut roots: Vec<(&str, &str)> = vec![(&entries.init_ns, &entries.init_def)];
-  if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
-    roots.push((&entries.reload_ns, &entries.reload_def));
-  }
-  calcit::typed_ir::validate_reachable_typed_js_target(&typed_program, &roots).map_err(|errors| {
-    format!(
-      "JavaScript target check failed ({} error(s)):\n  - {}",
-      errors.len(),
-      errors.join("\n  - ")
-    )
-  })
+  let emit_options = codegen::typed_ir_codegen::TypedJsEmitOptions {
+    reload_fn: Some(entries.reload_fn.to_string()),
+    ..codegen::typed_ir_codegen::TypedJsEmitOptions::default()
+  };
+  codegen::typed_ir_codegen::check_typed_js_emission(&typed_program, &entries.init_ns, &entries.init_def, &emit_options).map_err(
+    |errors| {
+      format!(
+        "JavaScript target check failed ({} error(s)):\n  - {}",
+        errors.len(),
+        errors.join("\n  - ")
+      )
+    },
+  )
 }
 
 fn resolved_js_emit_path(cli_args: &ToplevelCalcit) -> &str {

@@ -468,6 +468,13 @@ pub enum TypedJsHostOp {
     value: Box<TypedExpr>,
     no_keyword: Option<Box<TypedExpr>>,
   },
+  /// Calcit value to JS Cirru EDN tree conversion (`to-cirru-edn`).
+  ToCirruEdn(Box<TypedExpr>),
+  /// JS Cirru EDN tree to Calcit value conversion (`extract-cirru-edn`).
+  ExtractCirruEdn {
+    value: Box<TypedExpr>,
+    options: Option<Box<TypedExpr>>,
+  },
 }
 
 impl TypedJsHostOp {
@@ -492,6 +499,7 @@ impl TypedJsHostOp {
       | Self::Exists(inner)
       | Self::JsCast { value: inner, .. }
       | Self::TryJsCast { value: inner, .. }
+      | Self::ToCirruEdn(inner)
       | Self::PropGet { target: inner, .. } => f(inner),
       Self::New { ctor, args } => {
         f(ctor);
@@ -521,7 +529,7 @@ impl TypedJsHostOp {
         f(ms);
         f(callback);
       }
-      Self::ToJsData { value, options } => {
+      Self::ToJsData { value, options } | Self::ExtractCirruEdn { value, options } => {
         f(value);
         if let Some(opt) = options {
           f(opt);
@@ -2532,8 +2540,11 @@ fn lower_list_expr(
           }),
         };
       }
-      let ty = match target.ty.as_ref() {
-        CalcitTypeAnnotation::Map(_, val_ty) => val_ty.clone(),
+      let ty = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
+        CalcitTypeAnnotation::Map(_, val_ty) => match val_ty.as_ref() {
+          CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic => val_ty.clone(),
+          _ => Arc::new(CalcitTypeAnnotation::Nullable(val_ty.clone(), NullableOrigin::Inferred)),
+        },
         _ => DYNAMIC_TYPE.clone(),
       };
       TypedExpr {
@@ -3961,7 +3972,7 @@ fn lower_try_expr(
   });
   if let Some(raw_handler) = items.get(2) {
     let string_ty = Arc::new(CalcitTypeAnnotation::String);
-    specialize_callback_expr_arg(raw_handler, &mut handler_expr, &[string_ty], Some(&body_expr.ty), scope, compiled);
+    specialize_callback_expr_arg(raw_handler, &mut handler_expr, &[string_ty], None, scope, compiled);
   }
   let handler_ret_ty = handler_expr
     .ty
@@ -4532,6 +4543,8 @@ fn is_js_host_syntax_symbol(sym: &str) -> bool {
       | "load-console-formatter!"
       | "to-js-data"
       | "to-calcit-data"
+      | "to-cirru-edn"
+      | "extract-cirru-edn"
   )
 }
 
@@ -4708,6 +4721,17 @@ fn lower_js_syntax_symbol_call_with_args(
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData {
         value: Box::new(args[0].clone()),
         no_keyword: args.get(1).cloned().map(Box::new),
+      }),
+    },
+    "to-cirru-edn" if args.len() == 1 => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::JsObject),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCirruEdn(Box::new(args[0].clone()))),
+    },
+    "extract-cirru-edn" if (1..=2).contains(&args.len()) => TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ExtractCirruEdn {
+        value: Box::new(args[0].clone()),
+        options: args.get(1).cloned().map(Box::new),
       }),
     },
     _ => TypedExpr {
@@ -6024,8 +6048,12 @@ fn lower_call_spread_expr(
       }
     })
     .collect();
-  let any_arg_diverges = synth_args.iter().any(|a| matches!(a.ty.as_ref(), CalcitTypeAnnotation::Never))
-    || tail_elem_tys.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never));
+  let any_arg_diverges = fixed_prefix_args
+    .iter()
+    .any(|a| matches!(a.ty.as_ref(), CalcitTypeAnnotation::Never))
+    || tail_segments
+      .iter()
+      .any(|(_, expr)| matches!(expr.ty.as_ref(), CalcitTypeAnnotation::Never));
   let tail_elem_ty = infer_homogeneous_type(tail_elem_tys.iter());
   let tail_list_ty = if matches!(tail_elem_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
     && all_fixed_slots
@@ -6085,6 +6113,33 @@ fn lower_call_spread_expr(
     }
   };
   if let Calcit::Method(method_name, method_kind) = raw_callee {
+    if matches!(method_kind, MethodKind::InvokeNative | MethodKind::InvokeNativeOptional)
+      && let Some(recv) = synth_args.first()
+    {
+      let mut fixed_prefix = Vec::new();
+      let mut spread_indices = Vec::new();
+      let mut raw_iter = items.iter().skip(3);
+      while let Some(raw_arg) = raw_iter.next() {
+        if matches!(raw_arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) {
+          if let Some(spread_raw) = raw_iter.next() {
+            spread_indices.push(fixed_prefix.len());
+            fixed_prefix.push(lower_expr(spread_raw, scope, compiled));
+          }
+        } else {
+          fixed_prefix.push(lower_expr(raw_arg, scope, compiled));
+        }
+      }
+      return TypedExpr {
+        ty: js_nullish_host_type(),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::MethodCall {
+          receiver: Box::new(recv.clone()),
+          method: method_name.clone(),
+          args: fixed_prefix,
+          spread_indices,
+          optional: matches!(method_kind, MethodKind::InvokeNativeOptional),
+        }),
+      };
+    }
     let ext_hint = match method_kind {
       MethodKind::ExternalInvoke(h) | MethodKind::Invoke(h) => Some(h),
       _ => None,
@@ -7445,11 +7500,15 @@ fn merge_branch_never_type_args(left: &Arc<CalcitTypeAnnotation>, right: &Arc<Ca
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), Arc::new(merged)))
     }
-    (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::TypeRef(_, a2)) if a1.len() == a2.len() => {
+    (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::TypeRef(n2, a2))
+      if a1.len() == a2.len() && enum_def_matches_type_ref(e1, n2) =>
+    {
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), Arc::new(merged)))
     }
-    (CalcitTypeAnnotation::TypeRef(_, a1), CalcitTypeAnnotation::Enum(e2, a2)) if a1.len() == a2.len() => {
+    (CalcitTypeAnnotation::TypeRef(n1, a1), CalcitTypeAnnotation::Enum(e2, a2))
+      if a1.len() == a2.len() && enum_def_matches_type_ref(e2, n1) =>
+    {
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Enum(e2.clone(), Arc::new(merged)))
     }
@@ -7465,6 +7524,17 @@ fn merge_branch_never_type_args(left: &Arc<CalcitTypeAnnotation>, right: &Arc<Ca
   }
 }
 
+fn enum_def_matches_type_ref(enum_def: &CalcitEnumDef, ref_name: &str) -> bool {
+  let clean_ref = ref_name.trim_start_matches('\'');
+  if let Some(def_ref) = enum_def.definition_ref().map(AsRef::as_ref)
+    && clean_ref.contains('/')
+  {
+    return def_ref == clean_ref;
+  }
+  let short_ref = clean_ref.rsplit('/').next().unwrap_or(clean_ref);
+  enum_def.name().ref_str() == short_ref
+}
+
 fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
     CalcitTypeAnnotation::Dynamic => true,
@@ -7478,12 +7548,36 @@ fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
     CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
       args.iter().any(|t| is_dynamic_expr_type(t))
     }
-    CalcitTypeAnnotation::Fn(sig) if sig.cases.is_empty() => {
-      sig.arg_types.iter().any(|t| is_dynamic_expr_type(t))
-        || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
-        || is_dynamic_expr_type(&sig.return_type)
+    CalcitTypeAnnotation::Fn(sig) => {
+      if sig.cases.is_empty() {
+        sig.arg_types.iter().any(|t| is_dynamic_expr_type(t))
+          || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
+          || is_dynamic_expr_type(&sig.return_type)
+      } else {
+        sig.cases.iter().any(|c| {
+          c.arg_types.iter().any(|t| is_dynamic_expr_type(t))
+            || c.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
+            || is_dynamic_expr_type(&c.return_type)
+        })
+      }
     }
     _ => false,
+  }
+}
+
+fn is_strict_static_core_dynamic(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::Fn(sig) => {
+      sig.arg_types.iter().any(|t| is_strict_static_core_dynamic(t))
+        || sig.rest_type.as_ref().is_some_and(|t| is_strict_static_core_dynamic(t))
+        || is_strict_static_core_dynamic(&sig.return_type)
+        || sig.cases.iter().any(|c| {
+          c.arg_types.iter().any(|t| is_strict_static_core_dynamic(t))
+            || c.rest_type.as_ref().is_some_and(|t| is_strict_static_core_dynamic(t))
+            || is_strict_static_core_dynamic(&c.return_type)
+        })
+    }
+    _ => is_dynamic_expr_type(ty),
   }
 }
 
@@ -7543,13 +7637,15 @@ fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool)
           {
             audit.dynamic_expressions.push(owner.clone());
           }
-          for expr in &f.body {
-            visit_expr(
+          for (idx, expr) in f.body.iter().enumerate() {
+            let discarded = idx + 1 < f.body.len();
+            visit_expr_with_context(
               expr,
               &owner,
               allow_authorized_js_ffi,
               js_ffi_authorized,
               allow_decode_dyn,
+              discarded,
               &mut audit,
             );
           }
@@ -7583,8 +7679,39 @@ fn visit_expr(
   allow_decode_dyn: bool,
   audit: &mut TypedIrAudit,
 ) {
+  visit_expr_with_context(
+    expr,
+    owner,
+    allow_authorized_js_ffi,
+    js_ffi_authorized,
+    allow_decode_dyn,
+    false,
+    audit,
+  );
+}
+
+fn visit_expr_with_context(
+  expr: &TypedExpr,
+  owner: &str,
+  allow_authorized_js_ffi: bool,
+  js_ffi_authorized: bool,
+  allow_decode_dyn: bool,
+  value_discarded: bool,
+  audit: &mut TypedIrAudit,
+) {
   audit.expressions += 1;
-  if !allow_decode_dyn && is_dynamic_expr_type(expr.ty.as_ref()) {
+  let discarded_js_decode_op = value_discarded
+    && js_ffi_authorized
+    && matches!(
+      expr.kind,
+      TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })
+    );
+  let has_dyn = if allow_authorized_js_ffi {
+    is_dynamic_expr_type(expr.ty.as_ref())
+  } else {
+    is_strict_static_core_dynamic(expr.ty.as_ref())
+  };
+  if !allow_decode_dyn && !discarded_js_decode_op && has_dyn {
     let label = match &expr.kind {
       TypedExprKind::Local { sym, .. } => format!("local `{sym}`: {}", expr.ty.to_brief_string()),
       TypedExprKind::GlobalRef { ns, def, .. } => format!("ref `{ns}/{def}`: {}", expr.ty.to_brief_string()),
@@ -7603,8 +7730,17 @@ fn visit_expr(
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) => {}
     TypedExprKind::Let { init, body, .. } => {
       visit_expr(init, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
-      for item in body {
-        visit_expr(item, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      for (idx, item) in body.iter().enumerate() {
+        let discarded = idx + 1 < body.len();
+        visit_expr_with_context(
+          item,
+          owner,
+          allow_authorized_js_ffi,
+          js_ffi_authorized,
+          allow_decode_dyn,
+          discarded,
+          audit,
+        );
       }
     }
     TypedExprKind::If {
@@ -7613,26 +7749,42 @@ fn visit_expr(
       else_branch,
     } => {
       visit_expr(cond, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
-      visit_expr(
+      visit_expr_with_context(
         then_branch,
         owner,
         allow_authorized_js_ffi,
         js_ffi_authorized,
         allow_decode_dyn,
+        value_discarded,
         audit,
       );
-      visit_expr(
+      visit_expr_with_context(
         else_branch,
         owner,
         allow_authorized_js_ffi,
         js_ffi_authorized,
         allow_decode_dyn,
+        value_discarded,
         audit,
       );
     }
-    TypedExprKind::Recur(args) | TypedExprKind::Do(args) => {
+    TypedExprKind::Recur(args) => {
       for arg in args {
         visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      }
+    }
+    TypedExprKind::Do(args) => {
+      for (idx, arg) in args.iter().enumerate() {
+        let discarded = value_discarded || idx + 1 < args.len();
+        visit_expr_with_context(
+          arg,
+          owner,
+          allow_authorized_js_ffi,
+          js_ffi_authorized,
+          allow_decode_dyn,
+          discarded,
+          audit,
+        );
       }
     }
     TypedExprKind::CallDirect {
@@ -7645,8 +7797,24 @@ fn visit_expr(
         && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")
         && !is_dynamic_expr_type(&expr.ty);
       for (idx, arg) in args.iter().enumerate() {
-        let child_allow_decode = allow_decode_dyn || (is_decode_boundary && idx == 0);
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, child_allow_decode, audit);
+        if is_decode_boundary
+          && idx == 0
+          && matches!(
+            arg.kind,
+            TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })
+          )
+        {
+          if !js_ffi_authorized {
+            audit.js_host_boundary_expressions.push(owner.to_owned());
+          }
+          if let TypedExprKind::JsHostBoundary(op) = &arg.kind {
+            audit.expressions += 1;
+            op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+          }
+        } else {
+          let child_allow_decode = allow_decode_dyn || (is_decode_boundary && idx == 0);
+          visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, child_allow_decode, audit);
+        }
       }
     }
     TypedExprKind::CallProc { args, .. } => {
@@ -7759,8 +7927,17 @@ fn visit_expr(
       let inner_authorized = js_ffi_authorized || lambda_authorizes;
       let lambda_decode = allow_authorized_js_ffi && fn_has_static_decode_boundary(&expr.ty, f);
       let inner_decode = allow_decode_dyn || lambda_decode;
-      for item in &f.body {
-        visit_expr(item, owner, allow_authorized_js_ffi, inner_authorized, inner_decode, audit);
+      for (idx, item) in f.body.iter().enumerate() {
+        let discarded = idx + 1 < f.body.len();
+        visit_expr_with_context(
+          item,
+          owner,
+          allow_authorized_js_ffi,
+          inner_authorized,
+          inner_decode,
+          discarded,
+          audit,
+        );
       }
     }
     TypedExprKind::ResetRef { target, value } => {
@@ -7803,8 +7980,9 @@ pub fn audit_typed_def_for_js(def: &TypedDef, policy_allows_js_ffi: bool) -> Res
       {
         audit.dynamic_expressions.push(owner.clone());
       }
-      for expr in &f.body {
-        visit_expr(expr, &owner, true, js_ffi_authorized, allow_decode_dyn, &mut audit);
+      for (idx, expr) in f.body.iter().enumerate() {
+        let discarded = idx + 1 < f.body.len();
+        visit_expr_with_context(expr, &owner, true, js_ffi_authorized, allow_decode_dyn, discarded, &mut audit);
       }
     }
     TypedDefKind::GlobalRef { init, value_ty } => {
@@ -8029,18 +8207,14 @@ pub fn collect_reachable_typed_defs(program: &TypedProgram, entry_roots: &[(&str
     }
 
     let mut added_impl = false;
-    let current_namespaces: Vec<Arc<str>> = visited_ns.iter().cloned().collect();
-    for ns in current_namespaces {
-      let Some(module) = program.modules.get(&ns) else {
-        continue;
-      };
+    for (ns, module) in &program.modules {
       for (sib_name, sib_def) in &module.defs {
         if !matches!(sib_def.kind, TypedDefKind::ImplDef(_)) || visited.contains(&(ns.clone(), sib_name.clone())) {
           continue;
         }
-        let target_ok = match resolve_impl_target_project_def(program, &ns, sib_name) {
+        let target_ok = match resolve_impl_target_project_def(program, ns, sib_name) {
           Some(target_pair) => visited.contains(&target_pair),
-          None => true,
+          None => visited_ns.contains(ns),
         };
         if target_ok {
           queue.push((ns.clone(), sib_name.clone()));
