@@ -1449,10 +1449,10 @@ pub(super) fn is_tail_polymorphic_rest_input(signature: &MacroSignature) -> bool
     return false;
   }
   match &signature.expansion {
-    MacroExpansionType::Expr(expansion) | MacroExpansionType::Definition(expansion) => {
-      expansion.any_component(|item| matches!(item, CalcitTypeAnnotation::TypeVar(v) if v == rest_var))
+    MacroExpansionType::Expr(expansion) => {
+      matches!(expansion.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v == rest_var)
     }
-    MacroExpansionType::Dynamic | MacroExpansionType::Declarations => false,
+    MacroExpansionType::Definition(_) | MacroExpansionType::Dynamic | MacroExpansionType::Declarations => false,
   }
 }
 

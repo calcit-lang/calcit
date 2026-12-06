@@ -1053,6 +1053,7 @@ impl CalcitTypeAnnotation {
         (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.prove_with_staged_bindings_in_fresh(e, bindings, bind_never_vars),
         (_, MacroSyntaxType::Syntax) => Proven,
         _ if actual == expected => Proven,
+        (MacroSyntaxType::Syntax, _) => NeedsBoundary(Boundary::SyntaxValue),
         _ => Mismatch,
       },
       // A broad runtime family does not contradict a particular nominal
@@ -1353,6 +1354,27 @@ impl CalcitTypeAnnotation {
         },
         None => Mismatch,
       },
+      (actual, Self::Syntax(expected)) => match expected.as_ref() {
+        MacroSyntaxType::Syntax => actual.prove_syntax_node_in_fresh(bindings, bind_never_vars),
+        MacroSyntaxType::SyntaxSymbol => {
+          if matches!(actual, Self::Symbol) {
+            Proven
+          } else {
+            Mismatch
+          }
+        }
+        MacroSyntaxType::SyntaxList => {
+          let syntax_elem = Self::Syntax(Arc::new(MacroSyntaxType::Syntax));
+          match actual {
+            Self::List(inner) => inner.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars),
+            Self::Tuple(items) => items.iter().fold(Proven, |acc, item| {
+              acc.and(item.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars))
+            }),
+            _ => Mismatch,
+          }
+        }
+        MacroSyntaxType::Expr(expected_inner) => actual.prove_with_staged_bindings_in_fresh(expected_inner, bindings, bind_never_vars),
+      },
       _ => {
         if self.compatible_with_bindings(expected, &mut bindings.clone()) {
           Proven
@@ -1360,6 +1382,32 @@ impl CalcitTypeAnnotation {
           Mismatch
         }
       }
+    }
+  }
+
+  fn prove_syntax_node_in_fresh(&self, bindings: &mut TypeBindings, bind_never_vars: Option<&HashSet<Arc<str>>>) -> TypeProof {
+    use TypeProof::{Mismatch, Proven};
+    match self {
+      Self::Syntax(_)
+      | Self::Symbol
+      | Self::Tag
+      | Self::String
+      | Self::Number
+      | Self::Numeric(_)
+      | Self::Bool
+      | Self::Unit
+      | Self::Nil
+      | Self::CirruQuote => Proven,
+      Self::List(inner) => {
+        inner.prove_with_staged_bindings_in_fresh(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings, bind_never_vars)
+      }
+      Self::Tuple(items) => {
+        let syntax_elem = Self::Syntax(Arc::new(MacroSyntaxType::Syntax));
+        items.iter().fold(Proven, |acc, item| {
+          acc.and(item.prove_with_staged_bindings_in_fresh(&syntax_elem, bindings, bind_never_vars))
+        })
+      }
+      _ => Mismatch,
     }
   }
 

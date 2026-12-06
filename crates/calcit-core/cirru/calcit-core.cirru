@@ -12734,7 +12734,7 @@
             quote $ if (empty? xs) 0 $ count xs
           :schema $ quote $ Fn Bool T T (-> T) (:generics T)
             :cases
-              Fn Bool A (-> Unit) (:generics A)
+              Fn Bool Unit $ -> Unit
               Fn Bool T T (-> T) (:generics T)
           :tags $ #{} :builtin :internal :syntax
           :tests $ []

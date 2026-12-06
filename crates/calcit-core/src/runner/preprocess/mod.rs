@@ -4559,12 +4559,28 @@ fn process_macro_source(
   let macro_expansion_before_type = if matches!(phase, MacroSourcePhase::Check) && post_lowering::enabled() {
     match &info.signature.expansion {
       MacroExpansionType::Expr(expected) => {
-        let resolved_expected = expected.substitute_type_vars(&expansion.type_bindings);
-        let enclosing_generics = ctx.scope_types.generic_names();
-        let has_unbound_macro_var = resolved_expected
-          .any_component(|annotation| matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if !enclosing_generics.contains(name)));
         let fixed_inputs = info.signature.required_inputs.len() + info.signature.optional_inputs.len();
         let tail_polymorphic_rest = is_tail_polymorphic_rest_input(&info.signature);
+        let macro_generics: HashSet<&Arc<str>> = info.signature.generics.iter().collect();
+        let mut matched_macro_vars: HashSet<Arc<str>> = expansion.type_bindings.keys().cloned().collect();
+        for (idx, arg) in args.iter().enumerate() {
+          if tail_polymorphic_rest && idx >= fixed_inputs && idx + 1 < args.len() {
+            continue;
+          }
+          if let Some(MacroSyntaxType::Expr(param)) = macro_input_contract(&info.signature, idx)
+            && infer_type_from_expr(arg, ctx.scope_types).is_some_and(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
+          {
+            for v in info.signature.generics.iter() {
+              if param.any_component(|item| matches!(item, CalcitTypeAnnotation::TypeVar(name) if name == v)) {
+                matched_macro_vars.insert(v.clone());
+              }
+            }
+          }
+        }
+        let has_unbound_macro_var = expected.any_component(|annotation| {
+          matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if macro_generics.contains(name) && !matched_macro_vars.contains(name))
+        });
+        let resolved_expected = expected.substitute_type_vars(&expansion.type_bindings);
         let has_open_or_deferred_expr_input = args.iter().enumerate().any(|(idx, arg)| {
           if tail_polymorphic_rest && idx >= fixed_inputs && idx + 1 < args.len() {
             return false;

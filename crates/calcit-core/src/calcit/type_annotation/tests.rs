@@ -4377,6 +4377,34 @@ fn closed_syntax_type_annotation_parses_roundtrips_and_enforces_directional_proo
     !parsed_syntax.is_proven_for(&CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
     "closed Syntax must not implicitly flow into List<Number>"
   );
+
+  // Proof-mode container checks against `Syntax` and `SyntaxList`:
+  // `List<Dynamic>` and tuples containing `Dynamic` require `Boundary::Dynamic`
+  // rather than silently proving, concrete AST lists prove, and `List<DynFn>` rejects.
+  let syntax_list_contract = CalcitTypeAnnotation::Syntax(Arc::new(MacroSyntaxType::SyntaxList));
+  let list_dynamic = CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone());
+  let tuple_with_dynamic = CalcitTypeAnnotation::Tuple(Arc::new(vec![Arc::new(CalcitTypeAnnotation::Symbol), DYNAMIC_TYPE.clone()]));
+  let list_symbol = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Symbol));
+  let list_number = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number));
+  let list_fn = CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::DynFn));
+
+  for target in [parsed_syntax.as_ref(), &syntax_list_contract] {
+    assert_eq!(
+      list_dynamic.prove_with_bindings(target, &mut HashMap::new()),
+      TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
+    );
+    assert_eq!(
+      tuple_with_dynamic.prove_with_bindings(target, &mut HashMap::new()),
+      TypeProof::NeedsBoundary(TypeBoundaryReason::Dynamic)
+    );
+    assert_eq!(list_symbol.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Proven);
+    assert_eq!(list_number.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Proven);
+    assert_eq!(list_fn.prove_with_bindings(target, &mut HashMap::new()), TypeProof::Mismatch);
+  }
+  assert_eq!(
+    parsed_syntax.prove_with_bindings(&syntax_list_contract, &mut HashMap::new()),
+    TypeProof::NeedsBoundary(TypeBoundaryReason::SyntaxValue)
+  );
 }
 
 #[test]

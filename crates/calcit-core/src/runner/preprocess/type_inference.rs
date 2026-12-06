@@ -932,6 +932,10 @@ pub(super) fn bind_pattern_scope(pattern: &Calcit, scope: &mut ScopeTypes) {
         scope.mark_incomplete_impls(local.sym.clone());
       }
     }
+    Calcit::Symbol { sym, .. } if sym.as_ref() != "_" => {
+      scope.insert(sym.clone(), calcit::DYNAMIC_TYPE.clone());
+      scope.mark_incomplete_impls(sym.clone());
+    }
     Calcit::List(items) => {
       for item in items.iter() {
         bind_pattern_scope(item, scope);
@@ -971,12 +975,51 @@ pub(super) fn match_branch_types(xs: &CalcitList, scope_types: &ScopeTypes) -> V
   let Some(pairs) = preprocessed_match_branches(xs) else {
     return branches;
   };
+  let scrutinee_enum = xs.get(1).and_then(|scrutinee| {
+    let ty = resolve_type_value(scrutinee, scope_types)?;
+    let def = ty.resolve_to_enum()?;
+    Some((ty, def))
+  });
   for (pattern, branch_expr) in pairs {
     if expression_definitely_diverges(branch_expr) {
       continue;
     }
     let mut branch_scope = scope_types.clone();
     bind_pattern_scope(pattern, &mut branch_scope);
+    if let (Some((scrutinee_ty, enum_def)), Calcit::List(items)) = (&scrutinee_enum, pattern)
+      && let Some(Calcit::Tag(variant_tag)) = items.first()
+      && let Some(variant) = enum_def
+        .variants()
+        .iter()
+        .find(|v| v.tag.ref_str().trim_start_matches(':') == variant_tag.ref_str().trim_start_matches(':'))
+    {
+      let applied_args = match scrutinee_ty.as_ref() {
+        CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
+        _ => &[],
+      };
+      let mut subst = HashMap::new();
+      if applied_args.len() == enum_def.generics().len() {
+        for (gen_name, arg_ty) in enum_def.generics().iter().zip(applied_args.iter()) {
+          subst.insert(gen_name.clone(), arg_ty.clone());
+        }
+      }
+      for (idx, binder) in items.iter().skip(1).enumerate() {
+        if let Calcit::Symbol { sym, .. } = binder
+          && sym.as_ref() != "_"
+          && let Some(payload_ty) = variant.payload_types().get(idx)
+        {
+          let resolved_payload = if subst.is_empty() {
+            payload_ty.clone()
+          } else {
+            payload_ty.substitute_type_vars(&subst)
+          };
+          branch_scope.insert(sym.clone(), resolved_payload.clone());
+          if !is_statically_coherent_nominal_type(&resolved_payload) {
+            branch_scope.mark_incomplete_impls(sym.clone());
+          }
+        }
+      }
+    }
     branches.push(resolve_type_value(branch_expr, &branch_scope));
   }
   branches
@@ -1472,6 +1515,15 @@ pub(crate) fn infer_return_type_from_compiled_callable(
         }
       }
       _ => {}
+    }
+  }
+  if let Some(Calcit::EnumDef(enum_def)) = resolve_program_value_for_preprocess(ns, def, None) {
+    let mut enum_call = Vec::with_capacity(call_expr.len() + 1);
+    enum_call.push(Calcit::Proc(CalcitProc::NativeNamedEnumNew));
+    enum_call.push(Calcit::EnumDef(enum_def));
+    enum_call.extend(call_expr.iter().skip(1).cloned());
+    if let Some(inferred) = infer_enum_annotation(&CalcitList::from(enum_call.as_slice()), scope_types) {
+      return Some(inferred);
     }
   }
 
@@ -2287,22 +2339,7 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           Some(Arc::new(CalcitTypeAnnotation::Symbol))
         }
         Calcit::Syntax(CalcitSyntax::Gensym, _) => Some(Arc::new(CalcitTypeAnnotation::Symbol)),
-        Calcit::Syntax(CalcitSyntax::Quasiquote, _) => match xs.get(1) {
-          Some(Calcit::List(template))
-            if !matches!(
-              template.first(),
-              Some(Calcit::Syntax(
-                CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
-                _
-              ))
-            ) && !matches!(template.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "~" | "~@")) =>
-          {
-            Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Syntax(
-              Arc::new(calcit::MacroSyntaxType::Syntax),
-            )))))
-          }
-          _ => Some(Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax)))),
-        },
+        Calcit::Syntax(CalcitSyntax::Quasiquote, _) => xs.get(1).and_then(|template| infer_quasiquote_type(template, scope_types)),
 
         // &let expression: infer from final expression (last element)
         Calcit::Syntax(CalcitSyntax::CoreLet, _) => {
@@ -3045,6 +3082,8 @@ fn same_static_trait_origin(left: &CalcitTrait, right: &CalcitTrait) -> bool {
 }
 
 fn infer_trait_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<CalcitTrait> {
+  use std::hash::{Hash, Hasher};
+
   let mut args = xs.iter().skip(1).map(normalize_static_metadata_form).collect::<Vec<_>>();
   // Parents are evaluated trait values at runtime; statically, resolve each
   // imported or local reference to its trait definition.
@@ -3059,9 +3098,21 @@ fn infer_trait_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Calcit
   match builtins::meta::trait_new(&args).ok()? {
     Calcit::Trait(trait_def) => {
       let mut inferred = trait_def.as_ref().clone();
-      // Static inference is not runtime trait evaluation; clear `runtime_id` so
-      // repeated inference passes over the same source form agree nominally.
-      inferred.runtime_id = None;
+      // Derive a deterministic per-form `runtime_id` when a non-core source
+      // location is present so repeated inference passes over the same local
+      // `&trait::new` form agree while distinct local forms `ta` and `tb`
+      // never share an origin.
+      if let Some(loc) = xs.iter().find_map(|item| {
+        super::find_calcit_location_matching(item, |loc| {
+          !calcit::is_bundled_core_ns(&loc.ns) && loc.def.as_ref() != super::GENERATED_DEF
+        })
+      }) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        loc.ns.hash(&mut hasher);
+        loc.def.hash(&mut hasher);
+        loc.coord.hash(&mut hasher);
+        inferred.runtime_id = Some(hasher.finish() | (1u64 << 63));
+      }
       Some(inferred)
     }
     _ => None,
@@ -4443,6 +4494,8 @@ fn infer_macro_call_return_type(
     return None;
   };
   let tail_polymorphic_rest = super::is_tail_polymorphic_rest_input(signature);
+  let macro_generics: HashSet<&Arc<str>> = signature.generics.iter().collect();
+  let mut matched_macro_vars: HashSet<Arc<str>> = HashSet::new();
   let mut bindings = HashMap::new();
   for (idx, arg) in call_args.iter().enumerate() {
     let Some(contract) = super::macro_input_contract(signature, idx) else {
@@ -4470,15 +4523,82 @@ fn infer_macro_call_return_type(
         {
           return None;
         }
+        for v in signature.generics.iter() {
+          if param.any_component(|item| matches!(item, CalcitTypeAnnotation::TypeVar(name) if name == v)) {
+            matched_macro_vars.insert(v.clone());
+          }
+        }
       }
     }
   }
 
-  let resolved = expected.substitute_type_vars(&bindings);
-  let enclosing_generics = scope_types.generic_names();
-  let has_unbound_macro_var = resolved
-    .any_component(|annotation| matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if !enclosing_generics.contains(name)));
-  (!has_unbound_macro_var).then_some(resolved)
+  let has_unbound_macro_var = expected.any_component(|annotation| {
+    matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if macro_generics.contains(name) && !matched_macro_vars.contains(name))
+  });
+  if has_unbound_macro_var {
+    return None;
+  }
+  Some(expected.substitute_type_vars(&bindings))
+}
+
+fn quasiquote_item_proves_syntax(node: &Calcit, scope_types: &ScopeTypes) -> bool {
+  let syntax_ty = CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax));
+  let list_syntax_ty = CalcitTypeAnnotation::List(Arc::new(syntax_ty.clone()));
+  match node {
+    Calcit::Symbol { .. }
+    | Calcit::Tag(_)
+    | Calcit::Str(_)
+    | Calcit::Number(_)
+    | Calcit::Bool(_)
+    | Calcit::Nil
+    | Calcit::Unit
+    | Calcit::CirruQuote(_)
+    | Calcit::Syntax(_, _)
+    | Calcit::Proc(_)
+    | Calcit::Import(_)
+    | Calcit::Local(_) => true,
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::MacroInterpolate, _)) => items
+        .get(1)
+        .and_then(|expr| resolve_type_value(expr, scope_types))
+        .is_some_and(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) && ty.is_proven_for(&syntax_ty)),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "~" => items
+        .get(1)
+        .and_then(|expr| resolve_type_value(expr, scope_types))
+        .is_some_and(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) && ty.is_proven_for(&syntax_ty)),
+      Some(Calcit::Syntax(CalcitSyntax::MacroInterpolateSpread, _)) => items
+        .get(1)
+        .and_then(|expr| resolve_type_value(expr, scope_types))
+        .is_some_and(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) && ty.is_proven_for(&list_syntax_ty)),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "~@" => items
+        .get(1)
+        .and_then(|expr| resolve_type_value(expr, scope_types))
+        .is_some_and(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) && ty.is_proven_for(&list_syntax_ty)),
+      _ => items.iter().all(|item| quasiquote_item_proves_syntax(item, scope_types)),
+    },
+    _ => false,
+  }
+}
+
+fn infer_quasiquote_type(template: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<CalcitTypeAnnotation>> {
+  let syntax_arc = || Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax)));
+  match template {
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::MacroInterpolate, _)) => items.get(1).and_then(|expr| resolve_type_value(expr, scope_types)),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "~" => items.get(1).and_then(|expr| resolve_type_value(expr, scope_types)),
+      Some(Calcit::Syntax(CalcitSyntax::MacroInterpolateSpread, _)) => None,
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "~@" => None,
+      _ => {
+        if items.iter().all(|item| quasiquote_item_proves_syntax(item, scope_types)) {
+          Some(Arc::new(CalcitTypeAnnotation::List(syntax_arc())))
+        } else {
+          Some(Arc::new(CalcitTypeAnnotation::List(calcit::DYNAMIC_TYPE.clone())))
+        }
+      }
+    },
+    _ if quasiquote_item_proves_syntax(template, scope_types) => Some(syntax_arc()),
+    _ => None,
+  }
 }
 
 fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_types: &ScopeTypes) -> Arc<CalcitTypeAnnotation> {

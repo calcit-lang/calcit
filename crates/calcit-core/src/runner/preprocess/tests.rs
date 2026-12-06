@@ -11785,6 +11785,29 @@ fn tail_polymorphic_macro_signature_binds_tail_type_and_ignores_side_effect_pref
   .expect_err("mismatched tail expansion result must fail");
   assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
   assert!(err.msg.contains("expected Expr<:number>"), "unexpected message: {}", err.msg);
+
+  // A container-producing variadic macro `(& (Expr T)) -> (Expr (List T))` is NOT
+  // sequential tail-polymorphic: every rest element must satisfy the shared `T`.
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let mut list_macro_sig = strict_macro_signature(
+    vec![],
+    vec![],
+    Some(MacroSyntaxType::Expr(t_var.clone())),
+    MacroExpansionType::Expr(Arc::new(CalcitTypeAnnotation::List(t_var))),
+  );
+  list_macro_sig.generics = Arc::new(vec![Arc::from("T")]);
+  assert!(!is_tail_polymorphic_rest_input(&list_macro_sig));
+  let list_err = validate_macro_call_inputs(
+    "tests.macros",
+    "collect-list",
+    &list_macro_sig,
+    &args,
+    &ScopeTypes::new(),
+    &CallStackList::default(),
+    None,
+  )
+  .expect_err("heterogeneous rest args must fail for Expr<List<T>> macro");
+  assert_eq!(list_err.code.as_deref(), Some(concat!("E_MACRO_", "INPUT_EXPR_TYPE")));
 }
 
 #[test]
@@ -11920,4 +11943,182 @@ fn macro_expanded_user_program_passes_typed_ir_lint_with_zero_violations() {
   };
   let result = runner::run_fn(&[], &main_info, &CallStackList::default()).expect("run main");
   assert_eq!(result, Calcit::Number(84.0));
+}
+
+#[test]
+fn macro_pre_expansion_soundness_covers_quasiquote_traits_patterns_generics_and_if() {
+  let _guard = lock_preprocess_test_state();
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&core).expect("extract core program data");
+  }
+
+  // 1. Quasiquote checks interpolated `~` / `~@` expressions before claiming `List<Syntax>`.
+  let mut qq_scope = ScopeTypes::new();
+  qq_scope.insert(Arc::from("sym_var"), Arc::new(CalcitTypeAnnotation::Symbol));
+  qq_scope.insert(
+    Arc::from("map_var"),
+    Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Number),
+    )),
+  );
+  let qq_syntax = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::Quasiquote, Arc::from(calcit::CORE_NS)),
+    Calcit::from(vec![
+      test_symbol("foo"),
+      Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::MacroInterpolate, Arc::from(calcit::CORE_NS)),
+        test_symbol("sym_var"),
+      ]),
+    ]),
+  ]);
+  let qq_non_syntax = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::Quasiquote, Arc::from(calcit::CORE_NS)),
+    Calcit::from(vec![
+      test_symbol("foo"),
+      Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::MacroInterpolate, Arc::from(calcit::CORE_NS)),
+        test_symbol("map_var"),
+      ]),
+    ]),
+  ]);
+  assert_eq!(
+    type_inference::infer_type_from_expr(&qq_syntax, &qq_scope),
+    Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Syntax(
+      Arc::new(MacroSyntaxType::Syntax)
+    )))))
+  );
+  assert_eq!(
+    type_inference::infer_type_from_expr(&qq_non_syntax, &qq_scope),
+    Some(Arc::new(CalcitTypeAnnotation::List(calcit::DYNAMIC_TYPE.clone())))
+  );
+
+  // 2. Local `&trait::new` forms keep deterministic per-location identities while distinct forms stay distinct.
+  let make_located_trait_new = |idx: u16| {
+    Calcit::from(vec![
+      Calcit::Proc(CalcitProc::NativeTraitNew),
+      Calcit::Symbol {
+        sym: Arc::from("LocalMarker"),
+        info: Arc::new(calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("tests.local_traits"),
+          at_def: Arc::from("probe"),
+        }),
+        location: Some(Arc::new(vec![1, idx])),
+      },
+      Calcit::from(vec![
+        Calcit::Proc(CalcitProc::List),
+        Calcit::from(vec![
+          Calcit::Proc(CalcitProc::List),
+          Calcit::Tag(EdnTag::new("ping")),
+          Calcit::Tag(EdnTag::new("fn")),
+        ]),
+      ]),
+      Calcit::from(vec![Calcit::Proc(CalcitProc::List)]),
+    ])
+  };
+  let trait_form_a = make_located_trait_new(0);
+  let trait_form_b = make_located_trait_new(1);
+  let inferred_a1 = type_inference::infer_type_from_expr(&trait_form_a, &ScopeTypes::new()).expect("infer ta pass 1");
+  let inferred_a2 = type_inference::infer_type_from_expr(&trait_form_a, &ScopeTypes::new()).expect("infer ta pass 2");
+  let inferred_b = type_inference::infer_type_from_expr(&trait_form_b, &ScopeTypes::new()).expect("infer tb");
+  assert!(matches!(
+    inferred_a1.as_ref(),
+    CalcitTypeAnnotation::Custom(inner) if matches!(inner.as_ref(), Calcit::Trait(_))
+  ));
+  assert!(
+    inferred_a1.is_proven_for(&inferred_a2),
+    "repeated inference on the same local &trait::new form must agree"
+  );
+  assert!(
+    !inferred_a1.is_proven_for(&inferred_b),
+    "distinct local &trait::new forms ta and tb must not share origin"
+  );
+
+  // 3. Pre-expansion `let-some?` pattern symbol binders shadow outer `x: String` and bind Option payload.
+  let boot_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &boot_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let mut outer_scope = ScopeTypes::new();
+  outer_scope.insert(Arc::from("x"), Arc::new(CalcitTypeAnnotation::String));
+  outer_scope.insert(
+    Arc::from("opt_num"),
+    Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+    )),
+  );
+  let some_x = Calcit::from(vec![core_import("Some", "tests.patterns"), test_symbol("x")]);
+  let let_some_args = CalcitList::from(&[
+    Calcit::from(vec![Calcit::from(vec![test_symbol("x"), test_symbol("opt_num")])]),
+    some_x,
+  ] as &[Calcit]);
+  let lowered_let_some = native_macros::try_lower_core_let_some_macro(&let_some_args, "tests.patterns").expect("lower let-some?");
+  let inferred_let_some = type_inference::infer_type_from_expr(&lowered_let_some, &outer_scope).expect("infer let-some?");
+  assert!(
+    inferred_let_some.is_option_type() && inferred_let_some.option_payload().as_deref() == Some(&CalcitTypeAnnotation::Number),
+    "expected Option<Number> (not leaked outer String), got {inferred_let_some:?}"
+  );
+
+  // 4. Empty call to `Macro (& (Expr T)) (-> (Expr T))` inside generic `defn<T>` must not bind macro `T` to caller `T`.
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let mut generic_scope = ScopeTypes::new();
+  generic_scope.insert(Arc::from("caller_val"), t_var.clone());
+  let mut do_like = strict_macro_signature(
+    vec![],
+    vec![],
+    Some(MacroSyntaxType::Expr(t_var.clone())),
+    MacroExpansionType::Expr(t_var.clone()),
+  );
+  do_like.generics = Arc::new(vec![Arc::from("T")]);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    let mut defs = HashMap::new();
+    defs.insert(
+      Arc::from("my-do"),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code: Calcit::Nil,
+        schema: Arc::new(CalcitTypeAnnotation::Macro(Arc::new(do_like))),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+    data.insert(
+      Arc::from("tests.generics"),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs,
+      },
+    );
+  }
+  let empty_macro_call = CalcitList::from(&[test_symbol("my-do")] as &[Calcit]);
+  assert_eq!(
+    type_inference::infer_return_type_from_compiled_callable("tests.generics", "my-do", &empty_macro_call, &generic_scope),
+    None,
+    "empty variadic macro call must not capture caller's T for unbound macro T"
+  );
+  let bound_macro_call = CalcitList::from(&[test_symbol("my-do"), test_symbol("caller_val")] as &[Calcit]);
+  assert_eq!(
+    type_inference::infer_return_type_from_compiled_callable("tests.generics", "my-do", &bound_macro_call, &generic_scope),
+    Some(t_var)
+  );
+
+  // 5. `calcit.core/if` 2-arg schema case requires `Unit` branch rather than erasing arbitrary `A -> Unit`.
+  let if_schema = program::lookup_def_schema(calcit::CORE_NS, "if");
+  let CalcitTypeAnnotation::Fn(if_fn) = if_schema.as_ref() else {
+    panic!("expected Fn schema for calcit.core/if, got {if_schema:?}");
+  };
+  assert_eq!(
+    if_fn.cases[0].arg_types,
+    vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::Unit)]
+  );
+  assert_eq!(if_fn.cases[0].return_type, Arc::new(CalcitTypeAnnotation::Unit));
 }
