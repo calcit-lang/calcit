@@ -11496,3 +11496,240 @@ fn native_core_macro_lowerers_preserve_exact_source_node_locations_on_type_error
     assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
   }
 }
+
+#[test]
+fn replacement_core_macro_definition_uses_evaluator_instead_of_native_lowerer() {
+  let _program_guard = lock_preprocess_test_state();
+  let _cache_guard = runner::macro_cache::TEST_LOCK.lock().expect("serialize macro metrics");
+  let ns = "tests.replacement-core-macro";
+  let def = "caller";
+  let core = crate::load_core_snapshot().expect("embedded core");
+
+  let replacement_arrow = cirru_parser::parse("defmacro -> (base & xs)\n  quote 99").expect("parse replacement ->");
+  let replacement_code = code_to_calcit(&replacement_arrow[0], calcit::CORE_NS, "->", vec![]).expect("convert replacement ->");
+
+  let caller_cirru = cirru_parser::parse("defn caller ()\n  [] (-> 1 (&+ 2)) (->> 1 (&+ 2))").expect("parse caller");
+  let caller_code = code_to_calcit(&caller_cirru[0], ns, def, vec![]).expect("convert caller");
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code
+      .get_mut(calcit::CORE_NS)
+      .expect("calcit.core file")
+      .defs
+      .get_mut("->")
+      .expect("calcit.core/-> entry")
+      .code = replacement_code;
+    program_code.insert(
+      Arc::from(ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::from([(
+          Arc::from(def),
+          program::ProgramDefEntry {
+            tags: Default::default(),
+            code: caller_code,
+            schema: calcit::DYNAMIC_TYPE.clone(),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        )]),
+      },
+    );
+  }
+
+  let warmup_warnings = RefCell::new(vec![]);
+  for core_def in [calcit::BUILTIN_IMPLS_ENTRY, "->", "->>"] {
+    ensure_ns_def_compiled(calcit::CORE_NS, core_def, &warmup_warnings, &CallStackList::default()).expect("compile core macro def");
+  }
+
+  runner::macro_metrics::reset(true);
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).expect("compile caller");
+  let report_str = runner::macro_metrics::report_json().expect("serialize macro metrics");
+  runner::macro_metrics::reset(false);
+
+  let report: serde_json::Value = serde_json::from_str(&report_str).expect("parse macro metrics JSON");
+  assert!(
+    report["macros"]["calcit.core/->"]["cacheBypasses"]["native-fast-path"].is_null(),
+    "modified calcit.core/-> must not take native-fast-path: {}",
+    report["macros"]["calcit.core/->"]
+  );
+  assert_eq!(
+    report["macros"]["calcit.core/->>"]["cacheBypasses"]["native-fast-path"].as_u64(),
+    Some(1),
+    "untouched calcit.core/->> in same snapshot should retain native-fast-path: {}",
+    report["macros"]["calcit.core/->>"]
+  );
+
+  let fn_val = runner::evaluate_symbol_from_program(def, ns, None, &CallStackList::default()).expect("evaluate caller");
+  let Calcit::Fn { info: fn_info, .. } = fn_val else {
+    panic!("expected Fn for caller");
+  };
+  let result = runner::run_fn(&[], &fn_info, &CallStackList::default()).expect("run caller");
+  assert_eq!(result.lisp_str(), "(99 3)");
+}
+
+#[test]
+fn wildcard_bindings_in_let_some_and_let_try_emit_ignored_payload_patterns_without_lexical_shadowing() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.wildcard-ignored-pattern";
+
+  // 1. Direct AST check: wildcard `_` lowers to `(:some _)` and `(:ok _)` without generating a binder symbol.
+  let wildcard_pairs = Calcit::from(vec![Calcit::from(vec![test_symbol("_"), test_symbol("rhs")])]);
+  let args = CalcitList::from(&[wildcard_pairs, test_symbol("body")] as &[Calcit]);
+
+  let lowered_some = try_lower_core_let_some_macro(&args, file_ns).expect("lower let-some? wildcard");
+  let Calcit::List(some_match) = lowered_some else {
+    panic!("expected match list for let-some?");
+  };
+  let Some(Calcit::List(some_branch)) = some_match.get(2) else {
+    panic!("expected (:some _) branch");
+  };
+  let Some(Calcit::List(some_pattern)) = some_branch.first() else {
+    panic!("expected (:some _) pattern");
+  };
+  assert!(
+    matches!(some_pattern.get(1), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "_"),
+    "expected ignored payload `_` in (:some _), got: {some_pattern:?}"
+  );
+
+  let lowered_try = try_lower_core_let_try_macro(&args, file_ns).expect("lower let? wildcard");
+  let Calcit::List(try_match) = lowered_try else {
+    panic!("expected match list for let?");
+  };
+  let Some(Calcit::List(ok_branch)) = try_match.get(2) else {
+    panic!("expected (:ok _) branch");
+  };
+  let Some(Calcit::List(ok_pattern)) = ok_branch.first() else {
+    panic!("expected (:ok _) pattern");
+  };
+  assert!(
+    matches!(ok_pattern.get(1), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "_"),
+    "expected ignored payload `_` in (:ok _), got: {ok_pattern:?}"
+  );
+
+  // 2. End-to-end macro-introduced identifier test: a macro expanding inside the continuation body
+  //    to an outer `%calcit$hyg$let_some_unused__1` or outer `_` sees the outer binding (never the discarded payload).
+  let core = crate::load_core_snapshot().expect("embedded core");
+  let macro_sig = Arc::new(CalcitTypeAnnotation::Macro(Arc::new(strict_macro_signature(
+    vec![],
+    vec![],
+    None,
+    MacroExpansionType::Dynamic,
+  ))));
+  let snippets = [
+    (
+      "outer-hyg",
+      "defmacro outer-hyg ()\n  quote %calcit$hyg$let_some_unused__1",
+      macro_sig.clone(),
+    ),
+    ("outer-underscore", "defmacro outer-underscore ()\n  quote _", macro_sig),
+    (
+      "probe",
+      r#"
+defn probe ()
+  let
+      _ 10
+      %calcit$hyg$let_some_unused__1 42
+      s $ let-some?
+          _ $ Some 7
+        Some $ &+ (outer-hyg) (outer-underscore)
+      r $ let?
+          _ $ Result :ok 7
+        Result :ok $ &+ (outer-hyg) (outer-underscore)
+    [] s r
+"#,
+      calcit::DYNAMIC_TYPE.clone(),
+    ),
+  ];
+
+  let mut defs = HashMap::new();
+  for (name, src, schema) in snippets {
+    let parsed = cirru_parser::parse(src).expect("parse snippet");
+    let code = code_to_calcit(&parsed[0], file_ns, name, vec![]).expect("code_to_calcit");
+    defs.insert(
+      Arc::from(name),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code,
+        schema,
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+  }
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code.insert(
+      Arc::from(file_ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs,
+      },
+    );
+  }
+
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for name in ["outer-hyg", "outer-underscore", "probe"] {
+    ensure_ns_def_compiled(file_ns, name, &warnings, &CallStackList::default()).expect("compile def");
+  }
+  assert!(
+    warnings.borrow().iter().all(|w| w.location().ns.as_ref() != file_ns),
+    "unexpected warnings: {:?}",
+    warnings.borrow()
+  );
+
+  let probe_fn = runner::evaluate_symbol_from_program("probe", file_ns, None, &CallStackList::default()).expect("eval probe");
+  let Calcit::Fn { info: probe_info, .. } = probe_fn else {
+    panic!("expected Fn for probe");
+  };
+  let out = runner::run_fn(&[], &probe_info, &CallStackList::default()).expect("run probe");
+  assert_eq!(out.lisp_str(), "((%:: 'Option :some 52) (%:: 'Result :ok 52))");
+}
+
+#[test]
+fn fresh_hygienic_symbol_skips_occupied_candidates_from_known_counter() {
+  let _guard = lock_preprocess_test_state();
+  let file_ns = "tests.hygienic-counter-collision";
+  builtins::meta::set_gensym_index(file_ns, 1);
+
+  // Occupy both `%calcit$hyg$let_try_err__1` and `%calcit$hyg$let_try_err__2` in the input AST
+  // with the counter explicitly starting at 1, and assert the generated `:err` binder skips to `__3`.
+  let pairs = Calcit::from(vec![Calcit::from(vec![test_symbol("_"), test_symbol("step_rhs")])]);
+  let body = Calcit::from(vec![
+    test_symbol("combine"),
+    test_symbol("%calcit$hyg$let_try_err__1"),
+    test_symbol("%calcit$hyg$let_try_err__2"),
+  ]);
+  let args = CalcitList::from(&[pairs, body] as &[Calcit]);
+
+  let lowered = try_lower_core_let_try_macro(&args, file_ns).expect("lower let? with occupied candidates");
+  let Calcit::List(match_items) = lowered else {
+    panic!("expected lowered match form");
+  };
+  let Some(Calcit::List(err_branch)) = match_items.get(3) else {
+    panic!("expected (:err ...) branch");
+  };
+  let Some(Calcit::List(err_pattern)) = err_branch.first() else {
+    panic!("expected (:err sym) pattern");
+  };
+  let Some(Calcit::Symbol { sym: generated_err, .. }) = err_pattern.get(1) else {
+    panic!("expected generated symbol in (:err sym), got: {err_pattern:?}");
+  };
+  assert_eq!(generated_err.as_ref(), "%calcit$hyg$let_try_err__3");
+  assert_eq!(builtins::meta::current_gensym_index(file_ns), 4);
+}

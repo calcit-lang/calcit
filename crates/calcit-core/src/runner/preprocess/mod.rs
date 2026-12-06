@@ -4465,7 +4465,7 @@ fn process_macro_source(
 
   let native_lowered = if let Some(retained) = retained.as_ref().filter(|retained| retained.native_lowered) {
     Some(retained.code.clone())
-  } else if retained.is_none() && info.def_ns.as_ref() == calcit::CORE_NS {
+  } else if retained.is_none() && native_macros::is_bundled_core_macro(info) {
     native_macros::try_lower_core_macro(info.name.as_ref(), args, ctx.file_ns)
   } else {
     None

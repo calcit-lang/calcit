@@ -7,14 +7,117 @@
 //! Unusual spread/unquote or malformed surface shapes cleanly return `None` so the
 //! general macro evaluator preserves all established diagnostics.
 
-use std::sync::Arc;
+use std::{
+  collections::HashMap,
+  sync::{Arc, LazyLock},
+};
 
 use crate::{
   builtins,
-  calcit::{self, Calcit, CalcitList, CalcitSymbolInfo, CalcitSyntax},
+  calcit::{self, Calcit, CalcitList, CalcitMacro, CalcitSymbolInfo, CalcitSyntax},
+  data::cirru::code_to_calcit,
+  program,
 };
 
 use super::{core_import, try_lower_core_let_macro, try_lower_core_map_macro};
+
+struct BundledCoreMacroCatalog {
+  import_map: HashMap<Arc<str>, Arc<program::ImportRule>>,
+  defs: HashMap<Arc<str>, Calcit>,
+}
+
+static BUNDLED_CORE_MACRO_CATALOG: LazyLock<BundledCoreMacroCatalog> = LazyLock::new(|| {
+  let snapshot = crate::load_core_snapshot().expect("embedded core snapshot");
+  let core_file = snapshot.files.get(calcit::CORE_NS).expect("embedded calcit.core file");
+  let import_map = program::extract_import_map(&core_file.ns.code, calcit::CORE_NS).expect("embedded calcit.core import map");
+  let tracked = [
+    "let",
+    "{}",
+    "cond",
+    "->",
+    "->>",
+    "when",
+    "when-not",
+    "if-not",
+    "let?",
+    "let-some?",
+    "thread-step?",
+    "every?",
+    "empty?",
+    "=",
+    "Result",
+    "Option",
+  ];
+  let mut defs = HashMap::with_capacity(tracked.len());
+  for name in tracked {
+    let entry = core_file
+      .defs
+      .get(name)
+      .unwrap_or_else(|| panic!("missing bundled calcit.core/{name}"));
+    let code = code_to_calcit(&entry.code, calcit::CORE_NS, name, vec![]).expect("embedded calcit.core def code");
+    defs.insert(Arc::from(name), code);
+  }
+  BundledCoreMacroCatalog { import_map, defs }
+});
+
+fn core_def_matches_bundled(file: &program::ProgramFileData, catalog: &BundledCoreMacroCatalog, name: &str) -> bool {
+  let Some(entry) = file.defs.get(name) else {
+    return false;
+  };
+  let Some(expected) = catalog.defs.get(name) else {
+    return false;
+  };
+  let written = program::written_source_code_for_attached_def(calcit::CORE_NS, name, &entry.code).unwrap_or_else(|| entry.code.clone());
+  &written == expected
+}
+
+fn compiled_macro_matches_active_def(name: &str, info: &CalcitMacro) -> bool {
+  let Some(compiled) = program::lookup_compiled_def(calcit::CORE_NS, name) else {
+    return false;
+  };
+  let Calcit::List(forms) = &compiled.preprocessed_code else {
+    return false;
+  };
+  matches!(forms.first(), Some(Calcit::Syntax(CalcitSyntax::Defmacro, _)))
+    && forms.len() == info.body.len() + 3
+    && info.body.iter().zip(forms.iter().skip(3)).all(|(a, b)| a == b)
+}
+
+/// Verify `info` is the active compiled `calcit.core` macro AND its source definition
+/// (plus any helper definition its macro body relies on) matches the bundled core snapshot.
+/// Replacement `calcit.core` macro bodies supplied by custom snapshots stay on the evaluator path.
+pub(super) fn is_bundled_core_macro(info: &CalcitMacro) -> bool {
+  if info.def_ns.as_ref() != calcit::CORE_NS {
+    return false;
+  }
+  let name = info.name.as_ref();
+  let deps: &[&str] = match name {
+    "let" | "{}" => &["every?"],
+    "cond" => &["empty?", "="],
+    "->" | "->>" => &["thread-step?"],
+    "when" | "when-not" | "if-not" => &[],
+    "let?" => &["Result"],
+    "let-some?" => &["Option"],
+    _ => return false,
+  };
+
+  if !compiled_macro_matches_active_def(name, info) {
+    return false;
+  }
+
+  if program::has_bundled_core_source() {
+    return true;
+  }
+
+  let catalog = LazyLock::force(&BUNDLED_CORE_MACRO_CATALOG);
+  let program_code = program::PROGRAM_CODE_DATA.read().expect("read program code");
+  let Some(core_file) = program_code.get(calcit::CORE_NS) else {
+    return false;
+  };
+  core_file.import_map == catalog.import_map
+    && core_def_matches_bundled(core_file, catalog, name)
+    && deps.iter().all(|dep| core_def_matches_bundled(core_file, catalog, dep))
+}
 
 /// Attempt deterministic native AST lowering for supported `calcit.core` macros.
 pub(super) fn try_lower_core_macro(macro_name: &str, args: &CalcitList, file_ns: &str) -> Option<Calcit> {
@@ -324,12 +427,10 @@ pub(super) fn try_lower_core_let_try_macro(args: &CalcitList, file_ns: &str) -> 
 
   let steps: Vec<(Calcit, Calcit, &Calcit)> = validated
     .into_iter()
-    .map(|(var_node, sym, rhs_node)| {
-      let bind_var = if sym.as_ref() == "_" {
-        fresh_hygienic_symbol("let_try_unused", file_ns, args)
-      } else {
-        var_node.clone()
-      };
+    .map(|(var_node, _sym, rhs_node)| {
+      // Preserve `_` directly as an ignored payload pattern `(:ok _)` so no lexical
+      // binding is introduced into the continuation scope.
+      let bind_var = var_node.clone();
       let err_var = fresh_hygienic_symbol("let_try_err", file_ns, args);
       (bind_var, err_var, rhs_node)
     })
@@ -375,20 +476,10 @@ pub(super) fn try_lower_core_let_some_macro(args: &CalcitList, file_ns: &str) ->
   let none_value = Calcit::from(CalcitList::Vector(vec![option_import, none_tag]));
   let none_branch = Calcit::from(CalcitList::Vector(vec![none_pattern, none_value]));
 
-  let steps: Vec<(Calcit, &Calcit)> = validated
-    .into_iter()
-    .map(|(var_node, sym, rhs_node)| {
-      let bind_var = if sym.as_ref() == "_" {
-        fresh_hygienic_symbol("let_some_unused", file_ns, args)
-      } else {
-        var_node.clone()
-      };
-      (bind_var, rhs_node)
-    })
-    .collect();
-
-  for (bind_var, rhs_node) in steps.into_iter().rev() {
-    let some_pattern = Calcit::from(CalcitList::Vector(vec![some_tag.clone(), bind_var]));
+  for &(var_node, _sym, rhs_node) in validated.iter().rev() {
+    // Preserve `_` directly as an ignored payload pattern `(:some _)` so no lexical
+    // binding is introduced into the continuation scope.
+    let some_pattern = Calcit::from(CalcitList::Vector(vec![some_tag.clone(), var_node.clone()]));
     let some_branch = Calcit::from(CalcitList::Vector(vec![some_pattern, cont]));
     cont = Calcit::from(CalcitList::Vector(vec![
       Calcit::Syntax(CalcitSyntax::Match, Arc::clone(&file_ns_arc)),
