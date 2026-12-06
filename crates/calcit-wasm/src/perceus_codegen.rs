@@ -17,6 +17,7 @@
 //!   `__perceus_reuse_hits`) for deterministic zero-leak and O(1) reuse verification.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -24,7 +25,8 @@ use std::sync::Arc;
 use calcit_core::calcit::{CalcitEnumDef, CalcitProc, CalcitStructDef, CalcitTypeAnnotation, resolve_type_slot};
 use calcit_core::perceus_rc::{
   PerceusDefKind, PerceusExpr, PerceusExprKind, PerceusFn, PerceusLocal, PerceusMatchPattern, PerceusParam, PerceusProgram,
-  RcOwnershipClass, ReuseAllocKind, ReuseLayout, ReuseToken, classify_ownership, lower_perceus_program, verify_perceus_program,
+  RcOwnershipClass, ReuseAllocKind, ReuseLayout, ReuseToken, classify_ownership as raw_classify_ownership, lower_perceus_program,
+  verify_perceus_program,
 };
 use calcit_core::typed_ir::{TypedExportKind, TypedLiteral, TypedProgram};
 use cirru_edn::EdnTag;
@@ -99,8 +101,31 @@ fn intern_wasm_sig(
   idx
 }
 
+thread_local! {
+  static ACTIVE_MODULE_NAMESPACES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+struct ActiveModuleNamespacesGuard;
+
+impl ActiveModuleNamespacesGuard {
+  fn install(program: &PerceusProgram) -> Self {
+    let namespaces: Vec<String> = program.modules.keys().map(ToString::to_string).collect();
+    ACTIVE_MODULE_NAMESPACES.with(|slot| {
+      *slot.borrow_mut() = namespaces;
+    });
+    Self
+  }
+}
+
+impl Drop for ActiveModuleNamespacesGuard {
+  fn drop(&mut self) {
+    ACTIVE_MODULE_NAMESPACES.with(|slot| slot.borrow_mut().clear());
+  }
+}
+
 /// Compile a verified [`PerceusProgram`] into a valid WebAssembly binary module.
 pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
+  let _ns_guard = ActiveModuleNamespacesGuard::install(program);
   let mut registry = TypeRegistry::default();
   registry.collect_program(program);
 
@@ -492,9 +517,72 @@ fn mem_f64(offset: u64) -> MemArg {
 // Type Mapping & Nominal Layout Registry
 // ---------------------------------------------------------------------------
 
+fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
+  let CalcitTypeAnnotation::TypeRef(name, args) = ty else {
+    return None;
+  };
+  let arc_ty = Arc::new(ty.clone());
+  let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&arc_ty);
+  if !Arc::ptr_eq(&expanded, &arc_ty) && expanded.as_ref() != ty {
+    return Some(expanded);
+  }
+  let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+  if !stripped.contains('/') && !matches!(stripped, "Option" | "Result") {
+    return ACTIVE_MODULE_NAMESPACES.with(|slot| {
+      for ns in slot.borrow().iter() {
+        let qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{stripped}")), args.clone()));
+        let q_exp = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
+        if !Arc::ptr_eq(&q_exp, &qualified) && q_exp.as_ref() != qualified.as_ref() {
+          return Some(q_exp);
+        }
+      }
+      None
+    });
+  }
+  None
+}
+
+fn qualify_unqualified_type_refs(ty: &Arc<CalcitTypeAnnotation>, ns: &str, generics: &[Arc<str>]) -> Arc<CalcitTypeAnnotation> {
+  match ty.as_ref() {
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      let mapped_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| qualify_unqualified_type_refs(a, ns, generics)).collect();
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      if !stripped.contains('/') && !matches!(stripped, "Option" | "Result") && !generics.iter().any(|g| g.as_ref() == stripped) {
+        Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from(format!("{ns}/{stripped}")),
+          Arc::new(mapped_args),
+        ))
+      } else {
+        Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(mapped_args)))
+      }
+    }
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(qualify_unqualified_type_refs(inner, ns, generics))),
+    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(qualify_unqualified_type_refs(inner, ns, generics))),
+    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+      qualify_unqualified_type_refs(k, ns, generics),
+      qualify_unqualified_type_refs(v, ns, generics),
+    )),
+    CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+      items.iter().map(|it| qualify_unqualified_type_refs(it, ns, generics)).collect(),
+    ))),
+    CalcitTypeAnnotation::Struct(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Struct(
+      def.clone(),
+      Arc::new(args.iter().map(|a| qualify_unqualified_type_refs(a, ns, generics)).collect()),
+    )),
+    CalcitTypeAnnotation::Enum(def, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::Enum(
+      def.clone(),
+      Arc::new(args.iter().map(|a| qualify_unqualified_type_refs(a, ns, generics)).collect()),
+    )),
+    _ => ty.clone(),
+  }
+}
+
 fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
   match ty {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => ValType::F64,
+    CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty)
+      .map(|expanded| wasm_val_type(expanded.as_ref()))
+      .unwrap_or(ValType::I32),
     CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref())
       .map(|resolved| wasm_val_type(resolved.as_ref()))
       .unwrap_or(ValType::I32),
@@ -628,19 +716,30 @@ struct StructTemplate {
 }
 
 impl StructTemplate {
-  fn from_def(def: &CalcitStructDef) -> Self {
-    let base_key = def.definition_ref.as_deref().unwrap_or_else(|| def.name.ref_str()).to_owned();
+  fn from_def(def: &CalcitStructDef, fallback_ns: Option<&str>) -> Self {
+    let base_key = def
+      .definition_ref
+      .as_deref()
+      .map(str::to_owned)
+      .or_else(|| fallback_ns.map(|ns| format!("{ns}/{}", def.name.ref_str())))
+      .unwrap_or_else(|| def.name.ref_str().to_owned());
+    let def_ns = base_key.split_once('/').map(|(ns, _)| ns);
     let fields = def
       .fields
       .iter()
       .enumerate()
-      .map(|(i, tag)| StructFieldTemplate {
-        tag: tag.clone(),
-        ty: def
+      .map(|(i, tag)| {
+        let raw_ty = def
           .field_types
           .get(i)
           .cloned()
-          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic)),
+          .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+        let ty = if let Some(ns) = def_ns {
+          qualify_unqualified_type_refs(&raw_ty, ns, def.generics.as_ref())
+        } else {
+          raw_ty
+        };
+        StructFieldTemplate { tag: tag.clone(), ty }
       })
       .collect();
     Self {
@@ -665,8 +764,16 @@ struct EnumTemplate {
 }
 
 impl EnumTemplate {
-  fn from_def(def: &CalcitEnumDef) -> Self {
-    let raw_base = def.definition_ref().map(|s| s.as_ref()).unwrap_or_else(|| def.name().ref_str());
+  fn from_def(def: &CalcitEnumDef, fallback_ns: Option<&str>) -> Self {
+    let raw_base_owned;
+    let raw_base = if let Some(r) = def.definition_ref() {
+      r.as_ref()
+    } else if let Some(ns) = fallback_ns {
+      raw_base_owned = format!("{ns}/{}", def.name().ref_str());
+      raw_base_owned.as_str()
+    } else {
+      def.name().ref_str()
+    };
     let variant_names: Vec<&str> = def.variants().iter().map(|v| v.tag.ref_str()).collect();
     let base_key = if matches!(raw_base, "Option" | "calcit.core/Option") && variant_names == ["some", "none"] {
       "calcit.core/Option".to_owned()
@@ -675,12 +782,23 @@ impl EnumTemplate {
     } else {
       raw_base.to_owned()
     };
+    let def_ns = raw_base.split_once('/').map(|(ns, _)| ns);
     let variants = def
       .variants()
       .iter()
       .map(|v| EnumVariantTemplate {
         tag: v.tag.clone(),
-        payload_types: v.payload_types.to_vec(),
+        payload_types: v
+          .payload_types
+          .iter()
+          .map(|pt| {
+            if let Some(ns) = def_ns {
+              qualify_unqualified_type_refs(pt, ns, def.generics())
+            } else {
+              pt.clone()
+            }
+          })
+          .collect(),
       })
       .collect();
     Self {
@@ -729,6 +847,9 @@ impl EnumTemplate {
 }
 
 fn extract_applied_type_args(ty: &CalcitTypeAnnotation) -> Vec<Arc<CalcitTypeAnnotation>> {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return extract_applied_type_args(expanded.as_ref());
+  }
   match ty {
     CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
       args.as_ref().clone()
@@ -744,6 +865,7 @@ fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnn
   match ty {
     CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
     CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned(),
+    CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_list_elem_type(r.as_ref())),
     CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_list_elem_type(r.as_ref())),
     _ => None,
   }
@@ -752,6 +874,7 @@ fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnn
 fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
   match ty {
     CalcitTypeAnnotation::Set(elem) => Some(elem.clone()),
+    CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_set_elem_type(r.as_ref())),
     CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_set_elem_type(r.as_ref())),
     _ => None,
   }
@@ -760,6 +883,7 @@ fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnno
 fn extract_map_kv_types(ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
   match ty {
     CalcitTypeAnnotation::Map(k, v) => Some((k.clone(), v.clone())),
+    CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_map_kv_types(r.as_ref())),
     CalcitTypeAnnotation::TypeSlot(slot) => resolve_type_slot(slot.as_ref()).and_then(|r| extract_map_kv_types(r.as_ref())),
     _ => None,
   }
@@ -781,6 +905,10 @@ fn merge_type_arg_slices(a_args: &[Arc<CalcitTypeAnnotation>], b_args: &[Arc<Cal
 /// `Option<Never>` from `None` and `Option<String>` from `Some |hi`, `List<Never>`
 /// from `([])` and `List<String>`, or `Result<Point, Never>` and `Result<Never, String>`).
 fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let lhs_exp = unwrap_schema_alias(lhs.as_ref()).unwrap_or_else(|| lhs.clone());
+  let rhs_exp = unwrap_schema_alias(rhs.as_ref()).unwrap_or_else(|| rhs.clone());
+  let lhs = &lhs_exp;
+  let rhs = &rhs_exp;
   match (lhs.as_ref(), rhs.as_ref()) {
     (CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_), _) => rhs.clone(),
     (_, CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) => lhs.clone(),
@@ -842,11 +970,26 @@ fn contains_incomplete_type_slot(ty: &CalcitTypeAnnotation) -> bool {
 
 type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnotation>>>;
 
+fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return classify_ownership(expanded.as_ref());
+  }
+  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
+    && let Some(resolved) = resolve_type_slot(slot.as_ref())
+  {
+    return classify_ownership(resolved.as_ref());
+  }
+  raw_classify_ownership(ty)
+}
+
 fn effective_ownership(raw: RcOwnershipClass, eff_ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
-  if raw.is_heap_managed() {
+  let eff_own = classify_ownership(eff_ty);
+  if eff_own.is_scalar() && !matches!(eff_ty, CalcitTypeAnnotation::Never) {
+    RcOwnershipClass::UnboxedScalar
+  } else if raw.is_heap_managed() {
     RcOwnershipClass::HeapManaged
   } else {
-    classify_ownership(eff_ty)
+    eff_own
   }
 }
 
@@ -1375,7 +1518,9 @@ struct TypeRegistry {
   next_desc_id: i32,
   next_table_idx: u32,
   named_structs: HashMap<String, Arc<CalcitStructDef>>,
+  struct_namespaces: HashMap<String, String>,
   named_enums: HashMap<String, Arc<CalcitEnumDef>>,
+  enum_namespaces: HashMap<String, String>,
   known_user_fns: HashSet<(String, String)>,
   consts: HashMap<(String, String), PerceusExpr>,
   struct_keys: BTreeMap<String, usize>,
@@ -1441,22 +1586,32 @@ impl TypeRegistry {
   }
 
   fn resolve_struct_template(&self, struct_def: Option<&Arc<CalcitStructDef>>, ty: &CalcitTypeAnnotation) -> Option<StructTemplate> {
+    if let Some(expanded) = unwrap_schema_alias(ty) {
+      return self.resolve_struct_template(struct_def, expanded.as_ref());
+    }
     if let Some(def) = struct_def {
-      return Some(StructTemplate::from_def(def));
+      let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
+      return Some(StructTemplate::from_def(def, ns));
     }
     if let Some(def) = ty.resolve_to_struct() {
-      return Some(StructTemplate::from_def(&def));
+      let ns = self.struct_namespaces.get(def.name.ref_str()).map(String::as_str);
+      return Some(StructTemplate::from_def(&def, ns));
     }
     match ty {
       CalcitTypeAnnotation::TypeRef(name, _) => {
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
         if let Some(def) = self.named_structs.get(stripped) {
-          return Some(StructTemplate::from_def(def));
+          let ns = stripped
+            .split_once('/')
+            .map(|(n, _)| n)
+            .or_else(|| self.struct_namespaces.get(def.name.ref_str()).map(String::as_str));
+          return Some(StructTemplate::from_def(def, ns));
         }
         if let Some((_, short)) = stripped.rsplit_once('/')
           && let Some(def) = self.named_structs.get(short)
         {
-          return Some(StructTemplate::from_def(def));
+          let ns = self.struct_namespaces.get(short).map(String::as_str);
+          return Some(StructTemplate::from_def(def, ns));
         }
         None
       }
@@ -1468,22 +1623,32 @@ impl TypeRegistry {
   }
 
   fn resolve_enum_template(&self, enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> Option<EnumTemplate> {
+    if let Some(expanded) = unwrap_schema_alias(ty) {
+      return self.resolve_enum_template(enum_def, expanded.as_ref());
+    }
     if let Some(def) = enum_def {
-      return Some(EnumTemplate::from_def(def));
+      let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
+      return Some(EnumTemplate::from_def(def, ns));
     }
     if let Some(def) = ty.resolve_to_enum() {
-      return Some(EnumTemplate::from_def(&def));
+      let ns = self.enum_namespaces.get(def.name().ref_str()).map(String::as_str);
+      return Some(EnumTemplate::from_def(&def, ns));
     }
     match ty {
       CalcitTypeAnnotation::TypeRef(name, _) => {
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
         if let Some(def) = self.named_enums.get(stripped) {
-          return Some(EnumTemplate::from_def(def));
+          let ns = stripped
+            .split_once('/')
+            .map(|(n, _)| n)
+            .or_else(|| self.enum_namespaces.get(def.name().ref_str()).map(String::as_str));
+          return Some(EnumTemplate::from_def(def, ns));
         }
         if let Some((_, short)) = stripped.rsplit_once('/')
           && let Some(def) = self.named_enums.get(short)
         {
-          return Some(EnumTemplate::from_def(def));
+          let ns = self.enum_namespaces.get(short).map(String::as_str);
+          return Some(EnumTemplate::from_def(def, ns));
         }
         match stripped {
           "calcit.core/Option" | "Option" => Some(EnumTemplate::builtin_option()),
@@ -1718,10 +1883,12 @@ impl TypeRegistry {
           PerceusDefKind::StructDef(s) => {
             self.named_structs.insert(format!("{ns}/{def_name}"), s.clone());
             self.named_structs.entry(def_name.to_string()).or_insert_with(|| s.clone());
+            self.struct_namespaces.entry(def_name.to_string()).or_insert_with(|| ns.to_string());
           }
           PerceusDefKind::EnumDef(e) => {
             self.named_enums.insert(format!("{ns}/{def_name}"), e.clone());
             self.named_enums.entry(def_name.to_string()).or_insert_with(|| e.clone());
+            self.enum_namespaces.entry(def_name.to_string()).or_insert_with(|| ns.to_string());
           }
           PerceusDefKind::Function(f) => {
             if !matches!(f.export_kind, TypedExportKind::WasmImport { .. }) && f.rest_param.is_none() {
@@ -1806,10 +1973,15 @@ impl TypeRegistry {
         self.collect_type(k.as_ref());
         self.collect_type(v.as_ref());
       }
-      CalcitTypeAnnotation::Tuple(items)
-      | CalcitTypeAnnotation::TypeRef(_, items)
-      | CalcitTypeAnnotation::Struct(_, items)
-      | CalcitTypeAnnotation::Enum(_, items) => {
+      CalcitTypeAnnotation::TypeRef(_, items) => {
+        for item in items.iter() {
+          self.collect_type(item.as_ref());
+        }
+        if let Some(expanded) = unwrap_schema_alias(ty) {
+          self.collect_type(expanded.as_ref());
+        }
+      }
+      CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
         for item in items.iter() {
           self.collect_type(item.as_ref());
         }
@@ -2005,7 +2177,8 @@ impl TypeRegistry {
             self.collect_type(cap.ty.as_ref());
             self.collect_type(cap_eff.as_ref());
             let vt = wasm_val_type(cap_eff.as_ref());
-            cap_layout_slots.push((vt, cap.ownership));
+            let cap_own = effective_ownership(cap.ownership, cap_eff.as_ref());
+            cap_layout_slots.push((vt, cap_own));
             cap_entries.push((cap.clone(), vt, cap_eff.clone()));
             inner_local_types.entry(cap.local()).or_default().push(cap_eff);
           }
@@ -4252,7 +4425,8 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn effective_type(&mut self, expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
-    resolve_effective_expr_type(expr, &mut self.local_eff_types)
+    let eff = resolve_effective_expr_type(expr, &mut self.local_eff_types);
+    unwrap_schema_alias(eff.as_ref()).unwrap_or(eff)
   }
 
   fn local_wasm_type(&self, wasm_idx: u32) -> ValType {
@@ -4855,12 +5029,15 @@ impl<'a> FnCodegen<'a> {
                 } else {
                   v_layout.payloads[j].0
                 };
+                let b_is_heap = (effective_ownership(binding.ownership, b_eff.as_ref()).is_heap_managed()
+                  || v_layout.payloads[j].1.is_heap_managed())
+                  && p_ty == ValType::I32;
                 let local_key = binding.local();
                 let b_wasm = self.bind_local_typed(local_key.clone(), p_ty, b_eff);
                 self.emit(Instruction::LocalGet(scrut_ptr));
                 self.emit_load_slot(EnumLayout::payload_offset(j), p_ty);
                 self.emit(Instruction::LocalSet(b_wasm));
-                if binding.ownership.is_heap_managed() || v_layout.payloads[j].1.is_heap_managed() {
+                if b_is_heap {
                   self.emit(Instruction::LocalGet(b_wasm));
                   self.emit(Instruction::Call(FN_RC_DUP));
                 }
@@ -7132,6 +7309,9 @@ impl<'a> FnCodegen<'a> {
     {
       return self.emit_borrowed_equals(resolved.as_ref(), a_local, b_local, depth + 1);
     }
+    if let Some(expanded) = unwrap_schema_alias(ty) {
+      return self.emit_borrowed_equals(expanded.as_ref(), a_local, b_local, depth + 1);
+    }
 
     if classify_ownership(ty).is_scalar() {
       self.emit(Instruction::LocalGet(a_local));
@@ -8771,7 +8951,6 @@ mod tests {
   use calcit_core::program;
   use calcit_core::runner::preprocess;
   use calcit_core::typed_ir::lower_compiled_program;
-  use std::cell::RefCell;
   use wasmtime::{Engine, Instance, Module as WasmModule, Store};
 
   struct RunMetrics {
@@ -9905,5 +10084,85 @@ mod tests {
       metrics.reuse_hits
     );
     assert_eq!(metrics.live_allocs, 0, "all Set<String> elements must drop with zero leaks");
+  }
+
+  #[test]
+  fn deftype_aliases_over_heap_map_set_list_and_scalars_drop_with_zero_leaks() {
+    let _guard = program::lock_program_test_state();
+    let snapshot = r#"{} (:package |wasm-perceus-deftype-aliases)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.aliases/main!) (:mode :native) (:reload-fn 'demo.aliases/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.aliases
+    %{} 'FileEntry
+      :defs $ {}
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Score Number
+          :examples $ []
+          :schema nil
+        'User $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct User (:name String) (:score Score)
+          :examples $ []
+          :schema nil
+        'UserMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype UserMap (Map String User)
+          :examples $ []
+          :schema nil
+        'TagSet $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype TagSet (Set String)
+          :examples $ []
+          :schema nil
+        'UserList $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype UserList (List User)
+          :examples $ []
+          :schema nil
+        'summarize $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn summarize (users tags roster)
+            let
+                ada-score $ match (.get users |ada)
+                  (:some u) (:score u)
+                  (:none) 0
+                has-core $ if (.includes? tags |core) 5 0
+                roster-sum $ reduce roster 0 $ fn (acc u)
+                  hint-fn $ Fn Number User (-> Number)
+                  &+ acc (:score u)
+              &+ (&+ ada-score has-core) roster-sum
+          :examples $ []
+          :schema $ quote $ Fn UserMap TagSet UserList (-> Score)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                m $ {} ((&str:concat |ad |a) (User :name |Ada :score 20))
+                s $ #{} (&str:concat |co |re) (&str:concat |wa |sm)
+                xs $ [] (User :name |Bo :score 17)
+              summarize m s xs
+          :examples $ []
+          :schema $ quote $ Fn (-> Score)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.aliases
+"#;
+    let perceus = compile_snapshot_to_perceus(
+      snapshot,
+      "demo.aliases",
+      &["Score", "User", "UserMap", "TagSet", "UserList", "summarize", "main!"],
+    );
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.aliases".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit deftype alias Perceus wasm");
+
+    let metrics = run_wasm_main_f64(&wasm);
+    // 20 + 5 + 17 = 42
+    assert_eq!(metrics.result, 42.0);
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "heap Map/Set/List behind deftype aliases must register drop descriptors and leave zero live_allocs"
+    );
   }
 }
