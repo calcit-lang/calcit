@@ -8426,3 +8426,117 @@ fn component_abi_char_and_tuple_layouts_and_flat_shapes() {
   .expect_err("Unit inside Tuple must be rejected");
   assert!(unit_err.contains("E_COMPONENT_ABI_UNIT_TUPLE_ELEMENT"), "{unit_err}");
 }
+
+#[test]
+fn ignored_payload_wildcard_in_option_and_result_match_preserves_outer_underscore_local_in_wasm() {
+  std::thread::Builder::new()
+    .stack_size(64 * 1024 * 1024)
+    .spawn(|| {
+      let _guard = calcit_core::program::lock_program_test_state();
+      let ns = "tests.wasm.ignored-wildcard-local";
+      let core = calcit_core::load_core_snapshot().expect("embedded core");
+
+      let snippets = [
+        (
+          "run",
+          r#"
+defwasm-export run ()
+  let
+      _ 10
+      s $ let-some?
+          _ $ Some |hello
+        Some _
+      r $ let?
+          _ $ Result :ok |world
+        Result :ok _
+      sv $ match s
+        (:some n) n
+        (:none) 0
+      rv $ match r
+        (:ok n) n
+        (:err _) 0
+    &+ (&+ sv rv) _
+"#,
+          CalcitTypeAnnotation::from_function_parts(vec![], Arc::new(CalcitTypeAnnotation::Number)),
+        ),
+        (
+          "main!",
+          "defn main! ()\n  , &unit",
+          CalcitTypeAnnotation::from_function_parts(vec![], Arc::new(CalcitTypeAnnotation::Unit)),
+        ),
+      ];
+
+      let mut defs = HashMap::new();
+      for (name, src, schema) in snippets {
+        let parsed = cirru_parser::parse(src).expect("parse wasm snippet");
+        let code = calcit_core::data::cirru::code_to_calcit(&parsed[0], ns, name, vec![]).expect("code_to_calcit");
+        defs.insert(
+          Arc::from(name),
+          calcit_core::program::ProgramDefEntry {
+            tags: Default::default(),
+            code,
+            schema: Arc::new(schema),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        );
+      }
+
+      {
+        let mut program_data = calcit_core::program::PROGRAM_CODE_DATA.write().unwrap();
+        program_data.extend(calcit_core::program::extract_program_data(&core).expect("core source"));
+        program_data.insert(
+          Arc::from(ns),
+          calcit_core::program::ProgramFileData {
+            import_map: HashMap::new(),
+            defs,
+          },
+        );
+      }
+
+      let warnings = std::cell::RefCell::new(vec![]);
+      calcit_core::runner::preprocess::ensure_ns_def_compiled(
+        calcit_core::calcit::CORE_NS,
+        calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+        &warnings,
+        &calcit_core::call_stack::CallStackList::default(),
+      )
+      .expect("bootstrap core impls");
+      for def_name in ["run", "main!"] {
+        calcit_core::runner::preprocess::ensure_ns_def_compiled(
+          ns,
+          def_name,
+          &warnings,
+          &calcit_core::call_stack::CallStackList::default(),
+        )
+        .expect("preprocess wasm test def");
+      }
+
+      let dir = tempfile::tempdir().expect("tempdir for wasm output");
+      let wasm_path = dir.path().join("ignored_wildcard.wasm");
+      super::emit_wasm_with_output(
+        ns,
+        "main!",
+        dir.path().to_str().expect("dir path"),
+        Some(wasm_path.to_str().expect("wasm path")),
+        WasmTarget::Core,
+        WasmBoundary::Native,
+        WasiWorld::Command,
+        false,
+      )
+      .expect("emit valid WASM module with outer `_` preserved across `(:some _)` and `(:ok _)`");
+
+      let engine = Engine::default();
+      let module = Module::from_file(&engine, &wasm_path).expect("validate WASM module in Wasmtime");
+      let mut store = Store::new(&engine, ());
+      let instance = Instance::new(&mut store, &module, &[]).expect("instantiate WASM module");
+      let run_fn = instance
+        .get_typed_func::<(), f64>(&mut store, "run")
+        .expect("lookup exported `run`");
+      assert_eq!(run_fn.call(&mut store, ()).expect("execute `run`"), 30.0);
+    })
+    .expect("spawn wasm test thread")
+    .join()
+    .expect("join wasm test thread");
+}
