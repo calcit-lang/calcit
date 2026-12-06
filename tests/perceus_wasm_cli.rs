@@ -338,3 +338,536 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
     "expected boundary error message, got stderr:\n{stderr3}"
   );
 }
+
+#[test]
+fn cli_wasm_perceus_any_box_downcast_aliases_and_equality_zero_leaks() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("any_cli.cirru");
+  let out_wasm = root.path().join("any_cli.wasm");
+
+  let snapshot = r#"{} (:package |perceus-wasm-cli-any)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.any/main!) (:mode :native) (:reload-fn 'demo.any/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.any
+    %{} 'FileEntry
+      :defs $ {}
+        'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype Score Number
+          :examples $ []
+          :schema nil
+        'Profile $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Profile (:handle String) (:points Score)
+          :examples $ []
+          :schema nil
+        'box-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-score (s)
+            any:box s
+          :examples $ []
+          :schema $ quote $ Fn Score (-> Any)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                a-num $ box-score 30
+                a-str $ any:box (&str:concat |al |pha)
+                a-prof $ any:box (Profile :handle (&str:concat |ad |a) :points 19)
+                a-prof-same $ any:box (Profile :handle |ada :points 19)
+                ok-num $ match (any:downcast a-num Number)
+                  (:some n) n
+                  (:none) -100
+                miss-num $ match (any:downcast a-str Number)
+                  (:some n) n
+                  (:none) 4
+                ok-str $ match (any:downcast a-str String)
+                  (:some s) (&str:count s)
+                  (:none) -100
+                miss-prof $ match (any:downcast a-prof String)
+                  (:some s) (&str:count s)
+                  (:none) 6
+                ok-prof $ match (any:downcast a-prof Profile)
+                  (:some p) (&+ (:points p) (&str:count (:handle p)))
+                  (:none) -100
+                eq-ok $ if (and (&= a-prof a-prof-same) (not (&= a-num a-str))) 8 0
+              &+ ok-num
+                &+ miss-num
+                  &+ ok-str
+                    &+ miss-prof (&+ ok-prof eq-ok)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.any
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write any snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "calcit wasm --perceus on Any failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let stats = execute_perceus_wasm(&fs::read(&out_wasm).expect("read any_cli.wasm"));
+  // 30 + 4 + 5 + 6 + (19 + 3) + 8 = 75
+  assert_eq!(stats.result, 75.0);
+  assert_eq!(stats.live_allocs, 0, "Any CLI run must leave zero live_allocs");
+}
+
+#[test]
+fn cli_wasm_perceus_dyn_trait_heterogeneous_list_dispatch_zero_leaks() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("dyn_cli.cirru");
+  let out_wasm = root.path().join("dyn_cli.wasm");
+
+  let snapshot = r#"{} (:package |perceus-wasm-cli-dyn)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.dyn/main!) (:mode :native) (:reload-fn 'demo.dyn/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.dyn
+    %{} 'FileEntry
+      :defs $ {}
+        'Widget $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Widget
+            .weight $ Fn Self Number (-> Number)
+            .label $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Button $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Button (:caption String) (:pad Number) (:impls Widget)
+          :examples $ []
+          :schema nil
+        'Button:Widget $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Button Widget
+            .weight $ fn (self mult)
+              hint-fn $ Fn Button Number (-> Number)
+              &+ (&* (:pad self) mult) (&str:count (:caption self))
+            .label $ fn (self)
+              hint-fn $ Fn Button (-> String)
+              &str:concat |btn: (:caption self)
+          :examples $ []
+          :schema nil
+        'Chip $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Chip (:named String) (:num Number) (:impls Widget)
+          :examples $ []
+          :schema nil
+        'Chip:Widget $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Chip Widget
+            .weight $ fn (self mult)
+              hint-fn $ Fn Chip Number (-> Number)
+              match self
+                (:named s) (&* (&str:count s) mult)
+                (:num n) (&+ n mult)
+            .label $ fn (self)
+              hint-fn $ Fn Chip (-> String)
+              match self
+                (:named s) s
+                (:num n) (str n)
+          :examples $ []
+          :schema nil
+        'score-widgets $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn score-widgets (xs)
+            foldl xs 0 $ fn (acc w)
+              hint-fn $ Fn Number (Dyn Widget) (-> Number)
+              &+ acc (&+ (.weight w 3) (&str:count (&trait-call Widget :label w)))
+          :examples $ []
+          :schema $ quote $ Fn (List (Dyn Widget)) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                b $ Button :caption (&str:concat |sa |ve) :pad 4
+                c1 $ Chip :named (&str:concat |ta |g)
+                c2 $ Chip :num 15
+                widgets $ [] (dyn:box b Widget) (dyn:box c1 Widget) (dyn:box c2 Widget)
+              score-widgets widgets
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.dyn
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write dyn snapshot");
+
+  let out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "calcit wasm --perceus on dyn Trait failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let stats = execute_perceus_wasm(&fs::read(&out_wasm).expect("read dyn_cli.wasm"));
+  // b: weight = 4*3 + 4 = 16, label = "btn:save" (8) => 24
+  // c1: weight = 3*3 = 9, label = "tag" (3) => 12
+  // c2: weight = 15 + 3 = 18, label = "15" (2) => 20
+  // total = 24 + 12 + 20 = 56
+  assert_eq!(stats.result, 56.0);
+  assert_eq!(stats.live_allocs, 0, "dyn Trait CLI run must leave zero live_allocs");
+}
+
+#[test]
+fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
+  use std::sync::{Arc, Mutex};
+  use wasmtime::{Caller, Linker};
+
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("wasi_perceus.cirru");
+  let out_wasm = root.path().join("dist").join("wasi_app.wasm");
+
+  let snapshot = r#"{} (:package |perceus-wasi-cli-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.wasi/main!) (:mode :native) (:reload-fn 'demo.wasi/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.wasi
+    %{} 'FileEntry
+      :defs $ {}
+        'Greeter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Greeter
+            .greet $ Fn Self (-> String)
+          :examples $ []
+          :schema nil
+        'Person $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Person (:name String) (:age Number) (:impls Greeter)
+          :examples $ []
+          :schema nil
+        'Person:Greeter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Person Greeter
+            .greet $ fn (self)
+              hint-fn $ Fn Person (-> String)
+              str (:name self) |: (:age self)
+          :examples $ []
+          :schema nil
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                g $ dyn:box (Person :name |Ada :age 36) Greeter
+                boxed $ any:box (.greet g)
+                line $ match (any:downcast boxed String)
+                  (:some s) s
+                  (:none) |missing
+              do
+                println |hello line true :done
+                eprintln |stderr-ok 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wasi
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write wasi_perceus snapshot");
+
+  // 1. `--check-only` validates cleanly without writing artifact.
+  let check_out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasi",
+      "--perceus",
+      "--check-only",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    check_out.status.success(),
+    "calcit wasi --perceus --check-only failed:\n{}",
+    String::from_utf8_lossy(&check_out.stderr)
+  );
+  assert!(!out_wasm.exists());
+
+  // 2. Explicit `--boundary component` on `wasi --perceus` is rejected cleanly.
+  let bad_boundary = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasi",
+      "--perceus",
+      "--boundary",
+      "component",
+    ],
+  );
+  assert!(!bad_boundary.status.success());
+  assert!(String::from_utf8_lossy(&bad_boundary.stderr).contains("--boundary component"));
+
+  // 3. Emit standalone WASI Preview 1 command module.
+  let build_out = run_calcit(
+    root.path(),
+    &[
+      snapshot_path.to_str().expect("utf8"),
+      "wasi",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    build_out.status.success(),
+    "calcit wasi --perceus failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build_out.stdout),
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+  let wasm_bytes = fs::read(&out_wasm).expect("read emitted wasi_app.wasm");
+
+  // 4. Execute `_start` in embedded Wasmtime with fd_write capture and assert `live_allocs == 0`.
+  let stdout_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+  let stderr_buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+  let out_cap = stdout_buf.clone();
+  let err_cap = stderr_buf.clone();
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile WASI Perceus module");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      move |mut caller: Caller<'_, ()>, fd: i32, iovs_ptr: i32, iovs_len: i32, nwritten_ptr: i32| -> i32 {
+        let mem = caller.get_export("memory").and_then(|e| e.into_memory()).expect("memory");
+        let mut total = 0u32;
+        for i in 0..(iovs_len as usize) {
+          let base = (iovs_ptr as usize) + i * 8;
+          let data = mem.data(&caller);
+          let ptr = u32::from_le_bytes(data[base..base + 4].try_into().unwrap()) as usize;
+          let len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap()) as usize;
+          let slice = data[ptr..ptr + len].to_vec();
+          if fd == 1 {
+            out_cap.lock().unwrap().extend_from_slice(&slice);
+          } else if fd == 2 {
+            err_cap.lock().unwrap().extend_from_slice(&slice);
+          }
+          total += len as u32;
+        }
+        mem.data_mut(&mut caller)[nwritten_ptr as usize..(nwritten_ptr as usize) + 4].copy_from_slice(&total.to_le_bytes());
+        0
+      },
+    )
+    .expect("bind fd_write");
+
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate WASI Perceus module");
+  instance
+    .get_typed_func::<(), ()>(&mut store, "_start")
+    .expect("exported _start")
+    .call(&mut store, ())
+    .expect("execute _start");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("read __perceus_live_allocs");
+  let total_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_total_allocs")
+    .expect("exported __perceus_total_allocs")
+    .call(&mut store, ())
+    .expect("read __perceus_total_allocs");
+
+  assert_eq!(String::from_utf8_lossy(&stdout_buf.lock().unwrap()), "hello Ada:36 true :done\n");
+  assert_eq!(String::from_utf8_lossy(&stderr_buf.lock().unwrap()), "stderr-ok 42\n");
+  assert!(total_allocs > 0);
+  assert_eq!(live_allocs, 0, "WASI Perceus execution must finish with 0 live_allocs");
+
+  // 5. If `wasmtime` CLI is available on PATH, also verify direct `wasmtime run` execution.
+  if let Ok(cli_run) = Command::new("wasmtime").arg("run").arg(&out_wasm).output() {
+    assert!(
+      cli_run.status.success(),
+      "wasmtime run failed:\nstderr:\n{}",
+      String::from_utf8_lossy(&cli_run.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&cli_run.stdout), "hello Ada:36 true :done\n");
+    assert_eq!(String::from_utf8_lossy(&cli_run.stderr), "stderr-ok 42\n");
+  }
+
+  // 6. Core Lint remains active on both `wasm --perceus` and `wasi --perceus` (e.g. Dynamic leakage).
+  let dyn_snap = root.path().join("dyn_leak.cirru");
+  let dyn_snapshot = r#"{} (:package |perceus-core-lint-reject)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.bad/main!) (:mode :native) (:reload-fn 'demo.bad/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.bad
+    %{} 'FileEntry
+      :defs $ {}
+        'take-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn take-dyn (x) 0
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ $ take-dyn 1
+              println |hi
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.bad
+"#;
+  fs::write(&dyn_snap, dyn_snapshot).expect("write dyn_leak snapshot");
+  for subcmd in ["wasm", "wasi"] {
+    let bad = run_calcit(
+      root.path(),
+      &[dyn_snap.to_str().expect("utf8"), subcmd, "--perceus", "--check-only"],
+    );
+    assert!(
+      !bad.status.success(),
+      "Core Lint must reject Dynamic parameter on {subcmd} --perceus"
+    );
+    let bad_stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+      bad_stderr.contains("rejected unsupported host or untyped construct(s) in Typed Core IR")
+        && bad_stderr.contains("[dynamic-leakage]"),
+      "expected Core Lint rejection on {subcmd} --perceus, got:\n{bad_stderr}"
+    );
+  }
+}
+
+#[test]
+fn cli_wasi_perceus_module_targets_and_unused_defmacro_validation() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+
+  // 1. Module declaring `:targets [:wasi/command]` is accepted by `wasi --perceus` and rejected by `wasm --perceus`.
+  let wasi_mod_dir = root.path().join("wasi_mod");
+  fs::create_dir_all(&wasi_mod_dir).expect("create wasi_mod dir");
+  let wasi_mod_snapshot = r#"{} (:package |wasi-only-helper)
+  :targets $ [] :wasi/command
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'wasi.helper/ping) (:mode :native) (:reload-fn 'wasi.helper/ping)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'wasi.helper
+    %{} 'FileEntry
+      :defs $ {}
+        'ping $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ping () 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns wasi.helper
+"#;
+  fs::write(wasi_mod_dir.join("calcit.cirru"), wasi_mod_snapshot).expect("write wasi_mod snapshot");
+
+  let app_snap_path = root.path().join("app_with_wasi_mod.cirru");
+  let app_snapshot = r#"{} (:package |app-wasi-mod)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ [] |./wasi_mod/
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'good-macro $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro good-macro (x) x
+          :examples $ []
+          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (wasi.helper/ping)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            wasi.helper :as wasi.helper
+"#;
+  fs::write(&app_snap_path, app_snapshot).expect("write app_with_wasi_mod snapshot");
+
+  let ok_wasi = run_calcit(
+    root.path(),
+    &[app_snap_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
+  );
+  assert!(
+    ok_wasi.status.success(),
+    "expected `:targets [:wasi/command]` module + unused valid defmacro to pass `wasi --perceus`:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&ok_wasi.stdout),
+    String::from_utf8_lossy(&ok_wasi.stderr)
+  );
+
+  let reject_wasm = run_calcit(
+    root.path(),
+    &[app_snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
+  );
+  assert!(
+    !reject_wasm.status.success(),
+    "expected `:targets [:wasi/command]` module to fail `wasm --perceus`"
+  );
+  let reject_wasm_err = String::from_utf8_lossy(&reject_wasm.stderr);
+  assert!(
+    reject_wasm_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasm_err.contains(":wasm"),
+    "expected E_MODULE_TARGET_INCOMPATIBLE for `:wasm`, got:\n{reject_wasm_err}"
+  );
+
+  // 2. Module declaring `:targets [:browser]` is rejected by `wasi --perceus` mentioning `:wasi/command`.
+  let browser_mod_dir = root.path().join("browser_mod");
+  fs::create_dir_all(&browser_mod_dir).expect("create browser_mod dir");
+  let browser_mod_snapshot = wasi_mod_snapshot
+    .replace("|wasi-only-helper", "|browser-only-helper")
+    .replace(":wasi/command", ":browser");
+  fs::write(browser_mod_dir.join("calcit.cirru"), browser_mod_snapshot).expect("write browser_mod snapshot");
+  let app_browser_path = root.path().join("app_with_browser_mod.cirru");
+  fs::write(&app_browser_path, app_snapshot.replace("|./wasi_mod/", "|./browser_mod/")).expect("write app_with_browser_mod snapshot");
+  let reject_wasi = run_calcit(
+    root.path(),
+    &[app_browser_path.to_str().expect("utf8"), "wasi", "--perceus", "--check-only"],
+  );
+  assert!(!reject_wasi.status.success());
+  let reject_wasi_err = String::from_utf8_lossy(&reject_wasi.stderr);
+  assert!(
+    reject_wasi_err.contains("E_MODULE_TARGET_INCOMPATIBLE") && reject_wasi_err.contains(":wasi/command"),
+    "expected E_MODULE_TARGET_INCOMPATIBLE mentioning `:wasi/command`, got:\n{reject_wasi_err}"
+  );
+
+  // 3. Unused `defmacro` with mismatched `:schema` arity is still validated and rejected during preprocessing.
+  let bad_macro_path = root.path().join("bad_unused_macro.cirru");
+  let bad_macro_snapshot = r#"{} (:package |bad-unused-macro)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.macro/main!) (:mode :native) (:reload-fn 'demo.macro/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.macro
+    %{} 'FileEntry
+      :defs $ {}
+        'broken-unused-macro $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro broken-unused-macro (a b) a
+          :examples $ []
+          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.macro
+"#;
+  fs::write(&bad_macro_path, bad_macro_snapshot).expect("write bad_unused_macro snapshot");
+  let bad_macro_out = run_calcit(
+    root.path(),
+    &[bad_macro_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
+  );
+  assert!(
+    !bad_macro_out.status.success(),
+    "unused defmacro with mismatched schema arity must fail preprocessing"
+  );
+}

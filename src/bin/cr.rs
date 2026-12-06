@@ -433,8 +433,417 @@ fn resolve_public_wasm_options(
 }
 
 #[cfg(feature = "wasm")]
-fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), String> {
-  if options.boundary != calcit::wasm::WasmBoundary::Native {
+fn expand_perceus_type_aliases_in_ns_with_visited(
+  ty: &Arc<calcit::CalcitTypeAnnotation>,
+  ns: &str,
+  visited: &HashSet<String>,
+) -> Arc<calcit::CalcitTypeAnnotation> {
+  use calcit::CalcitTypeAnnotation;
+
+  calcit::calcit::type_refs::map_type_references(ty.clone(), &|name, args| {
+    let raw_key = name.as_ref().to_owned();
+    let candidate = Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), args.clone()));
+    if !visited.contains(&raw_key) {
+      let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&candidate);
+      if !Arc::ptr_eq(&expanded, &candidate) && expanded.as_ref() != candidate.as_ref() {
+        let mut next_visited = visited.clone();
+        next_visited.insert(raw_key);
+        return expand_perceus_type_aliases_in_ns_with_visited(&expanded, ns, &next_visited);
+      }
+    }
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    if !stripped.contains('/') && !matches!(stripped, "Option" | "Result" | "Self") {
+      let q_name = format!("{ns}/{stripped}");
+      if !visited.contains(&q_name) {
+        let qualified = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(q_name.as_str()), args));
+        let q_exp = CalcitTypeAnnotation::expand_value_type_aliases(&qualified);
+        if !Arc::ptr_eq(&q_exp, &qualified) && q_exp.as_ref() != qualified.as_ref() {
+          let mut next_visited = visited.clone();
+          next_visited.insert(raw_key);
+          next_visited.insert(q_name);
+          return expand_perceus_type_aliases_in_ns_with_visited(&q_exp, ns, &next_visited);
+        }
+      }
+    }
+    candidate
+  })
+}
+
+#[cfg(feature = "wasm")]
+fn expand_perceus_type_aliases_in_ns(ty: &Arc<calcit::CalcitTypeAnnotation>, ns: &str) -> Arc<calcit::CalcitTypeAnnotation> {
+  let visited = HashSet::new();
+  expand_perceus_type_aliases_in_ns_with_visited(ty, ns, &visited)
+}
+
+#[cfg(feature = "wasm")]
+fn substitute_self_type_in_ann(
+  ty: &Arc<calcit::CalcitTypeAnnotation>,
+  concrete_self: &Arc<calcit::CalcitTypeAnnotation>,
+) -> Arc<calcit::CalcitTypeAnnotation> {
+  use calcit::CalcitTypeAnnotation;
+
+  let mut sub = std::collections::HashMap::new();
+  sub.insert(Arc::from("Self"), concrete_self.clone());
+  let step = ty.substitute_type_vars(&sub);
+  calcit::calcit::type_refs::map_type_references(step, &|name, args| {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    if stripped == "Self" && args.is_empty() {
+      concrete_self.clone()
+    } else {
+      Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), args))
+    }
+  })
+}
+
+#[cfg(feature = "wasm")]
+fn find_concrete_local_type_in_expr(
+  expr: &calcit::typed_ir::TypedExpr,
+  target_sym: &str,
+  target_idx: u16,
+) -> Option<Arc<calcit::CalcitTypeAnnotation>> {
+  use calcit::CalcitTypeAnnotation;
+  use calcit::typed_ir::TypedExprKind;
+
+  let is_self_or_unresolved = |t: &CalcitTypeAnnotation| match t {
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeVar(_) => true,
+    CalcitTypeAnnotation::TypeRef(n, _) => n.trim_start_matches('\'').trim_start_matches(':') == "Self",
+    _ => false,
+  };
+
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } if sym.as_ref() == target_sym && *idx == target_idx && !is_self_or_unresolved(&expr.ty) => {
+      Some(expr.ty.clone())
+    }
+    TypedExprKind::Let { binding, init, body } => find_concrete_local_type_in_expr(init, target_sym, target_idx).or_else(|| {
+      if binding.sym.as_ref() == target_sym && binding.idx == target_idx {
+        None
+      } else {
+        body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      }
+    }),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => find_concrete_local_type_in_expr(cond, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_expr(then_branch, target_sym, target_idx))
+      .or_else(|| find_concrete_local_type_in_expr(else_branch, target_sym, target_idx)),
+    TypedExprKind::Recur(items)
+    | TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. } => items
+      .iter()
+      .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx)),
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => args
+      .iter()
+      .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx)),
+    TypedExprKind::CallDynamic { callee, args } => find_concrete_local_type_in_expr(callee, target_sym, target_idx).or_else(|| {
+      args
+        .iter()
+        .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+    }),
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      find_concrete_local_type_in_expr(receiver, target_sym, target_idx).or_else(|| {
+        args
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      })
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => find_concrete_local_type_in_expr(trait_ref, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_expr(receiver, target_sym, target_idx))
+      .or_else(|| {
+        args
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      }),
+    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
+      find_concrete_local_type_in_expr(target, target_sym, target_idx)
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      find_concrete_local_type_in_expr(target, target_sym, target_idx).or_else(|| {
+        updates
+          .iter()
+          .find_map(|u| find_concrete_local_type_in_expr(&u.value, target_sym, target_idx))
+      })
+    }
+    TypedExprKind::StructConstruct { fields, .. } => fields
+      .iter()
+      .find_map(|(_, v)| find_concrete_local_type_in_expr(v, target_sym, target_idx)),
+    TypedExprKind::EnumConstruct { payloads, .. } => payloads
+      .iter()
+      .find_map(|p| find_concrete_local_type_in_expr(p, target_sym, target_idx)),
+    TypedExprKind::Match { scrutinee, arms, .. } => find_concrete_local_type_in_expr(scrutinee, target_sym, target_idx).or_else(|| {
+      arms.iter().find_map(|a| {
+        let shadowed = matches!(
+          &a.pattern,
+          calcit::typed_ir::TypedMatchPattern::Variant { bindings, .. }
+            if bindings.iter().any(|b| b.sym.as_ref() == target_sym && b.idx == target_idx)
+        );
+        if shadowed {
+          None
+        } else {
+          find_concrete_local_type_in_expr(&a.body, target_sym, target_idx)
+        }
+      })
+    }),
+    TypedExprKind::MapLiteral { entries, .. } => entries.iter().find_map(|(k, v)| {
+      find_concrete_local_type_in_expr(k, target_sym, target_idx)
+        .or_else(|| find_concrete_local_type_in_expr(v, target_sym, target_idx))
+    }),
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      find_concrete_local_type_in_expr(value, target_sym, target_idx)
+    }
+    TypedExprKind::AnyDowncast { boxed, .. } => find_concrete_local_type_in_expr(boxed, target_sym, target_idx),
+    TypedExprKind::Lambda(f) => {
+      let shadowed = f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx)
+        || f
+          .rest_param
+          .as_ref()
+          .is_some_and(|rp| rp.sym.as_ref() == target_sym && rp.idx == target_idx);
+      if shadowed {
+        None
+      } else {
+        f.body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_expr(e, target_sym, target_idx))
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => find_concrete_local_type_in_expr(target, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_expr(value, target_sym, target_idx)),
+    _ => None,
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn normalize_perceus_typed_fn(f: &mut calcit::typed_ir::TypedFn, ns: &str) {
+  for p in &mut f.params {
+    p.ty = expand_perceus_type_aliases_in_ns(&p.ty, ns);
+  }
+  if let Some(rp) = &mut f.rest_param {
+    rp.ty = expand_perceus_type_aliases_in_ns(&rp.ty, ns);
+  }
+  f.return_ty = expand_perceus_type_aliases_in_ns(&f.return_ty, ns);
+  for e in &mut f.body {
+    normalize_perceus_typed_expr(e, ns);
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn normalize_perceus_typed_expr(expr: &mut calcit::typed_ir::TypedExpr, ns: &str) {
+  use calcit::CalcitTypeAnnotation;
+  use calcit::typed_ir::TypedExprKind;
+
+  expr.ty = expand_perceus_type_aliases_in_ns(&expr.ty, ns);
+  match &mut expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      binding.ty = expand_perceus_type_aliases_in_ns(&binding.ty, ns);
+      normalize_perceus_typed_expr(init, ns);
+      if binding.sym.as_ref() == "_"
+        && matches!(binding.ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+        && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+      {
+        binding.ty = init.ty.clone();
+      }
+      for e in body {
+        normalize_perceus_typed_expr(e, ns);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      normalize_perceus_typed_expr(cond, ns);
+      normalize_perceus_typed_expr(then_branch, ns);
+      normalize_perceus_typed_expr(else_branch, ns);
+    }
+    TypedExprKind::Recur(items) | TypedExprKind::Do(items) | TypedExprKind::TupleLiteral { elements: items } => {
+      for e in items {
+        normalize_perceus_typed_expr(e, ns);
+      }
+    }
+    TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      *elem_ty = expand_perceus_type_aliases_in_ns(elem_ty, ns);
+      for e in elements {
+        normalize_perceus_typed_expr(e, ns);
+      }
+    }
+    TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
+      *key_ty = expand_perceus_type_aliases_in_ns(key_ty, ns);
+      *val_ty = expand_perceus_type_aliases_in_ns(val_ty, ns);
+      for (k, v) in entries {
+        normalize_perceus_typed_expr(k, ns);
+        normalize_perceus_typed_expr(v, ns);
+      }
+    }
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
+      for a in args {
+        normalize_perceus_typed_expr(a, ns);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      normalize_perceus_typed_expr(callee, ns);
+      for a in args {
+        normalize_perceus_typed_expr(a, ns);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      normalize_perceus_typed_expr(receiver, ns);
+      for a in args {
+        normalize_perceus_typed_expr(a, ns);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      normalize_perceus_typed_expr(trait_ref, ns);
+      normalize_perceus_typed_expr(receiver, ns);
+      for a in args {
+        normalize_perceus_typed_expr(a, ns);
+      }
+    }
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      if let Some(s) = struct_def {
+        let mut cloned = (**s).clone();
+        cloned.field_types = Arc::new(
+          cloned
+            .field_types
+            .iter()
+            .map(|ft| expand_perceus_type_aliases_in_ns(ft, ns))
+            .collect(),
+        );
+        *s = Arc::new(cloned);
+      }
+      for (_, v) in fields {
+        normalize_perceus_typed_expr(v, ns);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } | TypedExprKind::TupleNth { tuple: target, .. } => {
+      normalize_perceus_typed_expr(target, ns);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      normalize_perceus_typed_expr(target, ns);
+      for u in updates {
+        normalize_perceus_typed_expr(&mut u.value, ns);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        normalize_perceus_typed_expr(p, ns);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      normalize_perceus_typed_expr(scrutinee, ns);
+      for arm in arms {
+        if let calcit::typed_ir::TypedMatchPattern::Variant { bindings, .. } = &mut arm.pattern {
+          for b in bindings {
+            b.ty = expand_perceus_type_aliases_in_ns(&b.ty, ns);
+          }
+        }
+        normalize_perceus_typed_expr(&mut arm.body, ns);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      normalize_perceus_typed_expr(value, ns);
+    }
+    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
+      *target_ty = expand_perceus_type_aliases_in_ns(target_ty, ns);
+      normalize_perceus_typed_expr(boxed, ns);
+    }
+    TypedExprKind::Lambda(f) => normalize_perceus_typed_fn(f, ns),
+    TypedExprKind::ResetRef { target, value } => {
+      normalize_perceus_typed_expr(target, ns);
+      normalize_perceus_typed_expr(value, ns);
+    }
+    _ => {}
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn normalize_typed_program_for_perceus(program: &mut calcit::typed_ir::TypedProgram) {
+  use calcit::CalcitTypeAnnotation;
+  use calcit::typed_ir::TypedDefKind;
+
+  for (ns_arc, module) in &mut program.modules {
+    let ns = ns_arc.as_ref();
+    for (def_name, def) in &mut module.defs {
+      def.schema = expand_perceus_type_aliases_in_ns(&def.schema, ns);
+      match &mut def.kind {
+        TypedDefKind::Function(f) => {
+          normalize_perceus_typed_fn(f, ns);
+          if def_name.contains(":impl-")
+            && f.params.first().is_some_and(|p0| match p0.ty.as_ref() {
+              CalcitTypeAnnotation::TypeVar(v) => v.as_ref() == "Self",
+              CalcitTypeAnnotation::TypeRef(n, _) => n.trim_start_matches('\'').trim_start_matches(':') == "Self",
+              _ => false,
+            })
+          {
+            let p0_sym = f.params[0].sym.clone();
+            let p0_idx = f.params[0].idx;
+            if let Some(concrete_self) = f.body.iter().find_map(|e| find_concrete_local_type_in_expr(e, &p0_sym, p0_idx)) {
+              for p in &mut f.params {
+                p.ty = substitute_self_type_in_ann(&p.ty, &concrete_self);
+              }
+              f.return_ty = substitute_self_type_in_ann(&f.return_ty, &concrete_self);
+              def.schema = substitute_self_type_in_ann(&def.schema, &concrete_self);
+            }
+          }
+        }
+        TypedDefKind::GlobalRef { init, value_ty } => {
+          *value_ty = expand_perceus_type_aliases_in_ns(value_ty, ns);
+          normalize_perceus_typed_expr(init, ns);
+        }
+        TypedDefKind::StructDef(s) => {
+          let mut cloned = (**s).clone();
+          cloned.field_types = Arc::new(
+            cloned
+              .field_types
+              .iter()
+              .map(|ft| expand_perceus_type_aliases_in_ns(ft, ns))
+              .collect(),
+          );
+          *s = Arc::new(cloned);
+        }
+        TypedDefKind::ImplDef(imp) => {
+          for (_, m_expr) in &mut imp.methods {
+            normalize_perceus_typed_expr(m_expr, ns);
+          }
+        }
+        TypedDefKind::Const(e) => normalize_perceus_typed_expr(e, ns),
+        TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
+  }
+}
+
+#[cfg(feature = "wasm")]
+fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -> Result<(), String> {
+  let cmd_label = if is_wasi {
+    "calcit wasi --perceus"
+  } else {
+    "calcit wasm --perceus"
+  };
+  if is_wasi {
+    if options.world != calcit::wasm::WasiWorld::Command {
+      return Err("`calcit wasi --perceus` currently supports `--world command` only.".to_owned());
+    }
+    if options.emit_core {
+      return Err(
+        "`calcit wasi --perceus` already emits a standalone linear-memory WASI command module; omit `--emit-core`.".to_owned(),
+      );
+    }
+    if options.boundary != calcit::wasm::WasmBoundary::Native {
+      return Err(
+        "`calcit wasi --perceus` emits a standalone linear-memory WASI Preview 1 command module and cannot be combined with `--boundary component`."
+          .to_owned(),
+      );
+    }
+  } else if options.boundary != calcit::wasm::WasmBoundary::Native {
     return Err("`calcit wasm --perceus` emits standalone linear-memory core modules and requires `--boundary native`.".to_owned());
   }
   if let Some(output_file) = options.output_file.as_deref()
@@ -475,10 +884,19 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
 
   let base_dir = input_path.parent().unwrap_or_else(|| std::path::Path::new("."));
   let module_folder = calcit::project_module_folder(base_dir);
+  let required_module_target = if is_wasi {
+    match options.world {
+      calcit::wasm::WasiWorld::Command => snapshot::ModuleTarget::WasiCommand,
+      calcit::wasm::WasiWorld::Http => snapshot::ModuleTarget::WasiHttp,
+      calcit::wasm::WasiWorld::Realtime => snapshot::ModuleTarget::WasiRealtime,
+    }
+  } else {
+    snapshot::ModuleTarget::Wasm
+  };
   let module_paths = snapshot.active_entry()?.modules.clone();
   for module_path in &module_paths {
     let loaded = calcit::load_module(module_path, base_dir, &module_folder)?;
-    if !snapshot::ModuleTarget::supports(&loaded.targets, snapshot::ModuleTarget::Wasm) {
+    if !snapshot::ModuleTarget::supports(&loaded.targets, required_module_target) {
       let declared = loaded
         .targets
         .iter()
@@ -486,9 +904,10 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
         .collect::<Vec<_>>()
         .join(", ");
       return Err(format!(
-        "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:wasm`",
+        "[{}] module `{}` ({module_path}) declares `:targets` [{declared}], which does not support `:{}`",
         snapshot::MODULE_TARGET_INCOMPATIBLE_ERROR,
-        loaded.package
+        loaded.package,
+        required_module_target.as_str()
       ));
     }
     target_namespaces.extend(loaded.files.keys().filter(|ns| !ns.ends_with(".$meta")).cloned());
@@ -536,12 +955,37 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
     format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
   })?;
 
+  let code_head_is = |code: &cirru_parser::Cirru, heads: &[&str]| -> bool {
+    let inner = match code {
+      cirru_parser::Cirru::List(items) if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(h)) if h.as_ref() == "quote") => {
+        items.get(1).unwrap_or(code)
+      }
+      other => other,
+    };
+    matches!(
+      inner,
+      cirru_parser::Cirru::List(items)
+        if matches!(items.first(), Some(cirru_parser::Cirru::Leaf(head)) if heads.contains(&head.as_ref()))
+    )
+  };
+
   let mut ordered_namespaces: Vec<&String> = target_namespaces.iter().collect();
   ordered_namespaces.sort();
   for ns in ordered_namespaces {
     let mut def_names = program::list_source_def_names(ns);
     def_names.sort();
     for def_name in &def_names {
+      let is_deftype = snapshot
+        .files
+        .get(ns)
+        .and_then(|f| {
+          let key: &str = def_name;
+          f.defs.get(key)
+        })
+        .is_some_and(|entry| code_head_is(&entry.code, &["deftype"]));
+      if is_deftype {
+        continue;
+      }
       runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
         let headline = failure.headline();
         let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
@@ -573,8 +1017,29 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
   }
 
   let compiled = program::clone_compiled_program_snapshot()?;
-  let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
-  let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
+  let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
+  for (ns, module) in &mut typed_program.modules {
+    if let Some(file) = snapshot.files.get(ns.as_ref()) {
+      module.defs.retain(|def_name, _| {
+        !file
+          .defs
+          .get(def_name.as_ref())
+          .is_some_and(|e| code_head_is(&e.code, &["deftype", "defmacro"]))
+      });
+    }
+  }
+  normalize_typed_program_for_perceus(&mut typed_program);
+
+  let (_lint_report, mut lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
+  lint_errors.retain(|err| {
+    !(err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::UnresolvedGlobal
+      && matches!(
+        err.message.as_str(),
+        "unresolved direct call target `calcit.core/println`"
+          | "unresolved direct call target `calcit.core/eprintln`"
+          | "unresolved direct call target `calcit.core/echo`"
+      ))
+  });
   if !lint_errors.is_empty() {
     let details = lint_errors
       .iter()
@@ -582,7 +1047,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
       .collect::<Vec<_>>()
       .join("\n  - ");
     return Err(format!(
-      "calcit wasm --perceus rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
+      "{cmd_label} rejected unsupported host or untyped construct(s) in Typed Core IR ({} error(s)):\n  - {}",
       lint_errors.len(),
       details
     ));
@@ -592,16 +1057,16 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
   if !audit.is_clean_static_core() {
     let mut details = Vec::new();
     for item in &audit.js_host_boundary_expressions {
-      details.push(format!("JS/host boundary construct: {item}"));
+      details.push(format!("{item} [js-host-boundary]: JS/host boundary construct"));
     }
     for item in &audit.opaque_expressions {
-      details.push(format!("unsupported opaque construct: {item}"));
+      details.push(format!("{item} [opaque-node]: unsupported opaque construct"));
     }
     for item in &audit.dynamic_expressions {
-      details.push(format!("untyped Dynamic expression: {item}"));
+      details.push(format!("{item} [dynamic-leakage]: untyped Dynamic expression"));
     }
     return Err(format!(
-      "calcit wasm --perceus requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
+      "{cmd_label} requires portable Static Core IR ({} unsupported construct(s)):\n  - {}",
       details.len(),
       details.join("\n  - ")
     ));
@@ -611,10 +1076,11 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions) -> Result<(), St
     &typed_program,
     &calcit_wasm::PerceusWasmOptions {
       entry: Some((init_ns, init_def)),
+      wasi: is_wasi,
       ..Default::default()
     },
   )
-  .map_err(|err| format!("calcit wasm --perceus failed: {err}"))?;
+  .map_err(|err| format!("{cmd_label} failed: {err}"))?;
 
   let duration_ms = Instant::now().duration_since(started_time).as_micros() as f64 / 1000.0;
   if options.check_only {
@@ -860,7 +1326,7 @@ fn run_cli() -> Result<(), String> {
       )?;
       options.boundary = command.boundary.parse()?;
       if command.perceus {
-        return run_perceus_wasm_cli(&options);
+        return run_perceus_wasm_cli(&options, false);
       }
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Core);
     }
@@ -882,9 +1348,21 @@ fn run_cli() -> Result<(), String> {
         command.entry.as_deref(),
         command.check_only,
       )?;
-      options.boundary = command.boundary.parse()?;
       options.world = command.world.parse()?;
       options.emit_core = command.emit_core;
+      if command.perceus {
+        let explicit_boundary = raw_args
+          .iter()
+          .skip_while(|arg| arg.as_str() != "wasi")
+          .any(|arg| arg == "--boundary" || arg.starts_with("--boundary="));
+        options.boundary = if explicit_boundary {
+          command.boundary.parse()?
+        } else {
+          calcit::wasm::WasmBoundary::Native
+        };
+        return run_perceus_wasm_cli(&options, true);
+      }
+      options.boundary = command.boundary.parse()?;
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
     }
     #[cfg(not(feature = "wasm"))]

@@ -163,18 +163,86 @@ fn run_typed_ir_js(home: &Path, snapshot: &Path, out_dir: &Path) -> (String, f64
   (node_stdout, val)
 }
 
-/// Assert that Native, WASM (Wasmtime), and Typed Core IR JS (Node.js) all
+/// Compile a snapshot with `calcit wasm --perceus` and execute `run` & `main` in Wasmtime,
+/// asserting zero heap leaks (`__perceus_live_allocs() == 0`).
+fn run_perceus_wasm(home: &Path, snapshot: &Path, out_dir: &Path) -> f64 {
+  let compile = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none"])
+    .arg(snapshot)
+    .args(["wasm", "--perceus", "--emit-path"])
+    .arg(out_dir)
+    .output()
+    .expect("run calcit wasm --perceus");
+  let stdout = String::from_utf8_lossy(&compile.stdout);
+  let stderr = String::from_utf8_lossy(&compile.stderr);
+  assert!(
+    compile.status.success(),
+    "calcit wasm --perceus failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+
+  let wasm_file: PathBuf = out_dir.join("program.wasm");
+  let wasm_bytes = fs::read(&wasm_file).expect("read Perceus program.wasm");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile Perceus WASM module");
+  let limits = StoreLimitsBuilder::new().memory_size(EIGHT_MIB).build();
+  let mut store = Store::new(&engine, limits);
+  store.limiter(|state| state);
+  let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate standalone Perceus WASM module");
+
+  let run_val = instance
+    .get_typed_func::<(), f64>(&mut store, "run")
+    .expect("Perceus WASM module must export `run: () -> f64`")
+    .call(&mut store, ())
+    .expect("execute Perceus WASM `run`");
+  let live_after_run = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("Perceus WASM module must export `__perceus_live_allocs`")
+    .call(&mut store, ())
+    .expect("read `__perceus_live_allocs` after `run`");
+  assert_eq!(live_after_run, 0, "Perceus WASM `run` leaked {live_after_run} heap allocation(s)");
+
+  let main_val = instance
+    .get_typed_func::<(), f64>(&mut store, "main")
+    .expect("Perceus WASM module must export `main: () -> f64`")
+    .call(&mut store, ())
+    .expect("execute Perceus WASM `main`");
+  let live_after_main = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("Perceus WASM module must export `__perceus_live_allocs`")
+    .call(&mut store, ())
+    .expect("read `__perceus_live_allocs` after `main`");
+  assert_eq!(
+    live_after_main, 0,
+    "Perceus WASM `main` leaked {live_after_main} heap allocation(s)"
+  );
+  assert_eq!(
+    run_val.to_bits(),
+    main_val.to_bits(),
+    "Perceus WASM `run` vs `main` mismatch: {run_val} vs {main_val}"
+  );
+
+  run_val
+}
+
+/// Assert that Native, legacy WASM (Wasmtime), Typed Core IR JS (Node.js), and
+/// Perceus RC WASM (`wasm --perceus` in Wasmtime with `live_allocs == 0`) all
 /// produce the exact same bit-for-bit numeric result `expected`.
 fn assert_three_way_parity(label: &str, entry_ns: &str, snapshot_src: &str, expected: f64) {
   let root = tempfile::tempdir().expect("create temp workspace");
   let snapshot_path = root.path().join("calcit.cirru");
   let wasm_out = root.path().join("wasm-out");
+  let perceus_wasm_out = root.path().join("perceus-wasm-out");
   let js_out = root.path().join("js-out");
   fs::write(&snapshot_path, snapshot_src).expect("write temp snapshot");
 
   let (native_str, native_val) = run_native(root.path(), &snapshot_path, entry_ns);
   let wasm_val = run_wasm(root.path(), &snapshot_path, &wasm_out);
   let (js_str, js_val) = run_typed_ir_js(root.path(), &snapshot_path, &js_out);
+  let perceus_wasm_val = run_perceus_wasm(root.path(), &snapshot_path, &perceus_wasm_out);
 
   assert_eq!(
     native_val.to_bits(),
@@ -190,6 +258,11 @@ fn assert_three_way_parity(label: &str, entry_ns: &str, snapshot_src: &str, expe
     js_val.to_bits(),
     expected.to_bits(),
     "[{label}] typed-ir JS result mismatch: got {js_val} (`{js_str}`), expected {expected}"
+  );
+  assert_eq!(
+    perceus_wasm_val.to_bits(),
+    expected.to_bits(),
+    "[{label}] Perceus WASM (`wasm --perceus`) result mismatch: got {perceus_wasm_val}, expected {expected}"
   );
   assert_eq!(
     native_str, js_str,

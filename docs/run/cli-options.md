@@ -718,6 +718,23 @@ wasmtime run -S p3 -W component-model-more-async-builtins=y \
 - `--world realtime` 仅支持 `--boundary component`，且在可达闭包内禁用标准流打印、文件、环境变量、命令行参数、时钟、随机数与 `quit!` 等宿主能力（`E_WASI_REALTIME_CAPABILITY`）。
 - 未传 `--emit-core` 时禁止在入口包声明 `defwasm-import` 或规定 5 个导出以外的 `defwasm-export`（`E_WASI_REALTIME_IMPORT` / `E_WASI_REALTIME_EXPORT`）。
 
+### Perceus RC 线性内存后端（`--perceus`）
+
+在 `calcit wasm` 或 `calcit wasi` 中传入 `--perceus`，可通过统一的 Typed Core IR 与 Perceus 引用计数及原地内存复用分析直接生成自包含的线性内存 `.wasm` 模块，运行时无需垃圾回收器或外部宿主内存分配器：
+
+```bash
+# 生成独立线性内存 core module（导出 main、defwasm-export 符号及 Perceus 计数探针）
+calcit calcit.cirru wasm --perceus --emit-path target/perceus-wasm
+calcit calcit.cirru wasm --perceus -o target/perceus-wasm/program.wasm
+calcit calcit.cirru wasm --perceus --check-only
+
+# 生成可直接由 Wasmtime 运行的 WASI Preview 1 command 模块（支持 str 字符串格式化构造与 println / echo / eprintln 标准流输出）
+calcit calcit.cirru wasi --perceus -o target/perceus-wasi/program.wasm
+wasmtime run target/perceus-wasi/program.wasm
+```
+
+`calcit wasm --perceus` 与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 额外导入 `wasi_snapshot_preview1::fd_write` 并导出零参数 `_start` 入口，支持通过 `println`、`echo` 与 `eprintln` 进行标准流输出，并支持使用 `str` 进行字符串格式化与构造。生成的模块同时导出 `__perceus_live_allocs`、`__perceus_total_allocs` 与 `__perceus_reuse_hits`，便于宿主与回归测试校验零内存泄漏与原地复用命中。
+
 ## Markdown 代码块检查
 
 使用 `docs check-md` 验证 Markdown 文件中的 Cirru 代码块：
@@ -758,3 +775,9 @@ Recommended block modes:
 - `cirru.no-run`: preprocess + parse when runtime setup is unavailable
 - `cirru.no-check`: parse only for illustrative snippets
 - `cirru.edn`: not Calcit code — parse as EDN data, for schema/config snippets such as `CodeEntry :schema`/`:ffi` payloads
+
+## 限制
+
+- `calcit wasm --perceus` 与 `calcit wasi --perceus` 仅接受通过静态核心 IR 审计的闭合类型程序，包含开放 `Dynamic` 或 `:js-ffi` 宿主边界的快照会在编译阶段报错退出。
+- `calcit wasm --perceus` 生成无宿主依赖的纯计算模块，标准流输出需改用 `calcit wasi --perceus`。
+- `calcit wasi --perceus` 当前固定输出 WASI Preview 1 线性内存 `command` 模块，仅支持零参数入口与标准输出/错误流，暂不支持 `--world http`、`--world realtime` 或 `--boundary component`。
