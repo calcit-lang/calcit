@@ -57,14 +57,25 @@ fn analyze_typed_ir_passes_strict_on_wasmcloud_http_example_with_equivalent_edn_
     json_doc["revision"]
   );
   assert_eq!(json_doc["data"]["status"], "passed");
+  assert_eq!(json_doc["data"]["portable_ready"], true);
+  assert_eq!(json_doc["data"]["js_target_ready"], true);
   assert_eq!(json_doc["data"]["filters"]["strict"], true);
   assert_eq!(json_doc["data"]["namespaces"], serde_json::json!(["app.main"]));
   assert_eq!(json_doc["data"]["audit"]["clean"], true);
   assert_eq!(json_doc["data"]["audit"]["findings_count"], 0);
   assert_eq!(json_doc["data"]["audit"]["dynamic_expressions"], serde_json::json!([]));
   assert_eq!(json_doc["data"]["audit"]["opaque_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["findings"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["js_target"]["ready"], true);
+  assert_eq!(json_doc["data"]["js_target"]["audit_clean"], true);
+  assert_eq!(json_doc["data"]["js_target"]["findings_count"], 0);
+  assert_eq!(json_doc["data"]["js_target"]["allowed_js_host_boundary_count"], 0);
+  assert_eq!(json_doc["data"]["js_target"]["blocking_lint_error_count"], 0);
+  assert_eq!(json_doc["data"]["js_target"]["findings"], serde_json::json!([]));
   assert_eq!(json_doc["data"]["core_lint"]["verified"], true);
   assert_eq!(json_doc["data"]["core_lint"]["error_count"], 0);
+  assert_eq!(json_doc["data"]["core_lint"]["js_host_boundary_count"], 0);
+  assert_eq!(json_doc["data"]["core_lint"]["blocking_error_count"], 0);
   assert_eq!(json_doc["data"]["core_lint"]["errors"], serde_json::json!([]));
   assert!(
     json_doc["data"]["core_lint"]["definitions_checked"].as_u64().unwrap_or(0) >= 8,
@@ -105,6 +116,9 @@ fn analyze_typed_ir_passes_strict_on_wasmcloud_http_example_with_equivalent_edn_
     "expected human output with --ns app.main --strict to succeed:\nstdout:\n{human_stdout}\nstderr:\n{human_stderr}"
   );
   assert!(human_stdout.contains("# Typed Core IR & Perceus RC Analysis"));
+  assert!(human_stdout.contains("- portable ready: true"));
+  assert!(human_stdout.contains("- js target ready: true"));
+  assert!(human_stdout.contains("## Typed Core JS Target Readiness"));
   assert!(human_stdout.contains("## Core Lint Type Verification"));
   assert!(human_stdout.contains("- clean: true"));
   assert!(human_stdout.contains("- error count: 0"));
@@ -215,7 +229,11 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
   );
   let non_strict_doc: serde_json::Value = serde_json::from_str(non_strict_stdout.trim()).expect("parse JSON");
   assert_eq!(non_strict_doc["data"]["status"], "failed");
+  assert_eq!(non_strict_doc["data"]["portable_ready"], false);
+  assert_eq!(non_strict_doc["data"]["js_target_ready"], false);
   assert_eq!(non_strict_doc["data"]["audit"]["clean"], false);
+  assert_eq!(non_strict_doc["data"]["js_target"]["ready"], false);
+  assert_eq!(non_strict_doc["data"]["js_target"]["audit_clean"], false);
   assert!(
     non_strict_doc["data"]["audit"]["findings_count"].as_u64().unwrap_or(0) >= 1,
     "expected findings_count >= 1, got: {}",
@@ -228,20 +246,36 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
     dyn_locs.iter().any(|loc| loc.as_str() == Some("demo.bad/bad-dyn")),
     "expected demo.bad/bad-dyn in dynamic_expressions, got: {dyn_locs:?}"
   );
+  let js_findings = non_strict_doc["data"]["js_target"]["findings"]
+    .as_array()
+    .expect("js_target.findings should be an array");
+  assert!(
+    js_findings.iter().any(|item| {
+      item["owner"] == "demo.bad/bad-dyn" && item["kind"] == "dynamic" && item["remedy"].as_str().is_some_and(|r| r.contains("any:box"))
+    }),
+    "expected actionable dynamic remedy in js_target.findings, got: {js_findings:?}"
+  );
   assert_eq!(non_strict_doc["data"]["core_lint"]["verified"], false);
   assert!(
     non_strict_doc["data"]["core_lint"]["error_count"].as_u64().unwrap_or(0) >= 1,
     "expected Core Lint error_count >= 1, got: {}",
     non_strict_doc["data"]["core_lint"]
   );
+  assert!(
+    non_strict_doc["data"]["core_lint"]["blocking_error_count"].as_u64().unwrap_or(0) >= 1,
+    "expected blocking_error_count >= 1, got: {}",
+    non_strict_doc["data"]["core_lint"]
+  );
   let lint_errors = non_strict_doc["data"]["core_lint"]["errors"]
     .as_array()
     .expect("core_lint.errors should be an array");
   assert!(
-    lint_errors
-      .iter()
-      .any(|err| err["owner"] == "demo.bad/bad-dyn" && err["kind"] == "dynamic-leakage"),
-    "expected dynamic-leakage Core Lint error on demo.bad/bad-dyn, got: {lint_errors:?}"
+    lint_errors.iter().any(|err| {
+      err["owner"] == "demo.bad/bad-dyn"
+        && err["kind"] == "dynamic-leakage"
+        && err["remedy"].as_str().is_some_and(|r| r.contains("any:downcast"))
+    }),
+    "expected dynamic-leakage Core Lint error with actionable remedy on demo.bad/bad-dyn, got: {lint_errors:?}"
   );
 
   let non_strict_edn = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "edn"]);
@@ -253,6 +287,14 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
     json_envelope_as_edn(&non_strict_doc),
     "failing EDN and JSON envelopes must also be semantically equivalent"
   );
+
+  let non_strict_human = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir"]);
+  let non_strict_human_stdout = String::from_utf8_lossy(&non_strict_human.stdout);
+  assert!(non_strict_human.status.success());
+  assert!(non_strict_human_stdout.contains("- portable ready: false"));
+  assert!(non_strict_human_stdout.contains("- js target ready: false"));
+  assert!(non_strict_human_stdout.contains("any:box"));
+  assert!(non_strict_human_stdout.contains("any:downcast"));
 
   let strict = run_calcit(
     root.path(),
@@ -268,8 +310,147 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
   let strict_doc: serde_json::Value =
     serde_json::from_str(strict_stdout.trim()).expect("--strict failure must still emit single valid JSON on stdout");
   assert_eq!(strict_doc["data"]["audit"]["clean"], false);
+  assert_eq!(strict_doc["data"]["js_target_ready"], false);
   assert!(
     strict_stderr.contains("Typed Core IR strict audit failed"),
     "expected strict failure message on stderr, got: {strict_stderr}"
+  );
+}
+
+#[test]
+fn analyze_typed_ir_marks_authorized_js_ffi_try_js_cast_adapter_ready_for_typed_js() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"{} (:package |typed-ir-js-ffi-cli)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ffi/main!) (:mode :js) (:reload-fn 'demo.ffi/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ffi
+    %{} 'FileEntry
+      :defs $ {}
+        'CanvasHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal CanvasHost (:target :node)
+            :width 'Number
+            .measure $ Fn CanvasHost (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'read-canvas-width $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-canvas-width (raw)
+            match (try-js-cast raw CanvasHost)
+              (:some host) (&+ (.-width host) (.measure host))
+              (:none) 0
+          :examples $ []
+          :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+        'pure-total $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pure-total (a b) (&+ a b)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (pure-total 10 20)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ffi
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write temp snapshot");
+
+  let json_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "json"]);
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+  assert!(
+    json_out.status.success(),
+    "expected non-strict analyze typed-ir on :js-ffi adapter to exit 0:\nstdout:\n{json_stdout}\nstderr:\n{json_stderr}"
+  );
+
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("stdout should parse as JSON");
+  assert_eq!(json_doc["data"]["status"], "failed");
+  assert_eq!(json_doc["data"]["portable_ready"], false);
+  assert_eq!(json_doc["data"]["js_target_ready"], true);
+  assert_eq!(json_doc["data"]["audit"]["clean"], false);
+  assert_eq!(json_doc["data"]["audit"]["dynamic_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["audit"]["opaque_expressions"], serde_json::json!([]));
+  assert!(
+    json_doc["data"]["audit"]["js_host_boundary_expressions"]
+      .as_array()
+      .is_some_and(|items| items.iter().any(|loc| loc == "demo.ffi/read-canvas-width")),
+    "expected portable static-core audit to flag demo.ffi/read-canvas-width: {}",
+    json_doc["data"]["audit"]
+  );
+  assert!(
+    json_doc["data"]["audit"]["findings"].as_array().is_some_and(|items| {
+      items.iter().any(|item| {
+        item["owner"] == "demo.ffi/read-canvas-width"
+          && item["kind"] == "js-host-boundary"
+          && item["remedy"].as_str().is_some_and(|r| r.contains("calcit js --typed-ir"))
+      })
+    }),
+    "expected portable audit remedy explaining :js-ffi validity for Typed Core JS: {}",
+    json_doc["data"]["audit"]["findings"]
+  );
+
+  assert_eq!(json_doc["data"]["js_target"]["ready"], true);
+  assert_eq!(json_doc["data"]["js_target"]["audit_clean"], true);
+  assert_eq!(json_doc["data"]["js_target"]["findings_count"], 0);
+  assert_eq!(json_doc["data"]["js_target"]["findings"], serde_json::json!([]));
+  assert!(
+    json_doc["data"]["js_target"]["allowed_js_host_boundary_count"]
+      .as_u64()
+      .unwrap_or(0)
+      >= 1
+  );
+  assert_eq!(json_doc["data"]["js_target"]["blocking_lint_error_count"], 0);
+
+  assert_eq!(json_doc["data"]["core_lint"]["verified"], false);
+  assert_eq!(json_doc["data"]["core_lint"]["blocking_error_count"], 0);
+  assert!(json_doc["data"]["core_lint"]["js_host_boundary_count"].as_u64().unwrap_or(0) >= 1);
+  assert!(
+    json_doc["data"]["core_lint"]["errors"].as_array().is_some_and(|errs| {
+      !errs.is_empty()
+        && errs
+          .iter()
+          .all(|err| err["kind"] == "js-host-boundary" && err["remedy"].as_str().is_some_and(|r| r.contains("calcit js --typed-ir")))
+    }),
+    "expected Core Lint errors on :js-ffi adapter to be exclusively js-host-boundary with Typed Core JS remedy: {}",
+    json_doc["data"]["core_lint"]
+  );
+  assert_eq!(json_doc["data"]["perceus"]["verified"], true);
+
+  let edn_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "edn"]);
+  let edn_stdout = String::from_utf8_lossy(&edn_out.stdout);
+  assert!(edn_out.status.success());
+  let edn_doc = cirru_edn::parse(edn_stdout.trim()).expect("EDN stdout should parse as a single Cirru EDN document");
+  assert_eq!(
+    edn_doc,
+    json_envelope_as_edn(&json_doc),
+    "EDN and JSON envelopes for :js-ffi adapter must be semantically equivalent"
+  );
+  if let Edn::Map(root_map) = &edn_doc
+    && let Some(Edn::Map(data_map)) = root_map.get(&Edn::tag("data"))
+  {
+    assert_eq!(data_map.get(&Edn::tag("portable-ready")), Some(&Edn::Bool(false)));
+    assert_eq!(data_map.get(&Edn::tag("js-target-ready")), Some(&Edn::Bool(true)));
+  } else {
+    panic!("expected EDN envelope with :data map");
+  }
+
+  let human_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir"]);
+  let human_stdout = String::from_utf8_lossy(&human_out.stdout);
+  assert!(human_out.status.success());
+  assert!(human_stdout.contains("- portable ready: false"));
+  assert!(human_stdout.contains("- js target ready: true"));
+  assert!(human_stdout.contains("## Typed Core JS Target Readiness"));
+  assert!(human_stdout.contains("- ready: true"));
+  assert!(human_stdout.contains("calcit js --typed-ir"));
+
+  let strict_out = run_calcit(
+    root.path(),
+    &snapshot_path,
+    &["analyze", "typed-ir", "--strict", "--format", "json"],
+  );
+  assert!(
+    !strict_out.status.success(),
+    "--strict must remain backward-compatible and exit non-zero when portable static-core audit flags :js-ffi"
   );
 }

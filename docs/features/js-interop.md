@@ -1,6 +1,6 @@
 ---
 title: "JavaScript Interop"
-summary: "JavaScript 宿主互操作规范：:js-ffi 边界、defexternal/js-cast/try-js-cast、JsNullish、Promise/js-await 与模块内嵌 JS"
+summary: "JavaScript 宿主互操作规范：Typed Core + :js-ffi 外在块边界、defexternal/js-cast/try-js-cast、JsCallable/JsString、封闭存在类型 Any 与 typed-ir 就绪审计"
 scope: "core"
 kind: "reference"
 category: "features"
@@ -12,8 +12,13 @@ aliases:
   - "defexternal"
   - "js-cast"
   - "try-js-cast"
+  - "js-callable"
+  - "js-string"
+  - "typed-ir js"
 entry_for:
   - "try-js-cast"
+  - "js-callable"
+  - "js-string"
   - "js-await"
   - "js-get"
   - "js-set"
@@ -38,6 +43,7 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 | `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
+| `Any`（`any:box` / `any:downcast`） | 应用内封闭存在类型装箱 | 用 `any:box v` 封存闭合静态类型值与编译期规范类型标识，用 `any:downcast boxed Type` 还原为 `Option Type`，替代开放 `Dynamic` |
 
 ## 2. `defexternal` + `js-cast` / `try-js-cast` 强类型宿主适配器
 
@@ -160,7 +166,45 @@ defn poll-once (url)
     :modules $ {} $ :path |node:path
 ```
 
-## 6. 门禁配置、FFI 盘点与常见诊断
+## 6. Typed Core JS（`calcit js --typed-ir`）外在块边界与封闭存在类型 `Any`
+
+Typed Core JS 后端直接从统一 Typed Core IR 生成无动态派发开销的 ES Module（`.mjs` 与 `main.mjs`）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
+
+1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在声明 `:features :js-ffi` 的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 操作（`ns :import`、`try-js-cast`、`js-cast`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
+2. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
+3. **封闭存在类型 `Any` 承接应用内异构槽位**：当组件缓存、命令载荷或插件上下文需要在不引入 `Dynamic` 的前提下存放多种闭合 Calcit 类型时，使用 `any:box` 装箱并通过 `any:downcast` 非抛错还原为 `Option<T>`：
+
+```cirru
+let
+    boxed-pair $ any:box (assert-type ([] :resize 1280) (Tuple Tag Number))
+    boxed-note $ any:box |ready
+  assert= (Option :some 1280)
+    match (any:downcast boxed-pair (Tuple Tag Number))
+      (:some pair)
+        let[] (_ width) pair
+          Option :some width
+      (:none) None
+  assert= None
+    any:downcast boxed-note (Tuple Tag Number)
+```
+
+切换到 `calcit <entry> js --typed-ir` 前，先运行 `calcit analyze typed-ir` 检查目标就绪度与迁移处方：
+
+```bash
+# 输出结构化 EDN 报告，核对 :js-target-ready 与 :portable-ready
+calcit calcit.cirru analyze typed-ir --format edn
+calcit calcit.cirru analyze typed-ir --ns app.browser --format edn
+
+# 当 :js-target-ready 为 true 时，直接从 Typed Core IR 生成 ES Module
+calcit calcit.cirru js --typed-ir --emit-path js-out
+```
+
+`analyze typed-ir` 同时给出两项就绪判定与逐项 `:remedy` 修复指引：
+
+- `:portable-ready`：为 `true` 时表示零 `Dynamic`、零 `Opaque` 且不含任何 `:js-ffi` 宿主边界，可直接作为 Browser JS 与 WASI/WASM 共享的纯静态核心模块。
+- `:js-target-ready`：为 `true` 时表示零 `Dynamic`、零 `Opaque`、Perceus 引用计数校验通过，且所有 Core Lint 宿主提示仅来自已授权 `:features :js-ffi` 边界（`:js-host-boundary`），可直接执行 `calcit js --typed-ir`。若为 `false`，报告在 `:js-target` 的 `:findings` 与 `:core-lint` 的 `:errors` 中列出阻塞定义及对应 `:remedy`。
+
+## 7. 门禁配置、FFI 盘点与常见诊断
 
 ```bash
 # 查看与收紧入口的 js-ffi 策略及目标平台
@@ -175,7 +219,7 @@ calcit analyze weak-types --ffi-evidence --format edn
 calcit calcit.cirru query context app.browser/update-banner! --format edn
 ```
 
-框架层若需要保留异构 `defref` 运行时缓存（如组件实例缓存或跨宿主桥接表），可将 `:schema` 显式写为 `quote $ Ref Dynamic (:open :cache)`，或对透传宿主句柄的函数签名附加 `(:open :host)`；`analyze weak-types` 会将其计为 `intentional-open` 且不触发弱类型未解决门禁（而 `--static-core` 仍会拒绝开放 `Ref`）。
+框架层若在传统 `calcit js` 兼容阶段仍需保留异构 `defref` 运行时缓存，可将 `:schema` 显式写为 `quote $ Ref Dynamic (:open :cache)`，或对透传宿主句柄的函数签名附加 `(:open :host)`；`analyze weak-types` 会将其计为 `intentional-open` 且不触发弱类型未解决门禁。准备切换到 `calcit js --typed-ir` 或 `--static-core` 时，应将 `Ref Dynamic (:open :cache)` 迁移为闭合 `Ref (Map Tag Any)`（配合 `any:box` / `any:downcast`）或具名 `defenum` / `(Dyn Trait)`。
 
 | 诊断编号 | 触发原因 | 修复方式 |
 | --- | --- | --- |
@@ -191,3 +235,4 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 - `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
 - `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
 - `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。
+- `calcit js --typed-ir` 要求全部可达定义不含 `Dynamic` 类型与未降级 `Opaque` 节点，且所有 JavaScript 宿主操作必须位于显式授权 `:features :js-ffi` 的边界内。
