@@ -1303,16 +1303,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
   normalize_typed_program_for_perceus(&mut typed_program);
 
-  let (_lint_report, mut lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
-  lint_errors.retain(|err| {
-    !(err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::UnresolvedGlobal
-      && matches!(
-        err.message.as_str(),
-        "unresolved direct call target `calcit.core/println`"
-          | "unresolved direct call target `calcit.core/eprintln`"
-          | "unresolved direct call target `calcit.core/echo`"
-      ))
-  });
+  let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
   if !lint_errors.is_empty() {
     let details = lint_errors
       .iter()

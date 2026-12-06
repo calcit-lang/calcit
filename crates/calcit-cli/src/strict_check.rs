@@ -1742,6 +1742,192 @@ fn run_multi_entry_all_defs(scope: &AllDefsScope) -> Result<MultiEntryCheckOutco
   })
 }
 
+/// Preprocess all definitions in `target_namespaces` for `calcit analyze typed-ir`,
+/// routing multi-target snapshots across their owning entry targets and applying
+/// `IsolatedJsFfiScopeConfig` for isolated `:js-ffi` definitions in non-JS entries.
+pub(crate) fn preprocess_definitions_for_typed_ir(
+  snapshot: &snapshot::Snapshot,
+  project_namespaces: &HashSet<String>,
+  target_namespaces: &BTreeSet<String>,
+) -> Result<(), String> {
+  let active = snapshot.active_entry()?;
+  let (init_ns, init_def) = calcit_core::util::string::extract_ns_def(&active.init_fn)?;
+  let (reload_ns, reload_def) = calcit_core::util::string::extract_ns_def(&active.reload_fn)?;
+  let selected_entries = ProgramEntries {
+    init_fn: Arc::from(active.init_fn.as_str()),
+    init_ns: Arc::from(init_ns.as_str()),
+    init_def: Arc::from(init_def.as_str()),
+    reload_fn: Arc::from(active.reload_fn.as_str()),
+    reload_ns: Arc::from(reload_ns.as_str()),
+    reload_def: Arc::from(reload_def.as_str()),
+  };
+  let scope = AllDefsScope::from_snapshot(snapshot, project_namespaces, &selected_entries)?;
+
+  let mut target_defs = Vec::new();
+  for ns in target_namespaces {
+    if let Some(file) = snapshot.files.get(ns) {
+      let mut def_names: Vec<&String> = file.defs.keys().collect();
+      def_names.sort();
+      for def_name in def_names {
+        let fqn = format!("{ns}/{def_name}");
+        if !scope.intrinsics.contains(&fqn) {
+          target_defs.push((ns.clone(), def_name.clone()));
+        }
+      }
+    }
+  }
+  if target_defs.is_empty() {
+    return Ok(());
+  }
+
+  let fallback_js_targets = match &scope.non_js_reachability {
+    Some(reachability) => collect_isolated_fallback_js_targets(snapshot, &reachability.all_non_js)?,
+    None => HashMap::new(),
+  };
+
+  let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(Vec::new());
+  let call_stack = CallStackList::default();
+
+  if scope.has_multiple_targets() {
+    let include_core = scope.roots.iter().any(|(ns, _)| calcit_core::calcit::is_bundled_core_ns(ns));
+    let entry_count = scope.entry_contexts.len();
+    let mut reached_definitions = HashSet::<String>::new();
+    let mut first_owner = HashMap::<String, usize>::new();
+    let mut ns_entry_targets = HashMap::<String, Vec<SnapshotTarget>>::new();
+    let mut ns_entry_indices = HashMap::<String, BTreeSet<usize>>::new();
+
+    for (idx, ctx) in scope.entry_contexts.iter().enumerate() {
+      let mut roots = Vec::new();
+      for (ns, def) in [(&ctx.init_ns, &ctx.init_def), (&ctx.reload_ns, &ctx.reload_def)] {
+        let pair = (ns.clone(), def.clone());
+        if !roots.contains(&pair) {
+          roots.push(pair);
+        }
+      }
+      if roots.is_empty() {
+        continue;
+      }
+      let (graph, _) = build_graph_for_roots(&roots, include_core, Some(&scope.intrinsics))?;
+      for fqn in graph.keys() {
+        reached_definitions.insert(fqn.clone());
+        first_owner.entry(fqn.clone()).or_insert(idx);
+        if let Some((ns, _)) = fqn.rsplit_once('/')
+          && scope.project_namespaces.contains(ns)
+        {
+          ns_entry_indices.entry(ns.to_owned()).or_default().insert(idx);
+          if let Some(target) = ctx.target {
+            push_unique_target(ns_entry_targets.entry(ns.to_owned()).or_default(), target);
+          }
+        }
+      }
+      if is_non_js_entry(ctx.target, ctx.mode)
+        && let Some(entry_set) = scope.non_js_reachability.as_ref().and_then(|r| r.by_entry.get(&ctx.name))
+      {
+        let mut extra_fqns = entry_set.iter().collect::<Vec<_>>();
+        extra_fqns.sort();
+        for fqn in extra_fqns {
+          reached_definitions.insert(fqn.clone());
+          first_owner.entry(fqn.clone()).or_insert(idx);
+          if let Some((ns, _)) = fqn.rsplit_once('/')
+            && scope.project_namespaces.contains(ns)
+          {
+            ns_entry_indices.entry(ns.to_owned()).or_default().insert(idx);
+            if let Some(target) = ctx.target {
+              push_unique_target(ns_entry_targets.entry(ns.to_owned()).or_default(), target);
+            }
+          }
+        }
+      }
+    }
+
+    let unwired_roots = scope
+      .roots
+      .iter()
+      .filter(|(ns, def)| !reached_definitions.contains(&format!("{ns}/{def}")))
+      .cloned()
+      .collect::<Vec<_>>();
+    let unwired_graph = if unwired_roots.is_empty() {
+      DefinitionGraph::new()
+    } else {
+      build_graph_for_roots(&unwired_roots, include_core, Some(&scope.intrinsics))?.0
+    };
+
+    let mut owned_defs: Vec<Vec<(String, String)>> = vec![Vec::new(); entry_count];
+    for (ns, def) in target_defs {
+      let fqn = format!("{ns}/{def}");
+      let owner = first_owner
+        .get(&fqn)
+        .copied()
+        .unwrap_or_else(|| assign_unwired_entry_owner(&ns, &def, &scope, &ns_entry_targets, &ns_entry_indices, &unwired_graph));
+      owned_defs[owner].push((ns, def));
+    }
+
+    let _context_guard = EntryContextGuard::capture(&scope.entry_contexts[0].feature_policy);
+    for (idx, ctx) in scope.entry_contexts.iter().enumerate() {
+      if owned_defs[idx].is_empty() {
+        continue;
+      }
+      program::configure_entry_target(ctx.target);
+      program::configure_entry_feature_policy(&ctx.feature_policy);
+      calcit_core::calcit::configure_entry_type_slots(&ctx.type_slots)
+        .map_err(|message| format!("entries.{}.type-slots: {message}", ctx.name))?;
+
+      let isolated_scope = if !runner::preprocess::static_core_mode()
+        && !is_js_target(ctx.target)
+        && let Some(reachability) = &scope.non_js_reachability
+      {
+        Some(runner::preprocess::IsolatedJsFfiScopeConfig {
+          base_target: ctx.target,
+          base_codegen_mode: calcit_core::codegen::codegen_mode(),
+          base_feature_policy: ctx.feature_policy.clone(),
+          non_js_reachable: reachability.all_non_js.clone(),
+          fallback_js_targets: fallback_js_targets.clone(),
+        })
+      } else {
+        None
+      };
+
+      runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || -> Result<(), String> {
+        for (ns, def_name) in &owned_defs[idx] {
+          runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
+            .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
+        }
+        Ok(())
+      })?;
+    }
+    Ok(())
+  } else {
+    let base_target = program::active_entry_target();
+    let base_policy = scope
+      .entry_contexts
+      .first()
+      .map(|ctx| ctx.feature_policy.clone())
+      .unwrap_or_default();
+    let isolated_scope = if !runner::preprocess::static_core_mode()
+      && !is_js_target(base_target)
+      && let Some(reachability) = &scope.non_js_reachability
+    {
+      Some(runner::preprocess::IsolatedJsFfiScopeConfig {
+        base_target,
+        base_codegen_mode: calcit_core::codegen::codegen_mode(),
+        base_feature_policy: base_policy,
+        non_js_reachable: reachability.all_non_js.clone(),
+        fallback_js_targets,
+      })
+    } else {
+      None
+    };
+
+    runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || {
+      for (ns, def_name) in &target_defs {
+        runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
+          .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
+      }
+      Ok(())
+    })
+  }
+}
+
 pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefsScope>, summary_only: bool) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);

@@ -1210,9 +1210,6 @@ fn collect_unreached_wasm_imports(
 
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
   let audit = audit_typed_js_target_ir(program);
-  if audit.is_clean_static_core() {
-    return Ok(());
-  }
   let mut errors = Vec::new();
   for owner in audit.dynamic_expressions {
     errors.push(format!("{owner}: static-core audit rejected expression with Dynamic type"));
@@ -1225,7 +1222,13 @@ fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
       "{owner}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
     ));
   }
-  Err(errors)
+  if errors.is_empty() {
+    let (_, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(program);
+    for err in lint_errors {
+      errors.push(err.to_string());
+    }
+  }
+  if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 #[derive(Clone)]
@@ -2914,6 +2917,7 @@ fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> Strin
       )
     }
     TypedJsHostOp::JsStrCheck(val) => format!("$jsStrCheck({})", emit_expr(val, ctx)),
+    TypedJsHostOp::UnsafeCoerce(val) => emit_expr(val, ctx),
     TypedJsHostOp::JsStringNew(val) => format!(
       "Object.freeze({{ __struct: \"calcit.core/JsString\", value: $jsStrCheck({}) }})",
       emit_expr(val, ctx)

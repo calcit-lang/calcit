@@ -208,9 +208,38 @@ pub fn resolve_type_slot(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
 /// Push a scoped type override for `with-type-slot`. Must be paired with `pop_type_slot_override`.
 pub fn push_type_slot_override(name: Arc<str>, ty: Arc<CalcitTypeAnnotation>) {
   super::data_shape::clear_local_field_write_shapes();
+  record_scoped_type_slot(&name, &ty);
   TYPE_SLOT_OVERRIDES.with(|overrides| {
     overrides.borrow_mut().entry(name).or_default().push(ty);
   });
+}
+
+/// Scoped slot name -> the single bound type, or `None` when scopes disagree.
+type ScopedTypeSlotObservations = HashMap<Arc<str>, Option<Arc<CalcitTypeAnnotation>>>;
+
+/// Scoped `with-type-slot` bindings seen while preprocessing the current program. A slot bound
+/// to different types in different scopes is recorded as `None` (ambiguous).
+static SCOPED_TYPE_SLOT_OBSERVATIONS: std::sync::LazyLock<std::sync::Mutex<ScopedTypeSlotObservations>> =
+  std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+fn record_scoped_type_slot(name: &Arc<str>, ty: &Arc<CalcitTypeAnnotation>) {
+  let mut observed = SCOPED_TYPE_SLOT_OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
+  match observed.get(name) {
+    None => {
+      observed.insert(name.clone(), Some(ty.clone()));
+    }
+    Some(Some(prev)) if prev != ty => {
+      observed.insert(name.clone(), None);
+    }
+    _ => {}
+  }
+}
+
+/// The single type a slot was bound to by every `with-type-slot` scope preprocessed so far.
+/// Typed Core lowering uses it once the lexical scopes have been erased.
+pub fn observed_scoped_type_slot(name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+  let observed = SCOPED_TYPE_SLOT_OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner());
+  observed.get(name).cloned().flatten()
 }
 
 /// Pop the innermost scoped override for `name`. Cleans up empty stacks.
@@ -234,6 +263,7 @@ pub fn clear_type_slots() {
   TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
   ENTRY_TYPE_SLOTS.with(|slots| slots.borrow_mut().clear());
   TYPE_SLOT_OVERRIDES.with(|overrides| overrides.borrow_mut().clear());
+  SCOPED_TYPE_SLOT_OBSERVATIONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// Rebuild declarations during a source audit, then restore the ordinary registry.

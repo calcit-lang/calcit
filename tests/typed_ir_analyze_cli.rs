@@ -251,7 +251,11 @@ fn analyze_typed_ir_flags_dynamic_and_opaque_findings_and_fails_strict() {
     .expect("js_target.findings should be an array");
   assert!(
     js_findings.iter().any(|item| {
-      item["owner"] == "demo.bad/bad-dyn" && item["kind"] == "dynamic" && item["remedy"].as_str().is_some_and(|r| r.contains("any:box"))
+      item["owner"] == "demo.bad/bad-dyn"
+        && item["kind"] == "dynamic"
+        && item["remedy"]
+          .as_str()
+          .is_some_and(|r| r.contains("any:box") && !r.contains("calcit js --typed-ir"))
     }),
     "expected actionable dynamic remedy in js_target.findings, got: {js_findings:?}"
   );
@@ -383,7 +387,9 @@ fn analyze_typed_ir_marks_authorized_js_ffi_try_js_cast_adapter_ready_for_typed_
       items.iter().any(|item| {
         item["owner"] == "demo.ffi/read-canvas-width"
           && item["kind"] == "js-host-boundary"
-          && item["remedy"].as_str().is_some_and(|r| r.contains("calcit js --typed-ir"))
+          && item["remedy"]
+            .as_str()
+            .is_some_and(|r| r.contains("calcit js") && !r.contains("--typed-ir"))
       })
     }),
     "expected portable audit remedy explaining :js-ffi validity for Typed Core JS: {}",
@@ -408,9 +414,12 @@ fn analyze_typed_ir_marks_authorized_js_ffi_try_js_cast_adapter_ready_for_typed_
   assert!(
     json_doc["data"]["core_lint"]["errors"].as_array().is_some_and(|errs| {
       !errs.is_empty()
-        && errs
-          .iter()
-          .all(|err| err["kind"] == "js-host-boundary" && err["remedy"].as_str().is_some_and(|r| r.contains("calcit js --typed-ir")))
+        && errs.iter().all(|err| {
+          err["kind"] == "js-host-boundary"
+            && err["remedy"]
+              .as_str()
+              .is_some_and(|r| r.contains("calcit js") && !r.contains("--typed-ir"))
+        })
     }),
     "expected Core Lint errors on :js-ffi adapter to be exclusively js-host-boundary with Typed Core JS remedy: {}",
     json_doc["data"]["core_lint"]
@@ -442,7 +451,7 @@ fn analyze_typed_ir_marks_authorized_js_ffi_try_js_cast_adapter_ready_for_typed_
   assert!(human_stdout.contains("- js target ready: true"));
   assert!(human_stdout.contains("## Typed Core JS Target Readiness"));
   assert!(human_stdout.contains("- ready: true"));
-  assert!(human_stdout.contains("calcit js --typed-ir"));
+  assert!(human_stdout.contains("calcit js") && !human_stdout.contains("calcit js --typed-ir"));
 
   let strict_out = run_calcit(
     root.path(),
@@ -502,9 +511,9 @@ fn analyze_typed_ir_marks_defwasm_import_not_ready_for_typed_js_with_remedy() {
       items.iter().any(|item| {
         item["owner"] == "demo.wasi/host-clock"
           && item["kind"] == "wasm-import"
-          && item["remedy"]
-            .as_str()
-            .is_some_and(|r| r.contains("defwasm-import") && r.contains(":js-ffi"))
+          && item["remedy"].as_str().is_some_and(|r| {
+            r.contains("defwasm-import") && r.contains(":js-ffi") && r.contains("calcit js") && !r.contains("calcit js --typed-ir")
+          })
       })
     }),
     "expected actionable wasm-import JS migration remedy, got: {}",
@@ -524,4 +533,148 @@ fn analyze_typed_ir_marks_defwasm_import_not_ready_for_typed_js_with_remedy() {
   assert!(human_stdout.contains("- wasm import expressions:"));
   assert!(human_stdout.contains("demo.wasi/host-clock"));
   assert!(human_stdout.contains("defwasm-import"));
+}
+
+#[test]
+fn analyze_typed_ir_handles_multi_target_js_ffi_and_strips_defmacro_deftype_without_ns_filter() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let snapshot = r#"
+{}
+  :package |demo
+  :entries $ {}
+    :default $ {} (:init-fn 'demo.node/main!) (:mode :js) (:reload-fn 'demo.node/main!) (:target :node)
+      :modules $ []
+    :browser $ {} (:init-fn 'demo.browser/main!) (:mode :js) (:reload-fn 'demo.browser/main!) (:target :browser)
+      :modules $ []
+  :files $ {}
+    'demo.shared $ %{} 'FileEntry
+      :defs $ {}
+        'm-double $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defmacro m-double (x)
+            quasiquote $ &+ (~ x) (~ x)
+          :examples $ []
+          :schema $ quote $ Macro (Expr Number) (-> (Expr Number))
+        'NumPair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NumPair $ Tuple Number Number
+          :examples $ []
+          :schema nil
+        'Token $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Token Number Tag
+          :examples $ []
+          :schema nil
+        'pair-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pair-sum (p t)
+            println |checking-pair
+            &+ (&list:nth p 0)
+              match t
+                (Number n) n
+                (Tag _k) (m-double 3)
+          :examples $ []
+          :schema $ quote $ Fn NumPair Token (-> Number) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.shared
+    'demo.node $ %{} 'FileEntry
+      :defs $ {}
+        'node-arch $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn node-arch () |arm64
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => process.arch")
+          :schema $ quote $ Fn (-> String) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _a $ node-arch
+              pair-sum ([] 2 5) :ok
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.node
+          :require
+            demo.shared :refer $ pair-sum
+    'demo.browser $ %{} 'FileEntry
+      :defs $ {}
+        'doc-title $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn doc-title () |demo
+          :examples $ []
+          :ffi $ {} (:target :browser)
+            :js $ {} (:inline "|() => document.title")
+          :schema $ quote $ Fn (-> String) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _t $ doc-title
+              pair-sum ([] 4 6) 10
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.browser
+          :require
+            demo.shared :refer $ pair-sum
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write multi-target snapshot");
+
+  let json_out = run_calcit(root.path(), &snapshot_path, &["analyze", "typed-ir", "--format", "json"]);
+  let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+  let json_stderr = String::from_utf8_lossy(&json_out.stderr);
+  assert!(
+    json_out.status.success(),
+    "expected whole-snapshot analyze typed-ir on multi-target :js-ffi package to exit 0 without --ns:\nstdout:\n{json_stdout}\nstderr:\n{json_stderr}"
+  );
+
+  let json_doc: serde_json::Value = serde_json::from_str(json_stdout.trim()).expect("parse JSON stdout");
+  assert_eq!(
+    json_doc["data"]["namespaces"],
+    serde_json::json!(["demo.browser", "demo.node", "demo.shared"])
+  );
+  assert_eq!(
+    json_doc["data"]["audit"]["opaque_expressions"],
+    serde_json::json!([]),
+    "defmacro and deftype must not emit false-positive Opaque findings"
+  );
+  assert_eq!(json_doc["data"]["audit"]["dynamic_expressions"], serde_json::json!([]));
+  assert_eq!(json_doc["data"]["js_target_ready"], true);
+  assert_eq!(json_doc["data"]["js_target"]["ready"], true);
+  assert_eq!(json_doc["data"]["js_target"]["audit_clean"], true);
+  assert_eq!(json_doc["data"]["js_target"]["blocking_lint_error_count"], 0);
+  assert_eq!(
+    json_doc["data"]["js_target"]["unauthorized_js_host_boundary_expressions"],
+    serde_json::json!([])
+  );
+  assert!(
+    json_doc["data"]["js_target"]["allowed_js_host_boundary_count"]
+      .as_u64()
+      .is_some_and(|n| n >= 2),
+    "expected authorized JS host boundary expressions across node + browser targets, got: {}",
+    json_doc["data"]["js_target"]
+  );
+  assert!(
+    json_doc["data"]["audit"]["findings"].as_array().is_some_and(|items| {
+      items.iter().any(|item| {
+        item["kind"] == "js-host-boundary"
+          && item["remedy"]
+            .as_str()
+            .is_some_and(|r| r.contains("calcit js") && !r.contains("calcit js --typed-ir"))
+      })
+    }),
+    "expected portable audit remedy referencing `calcit js` without `--typed-ir`, got: {}",
+    json_doc["data"]["audit"]["findings"]
+  );
+
+  // Also verify `calcit <snapshot> js --check-only` succeeds on both target entries under CoreLint enforcement.
+  let js_node_out = run_calcit(root.path(), &snapshot_path, &["js", "--check-only"]);
+  assert!(
+    js_node_out.status.success(),
+    "expected `calcit js --check-only` on :default (:node) entry to succeed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&js_node_out.stdout),
+    String::from_utf8_lossy(&js_node_out.stderr)
+  );
+  let js_browser_out = run_calcit(root.path(), &snapshot_path, &["--entry", "browser", "js", "--check-only"]);
+  assert!(
+    js_browser_out.status.success(),
+    "expected `calcit --entry browser js --check-only` on :browser entry to succeed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&js_browser_out.stdout),
+    String::from_utf8_lossy(&js_browser_out.stderr)
+  );
 }
