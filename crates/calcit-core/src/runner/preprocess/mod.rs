@@ -16,6 +16,7 @@ mod control_flow;
 mod defn_lowering;
 mod method_resolution;
 mod migration_checks;
+mod native_macros;
 mod nominal_checks;
 mod path_lowering;
 mod post_lowering;
@@ -39,8 +40,8 @@ mod value_type_aliases;
 
 #[allow(unused_imports)]
 use self::{
-  call_lowering::*, control_flow::*, defn_lowering::*, method_resolution::*, migration_checks::*, nominal_checks::*, path_lowering::*,
-  schema_validation::*, special_forms::*,
+  call_lowering::*, control_flow::*, defn_lowering::*, method_resolution::*, migration_checks::*, native_macros::*, nominal_checks::*,
+  path_lowering::*, schema_validation::*, special_forms::*,
 };
 
 pub use self::control_flow::preprocess_each_items;
@@ -4464,12 +4465,8 @@ fn process_macro_source(
 
   let native_lowered = if let Some(retained) = retained.as_ref().filter(|retained| retained.native_lowered) {
     Some(retained.code.clone())
-  } else if retained.is_none() && info.def_ns.as_ref() == calcit::CORE_NS {
-    match info.name.as_ref() {
-      "let" => try_lower_core_let_macro(args, ctx.file_ns),
-      "{}" => try_lower_core_map_macro(args),
-      _ => None,
-    }
+  } else if retained.is_none() && native_macros::is_bundled_core_macro(info) {
+    native_macros::try_lower_core_macro(info.name.as_ref(), args, ctx.file_ns)
   } else {
     None
   };
@@ -4480,7 +4477,7 @@ fn process_macro_source(
     }
     let _post_preprocess_timer =
       runner::macro_metrics::PhaseTimer::start(&macro_name, runner::macro_metrics::MacroMetricPhase::PostPreprocess);
-    return phase.process(
+    let processed = phase.process(
       &lowered,
       PreprocessContext {
         scope_defs: ctx.scope_defs,
@@ -4488,9 +4485,21 @@ fn process_macro_source(
         file_ns: ctx.file_ns,
         check_warnings: ctx.check_warnings,
         call_stack: &next_stack,
-        call_location: ctx.call_location,
+        call_location: ctx.call_location.clone(),
       },
-    );
+    )?;
+    if matches!(phase, MacroSourcePhase::Check) && matches!(info.name.as_ref(), "let?" | "let-some?") {
+      validate_macro_expansion_result(
+        info.name.as_ref(),
+        info.signature.as_ref(),
+        (&lowered, &processed),
+        ctx.scope_types,
+        macro_type_bindings,
+        &next_stack,
+        ctx.call_location,
+      )?;
+    }
+    return Ok(processed);
   }
 
   let expansion = if let Some(retained) = retained {

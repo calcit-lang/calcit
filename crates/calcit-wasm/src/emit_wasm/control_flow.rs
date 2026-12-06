@@ -943,26 +943,28 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
           Calcit::Symbol { sym, .. } => sym.to_string(),
           other => return Err(format!("match binding expected symbol, got: {other}")),
         };
-        let mut bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
-        bound_ev.storage = if type_evidence::contains_open_dynamic(&inner_ty)
-          || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
-        {
-          OpenStorage::Boxed
-        } else {
-          let field_storage = subject_ev.as_ref().map(|ev| ev.storage.field("some", 0)).unwrap_or_default();
-          if field_storage != OpenStorage::Unspecified {
-            field_storage
+        if bind_name != "_" {
+          let mut bound_ev = WasmTypeEvidence::contract(resolve_match_payload_type(binding, inner_ty.clone()));
+          bound_ev.storage = if type_evidence::contains_open_dynamic(&inner_ty)
+            || subject_ev.as_ref().is_some_and(|ev| ev.storage == OpenStorage::Boxed)
+          {
+            OpenStorage::Boxed
           } else {
-            OpenStorage::Unspecified
-          }
-        };
-        let bind_repr = NativeValRepr::from_type_annotation(&bound_ev.annotation);
-        ctx.emit(Instruction::LocalGet(raw_opt));
-        emit_convert_repr(ctx, NativeValRepr::HeapPtrI32, bind_repr);
-        let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
-        saved_binding = Some((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));
-        ctx.local_types.insert(bind_name, bound_ev);
-        ctx.emit(Instruction::LocalSet(idx));
+            let field_storage = subject_ev.as_ref().map(|ev| ev.storage.field("some", 0)).unwrap_or_default();
+            if field_storage != OpenStorage::Unspecified {
+              field_storage
+            } else {
+              OpenStorage::Unspecified
+            }
+          };
+          let bind_repr = NativeValRepr::from_type_annotation(&bound_ev.annotation);
+          ctx.emit(Instruction::LocalGet(raw_opt));
+          emit_convert_repr(ctx, NativeValRepr::HeapPtrI32, bind_repr);
+          let idx = ctx.declare_local_with_repr(&bind_name, bind_repr);
+          saved_binding = Some((bind_name.clone(), ctx.local_types.get(&bind_name).cloned()));
+          ctx.local_types.insert(bind_name, bound_ev);
+          ctx.emit(Instruction::LocalSet(idx));
+        }
       }
 
       ctx.reset_initialized_atoms.clone_from(&after_subject_resets);
@@ -1088,6 +1090,9 @@ pub(super) fn emit_match(ctx: &mut WasmGenCtx, args: &[Calcit], expr: &Calcit) -
         Calcit::Symbol { sym, .. } => sym.to_string(),
         other => return Err(format!("match binding expected symbol, got: {other}")),
       };
+      if bind_name == "_" {
+        continue;
+      }
       let known_payload = subject_ev
         .as_ref()
         .and_then(|ev| ev.enum_slots.as_ref())

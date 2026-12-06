@@ -1689,12 +1689,16 @@ pub fn syntax_match(
           let mut body_scope = CalcitScope::from_parent(scope, binding_count);
           for i in 0..binding_count {
             match &pat_xs[i + 1] {
-              Calcit::Local(CalcitLocal { idx, .. }) => {
-                body_scope.insert_mut(*idx, extra[i].to_owned());
+              Calcit::Local(CalcitLocal { idx, sym, .. }) => {
+                if sym.as_ref() != "_" {
+                  body_scope.insert_mut(*idx, extra[i].to_owned());
+                }
               }
               Calcit::Symbol { sym, .. } => {
-                let idx = CalcitLocal::track_sym(sym);
-                body_scope.insert_mut(idx, extra[i].to_owned());
+                if sym.as_ref() != "_" {
+                  let idx = CalcitLocal::track_sym(sym);
+                  body_scope.insert_mut(idx, extra[i].to_owned());
+                }
               }
               other => {
                 return Err(CalcitErr::use_msg_stack_location(
@@ -1774,8 +1778,16 @@ fn evaluate_indexed_match_branch(
   let mut body_scope = CalcitScope::from_parent(scope, binding_count);
   for (binding, value) in pattern_items.iter().skip(1).zip(extra) {
     match binding {
-      Calcit::Local(CalcitLocal { idx, .. }) => body_scope.insert_mut(*idx, value.to_owned()),
-      Calcit::Symbol { sym, .. } => body_scope.insert_mut(CalcitLocal::track_sym(sym), value.to_owned()),
+      Calcit::Local(CalcitLocal { idx, sym, .. }) => {
+        if sym.as_ref() != "_" {
+          body_scope.insert_mut(*idx, value.to_owned());
+        }
+      }
+      Calcit::Symbol { sym, .. } => {
+        if sym.as_ref() != "_" {
+          body_scope.insert_mut(CalcitLocal::track_sym(sym), value.to_owned());
+        }
+      }
       other => {
         return Err(CalcitErr::use_msg_stack_location(
           CalcitErrKind::Syntax,

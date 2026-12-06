@@ -1355,7 +1355,10 @@ pub(super) fn process_match(
         for (bind_idx, binding) in pat_xs.iter().skip(1).enumerate() {
           match binding {
             Calcit::Symbol { sym, info, location } => {
-              body_defs.insert(sym.to_owned());
+              let is_ignored = sym.as_ref() == "_";
+              if !is_ignored {
+                body_defs.insert(sym.to_owned());
+              }
 
               // Infer payload type from enum variant definition
               let payload_type = enum_def
@@ -1377,9 +1380,11 @@ pub(super) fn process_match(
                 type_info: payload_type.clone(),
               });
 
-              body_types.insert(sym.to_owned(), payload_type.clone());
-              if !type_inference::is_statically_coherent_nominal_type(&payload_type) {
-                body_types.mark_incomplete_impls(sym.to_owned());
+              if !is_ignored {
+                body_types.insert(sym.to_owned(), payload_type.clone());
+                if !type_inference::is_statically_coherent_nominal_type(&payload_type) {
+                  body_types.mark_incomplete_impls(sym.to_owned());
+                }
               }
               processed_pattern.push(local);
             }
@@ -1410,7 +1415,9 @@ pub(super) fn process_match(
         )?;
         // Payload names are branch-local, even when they shadow outer names.
         for binding in processed_pattern.iter().skip(1) {
-          if let Calcit::Local(local) = binding {
+          if let Calcit::Local(local) = binding
+            && local.sym.as_ref() != "_"
+          {
             body_types.remove(&local.sym);
           }
         }
