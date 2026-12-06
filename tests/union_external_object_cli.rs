@@ -1724,17 +1724,20 @@ fn try_js_cast_narrows_host_objects_and_subtypes_without_throwing() {
     "unexpected native rejection output:\n{native_out}"
   );
 
-  let wasm_check = run_calcit(&snapshot, &["wasm"]);
-  assert!(!wasm_check.status.success(), "try-js-cast must be rejected on WASM");
-  let wasm_out = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&wasm_check.stdout),
-    String::from_utf8_lossy(&wasm_check.stderr)
-  );
-  assert!(
-    wasm_out.contains("E_WASM_UNSUPPORTED_JS_FFI") && wasm_out.contains("try-js-cast"),
-    "expected E_WASM_UNSUPPORTED_JS_FFI mentioning try-js-cast, got:\n{wasm_out}"
-  );
+  #[cfg(feature = "wasm")]
+  {
+    let wasm_check = run_calcit(&snapshot, &["wasm"]);
+    assert!(!wasm_check.status.success(), "try-js-cast must be rejected on WASM");
+    let wasm_out = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&wasm_check.stdout),
+      String::from_utf8_lossy(&wasm_check.stderr)
+    );
+    assert!(
+      wasm_out.contains("E_WASM_UNSUPPORTED_JS_FFI") && wasm_out.contains("try-js-cast"),
+      "expected E_WASM_UNSUPPORTED_JS_FFI mentioning try-js-cast, got:\n{wasm_out}"
+    );
+  }
 
   // 3. Emit JS and execute under Node.js against matching hosts, subtype narrowing, primitives, Uint8Array/Buffer, missing members, cyclic objects, and throwing Proxies.
   let emit_dir = directory.path().join("js-out");
