@@ -23,6 +23,7 @@ struct TypedIrAuditSection {
   findings_count: usize,
   dynamic_expressions: Vec<String>,
   opaque_expressions: Vec<String>,
+  js_host_boundary_expressions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -78,7 +79,7 @@ impl TypedIrReport {
     perceus_errors: Vec<PerceusVerifyError>,
   ) -> Self {
     let clean = audit.is_clean_static_core();
-    let findings_count = audit.dynamic_expressions.len() + audit.opaque_expressions.len();
+    let findings_count = audit.dynamic_expressions.len() + audit.opaque_expressions.len() + audit.js_host_boundary_expressions.len();
     let core_lint_verified = lint_errors.is_empty();
     let error_count = lint_errors.len();
     let perceus_verified = perceus_errors.is_empty();
@@ -98,6 +99,7 @@ impl TypedIrReport {
         findings_count,
         dynamic_expressions: audit.dynamic_expressions,
         opaque_expressions: audit.opaque_expressions,
+        js_host_boundary_expressions: audit.js_host_boundary_expressions,
       },
       core_lint: CoreLintSection {
         verified: core_lint_verified,
@@ -158,6 +160,12 @@ fn print_human(report: &TypedIrReport, revision: &str) {
   if !report.audit.opaque_expressions.is_empty() {
     println!("- opaque expressions:");
     for location in &report.audit.opaque_expressions {
+      println!("  - {location}");
+    }
+  }
+  if !report.audit.js_host_boundary_expressions.is_empty() {
+    println!("- js host boundary expressions:");
+    for location in &report.audit.js_host_boundary_expressions {
       println!("  - {location}");
     }
   }

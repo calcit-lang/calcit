@@ -10,18 +10,19 @@
 //! and future Perceus reference-counting passes (#3234) will operate directly
 //! on it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use cirru_edn::EdnTag;
 
 use crate::calcit::{
-  Calcit, CalcitArgLabel, CalcitEnumDef, CalcitFn, CalcitFnArgs, CalcitImpl, CalcitImport, CalcitList, CalcitLocal, CalcitProc,
-  CalcitStructDef, CalcitSyntax, CalcitTrait, CalcitTypeAnnotation, CompiledAnyTypeId, DYNAMIC_TYPE, MethodKind, canonical_type_hash,
-  canonical_type_key,
+  CORE_NS, Calcit, CalcitArgLabel, CalcitEnumDef, CalcitFn, CalcitFnArgs, CalcitFnTypeAnnotation, CalcitImpl, CalcitImport, CalcitList,
+  CalcitLocal, CalcitProc, CalcitStructDef, CalcitSyntax, CalcitTrait, CalcitTraitMemberKind, CalcitTypeAnnotation, CompiledAnyTypeId,
+  DYNAMIC_TYPE, ImportInfo, MethodKind, NullableOrigin, RawCodeType, canonical_type_hash, canonical_type_key,
 };
+use crate::js_ffi_source::{JsFfiSource, parse_js_source};
 use crate::program;
-use crate::snapshot::{WasmExportBinding, parse_wasm_export_binding};
+use crate::snapshot::{SnapshotTarget, WasmExportBinding, parse_ffi_target, parse_wasm_export_binding};
 
 /// A deterministic, whole-program Typed Core IR snapshot.
 #[derive(Clone, Debug)]
@@ -81,8 +82,19 @@ pub enum TypedDefKind {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypedExportKind {
   Normal,
-  WasmExport { interface: Option<String>, symbol: String },
-  WasmImport { module: String, symbol: String },
+  WasmExport {
+    interface: Option<String>,
+    symbol: String,
+  },
+  WasmImport {
+    module: String,
+    symbol: String,
+  },
+  JsFfi {
+    source: JsFfiSource,
+    modules: Vec<(String, String)>,
+    target: Option<SnapshotTarget>,
+  },
 }
 
 /// A typed parameter, `let` binding, or match payload binding.
@@ -150,6 +162,202 @@ pub enum TypedTypeValue {
   EnumDef(Arc<CalcitEnumDef>),
   Trait(Arc<CalcitTrait>),
   Impl(Arc<CalcitImpl>),
+}
+
+/// Kind of imported JavaScript module binding in a `:js-ffi` namespace `:import` rule.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypedJsImportedBinding {
+  Default,
+  Namespace,
+  Named(Arc<str>),
+}
+
+/// Explicit JavaScript host interop operations isolated at a `:js-ffi` boundary
+/// (Matthews-Findler foreign lump boundary).
+#[derive(Clone, Debug)]
+pub enum TypedJsHostOp {
+  /// Raw JS global reference (`js/Math.max`, `js/JSON.stringify`, `js/globalThis`).
+  Global { name: Arc<str> },
+  /// Direct invocation of a raw JS global (`(js/Math.max 1 2)`).
+  GlobalCall { name: Arc<str>, args: Vec<TypedExpr> },
+  /// JavaScript `typeof` operator (`(js/typeof x)` -> `String`).
+  Typeof(Box<TypedExpr>),
+  /// External JS module import reference from `ns :import`.
+  ModuleImport {
+    specifier: Arc<str>,
+    binding: TypedJsImportedBinding,
+    alias: Arc<str>,
+  },
+  /// Constructor invocation (`(new js/RegExp ...)`).
+  New { ctor: Box<TypedExpr>, args: Vec<TypedExpr> },
+  /// Plain JS object construction (`(&js-object :k v ...)`).
+  ObjectLiteral(Vec<(TypedExpr, TypedExpr)>),
+  /// Plain JS array construction (`(js-array a b ...)`).
+  ArrayLiteral(Vec<TypedExpr>),
+  /// JS property read (`.-prop`, `.?-prop`, `defexternal` `.:prop` / `js-get`).
+  PropGet {
+    target: Box<TypedExpr>,
+    prop: Arc<str>,
+    optional: bool,
+  },
+  /// Dynamic key JS property read (`js-get` / `aget`).
+  IndexGet {
+    target: Box<TypedExpr>,
+    key: Box<TypedExpr>,
+    nullish_coalesce: bool,
+  },
+  /// JS property write (`defexternal` `js-set`).
+  PropSet {
+    target: Box<TypedExpr>,
+    prop: Arc<str>,
+    value: Box<TypedExpr>,
+  },
+  /// Dynamic key JS property write (`js-set` / `aset`).
+  IndexSet {
+    target: Box<TypedExpr>,
+    key: Box<TypedExpr>,
+    value: Box<TypedExpr>,
+  },
+  /// JS method invocation (`.!method`, `.?!method`, `defexternal` `.method`).
+  MethodCall {
+    receiver: Box<TypedExpr>,
+    method: Arc<str>,
+    args: Vec<TypedExpr>,
+    optional: bool,
+  },
+  /// Checked external-object structural boundary cast (`js-cast value Trait`).
+  JsCast {
+    value: Box<TypedExpr>,
+    trait_def: Arc<CalcitTrait>,
+    trait_label: Arc<str>,
+    required_fields: Vec<Arc<str>>,
+    required_methods: Vec<Arc<str>>,
+  },
+  /// Non-throwing external-object structural narrower (`try-js-cast value Trait` -> `Option<Trait>`).
+  TryJsCast {
+    value: Box<TypedExpr>,
+    trait_def: Arc<CalcitTrait>,
+    trait_label: Arc<str>,
+    required_fields: Vec<Arc<str>>,
+    required_methods: Vec<Arc<str>>,
+  },
+  /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
+  JsStrCheck(Box<TypedExpr>),
+  /// Checked `JsString` nominal view construction (`(js-string s)` -> `JsString`).
+  JsStringNew(Box<TypedExpr>),
+  /// `JsString` / `&js-str:to-upper-case`.
+  JsStrToUpperCase { value: Box<TypedExpr>, unwrap_js_string: bool },
+  /// `JsString` / `&js-str:to-lower-case`.
+  JsStrToLowerCase { value: Box<TypedExpr>, unwrap_js_string: bool },
+  /// `JsString` / `&js-str:replace` (single-match JS string replace).
+  JsStrReplace {
+    value: Box<TypedExpr>,
+    pattern: Box<TypedExpr>,
+    replacement: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// `JsString` / `&js-str:replace-regex`.
+  JsStrReplaceRegex {
+    value: Box<TypedExpr>,
+    regex: Box<TypedExpr>,
+    callback: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// `JsString` / `&js-str:char-code-at` returning nominal `Option<Number>`.
+  JsStrCharCodeAt {
+    value: Box<TypedExpr>,
+    index: Box<TypedExpr>,
+    unwrap_js_string: bool,
+  },
+  /// Checked JS callable boundary (`js-callable` / `&js-callable:check`).
+  JsCallableCheck(Box<TypedExpr>),
+  /// JS `instanceof` check (`(instance? Ctor v)`).
+  InstanceOf { ctor: Box<TypedExpr>, value: Box<TypedExpr> },
+  /// JS nullish predicate (`js-nullish?` / `js-present?`).
+  NullishCheck { value: Box<TypedExpr>, negate: bool },
+  /// JS nullish to `Option<T>` bridge (`js-nullish->option`).
+  NullishToOption(Box<TypedExpr>),
+}
+
+impl TypedJsHostOp {
+  /// Visit all direct child [`TypedExpr`] operands of this JS host boundary operation.
+  pub fn for_each_child<'a>(&'a self, mut f: impl FnMut(&'a TypedExpr)) {
+    match self {
+      Self::Global { .. } | Self::ModuleImport { .. } => {}
+      Self::GlobalCall { args, .. } | Self::ArrayLiteral(args) => {
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::Typeof(inner)
+      | Self::JsStrCheck(inner)
+      | Self::JsStringNew(inner)
+      | Self::JsStrToUpperCase { value: inner, .. }
+      | Self::JsStrToLowerCase { value: inner, .. }
+      | Self::JsCallableCheck(inner)
+      | Self::NullishCheck { value: inner, .. }
+      | Self::NullishToOption(inner)
+      | Self::JsCast { value: inner, .. }
+      | Self::TryJsCast { value: inner, .. }
+      | Self::PropGet { target: inner, .. } => f(inner),
+      Self::New { ctor, args } => {
+        f(ctor);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::ObjectLiteral(pairs) => {
+        for (k, v) in pairs {
+          f(k);
+          f(v);
+        }
+      }
+      Self::IndexGet { target, key, .. } => {
+        f(target);
+        f(key);
+      }
+      Self::PropSet { target, value, .. } => {
+        f(target);
+        f(value);
+      }
+      Self::IndexSet { target, key, value } => {
+        f(target);
+        f(key);
+        f(value);
+      }
+      Self::MethodCall { receiver, args, .. } => {
+        f(receiver);
+        for arg in args {
+          f(arg);
+        }
+      }
+      Self::JsStrReplace {
+        value,
+        pattern,
+        replacement,
+        ..
+      } => {
+        f(value);
+        f(pattern);
+        f(replacement);
+      }
+      Self::JsStrReplaceRegex {
+        value, regex, callback, ..
+      } => {
+        f(value);
+        f(regex);
+        f(callback);
+      }
+      Self::JsStrCharCodeAt { value, index, .. } => {
+        f(value);
+        f(index);
+      }
+      Self::InstanceOf { ctor, value } => {
+        f(ctor);
+        f(value);
+      }
+    }
+  }
 }
 
 /// An explicitly typed expression node.
@@ -280,23 +488,26 @@ pub enum TypedExprKind {
     value: Box<TypedExpr>,
   },
   Do(Vec<TypedExpr>),
+  /// Isolated JavaScript host interop boundary expression (`:js-ffi` only).
+  JsHostBoundary(TypedJsHostOp),
   /// Unlowered legacy/dynamic form retained explicitly so static-core audits
   /// can report and drive opaque coverage down to zero.
   Opaque(Calcit),
 }
 
-/// Audit summary produced by [`audit_static_core_ir`].
+/// Audit summary produced by [`audit_static_core_ir`] and [`audit_typed_js_target_ir`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TypedIrAudit {
   pub definitions: usize,
   pub expressions: usize,
   pub dynamic_expressions: Vec<String>,
   pub opaque_expressions: Vec<String>,
+  pub js_host_boundary_expressions: Vec<String>,
 }
 
 impl TypedIrAudit {
   pub fn is_clean_static_core(&self) -> bool {
-    self.dynamic_expressions.is_empty() && self.opaque_expressions.is_empty()
+    self.dynamic_expressions.is_empty() && self.opaque_expressions.is_empty() && self.js_host_boundary_expressions.is_empty()
   }
 }
 
@@ -458,6 +669,19 @@ fn classify_export_kind(ns: &str, name: &str, items: &CalcitList) -> Result<Type
       };
       Ok(TypedExportKind::WasmImport { module, symbol })
     }
+    Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => {
+      if let Some(ffi) = program::lookup_def_ffi(ns, name)
+        && let Some(js_impl) = parse_js_source(&ffi).map_err(|e| format!("{ns}/{name}: {e}"))?
+      {
+        let target = parse_ffi_target(&ffi).map_err(|e| format!("{ns}/{name}: {e}"))?;
+        return Ok(TypedExportKind::JsFfi {
+          source: js_impl.source,
+          modules: js_impl.modules,
+          target,
+        });
+      }
+      Ok(TypedExportKind::Normal)
+    }
     _ => Ok(TypedExportKind::Normal),
   }
 }
@@ -523,6 +747,9 @@ fn resolve_named_trait_def(ns: &str, name: &str, schema: &CalcitTypeAnnotation, 
       }
     }
     _ => {}
+  }
+  if let Some(trait_def) = crate::runner::preprocess::lookup_source_backed_trait_def(ns, name) {
+    return Some(Arc::new(trait_def.with_definition_ref(ns, name)));
   }
   if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeTraitNew))) {
     let args: Vec<Calcit> = items.iter().skip(1).cloned().collect();
@@ -610,7 +837,11 @@ fn extract_tag_from_calcit(val: &Calcit) -> Option<EdnTag> {
 }
 
 fn fn_type_from_typed_fn(lambda: &TypedFn) -> Arc<CalcitTypeAnnotation> {
-  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+  fn_type_from_typed_fn_with_features(lambda, Arc::new(HashSet::new()))
+}
+
+fn fn_type_from_typed_fn_with_features(lambda: &TypedFn, features: Arc<HashSet<EdnTag>>) -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
     open_reason: Default::default(),
     cases: Default::default(),
     guard: None,
@@ -621,8 +852,24 @@ fn fn_type_from_typed_fn(lambda: &TypedFn) -> Arc<CalcitTypeAnnotation> {
     return_type: lambda.return_ty.clone(),
     fn_kind: crate::calcit::SchemaKind::Fn,
     rest_type: lambda.rest_param.as_ref().map(|p| p.ty.clone()),
-    features: Arc::new(HashSet::new()),
+    features,
   })))
+}
+
+fn extract_embedded_hint_fn_schema(items: &CalcitList) -> Option<Arc<CalcitTypeAnnotation>> {
+  for item in items.iter().skip(3) {
+    if let Calcit::List(hint_items) = item
+      && matches!(hint_items.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
+      && hint_items.len() == 2
+      && let Some(schema_form) = hint_items.get(1)
+    {
+      let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(schema_form, &[]);
+      if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        return Some(parsed);
+      }
+    }
+  }
+  None
 }
 
 fn lower_fn_form(
@@ -631,7 +878,13 @@ fn lower_fn_form(
   export_kind: TypedExportKind,
   compiled: &program::CompiledProgram,
 ) -> TypedFn {
-  let fn_sig = schema.resolve_to_fn();
+  let embedded_schema = if matches!(schema, CalcitTypeAnnotation::Dynamic) {
+    extract_embedded_hint_fn_schema(items)
+  } else {
+    None
+  };
+  let effective_schema = embedded_schema.as_deref().unwrap_or(schema);
+  let fn_sig = effective_schema.resolve_to_fn();
   let mut params = Vec::new();
   let mut rest_param = None;
   let mut scope: HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>> = HashMap::new();
@@ -678,7 +931,7 @@ fn lower_fn_form(
     }
   }
 
-  let body: Vec<TypedExpr> = if matches!(export_kind, TypedExportKind::WasmImport { .. }) {
+  let body: Vec<TypedExpr> = if matches!(export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. }) {
     vec![]
   } else {
     items
@@ -833,6 +1086,9 @@ fn lower_expr(
       }
     }
     Calcit::Import(import) => {
+      if let Some(js_import) = lower_js_module_import_ref(import) {
+        return js_import;
+      }
       let ty = lookup_import_type(import, compiled);
       TypedExpr {
         ty,
@@ -843,6 +1099,10 @@ fn lower_expr(
         },
       }
     }
+    Calcit::RawCode(RawCodeType::Js, code) => TypedExpr {
+      ty: js_host_type_for_global(code.as_ref()),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name: code.clone() }),
+    },
     Calcit::StructDef(def) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::StructDef(def.clone())),
       kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(def.clone())),
@@ -1067,10 +1327,31 @@ fn lower_list_expr(
       }
     }
     Calcit::Syntax(CalcitSyntax::Defn, _) => {
+      let embedded_features = extract_embedded_hint_fn_schema(items)
+        .and_then(|s| s.resolve_to_fn().map(|sig| sig.features.clone()))
+        .unwrap_or_else(|| Arc::new(HashSet::new()));
       let lambda = lower_fn_form(items, &DYNAMIC_TYPE, TypedExportKind::Normal, compiled);
       TypedExpr {
-        ty: fn_type_from_typed_fn(&lambda),
+        ty: fn_type_from_typed_fn_with_features(&lambda, embedded_features),
         kind: TypedExprKind::Lambda(lambda),
+      }
+    }
+    Calcit::Syntax(CalcitSyntax::JsCast, _) => lower_js_cast_expr(false, items, scope, compiled),
+    Calcit::Syntax(CalcitSyntax::TryJsCast, _) => lower_js_cast_expr(true, items, scope, compiled),
+    Calcit::RawCode(RawCodeType::Js, code) => {
+      let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+      if code.as_ref() == "typeof" && args.len() == 1 {
+        let mut iter = args.into_iter();
+        let inner = iter.next().expect("checked single arg");
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::String),
+          kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Typeof(Box::new(inner))),
+        }
+      } else {
+        TypedExpr {
+          ty: js_nullish_host_type(),
+          kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::GlobalCall { name: code.clone(), args }),
+        }
       }
     }
     Calcit::Proc(CalcitProc::List) => {
@@ -1121,6 +1402,15 @@ fn lower_list_expr(
     Calcit::Proc(CalcitProc::NativeTraitCall) => lower_trait_call_expr(items, scope, compiled),
     Calcit::StructDef(struct_def) => lower_direct_struct_def_call(struct_def, items, scope, compiled),
     Calcit::EnumDef(enum_def) => lower_direct_enum_def_call(enum_def, items, scope, compiled),
+    Calcit::Proc(
+      proc @ (CalcitProc::NativeJsStrCheck
+      | CalcitProc::NativeJsStrToUpperCase
+      | CalcitProc::NativeJsStrToLowerCase
+      | CalcitProc::NativeJsStrReplace
+      | CalcitProc::NativeJsStrReplaceRegex
+      | CalcitProc::NativeJsStrCharCodeAt
+      | CalcitProc::NativeJsCallableCheck),
+    ) => lower_js_proc_expr(*proc, items, scope, compiled),
     Calcit::Proc(proc) => {
       let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
       let ty = infer_proc_return_type(*proc, &args);
@@ -1130,12 +1420,22 @@ fn lower_list_expr(
       }
     }
     Calcit::Import(import) => {
+      if let Some(js_import) = lower_js_module_import_ref(import) {
+        let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+        return TypedExpr {
+          ty: js_nullish_host_type(),
+          kind: TypedExprKind::CallDynamic {
+            callee: Box::new(js_import),
+            args,
+          },
+        };
+      }
       let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+      if let Some(js_expr) = try_lower_core_js_ffi_import_call(import, &args, compiled) {
+        return js_expr;
+      }
       let callee_ty = lookup_import_type(import, compiled);
-      let ty = callee_ty
-        .resolve_to_fn()
-        .map(|sig| sig.return_type.clone())
-        .unwrap_or_else(|| DYNAMIC_TYPE.clone());
+      let ty = infer_import_call_return_type(import, &callee_ty, &args);
       TypedExpr {
         ty,
         kind: TypedExprKind::CallDirect {
@@ -1145,6 +1445,31 @@ fn lower_list_expr(
         },
       }
     }
+    Calcit::Registered(name) if matches!(name.as_ref(), "println" | "echo" | "eprintln") => {
+      let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Unit),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: Arc::from(CORE_NS),
+          callee_def: name.clone(),
+          args,
+        },
+      }
+    }
+    Calcit::Symbol { sym, .. } if is_js_host_syntax_symbol(sym.as_ref()) => {
+      lower_js_syntax_symbol_call(sym.as_ref(), items, scope, compiled)
+    }
+    Calcit::Method(
+      name,
+      kind @ (MethodKind::Access
+      | MethodKind::AccessOptional
+      | MethodKind::InvokeNative
+      | MethodKind::InvokeNativeOptional
+      | MethodKind::ExternalAccess(_)
+      | MethodKind::ExternalGet(_)
+      | MethodKind::ExternalSet(_)
+      | MethodKind::ExternalInvoke(_)),
+    ) => lower_js_method_expr(name, kind, items, scope, compiled),
     Calcit::Method(field_name, MethodKind::TagAccess) => {
       let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
@@ -1184,7 +1509,13 @@ fn lower_list_expr(
       } else {
         receiver_hint
       };
-      let ty = resolve_method_return_type(effective_receiver_ty, method.as_ref()).unwrap_or_else(|| DYNAMIC_TYPE.clone());
+      if is_core_js_string_annotation(effective_receiver_ty.as_ref())
+        && let Some(js_str_expr) = try_lower_js_string_method_call(method.as_ref(), receiver.clone(), &args)
+      {
+        return js_str_expr;
+      }
+      let ty =
+        resolve_method_return_type_with_args(effective_receiver_ty, method.as_ref(), &args).unwrap_or_else(|| DYNAMIC_TYPE.clone());
       TypedExpr {
         ty,
         kind: TypedExprKind::CallMethod {
@@ -1881,6 +2212,36 @@ fn collect_type_var_bindings(
         }
       }
     }
+    CalcitTypeAnnotation::Ref(inner_t, _) => {
+      if let CalcitTypeAnnotation::Ref(inner_a, _) = actual.as_ref() {
+        collect_type_var_bindings(inner_t, inner_a, bindings);
+      }
+    }
+    CalcitTypeAnnotation::Nullable(inner_t, _) => match actual.as_ref() {
+      CalcitTypeAnnotation::Nullable(inner_a, _) => collect_type_var_bindings(inner_t, inner_a, bindings),
+      _ => collect_type_var_bindings(inner_t, actual, bindings),
+    },
+    CalcitTypeAnnotation::Tuple(t_slots) => match actual.as_ref() {
+      CalcitTypeAnnotation::Tuple(a_slots) => {
+        for (t, a) in t_slots.iter().zip(a_slots.iter()) {
+          collect_type_var_bindings(t, a, bindings);
+        }
+      }
+      CalcitTypeAnnotation::List(elem_a) => {
+        for t in t_slots.iter() {
+          collect_type_var_bindings(t, elem_a, bindings);
+        }
+      }
+      _ => {}
+    },
+    CalcitTypeAnnotation::Fn(t_fn) => {
+      if let Some(a_fn) = actual.resolve_to_fn() {
+        for (t, a) in t_fn.arg_types.iter().zip(a_fn.arg_types.iter()) {
+          collect_type_var_bindings(t, a, bindings);
+        }
+        collect_type_var_bindings(&t_fn.return_type, &a_fn.return_type, bindings);
+      }
+    }
     _ => {}
   }
 }
@@ -1986,6 +2347,786 @@ fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_na
   }
 }
 
+fn resolve_method_return_type_with_args(
+  receiver_ty: &Arc<CalcitTypeAnnotation>,
+  method_name: &str,
+  args: &[TypedExpr],
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  if let Some(ret) = resolve_method_return_type(receiver_ty, method_name)
+    && !matches!(ret.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    return Some(ret);
+  }
+  infer_builtin_receiver_method_return_type(receiver_ty, method_name, args)
+}
+
+fn infer_builtin_receiver_method_return_type(
+  receiver_ty: &Arc<CalcitTypeAnnotation>,
+  method_name: &str,
+  args: &[TypedExpr],
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  match (receiver_ty.as_ref(), method_name) {
+    (CalcitTypeAnnotation::Ref(inner, _), "deref") => Some(inner.clone()),
+    (_, "count" | "utf8-byte-count" | "find-index") => Some(Arc::new(CalcitTypeAnnotation::Number)),
+    (_, "empty?" | "blank?" | "includes?" | "contains?" | "starts-with?" | "ends-with?" | "some?" | "none?" | "ok?" | "err?") => {
+      Some(Arc::new(CalcitTypeAnnotation::Bool))
+    }
+    (_, "to-string" | "trim" | "escape" | "pad-left" | "pad-right") => Some(Arc::new(CalcitTypeAnnotation::String)),
+    (CalcitTypeAnnotation::String, "replace" | "rest" | "slice") => Some(Arc::new(CalcitTypeAnnotation::String)),
+    (CalcitTypeAnnotation::String, "split" | "split-lines") => {
+      Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))))
+    }
+    (CalcitTypeAnnotation::String, "first" | "nth") => Some(core_option_type(Arc::new(CalcitTypeAnnotation::String))),
+    (CalcitTypeAnnotation::List(elem), "first" | "last" | "nth") => Some(core_option_type(elem.clone())),
+    (
+      CalcitTypeAnnotation::List(_),
+      "rest" | "butlast" | "reverse" | "slice" | "append" | "prepend" | "concat" | "assoc" | "dissoc" | "distinct" | "sort" | "filter",
+    ) => Some(receiver_ty.clone()),
+    (CalcitTypeAnnotation::List(_), "to-set") => match receiver_ty.as_ref() {
+      CalcitTypeAnnotation::List(elem) => Some(Arc::new(CalcitTypeAnnotation::Set(elem.clone()))),
+      _ => None,
+    },
+    (CalcitTypeAnnotation::List(_), "map") => {
+      let out = args
+        .first()
+        .and_then(|cb| cb.ty.resolve_to_fn())
+        .map(|sig| sig.return_type.clone())?;
+      Some(Arc::new(CalcitTypeAnnotation::List(out)))
+    }
+    (CalcitTypeAnnotation::Set(_), "include" | "exclude" | "union" | "difference" | "intersection" | "filter") => {
+      Some(receiver_ty.clone())
+    }
+    (CalcitTypeAnnotation::Set(elem), "to-list") => Some(Arc::new(CalcitTypeAnnotation::List(elem.clone()))),
+    (CalcitTypeAnnotation::Set(_), "map") => {
+      let out = args
+        .first()
+        .and_then(|cb| cb.ty.resolve_to_fn())
+        .map(|sig| sig.return_type.clone())?;
+      Some(Arc::new(CalcitTypeAnnotation::Set(out)))
+    }
+    (CalcitTypeAnnotation::Map(_, val), "get") => Some(core_option_type(val.clone())),
+    (CalcitTypeAnnotation::Map(_, _), "assoc" | "dissoc" | "merge" | "filter") => Some(receiver_ty.clone()),
+    (CalcitTypeAnnotation::Map(k, _), "keys") => Some(Arc::new(CalcitTypeAnnotation::List(k.clone()))),
+    (CalcitTypeAnnotation::Map(_, v), "vals") => Some(Arc::new(CalcitTypeAnnotation::List(v.clone()))),
+    _ => None,
+  }
+}
+
+fn js_host_type_for_global(name: &str) -> Arc<CalcitTypeAnnotation> {
+  if name == "globalThis" {
+    Arc::new(CalcitTypeAnnotation::JsObject)
+  } else {
+    js_nullish_host_type()
+  }
+}
+
+fn js_nullish_host_type() -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Nullable(
+    Arc::new(CalcitTypeAnnotation::JsObject),
+    NullableOrigin::JsHost,
+  ))
+}
+
+fn core_js_string_type(compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
+  let import = CalcitImport {
+    ns: Arc::from(CORE_NS),
+    def: Arc::from("JsString"),
+    info: Arc::new(ImportInfo::Core { at_ns: Arc::from(CORE_NS) }),
+    def_id: None,
+  };
+  match lookup_import_type(&import, compiled).as_ref() {
+    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::StructValue(def.clone())),
+    _ => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsString"), Arc::new(vec![]))),
+  }
+}
+
+fn core_js_callable_type(compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
+  let import = CalcitImport {
+    ns: Arc::from(CORE_NS),
+    def: Arc::from("JsCallable"),
+    info: Arc::new(ImportInfo::Core { at_ns: Arc::from(CORE_NS) }),
+    def_id: None,
+  };
+  match lookup_import_type(&import, compiled).as_ref() {
+    CalcitTypeAnnotation::StructDef(def) => Arc::new(CalcitTypeAnnotation::StructValue(def.clone())),
+    _ => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/JsCallable"), Arc::new(vec![]))),
+  }
+}
+
+fn is_core_js_string_annotation(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      matches!(name.trim_start_matches('\''), "JsString" | "calcit.core/JsString")
+    }
+    CalcitTypeAnnotation::Trait(trait_def) => trait_def.definition_ref.as_deref() == Some("calcit.core/JsStringOps"),
+    _ => ty
+      .resolve_to_struct()
+      .is_some_and(|s| s.definition_ref.as_deref() == Some("calcit.core/JsString") || s.name.ref_str() == "JsString"),
+  }
+}
+
+fn lower_js_module_import_ref(import: &CalcitImport) -> Option<TypedExpr> {
+  let raw_ns = import.ns.as_ref();
+  match import.info.as_ref() {
+    ImportInfo::JsDefault { alias, .. } => {
+      let specifier = raw_ns.strip_prefix(['|', '"']).unwrap_or(raw_ns);
+      Some(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ModuleImport {
+          specifier: Arc::from(specifier),
+          binding: TypedJsImportedBinding::Default,
+          alias: alias.clone(),
+        }),
+      })
+    }
+    ImportInfo::NsAs { alias, .. } if raw_ns.starts_with(['|', '"']) => {
+      let specifier = &raw_ns[1..];
+      Some(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ModuleImport {
+          specifier: Arc::from(specifier),
+          binding: TypedJsImportedBinding::Namespace,
+          alias: alias.clone(),
+        }),
+      })
+    }
+    ImportInfo::NsReferDef { .. } if raw_ns.starts_with(['|', '"']) => {
+      let specifier = &raw_ns[1..];
+      Some(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ModuleImport {
+          specifier: Arc::from(specifier),
+          binding: TypedJsImportedBinding::Named(import.def.clone()),
+          alias: import.def.clone(),
+        }),
+      })
+    }
+    _ => None,
+  }
+}
+
+fn lower_js_cast_expr(
+  is_try: bool,
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let value = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::JsObject),
+    kind: TypedExprKind::Literal(TypedLiteral::Nil),
+  });
+  let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) else {
+    return TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+    };
+  };
+  let (required_fields, required_methods) = collect_external_trait_host_members(&trait_def);
+  let trait_label: Arc<str> = Arc::from(trait_def.origin_label());
+  let trait_ty = Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone()));
+  if is_try {
+    TypedExpr {
+      ty: core_option_type(trait_ty),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJsCast {
+        value: Box::new(value),
+        trait_def,
+        trait_label,
+        required_fields,
+        required_methods,
+      }),
+    }
+  } else {
+    TypedExpr {
+      ty: trait_ty,
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCast {
+        value: Box::new(value),
+        trait_def,
+        trait_label,
+        required_fields,
+        required_methods,
+      }),
+    }
+  }
+}
+
+fn collect_external_trait_host_members(trait_def: &Arc<CalcitTrait>) -> (Vec<Arc<str>>, Vec<Arc<str>>) {
+  let mut fields = BTreeSet::new();
+  let mut methods = BTreeSet::new();
+  let reachable = trait_def.normalized_reachable_traits().unwrap_or_else(|_| vec![trait_def.clone()]);
+  for required in reachable {
+    let hint = Arc::new(CalcitTypeAnnotation::Trait(required.clone()));
+    for (member, kind) in required.methods.iter().zip(required.member_kinds.iter()) {
+      let host_name: Arc<str> = Arc::from(resolve_external_js_property_name(&hint, member.ref_str()));
+      match kind {
+        CalcitTraitMemberKind::Field => {
+          fields.insert(host_name);
+        }
+        CalcitTraitMemberKind::Method => {
+          methods.insert(host_name);
+        }
+      }
+    }
+  }
+  (fields.into_iter().collect(), methods.into_iter().collect())
+}
+
+fn resolve_external_js_property_name(type_hint: &Arc<CalcitTypeAnnotation>, name: &str) -> String {
+  let base_traits: Vec<Arc<CalcitTrait>> = match type_hint.as_ref() {
+    CalcitTypeAnnotation::Trait(t) => vec![t.clone()],
+    CalcitTypeAnnotation::TraitSet(ts) => ts.as_ref().clone(),
+    CalcitTypeAnnotation::Nullable(inner, _) => match inner.as_ref() {
+      CalcitTypeAnnotation::Trait(t) => vec![t.clone()],
+      CalcitTypeAnnotation::TraitSet(ts) => ts.as_ref().clone(),
+      _ => vec![],
+    },
+    _ => vec![],
+  };
+  let reachable: Vec<Arc<CalcitTrait>> = base_traits
+    .iter()
+    .flat_map(|t| t.normalized_reachable_traits().unwrap_or_else(|_| vec![t.clone()]))
+    .collect();
+  for trait_def in reachable.iter().rev() {
+    let Some(def_ref) = trait_def.definition_ref.as_deref() else {
+      continue;
+    };
+    let Some((ns, def)) = def_ref.rsplit_once('/') else {
+      continue;
+    };
+    let Some(ffi) = program::lookup_def_ffi(ns, def) else {
+      continue;
+    };
+    let names = match ffi {
+      cirru_edn::Edn::Struct(value) => value.pairs.iter().find(|(key, _)| key.ref_str() == "names").map(|(_, v)| v.clone()),
+      cirru_edn::Edn::Map(value) => value.get(&cirru_edn::Edn::Tag(EdnTag::new("names"))).cloned(),
+      _ => None,
+    };
+    if let Some(cirru_edn::Edn::Map(map)) = names
+      && let Some(mapped) = map.get(&cirru_edn::Edn::Tag(EdnTag::new(name)))
+    {
+      match mapped {
+        cirru_edn::Edn::Str(v) | cirru_edn::Edn::Symbol(v) => return v.to_string(),
+        cirru_edn::Edn::Tag(v) => return v.ref_str().to_owned(),
+        _ => {}
+      }
+    }
+  }
+  default_external_js_member_name(name)
+}
+
+fn default_external_js_member_name(name: &str) -> String {
+  let original_name = name;
+  let trimmed = name.trim_end_matches(['?', '!']);
+  let mut output = String::with_capacity(trimmed.len());
+  let mut upper_next = false;
+  for ch in trimmed.chars() {
+    if ch == '-' {
+      upper_next = true;
+    } else if upper_next {
+      output.extend(ch.to_uppercase());
+      upper_next = false;
+    } else {
+      output.push(ch);
+    }
+  }
+  if output.is_empty() { original_name.to_owned() } else { output }
+}
+
+fn lookup_external_trait_field_type(hint: &CalcitTypeAnnotation, field_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+  let traits: Vec<Arc<CalcitTrait>> = match hint {
+    CalcitTypeAnnotation::Trait(t) => vec![t.clone()],
+    CalcitTypeAnnotation::TraitSet(ts) => ts.as_ref().clone(),
+    CalcitTypeAnnotation::Nullable(inner, _) => match inner.as_ref() {
+      CalcitTypeAnnotation::Trait(t) => vec![t.clone()],
+      CalcitTypeAnnotation::TraitSet(ts) => ts.as_ref().clone(),
+      _ => return None,
+    },
+    _ => return None,
+  };
+  for trait_def in traits {
+    let reachable = trait_def.normalized_reachable_traits().unwrap_or_else(|_| vec![trait_def.clone()]);
+    for req in reachable {
+      for ((member, kind), ty) in req.methods.iter().zip(req.member_kinds.iter()).zip(req.method_types.iter()) {
+        if *kind == CalcitTraitMemberKind::Field && member.ref_str() == field_name {
+          return Some(ty.clone());
+        }
+      }
+    }
+  }
+  None
+}
+
+fn lower_js_method_expr(
+  name: &Arc<str>,
+  kind: &MethodKind,
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let receiver = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::JsObject),
+    kind: TypedExprKind::Literal(TypedLiteral::Nil),
+  });
+  match kind {
+    MethodKind::Access | MethodKind::AccessOptional => {
+      let optional = matches!(kind, MethodKind::AccessOptional);
+      let field_ty = lookup_external_trait_field_type(receiver.ty.as_ref(), name.as_ref());
+      let ty = match (field_ty, optional) {
+        (Some(ft), true) => Arc::new(CalcitTypeAnnotation::Nullable(ft, NullableOrigin::Inferred)),
+        (Some(ft), false) => ft,
+        (None, _) => js_nullish_host_type(),
+      };
+      TypedExpr {
+        ty,
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::PropGet {
+          target: Box::new(receiver),
+          prop: name.clone(),
+          optional,
+        }),
+      }
+    }
+    MethodKind::ExternalAccess(type_hint) | MethodKind::ExternalGet(type_hint) => {
+      let effective_ty = if !matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        &receiver.ty
+      } else {
+        type_hint
+      };
+      let host_prop: Arc<str> = Arc::from(resolve_external_js_property_name(effective_ty, name.as_ref()));
+      let base_field_ty = lookup_external_trait_field_type(effective_ty.as_ref(), name.as_ref())
+        .or_else(|| lookup_external_trait_field_type(type_hint.as_ref(), name.as_ref()))
+        .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::JsObject));
+      let ty = if matches!(kind, MethodKind::ExternalGet(_)) {
+        Arc::new(CalcitTypeAnnotation::Nullable(base_field_ty, NullableOrigin::JsHost))
+      } else {
+        base_field_ty
+      };
+      TypedExpr {
+        ty,
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::PropGet {
+          target: Box::new(receiver),
+          prop: host_prop,
+          optional: false,
+        }),
+      }
+    }
+    MethodKind::ExternalSet(type_hint) => {
+      let value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Unit),
+        kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      });
+      let effective_ty = if !matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        &receiver.ty
+      } else {
+        type_hint
+      };
+      let host_prop: Arc<str> = Arc::from(resolve_external_js_property_name(effective_ty, name.as_ref()));
+      let ty = value.ty.clone();
+      TypedExpr {
+        ty,
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::PropSet {
+          target: Box::new(receiver),
+          prop: host_prop,
+          value: Box::new(value),
+        }),
+      }
+    }
+    MethodKind::InvokeNative | MethodKind::InvokeNativeOptional => {
+      let args: Vec<TypedExpr> = items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)).collect();
+      TypedExpr {
+        ty: js_nullish_host_type(),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::MethodCall {
+          receiver: Box::new(receiver),
+          method: name.clone(),
+          args,
+          optional: matches!(kind, MethodKind::InvokeNativeOptional),
+        }),
+      }
+    }
+    MethodKind::ExternalInvoke(type_hint) => {
+      let args: Vec<TypedExpr> = items.iter().skip(2).map(|e| lower_expr(e, scope, compiled)).collect();
+      let effective_ty = if !matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        &receiver.ty
+      } else {
+        type_hint
+      };
+      let host_method: Arc<str> = Arc::from(resolve_external_js_property_name(effective_ty, name.as_ref()));
+      let ty = resolve_method_return_type(effective_ty, name.as_ref())
+        .or_else(|| resolve_method_return_type(type_hint, name.as_ref()))
+        .unwrap_or_else(js_nullish_host_type);
+      TypedExpr {
+        ty,
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::MethodCall {
+          receiver: Box::new(receiver),
+          method: host_method,
+          args,
+          optional: false,
+        }),
+      }
+    }
+    _ => unreachable!("non-JS method kind passed to lower_js_method_expr"),
+  }
+}
+
+fn lower_js_proc_expr(
+  proc: CalcitProc,
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+  let unit_fallback = || TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Unit),
+    kind: TypedExprKind::Literal(TypedLiteral::Unit),
+  };
+  let take = |idx: usize| -> TypedExpr { args.get(idx).cloned().unwrap_or_else(unit_fallback) };
+  match proc {
+    CalcitProc::NativeJsStrCheck => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCheck(Box::new(take(0)))),
+    },
+    CalcitProc::NativeJsStrToUpperCase => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrToUpperCase {
+        value: Box::new(take(0)),
+        unwrap_js_string: false,
+      }),
+    },
+    CalcitProc::NativeJsStrToLowerCase => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrToLowerCase {
+        value: Box::new(take(0)),
+        unwrap_js_string: false,
+      }),
+    },
+    CalcitProc::NativeJsStrReplace => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrReplace {
+        value: Box::new(take(0)),
+        pattern: Box::new(take(1)),
+        replacement: Box::new(take(2)),
+        unwrap_js_string: false,
+      }),
+    },
+    CalcitProc::NativeJsStrReplaceRegex => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrReplaceRegex {
+        value: Box::new(take(0)),
+        regex: Box::new(take(1)),
+        callback: Box::new(take(2)),
+        unwrap_js_string: false,
+      }),
+    },
+    CalcitProc::NativeJsStrCharCodeAt => TypedExpr {
+      ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCharCodeAt {
+        value: Box::new(take(0)),
+        index: Box::new(take(1)),
+        unwrap_js_string: false,
+      }),
+    },
+    CalcitProc::NativeJsCallableCheck => TypedExpr {
+      ty: core_js_callable_type(compiled),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCallableCheck(Box::new(take(0)))),
+    },
+    _ => unreachable!("non-JS proc passed to lower_js_proc_expr"),
+  }
+}
+
+fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[TypedExpr]) -> Option<TypedExpr> {
+  match (method, args) {
+    ("to-upper-case", []) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrToUpperCase {
+        value: Box::new(receiver),
+        unwrap_js_string: true,
+      }),
+    }),
+    ("to-lower-case", []) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrToLowerCase {
+        value: Box::new(receiver),
+        unwrap_js_string: true,
+      }),
+    }),
+    ("replace", [pattern, replacement]) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrReplace {
+        value: Box::new(receiver),
+        pattern: Box::new(pattern.clone()),
+        replacement: Box::new(replacement.clone()),
+        unwrap_js_string: true,
+      }),
+    }),
+    ("replace-regex", [regex, callback]) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrReplaceRegex {
+        value: Box::new(receiver),
+        regex: Box::new(regex.clone()),
+        callback: Box::new(callback.clone()),
+        unwrap_js_string: true,
+      }),
+    }),
+    ("char-code-at", [index]) => Some(TypedExpr {
+      ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCharCodeAt {
+        value: Box::new(receiver),
+        index: Box::new(index.clone()),
+        unwrap_js_string: true,
+      }),
+    }),
+    _ => None,
+  }
+}
+
+fn try_lower_core_js_ffi_import_call(
+  import: &CalcitImport,
+  args: &[TypedExpr],
+  compiled: &program::CompiledProgram,
+) -> Option<TypedExpr> {
+  if import.ns.as_ref() != CORE_NS {
+    return None;
+  }
+  match (import.def.as_ref(), args) {
+    ("js-string", [s]) => Some(TypedExpr {
+      ty: core_js_string_type(compiled),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStringNew(Box::new(s.clone()))),
+    }),
+    ("js-string:to-upper-case", [recv]) => try_lower_js_string_method_call("to-upper-case", recv.clone(), &[]),
+    ("js-string:to-lower-case", [recv]) => try_lower_js_string_method_call("to-lower-case", recv.clone(), &[]),
+    ("js-string:replace", [recv, pat, rep]) => try_lower_js_string_method_call("replace", recv.clone(), &[pat.clone(), rep.clone()]),
+    ("js-string:replace-regex", [recv, re, cb]) => {
+      try_lower_js_string_method_call("replace-regex", recv.clone(), &[re.clone(), cb.clone()])
+    }
+    ("js-string:char-code-at", [recv, idx]) => try_lower_js_string_method_call("char-code-at", recv.clone(), std::slice::from_ref(idx)),
+    ("js-callable", [val]) => Some(TypedExpr {
+      ty: core_js_callable_type(compiled),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCallableCheck(Box::new(val.clone()))),
+    }),
+    ("js-nullish?", [val]) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Bool),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::NullishCheck {
+        value: Box::new(val.clone()),
+        negate: false,
+      }),
+    }),
+    ("js-present?", [val]) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Bool),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::NullishCheck {
+        value: Box::new(val.clone()),
+        negate: true,
+      }),
+    }),
+    ("js-nullish->option", [val]) => {
+      let inner_ty = match val.ty.as_ref() {
+        CalcitTypeAnnotation::Nullable(inner, _) => inner.clone(),
+        _ => val.ty.clone(),
+      };
+      Some(TypedExpr {
+        ty: core_option_type(inner_ty),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::NullishToOption(Box::new(val.clone()))),
+      })
+    }
+    ("&js-object", kvs) if kvs.len().is_multiple_of(2) => {
+      let pairs = kvs
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect();
+      Some(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ObjectLiteral(pairs)),
+      })
+    }
+    ("js-array", elems) => Some(TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::JsObject),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ArrayLiteral(elems.to_vec())),
+    }),
+    _ => None,
+  }
+}
+
+fn is_js_host_syntax_symbol(sym: &str) -> bool {
+  matches!(
+    sym,
+    "new" | "&js-object" | "js-array" | "js-get" | "aget" | "js-set" | "aset" | "instance?"
+  )
+}
+
+fn lower_js_syntax_symbol_call(
+  sym: &str,
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
+  match sym {
+    "new" if !args.is_empty() => {
+      let mut iter = args.into_iter();
+      let ctor = iter.next().expect("checked non-empty");
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::New {
+          ctor: Box::new(ctor),
+          args: iter.collect(),
+        }),
+      }
+    }
+    "&js-object" if args.len().is_multiple_of(2) => {
+      let pairs = args
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect();
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::JsObject),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ObjectLiteral(pairs)),
+      }
+    }
+    "js-array" => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::JsObject),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ArrayLiteral(args)),
+    },
+    "js-get" | "aget" if args.len() == 2 => TypedExpr {
+      ty: js_nullish_host_type(),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::IndexGet {
+        target: Box::new(args[0].clone()),
+        key: Box::new(args[1].clone()),
+        nullish_coalesce: sym == "js-get",
+      }),
+    },
+    "js-set" | "aset" if args.len() == 3 => TypedExpr {
+      ty: args[2].ty.clone(),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::IndexSet {
+        target: Box::new(args[0].clone()),
+        key: Box::new(args[1].clone()),
+        value: Box::new(args[2].clone()),
+      }),
+    },
+    "instance?" if args.len() == 2 => TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Bool),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::InstanceOf {
+        ctor: Box::new(args[0].clone()),
+        value: Box::new(args[1].clone()),
+      }),
+    },
+    _ => TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+    },
+  }
+}
+
+fn infer_import_call_return_type(
+  import: &CalcitImport,
+  callee_ty: &Arc<CalcitTypeAnnotation>,
+  args: &[TypedExpr],
+) -> Arc<CalcitTypeAnnotation> {
+  let Some(fn_sig) = callee_ty.resolve_to_fn() else {
+    return DYNAMIC_TYPE.clone();
+  };
+  if !fn_sig.cases.is_empty()
+    && let Some(case_ret) = instantiate_matching_fn_case(&fn_sig, args)
+  {
+    return case_ret;
+  }
+  let instantiated = instantiate_fn_signature_return(&fn_sig, args);
+  if !matches!(instantiated.as_ref(), CalcitTypeAnnotation::Dynamic) && !instantiated.contains_type_var() {
+    return instantiated;
+  }
+  if import.ns.as_ref() == CORE_NS
+    && let Some(fallback) = infer_core_polymorphic_call_return(import.def.as_ref(), args)
+  {
+    return fallback;
+  }
+  instantiated
+}
+
+fn instantiate_matching_fn_case(fn_sig: &CalcitFnTypeAnnotation, args: &[TypedExpr]) -> Option<Arc<CalcitTypeAnnotation>> {
+  let first_arg_ty = args.first()?.ty.as_ref();
+  for case in fn_sig.cases.iter() {
+    let Some(expected_first) = case.arg_types.first() else {
+      continue;
+    };
+    if !case_receiver_shape_matches(expected_first.as_ref(), first_arg_ty) {
+      continue;
+    }
+    let ret = instantiate_fn_signature_return(case, args);
+    if !matches!(ret.as_ref(), CalcitTypeAnnotation::Dynamic) && !ret.contains_type_var() {
+      return Some(ret);
+    }
+  }
+  None
+}
+
+fn case_receiver_shape_matches(expected: &CalcitTypeAnnotation, actual: &CalcitTypeAnnotation) -> bool {
+  matches!(
+    (expected, actual),
+    (
+      CalcitTypeAnnotation::List(_),
+      CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
+    ) | (CalcitTypeAnnotation::Set(_), CalcitTypeAnnotation::Set(_))
+      | (CalcitTypeAnnotation::Map(_, _), CalcitTypeAnnotation::Map(_, _))
+      | (CalcitTypeAnnotation::String, CalcitTypeAnnotation::String)
+      | (CalcitTypeAnnotation::Number, CalcitTypeAnnotation::Number)
+  )
+}
+
+fn instantiate_fn_signature_return(fn_sig: &CalcitFnTypeAnnotation, args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
+  if fn_sig.generics.is_empty() {
+    return fn_sig.return_type.clone();
+  }
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (expected, arg) in fn_sig.arg_types.iter().zip(args.iter()) {
+    collect_type_var_bindings(expected, &arg.ty, &mut bindings);
+  }
+  if let Some(rest_expected) = &fn_sig.rest_type {
+    for arg in args.iter().skip(fn_sig.arg_types.len()) {
+      collect_type_var_bindings(rest_expected, &arg.ty, &mut bindings);
+    }
+  }
+  for generic in fn_sig.generics.iter() {
+    bindings
+      .entry(generic.clone())
+      .or_insert_with(|| Arc::new(CalcitTypeAnnotation::Never));
+  }
+  fn_sig.return_type.substitute_type_vars(&bindings)
+}
+
+fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<Arc<CalcitTypeAnnotation>> {
+  match (def, args) {
+    ("deref", [r]) => match r.ty.as_ref() {
+      CalcitTypeAnnotation::Ref(inner, _) => Some(inner.clone()),
+      _ => None,
+    },
+    ("concat", []) => Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
+    ("concat", [first, ..]) => Some(first.ty.clone()),
+    ("slice", [xs, ..]) => Some(xs.ty.clone()),
+    ("count", [_]) => Some(Arc::new(CalcitTypeAnnotation::Number)),
+    ("empty?", [_]) => Some(Arc::new(CalcitTypeAnnotation::Bool)),
+    ("first" | "last" | "nth", [xs, ..]) => match xs.ty.as_ref() {
+      CalcitTypeAnnotation::List(elem) => Some(core_option_type(elem.clone())),
+      CalcitTypeAnnotation::String => Some(core_option_type(Arc::new(CalcitTypeAnnotation::String))),
+      _ => None,
+    },
+    ("get", [m, _]) => match m.ty.as_ref() {
+      CalcitTypeAnnotation::Map(_, val) => Some(core_option_type(val.clone())),
+      CalcitTypeAnnotation::List(elem) => Some(core_option_type(elem.clone())),
+      _ => None,
+    },
+    ("assoc" | "dissoc" | "filter" | "reverse", [coll, ..]) => Some(coll.ty.clone()),
+    ("map" | "&list:map" | "map-indexed", [xs, cb]) if matches!(xs.ty.as_ref(), CalcitTypeAnnotation::List(_)) => {
+      let out = cb.ty.resolve_to_fn()?.return_type.clone();
+      Some(Arc::new(CalcitTypeAnnotation::List(out)))
+    }
+    ("map" | "&set:map", [xs, cb]) if matches!(xs.ty.as_ref(), CalcitTypeAnnotation::Set(_)) => {
+      let out = cb.ty.resolve_to_fn()?.return_type.clone();
+      Some(Arc::new(CalcitTypeAnnotation::Set(out)))
+    }
+    _ => None,
+  }
+}
+
 fn lookup_import_type(import: &CalcitImport, compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
   if let Some(def) = compiled.get(import.ns.as_ref()).and_then(|file| file.defs.get(import.def.as_ref())) {
     if !matches!(def.schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -2075,36 +3216,78 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
 fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
     CalcitTypeAnnotation::Dynamic => true,
-    CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => is_dynamic_expr_type(elem),
+    CalcitTypeAnnotation::List(elem)
+    | CalcitTypeAnnotation::Set(elem)
+    | CalcitTypeAnnotation::Ref(elem, _)
+    | CalcitTypeAnnotation::Nullable(elem, _)
+    | CalcitTypeAnnotation::Variadic(elem) => is_dynamic_expr_type(elem),
     CalcitTypeAnnotation::Map(k, v) => is_dynamic_expr_type(k) || is_dynamic_expr_type(v),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|t| is_dynamic_expr_type(t)),
+    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
+      args.iter().any(|t| is_dynamic_expr_type(t))
+    }
+    CalcitTypeAnnotation::Fn(sig) if sig.cases.is_empty() => {
+      sig.arg_types.iter().any(|t| is_dynamic_expr_type(t))
+        || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
+        || is_dynamic_expr_type(&sig.return_type)
+    }
     _ => false,
   }
 }
 
-/// Audit a [`TypedProgram`] for remaining `Dynamic` types and `Opaque` nodes.
+/// Audit a [`TypedProgram`] for pure Static Core compliance: rejects any
+/// `Dynamic` types, `Opaque` nodes, or `:js-ffi` [`TypedExprKind::JsHostBoundary`]
+/// / [`TypedExportKind::JsFfi`] host bindings.
 pub fn audit_static_core_ir(program: &TypedProgram) -> TypedIrAudit {
+  audit_program_internal(program, false)
+}
+
+/// Audit a [`TypedProgram`] for Typed Core JS codegen: strictly rejects `Dynamic`
+/// types and `Opaque` nodes everywhere, while allowing [`TypedExprKind::JsHostBoundary`]
+/// and [`TypedExportKind::JsFfi`] inside definitions (or entries with `:js-ffi :allow`)
+/// that explicitly authorize `:js-ffi`.
+pub fn audit_typed_js_target_ir(program: &TypedProgram) -> TypedIrAudit {
+  audit_program_internal(program, true)
+}
+
+fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool) -> TypedIrAudit {
   let mut audit = TypedIrAudit::default();
+  let policy_allows_js_ffi =
+    allow_authorized_js_ffi && matches!(program::active_feature_policy("js-ffi"), crate::snapshot::FeaturePolicy::Allow);
   for (ns, module) in &program.modules {
     for (name, def) in &module.defs {
       audit.definitions += 1;
       let owner = format!("{ns}/{name}");
+      let js_ffi_authorized = allow_authorized_js_ffi && (def.effects.js_ffi || policy_allows_js_ffi);
       match &def.kind {
         TypedDefKind::Function(f) => {
+          if matches!(f.export_kind, TypedExportKind::JsFfi { .. }) && !js_ffi_authorized {
+            audit.js_host_boundary_expressions.push(owner.clone());
+          }
+          if f.params.iter().any(|p| is_dynamic_expr_type(&p.ty))
+            || f.rest_param.as_ref().is_some_and(|p| is_dynamic_expr_type(&p.ty))
+            || is_dynamic_expr_type(&f.return_ty)
+          {
+            audit.dynamic_expressions.push(owner.clone());
+          }
           for expr in &f.body {
-            visit_expr(expr, &owner, &mut audit);
+            visit_expr(expr, &owner, allow_authorized_js_ffi, js_ffi_authorized, &mut audit);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => {
-          visit_expr(init, &owner, &mut audit);
+        TypedDefKind::GlobalRef { init, value_ty } => {
+          if is_dynamic_expr_type(value_ty) {
+            audit.dynamic_expressions.push(owner.clone());
+          }
+          visit_expr(init, &owner, allow_authorized_js_ffi, js_ffi_authorized, &mut audit);
         }
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
         TypedDefKind::ImplDef(impl_def) => {
           for (_, method_expr) in &impl_def.methods {
-            visit_expr(method_expr, &owner, &mut audit);
+            visit_expr(method_expr, &owner, allow_authorized_js_ffi, js_ffi_authorized, &mut audit);
           }
         }
         TypedDefKind::Const(expr) => {
-          visit_expr(expr, &owner, &mut audit);
+          visit_expr(expr, &owner, allow_authorized_js_ffi, js_ffi_authorized, &mut audit);
         }
       }
     }
@@ -2112,7 +3295,7 @@ pub fn audit_static_core_ir(program: &TypedProgram) -> TypedIrAudit {
   audit
 }
 
-fn visit_expr(expr: &TypedExpr, owner: &str, audit: &mut TypedIrAudit) {
+fn visit_expr(expr: &TypedExpr, owner: &str, allow_authorized_js_ffi: bool, js_ffi_authorized: bool, audit: &mut TypedIrAudit) {
   audit.expressions += 1;
   if is_dynamic_expr_type(expr.ty.as_ref()) {
     audit.dynamic_expressions.push(owner.to_owned());
@@ -2120,9 +3303,9 @@ fn visit_expr(expr: &TypedExpr, owner: &str, audit: &mut TypedIrAudit) {
   match &expr.kind {
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) => {}
     TypedExprKind::Let { init, body, .. } => {
-      visit_expr(init, owner, audit);
+      visit_expr(init, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for item in body {
-        visit_expr(item, owner, audit);
+        visit_expr(item, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::If {
@@ -2130,91 +3313,103 @@ fn visit_expr(expr: &TypedExpr, owner: &str, audit: &mut TypedIrAudit) {
       then_branch,
       else_branch,
     } => {
-      visit_expr(cond, owner, audit);
-      visit_expr(then_branch, owner, audit);
-      visit_expr(else_branch, owner, audit);
+      visit_expr(cond, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+      visit_expr(then_branch, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+      visit_expr(else_branch, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
     }
     TypedExprKind::Recur(args) | TypedExprKind::Do(args) => {
       for arg in args {
-        visit_expr(arg, owner, audit);
+        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => {
       for arg in args {
-        visit_expr(arg, owner, audit);
+        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      visit_expr(callee, owner, audit);
+      visit_expr(callee, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for arg in args {
-        visit_expr(arg, owner, audit);
+        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      visit_expr(receiver, owner, audit);
+      visit_expr(receiver, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for arg in args {
-        visit_expr(arg, owner, audit);
+        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      visit_expr(trait_ref, owner, audit);
-      visit_expr(receiver, owner, audit);
+      visit_expr(trait_ref, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+      visit_expr(receiver, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for arg in args {
-        visit_expr(arg, owner, audit);
+        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, value) in fields {
-        visit_expr(value, owner, audit);
+        visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::StructFieldGet { target, .. } => {
-      visit_expr(target, owner, audit);
+      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      visit_expr(target, owner, audit);
+      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for update in updates {
-        visit_expr(&update.value, owner, audit);
+        visit_expr(&update.value, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::EnumConstruct { payloads, .. } => {
       for payload in payloads {
-        visit_expr(payload, owner, audit);
+        visit_expr(payload, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      visit_expr(scrutinee, owner, audit);
+      visit_expr(scrutinee, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       for arm in arms {
-        visit_expr(&arm.body, owner, audit);
+        visit_expr(&arm.body, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
       for elem in elements {
-        visit_expr(elem, owner, audit);
+        visit_expr(elem, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        visit_expr(k, owner, audit);
-        visit_expr(v, owner, audit);
+        visit_expr(k, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+        visit_expr(v, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
       }
     }
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
-      visit_expr(value, owner, audit);
+      visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
     }
     TypedExprKind::AnyDowncast { boxed, .. } => {
-      visit_expr(boxed, owner, audit);
+      visit_expr(boxed, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
     }
     TypedExprKind::Lambda(f) => {
+      let lambda_authorizes = allow_authorized_js_ffi
+        && expr
+          .ty
+          .resolve_to_fn()
+          .is_some_and(|sig| sig.features.contains(&EdnTag::new("js-ffi")));
+      let inner_authorized = js_ffi_authorized || lambda_authorizes;
       for item in &f.body {
-        visit_expr(item, owner, audit);
+        visit_expr(item, owner, allow_authorized_js_ffi, inner_authorized, audit);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      visit_expr(target, owner, audit);
-      visit_expr(value, owner, audit);
+      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+      visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, audit);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      if !js_ffi_authorized {
+        audit.js_host_boundary_expressions.push(owner.to_owned());
+      }
+      op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, audit));
     }
     TypedExprKind::Opaque(_) => {
       audit.opaque_expressions.push(owner.to_owned());
@@ -2312,6 +3507,15 @@ mod tests {
       TypedExprKind::AnyDowncast { boxed, .. } => expr_contains(boxed, pred),
       TypedExprKind::Lambda(f) => f.body.iter().any(|e| expr_contains(e, pred)),
       TypedExprKind::ResetRef { target, value } => expr_contains(target, pred) || expr_contains(value, pred),
+      TypedExprKind::JsHostBoundary(op) => {
+        let mut hit = false;
+        op.for_each_child(|child| {
+          if !hit && expr_contains(child, pred) {
+            hit = true;
+          }
+        });
+        hit
+      }
     }
   }
 
@@ -2699,5 +3903,109 @@ mod tests {
     assert!(audit.dynamic_expressions.iter().any(|o| o == "demo.bad/bad-dyn"));
     assert!(audit.dynamic_expressions.iter().any(|o| o == "demo.bad/bad-opaque"));
     assert_eq!(audit.opaque_expressions, vec!["demo.bad/bad-opaque".to_owned()]);
+  }
+
+  #[test]
+  fn lowers_js_host_boundaries_and_separates_static_core_vs_js_target_audits() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |typed-ir-js-boundary)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ffi/main!) (:mode :js) (:reload-fn 'demo.ffi/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ffi
+    %{} 'FileEntry
+      :defs $ {}
+        'PluginHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal PluginHost (:target :node)
+            :names $ {} (:apply-fn! |applyFn)
+            :label 'String
+            .apply-fn! $ Fn PluginHost JsCallable (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'make-raw-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-raw-host (tag-str) (raise |host-only)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(tagStr) => ({ label: tagStr, applyFn(fn) { return fn(7); } })")
+          :schema $ quote $ Fn String (-> JsObject) (:features :js-ffi)
+        'run-adapter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run-adapter (raw-host raw-fn)
+            let
+                host $ js-cast raw-host PluginHost
+                cb $ js-callable raw-fn
+                upper $ .to-upper-case (js-string (.-label host))
+                code-opt $ .char-code-at (js-string upper) 0
+                code-num $ match code-opt
+                  (:some n) n
+                  (:none) 0
+              &+ (.apply-fn! host cb) (&+ (&str:count upper) code-num)
+          :examples $ []
+          :schema $ quote $ Fn JsObject JsObject (-> Number) (:features :js-ffi)
+        'pure-domain $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pure-domain (xs)
+            let
+                mapped $ map xs $ fn (n) (&+ n 1)
+                filtered $ filter mapped $ fn (n) (&> n 2)
+              count filtered
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            pure-domain ([] 1 2 3)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ffi
+"#;
+
+    let ir = compile_and_lower_snapshot(
+      snapshot_text,
+      "demo.ffi",
+      &["PluginHost", "make-raw-host", "run-adapter", "pure-domain", "main!"],
+    );
+
+    // Pure Static Core audit MUST reject `:js-ffi` definitions (`make-raw-host` and `run-adapter`).
+    let static_audit = audit_static_core_ir(&ir);
+    assert!(!static_audit.is_clean_static_core());
+    assert!(static_audit.dynamic_expressions.is_empty(), "got: {static_audit:?}");
+    assert!(static_audit.opaque_expressions.is_empty(), "got: {static_audit:?}");
+    assert!(
+      static_audit
+        .js_host_boundary_expressions
+        .iter()
+        .any(|o| o == "demo.ffi/make-raw-host"),
+      "expected make-raw-host in static audit findings, got: {static_audit:?}"
+    );
+    assert!(
+      static_audit
+        .js_host_boundary_expressions
+        .iter()
+        .any(|o| o == "demo.ffi/run-adapter"),
+      "expected run-adapter in static audit findings, got: {static_audit:?}"
+    );
+
+    // Typed JS target audit MUST accept authorized `:js-ffi` adapters with zero Dynamic/Opaque.
+    let js_audit = audit_typed_js_target_ir(&ir);
+    assert!(
+      js_audit.is_clean_static_core(),
+      "expected clean typed JS target audit, got: {js_audit:?}"
+    );
+
+    // Verify an unauthorized `JsHostBoundary` inside a non-`:js-ffi` function is rejected by `audit_typed_js_target_ir`.
+    let mut unauthorized = ir;
+    let module = unauthorized.modules.get_mut("demo.ffi").expect("demo.ffi module");
+    let pure_def = module.defs.get_mut("pure-domain").expect("pure-domain def");
+    assert!(!pure_def.effects.js_ffi);
+    pure_def.kind = TypedDefKind::Const(TypedExpr {
+      ty: js_nullish_host_type(),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global {
+        name: Arc::from("Math.PI"),
+      }),
+    });
+    let bad_js_audit = audit_typed_js_target_ir(&unauthorized);
+    assert!(!bad_js_audit.is_clean_static_core());
+    assert_eq!(bad_js_audit.js_host_boundary_expressions, vec!["demo.ffi/pure-domain".to_owned()]);
   }
 }
