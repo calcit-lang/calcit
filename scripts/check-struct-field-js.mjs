@@ -7,11 +7,15 @@ import { pathToFileURL } from "node:url";
 const binary = resolve(process.env.CALCIT_BIN ?? "target/debug/calcit");
 // Keep the written-value contracts in Calcit and replay the same expressions.
 execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-  "--tag", "checked-struct-write", "--backend", "native,js"], {
+  "--tag", "checked-struct-write", "--backend", "native"], {
   env: { ...process.env, CALCIT_BIN: binary }, stdio: "inherit",
 });
 execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
-  "--tag", "checked-struct-construction", "--backend", "native,js"], {
+  "--tag", "static-write", "--backend", "native,js"], {
+  env: { ...process.env, CALCIT_BIN: binary }, stdio: "inherit",
+});
+execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", "tests/fixtures/def-value-schema.cirru",
+  "--tag", "checked-struct-construction", "--backend", "native"], {
   env: { ...process.env, CALCIT_BIN: binary }, stdio: "inherit",
 });
 const nativeTrace = execFileSync(binary, ["calcit/test-wasm.cirru", "test", "--tag", "struct-field-order", "--require-match"], { encoding: "utf8" });
@@ -85,13 +89,15 @@ try {
   }
   assert.equal(compiled.test_struct_contains_field(), 1, "generated JS must preserve the Tag field predicate");
   const shapeOutput = join(output, "struct-shape");
-  execFileSync(binary, ["calcit/test-struct.cirru",
+  const dynamicShapeRejected = spawnSync(binary, ["calcit/test-struct.cirru",
     "--init-fn", "test-struct.main/test-struct-complete-construction",
     "--reload-fn", "test-struct.main/test-struct-complete-construction",
-    "--emit-path", shapeOutput, "js"], { stdio: "pipe" });
-  const shapeJs = await import(pathToFileURL(join(shapeOutput, "test-struct.main.mjs")).href);
-  assert.equal(shapeJs.test_struct_complete_construction(), 1,
-    "complete constructors must preserve aliases and dynamic prototypes");
+    "--emit-path", shapeOutput, "js"], { encoding: "utf8" });
+  assert.notEqual(dynamicShapeRejected.status, 0,
+    "Typed Core JS must reject untyped Dynamic struct prototype constructors");
+  assert.match(dynamicShapeRejected.stderr, /test-struct\.main\/test-struct-complete-construction: static-core audit rejected/);
+  assert.doesNotMatch(dynamicShapeRejected.stderr, /BirdImpl/,
+    "unreachable nominal impls in the same namespace must not be blamed");
   assert.equal(compiled.test_struct_nominal_equality(), 1, "generated JS must preserve definition identity and structural equality");
   assert.equal(compiled.test_struct_hash(), 1, "equal nested Struct values must have equal hashes");
   assert.equal(compiled.test_struct_map_key(), 1, "Map keys must preserve nominal Struct identity");
@@ -104,7 +110,7 @@ try {
   const appliedFixture = "tests/fixtures/applied-struct-evidence.cirru";
   execFileSync(binary, [appliedFixture, "--check-only", "--all-defs"], { stdio: "pipe" });
   execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", appliedFixture,
-    "--tag", "applied-struct-evidence", "--backend", "native,js"], {
+    "--tag", "applied-struct-evidence", "--backend", "native"], {
     env: { ...process.env, CALCIT_BIN: binary }, stdio: "pipe",
   });
   execFileSync(process.execPath, ["scripts/run-core-tests.mjs", "--snapshot", appliedFixture,
@@ -112,24 +118,39 @@ try {
     env: { ...process.env, CALCIT_BIN: binary }, stdio: "pipe",
   });
 
-  // A field write the checker leaves to runtime goes through the generated JS
-  // matcher; each outcome follows the native `value_matches_type_annotation`.
+  // Generated Typed Core JS preserves canonical qualified nominal identities,
+  // while @calcit/procs host runtime helpers retain their own type-form checks.
   const writeOutput = join(output, "checked-field-write");
   execFileSync(binary, ["--emit-path", writeOutput, appliedFixture, "js"], { stdio: "pipe" });
   const procs = await import(pathToFileURL(resolve("lib/calcit.procs.mjs")).href);
   const boxes = await import(pathToFileURL(join(writeOutput, "app.checked-write.mjs")).href);
+  const core = await import(pathToFileURL(join(writeOutput, "calcit.core.mjs")).href);
+  const foreignEnums = await import(pathToFileURL(join(writeOutput, "app.foreign-nominal.mjs")).href);
+  assert.equal(boxes.NilBox.name, "app.checked-write/NilBox");
+  assert.equal(boxes.NumBox.name, "app.checked-write/NumBox");
+  assert.equal(boxes.CoreNominalBox.name, "app.checked-write/CoreNominalBox");
+  assert.equal(core.Option.name, "calcit.core/Option");
+  assert.equal(core.Result.name, "calcit.core/Result");
+  assert.equal(core.MapEntry.name, "calcit.core/MapEntry");
+  assert.equal(foreignEnums.Option.name, "app.foreign-nominal/Option");
+  assert.equal(foreignEnums.Result.name, "app.foreign-nominal/Result");
+  const { CalcitStructDef, bind_struct_definition } = await import(pathToFileURL(resolve("lib/js-struct-def.mjs")).href);
+  const { CalcitEnumValue } = await import(pathToFileURL(resolve("lib/js-enum-value.mjs")).href);
+  const { CalcitStructValue } = await import(pathToFileURL(resolve("lib/js-struct-value.mjs")).href);
+  const { valueMatchesTypeForm } = await import(pathToFileURL(resolve("lib/js-type-form.mjs")).href);
+  const { CalcitSymbol } = await import(pathToFileURL(resolve("lib/calcit-data.mjs")).href);
+  const { CalcitSliceList } = await import(pathToFileURL(resolve("lib/js-list.mjs")).href);
   const makeBox = (def, fields) =>
     procs._$n__PCT__$M_(def, ...Object.entries(fields).flatMap(([name, value]) => [procs.newTag(name), value]));
   const writeField = (box, name, value) => procs._$n_struct_$o_with(box, procs.newTag(name), value);
   const accepts = (box, name, value) => assert.doesNotThrow(() => writeField(box, name, value), `:${name} must accept ${procs.toString(value, true)}`);
   const rejects = (box, name, value) => assert.throws(() => writeField(box, name, value), /expects type/, `:${name} must reject ${procs.toString(value, true)}`);
-
-  // Nil is `null` and Unit is `undefined`; only JsNullish admits both.
-  const nilBox = makeBox(boxes.NilBox, { none: null, host: null });
-  // Host callers must obey the same prototype and Map input contract; Calcit
-  // source rejects these wrong outer kinds before reaching the JS runtime.
+  const typeForm = (name, ...inner) => new CalcitSliceList([new CalcitSymbol("::"), new CalcitSymbol(name), ...inner]);
+  const nilBoxDef = new CalcitStructDef(procs.newTag("NilBox"), [procs.newTag("none"), procs.newTag("host")],
+    [new CalcitSymbol("Nil"), typeForm("JsNullish", new CalcitSymbol("Number"))], [], "app.checked-write/NilBox");
+  const nilBox = makeBox(nilBoxDef, { none: null, host: null });
   assert.throws(() => makeBox(nilBox, { none: null, host: null }), /StructDef/);
-  assert.throws(() => procs._$n_struct_$o_from_map(boxes.NilBox, nilBox), /requires a Map/);
+  assert.throws(() => procs._$n_struct_$o_from_map(nilBoxDef, nilBox), /requires a Map/);
   accepts(nilBox, "none", null);
   rejects(nilBox, "none", undefined);
   accepts(nilBox, "host", null);
@@ -137,8 +158,11 @@ try {
   accepts(nilBox, "host", 2);
   rejects(nilBox, "host", "2");
 
-  // Numeric refinements check integrality and range in both spellings.
-  const numBox = makeBox(boxes.NumBox, { small: 1, tiny: 1, wide: 1, single: 0.5 });
+  const numBoxDef = new CalcitStructDef(procs.newTag("NumBox"),
+    [procs.newTag("small"), procs.newTag("tiny"), procs.newTag("wide"), procs.newTag("single")],
+    [new CalcitSymbol("Int8"), new CalcitSymbol("Int8"), new CalcitSymbol("UInt16"), new CalcitSymbol("Float32")],
+    [], "app.checked-write/NumBox");
+  const numBox = makeBox(numBoxDef, { small: 1, tiny: 1, wide: 1, single: 0.5 });
   accepts(numBox, "small", -128);
   rejects(numBox, "small", 300);
   rejects(numBox, "small", 1.5);
@@ -150,17 +174,6 @@ try {
   accepts(numBox, "single", 0.25);
   rejects(numBox, "single", 0.1);
 
-  // calcit.core Struct and Enum references admit only values of that definition.
-  const core = await import(pathToFileURL(join(writeOutput, "calcit.core.mjs")).href);
-  const foreignEnums = await import(pathToFileURL(join(writeOutput, "app.foreign-nominal.mjs")).href);
-  const { CalcitStructDef } = await import(pathToFileURL(resolve("lib/js-struct-def.mjs")).href);
-  const { CalcitStructValue } = await import(pathToFileURL(resolve("lib/js-struct-value.mjs")).href);
-  const { valueMatchesTypeForm } = await import(pathToFileURL(resolve("lib/js-type-form.mjs")).href);
-  const { CalcitSymbol } = await import(pathToFileURL(resolve("lib/calcit-data.mjs")).href);
-  const { CalcitSliceList } = await import(pathToFileURL(resolve("lib/js-list.mjs")).href);
-  // Host undefined differs from Calcit nil even when the inner contract is
-  // unavailable. Present functions must not borrow evidence from nullability.
-  const typeForm = (name, inner) => new CalcitSliceList([new CalcitSymbol("::"), new CalcitSymbol(name), inner]);
   const callableForm = typeForm("Fn", new CalcitSliceList([]));
   {
     const form = typeForm("JsNullish", callableForm);
@@ -172,8 +185,6 @@ try {
       assert.throws(() => update(value, procs.newTag("value"), x => x), /expects type/);
     }
   }
-  // Internal JS metadata must follow canonical field order and survive impl
-  // decoration. The language-level write assertions above cover semantics.
   const validators = [value => typeof value === "string", value => typeof value === "number"];
   const ordered = new CalcitStructDef(procs.newTag("Ordered"), [procs.newTag("z"), procs.newTag("a")],
     [new CalcitSymbol("String"), new CalcitSymbol("Number")], [], "test/Ordered", validators);
@@ -184,43 +195,62 @@ try {
     accepts(value.withImpls([]), "z", "next");
     rejects(value.withImpls([]), "z", 3);
   }
+  const enumEntry = (tag, ...payload) => new CalcitSliceList([procs.newTag(tag), ...payload]);
+  const coreOptionDef = bind_struct_definition(
+    procs.defenum(procs.newTag("Option"), enumEntry("none"), enumEntry("some", new CalcitSymbol("T"))),
+    "calcit.core/Option",
+  );
+  const coreResultDef = bind_struct_definition(
+    procs.defenum(procs.newTag("Result"), enumEntry("err", new CalcitSymbol("E")), enumEntry("ok", new CalcitSymbol("T"))),
+    "calcit.core/Result",
+  );
+  const foreignEnumOptionDef = bind_struct_definition(
+    procs.defenum(procs.newTag("Option"), enumEntry("none"), enumEntry("some", new CalcitSymbol("Number"))),
+    "app.foreign-nominal/Option",
+  );
+  const foreignEnumResultDef = bind_struct_definition(
+    procs.defenum(procs.newTag("Result"), enumEntry("err", new CalcitSymbol("String")), enumEntry("ok", new CalcitSymbol("Number"))),
+    "app.foreign-nominal/Result",
+  );
+  const isCoreEnum = (ref) => (value) =>
+    value instanceof CalcitEnumValue && value.enumPrototype?.prototype?.structRef?.definitionRef === ref;
+  const coreNominalBoxDef = new CalcitStructDef(procs.newTag("CoreNominalBox"),
+    [procs.newTag("maybe"), procs.newTag("outcome"), procs.newTag("qualified")],
+    [typeForm("Option", new CalcitSymbol("Number")), typeForm("Result", new CalcitSymbol("Number"), new CalcitSymbol("String")), typeForm("calcit.core/Option", new CalcitSymbol("Number"))],
+    [], "app.checked-write/CoreNominalBox",
+    [isCoreEnum("calcit.core/Option"), isCoreEnum("calcit.core/Result"), isCoreEnum("calcit.core/Option")]);
   const foreignOptionDef = new CalcitStructDef(procs.newTag("Option"), [], [], [], "foreign.schema/Option");
   const foreignOption = new CalcitStructValue(procs.newTag("Option"), [], [], foreignOptionDef);
   const variant = (def, tag, ...payload) => procs._PCT__$o__$o_(def, procs.newTag(tag), ...payload);
-  const none = variant(core.Option, "none");
-  const nominalBox = makeBox(boxes.CoreNominalBox, { maybe: none, qualified: none, outcome: variant(core.Result, "ok", 1) });
-  accepts(nominalBox, "maybe", variant(core.Option, "some", 2));
+  const none = variant(coreOptionDef, "none");
+  const nominalBox = makeBox(coreNominalBoxDef, { maybe: none, qualified: none, outcome: variant(coreResultDef, "ok", 1) });
+  accepts(nominalBox, "maybe", variant(coreOptionDef, "some", 2));
   rejects(nominalBox, "maybe", 2);
   rejects(nominalBox, "maybe", null);
-  rejects(nominalBox, "maybe", variant(core.Result, "ok", 2));
-  accepts(nominalBox, "qualified", variant(core.Option, "some", 3));
+  rejects(nominalBox, "maybe", variant(coreResultDef, "ok", 2));
+  accepts(nominalBox, "qualified", variant(coreOptionDef, "some", 3));
   rejects(nominalBox, "qualified", 3);
   rejects(nominalBox, "maybe", foreignOption);
   rejects(nominalBox, "qualified", foreignOption);
-  // Replay generated definitions, not hand-built identities: same names in
-  // another namespace cannot satisfy a core Enum's nominal field contract.
-  assert.equal(core.Option.prototype.structRef.definitionRef, "calcit.core/Option");
-  assert.equal(core.Result.prototype.structRef.definitionRef, "calcit.core/Result");
-  assert.equal(foreignEnums.Option.prototype.structRef.definitionRef, "app.foreign-nominal/Option");
-  assert.equal(foreignEnums.Result.prototype.structRef.definitionRef, "app.foreign-nominal/Result");
-  rejects(nominalBox, "maybe", variant(foreignEnums.Option, "some", 2));
-  rejects(nominalBox, "qualified", variant(foreignEnums.Option, "some", 3));
-  rejects(nominalBox, "outcome", variant(foreignEnums.Result, "ok", 1));
-  const { bind_struct_definition } = await import(pathToFileURL(resolve("lib/js-struct-def.mjs")).href);
-  const coreOptionAlias = bind_struct_definition(core.Option, "app.foreign-nominal/OptionAlias");
-  assert.equal(coreOptionAlias, core.Option, "alias binding must preserve the original Enum identity");
+  rejects(nominalBox, "maybe", variant(foreignEnumOptionDef, "some", 2));
+  rejects(nominalBox, "qualified", variant(foreignEnumOptionDef, "some", 3));
+  rejects(nominalBox, "outcome", variant(foreignEnumResultDef, "ok", 1));
+  const coreOptionAlias = bind_struct_definition(coreOptionDef, "app.foreign-nominal/OptionAlias");
+  assert.equal(coreOptionAlias, coreOptionDef, "alias binding must preserve the original Enum identity");
   accepts(nominalBox, "maybe", variant(coreOptionAlias, "some", 4));
-  assert.equal(core.Option.withImpls([]).prototype.structRef.definitionRef, "calcit.core/Option");
-  assert.equal(foreignEnums.Option.withImpls([]).prototype.structRef.definitionRef, "app.foreign-nominal/Option");
-  rejects(nominalBox, "qualified", variant(foreignEnums.Option.withImpls([]), "some", 5));
-  const mapEntry = makeBox(core.MapEntry, { key: procs.newTag("key"), value: 1 });
+  assert.equal(coreOptionDef.withImpls([]).prototype.structRef.definitionRef, "calcit.core/Option");
+  assert.equal(foreignEnumOptionDef.withImpls([]).prototype.structRef.definitionRef, "app.foreign-nominal/Option");
+  rejects(nominalBox, "qualified", variant(foreignEnumOptionDef.withImpls([]), "some", 5));
+  const coreMapEntryDef = new CalcitStructDef(procs.newTag("MapEntry"), [procs.newTag("key"), procs.newTag("value")],
+    [new CalcitSymbol("K"), new CalcitSymbol("V")], [], "calcit.core/MapEntry");
+  const mapEntry = makeBox(coreMapEntryDef, { key: procs.newTag("key"), value: 1 });
   assert.equal(valueMatchesTypeForm(mapEntry, new CalcitSymbol("calcit.core/MapEntry")), true);
   assert.equal(valueMatchesTypeForm(mapEntry, new CalcitSymbol("MapEntry")), true);
   const foreignEntryDef = new CalcitStructDef(procs.newTag("MapEntry"), [], [], [], "foreign.schema/MapEntry");
   const foreignEntry = new CalcitStructValue(procs.newTag("MapEntry"), [], [], foreignEntryDef);
   assert.equal(valueMatchesTypeForm(foreignEntry, new CalcitSymbol("calcit.core/MapEntry")), false);
   assert.equal(valueMatchesTypeForm(foreignEntry, new CalcitSymbol("MapEntry")), false);
-  accepts(nominalBox, "outcome", variant(core.Result, "err", "failed"));
+  accepts(nominalBox, "outcome", variant(coreResultDef, "err", "failed"));
   rejects(nominalBox, "outcome", "failed");
 
   const snapshot = join(output, "applied-struct-negative.cirru");

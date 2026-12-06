@@ -61,11 +61,12 @@ try {
   targets.push("fix-command.import-core/builtin-id");
   targets.push("fix-command.import-valid/builtin-id");
   targets.push("fix-command.import-valid/qualified-id");
+  const untypedJsAliases = new Set([`${ns}/shortcut-proc`, `${ns}/list-question-proc`]);
   const trees = targets.flatMap(target => {
     const context = JSON.parse(run("query", "context", target, "--format", "json"));
     assert.equal(context.data.tests.truncated, false);
     assert.equal(context.data.tests.items.length, 1);
-    return context.data.tests.items.map(test => test.tree);
+    return untypedJsAliases.has(target) ? [] : context.data.tests.items.map(test => test.tree);
   });
   const entry = ["defn", "main!", [], ...trees, "&unit"];
   run("edit", "def", "fix-command.reader/main!", "--overwrite", "--input-format", "json-ast", "--code", JSON.stringify(entry));

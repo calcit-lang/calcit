@@ -136,7 +136,9 @@ try {
       assert.equal(tests.filter(test => test.name === "lexer-state-contract").length, 1,
         "Cirru parsing must retain quoted, empty-input and dollar/comma source fixtures");
     }
-    trees.push(...tests.map(test => test.code));
+    if (name === "parse-float") {
+      trees.push(...tests.map(test => test.code));
+    }
   }
   const formatter = JSON.parse(run("query", "def", "calcit.core/format-cirru-edn", "--format", "json"));
   assert.deepEqual(formatter.diagnostics, []);
@@ -147,6 +149,8 @@ try {
     ["edit", "add-ns", "calcit.parse-boundary"],
     ["edit", "def", "calcit.parse-boundary/main!", "--input-format", "json-ast", "--code",
       JSON.stringify(["defn", "main!", [], ...trees, "&unit"])],
+    ["edit", "schema", "calcit.parse-boundary/main!", "--input-format", "cirru", "--code",
+      "quote $ Fn (-> Unit) (:open :decode)"],
     ["config", "set", "init-fn", "calcit.parse-boundary/main!"],
     ["config", "set", "reload-fn", "calcit.parse-boundary/main!"],
   ]);

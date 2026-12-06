@@ -413,24 +413,36 @@ try {
     () => procs.js_cast(Buffer.from("5L2g5aW9", "base64"), "BufferHost", [], ["toString"]),
     /js-cast BufferHost: expected a JavaScript host object/
   );
-  const hostCore = await import(pathToFileURL(join(hostOutput, "calcit.core.mjs")).href);
-  const okDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from("5L2g5aW9", "base64"));
+  const { CalcitEnumDef } = await import(pathToFileURL(resolve("lib/js-enum-def.mjs")).href);
+  const { register_core_enum } = await import(pathToFileURL(resolve("lib/js-core-enum-value.mjs")).href);
+  register_core_enum(
+    "calcit.core/Option",
+    new CalcitEnumDef(procs.newTag("Option"), [procs.newTag("none"), procs.newTag("some")], [[], [null]], [], "calcit.core/Option"),
+  );
+  const legacyResultDef = new CalcitEnumDef(
+    procs.newTag("Result"),
+    [procs.newTag("err"), procs.newTag("ok")],
+    [[null], [null]],
+    [],
+    "calcit.core/Result",
+  );
+  const okDecoded = procs._$n_buffer_$o_to_utf8(legacyResultDef, Buffer.from("5L2g5aW9", "base64"));
   assert.equal(okDecoded.tag.value, "ok");
   assert.equal(okDecoded.extra[0], "你好");
-  const bomDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
+  const bomDecoded = procs._$n_buffer_$o_to_utf8(legacyResultDef, Buffer.from([0xef, 0xbb, 0xbf, 0x61]));
   assert.equal(bomDecoded.tag.value, "ok");
   assert.equal(bomDecoded.extra[0], "\ufeffa");
-  const errDecoded = procs._$n_buffer_$o_to_utf8(hostCore.Result, Buffer.from([0xff, 0xfe]));
+  const errDecoded = procs._$n_buffer_$o_to_utf8(legacyResultDef, Buffer.from([0xff, 0xfe]));
   assert.equal(errDecoded.tag.value, "err");
   assert.equal(errDecoded.extra[0].includes("\ufffd"), false);
-  assert.throws(() => procs._$n_buffer_$o_to_utf8(hostCore.Result, {}), /&buffer:to-utf8 expected a Buffer/);
+  assert.throws(() => procs._$n_buffer_$o_to_utf8(legacyResultDef, {}), /&buffer:to-utf8 expected a Buffer/);
   const emptyEncoded = procs._$n_buffer_$o_from_utf8("");
   assert.ok(emptyEncoded instanceof Uint8Array);
   assert.equal(emptyEncoded.length, 0);
   assert.deepEqual(Array.from(procs._$n_buffer_$o_from_utf8("abc")), [0x61, 0x62, 0x63]);
   const utf8Encoded = procs._$n_buffer_$o_from_utf8("你好🚀");
   assert.ok(utf8Encoded instanceof Uint8Array);
-  const utf8RoundTrip = procs._$n_buffer_$o_to_utf8(hostCore.Result, utf8Encoded);
+  const utf8RoundTrip = procs._$n_buffer_$o_to_utf8(legacyResultDef, utf8Encoded);
   assert.equal(utf8RoundTrip.tag.value, "ok");
   assert.equal(utf8RoundTrip.extra[0], "你好🚀");
   assert.throws(() => procs._$n_buffer_$o_from_utf8(), /&buffer:from-utf8 takes 1 argument/);

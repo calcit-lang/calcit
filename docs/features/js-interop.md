@@ -166,9 +166,9 @@ defn poll-once (url)
     :modules $ {} $ :path |node:path
 ```
 
-## 6. Typed Core JS（`calcit js --typed-ir`）外在块边界与封闭存在类型 `Any`
+## 6. Typed Core JS（`calcit js`）外在块边界与封闭存在类型 `Any`
 
-Typed Core JS 后端直接从统一 Typed Core IR 生成无动态派发开销的 ES Module（`.mjs` 与 `main.mjs`）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
+`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 生成 ES Module（按命名空间输出 `.mjs` 与入口 `main.mjs`，`--typed-ir` 保留为兼容无操作开关）。其宿主互操作模型基于外在块嵌入（Foreign Lump Embedding）：
 
 1. **宿主句柄作为不透明块隔离**：外部 JS 值以 `JsObject`、`JsNullish<T>`、`JsCallable`、`JsString` 或 `defexternal` 句柄形式停留在经定义级 `:features :js-ffi`（或 `:features $ [] :js-ffi`）或入口策略 `:feature-policy (:js-ffi :allow)` 授权的薄适配层内，在 IR 中降级为显式受检的 `JsHostBoundary` 操作（`ns :import`、`try-js-cast`、`js-cast`、`js-nullish->option`、`js-string`、`js-callable` 与 `:ffi :js`）。
 2. **业务核心保持零 `Dynamic` 与零 `Opaque`**：适配函数在边界完成判空、形状收窄或解码后，向核心业务命名空间只返回闭合标量、容器或名义 `Struct` / `Enum` / `Option` / `Result`。
@@ -188,23 +188,26 @@ let
     any:downcast boxed-note (Tuple Tag Number)
 ```
 
-切换到 `calcit <entry> js --typed-ir` 前，先运行不带 `--ns` 过滤的全程序 `calcit analyze typed-ir` 检查整体就绪度与迁移处方（`--ns <ns>` 仅用于单个命名空间的局部排查，而 `js --typed-ir` 会一次性降级整个程序的全部非核心命名空间）：
+生成 JavaScript 产物前，可先运行 `calcit <entry> js --check-only` 校验从入口（`:init-fn` 与 `:reload-fn`）可达的定义是否满足 Typed Core JS 目标要求，或运行 `calcit analyze typed-ir` 查看全程序就绪度与迁移处方：
 
 ```bash
-# 全程序就绪度检查（切换 js --typed-ir 前必须以全量报告为准）
+# 仅校验可达定义的 Typed Core JS 目标就绪度（不写出 .mjs）
+calcit calcit.cirru js --check-only
+
+# 全程序就绪度与迁移处方报告
 calcit calcit.cirru analyze typed-ir --format edn
 
 # 按单个命名空间定位局部迁移项
 calcit calcit.cirru analyze typed-ir --ns app.browser --format edn
 
-# 全量报告中 :js-target-ready 为 true 后，从 Typed Core IR 生成 ES Module
-calcit calcit.cirru js --typed-ir --emit-path js-out
+# 从 Typed Core IR 生成 ES Module（--typed-ir 保留为兼容别名）
+calcit calcit.cirru js --emit-path js-out
 ```
 
 `analyze typed-ir` 同时给出两项就绪判定与逐项 `:remedy` 修复指引：
 
 - `:portable-ready`：为 `true` 时表示零 `Dynamic`、零 `Opaque` 且不含任何 `:js-ffi` 宿主边界，可直接作为 Browser JS 与 WASI/WASM 共享的纯静态核心模块。
-- `:js-target-ready`：为 `true` 时表示零 `Dynamic`、零 `Opaque`、不含 `defwasm-import`、无阻塞性 Core Lint 错误（`:blocking-error-count` 为 `0`）、Perceus 引用计数校验通过，且所有 `JsHostBoundary` 均经定义级 `:features :js-ffi`（`:features $ [] :js-ffi`）或入口 `:feature-policy (:js-ffi :allow)` 授权，可直接执行 `calcit js --typed-ir`。若为 `false`，报告在 `:js-target` 的 `:findings` 与 `:core-lint` 的 `:errors` 中列出阻塞定义及对应 `:remedy`。
+- `:js-target-ready`：为 `true` 时表示零 `Dynamic`、零 `Opaque`、不含 `defwasm-import`、无阻塞性 Core Lint 错误（`:blocking-error-count` 为 `0`）、Perceus 引用计数校验通过，且所有 `JsHostBoundary` 均经定义级 `:features :js-ffi`（`:features $ [] :js-ffi`）或入口 `:feature-policy (:js-ffi :allow)` 授权，可直接执行 `calcit js`。若为 `false`，报告在 `:js-target` 的 `:findings` 与 `:core-lint` 的 `:errors` 中列出阻塞定义及对应 `:remedy`。
 
 ## 7. 门禁配置、FFI 盘点与常见诊断
 
@@ -221,7 +224,7 @@ calcit analyze weak-types --ffi-evidence --format edn
 calcit calcit.cirru query context app.browser/update-banner! --format edn
 ```
 
-框架层若在传统 `calcit js` 兼容阶段仍需保留异构 `defref` 运行时缓存，可将 `:schema` 显式写为 `quote $ Ref Dynamic (:open :cache)`，或对透传宿主句柄的函数签名附加 `(:open :host)`；`analyze weak-types` 会将其计为 `intentional-open` 且不触发弱类型未解决门禁。准备切换到 `calcit js --typed-ir` 或 `--static-core` 时，应将 `Ref Dynamic (:open :cache)` 迁移为闭合 `Ref (Map Tag Any)`（配合 `any:box` / `any:downcast`）或具名 `defenum` / `(Dyn Trait)`。
+需要存放异构运行时状态时，在 JavaScript 与 `--static-core` 目标下使用闭合 `Ref (Map Tag Any)`（配合 `any:box` / `any:downcast`）或具名 `defenum` / `(Dyn Trait)`；仅在 Native 运行时保留的开放缓存可将 `:schema` 声明为 `quote $ Ref Dynamic (:open :cache)`（或对透传句柄签名附加 `(:open :host)`），`analyze weak-types` 会将其计为 `intentional-open`。
 
 | 诊断编号 | 触发原因 | 修复方式 |
 | --- | --- | --- |
@@ -237,4 +240,4 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 - `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
 - `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
 - `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。
-- `calcit js --typed-ir` 要求全程序非核心定义不含 `Dynamic` 类型、未降级 `Opaque` 节点与 `defwasm-import`，且所有 JavaScript 宿主边界均由定义级 `:features :js-ffi` 或入口 `:feature-policy (:js-ffi :allow)` 显式授权。
+- `calcit js`（含 `:mode :js` 入口与 `calcit js --check-only`）要求入口可达定义不含未收窄的 `Dynamic` 类型、未降级 `Opaque` 节点与 `defwasm-import`，且所有 JavaScript 宿主边界均由定义级 `:features :js-ffi` 或入口 `:feature-policy (:js-ffi :allow)` 显式授权。

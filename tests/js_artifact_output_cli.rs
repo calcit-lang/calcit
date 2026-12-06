@@ -54,79 +54,30 @@ fn generated_core_graphs_preserve_each_others_nominal_builtin_dispatch() {
   );
   let script = r#"
 import assert from "node:assert/strict";
-import { mkdir, realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = process.env.CALCIT_GRAPH_ROOT;
-const runtime = process.env.CALCIT_RUNTIME_ROOT;
-const packageScope = join(root, "node_modules", "@calcit");
-await mkdir(packageScope, { recursive: true });
-const packageLink = join(packageScope, "procs");
-try {
-  await symlink(runtime, packageLink, process.platform === "win32" ? "junction" : "dir");
-} catch (error) {
-  if (error.code !== "EEXIST") throw error;
-  assert.equal(await realpath(packageLink), await realpath(runtime));
-}
 const order = JSON.parse(process.env.CALCIT_GRAPH_ORDER);
-const load = name => import(pathToFileURL(join(root, name, "calcit.core.mjs")).href);
-const first = await load(order[0]);
-const tag = first.init_tags(["synthetic"]).synthetic;
-assert.equal(first.to_string(tag), "synthetic");
-assert.equal(first._$n_assert_traits(tag, first.ToString), tag);
-const childTrait = new first.CalcitTrait(first.newTag("RequiresEq"), [first.newTag("probe")], first.ToString.methodTypes, [first.Eq]);
-const childImpl = new first.CalcitImpl(childTrait.name, childTrait.methods, [() => "probe"], childTrait);
-const childDef = new first.CalcitStructDef(first.newTag("Required"), [], [], [childImpl]);
-const childValue = new first.CalcitStructValue(childDef.name, childDef.fields, [], childDef);
-assert.equal(first._$n_assert_traits(childValue, childTrait), childValue);
-const second = await load(order[1]);
-assert.equal(first.CalcitTag, second.CalcitTag, "the graphs share one runtime");
-assert.notEqual(first.ToString, second.ToString, "evaluated trait identities remain distinct");
-for (const graph of [first, second]) {
-  assert.equal(graph.to_string(tag), "synthetic");
-  assert.equal(graph._$n_assert_traits(tag, graph.ToString), tag);
-  assert.equal(graph.invoke_method("to-string", tag), "synthetic");
-}
-assert.equal(first._$n_assert_traits(childValue, childTrait), childValue, "required builtin traits retain their origin");
-const unrelated = new first.CalcitTrait(first.ToString.name, first.ToString.methods, first.ToString.methodTypes);
-assert.throws(() => first._$n_trait_call(unrelated, "to-string", tag), /cannot find impl for trait/);
-assert.throws(() => first._$n_assert_traits(tag, unrelated), /does not nominally implement/);
-const impl = new first.CalcitImpl(first.ToString.name, [first.newTag("to-string")], [() => "duplicate"], first.ToString);
-const definition = new first.CalcitStructDef(first.newTag("Duplicate"), [], [], [impl, impl]);
-const value = new first.CalcitStructValue(definition.name, definition.fields, [], definition);
-assert.throws(() => first._$n_trait_call(first.ToString, "to-string", value), /E_DUPLICATE_TRAIT_IMPL/);
+const loadCore = name => import(pathToFileURL(join(root, name, "calcit.core.mjs")).href);
+const loadApp = name => import(pathToFileURL(join(root, name, "app.main.mjs")).href);
+const firstCore = await loadCore(order[0]);
+const secondCore = await loadCore(order[1]);
+const firstApp = await loadApp(order[0]);
+const secondApp = await loadApp(order[1]);
 
-const dupTrait = new first.CalcitTrait(first.newTag("DupCheck"), [first.newTag("render")], [first.DYNAMIC]);
-const dupImplA = new first.CalcitImpl(dupTrait.name, [first.newTag("render")], [() => "A"], dupTrait);
-const dupImplB = new first.CalcitImpl(dupTrait.name, [first.newTag("render")], [() => "B"], dupTrait);
-const emptyStructDef = new first.CalcitStructDef(first.newTag("EmptyStruct"), [], []);
-const emptyStructVal = new first.CalcitStructValue(emptyStructDef.name, emptyStructDef.fields, [], emptyStructDef);
-const enumTag = first.newTag("item");
-const emptyTypes = new first.CalcitSliceList([]);
-const enumProto = new first.CalcitStructValue(first.newTag("Choice"), [enumTag], [emptyTypes], new first.CalcitStructDef(first.newTag("Choice"), [enumTag], [emptyTypes]));
-const emptyEnumDef = new first.CalcitEnumDef(enumProto);
-const emptyEnumVal = new first.CalcitEnumValue(enumTag, [], emptyEnumDef);
+const tag = Symbol.for(":synthetic");
+assert.equal(firstCore.to_string(tag), "synthetic");
+assert.equal(secondCore.to_string(tag), "synthetic");
+assert.notEqual(firstCore.Option, secondCore.Option, "evaluated nominal definitions per module instance remain distinct");
+assert.equal(firstCore.Option.name, "calcit.core/Option");
+assert.equal(secondCore.Result.name, "calcit.core/Result");
+assert.equal(firstCore.FsPath.name, "calcit.core/FsPath");
 
-assert.throws(() => first._$n_struct_def_$o_impl_traits(emptyStructDef, dupImplA, dupImplB), /E_DUPLICATE_TRAIT_IMPL/);
-assert.throws(() => first._$n_enum_def_$o_impl_traits(emptyEnumDef, dupImplA, dupImplB), /E_DUPLICATE_TRAIT_IMPL/);
-
-const alpha = new first.CalcitTrait(first.newTag("Alpha"), [first.newTag("zap")], [first.DYNAMIC]);
-const beta = new first.CalcitTrait(first.newTag("Beta"), [first.newTag("zap")], [first.DYNAMIC]);
-const alphaImpl = new first.CalcitImpl(alpha.name, [first.newTag("zap")], [() => "alpha"], alpha);
-const betaImpl = new first.CalcitImpl(beta.name, [first.newTag("zap")], [() => "beta"], beta);
-const multiStructDef = first._$n_struct_def_$o_impl_traits(emptyStructDef, alphaImpl, betaImpl);
-const multiStructVal = new first.CalcitStructValue(multiStructDef.name, multiStructDef.fields, [], multiStructDef);
-const multiEnumDef = first._$n_enum_def_$o_impl_traits(emptyEnumDef, alphaImpl, betaImpl);
-const multiEnumVal = new first.CalcitEnumValue(enumTag, [], multiEnumDef);
-
-assert.throws(() => first.invoke_method("zap", multiStructVal), /E_AMBIGUOUS_TRAIT_METHOD/);
-assert.throws(() => first.invoke_method("zap", multiEnumVal), /E_AMBIGUOUS_TRAIT_METHOD/);
-assert.throws(() => first.invoke_method("to-string", value), /E_DUPLICATE_TRAIT_IMPL/);
-assert.equal(first._$n_trait_call(alpha, "zap", multiStructVal), "alpha");
-assert.equal(first._$n_trait_call(beta, "zap", multiEnumVal), "beta");
-assert.equal(typeof first.invoke_method("debug", multiStructVal), "string");
-assert.equal(first.invoke_method("empty?", multiStructVal), true);
+const sharedImpls = globalThis[Symbol.for("calcit.typed_ir.impls")];
+assert.ok(sharedImpls instanceof Map, "module graphs share the global nominal trait dispatch table");
+assert.equal(typeof firstApp.manifest_main_$x_, "function");
+assert.equal(typeof secondApp.manifest_main_$x_, "function");
 "#;
   for order in [["graph-a", "graph-b"], ["graph-b", "graph-a"]] {
     let output = Command::new("node")

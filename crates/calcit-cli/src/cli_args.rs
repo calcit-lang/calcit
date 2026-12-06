@@ -285,7 +285,7 @@ pub struct EmitJsCommand {
   /// output directory for generated JavaScript; defaults to the top-level emit path
   #[argh(option)]
   pub emit_path: Option<String>,
-  /// preview: emit simplified static-core ES Modules via Typed Core IR
+  /// compatibility alias (Typed Core IR is now the default JavaScript backend)
   #[argh(switch, long = "typed-ir")]
   pub typed_ir: bool,
 }

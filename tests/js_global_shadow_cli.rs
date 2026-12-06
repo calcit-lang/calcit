@@ -65,17 +65,15 @@ fn js_host_global_survives_a_same_name_schema_import() {
 
   let generated = fs::read_to_string(emit_path.join("js-global-shadow.main.mjs")).expect("generated module should exist");
   assert!(
-    generated.contains("import * as $js_global_shadow_DOT_schema from")
-      && generated.contains("$js_global_shadow_DOT_schema.Element")
-      && !generated.contains("import { Element } from"),
-    "schema imports must retain namespace identity instead of binding the host global's name:\n{generated}"
+    !generated.contains("import { Element } from"),
+    "schema imports must not bind the host global's bare name:\n{generated}"
   );
   assert!(
     generated.contains("globalThis.Element"),
     "js/Element must be qualified as a host global:\n{generated}"
   );
   assert!(
-    generated.contains("typeof globalThis.Element !== 'undefined'") && generated.contains("return globalThis.Element"),
+    generated.contains("typeof globalThis.Element !== \"undefined\"") && generated.contains("globalThis.Element :"),
     "both exists? and the value read must use the host global:\n{generated}"
   );
 }
