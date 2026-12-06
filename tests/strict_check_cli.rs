@@ -6873,3 +6873,422 @@ fn static_core_and_dynamic_policy_reject_legacy_js_aliases_and_dynamic_construct
     "strict-dyn entry main! calling only ok-nominal and open-anon-enum must pass",
   );
 }
+
+#[test]
+fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects_violations() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  let initial_repro = r#"{}
+  :about "|repro for E_JS_FFI_NATIVE_UNSUPPORTED with --check-only --all-defs and --ns"
+  :package |repro
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'repro.core $ %{} 'FileEntry
+      :defs $ {}
+        'add-one $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-one (x) (+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'to-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-js (x) (js-array x)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.core
+    'repro.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println $ add-one 1
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () (println |reloaded)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.main
+          :require $ repro.core :refer $ add-one
+"#;
+  fs::write(&snapshot, initial_repro).expect("write #3260 minimal reproduction snapshot");
+
+  // 1. Migrate bare `js-array` -> `calcit.js/js-array` via `js-ffi-namespace-v1`.
+  let preview = run_calcit(&snapshot, &["fix", "--rule", "js-ffi-namespace-v1", "--format", "json"]);
+  assert_success(&preview, "preview js-ffi-namespace-v1 on cross-target native snapshot");
+  let preview_json: serde_json::Value = serde_json::from_slice(&preview.stdout).expect("parse fix preview json");
+  let revision = preview_json["revision"].as_str().expect("fix revision").to_owned();
+  assert_eq!(preview_json["data"]["suggestions"].as_array().unwrap().len(), 1);
+
+  assert_success(
+    &run_calcit(
+      &snapshot,
+      &[
+        "fix",
+        "--rule",
+        "js-ffi-namespace-v1",
+        "--apply",
+        "--allow-no-vcs",
+        "--expect-revision",
+        &revision,
+        "--format",
+        "json",
+      ],
+    ),
+    "apply js-ffi-namespace-v1 on cross-target native snapshot",
+  );
+  let migrated_source = fs::read_to_string(&snapshot).expect("read migrated snapshot");
+  assert!(migrated_source.contains("calcit.js/js-array"), "{migrated_source}");
+
+  // 2. Post-migration: `--check-only --all-defs`, `--check-only --ns repro.core`, `--check-only`, and native run ALL succeed.
+  let all_defs_ok = run_calcit(&snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert_success(&all_defs_ok, "--check-only --all-defs must succeed after js-ffi-namespace-v1");
+  let all_defs_report: serde_json::Value = serde_json::from_slice(&all_defs_ok.stdout).expect("parse all-defs json");
+  assert_eq!(all_defs_report["data"]["status"], "passed", "{all_defs_report}");
+  assert!(
+    all_defs_report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["definition"] == "repro.core/to-js" && row["status"] == "passed"),
+    "repro.core/to-js must be checked and marked passed: {all_defs_report}"
+  );
+
+  let ns_ok = run_calcit(&snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert_success(&ns_ok, "--check-only --ns repro.core must succeed after js-ffi-namespace-v1");
+  let ns_report: serde_json::Value = serde_json::from_slice(&ns_ok.stdout).expect("parse ns check json");
+  assert_eq!(ns_report["data"]["summary"]["passed"], true, "{ns_report}");
+  assert!(
+    ns_report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .any(|row| row["id"] == "repro.core/to-js" && row["status"] == "passed"),
+    "repro.core/to-js must pass in public check: {ns_report}"
+  );
+
+  assert_success(&run_calcit(&snapshot, &["--check-only"]), "reachable --check-only must succeed");
+  let native_run = run_calcit(&snapshot, &[]);
+  assert_success(&native_run, "native execution must succeed when :js-ffi helper is unreachable");
+  assert!(String::from_utf8_lossy(&native_run.stdout).contains('2'));
+
+  // Dual-entry (:default :native + :js :browser) also passes `--check-only --all-defs` on the default :native entry.
+  let dual_entry_snapshot = directory.0.join("dual-native-js.cirru");
+  fs::write(
+    &dual_entry_snapshot,
+    migrated_source.replace(
+      ":entries $ {} $ :default\n    {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      ":entries $ {}\n    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+    ).replace(
+      "      :type-slots $ {}\n  :files",
+      "      :type-slots $ {}\n    :js $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :js) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files",
+    ),
+  )
+  .expect("write dual native+js snapshot");
+  assert_success(
+    &run_calcit(&dual_entry_snapshot, &["--check-only", "--all-defs", "--format", "json"]),
+    "dual-entry native+browser --all-defs must succeed on default :native entry",
+  );
+
+  // 3. Type errors and `calcit.js/*` arity errors inside `to-js` are STILL caught by both `--all-defs` and `--ns`!
+  let bad_return_snapshot = directory.0.join("bad-return.cirru");
+  fs::copy(&snapshot, &bad_return_snapshot).expect("copy migrated snapshot for bad-return check");
+  assert_success(
+    &run_calcit(
+      &bad_return_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/to-js",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn to-js (x) (let ((_ (calcit.js/js-array x))) x)",
+      ],
+    ),
+    "inject Number return mismatch into repro.core/to-js",
+  );
+  let bad_return_all_defs = run_calcit(&bad_return_snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !bad_return_all_defs.status.success(),
+    "type error inside isolated :js-ffi helper must fail --all-defs"
+  );
+  let bad_return_all_stdout = String::from_utf8_lossy(&bad_return_all_defs.stdout);
+  assert!(
+    bad_return_all_stdout.contains("E_FN_RETURN_TYPE_MISMATCH"),
+    "{bad_return_all_stdout}"
+  );
+  let bad_return_ns = run_calcit(&bad_return_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !bad_return_ns.status.success(),
+    "type error inside isolated :js-ffi helper must fail --ns"
+  );
+  let bad_return_ns_stdout = String::from_utf8_lossy(&bad_return_ns.stdout);
+  assert!(bad_return_ns_stdout.contains("E_FN_RETURN_TYPE_MISMATCH"), "{bad_return_ns_stdout}");
+
+  let bad_nullish_snapshot = directory.0.join("bad-js-nullish.cirru");
+  fs::copy(&snapshot, &bad_nullish_snapshot).expect("copy migrated snapshot for nullish return check");
+  assert_success(
+    &run_calcit(
+      &bad_nullish_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/to-js",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn to-js (x) (calcit.js/js-get (calcit.js/js-array x) |0)",
+      ],
+    ),
+    "inject JsNullish return mismatch from calcit.js/js-get into repro.core/to-js",
+  );
+  assert!(
+    !run_calcit(&bad_nullish_snapshot, &["--check-only", "--all-defs"]).status.success(),
+    "JsNullish return from calcit.js/js-get must fail --all-defs when declared -> JsObject"
+  );
+  assert!(
+    !run_calcit(&bad_nullish_snapshot, &["--check-only", "--ns", "repro.core"])
+      .status
+      .success(),
+    "JsNullish return from calcit.js/js-get must fail --ns when declared -> JsObject"
+  );
+
+  let bad_cast_arity_snapshot = directory.0.join("bad-js-cast-arity.cirru");
+  fs::copy(&snapshot, &bad_cast_arity_snapshot).expect("copy migrated snapshot for try-js-cast arity check");
+  assert_success(
+    &run_calcit(
+      &bad_cast_arity_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/to-js",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn to-js (x) (let ((_ (try-js-cast (calcit.js/js-array x)))) (calcit.js/js-array x))",
+      ],
+    ),
+    "inject wrong try-js-cast arity into repro.core/to-js",
+  );
+  let bad_cast_all = run_calcit(&bad_cast_arity_snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !bad_cast_all.status.success(),
+    "wrong try-js-cast arity inside isolated :js-ffi helper must fail --all-defs"
+  );
+  assert!(String::from_utf8_lossy(&bad_cast_all.stdout).contains("E_JS_CAST_ARITY"));
+  let bad_cast_ns = run_calcit(
+    &bad_cast_arity_snapshot,
+    &["--check-only", "--ns", "repro.core", "--format", "json"],
+  );
+  assert!(
+    !bad_cast_ns.status.success(),
+    "wrong try-js-cast arity inside isolated :js-ffi helper must fail --ns"
+  );
+  assert!(String::from_utf8_lossy(&bad_cast_ns.stdout).contains("E_JS_CAST_ARITY"));
+
+  // 4. Negative guard (a): calling `to-js` from `:native` `main!` fails `--check-only`, `--all-defs`, and `--ns`.
+  let reachable_violation = directory.0.join("reachable-from-native.cirru");
+  fs::write(
+    &reachable_violation,
+    migrated_source
+      .replace(
+        ":require $ repro.core :refer $ add-one",
+        ":require $ repro.core :refer $ add-one to-js",
+      )
+      .replace("println $ add-one 1", "let ((_ $ to-js 1)) (println $ add-one 1)"),
+  )
+  .expect("write reachable violation snapshot");
+  let reachable_plain = run_calcit(&reachable_violation, &["--check-only"]);
+  assert!(
+    !reachable_plain.status.success(),
+    "native main! calling to-js must fail --check-only"
+  );
+  let reachable_plain_out = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&reachable_plain.stdout),
+    String::from_utf8_lossy(&reachable_plain.stderr)
+  );
+  assert!(reachable_plain_out.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{reachable_plain_out}");
+
+  let reachable_all_defs = run_calcit(&reachable_violation, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !reachable_all_defs.status.success(),
+    "native main! calling to-js must fail --check-only --all-defs"
+  );
+  let reachable_all_stdout = String::from_utf8_lossy(&reachable_all_defs.stdout);
+  assert!(
+    reachable_all_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
+    "{reachable_all_stdout}"
+  );
+
+  let reachable_ns = run_calcit(&reachable_violation, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !reachable_ns.status.success(),
+    "to-js reachable from native main! must also fail --check-only --ns repro.core"
+  );
+  let reachable_ns_stdout = String::from_utf8_lossy(&reachable_ns.stdout);
+  assert!(reachable_ns_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{reachable_ns_stdout}");
+
+  // 5. Negative guard (b): unreachable function calling `calcit.js/js-array` WITHOUT `(:features :js-ffi)` fails `--all-defs` and `--ns`.
+  let missing_feature = directory.0.join("missing-js-ffi-feature.cirru");
+  fs::copy(&snapshot, &missing_feature).expect("copy migrated snapshot for missing feature guard");
+  assert_success(
+    &run_calcit(
+      &missing_feature,
+      &[
+        "edit",
+        "def",
+        "repro.core/unannotated-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn unannotated-js (x) (calcit.js/js-array x)",
+      ],
+    ),
+    "add unreachable calcit.js/js-array caller without :features :js-ffi",
+  );
+  assert_success(
+    &run_calcit(
+      &missing_feature,
+      &[
+        "edit",
+        "schema",
+        "repro.core/unannotated-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> JsObject)",
+      ],
+    ),
+    "set non-js-ffi schema on unannotated-js",
+  );
+  let missing_all_defs = run_calcit(&missing_feature, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !missing_all_defs.status.success(),
+    "unreachable calcit.js/* without (:features :js-ffi) must fail --all-defs"
+  );
+  let missing_all_stdout = String::from_utf8_lossy(&missing_all_defs.stdout);
+  assert!(missing_all_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{missing_all_stdout}");
+
+  let missing_ns = run_calcit(&missing_feature, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !missing_ns.status.success(),
+    "unreachable calcit.js/* without (:features :js-ffi) must fail --ns"
+  );
+  let missing_ns_stdout = String::from_utf8_lossy(&missing_ns.stdout);
+  assert!(missing_ns_stdout.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{missing_ns_stdout}");
+
+  // 6. Negative guard (c): `--static-core` STILL rejects `to-js` in both `--all-defs` and `--ns`!
+  let static_core_all_defs = run_calcit(&snapshot, &["--static-core", "--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !static_core_all_defs.status.success(),
+    "--static-core --check-only --all-defs must reject :js-ffi helper"
+  );
+  let static_core_all_stdout = String::from_utf8_lossy(&static_core_all_defs.stdout);
+  assert!(
+    static_core_all_stdout.contains("E_STATIC_CORE_BOUNDARY"),
+    "{static_core_all_stdout}"
+  );
+
+  let static_core_ns = run_calcit(
+    &snapshot,
+    &["--static-core", "--check-only", "--ns", "repro.core", "--format", "json"],
+  );
+  assert!(
+    !static_core_ns.status.success(),
+    "--static-core --check-only --ns must reject :js-ffi helper"
+  );
+  let static_core_ns_stdout = String::from_utf8_lossy(&static_core_ns.stdout);
+  assert!(static_core_ns_stdout.contains("E_STATIC_CORE_BOUNDARY"), "{static_core_ns_stdout}");
+
+  // 7. Proof audit still runs inside isolated `:js-ffi` helpers (unproven Dynamic -> JsObject return fails).
+  let unproven_snapshot = directory.0.join("unproven-js-return.cirru");
+  fs::copy(&snapshot, &unproven_snapshot).expect("copy migrated snapshot for proof audit check");
+  assert_success(
+    &run_calcit(
+      &unproven_snapshot,
+      &[
+        "edit",
+        "schema",
+        "repro.core/to-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Dynamic (-> JsObject) (:features :js-ffi)",
+      ],
+    ),
+    "set Dynamic -> JsObject schema on to-js",
+  );
+  assert_success(
+    &run_calcit(
+      &unproven_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.core/to-js",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn to-js (x) (let ((_ (calcit.js/js-array 1))) x)",
+      ],
+    ),
+    "return unproven Dynamic from to-js",
+  );
+  let unproven_all = run_calcit(&unproven_snapshot, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(!unproven_all.status.success(), "unproven Dynamic return must fail --all-defs");
+  assert!(String::from_utf8_lossy(&unproven_all.stdout).contains("E_FN_RETURN_UNPROVEN"));
+  let unproven_ns = run_calcit(&unproven_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(!unproven_ns.status.success(), "unproven Dynamic return must fail --ns");
+  assert!(String::from_utf8_lossy(&unproven_ns.stdout).contains("E_FN_RETURN_UNPROVEN"));
+
+  // 8. Alphabetically earlier pure caller (`a-wrap-js`, without `:features :js-ffi`) calling `to-js` succeeds,
+  //    and `:target :wasm` obeys the same reachability + isolation rules.
+  let caller_and_wasm = directory.0.join("caller-and-wasm.cirru");
+  fs::write(&caller_and_wasm, migrated_source.replace("(:target :native)", "(:target :wasm)")).expect("write wasm target snapshot");
+  assert_success(
+    &run_calcit(
+      &caller_and_wasm,
+      &[
+        "edit",
+        "def",
+        "repro.core/a-wrap-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn a-wrap-js (x) (to-js (add-one x))",
+      ],
+    ),
+    "add alphabetically earlier caller of to-js",
+  );
+  assert_success(
+    &run_calcit(
+      &caller_and_wasm,
+      &[
+        "edit",
+        "schema",
+        "repro.core/a-wrap-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ Fn Number (-> JsObject)",
+      ],
+    ),
+    "set typed schema on a-wrap-js",
+  );
+  assert_success(
+    &run_calcit(&caller_and_wasm, &["--check-only", "--all-defs", "--format", "json"]),
+    ":target :wasm --all-defs must accept unreachable isolated :js-ffi helper and its typed caller",
+  );
+  assert_success(
+    &run_calcit(&caller_and_wasm, &["--check-only", "--ns", "repro.core", "--format", "json"]),
+    ":target :wasm --ns must accept unreachable isolated :js-ffi helper and its typed caller",
+  );
+}
