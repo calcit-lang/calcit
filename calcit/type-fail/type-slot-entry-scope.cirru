@@ -34,21 +34,23 @@
           :schema $ quote $ Fn *dispatch-op (-> *dispatch-op)
         'client-main! $ %{} 'CodeEntry (:doc "|Client entry binds dispatch-op for client enums")
           :code $ quote $ defn client-main! ()
-            accept-op $ :: :client/ping
-            , nil
+            let
+                _ $ accept-op $ ClientOp :client/ping
+              , &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic)
+          :schema $ quote $ Fn (-> Unit)
         'reload! $ %{} 'CodeEntry (:doc "|Reload handler")
-          :code $ quote $ defn reload! () nil
+          :code $ quote $ defn reload! () &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic)
+          :schema $ quote $ Fn (-> Unit)
         'server-main! $ %{} 'CodeEntry
           :doc "|Server entry binds the same slot name independently"
           :code $ quote $ defn server-main! ()
-            accept-op $ :: :server/ping
-            , nil
+            let
+                _ $ accept-op $ ServerOp :server/ping
+              , &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic)
+          :schema $ quote $ Fn (-> Unit)
       :ns $ %{} 'NsEntry
         :doc "|Fixture for entry-scoped with-type-slot preprocessing"
         :code $ quote $ ns type-fail-type-slot-entry-scope.main

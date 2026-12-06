@@ -207,6 +207,50 @@ impl CoreStdlibIndex {
       }
     }
 
+    let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+    let thunk_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: t_var.clone(),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let handler_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::String)],
+      return_type: t_var.clone(),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let try_catch_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![Arc::from("T")]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![thunk_ty, handler_ty],
+      return_type: t_var,
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    index
+      .schemas
+      .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);
+
     index
   }
 }
@@ -3644,6 +3688,9 @@ fn verify_direct_call(
       "&call-spread" | "apply" => {
         return verify_call_spread_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
       }
+      "&method-spread" | "&apply-proc" => {
+        return Some(expected_ret_hint.clone());
+      }
       "parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as" => {
         return verify_data_shape_direct_call(ctx, callee_def, arg_tys, expected_ret_hint, label, errors);
       }
@@ -3835,6 +3882,13 @@ fn verify_call_spread_direct_call(
       check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors)
     }
     CalcitTypeAnnotation::List(spread_elem) => {
+      if !fn_sig.cases.is_empty() {
+        let mut all_args = fixed_args.to_vec();
+        if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+          all_args.push(spread_elem.clone());
+        }
+        return check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors);
+      }
       if fn_sig.rest_type.is_none() && fixed_args.len() > fn_sig.arg_types.len() {
         push_err(
           errors,
@@ -5569,6 +5623,7 @@ mod tests {
       return_ty,
       body,
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let schema = fn_type_from_typed_fn(&func);
     let mut defs = BTreeMap::new();
@@ -5897,6 +5952,7 @@ mod tests {
       return_ty: num_ty(),
       body: vec![num_lit(0.0)],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let caller_fn = TypedFn {
       params: vec![],
@@ -5921,6 +5977,7 @@ mod tests {
         },
       ],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
 
     let mut defs = BTreeMap::new();
@@ -6223,6 +6280,7 @@ mod tests {
       return_ty: str_ty(),
       body: vec![js_expr],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let host_now_fn = TypedFn {
       params: vec![],
@@ -6234,6 +6292,7 @@ mod tests {
         modules: vec![],
         target: None,
       },
+      is_async: false,
     };
     let mut defs = BTreeMap::new();
     defs.insert(

@@ -87,34 +87,6 @@ pub(super) fn escape_var(name: &str) -> String {
   }
 }
 
-/// Property name for an export of an external JS module. External modules use
-/// their real export names (`default`, `new`, ...), so reserved words stay as
-/// written; names that are not JS identifiers keep the Calcit encoding.
-pub(super) fn js_module_export_name(name: &str) -> String {
-  let mut chars = name.chars();
-  let is_identifier = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
-    && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
-  if is_identifier { name.to_owned() } else { escape_var(name) }
-}
-
-pub(super) fn escape_cirru_str(s: &str) -> String {
-  let mut result = String::from('"');
-  for c in s.chars() {
-    match c {
-      '\\' => result.push_str("\\\\"),
-      '\"' => result.push_str("\\\""),
-      '\n' => result.push_str("\\n"),
-      '\r' => result.push_str("\\r"),
-      '\u{2028}' => result.push_str("\\u2028"),
-      '\u{2029}' => result.push_str("\\u2029"),
-      '\t' => result.push_str("\\t"),
-      _ => result.push(c),
-    }
-  }
-  result.push('"');
-  result
-}
-
 pub(crate) fn unescape_var(name: &str) -> String {
   match name {
     "_IF_" => return String::from("if"),
@@ -179,12 +151,6 @@ mod tests {
     assert_eq!(escape_var("class"), "_CLASS_");
     assert_eq!(escape_var("arguments"), "_ARGUMENTS_");
     assert_eq!(escape_var("default-value"), "default_value");
-  }
-
-  #[test]
-  fn escapes_cirru_string_chars() {
-    assert_eq!(escape_cirru_str("a\nb\t\\\""), "\"a\\nb\\t\\\\\\\"\"");
-    assert_eq!(escape_cirru_str("\r\n\u{2028}\u{2029}\\r"), "\"\\r\\n\\u2028\\u2029\\\\r\"");
   }
 
   #[test]

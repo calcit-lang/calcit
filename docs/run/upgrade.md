@@ -51,8 +51,8 @@ calcit config set --entry <name> feature-policy.global-state error
 
   - `--static-core` 同步收紧对 `add-watch!` / `remove-watch!`、`calcit.core/js-object`、限定/别名 `calcit.core/js-*` 语法原语与动态 `%{}` / `&%{}` 的拦截，并输出指向 `Result`、具名 `defstruct`/`defenum`、纯 `updater` 与 `calcit.js/*` 的迁移提示。完整对照见 [Static Portable Core](../features/static-portable-core.md) 与 [能力效应边界](../features/effects.md)。
 - **模块 `:targets` 元数据**：模块 Snapshot 可在顶层声明 `:targets $ [] :browser :node :native :wasm :wasi/command :wasi/http :wasi/realtime`（省略表示兼容旧模块不受限；声明 `:wasm` 同时满足 `wasi/command`、`wasi/http` 与 `wasi/realtime`）。`calcit` 加载不兼容模块时报 `E_MODULE_TARGET_INCOMPATIBLE`，`caps verify --target <t>` / `caps verify --world <w>` 可在依赖安装期提前校验。
-- **统一 Typed Core IR、精简 JS 预览与 Perceus RC 分析/原型**：
-  - 新增 `calcit <entry> js --typed-ir [--emit-path <dir>]` 预览入口，直接从统一 Typed Core IR 生成 ES Module `.mjs` 与 `main.mjs`（默认 `calcit js` 路径保持不变），并通过 Native / WASM / `js --typed-ir` 三后端一致性测试验证。
+- **统一 Typed Core IR、`calcit js` 直接切换与 Perceus RC 分析/原型**：
+  - `calcit <entry> js [--emit-path <dir>]` 与 `:mode :js` 入口现已直接切换至统一 Typed Core IR 后端，按命名空间输出 ES Module `.mjs` 与 `main.mjs`（`--typed-ir` 保留为兼容别名），淘汰旧动态 AST 代码生成器，并通过 Native / WASM / JS 三后端一致性测试验证。`calcit <entry> js --check-only` 同步执行预处理、Typed Core IR 降级与可达定义 JS 目标校验（拦截可达的 `Dynamic`、`Opaque`、`defwasm-import` 与未授权 `:js-ffi` 边界并给出迁移建议）。
   - 新增 `calcit analyze typed-ir [--ns <ns>] [--strict] [--format human|edn|json]`，同时报告跨端静态核心就绪度（`:portable-ready`）与 Typed Core JS 切换就绪度（`:js-target-ready`），为 `Dynamic`、`Opaque` 与 `:js-ffi` 边界发现附带逐项 `:remedy` 迁移处方，并输出 Perceus 引用计数与原地复用统计（`total-dups`、`total-drops`、`total-reuses`、`verified`）。
   - 编译器内部新增线性内存 Perceus RC 与原地复用 WebAssembly 后端原型（独立于现有 `emit_wasm`），为后续无 borrow checker 的确定性内存回收奠定基础。
 - **WASI HTTP、wasmCloud 与 Component Canonical ABI 扩展**：
@@ -67,9 +67,9 @@ calcit config set --entry <name> feature-policy.global-state error
   - `calcit analyze weak-types` 将显式 `(assert-type <expr> (JsNullish <T>))` 审阅的空值边界归类为 `code-nil:assert-type` + `intent = intentional-js-ffi`，不再触发 `W_NIL_TYPE_DEBT`。
   - 底层类型定义构造器 `&struct-def:new`、`&enum-def:new`、`&union-def:new` 在 native 运行时统一要求 `Tag` 名称并校验枚举至少包含 1 个变体，与静态签名对齐；0 参 `(&buffer)` 与 `&buffer:count` 在三端行为统一；`&trait-call` 缺失 impl 时报告明确诊断。
 
-### 迁移遗留动态 JS 代码到 Typed Core JS（`calcit js --typed-ir`）
+### 迁移遗留动态 JS 代码到 Typed Core JS（`calcit js`）
 
-将既有 JavaScript 目标项目平滑迁移到 Typed Core JS 时，核心原则是**消除业务层 `Dynamic` 与未降级 `Opaque` 表达式，并将所有宿主操作收敛到带 `:features :js-ffi` 的类型化边界**（详见 [JavaScript 宿主互操作](../features/js-interop.md) 与 [Static Portable Core](../features/static-portable-core.md)）。
+`calcit <entry> js` 与 `:mode :js` 现已直接使用 Typed Core JS 后端。升级既有 JavaScript 目标项目时，核心原则是**消除入口可达定义中的 `Dynamic` 与未降级 `Opaque` 表达式，并将所有宿主操作收敛到带 `:features :js-ffi` 的类型化边界**（详见 [JavaScript 宿主互操作](../features/js-interop.md) 与 [Static Portable Core](../features/static-portable-core.md)）。
 
 #### 模式一：裸 `JsObject` 属性读取与异常分支 → `defexternal` + `try-js-cast` / `js-nullish->option`
 
@@ -163,7 +163,7 @@ let
   assert= 8080 $ read-port cache :missing
 ```
 
-#### 模式四：使用 `calcit analyze typed-ir` 分层验收并切换至 `calcit js --typed-ir`
+#### 模式四：使用 `calcit analyze typed-ir` 与 `calcit js --check-only` 分层验收并输出 ES Module
 
 ```bash
 # 1. 自动迁移遗留裸名 JS FFI 助手到 calcit.js/*
@@ -173,11 +173,12 @@ calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <re
 # 2. 对共享纯业务命名空间执行严格静态核心门禁（要求 :portable-ready 为 true）
 calcit calcit.cirru analyze typed-ir --ns app.domain --strict --format edn
 
-# 3. 对完整 JS 入口检查 Typed Core JS 切换就绪度（核对 :js-target-ready 与 :remedy）
+# 3. 检查 JS 入口可达定义与全量 Typed Core JS 就绪度（核对 :js-target-ready 与 :remedy）
 calcit calcit.cirru analyze typed-ir --format edn
+calcit calcit.cirru js --check-only
 
-# 4. 当 :js-target-ready 为 true 时生成并运行 Typed Core ES Module
-calcit calcit.cirru js --typed-ir --emit-path js-out
+# 4. 生成并运行 Typed Core ES Module（--typed-ir 保留为兼容别名）
+calcit calcit.cirru js --emit-path js-out
 node js-out/main.mjs
 ```
 
@@ -3907,4 +3908,4 @@ call graph 的 `--show-unused` 只能作为 entry-relative 线索；公开 API �
 - Number 精确文本支持不允许把未经解码、无法证明 `ToString` 的开放 `Dynamic` 自动当作可转换值。
 - 二义的 trait 调用仍可能被静态拒绝。
 - 未证明的一等函数边界仍可能被静态拒绝。
-- `calcit js --typed-ir` 直接执行 Typed JS 目标 IR 审计（拒绝 `Dynamic`、`Opaque` 与未授权宿主边界）及代码生成校验（拒绝 `defwasm-import` 等非 JS 构造），切换前建议运行全量 `calcit analyze typed-ir` 一并完成独立 Core Lint 与 Perceus 引用计数验证。
+- `calcit js`（含 `:mode :js` 与 `calcit js --check-only`）直接对入口可达定义执行 Typed Core JS 目标校验（拒绝 `Dynamic`、`Opaque`、`defwasm-import` 与未授权 `:js-ffi` 边界），升级前可运行 `calcit analyze typed-ir` 一并完成全程序 Core Lint 与 Perceus 引用计数验证。

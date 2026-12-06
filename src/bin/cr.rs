@@ -1765,6 +1765,10 @@ fn run_cli() -> Result<(), String> {
         .then(|| strict_check::AllDefsScope::from_snapshot(&snapshot, &project_namespaces, &entries))
         .transpose()?;
       strict_check::run(&entries, &cli_args.format, all_defs_scope.as_ref(), cli_args.summary_only)
+    } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
+      run_check_only(&entries)
+        .and_then(|()| validate_typed_js_check_only(&entries))
+        .inspect(|_| print_open_family_summary())
     } else {
       // Only the plain check-only report carries the open-type summary.
       run_check_only(&entries).inspect(|_| print_open_family_summary())
@@ -3207,15 +3211,27 @@ fn ir_emit_options(options: &cli_args::EmitIrCommand) -> IrEmitOptions {
 #[derive(Clone, Copy, Debug)]
 enum CodegenTarget {
   Js,
-  TypedIrJs,
   Ir(IrEmitOptions),
 }
 
-fn js_codegen_target(subcommand: &Option<CalcitCommand>) -> CodegenTarget {
-  match subcommand {
-    Some(CalcitCommand::EmitJs(options)) if options.typed_ir => CodegenTarget::TypedIrJs,
-    _ => CodegenTarget::Js,
+fn js_codegen_target(_subcommand: &Option<CalcitCommand>) -> CodegenTarget {
+  CodegenTarget::Js
+}
+
+fn validate_typed_js_check_only(entries: &ProgramEntries) -> Result<(), String> {
+  let compiled = program::clone_reachable_compiled_program_snapshot()?;
+  let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
+  let mut roots: Vec<(&str, &str)> = vec![(&entries.init_ns, &entries.init_def)];
+  if entries.reload_ns != entries.init_ns || entries.reload_def != entries.init_def {
+    roots.push((&entries.reload_ns, &entries.reload_def));
   }
+  calcit::typed_ir::validate_reachable_typed_js_target(&typed_program, &roots).map_err(|errors| {
+    format!(
+      "JavaScript target check failed ({} error(s)):\n  - {}",
+      errors.len(),
+      errors.join("\n  - ")
+    )
+  })
 }
 
 fn resolved_js_emit_path(cli_args: &ToplevelCalcit) -> &str {
@@ -3375,28 +3391,23 @@ fn run_codegen(entries: &ProgramEntries, emit_path: &str, target: CodegenTarget,
     }
     CodegenTarget::Js => {
       ensure_host_running("codegen")?;
-      phase("emitting JavaScript");
-      match codegen::emit_js::emit_js(&entries.init_fn, &entries.reload_fn, emit_path) {
-        Ok(_) => (),
-        Err(failure) => {
-          call_stack::display_stack_with_docs(&failure, &gen_stack::get_gen_stack(), None, None)?;
-          return Err(failure);
-        }
-      }
-    }
-    CodegenTarget::TypedIrJs => {
-      ensure_host_running("codegen")?;
       phase("lowering to Typed Core IR");
-      let compiled = program::clone_compiled_program_snapshot()?;
-      let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None)?;
+      let compiled = program::clone_reachable_compiled_program_snapshot()?;
+      let typed_program = calcit::typed_ir::lower_compiled_program(&compiled, None).inspect_err(|failure| {
+        let _ = fs::write(&js_file_path, format!("export default \"{}\";", failure.trim().escape_default()));
+      })?;
       ensure_host_running("codegen")?;
       phase("emitting Typed Core IR JavaScript");
+      let emit_options = codegen::typed_ir_codegen::TypedJsEmitOptions {
+        reload_fn: Some(entries.reload_fn.to_string()),
+        ..codegen::typed_ir_codegen::TypedJsEmitOptions::default()
+      };
       let written = codegen::typed_ir_codegen::emit_typed_js_to_dir(
         &typed_program,
         &entries.init_ns,
         &entries.init_def,
         code_emit_path,
-        &codegen::typed_ir_codegen::TypedJsEmitOptions::default(),
+        &emit_options,
       )
       .map_err(|errors| {
         let message = format!(
