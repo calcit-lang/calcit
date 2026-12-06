@@ -7320,7 +7320,7 @@ function $decodeWithNode(val, nodeIdx, nodes, path, fromWire = true) {
       return val;
     case "ffi_resource":
       if (val !== null && typeof val === "object" && val.__ffiResource === true) return val;
-      throw new Error(`${path}: expected FfiResource, got ${$toStr(val)}`);
+      throw new Error(`encode-map-as: expected FfiResource, got ${$toStr(val)}`);
     case "ref":
       return $isRef(val) ? new $Ref($decodeWithNode(val.value, node.inner, nodes, path, fromWire)) : new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire));
     case "map_option":
@@ -7514,7 +7514,7 @@ function $encodeWithNode(val, nodeIdx, nodes) {
       return val;
     case "ffi_resource":
       if (val !== null && typeof val === "object" && val.__ffiResource === true) return val;
-      throw new Error(`${path}: expected FfiResource, got ${$toStr(val)}`);
+      throw new Error(`encode-map-as: expected FfiResource, got ${$toStr(val)}`);
     case "ref":
       return $encodeWithNode($isRef(val) ? val.value : val, node.inner, nodes);
     case "map_option": {
@@ -9387,6 +9387,8 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       try { $generateId(NaN); } catch { nanThrew = true; }
       let infThrew = false;
       try { $generateId(Infinity); } catch { infThrew = true; }
+      let ffiEncErr = "";
+      try { $encodeWithNode(123, 0, [{ k: "ffi_resource" }]); } catch (err) { ffiEncErr = String(err); }
       console.log(JSON.stringify({
         gOk: gOk.__enum === "calcit.core/Result" && gOk.tag === "ok" && gOk.fields[0] === 42,
         gMiss: gMiss.tag === "err" && gMiss.fields[0].__enum === "calcit.core/PathError" && gMiss.fields[0].tag === "missing",
@@ -9397,12 +9399,13 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
         jsProtoSafe: Object.prototype.hasOwnProperty.call(plainJs, "__proto__") && plainJs.injected === undefined,
         nanThrew,
         infThrew,
+        ffiEncOk: ffiEncErr.includes("encode-map-as: expected FfiResource") && !ffiEncErr.includes("ReferenceError"),
       }));
     "#;
     if let Some(stdout) = run_in_node(RUNTIME_PREAMBLE, driver) {
       assert_eq!(
         stdout,
-        r#"{"gOk":true,"gMiss":true,"gShape":true,"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true}"#
+        r#"{"gOk":true,"gMiss":true,"gShape":true,"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true,"ffiEncOk":true}"#
       );
     }
   }
