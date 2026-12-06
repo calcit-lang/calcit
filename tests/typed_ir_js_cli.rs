@@ -2171,13 +2171,28 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
             let
                 tree $ parse-cirru "|defn add (a b)\n  + a b"
                 rows $ parse-cirru-list "|a b\nc (d e)"
+                semi-rows $ parse-cirru-list "|; comment\n  child\na b"
+                semi-mid $ parse-cirru-list "|a;b c"
+                comma-leaf $ parse-cirru-list "|a,b"
+                comma-paren-leaf $ parse-cirru-list "|(,b)"
+                comma-sib $ parse-cirru-list "|a\n  , b c\n  d"
+                comma-nest $ parse-cirru-list "|a\n  , b c\n    e\n  d"
+                comma-inline $ parse-cirru-list "|a (, b c) d"
+                comma-top $ parse-cirru-list "|, a b\n  c"
                 one-line $ format-cirru-one-liner ([] |add |a ([] |inc |b))
                 multi-line $ format-cirru $ [] ([] |a |b)
+                empty-line-fmt $ format-cirru $ [] ([])
                 t1 $ deftrait Marker
                 t2 $ deftrait Marker
                 s-num $ defstruct LocalRec (:v Number)
                 s-str $ defstruct LocalRec (:v String)
                 s-num-2 $ defstruct LocalRec (:v Number)
+                ProtoBox $ defstruct ProtoBox (:__proto__ Number)
+                pbox $ ProtoBox :__proto__ 42
+                proto-imp $ &impl::new :ProtoImpl ([] :__proto__ inc)
+                poly-id $ fn (x) x
+                clos-fn $ fn () 42
+                clos-comb $ .map inc inc
                 pt $ Point :x 10 :y 20
                 pt2 $ update pt :x inc
                 m0 $ &{} :a 1 :b 2 :c 3 :d 4
@@ -2190,13 +2205,31 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
               assert= true (.list? tree)
               assert= (Some ([] ([] |defn |add ([] |a |b) ([] |+ |a |b)))) (.to-list tree)
               assert= 2 (count rows)
+              assert= ([] ([] "|;" |comment ([] |child)) ([] |a |b)) semi-rows
+              assert= ([] ([] "|a;b" |c)) semi-mid
+              assert= ([] ([] |a,b)) comma-leaf
+              assert= ([] ([] ([] |,b))) comma-paren-leaf
+              assert= ([] ([] |a |b |c ([] |d))) comma-sib
+              assert= ([] ([] |a |b |c ([] |e) ([] |d))) comma-nest
+              assert= ([] ([] |a |b |c |d)) comma-inline
+              assert= ([] |a |b ([] |c)) comma-top
               assert= "|add a $ inc b" one-line
               assert= "|\na b\n" multi-line
+              assert= "|\n\n" empty-line-fmt
               assert= false (= t1 t2)
               assert= true (< (&compare t1 t2) 0)
               assert= false (= s-num s-str)
               assert= true (= s-num s-num-2)
               assert= 2 (count (#{} s-num s-str s-num-2))
+              assert= 42 (:__proto__ pbox)
+              assert= None (&impl:origin proto-imp)
+              assert= true (= proto-imp (&impl::new :ProtoImpl ([] :__proto__ inc)))
+              assert= 7 (poly-id 7)
+              assert= |ok (poly-id |ok)
+              assert= true (identical? clos-fn clos-fn)
+              assert= 42 (clos-fn)
+              assert= true (identical? clos-comb clos-comb)
+              assert= 7 (clos-comb 5)
               assert= 11 (:x pt2)
               assert= (&{} :c 3) m1
               assert= (&{} :c 3) m2
@@ -2233,5 +2266,29 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
     String::from_utf8_lossy(&node_out.stdout).contains("PARITY_3281_OK"),
     "expected PARITY_3281_OK in stdout, got:\n{}",
     String::from_utf8_lossy(&node_out.stdout)
+  );
+
+  let runtime_url = format!("file://{}", emit_path.join("$runtime.mjs").display());
+  let proto_guard_script = format!(
+    "import {{ $structDefNew, $nativeStructConstruct, $implNew, $implGet }} from {runtime_url:?};\n\
+     const def = $structDefNew(Symbol.for(':S'), [Symbol.for(':__proto__'), 'Number']);\n\
+     const inst = $nativeStructConstruct(def, Symbol.for(':__proto__'), 99);\n\
+     if (Object.getPrototypeOf(inst) !== Object.prototype || inst.__proto__ !== 99) throw new Error('bad struct __proto__');\n\
+     let rejectedStruct = false;\n\
+     try {{ $nativeStructConstruct(def, '__struct', 1); }} catch (_) {{ rejectedStruct = true; }}\n\
+     if (!rejectedStruct) throw new Error('expected __struct field rejection');\n\
+     const fn = (x) => x + 1;\n\
+     const imp = $implNew(Symbol.for(':I'), [Symbol.for(':__proto__'), fn]);\n\
+     if (Object.getPrototypeOf(imp) !== Object.prototype || $implGet(imp, Symbol.for(':__proto__')) !== fn) throw new Error('bad impl __proto__');\n"
+  );
+  let proto_out = Command::new("node")
+    .args(["--input-type=module", "-e", &proto_guard_script])
+    .output()
+    .expect("run node proto guard check");
+  assert!(
+    proto_out.status.success(),
+    "proto guard failed:\n{}\n{}",
+    String::from_utf8_lossy(&proto_out.stdout),
+    String::from_utf8_lossy(&proto_out.stderr)
   );
 }

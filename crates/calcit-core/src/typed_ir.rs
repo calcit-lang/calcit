@@ -8905,6 +8905,15 @@ fn try_inline_polymorphic_let_callable(
   if count == 0 || count > 16 {
     return None;
   }
+  if count > 1
+    && !matches!(raw_init, Calcit::Proc(_) | Calcit::Import(_))
+    && !let_items
+      .iter()
+      .skip(2)
+      .all(|b| local_only_used_as_direct_callee(b, local.sym.as_ref(), local.idx))
+  {
+    return None;
+  }
   let mut sub_scope = scope.clone();
   let lowered_body: Vec<TypedExpr> = substituted.iter().map(|b| lower_expr(b, &mut sub_scope, compiled)).collect();
   if !lowered_body.iter().all(expr_tree_is_static) {
@@ -8918,6 +8927,95 @@ fn try_inline_polymorphic_let_callable(
     ty,
     kind: TypedExprKind::Do(lowered_body),
   })
+}
+
+fn local_only_used_as_direct_callee(expr: &Calcit, target_sym: &str, target_idx: u16) -> bool {
+  match expr {
+    Calcit::Local(loc) => !(loc.sym.as_ref() == target_sym && loc.idx == target_idx),
+    Calcit::List(xs) => {
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
+        return true;
+      }
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+        && let Some(Calcit::List(pair)) = xs.get(1)
+        && let (Some(Calcit::Local(bound)), Some(init)) = (pair.first(), pair.get(1))
+      {
+        if !local_only_used_as_direct_callee(init, target_sym, target_idx) {
+          return false;
+        }
+        if bound.sym.as_ref() == target_sym && bound.idx == target_idx {
+          return true;
+        }
+        return xs
+          .iter()
+          .skip(2)
+          .all(|child| local_only_used_as_direct_callee(child, target_sym, target_idx));
+      }
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) {
+        let shadowed = xs.get(2).is_some_and(|p| match p {
+          Calcit::List(ps) => ps
+            .iter()
+            .any(|item| matches!(item, Calcit::Local(loc) if loc.sym.as_ref() == target_sym && loc.idx == target_idx)),
+          _ => false,
+        });
+        if shadowed {
+          return true;
+        }
+        return xs
+          .iter()
+          .skip(3)
+          .all(|child| local_only_used_as_direct_callee(child, target_sym, target_idx));
+      }
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Match, _))) {
+        let Some(scrutinee) = xs.get(1) else {
+          return true;
+        };
+        if !local_only_used_as_direct_callee(scrutinee, target_sym, target_idx) {
+          return false;
+        }
+        let branches: Vec<&Calcit> = if matches!(xs.get(2), Some(Calcit::EnumDef(_))) {
+          match xs.get(3) {
+            Some(Calcit::List(table)) => table.iter().filter(|b| !matches!(b, Calcit::Nil)).collect(),
+            _ => vec![],
+          }
+        } else {
+          xs.iter().skip(2).collect()
+        };
+        return branches.into_iter().all(|branch| {
+          let Calcit::List(pair) = branch else {
+            return true;
+          };
+          let (Some(pat), Some(body)) = (pair.first(), pair.get(1)) else {
+            return true;
+          };
+          let shadowed = match pat {
+            Calcit::List(ps) => ps
+              .iter()
+              .skip(1)
+              .any(|item| matches!(item, Calcit::Local(loc) if loc.sym.as_ref() == target_sym && loc.idx == target_idx)),
+            _ => false,
+          };
+          shadowed || local_only_used_as_direct_callee(body, target_sym, target_idx)
+        });
+      }
+      if let Some(Calcit::Local(head_loc)) = xs.first()
+        && head_loc.sym.as_ref() == target_sym
+        && head_loc.idx == target_idx
+      {
+        return xs
+          .iter()
+          .skip(1)
+          .all(|arg| local_only_used_as_direct_callee(arg, target_sym, target_idx));
+      }
+      xs.iter()
+        .all(|child| local_only_used_as_direct_callee(child, target_sym, target_idx))
+    }
+    Calcit::Map(m) => m.iter().all(|(k, v)| {
+      local_only_used_as_direct_callee(k, target_sym, target_idx) && local_only_used_as_direct_callee(v, target_sym, target_idx)
+    }),
+    Calcit::Set(s) => s.iter().all(|v| local_only_used_as_direct_callee(v, target_sym, target_idx)),
+    _ => true,
+  }
 }
 
 fn extract_wire_parse_source(raw: &Calcit) -> Option<(bool, bool, &Calcit)> {

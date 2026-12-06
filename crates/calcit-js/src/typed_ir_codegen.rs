@@ -4804,7 +4804,9 @@ fn is_valid_js_prop_ident(name: &str) -> bool {
 }
 
 fn js_prop_key(name: &str) -> String {
-  if is_valid_js_prop_ident(name) {
+  if name == "__proto__" {
+    "[\"__proto__\"]".to_owned()
+  } else if is_valid_js_prop_ident(name) {
     name.to_owned()
   } else {
     js_string(name)
@@ -4971,7 +4973,12 @@ function $cloneStruct(base, patch) {
   return Object.freeze(next);
 }
 function $makeImplDef(name, origin, fields, cmpKey, methodsObj) {
-  const out = { ...methodsObj };
+  const out = {};
+  if (methodsObj && typeof methodsObj === "object") {
+    for (const k of Object.getOwnPropertyNames(methodsObj)) {
+      Object.defineProperty(out, k, { value: methodsObj[k], enumerable: true, configurable: true, writable: true });
+    }
+  }
   Object.defineProperty(out, "__kind", { value: "impl-def", enumerable: false });
   Object.defineProperty(out, "name", { value: name, enumerable: false });
   Object.defineProperty(out, "origin", { value: origin, enumerable: false });
@@ -7867,14 +7874,19 @@ function $nativeStructConstruct(proto, ...pairs) {
     else if (typeof k === "string") field = k;
     else if (k !== null && typeof k === "object" && k.__kind === "symbol") field = k.value;
     else throw new TypeError(`&%{} requires field in string/tag, but received: ${$toStr(k)}`);
-    if (!proto.fields.includes(field)) {
+    if (field === "__struct" || !proto.fields.includes(field)) {
       throw new TypeError(`&%{} unexpected field \`${field}\` for struct ${proto.name}`);
     }
     if (seen.has(field)) {
       throw new TypeError(`&%{} duplicate field: :${field}`);
     }
     seen.add(field);
-    obj[field] = pairs[i + 1];
+    Object.defineProperty(obj, field, {
+      value: pairs[i + 1],
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
   }
   return !proto.hasOwner ? $withStructDef(obj, proto) : Object.freeze(obj);
 }
@@ -8079,7 +8091,14 @@ function $implNew(head, ...items) {
   }
   const fields = pairs.map((p) => p[0]);
   const methodsObj = {};
-  for (const [k, v] of pairs) methodsObj[k] = v;
+  for (const [k, v] of pairs) {
+    Object.defineProperty(methodsObj, k, {
+      value: v,
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
   const originKey = origin ? $traitCmpKeyFromObj(origin) : null;
   return $makeImplDef(name, origin, fields, [name, originKey, fields], methodsObj);
 }
@@ -8506,7 +8525,13 @@ function $evalEdnNode(node) {
       if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid record entry in Cirru EDN");
       const k = $evalEdnNode(entry[0]);
       const field = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
-      obj[field] = $evalEdnNode(entry[1]);
+      if (field === "__struct") throw new Error("Reserved field `__struct` in Cirru EDN record");
+      Object.defineProperty(obj, field, {
+        value: $evalEdnNode(entry[1]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return Object.freeze(obj);
   }
@@ -9816,8 +9841,7 @@ function $tokenizeCirruCodeLine(line) {
       i++;
       continue;
     }
-    if (ch === ";") break;
-    if (ch === "(" || ch === ")" || ch === ",") {
+    if (ch === "(" || ch === ")") {
       tokens.push({ kind: ch, text: ch });
       i++;
       continue;
@@ -9845,6 +9869,7 @@ function $tokenizeCirruCodeLine(line) {
     }
     const rawTok = line.slice(i, j);
     if (rawTok === "$") tokens.push({ kind: "$", text: "$" });
+    else if (rawTok === ",") tokens.push({ kind: ",", text: "," });
     else tokens.push({ kind: "leaf", text: rawTok });
     i = j;
   }
@@ -9870,8 +9895,21 @@ function $parseCirruListRaw(raw) {
   }
   if (lines.length === 0) return [];
 
+  function pushOrSplice(target, child) {
+    if (Array.isArray(child) && child.__commaSplice) {
+      for (const elem of child) target.push(elem);
+    } else {
+      target.push(child);
+    }
+  }
+
   function parseInline(tokens, posRef, inParen) {
     const items = [];
+    const commaSplice = posRef.idx < tokens.length && tokens[posRef.idx].kind === ",";
+    if (commaSplice) {
+      posRef.idx++;
+      Object.defineProperty(items, "__commaSplice", { value: true, enumerable: false });
+    }
     let closedParen = false;
     while (posRef.idx < tokens.length) {
       const tok = tokens[posRef.idx++];
@@ -9883,12 +9921,16 @@ function $parseCirruListRaw(raw) {
       }
       if (tok.kind === "$") {
         const sub = parseInline(tokens, posRef, false);
-        Object.defineProperty(sub, "__fromDollar", { value: true, enumerable: false });
-        items.push(sub);
+        if (sub.__commaSplice) {
+          pushOrSplice(items, sub);
+        } else {
+          Object.defineProperty(sub, "__fromDollar", { value: true, enumerable: false });
+          items.push(sub);
+        }
         break;
       }
       if (tok.kind === "(") {
-        items.push(parseInline(tokens, posRef, true));
+        pushOrSplice(items, parseInline(tokens, posRef, true));
       } else {
         items.push(tok.text);
       }
@@ -9900,29 +9942,18 @@ function $parseCirruListRaw(raw) {
   function attachChild(target, child) {
     const last = target[target.length - 1];
     if (Array.isArray(last) && last.__fromDollar) attachChild(last, child);
-    else target.push(child);
+    else pushOrSplice(target, child);
   }
 
   function consumeChildren(target, lineIdxRef, parentIndent) {
-    let effectiveIndent = parentIndent;
-    while (lineIdxRef.idx < lines.length && lines[lineIdxRef.idx].indent > effectiveIndent) {
-      const childLine = lines[lineIdxRef.idx];
-      if (childLine.tokens[0]?.kind === ",") {
-        lineIdxRef.idx++;
-        const posRef = { idx: 1 };
-        const inlineItems = parseInline(childLine.tokens, posRef, false);
-        for (const it of inlineItems) attachChild(target, it);
-        effectiveIndent = childLine.indent;
-      } else {
-        attachChild(target, parseBlock(lineIdxRef));
-      }
+    while (lineIdxRef.idx < lines.length && lines[lineIdxRef.idx].indent > parentIndent) {
+      attachChild(target, parseBlock(lineIdxRef));
     }
   }
 
   function parseBlock(lineIdxRef) {
     const line = lines[lineIdxRef.idx++];
-    const startIdx = line.tokens[0]?.kind === "," ? 1 : 0;
-    const posRef = { idx: startIdx };
+    const posRef = { idx: 0 };
     const headItems = parseInline(line.tokens, posRef, false);
     consumeChildren(headItems, lineIdxRef, line.indent);
     return headItems;
@@ -9931,7 +9962,7 @@ function $parseCirruListRaw(raw) {
   const out = [];
   const ref = { idx: 0 };
   while (ref.idx < lines.length) {
-    out.push(parseBlock(ref));
+    pushOrSplice(out, parseBlock(ref));
   }
   return out;
 }
@@ -9981,7 +10012,7 @@ function $formatCirru(tree, useInline = false) {
   }
   if (tree.length === 0) return "\n";
   const rendered = tree.map((line) => {
-    if (line.length === 0) return "()";
+    if (line.length === 0) return "";
     return $writeCirruEdnTree(line, Array.isArray(line[0]), useInline, 0, 0);
   });
   return `\n${rendered.join("\n")}\n`;
