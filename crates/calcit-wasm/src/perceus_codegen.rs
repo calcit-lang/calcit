@@ -583,137 +583,338 @@ fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnn
   }
 }
 
-/// Merge concrete generic type evidence across two operands (e.g. `Option<Never>`
-/// from `None` and `Option<String>` from `Some |hi`, or `Result<Point, Never>` and
-/// `Result<Never, String>`) so structural equality inspects the concrete payload types.
+fn merge_type_arg_slices(a_args: &[Arc<CalcitTypeAnnotation>], b_args: &[Arc<CalcitTypeAnnotation>]) -> Vec<Arc<CalcitTypeAnnotation>> {
+  let len = a_args.len().max(b_args.len());
+  (0..len)
+    .map(|i| match (a_args.get(i), b_args.get(i)) {
+      (Some(a), Some(b)) => merge_type_evidence(a, b),
+      (Some(a), None) => a.clone(),
+      (None, Some(b)) => b.clone(),
+      (None, None) => Arc::new(CalcitTypeAnnotation::Dynamic),
+    })
+    .collect()
+}
+
+/// Merge concrete generic type evidence across two operands or branches (e.g.
+/// `Option<Never>` from `None` and `Option<String>` from `Some |hi`, `List<Never>`
+/// from `([])` and `List<String>`, or `Result<Point, Never>` and `Result<Never, String>`).
 fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
   match (lhs.as_ref(), rhs.as_ref()) {
     (CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_), _) => rhs.clone(),
     (_, CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)) => lhs.clone(),
     (CalcitTypeAnnotation::List(a), CalcitTypeAnnotation::List(b)) => Arc::new(CalcitTypeAnnotation::List(merge_type_evidence(a, b))),
+    (CalcitTypeAnnotation::Set(a), CalcitTypeAnnotation::Set(b)) => Arc::new(CalcitTypeAnnotation::Set(merge_type_evidence(a, b))),
+    (CalcitTypeAnnotation::Map(ka, va), CalcitTypeAnnotation::Map(kb, vb)) => {
+      Arc::new(CalcitTypeAnnotation::Map(merge_type_evidence(ka, kb), merge_type_evidence(va, vb)))
+    }
     (CalcitTypeAnnotation::Enum(def, a_args), CalcitTypeAnnotation::Enum(_, b_args) | CalcitTypeAnnotation::TypeRef(_, b_args)) => {
-      let len = a_args.len().max(b_args.len());
-      let merged: Vec<Arc<CalcitTypeAnnotation>> = (0..len)
-        .map(|i| match (a_args.get(i), b_args.get(i)) {
-          (Some(a), Some(b)) => merge_type_evidence(a, b),
-          (Some(a), None) => a.clone(),
-          (None, Some(b)) => b.clone(),
-          (None, None) => Arc::new(CalcitTypeAnnotation::Dynamic),
-        })
-        .collect();
-      Arc::new(CalcitTypeAnnotation::Enum(def.clone(), Arc::new(merged)))
+      Arc::new(CalcitTypeAnnotation::Enum(
+        def.clone(),
+        Arc::new(merge_type_arg_slices(a_args, b_args)),
+      ))
     }
-    (CalcitTypeAnnotation::TypeRef(name, a_args), CalcitTypeAnnotation::TypeRef(_, b_args) | CalcitTypeAnnotation::Enum(_, b_args)) => {
-      let len = a_args.len().max(b_args.len());
-      let merged: Vec<Arc<CalcitTypeAnnotation>> = (0..len)
-        .map(|i| match (a_args.get(i), b_args.get(i)) {
-          (Some(a), Some(b)) => merge_type_evidence(a, b),
-          (Some(a), None) => a.clone(),
-          (None, Some(b)) => b.clone(),
-          (None, None) => Arc::new(CalcitTypeAnnotation::Dynamic),
-        })
-        .collect();
-      Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(merged)))
+    (CalcitTypeAnnotation::Struct(def, a_args), CalcitTypeAnnotation::Struct(_, b_args) | CalcitTypeAnnotation::TypeRef(_, b_args)) => {
+      Arc::new(CalcitTypeAnnotation::Struct(
+        def.clone(),
+        Arc::new(merge_type_arg_slices(a_args, b_args)),
+      ))
     }
+    (
+      CalcitTypeAnnotation::TypeRef(name, a_args),
+      CalcitTypeAnnotation::TypeRef(_, b_args) | CalcitTypeAnnotation::Enum(_, b_args) | CalcitTypeAnnotation::Struct(_, b_args),
+    ) => Arc::new(CalcitTypeAnnotation::TypeRef(
+      name.clone(),
+      Arc::new(merge_type_arg_slices(a_args, b_args)),
+    )),
     _ => lhs.clone(),
   }
 }
 
-fn contains_unresolved_type_var(ty: &CalcitTypeAnnotation) -> bool {
+fn contains_incomplete_type_slot(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
-    CalcitTypeAnnotation::TypeVar(_) => true,
+    CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::List(inner)
     | CalcitTypeAnnotation::Set(inner)
     | CalcitTypeAnnotation::Ref(inner, _)
-    | CalcitTypeAnnotation::Nullable(inner, _) => contains_unresolved_type_var(inner.as_ref()),
-    CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
-      args.iter().any(|a| contains_unresolved_type_var(a.as_ref()))
+    | CalcitTypeAnnotation::Nullable(inner, _) => contains_incomplete_type_slot(inner.as_ref()),
+    CalcitTypeAnnotation::Map(k, v) => contains_incomplete_type_slot(k.as_ref()) || contains_incomplete_type_slot(v.as_ref()),
+    CalcitTypeAnnotation::Enum(_, args)
+    | CalcitTypeAnnotation::Struct(_, args)
+    | CalcitTypeAnnotation::TypeRef(_, args)
+    | CalcitTypeAnnotation::Tuple(args) => args.iter().any(|a| contains_incomplete_type_slot(a.as_ref())),
+    _ => false,
+  }
+}
+
+type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnotation>>>;
+
+fn effective_ownership(raw: RcOwnershipClass, eff_ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
+  if raw.is_heap_managed() {
+    RcOwnershipClass::HeapManaged
+  } else {
+    classify_ownership(eff_ty)
+  }
+}
+
+fn is_result_type_annotation(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, _) => matches!(name.trim_start_matches('\''), "calcit.core/Result" | "Result"),
+    CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumValue(def) => {
+      matches!(def.name().ref_str(), "calcit.core/Result" | "Result")
     }
     _ => false,
   }
 }
 
-/// Resolve concrete return type when an inline generic call (`option:unwrap-or`,
-/// `append`, `&list:rest`, etc.) carries an uninstantiated `TypeVar` in Typed IR.
-fn effective_expr_type(expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
-  if !contains_unresolved_type_var(expr.ty.as_ref()) {
+fn resolve_enum_variant_payload_type(
+  enum_def: Option<&Arc<CalcitEnumDef>>,
+  scrut_ty: &CalcitTypeAnnotation,
+  tag: &EdnTag,
+  variant_index: Option<usize>,
+  payload_idx: usize,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let applied = extract_applied_type_args(scrut_ty);
+  if scrut_ty.is_option_type() {
+    return (tag.ref_str() == "some" && payload_idx == 0)
+      .then(|| applied.first().cloned())
+      .flatten();
+  }
+  if is_result_type_annotation(scrut_ty) && payload_idx == 0 {
+    return match tag.ref_str() {
+      "ok" => applied.first().cloned(),
+      "err" => applied.get(1).cloned(),
+      _ => None,
+    };
+  }
+  let def = enum_def.cloned().or_else(|| match scrut_ty {
+    CalcitTypeAnnotation::Enum(d, _) | CalcitTypeAnnotation::EnumValue(d) => Some(d.clone()),
+    _ => None,
+  })?;
+  let variant = variant_index
+    .and_then(|idx| def.variants().get(idx))
+    .filter(|v| v.tag == *tag)
+    .or_else(|| def.variants().iter().find(|v| v.tag == *tag))?;
+  let raw_pt = variant.payload_types.get(payload_idx)?;
+  if def.generics().is_empty() || applied.is_empty() {
+    Some(raw_pt.clone())
+  } else {
+    let mut bindings = HashMap::new();
+    for (g, arg) in def.generics().iter().zip(applied.iter()) {
+      bindings.insert(g.clone(), arg.clone());
+    }
+    Some(raw_pt.substitute_type_vars(&bindings))
+  }
+}
+
+/// Resolve concrete expression type when an `If`/`Match` branch has an unconstructed
+/// `Never` slot (e.g. `(if flag None (Some 12))`, `(if flag ([]) ([] |a))`, `(let? ...)`)
+/// or an inline generic call carries an uninstantiated `TypeVar`.
+fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> Arc<CalcitTypeAnnotation> {
+  if !contains_incomplete_type_slot(expr.ty.as_ref()) {
     return expr.ty.clone();
   }
-  match &expr.kind {
+  let synthesized = match &expr.kind {
+    PerceusExprKind::Local { sym, idx } => {
+      let key = PerceusLocal::new(sym.clone(), *idx);
+      local_types
+        .get(&key)
+        .and_then(|stack| stack.last().cloned())
+        .unwrap_or_else(|| expr.ty.clone())
+    }
     PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => {
-      effective_expr_type(body)
+      resolve_effective_expr_type(body, local_types)
     }
-    PerceusExprKind::Let { body, .. } | PerceusExprKind::Do(body) => {
-      body.last().map(effective_expr_type).unwrap_or_else(|| expr.ty.clone())
+    PerceusExprKind::Let { binding, init, body } => {
+      let init_ty = resolve_effective_expr_type(init, local_types);
+      let bind_ty = merge_type_evidence(&binding.ty, &init_ty);
+      let local_key = binding.local();
+      local_types.entry(local_key.clone()).or_default().push(bind_ty);
+      let tail_ty = body
+        .last()
+        .map(|tail| resolve_effective_expr_type(tail, local_types))
+        .unwrap_or_else(|| expr.ty.clone());
+      if let Some(stack) = local_types.get_mut(&local_key) {
+        stack.pop();
+      }
+      tail_ty
     }
+    PerceusExprKind::Do(body) => body
+      .last()
+      .map(|tail| resolve_effective_expr_type(tail, local_types))
+      .unwrap_or_else(|| expr.ty.clone()),
     PerceusExprKind::If {
       then_branch, else_branch, ..
-    } => merge_type_evidence(&effective_expr_type(then_branch), &effective_expr_type(else_branch)),
+    } => {
+      let t_ty = resolve_effective_expr_type(then_branch, local_types);
+      let e_ty = resolve_effective_expr_type(else_branch, local_types);
+      merge_type_evidence(&t_ty, &e_ty)
+    }
+    PerceusExprKind::Match { scrutinee, enum_def, arms } => {
+      let scrut_ty = resolve_effective_expr_type(scrutinee, local_types);
+      let mut acc = expr.ty.clone();
+      for arm in arms {
+        let mut bound_keys = Vec::new();
+        if let PerceusMatchPattern::Variant {
+          tag,
+          variant_index,
+          bindings,
+        } = &arm.pattern
+        {
+          for (j, b) in bindings.iter().enumerate() {
+            let b_eff = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_ty.as_ref(), tag, *variant_index, j)
+              .map(|inst| merge_type_evidence(&b.ty, &inst))
+              .unwrap_or_else(|| b.ty.clone());
+            let key = b.local();
+            local_types.entry(key.clone()).or_default().push(b_eff);
+            bound_keys.push(key);
+          }
+        }
+        let arm_ty = resolve_effective_expr_type(&arm.body, local_types);
+        for key in bound_keys {
+          if let Some(stack) = local_types.get_mut(&key) {
+            stack.pop();
+          }
+        }
+        acc = merge_type_evidence(&acc, &arm_ty);
+      }
+      acc
+    }
+    PerceusExprKind::ListLiteral { elem_ty, elements } => {
+      let mut elem_acc = elem_ty.clone();
+      for e in elements {
+        let e_ty = resolve_effective_expr_type(e, local_types);
+        elem_acc = merge_type_evidence(&elem_acc, &e_ty);
+      }
+      Arc::new(CalcitTypeAnnotation::List(elem_acc))
+    }
     PerceusExprKind::CallDirect {
       callee_ns,
       callee_def,
       args,
     } if callee_ns.as_ref() == "calcit.core" => match callee_def.as_ref() {
-      "option:unwrap-or" | "result:unwrap-or" => args
-        .get(1)
-        .map(effective_expr_type)
-        .or_else(|| {
-          args
-            .first()
-            .and_then(|r| extract_applied_type_args(effective_expr_type(r).as_ref()).into_iter().next())
-        })
-        .unwrap_or_else(|| expr.ty.clone()),
+      "option:unwrap-or" | "result:unwrap-or" => {
+        let recv_payload = args.first().and_then(|r| {
+          extract_applied_type_args(resolve_effective_expr_type(r, local_types).as_ref())
+            .into_iter()
+            .next()
+        });
+        let def_ty = args.get(1).map(|d| resolve_effective_expr_type(d, local_types));
+        match (recv_payload, def_ty) {
+          (Some(a), Some(b)) => merge_type_evidence(&a, &b),
+          (Some(a), None) => a,
+          (None, Some(b)) => b,
+          (None, None) => expr.ty.clone(),
+        }
+      }
       "option:unwrap" | "result:unwrap" => args
         .first()
-        .and_then(|r| extract_applied_type_args(effective_expr_type(r).as_ref()).into_iter().next())
+        .and_then(|r| {
+          extract_applied_type_args(resolve_effective_expr_type(r, local_types).as_ref())
+            .into_iter()
+            .next()
+        })
         .unwrap_or_else(|| expr.ty.clone()),
-      "append" | "prepend" => args
-        .get(1)
-        .map(effective_expr_type)
-        .or_else(|| args.first().and_then(|xs| extract_list_elem_type(effective_expr_type(xs).as_ref())))
-        .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
+      "nth" | "get" | "first" | "last" => args
+        .first()
+        .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()))
+        .map(|et| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![et]))))
         .unwrap_or_else(|| expr.ty.clone()),
+      "append" | "prepend" => {
+        let xs_elem = args
+          .first()
+          .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()));
+        let item_ty = args.get(1).map(|it| resolve_effective_expr_type(it, local_types));
+        let merged_elem = match (xs_elem, item_ty) {
+          (Some(a), Some(b)) => Some(merge_type_evidence(&a, &b)),
+          (Some(a), None) => Some(a),
+          (None, Some(b)) => Some(b),
+          (None, None) => None,
+        };
+        merged_elem
+          .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
+          .unwrap_or_else(|| expr.ty.clone())
+      }
       _ => expr.ty.clone(),
     },
-    PerceusExprKind::CallMethod { receiver, method, args } => match method.as_ref() {
-      "unwrap-or" => args
-        .first()
-        .map(effective_expr_type)
-        .or_else(|| extract_applied_type_args(effective_expr_type(receiver).as_ref()).into_iter().next())
-        .unwrap_or_else(|| expr.ty.clone()),
-      "unwrap" => extract_applied_type_args(effective_expr_type(receiver).as_ref())
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| expr.ty.clone()),
-      "append" | "prepend" => args
-        .first()
-        .map(effective_expr_type)
-        .or_else(|| extract_list_elem_type(effective_expr_type(receiver).as_ref()))
-        .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
-        .unwrap_or_else(|| expr.ty.clone()),
-      _ => expr.ty.clone(),
-    },
+    PerceusExprKind::CallMethod { receiver, method, args } => {
+      let recv_eff = resolve_effective_expr_type(receiver, local_types);
+      match method.as_ref() {
+        "unwrap-or" => {
+          let recv_payload = extract_applied_type_args(recv_eff.as_ref()).into_iter().next();
+          let def_ty = args.first().map(|d| resolve_effective_expr_type(d, local_types));
+          match (recv_payload, def_ty) {
+            (Some(a), Some(b)) => merge_type_evidence(&a, &b),
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => expr.ty.clone(),
+          }
+        }
+        "unwrap" => extract_applied_type_args(recv_eff.as_ref())
+          .into_iter()
+          .next()
+          .unwrap_or_else(|| expr.ty.clone()),
+        "get" | "first" | "last" => extract_list_elem_type(recv_eff.as_ref())
+          .map(|et| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![et]))))
+          .unwrap_or_else(|| expr.ty.clone()),
+        "append" | "prepend" => {
+          let xs_elem = extract_list_elem_type(recv_eff.as_ref());
+          let item_ty = args.first().map(|it| resolve_effective_expr_type(it, local_types));
+          let merged_elem = match (xs_elem, item_ty) {
+            (Some(a), Some(b)) => Some(merge_type_evidence(&a, &b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+          };
+          merged_elem
+            .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
+            .unwrap_or_else(|| expr.ty.clone())
+        }
+        _ => expr.ty.clone(),
+      }
+    }
     PerceusExprKind::CallProc { proc, args } => match proc {
-      CalcitProc::Append | CalcitProc::Prepend | CalcitProc::NativeListAppend | CalcitProc::NativeListPrepend => args
-        .get(1)
-        .map(effective_expr_type)
-        .or_else(|| args.first().and_then(|xs| extract_list_elem_type(effective_expr_type(xs).as_ref())))
-        .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
+      CalcitProc::List => {
+        let mut elem_acc = Arc::new(CalcitTypeAnnotation::Never);
+        for a in args {
+          let a_ty = resolve_effective_expr_type(a, local_types);
+          elem_acc = merge_type_evidence(&elem_acc, &a_ty);
+        }
+        Arc::new(CalcitTypeAnnotation::List(elem_acc))
+      }
+      CalcitProc::Append | CalcitProc::Prepend | CalcitProc::NativeListAppend | CalcitProc::NativeListPrepend => {
+        let xs_elem = args
+          .first()
+          .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()));
+        let item_ty = args.get(1).map(|it| resolve_effective_expr_type(it, local_types));
+        let merged_elem = match (xs_elem, item_ty) {
+          (Some(a), Some(b)) => Some(merge_type_evidence(&a, &b)),
+          (Some(a), None) => Some(a),
+          (None, Some(b)) => Some(b),
+          (None, None) => None,
+        };
+        merged_elem
+          .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
+          .unwrap_or_else(|| expr.ty.clone())
+      }
+      CalcitProc::NativeListNth => args
+        .first()
+        .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()))
         .unwrap_or_else(|| expr.ty.clone()),
       CalcitProc::NativeListRest => args
         .first()
-        .and_then(|xs| extract_list_elem_type(effective_expr_type(xs).as_ref()))
+        .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()))
         .map(|et| Arc::new(CalcitTypeAnnotation::List(et)))
         .unwrap_or_else(|| expr.ty.clone()),
       CalcitProc::NativeListFirst | CalcitProc::NativeListLast => args
         .first()
-        .and_then(|xs| extract_list_elem_type(effective_expr_type(xs).as_ref()))
+        .and_then(|xs| extract_list_elem_type(resolve_effective_expr_type(xs, local_types).as_ref()))
         .map(|et| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![et]))))
         .unwrap_or_else(|| expr.ty.clone()),
       _ => expr.ty.clone(),
     },
     _ => expr.ty.clone(),
-  }
+  };
+  merge_type_evidence(&expr.ty, &synthesized)
 }
 
 fn slot_sig_token(vt: ValType, own: RcOwnershipClass) -> &'static str {
@@ -1047,23 +1248,30 @@ impl TypeRegistry {
             self.register_enum_spec(Some(e), &dummy_ty, None);
           }
           PerceusDefKind::Function(f) => {
+            let mut local_types = LocalEffTypeMap::new();
             for p in &f.params {
               self.collect_type(p.ty.as_ref());
+              local_types.entry(p.local()).or_default().push(p.ty.clone());
             }
             self.collect_type(f.return_ty.as_ref());
             for expr in &f.body {
-              self.collect_expr(expr);
+              self.collect_expr(expr, &mut local_types);
             }
           }
-          PerceusDefKind::Const(e) => self.collect_expr(e),
+          PerceusDefKind::Const(e) => {
+            let mut local_types = LocalEffTypeMap::new();
+            self.collect_expr(e, &mut local_types);
+          }
           PerceusDefKind::GlobalRef { init, value_ty } => {
             self.collect_type(value_ty.as_ref());
-            self.collect_expr(init);
+            let mut local_types = LocalEffTypeMap::new();
+            self.collect_expr(init, &mut local_types);
           }
           PerceusDefKind::TraitDef(_) => {}
           PerceusDefKind::ImplDef(impl_def) => {
             for (_, e) in &impl_def.methods {
-              self.collect_expr(e);
+              let mut local_types = LocalEffTypeMap::new();
+              self.collect_expr(e, &mut local_types);
             }
           }
         }
@@ -1157,8 +1365,12 @@ impl TypeRegistry {
     self.collect_type(&opt_ty);
   }
 
-  fn collect_expr(&mut self, expr: &PerceusExpr) {
+  fn collect_expr(&mut self, expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) {
     self.collect_type(expr.ty.as_ref());
+    let eff_expr_ty = resolve_effective_expr_type(expr, local_types);
+    if !Arc::ptr_eq(&eff_expr_ty, &expr.ty) {
+      self.collect_type(eff_expr_ty.as_ref());
+    }
     match &expr.kind {
       PerceusExprKind::Literal(TypedLiteral::Tag(tag)) => {
         self.intern_tag(tag);
@@ -1173,7 +1385,7 @@ impl TypeRegistry {
       | PerceusExprKind::Opaque(_) => {}
       PerceusExprKind::Dup { ty, body, .. } | PerceusExprKind::Drop { ty, body, .. } | PerceusExprKind::DropReuse { ty, body, .. } => {
         self.collect_type(ty.as_ref());
-        self.collect_expr(body);
+        self.collect_expr(body, local_types);
       }
       PerceusExprKind::ReuseAlloc { layout, kind, .. } => {
         let layout_ty = match layout {
@@ -1191,17 +1403,24 @@ impl TypeRegistry {
         match kind {
           ReuseAllocKind::StructUpdate { updates } => {
             for u in updates {
-              self.collect_expr(&u.value);
+              self.collect_expr(&u.value, local_types);
             }
           }
           ReuseAllocKind::StructConstruct { struct_def, fields } => {
             let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
               .iter()
-              .map(|(t, v)| (t.clone(), wasm_val_type(v.ty.as_ref()), v.ownership))
+              .map(|(t, v)| {
+                let v_eff = resolve_effective_expr_type(v, local_types);
+                (
+                  t.clone(),
+                  wasm_val_type(v_eff.as_ref()),
+                  effective_ownership(v.ownership, v_eff.as_ref()),
+                )
+              })
               .collect();
             self.register_struct_spec(struct_def.as_ref(), layout_ty, Some(&overrides));
             for (_, v) in fields {
-              self.collect_expr(v);
+              self.collect_expr(v, local_types);
             }
           }
           ReuseAllocKind::EnumConstruct {
@@ -1210,20 +1429,33 @@ impl TypeRegistry {
             variant_index,
             payloads,
           } => {
-            let actual: Vec<(ValType, RcOwnershipClass)> =
-              payloads.iter().map(|p| (wasm_val_type(p.ty.as_ref()), p.ownership)).collect();
+            let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+              .iter()
+              .map(|p| {
+                let p_eff = resolve_effective_expr_type(p, local_types);
+                (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+              })
+              .collect();
             self.register_enum_spec(enum_def.as_ref(), layout_ty, Some((variant, *variant_index, &actual)));
             for p in payloads {
-              self.collect_expr(p);
+              self.collect_expr(p, local_types);
             }
           }
         }
       }
       PerceusExprKind::Let { binding, init, body } => {
+        let init_eff = resolve_effective_expr_type(init, local_types);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
         self.collect_type(binding.ty.as_ref());
-        self.collect_expr(init);
+        self.collect_type(bind_eff.as_ref());
+        self.collect_expr(init, local_types);
+        let local_key = binding.local();
+        local_types.entry(local_key.clone()).or_default().push(bind_eff);
         for e in body {
-          self.collect_expr(e);
+          self.collect_expr(e, local_types);
+        }
+        if let Some(stack) = local_types.get_mut(&local_key) {
+          stack.pop();
         }
       }
       PerceusExprKind::If {
@@ -1231,13 +1463,13 @@ impl TypeRegistry {
         then_branch,
         else_branch,
       } => {
-        self.collect_expr(cond);
-        self.collect_expr(then_branch);
-        self.collect_expr(else_branch);
+        self.collect_expr(cond, local_types);
+        self.collect_expr(then_branch, local_types);
+        self.collect_expr(else_branch, local_types);
       }
       PerceusExprKind::Recur(args) | PerceusExprKind::Do(args) => {
         for a in args {
-          self.collect_expr(a);
+          self.collect_expr(a, local_types);
         }
       }
       PerceusExprKind::CallDirect {
@@ -1247,84 +1479,120 @@ impl TypeRegistry {
       } => {
         if callee_ns.as_ref() == "calcit.core" {
           if matches!(callee_def.as_ref(), "nth" | "first" | "last" | "get")
-            && let Some(elem_ty) = args.first().and_then(|a| extract_list_elem_type(a.ty.as_ref()))
+            && let Some(elem_ty) = args
+              .first()
+              .and_then(|a| extract_list_elem_type(resolve_effective_expr_type(a, local_types).as_ref()))
           {
             self.collect_option_for_elem(elem_ty);
           }
-          if matches!(callee_def.as_ref(), "append" | "prepend") && args.get(1).is_some_and(|a| a.ownership.is_heap_managed()) {
+          if matches!(callee_def.as_ref(), "append" | "prepend")
+            && args.get(1).is_some_and(|a| {
+              let a_eff = resolve_effective_expr_type(a, local_types);
+              effective_ownership(a.ownership, a_eff.as_ref()).is_heap_managed()
+            })
+          {
             self.uses_heap_list = true;
           }
         }
         for a in args {
-          self.collect_expr(a);
+          self.collect_expr(a, local_types);
         }
       }
       PerceusExprKind::CallProc { proc, args } => {
         match proc {
           CalcitProc::Append | CalcitProc::Prepend | CalcitProc::NativeListAppend | CalcitProc::NativeListPrepend => {
-            if args.get(1).is_some_and(|a| a.ownership.is_heap_managed()) {
+            if args.get(1).is_some_and(|a| {
+              let a_eff = resolve_effective_expr_type(a, local_types);
+              effective_ownership(a.ownership, a_eff.as_ref()).is_heap_managed()
+            }) {
               self.uses_heap_list = true;
             }
           }
           CalcitProc::List => {
-            if args.iter().any(|a| a.ownership.is_heap_managed()) {
+            if args.iter().any(|a| {
+              let a_eff = resolve_effective_expr_type(a, local_types);
+              effective_ownership(a.ownership, a_eff.as_ref()).is_heap_managed()
+            }) {
               self.uses_heap_list = true;
             }
           }
           CalcitProc::NativeListFirst | CalcitProc::NativeListLast | CalcitProc::NativeListNth => {
-            if let Some(elem_ty) = args.first().and_then(|a| extract_list_elem_type(a.ty.as_ref())) {
+            if let Some(elem_ty) = args
+              .first()
+              .and_then(|a| extract_list_elem_type(resolve_effective_expr_type(a, local_types).as_ref()))
+            {
               self.collect_option_for_elem(elem_ty);
             }
           }
           _ => {}
         }
         for a in args {
-          self.collect_expr(a);
+          self.collect_expr(a, local_types);
         }
       }
       PerceusExprKind::CallMethod { receiver, method, args } => {
-        if matches!(method.as_ref(), "append" | "prepend") && args.first().is_some_and(|a| a.ownership.is_heap_managed()) {
+        let recv_eff = resolve_effective_expr_type(receiver, local_types);
+        if matches!(method.as_ref(), "append" | "prepend")
+          && args.first().is_some_and(|a| {
+            let a_eff = resolve_effective_expr_type(a, local_types);
+            effective_ownership(a.ownership, a_eff.as_ref()).is_heap_managed()
+          })
+        {
           self.uses_heap_list = true;
         }
         if matches!(method.as_ref(), "get" | "first" | "last")
-          && let Some(elem_ty) = extract_list_elem_type(receiver.ty.as_ref())
+          && let Some(elem_ty) = extract_list_elem_type(recv_eff.as_ref())
         {
           self.collect_option_for_elem(elem_ty);
         }
-        self.collect_expr(receiver);
+        self.collect_expr(receiver, local_types);
         for a in args {
-          self.collect_expr(a);
+          self.collect_expr(a, local_types);
         }
       }
       PerceusExprKind::ListLiteral { elem_ty, elements } => {
         self.collect_type(elem_ty.as_ref());
-        if elements.iter().any(|e| e.ownership.is_heap_managed()) || classify_ownership(elem_ty.as_ref()).is_heap_managed() {
+        if elements.iter().any(|e| {
+          let e_eff = resolve_effective_expr_type(e, local_types);
+          effective_ownership(e.ownership, e_eff.as_ref()).is_heap_managed()
+        }) || classify_ownership(elem_ty.as_ref()).is_heap_managed()
+          || extract_list_elem_type(eff_expr_ty.as_ref()).is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed())
+        {
           self.uses_heap_list = true;
         }
         for e in elements {
-          self.collect_expr(e);
+          self.collect_expr(e, local_types);
         }
       }
       PerceusExprKind::StructConstruct { struct_def, fields } => {
         let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
           .iter()
-          .map(|(t, v)| (t.clone(), wasm_val_type(v.ty.as_ref()), v.ownership))
+          .map(|(t, v)| {
+            let v_eff = resolve_effective_expr_type(v, local_types);
+            (
+              t.clone(),
+              wasm_val_type(v_eff.as_ref()),
+              effective_ownership(v.ownership, v_eff.as_ref()),
+            )
+          })
           .collect();
-        self.register_struct_spec(struct_def.as_ref(), expr.ty.as_ref(), Some(&overrides));
+        self.register_struct_spec(struct_def.as_ref(), eff_expr_ty.as_ref(), Some(&overrides));
         for (_, v) in fields {
-          self.collect_expr(v);
+          self.collect_expr(v, local_types);
         }
       }
       PerceusExprKind::StructFieldGet { target, .. } => {
-        self.register_struct_spec(None, target.ty.as_ref(), None);
-        self.collect_expr(target);
+        let target_eff = resolve_effective_expr_type(target, local_types);
+        self.register_struct_spec(None, target_eff.as_ref(), None);
+        self.collect_expr(target, local_types);
       }
       PerceusExprKind::StructFieldUpdate { target, updates } => {
-        self.register_struct_spec(None, target.ty.as_ref(), None);
-        self.register_struct_spec(None, expr.ty.as_ref(), None);
-        self.collect_expr(target);
+        let target_eff = resolve_effective_expr_type(target, local_types);
+        self.register_struct_spec(None, target_eff.as_ref(), None);
+        self.register_struct_spec(None, eff_expr_ty.as_ref(), None);
+        self.collect_expr(target, local_types);
         for u in updates {
-          self.collect_expr(&u.value);
+          self.collect_expr(&u.value, local_types);
         }
       }
       PerceusExprKind::EnumConstruct {
@@ -1333,22 +1601,47 @@ impl TypeRegistry {
         variant_index,
         payloads,
       } => {
-        let actual: Vec<(ValType, RcOwnershipClass)> = payloads.iter().map(|p| (wasm_val_type(p.ty.as_ref()), p.ownership)).collect();
-        self.register_enum_spec(enum_def.as_ref(), expr.ty.as_ref(), Some((variant, *variant_index, &actual)));
+        let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+          .iter()
+          .map(|p| {
+            let p_eff = resolve_effective_expr_type(p, local_types);
+            (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+          })
+          .collect();
+        self.register_enum_spec(enum_def.as_ref(), eff_expr_ty.as_ref(), Some((variant, *variant_index, &actual)));
         for p in payloads {
-          self.collect_expr(p);
+          self.collect_expr(p, local_types);
         }
       }
       PerceusExprKind::Match { scrutinee, enum_def, arms } => {
-        self.register_enum_spec(enum_def.as_ref(), scrutinee.ty.as_ref(), None);
-        self.collect_expr(scrutinee);
+        let scrut_eff = resolve_effective_expr_type(scrutinee, local_types);
+        self.register_enum_spec(enum_def.as_ref(), scrut_eff.as_ref(), None);
+        self.collect_expr(scrutinee, local_types);
         for arm in arms {
-          if let PerceusMatchPattern::Variant { bindings, .. } = &arm.pattern {
-            for b in bindings {
+          let mut bound_keys = Vec::new();
+          if let PerceusMatchPattern::Variant {
+            tag,
+            variant_index,
+            bindings,
+          } = &arm.pattern
+          {
+            for (j, b) in bindings.iter().enumerate() {
+              let b_eff = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_eff.as_ref(), tag, *variant_index, j)
+                .map(|inst| merge_type_evidence(&b.ty, &inst))
+                .unwrap_or_else(|| b.ty.clone());
               self.collect_type(b.ty.as_ref());
+              self.collect_type(b_eff.as_ref());
+              let key = b.local();
+              local_types.entry(key.clone()).or_default().push(b_eff);
+              bound_keys.push(key);
             }
           }
-          self.collect_expr(&arm.body);
+          self.collect_expr(&arm.body, local_types);
+          for key in bound_keys {
+            if let Some(stack) = local_types.get_mut(&key) {
+              stack.pop();
+            }
+          }
         }
       }
       _ => {}
@@ -2322,6 +2615,7 @@ struct FnCodegen<'a> {
   param_types: Vec<ValType>,
   extra_locals: Vec<ValType>,
   local_scopes: HashMap<PerceusLocal, Vec<u32>>,
+  local_eff_types: LocalEffTypeMap,
   reuse_slots: HashMap<ReuseToken, ReuseSlot>,
   instrs: Vec<Instruction<'static>>,
   block_depth: u32,
@@ -2336,10 +2630,13 @@ impl<'a> FnCodegen<'a> {
     user_fns: &'a HashMap<(String, String), UserFnInfo>,
   ) -> Self {
     let mut local_scopes: HashMap<PerceusLocal, Vec<u32>> = HashMap::new();
+    let mut local_eff_types: LocalEffTypeMap = HashMap::new();
     let mut param_types = Vec::with_capacity(perceus_fn.params.len());
     for (i, param) in perceus_fn.params.iter().enumerate() {
       param_types.push(wasm_val_type(param.ty.as_ref()));
-      local_scopes.entry(param.local()).or_default().push(i as u32);
+      let key = param.local();
+      local_scopes.entry(key.clone()).or_default().push(i as u32);
+      local_eff_types.entry(key).or_default().push(param.ty.clone());
     }
     Self {
       owner,
@@ -2349,6 +2646,7 @@ impl<'a> FnCodegen<'a> {
       param_types,
       extra_locals: Vec::new(),
       local_scopes,
+      local_eff_types,
       reuse_slots: HashMap::new(),
       instrs: Vec::new(),
       block_depth: 0,
@@ -2362,15 +2660,31 @@ impl<'a> FnCodegen<'a> {
     idx
   }
 
-  fn bind_local(&mut self, local: PerceusLocal, ty: ValType) -> u32 {
+  fn bind_local_typed(&mut self, local: PerceusLocal, ty: ValType, eff_ty: Arc<CalcitTypeAnnotation>) -> u32 {
     let idx = self.alloc_local(ty);
-    self.local_scopes.entry(local).or_default().push(idx);
+    self.local_scopes.entry(local.clone()).or_default().push(idx);
+    self.local_eff_types.entry(local).or_default().push(eff_ty);
     idx
   }
 
   fn unbind_local(&mut self, local: &PerceusLocal) {
     if let Some(stack) = self.local_scopes.get_mut(local) {
       stack.pop();
+    }
+    if let Some(stack) = self.local_eff_types.get_mut(local) {
+      stack.pop();
+    }
+  }
+
+  fn effective_type(&mut self, expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
+    resolve_effective_expr_type(expr, &mut self.local_eff_types)
+  }
+
+  fn local_wasm_type(&self, wasm_idx: u32) -> ValType {
+    if wasm_idx < self.param_count {
+      self.param_types[wasm_idx as usize]
+    } else {
+      self.extra_locals[(wasm_idx - self.param_count) as usize]
     }
   }
 
@@ -2481,15 +2795,19 @@ impl<'a> FnCodegen<'a> {
 
       PerceusExprKind::Dup { local, body, .. } => {
         let wasm_idx = self.lookup_local(local)?;
-        self.emit(Instruction::LocalGet(wasm_idx));
-        self.emit(Instruction::Call(FN_RC_DUP));
+        if self.local_wasm_type(wasm_idx) == ValType::I32 {
+          self.emit(Instruction::LocalGet(wasm_idx));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
         self.emit_expr(body)
       }
 
       PerceusExprKind::Drop { local, body, .. } => {
         let wasm_idx = self.lookup_local(local)?;
-        self.emit(Instruction::LocalGet(wasm_idx));
-        self.emit(Instruction::Call(FN_RC_DROP));
+        if self.local_wasm_type(wasm_idx) == ValType::I32 {
+          self.emit(Instruction::LocalGet(wasm_idx));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
         self.emit_expr(body)
       }
 
@@ -2519,10 +2837,12 @@ impl<'a> FnCodegen<'a> {
       PerceusExprKind::ReuseAlloc { token, layout, kind } => self.emit_reuse_alloc(*token, layout, kind),
 
       PerceusExprKind::Let { binding, init, body } => {
+        let init_eff = self.effective_type(init);
+        let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
         self.emit_expr(init)?;
-        let val_ty = wasm_val_type(binding.ty.as_ref());
+        let val_ty = wasm_val_type(bind_eff.as_ref());
         let local = binding.local();
-        let wasm_idx = self.bind_local(local.clone(), val_ty);
+        let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
         self.emit(Instruction::LocalSet(wasm_idx));
         let res = self.emit_sequence(body);
         self.unbind_local(&local);
@@ -2536,8 +2856,9 @@ impl<'a> FnCodegen<'a> {
         then_branch,
         else_branch,
       } => {
+        let eff_ty = self.effective_type(expr);
         self.emit_expr(cond)?;
-        let res_ty = wasm_val_type(expr.ty.as_ref());
+        let res_ty = wasm_val_type(eff_ty.as_ref());
         self.emit(Instruction::If(BlockType::Result(res_ty)));
         self.block_depth += 1;
         self.emit_expr(then_branch)?;
@@ -2598,7 +2919,7 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::Call(info.func_idx));
           Ok(())
         } else if callee_ns.as_ref() == "calcit.core" {
-          let eff_ty = effective_expr_type(expr);
+          let eff_ty = self.effective_type(expr);
           self.emit_core_call(eff_ty.as_ref(), callee_def.as_ref(), args)
         } else {
           Err(PerceusCodegenError::new(
@@ -2609,23 +2930,34 @@ impl<'a> FnCodegen<'a> {
       }
 
       PerceusExprKind::CallProc { proc, args } => {
-        let eff_ty = effective_expr_type(expr);
+        let eff_ty = self.effective_type(expr);
         self.emit_call_proc(eff_ty.as_ref(), *proc, args)
       }
 
       PerceusExprKind::CallMethod { receiver, method, args } => {
-        let eff_ty = effective_expr_type(expr);
+        let eff_ty = self.effective_type(expr);
         self.emit_call_method(eff_ty.as_ref(), receiver, method.as_ref(), args)
       }
 
-      PerceusExprKind::ListLiteral { elem_ty, elements } => self.emit_list_literal(expr.ty.as_ref(), Some(elem_ty.as_ref()), elements),
+      PerceusExprKind::ListLiteral { elem_ty, elements } => {
+        let eff_ty = self.effective_type(expr);
+        self.emit_list_literal(eff_ty.as_ref(), Some(elem_ty.as_ref()), elements)
+      }
 
       PerceusExprKind::StructConstruct { struct_def, fields } => {
+        let eff_ty = self.effective_type(expr);
         let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
           .iter()
-          .map(|(t, v)| (t.clone(), wasm_val_type(v.ty.as_ref()), v.ownership))
+          .map(|(t, v)| {
+            let v_eff = self.effective_type(v);
+            (
+              t.clone(),
+              wasm_val_type(v_eff.as_ref()),
+              effective_ownership(v.ownership, v_eff.as_ref()),
+            )
+          })
           .collect();
-        let layout = self.resolve_struct_layout(struct_def.as_ref(), expr.ty.as_ref(), Some(&overrides))?;
+        let layout = self.resolve_struct_layout(struct_def.as_ref(), eff_ty.as_ref(), Some(&overrides))?;
         // Evaluate field values left-to-right before allocation.
         let mut evaluated: Vec<(usize, u32, ValType)> = Vec::with_capacity(fields.len());
         for (tag, val_expr) in fields {
@@ -2660,7 +2992,8 @@ impl<'a> FnCodegen<'a> {
         field,
         field_index,
       } => {
-        let layout = self.resolve_struct_layout(None, target.ty.as_ref(), None)?;
+        let target_eff = self.effective_type(target);
+        let layout = self.resolve_struct_layout(None, target_eff.as_ref(), None)?;
         let idx = layout
           .resolve_field_index(field, *field_index)
           .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown struct field `:{field}` in StructFieldGet")))?;
@@ -2700,9 +3033,11 @@ impl<'a> FnCodegen<'a> {
       }
 
       PerceusExprKind::StructFieldUpdate { target, updates } => {
+        let target_eff = self.effective_type(target);
+        let expr_eff = self.effective_type(expr);
         let layout = self
-          .resolve_struct_layout(None, target.ty.as_ref(), None)
-          .or_else(|_| self.resolve_struct_layout(None, expr.ty.as_ref(), None))?;
+          .resolve_struct_layout(None, target_eff.as_ref(), None)
+          .or_else(|_| self.resolve_struct_layout(None, expr_eff.as_ref(), None))?;
 
         // Evaluate target (consumed) and all update values left-to-right.
         self.emit_expr(target)?;
@@ -2769,8 +3104,15 @@ impl<'a> FnCodegen<'a> {
         variant_index,
         payloads,
       } => {
-        let actual: Vec<(ValType, RcOwnershipClass)> = payloads.iter().map(|p| (wasm_val_type(p.ty.as_ref()), p.ownership)).collect();
-        let layout = self.resolve_enum_layout(enum_def.as_ref(), expr.ty.as_ref(), Some((variant, *variant_index, &actual)))?;
+        let eff_ty = self.effective_type(expr);
+        let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+          .iter()
+          .map(|p| {
+            let p_eff = self.effective_type(p);
+            (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+          })
+          .collect();
+        let layout = self.resolve_enum_layout(enum_def.as_ref(), eff_ty.as_ref(), Some((variant, *variant_index, &actual)))?;
         let v_idx = layout
           .resolve_variant_index(variant, *variant_index)
           .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unknown enum variant `:{variant}` in EnumConstruct")))?;
@@ -2816,7 +3158,9 @@ impl<'a> FnCodegen<'a> {
       }
 
       PerceusExprKind::Match { scrutinee, enum_def, arms } => {
-        let layout = self.resolve_enum_layout(enum_def.as_ref(), scrutinee.ty.as_ref(), None)?;
+        let scrut_eff = self.effective_type(scrutinee);
+        let expr_eff = self.effective_type(expr);
+        let layout = self.resolve_enum_layout(enum_def.as_ref(), scrut_eff.as_ref(), None)?;
         self.emit_expr(scrutinee)?;
         let scrut_ptr = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalTee(scrut_ptr));
@@ -2824,7 +3168,7 @@ impl<'a> FnCodegen<'a> {
         let tag_local = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(tag_local));
 
-        let res_ty = wasm_val_type(expr.ty.as_ref());
+        let res_ty = wasm_val_type(expr_eff.as_ref());
         let mut open_ifs = 0usize;
         let mut saw_wildcard = false;
 
@@ -2860,20 +3204,23 @@ impl<'a> FnCodegen<'a> {
               // Extract variant payloads; heap-managed bindings receive an independent RC +1.
               let mut bound_locals = Vec::with_capacity(bindings.len());
               for (j, binding) in bindings.iter().enumerate() {
+                let b_eff = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_eff.as_ref(), tag, *variant_index, j)
+                  .map(|inst| merge_type_evidence(&binding.ty, &inst))
+                  .unwrap_or_else(|| binding.ty.clone());
                 let p_ty = if !matches!(
-                  binding.ty.as_ref(),
+                  b_eff.as_ref(),
                   CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeVar(_)
                 ) {
-                  wasm_val_type(binding.ty.as_ref())
+                  wasm_val_type(b_eff.as_ref())
                 } else {
                   v_layout.payloads[j].0
                 };
                 let local_key = binding.local();
-                let b_wasm = self.bind_local(local_key.clone(), p_ty);
+                let b_wasm = self.bind_local_typed(local_key.clone(), p_ty, b_eff);
                 self.emit(Instruction::LocalGet(scrut_ptr));
                 self.emit_load_slot(EnumLayout::payload_offset(j), p_ty);
                 self.emit(Instruction::LocalSet(b_wasm));
-                if binding.ownership.is_heap_managed() {
+                if binding.ownership.is_heap_managed() || v_layout.payloads[j].1.is_heap_managed() {
                   self.emit(Instruction::LocalGet(b_wasm));
                   self.emit(Instruction::Call(FN_RC_DUP));
                 }
@@ -3029,7 +3376,14 @@ impl<'a> FnCodegen<'a> {
         };
         let overrides: Vec<(EdnTag, ValType, RcOwnershipClass)> = fields
           .iter()
-          .map(|(t, v)| (t.clone(), wasm_val_type(v.ty.as_ref()), v.ownership))
+          .map(|(t, v)| {
+            let v_eff = self.effective_type(v);
+            (
+              t.clone(),
+              wasm_val_type(v_eff.as_ref()),
+              effective_ownership(v.ownership, v_eff.as_ref()),
+            )
+          })
           .collect();
         let s_layout = self.resolve_struct_layout(struct_def.as_ref(), ty, Some(&overrides))?;
 
@@ -3080,7 +3434,13 @@ impl<'a> FnCodegen<'a> {
         let ty = match layout {
           ReuseLayout::Enum { ty, .. } | ReuseLayout::Struct { ty, .. } => ty.as_ref(),
         };
-        let actual: Vec<(ValType, RcOwnershipClass)> = payloads.iter().map(|p| (wasm_val_type(p.ty.as_ref()), p.ownership)).collect();
+        let actual: Vec<(ValType, RcOwnershipClass)> = payloads
+          .iter()
+          .map(|p| {
+            let p_eff = self.effective_type(p);
+            (wasm_val_type(p_eff.as_ref()), effective_ownership(p.ownership, p_eff.as_ref()))
+          })
+          .collect();
         let e_layout = self.resolve_enum_layout(enum_def.as_ref(), ty, Some((variant, *variant_index, &actual)))?;
         let v_idx = e_layout.resolve_variant_index(variant, *variant_index).ok_or_else(|| {
           PerceusCodegenError::new(
@@ -3148,20 +3508,27 @@ impl<'a> FnCodegen<'a> {
     elements: &[PerceusExpr],
   ) -> Result<(), PerceusCodegenError> {
     let mut evaluated: Vec<(u32, ValType)> = Vec::with_capacity(elements.len());
+    let mut any_elem_heap = false;
     for elem in elements {
-      let v_ty = wasm_val_type(elem.ty.as_ref());
+      let elem_eff = self.effective_type(elem);
+      if effective_ownership(elem.ownership, elem_eff.as_ref()).is_heap_managed() {
+        any_elem_heap = true;
+      }
+      let v_ty = wasm_val_type(elem_eff.as_ref());
       self.emit_expr(elem)?;
       let tmp = self.alloc_local(v_ty);
       self.emit(Instruction::LocalSet(tmp));
       evaluated.push((tmp, v_ty));
     }
 
-    let is_heap = elements
-      .first()
-      .map(|e| e.ownership.is_heap_managed())
-      .or_else(|| extract_list_elem_type(list_ty).map(|et| classify_ownership(et.as_ref()).is_heap_managed()))
-      .or_else(|| fallback_elem_ty.map(classify_ownership).map(RcOwnershipClass::is_heap_managed))
-      .unwrap_or(false);
+    let is_heap = if !elements.is_empty() {
+      any_elem_heap
+    } else {
+      extract_list_elem_type(list_ty)
+        .map(|et| classify_ownership(et.as_ref()).is_heap_managed())
+        .or_else(|| fallback_elem_ty.map(classify_ownership).map(RcOwnershipClass::is_heap_managed))
+        .unwrap_or(false)
+    };
     let desc_id = if is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
     let len = elements.len() as i32;
     let total_bytes = (16 + len * 8).max(MIN_ALLOC_BYTES);
@@ -3230,12 +3597,13 @@ impl<'a> FnCodegen<'a> {
     let xs_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(xs_tmp));
 
-    let elem_val_ty = wasm_val_type(elem_expr.ty.as_ref());
+    let elem_eff = self.effective_type(elem_expr);
+    let elem_val_ty = wasm_val_type(elem_eff.as_ref());
     self.emit_expr(elem_expr)?;
     let elem_tmp = self.alloc_local(elem_val_ty);
     self.emit(Instruction::LocalSet(elem_tmp));
 
-    let desc_id = if elem_expr.ownership.is_heap_managed() {
+    let desc_id = if effective_ownership(elem_expr.ownership, elem_eff.as_ref()).is_heap_managed() {
       DESC_LIST_HEAP
     } else {
       DESC_LIST_SCALAR
@@ -3278,7 +3646,8 @@ impl<'a> FnCodegen<'a> {
     xs_expr: &PerceusExpr,
     idx_expr: &PerceusExpr,
   ) -> Result<(), PerceusCodegenError> {
-    let elem_ty = extract_list_elem_type(xs_expr.ty.as_ref()).unwrap_or_else(|| Arc::new(expr_ty.clone()));
+    let xs_eff = self.effective_type(xs_expr);
+    let elem_ty = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(expr_ty.clone()));
     let elem_val_ty = wasm_val_type(elem_ty.as_ref());
     let elem_is_heap = classify_ownership(elem_ty.as_ref()).is_heap_managed();
 
@@ -3350,11 +3719,12 @@ impl<'a> FnCodegen<'a> {
     xs_expr: &PerceusExpr,
     idx_expr: &PerceusExpr,
   ) -> Result<(), PerceusCodegenError> {
+    let xs_eff = self.effective_type(xs_expr);
     let fallback_opt;
-    let opt_ty = if expr_ty.is_option_type() {
+    let opt_ty = if expr_ty.is_option_type() && !contains_incomplete_type_slot(expr_ty) {
       expr_ty
     } else {
-      let elem_ty = extract_list_elem_type(xs_expr.ty.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+      let elem_ty = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
       fallback_opt = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![elem_ty]));
       &fallback_opt
     };
@@ -3466,7 +3836,16 @@ impl<'a> FnCodegen<'a> {
     xs_expr: &PerceusExpr,
     is_last: bool,
   ) -> Result<(), PerceusCodegenError> {
-    let opt_layout = self.resolve_enum_layout(None, expr_ty, None)?;
+    let xs_eff = self.effective_type(xs_expr);
+    let fallback_opt;
+    let opt_ty = if expr_ty.is_option_type() && !contains_incomplete_type_slot(expr_ty) {
+      expr_ty
+    } else {
+      let elem_ty = extract_list_elem_type(xs_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+      fallback_opt = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![elem_ty]));
+      &fallback_opt
+    };
+    let opt_layout = self.resolve_enum_layout(None, opt_ty, None)?;
     let some_idx = opt_layout
       .resolve_variant_index(&EdnTag::new("some"), Some(0))
       .ok_or_else(|| PerceusCodegenError::new(self.owner, "Option layout missing `:some` variant"))?;
@@ -3555,7 +3934,8 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_list_rest(&mut self, expr_ty: &CalcitTypeAnnotation, xs_expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
-    let elem_is_heap = extract_list_elem_type(xs_expr.ty.as_ref())
+    let xs_eff = self.effective_type(xs_expr);
+    let elem_is_heap = extract_list_elem_type(xs_eff.as_ref())
       .or_else(|| extract_list_elem_type(expr_ty))
       .is_some_and(|et| classify_ownership(et.as_ref()).is_heap_managed());
     let desc_id = if elem_is_heap { DESC_LIST_HEAP } else { DESC_LIST_SCALAR };
@@ -3965,8 +4345,8 @@ impl<'a> FnCodegen<'a> {
 
   fn emit_equals_proc(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
     self.expect_arity("&=", args, 2)?;
-    let eff_a = effective_expr_type(&args[0]);
-    let eff_b = effective_expr_type(&args[1]);
+    let eff_a = self.effective_type(&args[0]);
+    let eff_b = self.effective_type(&args[1]);
     let lhs_ty = wasm_val_type(eff_a.as_ref());
     let rhs_ty = wasm_val_type(eff_b.as_ref());
     if lhs_ty != rhs_ty {
@@ -4082,8 +4462,10 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::NativeEquals => self.emit_equals_proc(args),
       CalcitProc::Identical => {
         self.expect_arity("identical?", args, 2)?;
-        let lhs_ty = wasm_val_type(args[0].ty.as_ref());
-        let rhs_ty = wasm_val_type(args[1].ty.as_ref());
+        let eff_a = self.effective_type(&args[0]);
+        let eff_b = self.effective_type(&args[1]);
+        let lhs_ty = wasm_val_type(eff_a.as_ref());
+        let rhs_ty = wasm_val_type(eff_b.as_ref());
         if lhs_ty != rhs_ty {
           return Err(PerceusCodegenError::new(
             self.owner,
@@ -4107,11 +4489,11 @@ impl<'a> FnCodegen<'a> {
         let eq_res = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(eq_res));
 
-        if args[0].ownership.is_heap_managed() {
+        if effective_ownership(args[0].ownership, eff_a.as_ref()).is_heap_managed() {
           self.emit(Instruction::LocalGet(a));
           self.emit(Instruction::Call(FN_RC_DROP));
         }
-        if args[1].ownership.is_heap_managed() {
+        if effective_ownership(args[1].ownership, eff_b.as_ref()).is_heap_managed() {
           self.emit(Instruction::LocalGet(b));
           self.emit(Instruction::Call(FN_RC_DROP));
         }
@@ -4206,8 +4588,9 @@ impl<'a> FnCodegen<'a> {
       }
       CalcitProc::NativeListNth => {
         self.expect_arity("&list:nth", args, 2)?;
+        let xs_eff = self.effective_type(&args[0]);
         let returns_option =
-          expr_ty.is_option_type() && extract_list_elem_type(args[0].ty.as_ref()).is_none_or(|et| et.as_ref() != expr_ty);
+          expr_ty.is_option_type() && extract_list_elem_type(xs_eff.as_ref()).is_none_or(|et| et.as_ref() != expr_ty);
         if returns_option {
           self.emit_list_nth_optional(expr_ty, &args[0], &args[1])
         } else {
@@ -4280,7 +4663,8 @@ impl<'a> FnCodegen<'a> {
     method: &str,
     args: &[PerceusExpr],
   ) -> Result<(), PerceusCodegenError> {
-    let recv_ty = receiver.ty.as_ref();
+    let recv_eff = self.effective_type(receiver);
+    let recv_ty = recv_eff.as_ref();
     if matches!(recv_ty, CalcitTypeAnnotation::String) {
       return match method {
         "len" => {
@@ -4413,6 +4797,8 @@ impl<'a> FnCodegen<'a> {
             return Ok(());
           } else {
             self.expect_arity(".unwrap-or", args, 1)?;
+            let def_eff = self.effective_type(&args[0]);
+            let def_is_heap = effective_ownership(args[0].ownership, def_eff.as_ref()).is_heap_managed();
             self.emit_expr(receiver)?;
             let r_tmp = self.alloc_local(ValType::I32);
             self.emit(Instruction::LocalSet(r_tmp));
@@ -4437,7 +4823,7 @@ impl<'a> FnCodegen<'a> {
               }
               self.emit(Instruction::LocalGet(r_tmp));
               self.emit(Instruction::Call(FN_RC_DROP));
-              if args[0].ownership.is_heap_managed() {
+              if def_is_heap {
                 self.emit(Instruction::LocalGet(def_tmp));
                 self.emit(Instruction::Call(FN_RC_DROP));
               }
@@ -4502,7 +4888,8 @@ impl<'a> FnCodegen<'a> {
       }
       "count" => {
         self.expect_arity("count", args, 1)?;
-        let recv_ty = args[0].ty.as_ref();
+        let recv_eff = self.effective_type(&args[0]);
+        let recv_ty = recv_eff.as_ref();
         if matches!(recv_ty, CalcitTypeAnnotation::String) {
           self.emit_expr(&args[0])?;
           self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
@@ -4551,7 +4938,8 @@ impl<'a> FnCodegen<'a> {
       }
       "empty?" => {
         self.expect_arity("empty?", args, 1)?;
-        let recv_ty = args[0].ty.as_ref();
+        let recv_eff = self.effective_type(&args[0]);
+        let recv_ty = recv_eff.as_ref();
         if matches!(recv_ty, CalcitTypeAnnotation::String) {
           self.emit_call_proc(expr_ty, CalcitProc::NativeStrEmpty, args)
         } else if extract_list_elem_type(recv_ty).is_some() {
@@ -4573,43 +4961,37 @@ impl<'a> FnCodegen<'a> {
       }
       "nth" | "get" => {
         self.expect_arity(name, args, 2)?;
-        if extract_list_elem_type(args[0].ty.as_ref()).is_some() {
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_nth_optional(expr_ty, &args[0], &args[1])
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
-            format!(
-              "unsupported `{name}` receiver type `{:?}` in Perceus RC WASM prototype backend",
-              args[0].ty
-            ),
+            format!("unsupported `{name}` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
       }
       "first" => {
         self.expect_arity("first", args, 1)?;
-        if extract_list_elem_type(args[0].ty.as_ref()).is_some() {
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_edge_optional(expr_ty, &args[0], false)
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
-            format!(
-              "unsupported `first` receiver type `{:?}` in Perceus RC WASM prototype backend",
-              args[0].ty
-            ),
+            format!("unsupported `first` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
       }
       "last" => {
         self.expect_arity("last", args, 1)?;
-        if extract_list_elem_type(args[0].ty.as_ref()).is_some() {
+        let recv_eff = self.effective_type(&args[0]);
+        if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_edge_optional(expr_ty, &args[0], true)
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
-            format!(
-              "unsupported `last` receiver type `{:?}` in Perceus RC WASM prototype backend",
-              args[0].ty
-            ),
+            format!("unsupported `last` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
       }
@@ -5616,6 +5998,13 @@ mod tests {
           :code $ quote $ defstruct User (:name String) (:score Number)
           :examples $ []
           :schema nil
+        'fallible-user $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn fallible-user (ok?)
+            if ok?
+              Result :ok $ User :name (&str:concat |ada |-ok) :score 5
+              Result :err (&str:concat |bad |-user)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> (Result User String))
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
@@ -5629,14 +6018,27 @@ mod tests {
                 last-ok $ if (= (.unwrap-or (&list:last tail-xs) |none) |c) 8 0
                 opt-eq $ if (= (Some |hi) (Some (&str:concat |h |i))) 16 0
                 opt-ne $ if (= (Some |hi) (assert-type None (Option String))) 0 32
-                num-opt $ .unwrap-or (Some 64) 0
-              &+ (&+ u-eq tail-ok) (&+ (&+ first-ok last-ok) (&+ (&+ opt-eq opt-ne) num-opt))
+                num-opt $ .unwrap (if false None (Some 64))
+                str-opt-ok $ if (= (.unwrap (if false None (Some (&str:concat |z |!)))) |z!) 128 0
+                dyn-xs $ if false ([]) ([] (&str:concat |a |1) (&str:concat |b |2))
+                dyn-nth-ok $ if (= (.unwrap-or (nth dyn-xs 1) |none) |b2) 256 0
+                dyn-rest-ok $ if (= (rest dyn-xs) ([] |b2)) 512 0
+                res-err-eq $ if
+                  =
+                    let? ((u (fallible-user false))) (Result :ok u)
+                    let? ((u (fallible-user false))) (Result :ok u)
+                  , 1024 0
+              &+
+                &+ (&+ u-eq tail-ok) (&+ first-ok last-ok)
+                &+
+                  &+ (&+ opt-eq opt-ne) (&+ num-opt str-opt-ok)
+                  &+ (&+ dyn-nth-ok dyn-rest-ok) res-err-eq
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns demo.methods
 "#;
-    let perceus = compile_snapshot_to_perceus(snapshot, "demo.methods", &["User", "main!"]);
+    let perceus = compile_snapshot_to_perceus(snapshot, "demo.methods", &["User", "fallible-user", "main!"]);
     let wasm = emit_perceus_program_to_wasm(
       &perceus,
       &PerceusWasmOptions {
@@ -5647,8 +6049,8 @@ mod tests {
     .expect("emit structural equals & methods Perceus wasm");
 
     let metrics = run_wasm_main_f64(&wasm);
-    // 1 + 2 + 4 + 8 + 16 + 32 + 64 = 127
-    assert_eq!(metrics.result, 127.0);
+    // 1 + 2 + 4 + 8 + 16 + 32 + 64 + 128 + 256 + 512 + 1024 = 2047
+    assert_eq!(metrics.result, 2047.0);
     assert!(metrics.reuse_hits >= 1, "expected User struct in-place reuse");
     assert_eq!(metrics.live_allocs, 0, "expected zero leaked heap allocations");
   }
