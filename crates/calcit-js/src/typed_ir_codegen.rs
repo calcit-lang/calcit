@@ -203,6 +203,7 @@ pub fn emit_typed_js_to_dir(
       .filter(|(ns, _)| reachable_modules.contains(ns.as_ref()))
       .map(|(k, v)| (k.clone(), v.clone()))
       .collect(),
+    external_schemas: program.external_schemas.clone(),
   };
   let unreached_wasm_imports = collect_unreached_wasm_imports(
     &pruned_program,
@@ -2100,7 +2101,8 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("floor", [x]) => format!("Math.floor({x})"),
     ("ceil", [x]) => format!("Math.ceil({x})"),
     ("&call-spread", [callee, rest @ ..]) if !rest.is_empty() => format!("$callSpread({callee}, {})", rest.join(", ")),
-    ("apply", [f, xs]) | ("&list:apply", [xs, f]) => format!("({f})(...({xs}))"),
+    ("apply", [f, xs]) => format!("$apply({f}, {xs})"),
+    ("&list:apply", [xs, f]) => format!("$listApply({xs}, {f})"),
     ("parse-cirru-edn-as", [s, shape]) => format!("$parseCirruEdnAs({s}, {shape})"),
     ("try-parse-cirru-edn-as", [s, shape]) => format!("$tryParseCirruEdnAs({s}, {shape})"),
     ("decode-map-as", [v, shape]) => format!("$decodeMapAs({v}, {shape})"),
@@ -2307,12 +2309,12 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("option:unwrap", [opt]) => format!("$optionUnwrap({opt})"),
     ("option:unwrap-or", [opt, fb]) => format!("$optionUnwrapOr({opt}, {fb})"),
     ("option:unwrap-or-else", [opt, f]) => format!("$optionUnwrapOrElse({opt}, {f})"),
-    ("option:or", [opt, other]) => format!("(({opt}).tag === \"some\" ? ({opt}) : ({other}))"),
-    ("option:or-else", [opt, f]) => format!("(({opt}).tag === \"some\" ? ({opt}) : ({f})())"),
+    ("option:or", [opt, other]) => format!("$optionOr({opt}, {other})"),
+    ("option:or-else", [opt, f]) => format!("$optionOrElse({opt}, {f})"),
     ("option:filter", [opt, f]) => format!("$optionFilter({opt}, {f})"),
-    ("option:ok-or", [opt, err]) => format!("(({opt}).tag === \"some\" ? $ok(({opt}).fields[0]) : $err({err}))"),
-    ("option:ok-or-else", [opt, f]) => format!("(({opt}).tag === \"some\" ? $ok(({opt}).fields[0]) : $err(({f})()))"),
-    ("option:fold", [opt, none_val, some_f]) => format!("(({opt}).tag === \"some\" ? ({some_f})(({opt}).fields[0]) : ({none_val}))"),
+    ("option:ok-or", [opt, err]) => format!("$optionOkOr({opt}, {err})"),
+    ("option:ok-or-else", [opt, f]) => format!("$optionOkOrElse({opt}, {f})"),
+    ("option:fold", [opt, none_val, some_f]) => format!("$optionFold({opt}, {none_val}, {some_f})"),
     ("option:map", [opt, f]) => format!("$optionMap({opt}, {f})"),
     ("option:and-then", [opt, f]) => format!("$optionAndThen({opt}, {f})"),
     ("result:ok?", [res]) => format!("(({res}).tag === \"ok\")"),
@@ -2321,8 +2323,8 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("result:unwrap-err", [res]) => format!("$resultUnwrapErr({res})"),
     ("result:unwrap-or", [res, fb]) => format!("$resultUnwrapOr({res}, {fb})"),
     ("result:unwrap-or-else", [res, f]) => format!("$resultUnwrapOrElse({res}, {f})"),
-    ("result:ok", [res]) => format!("(({res}).tag === \"ok\" ? $some(({res}).fields[0]) : $none)"),
-    ("result:err", [res]) => format!("(({res}).tag === \"err\" ? $some(({res}).fields[0]) : $none)"),
+    ("result:ok", [res]) => format!("$resultOk({res})"),
+    ("result:err", [res]) => format!("$resultErr({res})"),
     ("result:map", [res, f]) => format!("$resultMap({res}, {f})"),
     ("result:map-err", [res, f]) => format!("$resultMapErr({res}, {f})"),
     ("result:and-then", [res, f]) => format!("$resultAndThen({res}, {f})"),
@@ -3051,9 +3053,9 @@ function $callMethod(receiver, method, ...args) {
       case "or": return receiver.tag === "some" ? receiver : args[0];
       case "or-else": return receiver.tag === "some" ? receiver : args[0]();
       case "filter": return $optionFilter(receiver, args[0]);
-      case "ok-or": return receiver.tag === "some" ? $ok(receiver.fields[0]) : $err(args[0]);
-      case "ok-or-else": return receiver.tag === "some" ? $ok(receiver.fields[0]) : $err(args[0]());
-      case "fold": return receiver.tag === "some" ? args[1](receiver.fields[0]) : args[0];
+      case "ok-or": return $optionOkOr(receiver, args[0]);
+      case "ok-or-else": return $optionOkOrElse(receiver, args[0]);
+      case "fold": return $optionFold(receiver, args[0], args[1]);
       case "map": return $optionMap(receiver, args[0]);
       case "and-then": return $optionAndThen(receiver, args[0]);
       case "eq?": return $eq(receiver, args[0]);
@@ -3111,6 +3113,7 @@ function $callMethod(receiver, method, ...args) {
       case "interpose": return $intersperse(receiver, args[0]);
       case "join-string":
       case "join-str": return $joinString(receiver, args[0]);
+      case "apply": return $listApply(receiver, args[0]);
       case "assoc": return $listAssoc(receiver, args[0], args[1]);
       case "assoc-before": return $listAssocBefore(receiver, args[0], args[1]);
       case "assoc-after": return $listAssocAfter(receiver, args[0], args[1]);
@@ -4539,12 +4542,44 @@ function $callSpread(callee, ...parts) {
   return callee(...parts.slice(0, -1), ...spreadList);
 }
 
+function $apply(f, xs) {
+  return f(...xs);
+}
+
+function $listApply(xs, fs) {
+  const out = [];
+  for (const f of fs) {
+    for (const x of xs) out.push(f(x));
+  }
+  return out;
+}
+
 function $optionUnwrapOrElse(opt, f) {
   return opt && opt.tag === "some" ? opt.fields[0] : f();
 }
 
+function $optionOr(opt, other) {
+  return opt && opt.tag === "some" ? opt : other;
+}
+
+function $optionOrElse(opt, f) {
+  return opt && opt.tag === "some" ? opt : f();
+}
+
 function $optionFilter(opt, f) {
   return opt && opt.tag === "some" && f(opt.fields[0]) ? opt : $none;
+}
+
+function $optionOkOr(opt, err) {
+  return opt && opt.tag === "some" ? $ok(opt.fields[0]) : $err(err);
+}
+
+function $optionOkOrElse(opt, f) {
+  return opt && opt.tag === "some" ? $ok(opt.fields[0]) : $err(f());
+}
+
+function $optionFold(opt, onNone, onSome) {
+  return opt && opt.tag === "some" ? onSome(opt.fields[0]) : onNone();
 }
 
 function $resultUnwrapErr(res) {
@@ -4554,6 +4589,14 @@ function $resultUnwrapErr(res) {
 
 function $resultUnwrapOrElse(res, f) {
   return res && res.tag === "ok" ? res.fields[0] : f(res?.fields?.[0]);
+}
+
+function $resultOk(res) {
+  return res && res.tag === "ok" ? $some(res.fields[0]) : $none;
+}
+
+function $resultErr(res) {
+  return res && res.tag === "err" ? $some(res.fields[0]) : $none;
 }
 
 function $flatMap(xs, f) {
@@ -4767,18 +4810,20 @@ function $loadShapeGraph(shapeJson) {
   return g;
 }
 
-function $parseEdnScalar(tok) {
+function $unquoteCirruLeaf(tok) {
+  return typeof tok === "string" && tok.startsWith("\"") ? JSON.parse(tok) : tok;
+}
+
+function $parseEdnScalar(rawTok) {
+  const tok = $unquoteCirruLeaf(rawTok);
   if (tok === "nil") return null;
   if (tok === "true") return true;
   if (tok === "false") return false;
   if (tok.startsWith(":")) return Symbol.for(tok);
-  if (tok.startsWith("|") || tok.startsWith("\"")) {
-    if (tok.startsWith("\"")) return JSON.parse(tok);
-    return tok.slice(1);
-  }
+  if (tok.startsWith("|") || tok.startsWith("\"")) return tok.slice(1);
   if (tok.startsWith("'")) return tok.slice(1);
   if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(tok)) return Number(tok);
-  throw new Error(`Invalid Cirru EDN token: ${tok}`);
+  throw new Error(`Invalid Cirru EDN token: ${rawTok}`);
 }
 
 function $tokenizeEdnLine(line) {
@@ -4870,7 +4915,7 @@ function $parseCirruTree(raw) {
 function $evalEdnNode(node) {
   if (!Array.isArray(node)) return $parseEdnScalar(node);
   if (node.length === 0) return [];
-  const head = node[0];
+  const head = $unquoteCirruLeaf(node[0]);
   if (head === "[]") return node.slice(1).map($evalEdnNode);
   if (head === '#{}') return $setInclude(new Set(), ...node.slice(1).map($evalEdnNode));
   if (head === "{}") {
@@ -4890,7 +4935,7 @@ function $evalEdnNode(node) {
     return $anonEnum(tagVal, ...fields);
   }
   if (head === "%::") {
-    const rawEnum = typeof node[1] === "string" && node[1].startsWith("'") ? node[1].slice(1) : $evalEdnNode(node[1]);
+    const rawEnum = $evalEdnNode(node[1]);
     const enumName = typeof rawEnum === "symbol" ? (Symbol.keyFor(rawEnum) ?? "").replace(/^:/, "") : String(rawEnum);
     const tagSym = $evalEdnNode(node[2]);
     const tag = typeof tagSym === "symbol" ? (Symbol.keyFor(tagSym) ?? "").replace(/^:/, "") : String(tagSym);
@@ -4898,7 +4943,7 @@ function $evalEdnNode(node) {
     return Object.freeze({ __enum: enumName, tag, fields });
   }
   if (head === "%{}") {
-    const rawStruct = typeof node[1] === "string" && node[1].startsWith("'") ? node[1].slice(1) : $evalEdnNode(node[1]);
+    const rawStruct = $evalEdnNode(node[1]);
     const structName = typeof rawStruct === "symbol" ? (Symbol.keyFor(rawStruct) ?? "").replace(/^:/, "") : String(rawStruct);
     const obj = { __struct: structName };
     for (const entry of node.slice(2)) {
@@ -4909,7 +4954,7 @@ function $evalEdnNode(node) {
     }
     return Object.freeze(obj);
   }
-  if (head === "quote") return node[1];
+  if (head === "quote") return $unquoteCirruLeaf(node[1]);
   if (head === "do" && node.length === 2) return $evalEdnNode(node[1]);
   return node.map($evalEdnNode);
 }
@@ -5574,7 +5619,10 @@ mod tests {
         defs,
       },
     );
-    let program = TypedProgram { modules };
+    let program = TypedProgram {
+      modules,
+      ..Default::default()
+    };
 
     // Strict mode catches Opaque during audit.
     let strict_err = emit_typed_program_to_js(&program).expect_err("expected strict audit error");
@@ -5669,7 +5717,10 @@ mod tests {
         defs: mod_b_defs,
       },
     );
-    let program = TypedProgram { modules };
+    let program = TypedProgram {
+      modules,
+      ..Default::default()
+    };
 
     let per_module = emit_typed_modules_to_js(&program, &TypedJsEmitOptions::default()).expect("emit per-module JS");
     assert_eq!(per_module.len(), 2);

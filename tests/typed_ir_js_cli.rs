@@ -1248,3 +1248,146 @@ console.log("COMPAT_OK");
     "compat driver failed:\nstdout:\n{compat_stdout}\nstderr:\n{compat_stderr}"
   );
 }
+
+#[test]
+fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-eval-order-and-edn)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.order/main!) (:mode :native) (:reload-fn 'demo.order/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.order
+    %{} 'FileEntry
+      :defs $ {}
+        '*trace $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *trace ([] :init)
+          :examples $ []
+          :schema $ quote $ Ref (List Tag)
+        'mark! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark! (tag val)
+            let
+                _ $ swap! *trace append tag
+              , val
+          :examples $ []
+          :schema $ quote $ Fn Tag Number (-> Number) (:features :state)
+        'mark-opt! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark-opt! (tag opt)
+            let
+                _ $ swap! *trace append tag
+              , opt
+          :examples $ []
+          :schema $ quote $ Fn Tag (Option Number) (-> (Option Number)) (:features :state)
+        'mark-res! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn mark-res! (tag res)
+            let
+                _ $ swap! *trace append tag
+              , res
+          :examples $ []
+          :schema $ quote $ Fn Tag (Result Number Number) (-> (Result Number Number)) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                o1 $ .or-else (mark-opt! :or-lhs (Some 10))
+                  fn ()
+                    hint-fn $ Fn (-> (Option Number)) (:features :state)
+                    mark-opt! :or-rhs (Some 20)
+                r1 $ .ok-or (mark-opt! :ok-lhs (Some 30)) (mark! :ok-rhs 40)
+                f1 $ .fold (mark-opt! :fold-opt (Some 5))
+                  fn ()
+                    hint-fn $ Fn (-> Number) (:features :state)
+                    mark! :fold-none 99
+                  fn (x)
+                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    mark! :fold-some (+ x 1)
+                f2 $ .fold (mark-opt! :fold-opt-none None)
+                  fn ()
+                    hint-fn $ Fn (-> Number) (:features :state)
+                    mark! :fold-none-hit 77
+                  fn (x)
+                    hint-fn $ Fn Number (-> Number) (:features :state)
+                    mark! :fold-some-miss (+ x 1)
+                ro $ .ok (mark-res! :res-ok (Result :ok 7))
+                re $ .err (mark-res! :res-err (Result :err 8))
+                ap-list $ .apply
+                  let
+                      _ $ swap! *trace append :apply-xs
+                    [] 3 4
+                  let
+                      _ $ swap! *trace append :apply-fs
+                    []
+                      fn (n)
+                        hint-fn $ Fn Number (-> Number)
+                        + n 10
+                      fn (n)
+                        hint-fn $ Fn Number (-> Number)
+                        * n 2
+                ap $ reduce ap-list 0 +
+                quoted-str $ parse-cirru-edn-as "|do \"|hello world\"" String
+                quoted-tags $ parse-cirru-edn-as "|[] \":my tag\" :plain" (List Tag)
+                trace-strs $ map (deref *trace)
+                  fn (t)
+                    hint-fn $ Fn Tag (-> String)
+                    str t
+                trace-str $ .join-string trace-strs |,
+              println (str |PARITY:trace= trace-str)
+              println
+                str |PARITY:vals=
+                  to-string (.unwrap-or o1 0)
+                  , |: (to-string (.unwrap-or r1 0))
+                  , |: (to-string (+ f1 f2))
+                  , |: (to-string (.unwrap-or ro 0))
+                  , |: (to-string (.unwrap-or re 0))
+                  , |: (to-string ap)
+                  , |: quoted-str
+                  , |# (to-string (&str:count quoted-str))
+                  , |: (to-string (&list:count quoted-tags))
+                  , |: (str (.unwrap-or (first quoted-tags) :missing))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.order
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write eval-order snapshot");
+
+  let report = run_calcit_analyze_typed_ir_json(root.path(), &snapshot_path, None);
+  assert_eq!(report["portable_ready"].as_bool(), Some(true), "report:\n{report}");
+  assert_eq!(report["js_target"]["ready"].as_bool(), Some(true), "report:\n{report}");
+
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  assert!(
+    native_out.status.success(),
+    "native run failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
+  assert_eq!(native_lines.len(), 2);
+  assert!(native_lines[1].contains(":hello world#11:2::my tag"), "got: {native_lines:?}");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js --typed-ir compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
+  assert_eq!(native_lines, node_lines);
+}

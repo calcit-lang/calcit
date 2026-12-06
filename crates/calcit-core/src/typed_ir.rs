@@ -184,9 +184,12 @@ fn qualify_schema_type_refs_in_ns(ty: &Arc<CalcitTypeAnnotation>, declaring_ns: 
 }
 
 /// A deterministic, whole-program Typed Core IR snapshot.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct TypedProgram {
   pub modules: BTreeMap<Arc<str>, TypedModule>,
+  /// Static schemas of external definitions referenced from `modules` when only a
+  /// subset of namespaces (e.g. `analyze typed-ir --ns <ns>`) was lowered into `modules`.
+  pub external_schemas: BTreeMap<(Arc<str>, Arc<str>), Arc<CalcitTypeAnnotation>>,
 }
 
 /// All lowered definitions belonging to one Calcit namespace.
@@ -709,7 +712,163 @@ pub fn lower_compiled_program(
       },
     );
   }
-  Ok(TypedProgram { modules })
+  let mut external_schemas = BTreeMap::new();
+  for (ns, file_info) in compiled.iter() {
+    if modules.contains_key(ns.as_ref()) || crate::calcit::is_bundled_core_ns(ns.as_ref()) || ns.as_ref() == CALCIT_INTERNAL_NS {
+      continue;
+    }
+    for def_name in file_info.defs.keys() {
+      let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(ns, def_name, compiled));
+      if !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        external_schemas.insert((ns.clone(), def_name.clone()), ty);
+      }
+    }
+  }
+  let mut referenced_externals = BTreeSet::new();
+  for module in modules.values() {
+    for def in module.defs.values() {
+      match &def.kind {
+        TypedDefKind::Function(f) => {
+          for expr in &f.body {
+            collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+          }
+        }
+        TypedDefKind::GlobalRef { init, .. } => collect_external_targets_in_expr(init, &modules, &mut referenced_externals),
+        TypedDefKind::ImplDef(imp) => {
+          for (_, expr) in &imp.methods {
+            collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+          }
+        }
+        TypedDefKind::Const(expr) => collect_external_targets_in_expr(expr, &modules, &mut referenced_externals),
+        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
+  }
+  for (ext_ns, ext_def) in referenced_externals {
+    if external_schemas.contains_key(&(ext_ns.clone(), ext_def.clone())) {
+      continue;
+    }
+    let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(&ext_ns, &ext_def, compiled));
+    if !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      external_schemas.insert((ext_ns, ext_def), ty);
+    }
+  }
+  Ok(TypedProgram { modules, external_schemas })
+}
+
+fn collect_external_targets_in_expr(
+  expr: &TypedExpr,
+  modules: &BTreeMap<Arc<str>, TypedModule>,
+  out: &mut BTreeSet<(Arc<str>, Arc<str>)>,
+) {
+  let mut record = |ns: &Arc<str>, def: &Arc<str>| {
+    if !modules.contains_key(ns.as_ref()) && !crate::calcit::is_bundled_core_ns(ns.as_ref()) && ns.as_ref() != CALCIT_INTERNAL_NS {
+      out.insert((ns.clone(), def.clone()));
+    }
+  };
+  match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => record(ns, def),
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      record(callee_ns, callee_def);
+      for a in args {
+        collect_external_targets_in_expr(a, modules, out);
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      collect_external_targets_in_expr(init, modules, out);
+      for b in body {
+        collect_external_targets_in_expr(b, modules, out);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_external_targets_in_expr(cond, modules, out);
+      collect_external_targets_in_expr(then_branch, modules, out);
+      collect_external_targets_in_expr(else_branch, modules, out);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. } => {
+      for x in xs {
+        collect_external_targets_in_expr(x, modules, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_external_targets_in_expr(callee, modules, out);
+      for a in args {
+        collect_external_targets_in_expr(a, modules, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_external_targets_in_expr(receiver, modules, out);
+      for a in args {
+        collect_external_targets_in_expr(a, modules, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_external_targets_in_expr(trait_ref, modules, out);
+      collect_external_targets_in_expr(receiver, modules, out);
+      for a in args {
+        collect_external_targets_in_expr(a, modules, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_external_targets_in_expr(v, modules, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => collect_external_targets_in_expr(target, modules, out),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_external_targets_in_expr(target, modules, out);
+      for u in updates {
+        collect_external_targets_in_expr(&u.value, modules, out);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        collect_external_targets_in_expr(p, modules, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_external_targets_in_expr(scrutinee, modules, out);
+      for arm in arms {
+        collect_external_targets_in_expr(&arm.body, modules, out);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_external_targets_in_expr(k, modules, out);
+        collect_external_targets_in_expr(v, modules, out);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for item in &f.body {
+        collect_external_targets_in_expr(item, modules, out);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_external_targets_in_expr(target, modules, out);
+      collect_external_targets_in_expr(value, modules, out);
+    }
+    TypedExprKind::JsHostBoundary(op) => op.for_each_child(|c| collect_external_targets_in_expr(c, modules, out)),
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
 }
 
 /// Lower a single compiled definition into [`TypedDef`].
@@ -3921,9 +4080,13 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
 }
 
 fn lookup_import_type(import: &CalcitImport, compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
-  if let Some(def) = compiled.get(import.ns.as_ref()).and_then(|file| file.defs.get(import.def.as_ref())) {
+  lookup_import_type_by_ns_def(&import.ns, &import.def, compiled)
+}
+
+fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
+  if let Some(def) = compiled.get(ns).and_then(|file| file.defs.get(def_name)) {
     if !matches!(def.schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
-      return qualify_schema_type_refs_in_ns(&def.schema, &import.ns);
+      return qualify_schema_type_refs_in_ns(&def.schema, ns);
     }
     match &def.preprocessed_code {
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
@@ -3932,17 +4095,17 @@ fn lookup_import_type(import: &CalcitImport, compiled: &program::CompiledProgram
       Calcit::Impl(i) => return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(i.clone())))),
       Calcit::List(items) => match items.first() {
         Some(Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits)) => {
-          if let Some(s) = resolve_named_struct_def(&import.ns, &import.def, &def.schema, items) {
+          if let Some(s) = resolve_named_struct_def(ns, def_name, &def.schema, items) {
             return Arc::new(CalcitTypeAnnotation::StructDef(s));
           }
         }
         Some(Calcit::Proc(CalcitProc::NativeEnumNew | CalcitProc::NativeEnumImplTraits)) => {
-          if let Some(e) = resolve_named_enum_def(&import.ns, &import.def, &def.schema, items) {
+          if let Some(e) = resolve_named_enum_def(ns, def_name, &def.schema, items) {
             return Arc::new(CalcitTypeAnnotation::EnumDef(e));
           }
         }
         Some(Calcit::Proc(CalcitProc::NativeTraitNew)) => {
-          if let Some(t) = resolve_named_trait_def(&import.ns, &import.def, &def.schema, items) {
+          if let Some(t) = resolve_named_trait_def(ns, def_name, &def.schema, items) {
             return Arc::new(CalcitTypeAnnotation::Trait(t));
           }
         }
@@ -3960,7 +4123,7 @@ fn lookup_import_type(import: &CalcitImport, compiled: &program::CompiledProgram
       _ => {}
     }
   }
-  if let Some(val) = program::lookup_runtime_ready(&import.ns, &import.def) {
+  if let Some(val) = program::lookup_runtime_ready(ns, def_name) {
     match val {
       Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(s)),
       Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(e)),
@@ -3969,7 +4132,7 @@ fn lookup_import_type(import: &CalcitImport, compiled: &program::CompiledProgram
       _ => {}
     }
   }
-  qualify_schema_type_refs_in_ns(&program::lookup_def_schema(&import.ns, &import.def), &import.ns)
+  qualify_schema_type_refs_in_ns(&program::lookup_def_schema(ns, def_name), ns)
 }
 
 fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
@@ -6063,7 +6226,10 @@ mod tests {
         defs,
       },
     );
-    let program = TypedProgram { modules };
+    let program = TypedProgram {
+      modules,
+      ..Default::default()
+    };
     let audit = audit_static_core_ir(&program);
     assert!(!audit.is_clean_static_core());
     assert!(audit.dynamic_expressions.iter().any(|o| o == "demo.bad/bad-dyn"));
