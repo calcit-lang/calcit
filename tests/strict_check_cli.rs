@@ -7043,20 +7043,54 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
         "--input-format",
         "cirru",
         "--code",
-        "quote $ defn to-js (x) (calcit.js/js-get (calcit.js/js-array x) |0)",
+        "quote $ defn to-js (x) (calcit.js/aget (calcit.js/js-array x) x)",
       ],
     ),
     "inject JsNullish return mismatch from calcit.js/js-get into repro.core/to-js",
   );
+  let bad_nullish_all = run_calcit(&bad_nullish_snapshot, &["--check-only", "--all-defs", "--format", "json"]);
   assert!(
-    !run_calcit(&bad_nullish_snapshot, &["--check-only", "--all-defs"]).status.success(),
+    !bad_nullish_all.status.success(),
     "JsNullish return from calcit.js/js-get must fail --all-defs when declared -> JsObject"
   );
+  let bad_nullish_all_json: serde_json::Value = serde_json::from_slice(&bad_nullish_all.stdout).expect("parse nullish all-defs json");
+  let bad_nullish_all_str = String::from_utf8_lossy(&bad_nullish_all.stdout);
   assert!(
-    !run_calcit(&bad_nullish_snapshot, &["--check-only", "--ns", "repro.core"])
-      .status
-      .success(),
+    !bad_nullish_all_str.contains("E_JS_FFI_NATIVE_UNSUPPORTED"),
+    "{bad_nullish_all_str}"
+  );
+  let to_js_all_row = bad_nullish_all_json["data"]["definitions"]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|row| row["definition"] == "repro.core/to-js")
+    .expect("repro.core/to-js row");
+  assert_eq!(to_js_all_row["status"], "failed", "{bad_nullish_all_json}");
+  assert!(
+    to_js_all_row["diagnostics"].as_array().unwrap().iter().any(|diag| {
+      diag["code"]
+        .as_str()
+        .is_some_and(|code| code == "E_FN_RETURN_TYPE_MISMATCH" || code == "E_JS_NULLISH_ESCAPE" || code == "E_FN_RETURN_UNPROVEN")
+    }),
+    "expected return/nullish type diagnostic on repro.core/to-js: {bad_nullish_all_json}"
+  );
+
+  let bad_nullish_ns = run_calcit(&bad_nullish_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !bad_nullish_ns.status.success(),
     "JsNullish return from calcit.js/js-get must fail --ns when declared -> JsObject"
+  );
+  let bad_nullish_ns_json: serde_json::Value = serde_json::from_slice(&bad_nullish_ns.stdout).expect("parse nullish ns json");
+  let bad_nullish_ns_str = String::from_utf8_lossy(&bad_nullish_ns.stdout);
+  assert!(!bad_nullish_ns_str.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{bad_nullish_ns_str}");
+  assert!(
+    bad_nullish_ns_json["diagnostics"].as_array().unwrap().iter().any(|diag| {
+      (diag["definition"] == "repro.core/to-js" || diag["location"]["def"] == "to-js")
+        && diag["code"]
+          .as_str()
+          .is_some_and(|code| code == "E_FN_RETURN_TYPE_MISMATCH" || code == "E_JS_NULLISH_ESCAPE" || code == "E_FN_RETURN_UNPROVEN")
+    }),
+    "expected return/nullish type diagnostic on repro.core/to-js: {bad_nullish_ns_json}"
   );
 
   let bad_cast_arity_snapshot = directory.0.join("bad-js-cast-arity.cirru");
@@ -7291,4 +7325,233 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
     &run_calcit(&caller_and_wasm, &["--check-only", "--ns", "repro.core", "--format", "json"]),
     ":target :wasm --ns must accept unreachable isolated :js-ffi helper and its typed caller",
   );
+
+  // 9. Unreachable `:js-ffi` adapter declaring `:ffi {:target :node}` passes `--all-defs` and `--ns`
+  //    under a `:native` entry AND under a dual `:browser` + `:native` project with no `:node` entry,
+  //    while a `:browser` adapter calling that `:node` adapter still fails with `E_JS_FFI_TARGET_MISMATCH`!
+  let node_ffi_snapshot = directory.0.join("node-ffi-isolated.cirru");
+  fs::write(
+    &node_ffi_snapshot,
+    r#"{}
+  :about "|isolated :ffi :target :node adapter under native and browser+native entries"
+  :package |repro
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'repro.core $ %{} 'FileEntry
+      :defs $ {}
+        'add-one $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-one (x) (+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'a-node-js $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn a-node-js (x) (calcit.js/js-array x)
+          :examples $ []
+          :ffi $ {} (:target :node)
+          :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.core
+    'repro.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (println $ add-one 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () (println |reloaded)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns repro.main
+          :require $ repro.core :refer $ add-one
+"#,
+  )
+  .expect("write node-ffi-isolated snapshot");
+  assert_success(
+    &run_calcit(&node_ffi_snapshot, &["--check-only", "--all-defs", "--format", "json"]),
+    "isolated :ffi :target :node adapter must pass --all-defs under :native entry",
+  );
+  assert_success(
+    &run_calcit(&node_ffi_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]),
+    "isolated :ffi :target :node adapter must pass --ns under :native entry",
+  );
+
+  let browser_and_native_no_node = directory.0.join("browser-and-native-no-node.cirru");
+  let node_ffi_source = fs::read_to_string(&node_ffi_snapshot).unwrap();
+  fs::write(
+    &browser_and_native_no_node,
+    node_ffi_source.replace(
+      "    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}",
+      "    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :js) (:reload-fn 'repro.main/reload!) (:target :browser)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n    :cli $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}",
+    ),
+  )
+  .expect("write browser+native snapshot without :node entry");
+  assert_success(
+    &run_calcit(&browser_and_native_no_node, &["--check-only", "--all-defs", "--format", "json"]),
+    "isolated :ffi :target :node adapter must not be misassigned to :browser entry when :native entry exists",
+  );
+
+  // Browser adapter (`:ffi {:target :browser}`) calling already-compiled `a-node-js` must fail with `E_JS_FFI_TARGET_MISMATCH`!
+  let cross_js_mismatch = directory.0.join("browser-calls-cached-node.cirru");
+  fs::write(
+    &cross_js_mismatch,
+    node_ffi_source.replace(
+      "      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns repro.core",
+      "        'z-browser-caller $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn z-browser-caller (x) (a-node-js x)\n          :examples $ []\n          :ffi $ {} (:target :browser)\n          :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns repro.core",
+    ),
+  )
+  .expect("write browser-calls-cached-node snapshot");
+  let cross_js_all = run_calcit(&cross_js_mismatch, &["--check-only", "--all-defs", "--format", "json"]);
+  assert!(
+    !cross_js_all.status.success(),
+    "browser adapter calling cached node adapter must fail --all-defs"
+  );
+  assert!(String::from_utf8_lossy(&cross_js_all.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+  let cross_js_ns = run_calcit(&cross_js_mismatch, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !cross_js_ns.status.success(),
+    "browser adapter calling cached node adapter must fail --ns"
+  );
+  assert!(String::from_utf8_lossy(&cross_js_ns.stdout).contains("E_JS_FFI_TARGET_MISMATCH"));
+
+  // 10. `--init-fn` CLI override, macro-expanded call from `:native`, and alternate `:native` entry `:modules`
+  //     all prevent false isolation on `--check-only --ns` and `--all-defs`!
+  let init_override_snapshot = directory.0.join("init-fn-override.cirru");
+  fs::write(
+    &init_override_snapshot,
+    migrated_source
+      .replace(
+        ":require $ repro.core :refer $ add-one",
+        ":require $ repro.core :refer $ add-one to-js",
+      )
+      .replace(
+        "'reload! $ %{} 'CodeEntry (:doc |)",
+        "'alt-main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn alt-main! () (let ((_ $ to-js 1)) &unit)\n          :examples $ []\n          :schema $ quote $ Fn (-> Unit)\n        'reload! $ %{} 'CodeEntry (:doc |)",
+      ),
+  )
+  .expect("write init-fn override snapshot");
+  assert_success(
+    &run_calcit(&init_override_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]),
+    "without --init-fn override, unreachable to-js passes --ns",
+  );
+  let init_override_ns = run_calcit(
+    &init_override_snapshot,
+    &[
+      "--init-fn",
+      "repro.main/alt-main!",
+      "--check-only",
+      "--ns",
+      "repro.core",
+      "--format",
+      "json",
+    ],
+  );
+  assert!(
+    !init_override_ns.status.success(),
+    "--init-fn override reaching to-js must fail --ns"
+  );
+  assert!(String::from_utf8_lossy(&init_override_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
+
+  let macro_reach_snapshot = directory.0.join("macro-reach-native.cirru");
+  fs::copy(&snapshot, &macro_reach_snapshot).expect("copy migrated snapshot for macro reachability");
+  assert_success(
+    &run_calcit(
+      &macro_reach_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.main/emit-to-js",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defmacro emit-to-js (x) $ let ((head (turn-symbol (str \"|repro.core/\" \"|to-js\")))) $ quasiquote (~head ~x)",
+      ],
+    ),
+    "add emit-to-js macro",
+  );
+  assert_success(
+    &run_calcit(
+      &macro_reach_snapshot,
+      &[
+        "edit",
+        "def",
+        "repro.main/main!",
+        "--overwrite",
+        "--input-format",
+        "cirru",
+        "--code",
+        "quote $ defn main! () (let ((_ (emit-to-js 1))) (println (add-one 1)))",
+      ],
+    ),
+    "call emit-to-js macro from native main!",
+  );
+  for args in [
+    &["--check-only", "--all-defs", "--format", "json"][..],
+    &["--check-only", "--ns", "repro.core", "--format", "json"][..],
+  ] {
+    let macro_out = run_calcit(&macro_reach_snapshot, args);
+    assert!(
+      !macro_out.status.success(),
+      "macro-expanded call from :native entry must fail {args:?}"
+    );
+    let combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&macro_out.stdout),
+      String::from_utf8_lossy(&macro_out.stderr)
+    );
+    assert!(combined.contains("E_JS_FFI_NATIVE_UNSUPPORTED"), "{args:?}:\n{combined}");
+  }
+
+  let alt_mod_file = directory.0.join("alt-entry-mod.cirru");
+  fs::write(
+    &alt_mod_file,
+    r#"{}
+  :package |alt-mod
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'alt.mod/main!) (:mode :native) (:reload-fn 'alt.mod/reload!) (:target :native)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'alt.mod $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (let ((_ $ repro.core/to-js 1)) &unit)
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns alt.mod
+          :require $ repro.core :as repro.core
+"#,
+  )
+  .expect("write alt-entry-mod.cirru");
+  let alt_entry_snapshot = directory.0.join("alt-entry-with-mod.cirru");
+  fs::write(
+    &alt_entry_snapshot,
+    migrated_source
+      .replace(
+        ":entries $ {} $ :default\n    {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+        ":entries $ {}\n    :default $ {} (:description |) (:init-fn 'repro.main/main!) (:mode :native) (:reload-fn 'repro.main/reload!) (:target :native)",
+      )
+      .replace(
+        "      :type-slots $ {}\n  :files",
+        "      :type-slots $ {}\n    :alt $ {} (:description |) (:init-fn 'alt.mod/main!) (:mode :native) (:reload-fn 'alt.mod/reload!) (:target :native)\n      :feature-policy $ {}\n      :modules $ [] |./alt-entry-mod.cirru\n      :type-slots $ {}\n  :files",
+      ),
+  )
+  .expect("write alt-entry-with-mod.cirru");
+  let alt_entry_ns = run_calcit(&alt_entry_snapshot, &["--check-only", "--ns", "repro.core", "--format", "json"]);
+  assert!(
+    !alt_entry_ns.status.success(),
+    "alternate :native entry reaching to-js via its own :modules must fail --ns"
+  );
+  let alt_entry_json: serde_json::Value = serde_json::from_slice(&alt_entry_ns.stdout).expect("parse alt-entry ns json");
+  assert_eq!(alt_entry_json["data"]["summary"]["definitions_selected"], 2, "{alt_entry_json}");
+  assert!(String::from_utf8_lossy(&alt_entry_ns.stdout).contains("E_JS_FFI_NATIVE_UNSUPPORTED"));
 }
