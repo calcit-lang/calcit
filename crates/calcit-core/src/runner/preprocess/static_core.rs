@@ -260,6 +260,13 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "JsStringOpsImpl"
         | "js-callable"
         | "JsCallable"
+        | "JsValue"
+        | "js-value:from"
+        | "js-value:as-string"
+        | "js-value:as-number"
+        | "js-value:as-bool"
+        | "js-value:as-object"
+        | "js-value:nullish?"
         | "js-nullish?"
         | "js-present?"
         | "js-nullish->option"
@@ -456,9 +463,11 @@ fn classify_type_ref_name(name: &str) -> Option<ApiLayer> {
     | "JsString"
     | "JsStringOps"
     | "JsCallable"
+    | "JsValue"
     | "calcit.core/JsString"
     | "calcit.core/JsStringOps"
-    | "calcit.core/JsCallable" => Some(ApiLayer::JsFfiBoundary),
+    | "calcit.core/JsCallable"
+    | "calcit.core/JsValue" => Some(ApiLayer::JsFfiBoundary),
     "ReadableByteStream"
     | "calcit.core/ReadableByteStream"
     | "FsPath"
@@ -1089,6 +1098,12 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "js-string:replace-regex"
       | "js-string:char-code-at"
       | "js-callable"
+      | "js-value:from"
+      | "js-value:as-string"
+      | "js-value:as-number"
+      | "js-value:as-bool"
+      | "js-value:as-object"
+      | "js-value:nullish?"
       | "js-nullish?"
       | "js-present?"
       | "js-nullish->option"
@@ -2300,6 +2315,15 @@ enum WeakUse {
   Signature(&'static str, Option<NodeLocation>),
   AnonymousEnum(Option<NodeLocation>),
   LooseStruct(Option<NodeLocation>),
+  OpenDynamicCall {
+    callee: String,
+    hint: &'static str,
+    loc: Option<NodeLocation>,
+  },
+  UnhintedDynamicLambda {
+    param: Option<Arc<str>>,
+    loc: Option<NodeLocation>,
+  },
 }
 
 /// The first weak type that one explicit `hint-fn` form leaves unisolated.
@@ -2318,17 +2342,132 @@ fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
   find_unisolated_weak_type(&annotation)
 }
 
-fn find_unisolated_weak_use(expr: &Calcit, isolated: bool) -> Option<WeakUse> {
+fn is_generated_fn_hint(expr: &Calcit) -> bool {
+  matches!(
+    expr,
+    Calcit::List(list) if matches!(list.call_kind(), CalcitCallKind::GeneratedFnHint | CalcitCallKind::TypedFnHint(_, true))
+  )
+}
+
+fn is_user_hint_fn_form(expr: &Calcit) -> bool {
+  let Calcit::List(list) = expr else {
+    return false;
+  };
+  !is_generated_fn_hint(expr)
+    && (matches!(list.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
+      || matches!(list.call_kind(), CalcitCallKind::TypedFnHint(_, false)))
+}
+
+fn is_closed_fn_hint_form(expr: &Calcit) -> bool {
+  let Calcit::List(list) = expr else {
+    return false;
+  };
+  (matches!(list.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
+    || matches!(
+      list.call_kind(),
+      CalcitCallKind::GeneratedFnHint | CalcitCallKind::TypedFnHint(_, _)
+    ))
+    && hint_form_weak_type(expr).is_none()
+}
+
+fn open_dynamic_callee_hint(ns: &str, def: &str) -> Option<&'static str> {
+  if ns == calcit::CORE_NS || ns == crate::ffi_boundary::JS_FFI_NS {
+    return match def {
+      "json-parse" | "try-parse-json" | "&try-parse-json" => Some(
+        "migrate to `json:parse` (returning `Result JsonValue String`) or `try-decode-map-as`, or mark an intentional boundary with `(:open :decode)`",
+      ),
+      "parse-cirru-edn" | "try-parse-cirru-edn" | "&try-parse-cirru-edn" | "edn:from-dynamic" | "tagging-edn" => Some(
+        "migrate to `edn:parse` (returning `Result EdnValue String`) or `try-parse-cirru-edn-as`, or mark an intentional boundary with `(:open :decode)`",
+      ),
+      "to-calcit-data" | "extract-cirru-edn" => Some(
+        "narrow host values at a `:features :js-ffi` boundary with `JsValue` (`js-value:from` / `js-value:as-*`), `try-js-cast`, or `try-decode-map-as`",
+      ),
+      "data-view" | "eval" => Some(
+        "replace open runtime reflection with static `match` / `Any` (`any:box`/`any:downcast`), or mark an intentional boundary with `(:open :reflect)`",
+      ),
+      _ => None,
+    };
+  }
+  let raw_schema = program::lookup_def_schema(ns, def);
+  if snapshot::schema_annotation_is_missing(&raw_schema) {
+    return None;
+  }
+  let resolved_schema = super::resolve_namespace_type_refs_for_body(raw_schema, ns);
+  match resolved_schema.as_ref() {
+    CalcitTypeAnnotation::Fn(sig) if sig.cases.is_empty() && find_unisolated_weak_type(&sig.return_type).is_some() => Some(
+      "decode or narrow the open return inside the callee before returning a closed static type (or `Any`), or mark the caller with `(:open ...)`",
+    ),
+    _ => None,
+  }
+}
+
+fn bind_defn_params_into_scope(params_expr: Option<&Calcit>, base_scope: &ScopeTypes) -> ScopeTypes {
+  let mut next = base_scope.clone();
+  if let Some(Calcit::List(params)) = params_expr {
+    for param in params.iter() {
+      if let Calcit::Local(local) = param {
+        next.shadow_parameter(&local.sym);
+        if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          next.bind_parameter(local.sym.clone(), local.type_info.clone());
+        }
+      }
+    }
+  }
+  next
+}
+
+fn local_node_location(local: &crate::calcit::CalcitLocal) -> Option<NodeLocation> {
+  local
+    .location
+    .as_ref()
+    .map(|coord| NodeLocation::new(local.info.at_ns.clone(), local.info.at_def.clone(), coord.clone()))
+}
+
+fn find_unisolated_weak_use(expr: &Calcit, isolated: bool, is_root_defn: bool, scope_types: &ScopeTypes) -> Option<WeakUse> {
   match expr {
-    Calcit::Proc(CalcitProc::NativeEnum) if !isolated => Some(WeakUse::AnonymousEnum(expr.get_location())),
-    Calcit::Proc(CalcitProc::NativeLooseStruct) if !isolated => Some(WeakUse::LooseStruct(expr.get_location())),
+    Calcit::Proc(proc) if !isolated => match proc {
+      CalcitProc::NativeEnum => Some(WeakUse::AnonymousEnum(expr.get_location())),
+      CalcitProc::NativeLooseStruct => Some(WeakUse::LooseStruct(expr.get_location())),
+      _ => open_dynamic_callee_hint(calcit::CORE_NS, proc.as_ref()).map(|hint| WeakUse::OpenDynamicCall {
+        callee: proc.as_ref().to_owned(),
+        hint,
+        loc: expr.get_location(),
+      }),
+    },
+    Calcit::Import(import) if !isolated => open_dynamic_callee_hint(import.ns.as_ref(), import.def.as_ref()).map(|hint| {
+      let callee = if import.ns.as_ref() == calcit::CORE_NS {
+        import.def.to_string()
+      } else {
+        format!("{}/{}", import.ns, import.def)
+      };
+      WeakUse::OpenDynamicCall {
+        callee,
+        hint,
+        loc: expr.get_location(),
+      }
+    }),
+    Calcit::Symbol { sym, .. } if !isolated => crate::ffi_boundary::js_syntax_proc_name(sym.as_ref())
+      .and_then(|canonical| open_dynamic_callee_hint(crate::ffi_boundary::JS_FFI_NS, canonical))
+      .map(|hint| WeakUse::OpenDynamicCall {
+        callee: sym.to_string(),
+        hint,
+        loc: expr.get_location(),
+      }),
     Calcit::Fn { info, .. } => {
       let fn_isolated = isolated || fn_has_isolated_boundary_hint(&info.body);
-      info.body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
+      info
+        .body
+        .iter()
+        .find_map(|item| find_unisolated_weak_use(item, fn_isolated, false, scope_types))
     }
-    Calcit::Impl(impl_def) => impl_def.values.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
-    Calcit::Thunk(thunk) => find_unisolated_weak_use(thunk.get_code(), isolated),
-    Calcit::Recur(items) => items.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+    Calcit::Impl(impl_def) => impl_def
+      .values
+      .iter()
+      .find_map(|item| find_unisolated_weak_use(item, isolated, false, scope_types)),
+    Calcit::Thunk(thunk) => find_unisolated_weak_use(thunk.get_code(), isolated, false, scope_types),
+    Calcit::Recur(items) => items
+      .iter()
+      .find_map(|item| find_unisolated_weak_use(item, isolated, false, scope_types)),
     Calcit::List(list) => {
       let items: Vec<&Calcit> = list.iter().collect();
       match items.first().copied() {
@@ -2336,28 +2475,118 @@ fn find_unisolated_weak_use(expr: &Calcit, isolated: bool) -> Option<WeakUse> {
           if !isolated && head_ns.as_ref() != calcit::CORE_NS {
             return Some(WeakUse::Coerce(expr.get_location()));
           }
-          items.get(1).and_then(|value| find_unisolated_weak_use(value, isolated))
+          items
+            .get(1)
+            .and_then(|value| find_unisolated_weak_use(value, isolated, false, scope_types))
         }
         Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => {
           // Each explicit signature is checked at its own position, so a nested one is not hidden by the outer closed signature.
-          if isolated {
+          if isolated || is_generated_fn_hint(expr) {
             return None;
           }
           hint_form_weak_type(expr).map(|kind| WeakUse::Signature(kind, expr.get_location()))
         }
         Some(Calcit::Syntax(CalcitSyntax::Defmacro | CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _)) => None,
+        Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
+          if let Some(Calcit::List(pair)) = items.get(1)
+            && let Some(init) = pair.get(1)
+            && let Some(found) = find_unisolated_weak_use(init, isolated, false, scope_types)
+          {
+            return Some(found);
+          }
+          let inner_scope = super::type_inference::core_let_scope(list, scope_types);
+          items
+            .iter()
+            .skip(2)
+            .find_map(|item| find_unisolated_weak_use(item, isolated, false, &inner_scope))
+        }
         Some(Calcit::Syntax(CalcitSyntax::Defn, _)) if items.len() >= 4 => {
           let body: Vec<Calcit> = items[3..].iter().map(|it| (*it).clone()).collect();
           let fn_isolated = isolated || fn_has_isolated_boundary_hint(&body);
-          body.iter().find_map(|item| find_unisolated_weak_use(item, fn_isolated))
+          let has_user_hint = body.iter().any(is_user_hint_fn_form);
+          let has_closed_hint = body.iter().any(is_closed_fn_hint_form);
+          if !is_root_defn
+            && !fn_isolated
+            && !has_user_hint
+            && !has_closed_hint
+            && let Some(Calcit::List(params)) = items.get(2)
+          {
+            if params.iter().any(|p| matches!(p, Calcit::Syntax(CalcitSyntax::ArgSpread, _))) {
+              return Some(WeakUse::UnhintedDynamicLambda {
+                param: None,
+                loc: expr.get_location(),
+              });
+            }
+            for param in params.iter() {
+              if let Calcit::Local(local) = param
+                && find_unisolated_weak_type(&local.type_info).is_some()
+              {
+                return Some(WeakUse::UnhintedDynamicLambda {
+                  param: Some(local.sym.clone()),
+                  loc: local_node_location(local).or_else(|| expr.get_location()),
+                });
+              }
+            }
+          }
+          let inner_scope = bind_defn_params_into_scope(items.get(2).copied(), scope_types);
+          body
+            .iter()
+            .find_map(|item| find_unisolated_weak_use(item, fn_isolated, false, &inner_scope))
         }
-        _ => items.into_iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+        Some(Calcit::List(head_list))
+          if matches!(head_list.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) && head_list.len() >= 4 =>
+        {
+          let call_args = &items[1..];
+          if let Some(found) = call_args
+            .iter()
+            .find_map(|arg| find_unisolated_weak_use(arg, isolated, false, scope_types))
+          {
+            return Some(found);
+          }
+          if let Some(Calcit::List(params)) = head_list.get(2)
+            && !params.iter().any(|p| matches!(p, Calcit::Syntax(CalcitSyntax::ArgSpread, _)))
+            && params.len() == call_args.len()
+          {
+            let mut arg_types = Vec::with_capacity(call_args.len());
+            for arg in call_args {
+              if let Some(arg_ty) = super::infer_type_from_expr(arg, scope_types)
+                && find_unisolated_weak_type(&arg_ty).is_none()
+              {
+                arg_types.push(arg_ty);
+              } else {
+                break;
+              }
+            }
+            if arg_types.len() == call_args.len() {
+              let mut iife_scope = scope_types.clone();
+              for (param, arg_ty) in params.iter().zip(arg_types) {
+                if let Calcit::Local(local) = param {
+                  iife_scope.shadow_parameter(&local.sym);
+                  iife_scope.bind_parameter(local.sym.clone(), arg_ty);
+                }
+              }
+              let head_body: Vec<Calcit> = head_list.iter().skip(3).cloned().collect();
+              let fn_isolated = isolated || fn_has_isolated_boundary_hint(&head_body);
+              return head_body
+                .iter()
+                .find_map(|item| find_unisolated_weak_use(item, fn_isolated, false, &iife_scope));
+            }
+          }
+          items
+            .into_iter()
+            .find_map(|item| find_unisolated_weak_use(item, isolated, false, scope_types))
+        }
+        _ => items
+          .into_iter()
+          .find_map(|item| find_unisolated_weak_use(item, isolated, false, scope_types)),
       }
     }
-    Calcit::Map(map) => map
+    Calcit::Map(map) => map.iter().find_map(|(k, v)| {
+      find_unisolated_weak_use(k, isolated, false, scope_types).or_else(|| find_unisolated_weak_use(v, isolated, false, scope_types))
+    }),
+    Calcit::Set(set) => set
       .iter()
-      .find_map(|(k, v)| find_unisolated_weak_use(k, isolated).or_else(|| find_unisolated_weak_use(v, isolated))),
-    Calcit::Set(set) => set.iter().find_map(|item| find_unisolated_weak_use(item, isolated)),
+      .find_map(|item| find_unisolated_weak_use(item, isolated, false, scope_types)),
     _ => None,
   }
 }
@@ -2443,7 +2672,35 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
       ),
       loc,
     ),
+    WeakUse::OpenDynamicCall { callee, hint, loc } => make_warning(
+      format!(
+        "open `Dynamic`-returning `{callee}` in `{ns}/{def}` is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; {hint}"
+      ),
+      loc,
+    ),
+    WeakUse::UnhintedDynamicLambda { param, loc } => {
+      let detail = match param {
+        Some(sym) => format!("parameter `{sym}` falls back to `Dynamic`"),
+        None => "variadic rest parameter falls back to `Dynamic`".to_owned(),
+      };
+      make_warning(
+        format!(
+          "unhinted local function in `{ns}/{def}` ({detail}) is outside an FFI (`:features :js-ffi`) or `(:open ...)` boundary; add `hint-fn $ Fn <ParamTypes> (-> <ReturnType>)`, pass it directly to a typed higher-order function, or use `Any` / `JsValue`"
+        ),
+        loc,
+      )
+    }
   };
+
+  let mut root_scope = ScopeTypes::default();
+  if let CalcitTypeAnnotation::Fn(signature) = declared_schema.as_ref() {
+    root_scope.bind_function_generics(signature, ns);
+  }
+  if let Calcit::List(items) = resolved
+    && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)))
+  {
+    root_scope = bind_defn_params_into_scope(items.get(2), &root_scope);
+  }
 
   if is_deftype_source(source) || is_nominal_type_declaration(source, resolved) {
     if let Some(kind) = find_nominal_weak_type(ns, def, source, resolved) {
@@ -2458,7 +2715,7 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
       return vec![];
     }
     // Implementation bodies (`defimpl`) hold ordinary function values.
-    return find_unisolated_weak_use(resolved, false)
+    return find_unisolated_weak_use(resolved, false, false, &root_scope)
       .map(weak_use_warning)
       .into_iter()
       .collect();
@@ -2477,7 +2734,7 @@ pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit
     declared_schema.as_ref(),
     CalcitTypeAnnotation::Fn(signature) if signature_isolates_weak_types(signature)
   );
-  find_unisolated_weak_use(resolved, top_isolated)
+  find_unisolated_weak_use(resolved, top_isolated, true, &root_scope)
     .map(weak_use_warning)
     .into_iter()
     .collect()
@@ -3222,11 +3479,11 @@ mod tests {
         ("bad-coerce", "defn bad-coerce (x)\n  unsafe-coerce x String"),
         (
           "bad-nested-sig",
-          "defn bad-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String)\n      , |ok))\n    , |done",
+          "defn bad-nested-sig ()\n  let\n      f $ fn (x)\n        hint-fn $ Fn Dynamic (-> String)\n        , |ok\n    , |done",
         ),
         (
           "open-nested-sig",
-          "defn open-nested-sig ()\n  let ((f $ fn (x)\n      hint-fn $ Fn Dynamic (-> String) (:open :decode)\n      , |ok))\n    , |done",
+          "defn open-nested-sig ()\n  let\n      f $ fn (x)\n        hint-fn $ Fn Dynamic (-> String) (:open :decode)\n        , |ok\n    , |done",
         ),
         ("bad-callback-dyn", "defn bad-callback-dyn (cb x)\n  , |ok"),
         ("ok-callback", "defn ok-callback (cb x)\n  , |ok"),
@@ -3624,6 +3881,100 @@ mod tests {
         advisories.is_empty(),
         "{ok_name} should pass cleanly under :dynamic :error: {advisories:?}"
       );
+    }
+
+    program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn dynamic_boundary_policy_flags_unisolated_open_calls_and_unhinted_local_lambdas() {
+    let _program_guard = program::lock_program_test_state();
+    let app_ns = "app.dynamic_policy_expr_test";
+    let mut snap = build_test_snapshot(
+      app_ns,
+      &[
+        ("open-helper", "defn open-helper (s)\n  parse-cirru-edn s"),
+        ("bad-json-parse", "defn bad-json-parse (s)\n  let ((_v $ json-parse s))\n    , 0"),
+        (
+          "bad-edn-parse",
+          "defn bad-edn-parse (s)\n  match (try-parse-cirru-edn s)\n    (:ok _v) 1\n    (:err _e) 0",
+        ),
+        ("bad-open-callee", "defn bad-open-callee (s)\n  let ((_v $ open-helper s))\n    , 0"),
+        (
+          "bad-unhinted-lambda",
+          "defn bad-unhinted-lambda ()\n  let\n      f $ fn (x) (str x)\n    + (count (f 41)) (count (f |ok))",
+        ),
+        ("open-json-parse", "defn open-json-parse (s)\n  let ((_v $ json-parse s))\n    , 0"),
+        (
+          "ok-closed-exprs",
+          "defn ok-closed-exprs (s)\n  let\n      *acc $ ref 0\n      bump $ fn (n)\n        hint-fn $ Fn Number (-> Number)\n        + n 1\n      mapped $ map ([] 1 2) $ fn (item) (+ item 10)\n      _ $ swap! *acc $ fn (cur) (+ cur (count mapped))\n    match (json:parse s)\n      (:ok _v) (bump (deref *acc))\n      (:err _e) 0",
+        ),
+      ],
+    );
+    let defs = &mut snap.files.get_mut(app_ns).expect("app file").defs;
+    let parse_schema = |src: &str| {
+      let parsed = cirru_parser::parse(src).expect("schema parses").pop().expect("form");
+      snapshot::parse_schema_annotation_for_write(&parsed).expect("valid schema")
+    };
+    defs.get_mut("open-helper").unwrap().schema = parse_schema("Fn String (-> Dynamic) (:open :decode)");
+    defs.get_mut("bad-json-parse").unwrap().schema = parse_schema("Fn String (-> Number)");
+    defs.get_mut("bad-edn-parse").unwrap().schema = parse_schema("Fn String (-> Number)");
+    defs.get_mut("bad-open-callee").unwrap().schema = parse_schema("Fn String (-> Number)");
+    defs.get_mut("bad-unhinted-lambda").unwrap().schema = parse_schema("Fn (-> Number)");
+    defs.get_mut("open-json-parse").unwrap().schema = parse_schema("Fn String (-> Number) (:open :decode)");
+    defs.get_mut("ok-closed-exprs").unwrap().schema = parse_schema("Fn String (-> Number)");
+
+    {
+      let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
+      *prgm = program::extract_program_data(&snap).expect("extract program data");
+    }
+
+    for (policy, expected_code) in [
+      (FeaturePolicy::Warn, DYNAMIC_BOUNDARY_WARNING),
+      (FeaturePolicy::Error, DYNAMIC_BOUNDARY_ERROR),
+    ] {
+      program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), policy)]));
+      program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+
+      let warnings = RefCell::new(vec![]);
+      let call_stack = CallStackList::default();
+      for (name, expected_hint) in [
+        ("bad-json-parse", "json:parse"),
+        ("bad-edn-parse", "edn:parse"),
+        ("bad-open-callee", "open-helper"),
+        ("bad-unhinted-lambda", "hint-fn"),
+      ] {
+        let source = program::lookup_def_code(app_ns, name).expect("program def source");
+        let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, name, &warnings, &call_stack);
+        let resolved = program::lookup_compiled_def(app_ns, name)
+          .map(|compiled| compiled.preprocessed_code)
+          .unwrap_or_else(|| source.clone());
+        let advisories = check_dynamic_boundary_policy(app_ns, name, &source, &resolved);
+        assert_eq!(
+          advisories.len(),
+          1,
+          "{name} should report 1 advisory under {policy:?}: {advisories:?}"
+        );
+        assert_eq!(advisories[0].code(), Some(expected_code));
+        assert!(
+          advisories[0].message().contains(expected_hint),
+          "{name} expected `{expected_hint}` in {}",
+          advisories[0].message()
+        );
+      }
+
+      for ok_name in ["open-helper", "open-json-parse", "ok-closed-exprs"] {
+        let source = program::lookup_def_code(app_ns, ok_name).expect("program def source");
+        let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, ok_name, &warnings, &call_stack);
+        let resolved = program::lookup_compiled_def(app_ns, ok_name)
+          .map(|compiled| compiled.preprocessed_code)
+          .unwrap_or_else(|| source.clone());
+        let advisories = check_dynamic_boundary_policy(app_ns, ok_name, &source, &resolved);
+        assert!(
+          advisories.is_empty(),
+          "{ok_name} should pass cleanly under {policy:?}: {advisories:?}"
+        );
+      }
     }
 
     program::configure_entry_feature_policy(&HashMap::new());

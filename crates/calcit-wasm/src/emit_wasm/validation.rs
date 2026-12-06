@@ -550,6 +550,23 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       if import.ns.as_ref() == "calcit.core"
         && matches!(
           import.def.as_ref(),
+          "js-value:from"
+            | "js-value:as-string"
+            | "js-value:as-number"
+            | "js-value:as-bool"
+            | "js-value:as-object"
+            | "js-value:nullish?"
+        ) =>
+    {
+      Some(format!(
+        "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `calcit.core/{}`, which is a JavaScript (`:js-ffi`) host boundary not supported on WASM/WASI",
+        import.def
+      ))
+    }
+    Calcit::Import(import)
+      if import.ns.as_ref() == "calcit.core"
+        && matches!(
+          import.def.as_ref(),
           "impl-traits" | "&struct-def:impl-traits" | "&enum-def:impl-traits" | "&struct:impl-traits" | "&enum:impl-traits"
         ) =>
     {

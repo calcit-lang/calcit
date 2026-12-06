@@ -8047,3 +8047,145 @@ fn cross_target_native_entry_checks_unreachable_js_ffi_isolated_defs_and_rejects
   );
   assert!(String::from_utf8_lossy(&macro_unselected_bad.stdout).contains("E_UNTYPED_JS_OBJECT_ACCESS"));
 }
+
+#[test]
+fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  let build_snapshot = |policy_cirru: &str| {
+    format!(
+      r#"{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {policy_cirru}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'app.main $ %{{}} 'FileEntry
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+      :defs $ {{}}
+        'open-wire-reader $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn open-wire-reader (raw)
+            parse-cirru-edn raw
+          :schema $ quote $ Fn String (-> Dynamic) (:open :decode)
+        'bad-json $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-json (raw)
+            let
+                _parsed $ json-parse raw
+              , 0
+          :schema $ quote $ Fn String (-> Number)
+        'bad-try-edn $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-try-edn (raw)
+            match (try-parse-cirru-edn raw)
+              (:ok _v) 1
+              (:err _e) 0
+          :schema $ quote $ Fn String (-> Number)
+        'bad-open-call $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-open-call (raw)
+            let
+                _v $ open-wire-reader raw
+              , 0
+          :schema $ quote $ Fn String (-> Number)
+        'bad-local-fn $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn bad-local-fn ()
+            let
+                fmt $ fn (x) (str x)
+                _a $ fmt 41
+                _b $ fmt |ok
+              , 0
+          :schema $ quote $ Fn (-> Number)
+        'ok-isolated-open $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn ok-isolated-open (raw)
+            let
+                _parsed $ json-parse raw
+              , 1
+          :schema $ quote $ Fn String (-> Number) (:open :decode)
+        'main! $ %{{}} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                *acc $ ref 10
+                bump $ fn (n)
+                  hint-fn $ Fn Number (-> Number)
+                  + n 1
+                items $ map ([] 1 2) $ fn (x) (+ x 5)
+                _ $ swap! *acc $ fn (cur) (+ cur (count items))
+              match (json:parse "|{{\"ok\":true}}")
+                (:ok _j)
+                  match (edn:parse "|{{}} (:a 1)")
+                    (:ok _e)
+                      let
+                          _ $ assert= 13 $ bump (deref *acc)
+                        , &unit
+                    (:err msg) (raise msg)
+                (:err msg) (raise msg)
+          :schema $ quote $ Fn (-> Unit)
+"#
+    )
+  };
+
+  // 1. `:dynamic :warn` stays non-blocking while surfacing W_DYNAMIC_BOUNDARY_REQUIRED on each leaky def.
+  fs::write(&snapshot, build_snapshot("{} (:dynamic :warn)")).expect("write warn snapshot");
+  let warn_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert_success(&warn_out, ":dynamic :warn should remain non-blocking");
+  let warn_json: serde_json::Value = serde_json::from_slice(&warn_out.stdout).expect("parse warn json");
+  let warn_advisories = warn_json["data"]["advisories"].as_array().expect("warn advisories");
+  for (def_id, expected_hint) in [
+    ("app.main/bad-json", "json:parse"),
+    ("app.main/bad-try-edn", "edn:parse"),
+    ("app.main/bad-open-call", "open-wire-reader"),
+    ("app.main/bad-local-fn", "hint-fn"),
+  ] {
+    assert!(
+      warn_advisories.iter().any(|d| {
+        d["definition"] == def_id
+          && d["code"] == "W_DYNAMIC_BOUNDARY_REQUIRED"
+          && d["message"].as_str().is_some_and(|m| m.contains(expected_hint))
+      }),
+      "expected W_DYNAMIC_BOUNDARY_REQUIRED with `{expected_hint}` for {def_id} in {warn_advisories:?}"
+    );
+  }
+  for clean_id in ["app.main/open-wire-reader", "app.main/ok-isolated-open", "app.main/main!"] {
+    assert!(
+      !warn_advisories.iter().any(|d| d["definition"] == clean_id),
+      "unexpected warning on {clean_id}: {warn_advisories:?}"
+    );
+  }
+
+  // 2. `:dynamic :error` blocks `--check-only --all-defs` on those leaky defs while clean `main!` passes both `--check-only` and `js --check-only`.
+  fs::write(&snapshot, build_snapshot("{} (:dynamic :error)")).expect("write error snapshot");
+  assert_success(
+    &run_calcit(&snapshot, &["--check-only"]),
+    "clean entry main! must pass --check-only under :dynamic :error",
+  );
+  assert_success(
+    &run_calcit(&snapshot, &["js", "--check-only"]),
+    "clean entry main! must pass js --check-only under :dynamic :error",
+  );
+
+  let err_all = run_calcit(&snapshot, &["--check-only", "--all-defs", "--keep-going", "--format", "json"]);
+  assert_eq!(err_all.status.code(), Some(1), ":dynamic :error must fail --all-defs");
+  let err_json: serde_json::Value = serde_json::from_slice(&err_all.stdout).expect("parse err json");
+  let defs = err_json["data"]["definitions"].as_array().expect("definitions array");
+  for (def_id, expected_hint) in [
+    ("app.main/bad-json", "json:parse"),
+    ("app.main/bad-try-edn", "edn:parse"),
+    ("app.main/bad-open-call", "open-wire-reader"),
+    ("app.main/bad-local-fn", "hint-fn"),
+  ] {
+    let row = defs.iter().find(|r| r["definition"] == def_id).expect("row exists");
+    assert_eq!(row["status"], "failed", "{def_id} must fail under :dynamic :error: {row}");
+    let diags = row["diagnostics"].as_array().expect("row diagnostics");
+    assert!(
+      diags
+        .iter()
+        .any(|d| d["code"] == "E_DYNAMIC_BOUNDARY_REQUIRED" && d["message"].as_str().is_some_and(|m| m.contains(expected_hint))),
+      "expected E_DYNAMIC_BOUNDARY_REQUIRED with `{expected_hint}` for {def_id}: {diags:?}"
+    );
+  }
+  for clean_id in ["app.main/open-wire-reader", "app.main/ok-isolated-open", "app.main/main!"] {
+    let row = defs.iter().find(|r| r["definition"] == clean_id).expect("clean row exists");
+    assert_eq!(row["status"], "passed", "{clean_id} must pass under :dynamic :error: {row}");
+  }
+}

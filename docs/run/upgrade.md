@@ -37,11 +37,12 @@ calcit calcit.cirru fix --rule js-ffi-namespace-v1 --format edn
 calcit calcit.cirru fix --rule js-ffi-namespace-v1 --apply --expect-revision <revision>
 ```
 
-  - 在 `:js-ffi` 边界新增 `JsStringOps` 的受检 UTF-16 code unit 读取方法 `.char-code-at`（签名 `Fn JsString Number -> (Option Number)`，空串或越界返回 `Option :none` 而不泄漏 `NaN`），以及原生 JS 函数句柄 `JsCallable` / `js-callable`（校验 `typeof value === "function"`，可直接传给外部对象方法而无需 `unsafe-coerce`）。
+  - 在 `:js-ffi` 边界新增 `JsStringOps` 的受检 UTF-16 code unit 读取方法 `.char-code-at`（签名 `Fn JsString Number -> (Option Number)`，空串或越界返回 `Option :none` 而不泄漏 `NaN`）、原生 JS 函数句柄 `JsCallable` / `js-callable`（校验 `typeof value === "function"`，可直接传给外部对象方法而无需 `unsafe-coerce`），以及面向任意未知 JS 值的不透明边界类型 `JsValue` 与非抛错受检收窄函数 `js-value:from`、`js-value:as-string`、`js-value:as-number`（仅有限数值返回 `Some`）、`js-value:as-bool`、`js-value:as-object`（排除数组、`Map`/`Set`、`Uint8Array` 与 Calcit 名义值，可直接衔接 `try-js-cast`）与 `js-value:nullish?`，消除 `:js-ffi` 适配层对 `string?`/`number?`/`bool?`/`type-of` 的依赖（零 `W_RUNTIME_TYPE_PREDICATE`）。
   - Node `Buffer` 与跨 realm `Uint8Array` 在 `try-decode-map-as ... Buffer` 路径下统一拷贝为自有本地 `Uint8Array` 以避免共享池别名污染，同时 `js-cast` 拒绝 `Uint8Array` 时附带指向 `try-decode-map-as ... Buffer` 与 `.to-utf8` 的提示。
   - `@calcit/procs` 改为惰性初始化 `TextEncoder` 并提供纯 ES UTF-8 回退，修复在受限 JS 宿主（如 JavaScriptCore / Node `vm`）加载时的顶层异常。
 - **新入口默认 `:feature-policy (:dynamic :error)`、无状态 `:global-state` 与 `--static-core` 收紧**：
-  - 使用 `calcit config add-entry`（不带 `--from`）创建的新入口默认写入 `:feature-policy $ {} (:dynamic :error)`，在编译期拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce`、匿名 `::`、宽松 `?{}` / `%{} _` 与未标注 schema 的 `defref`（`E_DYNAMIC_BOUNDARY_REQUIRED`）；已有入口以及 `--from` 克隆入口保持原有策略。
+  - 使用 `calcit config add-entry`（不带 `--from`）创建的新入口默认写入 `:feature-policy $ {} (:dynamic :error)`，在编译期拦截未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic`、`AnyFn`/`AnyStruct`/`AnyEnum`、`unsafe-coerce`、匿名 `::`、宽松 `?{}` / `%{} _`、未标注 schema 的 `defref`，以及非 `(:open ...)` 函数体内调用返回 `Dynamic` 的开放原语（`json-parse`、`try-parse-json`、`parse-cirru-edn`、`try-parse-cirru-edn`、`to-calcit-data`、`extract-cirru-edn` 等）与参数回退为 `Dynamic` 的未标注局部 `fn`（`E_DYNAMIC_BOUNDARY_REQUIRED`），使 `calcit --check-only` 与 `calcit js` 的静态门禁完全对齐；已有入口若省略 `:dynamic` 策略保持兼容，升级时建议先执行 `calcit config set --entry <name> feature-policy.dynamic warn` 盘点开放调用与局部匿名函数，收敛后再切换为 `error`。
+  - `calcit.core/swap!` 宏签名收敛为闭合 `Macro (Expr (Ref T)) (Expr Fn) (& Syntax) (-> (Expr T)) (:generics T)`，保留被更新 `Ref T` 的静态类型证据并清零核心宏签名的 `Dynamic` 占位。
   - 新增 `:feature-policy (:global-state :allow|:warn|:error)`（`W_GLOBAL_STATE_POLICY` / `E_GLOBAL_STATE_POLICY`），用于无状态 WASI / wasmCloud 入口禁止顶层 `defref` 与全局状态读写：
 
 ```bash
@@ -161,6 +162,50 @@ let
   assert= 3000 $ read-port cache :port
   assert= 8080 $ read-port cache :host
   assert= 8080 $ read-port cache :missing
+```
+
+#### 模式三（补充）：任意未知 JS 值收窄与开放解析 / 局部函数收敛 → `JsValue` + `json:parse` / `edn:parse` + `hint-fn`
+
+迁移前（在 `:js-ffi` 中调用 `string?` / `type-of` 触发 `W_RUNTIME_TYPE_PREDICATE`，或在未标注 `(:open ...)` 的普通函数体内调用 `json-parse` / 未标注局部 `fn`，在 `:dynamic :error` 或 `calcit js` 下报 `E_DYNAMIC_BOUNDARY_REQUIRED`）：
+
+```cirru.no-check
+defn expect-str (raw)
+  hint-fn $ Fn T (-> String) (:generics T) (:features :js-ffi) (:open :decode)
+  if (string? raw) raw (raise |expected-string)
+
+defn count-json-payload (text)
+  hint-fn $ Fn String (-> Number)
+  let
+      _raw $ json-parse text
+      fmt $ fn (x) (str x)
+      _a $ fmt 1
+      _b $ fmt |ok
+    , 0
+```
+
+迁移后（`:js-ffi` 适配层使用封闭 `JsValue` + `js-value:as-*`；纯核心逻辑使用返回闭合 `JsonValue` / `EdnValue` 的 `json:parse` / `edn:parse` 或具名 `try-parse-cirru-edn-as`，并为独立绑定的局部 `fn` 补齐 `hint-fn`）：
+
+```cirru.no-check
+defn expect-str (raw)
+  hint-fn $ Fn JsValue (-> String) (:features :js-ffi)
+  match (js-value:as-string raw)
+    (:some s) s
+    (:none) (raise |expected-string)
+```
+
+```cirru
+let
+    count-json-payload $ fn (text)
+      hint-fn $ Fn String (-> Number)
+      let
+          bump $ fn (x)
+            hint-fn $ Fn Number (-> Number)
+            + x 1
+        match (json:parse text)
+          (:ok _val) (bump 0)
+          (:err _reason) 0
+  assert= 1 $ count-json-payload "|{\"ok\":true}"
+  assert= 0 $ count-json-payload "|invalid"
 ```
 
 #### 模式四：使用 `calcit analyze typed-ir` 与 `calcit js --check-only` 分层验收并输出 ES Module

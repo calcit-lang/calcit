@@ -305,7 +305,7 @@ try {
 
   // Keep the original attached assertions discoverable, without granting the
   // synthetic runner the owning definition's host permissions.
-  for (const [target, count] of [["app.main/checked-counter-host", 6], ["app.main/counter-add", 2], ["app.main/rest-host-output", 8]]) {
+  for (const [target, count] of [["app.main/checked-counter-host", 6], ["app.main/counter-add", 2], ["app.main/rest-host-output", 8], ["app.main/narrow-js-value", 1]]) {
     const hostContext = JSON.parse(execFileSync(binary,
       [input, "query", "context", target, "--test-limit", "8", "--budget", "20000", "--format", "json"], { cwd: fixture, encoding: "utf8" }));
     assert.equal(hostContext.data.tests.truncated, false);
@@ -317,7 +317,7 @@ try {
   const replayOptions = { cwd: repository, encoding: "utf8", env: { ...process.env, CALCIT_BIN: binary }, maxBuffer: 16 * 1024 * 1024 };
   execFileSync(process.execPath, [replayScript, "--snapshot", moduleSnapshot, "--backend", "js", "--results-json", replayResults], replayOptions);
   const hostResults = JSON.parse(await readFile(replayResults, "utf8"));
-  assert.equal(Object.keys(hostResults).length, 17, "replay every original attached test");
+  assert.equal(Object.keys(hostResults).length, 18, "replay every original attached test");
   for (const [id, result] of Object.entries(hostResults)) assert.equal(result.js.status, "pass", `${id}: ${JSON.stringify(result)}`);
 
   const missingFeatureSnapshot = join(fixture, "js-ffi-module/missing-test-feature.cirru");

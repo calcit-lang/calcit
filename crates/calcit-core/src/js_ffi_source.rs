@@ -132,26 +132,30 @@ pub fn validate_js_source_in(
   })
 }
 
-fn is_program_core_js_callable(value: &CalcitTypeAnnotation) -> bool {
+fn is_core_js_ffi_opaque_struct_ref(def_ref: Option<&str>) -> bool {
+  matches!(def_ref, Some("calcit.core/JsCallable" | "calcit.core/JsValue"))
+}
+
+fn is_program_core_js_ffi_opaque(value: &CalcitTypeAnnotation) -> bool {
   match value {
     CalcitTypeAnnotation::Struct(struct_def, args) if args.is_empty() => {
-      struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable")
+      is_core_js_ffi_opaque_struct_ref(struct_def.definition_ref.as_deref())
     }
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
       let trimmed = name.trim_start_matches('\'');
-      if trimmed == "calcit.core/JsCallable" {
+      if matches!(trimmed, "calcit.core/JsCallable" | "calcit.core/JsValue") {
         return true;
       }
       value
         .resolve_to_struct()
-        .is_some_and(|struct_def| struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable"))
+        .is_some_and(|struct_def| is_core_js_ffi_opaque_struct_ref(struct_def.definition_ref.as_deref()))
     }
     _ => false,
   }
 }
 
 fn program_host_matches(value: &CalcitTypeAnnotation, target: SnapshotTarget) -> bool {
-  if is_program_core_js_callable(value) {
+  if is_program_core_js_ffi_opaque(value) {
     return true;
   }
   let Some((_, (ns, def))) = value.resolve_to_external_object_trait_with_ref() else {
@@ -229,16 +233,18 @@ pub fn ffi_host_type_path<'a>(
   }
 }
 
-pub fn is_core_js_callable_type_in(
+fn is_core_js_ffi_named_type_in(
+  expected_def: &str,
   value: &CalcitTypeAnnotation,
   owner: &str,
   imports: &std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<crate::program::ImportRule>>,
   has_def: impl Fn(&str, &str) -> bool,
 ) -> bool {
   use crate::program::ImportRule;
+  let qualified = format!("{}/{expected_def}", crate::calcit::CORE_NS);
   match value {
     CalcitTypeAnnotation::Struct(struct_def, args) if args.is_empty() => {
-      struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable")
+      struct_def.definition_ref.as_deref() == Some(qualified.as_str())
     }
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
       let trimmed = name.trim_start_matches('\'');
@@ -247,12 +253,12 @@ pub fn is_core_js_callable_type_in(
           Some(ImportRule::NsAs(target)) if !has_def(prefix, def) => target.as_ref(),
           _ => prefix,
         };
-        resolved_ns == crate::calcit::CORE_NS && def == "JsCallable"
-      } else if trimmed == "JsCallable" {
-        if has_def(owner, "JsCallable") {
+        resolved_ns == crate::calcit::CORE_NS && def == expected_def
+      } else if trimmed == expected_def {
+        if has_def(owner, expected_def) {
           owner == crate::calcit::CORE_NS
-        } else if let Some(ImportRule::NsReferDef(ns, def)) = imports.get("JsCallable").map(AsRef::as_ref) {
-          ns.as_ref() == crate::calcit::CORE_NS && def.as_ref() == "JsCallable"
+        } else if let Some(ImportRule::NsReferDef(ns, def)) = imports.get(expected_def).map(AsRef::as_ref) {
+          ns.as_ref() == crate::calcit::CORE_NS && def.as_ref() == expected_def
         } else {
           true
         }
@@ -262,6 +268,25 @@ pub fn is_core_js_callable_type_in(
     }
     _ => false,
   }
+}
+
+pub fn is_core_js_callable_type_in(
+  value: &CalcitTypeAnnotation,
+  owner: &str,
+  imports: &std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<crate::program::ImportRule>>,
+  has_def: impl Fn(&str, &str) -> bool,
+) -> bool {
+  is_core_js_ffi_named_type_in("JsCallable", value, owner, imports, has_def)
+}
+
+pub fn is_core_js_ffi_opaque_type_in(
+  value: &CalcitTypeAnnotation,
+  owner: &str,
+  imports: &std::collections::HashMap<std::sync::Arc<str>, std::sync::Arc<crate::program::ImportRule>>,
+  has_def: impl Fn(&str, &str) -> bool,
+) -> bool {
+  is_core_js_ffi_named_type_in("JsCallable", value, owner, imports, &has_def)
+    || is_core_js_ffi_named_type_in("JsValue", value, owner, imports, &has_def)
 }
 
 pub fn ffi_host_target_matches(ffi: &Edn, target: SnapshotTarget) -> bool {
@@ -305,10 +330,10 @@ fn supported_abi_type(
     | CalcitTypeAnnotation::JsObject => true,
     CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => supported_abi_type(inner, target, external_object),
     CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
-      name.trim_start_matches('\'') == "calcit.core/JsCallable" || external_object(value, target)
+      matches!(name.trim_start_matches('\''), "calcit.core/JsCallable" | "calcit.core/JsValue") || external_object(value, target)
     }
     CalcitTypeAnnotation::Struct(struct_def, args) if args.is_empty() => {
-      struct_def.definition_ref.as_deref() == Some("calcit.core/JsCallable")
+      is_core_js_ffi_opaque_struct_ref(struct_def.definition_ref.as_deref())
     }
     CalcitTypeAnnotation::Trait(_) => external_object(value, target),
     _ => false,

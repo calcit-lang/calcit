@@ -3044,6 +3044,15 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "destruct-list" => "$destructList".to_owned(),
     "JsString" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsString\", fields: [\"value\"] })".to_owned(),
     "JsCallable" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsCallable\", fields: [] })".to_owned(),
+    "JsValue" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/JsValue\", fields: [] })".to_owned(),
+    "js-value:from" => "(($v) => $v)".to_owned(),
+    "js-value:as-string" => "(($v) => typeof $v === \"string\" ? $some($v) : $noneVal())".to_owned(),
+    "js-value:as-number" => "(($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())".to_owned(),
+    "js-value:as-bool" => "(($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())".to_owned(),
+    "js-value:as-object" => {
+      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
+    }
+    "js-value:nullish?" => "(($v) => $v === null || $v === undefined)".to_owned(),
     "FsPath" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/FsPath\", fields: [\"value\"] })".to_owned(),
     "MapEntry" => "Object.freeze({ __kind: \"struct-def\", name: \"calcit.core/MapEntry\", fields: [\"key\", \"value\"] })".to_owned(),
     "fs:path" => "(($p) => Object.freeze({ __struct: \"calcit.core/FsPath\", value: $p }))".to_owned(),
@@ -3269,6 +3278,14 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     }
     ("hash", [v]) => format!("$hash({v})"),
     ("option->js-nullish", [v]) => format!("((($o) => $o.tag === \"some\" ? $o.fields[0] : undefined)({v}))"),
+    ("js-value:from", [v]) => format!("({v})"),
+    ("js-value:as-string", [v]) => format!("((($v) => typeof $v === \"string\" ? $some($v) : $noneVal())({v}))"),
+    ("js-value:as-number", [v]) => format!("((($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())({v}))"),
+    ("js-value:as-bool", [v]) => format!("((($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())({v}))"),
+    ("js-value:as-object", [v]) => format!(
+      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
+    ),
+    ("js-value:nullish?", [v]) => format!("((($v) => $v === null || $v === undefined)({v}))"),
     ("format-cirru-edn", [v]) => format!("$formatCirruEdn({v}, true)"),
     ("format-cirru-edn", [v, inline_opt]) => format!("$formatCirruEdn({v}, {inline_opt})"),
     ("parse-cirru-edn", [s]) => format!("$parseCirruEdnRaw({s})"),

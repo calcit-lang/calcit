@@ -228,6 +228,12 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
           | "js-string:replace-regex"
           | "js-string:char-code-at"
           | "js-callable"
+          | "js-value:from"
+          | "js-value:as-string"
+          | "js-value:as-number"
+          | "js-value:as-bool"
+          | "js-value:as-object"
+          | "js-value:nullish?"
       )
     }
     Calcit::Proc(
@@ -302,6 +308,20 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
     }
     Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-callable" => {
       Some("checked JS callable boundary `js-callable`")
+    }
+    Calcit::Import(CalcitImport { ns, def, .. })
+      if ns.as_ref() == calcit::CORE_NS
+        && matches!(
+          def.as_ref(),
+          "js-value:from"
+            | "js-value:as-string"
+            | "js-value:as-number"
+            | "js-value:as-bool"
+            | "js-value:as-object"
+            | "js-value:nullish?"
+        ) =>
+    {
+      Some("checked JS value boundary")
     }
     Calcit::Import(CalcitImport { ns, def, .. })
       if ns.as_ref() == calcit::CORE_NS

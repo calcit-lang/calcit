@@ -1863,3 +1863,300 @@ for (const candidate of invalidCandidates) {
     .expect("node command should run");
   assert_success(&node_run, "Node try-js-cast boundary execution");
 }
+
+#[test]
+fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warnings() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.path().join("calcit.cirru");
+
+  // Positive: `:features :js-ffi` adapter narrowing `JsValue` with `js-value:*` + `try-js-cast`
+  // passes `--check-only --deny-migration-warnings` and `js --check-only` with `:dynamic :error` and `:js-ffi :error`
+  // and zero `W_RUNTIME_TYPE_PREDICATE` advisories!
+  fs::write(
+    &snapshot,
+    r#"
+{}
+  :about "|checked JsValue host narrower contract"
+  :package |js-value-demo
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'ScoreHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal ScoreHost (:target :node)
+            :score Number
+          :examples $ []
+          :schema $ quote Trait
+        'read-raw-field $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-raw-field (obj key)
+            js-value:from $ calcit.js/aget obj key
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|(obj, key) => Reflect.get(obj, key)")
+          :schema $ quote $ Fn JsObject String (-> JsValue) (:features :js-ffi)
+        'expect-string $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn expect-string (label raw)
+            match (js-value:as-string raw)
+              (:some s) s
+              (:none)
+                raise $ str "|expected String at " label
+          :examples $ []
+          :schema $ quote $ Fn String JsValue (-> String) (:features :js-ffi)
+        'decode-score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-score (raw)
+            if (js-value:nullish? raw) None
+              match (js-value:as-number raw)
+                (:some n) (Some n)
+                (:none)
+                  match (js-value:as-bool raw)
+                    (:some b)
+                      Some $ if b 1 0
+                    (:none)
+                      match (js-value:as-object raw)
+                        (:some obj)
+                          match (try-js-cast obj ScoreHost)
+                            (:some host) (Some (.-score host))
+                            (:none) None
+                        (:none) None
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> (Option Number)) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ read-raw-field
+                _ expect-string
+                _ decode-score
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write js-value snapshot");
+
+  let check_json_out = run_calcit(
+    &snapshot,
+    &["--check-only", "--all-defs", "--deny-migration-warnings", "--format", "json"],
+  );
+  assert_success(&check_json_out, "js-value --check-only --deny-migration-warnings");
+  let check_json: serde_json::Value = serde_json::from_slice(&check_json_out.stdout).expect("parse check json");
+  assert_eq!(
+    check_json["data"]["advisories"],
+    serde_json::json!([]),
+    "JsValue narrowers must emit zero advisories (no W_RUNTIME_TYPE_PREDICATE): {check_json}"
+  );
+  assert_success(&run_calcit(&snapshot, &["js", "--check-only"]), "js-value js --check-only");
+
+  // Negative 1: `--static-core` rejects `JsValue` and `js-value:*`.
+  let static_core_out = run_calcit(&snapshot, &["--check-only", "--all-defs", "--static-core"]);
+  assert!(!static_core_out.status.success(), "--static-core must reject JsValue adapters");
+  let static_core_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&static_core_out.stdout),
+    String::from_utf8_lossy(&static_core_out.stderr)
+  );
+  assert!(
+    static_core_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY, got:\n{static_core_combined}"
+  );
+
+  // Negative 2: missing `:features :js-ffi` fails with `E_JS_FFI_FEATURE_REQUIRED`.
+  let missing_feature_snap = directory.path().join("js-value-missing-feature.cirru");
+  fs::write(
+    &missing_feature_snap,
+    r#"
+{}
+  :about "|missing :js-ffi for js-value:as-string"
+  :package |js-value-missing-feature
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-narrow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-narrow (v) (js-value:as-string v)
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> (Option String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ bad-narrow)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write missing feature snapshot");
+  let missing_feature_out = run_calcit(&missing_feature_snap, &["js", "--check-only"]);
+  assert!(
+    !missing_feature_out.status.success(),
+    "js-value:as-string without :js-ffi must fail"
+  );
+  let missing_feature_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&missing_feature_out.stdout),
+    String::from_utf8_lossy(&missing_feature_out.stderr)
+  );
+  assert!(
+    missing_feature_combined.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_feature_combined}"
+  );
+
+  // Negative 3: `:target :native` rejects `js-value:from` with `E_JS_FFI_TARGET_MISMATCH`.
+  let native_target_snap = directory.path().join("js-value-native-target.cirru");
+  fs::write(
+    &native_target_snap,
+    r#"
+{}
+  :about "|native target js-value negative check"
+  :package |js-value-native-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'wrap-val $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn wrap-val (x) (js-value:from x)
+          :examples $ []
+          :schema $ quote $ Fn String (-> JsValue) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ wrap-val)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native target snapshot");
+  let native_target_out = run_calcit(&native_target_snap, &["--check-only"]);
+  assert!(!native_target_out.status.success(), "js-value:from under :target :native must fail");
+  let native_target_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_target_out.stdout),
+    String::from_utf8_lossy(&native_target_out.stderr)
+  );
+  assert!(
+    native_target_combined.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_combined}"
+  );
+
+  // Negative 4: targetless native runtime execution gives a deterministic `:js-ffi` host boundary error.
+  let native_exec_snap = directory.path().join("js-value-native-exec.cirru");
+  fs::write(
+    &native_exec_snap,
+    r#"
+{}
+  :about "|targetless native execution of js-value:from"
+  :package |js-value-native-exec
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ $ js-value:from |hello)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native exec snapshot");
+  let native_exec_out = run_calcit(&native_exec_snap, &[]);
+  assert!(!native_exec_out.status.success(), "native execution of js-value:from must fail");
+  let native_exec_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_exec_out.stdout),
+    String::from_utf8_lossy(&native_exec_out.stderr)
+  );
+  assert!(
+    native_exec_combined.contains("unavailable in the native runtime"),
+    "expected deterministic native boundary error, got:\n{native_exec_combined}"
+  );
+
+  // Negative 5: direct `(JsValue)` construction and `(any:box v)` on `JsValue` are rejected.
+  let direct_construct_snap = directory.path().join("js-value-direct.cirru");
+  fs::write(
+    &direct_construct_snap,
+    r#"
+{}
+  :about "|direct JsValue construction negative check"
+  :package |js-value-direct
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ $ JsValue)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write direct construct snapshot");
+  let direct_out = run_calcit(&direct_construct_snap, &["js", "--check-only"]);
+  assert!(!direct_out.status.success(), "direct (JsValue) construction must fail");
+  let direct_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&direct_out.stdout),
+    String::from_utf8_lossy(&direct_out.stderr)
+  );
+  assert!(
+    direct_combined.contains("JsValue is an opaque JavaScript host value"),
+    "expected opaque JsValue error, got:\n{direct_combined}"
+  );
+
+  let any_box_snap = directory.path().join("js-value-any-box.cirru");
+  fs::write(
+    &any_box_snap,
+    r#"
+{}
+  :about "|any:box JsValue negative check"
+  :package |js-value-any-box
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'box-raw $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn box-raw (v) (any:box v)
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> Any) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ box-raw)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write any:box snapshot");
+  let any_box_out = run_calcit(&any_box_snap, &["js", "--check-only"]);
+  assert!(!any_box_out.status.success(), "any:box on JsValue must fail");
+}

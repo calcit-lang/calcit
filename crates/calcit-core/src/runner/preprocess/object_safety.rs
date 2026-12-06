@@ -689,11 +689,26 @@ fn dyn_box_nested_open_type_reason_inner(
       if CalcitTypeAnnotation::open_family_type(name).is_some() {
         return Some("open family type");
       }
+      if name.trim_start_matches('\'') == "calcit.core/JsValue"
+        || annotation
+          .resolve_to_struct()
+          .is_some_and(|s| s.definition_ref.as_deref() == Some("calcit.core/JsValue"))
+      {
+        return Some("opaque `JsValue` host value");
+      }
       args
         .iter()
         .find_map(|arg| dyn_box_nested_open_type_reason_inner(arg, visiting_slots, depth + 1))
     }
-    CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) => args
+    CalcitTypeAnnotation::Struct(struct_def, args) => {
+      if struct_def.definition_ref.as_deref() == Some("calcit.core/JsValue") {
+        return Some("opaque `JsValue` host value");
+      }
+      args
+        .iter()
+        .find_map(|arg| dyn_box_nested_open_type_reason_inner(arg, visiting_slots, depth + 1))
+    }
+    CalcitTypeAnnotation::Enum(_, args) => args
       .iter()
       .find_map(|arg| dyn_box_nested_open_type_reason_inner(arg, visiting_slots, depth + 1)),
     _ => None,
