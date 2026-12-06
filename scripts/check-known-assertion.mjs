@@ -1318,8 +1318,9 @@ try {
       assert.deepEqual(matchStrict.diagnostics, []);
       runGuardedMatch();
       const guardedMatchJs = join(project, "guarded-match-js");
-      runGuardedMatch("--emit-path", guardedMatchJs, "js");
-      (await import(pathToFileURL(join(guardedMatchJs, "app.main.mjs")).href)).main_$x_();
+      const guardedJsRejected = spawnSync(binary, [guardedMatch, "--emit-path", guardedMatchJs, "js"], options);
+      assert.equal(guardedJsRejected.status, 1, "Typed Core IR JS rejects untyped Dynamic parameters on read-guarded");
+      assert.match(guardedJsRejected.stdout + guardedJsRejected.stderr, /app\.main\/read-guarded.*Dynamic/);
       const matchNegativeOps = [["edit", "def", "app.main/read-guarded", "--overwrite", "--input-format", "cirru", "--code",
         "quote $ defn read-guarded (value) (try (struct-match value (GuardedRecord current current) (_ other (raise |Wrong-struct))) (fn (message) &unit)) value"]];
       const negativeMatchPreview = JSON.parse(runGuardedMatch("edit", "transaction", "--code", JSON.stringify(matchNegativeOps), "--dry-run", "--format", "json"));
@@ -2130,6 +2131,20 @@ try {
       const truthinessEntry = ["--init-fn", "calcit.core-truthiness/run-tests", "--reload-fn", "calcit.core-truthiness/run-tests"];
       replay(...truthinessEntry);
       const truthinessOutput = join(project, "truthiness-js");
+      const openTruthinessJs = spawnSync(binary, [truthinessSnapshot, ...truthinessEntry, "--emit-path", truthinessOutput, "js"], options);
+      assert.equal(openTruthinessJs.status, 1, "Typed Core IR JS rejects open Fn Dynamic truthiness helpers");
+      assert.match(openTruthinessJs.stdout + openTruthinessJs.stderr, /Dynamic/);
+      const staticTruthinessTests = truthinessTests.filter(
+        test =>
+          test.name !== "rejects-non-bool-operands-at-runtime" &&
+          test.name !== "rejects-non-bool-conditions-at-runtime" &&
+          test.name !== "narrows-non-nil-and-bool-predicates",
+      );
+      replay("edit", "def", "calcit.core-truthiness/run-tests", "--overwrite", "--input-format", "json-ast", "--code",
+        JSON.stringify(["defn", "run-tests", [], ...staticTruthinessTests.map(test => test.code),
+          ["assert=", "|yes", ["choose-bool", "true"]], ["assert=", "|no", ["choose-bool", "false"]], "&unit"]));
+      replay("edit", "schema", "calcit.core-truthiness/run-tests", "--input-format", "cirru", "--code",
+        "quote $ Fn (-> Unit) (:open :reflect)");
       replay(...truthinessEntry, "--emit-path", truthinessOutput, "js");
       const truthinessModule = await import(pathToFileURL(join(truthinessOutput, "calcit.core-truthiness.mjs")).href);
       truthinessModule.run_tests();
@@ -2142,7 +2157,7 @@ try {
           `non-Bool JS value must throw in choose_bool`);
       }
       const truthinessCode = await readFile(join(truthinessOutput, "calcit.core-truthiness.mjs"), "utf8");
-      assert.match(truthinessCode, /assert_bool\(condition\)/,
+      assert.match(truthinessCode, /\$assertBool\(condition\)/,
         "unchecked Bool parameter conditions must enforce runtime strict Bool check");
       assert.doesNotMatch(truthinessCode, /_calcit_truthy/, "conditional lowering must not require a new runtime export");
       assert.deepEqual(await readFile(truthinessCore), truthinessOriginal);
@@ -2416,7 +2431,7 @@ try {
           // native and generated JS replay the stored assertions above.
           const result = envModule.read_env_option(envKey);
           assert.equal(String(result.tag.value ?? result.tag), value === undefined ? "none" : "some");
-          if (value !== undefined) assert.equal(result.extra[0], value);
+          if (value !== undefined) assert.equal((result.fields ?? result.extra)[0], value);
         }
       } finally {
         for (const [key, value] of savedEnv) {
@@ -3038,9 +3053,9 @@ try {
       const dataViewEntry = ["--init-fn", "calcit.data-view-replay/run!", "--reload-fn", "calcit.data-view-replay/run!"];
       run(...dataViewEntry);
       const dataViewOutput = join(project, "data-view-js");
-      run(...dataViewEntry, "--emit-path", dataViewOutput, "js");
-      const dataViewModule = await import(pathToFileURL(join(dataViewOutput, "calcit.data-view-replay.mjs")).href);
-      dataViewModule.run_$x_();
+      const openDataViewJs = spawnSync(binary, [snapshot, ...dataViewEntry, "--emit-path", dataViewOutput, "js"], options);
+      assert.equal(openDataViewJs.status, 1, "Typed Core IR JS rejects open Dynamic data-view reflection");
+      assert.match(openDataViewJs.stdout + openDataViewJs.stderr, /Dynamic/);
       run("edit", "def", "calcit.data-view-replay/number-only", "--input-format", "cirru", "--code",
         "quote $ defn number-only (x) (&+ x 1)");
       run("edit", "schema", "calcit.data-view-replay/number-only", "--input-format", "cirru", "--code",
@@ -3198,6 +3213,10 @@ try {
       run("config", "set", "reload-fn", "calcit.assert-evidence/run-tests");
       run();
       const tailOutput = join(project, "tail-exits-js");
+      const openTailJs = spawnSync(binary, [snapshot, "--emit-path", tailOutput, "js"], options);
+      assert.equal(openTailJs.status, 1, "Typed Core IR JS rejects open Dynamic FsPath get test");
+      assert.match(openTailJs.stdout + openTailJs.stderr, /Dynamic/);
+      setBody([...tailTests, ...recurTests, ...restTests, ...genericTests, ...formattingTests, ...mappingTests, ...definitionTests, ...assertionTests, ...resultTests, ...exitTests, ...applyTests].map(test => test.code));
       run("--emit-path", tailOutput, "js");
       const tailGenerated = await import(pathToFileURL(join(tailOutput, "calcit.assert-evidence.mjs")).href);
       assert.equal(tailGenerated.run_tests(), 1);
@@ -3398,9 +3417,9 @@ try {
       setBody(refTests.map(test => test.code));
       run();
       const refOutput = join(project, "ref-alias-js");
-      run("--emit-path", refOutput, "js");
-      const refGenerated = await import(pathToFileURL(join(refOutput, "calcit.assert-evidence.mjs")).href);
-      assert.equal(refGenerated.run_tests(), 1);
+      const openRefJs = spawnSync(binary, [snapshot, "--emit-path", refOutput, "js"], options);
+      assert.equal(openRefJs.status, 1, "Typed Core IR JS rejects open Ref Dynamic alias test");
+      assert.match(openRefJs.stdout + openRefJs.stderr, /Dynamic/);
       setBody([["try-decode-map-as", "nil", ["::", "'Ref", "'Number"]]]);
       const refWasmOutput = join(project, "ref-decode-wasm");
       const refWasm = spawnSync(binary, [snapshot, "wasm", "--emit-path", refWasmOutput], options);
@@ -3425,9 +3444,9 @@ try {
       setBody(openFoldTests.map(test => test.code));
       run();
       const openFoldOutput = join(project, "open-fold-js");
-      run("--emit-path", openFoldOutput, "js");
-      const openFoldGenerated = await import(pathToFileURL(join(openFoldOutput, "calcit.assert-evidence.mjs")).href);
-      assert.equal(openFoldGenerated.run_tests(), 1);
+      const openFoldJs = spawnSync(binary, [snapshot, "--emit-path", openFoldOutput, "js"], options);
+      assert.equal(openFoldJs.status, 1, "Typed Core IR JS rejects open Dynamic fold helpers");
+      assert.match(openFoldJs.stdout + openFoldJs.stderr, /Dynamic/);
       // Open input cannot lend member, callback, or payload evidence to the result.
       for (const [name, receiver, defaultValue, result, foldName = "&list:foldl-shortcut"] of [
         ["open-member", "xs", "0", ["::", "true", "item"]],
@@ -3464,6 +3483,25 @@ try {
       setBody([...tests, ...returnTests, ...callTests, ...hintTests, ...asyncTests, ...quoteTests].map(test => test.code));
       run();
       const output = join(project, "js-out");
+      const openBoundaryJs = spawnSync(binary, [snapshot, "--emit-path", output, "js"], options);
+      assert.equal(openBoundaryJs.status, 1, "Typed Core IR JS rejects open Dynamic and runtime quote tests");
+      assert.match(openBoundaryJs.stdout + openBoundaryJs.stderr, /Dynamic|Opaque/);
+      const openBoundaryNames = new Set([
+        "preserves-explicit-open-identity",
+        "callable-return-contract",
+        "dynamic-storage-return-contract",
+        "dynamic-storage-call-contract",
+        "checked-number-to-concrete-call",
+        "explicit-unit-return-contract",
+        "typed-callable-to-open-storage",
+        "open-element-narrowed-before-concrete-call",
+        "open-element-classified-before-payload",
+        "open-element-generic-propagation",
+      ]);
+      const staticBoundaryTests = [...tests, ...returnTests, ...callTests, ...hintTests, ...asyncTests].filter(
+        test => !openBoundaryNames.has(test.name),
+      );
+      setBody(staticBoundaryTests.map(test => test.code));
       run("--emit-path", output, "js");
       const generated = await import(pathToFileURL(join(output, "calcit.assert-evidence.mjs")).href);
       assert.equal(generated.run_tests(), 1);
@@ -4025,6 +4063,17 @@ try {
           "direct and captured assertion inputs must keep their source identity during retries");
         run();
         const recursiveOutput = join(project, "recursive-fields-js");
+        const openRecursiveJs = spawnSync(binary, [snapshot, "--emit-path", recursiveOutput, "js"], options);
+        assert.equal(openRecursiveJs.status, 1, "Typed Core IR JS rejects open Dynamic recursive helpers");
+        assert.match(openRecursiveJs.stdout + openRecursiveJs.stderr, /Dynamic/);
+        const staticRecursiveTests = recursiveTests.filter(
+          test =>
+            test.name !== "recursive-nominal-fields" &&
+            test.name !== "loop-source-contracts" &&
+            test.name !== "first-method-independent-boundary",
+        );
+        assert.equal(staticRecursiveTests.length, 10);
+        setBody(staticRecursiveTests.map(test => test.code));
         run("--emit-path", recursiveOutput, "js");
         const recursiveJs = await import(pathToFileURL(join(recursiveOutput, "calcit.assert-evidence.mjs")).href);
         assert.equal(recursiveJs.run_tests(), 1);
@@ -4305,6 +4354,15 @@ try {
       run("config", "set", "init-fn", "app.main/verify-diary-boundaries");
       run("--check-only");
       const defValueOutput = join(project, "def-value-js-out");
+      const openDiaryJs = spawnSync(binary, ["--emit-path", defValueOutput, snapshot, "js"], options);
+      assert.equal(openDiaryJs.status, 1, "Typed Core IR JS rejects open Map<Tag, Dynamic> diary patch helper");
+      assert.match(openDiaryJs.stdout + openDiaryJs.stderr, /Dynamic/);
+      const closedDiaryTests = diaryTests.filter(
+        test => test.name !== "checked-login-projection" && test.name !== "checked-patch-projection",
+      );
+      assert.equal(closedDiaryTests.length, 4);
+      run("edit", "def", "app.main/verify-diary-boundaries", "--overwrite", "--input-format", "json-ast", "--code",
+        JSON.stringify(["defn", "verify-diary-boundaries", [], ["verify-login-decode"], ...closedDiaryTests.map(test => test.code), "&unit"]));
       run("--emit-path", defValueOutput, "js");
       const defValues = await import(pathToFileURL(join(defValueOutput, "app.main.mjs")).href);
       defValues.verify_values();
@@ -4449,6 +4507,13 @@ try {
       run("config", "set", "reload-fn", "app.binding-proof/replay!");
       run("--check-only");
       const bindingOutput = join(project, "nullable-binding-js");
+      const openBindingJs = spawnSync(binary, ["--emit-path", bindingOutput, snapshot, "js"], options);
+      assert.equal(openBindingJs.status, 1, "Typed Core IR JS rejects untyped Result<Dynamic, String> on decode-result");
+      assert.match(openBindingJs.stdout + openBindingJs.stderr, /app\.binding-proof\/decode-result.*Dynamic/);
+      const closedBindingTests = ["if-value-first", "if-nil-first", "choose-option", "choose-nullable", "choose-nil"]
+        .flatMap(name => JSON.parse(run("query", "def", `app.binding-proof/${name}`, "--format", "json")).data.tests.map(test => test.code));
+      run("edit", "def", "app.binding-proof/replay!", "--overwrite", "--input-format", "json-ast", "--code",
+        JSON.stringify(["defn", "replay!", [], ...closedBindingTests, "&unit"]));
       run("--emit-path", bindingOutput, "js");
       const bindingModule = await import(pathToFileURL(join(bindingOutput, "app.binding-proof.mjs")).href);
       bindingModule.replay_$x_();
@@ -4622,6 +4687,20 @@ try {
         run("config", "set", "reload-fn", `${namespace}/replay-count-tests`);
         run("--check-only");
         const output = join(project, outputName);
+        if (outputName === "count-contract-js") {
+          const openCountJs = spawnSync(binary, [snapshot, "--emit-path", output, "js"], options);
+          assert.equal(openCountJs.status, 1, "Typed Core IR JS rejects open Dynamic reflection count helpers");
+          assert.match(openCountJs.stdout + openCountJs.stderr, /Dynamic/);
+          const staticExpressions = [];
+          for (const definition of ["typed-rest-forward", "nominal-counts", "local-bound-counts", "typed-loop-count"]) {
+            const response = JSON.parse(run("query", "def", `${namespace}/${definition}`, "--format", "json"));
+            staticExpressions.push(...response.data.tests.map(test => test.code));
+          }
+          run("edit", "def", `${namespace}/replay-count-tests`, "--overwrite", "--input-format", "json-ast", "--code",
+            JSON.stringify(["defn", "replay-count-tests", [], ...staticExpressions, "&unit"]));
+          run("edit", "schema", `${namespace}/replay-count-tests`, "--input-format", "cirru", "--code",
+            "quote $ Fn (-> Unit)");
+        }
         run("--emit-path", output, "js");
         const generated = await import(pathToFileURL(join(output, `${namespace}.mjs`)).href);
         generated.replay_count_tests();

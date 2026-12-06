@@ -1391,3 +1391,254 @@ fn typed_ir_js_cli_single_eval_order_and_quoted_cirru_edn_leaves_parity() {
   let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
   assert_eq!(native_lines, node_lines);
 }
+
+#[test]
+fn typed_ir_js_check_only_rejects_unsupported_proc_without_false_pass_banner() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let bad_snapshot = r#"{} (:package |typed-ir-js-check-only-bad)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.check/main!) (:mode :native) (:reload-fn 'demo.check/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.check $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                os-tag $ &get-os
+              str os-tag
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.check
+"#;
+  fs::write(&snapshot_path, bad_snapshot).expect("write bad snapshot");
+
+  let out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["js", "--check-only", "--emit-path"])
+    .arg(&emit_path)
+    .output()
+    .expect("run calcit js --check-only");
+  let stdout = String::from_utf8_lossy(&out.stdout);
+  let stderr = String::from_utf8_lossy(&out.stderr);
+  assert!(
+    !out.status.success(),
+    "expected js --check-only to reject &get-os:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  assert!(
+    !stdout.contains("Check passed"),
+    "failed js --check-only must not print Check passed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  assert!(
+    stderr.contains("JavaScript target check failed") && stderr.contains("&get-os"),
+    "expected actionable JS target error mentioning &get-os:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  assert!(!emit_path.exists(), "js --check-only must not create emit_path");
+}
+
+#[test]
+fn typed_ir_js_update_in_or_else_and_edn_symbol_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-update-in-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.nested/main!) (:mode :native) (:reload-fn 'demo.nested/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.nested $ %{} 'FileEntry
+      :defs $ {}
+        'lookup2 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn lookup2 (m k1 k2)
+            match (&map:get m k1)
+              (:some sub) (.unwrap-or (&map:get sub k2) -1)
+              (:none) -1
+          :examples $ []
+          :schema $ quote $ Fn (Map Tag (Map Tag Number)) Tag Tag (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :io)
+            let
+                tree $ &{} :a (&{} :b 10)
+                hit-res $ get-in tree ([] :a :b)
+                miss-res $ get-in tree ([] :a :missing)
+                updated1 $ update-in tree ([] :a :b)
+                  fn (opt)
+                    hint-fn $ Fn (Option Number) (-> Number)
+                    + (.unwrap-or opt 0) 5
+                updated2 $ update-in tree ([] :a :c)
+                  fn (opt)
+                    hint-fn $ Fn (Option Number) (-> Number)
+                    if (.none? opt) 99 0
+                r-ok $ result:or-else
+                  assert-type (Result :ok 7) (Result Number String)
+                  fn ()
+                    hint-fn $ Fn (-> (Result Number String))
+                    Result :ok 0
+                r-fallback $ result:or-else
+                  assert-type (Result :err |bad) (Result Number String)
+                  fn ()
+                    hint-fn $ Fn (-> (Result Number String))
+                    Result :ok 42
+                sym-as-str-rejected $ try
+                  do
+                    parse-cirru-edn-as "|'hello" String
+                    , false
+                  fn (_err)
+                    hint-fn $ Fn String (-> Bool)
+                    , true
+                assert_bool $ fn (assert_bool)
+                  hint-fn $ Fn Bool (-> Bool)
+                  if assert_bool true false
+              println $ str |PARITY:
+                , (to-string (.unwrap-or hit-res -1))
+                , |: (to-string (.err? miss-res))
+                , |: (to-string (lookup2 updated1 :a :b))
+                , |: (to-string (lookup2 updated2 :a :c))
+                , |: (to-string (.unwrap-or r-ok -1))
+                , |: (to-string (.unwrap-or r-fallback -1))
+                , |: (to-string sym-as-str-rejected)
+                , |: (to-string (assert_bool true))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nested
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write nested parity snapshot");
+
+  let check_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["js", "--check-only", "--emit-path"])
+    .arg(&emit_path)
+    .output()
+    .expect("run calcit js --check-only");
+  assert!(
+    check_out.status.success(),
+    "js --check-only failed:\n{}\n{}",
+    String::from_utf8_lossy(&check_out.stdout),
+    String::from_utf8_lossy(&check_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&check_out.stdout).contains("Check passed"),
+    "passing js --check-only must print Check passed"
+  );
+  assert!(!emit_path.exists(), "js --check-only must not create emit_path");
+
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  assert!(
+    native_out.status.success(),
+    "native run failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
+  assert_eq!(native_lines, vec!["PARITY:10:true:15:99:7:42:true:true".to_owned()]);
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
+  assert_eq!(native_lines, node_lines);
+}
+
+#[test]
+fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-enum-hash-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.enum-hash/main!) (:mode :native) (:reload-fn 'demo.enum-hash/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.enum-hash $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            hint-fn $ Fn (-> Unit) (:features :io)
+            let
+                nom $ if false (:: :some 42) (Some 42)
+                anon $ if true (:: :some 42) (Some 42)
+                eq-ok $ &= nom anon
+                s $ #{} anon nom
+                m $ &{} anon |hit
+                hit $ match (&map:get m nom)
+                  (:some v) v
+                  (:none) |miss
+              println $ str |PARITY:
+                , (to-string eq-ok)
+                , |: (to-string (&set:count s))
+                , |: hit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.enum-hash
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write enum-hash snapshot");
+
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  assert!(
+    native_out.status.success(),
+    "native run failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_out.stdout),
+    String::from_utf8_lossy(&native_out.stderr)
+  );
+  let native_lines = extract_parity_lines(&String::from_utf8_lossy(&native_out.stdout));
+  assert_eq!(native_lines, vec!["PARITY:true:1:hit".to_owned()]);
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  let node_lines = extract_parity_lines(&String::from_utf8_lossy(&node_out.stdout));
+  assert_eq!(native_lines, node_lines);
+}

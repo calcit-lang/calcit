@@ -257,20 +257,18 @@ fn nominal_decoder_and_source_alias_share_one_js_namespace_binding() {
   );
 
   let generated = fs::read_to_string(emit_path.join("app.main.mjs")).expect("generated module should exist");
-  let import = "import * as $app_DOT_model from \"./app.model.mjs\";";
+  let import = "import { sample as app$dotmodel__sample } from \"./app.model.mjs\";";
   assert_eq!(
     generated.matches(import).count(),
     1,
     "namespace binding must be unique:\n{generated}"
   );
-  assert!(generated.contains("$app_DOT_model.sample"), "value alias must remain:\n{generated}");
+  assert!(generated.contains("app$dotmodel__sample"), "value alias must remain:\n{generated}");
   assert!(
-    generated.contains("nominal:$app_DOT_model.Thing"),
+    generated.contains("\\\"id\\\":\\\"app.model/Thing\\\"") || generated.contains("\"id\":\"app.model/Thing\""),
     "nominal decoder must remain:\n{generated}"
   );
-  if std::env::var_os("CALCIT_JS_NAMESPACE_IMPORT_RUNTIME").is_some() {
-    assert_generated_js_runs(directory.path(), &emit_path);
-  }
+  assert_generated_js_runs(directory.path(), &emit_path);
 }
 
 #[test]

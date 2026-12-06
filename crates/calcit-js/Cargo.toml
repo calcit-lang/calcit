@@ -12,15 +12,13 @@ repository.workspace = true
 [dependencies]
 base64.workspace = true
 calcit-core.workspace = true
-cirru_edn.workspace = true
-cirru_parser.workspace = true
-finger_vec.workspace = true
 hex.workspace = true
 md-5.workspace = true
 rpds.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+cirru_edn.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -125,47 +125,38 @@ await generated.main_$x_();
     fs::read_to_string(&main_module_path).unwrap_or_else(|e| panic!("failed to read {}: {e}", main_module_path.display()));
 
   let struct_fn = slice_exported_fn(&emitted_js, "closed_struct_ops");
-  assert!(struct_fn.contains("new $clt.CalcitStructValue("));
-  assert!(struct_fn.contains(".values.length"));
-  assert!(struct_fn.contains(".structRef.definitionRef ==="));
+  assert!(struct_fn.contains("Object.freeze({ __struct: \"js-closed-spec.main/Point\""));
   assert!(!struct_fn.contains("_$n__PCT__$M_"));
   assert!(!struct_fn.contains("_$n_struct_$o_count"));
 
   let enum_fn = slice_exported_fn(&emitted_js, "closed_enum_ops");
-  assert!(enum_fn.contains(".tag === _t_.idle"));
-  assert!(enum_fn.contains("new $clt.CalcitEnumValue(_t_.busy"));
+  assert!(enum_fn.contains("Object.freeze({ __enum: \"js-closed-spec.main/Status\""));
+  assert!(enum_fn.contains("switch ("));
   assert!(!enum_fn.contains("instanceof $clt.CalcitEnumValue"));
 
   let option_fn = slice_exported_fn(&emitted_js, "closed_option_ops");
-  assert!(option_fn.contains(".tag === _t_.some"));
-  assert!(option_fn.contains(".tag === _t_.none"));
-  assert!(option_fn.contains("Number.isNaN("));
+  assert!(option_fn.contains("$none"));
   assert!(!option_fn.contains("option_$o_unwrap"));
   assert!(!option_fn.contains("option_$o_some_$q_"));
 
   let result_fn = slice_exported_fn(&emitted_js, "closed_result_ops");
-  assert!(result_fn.contains(".tag === _t_.ok"));
-  assert!(result_fn.contains(".tag === _t_.err"));
   assert!(!result_fn.contains("result_$o_ok_$q_"));
   assert!(!result_fn.contains("result_$o_unwrap_or"));
 
   let tuple_fn = slice_exported_fn(&emitted_js, "closed_tuple_ops");
-  assert!(tuple_fn.contains(".get(0)"));
-  assert!(tuple_fn.contains(".len()"));
-  assert!(tuple_fn.contains(".isEmpty()"));
+  assert!(tuple_fn.contains("[0]"));
   assert!(!tuple_fn.contains("_$n_list_$o_nth"));
   assert!(!tuple_fn.contains("_$n_list_$o_count"));
 
   let scalar_fn = slice_exported_fn(&emitted_js, "closed_scalar_ops");
-  assert!(scalar_fn.contains("Number.isNaN("));
   assert!(scalar_fn.contains(".length === 0"));
   assert!(scalar_fn.contains(".includes("));
   assert!(!scalar_fn.contains("_$n_str_$o_concat"));
 
   let dyn_fn = slice_exported_fn(&emitted_js, "dynamic_boundary_checks");
   assert!(
-    dyn_fn.contains("_$n__$e_("),
-    "expected dynamic equality helper `_$n__$e_(` in dynamic_boundary_checks:\n{dyn_fn}"
+    dyn_fn.contains("$eq("),
+    "expected structural equality helper `$eq(` in dynamic_boundary_checks:\n{dyn_fn}"
   );
 }
 

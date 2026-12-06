@@ -12,28 +12,35 @@
       :defs $ {}
         'imported-element $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn imported-element ()
-            hint-fn $ Fn $ -> Dynamic
+            hint-fn $ Fn $ -> Element
             Element :name |probe
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (-> Element)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
-            hint-fn $ Fn $ -> Dynamic
-            resolve-ctor
+            hint-fn $ Fn (-> Unit) (:features :js-ffi)
+            let
+                _ $ imported-element
+                _ $ resolve-ctor
+              , &unit
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
         'reload! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn reload! ()
             hint-fn $ Fn $ -> Unit
             , &unit
           :examples $ []
-          :schema $ quote Dynamic
+          :schema $ quote $ Fn (-> Unit)
         'resolve-ctor $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn resolve-ctor ()
-            hint-fn $ Fn (-> Dynamic) (:features :js-ffi)
-            if (exists? js/Element) js/Element js/Error
+            hint-fn $ Fn
+              -> $ Option JsObject
+              :features :js-ffi
+            js-nullish->option $ if (exists? js/Element) js/Element js/Error
           :examples $ []
-          :schema $ quote $ Fn (-> Dynamic) (:features :js-ffi)
+          :schema $ quote $ Fn
+            -> $ Option JsObject
+            :features :js-ffi
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns js-global-shadow.main
           :require $ js-global-shadow.schema :refer $ Element

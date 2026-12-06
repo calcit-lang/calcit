@@ -164,22 +164,31 @@ calcit --disable-stack
 
 ### JS Codegen Options
 
-**--skip-arity-check**: When generating JavaScript, skip arity checking (use cautiously):
+`calcit <entry> js`（以及 `:mode :js` 入口）直接从统一 Typed Core IR 按命名空间生成 ES Module `.mjs` 文件及 `main.mjs` 入口运行器，并对入口可达定义执行 Typed Core JS 静态核心与 `:js-ffi` 边界校验。
+
+与仅执行预处理、类型检查和证明审计的顶层 `calcit --check-only calcit.cirru` 不同，`calcit calcit.cirru js --check-only`（或 `calcit --check-only calcit.cirru js`）会额外执行 Typed Core IR 降级、可达定义 JS 目标边界检查与代码生成能力预演（包括拦截 JS 端不支持的底层原语），且不在磁盘创建或写入 `.mjs` 文件：
 
 ```bash
-calcit js --skip-arity-check
+calcit calcit.cirru js --emit-path dist/
+calcit calcit.cirru js --check-only
 ```
 
-**--emit-path**: Specify output directory for generated JavaScript:
+**--emit-path**: 指定生成的 JavaScript ES Module 输出目录（默认 `js-out/`）：
 
 ```bash
-calcit js --emit-path dist/
+calcit calcit.cirru js --emit-path dist/
 ```
 
-**--typed-ir**（预览）：使用精简的静态核心 Typed Core IR 后端输出 ES Module（按命名空间生成 `.mjs` 文件及 `main.mjs` 入口运行器），并对未隔离的 `Dynamic` 或 `Opaque` 表达式执行严格静态核心审计；不传该开关时保持默认 JS 后端不变：
+**--typed-ir**: 兼容保留开关；`calcit js` 已默认使用 Typed Core IR 后端，显式传入与不传行为一致：
 
 ```bash
 calcit calcit.cirru js --typed-ir --emit-path js-out/
+```
+
+**--skip-arity-check**: 顶层兼容保留开关，须置于 `<entry> js` 之前：
+
+```bash
+calcit --skip-arity-check calcit.cirru js
 ```
 
 ### Typed Core IR 与 Perceus RC 审计 (`analyze typed-ir`)
@@ -778,6 +787,7 @@ Recommended block modes:
 
 ## 限制
 
+- `calcit js`（含 `:mode :js` 与 `calcit js --check-only`）拒绝可达定义中的未收窄 `Dynamic`、未降级 `Opaque`、`defwasm-import` 与未授权 `:js-ffi` 宿主调用。
 - `calcit wasm --perceus` 与 `calcit wasi --perceus` 仅接受通过静态核心 IR 审计的闭合类型程序，包含开放 `Dynamic` 或 `:js-ffi` 宿主边界的快照会在编译阶段报错退出。
 - `calcit wasm --perceus` 生成无宿主依赖的纯计算模块，标准流输出需改用 `calcit wasi --perceus`。
 - `calcit wasi --perceus` 当前固定输出 WASI Preview 1 线性内存 `command` 模块，仅支持零参数入口与标准输出/错误流，暂不支持 `--world http`、`--world realtime` 或 `--boundary component`。

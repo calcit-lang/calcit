@@ -207,6 +207,50 @@ impl CoreStdlibIndex {
       }
     }
 
+    let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+    let thunk_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: t_var.clone(),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let handler_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::String)],
+      return_type: t_var.clone(),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let try_catch_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![Arc::from("T")]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![thunk_ty, handler_ty],
+      return_type: t_var,
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    index
+      .schemas
+      .insert((Arc::from(CORE_NS), Arc::from("&try-catch")), try_catch_schema);
+
     index
   }
 }
@@ -3586,11 +3630,7 @@ fn verify_direct_call(
   label: &str,
   errors: &mut Vec<CoreLintError>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let CallLintArgs {
-    raw_args,
-    arg_tys,
-    scope: _,
-  } = call_args;
+  let CallLintArgs { raw_args, arg_tys, scope } = call_args;
   let key = (Arc::from(callee_ns), Arc::from(callee_def));
   if let Some(def) = ctx.env.defs.get(&key) {
     let fn_ty = match &def.kind {
@@ -3643,6 +3683,19 @@ fn verify_direct_call(
       }
       "&call-spread" | "apply" => {
         return verify_call_spread_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
+      }
+      "&try-catch" | "&try-catch-async" => {
+        return verify_try_catch_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
+      }
+      "&method-spread" | "&apply-proc" => {
+        return verify_spread_intrinsic_direct_call(
+          ctx,
+          callee_def,
+          CallLintArgs { raw_args, arg_tys, scope },
+          expected_ret_hint,
+          label,
+          errors,
+        );
       }
       "parse-cirru-edn-as" | "try-parse-cirru-edn-as" | "decode-map-as" | "try-decode-map-as" | "encode-map-as" => {
         return verify_data_shape_direct_call(ctx, callee_def, arg_tys, expected_ret_hint, label, errors);
@@ -3798,6 +3851,110 @@ fn verify_direct_call(
   check_fn_signature_call(ctx, &fn_sig, None, true, arg_tys, expected_ret_hint, label, errors)
 }
 
+fn verify_try_catch_direct_call(
+  ctx: &FnVerifyCtx<'_, '_>,
+  arg_tys: &[Arc<CalcitTypeAnnotation>],
+  expected_ret_hint: &Arc<CalcitTypeAnnotation>,
+  label: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  if arg_tys.len() != 2 {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::ArityMismatch,
+      format!("{label} expects body thunk and handler (2 args), got {}", arg_tys.len()),
+    );
+    return None;
+  }
+  if contains_dynamic_type(expected_ret_hint) {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::DynamicLeakage,
+      format!(
+        "{label} return type `{}` contains unsealed `Dynamic`",
+        expected_ret_hint.to_brief_string()
+      ),
+    );
+    return None;
+  }
+  let Some(thunk_sig) = arg_tys[0].resolve_to_fn() else {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("{label} body thunk must have `Fn` type, got `{}`", arg_tys[0].to_brief_string()),
+    );
+    return None;
+  };
+  if !thunk_sig.arg_types.is_empty() {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::ArityMismatch,
+      format!("{label} body thunk must take 0 arguments, got {}", thunk_sig.arg_types.len()),
+    );
+    return None;
+  }
+  let Some(handler_sig) = arg_tys[1].resolve_to_fn() else {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("{label} handler must have `Fn` type, got `{}`", arg_tys[1].to_brief_string()),
+    );
+    return None;
+  };
+  if handler_sig.rest_type.is_none() && handler_sig.arg_types.len() != 1 {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::ArityMismatch,
+      format!("{label} handler must accept 1 error string argument"),
+    );
+    return None;
+  }
+  if let Some(first_param) = handler_sig.arg_types.first().or(handler_sig.rest_type.as_ref())
+    && !ctx.env.is_subtype(&CalcitTypeAnnotation::String, first_param, ctx.ns)
+  {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!(
+        "{label} handler parameter must accept `String`, got `{}`",
+        first_param.to_brief_string()
+      ),
+    );
+  }
+  let body_ret = &thunk_sig.return_type;
+  let handler_ret = &handler_sig.return_type;
+  if let Some(joined) = ctx.env.join_types(body_ret, handler_ret, ctx.ns)
+    && !contains_dynamic_type(&joined)
+  {
+    return Some(joined);
+  }
+  if !contains_dynamic_type(body_ret)
+    && !contains_dynamic_type(handler_ret)
+    && ctx.env.is_subtype(body_ret, expected_ret_hint, ctx.ns)
+    && ctx.env.is_subtype(handler_ret, expected_ret_hint, ctx.ns)
+  {
+    return Some(expected_ret_hint.clone());
+  }
+  push_err(
+    errors,
+    ctx.owner,
+    CoreLintErrorKind::TypeMismatch,
+    format!(
+      "incompatible `try` body (`{}`) and handler (`{}`) return types",
+      body_ret.to_brief_string(),
+      handler_ret.to_brief_string()
+    ),
+  );
+  None
+}
+
 fn verify_call_spread_direct_call(
   ctx: &FnVerifyCtx<'_, '_>,
   arg_tys: &[Arc<CalcitTypeAnnotation>],
@@ -3835,6 +3992,30 @@ fn verify_call_spread_direct_call(
       check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors)
     }
     CalcitTypeAnnotation::List(spread_elem) => {
+      if !fn_sig.cases.is_empty() {
+        let can_fit_fixed = fn_sig
+          .cases
+          .iter()
+          .any(|c| c.rest_type.is_some() || fixed_args.len() <= c.arg_types.len());
+        if !can_fit_fixed {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::ArityMismatch,
+            format!(
+              "{label} passes {} fixed argument(s), exceeding all {} overload case(s)",
+              fixed_args.len(),
+              fn_sig.cases.len()
+            ),
+          );
+          return None;
+        }
+        let mut all_args = fixed_args.to_vec();
+        if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+          all_args.push(spread_elem.clone());
+        }
+        return check_fn_signature_call(ctx, &fn_sig, None, false, &all_args, expected_ret_hint, label, errors);
+      }
       if fn_sig.rest_type.is_none() && fixed_args.len() > fn_sig.arg_types.len() {
         push_err(
           errors,
@@ -3946,6 +4127,424 @@ fn verify_call_spread_direct_call(
       None
     }
   }
+}
+
+fn verify_spread_intrinsic_direct_call(
+  ctx: &FnVerifyCtx<'_, '_>,
+  callee_def: &str,
+  call_args: CallLintArgs<'_>,
+  expected_ret_hint: &Arc<CalcitTypeAnnotation>,
+  label: &str,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let CallLintArgs { raw_args, arg_tys, scope } = call_args;
+  if arg_tys.len() < 2 {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::ArityMismatch,
+      format!(
+        "{label} expects target name and spread tail (at least 2 args), got {}",
+        arg_tys.len()
+      ),
+    );
+    return None;
+  }
+  if !ctx.env.is_subtype(&arg_tys[0], &CalcitTypeAnnotation::String, ctx.ns) {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!(
+        "{label} target name must synthesize `String`, got `{}`",
+        arg_tys[0].to_brief_string()
+      ),
+    );
+    return None;
+  }
+  let fixed_args = &arg_tys[1..arg_tys.len() - 1];
+  let spread_ty = &arg_tys[arg_tys.len() - 1];
+  let expanded_spread = CalcitTypeAnnotation::expand_schema_alias(spread_ty);
+  if !matches!(
+    expanded_spread.as_ref(),
+    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
+  ) {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!(
+        "{label} spread tail must be `List<T>` or `Tuple`, got `{}`",
+        spread_ty.to_brief_string()
+      ),
+    );
+    return None;
+  }
+  if contains_dynamic_type(expected_ret_hint) {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::DynamicLeakage,
+      format!(
+        "{label} return type `{}` contains unsealed `Dynamic`",
+        expected_ret_hint.to_brief_string()
+      ),
+    );
+    return None;
+  }
+
+  let literal_target = raw_args.and_then(|a| a.first()).and_then(|e| match &e.kind {
+    TypedExprKind::Literal(TypedLiteral::Str(s)) => Some(s.as_ref()),
+    _ => None,
+  });
+
+  if callee_def == "&method-spread" {
+    let Some(method_name) = literal_target else {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::TypeMismatch,
+        format!("{label} target must be a string literal method name"),
+      );
+      return None;
+    };
+    if fixed_args.is_empty() && matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Tuple(slots) if slots.is_empty()) {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::ArityMismatch,
+        format!("{label} requires a receiver argument"),
+      );
+      return None;
+    }
+    match expanded_spread.as_ref() {
+      CalcitTypeAnnotation::Tuple(slots) => {
+        let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
+        all_args.extend(fixed_args.iter().cloned());
+        all_args.extend(slots.iter().cloned());
+        if all_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+          return Some(Arc::new(CalcitTypeAnnotation::Never));
+        }
+        if let Some((recv, m_args)) = all_args.split_first() {
+          let synth_ret = verify_method_call(ctx, recv, method_name, m_args, expected_ret_hint, errors)?;
+          if !contains_dynamic_type(&synth_ret)
+            && !synth_ret.contains_type_var()
+            && !ctx.env.is_subtype(&synth_ret, expected_ret_hint, ctx.ns)
+          {
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!(
+                "{label} synthesizes `{}`, expected `{}`",
+                synth_ret.to_brief_string(),
+                expected_ret_hint.to_brief_string()
+              ),
+            );
+            return None;
+          }
+          return Some(if contains_dynamic_type(&synth_ret) || synth_ret.contains_type_var() {
+            expected_ret_hint.clone()
+          } else {
+            synth_ret
+          });
+        }
+      }
+      CalcitTypeAnnotation::List(spread_elem) => {
+        if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+          return Some(Arc::new(CalcitTypeAnnotation::Never));
+        }
+        if let Some((recv, prefix_m_args)) = fixed_args.split_first() {
+          if contains_dynamic_type(recv) {
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::DynamicLeakage,
+              format!("{label} receiver `{}` contains `Dynamic`", recv.to_brief_string()),
+            );
+            return None;
+          }
+          let mut m_args = prefix_m_args.to_vec();
+          if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+            m_args.push(spread_elem.clone());
+          }
+          let synth_ret = verify_method_call(ctx, recv, method_name, &m_args, expected_ret_hint, errors)?;
+          if !contains_dynamic_type(&synth_ret)
+            && !synth_ret.contains_type_var()
+            && !ctx.env.is_subtype(&synth_ret, expected_ret_hint, ctx.ns)
+          {
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!(
+                "{label} synthesizes `{}`, expected `{}`",
+                synth_ret.to_brief_string(),
+                expected_ret_hint.to_brief_string()
+              ),
+            );
+            return None;
+          }
+          return Some(if contains_dynamic_type(&synth_ret) || synth_ret.contains_type_var() {
+            expected_ret_hint.clone()
+          } else {
+            synth_ret
+          });
+        } else if matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::ArityMismatch,
+            format!("{label} requires a receiver argument"),
+          );
+          return None;
+        }
+      }
+      _ => {}
+    }
+    return Some(expected_ret_hint.clone());
+  }
+
+  let Some(proc_name) = literal_target else {
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!("{label} target must be a string literal proc name"),
+    );
+    return None;
+  };
+  {
+    let Ok(proc) = proc_name.parse::<CalcitProc>() else {
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::TypeMismatch,
+        format!("`&apply-proc` targets unknown proc `{proc_name}`"),
+      );
+      return None;
+    };
+    if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+      return Some(Arc::new(CalcitTypeAnnotation::Never));
+    }
+    match expanded_spread.as_ref() {
+      CalcitTypeAnnotation::Tuple(slots) => {
+        let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
+        all_args.extend(fixed_args.iter().cloned());
+        all_args.extend(slots.iter().cloned());
+        if all_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+          return Some(Arc::new(CalcitTypeAnnotation::Never));
+        }
+        if proc == CalcitProc::List
+          && matches!(
+            CalcitTypeAnnotation::expand_schema_alias(expected_ret_hint).as_ref(),
+            CalcitTypeAnnotation::Tuple(_)
+          )
+        {
+          let synth_tuple = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(all_args)));
+          if !ctx.env.is_subtype(&synth_tuple, expected_ret_hint, ctx.ns) {
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!(
+                "{label} synthesizes `{}`, expected `{}`",
+                synth_tuple.to_brief_string(),
+                expected_ret_hint.to_brief_string()
+              ),
+            );
+            return None;
+          }
+          return Some(synth_tuple);
+        }
+        let unpacked_raw: Option<Vec<TypedExpr>> = raw_args.and_then(|ra| {
+          let tail_expr = ra.last()?;
+          let TypedExprKind::TupleLiteral { elements } = &tail_expr.kind else {
+            return None;
+          };
+          if elements.len() != slots.len() || ra.len() < 2 {
+            return None;
+          }
+          let mut out = Vec::with_capacity(ra.len() - 2 + elements.len());
+          out.extend(ra[1..ra.len() - 1].iter().cloned());
+          out.extend(elements.iter().cloned());
+          Some(out)
+        });
+        let synth_ret = verify_proc_call(
+          ctx,
+          proc,
+          CallLintArgs {
+            raw_args: unpacked_raw.as_deref(),
+            arg_tys: &all_args,
+            scope,
+          },
+          expected_ret_hint,
+          label,
+          errors,
+        )?;
+        if !contains_dynamic_type(&synth_ret)
+          && !synth_ret.contains_type_var()
+          && !ctx.env.is_subtype(&synth_ret, expected_ret_hint, ctx.ns)
+        {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "{label} synthesizes `{}`, expected `{}`",
+              synth_ret.to_brief_string(),
+              expected_ret_hint.to_brief_string()
+            ),
+          );
+          return None;
+        }
+        return Some(if contains_dynamic_type(&synth_ret) || synth_ret.contains_type_var() {
+          expected_ret_hint.clone()
+        } else {
+          synth_ret
+        });
+      }
+      CalcitTypeAnnotation::List(spread_elem) => {
+        if let Some(arity) = proc.arity()
+          && let Some(max) = arity.max
+          && fixed_args.len() > max
+        {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::ArityMismatch,
+            format!(
+              "{label} passes {} fixed argument(s) to `{proc_name}` expecting at most {max}",
+              fixed_args.len()
+            ),
+          );
+          return None;
+        }
+        let mut candidate_args = fixed_args.to_vec();
+        if !matches!(spread_elem.as_ref(), CalcitTypeAnnotation::Never) {
+          candidate_args.push(spread_elem.clone());
+        }
+        match proc {
+          CalcitProc::List => {
+            let elem = join_homogeneous_elements(ctx, label, &candidate_args, errors)?;
+            let synth_list = Arc::new(CalcitTypeAnnotation::List(elem));
+            if !ctx.env.is_subtype(&synth_list, expected_ret_hint, ctx.ns) {
+              push_err(
+                errors,
+                ctx.owner,
+                CoreLintErrorKind::TypeMismatch,
+                format!(
+                  "{label} synthesizes `{}`, expected `{}`",
+                  synth_list.to_brief_string(),
+                  expected_ret_hint.to_brief_string()
+                ),
+              );
+              return None;
+            }
+            return Some(synth_list);
+          }
+          CalcitProc::Set => {
+            let elem = join_homogeneous_elements(ctx, label, &candidate_args, errors)?;
+            let synth_set = Arc::new(CalcitTypeAnnotation::Set(elem));
+            if !ctx.env.is_subtype(&synth_set, expected_ret_hint, ctx.ns) {
+              push_err(
+                errors,
+                ctx.owner,
+                CoreLintErrorKind::TypeMismatch,
+                format!(
+                  "{label} synthesizes `{}`, expected `{}`",
+                  synth_set.to_brief_string(),
+                  expected_ret_hint.to_brief_string()
+                ),
+              );
+              return None;
+            }
+            return Some(synth_set);
+          }
+          _ => {}
+        }
+        let core_key = (Arc::from(CORE_NS), Arc::from(proc.as_ref()));
+        if let Some(core_schema) = CORE_STDLIB_INDEX.schemas.get(&core_key)
+          && core_schema.resolve_to_fn().is_some()
+          && !contains_dynamic_type(core_schema)
+        {
+          let mut spread_call_args = Vec::with_capacity(2 + fixed_args.len());
+          spread_call_args.push(core_schema.clone());
+          spread_call_args.extend(fixed_args.iter().cloned());
+          spread_call_args.push(spread_ty.clone());
+          let synth_ret = verify_call_spread_direct_call(ctx, &spread_call_args, expected_ret_hint, label, errors)?;
+          if !contains_dynamic_type(&synth_ret)
+            && !synth_ret.contains_type_var()
+            && !ctx.env.is_subtype(&synth_ret, expected_ret_hint, ctx.ns)
+          {
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!(
+                "{label} synthesizes `{}`, expected `{}`",
+                synth_ret.to_brief_string(),
+                expected_ret_hint.to_brief_string()
+              ),
+            );
+            return None;
+          }
+          return Some(if contains_dynamic_type(&synth_ret) || synth_ret.contains_type_var() {
+            expected_ret_hint.clone()
+          } else {
+            synth_ret
+          });
+        }
+        if let Some(proc_sig) = proc.get_type_signature() {
+          for (idx, actual_arg) in candidate_args.iter().enumerate() {
+            let expected_arg = proc_sig.arg_types.get(idx).or_else(|| {
+              proc_sig
+                .arg_types
+                .last()
+                .filter(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Variadic(_)))
+            });
+            if let Some(expected_arg) = expected_arg {
+              let target = match expected_arg.as_ref() {
+                CalcitTypeAnnotation::Variadic(inner) => inner.as_ref(),
+                other => other,
+              };
+              if !contains_dynamic_type(target) && !target.contains_type_var() && !ctx.env.is_subtype(actual_arg, target, ctx.ns) {
+                push_err(
+                  errors,
+                  ctx.owner,
+                  CoreLintErrorKind::TypeMismatch,
+                  format!(
+                    "{label} argument #{idx} synthesizes `{}`, expected `{}`",
+                    actual_arg.to_brief_string(),
+                    target.to_brief_string()
+                  ),
+                );
+              }
+            }
+          }
+          if !contains_dynamic_type(&proc_sig.return_type) && !proc_sig.return_type.contains_type_var() {
+            if !ctx.env.is_subtype(&proc_sig.return_type, expected_ret_hint, ctx.ns) {
+              push_err(
+                errors,
+                ctx.owner,
+                CoreLintErrorKind::TypeMismatch,
+                format!(
+                  "{label} synthesizes `{}`, expected `{}`",
+                  proc_sig.return_type.to_brief_string(),
+                  expected_ret_hint.to_brief_string()
+                ),
+              );
+              return None;
+            }
+            return Some(proc_sig.return_type.clone());
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  Some(expected_ret_hint.clone())
 }
 
 fn verify_data_shape_direct_call(
@@ -4072,7 +4671,30 @@ fn verify_proc_call(
       }
       match list_arg.as_ref() {
         CalcitTypeAnnotation::List(elem) => return Some(elem.clone()),
-        CalcitTypeAnnotation::Tuple(items) => return join_homogeneous_elements(ctx, label, items, errors),
+        CalcitTypeAnnotation::Tuple(items) => {
+          if let Some(TypedExprKind::Literal(TypedLiteral::Number(n))) = raw_args.and_then(|a| a.get(1)).map(|e| &e.kind) {
+            if *n >= 0.0 && n.fract() == 0.0 {
+              if let Some(slot) = items.get(*n as usize) {
+                return Some(slot.clone());
+              }
+              push_err(
+                errors,
+                ctx.owner,
+                CoreLintErrorKind::TypeMismatch,
+                format!("`&list:nth` tuple index {n} out of bounds for tuple of length {}", items.len()),
+              );
+              return None;
+            }
+            push_err(
+              errors,
+              ctx.owner,
+              CoreLintErrorKind::TypeMismatch,
+              format!("`&list:nth` tuple index `{n}` must be a non-negative integer"),
+            );
+            return None;
+          }
+          return join_homogeneous_elements(ctx, label, items, errors);
+        }
         _ => {
           push_err(
             errors,
@@ -4673,7 +5295,7 @@ fn verify_method_call(
     }
   }
 
-  // 2. Tag-access shorthand (`(:key map-val)`) on `Map<Tag, V>`.
+  // 2. Tag-access shorthand (`m.:key`) on `Map<Tag, V>` returns `V | nil`.
   if arg_tys.is_empty()
     && let CalcitTypeAnnotation::Map(k_ty, v_ty) = recv_ty.as_ref()
     && ctx.env.is_subtype(&CalcitTypeAnnotation::Tag, k_ty, ctx.ns)
@@ -4681,7 +5303,13 @@ fn verify_method_call(
       .method_targets
       .contains_key(&("&core-map-methods".to_owned(), clean_method.to_owned()))
   {
-    return Some(core_option_type(v_ty.clone()));
+    return Some(match v_ty.as_ref() {
+      CalcitTypeAnnotation::Nullable(_, _) | CalcitTypeAnnotation::Nil | CalcitTypeAnnotation::Dynamic => v_ty.clone(),
+      _ => Arc::new(CalcitTypeAnnotation::Nullable(
+        v_ty.clone(),
+        crate::calcit::NullableOrigin::Inferred,
+      )),
+    });
   }
 
   // 3. Nominal `Struct` / `Enum` attached impls and program `ImplDef`s.
@@ -5569,6 +6197,7 @@ mod tests {
       return_ty,
       body,
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let schema = fn_type_from_typed_fn(&func);
     let mut defs = BTreeMap::new();
@@ -5897,6 +6526,7 @@ mod tests {
       return_ty: num_ty(),
       body: vec![num_lit(0.0)],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let caller_fn = TypedFn {
       params: vec![],
@@ -5921,6 +6551,7 @@ mod tests {
         },
       ],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
 
     let mut defs = BTreeMap::new();
@@ -6223,6 +6854,7 @@ mod tests {
       return_ty: str_ty(),
       body: vec![js_expr],
       export_kind: TypedExportKind::Normal,
+      is_async: false,
     };
     let host_now_fn = TypedFn {
       params: vec![],
@@ -6234,6 +6866,7 @@ mod tests {
         modules: vec![],
         target: None,
       },
+      is_async: false,
     };
     let mut defs = BTreeMap::new();
     defs.insert(
@@ -6431,6 +7064,141 @@ mod tests {
         .iter()
         .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("&enum:nth")),
       "expected forged &enum:nth TypeMismatch, got: {errs3:?}"
+    );
+  }
+
+  #[test]
+  fn verify_spread_intrinsics_reject_malformed_and_forged_calls() {
+    let num_list_ty = Arc::new(CalcitTypeAnnotation::List(num_ty()));
+    let num_list_lit = TypedExpr {
+      ty: num_list_ty,
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: num_ty(),
+        elements: vec![num_lit(1.0), num_lit(2.0)],
+      },
+    };
+
+    // Valid `(&apply-proc "|&+" ([] 1 2))` synthesizing `Number`.
+    let valid_apply = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![str_lit("&+"), num_list_lit.clone()],
+      },
+    };
+    let ok_program = single_fn_program("test.lint", "ok-apply-proc", vec![], num_ty(), vec![valid_apply]);
+    assert!(verify_typed_program(&ok_program).is_ok(), "expected valid &apply-proc to pass lint");
+
+    // Arity < 2, non-String target, non-List/Tuple tail, Dynamic return leakage, and forged `&+` -> `String` return.
+    let too_few_args = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![str_lit("&+")],
+      },
+    };
+    let bad_name_ty = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&method-spread"),
+        args: vec![num_lit(1.0), num_list_lit.clone()],
+      },
+    };
+    let bad_tail_ty = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&method-spread"),
+        args: vec![str_lit("count"), num_lit(1.0)],
+      },
+    };
+    let dyn_leak = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&method-spread"),
+        args: vec![str_lit("count"), num_list_lit.clone()],
+      },
+    };
+    let forged_proc_ret = TypedExpr {
+      ty: str_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![str_lit("&+"), num_list_lit],
+      },
+    };
+    let tup_num_str = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), str_ty()]))),
+      kind: TypedExprKind::TupleLiteral {
+        elements: vec![num_lit(7.0), str_lit("ok")],
+      },
+    };
+    let spread_tup_args = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tup_num_str.ty.clone(), num_ty()]))),
+      kind: TypedExprKind::TupleLiteral {
+        elements: vec![tup_num_str, num_lit(1.0)],
+      },
+    };
+    let forged_tuple_nth = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from(CORE_NS),
+        callee_def: Arc::from("&apply-proc"),
+        args: vec![str_lit("&list:nth"), spread_tup_args],
+      },
+    };
+
+    let bad_program = single_fn_program(
+      "test.lint",
+      "bad-spread-intrinsics",
+      vec![],
+      num_ty(),
+      vec![
+        too_few_args,
+        bad_name_ty,
+        bad_tail_ty,
+        dyn_leak,
+        forged_proc_ret,
+        forged_tuple_nth,
+        num_lit(0.0),
+      ],
+    );
+    let errs = verify_typed_program(&bad_program).expect_err("must reject malformed/forged spread intrinsics");
+    assert!(
+      errs.iter().any(|e| e.kind == CoreLintErrorKind::ArityMismatch),
+      "expected ArityMismatch, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("target name must synthesize `String`")),
+      "expected target name TypeMismatch, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("spread tail must be `List<T>` or `Tuple`")),
+      "expected spread tail TypeMismatch, got: {errs:?}"
+    );
+    assert!(
+      errs.iter().any(|e| e.kind == CoreLintErrorKind::DynamicLeakage),
+      "expected DynamicLeakage, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("synthesizes `:number`, expected `:string`")),
+      "expected forged &apply-proc return TypeMismatch, got: {errs:?}"
+    );
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::TypeMismatch && e.message.contains("synthesizes `:string`, expected `:number`")),
+      "expected forged tuple &list:nth return TypeMismatch, got: {errs:?}"
     );
   }
 }
