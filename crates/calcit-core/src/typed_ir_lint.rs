@@ -669,6 +669,14 @@ impl<'a> CoreLintEnv<'a> {
           self.harvest_expr(el, ns);
         }
       }
+      TypedExprKind::TupleLiteral { elements } => {
+        for el in elements {
+          self.harvest_expr(el, ns);
+        }
+      }
+      TypedExprKind::TupleNth { tuple, .. } => {
+        self.harvest_expr(tuple, ns);
+      }
       TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
         self.harvest_type(key_ty, ns);
         self.harvest_type(val_ty, ns);
@@ -2620,6 +2628,49 @@ fn verify_expr(
       } else {
         Some(synth)
       }
+    }
+
+    TypedExprKind::TupleLiteral { elements } => {
+      let mut slot_tys = Vec::with_capacity(elements.len());
+      for el in elements {
+        slot_tys.push(verify_expr(ctx, el, scope, report, errors)?);
+      }
+      let synth = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys)));
+      check_node_annotation(ctx, "tuple literal", &expr.ty, &synth, true, errors);
+      if !contains_dynamic_type(&expr.ty) && env.is_subtype(&synth, &expr.ty, ns) {
+        Some(expr.ty.clone())
+      } else {
+        Some(synth)
+      }
+    }
+
+    TypedExprKind::TupleNth { tuple, index } => {
+      let tuple_ty = verify_expr(ctx, tuple, scope, report, errors)?;
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(&tuple_ty);
+      let CalcitTypeAnnotation::Tuple(slots) = expanded.as_ref() else {
+        push_err(
+          errors,
+          owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!("tuple projection expects `Tuple`, got `{}`", tuple_ty.to_brief_string()),
+        );
+        return None;
+      };
+      let Some(slot_ty) = slots.get(*index) else {
+        push_err(
+          errors,
+          owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!(
+            "tuple projection index {index} out of bounds for `{}` (len {})",
+            tuple_ty.to_brief_string(),
+            slots.len()
+          ),
+        );
+        return None;
+      };
+      check_node_annotation(ctx, "tuple projection", &expr.ty, slot_ty, true, errors);
+      Some(slot_ty.clone())
     }
 
     TypedExprKind::SetLiteral { elem_ty, elements } => {

@@ -1191,6 +1191,50 @@ impl FnLowerCtx {
         )
       }
 
+      TypedExprKind::TupleLiteral { elements } => {
+        let (lowered_elements, live_in) = self.lower_expr_list(elements, live_out);
+        let expanded_ty = CalcitTypeAnnotation::expand_schema_alias(&expr.ty);
+        let kind = if let CalcitTypeAnnotation::Tuple(slots) = expanded_ty.as_ref()
+          && let Some(item_ty) = CalcitTypeAnnotation::homogeneous_tuple_item(slots)
+        {
+          PerceusExprKind::ListLiteral {
+            elem_ty: item_ty.clone(),
+            elements: lowered_elements,
+          }
+        } else {
+          PerceusExprKind::CallDirect {
+            callee_ns: Arc::from(crate::calcit::CORE_NS),
+            callee_def: Arc::from("&tuple"),
+            args: lowered_elements,
+          }
+        };
+        (PerceusExpr::new(expr.ty.clone(), kind), live_in)
+      }
+
+      TypedExprKind::TupleNth { tuple, index } => {
+        let (lowered_tuple, live_in) = self.lower_expr(tuple, live_out, None);
+        let idx_expr = PerceusExpr::new(
+          Arc::new(CalcitTypeAnnotation::Number),
+          PerceusExprKind::Literal(TypedLiteral::Number(*index as f64)),
+        );
+        let expanded_tuple_ty = CalcitTypeAnnotation::expand_schema_alias(&tuple.ty);
+        let kind = if let CalcitTypeAnnotation::Tuple(slots) = expanded_tuple_ty.as_ref()
+          && CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some()
+        {
+          PerceusExprKind::CallProc {
+            proc: crate::calcit::CalcitProc::NativeListNth,
+            args: vec![lowered_tuple, idx_expr],
+          }
+        } else {
+          PerceusExprKind::CallDirect {
+            callee_ns: Arc::from(crate::calcit::CORE_NS),
+            callee_def: Arc::from("&tuple:nth"),
+            args: vec![lowered_tuple, idx_expr],
+          }
+        };
+        (PerceusExpr::new(expr.ty.clone(), kind), live_in)
+      }
+
       TypedExprKind::SetLiteral { elem_ty, elements } => {
         let (lowered_elements, live_in) = self.lower_expr_list(elements, live_out);
         (
@@ -1868,9 +1912,10 @@ fn expr_mentions_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
           !shadowed && expr_mentions_local(&arm.body, target)
         })
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
-      elements.iter().any(|e| expr_mentions_local(e, target))
-    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(|e| expr_mentions_local(e, target)),
+    TypedExprKind::TupleNth { tuple, .. } => expr_mentions_local(tuple, target),
     TypedExprKind::MapLiteral { entries, .. } => entries
       .iter()
       .any(|(k, v)| expr_mentions_local(k, target) || expr_mentions_local(v, target)),
@@ -1943,9 +1988,10 @@ fn expr_consumes_local(expr: &TypedExpr, target: &PerceusLocal) -> bool {
           !shadowed && expr_consumes_local(&arm.body, target)
         })
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
-      elements.iter().any(|e| expr_consumes_local(e, target))
-    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => elements.iter().any(|e| expr_consumes_local(e, target)),
+    TypedExprKind::TupleNth { tuple, .. } => expr_consumes_local(tuple, target),
     TypedExprKind::MapLiteral { entries, .. } => entries
       .iter()
       .any(|(k, v)| expr_consumes_local(k, target) || expr_consumes_local(v, target)),
@@ -2066,11 +2112,14 @@ fn collect_free_locals_in_expr(
         collect_free_locals_in_expr(&arm.body, &arm_bound, free);
       }
     }
-    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::SetLiteral { elements, .. } => {
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => {
       for e in elements {
         collect_free_locals_in_expr(e, bound, free);
       }
     }
+    TypedExprKind::TupleNth { tuple, .. } => collect_free_locals_in_expr(tuple, bound, free),
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
         collect_free_locals_in_expr(k, bound, free);
@@ -3320,6 +3369,87 @@ mod tests {
         &|n| matches!(&n.kind, PerceusExprKind::Lambda { captures, .. } if captures.iter().any(|c| c.sym.as_ref() == "prefix"))
       )),
       "expected Lambda to record captured `prefix`"
+    );
+  }
+
+  #[test]
+  fn lowers_homogeneous_and_heterogeneous_tuples_soundly_in_perceus() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |perceus-tuples)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.tuples/main!) (:mode :native) (:reload-fn 'demo.tuples/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.tuples
+    %{} 'FileEntry
+      :defs $ {}
+        'make-homo $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-homo (a b)
+            [] a b
+          :examples $ []
+          :schema $ quote $ Fn String String (-> (Tuple String String))
+        'make-hetero $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-hetero (s n)
+            [] s n
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> (Tuple String Number))
+        'read-both $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-both (label count-val)
+            let
+                homo $ make-homo label |!
+                hetero $ make-hetero (nth homo 0) count-val
+              &+ (&str:count (nth hetero 0)) (nth hetero 1)
+          :examples $ []
+          :schema $ quote $ Fn String Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            read-both |hello 42.5
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.tuples
+"#;
+    let perceus = compile_and_lower_perceus(snapshot_text, "demo.tuples", &["make-homo", "make-hetero", "read-both", "main!"]);
+    verify_perceus_program(&perceus).expect("both homogeneous and heterogeneous tuples must verify in Perceus IR");
+
+    let homo_fn = get_fn(&perceus, "demo.tuples", "make-homo");
+    assert!(
+      homo_fn.body.iter().any(|e| expr_contains(
+        e,
+        &|n| matches!(&n.kind, PerceusExprKind::ListLiteral { elem_ty, .. } if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::String))
+      )),
+      "homogeneous Tuple<String, String> must lower to ListLiteral with elem_ty String"
+    );
+
+    let hetero_fn = get_fn(&perceus, "demo.tuples", "make-hetero");
+    assert!(
+      hetero_fn.body.iter().any(|e| expr_contains(e, &|n| matches!(
+        &n.kind,
+        PerceusExprKind::CallDirect { callee_ns, callee_def, .. }
+          if callee_ns.as_ref() == crate::calcit::CORE_NS && callee_def.as_ref() == "&tuple"
+      ))),
+      "heterogeneous Tuple<String, Number> must lower to CallDirect `&tuple` rather than unsound ListLiteral"
+    );
+
+    let read_fn = get_fn(&perceus, "demo.tuples", "read-both");
+    assert!(
+      read_fn.body.iter().any(|e| expr_contains(e, &|n| matches!(
+        &n.kind,
+        PerceusExprKind::CallProc {
+          proc: crate::calcit::CalcitProc::NativeListNth,
+          ..
+        }
+      ))),
+      "homogeneous TupleNth must lower to CallProc NativeListNth"
+    );
+    assert!(
+      read_fn.body.iter().any(|e| expr_contains(e, &|n| matches!(
+        &n.kind,
+        PerceusExprKind::CallDirect { callee_ns, callee_def, .. }
+          if callee_ns.as_ref() == crate::calcit::CORE_NS && callee_def.as_ref() == "&tuple:nth"
+      ))),
+      "heterogeneous TupleNth must lower to CallDirect `&tuple:nth`"
     );
   }
 }

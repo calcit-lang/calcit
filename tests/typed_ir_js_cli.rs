@@ -487,3 +487,343 @@ fn typed_ir_js_cli_still_rejects_dynamic_inside_js_ffi_adapter() {
     "expected static-core Dynamic audit error, got:\n{combined}"
   );
 }
+
+fn run_calcit_native(home: &Path, snapshot: &Path) -> Output {
+  Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", home)
+    .env("NO_COLOR", "1")
+    .env("CALCIT_PROOF_AUDIT", "0")
+    .args(["--tips-level", "none"])
+    .arg(snapshot)
+    .output()
+    .expect("Calcit native CLI should run")
+}
+
+fn extract_parity_lines(stdout: &str) -> Vec<String> {
+  stdout
+    .lines()
+    .filter_map(|line| {
+      let trimmed = line.trim();
+      trimmed.starts_with("PARITY:").then(|| trimmed.to_owned())
+    })
+    .collect()
+}
+
+#[test]
+fn typed_ir_js_cli_native_vs_node_parity_for_defref_watches_lifecycle_collections_buffer_tuple_and_stdlib() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-native-node-parity)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'parity.app/main!) (:mode :native) (:reload-fn 'parity.app/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'parity.model $ %{} 'FileEntry
+      :defs $ {}
+        'Coord $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Coord (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'make-coord $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-coord (x y)
+            Coord :x x :y y
+          :examples $ []
+          :schema $ quote $ Fn Number Number (-> Coord)
+        'make-tag-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-tag-pair (k v)
+            [] k v
+          :examples $ []
+          :schema $ quote $ Fn Tag Number (-> (Tuple Tag Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns parity.model
+    'parity.app $ %{} 'FileEntry
+      :defs $ {}
+        '*store $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *store 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*watch-log $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *watch-log ([])
+          :examples $ []
+          :schema $ quote $ Ref (List String)
+        '*side-effects $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *side-effects 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'tick! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn tick! (delta)
+            let
+                next $ swap! *side-effects + delta
+              , next
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number) (:features :state)
+        'verify-defref-and-watches! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-defref-and-watches! ()
+            let
+                _ $ add-watch! *store :logger $ fn (curr prev)
+                  hint-fn $ Fn Number Number (-> Unit) (:features :state)
+                  reset! *watch-log $ append (deref *watch-log)
+                    str (to-string prev) |-> (to-string curr)
+                  , &unit
+                after-swap1 $ swap! *store + 5
+                after-reset $ reset! *store (* after-swap1 2)
+                _ $ remove-watch! *store :logger
+                after-unwatched $ swap! *store + 3
+                current-val $ .deref *store
+                log-joined $ join-string (.deref *watch-log) |,
+              str |val= (to-string current-val) |;after= (to-string after-unwatched) |;log= log-joined
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :state)
+        'verify-maps! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-maps! ()
+            let
+                c1 $ make-coord 1 2
+                c2 $ make-coord 3 4
+                c3 $ make-coord 5 6
+                m0 $ {} ((make-coord 1 2) 10) ((make-coord 3 4) 20)
+                m1 $ .assoc m0 (make-coord 1 2) 15 (make-coord 5 6) 30
+                m2 $ .dissoc m1 (make-coord 3 4)
+                m3 $ merge m2 (&{} (make-coord 5 6) 35 (make-coord 7 8) 40)
+                hit-c1 $ match (.get m3 c1)
+                  (:some v) v
+                  (:none) -1
+                miss-c2 $ match (&map:get m3 c2)
+                  (:some v) v
+                  (:none) -1
+                has-c3 $ if (and (contains? m3 (make-coord 5 6)) (.contains-key? m3 c3)) 1 0
+                key-set $ .keys m3
+                has-key $ if (.includes? key-set (make-coord 7 8)) 1 0
+                val-sum $ reduce (&map:vals m3) 0 +
+                pair-set $ to-pairs m3
+                target-pair $ assert-type ([] (make-coord 1 2) 15) (Tuple Coord Number)
+                has-pair $ if (.includes? pair-set target-pair) 1 0
+                list-entries $ .to-list m3
+                mapped-scores $ .map-list m3 $ fn (pair)
+                  hint-fn $ Fn (Tuple Coord Number) (-> Number)
+                  + (:x (nth pair 0)) (nth pair 1)
+                mapped-sum $ reduce mapped-scores 0 +
+                tuple-map $ &{} (make-tag-pair :alpha 1) |one (make-tag-pair :beta 2) |two
+                tuple-hit $ match (.get tuple-map (make-tag-pair :alpha 1))
+                  (:some label) label
+                  (:none) |miss
+                reordered $ &{} (make-coord 7 8) 40 (make-coord 5 6) 35 (make-coord 1 2) 15
+                eq-ok $ if (= m3 reordered) 1 0
+                empty-ok $ if (and (empty? ({})) (not (.empty? m3))) 1 0
+              str |len= (to-string (.len m3))
+                , |;cnt= (to-string (count list-entries))
+                , |;hit= (to-string hit-c1)
+                , |;miss= (to-string miss-c2)
+                , |;has= (to-string (+ has-c3 has-key has-pair))
+                , |;vsum= (to-string val-sum)
+                , |;msum= (to-string mapped-sum)
+                , |;thit= tuple-hit
+                , |;eq= (to-string (+ eq-ok empty-ok))
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'verify-sets! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-sets! ()
+            let
+                s0 $ #{} (make-coord 1 1) (make-coord 2 2) (make-coord 1 1)
+                s1 $ include s0 (make-coord 3 3) (make-coord 2 2)
+                s2 $ .exclude s1 (make-coord 1 1)
+                s3 $ #{} (make-coord 2 2) (make-coord 4 4)
+                u $ union s2 s3
+                d $ difference u (#{} (make-coord 4 4))
+                inter $ intersection u s3
+                has-22 $ if (and (contains? inter (make-coord 2 2)) (.includes? inter (make-coord 2 2))) 1 0
+                as-list $ .to-list inter
+                eq-ok $ if (= d (#{} (make-coord 3 3) (make-coord 2 2))) 1 0
+                empty-ok $ if (and (empty? (#{})) (not (.empty? u))) 1 0
+              str |s0= (to-string (.len s0))
+                , |;u= (to-string (count u))
+                , |;d= (to-string (.len d))
+                , |;i= (to-string (.len inter))
+                , |;list= (to-string (.len as-list))
+                , |;flags= (to-string (+ has-22 eq-ok empty-ok))
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'verify-buffers! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-buffers! ()
+            let
+                empty-b $ &buffer
+                raw-a $ &buffer |68 |69 33
+                raw-b $ &buffer 104 105 |21
+                eq-raw $ if (= raw-a raw-b) 1 0
+                neq-raw $ if (= raw-a (&buffer 104 105 34)) 0 1
+                utf8-cjk $ .to-utf8-bytes "|你好🚀"
+                roundtrip-ok $ match (.to-utf8 utf8-cjk)
+                  (:ok text) (if (= text "|你好🚀") 1 0)
+                  (:err _e) 0
+                raw-ascii $ match (.to-utf8 raw-a)
+                  (:ok text) text
+                  (:err _e) |err
+                bad-utf8 $ match (.to-utf8 (&buffer |ff |fe))
+                  (:ok _text) 0
+                  (:err _msg) 1
+              str |empty= (to-string (.len empty-b))
+                , |;cjkBytes= (to-string (count utf8-cjk))
+                , |;ascii= raw-ascii
+                , |;flags= (to-string (+ eq-raw neq-raw roundtrip-ok bad-utf8))
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'verify-tuples! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-tuples! ()
+            let
+                t1 $ assert-type ([] :item 42 |ready) (Tuple Tag Number String)
+                t2 $ assert-type ([] :item 42 |ready) (Tuple Tag Number String)
+                k $ nth t1 0
+                n $ nth t1 1
+                label $ nth t1 2
+                eq-tup $ if (= t1 t2) 1 0
+              str |tag= (to-string k) |;n= (to-string n) |;label= label |;eq= (to-string eq-tup)
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'verify-stdlib-and-single-eval! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn verify-stdlib-and-single-eval! ()
+            let
+                s "|alpha,,beta,gamma"
+                parts $ split s |,
+                chars $ .split "|A😀B" |
+                lines $ split-lines "|first\r\nsecond\nthird\n"
+                empty-lines $ .split-lines |
+                sw $ if (and (starts-with? s |alpha) (.ends-with? s |gamma)) 1 0
+                rep $ .replace "|a-b-c" |- |:
+                sub $ &str:slice "|hello-world" (tick! 1) (+ 4 (tick! 1))
+                joined $ join-string (intersperse parts ||) |_
+                rev $ reverse ([] 1 2 3 4 5)
+                taken $ take rev 3
+                dropped $ drop rev 2
+                zmap $ zipmap ([] (make-coord 1 0) (make-coord 2 0) (make-coord 1 0)) ([] 10 20 30)
+                zhit $ match (.get zmap (make-coord 1 0))
+                  (:some v) v
+                  (:none) 0
+                grouped $ group-by ([] 1 2 3 4 5 6) $ fn (n) (&number:rem n 2)
+                evens $ match (.get grouped 0)
+                  (:some xs) (reduce xs 0 +)
+                  (:none) 0
+                freqs $ frequencies ([] (make-coord 9 9) (make-coord 8 8) (make-coord 9 9) (make-coord 9 9))
+                freq9 $ match (.get freqs (make-coord 9 9))
+                  (:some c) c
+                  (:none) 0
+                pf-ok $ match (&parse-float |42.25)
+                  (:some v) (* v 4)
+                  (:none) 0
+                pf-bad $ match (&parse-float |42px)
+                  (:some _v) -100
+                  (:none) 7
+                effects $ .deref *side-effects
+              str |parts= (to-string (.len parts))
+                , |;chars= (to-string (.len chars))
+                , |;lines= (to-string (+ (.len lines) (.len empty-lines)))
+                , |;sw= (to-string sw)
+                , |;rep= rep
+                , |;sub= sub
+                , |;join= joined
+                , |;td= (to-string (+ (reduce taken 0 +) (reduce dropped 0 +)))
+                , |;zhit= (to-string zhit)
+                , |;evens= (to-string evens)
+                , |;freq9= (to-string freq9)
+                , |;pf= (to-string (+ pf-ok pf-bad))
+                , |;fx= (to-string effects)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            println (str |PARITY:ref= (verify-defref-and-watches!))
+            println (str |PARITY:map= (verify-maps!))
+            println (str |PARITY:set= (verify-sets!))
+            println (str |PARITY:buf= (verify-buffers!))
+            println (str |PARITY:tup= (verify-tuples!))
+            println (str |PARITY:std= (verify-stdlib-and-single-eval!))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! ()
+            let
+                next-val $ swap! *store + 100
+              println (str |PARITY:reload= (to-string next-val))
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns parity.app
+          :require
+            parity.model :refer $ Coord make-coord make-tag-pair
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write parity snapshot");
+
+  // 1. Run Native `calcit <snapshot>` and capture `PARITY:*` lines.
+  let native_out = run_calcit_native(root.path(), &snapshot_path);
+  let native_stdout = String::from_utf8_lossy(&native_out.stdout);
+  let native_stderr = String::from_utf8_lossy(&native_out.stderr);
+  assert!(
+    native_out.status.success(),
+    "native calcit failed:\nstdout:\n{native_stdout}\nstderr:\n{native_stderr}"
+  );
+  let native_lines = extract_parity_lines(&native_stdout);
+  assert_eq!(
+    native_lines.len(),
+    6,
+    "expected 6 PARITY lines from native run, got:\n{native_stdout}"
+  );
+
+  // 2. Compile with `calcit <snapshot> js --typed-ir --emit-path <emit_path>`.
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  let compile_stdout = String::from_utf8_lossy(&js_compile.stdout);
+  let compile_stderr = String::from_utf8_lossy(&js_compile.stderr);
+  assert!(
+    js_compile.status.success(),
+    "calcit js --typed-ir failed:\nstdout:\n{compile_stdout}\nstderr:\n{compile_stderr}"
+  );
+
+  let index_mjs = emit_path.join("index.mjs");
+  let main_mjs = emit_path.join("main.mjs");
+  assert!(index_mjs.is_file(), "missing {}", index_mjs.display());
+  assert!(main_mjs.is_file(), "missing {}", main_mjs.display());
+
+  // 3. Execute `node index.mjs` directly and assert 100% line-for-line parity with Native!
+  let node_index_out = Command::new("node")
+    .arg(&index_mjs)
+    .output()
+    .expect("execute node on emitted index.mjs");
+  let node_stdout = String::from_utf8_lossy(&node_index_out.stdout);
+  let node_stderr = String::from_utf8_lossy(&node_index_out.stderr);
+  assert!(
+    node_index_out.status.success(),
+    "node index.mjs failed:\nstdout:\n{node_stdout}\nstderr:\n{node_stderr}"
+  );
+  let node_lines = extract_parity_lines(&node_stdout);
+  assert_eq!(
+    native_lines, node_lines,
+    "Native vs Typed Core JS (`node index.mjs`) parity mismatch!"
+  );
+
+  // 4. Verify `index.mjs` exports both `main_$x_` and `reload_$x_` and preserves `defref` state across reload!
+  let reload_driver = root.path().join("verify-lifecycle.mjs");
+  fs::write(
+    &reload_driver,
+    format!(
+      "import {{ main_$x_, reload_$x_ }} from {};\nmain_$x_();\nreload_$x_();\n",
+      serde_json::to_string(&index_mjs.to_string_lossy().as_ref()).expect("json string")
+    ),
+  )
+  .expect("write reload driver");
+  let lifecycle_out = Command::new("node")
+    .arg(&reload_driver)
+    .output()
+    .expect("execute node lifecycle driver");
+  let lifecycle_stdout = String::from_utf8_lossy(&lifecycle_out.stdout);
+  let lifecycle_stderr = String::from_utf8_lossy(&lifecycle_out.stderr);
+  assert!(
+    lifecycle_out.status.success(),
+    "node lifecycle driver failed:\nstdout:\n{lifecycle_stdout}\nstderr:\n{lifecycle_stderr}"
+  );
+  let lifecycle_lines = extract_parity_lines(&lifecycle_stdout);
+  assert_eq!(&lifecycle_lines[..6], native_lines.as_slice());
+  // After main!(): *store went 10 -> 15 -> 30 -> 33; reload!() swaps +100 => 133!
+  assert_eq!(lifecycle_lines[6], "PARITY:reload=133");
+}
