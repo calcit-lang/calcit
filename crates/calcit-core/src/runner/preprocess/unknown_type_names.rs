@@ -28,6 +28,7 @@ const BUILTIN_TYPE_NAMES: &[&str] = &[
   "Set",
   "Fn",
   "Macro",
+  "Syntax",
   "Enum",
   "Tuple",
   "Ref",

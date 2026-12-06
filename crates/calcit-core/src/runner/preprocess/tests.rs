@@ -11733,3 +11733,191 @@ fn fresh_hygienic_symbol_skips_occupied_candidates_from_known_counter() {
   assert_eq!(generated_err.as_ref(), "%calcit$hyg$let_try_err__3");
   assert_eq!(builtins::meta::current_gensym_index(file_ns), 4);
 }
+
+#[test]
+fn tail_polymorphic_macro_signature_binds_tail_type_and_ignores_side_effect_prefix() {
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let mut signature = strict_macro_signature(
+    vec![],
+    vec![],
+    Some(MacroSyntaxType::Expr(t_var.clone())),
+    MacroExpansionType::Expr(t_var),
+  );
+  signature.generics = Arc::new(vec![Arc::from("T")]);
+
+  let args = CalcitList::from(&[Calcit::Str(Arc::from("effect-prefix")), Calcit::Bool(true), Calcit::Number(42.0)] as &[Calcit]);
+  let bindings = validate_macro_call_inputs(
+    calcit::CORE_NS,
+    "do",
+    &signature,
+    &args,
+    &ScopeTypes::new(),
+    &CallStackList::default(),
+    None,
+  )
+  .expect("side-effect prefix args should not conflict with tail Expr<T> binding");
+  assert_eq!(
+    bindings.get("T").map(|ty| ty.as_ref()),
+    Some(&CalcitTypeAnnotation::Number),
+    "tail expression should bind T = Number"
+  );
+
+  validate_macro_expansion_result(
+    "do",
+    &signature,
+    (&Calcit::Number(42.0), &Calcit::Number(42.0)),
+    &ScopeTypes::new(),
+    bindings.clone(),
+    &CallStackList::default(),
+    None,
+  )
+  .expect("Number expansion matches tail-bound T");
+
+  let err = validate_macro_expansion_result(
+    "do",
+    &signature,
+    (&Calcit::Str(Arc::from("wrong")), &Calcit::Str(Arc::from("wrong"))),
+    &ScopeTypes::new(),
+    bindings,
+    &CallStackList::default(),
+    None,
+  )
+  .expect_err("mismatched tail expansion result must fail");
+  assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
+  assert!(err.msg.contains("expected Expr<:number>"), "unexpected message: {}", err.msg);
+}
+
+#[test]
+fn macro_expanded_user_program_passes_typed_ir_lint_with_zero_violations() {
+  let _guard = lock_preprocess_test_state();
+  let macro_ns = "tests.macro_defs_3263";
+  let file_ns = "tests.macro_lint_3263";
+  let snapshot_text = r#"{} (:package |tests)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'tests.macro_lint_3263/main) (:mode :native) (:reload-fn 'tests.macro_lint_3263/main)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'tests.macro_defs_3263 $ %{} 'FileEntry
+      :ns $ %{} 'CodeEntry (:doc "|")
+        :code $ quote
+          ns tests.macro_defs_3263
+      :defs $ {}
+        'wrap-add $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Macro (Expr Number) (Expr Number) $ -> (Expr Number)
+          :code $ quote
+            defmacro wrap-add (lhs rhs)
+              quasiquote $ &+ (~ lhs) (~ rhs)
+        'tail-form $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Macro SyntaxList (-> (Expr T)) $ :generics T
+          :code $ quote
+            defmacro tail-form (forms)
+              if (&list:empty? forms)
+                raise "|tail-form expects non-empty list"
+                &list:nth forms $ &- (&list:count forms) 1
+    'tests.macro_lint_3263 $ %{} 'FileEntry
+      :ns $ %{} 'CodeEntry (:doc "|")
+        :code $ quote
+          ns tests.macro_lint_3263
+            :require
+              tests.macro_defs_3263 :refer $ wrap-add tail-form
+      :defs $ {}
+        'id-num $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn Number $ -> Number
+          :code $ quote
+            defn id-num (x) x
+        'compute-option $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn (Option Number) $ -> (Option Number)
+          :code $ quote
+            defn compute-option (item)
+              let-some? ((n item))
+                Some $ wrap-add n 10
+        'compute-result $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn (Result Number String) $ -> (Result Number String)
+          :code $ quote
+            defn compute-result (input)
+              let? ((n input))
+                Result :ok $ -> n (+ 2) (* 3)
+        'main $ %{} 'CodeEntry (:doc "|")
+          :schema $ quote
+            Fn $ -> Number
+          :code $ quote
+            defn main ()
+              let
+                  base $ id-num $ let
+                      seed $ wrap-add 3 4
+                    cond
+                      (&> seed 10) 0
+                      true $ ->> seed (+ 1) (* 2)
+                  from-opt $ match (compute-option $ Some base)
+                    (:some v) v
+                    (:none) 0
+                  from-res $ match (compute-result $ Result :ok from-opt)
+                    (:ok v) v
+                    (:err _msg) 0
+                  picked $ tail-form (100 from-res)
+                if-not (&> picked 0) 0 picked
+"#;
+
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = crate::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let all_project_ns: HashSet<String> = HashSet::from([macro_ns.to_owned(), file_ns.to_owned()]);
+  let runtime_ns: HashSet<String> = HashSet::from([file_ns.to_owned()]);
+  set_project_namespaces(&all_project_ns);
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+
+  let warnings = RefCell::new(vec![]);
+  for def in ["wrap-add", "tail-form"] {
+    ensure_ns_def_compiled(macro_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {macro_ns}/{def} failed: {e}"));
+  }
+  for def in ["id-num", "compute-option", "compute-result", "main"] {
+    ensure_ns_def_compiled(file_ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {file_ns}/{def} failed: {e}"));
+  }
+  assert!(
+    warnings.borrow().iter().all(|w| !all_project_ns.contains(w.location().ns.as_ref())),
+    "unexpected preprocess warnings: {:?}",
+    warnings.borrow()
+  );
+
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled program");
+  let lowered = crate::typed_ir::lower_compiled_program(&compiled, Some(&runtime_ns)).expect("lower to Typed Core IR");
+  let (report, violations) = crate::typed_ir_lint::lint_typed_program(&lowered);
+  assert!(
+    violations.is_empty(),
+    "expected zero Core Lint violations for macro-expanded user program, got: {violations:#?}"
+  );
+  assert_eq!(
+    report.definitions_checked, 4,
+    "expected all 4 runtime user defs to be linted, got {report:?}"
+  );
+
+  let main_fn = runner::evaluate_symbol_from_program("main", file_ns, None, &CallStackList::default()).expect("eval main");
+  let Calcit::Fn { info: main_info, .. } = main_fn else {
+    panic!("expected Fn for main");
+  };
+  let result = runner::run_fn(&[], &main_info, &CallStackList::default()).expect("run main");
+  assert_eq!(result, Calcit::Number(84.0));
+}

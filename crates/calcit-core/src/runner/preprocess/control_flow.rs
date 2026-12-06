@@ -558,6 +558,17 @@ pub(super) fn extract_predicate_bindings_with_literal_equality(
     // (for example `Tuple<Tag, Number>` matching `:list`) instead of widening it.
     let true_binding = if kind == "macro" {
       None
+    } else if kind == "list"
+      && scope_types
+        .get(&sym)
+        .is_some_and(|current| matches!(current.as_ref(), CalcitTypeAnnotation::Syntax(_)))
+    {
+      Some((
+        sym,
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(
+          MacroSyntaxType::Syntax,
+        ))))),
+      ))
     } else {
       let narrowed = tag_annotation(kind);
       let already_matches = scope_types.get(&sym).is_some_and(|current| {
@@ -602,8 +613,26 @@ pub(super) fn extract_predicate_bindings_with_literal_equality(
 
   // Simple type predicates: narrow the true branch to the asserted type
   if let Some(guard) = bundled_predicate_guards().get(pred_name) {
+    let current = scope_types.get(&sym).or(match target {
+      Calcit::Local(local) => Some(&local.type_info),
+      _ => None,
+    });
+    let narrowed = if matches!(pred_name, "list?" | "&list?")
+      && current.is_some_and(|current| matches!(current.as_ref(), CalcitTypeAnnotation::Syntax(_)))
+    {
+      Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(
+        MacroSyntaxType::Syntax,
+      )))))
+    } else if let Some(current) = current
+      && !matches!(current.as_ref(), CalcitTypeAnnotation::Dynamic)
+      && current.is_proven_for(guard)
+    {
+      current.clone()
+    } else {
+      guard.clone()
+    };
     return PredicateNarrowing {
-      true_binding: Some((sym, guard.clone())),
+      true_binding: Some((sym, narrowed)),
       false_binding: None,
     };
   }

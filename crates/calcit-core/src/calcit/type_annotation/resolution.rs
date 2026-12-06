@@ -73,6 +73,12 @@ impl CalcitTypeAnnotation {
       Self::StructValue(struct_def) => format!("struct {}", struct_def.name),
       Self::EnumValue(enum_def) => format!("enum {}", enum_def.name()),
       Self::Dynamic => "dynamic".to_string(),
+      Self::Syntax(contract) => match contract.as_ref() {
+        MacroSyntaxType::Syntax => "Syntax".to_string(),
+        MacroSyntaxType::SyntaxSymbol => "SyntaxSymbol".to_string(),
+        MacroSyntaxType::SyntaxList => "SyntaxList".to_string(),
+        MacroSyntaxType::Expr(inner) => format!("Expr<{}>", inner.to_brief_string_bounded(depth + 1, remaining)),
+      },
       Self::TypeSlot(name) => format!("type-slot({name})"),
       _ => "unknown".to_string(),
     }
@@ -96,6 +102,7 @@ impl CalcitTypeAnnotation {
       Ref(FnOpenReasonNote),
       Nullable(NullableOrigin),
       Variadic,
+      SyntaxExpr,
     }
 
     enum Task<'a> {
@@ -150,6 +157,15 @@ impl CalcitTypeAnnotation {
               tasks.push(Task::BuildUnary(Unary::Variadic));
               tasks.push(Task::Visit(inner, scope));
             }
+            Self::Syntax(contract) => match contract.as_ref() {
+              MacroSyntaxType::Expr(inner) => {
+                tasks.push(Task::BuildUnary(Unary::SyntaxExpr));
+                tasks.push(Task::Visit(inner, scope));
+              }
+              MacroSyntaxType::Syntax | MacroSyntaxType::SyntaxSymbol | MacroSyntaxType::SyntaxList => {
+                values.push(Arc::new(annotation.clone()));
+              }
+            },
             Self::Map(key, value) => {
               tasks.push(Task::BuildMap);
               tasks.push(Task::Visit(value, scope));
@@ -206,6 +222,7 @@ impl CalcitTypeAnnotation {
             Unary::Ref(open_reason) => Self::Ref(inner, open_reason),
             Unary::Nullable(origin) => Self::Nullable(inner, origin),
             Unary::Variadic => Self::Variadic(inner),
+            Unary::SyntaxExpr => Self::Syntax(Arc::new(MacroSyntaxType::Expr(inner))),
           }));
         }
         Task::BuildMap => {

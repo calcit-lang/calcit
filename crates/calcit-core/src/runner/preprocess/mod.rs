@@ -4488,7 +4488,7 @@ fn process_macro_source(
         call_location: ctx.call_location.clone(),
       },
     )?;
-    if matches!(phase, MacroSourcePhase::Check) && matches!(info.name.as_ref(), "let?" | "let-some?") {
+    if matches!(phase, MacroSourcePhase::Check) {
       validate_macro_expansion_result(
         info.name.as_ref(),
         info.signature.as_ref(),
@@ -4563,7 +4563,12 @@ fn process_macro_source(
         let enclosing_generics = ctx.scope_types.generic_names();
         let has_unbound_macro_var = resolved_expected
           .any_component(|annotation| matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if !enclosing_generics.contains(name)));
+        let fixed_inputs = info.signature.required_inputs.len() + info.signature.optional_inputs.len();
+        let tail_polymorphic_rest = is_tail_polymorphic_rest_input(&info.signature);
         let has_open_or_deferred_expr_input = args.iter().enumerate().any(|(idx, arg)| {
+          if tail_polymorphic_rest && idx >= fixed_inputs && idx + 1 < args.len() {
+            return false;
+          }
           let Some(MacroSyntaxType::Expr(param)) = macro_input_contract(&info.signature, idx) else {
             return false;
           };

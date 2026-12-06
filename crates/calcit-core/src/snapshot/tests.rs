@@ -2741,9 +2741,14 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
     };
     assert!(signature.is_strict(), "{def_name} should use a phase-aware contract");
     assert!(signature.capabilities.is_empty(), "{def_name} should be compile-time pure");
+    assert_eq!(
+      signature.generics.iter().map(AsRef::as_ref).collect::<Vec<_>>(),
+      vec!["T"],
+      "{def_name} generics"
+    );
     assert!(
-      matches!(signature.expansion, crate::calcit::MacroExpansionType::Expr(ref inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)),
-      "{def_name} should explicitly retain a dynamic expression result"
+      matches!(signature.expansion, crate::calcit::MacroExpansionType::Expr(ref inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")),
+      "{def_name} should express a transparent generic Expr<T> result"
     );
   }
 
@@ -2773,19 +2778,20 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
   };
   assert!(def_signature.is_strict());
   assert!(def_signature.capabilities.is_empty());
+  assert_eq!(def_signature.generics.iter().map(AsRef::as_ref).collect::<Vec<_>>(), vec!["T"]);
   assert!(matches!(
     def_signature.required_inputs.as_slice(),
     [
       crate::calcit::MacroSyntaxType::SyntaxSymbol,
       crate::calcit::MacroSyntaxType::Expr(value)
-    ] if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
+    ] if matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
   ));
   assert!(def_signature.optional_inputs.is_empty());
   assert!(def_signature.rest_input.is_none());
   assert!(matches!(
     def_signature.expansion,
     crate::calcit::MacroExpansionType::Expr(ref value)
-      if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
+      if matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
   ));
 
   for (def_name, expected_output, rest_is_list) in [
@@ -2830,25 +2836,14 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
     assert!(signature.capabilities.is_empty(), "{def_name} should be compile-time pure");
     assert!(signature.optional_inputs.is_empty(), "{def_name} should not have optional inputs");
     match def_name {
-      "->" => {
+      "->" | "->%" => {
+        assert_eq!(signature.generics.iter().map(AsRef::as_ref).collect::<Vec<_>>(), vec!["A", "T"]);
         assert!(matches!(
           signature.required_inputs.as_slice(),
           [crate::calcit::MacroSyntaxType::Expr(value)]
-            if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
+            if matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "A")
         ));
         assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
-      }
-      "->%" => {
-        assert!(matches!(
-          signature.required_inputs.as_slice(),
-          [crate::calcit::MacroSyntaxType::Expr(value)]
-            if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref value))
-            if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
       }
       "\\" => {
         assert!(signature.required_inputs.is_empty());
@@ -2866,7 +2861,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       assert!(matches!(
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref output)
-          if matches!(output.as_ref(), CalcitTypeAnnotation::Dynamic)
+          if matches!(output.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
       ));
     }
   }
@@ -2886,7 +2881,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "let[]" => assert!(matches!(
         signature.required_inputs.as_slice(),
         [crate::calcit::MacroSyntaxType::SyntaxList, crate::calcit::MacroSyntaxType::Expr(value)]
-          if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
+          if matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "A")
       )),
       "struct-with" => assert!(matches!(
         signature.required_inputs.as_slice(),
@@ -2908,18 +2903,25 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
         crate::calcit::MacroExpansionType::Expr(ref output)
           if matches!(output.as_ref(), CalcitTypeAnnotation::Custom(kind) if kind.as_ref() == &Calcit::tag("struct"))
       ));
-    } else {
+    } else if def_name == "swap!" {
       assert!(matches!(
         signature.rest_input,
         Some(crate::calcit::MacroSyntaxType::Expr(ref value))
           if matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
       ));
+      assert!(matches!(
+        signature.expansion,
+        crate::calcit::MacroExpansionType::Expr(ref output)
+          if matches!(output.as_ref(), CalcitTypeAnnotation::Dynamic)
+      ));
+    } else {
+      assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       let expected_unit = def_name == "&doseq";
       assert!(matches!(
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref output)
           if (expected_unit && matches!(output.as_ref(), CalcitTypeAnnotation::Unit))
-            || (!expected_unit && matches!(output.as_ref(), CalcitTypeAnnotation::Dynamic))
+            || (!expected_unit && matches!(output.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T"))
       ));
     }
   }
@@ -2950,9 +2952,10 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
     };
     assert!(signature.is_strict(), "{def_name} should use a phase-aware contract");
     assert!(signature.capabilities.is_empty(), "{def_name} should be compile-time pure");
+    assert_eq!(signature.generics.len(), 2);
     assert_eq!(signature.required_inputs.len(), 2);
     assert!(signature.required_inputs.iter().all(
-      |input| matches!(input, crate::calcit::MacroSyntaxType::Expr(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic))
+      |input| matches!(input, crate::calcit::MacroSyntaxType::Expr(inner) if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(_)))
     ));
     assert!(matches!(
       signature.expansion,
@@ -2995,52 +2998,32 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
           [crate::calcit::MacroSyntaxType::Expr(inner)]
             if matches!(inner.as_ref(), CalcitTypeAnnotation::Bool)
         ));
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref inner))
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
+        assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       }
       "if-not" => {
         assert!(matches!(
           signature.required_inputs.as_slice(),
           [
             crate::calcit::MacroSyntaxType::Expr(cond),
-            crate::calcit::MacroSyntaxType::Expr(body)
+            crate::calcit::MacroSyntaxType::Syntax
           ] if matches!(cond.as_ref(), CalcitTypeAnnotation::Bool)
-            && matches!(body.as_ref(), CalcitTypeAnnotation::Dynamic)
         ));
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref inner))
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
+        assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       }
       "if-let" => {
         assert!(matches!(
           signature.required_inputs.as_slice(),
-          [
-            crate::calcit::MacroSyntaxType::SyntaxList,
-            crate::calcit::MacroSyntaxType::Expr(inner)
-          ] if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+          [crate::calcit::MacroSyntaxType::SyntaxList, crate::calcit::MacroSyntaxType::Syntax]
         ));
         assert!(signature.optional_inputs.is_empty());
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref inner))
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
+        assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       }
       "when-let" => {
         assert!(matches!(
           signature.required_inputs.as_slice(),
           [crate::calcit::MacroSyntaxType::SyntaxList]
         ));
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref inner))
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
+        assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       }
       _ => unreachable!(),
     }
@@ -3052,7 +3035,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
             inner.as_ref(),
             CalcitTypeAnnotation::TypeRef(name, args)
               if matches!(name.as_ref(), "Option" | "calcit.core/Option")
-                && matches!(args.as_slice(), [item] if matches!(item.as_ref(), CalcitTypeAnnotation::Dynamic))
+                && matches!(args.as_slice(), [item] if matches!(item.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v.as_ref() == "T"))
           )
       ));
     } else if def_name == "or" {
@@ -3071,7 +3054,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       assert!(matches!(
         signature.expansion,
         crate::calcit::MacroExpansionType::Expr(ref inner)
-          if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+          if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v.as_ref() == "T")
       ));
     }
   }
@@ -3086,14 +3069,14 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
     assert!(matches!(
       signature.expansion,
       crate::calcit::MacroExpansionType::Expr(ref inner)
-        if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+        if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "T")
     ));
     match def_name {
       "struct-match" | "&struct-match-internal" | "case" => {
         assert!(matches!(
           signature.required_inputs.as_slice(),
           [crate::calcit::MacroSyntaxType::Expr(inner)]
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+            if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(name) if name.as_ref() == "A")
         ));
         assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::SyntaxList)));
       }
@@ -3104,14 +3087,10 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
             crate::calcit::MacroSyntaxType::Expr(inner),
             crate::calcit::MacroSyntaxType::Expr(empty_branch),
             crate::calcit::MacroSyntaxType::SyntaxList
-          ] if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
-            && matches!(empty_branch.as_ref(), CalcitTypeAnnotation::Dynamic)
+          ] if matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(a) if a.as_ref() == "A")
+            && matches!(empty_branch.as_ref(), CalcitTypeAnnotation::TypeVar(b) if b.as_ref() == "B")
         ));
-        assert!(matches!(
-          signature.rest_input,
-          Some(crate::calcit::MacroSyntaxType::Expr(ref body))
-            if matches!(body.as_ref(), CalcitTypeAnnotation::Dynamic)
-        ));
+        assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::Syntax)));
       }
       "&case" => {
         assert!(matches!(
@@ -3120,8 +3099,8 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
             crate::calcit::MacroSyntaxType::Expr(item),
             crate::calcit::MacroSyntaxType::Expr(default),
             crate::calcit::MacroSyntaxType::SyntaxList
-          ] if matches!(item.as_ref(), CalcitTypeAnnotation::Dynamic)
-            && matches!(default.as_ref(), CalcitTypeAnnotation::Dynamic)
+          ] if matches!(item.as_ref(), CalcitTypeAnnotation::TypeVar(a) if a.as_ref() == "A")
+            && matches!(default.as_ref(), CalcitTypeAnnotation::TypeVar(b) if b.as_ref() == "B")
         ));
         assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::SyntaxList)));
       }
@@ -3144,8 +3123,7 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "%{}" => {
         assert!(matches!(
           signature.required_inputs.as_slice(),
-          [crate::calcit::MacroSyntaxType::Expr(inner)]
-            if matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+          [crate::calcit::MacroSyntaxType::Syntax]
         ));
         assert!(matches!(signature.rest_input, Some(crate::calcit::MacroSyntaxType::SyntaxList)));
       }
@@ -3169,8 +3147,8 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
           if matches!(
             inner.as_ref(),
             CalcitTypeAnnotation::Map(key, value)
-              if matches!(key.as_ref(), CalcitTypeAnnotation::Dynamic)
-                && matches!(value.as_ref(), CalcitTypeAnnotation::Dynamic)
+              if matches!(key.as_ref(), CalcitTypeAnnotation::TypeVar(k) if k.as_ref() == "K")
+                && matches!(value.as_ref(), CalcitTypeAnnotation::TypeVar(v) if v.as_ref() == "V")
           )
       ));
     }
@@ -3192,17 +3170,11 @@ fn test_load_snapshot_preserves_selected_real_world_schemas() {
       "calcit.test/{def_name} should be compile-time pure"
     );
     assert_eq!(signature.required_inputs.len(), expected_input_count);
-    let expected_input_type = if def_name == "is" {
-      &CalcitTypeAnnotation::Bool
-    } else {
-      &CalcitTypeAnnotation::Dynamic
-    };
-    assert!(
-      signature
-        .required_inputs
-        .iter()
-        .all(|input| matches!(input, crate::calcit::MacroSyntaxType::Expr(inner) if inner.as_ref() == expected_input_type))
-    );
+    assert!(signature.required_inputs.iter().all(|input| match input {
+      crate::calcit::MacroSyntaxType::Expr(inner) if def_name == "is" => inner.as_ref() == &CalcitTypeAnnotation::Bool,
+      crate::calcit::MacroSyntaxType::Expr(inner) => matches!(inner.as_ref(), CalcitTypeAnnotation::TypeVar(_)),
+      _ => false,
+    }));
     let expected = if def_name == "throws?" {
       &CalcitTypeAnnotation::Bool
     } else {

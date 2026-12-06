@@ -130,6 +130,16 @@ impl CalcitTypeAnnotation {
     }
   }
 
+  pub(super) fn impl_references_match(actual: &CalcitImpl, expected: &CalcitImpl) -> bool {
+    actual.name == expected.name
+      && actual.fields == expected.fields
+      && match (actual.origin(), expected.origin()) {
+        (None, None) => true,
+        (Some(actual_trait), Some(expected_trait)) => Self::trait_references_match(actual_trait, expected_trait),
+        _ => false,
+      }
+  }
+
   pub(super) fn impl_matches_trait(imp: &CalcitImpl, expected_trait: &CalcitTrait) -> bool {
     let Some(origin) = imp.origin() else {
       return false;
@@ -492,7 +502,11 @@ impl CalcitTypeAnnotation {
       (Self::Never, _) => true,
       (_, Self::Never) => false,
       (Self::Macro(actual), Self::Macro(expected)) => actual == expected,
-      (Self::Syntax(actual), Self::Syntax(expected)) => actual == expected,
+      (Self::Syntax(actual), Self::Syntax(expected)) => match (actual.as_ref(), expected.as_ref()) {
+        (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.compatible_with_bindings(e, bindings),
+        (_, MacroSyntaxType::Syntax) => true,
+        _ => actual == expected,
+      },
       (Self::TypeVar(actual), Self::TypeVar(expected)) if actual == expected => true,
       // Macro-expanded callback hints may carry an outer generic as an
       // unresolved zero-argument TypeRef because the generated local function
@@ -770,6 +784,9 @@ impl CalcitTypeAnnotation {
         // keeps two evaluated nominal identities distinct.
         Self::trait_references_match(actual, expected)
       }
+      (Self::Custom(a), Self::Custom(b)) if let (Calcit::Impl(actual), Calcit::Impl(expected)) = (a.as_ref(), b.as_ref()) => {
+        Self::impl_references_match(actual, expected)
+      }
       (Self::Custom(a), Self::Custom(b)) => a.as_ref() == b.as_ref(),
       (Self::StructValue(a), Self::StructValue(b)) => Self::struct_nominal_match(a, b).unwrap_or_else(|| a.name == b.name),
       (Self::StructValue(a), Self::Struct(b, _)) => Self::struct_nominal_match(a, b).unwrap_or_else(|| a.name == b.name),
@@ -853,6 +870,38 @@ impl CalcitTypeAnnotation {
         }
         true
       }
+      (actual, Self::Syntax(expected)) => match expected.as_ref() {
+        MacroSyntaxType::Syntax => actual.is_syntax_node_compatible(bindings),
+        MacroSyntaxType::SyntaxSymbol => matches!(actual, Self::Symbol),
+        MacroSyntaxType::SyntaxList => match actual {
+          Self::List(inner) => inner.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings),
+          Self::Tuple(items) => items
+            .iter()
+            .all(|item| item.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings)),
+          _ => false,
+        },
+        MacroSyntaxType::Expr(expected_inner) => actual.compatible_with_bindings(expected_inner, bindings),
+      },
+      _ => false,
+    }
+  }
+
+  fn is_syntax_node_compatible(&self, bindings: &mut TypeBindings) -> bool {
+    match self {
+      Self::Syntax(_)
+      | Self::Symbol
+      | Self::Tag
+      | Self::String
+      | Self::Number
+      | Self::Numeric(_)
+      | Self::Bool
+      | Self::Unit
+      | Self::Nil
+      | Self::CirruQuote => true,
+      Self::List(inner) => inner.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings),
+      Self::Tuple(items) => items
+        .iter()
+        .all(|item| item.compatible_with_bindings(&Self::Syntax(Arc::new(MacroSyntaxType::Syntax)), bindings)),
       _ => false,
     }
   }
@@ -982,6 +1031,12 @@ impl CalcitTypeAnnotation {
       },
       (Self::Dynamic, _) => NeedsBoundary(Boundary::Dynamic),
       (Self::Syntax(_), expected) if !matches!(expected, Self::Syntax(_)) => NeedsBoundary(Boundary::SyntaxValue),
+      (Self::Syntax(actual), Self::Syntax(expected)) => match (actual.as_ref(), expected.as_ref()) {
+        (MacroSyntaxType::Expr(a), MacroSyntaxType::Expr(e)) => a.prove_with_staged_bindings_in_fresh(e, bindings, bind_never_vars),
+        (_, MacroSyntaxType::Syntax) => Proven,
+        _ if actual == expected => Proven,
+        _ => Mismatch,
+      },
       // A broad runtime family does not contradict a particular nominal
       // identity, but it cannot prove that identity without a checked boundary.
       (Self::Custom(actual), expected)

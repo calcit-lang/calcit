@@ -305,8 +305,16 @@ pub(crate) fn select_fn_case(
   }
 
   // Macro bodies pass SyntaxList (`List Syntax`) to polymorphic core functions
-  // with untyped callbacks; keep them on the open fallback path.
+  // with untyped callbacks; keep them on the open fallback path unless a case
+  // explicitly specializes on `Syntax`.
+  let cases_declare_syntax = signature.cases.iter().any(|case| {
+    case
+      .arg_types
+      .first()
+      .is_some_and(|arg| arg.any_component(|t| matches!(t, T::Syntax(_))))
+  });
   if fn_ns == calcit::CORE_NS
+    && !cases_declare_syntax
     && let T::List(item) = expanded_receiver.as_ref()
     && is_syntax_member(item)
   {

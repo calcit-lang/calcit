@@ -297,6 +297,7 @@ impl CalcitTypeAnnotation {
         sum_type: None,
       }),
       Self::TraitSet(_) => Calcit::Nil,
+      Self::Syntax(_) => Self::quote_symbol(&Arc::from("Syntax")),
       Self::Dynamic => Calcit::Tag(EdnTag::from("dynamic")),
       _ => Calcit::Nil,
     }
@@ -494,6 +495,12 @@ impl CalcitTypeAnnotation {
         ))],
       ),
       Self::TypeSlot(name) => Edn::Symbol(Arc::from(format!("*{name}"))),
+      Self::Syntax(contract) => match contract.as_ref() {
+        MacroSyntaxType::Syntax => Edn::Symbol(Arc::from("Syntax")),
+        MacroSyntaxType::SyntaxSymbol => Edn::Symbol(Arc::from("SyntaxSymbol")),
+        MacroSyntaxType::SyntaxList => Edn::Symbol(Arc::from("SyntaxList")),
+        MacroSyntaxType::Expr(inner) => Edn::enum_value("Expr", vec![inner.to_type_edn()]),
+      },
       // Anything else falls back to dynamic
       _ => Edn::Symbol(Arc::from("Dynamic")),
     }

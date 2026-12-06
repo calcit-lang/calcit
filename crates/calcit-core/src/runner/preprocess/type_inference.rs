@@ -948,13 +948,18 @@ pub(super) fn bind_pattern_scope(pattern: &Calcit, scope: &mut ScopeTypes) {
 pub(super) fn core_let_scope(items: &CalcitList, scope_types: &ScopeTypes) -> ScopeTypes {
   let mut scope = scope_types.clone();
   if let Some(Calcit::List(pair)) = items.get(1)
-    && let (Some(Calcit::Local(local)), Some(value)) = (pair.first(), pair.get(1))
+    && let (Some(binder), Some(value)) = (pair.first(), pair.get(1))
+    && let Some(sym) = match binder {
+      Calcit::Local(local) => Some(&local.sym),
+      Calcit::Symbol { sym, .. } if sym.as_ref() != "_" => Some(sym),
+      _ => None,
+    }
   {
     let (evidence, complete) = resolve_type_and_impl_completeness(value, scope_types);
     let evidence = evidence.unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
-    scope.insert(local.sym.clone(), evidence);
+    scope.insert(sym.clone(), evidence);
     if !complete {
-      scope.mark_incomplete_impls(local.sym.clone());
+      scope.mark_incomplete_impls(sym.clone());
     }
   }
   scope
@@ -1396,6 +1401,11 @@ pub(crate) fn infer_return_type_from_compiled_callable(
       }
       return Some(invocation_return_type(info, declared_return, definition_marks_async(ns, def)));
     }
+  }
+  if let CalcitTypeAnnotation::Macro(signature) = declared_schema.as_ref()
+    && let Some(inferred) = infer_macro_call_return_type(ns, def, signature, &call_args, scope_types)
+  {
+    return Some(inferred);
   }
 
   // Prefer compiled callable metadata. The four core enum constructors are
@@ -2276,6 +2286,23 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
         Calcit::Syntax(CalcitSyntax::Quote, _) if xs.len() == 2 && matches!(xs.get(1), Some(Calcit::Symbol { .. })) => {
           Some(Arc::new(CalcitTypeAnnotation::Symbol))
         }
+        Calcit::Syntax(CalcitSyntax::Gensym, _) => Some(Arc::new(CalcitTypeAnnotation::Symbol)),
+        Calcit::Syntax(CalcitSyntax::Quasiquote, _) => match xs.get(1) {
+          Some(Calcit::List(template))
+            if !matches!(
+              template.first(),
+              Some(Calcit::Syntax(
+                CalcitSyntax::MacroInterpolate | CalcitSyntax::MacroInterpolateSpread,
+                _
+              ))
+            ) && !matches!(template.first(), Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "~" | "~@")) =>
+          {
+            Some(Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Syntax(
+              Arc::new(calcit::MacroSyntaxType::Syntax),
+            )))))
+          }
+          _ => Some(Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax)))),
+        },
 
         // &let expression: infer from final expression (last element)
         Calcit::Syntax(CalcitSyntax::CoreLet, _) => {
@@ -2347,7 +2374,15 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           .map(|form| {
             let lexical_generics =
               crate::calcit::type_annotation::free_type_variable_names(&scope_types.values().cloned().collect::<Vec<_>>());
-            CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &lexical_generics)
+            let desugared = if matches!(form, Calcit::Trait(_)) {
+              None
+            } else {
+              crate::calcit::type_expr::desugar_quoted_form(form)
+                .or_else(|| crate::calcit::type_expr::desugar_bare_form(form))
+                .and_then(Result::ok)
+            };
+            let parsed_form = desugared.as_ref().unwrap_or(form);
+            CalcitTypeAnnotation::parse_type_annotation_form_with_generics(parsed_form, &lexical_generics)
           })
           .map(resolve_program_trait_refs_for_body),
 
@@ -2372,12 +2407,18 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           ))
         }),
 
-        Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs
-          .get(2)
-          .map(|form| CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[])),
+        Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs.get(2).map(|form| {
+          let desugared = crate::calcit::type_expr::desugar_quoted_form(form)
+            .or_else(|| crate::calcit::type_expr::desugar_bare_form(form))
+            .and_then(Result::ok);
+          CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[])
+        }),
 
         Calcit::Syntax(CalcitSyntax::TryParseCirruEdnAs | CalcitSyntax::TryDecodeMapAs, _) => xs.get(2).map(|form| {
-          let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[]);
+          let desugared = crate::calcit::type_expr::desugar_quoted_form(form)
+            .or_else(|| crate::calcit::type_expr::desugar_bare_form(form))
+            .and_then(Result::ok);
+          let target = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(form), &[]);
           Arc::new(CalcitTypeAnnotation::TypeRef(
             Arc::from("calcit.core/Result"),
             Arc::new(vec![target, Arc::new(CalcitTypeAnnotation::String)]),
@@ -2852,12 +2893,21 @@ fn resolve_impl_origin(value: &Calcit, scope_types: &ScopeTypes) -> Option<(EdnT
       _ => lookup_source_backed_trait_def(&import.ns, &import.def)
         .map(|trait_def| Arc::new(trait_def.with_definition_ref(&import.ns, &import.def))),
     },
-    Calcit::Symbol { sym, info, .. } => match resolve_program_value_for_preprocess(&info.at_ns, sym, None) {
-      Some(Calcit::Trait(trait_def)) => Some(trait_def),
-      _ => super::resolve_trait_reference_target(value, &info.at_ns).and_then(|(ns, def)| {
-        lookup_source_backed_trait_def(&ns, &def).map(|trait_def| Arc::new(trait_def.with_definition_ref(&ns, &def)))
-      }),
-    },
+    Calcit::Symbol { sym, info, .. } => {
+      if let Some(local_type) = scope_types.get(sym) {
+        let resolved = resolve_trait_type_ref(local_type.clone());
+        return resolved
+          .as_trait_definition()
+          .cloned()
+          .map(|trait_def| (trait_def.name.clone(), Some(Arc::new(trait_def))));
+      }
+      match resolve_program_value_for_preprocess(&info.at_ns, sym, None) {
+        Some(Calcit::Trait(trait_def)) => Some(trait_def),
+        _ => super::resolve_trait_reference_target(value, &info.at_ns).and_then(|(ns, def)| {
+          lookup_source_backed_trait_def(&ns, &def).map(|trait_def| Arc::new(trait_def.with_definition_ref(&ns, &def)))
+        }),
+      }
+    }
     Calcit::Local(_) => resolve_type_value(value, scope_types)
       .and_then(|annotation| annotation.as_trait_definition().cloned())
       .map(Arc::new),
@@ -3007,7 +3057,13 @@ fn infer_trait_value(xs: &CalcitList, scope_types: &ScopeTypes) -> Option<Calcit
     args[2] = Calcit::from(CalcitList::from(resolved.as_slice()));
   }
   match builtins::meta::trait_new(&args).ok()? {
-    Calcit::Trait(trait_def) => Some(trait_def.as_ref().clone()),
+    Calcit::Trait(trait_def) => {
+      let mut inferred = trait_def.as_ref().clone();
+      // Static inference is not runtime trait evaluation; clear `runtime_id` so
+      // repeated inference passes over the same source form agree nominally.
+      inferred.runtime_id = None;
+      Some(inferred)
+    }
     _ => None,
   }
 }
@@ -4349,8 +4405,86 @@ pub(crate) fn tuple_literal_index(index: &Calcit, arity: usize) -> Result<usize,
   }
 }
 
+fn infer_macro_call_return_type(
+  ns: &str,
+  def: &str,
+  signature: &calcit::MacroSignature,
+  call_args: &CalcitList,
+  scope_types: &ScopeTypes,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let min = signature.required_inputs.len();
+  let max = min + signature.optional_inputs.len();
+  if call_args.len() < min
+    || (signature.rest_input.is_none() && call_args.len() > max)
+    || call_args.iter().any(super::type_checking::may_rebind_local)
+  {
+    return None;
+  }
+
+  if ns == calcit::CORE_NS && program::has_bundled_core_source() {
+    let lowered = match def {
+      "let" => super::try_lower_core_let_macro(call_args, ns),
+      "cond" => super::native_macros::try_lower_core_cond_macro(call_args, ns),
+      "->" => super::native_macros::try_lower_core_thread_first_macro(call_args),
+      "->>" => super::native_macros::try_lower_core_thread_last_macro(call_args),
+      "if-not" => super::native_macros::try_lower_core_if_not_macro(call_args, ns),
+      "when" => super::native_macros::try_lower_core_when_macro(call_args, ns),
+      "when-not" => super::native_macros::try_lower_core_when_not_macro(call_args, ns),
+      "let-some?" => super::native_macros::try_lower_core_let_some_macro(call_args, ns),
+      "{}" => super::try_lower_core_map_macro(call_args),
+      _ => None,
+    };
+    if let Some(lowered) = lowered {
+      return infer_type_from_expr(&lowered, scope_types);
+    }
+  }
+
+  let calcit::MacroExpansionType::Expr(expected) = &signature.expansion else {
+    return None;
+  };
+  let tail_polymorphic_rest = super::is_tail_polymorphic_rest_input(signature);
+  let mut bindings = HashMap::new();
+  for (idx, arg) in call_args.iter().enumerate() {
+    let Some(contract) = super::macro_input_contract(signature, idx) else {
+      continue;
+    };
+    match contract {
+      calcit::MacroSyntaxType::Syntax => {}
+      calcit::MacroSyntaxType::SyntaxSymbol => {
+        if !matches!(arg, Calcit::Symbol { .. }) {
+          return None;
+        }
+      }
+      calcit::MacroSyntaxType::SyntaxList => {
+        if !matches!(arg, Calcit::List(_)) {
+          return None;
+        }
+      }
+      calcit::MacroSyntaxType::Expr(param) => {
+        if tail_polymorphic_rest && idx >= max && idx + 1 < call_args.len() {
+          continue;
+        }
+        let actual = infer_type_from_expr(arg, scope_types)?;
+        if matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic)
+          || !actual.as_ref().compatible_with_bindings(param.as_ref(), &mut bindings)
+        {
+          return None;
+        }
+      }
+    }
+  }
+
+  let resolved = expected.substitute_type_vars(&bindings);
+  let enclosing_generics = scope_types.generic_names();
+  let has_unbound_macro_var = resolved
+    .any_component(|annotation| matches!(annotation, CalcitTypeAnnotation::TypeVar(name) if !enclosing_generics.contains(name)));
+  (!has_unbound_macro_var).then_some(resolved)
+}
+
 fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_types: &ScopeTypes) -> Arc<CalcitTypeAnnotation> {
+  let syntax_type = || Arc::new(CalcitTypeAnnotation::Syntax(Arc::new(calcit::MacroSyntaxType::Syntax)));
   let mut inferred: Option<Arc<CalcitTypeAnnotation>> = None;
+  let mut saw_syntax = false;
   for value in values {
     let Some(next) = resolve_type_value(value, scope_types) else {
       return calcit::DYNAMIC_TYPE.clone();
@@ -4358,6 +4492,7 @@ fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_ty
     if matches!(next.as_ref(), CalcitTypeAnnotation::Dynamic) {
       return calcit::DYNAMIC_TYPE.clone();
     }
+    saw_syntax |= super::checked_call_contract::is_syntax_member(&next);
     match &inferred {
       Some(current)
         if matches!(current.as_ref(), CalcitTypeAnnotation::Fn(_)) && matches!(next.as_ref(), CalcitTypeAnnotation::Fn(_)) =>
@@ -4377,7 +4512,24 @@ fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_ty
         return calcit::DYNAMIC_TYPE.clone();
       }
       Some(current) if !current.as_ref().is_proven_for(next.as_ref()) || !next.as_ref().is_proven_for(current.as_ref()) => {
-        return calcit::DYNAMIC_TYPE.clone();
+        let syntax = syntax_type();
+        let impl_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("impl"))));
+        let trait_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait"))));
+        let struct_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def"))));
+        let enum_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def"))));
+        if saw_syntax && current.as_ref().is_proven_for(&syntax) && next.as_ref().is_proven_for(&syntax) {
+          inferred = Some(syntax);
+        } else if current.as_ref().is_proven_for(&impl_family) && next.as_ref().is_proven_for(&impl_family) {
+          inferred = Some(impl_family);
+        } else if current.as_ref().is_proven_for(&trait_family) && next.as_ref().is_proven_for(&trait_family) {
+          inferred = Some(trait_family);
+        } else if current.as_ref().is_proven_for(&struct_def_family) && next.as_ref().is_proven_for(&struct_def_family) {
+          inferred = Some(struct_def_family);
+        } else if current.as_ref().is_proven_for(&enum_def_family) && next.as_ref().is_proven_for(&enum_def_family) {
+          inferred = Some(enum_def_family);
+        } else {
+          return calcit::DYNAMIC_TYPE.clone();
+        }
       }
       Some(_) => {}
       None => inferred = Some(next),

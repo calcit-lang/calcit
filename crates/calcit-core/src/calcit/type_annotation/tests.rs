@@ -4320,3 +4320,61 @@ fn dyn_trait_and_any_have_distinct_ordering() {
     dyn_show.cmp(&CalcitTypeAnnotation::Any).reverse()
   );
 }
+
+#[test]
+fn closed_syntax_type_annotation_parses_roundtrips_and_enforces_directional_proof() {
+  let syntax_form = Calcit::List(Arc::new(CalcitList::from(&[
+    Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+    symbol("Syntax"),
+  ])));
+  let parsed_syntax = CalcitTypeAnnotation::parse_type_annotation_form(&syntax_form);
+  assert_eq!(
+    parsed_syntax.as_ref(),
+    &CalcitTypeAnnotation::Syntax(Arc::new(MacroSyntaxType::Syntax))
+  );
+  assert_eq!(parsed_syntax.to_brief_string(), "Syntax");
+
+  let list_syntax_form = Calcit::List(Arc::new(CalcitList::from(&[symbol("::"), syntax_form.clone()])));
+  let list_syntax_applied = Calcit::List(Arc::new(CalcitList::from(&[
+    symbol("::"),
+    Calcit::List(Arc::new(CalcitList::from(&[
+      Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+      symbol("List"),
+    ]))),
+    syntax_form,
+  ])));
+  assert_eq!(CalcitTypeAnnotation::parse_type_annotation_form(&list_syntax_form), parsed_syntax);
+
+  let parsed_list_syntax = CalcitTypeAnnotation::parse_type_annotation_form(&list_syntax_applied);
+  assert_eq!(parsed_list_syntax.as_ref(), &CalcitTypeAnnotation::List(parsed_syntax.clone()));
+
+  // Round-trip `Syntax` through both EDN and Calcit, and parameterized `List Syntax` through schema EDN.
+  let syntax_via_calcit = CalcitTypeAnnotation::parse_type_annotation_form(&parsed_syntax.to_calcit());
+  assert_eq!(syntax_via_calcit, parsed_syntax);
+  for expected in [&parsed_syntax, &parsed_list_syntax] {
+    let via_edn = CalcitTypeAnnotation::parse_type_annotation_form(&CalcitTypeAnnotation::edn_type_to_calcit(&expected.to_type_edn()));
+    assert_eq!(&via_edn, expected);
+  }
+
+  // Directional closed-AST proofs: concrete syntax atoms and `List Syntax`
+  // prove `Syntax`, while `Syntax` requires an explicit boundary before concrete value types.
+  for atom in [
+    CalcitTypeAnnotation::Symbol,
+    CalcitTypeAnnotation::Tag,
+    CalcitTypeAnnotation::Number,
+    CalcitTypeAnnotation::String,
+    CalcitTypeAnnotation::Bool,
+    CalcitTypeAnnotation::Nil,
+  ] {
+    assert!(atom.is_proven_for(&parsed_syntax), "{atom:?} should prove Syntax");
+    assert!(
+      !parsed_syntax.is_proven_for(&atom),
+      "closed Syntax must not implicitly flow into {atom:?}"
+    );
+  }
+  assert!(parsed_list_syntax.is_proven_for(&parsed_syntax));
+  assert!(
+    !parsed_syntax.is_proven_for(&CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+    "closed Syntax must not implicitly flow into List<Number>"
+  );
+}
