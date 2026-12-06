@@ -10882,3 +10882,617 @@ fn generic_arg_preprocess_order_defers_contextual_tags_only_when_concrete_peer_s
   assert_eq!(order, vec![0, 1, 2]);
   assert!(!reordered);
 }
+
+#[test]
+fn native_core_macro_lowerers_record_native_fast_path_metrics() {
+  let _program_guard = lock_preprocess_test_state();
+  let _cache_guard = runner::macro_cache::TEST_LOCK.lock().expect("serialize macro metrics");
+  let ns = "tests.native-core-macros-metrics";
+  let def = "exercise-macros";
+  let core = crate::load_core_snapshot().expect("embedded core");
+
+  let parsed_cirru = cirru_parser::parse(
+    r#"
+defn exercise-macros (flag x)
+  let
+      c $ cond
+        flag $ -> x (&+ 2) (&* 3)
+        true $ ->> x (&- 10) (&+ 1)
+      side $ ref 0
+      _w1 $ when flag (reset! side 1) 99
+      _w2 $ when-not flag (reset! side 2) 88
+      _i2 $ if-not flag (reset! side 3)
+      branch $ if-not flag 10 20
+      r $ let?
+          a $ Result :ok c
+          _ $ Result :ok branch
+          b $ Result :ok $ deref side
+        Result :ok $ &+ a b
+      o $ let-some?
+          m $ Some branch
+          _ $ Some 0
+        Some $ &+ m 5
+    [] r o
+"#,
+  )
+  .expect("parse Cirru snippet");
+  let source_code = code_to_calcit(&parsed_cirru[0], ns, def, vec![]).expect("convert Cirru to Calcit");
+  let schema = Arc::new(CalcitTypeAnnotation::from_function_parts(
+    vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::Number)],
+    calcit::DYNAMIC_TYPE.clone(),
+  ));
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code.insert(
+      Arc::from(ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::from([(
+          Arc::from(def),
+          program::ProgramDefEntry {
+            tags: Default::default(),
+            code: source_code,
+            schema,
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        )]),
+      },
+    );
+  }
+
+  // Pre-warm core definitions so metrics and warnings isolate the target function.
+  let warmup_warnings = RefCell::new(vec![]);
+  for core_def in [
+    calcit::BUILTIN_IMPLS_ENTRY,
+    "cond",
+    "->",
+    "->>",
+    "when",
+    "when-not",
+    "if-not",
+    "let?",
+    "let-some?",
+    "Result",
+    "Option",
+    "Some",
+    "ref",
+    "deref",
+  ] {
+    ensure_ns_def_compiled(calcit::CORE_NS, core_def, &warmup_warnings, &CallStackList::default())
+      .expect("warm core helper definition");
+  }
+
+  runner::macro_metrics::reset(true);
+  let warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default()).expect("compile exercise-macros");
+  let report_str = runner::macro_metrics::report_json().expect("serialize macro metrics");
+  runner::macro_metrics::reset(false);
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == ns)
+    .cloned()
+    .collect();
+  assert!(project_warnings.is_empty(), "unexpected warnings: {project_warnings:?}");
+
+  let report: serde_json::Value = serde_json::from_str(&report_str).expect("parse macro metrics JSON");
+  for macro_name in [
+    "calcit.core/cond",
+    "calcit.core/->",
+    "calcit.core/->>",
+    "calcit.core/when",
+    "calcit.core/when-not",
+    "calcit.core/if-not",
+    "calcit.core/let?",
+    "calcit.core/let-some?",
+  ] {
+    let entry = &report["macros"][macro_name];
+    let expansions = entry["expansions"].as_u64().unwrap_or(0);
+    assert!(expansions >= 1, "expected {macro_name} to record expansions, got: {entry}");
+    assert_eq!(
+      entry["cacheBypasses"]["native-fast-path"].as_u64(),
+      Some(expansions),
+      "expected {macro_name} to take native-fast-path on every expansion, got: {entry}"
+    );
+    assert_eq!(
+      entry["generalEvaluatorFallbacks"].as_u64(),
+      Some(0),
+      "expected {macro_name} to have zero evaluator fallbacks, got: {entry}"
+    );
+  }
+
+  let fn_val = runner::evaluate_symbol_from_program(def, ns, None, &CallStackList::default()).expect("evaluate exercise-macros");
+  let Calcit::Fn { info: fn_info, .. } = fn_val else {
+    panic!("expected compiled function, got {fn_val:?}");
+  };
+  let out_true =
+    runner::run_fn(&[Calcit::Bool(true), Calcit::Number(4.0)], &fn_info, &CallStackList::default()).expect("execute true branch");
+  assert_eq!(out_true.lisp_str(), "((%:: 'Result :ok 19) (%:: 'Option :some 25))");
+  let out_false =
+    runner::run_fn(&[Calcit::Bool(false), Calcit::Number(4.0)], &fn_info, &CallStackList::default()).expect("execute false branch");
+  assert_eq!(out_false.lisp_str(), "((%:: 'Result :ok 10) (%:: 'Option :some 15))");
+}
+
+#[test]
+fn native_core_macro_lowerers_fall_back_on_malformed_or_spread_shapes() {
+  let file_ns = "tests.native-core-macros-fallback";
+  let spread = Calcit::Syntax(CalcitSyntax::ArgSpread, Arc::from(file_ns));
+  let unquote = Calcit::from(vec![
+    Calcit::Syntax(CalcitSyntax::MacroInterpolate, Arc::from(file_ns)),
+    test_symbol("x"),
+  ]);
+
+  // `cond`: empty, non-pair, or missing final `true` falls back to None.
+  assert!(try_lower_core_macro("cond", &CalcitList::default(), file_ns).is_none());
+  assert!(try_lower_core_macro("cond", &CalcitList::from(&[Calcit::Number(1.0)] as &[Calcit]), file_ns).is_none());
+  let missing_true_clause = Calcit::from(vec![test_symbol("flag"), Calcit::Number(1.0)]);
+  assert!(try_lower_core_macro("cond", &CalcitList::from(&[missing_true_clause] as &[Calcit]), file_ns).is_none());
+  let spread_cond = CalcitList::from(&[spread.clone(), test_symbol("clauses")] as &[Calcit]);
+  assert!(try_lower_core_macro("cond", &spread_cond, file_ns).is_none());
+
+  // `->` and `->>`: empty list step, non-step literal, or unquote step falls back to None.
+  let empty_step = Calcit::from(CalcitList::default());
+  for thread_macro in ["->", "->>"] {
+    assert!(try_lower_core_macro(thread_macro, &CalcitList::default(), file_ns).is_none());
+    assert!(
+      try_lower_core_macro(
+        thread_macro,
+        &CalcitList::from(&[Calcit::Number(1.0), empty_step.clone()] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+    assert!(
+      try_lower_core_macro(
+        thread_macro,
+        &CalcitList::from(&[Calcit::Number(1.0), Calcit::Number(2.0)] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+    assert!(
+      try_lower_core_macro(
+        thread_macro,
+        &CalcitList::from(&[Calcit::Number(1.0), unquote.clone()] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+  }
+
+  // `when`, `when-not`, `if-not`: invalid arities or top-level spread fall back to None.
+  for cond_macro in ["when", "when-not"] {
+    assert!(try_lower_core_macro(cond_macro, &CalcitList::from(&[Calcit::Bool(true)] as &[Calcit]), file_ns).is_none());
+    assert!(
+      try_lower_core_macro(
+        cond_macro,
+        &CalcitList::from(&[Calcit::Bool(true), spread.clone(), test_symbol("body")] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+  }
+  assert!(try_lower_core_macro("if-not", &CalcitList::from(&[Calcit::Bool(true)] as &[Calcit]), file_ns).is_none());
+  assert!(
+    try_lower_core_macro(
+      "if-not",
+      &CalcitList::from(&[Calcit::Bool(true), Calcit::Number(1.0), Calcit::Number(2.0), Calcit::Number(3.0)] as &[Calcit]),
+      file_ns,
+    )
+    .is_none()
+  );
+
+  // `let?` and `let-some?`: non-list pairs, 1-element binding, or non-symbol binder fall back to None.
+  for early_macro in ["let?", "let-some?"] {
+    assert!(
+      try_lower_core_macro(
+        early_macro,
+        &CalcitList::from(&[test_symbol("not-a-list"), Calcit::Number(1.0)] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+    let malformed_pair = Calcit::from(vec![Calcit::from(vec![test_symbol("only-one")])]);
+    assert!(
+      try_lower_core_macro(
+        early_macro,
+        &CalcitList::from(&[malformed_pair, Calcit::Number(1.0)] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+    let non_symbol_binder = Calcit::from(vec![Calcit::from(vec![Calcit::Number(1.0), Calcit::Number(2.0)])]);
+    assert!(
+      try_lower_core_macro(
+        early_macro,
+        &CalcitList::from(&[non_symbol_binder, Calcit::Number(1.0)] as &[Calcit]),
+        file_ns,
+      )
+      .is_none()
+    );
+  }
+}
+
+#[test]
+fn let_try_and_let_some_preserve_lexical_hygiene_under_local_and_core_shadowing() {
+  let _guard = lock_preprocess_test_state();
+  let ns = "tests.native-core-macros-hygiene";
+  let core = crate::load_core_snapshot().expect("embedded core");
+
+  // 1. Caller shadows `v`, `ok`, `err`, `res`, plus adversarial `%calcit$hyg$...` locals,
+  //    AND shadows `Option`, `Result`, `match`, `if` via enum pattern bindings!
+  let shadow_snippets = [
+    (
+      "Carrier",
+      "defenum Carrier (:pack Number Number Number Number)",
+      calcit::DYNAMIC_TYPE.clone(),
+    ),
+    (
+      "make-ok",
+      "defn make-ok (n)\n  Result :ok n",
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Number)],
+        calcit::DYNAMIC_TYPE.clone(),
+      )),
+    ),
+    (
+      "make-err",
+      "defn make-err (msg)\n  Result :err msg",
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::String)],
+        calcit::DYNAMIC_TYPE.clone(),
+      )),
+    ),
+    (
+      "make-some",
+      "defn make-some (n)\n  Option :some n",
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Number)],
+        calcit::DYNAMIC_TYPE.clone(),
+      )),
+    ),
+    (
+      "make-none",
+      "defn make-none ()\n  Option :none",
+      Arc::new(CalcitTypeAnnotation::from_function_parts(vec![], calcit::DYNAMIC_TYPE.clone())),
+    ),
+    (
+      // Same-file definition literally named `Result` to test that `let?` inside `Result`
+      // still constructs `calcit.core/Result` rather than recursing into `at_def`!
+      "Result",
+      r#"
+defn Result (fail?)
+  let
+      v 10
+      ok 20
+      err 30
+      res 40
+      %calcit$hyg$let_try_err__1 50
+      %calcit$hyg$let_try_unused__1 60
+    match (Carrier :pack 1 2 3 4)
+      (:pack Option Result match if)
+        let?
+            a $ make-ok v
+            _ $ if-not fail? (make-ok ok) (make-err |boom)
+            b $ make-ok $ &+ err res
+          make-ok $ &+ (&+ a b) (&+ (&+ %calcit$hyg$let_try_err__1 %calcit$hyg$let_try_unused__1) (&+ Option (&+ Result (&+ match if))))
+"#,
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool)],
+        calcit::DYNAMIC_TYPE.clone(),
+      )),
+    ),
+    (
+      // Same-file definition literally named `Option` to test that `let-some?` inside `Option`
+      // still constructs `calcit.core/Option` even when `Option`, `Result`, `match`, `v`, `ok`, `err`, `res` are shadowed!
+      "Option",
+      r#"
+defn Option (missing?)
+  let
+      v 5
+      ok 6
+      err 7
+      res 8
+      %calcit$hyg$let_some_unused__1 9
+    match (Carrier :pack 10 20 30 40)
+      (:pack Option Result match if)
+        let-some?
+            a $ make-some v
+            _ $ if-not missing? (make-some ok) (make-none)
+            b $ make-some $ &+ err res
+          make-some $ &+ (&+ a b) (&+ %calcit$hyg$let_some_unused__1 (&+ Option (&+ Result (&+ match if))))
+"#,
+      Arc::new(CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool)],
+        calcit::DYNAMIC_TYPE.clone(),
+      )),
+    ),
+  ];
+
+  let mut defs = HashMap::new();
+  for (name, snippet, schema) in shadow_snippets {
+    let parsed = cirru_parser::parse(snippet).expect("parse hygiene snippet");
+    let code = code_to_calcit(&parsed[0], ns, name, vec![]).expect("code_to_calcit");
+    defs.insert(
+      Arc::from(name),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code,
+        schema,
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+  }
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code.insert(
+      Arc::from(ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs,
+      },
+    );
+  }
+
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for name in ["Carrier", "make-ok", "make-err", "make-some", "make-none", "Result", "Option"] {
+    ensure_ns_def_compiled(ns, name, &warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("expected {ns}/{name} to compile cleanly without hygiene collision: {err}"));
+  }
+  let project_warnings: Vec<_> = warnings
+    .borrow()
+    .iter()
+    .filter(|w| w.location().ns.as_ref() == ns)
+    .cloned()
+    .collect();
+  assert!(project_warnings.is_empty(), "unexpected hygiene warnings: {project_warnings:?}");
+
+  let result_fn = runner::evaluate_symbol_from_program("Result", ns, None, &CallStackList::default()).expect("eval Result def");
+  let Calcit::Fn { info: result_fn_info, .. } = result_fn else {
+    panic!("expected Fn for Result def");
+  };
+  // 10 + (30 + 40) + (50 + 60) + (1 + 2 + 3 + 4) = 200
+  let ok_val = runner::run_fn(&[Calcit::Bool(false)], &result_fn_info, &CallStackList::default()).expect("run Result(false)");
+  assert_eq!(ok_val.lisp_str(), "(%:: 'Result :ok 200)");
+  let err_val = runner::run_fn(&[Calcit::Bool(true)], &result_fn_info, &CallStackList::default()).expect("run Result(true)");
+  assert_eq!(err_val.lisp_str(), "(%:: 'Result :err |boom)");
+
+  let option_fn = runner::evaluate_symbol_from_program("Option", ns, None, &CallStackList::default()).expect("eval Option def");
+  let Calcit::Fn { info: option_fn_info, .. } = option_fn else {
+    panic!("expected Fn for Option def");
+  };
+  // 5 + (7 + 8) + 9 + (10 + 20 + 30 + 40) = 129
+  let some_val = runner::run_fn(&[Calcit::Bool(false)], &option_fn_info, &CallStackList::default()).expect("run Option(false)");
+  assert_eq!(some_val.lisp_str(), "(%:: 'Option :some 129)");
+  let none_val = runner::run_fn(&[Calcit::Bool(true)], &option_fn_info, &CallStackList::default()).expect("run Option(true)");
+  assert_eq!(none_val.lisp_str(), "(%:: 'Option :none)");
+}
+
+#[test]
+fn native_core_macro_lowerers_preserve_exact_source_node_locations_on_type_errors() {
+  let _guard = lock_preprocess_test_state();
+  let ns = "tests.native-core-macros-locations";
+  let core = crate::load_core_snapshot().expect("embedded core");
+
+  let cases: &[(&str, &str, CalcitTypeAnnotation, &str, &[u16])] = &[
+    // `cond`: `bad` (String) passed to `only-num` inside branch 0 (`[3, 1, 1, 1]`).
+    (
+      "bad-cond",
+      "defn bad-cond (flag bad)\n  cond\n    flag (only-num bad)\n    true 0",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::String)],
+        Arc::new(CalcitTypeAnnotation::Number),
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 1, 1, 1],
+    ),
+    // `->`: `bad` (String) threaded as first arg into `(add-two 1)` (`[3, 1]`).
+    (
+      "bad-thread-first",
+      "defn bad-thread-first (bad)\n  -> bad (add-two 1)",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::String)], Arc::new(CalcitTypeAnnotation::Number)),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 1],
+    ),
+    // `->>`: compound step `(add-two |wrong)` in `(->> n (add-two |wrong))` reports step coordinate `[3, 2]`.
+    (
+      "bad-thread-last",
+      "defn bad-thread-last (n)\n  ->> n (add-two |wrong)",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::Number)], Arc::new(CalcitTypeAnnotation::Number)),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 2],
+    ),
+    // `let?`: `bad` (String) passed to `only-num` inside `(Result :ok (only-num bad))` (`[3, 1, 1, 1, 2, 1]`).
+    (
+      "bad-let-try",
+      "defn bad-let-try (bad)\n  let?\n      a (Result :ok 1)\n      b (Result :ok (only-num bad))\n    Result :ok (&+ a b)",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::String)], calcit::DYNAMIC_TYPE.clone()),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 1, 1, 1, 2, 1],
+    ),
+    // `let-some?`: `bad` (String) passed to `only-num` inside body (`[3, 2, 1, 1]`).
+    (
+      "bad-let-some",
+      "defn bad-let-some (bad)\n  let-some?\n      a (Some 1)\n    Some (only-num bad)",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::String)], calcit::DYNAMIC_TYPE.clone()),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 2, 1, 1],
+    ),
+    // `cond` condition expression: `bad` (String) inside condition `(&= (only-num bad) 0)` (`[3, 1, 0, 1, 1]`).
+    (
+      "bad-cond-condition",
+      "defn bad-cond-condition (bad)\n  cond\n    (&= (only-num bad) 0) 1\n    true 0",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::String)], Arc::new(CalcitTypeAnnotation::Number)),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 1, 0, 1, 1],
+    ),
+    // `when`, `when-not`, `if-not`: `bad` (String) inside guarded body preserves `[3, 2, 1]`.
+    (
+      "bad-when",
+      "defn bad-when (flag bad)\n  when flag (only-num bad)",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::String)],
+        Arc::new(CalcitTypeAnnotation::Unit),
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 2, 1],
+    ),
+    (
+      "bad-when-not",
+      "defn bad-when-not (flag bad)\n  when-not flag (only-num bad)",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::String)],
+        Arc::new(CalcitTypeAnnotation::Unit),
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 2, 1],
+    ),
+    (
+      "bad-if-not",
+      "defn bad-if-not (flag bad)\n  if-not flag (only-num bad) 0",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Bool), Arc::new(CalcitTypeAnnotation::String)],
+        Arc::new(CalcitTypeAnnotation::Number),
+      ),
+      "E_FN_ARG_TYPE_MISMATCH",
+      &[3, 2, 1],
+    ),
+  ];
+
+  let mut defs = HashMap::new();
+  for (helper_name, helper_src, helper_schema) in [
+    (
+      "only-num",
+      "defn only-num (x)\n  &+ x 1",
+      CalcitTypeAnnotation::from_function_parts(vec![Arc::new(CalcitTypeAnnotation::Number)], Arc::new(CalcitTypeAnnotation::Number)),
+    ),
+    (
+      "add-two",
+      "defn add-two (a b)\n  &+ a b",
+      CalcitTypeAnnotation::from_function_parts(
+        vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::Number)],
+        Arc::new(CalcitTypeAnnotation::Number),
+      ),
+    ),
+  ] {
+    let parsed = cirru_parser::parse(helper_src).expect("parse helper");
+    let code = code_to_calcit(&parsed[0], ns, helper_name, vec![]).expect("code_to_calcit helper");
+    defs.insert(
+      Arc::from(helper_name),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code,
+        schema: Arc::new(helper_schema),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+  }
+
+  for &(def_name, snippet, ref schema, _, _) in cases {
+    let parsed = cirru_parser::parse(snippet).expect("parse case");
+    let code = code_to_calcit(&parsed[0], ns, def_name, vec![]).expect("code_to_calcit case");
+    defs.insert(
+      Arc::from(def_name),
+      program::ProgramDefEntry {
+        tags: Default::default(),
+        code,
+        schema: Arc::new(schema.clone()),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+  }
+
+  {
+    let mut program_code = program::PROGRAM_CODE_DATA.write().expect("open program code");
+    program_code.extend(program::extract_program_data(&core).expect("core source"));
+    program_code.insert(
+      Arc::from(ns),
+      program::ProgramFileData {
+        import_map: HashMap::new(),
+        defs,
+      },
+    );
+  }
+
+  let core_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(
+    calcit::CORE_NS,
+    calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let helper_warnings = RefCell::new(vec![]);
+  ensure_ns_def_compiled(ns, "only-num", &helper_warnings, &CallStackList::default()).expect("compile only-num");
+  ensure_ns_def_compiled(ns, "add-two", &helper_warnings, &CallStackList::default()).expect("compile add-two");
+  assert!(helper_warnings.borrow().iter().all(|w| w.location().ns.as_ref() != ns));
+
+  for &(def_name, _, _, expected_code, expected_coord) in cases {
+    let warnings = RefCell::new(vec![]);
+    ensure_ns_def_compiled(ns, def_name, &warnings, &CallStackList::default())
+      .unwrap_or_else(|err| panic!("expected warning collection for {def_name}, got fatal err: {err}"));
+    let collected = warnings.borrow();
+    let matching = collected
+      .iter()
+      .find(|w| w.location().ns.as_ref() == ns && w.code() == Some(expected_code))
+      .unwrap_or_else(|| panic!("expected {expected_code} in {ns}/{def_name}, got: {collected:?}"));
+    assert_eq!(matching.location().ns.as_ref(), ns, "{def_name} location ns");
+    assert_eq!(matching.location().def.as_ref(), def_name, "{def_name} location def");
+    assert_eq!(
+      matching.location().coord.as_slice(),
+      expected_coord,
+      "{def_name} expected exact NodeLocation coord {expected_coord:?}, got {:?}",
+      matching.location()
+    );
+  }
+
+  // Empty-pair `let? () 123` and `let-some? () 123` still enforce their `Expr<Result<T, E>>` /
+  // `Expr<Option<T>>` expansion contracts via `validate_macro_expansion_result`.
+  for (empty_def, empty_src) in [
+    ("bad-empty-let-try", "defn bad-empty-let-try ()\n  let? () 123"),
+    ("bad-empty-let-some", "defn bad-empty-let-some ()\n  let-some? () 123"),
+  ] {
+    let parsed = cirru_parser::parse(empty_src).expect("parse empty-pair case");
+    let code = code_to_calcit(&parsed[0], ns, empty_def, vec![]).expect("code_to_calcit empty-pair case");
+    program::PROGRAM_CODE_DATA
+      .write()
+      .expect("open program code")
+      .get_mut(ns)
+      .expect("test ns")
+      .defs
+      .insert(
+        Arc::from(empty_def),
+        program::ProgramDefEntry {
+          tags: Default::default(),
+          code,
+          schema: calcit::DYNAMIC_TYPE.clone(),
+          doc: Arc::from(""),
+          examples: vec![],
+          ffi: None,
+        },
+      );
+    let err = ensure_ns_def_compiled(ns, empty_def, &RefCell::new(vec![]), &CallStackList::default())
+      .expect_err("empty-pair let?/let-some? returning Number must fail expansion contract");
+    assert_eq!(err.code.as_deref(), Some("E_MACRO_EXPANSION_EXPR_TYPE"));
+  }
+}
