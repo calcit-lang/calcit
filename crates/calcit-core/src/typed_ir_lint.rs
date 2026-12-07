@@ -1049,6 +1049,153 @@ impl<'a> CoreLintEnv<'a> {
       .map(|(k, v)| (k.clone(), v.clone()))
   }
 
+  fn syntactic_type_digest_128(ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> (u64, u64) {
+    use std::hash::{Hash, Hasher};
+
+    fn mix_pair(a: (u64, u64), b: (u64, u64), tag: u64) -> (u64, u64) {
+      let mut h1 = std::collections::hash_map::DefaultHasher::new();
+      0x9e37_79b9_7f4a_7c15u64.hash(&mut h1);
+      tag.hash(&mut h1);
+      a.0.hash(&mut h1);
+      b.0.hash(&mut h1);
+      let mut h2 = std::collections::hash_map::DefaultHasher::new();
+      0xc2b2_ae3d_27d4_eb4fu64.hash(&mut h2);
+      tag.hash(&mut h2);
+      a.1.hash(&mut h2);
+      b.1.hash(&mut h2);
+      (h1.finish(), h2.finish())
+    }
+
+    fn hash_str_pair(tag: u64, s1: &str, s2: &str) -> (u64, u64) {
+      let mut h1 = std::collections::hash_map::DefaultHasher::new();
+      0x9e37_79b9_7f4a_7c15u64.hash(&mut h1);
+      tag.hash(&mut h1);
+      s1.hash(&mut h1);
+      s2.hash(&mut h1);
+      let mut h2 = std::collections::hash_map::DefaultHasher::new();
+      0xc2b2_ae3d_27d4_eb4fu64.hash(&mut h2);
+      tag.hash(&mut h2);
+      s2.hash(&mut h2);
+      s1.hash(&mut h2);
+      (h1.finish(), h2.finish())
+    }
+
+    fn digest_inner(ty: &Arc<CalcitTypeAnnotation>, ns: &str, memo: &mut HashMap<usize, (u64, u64)>) -> (u64, u64) {
+      let ptr = Arc::as_ptr(ty) as usize;
+      if let Some(&cached) = memo.get(&ptr) {
+        return cached;
+      }
+      let out = match ty.as_ref() {
+        CalcitTypeAnnotation::Nil => hash_str_pair(1, ns, "nil"),
+        CalcitTypeAnnotation::Unit => hash_str_pair(2, ns, "unit"),
+        CalcitTypeAnnotation::Bool => hash_str_pair(3, ns, "bool"),
+        CalcitTypeAnnotation::Number => hash_str_pair(4, ns, "number"),
+        CalcitTypeAnnotation::Numeric(k) => hash_str_pair(5, ns, k.canonical_name()),
+        CalcitTypeAnnotation::String => hash_str_pair(6, ns, "string"),
+        CalcitTypeAnnotation::Symbol => hash_str_pair(7, ns, "symbol"),
+        CalcitTypeAnnotation::Tag => hash_str_pair(8, ns, "tag"),
+        CalcitTypeAnnotation::Buffer => hash_str_pair(9, ns, "buffer"),
+        CalcitTypeAnnotation::BufList => hash_str_pair(10, ns, "buflist"),
+        CalcitTypeAnnotation::CirruQuote => hash_str_pair(11, ns, "quote"),
+        CalcitTypeAnnotation::Syntax(k) => hash_str_pair(12, ns, &format!("{k:?}")),
+        CalcitTypeAnnotation::Any => hash_str_pair(13, ns, "any"),
+        CalcitTypeAnnotation::Never => hash_str_pair(14, ns, "never"),
+        CalcitTypeAnnotation::Dynamic => hash_str_pair(15, ns, "dynamic"),
+        CalcitTypeAnnotation::DynFn => hash_str_pair(16, ns, "dynfn"),
+        CalcitTypeAnnotation::AnonymousEnum => hash_str_pair(17, ns, "anon_enum"),
+        CalcitTypeAnnotation::FfiResource => hash_str_pair(18, ns, "ffi_res"),
+        CalcitTypeAnnotation::JsObject => hash_str_pair(19, ns, "jsobj"),
+        CalcitTypeAnnotation::TypeVar(v) => hash_str_pair(20, ns, v.as_ref()),
+        CalcitTypeAnnotation::TypeSlot(s) => hash_str_pair(21, ns, s.as_ref()),
+        CalcitTypeAnnotation::Method => hash_str_pair(22, ns, "method"),
+        CalcitTypeAnnotation::Macro(m) => hash_str_pair(23, ns, &format!("{m:?}")),
+        CalcitTypeAnnotation::List(e) => mix_pair(hash_str_pair(24, ns, "list"), digest_inner(e, ns, memo), 24),
+        CalcitTypeAnnotation::Set(e) => mix_pair(hash_str_pair(25, ns, "set"), digest_inner(e, ns, memo), 25),
+        CalcitTypeAnnotation::Ref(e, _) => mix_pair(hash_str_pair(26, ns, "ref"), digest_inner(e, ns, memo), 26),
+        CalcitTypeAnnotation::Variadic(e) => mix_pair(hash_str_pair(27, ns, "var"), digest_inner(e, ns, memo), 27),
+        CalcitTypeAnnotation::Nullable(e, o) => mix_pair(hash_str_pair(28, ns, &format!("{o:?}")), digest_inner(e, ns, memo), 28),
+        CalcitTypeAnnotation::Map(k, v) => {
+          let kd = digest_inner(k, ns, memo);
+          let vd = digest_inner(v, ns, memo);
+          mix_pair(kd, vd, 29)
+        }
+        CalcitTypeAnnotation::Tuple(xs) => {
+          let mut acc = hash_str_pair(30, ns, &xs.len().to_string());
+          for x in xs.iter() {
+            acc = mix_pair(acc, digest_inner(x, ns, memo), 30);
+          }
+          acc
+        }
+        CalcitTypeAnnotation::TypeRef(name, args) => {
+          let mut acc = hash_str_pair(31, ns, name.as_ref());
+          for a in args.iter() {
+            acc = mix_pair(acc, digest_inner(a, ns, memo), 31);
+          }
+          acc
+        }
+        CalcitTypeAnnotation::Struct(s, args) => {
+          let mut acc = hash_str_pair(32, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str());
+          for a in args.iter() {
+            acc = mix_pair(acc, digest_inner(a, ns, memo), 32);
+          }
+          acc
+        }
+        CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => {
+          hash_str_pair(33, s.definition_ref.as_deref().unwrap_or(ns), s.name.ref_str())
+        }
+        CalcitTypeAnnotation::Enum(e, args) => {
+          let mut acc = hash_str_pair(34, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str());
+          for a in args.iter() {
+            acc = mix_pair(acc, digest_inner(a, ns, memo), 34);
+          }
+          acc
+        }
+        CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
+          hash_str_pair(35, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str())
+        }
+        CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
+          hash_str_pair(36, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str())
+        }
+        CalcitTypeAnnotation::TraitSet(ts) => {
+          let mut acc = hash_str_pair(37, ns, &ts.len().to_string());
+          for t in ts.iter() {
+            acc = mix_pair(
+              acc,
+              hash_str_pair(37, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
+              37,
+            );
+          }
+          acc
+        }
+        CalcitTypeAnnotation::Fn(f) => {
+          let mut acc = hash_str_pair(38, ns, &f.generics.join(","));
+          for a in f.arg_types.iter() {
+            acc = mix_pair(acc, digest_inner(a, ns, memo), 38);
+          }
+          if let Some(r) = &f.rest_type {
+            acc = mix_pair(acc, digest_inner(r, ns, memo), 39);
+          }
+          mix_pair(acc, digest_inner(&f.return_type, ns, memo), 40)
+        }
+        CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+          Calcit::UnionDef(u) => {
+            let mut acc = hash_str_pair(41, ns, u.name.ref_str());
+            for m in u.members() {
+              acc = mix_pair(acc, digest_inner(&m, ns, memo), 41);
+            }
+            acc
+          }
+          other => hash_str_pair(42, ns, &format!("{other:?}")),
+        },
+      };
+      memo.insert(ptr, out);
+      out
+    }
+
+    let mut memo = HashMap::new();
+    digest_inner(ty, current_ns, &mut memo)
+  }
+
   fn structural_type_identity_key(&self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> String {
     let mut active_aliases = HashSet::new();
     let budget = std::cell::Cell::new(65_536usize);
@@ -1063,12 +1210,11 @@ impl<'a> CoreLintEnv<'a> {
     mut unfold_depth: usize,
     budget: &std::cell::Cell<usize>,
   ) -> String {
-    static NEXT_UNFOLD_LIMIT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     const MAX_ALIAS_UNFOLD_DEPTH: usize = 64;
 
     if budget.get() == 0 {
-      let id = NEXT_UNFOLD_LIMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-      return format!("budget_limit#{id}");
+      let (h1, h2) = Self::syntactic_type_digest_128(ty, current_ns);
+      return format!("budget_limit#{h1:016x}{h2:016x}");
     }
 
     let mut current = ty.clone();
@@ -1087,8 +1233,8 @@ impl<'a> CoreLintEnv<'a> {
           }
           if unfold_depth >= MAX_ALIAS_UNFOLD_DEPTH || budget.get() == 0 {
             active_aliases.remove(&key);
-            let id = NEXT_UNFOLD_LIMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            break Some(format!("unfold_limit#{id}"));
+            let (h1, h2) = Self::syntactic_type_digest_128(&current, &active_ns);
+            break Some(format!("unfold_limit#{h1:016x}{h2:016x}"));
           }
           unfold_depth += 1;
           pushed_keys.push(key);
@@ -1113,8 +1259,8 @@ impl<'a> CoreLintEnv<'a> {
             arg_keys.push(k);
           }
           if budget_hit {
-            let id = NEXT_UNFOLD_LIMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            break Some(format!("budget_limit#{id}"));
+            let (h1, h2) = Self::syntactic_type_digest_128(&current, &active_ns);
+            break Some(format!("budget_limit#{h1:016x}{h2:016x}"));
           }
           let visit_sig = format!("alias:{alias_key}<{}>", arg_keys.join(","));
           if !active_aliases.insert(visit_sig.clone()) {
@@ -1123,8 +1269,8 @@ impl<'a> CoreLintEnv<'a> {
           if unfold_depth >= MAX_ALIAS_UNFOLD_DEPTH || visit_sig.len() >= budget.get() {
             active_aliases.remove(&visit_sig);
             budget.set(0);
-            let id = NEXT_UNFOLD_LIMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            break Some(format!("unfold_limit#{id}"));
+            let (h1, h2) = Self::syntactic_type_digest_128(&current, &active_ns);
+            break Some(format!("unfold_limit#{h1:016x}{h2:016x}"));
           }
           unfold_depth += 1;
           pushed_keys.push(visit_sig);
@@ -1378,8 +1524,8 @@ impl<'a> CoreLintEnv<'a> {
     }
     budget.set(budget.get().saturating_sub(out.len()));
     if budget.get() == 0 {
-      let id = NEXT_UNFOLD_LIMIT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-      return format!("budget_limit#{id}");
+      let (h1, h2) = Self::syntactic_type_digest_128(&unfolded, current_ns);
+      return format!("budget_limit#{h1:016x}{h2:016x}");
     }
     out
   }
@@ -9171,11 +9317,11 @@ fn compute_dissoc_in_lint_type_inner(
       && args.is_empty()
     {
       let ref_key = format!("{ns}::{name}");
-      if !active_refs.insert(ref_key.clone()) {
+      if !active_refs.insert(ref_key) {
         return false;
       }
       let unfolded = env.unfold_type_alias(ty, ns);
-      let res = match unfolded.as_ref() {
+      return match unfolded.as_ref() {
         CalcitTypeAnnotation::Tuple(_) => true,
         CalcitTypeAnnotation::Map(_, v) => may_reach_nested_tuple(env, v, ns, active_refs, depth + 1),
         CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => {
@@ -9187,24 +9333,19 @@ fn compute_dissoc_in_lint_type_inner(
           } else if u_args.is_empty()
             && let Some((union_key, members)) = env.resolve_union_members_flat(u_name, ns)
           {
-            if !active_refs.insert(union_key.clone()) {
-              active_refs.remove(&ref_key);
+            let decl_ns = union_key.rsplit_once('/').map(|(u_ns, _)| u_ns).unwrap_or(ns).to_owned();
+            if !active_refs.insert(union_key) {
               return false;
             }
-            let decl_ns = union_key.rsplit_once('/').map(|(u_ns, _)| u_ns).unwrap_or(ns);
-            let hit = members
+            members
               .iter()
-              .any(|m| may_reach_nested_tuple(env, m, decl_ns, active_refs, depth + 1));
-            active_refs.remove(&union_key);
-            hit
+              .any(|m| may_reach_nested_tuple(env, m, &decl_ns, active_refs, depth + 1))
           } else {
             true
           }
         }
         _ => may_reach_nested_tuple(env, &unfolded, ns, active_refs, depth + 1),
       };
-      active_refs.remove(&ref_key);
-      return res;
     }
     let unfolded = env.unfold_type_alias(ty, ns);
     match unfolded.as_ref() {
@@ -9245,15 +9386,13 @@ fn compute_dissoc_in_lint_type_inner(
         } else if args.is_empty()
           && let Some((union_key, members)) = env.resolve_union_members_flat(name, ns)
         {
-          if !active_refs.insert(union_key.clone()) {
+          let decl_ns = union_key.rsplit_once('/').map(|(u_ns, _)| u_ns).unwrap_or(ns).to_owned();
+          if !active_refs.insert(union_key) {
             return false;
           }
-          let decl_ns = union_key.rsplit_once('/').map(|(u_ns, _)| u_ns).unwrap_or(ns);
-          let hit = members
+          members
             .iter()
-            .any(|m| may_reach_nested_tuple(env, m, decl_ns, active_refs, depth + 1));
-          active_refs.remove(&union_key);
-          hit
+            .any(|m| may_reach_nested_tuple(env, m, &decl_ns, active_refs, depth + 1))
         } else {
           true
         }

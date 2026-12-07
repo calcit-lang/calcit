@@ -6405,7 +6405,7 @@ fn infer_dissoc_in_step_type_inner(
         return false;
       }
       let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
-      let res = match expanded.as_ref() {
+      return match expanded.as_ref() {
         CalcitTypeAnnotation::Tuple(_) => true,
         CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
         CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
@@ -6417,8 +6417,6 @@ fn infer_dissoc_in_step_type_inner(
           }
         }
       };
-      active_refs.remove(name);
-      return res;
     }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
     match expanded.as_ref() {
@@ -9991,8 +9989,7 @@ fn try_inline_polymorphic_let_callable(
   if capture_conflict || count == 0 || count > 16 {
     return None;
   }
-  if count > 1
-    && !matches!(raw_init, Calcit::Proc(_) | Calcit::Import(_))
+  if !matches!(raw_init, Calcit::Proc(_) | Calcit::Import(_))
     && !let_items
       .iter()
       .skip(2)
