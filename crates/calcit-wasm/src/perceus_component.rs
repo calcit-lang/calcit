@@ -5457,6 +5457,7 @@ impl ComponentModulePlan {
     let retptr = b.i32();
     let wasi_disc = b.i32();
     let is_head_req = b.i32();
+    let suppress_body = b.i32();
     let m_ptr = b.i32();
     let m_len = b.i32();
     let m_str = b.i32();
@@ -6169,6 +6170,12 @@ impl ComponentModulePlan {
       Instruction::LocalGet(status_f64),
       Instruction::I32TruncF64U,
       Instruction::LocalSet(status_i32),
+      Instruction::LocalGet(is_head_req),
+      Instruction::LocalGet(status_i32),
+      Instruction::I32Const(304),
+      Instruction::I32Eq,
+      Instruction::I32Or,
+      Instruction::LocalSet(suppress_body),
     ]);
 
     // Extract zero-copy response body `(out_body_ptr, out_body_len)` from `HttpBody` (`DESC_STRING` or `DESC_BUFFER`).
@@ -6267,8 +6274,8 @@ impl ComponentModulePlan {
       Instruction::I64Ne,
       Instruction::I32And,
       Instruction::I32Or,
-      // Unless HEAD, explicit Content-Length must match `out_body_len`.
-      Instruction::LocalGet(is_head_req),
+      // HEAD and 304 may describe the length of the selected representation.
+      Instruction::LocalGet(suppress_body),
       Instruction::I32Eqz,
       Instruction::LocalGet(parsed_cl),
       Instruction::LocalGet(out_body_len),
@@ -6402,7 +6409,7 @@ impl ComponentModulePlan {
       Instruction::Call(outparam_set),
       Instruction::I32Const(0),
       Instruction::LocalSet(write_err),
-      Instruction::LocalGet(is_head_req),
+      Instruction::LocalGet(suppress_body),
       Instruction::I32Eqz,
       Instruction::LocalGet(out_body_len),
       Instruction::I32Const(0),

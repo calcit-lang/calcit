@@ -258,6 +258,11 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
           :code $ quote $ defstruct Order (:id String) (:paid Bool) (:rev Int32) (:items (List app.main/Item))
           :examples $ []
           :schema $ quote StructDef
+        'invalid-json $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export invalid-json (n)
+            .len $ json-stringify $ [] 42 n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             let
@@ -325,7 +330,7 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
         :code $ quote $ ns app.main
 "#;
 
-  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(snapshot, "app.main", &["Item", "Order", "main!"]);
+  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(snapshot, "app.main", &["Item", "Order", "invalid-json", "main!"]);
   let wasm_bytes = emit_perceus_wasm_module(
     &typed,
     &PerceusWasmOptions {
@@ -351,6 +356,19 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
     0,
     "JSON, Cirru EDN, and DataShape codecs must leave 0 live Perceus allocations on both :ok and :err paths"
   );
+
+  let invalid_json = instance
+    .get_typed_func::<f64, f64>(&mut store, "invalid-json")
+    .expect("invalid-json export");
+  assert!(invalid_json.call(&mut store, 1.0).expect("serialize a finite list") > 0.0);
+  for input in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    assert!(invalid_json.call(&mut store, input).is_err());
+    assert_eq!(
+      live_allocs.call(&mut store, ()).unwrap(),
+      0,
+      "failed JSON formatting releases its input and builder"
+    );
+  }
 }
 
 #[derive(Default)]

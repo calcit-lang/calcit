@@ -217,6 +217,15 @@ fn cli_wasi_perceus_checks_cirru_edn_and_typed_map_decoding() {
   for (name, code) in [
     ("app.main/Score", "quote $ defstruct Score (:score (Option Int8))"),
     ("app.main/Flag", "quote $ defstruct Flag (:flag (Option Bool))"),
+    ("app.main/Choice", "quote $ defenum Choice (:generics T) (:ok Number) (:text T)"),
+    (
+      "app.main/format-choice",
+      "quote $ defn format-choice (choice)\n  hint-fn $ Fn (Choice String) (-> String)\n  match choice\n    (:ok n) (.trim (format-cirru-edn n))\n    (:text text) (, text)",
+    ),
+    (
+      "app.main/runtime-tag?",
+      "quote $ defn runtime-tag? (source)\n  hint-fn $ Fn String (-> Bool)\n  match (try-parse-cirru-edn-as source Tag)\n    (:ok _) true\n    (:err _) false",
+    ),
   ] {
     let edit = run_calcit(home, &[entry, "edit", "def", name, "--code", code]);
     assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
@@ -322,15 +331,19 @@ quote $ defn main! ()
     match (try-parse-cirru-edn-as "|#{} |aa |aa |bb" (Set String))
       (:ok xs) (println (count xs))
       (:err err) (println err)
+    println $ format-choice $ Choice :ok 42
+    println $ runtime-tag? "|do :a"
+    println $ runtime-tag? "|do :red"
+    println $ runtime-tag? "|do :tan"
 "#,
     ],
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\ntrue";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
-  assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), expected);
+  assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), format!("{expected}\ntrue\ntrue"));
 
   let build = run_calcit(home, &[entry, "wasi", "--perceus", "-o", artifact.to_str().unwrap()]);
   assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
@@ -353,7 +366,7 @@ quote $ defn main! ()
     .output()
     .expect("run EDN codec Component");
   assert!(wasi.status.success(), "{}", String::from_utf8_lossy(&wasi.stderr));
-  assert_eq!(String::from_utf8_lossy(&wasi.stdout).trim(), expected);
+  assert_eq!(String::from_utf8_lossy(&wasi.stdout).trim(), format!("{expected}\nfalse\nfalse"));
 }
 
 #[test]
@@ -1051,4 +1064,47 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
   let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
   assert_eq!(s_404, 404);
   assert_eq!(b_404, "Not Found: /missing?x=1");
+
+  let status_entry = tmp.path().join("status.cirru");
+  fs::copy(repo_root().join("examples/wasmcloud-http/calcit.cirru"), &status_entry).unwrap();
+  let status_entry = status_entry.to_str().unwrap();
+  let edit = run_calcit(
+    tmp.path(),
+    &[
+      status_entry,
+      "edit",
+      "def",
+      "app.main/handle",
+      "--overwrite",
+      "--code",
+      r#"quote $ defn handle (req)
+  let
+      headers $ [] $ HttpHeader :name |content-length :value |12
+    if (= (:path req) |/cached)
+      Result :ok $ HttpResponse :status 304 :headers headers :body (HttpBody :empty)
+      Result :ok $ HttpResponse :status 200 :headers headers :body (HttpBody :text |short)
+"#,
+    ],
+  );
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  let status_component = tmp.path().join("status.wasm");
+  let build = run_calcit(
+    tmp.path(),
+    &[
+      status_entry,
+      "wasi",
+      "--world",
+      "http",
+      "--perceus",
+      "-o",
+      status_component.to_str().unwrap(),
+    ],
+  );
+  assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+  let (_status_server, status_addr) = spawn_wasmtime_serve(&wasmtime_cli, &status_component);
+  let (status, headers, body) = send_http_request(status_addr, "GET", "/cached", b"");
+  assert_eq!(status, 304);
+  assert!(headers.iter().any(|(name, value)| name == "content-length" && value == "12"));
+  assert!(body.is_empty());
+  assert_eq!(send_http_request(status_addr, "GET", "/mismatch", b"").0, 500);
 }

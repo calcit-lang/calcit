@@ -20,7 +20,8 @@ use crate::perceus_codegen::{
   FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap,
   MIN_ALLOC_BYTES, PerceusCodegenError, PerceusWasmCtx, StructLayout, TypeRegistry, classify_ownership, compute_header_size_tag,
   effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, intern_wasm_sig,
-  map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, unwrap_schema_alias, wasm_val_type,
+  map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, resolve_enum_variant_payload_type, unwrap_schema_alias,
+  wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------
@@ -772,7 +773,14 @@ fn register_json_serializer_for_type(
   if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
     register_json_serializer_for_type(owner, &elem, pretty, plan, registry, depth + 1)?;
   } else if let Some((kt, vt)) = extract_map_kv_types(norm.as_ref()) {
-    register_json_serializer_for_type(owner, &kt, pretty, plan, registry, depth + 1)?;
+    let key = unwrap_schema_alias(kt.as_ref()).unwrap_or_else(|| kt.clone());
+    if !matches!(
+      key.as_ref(),
+      CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::String | CalcitTypeAnnotation::Never
+    ) {
+      return Err(PerceusCodegenError::new(owner, "JSON object keys must be String or Tag"));
+    }
+    register_json_serializer_for_type(owner, &key, false, plan, registry, depth + 1)?;
     register_json_serializer_for_type(owner, &vt, pretty, plan, registry, depth + 1)?;
   } else if let CalcitTypeAnnotation::Tuple(slots) = norm.as_ref() {
     for s in slots.iter() {
@@ -1143,25 +1151,20 @@ fn scan_expr_for_codecs(
         scan_expr_for_codecs(owner, p, local_types, plan, registry)?;
       }
     }
-    PerceusExprKind::Match { scrutinee, arms, .. } => {
+    PerceusExprKind::Match { scrutinee, enum_def, arms } => {
       let scrut_eff = resolve_effective_expr_type(scrutinee, local_types);
       scan_expr_for_codecs(owner, scrutinee, local_types, plan, registry)?;
-      let applied = extract_applied_type_args(scrut_eff.as_ref());
       for arm in arms {
         let mut bound = Vec::new();
-        if let calcit_core::perceus_rc::PerceusMatchPattern::Variant { tag, bindings, .. } = &arm.pattern {
+        if let calcit_core::perceus_rc::PerceusMatchPattern::Variant {
+          tag,
+          variant_index,
+          bindings,
+        } = &arm.pattern
+        {
           for (j, b) in bindings.iter().enumerate() {
-            let mut b_ty = b.ty.clone();
-            if j == 0 && (tag.ref_str() == "some" || tag.ref_str() == "ok") {
-              if let Some(p0) = applied.first() {
-                b_ty = p0.clone();
-              }
-            } else if j == 0
-              && tag.ref_str() == "err"
-              && let Some(p1) = applied.get(1)
-            {
-              b_ty = p1.clone();
-            }
+            let b_ty = resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_eff.as_ref(), tag, *variant_index, j)
+              .unwrap_or_else(|| b.ty.clone());
             let key = b.local();
             local_types.entry(key.clone()).or_default().push(b_ty);
             bound.push(key);
@@ -1228,11 +1231,7 @@ fn scan_expr_for_codecs(
         CalcitProc::JsonStringify => {
           if let Some(a0) = args.first() {
             let a_eff = resolve_effective_expr_type(a0, local_types);
-            let pretty = matches!(
-              args.get(1).map(|e| &e.kind),
-              Some(PerceusExprKind::Literal(TypedLiteral::Bool(true)))
-            );
-            register_json_serializer_for_type(owner, &a_eff, pretty, plan, registry, 0)?;
+            register_json_serializer_for_type(owner, &a_eff, false, plan, registry, 0)?;
           }
         }
         CalcitProc::FormatCirruEdn => {
@@ -1358,11 +1357,7 @@ fn scan_core_codec_op(
     "json:stringify" | "json-stringify" => {
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
-        let pretty = matches!(
-          args.get(1).map(|e| &e.kind),
-          Some(PerceusExprKind::Literal(TypedLiteral::Bool(true)))
-        );
-        register_json_serializer_for_type(owner, &a_eff, pretty, plan, registry, 0)?;
+        register_json_serializer_for_type(owner, &a_eff, false, plan, registry, 0)?;
       }
     }
     "json:pretty" | "json-pretty" => {
@@ -1691,18 +1686,9 @@ pub(crate) fn try_emit_codec_core_call(
 ) -> Result<bool, PerceusCodegenError> {
   match name {
     "json:stringify" | "json-stringify" => {
-      if args.is_empty() || args.len() > 2 {
-        return Err(PerceusCodegenError::new(
-          cg.owner,
-          format!("`{name}` expects 1 or 2 arguments, got {}", args.len()),
-        ));
-      }
+      cg.expect_arity(name, args, 1)?;
       let val_eff = cg.effective_type(&args[0]);
-      let pretty = matches!(
-        args.get(1).map(|e| &e.kind),
-        Some(PerceusExprKind::Literal(TypedLiteral::Bool(true)))
-      );
-      emit_json_stringify_call_with_opt_flag(cg, &args[0], val_eff.as_ref(), args.get(1), pretty)?;
+      emit_json_stringify_call(cg, &args[0], val_eff.as_ref(), false)?;
       Ok(true)
     }
     "json:pretty" | "json-pretty" => {
@@ -1836,11 +1822,10 @@ fn emit_unwrap_codec_result_or_trap(
   Ok(())
 }
 
-fn emit_json_stringify_call_with_opt_flag(
+fn emit_json_stringify_call(
   cg: &mut PerceusWasmCtx<'_>,
   val_expr: &PerceusExpr,
   val_ty: &CalcitTypeAnnotation,
-  flag_expr: Option<&PerceusExpr>,
   pretty: bool,
 ) -> Result<(), PerceusCodegenError> {
   let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
@@ -1862,15 +1847,6 @@ fn emit_json_stringify_call_with_opt_flag(
   let val_tmp = cg.alloc_local(vt);
   cg.emit(Instruction::LocalSet(val_tmp));
 
-  if let Some(flag) = flag_expr {
-    cg.emit_expr(flag)?;
-    if flag.ownership.is_heap_managed() {
-      cg.emit(Instruction::Call(FN_RC_DROP));
-    } else {
-      cg.emit(Instruction::Drop);
-    }
-  }
-
   let sb = cg.alloc_local(ValType::I32);
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
   cg.emit(Instruction::LocalTee(sb));
@@ -1884,17 +1860,15 @@ fn emit_json_stringify_call_with_opt_flag(
   }
 
   cg.emit(Instruction::LocalGet(sb));
+  cg.emit(Instruction::I32Load(mem_i32(SB_FAILED_OFFSET)));
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.emit(Instruction::LocalGet(sb));
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_free));
+  cg.emit(Instruction::Unreachable);
+  cg.emit(Instruction::End);
+  cg.emit(Instruction::LocalGet(sb));
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
   Ok(())
-}
-
-fn emit_json_stringify_call(
-  cg: &mut PerceusWasmCtx<'_>,
-  val_expr: &PerceusExpr,
-  val_ty: &CalcitTypeAnnotation,
-  pretty: bool,
-) -> Result<(), PerceusCodegenError> {
-  emit_json_stringify_call_with_opt_flag(cg, val_expr, val_ty, None, pretty)
 }
 
 fn is_edn_top_level_scalar(ty: &CalcitTypeAnnotation) -> bool {
@@ -2037,8 +2011,10 @@ fn emit_store_str_header(f: &mut Function, ptr_local: u32, aligned_local: u32, l
   f.instruction(&Instruction::I32Store(mem_i32(8)));
 }
 
+const SB_FAILED_OFFSET: u64 = 20;
+
 /// `$sb_new() -> sb_ptr: i32`
-/// Layout of 24-byte `sb` block: `[rc=1, size=24<<16, buf_ptr @ +8, len @ +12, cap @ +16]`
+/// Layout of 24-byte `sb` block: `[rc=1, size=24<<16, buf_ptr @ +8, len @ +12, cap @ +16, failed @ +20]`
 fn build_fn_sb_new(io: u32) -> Function {
   // Local 0: buf_ptr, Local 1: sb_ptr
   let mut f = Function::new([(2, ValType::I32)]);
@@ -2065,6 +2041,10 @@ fn build_fn_sb_new(io: u32) -> Function {
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Const(52));
   f.instruction(&Instruction::I32Store(mem_i32(16)));
+
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(mem_i32(SB_FAILED_OFFSET)));
 
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::End);
@@ -2607,7 +2587,7 @@ fn build_fn_sb_push_cirru_token(fn_sb_push_u8: u32, fn_sb_push_bytes: u32) -> Fu
   f
 }
 
-/// `$sb_push_json_f64(sb: i32, val: f64)` -> traps on NaN / Infinity per RFC 8259
+/// `$sb_push_json_f64(sb: i32, val: f64)` -> marks NaN and infinity so the caller can clean up before trapping
 fn build_fn_sb_push_json_f64(io: u32, fn_sb_push_bytes: u32) -> Function {
   // Param 0: sb, Param 1: val (f64); Local 2: s_ptr (i32)
   let mut f = Function::new([(1, ValType::I32)]);
@@ -2617,7 +2597,10 @@ fn build_fn_sb_push_json_f64(io: u32, fn_sb_push_bytes: u32) -> Function {
   f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
   f.instruction(&Instruction::F64Ne);
   f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::Unreachable);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Store(mem_i32(SB_FAILED_OFFSET)));
+  f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
 
   f.instruction(&Instruction::LocalGet(1));
@@ -9319,13 +9302,8 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::Return);
         f.instruction(&Instruction::End);
       }
-      // Valid `:tag` syntax that wasn't statically compared in module: assign deterministic non-zero runtime tag hash
-      f.instruction(&Instruction::LocalGet(2));
-      f.instruction(&Instruction::I32Const(0x3FFF_0000));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Or);
-      f.instruction(&Instruction::I32Store(mem_i32(8)));
-      f.instruction(&Instruction::I32Const(1));
+      // A runtime spelling without a module ID cannot preserve Tag equality.
+      f.instruction(&Instruction::I32Const(0));
     }
     ShapeNode::Buffer => {
       // EDN buffers are written as `buf` followed by two-digit hexadecimal bytes.
@@ -10892,13 +10870,6 @@ fn build_fn_map_decode_node(
               f.instruction(&Instruction::Return);
               f.instruction(&Instruction::End);
             }
-            f.instruction(&Instruction::LocalGet(1));
-            f.instruction(&Instruction::I32Const(0x3FFF_0000));
-            f.instruction(&Instruction::LocalGet(4));
-            f.instruction(&Instruction::I32Or);
-            f.instruction(&Instruction::I32Store(mem_i32(8)));
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::Return);
           }
           f.instruction(&Instruction::End);
           f.instruction(&Instruction::I32Const(0));
@@ -11386,13 +11357,18 @@ fn build_fn_map_decode_node(
                   f.instruction(&Instruction::I32Const(tid));
                   f.instruction(&Instruction::Else);
                 }
-                f.instruction(&Instruction::I32Const(0x3FFF_0000));
-                f.instruction(&Instruction::LocalGet(7));
-                f.instruction(&Instruction::I32Or);
+                f.instruction(&Instruction::I32Const(0));
                 for _ in 0..open {
                   f.instruction(&Instruction::End);
                 }
-                f.instruction(&Instruction::LocalSet(7));
+                f.instruction(&Instruction::LocalTee(7));
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::LocalGet(6));
+                f.instruction(&Instruction::Call(io + FN_RC_DROP));
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::Return);
+                f.instruction(&Instruction::End);
               } else {
                 f.instruction(&Instruction::LocalGet(6));
                 f.instruction(&Instruction::Call(io + FN_RC_DROP));

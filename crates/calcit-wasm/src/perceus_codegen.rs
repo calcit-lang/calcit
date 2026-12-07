@@ -3010,7 +3010,7 @@ fn is_result_type_annotation(ty: &CalcitTypeAnnotation) -> bool {
   }
 }
 
-fn resolve_enum_variant_payload_type(
+pub(crate) fn resolve_enum_variant_payload_type(
   enum_def: Option<&Arc<CalcitEnumDef>>,
   scrut_ty: &CalcitTypeAnnotation,
   tag: &EdnTag,
@@ -13520,6 +13520,13 @@ impl<'a> FnCodegen<'a> {
     if args.len() == 1
       && let Some(tag) = extract_literal_tag(callee)
     {
+      let receiver = &args[0];
+      let receiver_ty = self.effective_type(receiver);
+      if extract_map_kv_types(receiver_ty.as_ref())
+        .is_some_and(|(key, _)| matches!(key.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Never))
+      {
+        return self.emit_map_tag_get_optional(expr_ty, receiver, tag.ref_str());
+      }
       return self.emit_call_method(expr_ty, None, &args[0], tag.ref_str(), &[]);
     }
     let callee_eff = self.effective_type(callee);
@@ -17299,33 +17306,21 @@ impl<'a> FnCodegen<'a> {
     {
       let f_layout = &s_layout.fields[idx];
       let offset = s_layout.field_offset(idx);
-      let borrowed_local = matches!(&receiver.kind, PerceusExprKind::Local { .. }) && receiver.ownership.is_heap_managed();
-      if borrowed_local {
-        self.emit_expr(receiver)?;
-        self.emit_load_slot(offset, f_layout.val_type);
-        if f_layout.ownership.is_heap_managed() {
-          let val_tmp = self.alloc_local(ValType::I32);
-          self.emit(Instruction::LocalTee(val_tmp));
-          self.emit(Instruction::Call(FN_RC_DUP));
-          self.emit(Instruction::LocalGet(val_tmp));
-        }
-      } else {
-        self.emit_expr(receiver)?;
-        let target_tmp = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalTee(target_tmp));
-        self.emit_load_slot(offset, f_layout.val_type);
-        let val_tmp = self.alloc_local(f_layout.val_type);
-        self.emit(Instruction::LocalSet(val_tmp));
-        if f_layout.ownership.is_heap_managed() {
-          self.emit(Instruction::LocalGet(val_tmp));
-          self.emit(Instruction::Call(FN_RC_DUP));
-        }
-        if receiver.ownership.is_heap_managed() {
-          self.emit(Instruction::LocalGet(target_tmp));
-          self.emit(Instruction::Call(FN_RC_DROP));
-        }
+      self.emit_expr(receiver)?;
+      let target_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalTee(target_tmp));
+      self.emit_load_slot(offset, f_layout.val_type);
+      let val_tmp = self.alloc_local(f_layout.val_type);
+      self.emit(Instruction::LocalSet(val_tmp));
+      if f_layout.ownership.is_heap_managed() {
         self.emit(Instruction::LocalGet(val_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
       }
+      if receiver.ownership.is_heap_managed() {
+        self.emit(Instruction::LocalGet(target_tmp));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      self.emit(Instruction::LocalGet(val_tmp));
       return Ok(());
     }
 
