@@ -3089,7 +3089,18 @@ fn lower_list_expr(
           specialize_callback_expr_arg(raw_init, &mut init, &fn_sig.arg_types, Some(&fn_sig.return_type), scope, compiled);
         }
         let local_ty = normalize_lexical_type_vars(&local.type_info);
-        let use_init_ty = matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+        let closes_inferred_binding = if local_ty.contains_type_var() && !init.ty.contains_type_var() && !is_dynamic_expr_type(&init.ty)
+        {
+          let lexical = current_lowering_generics();
+          let mut bindings = HashMap::new();
+          collect_type_var_bindings(&local_ty, &init.ty, &mut bindings);
+          bindings.retain(|name, _| !lexical.iter().any(|g| g.as_ref() == name.trim_start_matches('\'')));
+          !bindings.is_empty() && local_ty.substitute_type_vars(&bindings) == init.ty
+        } else {
+          false
+        };
+        let use_init_ty = closes_inferred_binding
+          || matches!(local_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
           || (matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !matches!(init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
             && !is_dynamic_expr_type(&init.ty))
@@ -7365,8 +7376,23 @@ fn lower_proc_as_lambda(proc: CalcitProc) -> TypedExpr {
     export_kind: TypedExportKind::Normal,
     is_async: false,
   };
+  let ty = fn_type_from_typed_fn(&lambda);
+  let mut generics = HashSet::new();
+  // A primitive used as a value has no lexical type captures.
+  collect_free_type_var_names(&ty, &mut generics);
+  let ty = if let Some(sig) = ty.resolve_to_fn()
+    && !generics.is_empty()
+  {
+    let mut quantified = sig.as_ref().clone();
+    let mut generics: Vec<_> = generics.into_iter().collect();
+    generics.sort();
+    quantified.generics = Arc::new(generics);
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(quantified)))
+  } else {
+    ty
+  };
   TypedExpr {
-    ty: fn_type_from_typed_fn(&lambda),
+    ty,
     kind: TypedExprKind::Lambda(lambda),
   }
 }
@@ -9086,15 +9112,40 @@ fn specialize_proc_hof_callbacks(
         specialize_callback_expr_arg(raw_args[1], &mut args[1], &[elem.clone(), elem.clone()], None, scope, compiled);
       }
     }
-    NativeListFoldl | Foldl if args.len() == 3 => {
-      if let CalcitTypeAnnotation::List(elem) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
-        let acc = args[1].ty.clone();
-        specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem.clone()], Some(&acc), scope, compiled);
-      } else if let CalcitTypeAnnotation::Set(elem) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
-        let acc = args[1].ty.clone();
+    NativeListFoldl | Foldl if args.len() == 3 => match CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
+      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Set(elem) => {
+        let seed = args[1].ty.clone();
+        let acc = if let TypedExprKind::ListLiteral { elements, elem_ty } = &mut args[1].kind
+          && elements.is_empty()
+          && matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Never)
+          && let Some(callback) = args[2].ty.resolve_to_fn()
+        {
+          let witness = TypedExpr {
+            ty: elem.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Unit),
+          };
+          let initial = TypedExpr {
+            ty: seed.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Unit),
+          };
+          let result = instantiate_fn_signature_return(&callback, &[initial, witness]);
+          if let CalcitTypeAnnotation::List(result_elem) = result.as_ref()
+            && !is_dynamic_expr_type(result_elem)
+            && !result_elem.contains_type_var()
+          {
+            *elem_ty = result_elem.clone();
+            args[1].ty = result.clone();
+            result
+          } else {
+            seed
+          }
+        } else {
+          seed
+        };
         specialize_callback_expr_arg(raw_args[2], &mut args[2], &[acc.clone(), elem.clone()], Some(&acc), scope, compiled);
       }
-    }
+      _ => {}
+    },
     NativeMapFoldKv if args.len() == 3 => {
       if let CalcitTypeAnnotation::Map(k, v) = CalcitTypeAnnotation::expand_schema_alias(&args[0].ty).as_ref() {
         let acc = args[1].ty.clone();
@@ -10972,6 +11023,43 @@ fn specialize_callback_expr_arg(
   specialize_callback_expr_arg_inner(raw_arg, arg, expected_params, expected_return, false, scope, compiled);
 }
 
+fn collect_tail_recur_rest<'a>(expr: &'a TypedExpr, fixed: usize, out: &mut Vec<&'a Arc<CalcitTypeAnnotation>>) {
+  match &expr.kind {
+    TypedExprKind::Recur(args) => out.extend(args.iter().skip(fixed).map(|arg| &arg.ty)),
+    TypedExprKind::Do(body) | TypedExprKind::Let { body, .. } => {
+      if let Some(tail) = body.last() {
+        collect_tail_recur_rest(tail, fixed, out);
+      }
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      collect_tail_recur_rest(then_branch, fixed, out);
+      collect_tail_recur_rest(else_branch, fixed, out);
+    }
+    TypedExprKind::Match { arms, .. } => {
+      for arm in arms {
+        collect_tail_recur_rest(&arm.body, fixed, out);
+      }
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" => {
+      if let Some(TypedExpr {
+        kind: TypedExprKind::Lambda(thunk),
+        ..
+      }) = args.first()
+        && let Some(tail) = thunk.body.last()
+      {
+        collect_tail_recur_rest(tail, fixed, out);
+      }
+    }
+    _ => {}
+  }
+}
+
 fn specialize_callback_expr_arg_inner(
   raw_arg: &Calcit,
   arg: &mut TypedExpr,
@@ -11013,16 +11101,24 @@ fn specialize_callback_expr_arg_inner(
     && matches!(arg.kind, TypedExprKind::GlobalRef { .. })
     && let Some(sig) = arg.ty.resolve_to_fn()
   {
-    if !sig.generics.is_empty() && sig.arg_types.len() == expected_params.len() {
+    let arity = sig.call_arity();
+    if !sig.generics.is_empty()
+      && sig.where_bounds.is_empty()
+      && expected_params.len() >= arity.min
+      && arity.max.is_none_or(|max| expected_params.len() <= max)
+    {
       let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
-      for (pat, actual) in sig.arg_types.iter().zip(expected_params.iter()) {
-        collect_type_var_bindings(pat, actual, &mut bindings);
+      for (idx, actual) in expected_params.iter().enumerate() {
+        if let Some(pattern) = sig.arg_types.get(idx).or(sig.rest_type.as_ref()) {
+          collect_type_var_bindings(pattern, actual, &mut bindings);
+        }
       }
       if !bindings.is_empty() {
         let mut new_sig = sig.as_ref().clone();
         new_sig.generics = Arc::new(vec![]);
         new_sig.where_bounds = Arc::new(vec![]);
         new_sig.arg_types = sig.arg_types.iter().map(|t| t.substitute_type_vars(&bindings)).collect();
+        new_sig.rest_type = sig.rest_type.as_ref().map(|ty| ty.substitute_type_vars(&bindings));
         let sub_ret = sig.return_type.substitute_type_vars(&bindings);
         new_sig.return_type = if sub_ret.contains_type_var() {
           expected_return.cloned().unwrap_or_else(|| normalize_lexical_type_vars(&sub_ret))
@@ -11336,6 +11432,27 @@ fn specialize_callback_expr_arg_inner(
         .filter(|item| !is_hint_fn_form(item))
         .map(|item| lower_expr(item, &mut cb_scope, compiled))
         .collect();
+      if is_direct_iife
+        && !has_explicit_user_hint
+        && let Some(rest) = rest_param.as_mut()
+        && matches!(rest.ty.as_ref(), CalcitTypeAnnotation::List(item) if matches!(item.as_ref(), CalcitTypeAnnotation::Never))
+        && let Some(tail) = body.last()
+      {
+        let mut tails = Vec::new();
+        collect_tail_recur_rest(tail, params.len(), &mut tails);
+        let inferred = infer_homogeneous_type(tails.into_iter());
+        if !is_dynamic_expr_type(&inferred) && !matches!(inferred.as_ref(), CalcitTypeAnnotation::Never) {
+          rest.ty = Arc::new(CalcitTypeAnnotation::List(inferred));
+          cb_scope.insert((rest.sym.clone(), rest.idx), rest.ty.clone());
+          cb_scope.insert((Arc::from(format!("#override:{}", rest.sym)), rest.idx), rest.ty.clone());
+          body = fn_items
+            .iter()
+            .skip(3)
+            .filter(|item| !is_hint_fn_form(item))
+            .map(|item| lower_expr(item, &mut cb_scope, compiled))
+            .collect();
+        }
+      }
       let declared_ret = embedded
         .as_ref()
         .and_then(|s| s.resolve_to_fn())

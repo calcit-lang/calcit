@@ -2476,7 +2476,15 @@ try {
         JSON.parse(truthinessRun("query", "def", `calcit.core/${name}`, "--format", "json")).data.tests
           .filter(test => test.tags.includes("reset-proof")));
       assert.equal(resetTests.length, 4);
-      assert.equal(resetCoreTests.length, 6);
+      assert.deepEqual(resetCoreTests.map(test => test.name).sort(), [
+        "empty-initializer-needs-explicit-payload",
+        "expanded-result-is-the-assigned-value",
+        "function-map-keys-survive-writes",
+        "nested-assignment-returns-final-value",
+        "opaque-function-storage-is-reflexive",
+        "preserves-typed-ref-with-extra-args",
+        "returns-assigned-scalar",
+      ]);
       const resetSnapshot = join(project, "reset-result.cirru");
       await copyFile("tests/fixtures/deep-recursion.cirru", resetSnapshot);
       const resetRun = (...args) => execFileSync(binary, [resetSnapshot, ...args], options);
