@@ -5043,6 +5043,11 @@ fn resolve_struct_field_by_name(target_ty: &CalcitTypeAnnotation, field_name: &s
 fn resolve_struct_field_by_index(target_ty: &CalcitTypeAnnotation, idx: usize) -> Option<Arc<CalcitTypeAnnotation>> {
   let struct_def = target_ty.resolve_to_struct()?;
   let raw_field_ty = struct_def.field_types.get(idx)?.clone();
+  let raw_field_ty = if let Some((declaring_ns, _)) = struct_def.definition_ref.as_deref().and_then(|r| r.rsplit_once('/')) {
+    qualify_schema_type_refs_in_ns(&raw_field_ty, declaring_ns)
+  } else {
+    raw_field_ty
+  };
   let applied_args = match target_ty {
     CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => args.as_slice(),
     _ => &[],
@@ -6400,36 +6405,32 @@ fn infer_dissoc_in_step_type_inner(
     }
     if let CalcitTypeAnnotation::TypeRef(name, args) = ty.as_ref()
       && args.is_empty()
+      && !active_refs.insert(name.clone())
     {
-      if !active_refs.insert(name.clone()) {
-        return false;
-      }
-      let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
-      return match expanded.as_ref() {
-        CalcitTypeAnnotation::Tuple(_) => true,
-        CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
-        CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
-        _ => {
-          if let Some(u) = expanded.resolve_to_union() {
-            u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))
-          } else {
-            false
-          }
-        }
-      };
+      return false;
     }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
+    if let Some(enum_def) = resolve_enum_def_from_type(&expanded) {
+      let bindings = extract_enum_generic_bindings(&expanded, Some(&enum_def));
+      return enum_def.generics().len() != bindings.len()
+        || enum_def.variants().iter().any(|variant| {
+          variant.payload_types.iter().any(|payload| {
+            let templ = if let Some((declaring_ns, _)) = enum_def.definition_ref().and_then(|r| r.rsplit_once('/')) {
+              qualify_schema_type_refs_in_ns(payload, declaring_ns)
+            } else {
+              payload.clone()
+            };
+            has_nested_tuple(&templ.substitute_type_vars(&bindings), active_refs, depth + 1)
+          })
+        });
+    }
     match expanded.as_ref() {
-      CalcitTypeAnnotation::Tuple(_) => true,
+      CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::AnonymousEnum => true,
       CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
       CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
-      _ => {
-        if let Some(u) = expanded.resolve_to_union() {
-          u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))
-        } else {
-          false
-        }
-      }
+      _ => expanded
+        .resolve_to_union()
+        .is_some_and(|u| u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))),
     }
   }
 
@@ -9453,12 +9454,32 @@ fn compose_fn_map_signature(f_sig: &CalcitFnTypeAnnotation, g_sig: &CalcitFnType
     .or(f_sig.rest_type.as_ref())
     .map(|t| t.substitute_type_vars(&f_rename));
   let f_ret = f_sig.return_type.substitute_type_vars(&f_rename);
-  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut left_bindings = HashMap::new();
+  let mut right_bindings = HashMap::new();
   if let Some(p0) = &f_param0 {
-    collect_type_var_bindings(p0, &g_sig.return_type, &mut bindings);
+    collect_type_var_bindings(p0, &g_sig.return_type, &mut left_bindings);
+    left_bindings.retain(|name, _| {
+      f_rename
+        .values()
+        .any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::TypeVar(owned) if owned.as_ref() == name.trim_start_matches('\'')))
+    });
+    if !g_sig.generics.is_empty() {
+      let required_output = p0.substitute_type_vars(&left_bindings);
+      collect_type_var_bindings(&g_sig.return_type, &required_output, &mut right_bindings);
+      right_bindings.retain(|name, _| {
+        let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+        g_sig
+          .generics
+          .iter()
+          .any(|g| crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'') == bare)
+      });
+    }
   }
   let mut out_sig = g_sig.clone();
-  out_sig.return_type = normalize_lexical_type_vars(&f_ret.substitute_type_vars(&bindings));
+  out_sig.arg_types = out_sig.arg_types.iter().map(|t| t.substitute_type_vars(&right_bindings)).collect();
+  out_sig.rest_type = out_sig.rest_type.as_ref().map(|t| t.substitute_type_vars(&right_bindings));
+  let mapped_return = f_ret.substitute_type_vars(&left_bindings);
+  out_sig.return_type = normalize_lexical_type_vars(&mapped_return);
   let mut free = HashSet::new();
   for a in &out_sig.arg_types {
     collect_free_type_var_names(a, &mut free);
@@ -9999,8 +10020,13 @@ fn try_inline_polymorphic_let_callable(
   }
   let site_key = (let_items as *const CalcitList as usize, scope_fingerprint(scope));
   let can_attempt = SPECULATIVE_INLINE_STATE.with(|slot| {
-    let state = slot.borrow();
-    state.remaining_budget > 0 && !state.rejected_sites.contains(&site_key)
+    let mut state = slot.borrow_mut();
+    if state.remaining_budget == 0 || state.rejected_sites.contains(&site_key) {
+      return false;
+    }
+    // Preview lowering can recurse even when the eventual substitution is unnecessary.
+    state.remaining_budget -= 1;
+    true
   });
   if !can_attempt {
     return None;
@@ -10015,10 +10041,6 @@ fn try_inline_polymorphic_let_callable(
   if !needs_poly_inline {
     return None;
   }
-  SPECULATIVE_INLINE_STATE.with(|slot| {
-    let mut state = slot.borrow_mut();
-    state.remaining_budget = state.remaining_budget.saturating_sub(1);
-  });
   let mut sub_scope = scope.clone();
   let lowered_body: Vec<TypedExpr> = substituted.iter().map(|b| lower_expr(b, &mut sub_scope, compiled)).collect();
   if !lowered_body.iter().all(expr_tree_is_static) {
@@ -10027,10 +10049,6 @@ fn try_inline_polymorphic_let_callable(
     });
     return None;
   }
-  SPECULATIVE_INLINE_STATE.with(|slot| {
-    let mut state = slot.borrow_mut();
-    state.remaining_budget = state.remaining_budget.saturating_add(1);
-  });
   let ty = lowered_body
     .last()
     .map(|e| e.ty.clone())
@@ -13378,6 +13396,37 @@ mod tests {
   }
 
   #[test]
+  fn function_composition_preserves_lexical_type_variables() {
+    let identity = |name: &str, polymorphic: bool| {
+      let variable: Arc<str> = Arc::from(name);
+      let ty = Arc::new(CalcitTypeAnnotation::TypeVar(variable.clone()));
+      CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(if polymorphic { vec![variable] } else { vec![] }),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![ty.clone()],
+        return_type: ty,
+        fn_kind: crate::calcit::SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      }
+    };
+    let rigid = identity("T", false);
+    let poly = identity("U", true);
+    let joined = compose_fn_map_signature(&rigid, &poly).resolve_to_fn().unwrap();
+    assert_eq!(joined.arg_types, rigid.arg_types);
+    assert_eq!(joined.return_type, rigid.return_type);
+    assert!(joined.generics.is_empty());
+    let polymorphic = compose_fn_map_signature(&identity("V", true), &poly).resolve_to_fn().unwrap();
+    assert_eq!(polymorphic.arg_types, poly.arg_types);
+    assert_eq!(polymorphic.return_type, poly.return_type);
+    assert_eq!(polymorphic.generics, poly.generics);
+  }
+
+  #[test]
   fn coderabbit_pr3290_lowering_regressions() {
     let _guard = program::lock_program_test_state();
     let snapshot_text = r#"{} (:package |demo-cr3290)
@@ -13659,86 +13708,90 @@ mod tests {
       dag_start.elapsed()
     );
 
-    // 10. 32 nested unused `let` initializers inside preceding `let` initializer lambdas must complete in O(N) time.
-    let mut nested_init = Calcit::from(vec![
-      Calcit::Syntax(CalcitSyntax::Defn, Arc::from("demo.cr3290")),
-      Calcit::Symbol {
-        sym: Arc::from("leaf_fn"),
-        info: Arc::new(crate::calcit::CalcitSymbolInfo {
-          at_ns: Arc::from("demo.cr3290"),
-          at_def: Arc::from("deep_init"),
-        }),
-        location: None,
-      },
-      Calcit::from(vec![]),
-      Calcit::Number(0.0),
-    ]);
-    for depth in (0..32u16).rev() {
-      let g_local = Calcit::Local(CalcitLocal {
-        idx: 300 + depth,
-        sym: Arc::from(format!("unused_g_{depth}")),
-        info: Arc::new(crate::calcit::CalcitSymbolInfo {
-          at_ns: Arc::from("demo.cr3290"),
-          at_def: Arc::from("deep_init"),
-        }),
-        location: None,
-        type_info: DYNAMIC_TYPE.clone(),
-      });
-      let p_local = Calcit::Local(CalcitLocal {
-        idx: 400 + depth,
-        sym: Arc::from(format!("p_{depth}")),
-        info: Arc::new(crate::calcit::CalcitSymbolInfo {
-          at_ns: Arc::from("demo.cr3290"),
-          at_def: Arc::from("deep_init"),
-        }),
-        location: None,
-        type_info: DYNAMIC_TYPE.clone(),
-      });
-      let let_inside_lambda = Calcit::from(vec![
-        Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
-        Calcit::from(vec![g_local, nested_init]),
-        p_local.clone(),
-      ]);
-      nested_init = Calcit::from(vec![
+    // 10. Nested initializer previews must remain bounded whether the locals are used or unused.
+    for used in [false, true] {
+      let mut nested_init = Calcit::from(vec![
         Calcit::Syntax(CalcitSyntax::Defn, Arc::from("demo.cr3290")),
         Calcit::Symbol {
-          sym: Arc::from(format!("lam_{depth}")),
+          sym: Arc::from("leaf_fn"),
           info: Arc::new(crate::calcit::CalcitSymbolInfo {
             at_ns: Arc::from("demo.cr3290"),
             at_def: Arc::from("deep_init"),
           }),
           location: None,
         },
-        Calcit::from(vec![p_local]),
-        let_inside_lambda,
+        Calcit::from(vec![]),
+        Calcit::Number(0.0),
       ]);
-    }
-    let outer_unused_let = Calcit::from(vec![
-      Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
-      Calcit::from(vec![
-        Calcit::Local(CalcitLocal {
-          idx: 500,
-          sym: Arc::from("unused_top"),
+      for depth in (0..32u16).rev() {
+        let g_local = Calcit::Local(CalcitLocal {
+          idx: 300 + depth,
+          sym: Arc::from(format!("unused_g_{depth}")),
           info: Arc::new(crate::calcit::CalcitSymbolInfo {
             at_ns: Arc::from("demo.cr3290"),
             at_def: Arc::from("deep_init"),
           }),
           location: None,
           type_info: DYNAMIC_TYPE.clone(),
+        });
+        let p_local = Calcit::Local(CalcitLocal {
+          idx: 400 + depth,
+          sym: Arc::from(format!("p_{depth}")),
+          info: Arc::new(crate::calcit::CalcitSymbolInfo {
+            at_ns: Arc::from("demo.cr3290"),
+            at_def: Arc::from("deep_init"),
+          }),
+          location: None,
+          type_info: DYNAMIC_TYPE.clone(),
+        });
+        let let_inside_lambda = Calcit::from(vec![
+          Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
+          Calcit::from(vec![g_local.clone(), nested_init]),
+          if used { Calcit::from(vec![g_local]) } else { p_local.clone() },
+        ]);
+        nested_init = Calcit::from(vec![
+          Calcit::Syntax(CalcitSyntax::Defn, Arc::from("demo.cr3290")),
+          Calcit::Symbol {
+            sym: Arc::from(format!("lam_{depth}")),
+            info: Arc::new(crate::calcit::CalcitSymbolInfo {
+              at_ns: Arc::from("demo.cr3290"),
+              at_def: Arc::from("deep_init"),
+            }),
+            location: None,
+          },
+          Calcit::from(if used { vec![] } else { vec![p_local] }),
+          let_inside_lambda,
+        ]);
+      }
+      let outer_binding = Calcit::Local(CalcitLocal {
+        idx: 500,
+        sym: Arc::from("top"),
+        info: Arc::new(crate::calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("demo.cr3290"),
+          at_def: Arc::from("deep_init"),
         }),
-        nested_init,
-      ]),
-      Calcit::Number(42.0),
-    ]);
-    let _fresh_unused_guard = LoweringNsGuard::enter(&Arc::from("demo.cr3290.unused"));
-    let init_start = std::time::Instant::now();
-    let mut init_scope = HashMap::new();
-    let _ = lower_expr(&outer_unused_let, &mut init_scope, &empty_compiled);
-    assert!(
-      init_start.elapsed() < std::time::Duration::from_secs(2),
-      "32 nested unused initializer lets took {:?} (expected zero-use skip before preview lowering)",
-      init_start.elapsed()
-    );
+        location: None,
+        type_info: DYNAMIC_TYPE.clone(),
+      });
+      let outer_let = Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
+        Calcit::from(vec![outer_binding.clone(), nested_init]),
+        if used {
+          Calcit::from(vec![outer_binding])
+        } else {
+          Calcit::Number(42.0)
+        },
+      ]);
+      let _fresh_guard = LoweringNsGuard::enter(&Arc::from("demo.cr3290.unused"));
+      let init_start = std::time::Instant::now();
+      let mut init_scope = HashMap::new();
+      let _ = lower_expr(&outer_let, &mut init_scope, &empty_compiled);
+      assert!(
+        init_start.elapsed() < std::time::Duration::from_secs(2),
+        "32 nested initializer lets (used={used}) took {:?}",
+        init_start.elapsed()
+      );
+    }
 
     // 11. Shared `DataShapeGraph` DAG with nested `Tuple([S(i+1), S(i+1)])` fields must check `is_dynamic_expr_type` in O(N).
     let mut tuple_dag_nodes = Vec::new();

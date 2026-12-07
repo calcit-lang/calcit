@@ -1153,9 +1153,8 @@ impl<'a> CoreLintEnv<'a> {
         CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
           hash_str_pair(35, e.definition_ref().map_or(ns, |v| v.as_ref()), e.name().ref_str())
         }
-        CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
-          hash_str_pair(36, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str())
-        }
+        CalcitTypeAnnotation::Trait(t) => hash_str_pair(36, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
+        CalcitTypeAnnotation::DynTrait(t) => hash_str_pair(43, t.definition_ref.as_deref().unwrap_or(ns), t.name.ref_str()),
         CalcitTypeAnnotation::TraitSet(ts) => {
           let mut acc = hash_str_pair(37, ns, &ts.len().to_string());
           for t in ts.iter() {
@@ -4363,11 +4362,10 @@ fn verify_expr(
         let bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = struct_def.generics.iter().cloned().zip(type_args).collect();
         raw_field_ty.substitute_type_vars(&bindings)
       };
-      let qual_expr_ty = env.qualify_type_refs_in_ns(&expr.ty, struct_owner_ns);
       check_node_annotation(
         ctx,
         &format!("struct field `{}.{field}`", struct_def.name),
-        &qual_expr_ty,
+        &expr.ty,
         &synth,
         false,
         errors,
@@ -9180,6 +9178,7 @@ fn check_single_fn_case(
       let mut alpha_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
       let mut clean_generics: Vec<Arc<str>> = Vec::with_capacity(raw_generalized.len());
       let mut used_names: HashSet<String> = rigid_in_ret;
+      let mut generalized_bounds = Vec::new();
       for (idx, raw_v) in raw_generalized.into_iter().enumerate() {
         let bare = canonical_type_var_name(&raw_v);
         let preferred = bare
@@ -9213,6 +9212,21 @@ fn check_single_fn_case(
           alpha_map.insert(Arc::from(bare), tv.clone());
           alpha_map.insert(Arc::from(format!("'{bare}")), tv);
         }
+        for bound in fn_sig.where_bounds.iter() {
+          let bound_name = canonical_type_var_name(&bound.name);
+          let substituted = bindings.get(bound_name);
+          let bound_on_variable = match substituted.map(Arc::as_ref) {
+            Some(CalcitTypeAnnotation::TypeVar(v)) => canonical_type_var_name(v) == bare,
+            Some(_) => false,
+            None => bound_name == bare,
+          };
+          if bound_on_variable {
+            generalized_bounds.push(CalcitGenericBound {
+              name: chosen_arc.clone(),
+              traits: bound.traits.clone(),
+            });
+          }
+        }
         clean_generics.push(chosen_arc);
       }
       let renamed_ret = if alpha_map.is_empty() {
@@ -9223,6 +9237,7 @@ fn check_single_fn_case(
       if let CalcitTypeAnnotation::Fn(renamed_fn) = renamed_ret.as_ref() {
         let mut poly_ret = renamed_fn.as_ref().clone();
         poly_ret.generics = Arc::new(clean_generics);
+        Arc::make_mut(&mut poly_ret.where_bounds).extend(generalized_bounds);
         ret_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_ret)));
       }
     }
@@ -9313,6 +9328,23 @@ fn compute_dissoc_in_lint_type_inner(
     if depth > 32 {
       return true;
     }
+    if let Some((enum_def, type_args)) = env.resolve_enum(ty, ns) {
+      if is_anonymous_enum_def(&enum_def) || enum_def.generics().len() != type_args.len() {
+        return true;
+      }
+      let enum_ns = enum_def
+        .definition_ref()
+        .and_then(|r| r.rsplit_once('/').map(|(n, _)| n))
+        .unwrap_or(ns);
+      let bindings: HashMap<_, _> = enum_def.generics().iter().cloned().zip(type_args).collect();
+      return enum_def.variants_in_declaration_order().into_iter().any(|variant| {
+        variant.payload_types.iter().any(|payload| {
+          let qualified = env.qualify_type_refs_in_ns(payload, enum_ns);
+          let instantiated = qualified.substitute_type_vars(&bindings);
+          may_reach_nested_tuple(env, &instantiated, ns, active_refs, depth + 1)
+        })
+      });
+    }
     if let CalcitTypeAnnotation::TypeRef(name, args) = ty.as_ref()
       && args.is_empty()
     {
@@ -9328,7 +9360,7 @@ fn compute_dissoc_in_lint_type_inner(
           may_reach_nested_tuple(env, elem, ns, active_refs, depth + 1)
         }
         CalcitTypeAnnotation::TypeRef(u_name, u_args) => {
-          if env.resolve_struct(&unfolded, ns).is_some() || env.resolve_enum(&unfolded, ns).is_some() {
+          if env.resolve_struct(&unfolded, ns).is_some() {
             false
           } else if u_args.is_empty()
             && let Some((union_key, members)) = env.resolve_union_members_flat(u_name, ns)
@@ -9369,8 +9401,6 @@ fn compute_dissoc_in_lint_type_inner(
       | CalcitTypeAnnotation::Ref(_, _)
       | CalcitTypeAnnotation::Struct(..)
       | CalcitTypeAnnotation::StructValue(_)
-      | CalcitTypeAnnotation::Enum(..)
-      | CalcitTypeAnnotation::EnumValue(_)
       | CalcitTypeAnnotation::Never => false,
       CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::UnionDef(_)) => {
         let Calcit::UnionDef(u) = c.as_ref() else {
@@ -9381,7 +9411,7 @@ fn compute_dissoc_in_lint_type_inner(
           .any(|m| may_reach_nested_tuple(env, m, ns, active_refs, depth + 1))
       }
       CalcitTypeAnnotation::TypeRef(name, args) => {
-        if env.resolve_struct(&unfolded, ns).is_some() || env.resolve_enum(&unfolded, ns).is_some() {
+        if env.resolve_struct(&unfolded, ns).is_some() {
           false
         } else if args.is_empty()
           && let Some((union_key, members)) = env.resolve_union_members_flat(name, ns)
@@ -11845,6 +11875,57 @@ mod tests {
   }
 
   #[test]
+  fn field_projection_resolves_declaration_and_caller_types_independently() {
+    let program = TypedProgram::default();
+    let mut env = CoreLintEnv::build(&program);
+    for ns in ["decl", "caller"] {
+      let mut item = make_point_struct_def().as_ref().clone();
+      let path = format!("{ns}/Item");
+      item.definition_ref = Some(Arc::from(path.as_str()));
+      item.name = EdnTag::new("Item");
+      env.structs.insert(path, Arc::new(item));
+    }
+    let type_ref = |name: &str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name), Arc::new(vec![])));
+    let mut wrapper = make_point_struct_def().as_ref().clone();
+    wrapper.definition_ref = Some(Arc::from("decl/Box"));
+    wrapper.name = EdnTag::new("Box");
+    wrapper.generics = Arc::new(vec![Arc::from("T")]);
+    wrapper.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))), type_ref("Item")]);
+    let receiver_ty = Arc::new(CalcitTypeAnnotation::Struct(Arc::new(wrapper), Arc::new(vec![type_ref("Item")])));
+    let receiver = TypedExpr {
+      ty: receiver_ty.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("receiver"),
+        idx: 1,
+      },
+    };
+    let scope = LocalScope::from([((Arc::from("receiver"), 1), receiver_ty)]);
+    let ctx = FnVerifyCtx {
+      env: &env,
+      ns: "caller",
+      owner: "caller/project",
+      recur_target: None,
+      type_var_bounds: HashMap::new(),
+      js_target_mode: false,
+      allow_decode_dyn: false,
+    };
+    for (index, field, annotation) in [(0, "x", "Item"), (1, "y", "decl/Item")] {
+      let projection = TypedExpr {
+        ty: type_ref(annotation),
+        kind: TypedExprKind::StructFieldGet {
+          target: Box::new(receiver.clone()),
+          field: EdnTag::new(field),
+          field_index: Some(index),
+        },
+      };
+      let mut report = CoreLintReport::default();
+      let mut errors = Vec::new();
+      assert!(verify_expr(&ctx, &projection, &scope, &mut report, &mut errors).is_some());
+      assert!(errors.is_empty(), "{errors:?}");
+    }
+  }
+
+  #[test]
   fn generic_fn_alpha_equivalence_respects_where_bounds() {
     let program = TypedProgram::default();
     let env = CoreLintEnv::build(&program);
@@ -11853,6 +11934,16 @@ mod tests {
       .get(&format!("{CORE_NS}/Eq"))
       .cloned()
       .expect("core Eq trait");
+    let wide_tuple = |last| {
+      let mut slots = vec![num_ty(); 7_000];
+      slots.push(Arc::new(last));
+      Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slots)))
+    };
+    assert_ne!(
+      CoreLintEnv::syntactic_type_digest_128(&wide_tuple(CalcitTypeAnnotation::Trait(eq_trait.clone())), "test.lint"),
+      CoreLintEnv::syntactic_type_digest_128(&wide_tuple(CalcitTypeAnnotation::DynTrait(eq_trait.clone())), "test.lint"),
+    );
+
     let constrained = generic_fn_ty("T", vec![eq_trait.clone()]);
     let unconstrained = generic_fn_ty("V", vec![]);
     let same_bound = generic_fn_ty("V", vec![eq_trait]);
@@ -11862,6 +11953,28 @@ mod tests {
     );
     assert!(env.is_subtype(&unconstrained, &constrained, "test.lint"));
     assert!(env.is_subtype(&constrained, &same_bound, "test.lint"));
+
+    let ctx = FnVerifyCtx {
+      env: &env,
+      ns: "test.lint",
+      owner: "test.lint/make-callback",
+      recur_target: None,
+      type_var_bounds: HashMap::new(),
+      js_target_mode: false,
+      allow_decode_dyn: false,
+    };
+    let mut make = constrained.resolve_to_fn().unwrap().as_ref().clone();
+    let mut inner = make.clone();
+    inner.generics = Arc::new(vec![]);
+    inner.where_bounds = Arc::new(vec![]);
+    make.arg_types.clear();
+    make.return_type = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(inner)));
+    let mut errors = Vec::new();
+    let returned = check_fn_signature_call(&ctx, &make, None, false, &[], &DYNAMIC_TYPE, "make-callback", &mut errors)
+      .expect("bounded polymorphic callback");
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(!env.is_subtype(&returned, &unconstrained, "test.lint"));
+    assert!(env.is_subtype(&returned, &same_bound, "test.lint"));
   }
 
   #[test]
@@ -12859,6 +12972,20 @@ mod tests {
     assert!(
       compute_dissoc_in_lint_type(ctx.env, &list_null_tup, None, "test.lint").is_none(),
       "unknown-length dissoc-in must not preserve nested Tuple behind Nullable"
+    );
+    let enum_prototype = CalcitStructDef::from_fields(EdnTag::from("Box"), vec![EdnTag::from("pair")]);
+    let tuple_type = CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()]));
+    let enum_def = CalcitEnumDef::from_struct(crate::calcit::CalcitStructValue::from_values(
+      Arc::new(enum_prototype),
+      vec![Calcit::from(vec![tuple_type.to_calcit()])],
+    ))
+    .expect("enum with tuple payload");
+    let boxed_tuple = Arc::new(CalcitTypeAnnotation::Enum(Arc::new(enum_def), Arc::new(vec![])));
+    let list_of_boxes = Arc::new(CalcitTypeAnnotation::List(boxed_tuple));
+    assert!(compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, None, "test.lint").is_none());
+    assert_eq!(
+      compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, Some(0), "test.lint"),
+      Some(list_of_boxes)
     );
   }
 }
