@@ -336,6 +336,20 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
   if root >= nodes.len() {
     return Err(format!("DataShape root index {root} is out of bounds"));
   }
+  for (index, node) in nodes.iter().enumerate() {
+    let valid = |child: &usize| *child < nodes.len();
+    let valid_children = match node {
+      ShapeNode::MapOption { inner, .. } | ShapeNode::List(inner) | ShapeNode::Set(inner) | ShapeNode::Ref(inner) => valid(inner),
+      ShapeNode::Tuple(slots) => slots.iter().all(valid),
+      ShapeNode::Map { key, value } => valid(key) && valid(value),
+      ShapeNode::Struct { fields, .. } => fields.iter().all(|(_, idx)| valid(idx)),
+      ShapeNode::Enum { variants, .. } => variants.iter().all(|(_, payloads)| payloads.iter().all(valid)),
+      _ => true,
+    };
+    if !valid_children {
+      return Err(format!("DataShape node {index} has an out-of-bounds child index"));
+    }
+  }
   Ok(ShapeGraph { root, nodes })
 }
 
@@ -374,7 +388,7 @@ fn shape_node_to_type_annotation(
       let inner_ty = shape_node_to_type_annotation(graph, *inner, registry, depth + 1)?;
       Ok(Arc::new(CalcitTypeAnnotation::Set(inner_ty)))
     }
-    ShapeNode::Ref(inner) => shape_node_to_type_annotation(graph, *inner, registry, depth + 1),
+    ShapeNode::Ref(_) => Err("Ref DataShape nodes require a reference cell and are unsupported by Perceus codecs".to_owned()),
     ShapeNode::Tuple(slots) => {
       let mut items = Vec::with_capacity(slots.len());
       for &s in slots {
@@ -594,18 +608,11 @@ fn is_nominal_named(ty: &CalcitTypeAnnotation, short_name: &str) -> bool {
   if let Some(exp) = unwrap_schema_alias(ty) {
     return is_nominal_named(exp.as_ref(), short_name);
   }
+  let is_core_identity = |name: &str| name.trim_start_matches('\'').strip_prefix("calcit.core/") == Some(short_name);
   match ty {
-    CalcitTypeAnnotation::TypeRef(name, _) => {
-      let s = name.trim_start_matches('\'').trim_start_matches(':');
-      s == short_name || s.rsplit_once('/').is_some_and(|(_, r)| r == short_name)
-    }
+    CalcitTypeAnnotation::TypeRef(name, _) => is_core_identity(name),
     CalcitTypeAnnotation::Enum(def, _) | CalcitTypeAnnotation::EnumValue(def) => {
-      let s = def.name().ref_str();
-      s == short_name || s.rsplit_once('/').is_some_and(|(_, r)| r == short_name)
-    }
-    CalcitTypeAnnotation::Struct(def, _) | CalcitTypeAnnotation::StructValue(def) => {
-      let s = def.name.ref_str();
-      s == short_name || s.rsplit_once('/').is_some_and(|(_, r)| r == short_name)
+      is_core_identity(def.definition_ref().map_or_else(|| def.name().ref_str(), AsRef::as_ref))
     }
     _ => false,
   }
@@ -1297,6 +1304,10 @@ fn scan_expr_for_codecs(
       for a in args {
         scan_expr_for_codecs(owner, a, local_types, plan, registry)?;
       }
+    }
+    PerceusExprKind::ResetRef { target, value } => {
+      scan_expr_for_codecs(owner, target, local_types, plan, registry)?;
+      scan_expr_for_codecs(owner, value, local_types, plan, registry)?;
     }
     _ => {}
   }
@@ -6854,7 +6865,7 @@ fn build_fn_json_parse_entry(plan: &CodecModulePlan, env: &CompileEnv<'_>) -> Re
 //   +12: nodes_len     (node count)
 //   +16: nodes_cap     (node capacity)
 //   +20: children_ptr  (array of `i32` child node indices, starting at `children_ptr + 8`)
-//   +24: children_len  (child index count)
+//   +24: children_len  (reserved child slots, including obsolete slices)
 //   +28: children_cap  (child index capacity)
 //   +32: text_sb       (`$sb_new()` holding unescaped quoted token bytes)
 //   +36: root_idx      (root node index)
@@ -6948,13 +6959,10 @@ fn build_fn_cirru_alloc_node(io: u32) -> Function {
   f
 }
 
-/// `$cirru_push_child(arena: i32, list_node_idx: i32, child_idx_packed: ...)`:
-/// Actually signature `(arena: i32, packed_parent_and_child_or_parent: i32)`? Wait: we registered
-/// `fn_cirru_push_child(arena: i32, parent_idx: i32) -> slot_addr: i32`!
-/// Look how clean `(arena: i32, parent_idx: i32) -> new_child_slot_addr: i32` is:
-/// Appends 1 child slot to `parent_idx`'s slice in `children_ptr` (relocating `parent_idx`'s slice
-/// to the end of `children_ptr` if `start + count != children_len`), increments `count`, and returns
-/// the memory address where the caller writes `child_idx` via `I32Store(0)`!
+/// Reserve the next child slot in a list's contiguous arena slice.
+/// Each list with children owns a slice of `count.next_power_of_two()` slots.
+/// At capacity the slice is copied into space twice its size, so appending
+/// interleaved children allocates and copies a linear number of slots.
 fn build_fn_cirru_push_child(io: u32) -> Function {
   // Params: 0=arena, 1=parent_idx
   // Locals: 2=p_slot, 3=start, 4=count, 5=c_len, 6=c_cap, 7=req, 8=new_cap, 9=aligned, 10=old_buf, 11=new_buf
@@ -6981,26 +6989,24 @@ fn build_fn_cirru_push_child(io: u32) -> Function {
   f.instruction(&Instruction::I32Load(mem_i32(28)));
   f.instruction(&Instruction::LocalSet(6));
 
-  // If count == 0, set start = c_len
+  // A count of zero or a power of two needs a new slice.
   f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::LocalSet(3));
-  f.instruction(&Instruction::End);
 
-  // Need `add = (start + count == c_len) ? 1 : (count + 1)` slots in `children_ptr`
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Const(1));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Add);
+  // Reserve max(1, 2 * count) slots at the end of the shared arena.
   f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Shl);
+  f.instruction(&Instruction::LocalGet(4));
+  f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::Select);
-  f.instruction(&Instruction::LocalGet(5));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalTee(7));
   f.instruction(&Instruction::LocalGet(6));
@@ -7055,13 +7061,7 @@ fn build_fn_cirru_push_child(io: u32) -> Function {
   }
   f.instruction(&Instruction::End);
 
-  // If `start + count != c_len`, relocate existing `count` children to `c_len`
-  f.instruction(&Instruction::LocalGet(3));
-  f.instruction(&Instruction::LocalGet(4));
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Ne);
-  f.instruction(&Instruction::If(BlockType::Empty));
+  // Copy the old slice, then give the list the newly reserved range.
   {
     f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::I32Load(mem_i32(20)));
@@ -7088,27 +7088,13 @@ fn build_fn_cirru_push_child(io: u32) -> Function {
 
     f.instruction(&Instruction::LocalGet(5));
     f.instruction(&Instruction::LocalSet(3));
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(5));
-  }
-  f.instruction(&Instruction::Else);
-  {
-    f.instruction(&Instruction::LocalGet(5));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalSet(5));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Store(mem_i32(24)));
   }
   f.instruction(&Instruction::End);
 
-  // Update `arena.children_len` and `parent.(start, count)`
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Store(mem_i32(24)));
-
+  // Publish the active slice and actual child count.
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::LocalGet(3));
   f.instruction(&Instruction::I32Store(mem_i32(12)));

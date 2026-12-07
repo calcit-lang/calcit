@@ -258,6 +258,13 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
           :code $ quote $ defstruct Order (:id String) (:paid Bool) (:rev Int32) (:items (List app.main/Item))
           :examples $ []
           :schema $ quote StructDef
+        'decode-siblings $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export decode-siblings ()
+            match (try-parse-cirru-edn-as "|EDN_SIBLING_SOURCE" (List (List Number)))
+              (:ok rows) (count rows)
+              (:err _) -1
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
         'invalid-json $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defwasm-export invalid-json (n)
             .len $ json-stringify $ [] 42 n
@@ -330,7 +337,13 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
         :code $ quote $ ns app.main
 "#;
 
-  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(snapshot, "app.main", &["Item", "Order", "invalid-json", "main!"]);
+  let sibling_count = 8_000;
+  let snapshot = snapshot.replace("EDN_SIBLING_SOURCE", &format!("[]\\n{}", "  [] 1\\n".repeat(sibling_count)));
+  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(
+    &snapshot,
+    "app.main",
+    &["Item", "Order", "invalid-json", "decode-siblings", "main!"],
+  );
   let wasm_bytes = emit_perceus_wasm_module(
     &typed,
     &PerceusWasmOptions {
@@ -356,6 +369,17 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
     0,
     "JSON, Cirru EDN, and DataShape codecs must leave 0 live Perceus allocations on both :ok and :err paths"
   );
+
+  let decode_siblings = instance
+    .get_typed_func::<(), f64>(&mut store, "decode-siblings")
+    .expect("decode-siblings export");
+  assert_eq!(
+    decode_siblings.call(&mut store, ()).expect("decode all siblings"),
+    sibling_count as f64
+  );
+  assert_eq!(live_allocs.call(&mut store, ()).unwrap(), 0);
+  let memory = instance.get_memory(&mut store, "memory").expect("memory export");
+  assert!(memory.size(&store) <= 64, "8,000 nested siblings must fit in 4 MiB");
 
   let invalid_json = instance
     .get_typed_func::<f64, f64>(&mut store, "invalid-json")
@@ -726,7 +750,7 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
           mem.data_mut(&mut c)[rp + 4] = 1; // closed
           return;
         }
-        let n = (total - off).min(max_len as usize);
+        let n = (total - off).min(max_len as usize).min(4096);
         let slice = c.data().req_body[off..off + n].to_vec();
         c.data_mut().body_read_offset += n;
         let ptr = cabi_alloc(&mut c, 1, n as i32);

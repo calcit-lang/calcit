@@ -936,7 +936,7 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
           mem.data_mut(&mut c)[r + 4] = 1;
           return;
         }
-        let n = (tot - off).min(max_len as usize);
+        let n = (tot - off).min(max_len as usize).min(4096);
         let slice = c.data().body[off..off + n].to_vec();
         c.data_mut().read_off += n;
         let ptr = cabi_alloc(&mut c, 1, n as i32);

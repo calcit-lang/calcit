@@ -535,7 +535,8 @@ fn resolve_cabi_enum_from_def(
     let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
     return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean.clone()));
   }
-  let decl_tags: Vec<EdnTag> = if let Some(def) = def_opt {
+  let nominal_def = def_opt.or_else(|| registry.named_enums.get(&base_key));
+  let decl_tags: Vec<EdnTag> = if let Some(def) = nominal_def {
     def.variants_in_declaration_order().into_iter().map(|v| v.tag.clone()).collect()
   } else {
     layout.variants.iter().map(|v| v.tag.clone()).collect()
@@ -1509,25 +1510,21 @@ fn scan_expr_wasi_usage(
         scan_expr_wasi_usage(owner, p, options, plan, registry, local_types)?;
       }
     }
-    PerceusExprKind::Match { scrutinee, arms, .. } => {
+    PerceusExprKind::Match { scrutinee, enum_def, arms } => {
       let scrut_eff = resolve_effective_expr_type(scrutinee, local_types);
       scan_expr_wasi_usage(owner, scrutinee, options, plan, registry, local_types)?;
-      let applied = extract_applied_type_args(scrut_eff.as_ref());
       for arm in arms {
         let mut bound = Vec::new();
-        if let calcit_core::perceus_rc::PerceusMatchPattern::Variant { tag, bindings, .. } = &arm.pattern {
+        if let calcit_core::perceus_rc::PerceusMatchPattern::Variant {
+          tag,
+          variant_index,
+          bindings,
+        } = &arm.pattern
+        {
           for (j, b) in bindings.iter().enumerate() {
-            let mut b_ty = b.ty.clone();
-            if j == 0 && (tag.ref_str() == "some" || tag.ref_str() == "ok") {
-              if let Some(p0) = applied.first() {
-                b_ty = p0.clone();
-              }
-            } else if j == 0
-              && tag.ref_str() == "err"
-              && let Some(p1) = applied.get(1)
-            {
-              b_ty = p1.clone();
-            }
+            let b_ty =
+              crate::perceus_codegen::resolve_enum_variant_payload_type(enum_def.as_ref(), scrut_eff.as_ref(), tag, *variant_index, j)
+                .unwrap_or_else(|| b.ty.clone());
             let key = b.local();
             local_types.entry(key.clone()).or_default().push(b_ty);
             bound.push(key);
@@ -1541,6 +1538,10 @@ fn scan_expr_wasi_usage(
         }
       }
     }
+    PerceusExprKind::ResetRef { target, value } => {
+      scan_expr_wasi_usage(owner, target, options, plan, registry, local_types)?;
+      scan_expr_wasi_usage(owner, value, options, plan, registry, local_types)?;
+    }
     _ => {}
   }
   Ok(())
@@ -1548,12 +1549,8 @@ fn scan_expr_wasi_usage(
 
 fn is_fs_path_type(ty: &CalcitTypeAnnotation) -> bool {
   match ty {
-    CalcitTypeAnnotation::Struct(def, _) => {
-      def.definition_ref.as_deref() == Some("calcit.core/FsPath") || def.name.ref_str() == "FsPath"
-    }
-    CalcitTypeAnnotation::TypeRef(name, _) => {
-      matches!(name.trim_start_matches('\''), "FsPath" | "calcit.core/FsPath")
-    }
+    CalcitTypeAnnotation::Struct(def, _) => def.definition_ref.as_deref() == Some("calcit.core/FsPath"),
+    CalcitTypeAnnotation::TypeRef(name, _) => name.trim_start_matches('\'') == "calcit.core/FsPath",
     _ => false,
   }
 }
@@ -4246,10 +4243,10 @@ impl ComponentModulePlan {
       Instruction::I32Store(mem_i32(12)),
       Instruction::LocalGet(params),
       Instruction::LocalGet(1),
-      Instruction::I32Store(mem_i32(16)),
+      Instruction::I32Store8(mem_u8(16)),
       Instruction::LocalGet(params),
       Instruction::LocalGet(2),
-      Instruction::I32Store(mem_i32(20)),
+      Instruction::I32Store8(mem_u8(17)),
       Instruction::LocalGet(params),
       Instruction::LocalGet(result),
       Instruction::Call(open_idx),
