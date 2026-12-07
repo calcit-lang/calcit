@@ -29,14 +29,14 @@ use crate::snapshot::{SnapshotTarget, WasmExportBinding, parse_ffi_target, parse
 
 struct SpeculativeInlineState {
   remaining_budget: usize,
-  rejected_ptrs: HashSet<usize>,
+  rejected_sites: HashSet<(usize, u64)>,
 }
 
 impl Default for SpeculativeInlineState {
   fn default() -> Self {
     Self {
       remaining_budget: 64,
-      rejected_ptrs: HashSet::new(),
+      rejected_sites: HashSet::new(),
     }
   }
 }
@@ -3142,6 +3142,12 @@ fn lower_list_expr(
         {
           scope.insert((Arc::from(format!("#buflist:{}", local.sym)), local.idx), buf_elem_ty);
         }
+        if expr_produces_finite_json_string(&init) {
+          scope.insert(
+            (Arc::from(format!("#finite_json:{}", local.sym)), local.idx),
+            Arc::new(CalcitTypeAnnotation::String),
+          );
+        }
         binding = TypedParam {
           sym: local.sym.clone(),
           idx: local.idx,
@@ -3594,16 +3600,8 @@ fn lower_list_expr(
           && extra_args.len() == 1
           && receiver.ty.resolve_to_fn().is_some()
           && let Some(g_sig) = extra_args[0].ty.resolve_to_fn()
-          && !is_dynamic_expr_type(&g_sig.return_type)
         {
-          specialize_callback_expr_arg(
-            raw_args[0],
-            &mut receiver,
-            std::slice::from_ref(&g_sig.return_type),
-            None,
-            scope,
-            compiled,
-          );
+          specialize_fn_map_left_callback(raw_args[0], &mut receiver, &g_sig, None, scope, compiled);
         }
         specialize_method_hof_callbacks(&receiver.ty, &method_name, &raw_extra, &mut extra_args, scope, compiled);
         let ty = resolve_method_return_type_with_args(&receiver.ty, &method_name, &extra_args).unwrap_or_else(|| DYNAMIC_TYPE.clone());
@@ -3814,19 +3812,11 @@ fn lower_list_expr(
       if spread_indices.is_empty()
         && method.as_ref() == "map"
         && args.len() == 1
+        && receiver.ty.resolve_to_fn().is_some()
         && let Some(raw_recv) = items.get(1)
         && let Some(g_sig) = args[0].ty.resolve_to_fn()
-        && !is_dynamic_expr_type(&g_sig.return_type)
-        && !g_sig.return_type.contains_type_var()
       {
-        specialize_callback_expr_arg(
-          raw_recv,
-          &mut receiver,
-          std::slice::from_ref(&g_sig.return_type),
-          None,
-          scope,
-          compiled,
-        );
+        specialize_fn_map_left_callback(raw_recv, &mut receiver, &g_sig, None, scope, compiled);
       }
       let effective_receiver_ty = if !matches!(receiver.ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
         &receiver.ty
@@ -4294,16 +4284,8 @@ fn lower_trait_call_expr(
     && receiver.ty.resolve_to_fn().is_some()
     && let Some(raw_recv) = items.get(3)
     && let Some(g_sig) = args[0].ty.resolve_to_fn()
-    && !is_dynamic_expr_type(&g_sig.return_type)
   {
-    specialize_callback_expr_arg(
-      raw_recv,
-      &mut receiver,
-      std::slice::from_ref(&g_sig.return_type),
-      None,
-      scope,
-      compiled,
-    );
+    specialize_fn_map_left_callback(raw_recv, &mut receiver, &g_sig, None, scope, compiled);
   }
   specialize_method_hof_callbacks(&receiver.ty, method.ref_str(), &raw_extra, &mut args, scope, compiled);
   let trait_def = items
@@ -6402,6 +6384,104 @@ fn shortcut_reducer_payload_compatible(reducer: &TypedExpr, acc_ty: &Arc<CalcitT
   }
 }
 
+fn infer_dissoc_in_step_type(coll_ty: &Arc<CalcitTypeAnnotation>, steps: Option<usize>) -> Option<Arc<CalcitTypeAnnotation>> {
+  infer_dissoc_in_step_type_inner(coll_ty, steps, false)
+}
+
+fn infer_dissoc_in_step_type_inner(
+  coll_ty: &Arc<CalcitTypeAnnotation>,
+  steps: Option<usize>,
+  is_nested: bool,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  fn has_nested_tuple(ty: &Arc<CalcitTypeAnnotation>, depth: usize) -> bool {
+    if depth > 32 {
+      return true;
+    }
+    match CalcitTypeAnnotation::expand_schema_alias(ty).as_ref() {
+      CalcitTypeAnnotation::Tuple(_) => true,
+      CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, depth + 1),
+      CalcitTypeAnnotation::List(elem) => has_nested_tuple(elem, depth + 1),
+      _ => false,
+    }
+  }
+
+  let is_raising_leaf = |t: &CalcitTypeAnnotation| {
+    matches!(
+      t,
+      CalcitTypeAnnotation::Nil
+        | CalcitTypeAnnotation::Unit
+        | CalcitTypeAnnotation::Bool
+        | CalcitTypeAnnotation::Number
+        | CalcitTypeAnnotation::Numeric(_)
+        | CalcitTypeAnnotation::String
+        | CalcitTypeAnnotation::Symbol
+        | CalcitTypeAnnotation::Tag
+        | CalcitTypeAnnotation::Buffer
+        | CalcitTypeAnnotation::CirruQuote
+        | CalcitTypeAnnotation::Fn(_)
+        | CalcitTypeAnnotation::Struct(..)
+        | CalcitTypeAnnotation::StructValue(_)
+    ) || t.resolve_to_struct().is_some()
+  };
+
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(coll_ty);
+  match steps {
+    Some(0) => Some(coll_ty.clone()),
+    Some(1) => match expanded.as_ref() {
+      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::TypeVar(_) => Some(coll_ty.clone()),
+      CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots)
+        .cloned()
+        .map(|elem| Arc::new(CalcitTypeAnnotation::List(elem))),
+      other if is_nested && is_raising_leaf(other) => Some(coll_ty.clone()),
+      _ => None,
+    },
+    Some(n) => match expanded.as_ref() {
+      CalcitTypeAnnotation::Map(k, v) => {
+        let next_v = infer_dissoc_in_step_type_inner(v, Some(n - 1), true)?;
+        if next_v == *v {
+          Some(coll_ty.clone())
+        } else {
+          Some(Arc::new(CalcitTypeAnnotation::Map(k.clone(), next_v)))
+        }
+      }
+      CalcitTypeAnnotation::List(elem) => {
+        let next_elem = infer_dissoc_in_step_type_inner(elem, Some(n - 1), true)?;
+        if next_elem == *elem {
+          Some(coll_ty.clone())
+        } else {
+          Some(Arc::new(CalcitTypeAnnotation::List(next_elem)))
+        }
+      }
+      CalcitTypeAnnotation::Tuple(slots) => {
+        let item = CalcitTypeAnnotation::homogeneous_tuple_item(slots)?;
+        let next_item = infer_dissoc_in_step_type_inner(item, Some(n - 1), true)?;
+        if next_item == *item {
+          Some(coll_ty.clone())
+        } else {
+          Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![next_item; slots.len()]))))
+        }
+      }
+      other if is_nested && is_raising_leaf(other) => Some(coll_ty.clone()),
+      _ => None,
+    },
+    None => match expanded.as_ref() {
+      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) if !has_nested_tuple(coll_ty, 0) => Some(coll_ty.clone()),
+      _ => None,
+    },
+  }
+}
+
+fn infer_dissoc_in_return_type(coll_ty: &Arc<CalcitTypeAnnotation>, path: &TypedExpr) -> Option<Arc<CalcitTypeAnnotation>> {
+  let steps = match &path.kind {
+    TypedExprKind::ListLiteral { elements, .. } | TypedExprKind::TupleLiteral { elements } => Some(elements.len()),
+    _ => match CalcitTypeAnnotation::expand_schema_alias(&path.ty).as_ref() {
+      CalcitTypeAnnotation::Tuple(slots) => Some(slots.len()),
+      _ => None,
+    },
+  };
+  infer_dissoc_in_step_type(coll_ty, steps)
+}
+
 fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<Arc<CalcitTypeAnnotation>> {
   match (def, args) {
     ("deref", [r]) => match CalcitTypeAnnotation::expand_schema_alias(&r.ty).as_ref() {
@@ -6487,9 +6567,10 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
         _ => None,
       }
     }
+    ("dissoc-in", [coll, path]) => infer_dissoc_in_return_type(&coll.ty, path),
     (
       "filter" | "reverse" | "merge" | "include" | "exclude" | "union" | "difference" | "intersection" | "intersperse" | "interpose"
-      | "take" | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "assoc-in" | "update-in" | "dissoc-in"
+      | "take" | "take-last" | "drop" | "butlast" | "append" | "prepend" | "distinct" | "sort" | "assoc-in" | "update-in"
       | "select-keys" | "unselect-keys" | "conj" | "&list:sort-by" | "&map:filter-kv" | "&list:filter-pair" | "interleave",
       [coll, ..],
     ) => {
@@ -8149,7 +8230,7 @@ fn lower_call_spread_expr(
         for (seg_idx, (is_spread, seg_expr)) in orig_segments.into_iter().enumerate() {
           if !is_spread {
             if has_non_lit_tuple_spread && !is_trivially_pure_arg(&seg_expr) {
-              let tmp_sym: Arc<str> = Arc::from(format!("__arg_ord_{seg_idx}"));
+              let tmp_sym: Arc<str> = Arc::from(format!("#arg_ord_{seg_idx}"));
               let tmp_idx = (61_000 + seg_idx) as u16;
               let tmp_ty = seg_expr.ty.clone();
               tuple_lets.push((
@@ -8182,7 +8263,7 @@ fn lower_call_spread_expr(
           {
             for (elem_i, elem) in elements.iter().cloned().enumerate() {
               if has_non_lit_tuple_spread && !is_trivially_pure_arg(&elem) {
-                let tmp_sym: Arc<str> = Arc::from(format!("__tup_lit_{seg_idx}_{elem_i}"));
+                let tmp_sym: Arc<str> = Arc::from(format!("#tup_lit_{seg_idx}_{elem_i}"));
                 let tmp_idx = (61_100 + seg_idx * 16 + elem_i) as u16;
                 let tmp_ty = elem.ty.clone();
                 tuple_lets.push((
@@ -8205,7 +8286,7 @@ fn lower_call_spread_expr(
               }
             }
           } else {
-            let tmp_sym: Arc<str> = Arc::from(format!("__tup_spread_{seg_idx}"));
+            let tmp_sym: Arc<str> = Arc::from(format!("#tup_spread_{seg_idx}"));
             let tmp_idx = (61_200 + seg_idx) as u16;
             let tmp_ty = seg_expr.ty.clone();
             tuple_lets.push((
@@ -8573,8 +8654,10 @@ fn resolve_target_type_from_shape_graph(graph: &DataShapeGraph, fallback: &Arc<C
 
 fn infer_encoded_map_return_type(graph: &DataShapeGraph) -> Arc<CalcitTypeAnnotation> {
   let graph_is_closed = !graph.nodes.iter().any(|n| matches!(n, DataShapeNode::Dynamic));
-  let mut visited = HashSet::new();
-  infer_encoded_node_type(graph, graph.root, graph_is_closed, &mut visited).unwrap_or_else(|| {
+  let mut active_stack = Vec::new();
+  let mut memo = HashMap::new();
+  let mut root_cycle = None;
+  infer_encoded_node_type(graph, graph.root, graph_is_closed, &mut active_stack, &mut memo, &mut root_cycle).unwrap_or_else(|| {
     if graph_is_closed {
       encoded_wire_value_type()
     } else {
@@ -8587,80 +8670,108 @@ fn encoded_wire_value_type() -> Arc<CalcitTypeAnnotation> {
   Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("encoded-data"))))
 }
 
+fn merge_cycle_pos(dst: &mut Option<usize>, src: Option<usize>) {
+  if let Some(p) = src {
+    *dst = Some(dst.map_or(p, |cur| cur.min(p)));
+  }
+}
+
 fn infer_encoded_node_type(
   graph: &DataShapeGraph,
   node_id: usize,
   graph_is_closed: bool,
-  visited: &mut HashSet<usize>,
+  active_stack: &mut Vec<usize>,
+  memo: &mut HashMap<usize, Option<Arc<CalcitTypeAnnotation>>>,
+  out_cycle_pos: &mut Option<usize>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if !visited.insert(node_id) {
+  if let Some(cached) = memo.get(&node_id) {
+    return cached.clone();
+  }
+  if let Some(pos) = active_stack.iter().position(|&id| id == node_id) {
+    merge_cycle_pos(out_cycle_pos, Some(pos));
     return graph_is_closed.then(encoded_wire_value_type);
   }
-  let res = match graph.nodes.get(node_id)? {
-    DataShapeNode::Dynamic => None,
-    DataShapeNode::Nil => Some(Arc::new(CalcitTypeAnnotation::Nil)),
-    DataShapeNode::Unit => Some(Arc::new(CalcitTypeAnnotation::Unit)),
-    DataShapeNode::Bool => Some(Arc::new(CalcitTypeAnnotation::Bool)),
-    DataShapeNode::Number | DataShapeNode::Numeric(_) => Some(Arc::new(CalcitTypeAnnotation::Number)),
-    DataShapeNode::String => Some(Arc::new(CalcitTypeAnnotation::String)),
-    DataShapeNode::Symbol => Some(Arc::new(CalcitTypeAnnotation::Symbol)),
-    DataShapeNode::Tag => Some(Arc::new(CalcitTypeAnnotation::Tag)),
-    DataShapeNode::Buffer => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
-    DataShapeNode::CirruQuote => Some(Arc::new(CalcitTypeAnnotation::CirruQuote)),
-    DataShapeNode::Ref(inner) => Some(Arc::new(CalcitTypeAnnotation::Ref(
-      infer_encoded_node_type(graph, *inner, graph_is_closed, visited)?,
-      Default::default(),
-    ))),
-    DataShapeNode::MapOption { .. } => graph_is_closed.then(encoded_wire_value_type),
-    DataShapeNode::List(inner) => Some(Arc::new(CalcitTypeAnnotation::List(infer_encoded_node_type(
-      graph,
-      *inner,
-      graph_is_closed,
-      visited,
-    )?))),
-    DataShapeNode::Set(inner) => Some(Arc::new(CalcitTypeAnnotation::Set(infer_encoded_node_type(
-      graph,
-      *inner,
-      graph_is_closed,
-      visited,
-    )?))),
-    DataShapeNode::Map { key, value } => Some(Arc::new(CalcitTypeAnnotation::Map(
-      infer_encoded_node_type(graph, *key, graph_is_closed, visited)?,
-      infer_encoded_node_type(graph, *value, graph_is_closed, visited)?,
-    ))),
-    DataShapeNode::Tuple(slots) => {
-      let mut slot_tys = Vec::with_capacity(slots.len());
-      for slot in slots {
-        slot_tys.push(infer_encoded_node_type(graph, *slot, graph_is_closed, visited)?);
+  let my_pos = active_stack.len();
+  active_stack.push(node_id);
+  let mut child_cycle: Option<usize> = None;
+  let res = match graph.nodes.get(node_id) {
+    None | Some(DataShapeNode::Dynamic) => None,
+    Some(DataShapeNode::Nil) => Some(Arc::new(CalcitTypeAnnotation::Nil)),
+    Some(DataShapeNode::Unit) => Some(Arc::new(CalcitTypeAnnotation::Unit)),
+    Some(DataShapeNode::Bool) => Some(Arc::new(CalcitTypeAnnotation::Bool)),
+    Some(DataShapeNode::Number | DataShapeNode::Numeric(_)) => Some(Arc::new(CalcitTypeAnnotation::Number)),
+    Some(DataShapeNode::String) => Some(Arc::new(CalcitTypeAnnotation::String)),
+    Some(DataShapeNode::Symbol) => Some(Arc::new(CalcitTypeAnnotation::Symbol)),
+    Some(DataShapeNode::Tag) => Some(Arc::new(CalcitTypeAnnotation::Tag)),
+    Some(DataShapeNode::Buffer) => Some(Arc::new(CalcitTypeAnnotation::Buffer)),
+    Some(DataShapeNode::CirruQuote) => Some(Arc::new(CalcitTypeAnnotation::CirruQuote)),
+    Some(DataShapeNode::Ref(inner)) => infer_encoded_node_type(graph, *inner, graph_is_closed, active_stack, memo, &mut child_cycle)
+      .map(|t| Arc::new(CalcitTypeAnnotation::Ref(t, Default::default()))),
+    Some(DataShapeNode::MapOption { .. }) => graph_is_closed.then(encoded_wire_value_type),
+    Some(DataShapeNode::List(inner)) => infer_encoded_node_type(graph, *inner, graph_is_closed, active_stack, memo, &mut child_cycle)
+      .map(|t| Arc::new(CalcitTypeAnnotation::List(t))),
+    Some(DataShapeNode::Set(inner)) => infer_encoded_node_type(graph, *inner, graph_is_closed, active_stack, memo, &mut child_cycle)
+      .map(|t| Arc::new(CalcitTypeAnnotation::Set(t))),
+    Some(DataShapeNode::Map { key, value }) => {
+      if let (Some(k_ty), Some(v_ty)) = (
+        infer_encoded_node_type(graph, *key, graph_is_closed, active_stack, memo, &mut child_cycle),
+        infer_encoded_node_type(graph, *value, graph_is_closed, active_stack, memo, &mut child_cycle),
+      ) {
+        Some(Arc::new(CalcitTypeAnnotation::Map(k_ty, v_ty)))
+      } else {
+        None
       }
-      Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys))))
     }
-    DataShapeNode::Struct { fields, .. } => {
+    Some(DataShapeNode::Tuple(slots)) => {
+      let mut slot_tys = Vec::with_capacity(slots.len());
+      let mut ok = true;
+      for slot in slots {
+        if let Some(st) = infer_encoded_node_type(graph, *slot, graph_is_closed, active_stack, memo, &mut child_cycle) {
+          slot_tys.push(st);
+        } else {
+          ok = false;
+          break;
+        }
+      }
+      ok.then(|| Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys))))
+    }
+    Some(DataShapeNode::Struct { fields, .. }) => {
       let mut field_tys = Vec::with_capacity(fields.len());
+      let mut ok = true;
       for (_, idx) in fields {
         let actual_idx = match graph.nodes.get(*idx) {
           Some(DataShapeNode::MapOption { inner, .. }) => *inner,
           _ => *idx,
         };
-        field_tys.push(infer_encoded_node_type(graph, actual_idx, graph_is_closed, visited)?);
-      }
-      let mut val_ty = infer_homogeneous_type(field_tys.iter());
-      if is_dynamic_expr_type(&val_ty) {
-        if graph_is_closed {
-          val_ty = encoded_wire_value_type();
+        if let Some(ft) = infer_encoded_node_type(graph, actual_idx, graph_is_closed, active_stack, memo, &mut child_cycle) {
+          field_tys.push(ft);
         } else {
-          visited.remove(&node_id);
-          return None;
+          ok = false;
+          break;
         }
       }
-      Some(Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), val_ty)))
+      if !ok {
+        None
+      } else {
+        let mut val_ty = infer_homogeneous_type(field_tys.iter());
+        if is_dynamic_expr_type(&val_ty) {
+          if graph_is_closed {
+            val_ty = encoded_wire_value_type();
+            Some(Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), val_ty)))
+          } else {
+            None
+          }
+        } else {
+          Some(Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), val_ty)))
+        }
+      }
     }
-    DataShapeNode::Enum {
+    Some(DataShapeNode::Enum {
       nominal,
       type_args,
       variants,
       ..
-    } => {
+    }) => {
       fn shape_node_transforms_value(
         graph: &crate::calcit::data_shape::DataShapeGraph,
         node_id: usize,
@@ -8733,13 +8844,17 @@ fn infer_encoded_node_type(
           generics_subst.insert(Arc::from(format!("'{bare}")), enc_arg.clone());
         }
         let mut schema_preserved = nominal.generics().len() == encoded_args.len();
+        let mut all_ok = true;
         for (v_tag, payloads) in variants {
           let decl_var = nominal.variants().iter().find(|v| &v.tag == v_tag);
           if decl_var.as_ref().is_none_or(|dv| dv.payload_types().len() != payloads.len()) {
             schema_preserved = false;
           }
           for (p_idx, p) in payloads.iter().enumerate() {
-            let actual_enc_ty = infer_encoded_node_type(graph, *p, graph_is_closed, visited)?;
+            let Some(actual_enc_ty) = infer_encoded_node_type(graph, *p, graph_is_closed, active_stack, memo, &mut child_cycle) else {
+              all_ok = false;
+              break;
+            };
             if schema_preserved && let Some(dv) = decl_var {
               let expected_enc_ty = dv.payload_types()[p_idx].substitute_type_vars(&generics_subst);
               if CalcitTypeAnnotation::expand_schema_alias(&expected_enc_ty)
@@ -8749,8 +8864,13 @@ fn infer_encoded_node_type(
               }
             }
           }
+          if !all_ok {
+            break;
+          }
         }
-        if schema_preserved {
+        if !all_ok {
+          None
+        } else if schema_preserved {
           Some(Arc::new(CalcitTypeAnnotation::Enum(nominal.clone(), Arc::new(encoded_args))))
         } else {
           Some(encoded_wire_value_type())
@@ -8759,21 +8879,36 @@ fn infer_encoded_node_type(
         None
       }
     }
-    DataShapeNode::Union { members, .. } => {
+    Some(DataShapeNode::Union { members, .. }) => {
       let mut member_tys = Vec::with_capacity(members.len());
+      let mut ok = true;
       for m in members {
-        member_tys.push(infer_encoded_node_type(graph, *m, graph_is_closed, visited)?);
+        if let Some(mt) = infer_encoded_node_type(graph, *m, graph_is_closed, active_stack, memo, &mut child_cycle) {
+          member_tys.push(mt);
+        } else {
+          ok = false;
+          break;
+        }
       }
-      let hom = infer_homogeneous_type(member_tys.iter());
-      if !is_dynamic_expr_type(&hom) {
-        Some(hom)
+      if !ok {
+        None
       } else {
-        graph_is_closed.then(encoded_wire_value_type)
+        let hom = infer_homogeneous_type(member_tys.iter());
+        if !is_dynamic_expr_type(&hom) {
+          Some(hom)
+        } else {
+          graph_is_closed.then(encoded_wire_value_type)
+        }
       }
     }
-    DataShapeNode::FfiResource => None,
+    Some(DataShapeNode::FfiResource) => None,
   };
-  visited.remove(&node_id);
+  active_stack.pop();
+  if child_cycle.is_none_or(|p| p >= my_pos) {
+    memo.insert(node_id, res.clone());
+  } else {
+    merge_cycle_pos(out_cycle_pos, child_cycle);
+  }
   res
 }
 
@@ -9008,11 +9143,8 @@ fn specialize_import_hof_callbacks(
         }
       }
       ("&fn:map", 2) => {
-        if let Some(g_sig) = args[1].ty.resolve_to_fn()
-          && !is_dynamic_expr_type(&g_sig.return_type)
-        {
-          let g_ret = g_sig.return_type.clone();
-          specialize_callback_expr_arg(raw_args[0], &mut args[0], &[g_ret], None, scope, compiled);
+        if let Some(g_sig) = args[1].ty.resolve_to_fn() {
+          specialize_fn_map_left_callback(raw_args[0], &mut args[0], &g_sig, None, scope, compiled);
         }
       }
       ("&list:filter-pair" | "&list:map-pair", 2) => {
@@ -9762,6 +9894,27 @@ fn expr_tree_is_static(expr: &TypedExpr) -> bool {
   }
 }
 
+fn scope_fingerprint(scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>) -> u64 {
+  use std::hash::{Hash, Hasher};
+  let mut entries: Vec<(&str, u16, String)> = scope
+    .iter()
+    .map(|((sym, idx), ty)| (sym.as_ref(), *idx, ty.to_brief_string()))
+    .collect();
+  entries.sort_unstable_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+  let mut hasher = std::collections::hash_map::DefaultHasher::new();
+  for (sym, idx, ty_str) in entries {
+    sym.hash(&mut hasher);
+    idx.hash(&mut hasher);
+    ty_str.hash(&mut hasher);
+  }
+  CURRENT_LOWERING_GENERICS.with(|slot| {
+    for g in slot.borrow().iter() {
+      g.hash(&mut hasher);
+    }
+  });
+  hasher.finish()
+}
+
 fn try_inline_polymorphic_let_callable(
   local: &crate::calcit::CalcitLocal,
   raw_init: &Calcit,
@@ -9770,27 +9923,6 @@ fn try_inline_polymorphic_let_callable(
   compiled: &program::CompiledProgram,
 ) -> Option<TypedExpr> {
   if !is_pure_inlineable_callable_init(raw_init) {
-    return None;
-  }
-  let list_ptr = let_items as *const CalcitList as usize;
-  let can_attempt = SPECULATIVE_INLINE_STATE.with(|slot| {
-    let state = slot.borrow();
-    state.remaining_budget > 0 && !state.rejected_ptrs.contains(&list_ptr)
-  });
-  if !can_attempt {
-    return None;
-  }
-  if find_assert_type_for_local(&local.sym, local.idx, let_items.iter().skip(2)).is_some() {
-    return None;
-  }
-  let mut preview_scope = scope.clone();
-  let preview_init = lower_expr(raw_init, &mut preview_scope, compiled);
-  let local_ty = normalize_lexical_type_vars(&local.type_info);
-  let needs_poly_inline = is_dynamic_expr_type(&preview_init.ty)
-    || matches!(preview_init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
-    || is_dynamic_expr_type(&local_ty)
-    || matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn);
-  if !needs_poly_inline {
     return None;
   }
   if let Calcit::List(fn_items) = raw_init
@@ -9803,6 +9935,9 @@ fn try_inline_polymorphic_let_callable(
       _ => false,
     })
   {
+    return None;
+  }
+  if find_assert_type_for_local(&local.sym, local.idx, let_items.iter().skip(2)).is_some() {
     return None;
   }
   let mut free_syms = HashSet::new();
@@ -9833,6 +9968,24 @@ fn try_inline_polymorphic_let_callable(
   {
     return None;
   }
+  let site_key = (let_items as *const CalcitList as usize, scope_fingerprint(scope));
+  let can_attempt = SPECULATIVE_INLINE_STATE.with(|slot| {
+    let state = slot.borrow();
+    state.remaining_budget > 0 && !state.rejected_sites.contains(&site_key)
+  });
+  if !can_attempt {
+    return None;
+  }
+  let mut preview_scope = scope.clone();
+  let preview_init = lower_expr(raw_init, &mut preview_scope, compiled);
+  let local_ty = normalize_lexical_type_vars(&local.type_info);
+  let needs_poly_inline = is_dynamic_expr_type(&preview_init.ty)
+    || matches!(preview_init.ty.as_ref(), CalcitTypeAnnotation::DynFn)
+    || is_dynamic_expr_type(&local_ty)
+    || matches!(local_ty.as_ref(), CalcitTypeAnnotation::DynFn);
+  if !needs_poly_inline {
+    return None;
+  }
   SPECULATIVE_INLINE_STATE.with(|slot| {
     let mut state = slot.borrow_mut();
     state.remaining_budget = state.remaining_budget.saturating_sub(1);
@@ -9841,7 +9994,7 @@ fn try_inline_polymorphic_let_callable(
   let lowered_body: Vec<TypedExpr> = substituted.iter().map(|b| lower_expr(b, &mut sub_scope, compiled)).collect();
   if !lowered_body.iter().all(expr_tree_is_static) {
     SPECULATIVE_INLINE_STATE.with(|slot| {
-      slot.borrow_mut().rejected_ptrs.insert(list_ptr);
+      slot.borrow_mut().rejected_sites.insert(site_key);
     });
     return None;
   }
@@ -9970,6 +10123,58 @@ fn edn_tree_is_plain_edn_value(value: &cirru_edn::Edn) -> bool {
   }
 }
 
+fn json_value_is_finite(v: &serde_json::Value) -> bool {
+  match v {
+    serde_json::Value::Number(n) => n.as_f64().is_some_and(f64::is_finite),
+    serde_json::Value::Array(xs) => xs.iter().all(json_value_is_finite),
+    serde_json::Value::Object(m) => m.values().all(json_value_is_finite),
+    _ => true,
+  }
+}
+
+fn expr_produces_finite_json_string(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::JsonStringify | CalcitProc::JsonPretty,
+      ..
+    } => true,
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. }
+      if callee_ns.as_ref() == CORE_NS
+        && matches!(
+          callee_def.as_ref(),
+          "json-stringify" | "json-pretty" | "json:stringify" | "json:pretty"
+        ) =>
+    {
+      true
+    }
+    _ => false,
+  }
+}
+
+fn is_established_finite_json(raw_src: &Calcit, scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>) -> bool {
+  match raw_src {
+    Calcit::Str(lit) => match serde_json::from_str::<serde_json::Value>(lit) {
+      Ok(v) => json_value_is_finite(&v),
+      Err(e) => !e.to_string().contains("out of range"),
+    },
+    Calcit::Local(loc) => scope.contains_key(&(Arc::from(format!("#finite_json:{}", loc.sym)), loc.idx)),
+    Calcit::List(xs) if xs.len() == 2 => match xs.first() {
+      Some(Calcit::Proc(CalcitProc::JsonStringify | CalcitProc::JsonPretty)) => true,
+      Some(Calcit::Import(imp))
+        if imp.ns.as_ref() == CORE_NS
+          && matches!(
+            imp.def.as_ref(),
+            "json-stringify" | "json-pretty" | "json:stringify" | "json:pretty"
+          ) =>
+      {
+        true
+      }
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
 fn is_established_plain_cirru_edn(raw_src: &Calcit) -> bool {
   let Calcit::Str(lit) = raw_src else {
     return false;
@@ -10055,6 +10260,9 @@ fn try_lower_closed_wire_expr(
 ) -> Option<TypedExpr> {
   if let Some((is_json, false, raw_src)) = extract_wire_parse_source(raw) {
     if !is_json && !is_established_plain_cirru_edn(raw_src) {
+      return None;
+    }
+    if is_json && !is_established_finite_json(raw_src, scope) {
       return None;
     }
     let src = lower_expr(raw_src, scope, compiled);
@@ -10543,6 +10751,37 @@ fn specialize_callback_list_arg(
   }
 }
 
+fn specialize_fn_map_left_callback(
+  raw_f: &Calcit,
+  f_expr: &mut TypedExpr,
+  g_sig: &CalcitFnTypeAnnotation,
+  expected_return: Option<&Arc<CalcitTypeAnnotation>>,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) {
+  if is_dynamic_expr_type(&g_sig.return_type) {
+    return;
+  }
+  specialize_callback_expr_arg(
+    raw_f,
+    f_expr,
+    std::slice::from_ref(&g_sig.return_type),
+    expected_return,
+    scope,
+    compiled,
+  );
+  if !g_sig.generics.is_empty()
+    && let CalcitTypeAnnotation::Fn(f_sig) = f_expr.ty.as_ref()
+    && f_sig.generics.is_empty()
+    && f_expr.ty.contains_type_var()
+  {
+    let mut poly_f = f_sig.as_ref().clone();
+    poly_f.generics = g_sig.generics.clone();
+    poly_f.where_bounds = g_sig.where_bounds.clone();
+    f_expr.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_f)));
+  }
+}
+
 fn specialize_callback_expr_arg(
   raw_arg: &Calcit,
   arg: &mut TypedExpr,
@@ -10741,16 +10980,7 @@ fn specialize_callback_expr_arg_inner(
             g_sig.return_type = expected_params[0].clone();
             g_expr.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(g_sig.clone())));
           }
-          if !is_dynamic_expr_type(&g_sig.return_type) {
-            specialize_callback_expr_arg(
-              raw_f,
-              f_expr,
-              std::slice::from_ref(&g_sig.return_type),
-              expected_return,
-              scope,
-              compiled,
-            );
-          }
+          specialize_fn_map_left_callback(raw_f, f_expr, &g_sig, expected_return, scope, compiled);
           let f_sig = f_expr.ty.resolve_to_fn()?;
           let mut out_sig = g_sig;
           out_sig.return_type = f_sig.return_type.clone();
@@ -13029,6 +13259,11 @@ mod tests {
             try-decode-map-as (json-parse "|7") JsonValue
           :examples $ []
           :schema $ quote Dynamic
+        'decode-json-overflow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-json-overflow ()
+            try-decode-map-as (json-parse "|1e400") Number
+          :examples $ []
+          :schema $ quote Dynamic
         'decode-rec-edn $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn decode-rec-edn ()
             try-decode-map-as (parse-cirru-edn "|%{} :WireRec (:id 7)") WireRec
@@ -13065,6 +13300,7 @@ mod tests {
         "encode-wrapper",
         "encode-gen-wrapper",
         "decode-json-num-as-wire",
+        "decode-json-overflow",
         "decode-rec-edn",
         "decode-plain-edn",
         "main!",
@@ -13208,6 +13444,128 @@ mod tests {
       start.elapsed() < std::time::Duration::from_secs(2),
       "32 nested rejected speculative lets took {:?} (expected bounded non-exponential time)",
       start.elapsed()
+    );
+
+    // 8. `try-decode-map-as (json-parse \"1e400\") Number` must preserve raw `json-parse` (not rewrite to `json:parse`).
+    let json_ovf_dbg = format!("{:?}", module.defs["decode-json-overflow"]);
+    assert!(
+      !json_ovf_dbg.contains("json:parse"),
+      "overflow JSON literal 1e400 must not rewrite json-parse to json:parse: {json_ovf_dbg}"
+    );
+
+    // 9. 25-level shared `DataShapeGraph` DAG (`S0..S25`) must memoize acyclic nodes instead of traversing 2^25 times.
+    let mut dag_nodes = vec![DataShapeNode::Number];
+    for level in 1..=25usize {
+      let prev = level - 1;
+      let nom = Arc::new(CalcitStructDef {
+        definition_ref: Some(Arc::from(format!("demo.cr3290/S{level}"))),
+        name: EdnTag::from(format!("S{level}").as_str()),
+        fields: Arc::new(vec![EdnTag::new("a"), EdnTag::new("b")]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number), Arc::new(CalcitTypeAnnotation::Number)]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        field_defaults: Arc::new(vec![]),
+        impls: vec![],
+      });
+      dag_nodes.push(DataShapeNode::Struct {
+        nominal: nom,
+        nominal_path: Some((Arc::from("demo.cr3290"), Arc::from(format!("S{level}")))),
+        type_args: Arc::from([]),
+        fields: vec![(EdnTag::new("a"), prev), (EdnTag::new("b"), prev)],
+      });
+    }
+    let dag_graph = DataShapeGraph::from_nodes(25, dag_nodes).expect("valid S25 DAG");
+    let dag_start = std::time::Instant::now();
+    let dag_ret = infer_encoded_map_return_type(&dag_graph);
+    assert!(
+      matches!(dag_ret.as_ref(), CalcitTypeAnnotation::Map(_, _)),
+      "expected Map return type for S25 DAG, got: {dag_ret:?}"
+    );
+    assert!(
+      dag_start.elapsed() < std::time::Duration::from_millis(500),
+      "S25 shared shape DAG took {:?} (expected memoized O(N) time)",
+      dag_start.elapsed()
+    );
+
+    // 10. 32 nested unused `let` initializers inside preceding `let` initializer lambdas must complete in O(N) time.
+    let mut nested_init = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::Defn, Arc::from("demo.cr3290")),
+      Calcit::Symbol {
+        sym: Arc::from("leaf_fn"),
+        info: Arc::new(crate::calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("demo.cr3290"),
+          at_def: Arc::from("deep_init"),
+        }),
+        location: None,
+      },
+      Calcit::from(vec![]),
+      Calcit::Number(0.0),
+    ]);
+    for depth in (0..32u16).rev() {
+      let g_local = Calcit::Local(CalcitLocal {
+        idx: 300 + depth,
+        sym: Arc::from(format!("unused_g_{depth}")),
+        info: Arc::new(crate::calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("demo.cr3290"),
+          at_def: Arc::from("deep_init"),
+        }),
+        location: None,
+        type_info: DYNAMIC_TYPE.clone(),
+      });
+      let p_local = Calcit::Local(CalcitLocal {
+        idx: 400 + depth,
+        sym: Arc::from(format!("p_{depth}")),
+        info: Arc::new(crate::calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("demo.cr3290"),
+          at_def: Arc::from("deep_init"),
+        }),
+        location: None,
+        type_info: DYNAMIC_TYPE.clone(),
+      });
+      let let_inside_lambda = Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
+        Calcit::from(vec![g_local, nested_init]),
+        p_local.clone(),
+      ]);
+      nested_init = Calcit::from(vec![
+        Calcit::Syntax(CalcitSyntax::Defn, Arc::from("demo.cr3290")),
+        Calcit::Symbol {
+          sym: Arc::from(format!("lam_{depth}")),
+          info: Arc::new(crate::calcit::CalcitSymbolInfo {
+            at_ns: Arc::from("demo.cr3290"),
+            at_def: Arc::from("deep_init"),
+          }),
+          location: None,
+        },
+        Calcit::from(vec![p_local]),
+        let_inside_lambda,
+      ]);
+    }
+    let outer_unused_let = Calcit::from(vec![
+      Calcit::Syntax(CalcitSyntax::CoreLet, Arc::from("demo.cr3290")),
+      Calcit::from(vec![
+        Calcit::Local(CalcitLocal {
+          idx: 500,
+          sym: Arc::from("unused_top"),
+          info: Arc::new(crate::calcit::CalcitSymbolInfo {
+            at_ns: Arc::from("demo.cr3290"),
+            at_def: Arc::from("deep_init"),
+          }),
+          location: None,
+          type_info: DYNAMIC_TYPE.clone(),
+        }),
+        nested_init,
+      ]),
+      Calcit::Number(42.0),
+    ]);
+    let init_start = std::time::Instant::now();
+    let mut init_scope = HashMap::new();
+    let _ = lower_expr(&outer_unused_let, &mut init_scope, &empty_compiled);
+    assert!(
+      init_start.elapsed() < std::time::Duration::from_secs(2),
+      "32 nested unused initializer lets took {:?} (expected zero-use skip before preview lowering)",
+      init_start.elapsed()
     );
   }
 }

@@ -2602,6 +2602,9 @@ if (rt.$isCirruQuote(fakeQuoteStruct)) {
 if (!rt.$toStr(fakeQuoteStruct).includes("FakeQuote") || !rt.$formatCirruEdn(fakeQuoteStruct).includes(":__kind")) {
   throw new Error("struct with __kind='cirru-quote' must format as struct, not quote");
 }
+if (!rt.$isCalcitInternalObject(rt.$cirruQuote(["a"]))) {
+  throw new Error("symbol-branded CirruQuote must be rejected as Calcit internal object in checked host casts");
+}
 // 2. Runtime-generated trait IDs must be disjoint from compiler-embedded trait IDs:
 const embeddedTrait = Object.freeze({
   __kind: "trait-def",

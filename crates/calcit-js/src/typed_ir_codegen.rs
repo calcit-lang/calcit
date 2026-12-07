@@ -3142,7 +3142,7 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "js-value:as-number" => "(($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())".to_owned(),
     "js-value:as-bool" => "(($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())".to_owned(),
     "js-value:as-object" => {
-      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
+      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
     }
     "js-value:nullish?" => "(($v) => $v === null || $v === undefined)".to_owned(),
     "FsPath" => "$coreFsPathDef".to_owned(),
@@ -7574,6 +7574,7 @@ function $hasHostOwnedMember(value, member) {
 
 function $isCalcitInternalObject(value) {
   if (Array.isArray(value) || value instanceof Map || value instanceof Set) return true;
+  if ($isCirruQuote(value)) return true;
   if ("__struct" in value || "__enum" in value || "__kind" in value) return true;
   return false;
 }
