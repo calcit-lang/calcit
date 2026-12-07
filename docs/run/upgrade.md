@@ -24,9 +24,9 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.62.0-alpha.1 Typed Core JS 与 Perceus RC
+## 0.62.0-alpha.2 Typed Core JS 与 Perceus RC
 
-试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.1`。npm 的预发布渠道为 `next`。从 0.61.0 升级且仍使用开放值的 JS 项目，应先运行 `calcit calcit.cirru js --check-only`，再按下文迁移实际阻断生成的入口。
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.2`。npm 的预发布渠道为 `next`。上一个 alpha 的上传在发布验收阶段停止，原 GitHub tag 保留。从 0.61.0 升级且仍使用开放值的 JS 项目，应先运行 `calcit calcit.cirru js --check-only`，再按下文迁移实际阻断生成的入口。
 
 ### 本版本的用户可见变化
 
