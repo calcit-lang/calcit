@@ -663,13 +663,26 @@ fn lint_owner_in_entry_defs(owner: &str, entry_defs: &BTreeSet<(String, String)>
   let Some((ns, rest)) = owner.split_once('/') else {
     return false;
   };
-  let def_part = rest.split('/').next().unwrap_or(rest);
-  if entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) {
+  if entry_defs.contains(&(ns.to_owned(), rest.to_owned())) {
     return true;
   }
-  entry_defs
-    .range((ns.to_owned(), String::new())..=(ns.to_owned(), def_part.to_owned()))
-    .any(|(e_ns, e_def)| e_ns == ns && def_part.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+  let mut base = rest;
+  while let Some(stripped) = base.strip_suffix("/<lambda>") {
+    base = stripped;
+    if entry_defs.contains(&(ns.to_owned(), base.to_owned())) {
+      return true;
+    }
+  }
+  let matches_dotted_prefix = |candidate: &str| {
+    entry_defs
+      .range((ns.to_owned(), String::new())..=(ns.to_owned(), candidate.to_owned()))
+      .any(|(e_ns, e_def)| e_ns == ns && candidate.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+  };
+  if matches_dotted_prefix(base) {
+    return true;
+  }
+  let def_part = base.split('/').next().unwrap_or(base);
+  entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) || matches_dotted_prefix(def_part)
 }
 
 #[cfg(test)]
@@ -792,12 +805,19 @@ mod tests {
     let mut entry_defs = BTreeSet::new();
     entry_defs.insert(("demo".to_owned(), "Meter.Gauge".to_owned()));
     entry_defs.insert(("demo".to_owned(), "MyImpl".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "/".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "math/div".to_owned()));
 
     assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge", &entry_defs));
     assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading", &entry_defs));
     assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading/<lambda>", &entry_defs));
     assert!(super::lint_owner_in_entry_defs("demo/MyImpl.render", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo//", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo///<lambda>", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/math/div", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/math/div/<lambda>", &entry_defs));
     assert!(!super::lint_owner_in_entry_defs("demo/MeterOther.reading", &entry_defs));
     assert!(!super::lint_owner_in_entry_defs("other/Meter.Gauge.reading", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("other//", &entry_defs));
   }
 }
