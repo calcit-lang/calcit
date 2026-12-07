@@ -69,6 +69,10 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::EnumDef(_)
     | CalcitTypeAnnotation::Method => RcOwnershipClass::UnboxedScalar,
 
+    CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(t) if matches!(t.ref_str(), "struct-def" | "enum-def")) => {
+      RcOwnershipClass::UnboxedScalar
+    }
+
     CalcitTypeAnnotation::TypeSlot(slot_name) => resolve_type_slot(slot_name.as_ref())
       .map(|resolved| classify_ownership(resolved.as_ref()))
       .unwrap_or(RcOwnershipClass::HeapManaged),
@@ -104,6 +108,311 @@ pub fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
     | CalcitTypeAnnotation::JsObject
     | CalcitTypeAnnotation::FfiResource
     | CalcitTypeAnnotation::Any => RcOwnershipClass::HeapManaged,
+  }
+}
+
+/// Return `None` when `ty` satisfies the inductive `RefSafe` acyclic value predicate
+/// (safe to store inside `Ref<T>` under Perceus reference counting without a cycle
+/// collector), or `Some(reason)` explaining which nested component could form a
+/// mutable reference cycle.
+///
+/// Allowed (`RefSafe`):
+/// - Scalars: `Bool`, `Number`, `Numeric`, `Tag`, `Symbol`, `Unit`, `Nil`, `Never`
+/// - Immutable byte/text leaves: `String`, `Buffer`
+/// - Pure containers: `List<U>`, `Set<U>`, `Map<K, V>`, `Tuple<U_i>` where elements are `RefSafe`
+/// - Closed nominal `Struct` / `Enum` ADTs (`Option<U>`, `Result<U, E>`, and user-defined
+///   including recursive immutable ADTs via coinductive `visited` fixed point) whose
+///   fields / variant payloads are all `RefSafe`.
+///
+/// Rejected inside `Ref<T>`:
+/// - Nested `Ref<...>`
+/// - Callables / closures (`Fn`, `DynFn`, `Macro`) — Landin's Knot cycle risk
+/// - Existential / erased boxes (`Any`, `DynTrait`, `Trait`, `TraitSet`)
+/// - Untyped `Dynamic` and unconstrained `TypeVar`
+pub fn ref_payload_cycle_violation(ty: &CalcitTypeAnnotation, program_ctx: Option<&PerceusProgram>) -> Option<String> {
+  let mut visited_nominals = HashSet::new();
+  let mut visiting_aliases = HashSet::new();
+  ref_payload_cycle_violation_inner(ty, program_ctx, &mut visited_nominals, &mut visiting_aliases)
+}
+
+/// Inductive `RefSafe` predicate for `Ref<T>` payloads.
+pub fn is_acyclic_ref_payload(ty: &CalcitTypeAnnotation) -> bool {
+  ref_payload_cycle_violation(ty, None).is_none()
+}
+
+fn lookup_struct_in_perceus_program(name: &str, program_ctx: Option<&PerceusProgram>) -> Option<Arc<CalcitStructDef>> {
+  let program = program_ctx?;
+  let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+  if let Some((ns, def_name)) = stripped.split_once('/') {
+    if let Some(module) = program.modules.get(ns)
+      && let Some(def) = module.defs.get(def_name)
+      && let PerceusDefKind::StructDef(s) = &def.kind
+    {
+      return Some(s.clone());
+    }
+  } else {
+    for module in program.modules.values() {
+      if let Some(def) = module.defs.get(stripped)
+        && let PerceusDefKind::StructDef(s) = &def.kind
+      {
+        return Some(s.clone());
+      }
+    }
+  }
+  None
+}
+
+fn lookup_enum_in_perceus_program(name: &str, program_ctx: Option<&PerceusProgram>) -> Option<Arc<CalcitEnumDef>> {
+  let program = program_ctx?;
+  let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+  if let Some((ns, def_name)) = stripped.split_once('/') {
+    if let Some(module) = program.modules.get(ns)
+      && let Some(def) = module.defs.get(def_name)
+      && let PerceusDefKind::EnumDef(e) = &def.kind
+    {
+      return Some(e.clone());
+    }
+  } else {
+    for module in program.modules.values() {
+      if let Some(def) = module.defs.get(stripped)
+        && let PerceusDefKind::EnumDef(e) = &def.kind
+      {
+        return Some(e.clone());
+      }
+    }
+  }
+  None
+}
+
+fn check_struct_def_ref_safe(
+  struct_def: &CalcitStructDef,
+  args: &[Arc<CalcitTypeAnnotation>],
+  program_ctx: Option<&PerceusProgram>,
+  visited_nominals: &mut HashSet<String>,
+  visiting_aliases: &mut HashSet<String>,
+) -> Option<String> {
+  if matches!(
+    struct_def.definition_ref.as_deref(),
+    Some("calcit.core/JsCallable" | "calcit.core/JsValue" | "calcit.core/ReadableByteStream")
+  ) {
+    return Some(format!(
+      "opaque host handle `{}` cannot be stored in `Ref`",
+      struct_def.definition_ref.as_deref().unwrap_or_else(|| struct_def.name.ref_str())
+    ));
+  }
+  for arg in args {
+    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+      return Some(reason);
+    }
+  }
+  let def_id = struct_def.definition_ref.as_deref().unwrap_or_else(|| struct_def.name.ref_str());
+  let args_sig = args.iter().map(|a| a.to_brief_string()).collect::<Vec<_>>().join(",");
+  let visit_key = format!("struct:{def_id}[{args_sig}]");
+  if !visited_nominals.insert(visit_key) {
+    return None;
+  }
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (g, arg) in struct_def.generics.iter().zip(args.iter()) {
+    bindings.insert(g.clone(), arg.clone());
+  }
+  for field_ty in struct_def.field_types.iter() {
+    let instantiated = if bindings.is_empty() {
+      field_ty.clone()
+    } else {
+      field_ty.substitute_type_vars(&bindings)
+    };
+    if let Some(reason) = ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+      return Some(format!("in struct `{def_id}` field: {reason}"));
+    }
+  }
+  None
+}
+
+fn check_enum_def_ref_safe(
+  enum_def: &CalcitEnumDef,
+  args: &[Arc<CalcitTypeAnnotation>],
+  program_ctx: Option<&PerceusProgram>,
+  visited_nominals: &mut HashSet<String>,
+  visiting_aliases: &mut HashSet<String>,
+) -> Option<String> {
+  if enum_def.definition_ref().map(|r| r.as_ref()) == Some("calcit.core/AnonymousEnum") {
+    return Some("open anonymous enum `AnyEnum` cannot be stored in `Ref`".to_owned());
+  }
+  for arg in args {
+    if let Some(reason) = ref_payload_cycle_violation_inner(arg.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+      return Some(reason);
+    }
+  }
+  let def_id_owned = enum_def
+    .definition_ref()
+    .map(|r| r.to_string())
+    .unwrap_or_else(|| enum_def.name().ref_str().to_owned());
+  let args_sig = args.iter().map(|a| a.to_brief_string()).collect::<Vec<_>>().join(",");
+  let visit_key = format!("enum:{def_id_owned}[{args_sig}]");
+  if !visited_nominals.insert(visit_key) {
+    return None;
+  }
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (g, arg) in enum_def.generics().iter().zip(args.iter()) {
+    bindings.insert(g.clone(), arg.clone());
+  }
+  for variant in enum_def.variants() {
+    for pt in variant.payload_types() {
+      let instantiated = if bindings.is_empty() {
+        pt.clone()
+      } else {
+        pt.substitute_type_vars(&bindings)
+      };
+      if let Some(reason) = ref_payload_cycle_violation_inner(instantiated.as_ref(), program_ctx, visited_nominals, visiting_aliases) {
+        return Some(format!("in enum `{def_id_owned}` variant `:{}`: {reason}", variant.tag.ref_str()));
+      }
+    }
+  }
+  None
+}
+
+fn ref_payload_cycle_violation_inner(
+  ty: &CalcitTypeAnnotation,
+  program_ctx: Option<&PerceusProgram>,
+  visited_nominals: &mut HashSet<String>,
+  visiting_aliases: &mut HashSet<String>,
+) -> Option<String> {
+  match ty {
+    CalcitTypeAnnotation::Never
+    | CalcitTypeAnnotation::Bool
+    | CalcitTypeAnnotation::Number
+    | CalcitTypeAnnotation::Numeric(_)
+    | CalcitTypeAnnotation::Tag
+    | CalcitTypeAnnotation::Symbol
+    | CalcitTypeAnnotation::Unit
+    | CalcitTypeAnnotation::Nil
+    | CalcitTypeAnnotation::String
+    | CalcitTypeAnnotation::Buffer => None,
+
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
+      ref_payload_cycle_violation_inner(inner.as_ref(), program_ctx, visited_nominals, visiting_aliases)
+    }
+    CalcitTypeAnnotation::Map(k, v) => ref_payload_cycle_violation_inner(k.as_ref(), program_ctx, visited_nominals, visiting_aliases)
+      .or_else(|| ref_payload_cycle_violation_inner(v.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+    CalcitTypeAnnotation::Tuple(items) => items
+      .iter()
+      .find_map(|item| ref_payload_cycle_violation_inner(item.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+
+    CalcitTypeAnnotation::TypeSlot(slot_name) => {
+      let slot_key = format!("slot:{slot_name}");
+      if !visiting_aliases.insert(slot_key.clone()) {
+        return Some(format!("cyclic type slot `{slot_name}`"));
+      }
+      let res = match resolve_type_slot(slot_name.as_ref()) {
+        Some(resolved) => ref_payload_cycle_violation_inner(resolved.as_ref(), program_ctx, visited_nominals, visiting_aliases),
+        None => Some(format!("unresolved type slot `{slot_name}`")),
+      };
+      visiting_aliases.remove(&slot_key);
+      res
+    }
+
+    CalcitTypeAnnotation::Struct(struct_def, args) => {
+      check_struct_def_ref_safe(struct_def, args, program_ctx, visited_nominals, visiting_aliases)
+    }
+    CalcitTypeAnnotation::StructValue(struct_def) => {
+      check_struct_def_ref_safe(struct_def, &[], program_ctx, visited_nominals, visiting_aliases)
+    }
+    CalcitTypeAnnotation::Enum(enum_def, args) => {
+      check_enum_def_ref_safe(enum_def, args, program_ctx, visited_nominals, visiting_aliases)
+    }
+    CalcitTypeAnnotation::EnumValue(enum_def) => {
+      check_enum_def_ref_safe(enum_def, &[], program_ctx, visited_nominals, visiting_aliases)
+    }
+
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      if matches!(stripped, "Option" | "calcit.core/Option") {
+        if args.len() != 1 {
+          return Some("unparameterized `Option` requires an explicit `RefSafe` element type".to_owned());
+        }
+        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, visited_nominals, visiting_aliases);
+      }
+      if matches!(stripped, "Result" | "calcit.core/Result") {
+        if args.len() != 2 {
+          return Some("unparameterized `Result` requires explicit `RefSafe` `:ok` and `:err` types".to_owned());
+        }
+        return ref_payload_cycle_violation_inner(args[0].as_ref(), program_ctx, visited_nominals, visiting_aliases)
+          .or_else(|| ref_payload_cycle_violation_inner(args[1].as_ref(), program_ctx, visited_nominals, visiting_aliases));
+      }
+      if matches!(stripped, "FsPath" | "calcit.core/FsPath") && args.is_empty() {
+        return None;
+      }
+      if matches!(
+        stripped,
+        "JsCallable"
+          | "calcit.core/JsCallable"
+          | "JsValue"
+          | "calcit.core/JsValue"
+          | "ReadableByteStream"
+          | "calcit.core/ReadableByteStream"
+      ) {
+        return Some(format!("opaque host handle `{stripped}` cannot be stored in `Ref`"));
+      }
+      if CalcitTypeAnnotation::open_family_type(stripped).is_some() {
+        return Some(format!("open family type `{stripped}` cannot be stored in `Ref`"));
+      }
+      if let Some(struct_def) = lookup_struct_in_perceus_program(stripped, program_ctx).or_else(|| ty.resolve_to_struct().map(Arc::new))
+      {
+        return check_struct_def_ref_safe(&struct_def, args, program_ctx, visited_nominals, visiting_aliases);
+      }
+      if let Some(enum_def) = lookup_enum_in_perceus_program(stripped, program_ctx).or_else(|| ty.resolve_to_enum().map(Arc::new)) {
+        return check_enum_def_ref_safe(&enum_def, args, program_ctx, visited_nominals, visiting_aliases);
+      }
+      let arc_ty = Arc::new(ty.clone());
+      let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&arc_ty);
+      if !Arc::ptr_eq(&expanded, &arc_ty) && expanded.as_ref() != ty {
+        let alias_key = format!("alias:{}", ty.to_brief_string());
+        if !visiting_aliases.insert(alias_key.clone()) {
+          return Some(format!("cyclic type alias `{stripped}`"));
+        }
+        let res = ref_payload_cycle_violation_inner(expanded.as_ref(), program_ctx, visited_nominals, visiting_aliases);
+        visiting_aliases.remove(&alias_key);
+        return res;
+      }
+      if let Some(union_def) = ty.resolve_to_union() {
+        let union_key = format!("union:{stripped}");
+        if !visiting_aliases.insert(union_key.clone()) {
+          return Some(format!("cyclic union `{stripped}` inside `Ref`"));
+        }
+        let res = match union_def.checked_members() {
+          Ok(members) => members
+            .iter()
+            .find_map(|m| ref_payload_cycle_violation_inner(&m.annotation, program_ctx, visited_nominals, visiting_aliases)),
+          Err(_) => union_def
+            .members()
+            .iter()
+            .find_map(|m| ref_payload_cycle_violation_inner(m.as_ref(), program_ctx, visited_nominals, visiting_aliases)),
+        };
+        visiting_aliases.remove(&union_key);
+        return res;
+      }
+      Some(format!("non-RefSafe or unresolved type `{}`", ty.to_brief_string()))
+    }
+
+    CalcitTypeAnnotation::Ref(_, _) => Some(format!(
+      "nested mutable reference `{}` can form reference cycles via `reset!`",
+      ty.to_brief_string()
+    )),
+    CalcitTypeAnnotation::Fn(_) | CalcitTypeAnnotation::DynFn | CalcitTypeAnnotation::Macro(_) => Some(format!(
+      "callable/closure type `{}` can capture `Ref` and form Landin's Knot reference cycles",
+      ty.to_brief_string()
+    )),
+    CalcitTypeAnnotation::Any => Some("existential `Any` can erase closures or nested `Ref`s and form reference cycles".to_owned()),
+    CalcitTypeAnnotation::DynTrait(_) | CalcitTypeAnnotation::Trait(_) | CalcitTypeAnnotation::TraitSet(_) => Some(format!(
+      "trait object `{}` can erase closures or nested `Ref`s and form reference cycles",
+      ty.to_brief_string()
+    )),
+    CalcitTypeAnnotation::Dynamic => Some("untyped `Dynamic` can hold closures or nested `Ref`s and form reference cycles".to_owned()),
+    CalcitTypeAnnotation::TypeVar(v) => Some(format!(
+      "unconstrained type parameter `{}` could be instantiated with `Ref`, `Fn`, `Any`, or `DynTrait`",
+      crate::calcit::type_annotation::source_type_variable(v)
+    )),
+    _ => Some(format!("non-RefSafe type `{}`", ty.to_brief_string())),
   }
 }
 
@@ -2857,27 +3166,250 @@ pub fn verify_perceus_program(program: &PerceusProgram) -> Result<(), Vec<Perceu
   for (ns, module) in &program.modules {
     for (name, def) in &module.defs {
       let owner = format!("{ns}/{name}");
+      verify_ref_safe_in_annotation(&owner, def.schema.as_ref(), Some(program), &mut errors);
       match &def.kind {
         PerceusDefKind::Function(func) => {
+          verify_ref_safe_in_fn(&owner, func, Some(program), &mut errors);
           verify_perceus_fn(&owner, func, &[], &mut errors);
         }
-        PerceusDefKind::GlobalRef { init, .. } => {
+        PerceusDefKind::GlobalRef { init, value_ty } => {
+          if let Some(reason) = ref_payload_cycle_violation(value_ty.as_ref(), Some(program)) {
+            errors.push(PerceusVerifyError {
+              owner: owner.clone(),
+              message: format!("RefSafe violation on `defref` payload `{}`: {reason}", value_ty.to_brief_string()),
+            });
+          }
+          verify_ref_safe_in_expr(&owner, init, Some(program), &mut errors);
           verify_standalone_expr(&owner, init, &mut errors);
         }
         PerceusDefKind::ImplDef(impl_def) => {
           for (method_tag, expr) in &impl_def.methods {
             let method_owner = format!("{owner}.{}", method_tag.ref_str());
+            verify_ref_safe_in_expr(&method_owner, expr, Some(program), &mut errors);
             verify_standalone_expr(&method_owner, expr, &mut errors);
           }
         }
         PerceusDefKind::Const(expr) => {
+          verify_ref_safe_in_expr(&owner, expr, Some(program), &mut errors);
           verify_standalone_expr(&owner, expr, &mut errors);
         }
-        PerceusDefKind::StructDef(_) | PerceusDefKind::EnumDef(_) | PerceusDefKind::TraitDef(_) => {}
+        PerceusDefKind::StructDef(struct_def) => {
+          if struct_def.generics.is_empty() {
+            for field_ty in struct_def.field_types.iter() {
+              verify_ref_safe_in_annotation(&owner, field_ty.as_ref(), Some(program), &mut errors);
+            }
+          }
+        }
+        PerceusDefKind::EnumDef(enum_def) => {
+          if enum_def.generics().is_empty() {
+            for variant in enum_def.variants() {
+              for pt in variant.payload_types() {
+                verify_ref_safe_in_annotation(&owner, pt.as_ref(), Some(program), &mut errors);
+              }
+            }
+          }
+        }
+        PerceusDefKind::TraitDef(_) => {}
       }
     }
   }
   if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+fn verify_ref_safe_in_annotation(
+  owner: &str,
+  ty: &CalcitTypeAnnotation,
+  program_ctx: Option<&PerceusProgram>,
+  errors: &mut Vec<PerceusVerifyError>,
+) {
+  ty.walk_components(&mut |component| {
+    if let CalcitTypeAnnotation::Ref(inner, _) = component {
+      if let Some(reason) = ref_payload_cycle_violation(inner.as_ref(), program_ctx) {
+        let msg = format!("RefSafe violation on `Ref<{}>`: {reason}", inner.to_brief_string());
+        if !errors.iter().any(|e| e.owner == owner && e.message == msg) {
+          errors.push(PerceusVerifyError {
+            owner: owner.to_owned(),
+            message: msg,
+          });
+        }
+      }
+      false
+    } else {
+      true
+    }
+  });
+}
+
+fn verify_ref_safe_in_fn(owner: &str, func: &PerceusFn, program_ctx: Option<&PerceusProgram>, errors: &mut Vec<PerceusVerifyError>) {
+  for param in func.params.iter().chain(func.rest_param.iter()) {
+    verify_ref_safe_in_annotation(owner, param.ty.as_ref(), program_ctx, errors);
+  }
+  verify_ref_safe_in_annotation(owner, func.return_ty.as_ref(), program_ctx, errors);
+  for expr in &func.body {
+    verify_ref_safe_in_expr(owner, expr, program_ctx, errors);
+  }
+}
+
+fn verify_ref_safe_in_expr(
+  owner: &str,
+  expr: &PerceusExpr,
+  program_ctx: Option<&PerceusProgram>,
+  errors: &mut Vec<PerceusVerifyError>,
+) {
+  verify_ref_safe_in_annotation(owner, expr.ty.as_ref(), program_ctx, errors);
+  match &expr.kind {
+    PerceusExprKind::Dup { ty, body, .. } | PerceusExprKind::Drop { ty, body, .. } | PerceusExprKind::DropReuse { ty, body, .. } => {
+      verify_ref_safe_in_annotation(owner, ty.as_ref(), program_ctx, errors);
+      verify_ref_safe_in_expr(owner, body, program_ctx, errors);
+    }
+    PerceusExprKind::ReuseAlloc { kind, .. } => match kind {
+      ReuseAllocKind::StructUpdate { updates } => {
+        for u in updates {
+          verify_ref_safe_in_expr(owner, &u.value, program_ctx, errors);
+        }
+      }
+      ReuseAllocKind::StructConstruct { fields, .. } => {
+        for (_, v) in fields {
+          verify_ref_safe_in_expr(owner, v, program_ctx, errors);
+        }
+      }
+      ReuseAllocKind::EnumConstruct { payloads, .. } => {
+        for p in payloads {
+          verify_ref_safe_in_expr(owner, p, program_ctx, errors);
+        }
+      }
+    },
+    PerceusExprKind::Let { binding, init, body } => {
+      verify_ref_safe_in_annotation(owner, binding.ty.as_ref(), program_ctx, errors);
+      verify_ref_safe_in_expr(owner, init, program_ctx, errors);
+      for item in body {
+        verify_ref_safe_in_expr(owner, item, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      verify_ref_safe_in_expr(owner, cond, program_ctx, errors);
+      verify_ref_safe_in_expr(owner, then_branch, program_ctx, errors);
+      verify_ref_safe_in_expr(owner, else_branch, program_ctx, errors);
+    }
+    PerceusExprKind::Do(xs)
+    | PerceusExprKind::Recur(xs)
+    | PerceusExprKind::CallDirect { args: xs, .. }
+    | PerceusExprKind::ListLiteral { elements: xs, .. }
+    | PerceusExprKind::SetLiteral { elements: xs, .. } => {
+      for x in xs {
+        verify_ref_safe_in_expr(owner, x, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::CallProc { proc, args } => {
+      if *proc == CalcitProc::Ref
+        && let Some(arg) = args.first()
+        && let Some(reason) = ref_payload_cycle_violation(arg.ty.as_ref(), program_ctx)
+      {
+        let msg = format!("RefSafe violation on `(ref ...)` payload `{}`: {reason}", arg.ty.to_brief_string());
+        if !errors.iter().any(|e| e.owner == owner && e.message == msg) {
+          errors.push(PerceusVerifyError {
+            owner: owner.to_owned(),
+            message: msg,
+          });
+        }
+      }
+      for a in args {
+        verify_ref_safe_in_expr(owner, a, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::CallDynamic { callee, args } => {
+      verify_ref_safe_in_expr(owner, callee, program_ctx, errors);
+      for a in args {
+        verify_ref_safe_in_expr(owner, a, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::CallMethod { receiver, args, .. } => {
+      verify_ref_safe_in_expr(owner, receiver, program_ctx, errors);
+      for a in args {
+        verify_ref_safe_in_expr(owner, a, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      verify_ref_safe_in_expr(owner, trait_ref, program_ctx, errors);
+      verify_ref_safe_in_expr(owner, receiver, program_ctx, errors);
+      for a in args {
+        verify_ref_safe_in_expr(owner, a, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        verify_ref_safe_in_expr(owner, v, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::StructFieldGet { target, .. }
+    | PerceusExprKind::DynBox { value: target, .. }
+    | PerceusExprKind::AnyBox { value: target, .. } => {
+      verify_ref_safe_in_expr(owner, target, program_ctx, errors);
+    }
+    PerceusExprKind::AnyDowncast { boxed, target_ty, .. } => {
+      verify_ref_safe_in_annotation(owner, target_ty.as_ref(), program_ctx, errors);
+      verify_ref_safe_in_expr(owner, boxed, program_ctx, errors);
+    }
+    PerceusExprKind::StructFieldUpdate { target, updates } => {
+      verify_ref_safe_in_expr(owner, target, program_ctx, errors);
+      for u in updates {
+        verify_ref_safe_in_expr(owner, &u.value, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        verify_ref_safe_in_expr(owner, p, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::Match { scrutinee, arms, .. } => {
+      verify_ref_safe_in_expr(owner, scrutinee, program_ctx, errors);
+      for arm in arms {
+        if let PerceusMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            verify_ref_safe_in_annotation(owner, b.ty.as_ref(), program_ctx, errors);
+          }
+        }
+        verify_ref_safe_in_expr(owner, &arm.body, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        verify_ref_safe_in_expr(owner, k, program_ctx, errors);
+        verify_ref_safe_in_expr(owner, v, program_ctx, errors);
+      }
+    }
+    PerceusExprKind::Lambda { captures, func } => {
+      for c in captures {
+        verify_ref_safe_in_annotation(owner, c.ty.as_ref(), program_ctx, errors);
+      }
+      let lambda_owner = format!("{owner}::<lambda>");
+      verify_ref_safe_in_fn(&lambda_owner, func, program_ctx, errors);
+    }
+    PerceusExprKind::ResetRef { target, value } => {
+      if let Some(reason) = ref_payload_cycle_violation(value.ty.as_ref(), program_ctx) {
+        let msg = format!("RefSafe violation on `reset!` value `{}`: {reason}", value.ty.to_brief_string());
+        if !errors.iter().any(|e| e.owner == owner && e.message == msg) {
+          errors.push(PerceusVerifyError {
+            owner: owner.to_owned(),
+            message: msg,
+          });
+        }
+      }
+      verify_ref_safe_in_expr(owner, target, program_ctx, errors);
+      verify_ref_safe_in_expr(owner, value, program_ctx, errors);
+    }
+    PerceusExprKind::Literal(_)
+    | PerceusExprKind::Local { .. }
+    | PerceusExprKind::GlobalRef { .. }
+    | PerceusExprKind::TypeValue(_)
+    | PerceusExprKind::Opaque(_) => {}
+  }
 }
 
 fn verify_standalone_expr(owner: &str, expr: &PerceusExpr, errors: &mut Vec<PerceusVerifyError>) {
@@ -4666,6 +5198,82 @@ mod tests {
     assert_eq!(
       opt_fn.stats.total_reuses, 1,
       "outer `Let`-seeded Point candidate must survive inner `Match` on `Option` when arm constructs `Point`"
+    );
+  }
+
+  #[test]
+  fn ref_safe_predicate_allows_recursive_immutable_adts_and_rejects_cycle_carriers() {
+    let _guard = program::lock_program_test_state();
+
+    // Positive: scalars, String, Buffer, collections, tuples, and recursive immutable ADTs
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::Number));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::Bool));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::Tag));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::String));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::Buffer));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::List(Arc::new(
+      CalcitTypeAnnotation::String
+    ))));
+    assert!(is_acyclic_ref_payload(&CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
+        Arc::new(CalcitTypeAnnotation::Number),
+        Arc::new(CalcitTypeAnnotation::Buffer),
+      ]))),
+    )));
+
+    // Negative: nested Ref, Fn/DynFn, Any, DynTrait, Dynamic, unconstrained TypeVar
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::Ref(
+      Arc::new(CalcitTypeAnnotation::Number),
+      Default::default()
+    )));
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::DynFn));
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::Any));
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::Dynamic));
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::TypeVar(Arc::from("T"))));
+    assert!(!is_acyclic_ref_payload(&CalcitTypeAnnotation::List(Arc::new(
+      CalcitTypeAnnotation::Any
+    ))));
+
+    // Recursive immutable ADT (`Link` with `Option Link`) inside `defref` + local `(ref ...)` verifies cleanly.
+    let ok_snapshot = r#"{} (:package |perceus-ref-safe-ok)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.refok/main!) (:mode :native) (:reload-fn 'demo.refok/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.refok
+    %{} 'FileEntry
+      :defs $ {}
+        'Link $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Link (:label String) (:next (Option demo.refok/Link))
+          :examples $ []
+          :schema $ quote StructDef
+        '*head $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *head (Link :label |root :next (Option :none))
+          :examples $ []
+          :schema $ quote $ Ref demo.refok/Link
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                cell $ ref ([] (Link :label |leaf :next (Option :none)))
+              &str:count (:label (deref *head))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.refok
+"#;
+    let ok_perceus = compile_and_lower_perceus(ok_snapshot, "demo.refok", &["Link", "*head", "main!"]);
+    verify_perceus_program(&ok_perceus).expect("recursive immutable ADT in Ref<T> must satisfy RefSafe");
+
+    // Nominal struct carrying a closure inside `Ref<Holder>` must be rejected by `ref_payload_cycle_violation`.
+    let mut bad_holder_def =
+      CalcitStructDef::from_fields(EdnTag::new("Holder"), vec![EdnTag::new("cb")]).with_definition_ref("demo.bad", "Holder");
+    bad_holder_def.field_types = Arc::new(vec![Arc::new(CalcitTypeAnnotation::DynFn)]);
+    let bad_holder_ty = CalcitTypeAnnotation::StructValue(Arc::new(bad_holder_def));
+    assert!(
+      ref_payload_cycle_violation(&bad_holder_ty, None).is_some(),
+      "Struct containing a closure must be rejected inside Ref<T>"
     );
   }
 }

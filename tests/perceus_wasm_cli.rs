@@ -247,7 +247,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   );
   assert!(!js_out_file.exists(), "failed build must not write .wasm artifact");
 
-  // Case 2: Unsupported host effect proc (`println`) rejected cleanly by Perceus WASM codegen.
+  // Case 2: Unsupported host process-exit proc (`quit!`) rejected cleanly by non-WASI Perceus WASM codegen.
   let io_snap_path = root.path().join("io_host.cirru");
   let io_out_file = root.path().join("io_host.wasm");
   let io_snapshot = r#"{} (:package |perceus-wasm-io-reject)
@@ -262,7 +262,7 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! ()
             do
-              println |hello-host
+              quit! 0
               , 42
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :io)
@@ -280,15 +280,15 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
       io_out_file.to_str().expect("utf8"),
     ],
   );
-  assert!(!out2.status.success(), "expected host println snapshot to fail --perceus");
+  assert!(!out2.status.success(), "expected host quit! snapshot to fail --perceus");
   let stderr2 = String::from_utf8_lossy(&out2.stderr);
   assert!(
-    stderr2.contains("calcit wasm --perceus") && stderr2.contains("println"),
-    "expected clear unsupported host proc error mentioning `println`, got stderr:\n{stderr2}"
+    stderr2.contains("calcit wasm --perceus") && stderr2.contains("quit!"),
+    "expected clear unsupported host proc error mentioning `quit!`, got stderr:\n{stderr2}"
   );
   assert!(!io_out_file.exists(), "failed build must not write .wasm artifact");
 
-  // Case 3: Statically typed builtin proc unsupported by Perceus linear-memory codegen (`sin`).
+  // Case 3: Statically typed host-environment proc unsupported by Perceus linear-memory codegen (`&get-os`).
   let math_snap_path = root.path().join("math_unimpl.cirru");
   let math_out_file = root.path().join("math_unimpl.wasm");
   let math_snapshot = r#"{} (:package |perceus-wasm-proc-reject)
@@ -301,7 +301,8 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
     %{} 'FileEntry
       :defs $ {}
         'main! $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn main! () (sin 1.0)
+          :code $ quote $ defn main! ()
+            if (&= (&get-os) :macos) 1 0
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
@@ -321,8 +322,8 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out_math.status.success(), "expected unsupported proc snapshot to fail --perceus");
   let stderr_math = String::from_utf8_lossy(&out_math.stderr);
   assert!(
-    stderr_math.contains("calcit wasm --perceus failed") && stderr_math.contains("sin"),
-    "expected clear Perceus codegen error mentioning `sin`, got stderr:\n{stderr_math}"
+    stderr_math.contains("calcit wasm --perceus failed") && stderr_math.contains("&get-os"),
+    "expected clear Perceus codegen error mentioning `&get-os`, got stderr:\n{stderr_math}"
   );
   assert!(!math_out_file.exists(), "failed build must not write .wasm artifact");
 
@@ -1458,4 +1459,198 @@ fn cli_wasm_perceus_interleaved_large_block_teardown_and_foreign_shadow_defimpl(
     elapsed.as_secs_f64() < 5.0,
     "roving-finger teardown of 2 x 4,000 interleaved large blocks should finish in milliseconds, took {elapsed:?}"
   );
+}
+
+#[test]
+fn cli_perceus_ref_safe_rejects_cyclic_ref_payloads_and_allows_recursive_adts() {
+  let root = tempfile::tempdir().expect("tempdir");
+
+  for (label, bad_def) in [
+    (
+      "nested-ref",
+      r#"'*bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *bad (ref 1)
+          :examples $ []
+          :schema $ quote $ Ref $ Ref Number"#,
+    ),
+    (
+      "fn-in-ref",
+      r#"'*bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *bad $ fn (x) (+ x 1)
+          :examples $ []
+          :schema $ quote $ Ref $ Fn Number $ -> Number"#,
+    ),
+    (
+      "any-in-ref",
+      r#"'*bad $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *bad $ any:box 1
+          :examples $ []
+          :schema $ quote $ Ref Any"#,
+    ),
+    (
+      "dyn-trait-in-ref",
+      r#"'Score $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Score $ .score $ Fn Self $ -> Number
+          :examples $ []
+          :schema $ quote TraitDef
+        'take-dyn-ref $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export take-dyn-ref (r) 0
+          :examples $ []
+          :schema $ quote $ Fn (Ref (Dyn Score)) $ -> Number"#,
+    ),
+  ] {
+    let snap_path = root.path().join(format!("reject_{label}.cirru"));
+    let snapshot = format!(
+      r#"{{}} (:package |perceus-refsafe-{label})
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.refsafe/main!) (:mode :native) (:reload-fn 'demo.refsafe/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.refsafe
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        {bad_def}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.refsafe
+"#
+    );
+    fs::write(&snap_path, snapshot).expect("write refsafe negative snapshot");
+    let out = run_calcit(
+      root.path(),
+      &[snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--check-only"],
+    );
+    assert!(
+      !out.status.success(),
+      "expected `{label}` cyclic Ref payload to be rejected on `wasm --perceus`"
+    );
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+      combined.contains("E_REF_CYCLE_UNSAFE"),
+      "expected `E_REF_CYCLE_UNSAFE` diagnostic on `{label}`, got:\n{combined}"
+    );
+  }
+
+  // Recursive immutable ADT inside `defref` / `Ref` is acyclic (`RefSafe`) and executes with 0 leaks.
+  let ok_snap = root.path().join("recursive_adt_ref_ok.cirru");
+  let ok_wasm = root.path().join("recursive_adt_ref_ok.wasm");
+  let ok_snapshot = r#"{} (:package |perceus-refsafe-rec-adt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.ok/main!) (:mode :native) (:reload-fn 'demo.ok/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.ok
+    %{} 'FileEntry
+      :defs $ {}
+        'RecList $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum RecList
+            :nil
+            :cons Number RecList
+          :examples $ []
+          :schema $ quote EnumDef
+        '*items $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *items $ RecList :cons 10 $ RecList :nil
+          :examples $ []
+          :schema $ quote $ Ref RecList
+        'sum-rec $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum-rec (xs acc)
+            match xs
+              (:nil) acc
+              (:cons h tail) (recur tail (&+ acc h))
+          :examples $ []
+          :schema $ quote $ Fn RecList Number (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                old @*items
+                _ $ reset! *items $ RecList :cons 32 old
+              sum-rec @*items 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.ok
+"#;
+  fs::write(&ok_snap, ok_snapshot).expect("write recursive adt ref snapshot");
+  let out_ok = run_calcit(
+    root.path(),
+    &[
+      ok_snap.to_str().expect("utf8"),
+      "wasm",
+      "--perceus",
+      "-o",
+      ok_wasm.to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out_ok.status.success(),
+    "recursive immutable ADT inside Ref must compile cleanly:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out_ok.stdout),
+    String::from_utf8_lossy(&out_ok.stderr)
+  );
+  let wasm_bytes = fs::read(&ok_wasm).expect("read recursive_adt_ref_ok.wasm");
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile recursive_adt_ref_ok.wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate recursive_adt_ref_ok.wasm");
+  let res = instance
+    .get_typed_func::<(), f64>(&mut store, "main")
+    .expect("exported main")
+    .call(&mut store, ())
+    .expect("run main");
+  assert_eq!(res, 42.0);
+  instance
+    .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")
+    .expect("exported __perceus_drop_globals")
+    .call(&mut store, ())
+    .expect("drop globals");
+  let live = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("exported __perceus_live_allocs")
+    .call(&mut store, ())
+    .expect("live_allocs");
+  assert_eq!(live, 0, "recursive ADT inside defref must leave 0 live allocations after teardown");
+}
+
+#[test]
+fn cli_wasm_perceus_compiles_and_passes_test_wasm_cirru_parity_suite() {
+  let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
+  let emit_dir = tempfile::tempdir().expect("tempdir");
+  let out = run_calcit(
+    repo_root,
+    &[
+      "wasm",
+      "--perceus",
+      "calcit/test-wasm.cirru",
+      "--emit-path",
+      emit_dir.path().to_str().expect("utf8"),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "`calcit wasm --perceus calcit/test-wasm.cirru` failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+  let wasm_file = emit_dir.path().join("program.wasm");
+  assert!(wasm_file.exists(), "expected emitted Perceus program.wasm");
+
+  let node_run = Command::new("node")
+    .current_dir(repo_root)
+    .arg("scripts/test-wasm.mjs")
+    .arg(&wasm_file)
+    .output()
+    .expect("run node scripts/test-wasm.mjs");
+  let stdout = String::from_utf8_lossy(&node_run.stdout);
+  let stderr = String::from_utf8_lossy(&node_run.stderr);
+  assert!(
+    node_run.status.success(),
+    "node scripts/test-wasm.mjs failed on Perceus WASM:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+  );
+  assert!(stdout.contains("=== All WASM checks passed ==="));
+  assert!(stdout.contains("Perceus __perceus_live_allocs() === 0"));
 }
