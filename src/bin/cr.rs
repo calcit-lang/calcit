@@ -1303,16 +1303,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
   normalize_typed_program_for_perceus(&mut typed_program);
 
-  let (_lint_report, mut lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
-  lint_errors.retain(|err| {
-    !(err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::UnresolvedGlobal
-      && matches!(
-        err.message.as_str(),
-        "unresolved direct call target `calcit.core/println`"
-          | "unresolved direct call target `calcit.core/eprintln`"
-          | "unresolved direct call target `calcit.core/echo`"
-      ))
-  });
+  let (_lint_report, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program(&typed_program);
   if !lint_errors.is_empty() {
     let details = lint_errors
       .iter()
@@ -1877,7 +1868,13 @@ fn run_cli() -> Result<(), String> {
       _ => snapshot.active_entry()?.target.map(snapshot::ModuleTarget::from_snapshot_target),
     };
     let mut module_paths = active_entry_modules.clone();
-    if cli_args.all_defs || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none()) {
+    if cli_args.all_defs
+      || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none())
+      || matches!(
+        &cli_args.subcommand,
+        Some(CalcitCommand::Analyze(analyze_cmd)) if matches!(analyze_cmd.subcommand, AnalyzeSubcommand::TypedIr(_))
+      )
+    {
       let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
       entry_names.sort();
       for name in entry_names {

@@ -1,14 +1,11 @@
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 
-use calcit_core::calcit::LocatedWarning;
-use calcit_core::call_stack::CallStackList;
 use calcit_core::perceus_rc::{PerceusStats, PerceusVerifyError, lower_perceus_program, verify_perceus_program};
 use calcit_core::typed_ir::{
   TypedDefKind, TypedExportKind, TypedIrAudit, TypedProgram, audit_static_core_ir, audit_typed_js_target_ir, lower_compiled_program,
 };
-use calcit_core::typed_ir_lint::{CoreLintError, CoreLintErrorKind, CoreLintReport, lint_typed_program};
-use calcit_core::{program, runner, snapshot};
+use calcit_core::typed_ir_lint::{CoreLintError, CoreLintErrorKind, CoreLintReport, lint_typed_program, lint_typed_program_for_js};
+use calcit_core::{program, snapshot};
 use serde::Serialize;
 
 use crate::cli_args::TypedIrCommand;
@@ -19,9 +16,9 @@ const TYPED_IR_AUDIT_SCHEMA_VERSION: u32 = 1;
 
 const REMEDY_DYNAMIC: &str = "Add explicit static schema/type annotations, or wrap genuinely open runtime values in closed `Any` (`any:box` / `any:downcast` -> `Option<T>`).";
 const REMEDY_OPAQUE: &str = "Declare a `defexternal` host trait and narrow at the boundary via non-throwing `try-js-cast` (`Option<H>`) or checked `js-cast`, or isolate host interop in `:js-ffi` bindings (`ns :import`, `JsString`, `JsCallable`).";
-const REMEDY_JS_HOST_BOUNDARY_PORTABLE: &str = "Authorized `:js-ffi` boundaries are valid for Typed Core JS (`calcit js --typed-ir`); for portable WASI/WASM static-core modules, move host interop into `:js-ffi` adapter namespaces.";
-const REMEDY_JS_HOST_BOUNDARY_UNAUTHORIZED: &str = "Add `(:features :js-ffi)` to the function schema (or move host interop into an authorized `:js-ffi` adapter namespace) before compiling with `calcit js --typed-ir`.";
-const REMEDY_WASM_IMPORT: &str = "Move `defwasm-import` declarations into a WASM/WASI host adapter namespace, and provide a `:js-ffi` adapter (`ns :import`, `defexternal`, or `:ffi :js`) for Typed Core JS (`calcit js --typed-ir`).";
+const REMEDY_JS_HOST_BOUNDARY_PORTABLE: &str = "Authorized `:js-ffi` boundaries are valid for Typed Core JS (`calcit js`); for portable WASI/WASM static-core modules, move host interop into `:js-ffi` adapter namespaces.";
+const REMEDY_JS_HOST_BOUNDARY_UNAUTHORIZED: &str = "Add `(:features :js-ffi)` to the function schema (or move host interop into an authorized `:js-ffi` adapter namespace) before compiling with `calcit js`.";
+const REMEDY_WASM_IMPORT: &str = "Move `defwasm-import` declarations into a WASM/WASI host adapter namespace, and provide a `:js-ffi` adapter (`ns :import`, `defexternal`, or `:ffi :js`) for Typed Core JS (`calcit js`).";
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -243,6 +240,7 @@ impl TypedIrReport {
     wasm_import_expressions: Vec<String>,
     lint_report: CoreLintReport,
     lint_errors: Vec<CoreLintError>,
+    js_lint_errors: Vec<CoreLintError>,
     stats: PerceusStats,
     perceus_errors: Vec<PerceusVerifyError>,
   ) -> Self {
@@ -270,7 +268,12 @@ impl TypedIrReport {
         err.kind == CoreLintErrorKind::JsHostBoundary && !is_unauthorized_js_lint_owner(&err.owner, &unauthorized_js_owners)
       })
       .count();
+    let unauthorized_js_lint_count = lint_errors
+      .iter()
+      .filter(|err| err.kind == CoreLintErrorKind::JsHostBoundary && is_unauthorized_js_lint_owner(&err.owner, &unauthorized_js_owners))
+      .count();
     let blocking_error_count = error_count.saturating_sub(js_host_boundary_count);
+    let js_blocking_lint_error_count = js_lint_errors.len() + unauthorized_js_lint_count;
 
     let js_audit_clean = js_audit.is_clean_static_core() && wasm_import_expressions.is_empty();
     let js_findings_count = js_audit.dynamic_expressions.len()
@@ -287,7 +290,7 @@ impl TypedIrReport {
 
     let perceus_verified = perceus_errors.is_empty();
     let portable_ready = clean && core_lint_verified && perceus_verified;
-    let js_target_ready = js_audit_clean && blocking_error_count == 0 && perceus_verified;
+    let js_target_ready = js_audit_clean && js_blocking_lint_error_count == 0 && perceus_verified;
     let status = if portable_ready { "passed" } else { "failed" };
 
     let lint_entries: Vec<CoreLintErrorEntry> = lint_errors
@@ -328,7 +331,7 @@ impl TypedIrReport {
         unauthorized_js_host_boundary_expressions: js_audit.js_host_boundary_expressions,
         wasm_import_expressions,
         allowed_js_host_boundary_count,
-        blocking_lint_error_count: blocking_error_count,
+        blocking_lint_error_count: js_blocking_lint_error_count,
         findings: js_findings,
       },
       core_lint: CoreLintSection {
@@ -498,31 +501,99 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   }
   let revision = type_coverage::analysis_revision(snapshot, &revision_ids)?;
 
-  let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(Vec::new());
-  let call_stack = CallStackList::default();
-  for ns in &target_namespaces {
-    if let Some(file) = snapshot.files.get(ns) {
-      let mut def_names: Vec<&String> = file.defs.keys().collect();
-      def_names.sort();
-      for def_name in def_names {
-        runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
-          .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
+  let target_ns_set: HashSet<String> = target_namespaces.iter().cloned().collect();
+  let mut audit = TypedIrAudit::default();
+  let mut js_audit = TypedIrAudit::default();
+  let mut wasm_import_expressions = Vec::new();
+  let mut lint_report = CoreLintReport::default();
+  let mut lint_errors = Vec::new();
+  let mut js_lint_errors = Vec::new();
+  let mut perceus_stats = PerceusStats::default();
+  let mut perceus_errors: Vec<calcit_core::perceus_rc::PerceusVerifyError> = Vec::new();
+  let mut seen_defs: HashSet<(String, String)> = HashSet::new();
+
+  let extend_unique = |dst: &mut Vec<String>, src: Vec<String>| {
+    for item in src {
+      if !dst.contains(&item) {
+        dst.push(item);
       }
     }
-  }
-
-  let target_ns_set: HashSet<String> = target_namespaces.iter().cloned().collect();
-  let compiled = program::clone_compiled_program_snapshot()?;
-  let typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
-  let audit = audit_static_core_ir(&typed_program);
-  let js_audit = audit_typed_js_target_ir(&typed_program);
-  let wasm_import_expressions = collect_wasm_import_definitions(&typed_program);
-  let (lint_report, lint_errors) = lint_typed_program(&typed_program);
-  let perceus_program = lower_perceus_program(&typed_program);
-  let perceus_errors = match verify_perceus_program(&perceus_program) {
-    Ok(()) => Vec::new(),
-    Err(errors) => errors,
   };
+  let extend_unique_lint = |dst: &mut Vec<CoreLintError>, src: Vec<CoreLintError>| {
+    for err in src {
+      if !dst
+        .iter()
+        .any(|e| e.owner == err.owner && e.kind == err.kind && e.message == err.message)
+      {
+        dst.push(err);
+      }
+    }
+  };
+
+  crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
+    let compiled = program::clone_compiled_program_snapshot()?;
+    let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
+    typed_program.modules.retain(|ns, module| {
+      module
+        .defs
+        .retain(|def_name, _| entry_defs.contains(&(ns.to_string(), def_name.to_string())));
+      !module.defs.is_empty()
+    });
+
+    let entry_audit = audit_static_core_ir(&typed_program);
+    let entry_js_audit = audit_typed_js_target_ir(&typed_program);
+    let entry_wasm_imports = collect_wasm_import_definitions(&typed_program);
+    let (entry_lint_report, entry_lint_errors) = lint_typed_program(&typed_program);
+    let (_, entry_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let entry_perceus = lower_perceus_program(&typed_program);
+    let entry_perceus_errors = match verify_perceus_program(&entry_perceus) {
+      Ok(()) => Vec::new(),
+      Err(errors) => errors,
+    };
+
+    // Accumulate stats once per unique definition while merging every entry's findings/errors.
+    let mut new_def_count = 0usize;
+    for (ns, module) in &typed_program.modules {
+      for def_name in module.defs.keys() {
+        if seen_defs.insert((ns.to_string(), def_name.to_string())) {
+          new_def_count += 1;
+        }
+      }
+    }
+    audit.definitions += new_def_count;
+    audit.expressions += entry_audit.expressions;
+    extend_unique(&mut audit.dynamic_expressions, entry_audit.dynamic_expressions);
+    extend_unique(&mut audit.opaque_expressions, entry_audit.opaque_expressions);
+    extend_unique(&mut audit.js_host_boundary_expressions, entry_audit.js_host_boundary_expressions);
+
+    js_audit.definitions += new_def_count;
+    js_audit.expressions += entry_js_audit.expressions;
+    extend_unique(&mut js_audit.dynamic_expressions, entry_js_audit.dynamic_expressions);
+    extend_unique(&mut js_audit.opaque_expressions, entry_js_audit.opaque_expressions);
+    extend_unique(
+      &mut js_audit.js_host_boundary_expressions,
+      entry_js_audit.js_host_boundary_expressions,
+    );
+    extend_unique(&mut wasm_import_expressions, entry_wasm_imports);
+
+    lint_report.definitions_checked += new_def_count;
+    lint_report.functions_checked += entry_lint_report.functions_checked;
+    lint_report.expressions_checked += entry_lint_report.expressions_checked;
+    extend_unique_lint(&mut lint_errors, entry_lint_errors);
+    extend_unique_lint(&mut js_lint_errors, entry_js_lint_errors);
+
+    perceus_stats.functions_analyzed += entry_perceus.stats.functions_analyzed;
+    perceus_stats.total_dups += entry_perceus.stats.total_dups;
+    perceus_stats.total_drops += entry_perceus.stats.total_drops;
+    perceus_stats.total_reuses += entry_perceus.stats.total_reuses;
+    perceus_stats.scalar_elided_ops += entry_perceus.stats.scalar_elided_ops;
+    for err in entry_perceus_errors {
+      if !perceus_errors.iter().any(|e| e.owner == err.owner && e.message == err.message) {
+        perceus_errors.push(err);
+      }
+    }
+    Ok(())
+  })?;
 
   let report = TypedIrReport::from_results(
     target_namespaces.into_iter().collect(),
@@ -531,7 +602,8 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     wasm_import_expressions,
     lint_report,
     lint_errors,
-    perceus_program.stats,
+    js_lint_errors,
+    perceus_stats,
     perceus_errors,
   );
 
@@ -627,6 +699,12 @@ mod tests {
       },
     ];
 
+    let js_lint_errors = vec![CoreLintError {
+      owner: "demo.app/legacy-op".to_owned(),
+      kind: CoreLintErrorKind::OpaqueNode,
+      message: "unlowered `Opaque` form in Typed Core IR".to_owned(),
+    }];
+
     let report = TypedIrReport::from_results(
       vec!["demo.app".to_owned()],
       static_audit,
@@ -634,6 +712,7 @@ mod tests {
       vec!["demo.app/host-fetch".to_owned()],
       lint_report,
       lint_errors,
+      js_lint_errors,
       PerceusStats::default(),
       vec![],
     );
@@ -666,7 +745,7 @@ mod tests {
       .iter()
       .find(|e| e.owner == "demo.app/adapter")
       .expect("adapter lint entry");
-    assert!(adapter_lint.remedy.contains("calcit js --typed-ir"));
+    assert!(adapter_lint.remedy.contains("calcit js"));
     let unauth_lint = report
       .core_lint
       .errors

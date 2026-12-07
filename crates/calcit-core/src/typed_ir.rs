@@ -407,6 +407,9 @@ pub enum TypedJsHostOp {
   },
   /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
   JsStrCheck(Box<TypedExpr>),
+  /// Trusted static re-annotation (`unsafe-coerce value Type`) that emits `value` unchanged.
+  /// The node carries the asserted type while the operand keeps its synthesized type.
+  UnsafeCoerce(Box<TypedExpr>),
   /// Checked `JsString` nominal view construction (`(js-string s)` -> `JsString`).
   JsStringNew(Box<TypedExpr>),
   /// `JsString` / `&js-str:to-upper-case`.
@@ -489,6 +492,7 @@ impl TypedJsHostOp {
       }
       Self::Typeof(inner)
       | Self::JsStrCheck(inner)
+      | Self::UnsafeCoerce(inner)
       | Self::JsStringNew(inner)
       | Self::JsStrToUpperCase { value: inner, .. }
       | Self::JsStrToLowerCase { value: inner, .. }
@@ -741,6 +745,317 @@ impl TypedIrAudit {
   }
 }
 
+fn is_defmacro_calcit(code: &Calcit) -> bool {
+  match code {
+    Calcit::Macro { .. } | Calcit::Syntax(CalcitSyntax::Defmacro, _) => true,
+    Calcit::Thunk(thunk) => is_defmacro_calcit(thunk.get_code()),
+    Calcit::List(items) => match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defmacro, _)) => true,
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro" => true,
+      Some(Calcit::Import(CalcitImport { ns, def, .. })) if ns.as_ref() == CORE_NS && def.as_ref() == "defmacro" => true,
+      Some(Calcit::Syntax(CalcitSyntax::Quote, _)) => items.get(1).is_some_and(is_defmacro_calcit),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "quote" => items.get(1).is_some_and(is_defmacro_calcit),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "def" => items.get(2).is_some_and(is_defmacro_calcit),
+      Some(Calcit::Import(CalcitImport { ns, def, .. })) if ns.as_ref() == CORE_NS && def.as_ref() == "def" => {
+        items.get(2).is_some_and(is_defmacro_calcit)
+      }
+      _ => false,
+    },
+    _ => false,
+  }
+}
+
+fn is_compile_time_only_def(ns: &str, def_name: &str, entry: &program::CompiledDef) -> bool {
+  matches!(entry.kind, program::CompiledDefKind::Macro | program::CompiledDefKind::Syntax)
+    || is_defmacro_calcit(&entry.preprocessed_code)
+    || entry.source_code.as_ref().is_some_and(is_defmacro_calcit)
+    || entry
+      .source_code
+      .as_ref()
+      .and_then(crate::calcit::type_annotation::type_alias_from_code)
+      .is_some()
+    || crate::calcit::type_annotation::type_alias_from_code(&entry.preprocessed_code).is_some()
+    || crate::calcit::type_annotation::is_type_alias_definition(&format!("{ns}/{def_name}"))
+    || program::lookup_def_code(ns, def_name)
+      .is_some_and(|code| is_defmacro_calcit(&code) || crate::calcit::type_annotation::type_alias_from_code(&code).is_some())
+}
+
+fn core_io_print_schema() -> Arc<CalcitTypeAnnotation> {
+  let t_var = Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")));
+  let mut features = HashSet::new();
+  features.insert(EdnTag::new("io"));
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(vec![Arc::from("T")]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: Arc::new(CalcitTypeAnnotation::Unit),
+    fn_kind: crate::calcit::SchemaKind::Fn,
+    rest_type: Some(t_var),
+    features: Arc::new(features),
+  })))
+}
+
+fn encode_type_alias_for_external_schemas(
+  ns: &str,
+  alias: &crate::calcit::type_annotation::TypeAliasDecl,
+) -> Arc<CalcitTypeAnnotation> {
+  let var_args: Vec<Arc<CalcitTypeAnnotation>> = alias
+    .generics
+    .iter()
+    .map(|g| Arc::new(CalcitTypeAnnotation::TypeVar(g.clone())))
+    .collect();
+  let expanded_body = alias.expand(ns, &var_args);
+  let qualified_body = qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(&expanded_body), ns);
+  let normalized_generics: Vec<Arc<str>> = alias
+    .generics
+    .iter()
+    .map(|g| Arc::from(crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'')))
+    .collect();
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(normalized_generics),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: qualified_body,
+    fn_kind: crate::calcit::SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::new()),
+  })))
+}
+
+fn qualify_struct_def_in_ns(raw: &CalcitStructDef, ns: &str, def_name: &str) -> Arc<CalcitStructDef> {
+  let mut cloned = if raw.definition_ref.is_some() {
+    raw.clone()
+  } else {
+    raw.clone().with_definition_ref(ns, def_name)
+  };
+  cloned.field_types = Arc::new(
+    cloned
+      .field_types
+      .iter()
+      .map(|ft| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(ft), ns))
+      .collect(),
+  );
+  Arc::new(cloned)
+}
+
+fn qualify_enum_def_in_ns(raw: &CalcitEnumDef, ns: &str, def_name: &str) -> Arc<CalcitEnumDef> {
+  let mut fields = Vec::with_capacity(raw.variants().len());
+  let mut values = Vec::with_capacity(raw.variants().len());
+  for v in raw.variants() {
+    fields.push(v.tag.clone());
+    if v.payload_types().is_empty() {
+      values.push(Calcit::Nil);
+    } else {
+      let payloads: Vec<Calcit> = v
+        .payload_types()
+        .iter()
+        .map(|pt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(pt), ns).to_calcit())
+        .collect();
+      values.push(Calcit::from(payloads));
+    }
+  }
+  let mut struct_ref = CalcitStructDef::from_fields(raw.name().clone(), fields);
+  struct_ref.definition_ref = raw
+    .definition_ref()
+    .cloned()
+    .or_else(|| Some(Arc::from(format!("{ns}/{def_name}"))));
+  struct_ref.generics = Arc::new(raw.generics().to_vec());
+  struct_ref.where_bounds = Arc::new(raw.where_bounds().to_vec());
+  let struct_val = CalcitStructValue::from_values(Arc::new(struct_ref), values);
+  match CalcitEnumDef::from_struct(struct_val) {
+    Ok(mut built) => {
+      built.set_impls(raw.impls().to_vec());
+      Arc::new(built)
+    }
+    Err(_) => Arc::new(raw.clone().with_definition_ref(ns, def_name)),
+  }
+}
+
+fn qualify_trait_def_in_ns(raw: &CalcitTrait, ns: &str, def_name: &str) -> Arc<CalcitTrait> {
+  let mut cloned = if raw.definition_ref.is_some() {
+    raw.clone()
+  } else {
+    raw.clone().with_definition_ref(ns, def_name)
+  };
+  cloned.method_types = Arc::new(
+    cloned
+      .method_types
+      .iter()
+      .map(|mt| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(mt), ns))
+      .collect(),
+  );
+  Arc::new(cloned)
+}
+
+fn collect_type_slots_in_type(ty: &CalcitTypeAnnotation, out: &mut BTreeSet<Arc<str>>) {
+  match ty {
+    CalcitTypeAnnotation::TypeSlot(slot) => {
+      out.insert(slot.clone());
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_slots_in_type(inner, out),
+    CalcitTypeAnnotation::Map(k, v) => {
+      collect_type_slots_in_type(k, out);
+      collect_type_slots_in_type(v, out);
+    }
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => {
+      for item in items.iter() {
+        collect_type_slots_in_type(item, out);
+      }
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      for arg in &sig.arg_types {
+        collect_type_slots_in_type(arg, out);
+      }
+      if let Some(rest) = &sig.rest_type {
+        collect_type_slots_in_type(rest, out);
+      }
+      collect_type_slots_in_type(&sig.return_type, out);
+      for case in sig.cases.iter() {
+        for arg in &case.arg_types {
+          collect_type_slots_in_type(arg, out);
+        }
+        if let Some(rest) = &case.rest_type {
+          collect_type_slots_in_type(rest, out);
+        }
+        collect_type_slots_in_type(&case.return_type, out);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn collect_type_slots_in_expr(expr: &TypedExpr, out: &mut BTreeSet<Arc<str>>) {
+  collect_type_slots_in_type(&expr.ty, out);
+  match &expr.kind {
+    TypedExprKind::Let { binding, init, body } => {
+      collect_type_slots_in_type(&binding.ty, out);
+      collect_type_slots_in_expr(init, out);
+      for b in body {
+        collect_type_slots_in_expr(b, out);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_type_slots_in_expr(cond, out);
+      collect_type_slots_in_expr(then_branch, out);
+      collect_type_slots_in_expr(else_branch, out);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::SetLiteral { elements: xs, .. } => {
+      for x in xs {
+        collect_type_slots_in_expr(x, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_type_slots_in_expr(callee, out);
+      for a in args {
+        collect_type_slots_in_expr(a, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_type_slots_in_expr(receiver, out);
+      for a in args {
+        collect_type_slots_in_expr(a, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_type_slots_in_expr(trait_ref, out);
+      collect_type_slots_in_expr(receiver, out);
+      for a in args {
+        collect_type_slots_in_expr(a, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_type_slots_in_expr(v, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. } => collect_type_slots_in_expr(target, out),
+    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
+      collect_type_slots_in_type(target_ty, out);
+      collect_type_slots_in_expr(boxed, out);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_type_slots_in_expr(target, out);
+      for u in updates {
+        collect_type_slots_in_expr(&u.value, out);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        collect_type_slots_in_expr(p, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_type_slots_in_expr(scrutinee, out);
+      for arm in arms {
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            collect_type_slots_in_type(&b.ty, out);
+          }
+        }
+        collect_type_slots_in_expr(&arm.body, out);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_type_slots_in_expr(k, out);
+        collect_type_slots_in_expr(v, out);
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      for p in &f.params {
+        collect_type_slots_in_type(&p.ty, out);
+      }
+      if let Some(rp) = &f.rest_param {
+        collect_type_slots_in_type(&rp.ty, out);
+      }
+      collect_type_slots_in_type(&f.return_ty, out);
+      for item in &f.body {
+        collect_type_slots_in_expr(item, out);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_type_slots_in_expr(target, out);
+      collect_type_slots_in_expr(value, out);
+    }
+    TypedExprKind::JsHostBoundary(op) => op.for_each_child(|c| collect_type_slots_in_expr(c, out)),
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => {}
+  }
+}
+
 /// Lower a compiled program snapshot into [`TypedProgram`].
 ///
 /// When `namespaces` is `Some`, only those namespaces are lowered; otherwise
@@ -759,6 +1074,9 @@ pub fn lower_compiled_program(
       let bundled_defs = crate::core_snapshot().ok().and_then(|s| s.files.get(ns.as_ref())).map(|f| &f.defs);
       let mut synthetic_defs = BTreeMap::new();
       for (def_name, entry) in file_info.defs.iter() {
+        if is_compile_time_only_def(ns, def_name, entry) {
+          continue;
+        }
         let is_non_bundled = bundled_defs.is_none_or(|b| !b.contains_key(def_name.as_ref()));
         if def_name.starts_with("&calcit:test:") || def_name.as_ref() == "&calcit:check-examples" || is_non_bundled {
           let lowered = lower_definition(ns, def_name, entry, compiled)?;
@@ -778,6 +1096,9 @@ pub fn lower_compiled_program(
     }
     let mut defs = BTreeMap::new();
     for (def_name, entry) in file_info.defs.iter() {
+      if is_compile_time_only_def(ns, def_name, entry) {
+        continue;
+      }
       let lowered = lower_definition(ns, def_name, entry, compiled)?;
       defs.insert(def_name.clone(), lowered);
     }
@@ -789,37 +1110,201 @@ pub fn lower_compiled_program(
       },
     );
   }
+
   let mut external_schemas = BTreeMap::new();
+  let print_schema = core_io_print_schema();
+  for builtin_io in ["println", "eprintln", "echo"] {
+    external_schemas.insert((Arc::from(CORE_NS), Arc::from(builtin_io)), print_schema.clone());
+  }
+
+  // Record compile-time type aliases (`deftype`), closed unions (`defunion`), and
+  // external definition schemas from `compiled` and `PROGRAM_CODE_DATA` so `CoreLint`
+  // remains 100% self-contained without consulting frontend caches.
+  let deftype_marker: Arc<str> = Arc::from("#deftype");
+  let union_marker: Arc<str> = Arc::from("#union-members");
+  let slot_marker: Arc<str> = Arc::from("#type-slot");
+
   for (ns, file_info) in compiled.iter() {
-    if modules.contains_key(ns.as_ref()) || crate::calcit::is_bundled_core_ns(ns.as_ref()) || ns.as_ref() == CALCIT_INTERNAL_NS {
+    if crate::calcit::is_bundled_core_ns(ns.as_ref()) || ns.as_ref() == CALCIT_INTERNAL_NS {
       continue;
     }
-    for def_name in file_info.defs.keys() {
+    for (def_name, entry) in file_info.defs.iter() {
+      let full_key: Arc<str> = Arc::from(format!("{ns}/{def_name}"));
+      if let Some(alias) = entry
+        .source_code
+        .as_ref()
+        .and_then(crate::calcit::type_annotation::type_alias_from_code)
+        .or_else(|| crate::calcit::type_annotation::type_alias_from_code(&entry.preprocessed_code))
+      {
+        external_schemas.insert(
+          (deftype_marker.clone(), full_key.clone()),
+          encode_type_alias_for_external_schemas(ns, &alias),
+        );
+      }
+      if let Some(Calcit::UnionDef(union_def)) = crate::calcit::type_annotation::resolve_type_def_from_code(&entry.preprocessed_code)
+        .or_else(|| {
+          entry
+            .source_code
+            .as_ref()
+            .and_then(crate::calcit::type_annotation::resolve_type_def_from_code)
+        })
+      {
+        let qualified_members: Vec<Arc<CalcitTypeAnnotation>> = union_def
+          .members()
+          .into_iter()
+          .map(|m| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(&m), ns))
+          .collect();
+        external_schemas.insert(
+          (union_marker.clone(), full_key),
+          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(qualified_members))),
+        );
+      }
+      if is_compile_time_only_def(ns, def_name, entry) {
+        continue;
+      }
+      if modules.get(ns.as_ref()).is_some_and(|m| m.defs.contains_key(def_name.as_ref())) {
+        continue;
+      }
       let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(ns, def_name, compiled));
       if !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
         external_schemas.insert((ns.clone(), def_name.clone()), ty);
       }
     }
   }
+
+  type ProgramDefEntrySnapshot = (Arc<str>, Calcit, Arc<CalcitTypeAnnotation>);
+  let program_entries_snapshot: Vec<(Arc<str>, Vec<ProgramDefEntrySnapshot>)> = {
+    if let Ok(prgm) = program::PROGRAM_CODE_DATA.read() {
+      prgm
+        .iter()
+        .filter(|(ns, _)| !crate::calcit::is_bundled_core_ns(ns.as_ref()) && ns.as_ref() != CALCIT_INTERNAL_NS)
+        .map(|(ns, file)| {
+          let defs = file
+            .defs
+            .iter()
+            .map(|(def_name, entry)| (def_name.clone(), entry.code.clone(), entry.schema.clone()))
+            .collect();
+          (ns.clone(), defs)
+        })
+        .collect()
+    } else {
+      Vec::new()
+    }
+  };
+
+  for (ns, defs) in program_entries_snapshot {
+    for (def_name, code, raw_schema) in defs {
+      let full_key: Arc<str> = Arc::from(format!("{ns}/{def_name}"));
+      if !external_schemas.contains_key(&(deftype_marker.clone(), full_key.clone()))
+        && let Some(alias) = crate::calcit::type_annotation::type_alias_from_code(&code)
+      {
+        external_schemas.insert(
+          (deftype_marker.clone(), full_key.clone()),
+          encode_type_alias_for_external_schemas(&ns, &alias),
+        );
+      }
+      if !external_schemas.contains_key(&(union_marker.clone(), full_key.clone()))
+        && let Some(Calcit::UnionDef(union_def)) = crate::calcit::type_annotation::resolve_type_def_from_code(&code)
+      {
+        let qualified_members: Vec<Arc<CalcitTypeAnnotation>> = union_def
+          .members()
+          .into_iter()
+          .map(|m| qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(&m), &ns))
+          .collect();
+        external_schemas.insert(
+          (union_marker.clone(), full_key),
+          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(qualified_members))),
+        );
+      }
+      if is_defmacro_calcit(&code) || crate::calcit::type_annotation::type_alias_from_code(&code).is_some() {
+        continue;
+      }
+      if modules.get(ns.as_ref()).is_some_and(|m| m.defs.contains_key(def_name.as_ref()))
+        || external_schemas.contains_key(&(ns.clone(), def_name.clone()))
+      {
+        continue;
+      }
+      let resolved_ty = if let Some(resolved_def) = crate::calcit::type_annotation::resolve_type_def_from_code(&code) {
+        match resolved_def {
+          Calcit::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(qualify_struct_def_in_ns(&s, &ns, &def_name))),
+          Calcit::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(qualify_enum_def_in_ns(&e, &ns, &def_name))),
+          Calcit::UnionDef(u) => Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
+            u.as_ref().clone().with_definition_ref(&ns, &def_name),
+          ))))),
+          _ => normalize_lexical_type_vars(&qualify_schema_type_refs_in_ns(&raw_schema, &ns)),
+        }
+      } else if let Some(trait_def) = crate::runner::preprocess::lookup_source_backed_trait_def(&ns, &def_name) {
+        Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(&trait_def, &ns, &def_name)))
+      } else {
+        let looked_up = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(&ns, &def_name, compiled));
+        if !matches!(looked_up.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          looked_up
+        } else {
+          normalize_lexical_type_vars(&qualify_schema_type_refs_in_ns(&raw_schema, &ns))
+        }
+      };
+      if !matches!(resolved_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        external_schemas.insert((ns.clone(), def_name), resolved_ty);
+      }
+    }
+  }
+
   let mut referenced_externals = BTreeSet::new();
+  let mut referenced_slots: BTreeSet<Arc<str>> = crate::calcit::entry_type_slots().into_keys().collect();
   for module in modules.values() {
     for def in module.defs.values() {
+      collect_type_slots_in_type(&def.schema, &mut referenced_slots);
       match &def.kind {
         TypedDefKind::Function(f) => {
+          for p in &f.params {
+            collect_type_slots_in_type(&p.ty, &mut referenced_slots);
+          }
+          if let Some(rp) = &f.rest_param {
+            collect_type_slots_in_type(&rp.ty, &mut referenced_slots);
+          }
+          collect_type_slots_in_type(&f.return_ty, &mut referenced_slots);
           for expr in &f.body {
             collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+            collect_type_slots_in_expr(expr, &mut referenced_slots);
           }
         }
-        TypedDefKind::GlobalRef { init, .. } => collect_external_targets_in_expr(init, &modules, &mut referenced_externals),
+        TypedDefKind::GlobalRef { init, value_ty } => {
+          collect_type_slots_in_type(value_ty, &mut referenced_slots);
+          collect_external_targets_in_expr(init, &modules, &mut referenced_externals);
+          collect_type_slots_in_expr(init, &mut referenced_slots);
+        }
         TypedDefKind::ImplDef(imp) => {
           for (_, expr) in &imp.methods {
             collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+            collect_type_slots_in_expr(expr, &mut referenced_slots);
           }
         }
-        TypedDefKind::Const(expr) => collect_external_targets_in_expr(expr, &modules, &mut referenced_externals),
-        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+        TypedDefKind::Const(expr) => {
+          collect_external_targets_in_expr(expr, &modules, &mut referenced_externals);
+          collect_type_slots_in_expr(expr, &mut referenced_slots);
+        }
+        TypedDefKind::StructDef(s) => {
+          for ft in s.field_types.iter() {
+            collect_type_slots_in_type(ft, &mut referenced_slots);
+          }
+        }
+        TypedDefKind::EnumDef(e) => {
+          for v in e.variants() {
+            for pt in v.payload_types() {
+              collect_type_slots_in_type(pt, &mut referenced_slots);
+            }
+          }
+        }
+        TypedDefKind::TraitDef(t) => {
+          for mt in t.method_types.iter() {
+            collect_type_slots_in_type(mt, &mut referenced_slots);
+          }
+        }
       }
     }
+  }
+  for ext_ty in external_schemas.values() {
+    collect_type_slots_in_type(ext_ty, &mut referenced_slots);
   }
   for (ext_ns, ext_def) in referenced_externals {
     if external_schemas.contains_key(&(ext_ns.clone(), ext_def.clone())) {
@@ -828,6 +1313,16 @@ pub fn lower_compiled_program(
     let ty = normalize_lexical_type_vars(&lookup_import_type_by_ns_def(&ext_ns, &ext_def, compiled));
     if !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
       external_schemas.insert((ext_ns, ext_def), ty);
+    }
+  }
+  for slot_name in referenced_slots {
+    let clean_slot: Arc<str> = Arc::from(slot_name.trim_start_matches('*').trim_start_matches(':'));
+    if let Some(resolved_slot) = crate::calcit::type_annotation::resolve_type_slot(&clean_slot) {
+      let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&resolved_slot);
+      let normalized = normalize_lexical_type_vars(&expanded);
+      if !matches!(normalized.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        external_schemas.insert((slot_marker.clone(), clean_slot), normalized);
+      }
     }
   }
   Ok(TypedProgram { modules, external_schemas })
@@ -948,6 +1443,267 @@ fn collect_external_targets_in_expr(
   }
 }
 
+fn is_self_or_unresolved_impl_ty(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never | CalcitTypeAnnotation::TypeVar(_) => true,
+    CalcitTypeAnnotation::TypeRef(n, _) => n.trim_start_matches('\'').trim_start_matches(':') == "Self",
+    _ => false,
+  }
+}
+
+fn find_concrete_local_type_in_typed_expr(expr: &TypedExpr, target_sym: &str, target_idx: u16) -> Option<Arc<CalcitTypeAnnotation>> {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx }
+      if sym.as_ref() == target_sym && *idx == target_idx && !is_self_or_unresolved_impl_ty(&expr.ty) =>
+    {
+      Some(expr.ty.clone())
+    }
+    TypedExprKind::Let { binding, init, body } => find_concrete_local_type_in_typed_expr(init, target_sym, target_idx).or_else(|| {
+      if binding.sym.as_ref() == target_sym && binding.idx == target_idx {
+        None
+      } else {
+        body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
+      }
+    }),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => find_concrete_local_type_in_typed_expr(cond, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_typed_expr(then_branch, target_sym, target_idx))
+      .or_else(|| find_concrete_local_type_in_typed_expr(else_branch, target_sym, target_idx)),
+    TypedExprKind::Recur(items)
+    | TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. } => items
+      .iter()
+      .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx)),
+    TypedExprKind::CallDirect { args, .. } | TypedExprKind::CallProc { args, .. } => args
+      .iter()
+      .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx)),
+    TypedExprKind::CallDynamic { callee, args } => {
+      find_concrete_local_type_in_typed_expr(callee, target_sym, target_idx).or_else(|| {
+        args
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
+      })
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => find_concrete_local_type_in_typed_expr(receiver, target_sym, target_idx)
+      .or_else(|| {
+        args
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
+      }),
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => find_concrete_local_type_in_typed_expr(trait_ref, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_typed_expr(receiver, target_sym, target_idx))
+      .or_else(|| {
+        args
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
+      }),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx),
+    TypedExprKind::StructFieldUpdate { target, updates } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx)
+      .or_else(|| {
+        updates
+          .iter()
+          .find_map(|u| find_concrete_local_type_in_typed_expr(&u.value, target_sym, target_idx))
+      }),
+    TypedExprKind::StructConstruct { fields, .. } => fields
+      .iter()
+      .find_map(|(_, v)| find_concrete_local_type_in_typed_expr(v, target_sym, target_idx)),
+    TypedExprKind::EnumConstruct { payloads, .. } => payloads
+      .iter()
+      .find_map(|p| find_concrete_local_type_in_typed_expr(p, target_sym, target_idx)),
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      find_concrete_local_type_in_typed_expr(scrutinee, target_sym, target_idx).or_else(|| {
+        arms.iter().find_map(|a| {
+          let shadowed = matches!(
+            &a.pattern,
+            TypedMatchPattern::Variant { bindings, .. }
+              if bindings.iter().any(|b| b.sym.as_ref() == target_sym && b.idx == target_idx)
+          );
+          if shadowed {
+            None
+          } else {
+            find_concrete_local_type_in_typed_expr(&a.body, target_sym, target_idx)
+          }
+        })
+      })
+    }
+    TypedExprKind::MapLiteral { entries, .. } => entries.iter().find_map(|(k, v)| {
+      find_concrete_local_type_in_typed_expr(k, target_sym, target_idx)
+        .or_else(|| find_concrete_local_type_in_typed_expr(v, target_sym, target_idx))
+    }),
+    TypedExprKind::Lambda(f) => {
+      let shadowed = f.params.iter().any(|p| p.sym.as_ref() == target_sym && p.idx == target_idx)
+        || f
+          .rest_param
+          .as_ref()
+          .is_some_and(|rp| rp.sym.as_ref() == target_sym && rp.idx == target_idx);
+      if shadowed {
+        None
+      } else {
+        f.body
+          .iter()
+          .find_map(|e| find_concrete_local_type_in_typed_expr(e, target_sym, target_idx))
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => find_concrete_local_type_in_typed_expr(target, target_sym, target_idx)
+      .or_else(|| find_concrete_local_type_in_typed_expr(value, target_sym, target_idx)),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut hit = None;
+      op.for_each_child(|c| {
+        if hit.is_none() {
+          hit = find_concrete_local_type_in_typed_expr(c, target_sym, target_idx);
+        }
+      });
+      hit
+    }
+    _ => None,
+  }
+}
+
+fn decode_hex_utf8(hex: &str) -> Option<String> {
+  if !hex.len().is_multiple_of(2) {
+    return None;
+  }
+  let mut bytes = Vec::with_capacity(hex.len() / 2);
+  for pair in hex.as_bytes().as_chunks::<2>().0 {
+    let hi = (pair[0] as char).to_digit(16)? as u8;
+    let lo = (pair[1] as char).to_digit(16)? as u8;
+    bytes.push((hi << 4) | lo);
+  }
+  String::from_utf8(bytes).ok()
+}
+
+fn resolve_synthetic_impl_receiver_from_name(
+  ns: &Arc<str>,
+  name: &str,
+  compiled: &program::CompiledProgram,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let (_, hex_owner) = name.split_once(":impl-")?;
+  let owner = decode_hex_utf8(hex_owner)?;
+  let type_cand = owner.split(':').next()?;
+  let ns_file = compiled.get(ns)?;
+  if let Some(def_entry) = ns_file.defs.get(type_cand) {
+    match &def_entry.preprocessed_code {
+      Calcit::StructDef(s) if s.generics.is_empty() => return Some(Arc::new(CalcitTypeAnnotation::StructValue(s.clone()))),
+      Calcit::EnumDef(e) if e.generics().is_empty() => return Some(Arc::new(CalcitTypeAnnotation::EnumValue(e.clone()))),
+      Calcit::List(xs)
+        if matches!(
+          xs.first(),
+          Some(Calcit::Proc(
+            CalcitProc::NativeStructNew
+              | CalcitProc::NativeStructImplTraits
+              | CalcitProc::NativeEnumNew
+              | CalcitProc::NativeEnumImplTraits
+          ))
+        ) =>
+      {
+        return Some(Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from(format!("{ns}/{type_cand}")),
+          Arc::new(vec![]),
+        )));
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+fn specialize_synthetic_impl_fn(
+  ns: &Arc<str>,
+  name: &str,
+  typed_fn: &mut TypedFn,
+  schema: &mut Arc<CalcitTypeAnnotation>,
+  compiled: &program::CompiledProgram,
+) {
+  let Some(p0) = typed_fn.params.first() else {
+    return;
+  };
+  if !is_self_or_unresolved_impl_ty(&p0.ty) {
+    return;
+  }
+  let p0_sym = p0.sym.clone();
+  let p0_idx = p0.idx;
+  let p0_ty = p0.ty.clone();
+  let Some(concrete_self) = typed_fn
+    .body
+    .iter()
+    .find_map(|e| find_concrete_local_type_in_typed_expr(e, &p0_sym, p0_idx))
+    .or_else(|| resolve_synthetic_impl_receiver_from_name(ns, name, compiled))
+  else {
+    return;
+  };
+  let qualified_self = qualify_schema_type_refs_in_ns(&normalize_lexical_type_vars(&concrete_self), ns);
+  let mut sub: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  sub.insert(Arc::from("Self"), qualified_self.clone());
+  sub.insert(Arc::from("'Self"), qualified_self.clone());
+  let mut bound_recv_canon: Option<String> = None;
+  if let CalcitTypeAnnotation::TypeVar(tv) = p0_ty.as_ref() {
+    let canon = crate::calcit::type_annotation::source_type_variable(tv)
+      .trim_start_matches('\'')
+      .to_owned();
+    sub.insert(tv.clone(), qualified_self.clone());
+    sub.insert(Arc::from(canon.as_str()), qualified_self.clone());
+    sub.insert(Arc::from(format!("'{canon}")), qualified_self.clone());
+    bound_recv_canon = Some(canon);
+  }
+  let sub_type_refs_too = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
+    let after_vars = ty.substitute_type_vars(&sub);
+    crate::calcit::type_refs::map_type_references(after_vars, &|ref_name, ref_args| {
+      if ref_args.is_empty() && ref_name.trim_start_matches('\'').trim_start_matches(':') == "Self" {
+        qualified_self.clone()
+      } else {
+        Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
+      }
+    })
+  };
+
+  for p in &mut typed_fn.params {
+    p.ty = sub_type_refs_too(&p.ty);
+  }
+  if let Some(rp) = &mut typed_fn.rest_param {
+    rp.ty = sub_type_refs_too(&rp.ty);
+  }
+  typed_fn.return_ty = sub_type_refs_too(&typed_fn.return_ty);
+
+  if let Some(sig) = schema.resolve_to_fn() {
+    let mut next_sig = sig.as_ref().clone();
+    if let Some(canon) = &bound_recv_canon {
+      next_sig.generics = Arc::new(
+        sig
+          .generics
+          .iter()
+          .filter(|g| crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'') != canon.as_str())
+          .cloned()
+          .collect(),
+      );
+      next_sig.where_bounds = Arc::new(
+        sig
+          .where_bounds
+          .iter()
+          .filter(|wb| crate::calcit::type_annotation::source_type_variable(&wb.name).trim_start_matches('\'') != canon.as_str())
+          .cloned()
+          .collect(),
+      );
+    }
+    next_sig.arg_types = sig.arg_types.iter().map(sub_type_refs_too).collect();
+    next_sig.rest_type = sig.rest_type.as_ref().map(sub_type_refs_too);
+    next_sig.return_type = sub_type_refs_too(&sig.return_type);
+    *schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(next_sig)));
+  }
+}
+
 /// Lower a single compiled definition into [`TypedDef`].
 pub fn lower_definition(
   ns: &Arc<str>,
@@ -1007,7 +1763,10 @@ pub fn lower_definition(
           effects = extract_effects(&schema);
         }
         let export_kind = classify_export_kind(ns, name, items)?;
-        let typed_fn = lower_fn_form(items, &schema, export_kind, compiled);
+        let mut typed_fn = lower_fn_form(items, &schema, export_kind, compiled);
+        if name.contains(":impl-") {
+          specialize_synthetic_impl_fn(ns, name, &mut typed_fn, &mut schema, compiled);
+        }
         TypedDefKind::Function(typed_fn)
       }
       Some(Calcit::Syntax(CalcitSyntax::Defref, _)) => {
@@ -1093,6 +1852,11 @@ pub fn lower_definition(
     }
   };
 
+  // JS external-object host traits (`:ffi {:backend :js :kind :external-object}`) belong to `:js-ffi`.
+  if matches!(kind, TypedDefKind::TraitDef(_)) && program::lookup_def_ffi(ns, name).is_some_and(|ffi| ffi_marks_js_host_trait(&ffi)) {
+    effects.js_ffi = true;
+  }
+
   Ok(TypedDef {
     ns: ns.clone(),
     name: name.clone(),
@@ -1100,6 +1864,10 @@ pub fn lower_definition(
     effects,
     kind,
   })
+}
+
+fn ffi_marks_js_host_trait(ffi: &cirru_edn::Edn) -> bool {
+  crate::snapshot::ffi_metadata_is_external_object(ffi)
 }
 
 fn extract_effects(schema: &CalcitTypeAnnotation) -> TypedEffects {
@@ -1175,14 +1943,17 @@ fn resolve_named_struct_def(ns: &str, name: &str, schema: &CalcitTypeAnnotation,
   {
     return resolve_named_struct_def(ns, name, schema, base_items);
   }
+  if let Some(def) = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])).resolve_to_struct() {
+    return Some(Arc::new(def.with_definition_ref(ns, name)));
+  }
   if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeStructNew))) {
-    let args: Vec<Calcit> = items.iter().skip(1).cloned().collect();
-    if let Ok(Calcit::StructDef(def)) = crate::builtins::structs::new_struct(&args) {
-      return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
-    }
     if let Some(Calcit::StructDef(def)) =
       crate::calcit::type_annotation::resolve_type_def_from_code(&Calcit::List(Arc::new(items.clone())))
     {
+      return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
+    }
+    let args: Vec<Calcit> = items.iter().skip(1).cloned().collect();
+    if let Ok(Calcit::StructDef(def)) = crate::builtins::structs::new_struct(&args) {
       return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
     }
   }
@@ -1204,14 +1975,17 @@ fn resolve_named_enum_def(ns: &str, name: &str, schema: &CalcitTypeAnnotation, i
   {
     return resolve_named_enum_def(ns, name, schema, base_items);
   }
+  if let Some(def) = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])).resolve_to_enum() {
+    return Some(Arc::new(def.with_definition_ref(ns, name)));
+  }
   if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeEnumNew))) {
-    let args: Vec<Calcit> = items.iter().skip(1).cloned().collect();
-    if let Ok(Calcit::EnumDef(def)) = crate::builtins::structs::new_enum(&args) {
-      return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
-    }
     if let Some(Calcit::EnumDef(def)) =
       crate::calcit::type_annotation::resolve_type_def_from_code(&Calcit::List(Arc::new(items.clone())))
     {
+      return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
+    }
+    let args: Vec<Calcit> = items.iter().skip(1).cloned().collect();
+    if let Ok(Calcit::EnumDef(def)) = crate::builtins::structs::new_enum(&args) {
       return Some(Arc::new(def.as_ref().clone().with_definition_ref(ns, name)));
     }
   }
@@ -1247,7 +2021,8 @@ fn lower_runtime_impl_def(impl_def: &CalcitImpl, compiled: &program::CompiledPro
   let mut methods = Vec::with_capacity(impl_def.fields.len());
   for (field, val) in impl_def.fields.iter().zip(impl_def.values.iter()) {
     let mut scope = HashMap::new();
-    let method_expr = lower_expr(val, &mut scope, compiled);
+    let mut method_expr = lower_expr(val, &mut scope, compiled);
+    specialize_impl_method_self(&mut method_expr);
     methods.push((field.clone(), method_expr));
   }
   TypedImplDef {
@@ -1255,6 +2030,51 @@ fn lower_runtime_impl_def(impl_def: &CalcitImpl, compiled: &program::CompiledPro
     origin: impl_def.origin.clone(),
     methods,
   }
+}
+
+/// Replace `Self` in an impl method lambda with its concrete receiver type: the declared first
+/// parameter when it is already concrete, otherwise the receiver type evidenced by the body.
+fn specialize_impl_method_self(method: &mut TypedExpr) {
+  let TypedExprKind::Lambda(typed_fn) = &mut method.kind else {
+    return;
+  };
+  let Some(p0) = typed_fn.params.first() else {
+    return;
+  };
+  let concrete = if is_self_or_unresolved_impl_ty(&p0.ty) {
+    let (sym, idx) = (p0.sym.clone(), p0.idx);
+    typed_fn
+      .body
+      .iter()
+      .find_map(|e| find_concrete_local_type_in_typed_expr(e, &sym, idx))
+  } else {
+    Some(p0.ty.clone())
+  };
+  let Some(concrete) = concrete.filter(|t| !matches!(t.as_ref(), CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::Dynamic))
+  else {
+    return;
+  };
+  let mut sub: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  sub.insert(Arc::from("Self"), concrete.clone());
+  sub.insert(Arc::from("'Self"), concrete.clone());
+  let replace_self = |ty: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
+    let after_vars = ty.substitute_type_vars(&sub);
+    crate::calcit::type_refs::map_type_references(after_vars, &|ref_name, ref_args| {
+      if ref_args.is_empty() && ref_name.trim_start_matches('\'').trim_start_matches(':') == "Self" {
+        concrete.clone()
+      } else {
+        Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
+      }
+    })
+  };
+  for p in &mut typed_fn.params {
+    p.ty = replace_self(&p.ty);
+  }
+  if let Some(rp) = &mut typed_fn.rest_param {
+    rp.ty = replace_self(&rp.ty);
+  }
+  typed_fn.return_ty = replace_self(&typed_fn.return_ty);
+  method.ty = replace_self(&method.ty);
 }
 
 fn lower_impl_new_form(ns: &str, name: &str, items: &CalcitList, compiled: &program::CompiledProgram) -> TypedImplDef {
@@ -1284,6 +2104,8 @@ fn lower_impl_new_form(ns: &str, name: &str, items: &CalcitList, compiled: &prog
         }
         _ => lower_expr(raw_method, &mut scope, compiled),
       };
+      let mut method_expr = method_expr;
+      specialize_impl_method_self(&mut method_expr);
       methods.push((field_tag, method_expr));
     }
   }
@@ -1323,6 +2145,44 @@ fn fn_type_from_typed_fn(lambda: &TypedFn) -> Arc<CalcitTypeAnnotation> {
   fn_type_from_typed_fn_full(lambda, Arc::new(HashSet::new()), Default::default())
 }
 
+fn fn_type_from_typed_fn_with_hint(lambda: &TypedFn, hint: Option<&CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let (generics, where_bounds, features, open_reason) = hint
+    .and_then(|s| s.resolve_to_fn())
+    .map(|sig| {
+      let norm_generics: Vec<Arc<str>> = sig
+        .generics
+        .iter()
+        .map(|g| {
+          let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
+          Arc::from(bare)
+        })
+        .collect();
+      (
+        Arc::new(norm_generics),
+        sig.where_bounds.clone(),
+        sig.features.clone(),
+        sig.open_reason,
+      )
+    })
+    .unwrap_or_else(|| (Arc::new(vec![]), Arc::new(vec![]), Arc::new(HashSet::new()), Default::default()));
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason,
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics,
+    where_bounds,
+    arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
+    return_type: lambda.return_ty.clone(),
+    fn_kind: crate::calcit::SchemaKind::Fn,
+    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
+      CalcitTypeAnnotation::List(inner) => inner.clone(),
+      _ => p.ty.clone(),
+    }),
+    features,
+  })))
+}
+
 fn fn_type_from_typed_fn_full(
   lambda: &TypedFn,
   features: Arc<HashSet<EdnTag>>,
@@ -1338,7 +2198,10 @@ fn fn_type_from_typed_fn_full(
     arg_types: lambda.params.iter().map(|p| p.ty.clone()).collect(),
     return_type: lambda.return_ty.clone(),
     fn_kind: crate::calcit::SchemaKind::Fn,
-    rest_type: lambda.rest_param.as_ref().map(|p| p.ty.clone()),
+    rest_type: lambda.rest_param.as_ref().map(|p| match p.ty.as_ref() {
+      CalcitTypeAnnotation::List(inner) => inner.clone(),
+      _ => p.ty.clone(),
+    }),
     features,
   })))
 }
@@ -1447,7 +2310,11 @@ fn lower_fn_form(
         }
         Calcit::Local(local) => {
           let raw_ty = if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
-            local.type_info.clone()
+            if next_is_rest && let CalcitTypeAnnotation::Variadic(inner) = local.type_info.as_ref() {
+              Arc::new(CalcitTypeAnnotation::List(inner.clone()))
+            } else {
+              local.type_info.clone()
+            }
           } else if next_is_rest {
             fn_sig
               .as_ref()
@@ -1692,6 +2559,14 @@ fn lower_expr(
       }
     }
     Calcit::Proc(proc) => lower_proc_as_lambda(*proc),
+    Calcit::Registered(name) if matches!(name.as_ref(), "println" | "echo" | "eprintln") => TypedExpr {
+      ty: core_io_print_schema(),
+      kind: TypedExprKind::GlobalRef {
+        ns: Arc::from(CORE_NS),
+        def: name.clone(),
+        def_id: None,
+      },
+    },
     Calcit::Import(import) => {
       if let Some(js_import) = lower_js_module_import_ref(import) {
         return js_import;
@@ -1727,9 +2602,14 @@ fn lower_expr(
       kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(impl_def.clone())),
     },
     Calcit::Fn { info, .. } => {
-      let lambda = lower_runtime_fn(info, None, compiled);
+      let embedded = info.body.iter().find_map(|item| {
+        let parsed = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(item)
+          .or_else(|| CalcitTypeAnnotation::extract_fn_annotation_from_hint_form(item))?;
+        (!matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic)).then_some(parsed)
+      });
+      let lambda = lower_runtime_fn(info, embedded.as_deref(), compiled);
       TypedExpr {
-        ty: fn_type_from_typed_fn(&lambda),
+        ty: fn_type_from_typed_fn_with_hint(&lambda, embedded.as_deref()),
         kind: TypedExprKind::Lambda(lambda),
       }
     }
@@ -2019,7 +2899,14 @@ fn lower_list_expr(
         ));
         if !matches!(parsed.as_ref(), CalcitTypeAnnotation::Dynamic) && !parsed.contains_type_var() {
           coerce_expr_to_expected_type(&mut inner, &parsed);
-          inner.ty = parsed;
+          if inner.ty != parsed {
+            // Keep the operand's synthesized type and record the trusted re-annotation on a
+            // wrapper node, so Core Lint can verify the operand instead of trusting a forged type.
+            return TypedExpr {
+              ty: parsed,
+              kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::UnsafeCoerce(Box::new(inner))),
+            };
+          }
         }
       }
       inner
@@ -2052,10 +2939,15 @@ fn lower_list_expr(
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
       });
-      let value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
+      let mut value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
       });
+      if let CalcitTypeAnnotation::Ref(inner, _) = CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref()
+        && !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+      {
+        coerce_expr_to_expected_type(&mut value, inner);
+      }
       let reset_ty =
         if matches!(target.ty.as_ref(), CalcitTypeAnnotation::Never) || matches!(value.ty.as_ref(), CalcitTypeAnnotation::Never) {
           Arc::new(CalcitTypeAnnotation::Never)
@@ -2081,10 +2973,6 @@ fn lower_list_expr(
         }
         _ => false,
       });
-      let (embedded_features, embedded_open) = embedded
-        .as_ref()
-        .and_then(|s| s.resolve_to_fn().map(|sig| (sig.features.clone(), sig.open_reason)))
-        .unwrap_or_else(|| (Arc::new(HashSet::new()), Default::default()));
       let mut lambda = lower_fn_form(
         items,
         embedded.as_deref().unwrap_or(&DYNAMIC_TYPE),
@@ -2099,7 +2987,7 @@ fn lower_list_expr(
         lambda.return_ty = last.ty.clone();
       }
       TypedExpr {
-        ty: fn_type_from_typed_fn_full(&lambda, embedded_features, embedded_open),
+        ty: fn_type_from_typed_fn_with_hint(&lambda, embedded.as_deref()),
         kind: TypedExprKind::Lambda(lambda),
       }
     }
@@ -2371,7 +3259,7 @@ fn lower_list_expr(
         let mut iter = args.into_iter();
         let target = iter.next().expect("checked 2 args");
         let mut value = iter.next().expect("checked 2 args");
-        if let CalcitTypeAnnotation::Ref(inner, _) = target.ty.as_ref()
+        if let CalcitTypeAnnotation::Ref(inner, _) = CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref()
           && !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
         {
           coerce_expr_to_expected_type(&mut value, inner);
@@ -3089,24 +3977,37 @@ fn lower_any_downcast_expr(
       CalcitTypeAnnotation::normalize_any_downcast_target(&parsed)
     })
     .unwrap_or_else(|| DYNAMIC_TYPE.clone());
-  if let CalcitTypeAnnotation::TypeRef(name, t_args) = target_ty.as_ref()
-    && t_args.is_empty()
-  {
-    let short = name.trim_start_matches('\'');
+  if let Some(raw_form) = items.get(2) {
+    let mut local_types: HashMap<String, Arc<CalcitTypeAnnotation>> = HashMap::new();
     for ((sym, _), bound_ty) in scope.iter() {
-      if sym.as_ref() == short {
-        match bound_ty.as_ref() {
-          CalcitTypeAnnotation::StructDef(s) => {
-            target_ty = Arc::new(CalcitTypeAnnotation::StructValue(s.clone()));
-            break;
-          }
-          CalcitTypeAnnotation::EnumDef(e) => {
-            target_ty = Arc::new(CalcitTypeAnnotation::EnumValue(e.clone()));
-            break;
-          }
-          _ => {}
-        }
+      if !raw_type_form_mentions_unqualified_sym(raw_form, sym) {
+        continue;
       }
+      match bound_ty.as_ref() {
+        CalcitTypeAnnotation::StructDef(s) => {
+          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::StructValue(s.clone())));
+        }
+        CalcitTypeAnnotation::EnumDef(e) => {
+          local_types.insert(sym.to_string(), Arc::new(CalcitTypeAnnotation::EnumValue(e.clone())));
+        }
+        _ => {}
+      }
+    }
+    if !local_types.is_empty() {
+      let cur_ns = CURRENT_LOWERING_NS.with(|slot| slot.borrow().clone());
+      target_ty = crate::calcit::type_refs::map_type_references(target_ty, &|ref_name, ref_args| {
+        if ref_args.is_empty() {
+          let trimmed = ref_name.trim_start_matches('\'');
+          let candidate = trimmed
+            .rsplit_once('/')
+            .and_then(|(ns_part, def_part)| (ns_part == cur_ns.as_ref()).then_some(def_part))
+            .unwrap_or(trimmed);
+          if let Some(local_ty) = local_types.get(candidate) {
+            return local_ty.clone();
+          }
+        }
+        Arc::new(CalcitTypeAnnotation::TypeRef(ref_name.clone(), ref_args))
+      });
     }
   }
   let (type_key, type_hash) = if let Some(handle) = items.get(3).and_then(CompiledAnyTypeId::from_calcit_handle) {
@@ -3126,6 +4027,22 @@ fn lower_any_downcast_expr(
       type_key,
       type_hash,
     },
+  }
+}
+
+fn raw_type_form_mentions_unqualified_sym(form: &Calcit, target_sym: &str) -> bool {
+  match form {
+    Calcit::Local(loc) => loc.sym.as_ref() == target_sym,
+    Calcit::Symbol { sym, .. } => {
+      let clean = sym.trim_start_matches('\'');
+      !clean.contains('/') && clean == target_sym
+    }
+    Calcit::List(items) => items.iter().any(|item| raw_type_form_mentions_unqualified_sym(item, target_sym)),
+    Calcit::Enum(enum_val) => enum_val
+      .extra
+      .iter()
+      .any(|item| raw_type_form_mentions_unqualified_sym(item, target_sym)),
+    _ => false,
   }
 }
 
@@ -3512,17 +4429,65 @@ fn infer_enum_construct_type(enum_def: &Arc<CalcitEnumDef>, variant: &EdnTag, pa
     return Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone()));
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut present_generics: HashSet<Arc<str>> = HashSet::new();
   if let Some(var_def) = enum_def.find_variant_by_name(variant.ref_str()) {
     for (expected_ty, payload) in var_def.payload_types().iter().zip(payloads.iter()) {
+      collect_type_var_names_in_template(expected_ty, &mut present_generics);
       collect_type_var_bindings(expected_ty, &payload.ty, &mut bindings);
     }
   }
   let applied_args: Vec<Arc<CalcitTypeAnnotation>> = enum_def
     .generics()
     .iter()
-    .map(|g| bindings.get(g).cloned().unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never)))
+    .map(|g| {
+      bindings.get(g).cloned().unwrap_or_else(|| {
+        let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
+        if present_generics.contains(g) || present_generics.contains(bare) {
+          DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(CalcitTypeAnnotation::Never)
+        }
+      })
+    })
     .collect();
   Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), Arc::new(applied_args)))
+}
+
+fn collect_type_var_names_in_template(template: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  match template {
+    CalcitTypeAnnotation::TypeVar(name) => {
+      out.insert(name.clone());
+      let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+      out.insert(Arc::from(bare));
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_var_names_in_template(inner, out),
+    CalcitTypeAnnotation::Map(k, v) => {
+      collect_type_var_names_in_template(k, out);
+      collect_type_var_names_in_template(v, out);
+    }
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => {
+      for item in items.iter() {
+        collect_type_var_names_in_template(item, out);
+      }
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      for arg in &sig.arg_types {
+        collect_type_var_names_in_template(arg, out);
+      }
+      if let Some(rest) = &sig.rest_type {
+        collect_type_var_names_in_template(rest, out);
+      }
+      collect_type_var_names_in_template(&sig.return_type, out);
+    }
+    _ => {}
+  }
 }
 
 fn collect_type_var_bindings(
@@ -3530,8 +4495,12 @@ fn collect_type_var_bindings(
   actual: &Arc<CalcitTypeAnnotation>,
   bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
 ) {
+  let expanded_actual = CalcitTypeAnnotation::expand_schema_alias(actual);
   match template {
     CalcitTypeAnnotation::TypeVar(name) => {
+      if matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic) {
+        return;
+      }
       let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
       let bare_key: Arc<str> = Arc::from(bare);
       let ticked_key: Arc<str> = Arc::from(format!("'{bare}"));
@@ -3540,25 +4509,31 @@ fn collect_type_var_bindings(
           None => {
             bindings.insert(key, actual.clone());
           }
-          Some(existing) if matches!(existing.as_ref(), CalcitTypeAnnotation::Never) => {
-            bindings.insert(key, actual.clone());
+          Some(existing) => {
+            let merged = merge_branch_never_type_args(existing, actual);
+            bindings.insert(key, merged);
           }
-          _ => {}
         }
       }
     }
-    CalcitTypeAnnotation::List(inner_t) => {
-      if let CalcitTypeAnnotation::List(inner_a) = actual.as_ref() {
+    CalcitTypeAnnotation::List(inner_t) => match expanded_actual.as_ref() {
+      CalcitTypeAnnotation::List(inner_a) => {
         collect_type_var_bindings(inner_t, inner_a, bindings);
       }
-    }
+      CalcitTypeAnnotation::Tuple(slots) => {
+        if let Some(hom) = CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+          collect_type_var_bindings(inner_t, hom, bindings);
+        }
+      }
+      _ => {}
+    },
     CalcitTypeAnnotation::Set(inner_t) => {
-      if let CalcitTypeAnnotation::Set(inner_a) = actual.as_ref() {
+      if let CalcitTypeAnnotation::Set(inner_a) = expanded_actual.as_ref() {
         collect_type_var_bindings(inner_t, inner_a, bindings);
       }
     }
     CalcitTypeAnnotation::Map(k_t, v_t) => {
-      if let CalcitTypeAnnotation::Map(k_a, v_a) = actual.as_ref() {
+      if let CalcitTypeAnnotation::Map(k_a, v_a) = expanded_actual.as_ref() {
         collect_type_var_bindings(k_t, k_a, bindings);
         collect_type_var_bindings(v_t, v_a, bindings);
       }
@@ -3806,6 +4781,13 @@ fn infer_builtin_receiver_method_return_type(
         .and_then(|cb| cb.ty.resolve_to_fn())
         .map(|sig| sig.return_type.clone())?;
       Some(Arc::new(CalcitTypeAnnotation::List(out)))
+    }
+    (CalcitTypeAnnotation::Tuple(slots), "map" | "map-indexed") if CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some() => {
+      let out = args
+        .first()
+        .and_then(|cb| cb.ty.resolve_to_fn())
+        .map(|sig| sig.return_type.clone())?;
+      Some(Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![out; slots.len()]))))
     }
     (CalcitTypeAnnotation::List(_), "apply") => {
       let fs_ty = CalcitTypeAnnotation::expand_schema_alias(&args.first()?.ty);
@@ -4746,6 +5728,35 @@ fn infer_import_call_return_type(
   callee_ty: &Arc<CalcitTypeAnnotation>,
   args: &[TypedExpr],
 ) -> Arc<CalcitTypeAnnotation> {
+  if import.ns.as_ref() == CORE_NS {
+    match (import.def.as_ref(), args) {
+      ("map" | "&list:map" | "map-indexed", [xs, cb]) => {
+        if let CalcitTypeAnnotation::Tuple(slots) = CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref()
+          && CalcitTypeAnnotation::homogeneous_tuple_item(slots).is_some()
+          && let Some(sig) = cb.ty.resolve_to_fn()
+          && !is_dynamic_expr_type(&sig.return_type)
+          && !sig.return_type.contains_type_var()
+        {
+          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); slots.len()])));
+        }
+      }
+      ("zip-with", [xs, ys, cb]) => {
+        if let (CalcitTypeAnnotation::Tuple(s1), CalcitTypeAnnotation::Tuple(s2)) = (
+          CalcitTypeAnnotation::expand_schema_alias(&xs.ty).as_ref(),
+          CalcitTypeAnnotation::expand_schema_alias(&ys.ty).as_ref(),
+        ) && s1.len() == s2.len()
+          && CalcitTypeAnnotation::homogeneous_tuple_item(s1).is_some()
+          && CalcitTypeAnnotation::homogeneous_tuple_item(s2).is_some()
+          && let Some(sig) = cb.ty.resolve_to_fn()
+          && !is_dynamic_expr_type(&sig.return_type)
+          && !sig.return_type.contains_type_var()
+        {
+          return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); s1.len()])));
+        }
+      }
+      _ => {}
+    }
+  }
   let Some(fn_sig) = callee_ty.resolve_to_fn() else {
     return DYNAMIC_TYPE.clone();
   };
@@ -4778,7 +5789,8 @@ fn instantiate_matching_fn_case(
   args: &[TypedExpr],
   args_have_never: bool,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  let first_arg_ty = args.first()?.ty.as_ref();
+  let first_arg_expanded = CalcitTypeAnnotation::expand_schema_alias(&args.first()?.ty);
+  let first_arg_ty = first_arg_expanded.as_ref();
   for case in fn_sig.cases.iter() {
     let Some(expected_first) = case.arg_types.first() else {
       continue;
@@ -5047,7 +6059,35 @@ thread_local! {
 }
 
 fn lookup_import_type_by_ns_def(ns: &str, def_name: &str, compiled: &program::CompiledProgram) -> Arc<CalcitTypeAnnotation> {
+  if ns == CORE_NS && matches!(def_name, "println" | "eprintln" | "echo") {
+    return core_io_print_schema();
+  }
   if let Some(def) = compiled.get(ns).and_then(|file| file.defs.get(def_name)) {
+    // Prefer concrete nominal/trait definitions over generic `:struct-def` / `:enum-def` / `:trait` tag schemas.
+    match &def.preprocessed_code {
+      Calcit::StructDef(s) => return Arc::new(CalcitTypeAnnotation::StructDef(qualify_struct_def_in_ns(s, ns, def_name))),
+      Calcit::EnumDef(e) => return Arc::new(CalcitTypeAnnotation::EnumDef(qualify_enum_def_in_ns(e, ns, def_name))),
+      Calcit::Trait(t) => return Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(t, ns, def_name))),
+      Calcit::List(items) => match items.first() {
+        Some(Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits)) => {
+          if let Some(s) = resolve_named_struct_def(ns, def_name, &def.schema, items) {
+            return Arc::new(CalcitTypeAnnotation::StructDef(qualify_struct_def_in_ns(&s, ns, def_name)));
+          }
+        }
+        Some(Calcit::Proc(CalcitProc::NativeEnumNew | CalcitProc::NativeEnumImplTraits)) => {
+          if let Some(e) = resolve_named_enum_def(ns, def_name, &def.schema, items) {
+            return Arc::new(CalcitTypeAnnotation::EnumDef(qualify_enum_def_in_ns(&e, ns, def_name)));
+          }
+        }
+        Some(Calcit::Proc(CalcitProc::NativeTraitNew)) => {
+          if let Some(t) = resolve_named_trait_def(ns, def_name, &def.schema, items) {
+            return Arc::new(CalcitTypeAnnotation::Trait(qualify_trait_def_in_ns(&t, ns, def_name)));
+          }
+        }
+        _ => {}
+      },
+      _ => {}
+    }
     if !matches!(def.schema.as_ref(), CalcitTypeAnnotation::Dynamic) {
       return qualify_schema_type_refs_in_ns(&def.schema, ns);
     }
@@ -5217,10 +6257,16 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
     | NativeListDissoc
     | NativeListDistinct
     | NativeListSort
-    | Sort => args
-      .first()
-      .map(|a| a.ty.clone())
-      .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never)))),
+    | Sort => match args.first().map(|a| (&a.ty, CalcitTypeAnnotation::expand_schema_alias(&a.ty))) {
+      Some((raw_ty, expanded)) => match expanded.as_ref() {
+        CalcitTypeAnnotation::Tuple(slots) => match CalcitTypeAnnotation::homogeneous_tuple_item(slots) {
+          Some(elem) => Arc::new(CalcitTypeAnnotation::List(elem.clone())),
+          None => DYNAMIC_TYPE.clone(),
+        },
+        _ => raw_ty.clone(),
+      },
+      None => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+    },
     NativeListToSet => match args.first().map(|a| CalcitTypeAnnotation::expand_schema_alias(&a.ty)) {
       Some(ty) => match ty.as_ref() {
         CalcitTypeAnnotation::List(elem) => Arc::new(CalcitTypeAnnotation::Set(elem.clone())),
@@ -5322,8 +6368,127 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
     Raise | Unreachable | NativeUnreachable | Todo => Arc::new(CalcitTypeAnnotation::Never),
     _ => proc
       .get_type_signature()
-      .map(|sig| sig.return_type.clone())
+      .map(|sig| instantiate_proc_return_type(&sig.arg_types, &sig.return_type, args))
       .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
+  }
+}
+
+/// Instantiate a generic proc return type from the synthesized argument types.
+/// Type variables that no argument binds (e.g. on empty collections) default to `Never`.
+fn instantiate_proc_return_type(
+  arg_templates: &[Arc<CalcitTypeAnnotation>],
+  return_type: &Arc<CalcitTypeAnnotation>,
+  args: &[TypedExpr],
+) -> Arc<CalcitTypeAnnotation> {
+  if !return_type.contains_type_var() {
+    return return_type.clone();
+  }
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  for (idx, arg) in args.iter().enumerate() {
+    let template = match arg_templates.get(idx) {
+      Some(t) => t,
+      None => match arg_templates.last() {
+        Some(last) if matches!(last.as_ref(), CalcitTypeAnnotation::Variadic(_)) => last,
+        _ => continue,
+      },
+    };
+    let template = match template.as_ref() {
+      CalcitTypeAnnotation::Variadic(inner) => inner,
+      _ => template,
+    };
+    bind_proc_type_vars(template, &arg.ty, &mut bindings);
+  }
+  let mut free = HashSet::new();
+  collect_free_type_var_names(return_type, &mut free);
+  for name in free {
+    let bare = name.trim_start_matches('\'');
+    if !bindings.contains_key(bare) {
+      let never = Arc::new(CalcitTypeAnnotation::Never);
+      bindings.insert(Arc::from(bare), never.clone());
+      bindings.insert(Arc::from(format!("'{bare}")), never);
+    }
+  }
+  return_type.substitute_type_vars(&bindings)
+}
+
+fn bind_proc_type_vars(
+  template: &CalcitTypeAnnotation,
+  actual: &Arc<CalcitTypeAnnotation>,
+  bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+) {
+  if matches!(actual.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never) {
+    return;
+  }
+  match (template, actual.as_ref()) {
+    (CalcitTypeAnnotation::TypeVar(name), _) => {
+      let bare = name.trim_start_matches('\'');
+      if !bindings.contains_key(bare) {
+        bindings.insert(Arc::from(bare), actual.clone());
+        bindings.insert(Arc::from(format!("'{bare}")), actual.clone());
+      }
+    }
+    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::List(a))
+    | (CalcitTypeAnnotation::Set(t), CalcitTypeAnnotation::Set(a))
+    | (CalcitTypeAnnotation::Ref(t, _), CalcitTypeAnnotation::Ref(a, _))
+    | (CalcitTypeAnnotation::Nullable(t, _), CalcitTypeAnnotation::Nullable(a, _)) => bind_proc_type_vars(t, a, bindings),
+    (CalcitTypeAnnotation::List(t), CalcitTypeAnnotation::Tuple(items)) => {
+      if let Some(item) = CalcitTypeAnnotation::homogeneous_tuple_item(items) {
+        bind_proc_type_vars(t, item, bindings);
+      }
+    }
+    (CalcitTypeAnnotation::Map(tk, tv), CalcitTypeAnnotation::Map(ak, av)) => {
+      bind_proc_type_vars(tk, ak, bindings);
+      bind_proc_type_vars(tv, av, bindings);
+    }
+    (CalcitTypeAnnotation::Tuple(ts), CalcitTypeAnnotation::Tuple(xs)) if ts.len() == xs.len() => {
+      for (t, a) in ts.iter().zip(xs.iter()) {
+        bind_proc_type_vars(t, a, bindings);
+      }
+    }
+    (CalcitTypeAnnotation::Fn(t), CalcitTypeAnnotation::Fn(a)) if t.arg_types.len() == a.arg_types.len() && a.generics.is_empty() => {
+      for (tp, ap) in t.arg_types.iter().zip(a.arg_types.iter()) {
+        bind_proc_type_vars(tp, ap, bindings);
+      }
+      bind_proc_type_vars(&t.return_type, &a.return_type, bindings);
+    }
+    _ => {}
+  }
+}
+
+fn collect_free_type_var_names(ty: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  match ty {
+    CalcitTypeAnnotation::TypeVar(name) => {
+      out.insert(name.clone());
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner, _) => collect_free_type_var_names(inner, out),
+    CalcitTypeAnnotation::Map(k, v) => {
+      collect_free_type_var_names(k, out);
+      collect_free_type_var_names(v, out);
+    }
+    CalcitTypeAnnotation::Tuple(items) => {
+      for item in items.iter() {
+        collect_free_type_var_names(item, out);
+      }
+    }
+    CalcitTypeAnnotation::TypeRef(_, args) | CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) => {
+      for arg in args.iter() {
+        collect_free_type_var_names(arg, out);
+      }
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      for arg in sig.arg_types.iter() {
+        collect_free_type_var_names(arg, out);
+      }
+      if let Some(rest) = &sig.rest_type {
+        collect_free_type_var_names(rest, out);
+      }
+      collect_free_type_var_names(&sig.return_type, out);
+    }
+    _ => {}
   }
 }
 
@@ -7318,13 +8483,8 @@ fn infer_option_or_result_method_return_type(
   args: &[TypedExpr],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   if let Some(inner) = extract_option_inner_type(recv_ty) {
-    let choose = |candidate: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
-      if matches!(inner.as_ref(), CalcitTypeAnnotation::Never) {
-        candidate.clone()
-      } else {
-        inner.clone()
-      }
-    };
+    let choose =
+      |candidate: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> { merge_branch_never_type_args(&inner, candidate) };
     return match method_name {
       "unwrap" => Some(inner),
       "unwrap-or" => args.first().map(|a| choose(&a.ty)),
@@ -7332,20 +8492,13 @@ fn infer_option_or_result_method_return_type(
         .first()
         .and_then(|cb| cb.ty.resolve_to_fn())
         .map(|sig| choose(&sig.return_type)),
-      "or" => args.first().map(|a| {
-        if matches!(inner.as_ref(), CalcitTypeAnnotation::Never) {
-          a.ty.clone()
-        } else {
-          core_option_type(inner.clone())
-        }
-      }),
-      "or-else" => args.first().and_then(|cb| cb.ty.resolve_to_fn()).map(|sig| {
-        if matches!(inner.as_ref(), CalcitTypeAnnotation::Never) {
-          sig.return_type.clone()
-        } else {
-          core_option_type(inner.clone())
-        }
-      }),
+      "or" => args
+        .first()
+        .map(|a| merge_branch_never_type_args(&core_option_type(inner.clone()), &a.ty)),
+      "or-else" => args
+        .first()
+        .and_then(|cb| cb.ty.resolve_to_fn())
+        .map(|sig| merge_branch_never_type_args(&core_option_type(inner.clone()), &sig.return_type)),
       "map" => args
         .first()
         .and_then(|cb| cb.ty.resolve_to_fn())
@@ -7362,13 +8515,8 @@ fn infer_option_or_result_method_return_type(
     };
   }
   if let Some((ok_ty, err_ty)) = extract_result_inner_types(recv_ty) {
-    let choose_ok = |candidate: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
-      if matches!(ok_ty.as_ref(), CalcitTypeAnnotation::Never) {
-        candidate.clone()
-      } else {
-        ok_ty.clone()
-      }
-    };
+    let choose_ok =
+      |candidate: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> { merge_branch_never_type_args(&ok_ty, candidate) };
     return match method_name {
       "unwrap" => Some(ok_ty),
       "unwrap-err" => Some(err_ty),
@@ -7496,6 +8644,10 @@ fn merge_branch_never_type_args(left: &Arc<CalcitTypeAnnotation>, right: &Arc<Ca
       merge_branch_never_type_args(k1, k2),
       merge_branch_never_type_args(v1, v2),
     )),
+    (CalcitTypeAnnotation::Tuple(t1), CalcitTypeAnnotation::Tuple(t2)) if t1.len() == t2.len() => {
+      let merged: Vec<Arc<CalcitTypeAnnotation>> = t1.iter().zip(t2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
+      Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(merged)))
+    }
     (CalcitTypeAnnotation::Enum(e1, a1), CalcitTypeAnnotation::Enum(e2, a2)) if e1 == e2 && a1.len() == a2.len() => {
       let merged: Vec<Arc<CalcitTypeAnnotation>> = a1.iter().zip(a2.iter()).map(|(x, y)| merge_branch_never_type_args(x, y)).collect();
       Arc::new(CalcitTypeAnnotation::Enum(e1.clone(), Arc::new(merged)))
@@ -7945,10 +9097,28 @@ fn visit_expr_with_context(
       visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
     }
     TypedExprKind::JsHostBoundary(op) => {
-      if !js_ffi_authorized {
+      // `unsafe-coerce` emits its operand unchanged on the JS target, so it needs no `:js-ffi`
+      // authorization there; portable Static Core audits still report it.
+      let trusted_js_coerce = allow_authorized_js_ffi && matches!(op, TypedJsHostOp::UnsafeCoerce(_));
+      if !js_ffi_authorized && !trusted_js_coerce {
         audit.js_host_boundary_expressions.push(owner.to_owned());
       }
-      op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      if let TypedJsHostOp::UnsafeCoerce(inner) = op
+        && trusted_js_coerce
+        && !is_dynamic_expr_type(&expr.ty)
+        && let TypedExprKind::JsHostBoundary(inner_op @ (TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })) =
+          &inner.kind
+      {
+        // An explicit closed cast consumes the dynamic conversion result, while still verifying
+        // `:js-ffi` authorization and every descendant of the conversion.
+        if !js_ffi_authorized {
+          audit.js_host_boundary_expressions.push(owner.to_owned());
+        }
+        audit.expressions += 1;
+        inner_op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      } else {
+        op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      }
     }
     TypedExprKind::Opaque(_) => {
       audit.opaque_expressions.push(owner.to_owned());
@@ -8151,10 +9321,24 @@ pub fn collect_reachable_typed_defs(program: &TypedProgram, entry_roots: &[(&str
         continue;
       }
       visited_ns.insert(ns.clone());
-      let Some(module) = program.modules.get(&ns) else {
-        continue;
-      };
-      let Some(def) = module.defs.get(&def_name) else {
+      let Some(def) = program.modules.get(&ns).and_then(|module| module.defs.get(&def_name)) else {
+        // Compile-time-only `deftype` aliases are omitted from runtime modules, so follow
+        // their stored schema in `external_schemas` / `type_alias_declaration` to keep
+        // referenced nominal types and their attached impls reachable.
+        let mut alias_edges = Vec::new();
+        if let Some(ext_ty) = program.external_schemas.get(&(ns.clone(), def_name.clone())) {
+          collect_nominal_type_edges(ext_ty, &ns, &mut alias_edges);
+        }
+        if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
+          let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
+          let expanded = alias.expand(&ns, &dummy_args);
+          collect_nominal_type_edges(&expanded, &ns, &mut alias_edges);
+        }
+        for edge in alias_edges {
+          if !visited.contains(&edge) {
+            queue.push(edge);
+          }
+        }
         continue;
       };
       let mut edges = Vec::new();
@@ -8481,12 +9665,54 @@ pub fn validate_reachable_typed_js_target(program: &TypedProgram, entry_roots: &
     return Err(errors);
   }
   let reachable = collect_reachable_typed_defs(program, entry_roots);
-  for (ns, def_name) in reachable {
-    if let Some(def) = program.modules.get(&ns).and_then(|m| m.defs.get(&def_name))
+  for (ns, def_name) in &reachable {
+    if let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
       && let Err(def_errors) = audit_typed_def_for_js(def, policy_allows_js_ffi)
     {
       errors.extend(def_errors);
     }
+  }
+  if !errors.is_empty() {
+    return Err(errors);
+  }
+
+  // Enforce independent CoreLint verification across the reachable JS program slice.
+  let mut reachable_modules: BTreeMap<Arc<str>, TypedModule> = BTreeMap::new();
+  let mut reachable_externals = program.external_schemas.clone();
+  for (ns, module) in &program.modules {
+    let mut kept_defs = BTreeMap::new();
+    for (def_name, def) in &module.defs {
+      if reachable.contains(&(ns.clone(), def_name.clone())) {
+        kept_defs.insert(def_name.clone(), def.clone());
+      } else {
+        let fallback_ty = match &def.kind {
+          TypedDefKind::StructDef(s) => Arc::new(CalcitTypeAnnotation::StructDef(s.clone())),
+          TypedDefKind::EnumDef(e) => Arc::new(CalcitTypeAnnotation::EnumDef(e.clone())),
+          TypedDefKind::TraitDef(t) => Arc::new(CalcitTypeAnnotation::Trait(t.clone())),
+          _ => def.schema.clone(),
+        };
+        if !matches!(fallback_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+          reachable_externals.entry((ns.clone(), def_name.clone())).or_insert(fallback_ty);
+        }
+      }
+    }
+    if !kept_defs.is_empty() {
+      reachable_modules.insert(
+        ns.clone(),
+        TypedModule {
+          namespace: ns.clone(),
+          defs: kept_defs,
+        },
+      );
+    }
+  }
+  let reachable_program = TypedProgram {
+    modules: reachable_modules,
+    external_schemas: reachable_externals,
+  };
+  let (_lint_report, lint_errors) = crate::typed_ir_lint::lint_typed_program_for_js(&reachable_program);
+  for err in lint_errors {
+    errors.push(format!("{} [{}]: {}", err.owner, err.kind, err.message));
   }
   if errors.is_empty() { Ok(()) } else { Err(errors) }
 }

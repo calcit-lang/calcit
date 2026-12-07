@@ -213,6 +213,115 @@ pub fn push_type_slot_override(name: Arc<str>, ty: Arc<CalcitTypeAnnotation>) {
   });
 }
 
+/// Replace occurrences of `TypeSlot(slot_name)` inside `ty` with `replacement`.
+pub(crate) fn substitute_type_slot_in_annotation(
+  ty: &Arc<CalcitTypeAnnotation>,
+  slot_name: &str,
+  replacement: &Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  let clean_target = slot_name.trim_start_matches('*').trim_start_matches(':');
+  match ty.as_ref() {
+    CalcitTypeAnnotation::TypeSlot(name) if name.trim_start_matches('*').trim_start_matches(':') == clean_target => replacement.clone(),
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(substitute_type_slot_in_annotation(
+      inner,
+      clean_target,
+      replacement,
+    ))),
+    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(substitute_type_slot_in_annotation(
+      inner,
+      clean_target,
+      replacement,
+    ))),
+    CalcitTypeAnnotation::Ref(inner, origin) => Arc::new(CalcitTypeAnnotation::Ref(
+      substitute_type_slot_in_annotation(inner, clean_target, replacement),
+      *origin,
+    )),
+    CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(substitute_type_slot_in_annotation(
+      inner,
+      clean_target,
+      replacement,
+    ))),
+    CalcitTypeAnnotation::Nullable(inner, origin) => Arc::new(CalcitTypeAnnotation::Nullable(
+      substitute_type_slot_in_annotation(inner, clean_target, replacement),
+      *origin,
+    )),
+    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+      substitute_type_slot_in_annotation(k, clean_target, replacement),
+      substitute_type_slot_in_annotation(v, clean_target, replacement),
+    )),
+    CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+      items
+        .iter()
+        .map(|item| substitute_type_slot_in_annotation(item, clean_target, replacement))
+        .collect(),
+    ))),
+    CalcitTypeAnnotation::Struct(def, args) => Arc::new(CalcitTypeAnnotation::Struct(
+      def.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+          .collect(),
+      ),
+    )),
+    CalcitTypeAnnotation::Enum(def, args) => Arc::new(CalcitTypeAnnotation::Enum(
+      def.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+          .collect(),
+      ),
+    )),
+    CalcitTypeAnnotation::TypeRef(name, args) => Arc::new(CalcitTypeAnnotation::TypeRef(
+      name.clone(),
+      Arc::new(
+        args
+          .iter()
+          .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+          .collect(),
+      ),
+    )),
+    CalcitTypeAnnotation::Fn(sig) => {
+      let mut updated = sig.as_ref().clone();
+      updated.arg_types = sig
+        .arg_types
+        .iter()
+        .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+        .collect();
+      updated.rest_type = sig
+        .rest_type
+        .as_ref()
+        .map(|rest| substitute_type_slot_in_annotation(rest, clean_target, replacement));
+      updated.return_type = substitute_type_slot_in_annotation(&sig.return_type, clean_target, replacement);
+      if !sig.cases.is_empty() {
+        updated.cases = Arc::new(
+          sig
+            .cases
+            .iter()
+            .map(|c| {
+              let mut c_upd = c.as_ref().clone();
+              c_upd.arg_types = c
+                .arg_types
+                .iter()
+                .map(|arg| substitute_type_slot_in_annotation(arg, clean_target, replacement))
+                .collect();
+              c_upd.rest_type = c
+                .rest_type
+                .as_ref()
+                .map(|rest| substitute_type_slot_in_annotation(rest, clean_target, replacement));
+              c_upd.return_type = substitute_type_slot_in_annotation(&c.return_type, clean_target, replacement);
+              Arc::new(c_upd)
+            })
+            .collect(),
+        );
+      }
+      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))
+    }
+    _ => ty.clone(),
+  }
+}
+
 /// Pop the innermost scoped override for `name`. Cleans up empty stacks.
 pub fn pop_type_slot_override(name: &str) {
   super::data_shape::clear_local_field_write_shapes();
