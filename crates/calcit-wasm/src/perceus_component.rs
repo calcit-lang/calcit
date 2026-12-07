@@ -5170,6 +5170,64 @@ impl ComponentModulePlan {
     b.finish()
   }
 
+  fn emit_http_finish_cleanup(&self, b: &mut RawFnBuilder, retptr: u32) {
+    let free = self.fn_cabi_free.expect("cabi_free");
+    let error_case = b.i32();
+    // Canonical memory layout of wasi:http/types@0.2.12 result<(), error-code>.
+    // Both variants are aligned to 8 because error-code can carry an option<u64>.
+    b.extend([
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load8U(mem_u8(0)),
+      Instruction::I32Const(1),
+      Instruction::I32Eq,
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Load8U(mem_u8(8)),
+      Instruction::LocalSet(error_case),
+    ]);
+    for (cases, option_offset, wrapped) in [
+      // DNS rcode, trailer/header field names, transfer/content coding, or internal-error.
+      ([1, 24, 27, 30, 31, 32, 38].as_slice(), 16, false),
+      // TLS alert message follows option<u8>; request header size wraps the field payload.
+      ([14].as_slice(), 20, false),
+      ([22].as_slice(), 20, true),
+    ] {
+      b.extend([Instruction::I32Const(0)]);
+      for &case in cases {
+        b.extend([
+          Instruction::LocalGet(error_case),
+          Instruction::I32Const(case),
+          Instruction::I32Eq,
+          Instruction::I32Or,
+        ]);
+      }
+      b.extend([Instruction::If(BlockType::Empty)]);
+      if wrapped {
+        b.extend([
+          Instruction::LocalGet(retptr),
+          Instruction::I32Load8U(mem_u8(16)),
+          Instruction::If(BlockType::Empty),
+        ]);
+      }
+      b.extend([
+        Instruction::LocalGet(retptr),
+        Instruction::I32Load8U(mem_u8(option_offset)),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(retptr),
+        Instruction::I32Load(mem_i32(option_offset + 4)),
+        Instruction::LocalGet(retptr),
+        Instruction::I32Load(mem_i32(option_offset + 8)),
+        Instruction::Call(free),
+        Instruction::End,
+      ]);
+      if wrapped {
+        b.extend([Instruction::End]);
+      }
+      b.extend([Instruction::End]);
+    }
+    b.extend([Instruction::End]);
+  }
+
   /// Send a plain-text HTTP status + message via `response-outparam`.
   fn build_http_send_plain_fn(&self, env: &CompileEnv<'_>) -> Function {
     let ht = "wasi:http/types@0.2.12";
@@ -5278,6 +5336,9 @@ impl ComponentModulePlan {
       Instruction::I32Const(0),
       Instruction::LocalGet(4),
       Instruction::Call(body_finish),
+    ]);
+    self.emit_http_finish_cleanup(&mut b, 4);
+    b.extend([
       Instruction::Else,
       Instruction::LocalGet(body),
       Instruction::Call(body_drop),
@@ -6360,6 +6421,9 @@ impl ComponentModulePlan {
       Instruction::I32Const(0),
       Instruction::LocalGet(retptr),
       Instruction::Call(out_body_finish),
+    ]);
+    self.emit_http_finish_cleanup(&mut b, retptr);
+    b.extend([
       Instruction::Else,
       Instruction::LocalGet(out_body),
       Instruction::Call(out_body_drop),

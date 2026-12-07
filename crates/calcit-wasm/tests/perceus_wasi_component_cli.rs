@@ -650,10 +650,23 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
     .func_wrap(
       ht,
       "[static]outgoing-body.finish",
-      |mut c: Caller<'_, MockHttpHostState>, bh: i32, _has_tr: i32, _tr: i32, retptr: i32| {
+      move |mut c: Caller<'_, MockHttpHostState>, bh: i32, _has_tr: i32, _tr: i32, retptr: i32| {
         c.data_mut().drop_handle(bh, "outgoing-body(finish)");
         let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
-        mem.data_mut(&mut c)[retptr as usize] = 0;
+        let retptr = retptr as usize;
+        if c.data().req_path.starts_with("/missing/") {
+          let msg = b"transport closed";
+          let ptr = cabi_alloc(&mut c, 1, msg.len() as i32);
+          let data = mem.data_mut(&mut c);
+          data[ptr as usize..ptr as usize + msg.len()].copy_from_slice(msg);
+          data[retptr] = 1;
+          data[retptr + 8] = 38; // error-code::internal-error
+          data[retptr + 16] = 1; // Some(string)
+          data[retptr + 20..retptr + 24].copy_from_slice(&ptr.to_le_bytes());
+          data[retptr + 24..retptr + 28].copy_from_slice(&(msg.len() as i32).to_le_bytes());
+        } else {
+          mem.data_mut(&mut c)[retptr] = 0;
+        }
       },
     )
     .unwrap();
