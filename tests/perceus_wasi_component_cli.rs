@@ -300,12 +300,18 @@ quote $ defn main! ()
     match (try-parse-cirru-edn-as "|[] 10" Buffer)
       (:ok b) (println (.len b))
       (:err _) (println |invalid-buffer-operator)
+    match (try-parse-cirru-edn-as "|#{} 4 4 5" (Set Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|#{} |aa |aa |bb" (Set String))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
 "#,
     ],
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n2\n2";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), expected);

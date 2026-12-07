@@ -16,11 +16,11 @@ use wasm_encoder::{BlockType, CodeSection, Function, FunctionSection, Ieee64, In
 
 use crate::perceus_codegen::{
   CompileEnv, DESC_BUFFER, DESC_LIST_HEAP, DESC_LIST_SCALAR, DESC_SET_HEAP, DESC_SET_SCALAR, DESC_STRING, EnumLayout, FN_ALLOC,
-  FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE, FN_POW_F64, FN_RC_DROP, FN_RC_DUP,
-  FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap, MIN_ALLOC_BYTES,
-  PerceusCodegenError, PerceusWasmCtx, StructLayout, TypeRegistry, classify_ownership, compute_header_size_tag, effective_ownership,
-  extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, intern_wasm_sig, map_desc_id,
-  mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, unwrap_schema_alias, wasm_val_type,
+  FN_DISPATCH_EQ_BORROW, FN_F64_TO_STR, FN_FREE, FN_LIST_PREPARE_APPEND, FN_MAP_PREPARE_INSERT, FN_MAP_PREPARE_OVERWRITE, FN_POW_F64,
+  FN_RC_DROP, FN_RC_DUP, FN_STR_EQ_BORROW, FN_STR_FROM_RODATA, FREE_LIST_MAX_BYTES, LARGE_BLOCK_SIZE_TAG, LocalEffTypeMap,
+  MIN_ALLOC_BYTES, PerceusCodegenError, PerceusWasmCtx, StructLayout, TypeRegistry, classify_ownership, compute_header_size_tag,
+  effective_ownership, extract_applied_type_args, extract_list_elem_type, extract_map_kv_types, extract_set_elem_type, intern_wasm_sig,
+  map_desc_id, mem_f64, mem_i32, mem_u8, resolve_effective_expr_type, unwrap_schema_alias, wasm_val_type,
 };
 
 // ---------------------------------------------------------------------------
@@ -9644,6 +9644,66 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::I32Load(mem_i32(8)));
         f.instruction(&Instruction::LocalSet(13));
+        if is_set {
+          // Skip a decoded duplicate before growing the set. The new value owns
+          // a reference distinct from the copy already stored in the set.
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::LocalSet(12));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::LocalSet(15));
+          f.instruction(&Instruction::Block(BlockType::Empty));
+          f.instruction(&Instruction::Loop(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&Instruction::LocalGet(13));
+          f.instruction(&Instruction::I32GeU);
+          f.instruction(&Instruction::BrIf(1));
+          f.instruction(&Instruction::LocalGet(11));
+          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&Instruction::I32Const(3));
+          f.instruction(&Instruction::I32Shl);
+          f.instruction(&Instruction::I32Add);
+          match inner_vt {
+            ValType::F64 => {
+              f.instruction(&Instruction::F64Load(mem_f64(16)));
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::F64Load(mem_f64(8)));
+              f.instruction(&Instruction::F64Eq);
+            }
+            _ => {
+              f.instruction(&Instruction::I32Load(mem_i32(16)));
+              f.instruction(&Instruction::LocalGet(2));
+              f.instruction(&Instruction::I32Load(mem_i32(8)));
+              if inner_heap {
+                f.instruction(&Instruction::Call(io + FN_DISPATCH_EQ_BORROW));
+              } else {
+                f.instruction(&Instruction::I32Eq);
+              }
+            }
+          }
+          f.instruction(&Instruction::LocalTee(15));
+          f.instruction(&Instruction::BrIf(1));
+          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(12));
+          f.instruction(&Instruction::Br(0));
+          f.instruction(&Instruction::End);
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(15));
+          f.instruction(&Instruction::If(BlockType::Empty));
+          if inner_heap {
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::I32Load(mem_i32(8)));
+            f.instruction(&Instruction::Call(io + FN_RC_DROP));
+          }
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::I32Const(1));
+          f.instruction(&Instruction::I32Add);
+          f.instruction(&Instruction::LocalSet(9));
+          f.instruction(&Instruction::Br(1));
+          f.instruction(&Instruction::End);
+        }
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::I32Const(desc_id));
         f.instruction(&Instruction::Call(io + FN_LIST_PREPARE_APPEND));
