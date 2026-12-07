@@ -8492,7 +8492,28 @@ function $loadShapeGraph(shapeJson) {
 }
 
 function $unquoteCirruLeaf(tok) {
-  return typeof tok === "string" && tok.startsWith("\"") ? JSON.parse(tok) : tok;
+  if (typeof tok !== "string" || !tok.startsWith("\"")) return tok;
+  if (tok.length < 2 || !tok.endsWith("\"")) throw new Error(`Unclosed string literal: ${tok}`);
+  let out = "";
+  for (let i = 1; i < tok.length - 1; i++) {
+    const c = tok[i];
+    if (c !== "\\") {
+      out += c;
+      continue;
+    }
+    i++;
+    if (i >= tok.length - 1) throw new Error("Incomplete escape sequence");
+    const esc = tok[i];
+    if (esc === "\"") out += "\"";
+    else if (esc === "'") out += "'";
+    else if (esc === "t") out += "\t";
+    else if (esc === "n") out += "\n";
+    else if (esc === "r") out += "\r";
+    else if (esc === "\\") out += "\\";
+    else if (esc === "u") throw new Error("Unicode escape sequences (\\u) are not supported");
+    else throw new Error(`Invalid escape sequence: \\${esc}`);
+  }
+  return out;
 }
 
 function $parseEdnScalar(rawTok) {
