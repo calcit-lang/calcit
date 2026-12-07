@@ -6333,6 +6333,21 @@ impl ComponentModulePlan {
       Instruction::End,
     ]);
 
+    let commit_response = |b: &mut RawFnBuilder| {
+      b.extend([
+        Instruction::LocalGet(1),
+        Instruction::I32Const(0),
+        Instruction::LocalGet(out_resp),
+        Instruction::I32Const(0),
+        Instruction::I64Const(0),
+        Instruction::I32Const(0),
+        Instruction::I32Const(0),
+        Instruction::I32Const(0),
+        Instruction::I32Const(0),
+        Instruction::Call(outparam_set),
+      ]);
+    };
+
     // Construct `outgoing-response`, set status, acquire `outgoing-body` + `output-stream`,
     // commit `response-outparam.set`, stream zero-copy body bytes, drop handles, and `$rc_drop(res_obj)`!
     b.extend([
@@ -6350,6 +6365,18 @@ impl ComponentModulePlan {
       Instruction::I32Const(internal_len),
       Instruction::LocalGet(retptr),
       Instruction::Call(send_plain_idx),
+      Instruction::LocalGet(res_obj),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Const(HTTP_RETPTR_BYTES),
+      Instruction::Call(free_idx),
+      Instruction::Return,
+      Instruction::End,
+      Instruction::LocalGet(suppress_body),
+      Instruction::If(BlockType::Empty),
+    ]);
+    commit_response(&mut b);
+    b.extend([
       Instruction::LocalGet(res_obj),
       Instruction::Call(env.import_offset + FN_RC_DROP),
       Instruction::LocalGet(retptr),
@@ -6394,24 +6421,14 @@ impl ComponentModulePlan {
       Instruction::LocalGet(retptr),
       Instruction::I32Load(mem_i32(4)),
       Instruction::LocalSet(out_stream),
-      Instruction::LocalGet(1),
-      Instruction::I32Const(0),
-      Instruction::LocalGet(out_resp),
-      Instruction::I32Const(0),
-      Instruction::I64Const(0),
-      Instruction::I32Const(0),
-      Instruction::I32Const(0),
-      Instruction::I32Const(0),
-      Instruction::I32Const(0),
-      Instruction::Call(outparam_set),
+    ]);
+    commit_response(&mut b);
+    b.extend([
       Instruction::I32Const(0),
       Instruction::LocalSet(write_err),
-      Instruction::LocalGet(suppress_body),
-      Instruction::I32Eqz,
       Instruction::LocalGet(out_body_len),
       Instruction::I32Const(0),
       Instruction::I32GtU,
-      Instruction::I32And,
       Instruction::If(BlockType::Empty),
       Instruction::LocalGet(out_stream),
       Instruction::LocalGet(out_body_ptr),

@@ -2360,6 +2360,10 @@ pub(crate) fn compile_number_parse_slice(base: u32, scratch: i32) -> [CompiledFn
   ]
 }
 
+pub(crate) fn compile_number_parse_slice_validator() -> CompiledFn {
+  runtime::build_rt_parse_float_valid_from_slice()
+}
+
 /// Internal unboxed WASM value representation for closed scalars, integer
 /// refinements, and known non-null heap pointers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

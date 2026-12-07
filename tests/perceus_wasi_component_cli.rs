@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use calcit_bindgen::wasmtime_db::{DbConfig, HttpDbServiceRunner, InMemoryKvBackend, SqliteSqlBackend, WasmtimeDbState};
+use http::Method;
 use wasmtime::component::Component;
 use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
 
@@ -370,6 +372,34 @@ quote $ defn main! ()
         match nominal
           (:mine n) (println n)
       (:err _) (println |unexpected-nominal-enum-error)
+    println $ and
+      .ok? $ edn:parse "|do 01"
+      .ok? $ edn:parse "|do 1."
+      .ok? $ edn:parse "|do .5"
+      .err? $ edn:parse "|do inf"
+      .err? $ edn:parse "|do NaN"
+      .err? $ edn:parse "|do 1e999"
+    println $ and
+      .ok? $ try-parse-cirru-edn-as "|do .5" Number
+      .ok? $ try-parse-cirru-edn-as "|do -inf" Number
+      .ok? $ try-parse-cirru-edn-as "|do NaN" Number
+      .err? $ json:parse |.5
+      .err? $ json:parse |01
+    match (try-parse-cirru-edn-as "|[] 1 , 2" (List Number))
+      (:ok items) (println (count items))
+      (:err _) (println |unexpected-standalone-comma-error)
+    match (try-parse-cirru-edn-as "|{} (|x |ignored) (|x 2)" (Map String Number))
+      (:ok items)
+        match (.get items |x)
+          (:some value) (println value)
+          (:none) (println |unexpected-missing-key)
+      (:err _) (println |unexpected-repeated-key-error)
+    match (try-parse-cirru-edn-as "|#{} ([] (%{} :Person (:age 23) (:name |Ada))) ([] (%{} :Person (:name |Ada) (:age 23)))" (Set (List app.main/Person)))
+      (:ok _) (println |unexpected-nested-set)
+      (:err _) (println |nested-decoded-member)
+    match (edn:parse "|{} (:a 1) (|a 2)")
+      (:ok raw) (println (.err? (try-decode-map-as raw (Map Tag Number))))
+      (:err _) (println |unexpected-edn-map-error)
     println $ runtime-tag? "|do :a"
     println $ runtime-tag? "|do :red"
     println $ runtime-tag? "|do :tan"
@@ -378,7 +408,7 @@ quote $ defn main! ()
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\nvalid-tuple\ninvalid-tuple-marker\nduplicate-decoded-key\nduplicate-decoded-member\n1\n1\ntrue\ntrue\ntrue\n{}\n5\n7\ntrue";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\nvalid-tuple\ninvalid-tuple-marker\nduplicate-decoded-key\nduplicate-decoded-member\n1\n1\ntrue\ntrue\ntrue\n{}\n5\n7\ntrue\ntrue\n2\n2\nnested-decoded-member\ntrue\ntrue";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), format!("{expected}\ntrue\ntrue"));
@@ -658,8 +688,8 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   assert_eq!(String::from_utf8_lossy(&eval_out.stdout), "receiver\nargument\napi!\n");
 }
 
-#[test]
-fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero_leaks() {
+#[tokio::test]
+async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero_leaks() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let comp_engine = build_p3_component_engine();
 
@@ -1141,10 +1171,33 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
     ],
   );
   assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+  let state = WasmtimeDbState::new(
+    DbConfig::default(),
+    Box::new(SqliteSqlBackend::in_memory().expect("open in-memory SQLite")),
+    Box::new(InMemoryKvBackend::new()),
+  );
+  let mut runner = HttpDbServiceRunner::new(&fs::read(&status_component).unwrap(), state, None)
+    .await
+    .expect("instantiate HTTP collector");
+  let cached = runner
+    .handle_request(Method::GET, "/cached", vec![], vec![])
+    .await
+    .expect("collect a 304 without an outgoing body");
+  assert_eq!(cached.status, 304);
+  assert!(cached.body.is_empty());
+  assert!(
+    cached
+      .headers
+      .iter()
+      .any(|(name, value)| name == "content-length" && value == b"100000000"),
+    "Component preserves representation length: {:?}",
+    cached.headers
+  );
+
   let (_status_server, status_addr) = spawn_wasmtime_serve(&wasmtime_cli, &status_component);
-  let (status, headers, body) = send_http_request(status_addr, "GET", "/cached", b"");
+  // The server's HTTP serializer also applies its own 304 header policy.
+  let (status, _, body) = send_http_request(status_addr, "GET", "/cached", b"");
   assert_eq!(status, 304);
-  assert!(headers.iter().any(|(name, value)| name == "content-length" && value == "100000000"));
   assert!(body.is_empty());
   assert_eq!(send_http_request(status_addr, "GET", "/mismatch", b"").0, 500);
   assert_eq!(send_http_request(status_addr, "GET", "/overflow", b"").0, 500);

@@ -2574,8 +2574,15 @@ fn build_rt_parse_float_impl(parse_float_exact_idx: u32, raw_slice: bool) -> Com
 /// an optional exponent with at least one digit. No surrounding whitespace.
 #[allow(clippy::vec_init_then_push)]
 pub(in crate::emit_wasm) fn build_rt_parse_float_valid() -> CompiledFn {
-  // params: 0=s(f64)
-  // locals: 1=ptr, 2=len, 3=content, 4=i, 5=b, 6=digits, 7=ok, 8=edigits (all i32)
+  build_rt_parse_float_valid_impl(false)
+}
+
+pub(in crate::emit_wasm) fn build_rt_parse_float_valid_from_slice() -> CompiledFn {
+  build_rt_parse_float_valid_impl(true)
+}
+
+fn build_rt_parse_float_valid_impl(raw_slice: bool) -> CompiledFn {
+  // Input string or raw slice; slots 2 through 8 share the same meaning in both forms.
   let mut b: Vec<Instruction> = Vec::new();
   let byte_at_i = |b: &mut Vec<Instruction<'static>>| {
     b.push(Instruction::LocalGet(3));
@@ -2624,17 +2631,24 @@ pub(in crate::emit_wasm) fn build_rt_parse_float_valid() -> CompiledFn {
     b.push(Instruction::End);
   };
 
-  b.push(Instruction::LocalGet(0));
-  b.push(Instruction::I32TruncF64U);
-  b.push(Instruction::LocalSet(1));
-  b.push(Instruction::LocalGet(1));
-  b.push(Instruction::F64Load(mem_arg_f64(0)));
-  b.push(Instruction::I32TruncF64U);
-  b.push(Instruction::LocalSet(2));
-  b.push(Instruction::LocalGet(1));
-  b.push(Instruction::I32Const(8));
-  b.push(Instruction::I32Add);
-  b.push(Instruction::LocalSet(3));
+  if raw_slice {
+    b.push(Instruction::LocalGet(0));
+    b.push(Instruction::LocalSet(3));
+    b.push(Instruction::LocalGet(1));
+    b.push(Instruction::LocalSet(2));
+  } else {
+    b.push(Instruction::LocalGet(0));
+    b.push(Instruction::I32TruncF64U);
+    b.push(Instruction::LocalSet(1));
+    b.push(Instruction::LocalGet(1));
+    b.push(Instruction::F64Load(mem_arg_f64(0)));
+    b.push(Instruction::I32TruncF64U);
+    b.push(Instruction::LocalSet(2));
+    b.push(Instruction::LocalGet(1));
+    b.push(Instruction::I32Const(8));
+    b.push(Instruction::I32Add);
+    b.push(Instruction::LocalSet(3));
+  }
   b.push(Instruction::I32Const(0));
   b.push(Instruction::LocalSet(4));
   b.push(Instruction::I32Const(0));
@@ -2777,9 +2791,13 @@ pub(in crate::emit_wasm) fn build_rt_parse_float_valid() -> CompiledFn {
 
   CompiledFn {
     export_name: None,
-    params: vec![ValType::F64],
+    params: if raw_slice {
+      vec![ValType::I32, ValType::I32]
+    } else {
+      vec![ValType::F64]
+    },
     results: vec![ValType::F64],
-    locals: vec![ValType::I32; 8],
+    locals: vec![ValType::I32; if raw_slice { 7 } else { 8 }],
     instructions: b,
   }
 }
