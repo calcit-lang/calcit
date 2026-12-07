@@ -432,7 +432,7 @@ fn shape_node_to_type_annotation(
       )))
     }
     ShapeNode::Enum { id, name, variants } => {
-      if matches!(id.as_str(), "calcit.core/Option" | "Option") || name == "Option" {
+      if matches!(id.as_str(), "calcit.core/Option" | "Option") || (id.is_empty() && name == "Option") {
         let some_inner = variants
           .iter()
           .find(|(v, _)| v == "some")
@@ -444,7 +444,7 @@ fn shape_node_to_type_annotation(
           Arc::new(vec![inner_ty]),
         )));
       }
-      if matches!(id.as_str(), "calcit.core/Result" | "Result") || name == "Result" {
+      if matches!(id.as_str(), "calcit.core/Result" | "Result") || (id.is_empty() && name == "Result") {
         let ok_inner = variants
           .iter()
           .find(|(v, _)| v == "ok")
@@ -462,13 +462,13 @@ fn shape_node_to_type_annotation(
           Arc::new(vec![ok_ty, err_ty]),
         )));
       }
-      if matches!(id.as_str(), "calcit.core/JsonValue" | "JsonValue") || name == "JsonValue" {
+      if matches!(id.as_str(), "calcit.core/JsonValue" | "JsonValue") || (id.is_empty() && name == "JsonValue") {
         return Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
           Arc::from("calcit.core/JsonValue"),
           Arc::new(Vec::new()),
         )));
       }
-      if matches!(id.as_str(), "calcit.core/EdnValue" | "EdnValue") || name == "EdnValue" {
+      if matches!(id.as_str(), "calcit.core/EdnValue" | "EdnValue") || (id.is_empty() && name == "EdnValue") {
         return Ok(Arc::new(CalcitTypeAnnotation::TypeRef(
           Arc::from("calcit.core/EdnValue"),
           Arc::new(Vec::new()),
@@ -580,6 +580,8 @@ pub(crate) struct CodecModulePlan {
   fn_sb_push_json_str: u32,
   fn_sb_push_cirru_token: u32,
   fn_sb_push_json_f64: u32,
+  fn_sb_push_edn_f64: u32,
+  uses_edn_number_format: bool,
   fn_sb_finish: u32,
   fn_sb_free: u32,
 
@@ -589,6 +591,7 @@ pub(crate) struct CodecModulePlan {
   fn_edn_fmt_ev: u32,
 
   fn_parse_num_slice: u32,
+  fn_parse_edn_number: u32,
   fn_json_skip_ws: u32,
   fn_json_parse_str: u32,
   fn_json_parse_val: u32,
@@ -596,7 +599,9 @@ pub(crate) struct CodecModulePlan {
 
   fn_cirru_alloc_node: u32,
   fn_cirru_push_child: u32,
+  fn_cirru_same_form: u32,
   fn_cirru_parse_items: u32,
+  fn_cirru_append_form: u32,
   fn_cirru_parse: u32,
   fn_cirru_free_arena: u32,
   fn_edn_parse_ev_node: u32,
@@ -746,6 +751,19 @@ fn scan_type_for_eq(plan: &mut CodecModulePlan, ty: &CalcitTypeAnnotation) {
   }
 }
 
+fn json_empty_map(ty: &CalcitTypeAnnotation) -> bool {
+  extract_map_kv_types(ty).is_some_and(|(key, value)| [key, value].iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)))
+}
+
+fn json_serializer_key(registry: &TypeRegistry, ty: &CalcitTypeAnnotation, pretty: bool) -> Option<String> {
+  let key = if json_empty_map(ty) {
+    "empty-map".to_owned()
+  } else {
+    registry.monomorphized_type_key(ty, 0)?
+  };
+  Some(format!("json:{}:{key}", if pretty { "pretty" } else { "compact" }))
+}
+
 fn register_json_serializer_for_type(
   owner: &str,
   ty: &Arc<CalcitTypeAnnotation>,
@@ -764,10 +782,8 @@ fn register_json_serializer_for_type(
     plan.uses_json_fmt_dynamic = true;
     plan.uses_json_eq = true;
   }
-  let base_key = registry
-    .monomorphized_type_key(norm.as_ref(), 0)
+  let full_key = json_serializer_key(registry, norm.as_ref(), pretty)
     .ok_or_else(|| PerceusCodegenError::new(owner, format!("cannot serialize non-concrete type `{norm:?}` to JSON")))?;
-  let full_key = format!("json:{}:{base_key}", if pretty { "pretty" } else { "compact" });
   if plan.json_serializers.contains_key(&full_key) {
     return Ok(full_key);
   }
@@ -780,7 +796,13 @@ fn register_json_serializer_for_type(
     },
   );
 
-  // Recursively register child types and intern field/variant names!
+  // An uninhabited key or value type leaves no entries to serialize.
+  if json_empty_map(norm.as_ref()) {
+    registry.intern_string(b"{}");
+    return Ok(full_key);
+  }
+
+  // Recursively register child types and intern field/variant names.
   if let Some(elem) = extract_list_elem_type(norm.as_ref()).or_else(|| extract_set_elem_type(norm.as_ref())) {
     register_json_serializer_for_type(owner, &elem, pretty, plan, registry, depth + 1)?;
   } else if let Some((kt, vt)) = extract_map_kv_types(norm.as_ref()) {
@@ -848,8 +870,12 @@ fn register_edn_formatter_for_type(
   plan.uses_sb = true;
   let norm = unwrap_schema_alias(ty.as_ref()).unwrap_or_else(|| ty.clone());
   registry.collect_type(norm.as_ref());
+  if matches!(norm.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
+    plan.uses_edn_number_format = true;
+  }
   if is_nominal_named(norm.as_ref(), "EdnValue") {
     plan.uses_edn_fmt_dynamic = true;
+    plan.uses_edn_number_format = true;
     plan.uses_edn_eq = true;
   }
   let base_key = registry
@@ -1443,7 +1469,7 @@ impl CodecModulePlan {
   }
 
   fn plan_number_functions(&mut self, mut base: u32, stack_global: u32) -> Result<(), PerceusCodegenError> {
-    if !self.json_serializers.is_empty() {
+    if !self.json_serializers.is_empty() || self.uses_edn_number_format {
       let (format, data) = number_format::load_number_functions(base, stack_global)
         .map_err(|err| PerceusCodegenError::new("Perceus number formatter", err))?;
       self.number_format_idx = Some(format.format_f64_idx);
@@ -1489,8 +1515,11 @@ impl CodecModulePlan {
       self.fn_sb_push_indent = reg(vec![ValType::I32, ValType::I32], vec![]);
       self.fn_sb_push_json_str = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
       self.fn_sb_push_cirru_token = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![]);
-      if self.number_format_idx.is_some() {
+      if !self.json_serializers.is_empty() {
         self.fn_sb_push_json_f64 = reg(vec![ValType::I32, ValType::F64], vec![]);
+      }
+      if self.uses_edn_number_format {
+        self.fn_sb_push_edn_f64 = reg(vec![ValType::I32, ValType::F64], vec![]);
       }
       self.fn_sb_finish = reg(vec![ValType::I32], vec![ValType::I32]);
       self.fn_sb_free = reg(vec![ValType::I32], vec![]);
@@ -1524,12 +1553,22 @@ impl CodecModulePlan {
     }
 
     if self.uses_cirru_parser {
+      self.fn_parse_edn_number = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
       self.fn_cirru_alloc_node = reg(vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32], vec![ValType::I32]);
       self.fn_cirru_push_child = reg(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      if self.edn_decoders.values().any(|spec| {
+        spec.graph.nodes.iter().any(|node| match node {
+          ShapeNode::Set(inner) => matches!(spec.graph.nodes[*inner], ShapeNode::Struct { .. }),
+          _ => false,
+        })
+      }) {
+        self.fn_cirru_same_form = reg(vec![ValType::I32; 4], vec![ValType::I32]);
+      }
       self.fn_cirru_parse_items = reg(
         vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32, ValType::I32],
         vec![ValType::I32],
       );
+      self.fn_cirru_append_form = reg(vec![ValType::I32, ValType::I32, ValType::I32], vec![]);
       self.fn_cirru_parse = reg(vec![ValType::I32], vec![ValType::I32]);
       self.fn_cirru_free_arena = reg(vec![ValType::I32], vec![]);
     }
@@ -1605,8 +1644,18 @@ impl CodecModulePlan {
       code_sec.function(&build_fn_sb_push_indent(self.fn_sb_push_u8));
       code_sec.function(&build_fn_sb_push_json_str(self.fn_sb_push_u8));
       code_sec.function(&build_fn_sb_push_cirru_token(self.fn_sb_push_u8, self.fn_sb_push_bytes));
-      if let Some(format) = self.number_format_idx {
-        code_sec.function(&build_fn_sb_push_json_f64(self.fn_sb_push_bytes, format));
+      if !self.json_serializers.is_empty() {
+        code_sec.function(&build_fn_sb_push_json_f64(
+          self.fn_sb_push_bytes,
+          self.number_format_idx.expect("JSON number formatter"),
+        ));
+      }
+      if self.uses_edn_number_format {
+        code_sec.function(&build_fn_sb_push_edn_f64(
+          io,
+          self.fn_sb_push_bytes,
+          self.number_format_idx.expect("EDN number formatter"),
+        ));
       }
       code_sec.function(&build_fn_sb_finish(io));
       code_sec.function(&build_fn_sb_free(io));
@@ -1636,9 +1685,14 @@ impl CodecModulePlan {
     }
 
     if self.uses_cirru_parser {
+      code_sec.function(&build_fn_parse_edn_number(self.fn_parse_num_slice));
       code_sec.function(&build_fn_cirru_alloc_node(io));
       code_sec.function(&build_fn_cirru_push_child(io));
+      if self.fn_cirru_same_form != 0 {
+        code_sec.function(&build_fn_cirru_same_form(self.fn_cirru_same_form, self.fn_parse_edn_number));
+      }
       code_sec.function(&build_fn_cirru_parse_items(self));
+      code_sec.function(&build_fn_cirru_append_form(self));
       code_sec.function(&build_fn_cirru_parse(self, io));
       code_sec.function(&build_fn_cirru_free_arena(self, io));
     }
@@ -1891,11 +1945,8 @@ fn emit_json_stringify_call(
   pretty: bool,
 ) -> Result<(), PerceusCodegenError> {
   let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
-  let base_key = cg
-    .registry
-    .monomorphized_type_key(norm.as_ref(), 0)
+  let full_key = json_serializer_key(cg.registry, norm.as_ref(), pretty)
     .ok_or_else(|| PerceusCodegenError::new(cg.owner, format!("cannot serialize `{norm:?}` to JSON")))?;
-  let full_key = format!("json:{}:{base_key}", if pretty { "pretty" } else { "compact" });
   let spec = cg
     .codecs
     .json_serializers
@@ -2663,17 +2714,49 @@ fn build_fn_sb_push_json_f64(fn_sb_push_bytes: u32, format: u32) -> Function {
   f.instruction(&Instruction::I32Store(mem_i32(SB_FAILED_OFFSET)));
   f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
+  emit_push_finite_f64(&mut f, fn_sb_push_bytes, format, true);
+  f.instruction(&Instruction::End);
+  f
+}
 
+fn build_fn_sb_push_edn_f64(io: u32, fn_sb_push_bytes: u32, format: u32) -> Function {
+  let mut f = Function::new([(1, ValType::I32)]);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::F64Abs);
+  f.instruction(&Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+  f.instruction(&Instruction::F64Lt);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_push_finite_f64(&mut f, fn_sb_push_bytes, format, false);
+  f.instruction(&Instruction::Else);
+  // Preserve the EDN spellings for NaN and infinity.
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::Call(io + FN_F64_TO_STR));
+  f.instruction(&Instruction::LocalSet(2));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Const(12));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Load(mem_i32(8)));
+  f.instruction(&Instruction::Call(fn_sb_push_bytes));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::Call(io + FN_RC_DROP));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f
+}
+
+fn emit_push_finite_f64(f: &mut Function, fn_sb_push_bytes: u32, format: u32, normalize_zero: bool) {
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::LocalGet(1));
-  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-  f.instruction(&Instruction::F64Add);
+  if normalize_zero {
+    f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
+    f.instruction(&Instruction::F64Add);
+  }
   f.instruction(&Instruction::I32Const(number_format::NUMBER_SCRATCH));
   f.instruction(&Instruction::Call(format));
   f.instruction(&Instruction::Call(fn_sb_push_bytes));
-  f.instruction(&Instruction::End);
-  f
 }
 
 /// `$sb_finish(sb: i32) -> str_ptr: i32`
@@ -3870,10 +3953,8 @@ fn lookup_json_ser_fn(
   pretty: bool,
 ) -> Result<u32, PerceusCodegenError> {
   let norm = unwrap_schema_alias(ty).unwrap_or_else(|| Arc::new(ty.clone()));
-  let bk = registry
-    .monomorphized_type_key(norm.as_ref(), 0)
+  let fk = json_serializer_key(registry, norm.as_ref(), pretty)
     .ok_or_else(|| PerceusCodegenError::new("$json_ser", format!("missing key for `{norm:?}`")))?;
-  let fk = format!("json:{}:{bk}", if pretty { "pretty" } else { "compact" });
   plan
     .json_serializers
     .get(&fk)
@@ -3893,6 +3974,12 @@ fn build_fn_json_serializer(
   // Params: 0=sb(i32), 1=val(vt), 2=depth(i32)
   // Extra locals: 3=i(i32), 4=len(i32), 5=tmp_i32(i32), 6=tmp_f64(f64)
   let mut f = Function::new([(3, ValType::I32), (1, ValType::F64)]);
+
+  if json_empty_map(ty) {
+    emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"{}");
+    f.instruction(&Instruction::End);
+    return Ok(f);
+  }
 
   if is_nominal_named(ty, "JsonValue") {
     f.instruction(&Instruction::LocalGet(0));
@@ -4378,7 +4465,6 @@ fn lookup_edn_fmt_fn(plan: &CodecModulePlan, registry: &TypeRegistry, ty: &Calci
 
 /// `$edn_fmt_ev(sb: i32, ev_ptr: i32, nested: i32)`
 fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) -> Result<Function, PerceusCodegenError> {
-  let io = env.import_offset;
   let ev_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/EdnValue"), Arc::new(Vec::new()));
   let layout = env
     .registry
@@ -4427,19 +4513,10 @@ fn build_fn_edn_fmt_ev(plan: &CodecModulePlan, env: &CompileEnv<'_>) -> Result<F
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   {
+    f.instruction(&Instruction::LocalGet(0));
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::F64Load(mem_f64(16)));
-    f.instruction(&Instruction::Call(io + FN_F64_TO_STR));
-    f.instruction(&Instruction::LocalSet(4));
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Const(12));
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::Call(plan.fn_sb_push_bytes));
-    f.instruction(&Instruction::LocalGet(4));
-    f.instruction(&Instruction::Call(io + FN_RC_DROP));
+    f.instruction(&Instruction::Call(plan.fn_sb_push_edn_f64));
     f.instruction(&Instruction::Return);
   }
   f.instruction(&Instruction::End);
@@ -4617,7 +4694,6 @@ fn build_fn_edn_formatter(
   _type_sec: &mut TypeSection,
   _sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
 ) -> Result<Function, PerceusCodegenError> {
-  let io = env.import_offset;
   let ty = spec.ty.as_ref();
   // Params: 0=sb(i32), 1=val(vt), 2=nested(i32)
   // Locals: 3=i, 4=len, 5=tmp
@@ -4648,18 +4724,9 @@ fn build_fn_edn_formatter(
       f.instruction(&Instruction::End);
     }
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => {
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::Call(io + FN_F64_TO_STR));
-      f.instruction(&Instruction::LocalSet(5));
       f.instruction(&Instruction::LocalGet(0));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Const(12));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::I32Load(mem_i32(8)));
-      f.instruction(&Instruction::Call(plan.fn_sb_push_bytes));
-      f.instruction(&Instruction::LocalGet(5));
-      f.instruction(&Instruction::Call(io + FN_RC_DROP));
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::Call(plan.fn_sb_push_edn_f64));
     }
     CalcitTypeAnnotation::String => {
       f.instruction(&Instruction::LocalGet(0));
@@ -5156,6 +5223,55 @@ fn build_fn_parse_num_slice(parse: u32) -> Function {
   f.instruction(&Instruction::LocalGet(value));
   f.instruction(&Instruction::F64Store(mem_f64(0)));
   f.instruction(&Instruction::LocalGet(pos));
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// Parse the complete EDN leaf. A leading plus is valid in EDN only.
+fn build_fn_parse_edn_number(parse_num_slice: u32) -> Function {
+  let mut f = Function::new([]);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load8U(mem_u8(0)));
+  f.instruction(&Instruction::I32Const(i32::from(b'+')));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalTee(0));
+  f.instruction(&Instruction::I32Load8U(mem_u8(0)));
+  f.instruction(&Instruction::I32Const(i32::from(b'-')));
+  f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Sub);
+  f.instruction(&Instruction::LocalSet(1));
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::Call(parse_num_slice));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::End);
   f
 }
@@ -6940,6 +7056,15 @@ fn build_fn_cirru_parse_items(plan: &CodecModulePlan) -> Function {
     f.instruction(&Instruction::I32Add);
     f.instruction(&Instruction::I32Load8U(mem_u8(0)));
     f.instruction(&Instruction::LocalSet(7));
+    f.instruction(&Instruction::LocalGet(7));
+    f.instruction(&Instruction::I32Const(i32::from(b',')));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    // The root slot is available as a flag until parsing completes.
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Store(mem_i32(36)));
+    f.instruction(&Instruction::End);
 
     // ')'
     f.instruction(&Instruction::LocalGet(7));
@@ -7255,76 +7380,92 @@ fn build_fn_cirru_parse_items(plan: &CodecModulePlan) -> Function {
   f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
-  // Strip leading `,` leaf if present (`(, a b)` -> `(a b)`)
-  f.instruction(&Instruction::LocalGet(0));
-  f.instruction(&Instruction::I32Load(mem_i32(8)));
   f.instruction(&Instruction::LocalGet(5));
-  f.instruction(&Instruction::I32Const(4));
-  f.instruction(&Instruction::I32Shl);
-  f.instruction(&Instruction::I32Add);
-  f.instruction(&Instruction::LocalTee(12));
-  f.instruction(&Instruction::I32Load(mem_i32(16)));
-  f.instruction(&Instruction::I32Const(0));
-  f.instruction(&Instruction::I32GtU);
+  f.instruction(&Instruction::End);
+  f
+}
+
+/// Append a fully parsed form, splicing comma lists into their enclosing list.
+fn build_fn_cirru_append_form(plan: &CodecModulePlan) -> Function {
+  // Params: 0=arena, 1=destination, 2=form
+  let mut f = Function::new([(11, ValType::I32)]);
+  let slot = 3;
+  let leaf = 4;
+  let ptr = 5;
+  let len = 6;
+  let start = 7;
+  let count = 8;
+  let index = 9;
+  let splice = 10;
+  let child = 11;
+  let child_slot = 12;
+  let destination = 13;
+  emit_cirru_load_leaf_ptr_len(&mut f, 0, 2, slot, leaf, ptr, len);
+  f.instruction(&Instruction::LocalGet(leaf));
+  f.instruction(&Instruction::I32Eqz);
   f.instruction(&Instruction::If(BlockType::Empty));
-  {
-    // c0 = children[start]
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Load(mem_i32(20)));
-    f.instruction(&Instruction::LocalGet(12));
-    f.instruction(&Instruction::I32Load(mem_i32(12)));
-    f.instruction(&Instruction::I32Const(2));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::LocalSet(8));
-
-    f.instruction(&Instruction::LocalGet(0));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::LocalGet(8));
-    f.instruction(&Instruction::I32Const(4));
-    f.instruction(&Instruction::I32Shl);
-    f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::LocalTee(9));
-    f.instruction(&Instruction::I32Load(mem_i32(8)));
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::LocalGet(9));
-    f.instruction(&Instruction::I32Load(mem_i32(16)));
-    f.instruction(&Instruction::I32Const(1));
-    f.instruction(&Instruction::I32Eq);
-    f.instruction(&Instruction::I32And);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    {
-      f.instruction(&Instruction::LocalGet(1));
-      f.instruction(&Instruction::LocalGet(9));
-      f.instruction(&Instruction::I32Load(mem_i32(12)));
-      f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::I32Load8U(mem_u8(0)));
-      f.instruction(&Instruction::I32Const(b',' as i32));
-      f.instruction(&Instruction::I32Eq);
-      f.instruction(&Instruction::If(BlockType::Empty));
-      {
-        f.instruction(&Instruction::LocalGet(12));
-        f.instruction(&Instruction::LocalGet(12));
-        f.instruction(&Instruction::I32Load(mem_i32(12)));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I32Store(mem_i32(12)));
-
-        f.instruction(&Instruction::LocalGet(12));
-        f.instruction(&Instruction::LocalGet(12));
-        f.instruction(&Instruction::I32Load(mem_i32(16)));
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Store(mem_i32(16)));
-      }
-      f.instruction(&Instruction::End);
-    }
-    f.instruction(&Instruction::End);
-  }
+  f.instruction(&Instruction::LocalGet(slot));
+  f.instruction(&Instruction::I32Load(mem_i32(12)));
+  f.instruction(&Instruction::LocalSet(start));
+  f.instruction(&Instruction::LocalGet(slot));
+  f.instruction(&Instruction::I32Load(mem_i32(16)));
+  f.instruction(&Instruction::LocalTee(count));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_cirru_child_address(&mut f, 0, start, index, false);
+  f.instruction(&Instruction::I32Load(mem_i32(0)));
+  f.instruction(&Instruction::LocalSet(child));
+  emit_cirru_load_leaf_ptr_len(&mut f, 0, child, child_slot, leaf, ptr, len);
+  f.instruction(&Instruction::LocalGet(leaf));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  emit_bytes_eq_const(&mut f, ptr, len, b",");
+  f.instruction(&Instruction::LocalSet(splice));
+  f.instruction(&Instruction::End);
   f.instruction(&Instruction::End);
 
-  f.instruction(&Instruction::LocalGet(5));
+  f.instruction(&Instruction::LocalGet(splice));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::LocalSet(index));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::Else);
+  // Reset the count. The first append reserves a fresh slice, leaving the
+  // previous one intact while its children are traversed.
+  f.instruction(&Instruction::LocalGet(slot));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(mem_i32(16)));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalSet(destination));
+
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(index));
+  f.instruction(&Instruction::LocalGet(count));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(destination));
+  emit_cirru_child_address(&mut f, 0, start, index, false);
+  f.instruction(&Instruction::I32Load(mem_i32(0)));
+  f.instruction(&Instruction::Call(plan.fn_cirru_append_form));
+  f.instruction(&Instruction::LocalGet(index));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(index));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(splice));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::Call(plan.fn_cirru_push_child));
+  f.instruction(&Instruction::LocalGet(2));
+  f.instruction(&Instruction::I32Store(mem_i32(0)));
   f.instruction(&Instruction::End);
   f
 }
@@ -7416,6 +7557,9 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::LocalGet(2));
   f.instruction(&Instruction::I32Store(mem_i32(40)));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Store(mem_i32(36)));
 
   f.instruction(&Instruction::I32Const(520));
   f.instruction(&Instruction::Call(io + FN_ALLOC));
@@ -7736,6 +7880,41 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
   f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
 
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Load(mem_i32(36)));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Call(plan.fn_cirru_alloc_node));
+  f.instruction(&Instruction::LocalSet(11));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::LocalGet(11));
+  f.instruction(&Instruction::LocalGet(10));
+  f.instruction(&Instruction::Call(plan.fn_cirru_append_form));
+
+  emit_cirru_load_leaf_ptr_len(&mut f, 1, 11, 13, 15, 16, 17);
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::I32Load(mem_i32(16)));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::Call(plan.fn_cirru_free_arena));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::I32Load(mem_i32(12)));
+  f.instruction(&Instruction::LocalSet(12));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::LocalSet(14));
+  emit_cirru_child_address(&mut f, 1, 12, 14, false);
+  f.instruction(&Instruction::I32Load(mem_i32(0)));
+  f.instruction(&Instruction::LocalSet(10));
+  f.instruction(&Instruction::End);
+
   // Normalize `top_stmt` (`local 10`):
   // 1) Unwrap a parenthesized expression or a bare scalar, preserving empty EDN collections and buffers.
   f.instruction(&Instruction::LocalGet(1));
@@ -7914,6 +8093,124 @@ fn emit_cirru_load_leaf_ptr_len(f: &mut Function, arena: u32, node_idx: u32, slo
   f.instruction(&Instruction::End);
 }
 
+fn emit_cirru_child_address(f: &mut Function, arena: u32, start: u32, index: u32, skip_head: bool) {
+  f.instruction(&Instruction::LocalGet(arena));
+  f.instruction(&Instruction::I32Load(mem_i32(20)));
+  f.instruction(&Instruction::LocalGet(start));
+  f.instruction(&Instruction::LocalGet(index));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(2));
+  f.instruction(&Instruction::I32Shl);
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::I32Const(if skip_head { 12 } else { 8 }));
+  f.instruction(&Instruction::I32Add);
+}
+
+fn build_fn_cirru_same_form(recurse: u32, parse_number: u32) -> Function {
+  // The ordered syntax distinguishes source records whose field order was
+  // erased by decoding into a nominal layout.
+  // Param 3 points to the decoder's scratch box. Its payload is already
+  // released when this comparison is used.
+  let mut f = Function::new([(9, ValType::I32)]);
+  let left_slot = 4;
+  let left_leaf = 5;
+  let left = 6;
+  let left_len = 7;
+  let right_slot = 8;
+  let right_leaf = 9;
+  let right = 10;
+  let right_len = 11;
+  let index = 12;
+  emit_cirru_load_leaf_ptr_len(&mut f, 0, 1, left_slot, left_leaf, left, left_len);
+  emit_cirru_load_leaf_ptr_len(&mut f, 0, 2, right_slot, right_leaf, right, right_len);
+
+  let fail_if = |f: &mut Function| {
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::Return);
+    f.instruction(&Instruction::End);
+  };
+  f.instruction(&Instruction::LocalGet(left_leaf));
+  f.instruction(&Instruction::LocalGet(right_leaf));
+  f.instruction(&Instruction::I32Ne);
+  fail_if(&mut f);
+
+  f.instruction(&Instruction::LocalGet(left_leaf));
+  f.instruction(&Instruction::If(BlockType::Empty));
+  for (ptr, len, offset) in [(left, left_len, 8), (right, right_len, 16)] {
+    f.instruction(&Instruction::LocalGet(ptr));
+    f.instruction(&Instruction::LocalGet(len));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(offset));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::Call(parse_number));
+  }
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  for offset in [8, 16] {
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::F64Load(mem_f64(offset)));
+  }
+  f.instruction(&Instruction::F64Eq);
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(left_leaf));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  for (slot, start, count) in [(left_slot, left, left_len), (right_slot, right, right_len)] {
+    f.instruction(&Instruction::LocalGet(slot));
+    f.instruction(&Instruction::I32Load(mem_i32(12)));
+    f.instruction(&Instruction::LocalSet(start));
+    f.instruction(&Instruction::LocalGet(slot));
+    f.instruction(&Instruction::I32Load(mem_i32(16)));
+    f.instruction(&Instruction::LocalSet(count));
+  }
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::LocalGet(left_len));
+  f.instruction(&Instruction::LocalGet(right_len));
+  f.instruction(&Instruction::I32Ne);
+  fail_if(&mut f);
+
+  f.instruction(&Instruction::Block(BlockType::Empty));
+  f.instruction(&Instruction::Loop(BlockType::Empty));
+  f.instruction(&Instruction::LocalGet(index));
+  f.instruction(&Instruction::LocalGet(left_len));
+  f.instruction(&Instruction::I32GeU);
+  f.instruction(&Instruction::BrIf(1));
+  f.instruction(&Instruction::LocalGet(left_leaf));
+  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+  for ptr in [left, right] {
+    f.instruction(&Instruction::LocalGet(ptr));
+    f.instruction(&Instruction::LocalGet(index));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load8U(mem_u8(0)));
+  }
+  f.instruction(&Instruction::I32Ne);
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::LocalGet(0));
+  for start in [left, right] {
+    emit_cirru_child_address(&mut f, 0, start, index, false);
+    f.instruction(&Instruction::I32Load(mem_i32(0)));
+  }
+  f.instruction(&Instruction::LocalGet(3));
+  f.instruction(&Instruction::Call(recurse));
+  f.instruction(&Instruction::I32Eqz);
+  f.instruction(&Instruction::End);
+  fail_if(&mut f);
+  f.instruction(&Instruction::LocalGet(index));
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::I32Add);
+  f.instruction(&Instruction::LocalSet(index));
+  f.instruction(&Instruction::Br(0));
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::End);
+  f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::End);
+  f
+}
+
 fn emit_bytes_eq_const(f: &mut Function, ptr: u32, len: u32, expected: &[u8]) {
   f.instruction(&Instruction::LocalGet(len));
   f.instruction(&Instruction::I32Const(expected.len() as i32));
@@ -8074,9 +8371,7 @@ fn build_fn_edn_parse_ev_node(plan: &CodecModulePlan, env: &CompileEnv<'_>) -> R
     f.instruction(&Instruction::LocalGet(2));
     f.instruction(&Instruction::I32Const(16));
     f.instruction(&Instruction::I32Add);
-    f.instruction(&Instruction::Call(plan.fn_parse_num_slice));
-    f.instruction(&Instruction::LocalGet(6));
-    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::Call(plan.fn_parse_edn_number));
     f.instruction(&Instruction::If(BlockType::Empty));
     {
       f.instruction(&Instruction::I32Const(layout.total_bytes));
@@ -8919,9 +9214,8 @@ fn build_fn_edn_decode_node(
       f.instruction(&Instruction::LocalGet(2));
       f.instruction(&Instruction::I32Const(16));
       f.instruction(&Instruction::I32Add);
-      f.instruction(&Instruction::Call(plan.fn_parse_num_slice));
-      f.instruction(&Instruction::LocalGet(6));
-      f.instruction(&Instruction::I32Ne);
+      f.instruction(&Instruction::Call(plan.fn_parse_edn_number));
+      f.instruction(&Instruction::I32Eqz);
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::Return);
@@ -9248,6 +9542,7 @@ fn build_fn_edn_decode_node(
     }
     ShapeNode::List(inner) | ShapeNode::Set(inner) => {
       let is_set = matches!(node, ShapeNode::Set(_));
+      let nominal_set = is_set && matches!(spec.graph.nodes[*inner], ShapeNode::Struct { .. });
       let head_lit = if is_set { b"#{}".as_slice() } else { b"[]".as_slice() };
       let inner_ty = &spec.node_types[*inner];
       let inner_vt = wasm_val_type(inner_ty.as_ref());
@@ -9348,8 +9643,8 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::I32Load(mem_i32(8)));
         f.instruction(&Instruction::LocalSet(13));
         if is_set {
-          // Skip a decoded duplicate before growing the set. The new value owns
-          // a reference distinct from the copy already stored in the set.
+          // Plain repeated members are removed by the source EDN set.
+          // Distinct record forms that collide after decoding are shape errors.
           f.instruction(&Instruction::I32Const(0));
           f.instruction(&Instruction::LocalSet(12));
           f.instruction(&Instruction::I32Const(0));
@@ -9400,12 +9695,34 @@ fn build_fn_edn_decode_node(
             f.instruction(&Instruction::I32Load(mem_i32(8)));
             f.instruction(&Instruction::Call(io + FN_RC_DROP));
           }
+          if nominal_set {
+            f.instruction(&Instruction::LocalGet(0));
+            emit_cirru_child_address(&mut f, 0, 7, 12, true);
+            f.instruction(&Instruction::I32Load(mem_i32(0)));
+            f.instruction(&Instruction::LocalGet(10));
+            f.instruction(&Instruction::LocalGet(2));
+            f.instruction(&Instruction::Call(plan.fn_cirru_same_form));
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            f.instruction(&Instruction::LocalGet(11));
+            f.instruction(&Instruction::Call(io + FN_RC_DROP));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Return);
+            f.instruction(&Instruction::End);
+          }
           f.instruction(&Instruction::LocalGet(9));
           f.instruction(&Instruction::I32Const(1));
           f.instruction(&Instruction::I32Add);
           f.instruction(&Instruction::LocalSet(9));
           f.instruction(&Instruction::Br(1));
           f.instruction(&Instruction::End);
+        }
+        if nominal_set {
+          // Compact already processed source members in place so their AST
+          // indices stay aligned with the decoded set entries.
+          emit_cirru_child_address(&mut f, 0, 7, 13, true);
+          f.instruction(&Instruction::LocalGet(10));
+          f.instruction(&Instruction::I32Store(mem_i32(0)));
         }
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::I32Const(desc_id));

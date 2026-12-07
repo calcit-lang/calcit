@@ -5537,6 +5537,14 @@ impl TypeRegistry {
       }
       PerceusExprKind::CallMethod { method, .. } => method.as_ref() == "to-utf8",
       PerceusExprKind::TraitCall { method, .. } => method.ref_str() == "to-utf8",
+      PerceusExprKind::CallDynamic { callee, args } => {
+        args.len() == 1
+          && extract_literal_tag(callee).is_some_and(|tag| tag.ref_str() == "to-utf8")
+          && matches!(
+            resolve_effective_expr_type(&args[0], local_types).as_ref(),
+            CalcitTypeAnnotation::Buffer
+          )
+      }
       _ => false,
     };
     if buffer_decode {
