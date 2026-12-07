@@ -52,7 +52,7 @@ mod control_flow;
 mod dyn_trait;
 mod edn_parse;
 mod equality;
-mod http_outgoing;
+pub(crate) mod http_outgoing;
 mod http_proxy;
 mod link;
 mod math_ops;

@@ -41,7 +41,7 @@ fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u
     .map_err(err)
 }
 
-pub(super) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
   encode_service_component(core, "core module does not implement the WASI 0.2 HTTP service Canonical ABI")
 }
 
