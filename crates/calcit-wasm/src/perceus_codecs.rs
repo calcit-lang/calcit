@@ -5369,6 +5369,21 @@ fn build_fn_parse_num_slice(io: u32) -> Function {
     }
     f.instruction(&Instruction::Else);
     {
+      // Keep the first divisor finite so representable subnormals do not become zero.
+      f.instruction(&Instruction::LocalGet(11));
+      f.instruction(&Instruction::I32Const(-308));
+      f.instruction(&Instruction::I32LtS);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::LocalGet(13));
+      f.instruction(&Instruction::F64Const(Ieee64::from(1e308)));
+      f.instruction(&Instruction::F64Div);
+      f.instruction(&Instruction::LocalSet(13));
+      f.instruction(&Instruction::LocalGet(11));
+      f.instruction(&Instruction::I32Const(308));
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::LocalSet(11));
+      f.instruction(&Instruction::End);
+
       f.instruction(&Instruction::F64Const(Ieee64::from(10.0)));
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::LocalGet(11));

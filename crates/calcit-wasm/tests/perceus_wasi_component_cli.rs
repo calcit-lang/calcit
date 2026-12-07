@@ -301,6 +301,12 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
                         and (.includes? compact "|\"a\":[true,null,\"hi!\"]") (.includes? pretty "|\n  \"a\":")
                         , 4 0
                   (:err _e) 0
+                json-tiny $ match (json:parse |1e-309)
+                  (:ok jv)
+                    match jv
+                      (:number value) (if (and (> value 1e-310) (< value 1e-308)) 64 0)
+                      _ 0
+                  (:err _) 0
                 json-bad $ match (json:parse "|{\"unterminated\": [1, 2")
                   (:ok _jv) 0
                   (:err _e) 8
@@ -312,7 +318,7 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
                 map-dec-bad $ match (try-decode-map-as ({} (|title (any:box |bad))) 'Item)
                   (:ok _it) 0
                   (:err _e) 32
-              + parsed-ok $ + parsed-bad $ + json-ok $ + json-bad $ + map-dec-ok map-dec-bad
+              + parsed-ok $ + parsed-bad $ + json-ok $ + json-bad $ + map-dec-ok $ + map-dec-bad json-tiny
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
@@ -339,7 +345,7 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
     .expect("__perceus_live_allocs");
 
   let score = main_fn.call(&mut store, ()).expect("run main");
-  assert_eq!(score, 63.0, "all 6 codec checks (1+2+4+8+16+32 = 63) must pass");
+  assert_eq!(score, 127.0, "all 7 codec checks must pass");
   assert_eq!(
     live_allocs.call(&mut store, ()).expect("live_allocs"),
     0,
