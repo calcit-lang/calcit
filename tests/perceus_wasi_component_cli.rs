@@ -1105,34 +1105,6 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
   assert!(total_allocs.call(&mut store, ()).unwrap() > 10_000);
 
   // 3. When live `wasmtime` CLI is available (`WASI 0.3 Rust tests` or local dev), verify live HTTP serving via `wasmtime serve`!
-  let Some(wasmtime_cli) = find_wasmtime_cli() else {
-    return;
-  };
-  let (_server, addr) = spawn_wasmtime_serve(&wasmtime_cli, &http_comp_wasm);
-
-  let (s_root, h_root, b_root) = send_http_request(addr, "GET", "/", b"");
-  assert_eq!(s_root, 200);
-  assert_eq!(b_root, "Hello from Calcit on wasmCloud!");
-  assert!(h_root.iter().any(|(k, v)| k == "content-type" && v == "text/plain; charset=utf-8"));
-
-  let (s_health, h_health, b_health) = send_http_request(addr, "GET", "/health?probe=1", b"");
-  assert_eq!(s_health, 200);
-  assert_eq!(b_health, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#);
-  assert!(
-    h_health
-      .iter()
-      .any(|(k, v)| k == "content-type" && v == "application/json; charset=utf-8")
-  );
-
-  let (s_405, h_405, b_405) = send_http_request(addr, "POST", "/health", b"{\"ping\":1}");
-  assert_eq!(s_405, 405);
-  assert_eq!(b_405, "Method Not Allowed");
-  assert!(h_405.iter().any(|(k, v)| k == "allow" && v == "GET"));
-
-  let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
-  assert_eq!(s_404, 404);
-  assert_eq!(b_404, "Not Found: /missing?x=1");
-
   let status_entry = tmp.path().join("status.cirru");
   fs::copy(repo_root().join("examples/wasmcloud-http/calcit.cirru"), &status_entry).unwrap();
   let status_entry = status_entry.to_str().unwrap();
@@ -1193,6 +1165,34 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
     "Component preserves representation length: {:?}",
     cached.headers
   );
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let (_server, addr) = spawn_wasmtime_serve(&wasmtime_cli, &http_comp_wasm);
+
+  let (s_root, h_root, b_root) = send_http_request(addr, "GET", "/", b"");
+  assert_eq!(s_root, 200);
+  assert_eq!(b_root, "Hello from Calcit on wasmCloud!");
+  assert!(h_root.iter().any(|(k, v)| k == "content-type" && v == "text/plain; charset=utf-8"));
+
+  let (s_health, h_health, b_health) = send_http_request(addr, "GET", "/health?probe=1", b"");
+  assert_eq!(s_health, 200);
+  assert_eq!(b_health, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#);
+  assert!(
+    h_health
+      .iter()
+      .any(|(k, v)| k == "content-type" && v == "application/json; charset=utf-8")
+  );
+
+  let (s_405, h_405, b_405) = send_http_request(addr, "POST", "/health", b"{\"ping\":1}");
+  assert_eq!(s_405, 405);
+  assert_eq!(b_405, "Method Not Allowed");
+  assert!(h_405.iter().any(|(k, v)| k == "allow" && v == "GET"));
+
+  let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
+  assert_eq!(s_404, 404);
+  assert_eq!(b_404, "Not Found: /missing?x=1");
 
   let (_status_server, status_addr) = spawn_wasmtime_serve(&wasmtime_cli, &status_component);
   // The server's HTTP serializer also applies its own 304 header policy.
