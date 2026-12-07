@@ -2320,6 +2320,7 @@ pub(crate) const FN_ANY_EQ_BORROW: u32 = 25;
 pub(crate) const FN_DISPATCH_EQ_BORROW: u32 = 26;
 pub(crate) const FN_DISPATCH_HASH_BORROW: u32 = 27;
 pub(crate) const FN_SIN_F64: u32 = 28;
+const BUFFER_UTF8_ERROR: &[u8] = b"invalid UTF-8 bytes";
 pub(crate) const FN_COS_F64: u32 = 29;
 pub(crate) const RUNTIME_FN_COUNT: u32 = 30;
 
@@ -3684,7 +3685,7 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
           }
         }
         "dissoc" | "filter" | "reverse" | "rest" | "slice" | "empty" => recv_eff,
-        "to-string" | "subs" | "trim" | "replace" | "join-string" | "to-json" | "to-json-pretty" | "to-edn" | "to-utf8" => {
+        "to-string" | "subs" | "trim" | "replace" | "join-string" | "to-json" | "to-json-pretty" | "to-edn" => {
           Arc::new(CalcitTypeAnnotation::String)
         }
         "to-utf8-bytes" => Arc::new(CalcitTypeAnnotation::Buffer),
@@ -4228,6 +4229,7 @@ pub(crate) struct TypeRegistry {
   uses_buf_list: bool,
   uses_type_of: bool,
   uses_stdio_line: bool,
+  pub(crate) uses_buffer_to_utf8: bool,
   pub(crate) uses_str_format: bool,
 }
 
@@ -5493,6 +5495,22 @@ impl TypeRegistry {
     let eff_expr_ty = resolve_effective_expr_type(expr, local_types);
     if !Arc::ptr_eq(&eff_expr_ty, &expr.ty) {
       self.collect_type(eff_expr_ty.as_ref());
+    }
+    let buffer_decode = match &expr.kind {
+      PerceusExprKind::CallProc {
+        proc: CalcitProc::NativeBufferToUtf8,
+        ..
+      } => true,
+      PerceusExprKind::CallDirect { callee_ns, callee_def, .. } => {
+        callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "buffer:to-utf8"
+      }
+      PerceusExprKind::CallMethod { method, .. } => method.as_ref() == "to-utf8",
+      PerceusExprKind::TraitCall { method, .. } => method.ref_str() == "to-utf8",
+      _ => false,
+    };
+    if buffer_decode {
+      self.uses_buffer_to_utf8 = true;
+      self.intern_string(BUFFER_UTF8_ERROR);
     }
     match &expr.kind {
       PerceusExprKind::Literal(TypedLiteral::Tag(tag)) => {
@@ -16426,8 +16444,10 @@ impl<'a> FnCodegen<'a> {
         self.emit_buffer_recode(&args[0], DESC_BUFFER)
       }
       CalcitProc::NativeBufferToUtf8 => {
-        self.expect_arity("&buffer:to-utf8", args, 1)?;
-        self.emit_buffer_recode(&args[0], DESC_STRING)
+        self.expect_arity("&buffer:to-utf8", args, 2)?;
+        self.emit_expr(&args[0])?;
+        self.emit(Instruction::Drop);
+        self.emit_buffer_to_utf8(expr_ty, &args[1])
       }
       CalcitProc::NativeEnum => {
         if args.is_empty() {
@@ -16847,7 +16867,7 @@ impl<'a> FnCodegen<'a> {
         }
         "to-utf8" => {
           self.expect_arity(".to-utf8", args, 0)?;
-          self.emit_buffer_recode(receiver, DESC_STRING)
+          self.emit_buffer_to_utf8(expr_ty, receiver)
         }
         _ => Err(PerceusCodegenError::new(
           self.owner,
@@ -17320,6 +17340,10 @@ impl<'a> FnCodegen<'a> {
       return self.emit_call_proc(expr_ty, proc, args);
     }
     match name {
+      "buffer:to-utf8" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_buffer_to_utf8(expr_ty, &args[0])
+      }
       "&<=" | "<=" => self.emit_f64_binop(args, Instruction::F64Le, name),
       "&>=" | ">=" => self.emit_f64_binop(args, Instruction::F64Ge, name),
       "&!=" | "!=" | "not=" => {
@@ -25753,6 +25777,71 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Store8(mem_u8(12 + i as u64)));
     }
     self.emit(Instruction::LocalGet(ptr));
+    Ok(())
+  }
+
+  fn emit_buffer_to_utf8(&mut self, expr_ty: &CalcitTypeAnnotation, buffer: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    let layout = self.resolve_enum_layout(None, expr_ty, None)?;
+    let ok = layout
+      .resolve_variant_index(&EdnTag::new("ok"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "UTF-8 Result layout missing `:ok`"))?;
+    let err = layout
+      .resolve_variant_index(&EdnTag::new("err"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "UTF-8 Result layout missing `:err`"))?;
+    let size = layout.total_bytes;
+    let header = layout.kind_and_size;
+    let validate = self
+      .component
+      .fn_utf8_valid
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "missing UTF-8 validator"))?;
+
+    let src = self.alloc_local(ValType::I32);
+    let bytes = self.alloc_local(ValType::I32);
+    let len = self.alloc_local(ValType::I32);
+    let variant = self.alloc_local(ValType::I32);
+    let payload = self.alloc_local(ValType::I32);
+    let result = self.alloc_local(ValType::I32);
+
+    self.emit_expr(buffer)?;
+    self.emit(Instruction::LocalTee(src));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+    self.emit(Instruction::LocalGet(src));
+    self.emit(Instruction::I32Const(12));
+    self.emit(Instruction::I32Add);
+    self.emit(Instruction::LocalTee(bytes));
+    self.emit(Instruction::LocalGet(len));
+    self.emit_raw(Instruction::Call(validate));
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.emit(Instruction::I32Const(ok as i32));
+    self.emit(Instruction::LocalSet(variant));
+    self.emit(Instruction::LocalGet(bytes));
+    self.emit(Instruction::LocalGet(len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::I32Const(err as i32));
+    self.emit(Instruction::LocalSet(variant));
+    let (addr, len) = self.registry.lookup_string(BUFFER_UTF8_ERROR);
+    self.emit(Instruction::I32Const(addr));
+    self.emit(Instruction::I32Const(len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::End);
+    self.emit(Instruction::LocalSet(payload));
+    self.emit(Instruction::LocalGet(src));
+    self.emit(Instruction::Call(FN_RC_DROP));
+
+    self.emit(Instruction::I32Const(size));
+    self.emit(Instruction::Call(FN_ALLOC));
+    self.emit(Instruction::LocalTee(result));
+    self.emit(Instruction::I32Const(header));
+    self.emit(Instruction::I32Store(mem_i32(4)));
+    self.emit(Instruction::LocalGet(result));
+    self.emit(Instruction::LocalGet(variant));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(result));
+    self.emit(Instruction::LocalGet(payload));
+    self.emit(Instruction::I32Store(mem_i32(EnumLayout::payload_offset(0))));
+    self.emit(Instruction::LocalGet(result));
     Ok(())
   }
 

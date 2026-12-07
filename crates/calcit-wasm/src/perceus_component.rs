@@ -613,6 +613,7 @@ fn cabi_export_needs_post_return(res: &CabiType) -> bool {
 pub(crate) struct ComponentModulePlan {
   pub(crate) uses_preview1_quit: bool,
   is_component: bool,
+  needs_utf8_validator: bool,
   is_wasi: bool,
   world: WasiWorld,
 
@@ -738,6 +739,7 @@ pub(crate) fn prepare_component_for_program(
 
   let mut plan = ComponentModulePlan {
     is_component: options.boundary == WasmBoundary::Component,
+    needs_utf8_validator: registry.uses_buffer_to_utf8,
     is_wasi: options.wasi,
     world: options.world,
     ..Default::default()
@@ -1626,10 +1628,6 @@ impl ComponentModulePlan {
     fn_entries: &[(String, String, &PerceusFn)],
     options: &PerceusWasmOptions,
   ) -> Result<u32, PerceusCodegenError> {
-    if !self.is_component {
-      return Ok(next_idx);
-    }
-
     let mut reg_fn = |params: Vec<ValType>, results: Vec<ValType>| -> u32 {
       let idx = next_idx;
       next_idx += 1;
@@ -1638,14 +1636,19 @@ impl ComponentModulePlan {
       idx
     };
 
-    // Always emit `cabi_realloc`, `$cabi_free`, `$utf8_valid`, `$str_from_cabi`, `$buf_from_cabi`
-    // in Component mode so both host-driven CABI buffers and guest WASI / FFI codecs share them.
+    if self.is_component || self.needs_utf8_validator {
+      self.fn_utf8_valid = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
+    }
+    if !self.is_component {
+      return Ok(next_idx);
+    }
+
+    // Component adapters share allocation and byte-copy helpers.
     self.fn_cabi_free = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![]));
     self.fn_cabi_realloc = Some(reg_fn(
       vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
       vec![ValType::I32],
     ));
-    self.fn_utf8_valid = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
     self.fn_str_from_cabi = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
     self.fn_buf_from_cabi = Some(reg_fn(vec![ValType::I32, ValType::I32], vec![ValType::I32]));
 
@@ -1808,13 +1811,15 @@ impl ComponentModulePlan {
     code_sec: &mut CodeSection,
     _options: &PerceusWasmOptions,
   ) -> Result<(), PerceusCodegenError> {
+    if self.fn_utf8_valid.is_some() {
+      code_sec.function(&build_utf8_valid_fn());
+    }
     if !self.is_component {
       return Ok(());
     }
 
     code_sec.function(&build_cabi_free_fn(env.import_offset));
     code_sec.function(&build_cabi_realloc_fn(env.import_offset, self.fn_cabi_free.expect("cabi_free")));
-    code_sec.function(&build_utf8_valid_fn());
     code_sec.function(&build_copy_bytes_to_perceus_fn(env.import_offset, DESC_STRING));
     code_sec.function(&build_copy_bytes_to_perceus_fn(env.import_offset, DESC_BUFFER));
 

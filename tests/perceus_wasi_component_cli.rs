@@ -300,6 +300,22 @@ quote $ defn main! ()
     match (try-parse-cirru-edn-as "|[] 10" Buffer)
       (:ok b) (println (.len b))
       (:err _) (println |invalid-buffer-operator)
+    match (try-parse-cirru-edn-as "|buf E4 BD A0 E5 A5 BD" Buffer)
+      (:ok shared) $ do
+        match (.to-utf8 shared)
+          (:ok text) (println text)
+          (:err _) (println |unexpected-invalid-utf8)
+        match (buffer:to-utf8 shared)
+          (:ok text) (println text)
+          (:err _) (println |unexpected-invalid-utf8)
+        println $ .len shared
+      (:err _) (println |unexpected-invalid-buffer)
+    match (try-parse-cirru-edn-as "|buf C0 AF" Buffer)
+      (:ok b)
+        match (.to-utf8 b)
+          (:ok _) (println |unexpected-valid-utf8)
+          (:err _) (println |invalid-utf8)
+      (:err _) (println |unexpected-invalid-buffer)
     match (try-parse-cirru-edn-as "|#{} 4 4 5" (Set Number))
       (:ok xs) (println (count xs))
       (:err err) (println err)
@@ -311,7 +327,7 @@ quote $ defn main! ()
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n2\n2";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), expected);
