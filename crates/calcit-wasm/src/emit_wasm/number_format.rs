@@ -2,14 +2,14 @@ use super::*;
 use wasm_encoder::reencode::{Error as ReencodeError, Reencode};
 use wasmparser::{DataKind, Operator, Parser, Payload, TypeRef};
 
-pub(super) const NUMBER_TABLE_BASE: i32 = 8192;
-pub(super) const NUMBER_STACK_TOP: i32 = 2048;
-pub(super) const NUMBER_SCRATCH: i32 = 4096;
-pub(super) const NUMBER_SCRATCH_LIMIT: i32 = 512;
+pub(crate) const NUMBER_TABLE_BASE: i32 = 8192;
+pub(crate) const NUMBER_STACK_TOP: i32 = 2048;
+pub(crate) const NUMBER_SCRATCH: i32 = 4096;
+pub(crate) const NUMBER_SCRATCH_LIMIT: i32 = 512;
 
-pub(super) struct NumberFormatFunctions {
-  pub(super) fns: Vec<CompiledFn>,
-  pub(super) format_f64_idx: u32,
+pub(crate) struct NumberFormatFunctions {
+  pub(crate) fns: Vec<CompiledFn>,
+  pub(crate) format_f64_idx: u32,
   pub(super) format_f64_fixed_idx: u32,
 }
 
@@ -44,7 +44,7 @@ impl Reencode for NumberReencoder {
   }
 }
 
-pub(super) fn load_number_functions(function_base: u32, stack_global: u32) -> Result<(NumberFormatFunctions, Vec<u8>), String> {
+pub(crate) fn load_number_functions(function_base: u32, stack_global: u32) -> Result<(NumberFormatFunctions, Vec<u8>), String> {
   if NUMBER_STACK_TOP >= NUMBER_SCRATCH || NUMBER_SCRATCH + NUMBER_SCRATCH_LIMIT > NUMBER_TABLE_BASE {
     return Err("Number formatter scratch memory overlaps its stack or read-only table".into());
   }

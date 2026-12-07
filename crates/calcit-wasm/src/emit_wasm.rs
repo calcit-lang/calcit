@@ -58,7 +58,7 @@ mod link;
 mod math_ops;
 mod memory;
 mod methods;
-mod number_format;
+pub(crate) mod number_format;
 mod realtime_server;
 mod runtime;
 mod specialization;
@@ -2342,14 +2342,22 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
 
 /// Intermediate representation of a compiled function before encoding.
 #[derive(Clone)]
-struct CompiledFn {
+pub(crate) struct CompiledFn {
   export_name: Option<String>,
-  params: Vec<ValType>,
-  results: Vec<ValType>,
+  pub(crate) params: Vec<ValType>,
+  pub(crate) results: Vec<ValType>,
   /// All local variables (including temporaries), indexed by declaration order
-  locals: Vec<ValType>,
+  pub(crate) locals: Vec<ValType>,
   /// Instruction sequence for the function body
-  instructions: Vec<Instruction<'static>>,
+  pub(crate) instructions: Vec<Instruction<'static>>,
+}
+
+pub(crate) fn compile_number_parse_slice(base: u32, scratch: i32) -> [CompiledFn; 3] {
+  [
+    runtime::build_rt_bigint_mul_add(),
+    runtime::build_rt_parse_float_midpoint_in_scratch(base, scratch),
+    runtime::build_rt_parse_float_from_slice(base + 1),
+  ]
 }
 
 /// Internal unboxed WASM value representation for closed scalars, integer

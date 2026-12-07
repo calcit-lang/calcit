@@ -319,6 +319,23 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
                       (:number value) (if (and (> value 1e-310) (< value 1e-308)) 64 0)
                       _ 0
                   (:err _) 0
+                json-roundtrip $ let
+                    n $ + 1 $ / 1 134217728
+                    text $ json:stringify $ JsonValue :number n
+                  if (= text |1.0000000074505806)
+                    match (json:parse text)
+                      (:ok result)
+                        match result
+                          (:number decoded) (if (= decoded n) 256 0)
+                          _ 0
+                      (:err _) 0
+                    , 0
+                json-compensating-exponent $ match (json:parse |JSON_LONG_SIGNIFICAND)
+                  (:ok result)
+                    match result
+                      (:number decoded) (if (= decoded 1) 512 0)
+                      _ 0
+                  (:err _) 0
                 json-zero $ match (json:parse |0e400)
                   (:ok jv)
                     match jv
@@ -336,7 +353,7 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
                 map-dec-bad $ match (try-decode-map-as ({} (|title (any:box |bad))) 'Item)
                   (:ok _it) 0
                   (:err _e) 32
-              + parsed-ok $ + parsed-bad $ + json-ok $ + json-bad $ + map-dec-ok $ + map-dec-bad $ + json-tiny json-zero
+              + parsed-ok $ + parsed-bad $ + json-ok $ + json-bad $ + map-dec-ok $ + map-dec-bad $ + json-tiny $ + json-zero $ + json-roundtrip json-compensating-exponent
           :examples $ []
           :schema $ quote $ Fn (-> Number)
       :ns $ %{} 'NsEntry (:doc |)
@@ -344,7 +361,9 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
 "#;
 
   let sibling_count = 8_000;
-  let snapshot = snapshot.replace("EDN_SIBLING_SOURCE", &format!("[]\\n{}", "  [] 1\\n".repeat(sibling_count)));
+  let snapshot = snapshot
+    .replace("EDN_SIBLING_SOURCE", &format!("[]\\n{}", "  [] 1\\n".repeat(sibling_count)))
+    .replace("JSON_LONG_SIGNIFICAND", &format!("1{}e-309", "0".repeat(309)));
   let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(
     &snapshot,
     "app.main",
@@ -369,7 +388,7 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
     .expect("__perceus_live_allocs");
 
   let score = main_fn.call(&mut store, ()).expect("run main");
-  assert_eq!(score, 255.0, "all 8 codec checks must pass");
+  assert_eq!(score, 1023.0, "all 10 codec checks must pass");
   assert_eq!(
     live_allocs.call(&mut store, ()).expect("live_allocs"),
     0,

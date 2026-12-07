@@ -1574,6 +1574,14 @@ pub(in crate::emit_wasm) fn rt_emit_scale_bigint_pow2(
 /// Compares the full decimal mantissa (up to 768 significant digits plus sticky)
 /// against the exact binary64 midpoint between `bits_low` and `bits_low + 1`.
 pub(in crate::emit_wasm) fn build_rt_parse_float_exact_midpoint(bigint_mul_add_idx: u32) -> CompiledFn {
+  build_rt_parse_float_midpoint(bigint_mul_add_idx, None)
+}
+
+pub(in crate::emit_wasm) fn build_rt_parse_float_midpoint_in_scratch(bigint_mul_add_idx: u32, scratch: i32) -> CompiledFn {
+  build_rt_parse_float_midpoint(bigint_mul_add_idx, Some(scratch))
+}
+
+fn build_rt_parse_float_midpoint(bigint_mul_add_idx: u32, scratch: Option<i32>) -> CompiledFn {
   let mut b = RuntimeFnBuilder::new(5);
   let content = 0;
   let byte_len = 1;
@@ -1581,8 +1589,6 @@ pub(in crate::emit_wasm) fn build_rt_parse_float_exact_midpoint(bigint_mul_add_i
   let explicit_exp = 3;
   let bits_low = 4;
 
-  let scratch_size = b.alloc_i64();
-  let managed_zero = b.alloc_i64();
   let lhs_ptr = b.alloc_i32();
   let rhs_ptr = b.alloc_i32();
   let lhs_len = b.alloc_i32();
@@ -1607,11 +1613,18 @@ pub(in crate::emit_wasm) fn build_rt_parse_float_exact_midpoint(bigint_mul_add_i
   let lv = b.alloc_i32();
   let rv = b.alloc_i32();
 
-  b.emit(Instruction::I64Const(1024));
-  b.emit(Instruction::LocalSet(scratch_size));
-  b.emit(Instruction::I64Const(0));
-  b.emit(Instruction::LocalSet(managed_zero));
-  rt_emit_reserve_scratch(&mut b, scratch_size, managed_zero, lhs_ptr);
+  if let Some(scratch) = scratch {
+    b.emit(Instruction::I32Const(scratch));
+    b.emit(Instruction::LocalSet(lhs_ptr));
+  } else {
+    let scratch_size = b.alloc_i64();
+    let managed_zero = b.alloc_i64();
+    b.emit(Instruction::I64Const(1024));
+    b.emit(Instruction::LocalSet(scratch_size));
+    b.emit(Instruction::I64Const(0));
+    b.emit(Instruction::LocalSet(managed_zero));
+    rt_emit_reserve_scratch(&mut b, scratch_size, managed_zero, lhs_ptr);
+  }
   b.emit(Instruction::LocalGet(lhs_ptr));
   b.emit(Instruction::I32Const(512));
   b.emit(Instruction::I32Add);
@@ -2037,7 +2050,20 @@ pub(in crate::emit_wasm) fn build_rt_parse_float_exact_midpoint(bigint_mul_add_i
 /// Parses decimal strings to correctly rounded f64 values using 128-bit integer
 /// decimal-to-binary scaling with an exact big-integer midpoint fallback.
 pub(in crate::emit_wasm) fn build_rt_parse_float(parse_float_exact_idx: u32) -> CompiledFn {
-  let mut b = RuntimeFnBuilder::new(1); // 0=s(f64)
+  build_rt_parse_float_impl(parse_float_exact_idx, false)
+}
+
+pub(in crate::emit_wasm) fn build_rt_parse_float_from_slice(parse_float_exact_idx: u32) -> CompiledFn {
+  build_rt_parse_float_impl(parse_float_exact_idx, true)
+}
+
+fn build_rt_parse_float_impl(parse_float_exact_idx: u32, raw_slice: bool) -> CompiledFn {
+  let params = if raw_slice {
+    vec![ValType::I32, ValType::I32]
+  } else {
+    vec![ValType::F64]
+  };
+  let mut b = RuntimeFnBuilder::new(params.len() as u32);
   let ptr = b.alloc_i32();
   let byte_len = b.alloc_i32();
   let content = b.alloc_i32();
@@ -2069,17 +2095,24 @@ pub(in crate::emit_wasm) fn build_rt_parse_float(parse_float_exact_idx: u32) -> 
     shift: b.alloc_i32(),
   };
 
-  b.emit(Instruction::LocalGet(0));
-  b.emit(Instruction::I32TruncF64U);
-  b.emit(Instruction::LocalSet(ptr));
-  b.emit(Instruction::LocalGet(ptr));
-  b.emit(Instruction::F64Load(mem_arg_f64(0)));
-  b.emit(Instruction::I32TruncF64U);
-  b.emit(Instruction::LocalSet(byte_len));
-  b.emit(Instruction::LocalGet(ptr));
-  b.emit(Instruction::I32Const(8));
-  b.emit(Instruction::I32Add);
-  b.emit(Instruction::LocalSet(content));
+  if raw_slice {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::LocalSet(content));
+    b.emit(Instruction::LocalGet(1));
+    b.emit(Instruction::LocalSet(byte_len));
+  } else {
+    b.emit(Instruction::LocalGet(0));
+    b.emit(Instruction::I32TruncF64U);
+    b.emit(Instruction::LocalSet(ptr));
+    b.emit(Instruction::LocalGet(ptr));
+    b.emit(Instruction::F64Load(mem_arg_f64(0)));
+    b.emit(Instruction::I32TruncF64U);
+    b.emit(Instruction::LocalSet(byte_len));
+    b.emit(Instruction::LocalGet(ptr));
+    b.emit(Instruction::I32Const(8));
+    b.emit(Instruction::I32Add);
+    b.emit(Instruction::LocalSet(content));
+  }
   b.emit(Instruction::I32Const(0));
   b.emit(Instruction::LocalSet(i));
 
@@ -2530,7 +2563,7 @@ pub(in crate::emit_wasm) fn build_rt_parse_float(parse_float_exact_idx: u32) -> 
   b.emit(Instruction::End);
 
   b.emit(Instruction::LocalGet(result));
-  b.finish(vec![ValType::F64], vec![ValType::F64])
+  b.finish(params, vec![ValType::F64])
 }
 
 /// `__rt_parse_float_valid(s: f64) → f64`

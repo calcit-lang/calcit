@@ -1675,7 +1675,6 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   registry.collect_program(program);
   let mut codec_plan = crate::perceus_codecs::prepare_codecs_for_program(program, &mut registry)?;
   let mut comp_plan = crate::perceus_component::prepare_component_for_program(program, options, &mut registry)?;
-  registry.global_ref_base = HEAP_BASE + (((registry.rodata.len() as i32) + 7) & !7);
 
   // Collect all compilable top-level functions in deterministic order.
   let mut fn_entries: Vec<(String, String, &PerceusFn)> = Vec::new();
@@ -1898,7 +1897,18 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   let post_global_ref_base =
     trampoline_func_base + (registry.dyn_trampolines.len() as u32) + if global_ref_fns_info.is_some() { 2 } else { 0 };
   let mut next_extra_func_idx = post_global_ref_base;
-  next_extra_func_idx = codec_plan.register_functions(&mut type_sec, &mut sig_cache, &mut func_sec, next_extra_func_idx);
+  next_extra_func_idx = codec_plan.register_functions(
+    &mut type_sec,
+    &mut sig_cache,
+    &mut func_sec,
+    next_extra_func_idx,
+    GLOBAL_NUMBER_STACK,
+  )?;
+  let rodata_base = HEAP_BASE.max((codec_plan.number_runtime_end() + 7) & !7);
+  for (address, _) in registry.string_pool.values_mut() {
+    *address += rodata_base - HEAP_BASE;
+  }
+  registry.global_ref_base = rodata_base + (((registry.rodata.len() as i32) + 7) & !7);
   next_extra_func_idx = comp_plan.register_functions(
     &mut type_sec,
     &mut sig_cache,
@@ -2069,7 +2079,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     code_sec.function(&start_fn);
   }
 
-  // Static rodata (UTF-8 string literal bytes) lives at HEAP_BASE..global_ref_base,
+  // Static rodata lives after the used runtime regions, before the global reference cells,
   // followed by 16-byte static module `defref` cells up to `heap_start`.
   let heap_start = registry.global_ref_base + (registry.global_refs.len() as i32) * MIN_ALLOC_BYTES;
   let required_pages = (((heap_start as u64) + 65535) >> 16).max(1);
@@ -2102,6 +2112,17 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         shared: false,
       },
       &ConstExpr::i32_const(0),
+    );
+  }
+
+  if !codec_plan.number_format_data.is_empty() {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_STACK_TOP),
     );
   }
 
@@ -2203,9 +2224,18 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     module.section(&elem_sec);
   }
   module.section(&code_sec);
-  if !registry.rodata.is_empty() {
+  if !registry.rodata.is_empty() || !codec_plan.number_format_data.is_empty() {
     let mut data_sec = DataSection::new();
-    data_sec.active(0, &ConstExpr::i32_const(HEAP_BASE), registry.rodata.iter().copied());
+    if !codec_plan.number_format_data.is_empty() {
+      data_sec.active(
+        0,
+        &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_TABLE_BASE),
+        codec_plan.number_format_data.iter().copied(),
+      );
+    }
+    if !registry.rodata.is_empty() {
+      data_sec.active(0, &ConstExpr::i32_const(rodata_base), registry.rodata.iter().copied());
+    }
     module.section(&data_sec);
   }
 
@@ -2290,6 +2320,7 @@ const GLOBAL_TOTAL_ALLOCS: u32 = 2;
 const GLOBAL_REUSE_HITS: u32 = 3;
 const GLOBAL_LARGE_FREE_FINGER: u32 = 4;
 const GLOBAL_REFS_INITED: u32 = 5;
+const GLOBAL_NUMBER_STACK: u32 = 6;
 
 pub(crate) const FN_ALLOC: u32 = 0;
 pub(crate) const FN_FREE: u32 = 1;
