@@ -5454,10 +5454,10 @@ fn build_fn_json_skip_ws() -> Function {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn emit_parse_4hex_digits(f: &mut Function, base: u32, s_len: u32, pos: u32, d_tmp: u32, acc: u32, cnt: u32, ok: u32) {
-  // Parses 4 hex digits starting at `base + pos`, advancing `pos += 4`. Sets `ok = 1` or `0`.
+fn emit_parse_hex_digits(f: &mut Function, base: u32, s_len: u32, pos: u32, d_tmp: u32, acc: u32, cnt: u32, ok: u32, digits: i32) {
+  // Parses a fixed number of hex digits starting at `base + pos` and advances `pos`. Sets `ok = 1` or `0`.
   f.instruction(&Instruction::LocalGet(pos));
-  f.instruction(&Instruction::I32Const(4));
+  f.instruction(&Instruction::I32Const(digits));
   f.instruction(&Instruction::I32Add);
   f.instruction(&Instruction::LocalGet(s_len));
   f.instruction(&Instruction::I32GtU);
@@ -5479,7 +5479,7 @@ fn emit_parse_4hex_digits(f: &mut Function, base: u32, s_len: u32, pos: u32, d_t
     f.instruction(&Instruction::Loop(BlockType::Empty));
     {
       f.instruction(&Instruction::LocalGet(cnt));
-      f.instruction(&Instruction::I32Const(4));
+      f.instruction(&Instruction::I32Const(digits));
       f.instruction(&Instruction::I32GeU);
       f.instruction(&Instruction::BrIf(1));
 
@@ -5726,7 +5726,7 @@ fn build_fn_json_parse_str(plan: &CodecModulePlan) -> Function {
       f.instruction(&Instruction::I32Eq);
       f.instruction(&Instruction::If(BlockType::Empty));
       {
-        emit_parse_4hex_digits(&mut f, 0, 1, 4, 9, 7, 10, 11);
+        emit_parse_hex_digits(&mut f, 0, 1, 4, 9, 7, 10, 11, 4);
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
@@ -5783,7 +5783,7 @@ fn build_fn_json_parse_str(plan: &CodecModulePlan) -> Function {
           f.instruction(&Instruction::I32Const(2));
           f.instruction(&Instruction::I32Add);
           f.instruction(&Instruction::LocalSet(4));
-          emit_parse_4hex_digits(&mut f, 0, 1, 4, 9, 8, 10, 11);
+          emit_parse_hex_digits(&mut f, 0, 1, 4, 9, 8, 10, 11, 4);
           f.instruction(&Instruction::LocalGet(11));
           f.instruction(&Instruction::I32Eqz);
           f.instruction(&Instruction::LocalGet(8));
@@ -8014,7 +8014,7 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
   f.instruction(&Instruction::End);
 
   // Normalize `top_stmt` (`local 10`):
-  // 1) Unwrap a parenthesized expression or a bare scalar, preserving empty collections.
+  // 1) Unwrap a parenthesized expression or a bare scalar, preserving empty EDN collections and buffers.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
   f.instruction(&Instruction::LocalGet(10));
@@ -8040,7 +8040,7 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
     f.instruction(&Instruction::LocalGet(15));
     f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
     emit_bytes_eq_const(&mut f, 16, 17, b"[]");
-    for marker in [b"#{}".as_slice(), b"{}".as_slice()] {
+    for marker in [b"#{}".as_slice(), b"{}".as_slice(), b"buf".as_slice()] {
       emit_bytes_eq_const(&mut f, 16, 17, marker);
       f.instruction(&Instruction::I32Or);
     }
@@ -9313,7 +9313,7 @@ fn build_fn_edn_decode_node(
       f.instruction(&Instruction::I32Const(1));
     }
     ShapeNode::Buffer => {
-      // Expect `(&buffer b0 b1 ...)` or `(buffer b0 b1 ...)`
+      // EDN buffers are written as `buf` followed by two-digit hexadecimal bytes.
       f.instruction(&Instruction::LocalGet(4));
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::I32Const(0));
@@ -9326,6 +9326,27 @@ fn build_fn_edn_decode_node(
       f.instruction(&Instruction::LocalGet(3));
       f.instruction(&Instruction::I32Load(mem_i32(16)));
       f.instruction(&Instruction::LocalTee(8));
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(20)));
+      f.instruction(&Instruction::LocalGet(7));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(10));
+      emit_cirru_load_leaf_ptr_len(&mut f, 0, 10, 14, 4, 5, 6);
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+      emit_bytes_eq_const(&mut f, 5, 6, b"buf");
+      f.instruction(&Instruction::Else);
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::End);
       f.instruction(&Instruction::I32Eqz);
       f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::I32Const(0));
@@ -9384,21 +9405,10 @@ fn build_fn_edn_decode_node(
         emit_cirru_load_leaf_ptr_len(&mut f, 0, 10, 14, 4, 5, 6);
         f.instruction(&Instruction::LocalGet(4));
         f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::LocalGet(11));
-        f.instruction(&Instruction::Call(io + FN_FREE));
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::Return);
-        f.instruction(&Instruction::End);
-
-        f.instruction(&Instruction::LocalGet(5));
         f.instruction(&Instruction::LocalGet(6));
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::I32Const(16));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::Call(plan.fn_parse_num_slice));
-        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::I32Or);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::Call(io + FN_FREE));
@@ -9406,20 +9416,11 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::Return);
         f.instruction(&Instruction::End);
 
-        f.instruction(&Instruction::LocalGet(2));
-        f.instruction(&Instruction::F64Load(mem_f64(16)));
-        f.instruction(&Instruction::LocalTee(16));
-        f.instruction(&Instruction::LocalGet(16));
-        f.instruction(&Instruction::F64Trunc);
-        f.instruction(&Instruction::F64Ne);
-        f.instruction(&Instruction::LocalGet(16));
-        f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-        f.instruction(&Instruction::F64Lt);
-        f.instruction(&Instruction::I32Or);
-        f.instruction(&Instruction::LocalGet(16));
-        f.instruction(&Instruction::F64Const(Ieee64::from(255.0)));
-        f.instruction(&Instruction::F64Gt);
-        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(10));
+        emit_parse_hex_digits(&mut f, 5, 6, 10, 12, 13, 14, 15, 2);
+        f.instruction(&Instruction::LocalGet(15));
+        f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::Call(io + FN_FREE));
@@ -9430,8 +9431,7 @@ fn build_fn_edn_decode_node(
         f.instruction(&Instruction::LocalGet(11));
         f.instruction(&Instruction::LocalGet(9));
         f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::LocalGet(16));
-        f.instruction(&Instruction::I32TruncF64U);
+        f.instruction(&Instruction::LocalGet(13));
         f.instruction(&Instruction::I32Store8(mem_u8(11)));
 
         f.instruction(&Instruction::LocalGet(9));
@@ -10668,6 +10668,7 @@ fn build_fn_map_decode_node(
   let val_i32_local = |k: usize| -> u32 { 2 + base_i32 + (k as u32) * 2 + 1 };
   let val_f64_local = |k: usize| -> u32 { 2 + extra_i32 + 1 + (k as u32) };
   let num_f64 = 2 + extra_i32;
+  let matched_field = 6;
 
   let mut f = Function::new([(extra_i32, ValType::I32), (extra_f64, ValType::F64)]);
 
@@ -11059,6 +11060,8 @@ fn build_fn_map_decode_node(
             f.instruction(&Instruction::LocalGet(4));
             f.instruction(&Instruction::I32GeU);
             f.instruction(&Instruction::BrIf(1));
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::LocalSet(matched_field));
 
             // Entry key and value in `map = local 3`
             f.instruction(&Instruction::LocalGet(3));
@@ -11146,10 +11149,20 @@ fn build_fn_map_decode_node(
                   }
                   f.instruction(&Instruction::I32Const(1));
                   f.instruction(&Instruction::LocalSet(seen_local(fi)));
+                  f.instruction(&Instruction::I32Const(1));
+                  f.instruction(&Instruction::LocalSet(matched_field));
                 }
                 f.instruction(&Instruction::End);
               }
             }
+            f.instruction(&Instruction::End);
+
+            f.instruction(&Instruction::LocalGet(matched_field));
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            emit_cleanup_seen(&mut f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::Return);
             f.instruction(&Instruction::End);
 
             f.instruction(&Instruction::LocalGet(5));
@@ -11623,6 +11636,8 @@ fn build_fn_map_decode_node(
               f.instruction(&Instruction::LocalGet(4));
               f.instruction(&Instruction::I32GeU);
               f.instruction(&Instruction::BrIf(1));
+              f.instruction(&Instruction::I32Const(0));
+              f.instruction(&Instruction::LocalSet(matched_field));
 
               f.instruction(&Instruction::LocalGet(0));
               f.instruction(&Instruction::LocalGet(5));
@@ -11695,9 +11710,19 @@ fn build_fn_map_decode_node(
                   }
                   f.instruction(&Instruction::I32Const(1));
                   f.instruction(&Instruction::LocalSet(seen_local(fi)));
+                  f.instruction(&Instruction::I32Const(1));
+                  f.instruction(&Instruction::LocalSet(matched_field));
                 }
                 f.instruction(&Instruction::End);
               }
+
+              f.instruction(&Instruction::LocalGet(matched_field));
+              f.instruction(&Instruction::I32Eqz);
+              f.instruction(&Instruction::If(BlockType::Empty));
+              emit_cleanup_seen(&mut f);
+              f.instruction(&Instruction::I32Const(0));
+              f.instruction(&Instruction::Return);
+              f.instruction(&Instruction::End);
 
               f.instruction(&Instruction::LocalGet(5));
               f.instruction(&Instruction::I32Const(1));

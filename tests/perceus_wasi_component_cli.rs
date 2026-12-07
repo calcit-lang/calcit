@@ -285,13 +285,27 @@ quote $ defn main! ()
     match (try-decode-map-as ({} (|flag |wrong)) app.main/Flag)
       (:ok f) (println |mismatch-accepted)
       (:err _) (println |wrong-type)
+    match (try-decode-map-as ({} (|score 10) (|extra 99)) app.main/Score)
+      (:ok _) (println |accepted-extra)
+      (:err _) (println |rejected-extra)
+    match (try-parse-cirru-edn-as "|buf FE 00 80" Buffer)
+      (:ok b) (println (.len b))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as |buf Buffer)
+      (:ok b) (println (.len b))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|buf xx" Buffer)
+      (:ok b) (println (.len b))
+      (:err _) (println |invalid-buffer-byte)
+    match (try-parse-cirru-edn-as "|[] 10" Buffer)
+      (:ok b) (println (.len b))
+      (:err _) (println |invalid-buffer-operator)
 "#,
     ],
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected =
-    "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), expected);

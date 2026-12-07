@@ -370,6 +370,21 @@ fn resolve_cabi_type(
   ty: &Arc<CalcitTypeAnnotation>,
   registry: &mut TypeRegistry,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
+  resolve_cabi_type_at_depth(owner, ty, registry, 0)
+}
+
+fn resolve_cabi_type_at_depth(
+  owner: &str,
+  ty: &Arc<CalcitTypeAnnotation>,
+  registry: &mut TypeRegistry,
+  depth: usize,
+) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
+  if depth >= 48 {
+    return Err(PerceusCodegenError::new(
+      owner,
+      "recursive or deeply nested type is not representable in the Canonical ABI adapter",
+    ));
+  }
   let clean = unwrap_schema_alias(ty.as_ref()).unwrap_or_else(|| ty.clone());
   match clean.as_ref() {
     CalcitTypeAnnotation::Unit => Ok((CabiType::Unit, clean)),
@@ -379,7 +394,7 @@ fn resolve_cabi_type(
     CalcitTypeAnnotation::String => Ok((CabiType::String, clean)),
     CalcitTypeAnnotation::Buffer => Ok((CabiType::Buffer, clean)),
     CalcitTypeAnnotation::List(elem) => {
-      let (inner_cabi, _) = resolve_cabi_type(owner, elem, registry)?;
+      let (inner_cabi, _) = resolve_cabi_type_at_depth(owner, elem, registry, depth + 1)?;
       Ok((CabiType::List(Box::new(inner_cabi)), clean))
     }
     CalcitTypeAnnotation::Tuple(items) => {
@@ -387,34 +402,38 @@ fn resolve_cabi_type(
       let _ = ensure_struct_layout(registry, None, clean.as_ref());
       let mut wit_items = Vec::with_capacity(items.len());
       for item in items.iter() {
-        let (ic, _) = resolve_cabi_type(owner, item, registry)?;
+        let (ic, _) = resolve_cabi_type_at_depth(owner, item, registry, depth + 1)?;
         wit_items.push(ic);
       }
       Ok((CabiType::Tuple(wit_items), clean))
     }
-    CalcitTypeAnnotation::Enum(enum_def, args) => resolve_cabi_enum_from_def(owner, &clean, Some(enum_def), args.as_slice(), registry),
-    CalcitTypeAnnotation::Struct(struct_def, args) => {
-      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), args.as_slice(), registry)
+    CalcitTypeAnnotation::Enum(enum_def, args) => {
+      resolve_cabi_enum_from_def(owner, &clean, Some(enum_def), args.as_slice(), registry, depth)
     }
-    CalcitTypeAnnotation::StructValue(struct_def) => resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), &[], registry),
+    CalcitTypeAnnotation::Struct(struct_def, args) => {
+      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), args.as_slice(), registry, depth)
+    }
+    CalcitTypeAnnotation::StructValue(struct_def) => {
+      resolve_cabi_struct_from_def(owner, &clean, Some(struct_def), &[], registry, depth)
+    }
     CalcitTypeAnnotation::TypeRef(raw_name, args) => {
       let stripped = raw_name.trim_start_matches('\'');
       if matches!(stripped, "Option" | "calcit.core/Option") && args.len() == 1 {
         let _ = ensure_enum_layout(registry, None, clean.as_ref());
-        let (inner, _) = resolve_cabi_type(owner, &args[0], registry)?;
+        let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
         return Ok((CabiType::Option(Box::new(inner)), clean));
       }
       if matches!(stripped, "Result" | "calcit.core/Result") && args.len() == 2 {
         let _ = ensure_enum_layout(registry, None, clean.as_ref());
-        let (ok_c, _) = resolve_cabi_type(owner, &args[0], registry)?;
-        let (err_c, _) = resolve_cabi_type(owner, &args[1], registry)?;
+        let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
+        let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
         return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean));
       }
       if ensure_struct_layout(registry, None, clean.as_ref()).is_some() {
-        return resolve_cabi_struct_from_def(owner, &clean, None, args.as_slice(), registry);
+        return resolve_cabi_struct_from_def(owner, &clean, None, args.as_slice(), registry, depth);
       }
       if ensure_enum_layout(registry, None, clean.as_ref()).is_some() {
-        return resolve_cabi_enum_from_def(owner, &clean, None, args.as_slice(), registry);
+        return resolve_cabi_enum_from_def(owner, &clean, None, args.as_slice(), registry, depth);
       }
       Err(PerceusCodegenError::new(
         owner,
@@ -437,6 +456,7 @@ fn resolve_cabi_struct_from_def(
   def_opt: Option<&Arc<CalcitStructDef>>,
   _args: &[Arc<CalcitTypeAnnotation>],
   registry: &mut TypeRegistry,
+  depth: usize,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
   let layout = ensure_struct_layout(registry, def_opt, clean.as_ref()).ok_or_else(|| {
     PerceusCodegenError::new(
@@ -470,7 +490,7 @@ fn resolve_cabi_struct_from_def(
         format!("missing field `:{}` in Perceus StructLayout `{base_key}`", f_tag.ref_str()),
       )
     })?;
-    let (fc, _) = resolve_cabi_type(owner, f_ty, registry)?;
+    let (fc, _) = resolve_cabi_type_at_depth(owner, f_ty, registry, depth + 1)?;
     wit_fields.push((f_tag, fc));
   }
   Ok((
@@ -489,6 +509,7 @@ fn resolve_cabi_enum_from_def(
   def_opt: Option<&Arc<CalcitEnumDef>>,
   args: &[Arc<CalcitTypeAnnotation>],
   registry: &mut TypeRegistry,
+  depth: usize,
 ) -> Result<(CabiType, Arc<CalcitTypeAnnotation>), PerceusCodegenError> {
   let layout = ensure_enum_layout(registry, def_opt, clean.as_ref()).ok_or_else(|| {
     PerceusCodegenError::new(
@@ -506,12 +527,12 @@ fn resolve_cabi_enum_from_def(
     )
   })?;
   if base_key == "calcit.core/Option" && args.len() == 1 {
-    let (inner, _) = resolve_cabi_type(owner, &args[0], registry)?;
+    let (inner, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
     return Ok((CabiType::Option(Box::new(inner)), clean.clone()));
   }
   if base_key == "calcit.core/Result" && args.len() == 2 {
-    let (ok_c, _) = resolve_cabi_type(owner, &args[0], registry)?;
-    let (err_c, _) = resolve_cabi_type(owner, &args[1], registry)?;
+    let (ok_c, _) = resolve_cabi_type_at_depth(owner, &args[0], registry, depth + 1)?;
+    let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
     return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean.clone()));
   }
   let decl_tags: Vec<EdnTag> = if let Some(def) = def_opt {
@@ -529,7 +550,7 @@ fn resolve_cabi_enum_from_def(
     })?;
     let mut payloads = Vec::with_capacity(payload_types.len());
     for pt in payload_types {
-      let (pc, _) = resolve_cabi_type(owner, pt, registry)?;
+      let (pc, _) = resolve_cabi_type_at_depth(owner, pt, registry, depth + 1)?;
       payloads.push(pc);
     }
     wit_variants.push((v_tag, payloads));
@@ -783,6 +804,10 @@ pub(crate) fn prepare_component_for_program(
             }
           }
         }
+        PerceusDefKind::GlobalRef { init, .. } => {
+          let mut local_types = LocalEffTypeMap::new();
+          scan_expr_wasi_usage(&owner, init, options, &mut plan, registry, &mut local_types)?;
+        }
         PerceusDefKind::ImplDef(impl_block) => {
           for (m_tag, method_expr) in &impl_block.methods {
             let m_owner = format!("{owner}#{}", m_tag.ref_str());
@@ -1010,6 +1035,18 @@ pub(crate) fn prepare_component_for_program(
     for k in import_keys {
       let adapter = plan.import_adapters.get(&k).expect("adapter key").clone();
       let (wasm_params, wasm_results) = cabi_import_wasm_sig(&adapter);
+      if let Some(&index) = plan.host_import_map.get(&(adapter.module.clone(), adapter.symbol.clone())) {
+        let previous = &plan.host_imports[index as usize];
+        if previous.params != wasm_params || previous.results != wasm_results {
+          return Err(PerceusCodegenError::new(
+            &k,
+            format!(
+              "conflicting Canonical ABI signatures for import `{}#{}`",
+              adapter.module, adapter.symbol
+            ),
+          ));
+        }
+      }
       let idx = plan.add_import(&adapter.module, &adapter.symbol, wasm_params, wasm_results);
       plan.import_adapters.get_mut(&k).expect("adapter").host_import_idx = idx;
     }
@@ -1519,19 +1556,15 @@ fn is_fs_path_type(ty: &CalcitTypeAnnotation) -> bool {
   }
 }
 
-fn is_nominal_core_type(ty: &CalcitTypeAnnotation, expected_short: &str, expected_full: &str) -> bool {
+fn is_nominal_core_type(ty: &CalcitTypeAnnotation, expected_full: &str) -> bool {
   let clean = unwrap_schema_alias(ty);
   let target = clean.as_deref().unwrap_or(ty);
   match target {
-    CalcitTypeAnnotation::Struct(def, _) => {
-      def.definition_ref.as_deref() == Some(expected_full) || def.name.ref_str() == expected_short
-    }
-    CalcitTypeAnnotation::Enum(def, _) => {
-      def.definition_ref().map(Arc::as_ref) == Some(expected_full) || def.name().ref_str() == expected_short
-    }
+    CalcitTypeAnnotation::Struct(def, _) => def.definition_ref.as_deref() == Some(expected_full),
+    CalcitTypeAnnotation::Enum(def, _) => def.definition_ref().map(Arc::as_ref) == Some(expected_full),
     CalcitTypeAnnotation::TypeRef(name, _) => {
       let s = name.trim_start_matches('\'');
-      s == expected_short || s == expected_full
+      s == expected_full
     }
     _ => false,
   }
@@ -1900,10 +1933,7 @@ impl ComponentModulePlan {
 }
 
 fn validate_http_entry_signature(owner: &str, pf: &PerceusFn) -> Result<(), PerceusCodegenError> {
-  if pf.rest_param.is_some()
-    || pf.params.len() != 1
-    || !is_nominal_core_type(pf.params[0].ty.as_ref(), "HttpRequest", "calcit.core/HttpRequest")
-  {
+  if pf.rest_param.is_some() || pf.params.len() != 1 || !is_nominal_core_type(pf.params[0].ty.as_ref(), "calcit.core/HttpRequest") {
     return Err(PerceusCodegenError::new(
       owner,
       format!("E_WASI_HTTP_ENTRY: `{owner}` parameter schema must be `HttpRequest` returning `Result HttpResponse String`"),
@@ -1911,9 +1941,9 @@ fn validate_http_entry_signature(owner: &str, pf: &PerceusFn) -> Result<(), Perc
   }
   let ret_clean = unwrap_schema_alias(pf.return_ty.as_ref()).unwrap_or_else(|| pf.return_ty.clone());
   let args = extract_applied_type_args(ret_clean.as_ref());
-  let is_res = is_nominal_core_type(ret_clean.as_ref(), "Result", "calcit.core/Result")
+  let is_res = is_nominal_core_type(ret_clean.as_ref(), "calcit.core/Result")
     && args.len() == 2
-    && is_nominal_core_type(args[0].as_ref(), "HttpResponse", "calcit.core/HttpResponse")
+    && is_nominal_core_type(args[0].as_ref(), "calcit.core/HttpResponse")
     && matches!(
       unwrap_schema_alias(args[1].as_ref()).as_deref().unwrap_or_else(|| args[1].as_ref()),
       CalcitTypeAnnotation::String
