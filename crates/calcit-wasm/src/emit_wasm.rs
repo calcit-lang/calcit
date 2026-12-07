@@ -2311,17 +2311,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   let wasm_bytes = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component && !emit_core {
     match world {
       WasiWorld::Command => calcit_bindgen::package_wasi_command(&wasm_bytes)?,
-      WasiWorld::Http => {
-        if http_outgoing::core_imports_upstream(&wasm_bytes)? {
-          http_outgoing::package(wasm_bytes)?
-        } else if http_outgoing::core_imports_module(&wasm_bytes, "wasi:cli/environment@0.2.12")? {
-          http_outgoing::package_service_component(wasm_bytes)?
-        } else if component_import_adapters.is_empty() {
-          calcit_bindgen::package_wasi_http_proxy(&wasm_bytes)?
-        } else {
-          calcit_bindgen::package_wasi_http_service(&wasm_bytes)?
-        }
-      }
+      WasiWorld::Http => http_outgoing::package_wasi_http_component(wasm_bytes, !component_import_adapters.is_empty())?,
       WasiWorld::Realtime => realtime_server::package_realtime_component(wasm_bytes)?,
     }
   } else {

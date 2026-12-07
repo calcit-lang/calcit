@@ -2217,7 +2217,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     .map_err(|err| PerceusCodegenError::new("module", format!("emitted invalid WebAssembly: {err}")))?;
 
   if options.boundary == crate::WasmBoundary::Component && !options.emit_core {
-    return crate::perceus_component::package_perceus_component(bytes, options);
+    return crate::perceus_component::package_perceus_component(bytes, options, &comp_plan);
   }
 
   Ok(bytes)

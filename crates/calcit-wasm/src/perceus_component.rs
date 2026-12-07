@@ -1957,39 +1957,24 @@ fn validate_http_entry_signature(owner: &str, pf: &PerceusFn) -> Result<(), Perc
   Ok(())
 }
 
-pub(crate) fn package_perceus_component(bytes: Vec<u8>, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
+pub(crate) fn package_perceus_component(
+  bytes: Vec<u8>,
+  options: &PerceusWasmOptions,
+  plan: &ComponentModulePlan,
+) -> Result<Vec<u8>, PerceusCodegenError> {
   if !options.wasi {
     // Generic `calcit wasm --boundary component --perceus` emits the Canonical ABI core module.
     return Ok(bytes);
   }
   match options.world {
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
-    WasiWorld::Http => {
-      if core_module_imports(&bytes, "wasi:cli/environment@0.2.12") {
-        crate::emit_wasm::http_outgoing::package_service_component(bytes)
-          .map_err(|e| PerceusCodegenError::new("package_wasi_http_service", e))
-      } else {
-        calcit_bindgen::package_wasi_http_proxy(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_http_proxy", e))
-      }
-    }
+    WasiWorld::Http => crate::emit_wasm::http_outgoing::package_wasi_http_component(bytes, !plan.import_adapters.is_empty())
+      .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e)),
     WasiWorld::Realtime => Err(PerceusCodegenError::new(
       "package_wasi_realtime",
       "`--world realtime` is not supported on `--perceus`",
     )),
   }
-}
-
-fn core_module_imports(bytes: &[u8], target_module: &str) -> bool {
-  for payload in wasmparser::Parser::new(0).parse_all(bytes).flatten() {
-    if let wasmparser::Payload::ImportSection(reader) = payload {
-      for imp in reader.into_imports().flatten() {
-        if imp.module == target_module {
-          return true;
-        }
-      }
-    }
-  }
-  false
 }
 
 // ---------------------------------------------------------------------------
