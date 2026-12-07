@@ -1741,6 +1741,10 @@ impl<'a> CoreLintEnv<'a> {
         let e = self.lookup_enum_by_name(name, current_ns)?;
         Some((e, args.as_ref().clone()))
       }
+      _ if is_any_enum_type(&unfolded) => self
+        .lookup_enum_by_name("calcit.core/AnonymousEnum", current_ns)
+        .or_else(|| Some(STATIC_ANONYMOUS_ENUM_DEF.clone()))
+        .map(|e| (e, vec![])),
       _ => None,
     }
   }
@@ -2268,14 +2272,14 @@ impl<'a> CoreLintEnv<'a> {
   ) -> Option<Arc<CalcitTypeAnnotation>> {
     let u_left = self.unfold_type_alias(left, current_ns);
     let u_right = self.unfold_type_alias(right, current_ns);
-    if contains_dynamic_type(&u_left) || contains_dynamic_type(&u_right) {
-      return None;
-    }
     if matches!(u_left.as_ref(), CalcitTypeAnnotation::Never) {
       return Some(right.clone());
     }
     if matches!(u_right.as_ref(), CalcitTypeAnnotation::Never) {
       return Some(left.clone());
+    }
+    if contains_dynamic_type(&u_left) || contains_dynamic_type(&u_right) {
+      return None;
     }
     if self.is_subtype(&u_left, &u_right, current_ns) {
       return Some(right.clone());
@@ -2681,6 +2685,16 @@ fn is_any_struct_type(ty: &CalcitTypeAnnotation) -> bool {
 fn is_any_enum_type(ty: &CalcitTypeAnnotation) -> bool {
   ty.open_family_name() == Some("AnyEnum") || matches!(ty, CalcitTypeAnnotation::AnonymousEnum)
 }
+
+static STATIC_ANONYMOUS_ENUM_DEF: LazyLock<Arc<CalcitEnumDef>> = LazyLock::new(|| {
+  let struct_def = CalcitStructDef::from_fields(EdnTag::new("AnonymousEnum"), vec![]);
+  let struct_val = crate::calcit::CalcitStructValue::from_values(Arc::new(struct_def), vec![]);
+  Arc::new(
+    CalcitEnumDef::from_struct(struct_val)
+      .expect("empty AnonymousEnum struct is valid")
+      .with_definition_ref(CORE_NS, "AnonymousEnum"),
+  )
+});
 
 /// `::` tuples are typed as `calcit.core/AnonymousEnum`, whose variants and payloads are open.
 fn is_anonymous_enum_def(def: &CalcitEnumDef) -> bool {
@@ -3859,8 +3873,10 @@ fn verify_expr(
         );
       }
       let init_ty = verify_expr(ctx, init, scope, report, errors);
+      let unannotated_decode_let = ctx.allow_decode_dyn && matches!(binding.ty.as_ref(), CalcitTypeAnnotation::Never);
       if let Some(actual_init) = &init_ty
         && !contains_dynamic_type(&binding.ty)
+        && !unannotated_decode_let
         && !env.is_subtype(actual_init, &binding.ty, ns)
       {
         push_err(
@@ -3882,7 +3898,9 @@ fn verify_expr(
         .as_ref()
         .and_then(|ty| env.resolve_to_fn(ty, ns))
         .is_some_and(|sig| matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Never));
-      let scope_binding_ty = if (proven_diverging_fn
+      let scope_binding_ty = if unannotated_decode_let && let Some(actual_init) = &init_ty {
+        actual_init.clone()
+      } else if (proven_diverging_fn
         || matches!(
           binding.ty.as_ref(),
           CalcitTypeAnnotation::Custom(c)
@@ -3955,36 +3973,31 @@ fn verify_expr(
       let (Some(t1), Some(t2)) = (then_ty, else_ty) else {
         return None;
       };
-      let expr_is_union = matches!(
-        env.unfold_raw(&expr.ty, ns).as_ref(),
-        CalcitTypeAnnotation::TypeRef(u_name, u_args) if u_args.is_empty() && env.resolve_union_members_flat(u_name, ns).is_some()
-      );
-      let Some(joined) = env
-        .join_types(&t1, &t2, ns)
-        .or_else(|| {
-          (expr_is_union && !contains_dynamic_type(&expr.ty) && env.is_subtype(&t1, &expr.ty, ns) && env.is_subtype(&t2, &expr.ty, ns))
-            .then(|| expr.ty.clone())
-        })
-        .or_else(|| {
-          if !ctx.allow_decode_dyn || (!contains_dynamic_type(&t1) && !contains_dynamic_type(&t2)) {
-            return None;
-          }
-          if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(&t1, ns), env.resolve_enum(&t2, ns))
-            && same_enum_identity(&e1, &e2)
-            && a1.len() == a2.len()
-          {
-            let joined_args: Vec<Arc<CalcitTypeAnnotation>> = a1
-              .iter()
-              .zip(a2.iter())
-              .map(|(x, y)| env.join_types(x, y, ns).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
-              .collect();
-            return Some(Arc::new(CalcitTypeAnnotation::Enum(e1, Arc::new(joined_args))));
-          }
-          if contains_dynamic_type(&expr.ty) {
-            return Some(expr.ty.clone());
-          }
-          Some(Arc::new(CalcitTypeAnnotation::Dynamic))
-        })
+      let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
+      let Some(joined) =
+        (expr_is_union && !contains_dynamic_type(&expr.ty) && env.is_subtype(&t1, &expr.ty, ns) && env.is_subtype(&t2, &expr.ty, ns))
+          .then(|| expr.ty.clone())
+          .or_else(|| env.join_types(&t1, &t2, ns))
+          .or_else(|| {
+            if !ctx.allow_decode_dyn || (!contains_dynamic_type(&t1) && !contains_dynamic_type(&t2)) {
+              return None;
+            }
+            if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(&t1, ns), env.resolve_enum(&t2, ns))
+              && same_enum_identity(&e1, &e2)
+              && a1.len() == a2.len()
+            {
+              let joined_args: Vec<Arc<CalcitTypeAnnotation>> = a1
+                .iter()
+                .zip(a2.iter())
+                .map(|(x, y)| env.join_types(x, y, ns).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
+                .collect();
+              return Some(Arc::new(CalcitTypeAnnotation::Enum(e1, Arc::new(joined_args))));
+            }
+            if contains_dynamic_type(&expr.ty) {
+              return Some(expr.ty.clone());
+            }
+            Some(Arc::new(CalcitTypeAnnotation::Dynamic))
+          })
       else {
         push_err(
           errors,
@@ -4125,8 +4138,11 @@ fn verify_expr(
       let arg_tys: Vec<Option<Arc<CalcitTypeAnnotation>>> = args.iter().map(|a| verify_expr(ctx, a, scope, report, errors)).collect();
       let resolved_args: Vec<Arc<CalcitTypeAnnotation>> = arg_tys.into_iter().collect::<Option<Vec<_>>>()?;
 
-      if ctx.allow_decode_dyn && matches!(callee_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
-        // An open callee yields an open result; the node annotation is not trusted without a cast.
+      if ctx.allow_decode_dyn
+        && (matches!(callee_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+          || (ctx.js_target_mode && matches!(callee_ty.as_ref(), CalcitTypeAnnotation::JsObject)))
+      {
+        // An open or host-module callee at an authorized decode boundary yields an open result.
         return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
       }
 
@@ -4429,6 +4445,13 @@ fn verify_expr(
 
     TypedExprKind::StructFieldUpdate { target, updates } => {
       let target_ty = verify_expr(ctx, target, scope, report, errors)?;
+      let unfolded_target = env.unfold_type_alias(&target_ty, ns);
+      if ctx.allow_decode_dyn && is_any_struct_type(&unfolded_target) {
+        for upd in updates {
+          let _ = verify_expr(ctx, &upd.value, scope, report, errors);
+        }
+        return Some(target_ty);
+      }
       let Some((struct_def, type_args)) = env.resolve_struct(&target_ty, ns) else {
         push_err(
           errors,
@@ -5201,6 +5224,7 @@ fn verify_match_expr(
 
   if let Some(explicit_def) = explicit_enum_def
     && !same_enum_identity(explicit_def, &resolved_enum)
+    && !(is_anonymous_enum_def(explicit_def) && is_anonymous_enum_def(&resolved_enum))
   {
     push_err(
       errors,
@@ -5272,9 +5296,17 @@ fn verify_match_expr(
               arm_scope.insert((binding.sym.clone(), binding.idx), binding.ty.clone());
             }
             if let Some(arm_ty) = verify_expr(ctx, &arm.body, &arm_scope, report, errors) {
+              let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
               joined_arm_ty = match joined_arm_ty {
                 None => Some(arm_ty),
-                Some(prev) => match env.join_types(&prev, &arm_ty, ns) {
+                Some(prev) => match (expr_is_union
+                  && !contains_dynamic_type(&expr.ty)
+                  && env.is_subtype(&prev, &expr.ty, ns)
+                  && env.is_subtype(&arm_ty, &expr.ty, ns))
+                .then(|| expr.ty.clone())
+                .or_else(|| env.join_types(&prev, &arm_ty, ns))
+                .or_else(|| ctx.allow_decode_dyn.then(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
+                {
                   Some(next) => Some(next),
                   None => {
                     push_err(
@@ -5391,9 +5423,17 @@ fn verify_match_expr(
     }
 
     if let Some(arm_ty) = verify_expr(ctx, &arm.body, &arm_scope, report, errors) {
+      let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
       joined_arm_ty = match joined_arm_ty {
         None => Some(arm_ty),
-        Some(prev) => match env.join_types(&prev, &arm_ty, ns) {
+        Some(prev) => match (expr_is_union
+          && !contains_dynamic_type(&expr.ty)
+          && env.is_subtype(&prev, &expr.ty, ns)
+          && env.is_subtype(&arm_ty, &expr.ty, ns))
+        .then(|| expr.ty.clone())
+        .or_else(|| env.join_types(&prev, &arm_ty, ns))
+        .or_else(|| ctx.allow_decode_dyn.then(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
+        {
           Some(next) => Some(next),
           None => {
             push_err(
@@ -5783,11 +5823,19 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
           .is_some_and(|(e, _)| e.definition_ref().map(AsRef::as_ref) == Some(full.as_str()) || e.name().ref_str() == def_name)
       })
       .or_else(|| {
-        // Without a union member, only a non-generic enum has a unique static type.
-        env
-          .lookup_enum_by_name(&full, ns)
-          .filter(|e| e.generics().is_empty())
-          .map(|e| Arc::new(CalcitTypeAnnotation::EnumValue(e)))
+        // Without a union member, only a non-generic enum has a unique static type;
+        // on explicit `(:open :decode|:reflect)` boundaries, instantiate generic slots as `Dynamic`.
+        env.lookup_enum_by_name(&full, ns).and_then(|e| {
+          if e.generics().is_empty() {
+            Some(Arc::new(CalcitTypeAnnotation::EnumValue(e)))
+          } else if ctx.allow_decode_dyn {
+            let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+            let dyn_args = vec![dyn_ty; e.generics().len()];
+            Some(Arc::new(CalcitTypeAnnotation::Enum(e, Arc::new(dyn_args))))
+          } else {
+            None
+          }
+        })
       });
       if let Some(target_ty) = narrowed {
         set_narrowed_local(&mut then_scope, sym, *idx, target_ty);
@@ -6043,7 +6091,10 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
         "fn?" => {
           if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
             set_narrowed_local(&mut then_scope, sym, *idx, m);
-          } else if ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject) {
+          } else if (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
+            || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+            || (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
+          {
             set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
           }
         }
@@ -6183,7 +6234,10 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
       CalcitProc::FnQuestion => {
         if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
-        } else if ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject) {
+        } else if (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
+          || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          || (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
+        {
           set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
         }
       }
@@ -6978,6 +7032,9 @@ fn verify_call_spread_direct_call(
     return None;
   }
   let callee_ty = &arg_tys[0];
+  if ctx.allow_decode_dyn && (matches!(callee_ty.as_ref(), CalcitTypeAnnotation::Dynamic) || is_any_fn_type(callee_ty)) {
+    return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
+  }
   let Some(fn_sig) = ctx.env.resolve_to_fn(callee_ty, ctx.ns) else {
     push_err(
       errors,
@@ -7773,7 +7830,9 @@ fn verify_proc_call(
       match unfolded_map.as_ref() {
         CalcitTypeAnnotation::Map(k_ty, v_ty) => {
           // An empty `Map<Never, Never>` accepts any closed key and yields `none`.
-          let key_ok = if matches!(k_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          let key_ok = if ctx.allow_decode_dyn && matches!(k_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            true
+          } else if matches!(k_ty.as_ref(), CalcitTypeAnnotation::Never) {
             !contains_dynamic_type(key_arg)
           } else {
             ctx.env.is_subtype(key_arg, k_ty, ctx.ns)
@@ -7821,40 +7880,48 @@ fn verify_proc_call(
           let mut cur_k = k_ty.clone();
           let mut cur_v = v_ty.clone();
           for pair in rest.as_chunks::<2>().0 {
-            cur_k = match ctx.env.join_types(&cur_k, &pair[0], ctx.ns) {
-              Some(joined) if matches!(k_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[0], k_ty, ctx.ns) => {
-                joined
-              }
-              _ => {
-                push_err(
-                  errors,
-                  ctx.owner,
-                  CoreLintErrorKind::TypeMismatch,
-                  format!(
-                    "`&map:assoc` key `{}` is incompatible with map key `{}`",
-                    pair[0].to_brief_string(),
-                    k_ty.to_brief_string()
-                  ),
-                );
-                cur_k
+            cur_k = if ctx.allow_decode_dyn && matches!(k_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              cur_k
+            } else {
+              match ctx.env.join_types(&cur_k, &pair[0], ctx.ns) {
+                Some(joined) if matches!(k_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[0], k_ty, ctx.ns) => {
+                  joined
+                }
+                _ => {
+                  push_err(
+                    errors,
+                    ctx.owner,
+                    CoreLintErrorKind::TypeMismatch,
+                    format!(
+                      "`&map:assoc` key `{}` is incompatible with map key `{}`",
+                      pair[0].to_brief_string(),
+                      k_ty.to_brief_string()
+                    ),
+                  );
+                  cur_k
+                }
               }
             };
-            cur_v = match ctx.env.join_types(&cur_v, &pair[1], ctx.ns) {
-              Some(joined) if matches!(v_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[1], v_ty, ctx.ns) => {
-                joined
-              }
-              _ => {
-                push_err(
-                  errors,
-                  ctx.owner,
-                  CoreLintErrorKind::TypeMismatch,
-                  format!(
-                    "`&map:assoc` value `{}` is incompatible with map value `{}`",
-                    pair[1].to_brief_string(),
-                    v_ty.to_brief_string()
-                  ),
-                );
-                cur_v
+            cur_v = if ctx.allow_decode_dyn && matches!(v_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              cur_v
+            } else {
+              match ctx.env.join_types(&cur_v, &pair[1], ctx.ns) {
+                Some(joined) if matches!(v_ty.as_ref(), CalcitTypeAnnotation::Never) || ctx.env.is_subtype(&pair[1], v_ty, ctx.ns) => {
+                  joined
+                }
+                _ => {
+                  push_err(
+                    errors,
+                    ctx.owner,
+                    CoreLintErrorKind::TypeMismatch,
+                    format!(
+                      "`&map:assoc` value `{}` is incompatible with map value `{}`",
+                      pair[1].to_brief_string(),
+                      v_ty.to_brief_string()
+                    ),
+                  );
+                  cur_v
+                }
               }
             };
           }
@@ -8054,8 +8121,27 @@ fn verify_proc_call(
             }
           })
           .collect();
-        let val_ty = join_homogeneous_elements(ctx, label, &field_tys, errors)?;
-        return Some(Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), val_ty)));
+        let mut field_join_errs = Vec::new();
+        if let Some(val_ty) = join_homogeneous_elements(ctx, label, &field_tys, &mut field_join_errs)
+          && field_join_errs.is_empty()
+        {
+          return Some(Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), val_ty)));
+        }
+        if ctx.allow_decode_dyn {
+          return Some(Arc::new(CalcitTypeAnnotation::Map(
+            Arc::new(CalcitTypeAnnotation::Tag),
+            Arc::new(CalcitTypeAnnotation::Dynamic),
+          )));
+        }
+        errors.extend(field_join_errs);
+        return None;
+      }
+      let unfolded_a = ctx.env.unfold_type_alias(a, ctx.ns);
+      if ctx.allow_decode_dyn && is_any_struct_type(&unfolded_a) {
+        return Some(Arc::new(CalcitTypeAnnotation::Map(
+          Arc::new(CalcitTypeAnnotation::Tag),
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+        )));
       }
       push_err(
         errors,
@@ -10008,7 +10094,9 @@ fn instantiate_poly_fn_against(
 
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
   for (idx, expected_param) in expected.arg_types.iter().enumerate() {
-    if mentions_any_type_var(expected_param, unsolved_callee_generics) || contains_dynamic_type(expected_param) {
+    if mentions_any_type_var(expected_param, unsolved_callee_generics)
+      || (!ctx.allow_decode_dyn && contains_dynamic_type(expected_param))
+    {
       continue;
     }
     let Some(tmpl) = fresh_args.get(idx).or(fresh_rest.as_ref()) else {
@@ -10019,7 +10107,7 @@ fn instantiate_poly_fn_against(
     }
   }
   if !mentions_any_type_var(&expected.return_type, unsolved_callee_generics)
-    && !contains_dynamic_type(&expected.return_type)
+    && (!ctx.allow_decode_dyn && !contains_dynamic_type(&expected.return_type) || ctx.allow_decode_dyn)
     && !matches!(expected.return_type.as_ref(), CalcitTypeAnnotation::AnonymousEnum)
     && !bind_generic_vars(env, &fresh_ret, &expected.return_type, &fresh_names, &mut bindings, current_ns)
   {

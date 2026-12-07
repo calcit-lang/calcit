@@ -2936,7 +2936,7 @@ fn lower_expr(
         .map(|(k, v)| (lower_expr(k, scope, compiled), lower_expr(v, scope, compiled)))
         .collect();
       let key_ty = infer_homogeneous_type(entries.iter().map(|(k, _)| &k.ty));
-      let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+      let val_ty = infer_map_val_type(&entries, &key_ty);
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
@@ -3417,7 +3417,7 @@ fn lower_list_expr(
         entries.push((lower_expr(pair[0], scope, compiled), lower_expr(pair[1], scope, compiled)));
       }
       let key_ty = infer_homogeneous_type(entries.iter().map(|(k, _)| &k.ty));
-      let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+      let val_ty = infer_map_val_type(&entries, &key_ty);
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
@@ -3692,8 +3692,11 @@ fn lower_list_expr(
       let callee_ty = normalize_lexical_type_vars(&lookup_import_type(import, compiled));
       specialize_import_hof_callbacks(import, &callee_ty, &raw_args, &mut args, scope, compiled);
       if let Some(fn_sig) = callee_ty.resolve_to_fn() {
-        for (expected, arg) in fn_sig.arg_types.iter().zip(args.iter_mut()) {
-          if !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic) && !expected.contains_type_var() {
+        for (idx, arg) in args.iter_mut().enumerate() {
+          if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
+            && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
+            && !expected.contains_type_var()
+          {
             coerce_expr_to_expected_type(arg, expected);
           }
         }
@@ -4622,8 +4625,86 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       }
       _ => {}
     },
-    _ => {}
+    _ => {
+      if matches!(&expr.kind, TypedExprKind::MapLiteral { entries, .. } if !entries.is_empty()) {
+        try_coerce_map_literal_to_union(expr, &expanded);
+      }
+    }
   }
+}
+
+#[inline(never)]
+fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTypeAnnotation>) {
+  let union_def = expanded.resolve_to_union().or_else(|| match expanded.as_ref() {
+    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+      Calcit::UnionDef(u) => Some(u.clone()),
+      _ => None,
+    },
+    _ => None,
+  });
+  let Some(u) = union_def else {
+    return;
+  };
+  let mut map_members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+  for m in u.members() {
+    let exp_m = CalcitTypeAnnotation::expand_schema_alias(&m);
+    if matches!(exp_m.as_ref(), CalcitTypeAnnotation::Map(_, _)) && !map_members.iter().any(|existing| existing == &m) {
+      map_members.push(m);
+    }
+  }
+  if map_members.len() == 1 {
+    let target_map = map_members.pop().expect("checked len 1");
+    let mut trial = Box::new(expr.clone());
+    coerce_expr_to_expected_type(&mut trial, &target_map);
+    if let (CalcitTypeAnnotation::Map(k_exp, v_exp), TypedExprKind::MapLiteral { entries, .. }) =
+      (CalcitTypeAnnotation::expand_schema_alias(&target_map).as_ref(), &trial.kind)
+      && entries.iter().all(|(k, v)| {
+        !is_dynamic_expr_type(&k.ty)
+          && !is_dynamic_expr_type(&v.ty)
+          && k.ty.as_ref().is_proven_for(k_exp.as_ref())
+          && v.ty.as_ref().is_proven_for(v_exp.as_ref())
+      })
+    {
+      *expr = *trial;
+    }
+  }
+}
+
+fn infer_map_val_type(entries: &[(TypedExpr, TypedExpr)], key_ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+  if matches!(val_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+    && !entries.is_empty()
+    && !is_dynamic_expr_type(key_ty)
+    && entries.iter().all(|(_, v)| !is_dynamic_expr_type(&v.ty))
+  {
+    let mut member_forms: Vec<Calcit> = Vec::new();
+    for (_, v) in entries {
+      if matches!(v.ty.as_ref(), CalcitTypeAnnotation::Never) {
+        continue;
+      }
+      if let CalcitTypeAnnotation::Custom(c) = v.ty.as_ref()
+        && let Calcit::UnionDef(u) = c.as_ref()
+        && u.name.ref_str() == "BranchJoin"
+      {
+        for f in u.member_forms.iter() {
+          if !member_forms.contains(f) {
+            member_forms.push(f.clone());
+          }
+        }
+      } else {
+        let form = branch_join_member_to_calcit(&v.ty);
+        if !member_forms.contains(&form) {
+          member_forms.push(form);
+        }
+      }
+    }
+    if member_forms.len() >= 2 {
+      return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
+        crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), member_forms),
+      )))));
+    }
+  }
+  val_ty
 }
 
 fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<CalcitTypeAnnotation>>) -> Arc<CalcitTypeAnnotation> {
@@ -5094,34 +5175,68 @@ fn lookup_trait_method_return_type(
   method_name: &str,
   receiver_ty: &Arc<CalcitTypeAnnotation>,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
+  lookup_trait_method_return_type_with_args(trait_def, method_name, receiver_ty, &[])
+}
+
+fn lookup_trait_method_return_type_with_args(
+  trait_def: &CalcitTrait,
+  method_name: &str,
+  receiver_ty: &Arc<CalcitTypeAnnotation>,
+  args: &[TypedExpr],
+) -> Option<Arc<CalcitTypeAnnotation>> {
   let method_ty = lookup_trait_method_type(trait_def, method_name)?;
   let fn_sig = method_ty.resolve_to_fn()?;
   let mut bindings = HashMap::new();
   bindings.insert(Arc::from("Self"), receiver_ty.clone());
+  bindings.insert(Arc::from("'Self"), receiver_ty.clone());
+  if let Some(CalcitTypeAnnotation::TypeVar(recv_tv)) = fn_sig.arg_types.first().map(AsRef::as_ref) {
+    let bare = recv_tv.trim_start_matches('\'');
+    bindings.insert(recv_tv.clone(), receiver_ty.clone());
+    bindings.insert(Arc::from(bare), receiver_ty.clone());
+    bindings.insert(Arc::from(format!("'{bare}")), receiver_ty.clone());
+  }
+  for (param_ty, arg_expr) in fn_sig.arg_types.iter().skip(1).zip(args.iter()) {
+    if let CalcitTypeAnnotation::TypeVar(tv) = param_ty.as_ref()
+      && !matches!(arg_expr.ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+    {
+      let bare = tv.trim_start_matches('\'');
+      bindings.entry(tv.clone()).or_insert_with(|| arg_expr.ty.clone());
+      bindings.entry(Arc::from(bare)).or_insert_with(|| arg_expr.ty.clone());
+      bindings.entry(Arc::from(format!("'{bare}"))).or_insert_with(|| arg_expr.ty.clone());
+    }
+  }
   Some(fn_sig.return_type.substitute_type_vars(&bindings))
 }
 
 fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+  resolve_method_return_type_for_trait_args(receiver_ty, method_name, &[])
+}
+
+fn resolve_method_return_type_for_trait_args(
+  receiver_ty: &Arc<CalcitTypeAnnotation>,
+  method_name: &str,
+  args: &[TypedExpr],
+) -> Option<Arc<CalcitTypeAnnotation>> {
   match receiver_ty.as_ref() {
     CalcitTypeAnnotation::DynTrait(trait_def) | CalcitTypeAnnotation::Trait(trait_def) => {
-      lookup_trait_method_return_type(trait_def, method_name, receiver_ty)
+      lookup_trait_method_return_type_with_args(trait_def, method_name, receiver_ty, args)
     }
     CalcitTypeAnnotation::TraitSet(traits) => traits
       .iter()
-      .find_map(|t| lookup_trait_method_return_type(t, method_name, receiver_ty)),
+      .find_map(|t| lookup_trait_method_return_type_with_args(t, method_name, receiver_ty, args)),
     _ => {
       let ext_traits = extract_external_traits_from_type(receiver_ty.as_ref());
       if !ext_traits.is_empty() {
         return ext_traits
           .iter()
-          .find_map(|t| lookup_trait_method_return_type(t, method_name, receiver_ty));
+          .find_map(|t| lookup_trait_method_return_type_with_args(t, method_name, receiver_ty, args));
       }
       if let Some((trait_def, _)) = receiver_ty.resolve_to_source_trait_with_ref() {
-        return lookup_trait_method_return_type(&trait_def, method_name, receiver_ty);
+        return lookup_trait_method_return_type_with_args(&trait_def, method_name, receiver_ty, args);
       }
       let expanded = CalcitTypeAnnotation::expand_schema_alias(receiver_ty);
       if !Arc::ptr_eq(&expanded, receiver_ty) && expanded.as_ref() != receiver_ty.as_ref() {
-        return resolve_method_return_type(&expanded, method_name);
+        return resolve_method_return_type_for_trait_args(&expanded, method_name, args);
       }
       let impls: Vec<Arc<CalcitImpl>> = if let Some(s) = receiver_ty.resolve_to_struct() {
         s.impls
@@ -5130,7 +5245,7 @@ fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_na
       };
       for imp in impls {
         if let Some(origin) = imp.origin()
-          && let Some(ret) = lookup_trait_method_return_type(origin, method_name, receiver_ty)
+          && let Some(ret) = lookup_trait_method_return_type_with_args(origin, method_name, receiver_ty, args)
         {
           return Some(ret);
         }
@@ -5150,7 +5265,7 @@ fn resolve_method_return_type_with_args(
   method_name: &str,
   args: &[TypedExpr],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if let Some(ret) = resolve_method_return_type(receiver_ty, method_name)
+  if let Some(ret) = resolve_method_return_type_for_trait_args(receiver_ty, method_name, args)
     && !matches!(ret.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
     && !ret.contains_type_var()
   {
@@ -5159,7 +5274,7 @@ fn resolve_method_return_type_with_args(
   if let Some(builtin) = infer_builtin_receiver_method_return_type(receiver_ty, method_name, args) {
     return Some(normalize_lexical_type_vars(&builtin));
   }
-  resolve_method_return_type(receiver_ty, method_name).map(|r| normalize_lexical_type_vars(&r))
+  resolve_method_return_type_for_trait_args(receiver_ty, method_name, args).map(|r| normalize_lexical_type_vars(&r))
 }
 
 fn infer_builtin_receiver_method_return_type(

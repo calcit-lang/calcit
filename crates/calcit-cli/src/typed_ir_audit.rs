@@ -530,9 +530,36 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     }
   };
 
+  let lint_owner_in_entry_defs = |owner: &str, entry_defs: &BTreeSet<(String, String)>| -> bool {
+    let Some((ns, rest)) = owner.split_once('/') else {
+      return false;
+    };
+    let def_part = rest.split('/').next().unwrap_or(rest);
+    if entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) {
+      return true;
+    }
+    if let Some((impl_base, _)) = def_part.split_once('.') {
+      return entry_defs.contains(&(ns.to_owned(), impl_base.to_owned()));
+    }
+    false
+  };
+
   crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
     let compiled = program::clone_compiled_program_snapshot()?;
     let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
+    // Run Core Lint before pruning already-visited cross-entry dependencies so shared
+    // definitions, structs, enums, and traits stay resolvable in `CoreLintEnv`.
+    let (_, full_lint_errors) = lint_typed_program(&typed_program);
+    let (_, full_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let entry_lint_errors: Vec<CoreLintError> = full_lint_errors
+      .into_iter()
+      .filter(|err| lint_owner_in_entry_defs(&err.owner, entry_defs))
+      .collect();
+    let entry_js_lint_errors: Vec<CoreLintError> = full_js_lint_errors
+      .into_iter()
+      .filter(|err| lint_owner_in_entry_defs(&err.owner, entry_defs))
+      .collect();
+
     typed_program.modules.retain(|ns, module| {
       module
         .defs
@@ -543,8 +570,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     let entry_audit = audit_static_core_ir(&typed_program);
     let entry_js_audit = audit_typed_js_target_ir(&typed_program);
     let entry_wasm_imports = collect_wasm_import_definitions(&typed_program);
-    let (entry_lint_report, entry_lint_errors) = lint_typed_program(&typed_program);
-    let (_, entry_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let (entry_lint_report, _) = lint_typed_program(&typed_program);
     let entry_perceus = lower_perceus_program(&typed_program);
     let entry_perceus_errors = match verify_perceus_program(&entry_perceus) {
       Ok(()) => Vec::new(),

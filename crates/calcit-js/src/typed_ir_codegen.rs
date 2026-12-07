@@ -1391,7 +1391,7 @@ impl<'a> EmitContext<'a> {
 }
 
 /// Emit all definitions in a [`TypedModule`] in a declaration-safe order:
-/// traits -> structs/enums -> functions -> impls -> global refs -> constants.
+/// traits -> structs/enums -> functions -> impls -> topologically ordered constants & global refs.
 fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out: &mut String) -> HashSet<Arc<str>> {
   let mut traits = Vec::new();
   let mut types = Vec::new();
@@ -1411,13 +1411,18 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
     }
   }
 
+  let mut value_defs = Vec::with_capacity(consts.len() + refs.len());
+  value_defs.extend(consts);
+  value_defs.extend(refs);
+  let ordered_values = topo_sort_module_value_defs(&module.namespace, value_defs);
+
   let policy_allows_js_ffi = matches!(
     calcit_core::program::active_feature_policy("js-ffi"),
     calcit_core::snapshot::FeaturePolicy::Allow
   );
   let mut emitted_defs: HashSet<Arc<str>> = HashSet::new();
 
-  for def in traits.into_iter().chain(types).chain(fns).chain(impls).chain(refs).chain(consts) {
+  for def in traits.into_iter().chain(types).chain(fns).chain(impls).chain(ordered_values) {
     let is_reachable = ctx
       .reachable_defs
       .is_none_or(|reached| reached.contains(&(def.ns.clone(), def.name.clone())));
@@ -1487,6 +1492,53 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
     }
   }
   emitted_defs
+}
+
+fn topo_sort_module_value_defs<'a>(module_ns: &Arc<str>, value_defs: Vec<&'a TypedDef>) -> Vec<&'a TypedDef> {
+  if value_defs.len() <= 1 {
+    return value_defs;
+  }
+  let index_by_name: BTreeMap<Arc<str>, usize> = value_defs.iter().enumerate().map(|(idx, def)| (def.name.clone(), idx)).collect();
+  let mut deps_by_idx: Vec<Vec<usize>> = Vec::with_capacity(value_defs.len());
+  for def in &value_defs {
+    let mut raw_refs = HashSet::new();
+    match &def.kind {
+      TypedDefKind::Const(init) => collect_referenced_defs(init, &mut raw_refs),
+      TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut raw_refs),
+      _ => {}
+    }
+    let mut same_mod_deps: Vec<usize> = raw_refs
+      .into_iter()
+      .filter_map(|(ns, name)| {
+        if ns == *module_ns && name != def.name {
+          index_by_name.get(&name).copied()
+        } else {
+          None
+        }
+      })
+      .collect();
+    same_mod_deps.sort_unstable();
+    same_mod_deps.dedup();
+    deps_by_idx.push(same_mod_deps);
+  }
+
+  let mut state = vec![0_u8; value_defs.len()];
+  let mut ordered = Vec::with_capacity(value_defs.len());
+  fn visit<'a>(idx: usize, value_defs: &[&'a TypedDef], deps_by_idx: &[Vec<usize>], state: &mut [u8], ordered: &mut Vec<&'a TypedDef>) {
+    if state[idx] != 0 {
+      return;
+    }
+    state[idx] = 1;
+    for &dep_idx in &deps_by_idx[idx] {
+      visit(dep_idx, value_defs, deps_by_idx, state, ordered);
+    }
+    state[idx] = 2;
+    ordered.push(value_defs[idx]);
+  }
+  for idx in 0..value_defs.len() {
+    visit(idx, &value_defs, &deps_by_idx, &mut state, &mut ordered);
+  }
+  ordered
 }
 
 fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
@@ -10734,7 +10786,53 @@ export const monotonic_time_ms = $monotonicTimeMs;
 export const unix_time_ms = $unixTimeMs;
 export const to_string = $toStringTrait;
 export const to_tag = (s) => Symbol.for(":" + $turnStr(s));
+export const turn_tag = (s) => (typeof s === "symbol" ? s : Symbol.for(":" + $turnStr(s).replace(/^:/, "")));
+export const newTag = (s) => (typeof s === "symbol" ? s : Symbol.for(":" + $turnStr(s).replace(/^:/, "")));
+export const init_tags = (names) => Object.fromEntries(Array.from(names ?? [], (n) => [String(n), Symbol.for(":" + String(n).replace(/^:/, ""))]));
 export const to_symbol = (s) => $sym($turnStr(s));
+export const option$colonnone$q = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "none");
+export const option_$o_none_$q_ = option$colonnone$q;
+export const option$colonsome$q = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "some");
+export const option_$o_some_$q_ = option$colonsome$q;
+export const option$colonunwrap = $optionUnwrap;
+export const option_$o_unwrap = $optionUnwrap;
+export const option$colonunwrap_or = $optionUnwrapOr;
+export const option_$o_unwrap_or = $optionUnwrapOr;
+export const result$colonok$q = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "ok");
+export const result_$o_ok_$q_ = result$colonok$q;
+export const result$colonerr$q = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "err");
+export const result_$o_err_$q_ = result$colonerr$q;
+export const result$colonunwrap = $resultUnwrap;
+export const result_$o_unwrap = $resultUnwrap;
+export const nil_$gtoption = (v) => (v === null || v === undefined ? $none : $some(v));
+export const nil__GT_option = nil_$gtoption;
+export const to_js_data = $toJsData;
+export const to_calcit_data = $toCalcitData;
+export const listToArray = (xs) => (Array.isArray(xs) ? [...xs] : typeof xs?.toArray === "function" ? xs.toArray() : Array.from(xs ?? []));
+export const arrayToList = (xs) => (Array.isArray(xs) ? [...xs] : Array.from(xs ?? []));
+export const _$L_ = arrayToList;
+export const _$n__$M_ = (...kvs) => $mapAssoc(new Map(), ...kvs);
+export const _$n_map_$o_get = $mapGet;
+export const get = $get;
+export const assoc_in = $assocIn;
+export const count = $count;
+export const concat = (...lists) => lists.flatMap((xs) => (Array.isArray(xs) ? xs : Array.from(xs ?? [])));
+export const deref = $deref;
+export const reset$bang = $resetRef;
+export const reset_$x_ = $resetRef;
+export const str = $strMulti;
+export const format_cirru_edn = $formatCirruEdn;
+export const parse_cirru_edn = $parseCirruEdnRaw;
+export const _$n_hash = $hash;
+export const hashFunction = $hash;
+export const _$n_struct_$o_definition = $structDefinition;
+export const _$n__PCT__$M_ = $nativeStructConstruct;
+export const _PCT__$o__$o_ = (enumDef, rawTag, ...payloads) => { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(payloads[0]); if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(payloads[0]) : $err(payloads[0]); return Object.freeze({ __enum: enumDef?.name ?? "calcit.core/AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: payloads }); };
+export const _$o__$o_ = $anonEnum;
+export const _$n_enum_$o_nth = (e, idx) => (idx === 0 ? Symbol.for(":" + e.tag) : e.fields[idx - 1]);
+export const _$e_ = $eqAll;
+export const _$n__$e_ = $eq;
+export const CalcitEnumValue = function CalcitEnumValue(rawTag, fields = [], enumDef = null) { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); return Object.freeze({ __enum: enumDef?.name ?? "calcit.core/AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: Array.isArray(fields) ? fields : Array.from(fields ?? []) }); };
 "#;
 
 fn append_filtered_core_shim_exports(emitted_defs: &HashSet<Arc<str>>, out: &mut String) {
