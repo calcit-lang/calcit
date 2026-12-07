@@ -697,7 +697,7 @@ impl ComponentModulePlan {
   }
 
   fn uses_async_wasi_cli(&self) -> bool {
-    self.uses_stdin || self.uses_fs_read || self.uses_fs_write
+    self.uses_stdout || self.uses_stderr || self.uses_stdin || self.uses_fs_read || self.uses_fs_write
   }
 }
 

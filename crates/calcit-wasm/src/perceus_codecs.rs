@@ -5346,6 +5346,11 @@ fn build_fn_parse_num_slice(io: u32) -> Function {
   f.instruction(&Instruction::LocalTee(11));
   f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::I32Ne);
+  // A syntactically valid zero stays zero even when the scale would overflow.
+  f.instruction(&Instruction::LocalGet(13));
+  f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
+  f.instruction(&Instruction::F64Ne);
+  f.instruction(&Instruction::I32And);
   f.instruction(&Instruction::If(BlockType::Empty));
   {
     f.instruction(&Instruction::LocalGet(11));
@@ -9722,6 +9727,28 @@ fn build_fn_edn_decode_node(
       f.instruction(&Instruction::Return);
       f.instruction(&Instruction::End);
 
+      f.instruction(&Instruction::LocalGet(0));
+      f.instruction(&Instruction::I32Load(mem_i32(20)));
+      f.instruction(&Instruction::LocalGet(7));
+      f.instruction(&Instruction::I32Const(2));
+      f.instruction(&Instruction::I32Shl);
+      f.instruction(&Instruction::I32Add);
+      f.instruction(&Instruction::I32Load(mem_i32(8)));
+      f.instruction(&Instruction::LocalSet(10));
+      emit_cirru_load_leaf_ptr_len(&mut f, 0, 10, 14, 4, 5, 6);
+      f.instruction(&Instruction::LocalGet(4));
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+      emit_bytes_eq_const(&mut f, 5, 6, b"[]");
+      f.instruction(&Instruction::I32Eqz);
+      f.instruction(&Instruction::If(BlockType::Empty));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+
       for (si, &snode) in slots.iter().enumerate() {
         f.instruction(&Instruction::LocalGet(0));
         f.instruction(&Instruction::I32Load(mem_i32(20)));
@@ -9942,6 +9969,52 @@ fn build_fn_edn_decode_node(
             f.instruction(&Instruction::LocalSet(12));
           }
         }
+
+        // Distinct wire keys can normalize to the same typed key.
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::LocalSet(13));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::I32Load(mem_i32(8)));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::BrIf(1));
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Add);
+        if k_vt == ValType::F64 {
+          f.instruction(&Instruction::F64Load(mem_f64(16)));
+          f.instruction(&Instruction::LocalGet(16));
+          f.instruction(&Instruction::F64Eq);
+        } else {
+          f.instruction(&Instruction::I32Load(mem_i32(16)));
+          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&if k_heap {
+            Instruction::Call(io + FN_DISPATCH_EQ_BORROW)
+          } else {
+            Instruction::I32Eq
+          });
+        }
+        f.instruction(&Instruction::If(BlockType::Empty));
+        if k_heap {
+          f.instruction(&Instruction::LocalGet(12));
+          f.instruction(&Instruction::Call(io + FN_RC_DROP));
+        }
+        f.instruction(&Instruction::LocalGet(11));
+        f.instruction(&Instruction::Call(io + FN_RC_DROP));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Return);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::LocalGet(13));
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalSet(13));
+        f.instruction(&Instruction::Br(0));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
 
         // Decode val
         f.instruction(&Instruction::LocalGet(0));

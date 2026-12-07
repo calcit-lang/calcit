@@ -217,6 +217,7 @@ fn cli_wasi_perceus_checks_cirru_edn_and_typed_map_decoding() {
   for (name, code) in [
     ("app.main/Score", "quote $ defstruct Score (:score (Option Int8))"),
     ("app.main/Flag", "quote $ defstruct Flag (:flag (Option Bool))"),
+    ("app.main/Person", "quote $ defstruct Person (:age Number) (:name String)"),
     ("app.main/Choice", "quote $ defenum Choice (:generics T) (:ok Number) (:text T)"),
     (
       "app.main/format-choice",
@@ -332,6 +333,15 @@ quote $ defn main! ()
       (:ok xs) (println (count xs))
       (:err err) (println err)
     println $ format-choice $ Choice :ok 42
+    match (try-parse-cirru-edn-as "|[] 1 2" (Tuple Number Number))
+      (:ok _) (println |valid-tuple)
+      (:err _) (println |unexpected-tuple-error)
+    match (try-parse-cirru-edn-as "|{} 1 2" (Tuple Number Number))
+      (:ok _) (println |unexpected-tuple)
+      (:err _) (println |invalid-tuple-marker)
+    match (try-parse-cirru-edn-as "|{} ((%{} :Person (:age 23) (:name |Ada)) |first) ((%{} :Person (:name |Ada) (:age 23)) |second)" (Map app.main/Person String))
+      (:ok _) (println |unexpected-map)
+      (:err _) (println |duplicate-decoded-key)
     println $ runtime-tag? "|do :a"
     println $ runtime-tag? "|do :red"
     println $ runtime-tag? "|do :tan"
@@ -340,7 +350,7 @@ quote $ defn main! ()
   );
   assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
 
-  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\ntrue";
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\nvalid-tuple\ninvalid-tuple-marker\nduplicate-decoded-key\ntrue";
   let native = run_calcit(home, &[entry]);
   assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
   assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), format!("{expected}\ntrue\ntrue"));
