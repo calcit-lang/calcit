@@ -1149,6 +1149,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
 
   codegen::set_codegen_mode(true);
+  let _perceus_ref_safe_guard = runner::preprocess::PerceusRefSafeModeGuard::enabled();
   let bootstrap_warnings = RefCell::new(Vec::new());
   let call_stack = CallStackList::default();
   runner::preprocess::ensure_ns_def_compiled(
@@ -1158,18 +1159,6 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     &call_stack,
   )
   .map_err(|e| e.msg)?;
-
-  let check_warnings = RefCell::new(Vec::new());
-  runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &check_warnings, &call_stack).map_err(|failure| {
-    let headline = failure.headline();
-    let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
-    format!("Failed to preprocess `{init_ns}/{init_def}`: {headline}")
-  })?;
-  runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
-    let headline = failure.headline();
-    let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
-    format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
-  })?;
 
   let code_head_is = |code: &cirru_parser::Cirru, heads: &[&str]| -> bool {
     let inner = match code {
@@ -1185,28 +1174,84 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     )
   };
 
-  let mut ordered_namespaces: Vec<&String> = target_namespaces.iter().collect();
-  ordered_namespaces.sort();
-  for ns in ordered_namespaces {
-    let mut def_names = program::list_source_def_names(ns);
-    def_names.sort();
-    for def_name in &def_names {
-      let is_deftype = snapshot
-        .files
-        .get(ns)
-        .and_then(|f| {
+  // Compute transitively imported project/module namespaces reachable from `init_ns` and `reload_ns`,
+  // skipping unimported negative-test or unrelated namespaces in multi-namespace snapshots.
+  let mut reachable_namespaces: HashSet<String> = HashSet::new();
+  let mut ns_queue: Vec<String> = Vec::new();
+  for seed_ns in [&init_ns, &reload_ns] {
+    if target_namespaces.contains(seed_ns.as_str()) && reachable_namespaces.insert(seed_ns.to_string()) {
+      ns_queue.push(seed_ns.to_string());
+    }
+  }
+  while let Some(cur_ns) = ns_queue.pop() {
+    if let Some(file) = snapshot.files.get(&cur_ns)
+      && let Ok(imports) = program::extract_import_map(&file.ns.code, &cur_ns)
+    {
+      for rule in imports.values() {
+        let imported_ns = match rule.as_ref() {
+          program::ImportRule::NsAs(ns) | program::ImportRule::NsReferDef(ns, _) | program::ImportRule::NsDefault(ns) => ns.as_ref(),
+        };
+        if target_namespaces.contains(imported_ns) && reachable_namespaces.insert(imported_ns.to_owned()) {
+          ns_queue.push(imported_ns.to_owned());
+        }
+      }
+    }
+  }
+
+  let check_warnings = RefCell::new(Vec::new());
+  let (preprocess_res, mut visited_defs) = runner::preprocess::with_visited_defs_trace(|| -> Result<(), String> {
+    runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &check_warnings, &call_stack).map_err(|failure| {
+      let headline = failure.headline();
+      let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+      format!("Failed to preprocess `{init_ns}/{init_def}`: {headline}")
+    })?;
+    runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
+      let headline = failure.headline();
+      let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+      format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
+    })?;
+
+    let mut ordered_namespaces: Vec<&String> = reachable_namespaces.iter().collect();
+    ordered_namespaces.sort();
+    for ns in ordered_namespaces {
+      let is_entry_ns = ns.as_str() == init_ns.as_str();
+      let mut def_names = program::list_source_def_names(ns);
+      def_names.sort();
+      for def_name in &def_names {
+        let entry_opt = snapshot.files.get(ns).and_then(|f| {
           let key: &str = def_name;
           f.defs.get(key)
-        })
-        .is_some_and(|entry| code_head_is(&entry.code, &["deftype"]));
-      if is_deftype {
-        continue;
+        });
+        if entry_opt.is_some_and(|entry| code_head_is(&entry.code, &["deftype"])) {
+          continue;
+        }
+        // Preprocess all definitions in `init_ns` (matching `wasm_cli.rs`), plus exported
+        // functions and nominal/trait/impl declarations in reachable imported namespaces.
+        let should_preprocess_root = is_entry_ns
+          || entry_opt
+            .is_some_and(|entry| code_head_is(&entry.code, &["defwasm-export", "defstruct", "defenum", "deftrait", "defimpl"]));
+        if !should_preprocess_root {
+          continue;
+        }
+        runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
+          let headline = failure.headline();
+          let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+          format!("Failed to preprocess `{ns}/{def_name}`: {headline}")
+        })?;
       }
-      runner::preprocess::ensure_ns_def_compiled(ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
-        let headline = failure.headline();
-        let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
-        format!("Failed to preprocess `{ns}/{def_name}`: {headline}")
-      })?;
+    }
+    Ok(())
+  });
+  preprocess_res?;
+  visited_defs.insert(format!("{init_ns}/{init_def}"));
+  visited_defs.insert(format!("{reload_ns}/{reload_def}"));
+
+  // Also include any project namespace reached only after macro expansion.
+  for fqn in &visited_defs {
+    if let Some((ns, _)) = fqn.rsplit_once('/')
+      && target_namespaces.contains(ns)
+    {
+      reachable_namespaces.insert(ns.to_owned());
     }
   }
 
@@ -1232,17 +1277,29 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     LocatedWarning::print_list(&advisories);
   }
 
-  let compiled = program::clone_compiled_program_snapshot()?;
-  let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&target_namespaces))?;
+  let compiled = program::clone_reachable_compiled_program_snapshot()?;
+  let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
-    if let Some(file) = snapshot.files.get(ns.as_ref()) {
-      module.defs.retain(|def_name, _| {
-        !file
-          .defs
-          .get(def_name.as_ref())
-          .is_some_and(|e| code_head_is(&e.code, &["deftype", "defmacro"]))
-      });
-    }
+    let is_entry_ns = ns.as_ref() == init_ns.as_str();
+    let file_opt = snapshot.files.get(ns.as_ref());
+    module.defs.retain(|def_name, _| {
+      if file_opt
+        .and_then(|file| file.defs.get(def_name.as_ref()))
+        .is_some_and(|e| code_head_is(&e.code, &["deftype", "defmacro"]))
+      {
+        return false;
+      }
+      if is_entry_ns || def_name.contains(":impl-") {
+        return true;
+      }
+      let fqn = format!("{ns}/{def_name}");
+      if visited_defs.contains(&fqn) {
+        return true;
+      }
+      file_opt
+        .and_then(|file| file.defs.get(def_name.as_ref()))
+        .is_some_and(|e| code_head_is(&e.code, &["defwasm-export", "defstruct", "defenum", "deftrait", "defimpl"]))
+    });
   }
   normalize_typed_program_for_perceus(&mut typed_program);
 

@@ -5,131 +5,111 @@
 import { readFileSync, existsSync } from "fs";
 import assert from "node:assert/strict";
 
-const wasmPath = "js-out/program.wasm";
+const wasmPath = process.argv[2] ?? "js-out/program.wasm";
 const wasm = readFileSync(wasmPath);
 const mod = new WebAssembly.Module(wasm);
+const isPerceus = WebAssembly.Module.exports(mod).some((item) => item.name === "__perceus_live_allocs");
 
 // Collect values printed from WASM for test assertions
 const wasmLog = [];
 
-const inst = new WebAssembly.Instance(mod, {
-  math: {
-    pow: Math.pow,
-    sin: Math.sin,
-    cos: Math.cos,
-  },
-  io: {
-    // log_line(channel, ptr) — one formatted line, routed to stdout (1) or stderr (2).
-    log_line: (channel, ptr) => {
-      if (channel !== 1 && channel !== 2) throw new Error(`io.log_line received invalid channel ${channel}`);
-      const text = readWasmStr(ptr);
-      if (text === null) throw new Error("io.log_line expected a tagged string pointer");
-      (channel === 2 ? console.error : console.log)("[wasm-println]", text);
-      wasmLog.push(text);
-      return 0;
+let inst;
+function makeHostImports() {
+  return {
+    math: {
+      pow: Math.pow,
+      sin: Math.sin,
+      cos: Math.cos,
     },
-    // log_value(v: f64) — decode v and print using host memory view
-    log_value: (v) => {
-      const text = readWasmStr(v);
-      if (text !== null) {
-        console.log("[wasm-println]", text);
+    io: {
+      // log_line(channel, ptr) — one formatted line, routed to stdout (1) or stderr (2).
+      log_line: (channel, ptr) => {
+        if (channel !== 1 && channel !== 2) throw new Error(`io.log_line received invalid channel ${channel}`);
+        const text = readWasmStr(ptr);
+        if (text === null) throw new Error("io.log_line expected a tagged string pointer");
+        (channel === 2 ? console.error : console.log)("[wasm-println]", text);
         wasmLog.push(text);
         return 0;
-      }
-      // Fall back: print as number
-      console.log("[wasm-println]", v);
-      wasmLog.push(v);
-      return 0;
-    },
-    // log_str(ptr) — log a heap string directly (efficient string logging)
-    log_str: (ptr) => {
-      const s = readWasmStr(ptr);
-      if (s !== null) {
-        console.log("[wasm-println]", s);
-        wasmLog.push(s);
-      }
-      return 0;
-    },
-    // read_file_str(ptr) — read file contents as string; returns ptr to new heap string or nil (0)
-    read_file_str: (ptr) => {
-      const path = readWasmStr(ptr);
-      if (path === null) return 0;
-      try {
-        const content = readFileSync(path, "utf-8");
-        const bytes = new TextEncoder().encode(content);
-        const strPtr = allocString(bytes.length);
-        const mem = new DataView(inst.exports.memory.buffer);
-        const iptr = strPtr | 0;
-        mem.setFloat64(iptr, bytes.length, true);
-        new Uint8Array(mem.buffer, iptr + 8, bytes.length).set(bytes);
-        return strPtr;
-      } catch (e) {
-        console.error("[wasm] read_file_str failed:", e.message);
+      },
+      // log_value(v: f64) — decode v and print using host memory view
+      log_value: (v) => {
+        const text = readWasmStr(v);
+        if (text !== null) {
+          console.log("[wasm-println]", text);
+          wasmLog.push(text);
+          return 0;
+        }
+        // Fall back: print as number
+        console.log("[wasm-println]", v);
+        wasmLog.push(v);
         return 0;
-      }
-    },
-    // file_exists(ptr) — check if file exists; returns 1.0 or 0.0
-    file_exists: (ptr) => {
-      const path = readWasmStr(ptr);
-      if (path === null) return 0;
-      return existsSync(path) ? 1.0 : 0.0;
-    },
-    // parse_json(ptr) — parse JSON string; returns ptr to parsed value or nil (0)
-    parse_json: (ptr) => {
-      const jsonStr = readWasmStr(ptr);
-      if (jsonStr === null) return 0;
-      try {
-        const parsed = JSON.parse(jsonStr);
-        // For now, just return the stringified version as a debug hint
-        // Full JSON value translation would require more complex WASM data structures
-        const hint = JSON.stringify(parsed);
-        const bytes = new TextEncoder().encode(hint);
-        const strPtr = allocString(bytes.length);
-        const mem = new DataView(inst.exports.memory.buffer);
-        const iptr = strPtr | 0;
-        mem.setFloat64(iptr, bytes.length, true);
-        new Uint8Array(mem.buffer, iptr + 8, bytes.length).set(bytes);
-        return strPtr;
-      } catch (e) {
-        console.error("[wasm] parse_json failed:", e.message);
+      },
+      // log_str(ptr) — log a heap string directly (efficient string logging)
+      log_str: (ptr) => {
+        const s = readWasmStr(ptr);
+        if (s !== null) {
+          console.log("[wasm-println]", s);
+          wasmLog.push(s);
+        }
         return 0;
-      }
+      },
+      // read_file_str(ptr) — read file contents as string; returns ptr to new heap string or nil (0)
+      read_file_str: (ptr) => {
+        const path = readWasmStr(ptr);
+        if (path === null) return 0;
+        try {
+          const content = readFileSync(path, "utf-8");
+          return makeWasmStr(content);
+        } catch (e) {
+          console.error("[wasm] read_file_str failed:", e.message);
+          return 0;
+        }
+      },
+      // file_exists(ptr) — check if file exists; returns 1.0 or 0.0
+      file_exists: (ptr) => {
+        const path = readWasmStr(ptr);
+        if (path === null) return 0;
+        return existsSync(path) ? 1.0 : 0.0;
+      },
+      // parse_json(ptr) — parse JSON string; returns ptr to parsed value or nil (0)
+      parse_json: (ptr) => {
+        const jsonStr = readWasmStr(ptr);
+        if (jsonStr === null) return 0;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          // For now, just return the stringified version as a debug hint
+          // Full JSON value translation would require more complex WASM data structures
+          const hint = JSON.stringify(parsed);
+          return makeWasmStr(hint);
+        } catch (e) {
+          console.error("[wasm] parse_json failed:", e.message);
+          return 0;
+        }
+      },
+      // current_time() — get current time in milliseconds
+      current_time: () => {
+        return performance.now();
+      },
+      // get_env(ptr) — get environment variable; returns ptr to value string or nil (0)
+      get_env: (ptr) => {
+        const key = readWasmStr(ptr);
+        if (key === null) return 0;
+        const value = process.env[key];
+        if (value === undefined) return 0;
+        return makeWasmStr(value);
+      },
     },
-    // current_time() — get current time in milliseconds
-    current_time: () => {
-      return performance.now();
+    // User-declared FFI import used by `defwasm-import` regression tests.
+    host: {
+      "string-upcase": (ptr) => {
+        const input = readWasmStr(ptr);
+        if (input === null) return 0;
+        return makeWasmStr(input.toUpperCase());
+      },
     },
-    // get_env(ptr) — get environment variable; returns ptr to value string or nil (0)
-    get_env: (ptr) => {
-      const key = readWasmStr(ptr);
-      if (key === null) return 0;
-      const value = process.env[key];
-      if (value === undefined) return 0;
-      const bytes = new TextEncoder().encode(value);
-      const strPtr = allocString(bytes.length);
-      const mem = new DataView(inst.exports.memory.buffer);
-      const iptr = strPtr | 0;
-      mem.setFloat64(iptr, bytes.length, true);
-      new Uint8Array(mem.buffer, iptr + 8, bytes.length).set(bytes);
-      return strPtr;
-    },
-  },
-  // User-declared FFI import used by `defwasm-import` regression tests.
-  // It receives and returns Calcit string pointers through the standard f64 ABI.
-  host: {
-    "string-upcase": (ptr) => {
-      const input = readWasmStr(ptr);
-      if (input === null) return 0;
-      const bytes = new TextEncoder().encode(input.toUpperCase());
-      const strPtr = allocString(bytes.length);
-      const mem = new DataView(inst.exports.memory.buffer);
-      const iptr = strPtr | 0;
-      mem.setFloat64(iptr, bytes.length, true);
-      new Uint8Array(mem.buffer, iptr + 8, bytes.length).set(bytes);
-      return strPtr;
-    },
-  },
-});
+  };
+}
+inst = new WebAssembly.Instance(mod, makeHostImports());
 const e = inst.exports;
 
 let fail = 0;
@@ -177,7 +157,7 @@ const HEAP_MAGIC = 0xca1c17a9 | 0;
 // Type-tag indices depend on the tags used by the compiled program. New
 // modules export the actual value; for older generators, recover it from the
 // static string pool instead of assuming a stable index.
-const STRING_TAG = inst.exports.__string_tag?.value ?? findStaticStringTag();
+const STRING_TAG = isPerceus ? 1 : (inst.exports.__string_tag?.value ?? findStaticStringTag());
 
 function findStaticStringTag() {
   const mem = new DataView(inst.exports.memory.buffer);
@@ -190,11 +170,26 @@ function findStaticStringTag() {
   throw new Error("cannot recover string type tag from static WASM data");
 }
 
+function allocPerceusStrFromBytes(bytes, targetInst = inst) {
+  const heapTop = targetInst.exports.__perceus_heap_ptr();
+  const scratch = heapTop + 64 + ((bytes.length + 31) & ~7);
+  const needed = scratch + bytes.length;
+  if (needed > targetInst.exports.memory.buffer.byteLength) {
+    const pages = Math.ceil((needed - targetInst.exports.memory.buffer.byteLength) / 65536);
+    targetInst.exports.memory.grow(pages);
+  }
+  new Uint8Array(targetInst.exports.memory.buffer, scratch, bytes.length).set(bytes);
+  return targetInst.exports.__perceus_str_new(scratch, bytes.length);
+}
+
 // Allocate a new heap string and return its pointer
 // String layout: [heap_ptr][ptr+0][ptr+8]
 //   [HEAP_MAGIC:i32][str_tag_id:i32][byte_len:f64][bytes:u8[]]
 // After allocation, caller writes byte_len at ptr and bytes at ptr+8
 function allocString(byteLen) {
+  if (isPerceus) {
+    return allocPerceusStrFromBytes(new Uint8Array(byteLen));
+  }
   const mem = new DataView(inst.exports.memory.buffer);
   const heapPtr = inst.exports.__heap_ptr.value;
   if (!Number.isSafeInteger(byteLen) || byteLen < 0) {
@@ -214,10 +209,18 @@ function allocString(byteLen) {
   return heapPtr + 8; // logical string ptr (after byte_len)
 }
 
-function readWasmStr(ptr) {
-  const mem = new DataView(inst.exports.memory.buffer);
+function readWasmStr(ptr, targetInst = inst) {
+  const mem = new DataView(targetInst.exports.memory.buffer);
   if (!Number.isFinite(ptr) || !Number.isInteger(ptr)) return null;
   const iptr = ptr;
+  if (isPerceus) {
+    if (iptr < 16 || iptr + 12 > mem.byteLength) return null;
+    const descId = mem.getInt32(iptr + 4, true) & 0xffff;
+    if (descId !== 1) return null;
+    const byteLen = mem.getInt32(iptr + 8, true);
+    if (byteLen < 0 || iptr + 12 + byteLen > mem.byteLength) return null;
+    return new TextDecoder().decode(new Uint8Array(mem.buffer, iptr + 12, byteLen));
+  }
   if (iptr < 8 || iptr + 8 > mem.byteLength) return null;
   const magic = mem.getInt32(iptr - 8, true);
   if (magic !== HEAP_MAGIC) return null;
@@ -232,6 +235,9 @@ function readWasmStr(ptr) {
 function checkStr(label, expected, fn, ...args) {
   const got = fn(...args);
   const s = readWasmStr(got);
+  if (isPerceus && Number.isInteger(got) && got > 0) {
+    inst.exports.__perceus_rc_drop(got);
+  }
   if (s === expected) {
     console.log(`  ${label} = ${JSON.stringify(s)}  OK`);
   } else {
@@ -242,6 +248,9 @@ function checkStr(label, expected, fn, ...args) {
 
 function makeWasmStr(value) {
   const bytes = new TextEncoder().encode(value);
+  if (isPerceus) {
+    return allocPerceusStrFromBytes(bytes);
+  }
   const ptr = allocString(bytes.length);
   const mem = new DataView(inst.exports.memory.buffer);
   mem.setFloat64(ptr, bytes.length, true);
@@ -380,8 +389,10 @@ check("test-enum-count()", 3, e["test-enum-count"]);
 
 // A valid Number may equal a live heap pointer. Its proven scalar type must
 // win over pointer heuristics in direct, generic and explicit-origin lowering.
-const enumNumericPointer = allocString(0);
-new DataView(inst.exports.memory.buffer).setFloat64(enumNumericPointer, 0, true);
+const enumNumericPointer = isPerceus ? makeWasmStr("") : allocString(0);
+if (!isPerceus) {
+  new DataView(inst.exports.memory.buffer).setFloat64(enumNumericPointer, 0, true);
+}
 assert.equal(readWasmStr(enumNumericPointer), "", "the numeric alias must identify a real live heap object");
 for (const route of ["direct", "helper", "trait"]) {
   const name = `test-enum-number-index-${route}`;
@@ -699,18 +710,24 @@ check("test-coherent-point-containers(10)", 75, e["test-coherent-point-container
 check("test-coherent-enum-many-variants(11)", 1578, e["test-coherent-enum-many-variants"], 11);
 
 // --- __str_new FFI test (JS → WASM string passing) ---
-// Protocol: read heap top, write bytes at top+16 (zero-copy), call __str_new(top+16, len)
 {
-  const mem = inst.exports.memory.buffer;
-  const heapTop = inst.exports.__heap_ptr.value;
   const encoder = new TextEncoder();
   const bytes = encoder.encode("world");
-  new Uint8Array(mem, heapTop + 16, bytes.length).set(bytes);
-  const strPtr = inst.exports.__str_new(heapTop + 16, bytes.length);
-  // Decode: byte_len at strPtr, content at strPtr+8
-  const view = new DataView(mem);
-  const byteLen = view.getFloat64(strPtr | 0, true);
-  const decoded = new TextDecoder().decode(new Uint8Array(mem, (strPtr | 0) + 8, byteLen));
+  let strPtr;
+  let decoded;
+  if (isPerceus) {
+    strPtr = allocPerceusStrFromBytes(bytes);
+    decoded = readWasmStr(strPtr);
+    inst.exports.__perceus_rc_drop(strPtr);
+  } else {
+    const mem = inst.exports.memory.buffer;
+    const heapTop = inst.exports.__heap_ptr.value;
+    new Uint8Array(mem, heapTop + 16, bytes.length).set(bytes);
+    strPtr = inst.exports.__str_new(heapTop + 16, bytes.length);
+    const view = new DataView(mem);
+    const byteLen = view.getFloat64(strPtr | 0, true);
+    decoded = new TextDecoder().decode(new Uint8Array(mem, (strPtr | 0) + 8, byteLen));
+  }
   if (decoded === "world") {
     console.log("  __str_new FFI: 'world'  OK");
   } else {
@@ -722,11 +739,7 @@ check("test-coherent-enum-many-variants(11)", 1578, e["test-coherent-enum-many-v
 // --- Declared WASM FFI regression tests ---
 check("wasm-ffi-add(20, 22)", 42, e["wasm-ffi-add"], 20, 22);
 {
-  const bytes = new TextEncoder().encode("Calcit");
-  const strPtr = allocString(bytes.length);
-  const mem = new DataView(inst.exports.memory.buffer);
-  mem.setFloat64(strPtr | 0, bytes.length, true);
-  new Uint8Array(mem.buffer, (strPtr | 0) + 8, bytes.length).set(bytes);
+  const strPtr = makeWasmStr("Calcit");
   checkStr("wasm-ffi-upcase('Calcit')", "CALCIT", e["wasm-ffi-upcase"], strPtr);
 }
 
@@ -796,17 +809,60 @@ function inspectWasmTables(bytes) {
   }
   return { tableCount, tableImportCount };
 }
-const wasmTableStats = inspectWasmTables(wasm);
-if (
-  wasmTableStats.tableCount > 0 ||
-  wasmTableStats.tableImportCount > 0 ||
-  WebAssembly.Module.exports(mod).some((item) => item.kind === "table") ||
-  WebAssembly.Module.imports(mod).some((item) => item.kind === "table")
-) {
-  console.log(
-    `  unexpected table in WASM module (defined=${wasmTableStats.tableCount}, imported=${wasmTableStats.tableImportCount})  FAIL`,
+if (isPerceus) {
+  checkStr(
+    "test-defref-heap-promotion()",
+    "step-1-ok;a-1+c-3;v-1+v-2;box-7!:8;msg-9+/10",
+    e["test-defref-heap-promotion"],
   );
-  fail++;
+  checkStr("test-defref-same-turn-old()", "before-1->after-2", e["test-defref-same-turn-old"]);
+
+  // Verify zero dynamic allocation leaks on a clean Perceus instance across stateful `defref` + pure exports!
+  const prevInst = inst;
+  const cleanInst = new WebAssembly.Instance(mod, makeHostImports());
+  inst = cleanInst;
+  const ce = cleanInst.exports;
+  assert.equal(ce["bump-ref-counter"](5), 15);
+  assert.equal(ce["bump-ref-counter"](5), 20);
+  assert.equal(ce["bump-atom-counter"](1), 21);
+  assert.equal(ce["test-coherent-point-containers"](10), 75);
+  {
+    const p1 = ce["test-defref-heap-promotion"]();
+    assert.equal(readWasmStr(p1, cleanInst), "step-1-ok;a-1+c-3;v-1+v-2;box-7!:8;msg-9+/10");
+    ce.__perceus_rc_drop(p1);
+  }
+  {
+    const p2 = ce["test-defref-same-turn-old"]();
+    assert.equal(readWasmStr(p2, cleanInst), "before-1->after-2");
+    ce.__perceus_rc_drop(p2);
+  }
+  assert.equal(ce["test-closure-lifted-suite"](), 1);
+  assert.equal(ce["test-compact-enum-and-option-niche"](), 1);
+  assert.equal(ce["test-struct-edn-identity"](), 1);
+  assert.equal(ce["test-filter-map-kv"](), 32);
+  assert.equal(ce["test-to-pairs"](), 4);
+  ce.__perceus_drop_globals?.();
+  const leaked = ce.__perceus_live_allocs();
+  inst = prevInst;
+  if (leaked === 0) {
+    console.log("  Perceus __perceus_live_allocs() === 0 after __perceus_drop_globals()  OK");
+  } else {
+    console.log(`  Perceus __perceus_live_allocs() = ${leaked}  FAIL (expected 0)`);
+    fail++;
+  }
+} else {
+  const wasmTableStats = inspectWasmTables(wasm);
+  if (
+    wasmTableStats.tableCount > 0 ||
+    wasmTableStats.tableImportCount > 0 ||
+    WebAssembly.Module.exports(mod).some((item) => item.kind === "table") ||
+    WebAssembly.Module.imports(mod).some((item) => item.kind === "table")
+  ) {
+    console.log(
+      `  unexpected table in WASM module (defined=${wasmTableStats.tableCount}, imported=${wasmTableStats.tableImportCount})  FAIL`,
+    );
+    fail++;
+  }
 }
 
 if (fail > 0) {

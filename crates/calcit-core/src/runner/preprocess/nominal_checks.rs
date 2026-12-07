@@ -412,6 +412,311 @@ pub(super) fn reject_opaque_js_callable_construction(
   Err(CalcitErr::use_msg_stack_location(CalcitErrKind::Type, msg, call_stack, location))
 }
 
+thread_local! {
+  static PERCEUS_REF_SAFE_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Scoped RAII guard enabling strict `RefSafe` cycle-freedom checks on `Ref<T>`
+/// during preprocessing (e.g. for `calcit wasm/wasi --perceus`).
+pub struct PerceusRefSafeModeGuard(());
+
+impl PerceusRefSafeModeGuard {
+  pub fn enabled() -> Self {
+    PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+    Self(())
+  }
+}
+
+impl Drop for PerceusRefSafeModeGuard {
+  fn drop(&mut self) {
+    PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+  }
+}
+
+pub fn perceus_ref_safe_mode() -> bool {
+  PERCEUS_REF_SAFE_DEPTH.with(|depth| depth.get() > 0)
+}
+
+fn contains_direct_nested_ref(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::Ref(_, _) => true,
+    CalcitTypeAnnotation::List(inner) | CalcitTypeAnnotation::Set(inner) | CalcitTypeAnnotation::Variadic(inner) => {
+      contains_direct_nested_ref(inner.as_ref())
+    }
+    CalcitTypeAnnotation::Map(k, v) => contains_direct_nested_ref(k.as_ref()) || contains_direct_nested_ref(v.as_ref()),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|item| contains_direct_nested_ref(item.as_ref())),
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+      matches!(stripped, "Option" | "calcit.core/Option" | "Result" | "calcit.core/Result")
+        && args.iter().any(|arg| contains_direct_nested_ref(arg.as_ref()))
+    }
+    CalcitTypeAnnotation::Enum(def, args) => {
+      matches!(
+        def.definition_ref().map(|r| r.as_ref()),
+        Some("calcit.core/Option" | "calcit.core/Result")
+      ) && args.iter().any(|arg| contains_direct_nested_ref(arg.as_ref()))
+    }
+    _ => false,
+  }
+}
+
+fn check_ref_safe_in_annotation_for_mode(ty: &CalcitTypeAnnotation, strict_ref_safe: bool) -> Option<(String, String)> {
+  let mut found: Option<(String, String)> = None;
+  ty.walk_components(&mut |component| {
+    if found.is_some() {
+      return false;
+    }
+    if let CalcitTypeAnnotation::Ref(inner, _) = component {
+      if strict_ref_safe {
+        if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(inner.as_ref(), None) {
+          found = Some((inner.to_brief_string(), reason));
+          return false;
+        }
+      } else if contains_direct_nested_ref(inner.as_ref()) {
+        found = Some((
+          inner.to_brief_string(),
+          format!(
+            "nested mutable reference `{}` can form reference cycles via `reset!`",
+            inner.to_brief_string()
+          ),
+        ));
+        return false;
+      }
+      false
+    } else {
+      true
+    }
+  });
+  found
+}
+
+fn find_cyclic_ref_in_expr(
+  expr: &Calcit,
+  ns: &str,
+  scope_types: &ScopeTypes,
+  strict_ref_safe: bool,
+) -> Option<(String, String, Option<NodeLocation>)> {
+  match expr {
+    Calcit::List(items) if !items.is_empty() => {
+      if matches!(
+        items.first(),
+        Some(Calcit::Syntax(CalcitSyntax::Quote | CalcitSyntax::Quasiquote, _))
+      ) {
+        return None;
+      }
+      if let CalcitCallKind::TypedFnHint(sig, _) = items.call_kind() {
+        let fn_ty = CalcitTypeAnnotation::Fn(sig.clone());
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(&fn_ty, strict_ref_safe) {
+          return Some((
+            inner_str,
+            reason,
+            items.first().and_then(Calcit::get_location).or_else(|| expr.get_location()),
+          ));
+        }
+      }
+      if let Some(Calcit::Syntax(CalcitSyntax::AssertType, _)) = items.first()
+        && let Some(type_form) = items.get(2)
+      {
+        let parsed =
+          resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(parsed.as_ref(), strict_ref_safe) {
+          return Some((inner_str, reason, type_form.get_location().or_else(|| expr.get_location())));
+        }
+      }
+      let is_ref_ctor = match items.first() {
+        Some(Calcit::Proc(CalcitProc::Ref)) => true,
+        Some(Calcit::Import(CalcitImport { ns: i_ns, def: i_def, .. })) => i_ns.as_ref() == calcit::CORE_NS && i_def.as_ref() == "ref",
+        _ => false,
+      };
+      if is_ref_ctor && let Some(arg) = items.get(1) {
+        let arg_ty = infer_type_from_expr(arg, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
+        if strict_ref_safe {
+          if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(arg_ty.as_ref(), None) {
+            return Some((
+              arg_ty.to_brief_string(),
+              reason,
+              arg.get_location().or_else(|| derive_list_call_expr_location(items)),
+            ));
+          }
+        } else if contains_direct_nested_ref(arg_ty.as_ref()) {
+          return Some((
+            arg_ty.to_brief_string(),
+            format!(
+              "nested mutable reference `{}` can form reference cycles via `reset!`",
+              arg_ty.to_brief_string()
+            ),
+            arg.get_location().or_else(|| derive_list_call_expr_location(items)),
+          ));
+        }
+      }
+      for item in items.iter() {
+        if let Some(hit) = find_cyclic_ref_in_expr(item, ns, scope_types, strict_ref_safe) {
+          return Some(hit);
+        }
+      }
+      None
+    }
+    Calcit::Fn { info, .. } => {
+      for arg_ty in info.arg_types.iter() {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(arg_ty.as_ref(), strict_ref_safe) {
+          return Some((inner_str, reason, expr.get_location()));
+        }
+      }
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(info.return_type.as_ref(), strict_ref_safe) {
+        return Some((inner_str, reason, expr.get_location()));
+      }
+      let mut inner_scope = scope_types.clone();
+      match &*info.args {
+        CalcitFnArgs::Args(args) => {
+          for (idx, param_ty) in info.arg_types.iter().enumerate() {
+            if let Some(local_idx) = args.get(idx) {
+              let sym = CalcitLocal::read_name(*local_idx);
+              inner_scope.insert(sym.into(), param_ty.clone());
+            }
+          }
+        }
+        CalcitFnArgs::MarkedArgs(marked) => {
+          let mut ty_idx = 0usize;
+          for mark in marked {
+            if let CalcitArgLabel::Idx(local_idx) = mark {
+              if let Some(param_ty) = info.arg_types.get(ty_idx) {
+                let sym = CalcitLocal::read_name(*local_idx);
+                inner_scope.insert(sym.into(), param_ty.clone());
+              }
+              ty_idx += 1;
+            }
+          }
+        }
+      }
+      for body_item in &info.body {
+        if let Some(hit) = find_cyclic_ref_in_expr(body_item, ns, &inner_scope, strict_ref_safe) {
+          return Some(hit);
+        }
+      }
+      None
+    }
+    _ => None,
+  }
+}
+
+/// Enforce `RefSafe` cycle-freedom on `Ref<T>` in definition schemas, nominal
+/// type declarations, `defref`, and local `(ref ...)` constructions.
+pub(super) fn reject_cyclic_ref_types_in_definition(
+  ns: &str,
+  def: &str,
+  source: &Calcit,
+  resolved: &Calcit,
+  scope_types: &ScopeTypes,
+  call_stack: &CallStackList,
+) -> Result<(), CalcitErr> {
+  if is_core_or_replay_ns(ns) {
+    return Ok(());
+  }
+  let is_macro = matches!(
+    source,
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "defmacro")
+  );
+  if is_macro {
+    return Ok(());
+  }
+
+  let strict_ref_safe = static_core::static_core_mode() || perceus_ref_safe_mode();
+  let def_location = Some(NodeLocation::new(Arc::from(ns), Arc::from(def), Arc::new(vec![])));
+  let make_err = |inner_str: String, reason: String, loc: Option<NodeLocation>| {
+    CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "`Ref<{inner_str}>` in `{ns}/{def}` violates static cycle-free `RefSafe` invariant: {reason}. Store only acyclic pure values (scalars, String, Buffer, List, Set, Map, Tuple, Option, Result, or RefSafe nominal Struct/Enum ADTs) inside `Ref`"
+      ),
+      "E_REF_CYCLE_UNSAFE",
+      call_stack,
+      loc.or_else(|| def_location.clone()),
+    )
+  };
+
+  // 1. Check `deftype` alias body.
+  let is_deftype = matches!(
+    source,
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "deftype")
+  );
+  if is_deftype {
+    if let Calcit::List(items) = resolved
+      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
+      && let Some(type_form) = items.get(1)
+    {
+      let parsed =
+        resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(parsed.as_ref(), strict_ref_safe) {
+        return Err(make_err(inner_str, reason, type_form.get_location()));
+      }
+    }
+    return Ok(());
+  }
+
+  // 2. Check nominal `defstruct` / `defenum` declarations.
+  let self_ref = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{def}")), Arc::new(vec![]));
+  if let Some(struct_def) = self_ref.resolve_to_struct() {
+    for field_ty in struct_def.field_types.iter() {
+      if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(field_ty.as_ref(), strict_ref_safe) {
+        return Err(make_err(inner_str, reason, None));
+      }
+    }
+    return Ok(());
+  }
+  if let Some(enum_def) = self_ref.resolve_to_enum() {
+    for variant in enum_def.variants() {
+      for pt in variant.payload_types() {
+        if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(pt.as_ref(), strict_ref_safe) {
+          return Err(make_err(inner_str, reason, None));
+        }
+      }
+    }
+    return Ok(());
+  }
+
+  // 3. Check declared `:schema`.
+  let raw_schema = program::lookup_def_schema(ns, def);
+  if !crate::snapshot::schema_annotation_is_missing(&raw_schema) {
+    let declared = resolve_namespace_type_refs_for_body(raw_schema, ns);
+    if let Some((inner_str, reason)) = check_ref_safe_in_annotation_for_mode(declared.as_ref(), strict_ref_safe) {
+      return Err(make_err(inner_str, reason, None));
+    }
+  }
+
+  // 4. Check `defref` initializer type even when `:schema` is omitted.
+  let is_defref = matches!(
+    resolved,
+    Calcit::List(items) if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Defref, _)))
+  );
+  if is_defref
+    && let Calcit::List(items) = resolved
+    && let Some(init_expr) = items.get(2)
+  {
+    let init_ty = infer_type_from_expr(init_expr, scope_types).unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
+    if strict_ref_safe {
+      if let Some(reason) = crate::perceus_rc::ref_payload_cycle_violation(init_ty.as_ref(), None) {
+        return Err(make_err(init_ty.to_brief_string(), reason, init_expr.get_location()));
+      }
+    } else if contains_direct_nested_ref(init_ty.as_ref()) {
+      return Err(make_err(
+        init_ty.to_brief_string(),
+        format!(
+          "nested mutable reference `{}` can form reference cycles via `reset!`",
+          init_ty.to_brief_string()
+        ),
+        init_expr.get_location(),
+      ));
+    }
+  }
+
+  // 5. Walk lowered expression tree for `(ref ...)`, `hint-fn`, and `assert-type`.
+  if let Some((inner_str, reason, loc)) = find_cyclic_ref_in_expr(resolved, ns, scope_types, strict_ref_safe) {
+    return Err(make_err(inner_str, reason, loc));
+  }
+
+  Ok(())
+}
+
 pub(super) fn reject_raw_primitive_in_strict_source(
   head: &Calcit,
   args: &CalcitList,

@@ -55,6 +55,7 @@ pub use self::method_resolution::{
 pub use self::method_resolution::{
   find_trait_field_type, resolve_runtime_method_callable, resolve_static_trait_callable, type_statically_implements_trait,
 };
+pub use self::nominal_checks::{PerceusRefSafeModeGuard, perceus_ref_safe_mode};
 pub(crate) use self::nominal_checks::{
   check_enum_construction, gen_check_warning_code, gen_check_warning_code_at, gen_check_warning_code_at_with_types,
   lift_option_field_payload,
@@ -2655,6 +2656,7 @@ fn ensure_ns_def_preprocessed(
       check_top_level_value_schema(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       object_safety::reject_non_object_safe_dyn_traits_in_deftype(ns, def, &code, &scope_types, &next_stack)?;
       static_core::validate_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
+      nominal_checks::reject_cyclic_ref_types_in_definition(ns, def, &code, &resolved_code, &scope_types, &next_stack)?;
       if ns != calcit::CORE_NS && should_emit_project_source_lint(ns) {
         emit_project_policy_advisories(ns, def, &code, &resolved_code);
       }
