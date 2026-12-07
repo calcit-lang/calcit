@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use wasmtime::{Caller, Engine, Linker, Module, Store};
+use wasmtime::component::Component;
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
 
 fn repo_root() -> &'static Path {
   Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -27,20 +28,37 @@ fn run_calcit(home: &Path, args: &[&str]) -> Output {
     .expect("Calcit CLI should run")
 }
 
-fn find_wasmtime_cli() -> PathBuf {
-  if let Some(cli) = std::env::var_os("WASMTIME_CLI") {
-    return PathBuf::from(cli);
+fn find_wasmtime_cli() -> Option<PathBuf> {
+  let require_live = std::env::var_os("CALCIT_WASI_REQUIRE_LIVE_TOOLS").is_some() || std::env::var_os("WASMTIME_CLI").is_some();
+  let found = std::env::var_os("WASMTIME_CLI")
+    .map(PathBuf::from)
+    .filter(|cli| {
+      Command::new(cli)
+        .arg("--version")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    })
+    .or_else(|| {
+      Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|probe| probe.status.success())
+        .map(|_| PathBuf::from("wasmtime"))
+    });
+  if found.is_none() && require_live {
+    panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS / WASMTIME_CLI is set, but a working `wasmtime` CLI was not found");
   }
-  if let Ok(probe) = Command::new("wasmtime").arg("--version").output()
-    && probe.status.success()
-  {
-    return PathBuf::from("wasmtime");
-  }
-  let homebrew = PathBuf::from("/opt/homebrew/bin/wasmtime");
-  if homebrew.is_file() {
-    return homebrew;
-  }
-  panic!("`wasmtime` CLI is required for WASI 0.3.1 / HTTP Component E2E verification");
+  found
+}
+
+fn build_p3_component_engine() -> Engine {
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  config.wasm_component_model_async(true);
+  config.wasm_component_model_async_stackful(true);
+  config.wasm_component_model_more_async_builtins(true);
+  Engine::new(&config).expect("Wasmtime P3 Component engine")
 }
 
 struct ChildGuard(Child);
@@ -190,12 +208,12 @@ fn send_http_request(addr: SocketAddr, method: &str, path: &str, body: &[u8]) ->
 
 #[test]
 fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() {
-  let wasmtime_cli = find_wasmtime_cli();
   let tmp = tempfile::tempdir().expect("tempdir");
   let ws_dir = tmp.path().join("workspace");
   fs::create_dir_all(&ws_dir).expect("create workspace dir");
+  let comp_engine = build_p3_component_engine();
 
-  // 1. Default entry `app.main/main!` (`get-args`, `get-env`, `FsPath .read-text`, `FsPath .write-text!`, `println`).
+  // 1. Build all 4 WASI 0.3.1 Components and validate every Component binary in-process via Wasmtime first.
   let cmd_wasm = tmp.path().join("wasi_command.wasm");
   let build = run_calcit(
     tmp.path(),
@@ -219,7 +237,75 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
     &[0x00, b'a', b's', b'm', 0x0d, 0x00, 0x01, 0x00],
     "expected WASI 0.3.1 Component binary header"
   );
+  let cmd_comp = Component::new(&comp_engine, &bytes).expect("valid WASI 0.3.1 command Component");
+  assert!(
+    cmd_comp
+      .component_type()
+      .exports(&comp_engine)
+      .any(|(name, _)| name == "wasi:cli/run@0.3.1"),
+    "WASI 0.3.1 command Component must export wasi:cli/run@0.3.1"
+  );
 
+  let manifest_wasm = tmp.path().join("manifest_cmd.wasm");
+  let build_manifest = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/manifest-main!",
+      "-o",
+      manifest_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build_manifest.status.success(),
+    "{}",
+    String::from_utf8_lossy(&build_manifest.stderr)
+  );
+  let manifest_bytes = fs::read(&manifest_wasm).expect("read manifest component bytes");
+  Component::new(&comp_engine, &manifest_bytes).expect("valid WASI 0.3.1 manifest Component");
+
+  let stdin_wasm = tmp.path().join("stdin_cmd.wasm");
+  let build_stdin = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/manifest-stdin-main!",
+      "-o",
+      stdin_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(build_stdin.status.success());
+  let stdin_bytes = fs::read(&stdin_wasm).expect("read stdin component bytes");
+  Component::new(&comp_engine, &stdin_bytes).expect("valid WASI 0.3.1 stdin Component");
+
+  let eval_order_wasm = tmp.path().join("eval_order.wasm");
+  let build_eval = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/method-eval-main!",
+      "-o",
+      eval_order_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(build_eval.status.success());
+  let eval_bytes = fs::read(&eval_order_wasm).expect("read eval_order component bytes");
+  Component::new(&comp_engine, &eval_bytes).expect("valid WASI 0.3.1 eval_order Component");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+
+  // 2. Live `wasmtime run -S p3` execution checks.
   fs::write(ws_dir.join("in.txt"), "Perceus WASI 0.3.1!").unwrap();
   let preopen_map = format!("{}::/workspace", ws_dir.display());
   let run_ok = Command::new(&wasmtime_cli)
@@ -266,25 +352,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   assert_eq!(run_usage.status.code(), Some(64));
   assert!(String::from_utf8_lossy(&run_usage.stderr).contains("Usage:"));
 
-  // 2. `app.main/manifest-main!`: Cirru EDN `Manifest` file decode -> transform -> format -> write!
-  let manifest_wasm = tmp.path().join("manifest_cmd.wasm");
-  let build_manifest = run_calcit(
-    tmp.path(),
-    &[
-      "examples/wasi-command/calcit.cirru",
-      "wasi",
-      "--perceus",
-      "--init-fn",
-      "app.main/manifest-main!",
-      "-o",
-      manifest_wasm.to_str().unwrap(),
-    ],
-  );
-  assert!(
-    build_manifest.status.success(),
-    "{}",
-    String::from_utf8_lossy(&build_manifest.stderr)
-  );
   fs::write(
     ws_dir.join("input.cirru"),
     "%{} 'Manifest (:name |网关😀) (:enabled true) (:revision 7)\n",
@@ -317,22 +384,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
     written_edn.contains("(:name |prod-网关😀)") && written_edn.contains("(:enabled true)") && written_edn.contains("(:revision 7)"),
     "unexpected formatted manifest EDN: {written_edn:?}"
   );
-
-  // 3. `app.main/manifest-stdin-main!`: stdin valid + invalid (exit 65) + `method-eval-main!` side-effect order!
-  let stdin_wasm = tmp.path().join("stdin_cmd.wasm");
-  let build_stdin = run_calcit(
-    tmp.path(),
-    &[
-      "examples/wasi-command/calcit.cirru",
-      "wasi",
-      "--perceus",
-      "--init-fn",
-      "app.main/manifest-stdin-main!",
-      "-o",
-      stdin_wasm.to_str().unwrap(),
-    ],
-  );
-  assert!(build_stdin.status.success());
 
   let mut child_ok = Command::new(&wasmtime_cli)
     .args([
@@ -389,20 +440,6 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
   let bad_out = child_bad.wait_with_output().unwrap();
   assert_eq!(bad_out.status.code(), Some(65));
 
-  let eval_order_wasm = tmp.path().join("eval_order.wasm");
-  let build_eval = run_calcit(
-    tmp.path(),
-    &[
-      "examples/wasi-command/calcit.cirru",
-      "wasi",
-      "--perceus",
-      "--init-fn",
-      "app.main/method-eval-main!",
-      "-o",
-      eval_order_wasm.to_str().unwrap(),
-    ],
-  );
-  assert!(build_eval.status.success());
   let eval_out = Command::new(&wasmtime_cli)
     .args([
       "run",
@@ -422,10 +459,10 @@ fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() 
 
 #[test]
 fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero_leaks() {
-  let wasmtime_cli = find_wasmtime_cli();
   let tmp = tempfile::tempdir().expect("tempdir");
+  let comp_engine = build_p3_component_engine();
 
-  // 1. Package full `wasi:http/proxy@0.2.12` Component and verify live HTTP serving via `wasmtime serve`!
+  // 1. Package full `wasi:http/proxy@0.2.12` Component and validate in-process via Wasmtime first!
   let http_comp_wasm = tmp.path().join("wasmcloud_http_component.wasm");
   let build_comp = run_calcit(
     tmp.path(),
@@ -446,34 +483,17 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
   );
   let comp_bytes = fs::read(&http_comp_wasm).unwrap();
   assert_eq!(&comp_bytes[0..8], &[0x00, b'a', b's', b'm', 0x0d, 0x00, 0x01, 0x00]);
-
-  let (_server, addr) = spawn_wasmtime_serve(&wasmtime_cli, &http_comp_wasm);
-
-  let (s_root, h_root, b_root) = send_http_request(addr, "GET", "/", b"");
-  assert_eq!(s_root, 200);
-  assert_eq!(b_root, "Hello from Calcit on wasmCloud!");
-  assert!(h_root.iter().any(|(k, v)| k == "content-type" && v == "text/plain; charset=utf-8"));
-
-  let (s_health, h_health, b_health) = send_http_request(addr, "GET", "/health?probe=1", b"");
-  assert_eq!(s_health, 200);
-  assert_eq!(b_health, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#);
+  let http_comp = Component::new(&comp_engine, &comp_bytes).expect("valid wasi:http/proxy@0.2.12 Component");
   assert!(
-    h_health
-      .iter()
-      .any(|(k, v)| k == "content-type" && v == "application/json; charset=utf-8")
+    http_comp
+      .component_type()
+      .exports(&comp_engine)
+      .any(|(name, _)| name == "wasi:http/incoming-handler@0.2.12"),
+    "HTTP proxy Component must export wasi:http/incoming-handler@0.2.12"
   );
 
-  let (s_405, h_405, b_405) = send_http_request(addr, "POST", "/health", b"{\"ping\":1}");
-  assert_eq!(s_405, 405);
-  assert_eq!(b_405, "Method Not Allowed");
-  assert!(h_405.iter().any(|(k, v)| k == "allow" && v == "GET"));
-
-  let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
-  assert_eq!(s_404, 404);
-  assert_eq!(b_404, "Not Found: /missing?x=1");
-
   // 2. Emit the pre-packaging Perceus HTTP core module (`--emit-core`) and run a 1,000-request stress loop
-  // asserting `__perceus_live_allocs() == 0`, zero leaked WASI handles, and flat `memory.size` pages!
+  // in-process asserting `__perceus_live_allocs() == 0`, zero leaked WASI handles, and flat `memory.size` pages!
   let http_core_wasm = tmp.path().join("wasmcloud_http_core.wasm");
   let build_core = run_calcit(
     tmp.path(),
@@ -844,4 +864,33 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
     }
   }
   assert!(total_allocs.call(&mut store, ()).unwrap() > 10_000);
+
+  // 3. When live `wasmtime` CLI is available (`WASI 0.3 Rust tests` or local dev), verify live HTTP serving via `wasmtime serve`!
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let (_server, addr) = spawn_wasmtime_serve(&wasmtime_cli, &http_comp_wasm);
+
+  let (s_root, h_root, b_root) = send_http_request(addr, "GET", "/", b"");
+  assert_eq!(s_root, 200);
+  assert_eq!(b_root, "Hello from Calcit on wasmCloud!");
+  assert!(h_root.iter().any(|(k, v)| k == "content-type" && v == "text/plain; charset=utf-8"));
+
+  let (s_health, h_health, b_health) = send_http_request(addr, "GET", "/health?probe=1", b"");
+  assert_eq!(s_health, 200);
+  assert_eq!(b_health, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#);
+  assert!(
+    h_health
+      .iter()
+      .any(|(k, v)| k == "content-type" && v == "application/json; charset=utf-8")
+  );
+
+  let (s_405, h_405, b_405) = send_http_request(addr, "POST", "/health", b"{\"ping\":1}");
+  assert_eq!(s_405, 405);
+  assert_eq!(b_405, "Method Not Allowed");
+  assert!(h_405.iter().any(|(k, v)| k == "allow" && v == "GET"));
+
+  let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
+  assert_eq!(s_404, 404);
+  assert_eq!(b_404, "Not Found: /missing?x=1");
 }
