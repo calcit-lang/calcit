@@ -2698,6 +2698,21 @@ const decodedRowOrMap = rt.$decodeMapAs(jsonValObj, rowOrMapShape);
 if (!(decodedRowOrMap instanceof Map) || decodedRowOrMap.get("id") !== 7) {
   throw new Error("expected JsonValue :object to select exact Map arm before fallback Row arm");
 }
+// 5d. `JsonValue :null` decoded against `Option<Number> | String` retains `map_option` arm and decodes to `Option :none`:
+const optOrStrShape = JSON.stringify({
+  root: 0,
+  nodes: [
+    { k: "union", name: "OptOrStr", members: [1, 3] },
+    { k: "map_option", inner: 2 },
+    { k: "number" },
+    { k: "string" },
+  ],
+});
+const jsonValNull = rt.$jsonParseValue("null").fields[0];
+const decodedOptOrStr = rt.$decodeMapAs(jsonValNull, optOrStrShape);
+if (!decodedOptOrStr || decodedOptOrStr.__enum !== "calcit.core/Option" || decodedOptOrStr.tag !== "none") {
+  throw new Error("expected JsonValue :null against Option<Number> | String to decode as Option :none");
+}
 "#;
   let ambig_out = Command::new("node")
     .args(["--input-type=module", "-e", ambig_check_script, "--"])

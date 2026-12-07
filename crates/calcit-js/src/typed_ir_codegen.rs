@@ -9200,7 +9200,12 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
           if (!hasWireArm) {
             const unwrapped = $unwrapClosedWireShallow(val);
             if (!Object.is(unwrapped, val)) {
-              candidates = $unionCandidates(node.members, nodes, unwrapped, true);
+              if (unwrapped === null && node.members.some((mIdx) => nodes[mIdx]?.k === "map_option")) {
+                const baseSet = new Set($unionCandidates(node.members, nodes, unwrapped, true));
+                candidates = node.members.filter((mIdx) => baseSet.has(mIdx) || nodes[mIdx]?.k === "map_option");
+              } else {
+                candidates = $unionCandidates(node.members, nodes, unwrapped, true);
+              }
             }
           }
         }

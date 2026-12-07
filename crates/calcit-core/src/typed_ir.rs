@@ -6394,18 +6394,40 @@ fn infer_dissoc_in_step_type_inner(
   steps: Option<usize>,
   is_nested: bool,
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  fn has_nested_tuple(ty: &Arc<CalcitTypeAnnotation>, depth: usize) -> bool {
+  fn has_nested_tuple(ty: &Arc<CalcitTypeAnnotation>, active_refs: &mut HashSet<Arc<str>>, depth: usize) -> bool {
     if depth > 32 {
       return true;
+    }
+    if let CalcitTypeAnnotation::TypeRef(name, args) = ty.as_ref()
+      && args.is_empty()
+    {
+      if !active_refs.insert(name.clone()) {
+        return false;
+      }
+      let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
+      let res = match expanded.as_ref() {
+        CalcitTypeAnnotation::Tuple(_) => true,
+        CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
+        CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
+        _ => {
+          if let Some(u) = expanded.resolve_to_union() {
+            u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))
+          } else {
+            false
+          }
+        }
+      };
+      active_refs.remove(name);
+      return res;
     }
     let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
     match expanded.as_ref() {
       CalcitTypeAnnotation::Tuple(_) => true,
-      CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, depth + 1),
-      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, depth + 1),
+      CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, active_refs, depth + 1),
+      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, active_refs, depth + 1),
       _ => {
         if let Some(u) = expanded.resolve_to_union() {
-          u.members().iter().any(|m| has_nested_tuple(m, depth + 1))
+          u.members().iter().any(|m| has_nested_tuple(m, active_refs, depth + 1))
         } else {
           false
         }
@@ -6473,7 +6495,9 @@ fn infer_dissoc_in_step_type_inner(
       _ => None,
     },
     None => match expanded.as_ref() {
-      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) if !has_nested_tuple(coll_ty, 0) => Some(coll_ty.clone()),
+      CalcitTypeAnnotation::Map(_, _) | CalcitTypeAnnotation::List(_) if !has_nested_tuple(coll_ty, &mut HashSet::new(), 0) => {
+        Some(coll_ty.clone())
+      }
       _ => None,
     },
   }
@@ -11122,9 +11146,7 @@ fn specialize_callback_expr_arg_inner(
           }
           specialize_fn_map_left_callback(raw_f, f_expr, &g_sig, expected_return, scope, compiled);
           let f_sig = f_expr.ty.resolve_to_fn()?;
-          let mut out_sig = g_sig;
-          out_sig.return_type = f_sig.return_type.clone();
-          Some(Arc::new(CalcitTypeAnnotation::Fn(Arc::new(out_sig))))
+          Some(compose_fn_map_signature(&f_sig, &g_sig))
         };
         match &mut arg.kind {
           TypedExprKind::CallDirect {
