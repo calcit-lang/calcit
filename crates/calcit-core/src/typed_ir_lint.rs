@@ -1049,6 +1049,192 @@ impl<'a> CoreLintEnv<'a> {
       .map(|(k, v)| (k.clone(), v.clone()))
   }
 
+  fn structural_type_identity_key(&self, ty: &Arc<CalcitTypeAnnotation>, current_ns: &str) -> String {
+    let unfolded = self.unfold_type_alias(ty, current_ns);
+    match unfolded.as_ref() {
+      CalcitTypeAnnotation::Nil => "nil".to_owned(),
+      CalcitTypeAnnotation::Unit => "unit".to_owned(),
+      CalcitTypeAnnotation::Bool => "bool".to_owned(),
+      CalcitTypeAnnotation::Number => "number".to_owned(),
+      CalcitTypeAnnotation::Numeric(k) => format!("num:{}", k.canonical_name()),
+      CalcitTypeAnnotation::String => "string".to_owned(),
+      CalcitTypeAnnotation::Symbol => "symbol".to_owned(),
+      CalcitTypeAnnotation::Tag => "tag".to_owned(),
+      CalcitTypeAnnotation::Buffer => "buffer".to_owned(),
+      CalcitTypeAnnotation::BufList => "buflist".to_owned(),
+      CalcitTypeAnnotation::CirruQuote => "quote".to_owned(),
+      CalcitTypeAnnotation::Syntax(k) => format!("syntax:{k:?}"),
+      CalcitTypeAnnotation::Any => "any".to_owned(),
+      CalcitTypeAnnotation::Never => "never".to_owned(),
+      CalcitTypeAnnotation::Dynamic => "dynamic".to_owned(),
+      CalcitTypeAnnotation::DynFn => "dynfn".to_owned(),
+      CalcitTypeAnnotation::AnonymousEnum => "anon_enum".to_owned(),
+      CalcitTypeAnnotation::FfiResource => "ffi_res".to_owned(),
+      CalcitTypeAnnotation::JsObject => "jsobj".to_owned(),
+      CalcitTypeAnnotation::TypeVar(v) => format!("tv:{}", canonical_type_var_name(v)),
+      CalcitTypeAnnotation::List(inner) => format!("list<{}>", self.structural_type_identity_key(inner, current_ns)),
+      CalcitTypeAnnotation::Set(inner) => format!("set<{}>", self.structural_type_identity_key(inner, current_ns)),
+      CalcitTypeAnnotation::Ref(inner, _) => format!("ref<{}>", self.structural_type_identity_key(inner, current_ns)),
+      CalcitTypeAnnotation::Variadic(inner) => format!("var<{}>", self.structural_type_identity_key(inner, current_ns)),
+      CalcitTypeAnnotation::Nullable(inner, _) => format!("null<{}>", self.structural_type_identity_key(inner, current_ns)),
+      CalcitTypeAnnotation::Map(k, v) => format!(
+        "map<{},{}>",
+        self.structural_type_identity_key(k, current_ns),
+        self.structural_type_identity_key(v, current_ns)
+      ),
+      CalcitTypeAnnotation::Tuple(xs) => format!(
+        "tuple<[{}]>",
+        xs.iter()
+          .map(|x| self.structural_type_identity_key(x, current_ns))
+          .collect::<Vec<_>>()
+          .join(",")
+      ),
+      CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => {
+        let kind = if matches!(unfolded.as_ref(), CalcitTypeAnnotation::StructDef(_)) {
+          "struct_def"
+        } else {
+          "struct_val"
+        };
+        let owner = s.definition_ref.as_deref().unwrap_or("<anon>");
+        let fields = s
+          .fields
+          .iter()
+          .zip(s.field_types.iter())
+          .map(|(f, ft)| format!("{}:{}", f.ref_str(), self.structural_type_identity_key(ft, current_ns)))
+          .collect::<Vec<_>>()
+          .join(",");
+        format!("{kind}<{owner}#{}[{}]>", s.name.ref_str(), fields)
+      }
+      CalcitTypeAnnotation::Struct(s, args) => {
+        let owner = s.definition_ref.as_deref().unwrap_or("<anon>");
+        let fields = s
+          .fields
+          .iter()
+          .zip(s.field_types.iter())
+          .map(|(f, ft)| format!("{}:{}", f.ref_str(), self.structural_type_identity_key(ft, current_ns)))
+          .collect::<Vec<_>>()
+          .join(",");
+        let arg_keys = args
+          .iter()
+          .map(|a| self.structural_type_identity_key(a, current_ns))
+          .collect::<Vec<_>>()
+          .join(",");
+        format!("struct<{owner}#{}[{fields}]<{arg_keys}>>", s.name.ref_str())
+      }
+      CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
+        let owner = e.definition_ref().map_or("<anon>", |v| v.as_ref());
+        let kind = if matches!(unfolded.as_ref(), CalcitTypeAnnotation::EnumDef(_)) {
+          "enum_def"
+        } else {
+          "enum_val"
+        };
+        let vars = e
+          .variants()
+          .iter()
+          .map(|v| {
+            let ps = v
+              .payload_types()
+              .iter()
+              .map(|p| self.structural_type_identity_key(p, current_ns))
+              .collect::<Vec<_>>()
+              .join(",");
+            format!("{}:({ps})", v.tag.ref_str())
+          })
+          .collect::<Vec<_>>()
+          .join("|");
+        format!("{kind}<{owner}#{}{{{vars}}}>", e.name().ref_str())
+      }
+      CalcitTypeAnnotation::Enum(e, args) => {
+        let owner = e.definition_ref().map_or("<anon>", |v| v.as_ref());
+        let arg_keys = args
+          .iter()
+          .map(|a| self.structural_type_identity_key(a, current_ns))
+          .collect::<Vec<_>>()
+          .join(",");
+        format!("enum<{owner}#{}<{arg_keys}>>", e.name().ref_str())
+      }
+      CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => {
+        let kind = if matches!(unfolded.as_ref(), CalcitTypeAnnotation::Trait(_)) {
+          "trait"
+        } else {
+          "dyn_trait"
+        };
+        let owner = t.definition_ref.as_deref().unwrap_or("<anon>");
+        let rid = t.runtime_id.map_or_else(|| "none".to_owned(), |r| r.to_string());
+        format!("{kind}<{owner}#{}@{rid}>", t.name.ref_str())
+      }
+      CalcitTypeAnnotation::TraitSet(ts) => format!(
+        "traits<[{}]>",
+        ts.iter()
+          .map(|t| format!(
+            "{}#{}@{:?}",
+            t.definition_ref.as_deref().unwrap_or("<anon>"),
+            t.name.ref_str(),
+            t.runtime_id
+          ))
+          .collect::<Vec<_>>()
+          .join("+")
+      ),
+      CalcitTypeAnnotation::TypeRef(name, args) => {
+        if let Some((s, resolved_args)) = self.resolve_struct(&unfolded, current_ns) {
+          let owner = s.definition_ref.as_deref().unwrap_or_else(|| name.as_ref());
+          let arg_keys = resolved_args
+            .iter()
+            .map(|a| self.structural_type_identity_key(a, current_ns))
+            .collect::<Vec<_>>()
+            .join(",");
+          return format!("struct_ref<{owner}#{}<{arg_keys}>>", s.name.ref_str());
+        }
+        if let Some((e, resolved_args)) = self.resolve_enum(&unfolded, current_ns) {
+          let owner = e.definition_ref().map_or_else(|| name.as_ref(), |v| v.as_ref());
+          let arg_keys = resolved_args
+            .iter()
+            .map(|a| self.structural_type_identity_key(a, current_ns))
+            .collect::<Vec<_>>()
+            .join(",");
+          return format!("enum_ref<{owner}#{}<{arg_keys}>>", e.name().ref_str());
+        }
+        let arg_keys = args
+          .iter()
+          .map(|a| self.structural_type_identity_key(a, current_ns))
+          .collect::<Vec<_>>()
+          .join(",");
+        format!("typeref<{current_ns}::{name}<{arg_keys}>>")
+      }
+      CalcitTypeAnnotation::Fn(f) => {
+        let params = f
+          .arg_types
+          .iter()
+          .map(|a| self.structural_type_identity_key(a, current_ns))
+          .collect::<Vec<_>>()
+          .join(",");
+        let rest = f
+          .rest_type
+          .as_ref()
+          .map_or_else(String::new, |r| format!("..{}", self.structural_type_identity_key(r, current_ns)));
+        format!(
+          "fn<({params}{rest})->{}>",
+          self.structural_type_identity_key(&f.return_type, current_ns)
+        )
+      }
+      CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+        Calcit::UnionDef(u) => {
+          let ms = u
+            .members()
+            .into_iter()
+            .map(|m| self.structural_type_identity_key(&m, current_ns))
+            .collect::<Vec<_>>()
+            .join("|");
+          format!("union_custom<{}[{ms}]>", u.name.ref_str())
+        }
+        other => format!("custom<{other:?}>"),
+      },
+      CalcitTypeAnnotation::Method => "method".to_owned(),
+      CalcitTypeAnnotation::Macro(m) => format!("macro<{m:?}>"),
+      CalcitTypeAnnotation::TypeSlot(s) => format!("typeslot<{s}>"),
+    }
+  }
+
   fn resolve_closed_union_members(
     &self,
     ty: &CalcitTypeAnnotation,
@@ -1060,7 +1246,14 @@ impl<'a> CoreLintEnv<'a> {
         Calcit::UnionDef(u) if u.name.ref_str() == "BranchJoin" => {
           let members: Vec<Arc<CalcitTypeAnnotation>> =
             u.members().into_iter().map(|m| self.unfold_type_alias(&m, current_ns)).collect();
-          let key = format!("BranchJoin:{}", ty.to_brief_string());
+          let key = format!(
+            "BranchJoin:[{}]",
+            members
+              .iter()
+              .map(|m| self.structural_type_identity_key(m, current_ns))
+              .collect::<Vec<_>>()
+              .join(",")
+          );
           Some((key, members))
         }
         _ => None,
@@ -1464,7 +1657,7 @@ impl<'a> CoreLintEnv<'a> {
     let expected_union = self.resolve_closed_union_members(expected, current_ns);
     match (actual_union, expected_union) {
       (Some((u1_key, u1_members)), Some((u2_key, _))) => {
-        if u1_key == u2_key {
+        if u1_key == u2_key && !u1_key.starts_with("BranchJoin:") && !u2_key.starts_with("BranchJoin:") {
           return true;
         }
         let pair = (u1_key, u2_key);
@@ -7755,6 +7948,30 @@ fn verify_proc_call(
       }
       return Some(Arc::new(CalcitTypeAnnotation::String));
     }
+    CalcitProc::NativeImplNew => {
+      if arg_tys.is_empty() {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::ArityMismatch,
+          format!("{label} expects at least 1 argument, got 0"),
+        );
+        return None;
+      }
+      if !ctx.allow_decode_dyn && arg_tys.iter().any(|t| contains_dynamic_type(t)) {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::DynamicLeakage,
+          format!("{label} carries unsealed `Dynamic` operand"),
+        );
+        return None;
+      }
+      if matches!(expected_ret_hint.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Impl(_))) {
+        return Some(expected_ret_hint.clone());
+      }
+      return Some(Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))));
+    }
     CalcitProc::NativeListFoldlShortcut | CalcitProc::FoldrShortcut => {
       if arg_tys.len() != 4 {
         push_err(
@@ -7775,25 +7992,34 @@ fn verify_proc_call(
         return None;
       }
       let coll_unfolded = ctx.env.unfold_type_alias(&arg_tys[0], ctx.ns);
-      if !matches!(
-        coll_unfolded.as_ref(),
-        CalcitTypeAnnotation::List(_)
-          | CalcitTypeAnnotation::Tuple(_)
-          | CalcitTypeAnnotation::Set(_)
-          | CalcitTypeAnnotation::Map(_, _)
-          | CalcitTypeAnnotation::Never
-      ) {
-        push_err(
-          errors,
-          ctx.owner,
-          CoreLintErrorKind::TypeMismatch,
-          format!(
-            "{label} collection argument must be a collection, got `{}`",
-            arg_tys[0].to_brief_string()
-          ),
-        );
-        return None;
-      }
+      let elem_ty = match (proc, coll_unfolded.as_ref()) {
+        (_, CalcitTypeAnnotation::List(elem)) => elem.clone(),
+        (CalcitProc::NativeListFoldlShortcut, CalcitTypeAnnotation::Set(elem)) => elem.clone(),
+        (CalcitProc::NativeListFoldlShortcut, CalcitTypeAnnotation::Map(k, v)) => {
+          Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![k.clone(), v.clone()])))
+        }
+        (_, CalcitTypeAnnotation::Tuple(slots)) => {
+          if slots.is_empty() {
+            Arc::new(CalcitTypeAnnotation::Never)
+          } else {
+            join_homogeneous_elements(ctx, label, slots, errors)?
+          }
+        }
+        (_, CalcitTypeAnnotation::Never) => Arc::new(CalcitTypeAnnotation::Never),
+        _ => {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "{label} collection argument must be a compatible collection, got `{}`",
+              arg_tys[0].to_brief_string()
+            ),
+          );
+          return None;
+        }
+      };
+      let acc_ty = join_homogeneous_elements(ctx, label, &[arg_tys[1].clone(), arg_tys[2].clone()], errors)?;
       let Some(cb_sig) = ctx.env.resolve_to_fn(&arg_tys[3], ctx.ns) else {
         push_err(
           errors,
@@ -7803,9 +8029,77 @@ fn verify_proc_call(
         );
         return None;
       };
-      if !matches!(cb_sig.return_type.as_ref(), CalcitTypeAnnotation::Never)
-        && !is_any_enum_type(&cb_sig.return_type)
-        && ctx.env.resolve_enum(&cb_sig.return_type, ctx.ns).is_none()
+      if cb_sig.rest_type.is_some() || cb_sig.arg_types.len() != 2 {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::ArityMismatch,
+          format!(
+            "{label} reducer must accept exactly 2 arguments (accumulator, element), got `{}`",
+            arg_tys[3].to_brief_string()
+          ),
+        );
+        return None;
+      }
+      let expected_cb_sig = CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![acc_ty.clone(), elem_ty.clone()],
+        return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        fn_kind: crate::calcit::SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      };
+      let eff_cb: CalcitFnTypeAnnotation = if !cb_sig.generics.is_empty() {
+        let Some(inst) = instantiate_poly_fn_against(ctx, &cb_sig, &expected_cb_sig, &HashSet::new(), 3) else {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "{label} polymorphic reducer `{}` failed constraints for `({}, {})`",
+              arg_tys[3].to_brief_string(),
+              acc_ty.to_brief_string(),
+              elem_ty.to_brief_string()
+            ),
+          );
+          return None;
+        };
+        inst
+      } else {
+        cb_sig.as_ref().clone()
+      };
+      if !ctx.env.is_subtype(&acc_ty, &eff_cb.arg_types[0], ctx.ns) {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!(
+            "{label} reducer parameter #0 expects `{}`, accumulator synthesizes `{}`",
+            eff_cb.arg_types[0].to_brief_string(),
+            acc_ty.to_brief_string()
+          ),
+        );
+      }
+      if !ctx.env.is_subtype(&elem_ty, &eff_cb.arg_types[1], ctx.ns) {
+        push_err(
+          errors,
+          ctx.owner,
+          CoreLintErrorKind::TypeMismatch,
+          format!(
+            "{label} reducer parameter #1 expects `{}`, element synthesizes `{}`",
+            eff_cb.arg_types[1].to_brief_string(),
+            elem_ty.to_brief_string()
+          ),
+        );
+      }
+      if !matches!(eff_cb.return_type.as_ref(), CalcitTypeAnnotation::Never)
+        && !is_any_enum_type(&eff_cb.return_type)
+        && ctx.env.resolve_enum(&eff_cb.return_type, ctx.ns).is_none()
       {
         push_err(
           errors,
@@ -7813,11 +8107,16 @@ fn verify_proc_call(
           CoreLintErrorKind::TypeMismatch,
           format!(
             "{label} reducer must return an enum (`:: bool acc`), got `{}`",
-            cb_sig.return_type.to_brief_string()
+            eff_cb.return_type.to_brief_string()
           ),
         );
       }
-      return join_homogeneous_elements(ctx, label, &[arg_tys[1].clone(), arg_tys[2].clone()], errors);
+      if let Some(reducer_expr) = raw_args.and_then(|rs| rs.get(3))
+        && typed_shortcut_payload_is_proven(ctx, reducer_expr, &eff_cb.return_type, &acc_ty, &elem_ty, scope)
+      {
+        return Some(acc_ty);
+      }
+      return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
     }
     CalcitProc::TypeOf => {
       return Some(Arc::new(CalcitTypeAnnotation::Tag));
@@ -8251,6 +8550,43 @@ fn check_single_fn_case(
     return None;
   }
 
+  // Freshen callee generics apart from any enclosing rigid type parameters so an outer type
+  // parameter captured by a callback (e.g. `make<A>` inside `outer<A>`) cannot collide with the
+  // callee's own quantified variable names or be falsely generalized onto a returned `Fn`.
+  let freshened_sig_storage: Option<CalcitFnTypeAnnotation> = if !fn_sig.generics.is_empty() {
+    let mut fresh_generics: Vec<Arc<str>> = Vec::with_capacity(fn_sig.generics.len());
+    let mut fresh_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+    for (gi, g) in fn_sig.generics.iter().enumerate() {
+      let bare = canonical_type_var_name(g);
+      let fresh_name: Arc<str> = Arc::from(format!("#callee_gen_{gi}_{bare}"));
+      let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
+      fresh_generics.push(fresh_name);
+      fresh_map.insert(Arc::from(bare), fresh_tv.clone());
+      fresh_map.insert(Arc::from(format!("'{bare}")), fresh_tv);
+    }
+    let mut fresh_bounds: Vec<CalcitGenericBound> = Vec::with_capacity(fn_sig.where_bounds.len());
+    for wb in fn_sig.where_bounds.iter() {
+      let bare = canonical_type_var_name(&wb.name);
+      let mapped_name = fresh_generics
+        .iter()
+        .find(|fg| fg.strip_prefix("#callee_gen_").and_then(|s| s.split_once('_')).map(|(_, b)| b) == Some(bare))
+        .cloned()
+        .unwrap_or_else(|| wb.name.clone());
+      let mut cloned_wb = wb.clone();
+      cloned_wb.name = mapped_name;
+      fresh_bounds.push(cloned_wb);
+    }
+    let mut freshened = fn_sig.clone();
+    freshened.generics = Arc::new(fresh_generics);
+    freshened.arg_types = fn_sig.arg_types.iter().map(|t| t.substitute_type_vars(&fresh_map)).collect();
+    freshened.return_type = fn_sig.return_type.substitute_type_vars(&fresh_map);
+    freshened.rest_type = fn_sig.rest_type.as_ref().map(|r| r.substitute_type_vars(&fresh_map));
+    freshened.where_bounds = Arc::new(fresh_bounds);
+    Some(freshened)
+  } else {
+    None
+  };
+  let fn_sig = freshened_sig_storage.as_ref().unwrap_or(fn_sig);
   let generics: &[Arc<str>] = fn_sig.generics.as_slice();
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
 
@@ -8407,19 +8743,62 @@ fn check_single_fn_case(
   {
     let mut free_in_ret = Vec::new();
     collect_type_vars_ordered(&ret_ty, &mut free_in_ret);
-    let generalized: Vec<Arc<str>> = free_in_ret
-      .into_iter()
-      .filter(|v| {
-        let bare = canonical_type_var_name(v);
-        bare.starts_with("#cb")
-          || hint_bound_vars.iter().any(|hv| hv.as_ref() == bare)
-          || (generics.iter().any(|g| canonical_type_var_name(g) == bare) && !phase1_solved_generics.contains(bare))
-      })
-      .collect();
-    if !generalized.is_empty() {
-      let mut poly_ret = ret_fn.as_ref().clone();
-      poly_ret.generics = Arc::new(generalized);
-      ret_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_ret)));
+    let mut rigid_in_ret: HashSet<String> = HashSet::new();
+    let mut raw_generalized: Vec<Arc<str>> = Vec::new();
+    for v in &free_in_ret {
+      let bare = canonical_type_var_name(v);
+      let can_generalize = bare.starts_with("#cb")
+        || hint_bound_vars.iter().any(|hv| hv.as_ref() == bare)
+        || (bare.starts_with("#callee_gen_") && !phase1_solved_generics.contains(bare));
+      if can_generalize {
+        raw_generalized.push(v.clone());
+      } else {
+        rigid_in_ret.insert(bare.to_owned());
+      }
+    }
+    if !raw_generalized.is_empty() {
+      let mut alpha_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+      let mut clean_generics: Vec<Arc<str>> = Vec::with_capacity(raw_generalized.len());
+      let mut used_names: HashSet<String> = rigid_in_ret;
+      for (idx, raw_v) in raw_generalized.into_iter().enumerate() {
+        let bare = canonical_type_var_name(&raw_v);
+        let preferred = bare
+          .strip_prefix("#callee_gen_")
+          .and_then(|s| s.split_once('_'))
+          .map(|(_, orig)| orig)
+          .or_else(|| bare.strip_prefix("#cb").and_then(|s| s.split_once('_')).map(|(_, orig)| orig))
+          .unwrap_or(bare);
+        let chosen = if !preferred.starts_with('#') && !used_names.contains(preferred) {
+          preferred.to_owned()
+        } else {
+          let mut n = idx;
+          loop {
+            let cand = format!("__gen_{n}");
+            if !used_names.contains(&cand) {
+              break cand;
+            }
+            n += 1;
+          }
+        };
+        used_names.insert(chosen.clone());
+        let chosen_arc: Arc<str> = Arc::from(chosen.as_str());
+        if chosen.as_str() != bare {
+          let tv = Arc::new(CalcitTypeAnnotation::TypeVar(chosen_arc.clone()));
+          alpha_map.insert(Arc::from(bare), tv.clone());
+          alpha_map.insert(Arc::from(format!("'{bare}")), tv);
+        }
+        clean_generics.push(chosen_arc);
+      }
+      let renamed_ret = if alpha_map.is_empty() {
+        ret_ty.clone()
+      } else {
+        ret_ty.substitute_type_vars(&alpha_map)
+      };
+      if let CalcitTypeAnnotation::Fn(renamed_fn) = renamed_ret.as_ref() {
+        let mut poly_ret = renamed_fn.as_ref().clone();
+        poly_ret.generics = Arc::new(clean_generics);
+        ret_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_ret)));
+      }
     }
   }
   Some(ret_ty)
@@ -8460,6 +8839,179 @@ fn collect_type_vars_ordered(ty: &CalcitTypeAnnotation, out: &mut Vec<Arc<str>>)
       collect_type_vars_ordered(&sig.return_type, out);
     }
     _ => {}
+  }
+}
+
+fn typed_shortcut_tail_is_proven(
+  ctx: &FnVerifyCtx<'_, '_>,
+  expr: &TypedExpr,
+  acc_ty: &Arc<CalcitTypeAnnotation>,
+  subst: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  local_scope: &LocalScope,
+) -> bool {
+  let subst_ty = |t: &Arc<CalcitTypeAnnotation>| -> Arc<CalcitTypeAnnotation> {
+    if subst.is_empty() {
+      t.clone()
+    } else {
+      t.substitute_type_vars(subst)
+    }
+  };
+  let expr_ty = subst_ty(&expr.ty);
+  if matches!(expr_ty.as_ref(), CalcitTypeAnnotation::Never) {
+    return true;
+  }
+  match &expr.kind {
+    TypedExprKind::CallProc {
+      proc: CalcitProc::NativeEnum,
+      args,
+    } if args.len() == 2 => {
+      let ctrl_ty = match &args[0].kind {
+        TypedExprKind::Local { sym, idx } => local_scope
+          .get(&(sym.clone(), *idx))
+          .cloned()
+          .unwrap_or_else(|| subst_ty(&args[0].ty)),
+        _ => subst_ty(&args[0].ty),
+      };
+      let pay_ty = match &args[1].kind {
+        TypedExprKind::Local { sym, idx } => local_scope
+          .get(&(sym.clone(), *idx))
+          .cloned()
+          .unwrap_or_else(|| subst_ty(&args[1].ty)),
+        _ => subst_ty(&args[1].ty),
+      };
+      !contains_dynamic_type(&pay_ty)
+        && ctx.env.is_subtype(&ctrl_ty, &CalcitTypeAnnotation::Bool, ctx.ns)
+        && ctx.env.is_subtype(&pay_ty, acc_ty, ctx.ns)
+    }
+    TypedExprKind::Do(items) => items
+      .last()
+      .is_some_and(|tail| typed_shortcut_tail_is_proven(ctx, tail, acc_ty, subst, local_scope)),
+    TypedExprKind::Let { binding, init, body } => {
+      let Some(tail) = body.last() else {
+        return false;
+      };
+      let mut inner_scope = local_scope.clone();
+      let bind_ty = subst_ty(&binding.ty);
+      let init_ty = subst_ty(&init.ty);
+      let refined = if contains_dynamic_type(&bind_ty) && !contains_dynamic_type(&init_ty) {
+        init_ty
+      } else {
+        bind_ty
+      };
+      inner_scope.insert((binding.sym.clone(), binding.idx), refined);
+      typed_shortcut_tail_is_proven(ctx, tail, acc_ty, subst, &inner_scope)
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      typed_shortcut_tail_is_proven(ctx, then_branch, acc_ty, subst, local_scope)
+        && typed_shortcut_tail_is_proven(ctx, else_branch, acc_ty, subst, local_scope)
+    }
+    TypedExprKind::Match { arms, .. } => {
+      !arms.is_empty()
+        && arms.iter().all(|arm| {
+          let mut arm_scope = local_scope.clone();
+          if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+            for b in bindings {
+              arm_scope.insert((b.sym.clone(), b.idx), subst_ty(&b.ty));
+            }
+          }
+          typed_shortcut_tail_is_proven(ctx, &arm.body, acc_ty, subst, &arm_scope)
+        })
+    }
+    _ => false,
+  }
+}
+
+fn typed_shortcut_payload_is_proven(
+  ctx: &FnVerifyCtx<'_, '_>,
+  reducer_expr: &TypedExpr,
+  cb_ret_ty: &Arc<CalcitTypeAnnotation>,
+  acc_ty: &Arc<CalcitTypeAnnotation>,
+  elem_ty: &Arc<CalcitTypeAnnotation>,
+  outer_scope: &LocalScope,
+) -> bool {
+  if contains_dynamic_type(acc_ty) {
+    return false;
+  }
+  if matches!(cb_ret_ty.as_ref(), CalcitTypeAnnotation::Never) {
+    return true;
+  }
+  match &reducer_expr.kind {
+    TypedExprKind::Lambda(lambda) => {
+      if lambda.is_async || lambda.rest_param.is_some() || lambda.params.len() != 2 {
+        return false;
+      }
+      let Some(tail) = lambda.body.last() else {
+        return false;
+      };
+      let mut subst: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+      if let Some(poly_sig) = ctx.env.resolve_to_fn(&reducer_expr.ty, ctx.ns)
+        && !poly_sig.generics.is_empty()
+      {
+        let _ = bind_generic_vars(ctx.env, &lambda.params[0].ty, acc_ty, &poly_sig.generics, &mut subst, ctx.ns);
+        let _ = bind_generic_vars(ctx.env, &lambda.params[1].ty, elem_ty, &poly_sig.generics, &mut subst, ctx.ns);
+      }
+      let mut fn_scope = outer_scope.clone();
+      let p0_ty = if subst.is_empty() {
+        lambda.params[0].ty.clone()
+      } else {
+        lambda.params[0].ty.substitute_type_vars(&subst)
+      };
+      let p1_ty = if subst.is_empty() {
+        lambda.params[1].ty.clone()
+      } else {
+        lambda.params[1].ty.substitute_type_vars(&subst)
+      };
+      fn_scope.insert((lambda.params[0].sym.clone(), lambda.params[0].idx), p0_ty);
+      fn_scope.insert((lambda.params[1].sym.clone(), lambda.params[1].idx), p1_ty);
+      typed_shortcut_tail_is_proven(ctx, tail, acc_ty, &subst, &fn_scope)
+    }
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      let Some(def_entry) = ctx.env.defs.get(&(ns.clone(), def.clone())).copied() else {
+        return false;
+      };
+      let TypedDefKind::Function(func) = &def_entry.kind else {
+        return false;
+      };
+      if func.is_async || func.rest_param.is_some() || func.params.len() != 2 {
+        return false;
+      }
+      let Some(tail) = func.body.last() else {
+        return false;
+      };
+      let mut subst: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+      if let Some(poly_sig) = ctx.env.resolve_to_fn(&def_entry.schema, ns.as_ref())
+        && !poly_sig.generics.is_empty()
+      {
+        let _ = bind_generic_vars(ctx.env, &func.params[0].ty, acc_ty, &poly_sig.generics, &mut subst, ns.as_ref());
+        let _ = bind_generic_vars(ctx.env, &func.params[1].ty, elem_ty, &poly_sig.generics, &mut subst, ns.as_ref());
+      }
+      let mut fn_scope = LocalScope::new();
+      let p0_ty = if subst.is_empty() {
+        func.params[0].ty.clone()
+      } else {
+        func.params[0].ty.substitute_type_vars(&subst)
+      };
+      let p1_ty = if subst.is_empty() {
+        func.params[1].ty.clone()
+      } else {
+        func.params[1].ty.substitute_type_vars(&subst)
+      };
+      fn_scope.insert((func.params[0].sym.clone(), func.params[0].idx), p0_ty);
+      fn_scope.insert((func.params[1].sym.clone(), func.params[1].idx), p1_ty);
+      let callee_ctx = FnVerifyCtx {
+        env: ctx.env,
+        ns: ns.as_ref(),
+        owner: ctx.owner,
+        recur_target: Some(func),
+        type_var_bounds: ctx.type_var_bounds.clone(),
+        js_target_mode: ctx.js_target_mode,
+        allow_decode_dyn: ctx.allow_decode_dyn,
+      };
+      typed_shortcut_tail_is_proven(&callee_ctx, tail, acc_ty, &subst, &fn_scope)
+    }
+    _ => false,
   }
 }
 
@@ -10840,5 +11392,235 @@ mod tests {
     );
     assert!(keep_errs.is_empty(), "bare `T` should bind to polymorphic fn, got: {keep_errs:?}");
     assert_eq!(keep_ret, Some(num_ty()));
+
+    // 6. Round-2 CodeRabbit regressions (#3290):
+    // 6a. `BranchJoin(a/Point, String)` vs `BranchJoin(b/Point, String)` must NOT collide via display strings.
+    let make_owned_point = |owner: &str| {
+      let mut base = (*make_point_struct_def()).clone();
+      base.definition_ref = Some(Arc::from(owner));
+      Arc::new(base)
+    };
+    let make_branch_join = |s_def: Arc<CalcitStructDef>| {
+      let u = crate::calcit::CalcitUnionDef::new(
+        EdnTag::new("BranchJoin"),
+        vec![Calcit::StructDef(s_def), Calcit::Tag(EdnTag::new("string"))],
+      );
+      Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(u)))))
+    };
+    let join_a = make_branch_join(make_owned_point("a/Point"));
+    let join_b = make_branch_join(make_owned_point("b/Point"));
+    assert!(
+      !env.is_subtype(&join_a, &join_b, "test.lint"),
+      "BranchJoin(a/Point, String) must not be a subtype of BranchJoin(b/Point, String)"
+    );
+    assert!(
+      env.join_types(&join_a, &join_b, "test.lint").is_none(),
+      "join_types must keep a/Point and b/Point distinct"
+    );
+
+    // 6b. `foldr-shortcut` must reject incompatible reducer params AND unproven shortcut payload types.
+    let bad_reducer_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![str_ty(), str_ty()],
+      return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let bad_fold_expr = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::FoldrShortcut,
+        args: vec![
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
+            kind: TypedExprKind::ListLiteral {
+              elem_ty: num_ty(),
+              elements: vec![],
+            },
+          },
+          num_lit(0.0),
+          num_lit(99.0),
+          TypedExpr {
+            ty: bad_reducer_ty,
+            kind: TypedExprKind::Local {
+              sym: Arc::from("bad_cb"),
+              idx: 77,
+            },
+          },
+        ],
+      },
+    };
+    let mut bad_fold_scope = LocalScope::new();
+    bad_fold_scope.insert(
+      (Arc::from("bad_cb"), 77),
+      match &bad_fold_expr.kind {
+        TypedExprKind::CallProc { args, .. } => args[3].ty.clone(),
+        _ => unreachable!(),
+      },
+    );
+    let mut bad_fold_errs = Vec::new();
+    let mut dummy_report = CoreLintReport::default();
+    let _ = verify_expr(&ctx, &bad_fold_expr, &bad_fold_scope, &mut dummy_report, &mut bad_fold_errs);
+    assert!(
+      bad_fold_errs.iter().any(|e| e.kind == CoreLintErrorKind::TypeMismatch),
+      "expected TypeMismatch for Fn(String, String) reducer on List<Number>, got: {bad_fold_errs:?}"
+    );
+
+    let str_payload_reducer = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![num_ty(), num_ty()],
+        return_type: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      }))),
+      kind: TypedExprKind::Lambda(TypedFn {
+        params: vec![
+          TypedParam {
+            sym: Arc::from("acc"),
+            idx: 1,
+            ty: num_ty(),
+          },
+          TypedParam {
+            sym: Arc::from("x"),
+            idx: 2,
+            ty: num_ty(),
+          },
+        ],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+        body: vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::NativeEnum,
+            args: vec![
+              TypedExpr {
+                ty: Arc::new(CalcitTypeAnnotation::Bool),
+                kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+              },
+              str_lit("stop"),
+            ],
+          },
+        }],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    };
+    let wrong_payload_fold = TypedExpr {
+      ty: num_ty(),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::FoldrShortcut,
+        args: vec![
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::List(num_ty())),
+            kind: TypedExprKind::ListLiteral {
+              elem_ty: num_ty(),
+              elements: vec![],
+            },
+          },
+          num_lit(0.0),
+          num_lit(99.0),
+          str_payload_reducer,
+        ],
+      },
+    };
+    let mut wrong_pay_errs = Vec::new();
+    let _ = verify_expr(
+      &ctx,
+      &wrong_payload_fold,
+      &LocalScope::new(),
+      &mut dummy_report,
+      &mut wrong_pay_errs,
+    );
+    assert!(
+      wrong_pay_errs.iter().any(|e| e.kind == CoreLintErrorKind::DynamicLeakage),
+      "expected DynamicLeakage when shortcut reducer returns `:: true |stop` for Number acc, got: {wrong_pay_errs:?}"
+    );
+
+    // 6c. Rigid enclosing type parameter `A` must NOT be generalized when callee also names its generic `A`.
+    let make_fn_sig = CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![Arc::from("A")]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![num_ty()],
+        return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("A"))),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      })))],
+      return_type: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![],
+        return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("A"))),
+        fn_kind: SchemaKind::Fn,
+        rest_type: None,
+        features: Arc::new(HashSet::new()),
+      }))),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    };
+    let captured_cb_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![Arc::from("B")]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("B")))],
+      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("A"))),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let mut rigid_errs = Vec::new();
+    let dyn_hint = Arc::new(CalcitTypeAnnotation::Dynamic);
+    let rigid_ret = check_fn_signature_call(
+      &ctx,
+      &make_fn_sig,
+      None,
+      false,
+      &[captured_cb_ty],
+      &dyn_hint,
+      "direct call `make`",
+      &mut rigid_errs,
+    )
+    .expect("make call should synthesize return fn");
+    assert!(rigid_errs.is_empty(), "unexpected errors in `make`: {rigid_errs:?}");
+    let CalcitTypeAnnotation::Fn(ret_fn_sig) = rigid_ret.as_ref() else {
+      panic!("expected Fn return, got {rigid_ret:?}");
+    };
+    assert!(
+      ret_fn_sig.generics.is_empty(),
+      "rigid enclosing `A` must NOT be quantified on returned Fn, got: {:?}",
+      ret_fn_sig.generics
+    );
   }
 }

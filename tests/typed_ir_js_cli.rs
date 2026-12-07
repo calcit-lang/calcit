@@ -2402,6 +2402,9 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 bv $ BoxVal :label |box :base 10 :__def 42 :__proto__ 99
                 tup-pair $ assert-type ([] 7 8) (Tuple Number Number)
                 tup-res $ &trait-call RestBoxOps :sum bv |tup & tup-pair
+                ord-ref $ ref 0
+                mk-ord-tup $ fn () (hint-fn $ Fn (-> (Tuple Number Number))) (assert-type ([] (deref ord-ref) 9) (Tuple Number Number))
+                ord-tup-res $ &trait-call RestBoxOps :sum (do (reset! ord-ref 1) bv) |ord & (mk-ord-tup)
                 str-method-res $ &trait-call RestBoxOps |pair-tag bv 8 9 & ([])
                 nums $ [] 1 2 3
                 rest-sum $ &trait-call RestBoxOps :sum bv |numbers & nums
@@ -2456,6 +2459,7 @@ fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
                 c-fmt-ctrl $ format-cirru-one-liner ([] |a |$ "|," |)
                 c-rt-ctrl $ parse-cirru-list c-fmt-ctrl
               assert= |tup:10:15 tup-res
+              assert= |ord:10:10 ord-tup-res
               assert= |box:8:9 str-method-res
               assert= |numbers:10:6 rest-sum
               assert= |ALT:numbers:box alt-sum
@@ -2588,6 +2592,65 @@ const probeFn = (x) => x + 1;
 const probeImp = rt.$implNew(Symbol.for(":Probe"), [Symbol.for(":name"), probeFn]);
 if (probeImp.name !== "Probe" || rt.$implGet(probeImp, Symbol.for(":name")) !== probeFn || rt.$implNth(probeImp, 0) !== probeFn) {
   throw new Error("expected $implNew/:name method to remain separate from descriptor metadata");
+}
+// Round-2 CodeRabbit checks:
+// 1. Struct with `:__kind "cirru-quote"` must NOT be misidentified as CirruQuote:
+const fakeQuoteStruct = Object.freeze({ __struct: "demo.cr3290/FakeQuote", __kind: "cirru-quote", node: "hi" });
+if (rt.$isCirruQuote(fakeQuoteStruct)) {
+  throw new Error("struct with __kind='cirru-quote' must not satisfy $isCirruQuote");
+}
+if (!rt.$toStr(fakeQuoteStruct).includes("FakeQuote") || !rt.$formatCirruEdn(fakeQuoteStruct).includes(":__kind")) {
+  throw new Error("struct with __kind='cirru-quote' must format as struct, not quote");
+}
+// 2. Runtime-generated trait IDs must be disjoint from compiler-embedded trait IDs:
+const embeddedTrait = Object.freeze({
+  __kind: "trait-def",
+  name: "demo.cr3290/Embedded",
+  shortName: "Embedded",
+  hasOwner: true,
+  runtimeSource: 0,
+  runtimeId: 1,
+  methods: ["foo"],
+  cmpKey: [1, 0, 1],
+});
+const dynTrait = rt.$traitNew(Symbol.for(":DynTrait"), [[Symbol.for(":bar"), rt.$sym("Fn")]]);
+if (rt.$eq(embeddedTrait, dynTrait) || rt.$compare(embeddedTrait, dynTrait) === 0 || rt.$hash(embeddedTrait) === rt.$hash(dynTrait)) {
+  throw new Error("runtime-allocated trait ID collided with compiler-embedded trait ID");
+}
+// 3. Union of `(Ref Unit)` and `String` preserves `Unit` (`undefined`) and roundtrips `(Ref Number)`:
+const refUnitUnionShape = JSON.stringify({
+  root: 0,
+  nodes: [{ k: "union", name: "RefUnitOrStr", members: [1, 3] }, { k: "ref", inner: 2 }, { k: "unit" }, { k: "string" }],
+});
+const encRefUnit = rt.$encodeMapAs(new rt.$Ref(undefined), refUnitUnionShape);
+if (!(encRefUnit instanceof rt.$Ref) || encRefUnit.value !== undefined) {
+  throw new Error("expected (Ref Unit) union encoding to preserve undefined (&unit)");
+}
+const decRefUnit = rt.$decodeMapAs(encRefUnit, refUnitUnionShape);
+if (!(decRefUnit instanceof rt.$Ref) || decRefUnit.value !== undefined) {
+  throw new Error("expected (Ref Unit) union decoding to roundtrip undefined (&unit)");
+}
+const refNumUnionShape = JSON.stringify({
+  root: 0,
+  nodes: [{ k: "union", name: "RefNumOrStr", members: [1, 3] }, { k: "ref", inner: 2 }, { k: "number" }, { k: "string" }],
+});
+const encRefNum = rt.$encodeMapAs(new rt.$Ref(7), refNumUnionShape);
+const decRefNum = rt.$decodeMapAs(encRefNum, refNumUnionShape);
+if (decRefNum.value !== 7) {
+  throw new Error("expected (Ref Number) union roundtrip to preserve 7");
+}
+// 4. Cirru quote leaves starting with `;` or `,` must be quoted in EDN output and roundtrip:
+const semiCommaQuote = rt.$cirruQuote([";note", ",note", "plain"]);
+const semiCommaEdn = rt.$formatCirruEdn(semiCommaQuote);
+const reparsedQuote = rt.$parseCirruEdnRaw(semiCommaEdn);
+if (
+  !rt.$isCirruQuote(reparsedQuote)
+  || !Array.isArray(reparsedQuote.node)
+  || reparsedQuote.node[0] !== ";note"
+  || reparsedQuote.node[1] !== ",note"
+  || reparsedQuote.node[2] !== "plain"
+) {
+  throw new Error("expected ;note and ,note leaves to survive Cirru EDN roundtrip, got: " + JSON.stringify(reparsedQuote));
 }
 "#;
   let ambig_out = Command::new("node")

@@ -865,6 +865,13 @@ fn collect_referenced_defs(expr: &TypedExpr, out: &mut HashSet<(Arc<str>, Arc<st
     TypedExprKind::JsHostBoundary(op) => {
       op.for_each_child(|child| collect_referenced_defs(child, out));
     }
+    TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)) => {
+      for v in imp.values.iter() {
+        if let calcit_core::calcit::Calcit::Import(i) = v {
+          out.insert((i.ns.clone(), i.def.clone()));
+        }
+      }
+    }
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
   }
 }
@@ -1123,7 +1130,16 @@ fn collect_type_owner_namespaces_in_expr(expr: &TypedExpr, program: &TypedProgra
       TypedTypeValue::StructDef(s) => push_id(&struct_id(s, None, None)),
       TypedTypeValue::EnumDef(e) => push_id(&enum_id(e, None, None)),
       TypedTypeValue::Trait(t) => push_id(&trait_id(t, "", t.name.ref_str())),
-      TypedTypeValue::Impl(_) => {}
+      TypedTypeValue::Impl(imp) => {
+        if let Some(t) = &imp.origin {
+          push_id(&trait_id(t, "", t.name.ref_str()));
+        }
+        for v in imp.values.iter() {
+          if let calcit_core::calcit::Calcit::Import(i) = v {
+            push_id(&format!("{}/{}", i.ns, i.def));
+          }
+        }
+      }
     },
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::Opaque(_) => {}
   }
@@ -2572,17 +2588,44 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
         emit_trait_def_js(t, "", t.name.ref_str())
       }
       TypedTypeValue::Impl(imp) => {
-        let fields_js: Vec<String> = imp.fields.iter().map(|f| js_string(f.ref_str())).collect();
+        if imp.fields.len() != imp.values.len() {
+          ctx.push_error(format!(
+            "impl literal `{}` has {} field(s) but {} method value(s)",
+            imp.name,
+            imp.fields.len(),
+            imp.values.len()
+          ));
+          return "undefined".to_owned();
+        }
+        let mut sorted_pairs: Vec<(&str, &calcit_core::calcit::Calcit)> =
+          imp.fields.iter().zip(imp.values.iter()).map(|(f, v)| (f.ref_str(), v)).collect();
+        sorted_pairs.sort_by(|a, b| a.0.cmp(b.0));
+        let fields_js: Vec<String> = sorted_pairs.iter().map(|(f, _)| js_string(f)).collect();
+        let mut method_entries: Vec<String> = Vec::with_capacity(sorted_pairs.len());
+        for (f, v) in sorted_pairs {
+          let val_js = emit_calcit_impl_value(f, v, ctx);
+          method_entries.push(format!("{}: {val_js}", js_obj_literal_key(f)));
+        }
         let origin_js = match &imp.origin {
           Some(t) => emit_trait_def_js(t, "", t.name.ref_str()),
           None => "null".to_owned(),
         };
-        format!(
-          "$makeImplDef({}, {origin_js}, [{}], {}, {{}})",
-          js_string(imp.name.ref_str()),
-          fields_js.join(", "),
-          impl_cmp_key_js(imp)
-        )
+        if method_entries.is_empty() {
+          format!(
+            "$makeImplDef({}, {origin_js}, [{}], {}, {{}})",
+            js_string(imp.name.ref_str()),
+            fields_js.join(", "),
+            impl_cmp_key_js(imp)
+          )
+        } else {
+          format!(
+            "$makeImplDef({}, {origin_js}, [{}], {}, {{ {} }})",
+            js_string(imp.name.ref_str()),
+            fields_js.join(", "),
+            impl_cmp_key_js(imp),
+            method_entries.join(", ")
+          )
+        }
       }
     },
     TypedExprKind::DynBox { value, trait_def } => {
@@ -3352,7 +3395,7 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("js-value:as-number", [v]) => format!("((($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())({v}))"),
     ("js-value:as-bool", [v]) => format!("((($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())({v}))"),
     ("js-value:as-object", [v]) => format!(
-      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
+      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
     ),
     ("js-value:nullish?", [v]) => format!("((($v) => $v === null || $v === undefined)({v}))"),
     ("format-cirru", [v]) => format!("$formatCirru({v}, false)"),
@@ -4430,7 +4473,7 @@ fn trait_id(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
 
 fn trait_cmp_key_js(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
   if let Some(rid) = t.runtime_id {
-    return format!("[1, {rid}]");
+    return format!("[1, 0, {rid}]");
   }
   let owner = t
     .definition_ref
@@ -4649,6 +4692,56 @@ fn enum_cmp_key_js(e: &CalcitEnumDef, fallback_ns: Option<&str>, fallback_name: 
   )
 }
 
+fn emit_calcit_impl_value(field_name: &str, val: &calcit_core::calcit::Calcit, ctx: &mut EmitContext<'_>) -> String {
+  use calcit_core::calcit::Calcit;
+  match val {
+    Calcit::Nil => "null".to_owned(),
+    Calcit::Unit => "undefined".to_owned(),
+    Calcit::Bool(b) => b.to_string(),
+    Calcit::Number(n) => emit_literal(&TypedLiteral::Number(*n)),
+    Calcit::Str(s) => js_string(s),
+    Calcit::Tag(t) => format!("Symbol.for({})", js_string(&format!(":{}", t.ref_str()))),
+    Calcit::Symbol { sym, .. } => format!("$sym({})", js_string(sym)),
+    Calcit::Import(imp) => {
+      if ctx.program.modules.get(&imp.ns).is_some_and(|m| m.defs.contains_key(&imp.def)) {
+        ctx.top_level_ident(&imp.ns, &imp.def)
+      } else if imp.ns.as_ref() == CORE_NS {
+        emit_core_global_ref(imp.def.as_ref(), ctx)
+      } else {
+        ctx.top_level_ident(&imp.ns, &imp.def)
+      }
+    }
+    Calcit::Proc(proc) => {
+      if let Some(arity) = proc.arity()
+        && Some(arity.min) == arity.max
+      {
+        let mut params = Vec::with_capacity(arity.min);
+        let mut args = Vec::with_capacity(arity.min);
+        for i in 0..arity.min {
+          let sym: Arc<str> = Arc::from(format!("_p{i}"));
+          let idx = (60_900 + i) as u16;
+          params.push(format!("_p{i}"));
+          args.push(TypedExpr {
+            ty: calcit_core::calcit::DYNAMIC_TYPE.clone(),
+            kind: TypedExprKind::Local { sym, idx },
+          });
+        }
+        let body_js = emit_call_proc(*proc, &args, ctx);
+        format!("(({}) => {body_js})", params.join(", "))
+      } else {
+        format!("((..._xs) => $applyProc({}, _xs))", js_string(proc.as_ref()))
+      }
+    }
+    other => {
+      ctx.push_error(format!(
+        "impl literal method `:{field_name}` carries unlowered value `{}` that cannot be emitted directly",
+        other.lisp_str()
+      ));
+      "undefined".to_owned()
+    }
+  }
+}
+
 fn emit_trait_def_js(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) -> String {
   let id = trait_id(t, fallback_ns, fallback_name);
   let has_owner = t.definition_ref.is_some() || !fallback_ns.is_empty();
@@ -4656,7 +4749,7 @@ fn emit_trait_def_js(t: &CalcitTrait, fallback_ns: &str, fallback_name: &str) ->
   let methods: Vec<String> = t.methods.iter().map(|m| js_string(m.ref_str())).collect();
   let cmp_key = trait_cmp_key_js(t, fallback_ns, fallback_name);
   format!(
-    "Object.freeze({{ __kind: \"trait-def\", name: {}, shortName: {}, hasOwner: {has_owner}, runtimeId: {runtime_id}, methods: [{}], cmpKey: {cmp_key} }})",
+    "Object.freeze({{ __kind: \"trait-def\", name: {}, shortName: {}, hasOwner: {has_owner}, runtimeSource: 0, runtimeId: {runtime_id}, methods: [{}], cmpKey: {cmp_key} }})",
     js_string(&id),
     js_string(t.name.ref_str()),
     methods.join(", ")
@@ -4943,8 +5036,9 @@ const $some = (v) => Object.freeze({ __enum: "calcit.core/Option", tag: "some", 
 const $ok = (v) => Object.freeze({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
 const $err = (e) => Object.freeze({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
 const $sym = (s) => Object.freeze({ __kind: "symbol", value: String(s) });
-const $cirruQuote = (node) => Object.freeze({ __kind: "cirru-quote", node });
-const $isCirruQuote = (v) => v !== null && typeof v === "object" && v.__kind === "cirru-quote";
+const $CIRRU_QUOTE_SYM = Symbol.for("calcit.typed_ir.cirru_quote");
+const $cirruQuote = (node) => Object.freeze({ [$CIRRU_QUOTE_SYM]: true, node });
+const $isCirruQuote = (v) => v !== null && typeof v === "object" && v[$CIRRU_QUOTE_SYM] === true;
 function $assertBool(v) {
   if (typeof v !== "boolean") {
     throw new TypeError("if condition expects a Bool");
@@ -5879,6 +5973,9 @@ function $eq(a, b) {
       : a.tag === b.tag;
     return sameTag && $eq(a.fields, b.fields);
   }
+  if ($isCirruQuote(a) || $isCirruQuote(b)) {
+    return $isCirruQuote(a) && $isCirruQuote(b) && $eq(a.node, b.node);
+  }
   if ("__struct" in a && "__struct" in b) {
     if (a.__struct !== b.__struct) return false;
     const keysA = Object.keys(a);
@@ -5890,7 +5987,6 @@ function $eq(a, b) {
   if ("__kind" in a && "__kind" in b) {
     if (a.__kind !== b.__kind) return false;
     if (a.__kind === "symbol") return a.value === b.value;
-    if (a.__kind === "cirru-quote") return $eq(a.node, b.node);
     if (a.__kind === "any") {
       return a.typeHash === b.typeHash && a.typeKey === b.typeKey && $eq(a.value, b.value);
     }
@@ -5898,8 +5994,7 @@ function $eq(a, b) {
       return a.trait === b.trait && $eq(a.value, b.value);
     }
     if (a.__kind === "trait-def") {
-      if (a.runtimeId !== null || b.runtimeId !== null) return a.runtimeId === b.runtimeId;
-      return $eq(a.cmpKey, b.cmpKey);
+      return $eq($traitCmpKeyFromObj(a), $traitCmpKeyFromObj(b));
     }
     if (a.__kind === "struct-def" || a.__kind === "enum-def" || a.__kind === "union-def") {
       return $eq(a.cmpKey ?? a.name, b.cmpKey ?? b.name);
@@ -6040,12 +6135,7 @@ function $compare(a, b) {
     case 12.6:
       return $compare(a.cmpKey ?? a.name, b.cmpKey ?? b.name);
     case 12.8:
-      if (a.runtimeId !== null && b.runtimeId !== null) {
-        return a.runtimeId < b.runtimeId ? -1 : (a.runtimeId > b.runtimeId ? 1 : 0);
-      }
-      if (a.runtimeId === null && b.runtimeId !== null) return -1;
-      if (a.runtimeId !== null && b.runtimeId === null) return 1;
-      return $compare(a.cmpKey, b.cmpKey);
+      return $compare($traitCmpKeyFromObj(a), $traitCmpKeyFromObj(b));
     case 14:
       if (a.trait !== b.trait) return a.trait < b.trait ? -1 : 1;
       return $compare(a.value, b.value);
@@ -7953,8 +8043,9 @@ function $nativeStructConstruct(proto, ...pairs) {
 }
 
 function $traitCmpKeyFromObj(t) {
-  if (t.runtimeId !== null && t.runtimeId !== undefined) return [1, t.runtimeId];
-  return t.cmpKey ?? [0, t.hasOwner ? t.name : null, t.shortName ?? t.name, t.methods ?? []];
+  if (Array.isArray(t.cmpKey)) return t.cmpKey;
+  if (t.runtimeId !== null && t.runtimeId !== undefined) return [1, t.runtimeSource ?? 0, t.runtimeId];
+  return [0, t.hasOwner ? t.name : null, t.shortName ?? t.name, t.methods ?? []];
 }
 
 function $parseRuntimeTypeExpr(expr, generics) {
@@ -8105,9 +8196,10 @@ function $traitNew(nameArg, methodsArg, requiresArg) {
     name: shortName,
     shortName,
     hasOwner: false,
+    runtimeSource: 1,
     runtimeId,
     methods,
-    cmpKey: [1, runtimeId],
+    cmpKey: [1, 1, runtimeId],
   });
 }
 
@@ -8470,7 +8562,7 @@ function $hash(v) {
     return $mixHash(0x40000005, $hash(v.cmpKey ?? v.name));
   }
   if (v !== null && typeof v === "object" && v.__kind === "trait-def") {
-    return v.runtimeId !== null ? $mixHash(0x40000003, v.runtimeId) : $mixHash(0x40000003, $hash(v.cmpKey));
+    return $mixHash(0x40000003, $hash($traitCmpKeyFromObj(v)));
   }
   if (v !== null && typeof v === "object" && v.__kind === "impl-def") {
     return $mixHash(0x40000004, $hash(v.cmpKey));
@@ -9108,7 +9200,10 @@ function $encodeWithNode(val, nodeIdx, nodes) {
   const node = nodes[nodeIdx];
   switch (node.k) {
     case "unit":
+      if (val !== undefined) throw new Error(`encode-map-as failed at $: expected &unit, got ${$typeLabel(val)}`);
+      return undefined;
     case "nil":
+      if (val !== null) throw new Error(`encode-map-as failed at $: expected nil, got ${$typeLabel(val)}`);
       return null;
     case "dynamic":
     case "bool":
@@ -9190,6 +9285,7 @@ function $encodeWithNode(val, nodeIdx, nodes) {
         : $encodeWithNode(val, memberIdx, nodes);
       for (const cand of $unionCandidates(node.members, nodes, encoded, true)) {
         if (cand === memberIdx) {
+          $decodeWithNode(encoded, cand, nodes, "$", false);
           return encoded;
         }
         try {
@@ -9928,8 +10024,15 @@ function $toCirruEdnTree(v) {
 }
 
 function $cirruEdnLeaf(text) {
-  if (text === "" || text === "$" || text === ",") return JSON.stringify(text);
-  if (/^[A-Za-z0-9$\-:<>\[\]{}*=+.,\\/!?~_@#&%^|;']+$/.test(text)) return text;
+  if (
+    text !== ""
+    && text !== "$"
+    && !text.startsWith(";")
+    && !text.startsWith(",")
+    && /^[A-Za-z0-9$\-:<>\[\]{}*=+.,\\/!?~_@#&%^|;']+$/.test(text)
+  ) {
+    return text;
+  }
   let out = "\"";
   for (const ch of text) {
     if (ch === "\n") out += "\\n";
@@ -11650,6 +11753,95 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
         stdout,
         r#"{"gOk":true,"gMiss":true,"gShape":true,"nOk":true,"nMiss":true,"jsonProtoSafe":true,"jsProtoSafe":true,"nanThrew":true,"infThrew":true,"ffiEncOk":true}"#
       );
+    }
+  }
+
+  #[test]
+  fn literal_impl_type_value_emits_callable_methods() {
+    use calcit_core::calcit::{Calcit, CalcitImpl, CalcitImport, CalcitTypeAnnotation, ImportInfo};
+    use calcit_core::typed_ir::{TypedDef, TypedDefKind, TypedEffects, TypedExportKind, TypedFn, TypedModule, TypedProgram};
+    use cirru_edn::EdnTag;
+
+    let imp = Arc::new(CalcitImpl {
+      name: EdnTag::new("Runner"),
+      origin: None,
+      fields: Arc::new(vec![EdnTag::new("run")]),
+      values: Arc::new(vec![Calcit::Import(CalcitImport {
+        ns: Arc::from("calcit.core"),
+        def: Arc::from("inc"),
+        info: Arc::new(ImportInfo::SameFile {
+          at_def: Arc::from("run-impl"),
+        }),
+        def_id: None,
+      })]),
+    });
+    let impl_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
+      kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)),
+    };
+    let get_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+      kind: TypedExprKind::CallProc {
+        proc: CalcitProc::NativeImplGet,
+        args: vec![
+          impl_expr,
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Tag),
+            kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("run"))),
+          },
+        ],
+      },
+    };
+    let call_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Number),
+      kind: TypedExprKind::CallDynamic {
+        callee: Box::new(get_expr),
+        args: vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(41.0)),
+        }],
+      },
+    };
+    let mut defs = BTreeMap::new();
+    defs.insert(
+      Arc::from("run-impl"),
+      TypedDef {
+        ns: Arc::from("demo.imp"),
+        name: Arc::from("run-impl"),
+        schema: Arc::new(CalcitTypeAnnotation::Dynamic),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(TypedFn {
+          params: vec![],
+          rest_param: None,
+          return_ty: Arc::new(CalcitTypeAnnotation::Number),
+          body: vec![call_expr],
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+        }),
+      },
+    );
+    let mut modules = BTreeMap::new();
+    modules.insert(
+      Arc::from("demo.imp"),
+      TypedModule {
+        namespace: Arc::from("demo.imp"),
+        defs,
+      },
+    );
+    let prog = TypedProgram {
+      modules,
+      ..Default::default()
+    };
+    let mut ctx = EmitContext::new(&prog, false, None);
+    let mut out = String::new();
+    out.push_str(RUNTIME_PREAMBLE);
+    let def = &ctx.program.modules["demo.imp"].defs["run-impl"];
+    if let TypedDefKind::Function(f) = &def.kind {
+      emit_function_def(def, "run_impl", f, &mut ctx, &mut out);
+    }
+    assert!(ctx.errors.is_empty(), "unexpected codegen errors: {:?}", ctx.errors);
+    if let Some(stdout) = run_in_node(&out, "console.log(JSON.stringify(run_impl()));") {
+      assert_eq!(stdout, "42");
     }
   }
 }
