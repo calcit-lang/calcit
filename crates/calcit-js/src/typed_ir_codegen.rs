@@ -1615,7 +1615,7 @@ fn emit_impl_def(def: &TypedDef, js_name: &str, impl_def: &TypedImplDef, ctx: &m
   sorted_methods.sort_by(|a, b| a.0.cmp(b.0));
   let method_entries: Vec<String> = sorted_methods
     .iter()
-    .map(|(name, val)| format!("{}: {val}", js_string(name)))
+    .map(|(name, val)| format!("{}: {val}", js_obj_literal_key(name)))
     .collect();
   let field_names_js: Vec<String> = sorted_methods.iter().map(|(name, _)| js_string(name)).collect();
   let origin_js = match &impl_def.origin {
@@ -2470,7 +2470,7 @@ fn emit_expr(expr: &TypedExpr, ctx: &mut EmitContext<'_>) -> String {
       ctx.note_type_owner_module(&id);
       let mut entries = vec![format!("__struct: {}", js_string(&id))];
       for (field_tag, val_expr) in fields {
-        let key = js_prop_key(field_tag.ref_str());
+        let key = js_obj_literal_key(field_tag.ref_str());
         let val = emit_expr(val_expr, ctx);
         entries.push(format!("{key}: {val}"));
       }
@@ -3772,7 +3772,7 @@ fn emit_struct_field_update(target: &TypedExpr, updates: &[TypedStructFieldUpdat
   let target_js = emit_expr(target, ctx);
   let mut parts = Vec::with_capacity(updates.len());
   for update in updates {
-    let key = js_prop_key(update.field.ref_str());
+    let key = js_obj_literal_key(update.field.ref_str());
     let val = emit_expr(&update.value, ctx);
     parts.push(format!("{key}: {val}"));
   }
@@ -4804,12 +4804,18 @@ fn is_valid_js_prop_ident(name: &str) -> bool {
 }
 
 fn js_prop_key(name: &str) -> String {
-  if name == "__proto__" {
-    "[\"__proto__\"]".to_owned()
-  } else if is_valid_js_prop_ident(name) {
+  if is_valid_js_prop_ident(name) {
     name.to_owned()
   } else {
     js_string(name)
+  }
+}
+
+fn js_obj_literal_key(name: &str) -> String {
+  if name == "__proto__" {
+    "[\"__proto__\"]".to_owned()
+  } else {
+    js_prop_key(name)
   }
 }
 
@@ -4949,6 +4955,17 @@ const $implsByType = (globalThis[Symbol.for("calcit.typed_ir.impls")] ??= new Ma
 const $enumDefs = (globalThis[Symbol.for("calcit.typed_ir.enum_defs")] ??= new Map());
 const $structDefs = (globalThis[Symbol.for("calcit.typed_ir.struct_defs")] ??= new Map());
 const $traitIdBox = (globalThis[Symbol.for("calcit.typed_ir.trait_id")] ??= { next: 1 });
+const $fnIds = (globalThis[Symbol.for("calcit.typed_ir.fn_ids")] ??= { map: new WeakMap(), next: 1 });
+const $STRUCT_DEF_SYM = Symbol.for("calcit.typed_ir.struct_def");
+const $IMPL_METHODS_SYM = Symbol.for("calcit.typed_ir.impl_methods");
+function $fnId(fn) {
+  let id = $fnIds.map.get(fn);
+  if (id === undefined) {
+    id = $fnIds.next++;
+    $fnIds.map.set(fn, id);
+  }
+  return id;
+}
 function $regEnumDef(def) {
   if (def && def.name && def.name.includes("/")) {
     $enumDefs.set(def.name, def);
@@ -4962,29 +4979,38 @@ function $regStructDef(def) {
   return def;
 }
 function $withStructDef(obj, def) {
-  Object.defineProperty(obj, "__def", { value: def, enumerable: false });
+  Object.defineProperty(obj, $STRUCT_DEF_SYM, { value: def, enumerable: false });
   return Object.freeze(obj);
 }
 function $cloneStruct(base, patch) {
   const next = { ...base, ...patch };
-  if (base && base.__def) {
-    Object.defineProperty(next, "__def", { value: base.__def, enumerable: false });
+  if (base && base[$STRUCT_DEF_SYM]) {
+    Object.defineProperty(next, $STRUCT_DEF_SYM, { value: base[$STRUCT_DEF_SYM], enumerable: false });
   }
   return Object.freeze(next);
 }
 function $makeImplDef(name, origin, fields, cmpKey, methodsObj) {
   const out = {};
+  const methods = Object.create(null);
   if (methodsObj && typeof methodsObj === "object") {
     for (const k of Object.getOwnPropertyNames(methodsObj)) {
-      Object.defineProperty(out, k, { value: methodsObj[k], enumerable: true, configurable: true, writable: true });
+      Object.defineProperty(methods, k, { value: methodsObj[k], enumerable: true, configurable: false, writable: false });
     }
   }
+  Object.freeze(methods);
+  Object.defineProperty(out, $IMPL_METHODS_SYM, { value: methods, enumerable: false });
   Object.defineProperty(out, "__kind", { value: "impl-def", enumerable: false });
   Object.defineProperty(out, "name", { value: name, enumerable: false });
   Object.defineProperty(out, "origin", { value: origin, enumerable: false });
   Object.defineProperty(out, "fields", { value: fields, enumerable: false });
   Object.defineProperty(out, "cmpKey", { value: cmpKey, enumerable: false });
   return Object.freeze(out);
+}
+function $implMethod(vtable, method) {
+  if (!vtable) return undefined;
+  const bag = vtable[$IMPL_METHODS_SYM];
+  if (bag) return bag[method];
+  return Object.prototype.hasOwnProperty.call(vtable, method) ? vtable[method] : undefined;
 }
 const $coreOptionDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/Option", shortName: "Option", hasOwner: true, variants: [["none", []], ["some", ["T"]]], cmpKey: ["calcit.core/Option", "Option", ["T"], [], [["none", []], ["some", [[4, "T"]]]], []] }));
 const $coreResultDef = $regEnumDef(Object.freeze({ __kind: "enum-def", name: "calcit.core/Result", shortName: "Result", hasOwner: true, variants: [["err", ["E"]], ["ok", ["T"]]], cmpKey: ["calcit.core/Result", "Result", ["T", "E"], [], [["err", [[4, "E"]]], ["ok", [[4, "T"]]]], []] }));
@@ -5083,7 +5109,7 @@ function $dynBox(value, traitName) {
 
 function $traitCall(traitName, method, receiver, ...args) {
   if (receiver && receiver.__kind === "dyn") {
-    const fn = receiver.vtable[method] ?? $lookupImpl(receiver.value, traitName)?.[method];
+    const fn = $implMethod(receiver.vtable, method) ?? $implMethod($lookupImpl(receiver.value, traitName), method);
     if (typeof fn !== "function") throw new Error(`Missing method ${method} on dyn ${traitName}`);
     return fn(receiver.value, ...args);
   }
@@ -5098,7 +5124,7 @@ function $traitCall(traitName, method, receiver, ...args) {
   const table = $implsByType.get(typeName);
   const vtable = table && table.get(traitName);
   if (vtable) {
-    const fn = vtable[method];
+    const fn = $implMethod(vtable, method);
     if (typeof fn !== "function") throw new Error(`Missing method ${method} on trait ${traitName}`);
     return fn(receiver, ...args);
   }
@@ -5114,7 +5140,7 @@ function $traitCall(traitName, method, receiver, ...args) {
 
 function $callMethod(receiver, method, ...args) {
   if (receiver && receiver.__kind === "dyn") {
-    const fn = receiver.vtable[method];
+    const fn = $implMethod(receiver.vtable, method);
     if (typeof fn !== "function") throw new Error(`Missing method ${method} on dyn ${receiver.trait}`);
     return fn(receiver.value, ...args);
   }
@@ -5125,8 +5151,9 @@ function $callMethod(receiver, method, ...args) {
       let foundFn = null;
       let count = 0;
       for (const vtable of table.values()) {
-        if (typeof vtable[method] === "function") {
-          foundFn = vtable[method];
+        const mFn = $implMethod(vtable, method);
+        if (typeof mFn === "function") {
+          foundFn = mFn;
           count++;
         }
       }
@@ -5803,15 +5830,17 @@ function $turnStr(v) {
 function $toStringTrait(v) {
   if (v === null) throw new TypeError("cannot find impl for trait :ToString on nil");
   if (v === undefined) throw new TypeError("cannot find impl for trait :ToString on unit");
-  if (v && v.__kind === "dyn" && typeof v.vtable?.["to-string"] === "function") {
-    return v.vtable["to-string"](v.value);
+  if (v && v.__kind === "dyn") {
+    const fn = $implMethod(v.vtable, "to-string");
+    if (typeof fn === "function") return fn(v.value);
   }
   const typeName = $typeNameOf(v);
   if (typeName) {
     const table = $implsByType.get(typeName);
     const vtable = table && (table.get("calcit.core/ToString") ?? table.get("ToString"));
-    if (vtable && typeof vtable["to-string"] === "function") {
-      return vtable["to-string"](v);
+    const fn = $implMethod(vtable, "to-string");
+    if (typeof fn === "function") {
+      return fn(v);
     }
     throw new TypeError(`cannot find impl for trait :ToString on ${typeName}`);
   }
@@ -5873,12 +5902,12 @@ function $eq(a, b) {
       return $eq(a.cmpKey, b.cmpKey);
     }
     if (a.__kind === "struct-def" || a.__kind === "enum-def" || a.__kind === "union-def") {
-      return $eq(a.cmpKey, b.cmpKey);
+      return $eq(a.cmpKey ?? a.name, b.cmpKey ?? b.name);
     }
     if (a.__kind === "impl-def") {
       if (!$eq(a.cmpKey, b.cmpKey)) return false;
       for (const f of a.fields ?? []) {
-        if (!$eq(a[f], b[f])) return false;
+        if (!$eq($implMethod(a, f), $implMethod(b, f))) return false;
       }
       return true;
     }
@@ -6009,7 +6038,7 @@ function $compare(a, b) {
     case 12.2:
     case 12.4:
     case 12.6:
-      return $compare(a.cmpKey, b.cmpKey);
+      return $compare(a.cmpKey ?? a.name, b.cmpKey ?? b.name);
     case 12.8:
       if (a.runtimeId !== null && b.runtimeId !== null) {
         return a.runtimeId < b.runtimeId ? -1 : (a.runtimeId > b.runtimeId ? 1 : 0);
@@ -6024,7 +6053,7 @@ function $compare(a, b) {
       const c = $compare(a.cmpKey, b.cmpKey);
       if (c !== 0) return c;
       for (const f of a.fields ?? []) {
-        const fc = $compare(a[f], b[f]);
+        const fc = $compare($implMethod(a, f), $implMethod(b, f));
         if (fc !== 0) return fc;
       }
       return 0;
@@ -6034,6 +6063,14 @@ function $compare(a, b) {
       const kb = `${b.typeKey}#${b.typeHash}`;
       if (ka !== kb) return ka < kb ? -1 : 1;
       return $compare(a.value, b.value);
+    }
+    case 15: {
+      const sa = $toStr(a);
+      const sb = $toStr(b);
+      if (sa !== sb) return sa < sb ? -1 : 1;
+      const ida = $fnId(a);
+      const idb = $fnId(b);
+      return ida < idb ? -1 : (ida > idb ? 1 : 0);
     }
     default: {
       const sa = $toStr(a);
@@ -6262,10 +6299,15 @@ function $mapMerge(base, ...others) {
         if (!Object.prototype.hasOwnProperty.call(base, field) || field === "__struct") {
           throw new Error(`&map:merge invalid field \`${field}\` for struct ${base.__struct}`);
         }
-        patch[field] = v;
+        Object.defineProperty(patch, field, {
+          value: v,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
       }
     }
-    return Object.freeze({ ...base, ...patch });
+    return $cloneStruct(base, patch);
   }
   const next = new Map(base);
   for (const m of others) {
@@ -7642,6 +7684,20 @@ function $applyProc(procName, ...parts) {
     case '#{}':
     case "&set": return $setInclude(new Set(), ...argsArr);
     case "&get-in": return $nativeGetIn(argsArr[0], argsArr[1]);
+    case "&trait-call": {
+      if (argsArr.length < 3) throw new Error("&trait-call expected trait, method, and receiver");
+      const traitArg = argsArr[0];
+      const traitName = traitArg && typeof traitArg === "object" && typeof traitArg.name === "string"
+        ? traitArg.name
+        : String(traitArg);
+      const rawMethod = argsArr[1];
+      const method = typeof rawMethod === "symbol"
+        ? (Symbol.keyFor(rawMethod) ?? String(rawMethod)).replace(/^:/, "").replace(/^\./, "")
+        : (rawMethod && rawMethod.__kind === "symbol"
+          ? rawMethod.value.replace(/^:/, "").replace(/^\./, "")
+          : String(rawMethod).replace(/^:/, "").replace(/^\./, ""));
+      return $traitCall(traitName, method, argsArr[2], ...argsArr.slice(3));
+    }
     case "format-cirru": return $formatCirru(argsArr[0], argsArr.length > 1 ? argsArr[1] : false);
     case "format-cirru-one-liner":
       if (argsArr.length !== 1) throw new Error("format-cirru-one-liner expected 1 argument");
@@ -7806,7 +7862,7 @@ function $containsIndex(coll, idx) {
 
 function $structDefinition(s) {
   if (!$isStruct(s) || s.__struct === "_" || s.__struct === "AnonymousStruct") return $none;
-  if (s.__def) return $some(s.__def);
+  if (s[$STRUCT_DEF_SYM]) return $some(s[$STRUCT_DEF_SYM]);
   const reg = $structDefs.get(s.__struct);
   if (reg) return $some(reg);
   const fields = Object.keys(s).filter((k) => k !== "__struct").sort();
@@ -7835,25 +7891,30 @@ function $structGetName(s) {
 }
 
 function $structMatches(a, b) {
-  if ($isStruct(a) && b && b.__kind === "struct-def") {
-    if (!b.hasOwner && !b.name.includes("/")) {
-      const aShort = a.__struct.includes("/") ? a.__struct.slice(a.__struct.lastIndexOf("/") + 1) : a.__struct;
-      const bShort = b.shortName ?? b.name;
-      if (aShort !== bShort) return false;
-      const aKeys = Object.keys(a).filter((k) => k !== "__struct");
-      return Array.isArray(b.fields)
-        && aKeys.length === b.fields.length
-        && b.fields.every((f) => Object.prototype.hasOwnProperty.call(a, f));
-    }
-    return a.__struct === b.name;
+  if (!$isStruct(a)) {
+    throw new TypeError(`&struct:matches? first argument requires a struct value, but received: ${$toStr(a)}`);
   }
-  if ($isStruct(a) && $isStruct(b)) {
-    if (a.__def && b.__def) return $eq(a.__def, b.__def);
-    return a.__struct === b.__struct;
+  let rightDef = null;
+  if (b && b.__kind === "struct-def") {
+    rightDef = b;
+  } else if ($isStruct(b)) {
+    const opt = $structDefinition(b);
+    if (opt.tag === "some") rightDef = opt.fields[0];
+  } else {
+    throw new TypeError(`&struct:matches? second argument requires a struct or struct-def, but received: ${$toStr(b)}`);
   }
-  const nameA = $isStruct(a) ? a.__struct : (a && a.__kind === "struct-def" ? a.name : null);
-  const nameB = $isStruct(b) ? b.__struct : (b && b.__kind === "struct-def" ? b.name : null);
-  return Boolean(nameA && nameB && nameA === nameB);
+  if (!rightDef) return false;
+  if (!rightDef.hasOwner && !rightDef.name.includes("/")) {
+    const aShort = a.__struct.includes("/") ? a.__struct.slice(a.__struct.lastIndexOf("/") + 1) : a.__struct;
+    const bShort = rightDef.shortName ?? rightDef.name;
+    if (aShort !== bShort) return false;
+    const aKeys = Object.keys(a).filter((k) => k !== "__struct");
+    return Array.isArray(rightDef.fields)
+      && aKeys.length === rightDef.fields.length
+      && rightDef.fields.every((f) => Object.prototype.hasOwnProperty.call(a, f));
+  }
+  if (a[$STRUCT_DEF_SYM]) return $eq(a[$STRUCT_DEF_SYM], rightDef);
+  return a.__struct === rightDef.name;
 }
 
 function $nativeStructConstruct(proto, ...pairs) {
@@ -8067,7 +8128,7 @@ function $implNew(head, ...items) {
   }
   const pairs = [];
   const srcItems = items.length === 1 && items[0] && items[0].__kind === "impl-def"
-    ? (items[0].fields ?? []).map((f) => [Symbol.for(":" + f), items[0][f]])
+    ? (items[0].fields ?? []).map((f) => [Symbol.for(":" + f), $implMethod(items[0], f)])
     : items;
   for (const item of srcItems) {
     let kRaw;
@@ -8114,7 +8175,7 @@ function $implGet(imp, k) {
     ? (Symbol.keyFor(k) ?? "").replace(/^:/, "")
     : (k && k.__kind === "symbol" ? k.value : String(k));
   if (!(imp.fields ?? []).includes(name)) throw new Error(`&impl:get cannot find method \`${name}\` in impl \`${imp.name}\``);
-  return imp[name];
+  return $implMethod(imp, name);
 }
 
 function $implNth(imp, idx) {
@@ -8122,7 +8183,77 @@ function $implNth(imp, idx) {
   if (!Number.isInteger(idx) || idx < 0 || idx >= (imp.fields ?? []).length) {
     throw new RangeError(`&impl:nth index ${idx} out of bounds for impl \`${imp.name}\``);
   }
-  return imp[imp.fields[idx]];
+  return $implMethod(imp, imp.fields[idx]);
+}
+
+function $parseStructFieldDefault(rawForm, fTy) {
+  let form = rawForm;
+  while (true) {
+    if ($isCirruQuote(form)) {
+      form = form.node;
+      continue;
+    }
+    if (Array.isArray(form) && form.length === 2) {
+      const h = form[0];
+      const hName = typeof h === "string" ? h : (h && h.__kind === "symbol" ? h.value : null);
+      if (hName === "quote") {
+        form = form[1];
+        continue;
+      }
+    }
+    break;
+  }
+  let defKey = null;
+  if (typeof form === "boolean") {
+    defKey = [1, form];
+  } else if (typeof form === "number") {
+    defKey = [2, form];
+  } else if (typeof form === "symbol") {
+    defKey = [4, (Symbol.keyFor(form) ?? String(form)).replace(/^:/, "")];
+  } else if (typeof form === "string") {
+    if (rawForm !== form) {
+      if (form === "true" || form === "false") defKey = [1, form === "true"];
+      else if (form.startsWith(":")) defKey = [4, form.slice(1)];
+      else if (form.startsWith("|") || form.startsWith("\"")) defKey = [3, form.slice(1)];
+      else if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(form)) defKey = [2, Number(form)];
+    } else {
+      defKey = [3, form];
+    }
+  } else if (Array.isArray(form)) {
+    if (form.length === 0) {
+      defKey = [5];
+    } else if (form.length === 1) {
+      const h = form[0];
+      const hName = typeof h === "string" ? h : (h && h.__kind === "symbol" ? h.value : null);
+      if (hName === "[]") defKey = [5];
+      else if (hName === "{}" || hName === "&{}") defKey = [6];
+      else if (hName === '#{}') defKey = [7];
+    }
+  } else if (form instanceof Map && form.size === 0) {
+    defKey = [6];
+  } else if (form instanceof Set && form.size === 0) {
+    defKey = [7];
+  }
+  if (!defKey) {
+    throw new TypeError(`&struct-def:new expected a literal Number, String, Tag, Bool, or empty [], {}, #{}, got ${$toStr(rawForm)}`);
+  }
+  if (fTy[0] === 4) {
+    throw new TypeError("a field typed by a generic parameter cannot have a literal default");
+  }
+  if ((fTy[0] === 14 && $eq(fTy[1], $coreOptionDef.cmpKey)) || (fTy[0] === 20 && (fTy[1] === "Option" || fTy[1] === "calcit.core/Option"))) {
+    throw new TypeError("an Option field already defaults to Option :none");
+  }
+  if (fTy[0] === 1) {
+    const prim = fTy[1];
+    const ok = (prim === "Bool" && defKey[0] === 1)
+      || (prim === "Number" && defKey[0] === 2)
+      || (prim === "String" && defKey[0] === 3)
+      || (prim === "Tag" && defKey[0] === 4);
+    if (!ok) throw new TypeError(`&struct-def:new field default does not match field type ${prim}`);
+  } else if ((fTy[0] === 5 && defKey[0] !== 5) || (fTy[0] === 6 && defKey[0] !== 7) || (fTy[0] === 7 && defKey[0] !== 6)) {
+    throw new TypeError("&struct-def:new field default does not match container field type");
+  }
+  return defKey;
 }
 
 function $structDefNew(nameArg, ...rest) {
@@ -8156,7 +8287,8 @@ function $structDefNew(nameArg, ...rest) {
       ? (Symbol.keyFor(fRaw) ?? "").replace(/^:/, "")
       : (fRaw && fRaw.__kind === "symbol" ? fRaw.value : String(fRaw));
     const fTy = $parseRuntimeTypeExpr(item[1], generics);
-    entries.push([fName, fTy]);
+    const fDef = item.length === 3 ? $parseStructFieldDefault(item[2], fTy) : null;
+    entries.push([fName, fTy, fDef]);
   }
   entries.sort((a, b) => $cmpUnicode(a[0], b[0]));
   for (let i = 1; i < entries.length; i++) {
@@ -8164,7 +8296,8 @@ function $structDefNew(nameArg, ...rest) {
   }
   const fields = entries.map((e) => e[0]);
   const fieldTypes = entries.map((e) => e[1]);
-  const cmpKey = [null, shortName, fields, fieldTypes, generics, whereBounds, [], []];
+  const fieldDefaults = entries.some((e) => e[2] !== null) ? entries.map((e) => e[2]) : [];
+  const cmpKey = [null, shortName, fields, fieldTypes, generics, whereBounds, fieldDefaults, []];
   return Object.freeze({ __kind: "struct-def", name: shortName, shortName, hasOwner: false, fields, cmpKey });
 }
 
@@ -8320,7 +8453,7 @@ function $hash(v) {
     return $mixHash($fnv1a32(`any:${v.typeKey}#${v.typeHash}`), $hash(v.value));
   }
   if (v !== null && typeof v === "object" && v.__kind === "dyn") {
-    const hFn = v.vtable?.hash;
+    const hFn = $implMethod(v.vtable, "hash");
     if (typeof hFn === "function") return hFn(v.value) >>> 0;
     return $mixHash($fnv1a32("dyn:" + v.trait), $hash(v.value));
   }
@@ -8328,19 +8461,22 @@ function $hash(v) {
     return $mixHash(0x30000006, $hash(v.node));
   }
   if (v !== null && typeof v === "object" && v.__kind === "struct-def") {
-    return $mixHash(0x40000001, $hash(v.cmpKey));
+    return $mixHash(0x40000001, $hash(v.cmpKey ?? v.name));
   }
   if (v !== null && typeof v === "object" && v.__kind === "enum-def") {
-    return $mixHash(0x40000002, $hash(v.cmpKey));
+    return $mixHash(0x40000002, $hash(v.cmpKey ?? v.name));
   }
   if (v !== null && typeof v === "object" && v.__kind === "union-def") {
-    return $mixHash(0x40000005, $hash(v.cmpKey));
+    return $mixHash(0x40000005, $hash(v.cmpKey ?? v.name));
   }
   if (v !== null && typeof v === "object" && v.__kind === "trait-def") {
     return v.runtimeId !== null ? $mixHash(0x40000003, v.runtimeId) : $mixHash(0x40000003, $hash(v.cmpKey));
   }
   if (v !== null && typeof v === "object" && v.__kind === "impl-def") {
     return $mixHash(0x40000004, $hash(v.cmpKey));
+  }
+  if (typeof v === "function") {
+    return $fnv1a32("fn:" + String($fnId(v)));
   }
   return 0x40000000;
 }
@@ -8603,11 +8739,106 @@ function $unwrapClosedWireEnum(val) {
   return val;
 }
 
+function $isClosedWireEnum(val) {
+  return $isEnum(val) && (val.__enum === "calcit.core/JsonValue" || val.__enum === "calcit.core/EdnValue");
+}
+
+function $unwrapClosedWireShallow(val) {
+  if (!$isEnum(val)) return val;
+  if (val.__enum === "calcit.core/JsonValue") {
+    switch (val.tag) {
+      case "null": return null;
+      case "bool":
+      case "number":
+      case "string":
+      case "array": return val.fields[0];
+      case "object": return new Map(val.fields[0]);
+    }
+  }
+  if (val.__enum === "calcit.core/EdnValue") {
+    switch (val.tag) {
+      case "nil": return null;
+      case "bool":
+      case "number":
+      case "string":
+      case "list": return val.fields[0];
+      case "tag": return Symbol.for(":" + val.fields[0]);
+      case "symbol": return $sym(val.fields[0]);
+      case "set": return new Set(val.fields[0]);
+      case "map": {
+        const out = new Map();
+        for (const [k, v] of val.fields[0]) {
+          const uk = $unwrapClosedWireShallow(k);
+          const hit = $mapFindKey(out, uk);
+          out.set(hit.found ? hit.key : uk, v);
+        }
+        return out;
+      }
+    }
+  }
+  return val;
+}
+
+function $nodeAcceptsRuntimeKind(node, val) {
+  if (!node) return false;
+  switch (node.k) {
+    case "number":
+    case "numeric": return typeof val === "number";
+    case "bool": return typeof val === "boolean";
+    case "string": return typeof val === "string";
+    case "symbol": return val !== null && typeof val === "object" && val.__kind === "symbol";
+    case "tag": return typeof val === "symbol";
+    case "nil": return val === null;
+    case "unit": return val === undefined;
+    case "buffer": return $isUint8ArrayView(val);
+    case "quote": return $isCirruQuote(val);
+    case "ffi_resource": return val !== null && typeof val === "object" && val.__ffiResource === true;
+    case "list":
+    case "tuple": return Array.isArray(val);
+    case "set": return val instanceof Set;
+    case "map": return val instanceof Map;
+    case "ref": return $isRef(val);
+    case "struct": {
+      if (!$isStruct(val)) return false;
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      return val.__struct === node.id || val.__struct === shortExpected;
+    }
+    case "enum": {
+      if (!$isEnum(val)) return false;
+      const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      return val.__enum === node.id || val.__enum === shortExpected;
+    }
+    case "map_option":
+      return $isEnum(val) && val.__enum === "calcit.core/Option";
+    default:
+      return false;
+  }
+}
+
+function $unionCandidates(members, nodes, val, mapToStruct) {
+  const exact = [];
+  const fallback = [];
+  for (const mIdx of members) {
+    const mNode = nodes[mIdx];
+    if (!mNode) continue;
+    if ($nodeAcceptsRuntimeKind(mNode, val)) {
+      exact.push(mIdx);
+    } else if (mapToStruct && val instanceof Map && mNode.k === "struct") {
+      fallback.push(mIdx);
+    }
+  }
+  return exact.concat(fallback);
+}
+
 function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
-  const val = (!fromWire && $isEnum(rawVal) && (rawVal.__enum === "calcit.core/JsonValue" || rawVal.__enum === "calcit.core/EdnValue"))
-    ? $unwrapClosedWireEnum(rawVal)
-    : rawVal;
   const node = nodes[nodeIdx];
+  const shortEnumExpected = node?.k === "enum"
+    ? (node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id))
+    : null;
+  const preserveExactWireEnum = node?.k === "enum" && $isEnum(rawVal) && (rawVal.__enum === node.id || rawVal.__enum === shortEnumExpected);
+  const val = (!fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum)
+    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal) : $unwrapClosedWireShallow(rawVal))
+    : rawVal;
   switch (node.k) {
     case "dynamic":
       return val;
@@ -8656,9 +8887,9 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire));
     case "map_option":
       if (val === undefined) return $none;
-      if (val === null) {
+      if (val === null || (!fromWire && $isClosedWireEnum(val) && (val.tag === "null" || val.tag === "nil"))) {
         try {
-          return $some($decodeWithNode(null, node.inner, nodes, path, fromWire));
+          return $some($decodeWithNode(val, node.inner, nodes, path, fromWire));
         } catch (_) {
           return $none;
         }
@@ -8732,7 +8963,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
         for (const [fName, fTy] of node.fields) {
           if (!Object.prototype.hasOwnProperty.call(val, fName)) {
             if (nodes[fTy]?.k === "map_option") {
-              out[fName] = $none;
+              Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
               changed = true;
               continue;
             }
@@ -8740,7 +8971,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
           }
           const d = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`, fromWire);
           if (!Object.is(d, val[fName])) changed = true;
-          out[fName] = d;
+          Object.defineProperty(out, fName, { value: d, enumerable: true, configurable: true, writable: true });
         }
         return !changed ? val : Object.freeze(out);
       }
@@ -8766,29 +8997,42 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
         }
         if (!present) {
           if (nodes[fTy]?.k === "map_option") {
-            out[fName] = $none;
+            Object.defineProperty(out, fName, { value: $none, enumerable: true, configurable: true, writable: true });
             continue;
           }
           throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
         }
-        out[fName] = $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire);
+        Object.defineProperty(out, fName, {
+          value: $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire),
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        });
       }
       return Object.freeze(out);
     }
     case "enum": {
       const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      if (!fromWire) {
+        if (!$isEnum(val) || val.__enum === "AnonymousEnum") {
+          throw new Error(`${path}: expected enum ${node.id}, got ${$typeLabel(val)}`);
+        }
+        if (val.__enum !== node.id && val.__enum !== shortExpected) {
+          throw new Error(`${path}: expected enum ${node.id}, got ${val.__enum}`);
+        }
+      }
       let vTag = null;
       let rawPayloads = [];
-      if (typeof val === "symbol") {
-        vTag = (Symbol.keyFor(val) ?? "").replace(/^:/, "");
-      } else if (typeof val === "string") {
-        vTag = val.replace(/^:/, "");
-      } else if ($isEnum(val)) {
+      if ($isEnum(val)) {
         if (val.__enum !== "AnonymousEnum" && val.__enum !== node.id && val.__enum !== shortExpected) {
           throw new Error(`${path}: expected enum ${node.id}, got ${val.__enum}`);
         }
         vTag = String(val.tag).replace(/^:/, "");
         rawPayloads = val.fields;
+      } else if (typeof val === "symbol") {
+        vTag = (Symbol.keyFor(val) ?? "").replace(/^:/, "");
+      } else if (typeof val === "string") {
+        vTag = val.replace(/^:/, "");
       } else if (Array.isArray(val) && val.length >= 1) {
         const h = val[0];
         vTag = typeof h === "symbol" ? (Symbol.keyFor(h) ?? "").replace(/^:/, "") : String(h).replace(/^:/, "");
@@ -8820,11 +9064,18 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       return Object.freeze({ __enum: node.id, tag: spec[0], fields: decodedPayloads });
     }
     case "union": {
-      for (const memberIdx of node.members) {
+      const candidates = (!fromWire && !$isClosedWireEnum(val))
+        ? $unionCandidates(node.members, nodes, val, true)
+        : node.members;
+      let firstErr = null;
+      for (const memberIdx of candidates) {
         try {
           return $decodeWithNode(val, memberIdx, nodes, path, fromWire);
-        } catch (_) {}
+        } catch (err) {
+          if (!firstErr) firstErr = err;
+        }
       }
+      if (firstErr) throw firstErr;
       throw new Error(`${path}: value did not match any union arm of ${node.name}`);
     }
     default:
@@ -8852,7 +9103,8 @@ function $encodeWithNode(val, nodeIdx, nodes) {
       if (val !== null && typeof val === "object" && val.__ffiResource === true) return val;
       throw new Error(`encode-map-as: expected FfiResource, got ${$toStr(val)}`);
     case "ref":
-      return $encodeWithNode($isRef(val) ? val.value : val, node.inner, nodes);
+      if (!$isRef(val)) throw new Error(`encode-map-as failed at $: expected ref, got ${$typeLabel(val)}`);
+      return new $Ref($encodeWithNode(val.value, node.inner, nodes));
     case "map_option": {
       if (val === null || val === undefined) return $none;
       if ($isEnum(val) && val.__enum === "calcit.core/Option") {
@@ -8899,46 +9151,32 @@ function $encodeWithNode(val, nodeIdx, nodes) {
       return Object.freeze({ __enum: val.__enum, tag: val.tag, fields: encodedPayloads });
     }
     case "union": {
-      const matchesExactMember = (v, mIdx) => {
-        const mNode = nodes[mIdx];
-        if (!mNode) return false;
-        if (mNode.k === "struct") return $isStruct(v) && v.__struct === mNode.id;
-        if (mNode.k === "enum") return $isEnum(v) && v.__enum === mNode.id;
-        if (mNode.k === "map_option") return $isEnum(v) && v.__enum === "calcit.core/Option";
+      const selectCandidates = $unionCandidates(node.members, nodes, val, false);
+      let memberIdx = -1;
+      for (const cand of selectCandidates) {
         try {
-          $decodeWithNode(v, mIdx, nodes, "$", false);
-          return true;
-        } catch (_) {
-          return false;
-        }
-      };
-      let chosenPos = -1;
-      for (let i = 0; i < node.members.length; i++) {
-        if (matchesExactMember(val, node.members[i])) {
-          try {
-            $decodeWithNode(val, node.members[i], nodes, "$", false);
-            chosenPos = i;
-            break;
-          } catch (_) {}
-        }
+          $decodeWithNode(val, cand, nodes, "$", false);
+          memberIdx = cand;
+          break;
+        } catch (_) {}
       }
-      if (chosenPos < 0) {
+      if (memberIdx < 0) {
         throw new Error(`encode-map-as failed at $: value did not match any union arm of ${node.name}`);
       }
-      const memberIdx = node.members[chosenPos];
       const mNode = nodes[memberIdx];
       const encoded = (mNode?.k === "map_option" && $isEnum(val) && val.__enum === "calcit.core/Option")
         ? (val.tag === "none" ? val : $some($encodeWithNode(val.fields[0], mNode.inner, nodes)))
         : $encodeWithNode(val, memberIdx, nodes);
-      for (let i = 0; i < chosenPos; i++) {
-        try {
-          $decodeWithNode(encoded, node.members[i], nodes, "$", true);
-          throw new Error("encode-map-as failed at $: the encoded value would decode as another union member; the union has members that share one shape");
-        } catch (err) {
-          if (err instanceof Error && err.message.startsWith("encode-map-as failed at $:")) throw err;
+      for (const cand of $unionCandidates(node.members, nodes, encoded, true)) {
+        if (cand === memberIdx) {
+          return encoded;
         }
+        try {
+          $decodeWithNode(encoded, cand, nodes, "$", false);
+          break;
+        } catch (_) {}
       }
-      return encoded;
+      throw new Error("encode-map-as failed at $: the encoded value would decode as another union member; the union has members that share one shape");
     }
     default:
       return val;
@@ -9281,7 +9519,12 @@ function $jsDelete(target, key) {
 
 function $enumDefinition(e) {
   if (!$isEnum(e) || e.__enum === "AnonymousEnum" || e.__enum === "_") return $none;
-  return $some($enumDefs.get(e.__enum) ?? Object.freeze({ __kind: "enum-def", name: e.__enum, variants: [[e.tag, []]] }));
+  const reg = $enumDefs.get(e.__enum);
+  if (reg) return $some(reg);
+  const hasOwner = e.__enum.includes("/");
+  const shortName = hasOwner ? e.__enum.slice(e.__enum.lastIndexOf("/") + 1) : e.__enum;
+  const cmpKey = [hasOwner ? e.__enum : null, shortName, [], [], [[e.tag, e.fields.map(() => [0])]], []];
+  return $some(Object.freeze({ __kind: "enum-def", name: e.__enum, shortName, hasOwner, variants: [[e.tag, []]], cmpKey }));
 }
 
 function $numberConvert(n, kind, opName) {
@@ -9664,7 +9907,18 @@ function $toCirruEdnTree(v) {
 }
 
 function $cirruEdnLeaf(text) {
-  return /^[A-Za-z0-9$\-:<>\[\]{}*=+.,\\/!?~_@#&%^|;']*$/.test(text) ? text : JSON.stringify(text);
+  if (text === "" || text === "$" || text === ",") return JSON.stringify(text);
+  if (/^[A-Za-z0-9$\-:<>\[\]{}*=+.,\\/!?~_@#&%^|;']+$/.test(text)) return text;
+  let out = "\"";
+  for (const ch of text) {
+    if (ch === "\n") out += "\\n";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\"") out += "\\\"";
+    else if (ch === "\\") out += "\\\\";
+    else out += ch;
+  }
+  return out + "\"";
 }
 
 function $cirruEdnInline(xs) {
@@ -9800,171 +10054,234 @@ function $ednFormatValue(val) {
   return $formatCirruEdn(val, true);
 }
 
-function $unescapeCirruQuotedToken(raw) {
-  let out = "";
-  for (let i = 1; i < raw.length - 1; i++) {
-    const ch = raw[i];
-    if (ch !== "\\") {
-      out += ch;
-      continue;
-    }
-    i++;
-    if (i >= raw.length - 1) throw new Error("Unterminated escape in Cirru string");
-    const esc = raw[i];
-    if (esc === "n") out += "\n";
-    else if (esc === "t") out += "\t";
-    else if (esc === "r") out += "\r";
-    else if (esc === "\"") out += "\"";
-    else if (esc === "\\") out += "\\";
-    else if (esc === "u" && raw[i + 1] === "{") {
-      const close = raw.indexOf("}", i + 2);
-      if (close < 0) throw new Error("Unterminated unicode escape in Cirru string");
-      const hex = raw.slice(i + 2, close);
-      const cp = Number.parseInt(hex, 16);
-      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) throw new Error(`Invalid unicode escape \\u{${hex}}`);
-      out += String.fromCodePoint(cp);
-      i = close;
+const $CIRRU_DOLLAR_TOK = Object.freeze({ __cirruSyntax: "$" });
+const $CIRRU_COMMA_TOK = Object.freeze({ __cirruSyntax: "," });
+
+function $lexCirruCode(rawCode) {
+  const code = rawCode.replace(/\r\n/g, "\n");
+  const acc = [];
+  let state = "indent";
+  let buf = "";
+  const emitToken = (s) => {
+    if (s === "$") acc.push({ k: "leaf", v: $CIRRU_DOLLAR_TOK });
+    else if (s === ",") acc.push({ k: "leaf", v: $CIRRU_COMMA_TOK });
+    else acc.push({ k: "leaf", v: s });
+  };
+  const checkIndent = (len) => {
+    if (len % 2 !== 0) throw new Error(`Invalid indentation: ${len}`);
+    return { k: "indent", n: len >> 1 };
+  };
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i];
+    if (state === "space") {
+      if (c === " ") {
+        buf = "";
+      } else if (c === "\n") {
+        state = "indent";
+        buf = "";
+      } else if (c === "(") {
+        acc.push({ k: "open" });
+        buf = "";
+      } else if (c === ")") {
+        acc.push({ k: "close" });
+        buf = "";
+      } else if (c === "\"") {
+        state = "str";
+        buf = "";
+      } else {
+        state = "token";
+        buf = c;
+      }
+    } else if (state === "token") {
+      if (c === " ") {
+        emitToken(buf);
+        state = "space";
+        buf = "";
+      } else if (c === "\"") {
+        emitToken(buf);
+        state = "str";
+        buf = "";
+      } else if (c === "\n") {
+        emitToken(buf);
+        state = "indent";
+        buf = "";
+      } else if (c === "(") {
+        emitToken(buf);
+        acc.push({ k: "open" });
+        state = "space";
+        buf = "";
+      } else if (c === ")") {
+        emitToken(buf);
+        acc.push({ k: "close" });
+        state = "space";
+        buf = "";
+      } else {
+        buf += c;
+      }
+    } else if (state === "str") {
+      if (c === "\"") {
+        acc.push({ k: "leaf", v: buf });
+        state = "space";
+        buf = "";
+      } else if (c === "\\") {
+        state = "escape";
+      } else if (c === "\n") {
+        throw new Error("Unexpected newline in string literal");
+      } else {
+        buf += c;
+      }
+    } else if (state === "escape") {
+      if (c === "\"") buf += "\"";
+      else if (c === "'") buf += "'";
+      else if (c === "t") buf += "\t";
+      else if (c === "n") buf += "\n";
+      else if (c === "r") buf += "\r";
+      else if (c === "\\") buf += "\\";
+      else if (c === "u") throw new Error("Unicode escape sequences (\\u) are not supported");
+      else throw new Error(`Invalid escape sequence: \\${c}`);
+      state = "str";
     } else {
-      out += esc;
+      if (c === " ") {
+        buf += c;
+      } else if (c === "\n") {
+        buf = "";
+      } else if (c === "\"") {
+        acc.push(checkIndent(buf.length));
+        state = "str";
+        buf = "";
+      } else if (c === "(") {
+        acc.push(checkIndent(buf.length));
+        acc.push({ k: "open" });
+        state = "space";
+        buf = "";
+      } else if (c === ")") {
+        throw new Error("Unexpected closing `)` at line start");
+      } else {
+        acc.push(checkIndent(buf.length));
+        state = "token";
+        buf = c;
+      }
     }
   }
+  if (state === "token") emitToken(buf);
+  else if (state === "escape") throw new Error("Incomplete escape sequence");
+  else if (state === "str") throw new Error("Unclosed string literal");
+  return acc;
+}
+
+function $resolveCirruIndentations(tokens) {
+  if (tokens.length === 0) return [];
+  const acc = [];
+  let level = 0;
+  for (const tok of tokens) {
+    if (tok.k === "indent") {
+      if (tok.n > level) {
+        for (let d = 0; d < tok.n - level; d++) acc.push({ k: "open" });
+      } else if (tok.n < level) {
+        for (let d = 0; d < level - tok.n; d++) acc.push({ k: "close" });
+        acc.push({ k: "close" });
+        acc.push({ k: "open" });
+      } else if (acc.length > 0) {
+        acc.push({ k: "close" });
+        acc.push({ k: "open" });
+      }
+      level = tok.n;
+    } else {
+      acc.push(tok);
+    }
+  }
+  if (acc.length === 0) return [];
+  const out = [{ k: "open" }, ...acc];
+  for (let d = 0; d < level; d++) out.push({ k: "close" });
+  out.push({ k: "close" });
   return out;
 }
 
-function $tokenizeCirruCodeLine(line) {
-  const tokens = [];
-  let i = 0;
-  while (i < line.length) {
-    const ch = line[i];
-    if (ch === "\t") throw new Error("Tab is not allowed in Cirru");
-    if (ch === " ") {
-      i++;
-      continue;
-    }
-    if (ch === "(" || ch === ")") {
-      tokens.push({ kind: ch, text: ch });
-      i++;
-      continue;
-    }
-    if (ch === "\"") {
-      let j = i + 1;
-      let closed = false;
-      while (j < line.length) {
-        if (line[j] === "\\") j += 2;
-        else if (line[j] === "\"") {
-          j++;
-          closed = true;
-          break;
-        } else j++;
+function $buildCirruExprs(tokens) {
+  const acc = [];
+  let idx = 0;
+  while (idx < tokens.length) {
+    const ck = tokens[idx++];
+    if (ck.k === "open") {
+      let pointer = [];
+      const stack = [];
+      while (true) {
+        if (idx >= tokens.length) throw new Error("Unexpected EOF in Cirru");
+        const c = tokens[idx++];
+        if (c.k === "close") {
+          if (stack.length === 0) {
+            acc.push(pointer);
+            break;
+          }
+          const prev = pointer;
+          pointer = stack.pop();
+          pointer.push(prev);
+        } else if (c.k === "open") {
+          stack.push(pointer);
+          pointer = [];
+        } else if (c.k === "leaf") {
+          pointer.push(c.v);
+        } else {
+          throw new Error("Unexpected indent token in Cirru");
+        }
       }
-      if (!closed) throw new Error("Unterminated quoted string in Cirru");
-      tokens.push({ kind: "leaf", text: $unescapeCirruQuotedToken(line.slice(i, j)) });
-      i = j;
-      continue;
+    } else if (ck.k === "close") {
+      throw new Error("Unexpected closing `)` in Cirru");
+    } else {
+      throw new Error("Unexpected top-level token in Cirru");
     }
-    let j = i;
-    while (j < line.length && line[j] !== " " && line[j] !== "(" && line[j] !== ")" && line[j] !== "\"") {
-      if (line[j] === "\t") throw new Error("Tab is not allowed in Cirru");
-      j++;
-    }
-    const rawTok = line.slice(i, j);
-    if (rawTok === "$") tokens.push({ kind: "$", text: "$" });
-    else if (rawTok === ",") tokens.push({ kind: ",", text: "," });
-    else tokens.push({ kind: "leaf", text: rawTok });
-    i = j;
   }
-  return tokens;
+  return acc;
+}
+
+function $resolveCirruDollar(xs) {
+  for (const x of xs) {
+    if (Array.isArray(x)) $resolveCirruDollar(x);
+  }
+  while (true) {
+    let dollarPos = -1;
+    for (let i = xs.length - 1; i >= 0; i--) {
+      if (xs[i] === $CIRRU_DOLLAR_TOK) {
+        dollarPos = i;
+        break;
+      }
+    }
+    if (dollarPos < 0) break;
+    const tail = xs.splice(dollarPos + 1);
+    xs.length = dollarPos;
+    xs.push(tail);
+  }
+}
+
+function $resolveCirruComma(xs) {
+  while (true) {
+    let commaPos = -1;
+    for (let i = 0; i < xs.length; i++) {
+      if (Array.isArray(xs[i]) && xs[i].length > 0 && xs[i][0] === $CIRRU_COMMA_TOK) {
+        commaPos = i;
+        break;
+      }
+    }
+    if (commaPos < 0) break;
+    const sub = xs[commaPos].slice(1);
+    xs.splice(commaPos, 1, ...sub);
+  }
+  for (let i = xs.length - 1; i >= 0; i--) {
+    if (xs[i] === $CIRRU_COMMA_TOK) xs.splice(i, 1);
+  }
+  for (const x of xs) {
+    if (Array.isArray(x)) $resolveCirruComma(x);
+  }
 }
 
 function $parseCirruListRaw(raw) {
   if (typeof raw !== "string") throw new TypeError(`parse-cirru expected a String, got ${$toStr(raw)}`);
-  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
-  const lines = [];
-  for (const line of rawLines) {
-    let indent = 0;
-    while (indent < line.length && line[indent] === " ") indent++;
-    const rest = line.slice(indent);
-    if (rest.trim().length === 0) {
-      if (line.includes("\t")) throw new Error("Tab is not allowed in Cirru");
-      continue;
-    }
-    if (indent % 2 !== 0) throw new Error(`Odd indentation (${indent}) is not allowed in Cirru`);
-    const toks = $tokenizeCirruCodeLine(rest);
-    if (toks.length === 0) continue;
-    lines.push({ indent, tokens: toks });
-  }
-  if (lines.length === 0) return [];
-
-  function pushOrSplice(target, child) {
-    if (Array.isArray(child) && child.__commaSplice) {
-      for (const elem of child) target.push(elem);
-    } else {
-      target.push(child);
-    }
-  }
-
-  function parseInline(tokens, posRef, inParen) {
-    const items = [];
-    const commaSplice = posRef.idx < tokens.length && tokens[posRef.idx].kind === ",";
-    if (commaSplice) {
-      posRef.idx++;
-      Object.defineProperty(items, "__commaSplice", { value: true, enumerable: false });
-    }
-    let closedParen = false;
-    while (posRef.idx < tokens.length) {
-      const tok = tokens[posRef.idx++];
-      if (tok.kind === ",") continue;
-      if (tok.kind === ")") {
-        if (!inParen) throw new Error("Unexpected closing `)` in Cirru");
-        closedParen = true;
-        break;
-      }
-      if (tok.kind === "$") {
-        const sub = parseInline(tokens, posRef, false);
-        if (sub.__commaSplice) {
-          pushOrSplice(items, sub);
-        } else {
-          Object.defineProperty(sub, "__fromDollar", { value: true, enumerable: false });
-          items.push(sub);
-        }
-        break;
-      }
-      if (tok.kind === "(") {
-        pushOrSplice(items, parseInline(tokens, posRef, true));
-      } else {
-        items.push(tok.text);
-      }
-    }
-    if (inParen && !closedParen) throw new Error("Unclosed `(` in Cirru");
-    return items;
-  }
-
-  function attachChild(target, child) {
-    const last = target[target.length - 1];
-    if (Array.isArray(last) && last.__fromDollar) attachChild(last, child);
-    else pushOrSplice(target, child);
-  }
-
-  function consumeChildren(target, lineIdxRef, parentIndent) {
-    while (lineIdxRef.idx < lines.length && lines[lineIdxRef.idx].indent > parentIndent) {
-      attachChild(target, parseBlock(lineIdxRef));
-    }
-  }
-
-  function parseBlock(lineIdxRef) {
-    const line = lines[lineIdxRef.idx++];
-    const posRef = { idx: 0 };
-    const headItems = parseInline(line.tokens, posRef, false);
-    consumeChildren(headItems, lineIdxRef, line.indent);
-    return headItems;
-  }
-
-  const out = [];
-  const ref = { idx: 0 };
-  while (ref.idx < lines.length) {
-    pushOrSplice(out, parseBlock(ref));
-  }
-  return out;
+  const lexed = $lexCirruCode(raw);
+  const resolved = $resolveCirruIndentations(lexed);
+  const tree = $buildCirruExprs(resolved);
+  $resolveCirruDollar(tree);
+  $resolveCirruComma(tree);
+  return tree;
 }
 
 function $tryParseCirruList(s) {
@@ -9997,39 +10314,44 @@ function $parseCirru(s) {
   throw new Error(res.fields[0]);
 }
 
-function $validateCirruNode(node, opName) {
-  if (typeof node === "string") return;
-  if (!Array.isArray(node)) throw new TypeError(`${opName} expected string or list Cirru nodes, got ${$toStr(node)}`);
-  for (const child of node) $validateCirruNode(child, opName);
+function $calcitDataToCirru(x, opName) {
+  if ($isCirruQuote(x)) return $cloneCirruNode(x.node);
+  if (x === null) return "nil";
+  if (x === undefined) return "&unit";
+  if (typeof x === "boolean" || typeof x === "number") return String(x);
+  if (typeof x === "string") return x;
+  if (Array.isArray(x)) return x.map((child) => $calcitDataToCirru(child, opName));
+  throw new Error(`${opName} failed: unknown data for cirru: ${$toStr(x)}`);
 }
 
-function $formatCirru(tree, useInline = false) {
+function $formatCirru(rawTree, useInline = false) {
   if (typeof useInline !== "boolean") throw new TypeError("format-cirru requires a boolean inline option");
+  const tree = $calcitDataToCirru(rawTree, "format-cirru");
   if (!Array.isArray(tree)) throw new TypeError(`format-cirru expected a list for Cirru formatting, but received: ${$toStr(tree)}`);
   for (const line of tree) {
-    if (!Array.isArray(line)) throw new Error("format-cirru failed: top-level expression must be a list");
-    $validateCirruNode(line, "format-cirru");
+    if (!Array.isArray(line)) throw new Error("format-cirru failed: expected an exprs at top level");
   }
-  if (tree.length === 0) return "\n";
+  if (tree.length === 0) return "";
   const rendered = tree.map((line) => {
     if (line.length === 0) return "";
-    return $writeCirruEdnTree(line, Array.isArray(line[0]), useInline, 0, 0);
+    return $writeCirruEdnTree(line, true, useInline, 0, 0);
   });
-  return `\n${rendered.join("\n")}\n`;
+  return `\n${rendered.join("\n\n")}\n`;
 }
 
-function $formatCirruOneLiner(expr) {
-  if (!Array.isArray(expr)) {
-    throw new TypeError(`format-cirru-one-liner expected a list for Cirru formatting, but received: ${$toStr(expr)}`);
+function $formatCirruOneLiner(rawExpr) {
+  if (!Array.isArray(rawExpr)) {
+    throw new TypeError(`format-cirru-one-liner expected a list for Cirru formatting, but received: ${$toStr(rawExpr)}`);
   }
-  $validateCirruNode(expr, "format-cirru-one-liner");
+  const expr = $calcitDataToCirru(rawExpr, "format-cirru-one-liner");
   if (expr.length === 0) return "";
-  if (expr.length >= 2 && Array.isArray(expr[expr.length - 1]) && expr[expr.length - 1].length > 0) {
+  if (expr.length >= 2 && Array.isArray(expr[expr.length - 1])) {
+    const tail = expr[expr.length - 1];
     const prefix = expr
       .slice(0, -1)
       .map((item) => (typeof item === "string" ? $cirruEdnLeaf(item) : $cirruEdnInline(item)))
       .join(" ");
-    return `${prefix} $ ${$formatCirruOneLiner(expr[expr.length - 1])}`;
+    return tail.length === 0 ? `${prefix} $` : `${prefix} $ ${$formatCirruOneLiner(tail)}`;
   }
   return expr.map((item) => (typeof item === "string" ? $cirruEdnLeaf(item) : $cirruEdnInline(item))).join(" ");
 }

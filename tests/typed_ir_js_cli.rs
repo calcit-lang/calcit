@@ -2268,21 +2268,23 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
     String::from_utf8_lossy(&node_out.stdout)
   );
 
-  let runtime_url = format!("file://{}", emit_path.join("$runtime.mjs").display());
-  let proto_guard_script = format!(
-    "import {{ $structDefNew, $nativeStructConstruct, $implNew, $implGet }} from {runtime_url:?};\n\
-     const def = $structDefNew(Symbol.for(':S'), [Symbol.for(':__proto__'), 'Number']);\n\
-     const inst = $nativeStructConstruct(def, Symbol.for(':__proto__'), 99);\n\
-     if (Object.getPrototypeOf(inst) !== Object.prototype || inst.__proto__ !== 99) throw new Error('bad struct __proto__');\n\
-     let rejectedStruct = false;\n\
-     try {{ $nativeStructConstruct(def, '__struct', 1); }} catch (_) {{ rejectedStruct = true; }}\n\
-     if (!rejectedStruct) throw new Error('expected __struct field rejection');\n\
-     const fn = (x) => x + 1;\n\
-     const imp = $implNew(Symbol.for(':I'), [Symbol.for(':__proto__'), fn]);\n\
-     if (Object.getPrototypeOf(imp) !== Object.prototype || $implGet(imp, Symbol.for(':__proto__')) !== fn) throw new Error('bad impl __proto__');\n"
-  );
+  let runtime_mjs_path = emit_path.join("$runtime.mjs");
+  let proto_guard_script = r#"
+import { pathToFileURL } from "node:url";
+const { $structDefNew, $nativeStructConstruct, $implNew, $implGet } = await import(pathToFileURL(process.argv[1]).href);
+const def = $structDefNew(Symbol.for(':S'), [Symbol.for(':__proto__'), 'Number']);
+const inst = $nativeStructConstruct(def, Symbol.for(':__proto__'), 99);
+if (Object.getPrototypeOf(inst) !== Object.prototype || inst.__proto__ !== 99) throw new Error('bad struct __proto__');
+let rejectedStruct = false;
+try { $nativeStructConstruct(def, '__struct', 1); } catch (_) { rejectedStruct = true; }
+if (!rejectedStruct) throw new Error('expected __struct field rejection');
+const fn = (x) => x + 1;
+const imp = $implNew(Symbol.for(':I'), [Symbol.for(':__proto__'), fn]);
+if (Object.getPrototypeOf(imp) !== Object.prototype || $implGet(imp, Symbol.for(':__proto__')) !== fn) throw new Error('bad impl __proto__');
+"#;
   let proto_out = Command::new("node")
-    .args(["--input-type=module", "-e", &proto_guard_script])
+    .args(["--input-type=module", "-e", proto_guard_script, "--"])
+    .arg(&runtime_mjs_path)
     .output()
     .expect("run node proto guard check");
   assert!(
@@ -2290,5 +2292,314 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
     "proto guard failed:\n{}\n{}",
     String::from_utf8_lossy(&proto_out.stdout),
     String::from_utf8_lossy(&proto_out.stderr)
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_coderabbit_pr3290_regressions() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let fake_mod_path = root.path().join("proto_mod.mjs");
+  fs::write(&fake_mod_path, "const v = 777;\nexport { v as __proto__ };\n").expect("write proto_mod.mjs");
+  let fake_spec = format!("./{}", fake_mod_path.file_name().unwrap().to_string_lossy());
+
+  let snapshot = format!(
+    r#"{{}} (:package |typed-ir-cli-cr-3290)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.cr3290/main!) (:mode :js) (:reload-fn 'demo.cr3290/main!)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}} $ 'demo.cr3290
+    %{{}} 'FileEntry
+      :defs $ {{}}
+        'BoxVal $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct BoxVal (:impls RestBoxOps AltBoxOps) (:label String) (:base Number) (:__def Number) (:__proto__ Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'RestBoxOps $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait RestBoxOps
+            .sum $ Fn Self String (& Number) (-> String)
+            .pair-tag $ Fn Self Number Number (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'AltBoxOps $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait AltBoxOps
+            .sum $ Fn Self String (& Number) (-> String)
+            .__proto__ $ Fn Self (-> Number)
+          :examples $ []
+          :schema $ quote Trait
+        'BoxVal:RestBoxOps $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl BoxVal RestBoxOps
+            .sum $ fn (self tag & xs)
+              str tag |: (:base self) |: (foldl xs 0 &+)
+            .pair-tag $ fn (self n m)
+              str (:label self) |: n |: m
+          :examples $ []
+          :schema $ quote Impl
+        'BoxVal:AltBoxOps $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl BoxVal AltBoxOps
+            .sum $ fn (self tag & _xs)
+              str |ALT: tag |: (:label self)
+            .__proto__ $ fn (self) (:__proto__ self)
+          :examples $ []
+          :schema $ quote Impl
+        'WireCustom $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait WireCustom
+            .parse-json $ Fn Self (-> (Result String String))
+          :examples $ []
+          :schema $ quote Trait
+        'CustomReader $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct CustomReader (:impls WireCustom) (:payload String)
+          :examples $ []
+          :schema $ quote StructDef
+        'CustomReader:WireCustom $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl CustomReader WireCustom
+            .parse-json $ fn (self)
+              Result :ok (str |custom: (:payload self))
+          :examples $ []
+          :schema $ quote Impl
+        'Status $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defenum Status (:ready) (:code Number)
+          :examples $ []
+          :schema $ quote EnumDef
+        'StatusOrStr $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion StatusOrStr Status String
+          :examples $ []
+          :schema $ quote UnionDef
+        'MapRowNum $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct MapRowNum (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'MapRowStr $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct MapRowStr (:x String)
+          :examples $ []
+          :schema $ quote StructDef
+        'RowNumOrMap $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion RowNumOrMap MapRowNum (Map Tag Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'RowStrOrMap $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defunion RowStrOrMap MapRowStr (Map Tag Number)
+          :examples $ []
+          :schema $ quote UnionDef
+        'WireRec $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WireRec (:id Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'read-custom-wire $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-custom-wire (r)
+            match (&trait-call WireCustom :parse-json r)
+              (:ok s) s
+              (:err e) e
+          :examples $ []
+          :schema $ quote $ Fn (Dyn WireCustom) (-> String)
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                bv $ BoxVal :label |box :base 10 :__def 42 :__proto__ 99
+                tup-pair $ assert-type ([] 7 8) (Tuple Number Number)
+                tup-res $ &trait-call RestBoxOps :sum bv |tup & tup-pair
+                str-method-res $ &trait-call RestBoxOps |pair-tag bv 8 9 & ([])
+                nums $ [] 1 2 3
+                rest-sum $ &trait-call RestBoxOps :sum bv |numbers & nums
+                alt-sum $ &trait-call AltBoxOps :sum bv |numbers & nums
+                proto-m $ &trait-call AltBoxOps :__proto__ bv
+                dyn-reader $ dyn:box (CustomReader :payload |ok) WireCustom
+                custom-wire $ read-custom-wire dyn-reader
+                iife-tup $ (fn (d) (hint-fn $ Fn Dynamic (-> (Tuple Number Number))) ([] 1 2)) 99
+                cap-res $ let ((x 1))
+                  let ((f (fn (n) ([] x n))))
+                    let ((x 10))
+                      [] (f 2) (f 3)
+                deep-let-res $ let ((f (fn (v) v)))
+                  let ((a (f 1)))
+                    let ((b (f 2)))
+                      let ((c (f 3)))
+                        let ((d (f 4)))
+                          let ((e (f 5)))
+                            let ((g (f 6)))
+                              [] a b c d e g (f |done)
+                shadow-fn $ let ((f (fn (v) v)))
+                  let ((inner (fn (f) (+ f 10))))
+                    [] (inner 5) (f |s)
+                loc-def $ let ((LocalDef (defstruct LocalDef (:__def Number))))
+                  let ((inst (LocalDef :__def 42)))
+                    let ((updated (assoc inst :__def 55)))
+                      [] (:__def inst) (:__def updated) (= (struct-definition inst) (struct-definition updated))
+                probe-imp $ &impl::new :Probe ([] :name inc)
+                mk-clos $ fn (k)
+                  hint-fn $ Fn Number (-> Impl)
+                  &impl::new :Clos ([] :run (fn (x) (hint-fn $ Fn Number (-> Number)) (+ x k)))
+                imp-c1 $ mk-clos 1
+                imp-c2 $ mk-clos 1
+                sd-d1 $ &struct-def:new :Box ([] :x 'Number 1)
+                sd-d2 $ &struct-def:new :Box ([] :x 'Number 2)
+                ol-1 $ let ((B (defstruct B (:v Number)))) (B :v 1)
+                ol-2 $ let ((B (defstruct B (:v String)))) (B :v |s)
+                jv $ JsonValue :number 7
+                jv-self $ try-decode-map-as jv JsonValue
+                r0 $ ref 7
+                r-enc $ encode-map-as r0 (Ref Number)
+                r-dec $ decode-map-as r-enc (Ref Number)
+                r-bare-err $ result:err? (try-decode-map-as 7 (Ref Number))
+                u-str $ encode-map-as (assert-type |ready StatusOrStr) StatusOrStr
+                u-ok-str $ encode-map-as (assert-type (MapRowStr :x |ok) RowStrOrMap) RowStrOrMap
+                plain-edn-map $ try-decode-map-as (parse-cirru-edn "|{{}} (:id 7)") WireRec
+                c-paren-dollar $ parse-cirru-list "|outer (a $ b)"
+                c-indent4 $ parse-cirru-list "|a\n    b"
+                c-bad-q $ result:err? $ try-parse-cirru-list (str "|a " (char-from-code 34) (char-from-code 92) |q (char-from-code 34))
+                c-bad-u $ result:err? $ try-parse-cirru-list (str "|a " (char-from-code 34) (char-from-code 92) "|u{{41}}" (char-from-code 34))
+                c-ok-sq $ try-parse-cirru-list (str "|a " (char-from-code 34) (char-from-code 92) (char-from-code 39) (char-from-code 34))
+                c-fmt-ctrl $ format-cirru-one-liner ([] |a |$ "|," |)
+                c-rt-ctrl $ parse-cirru-list c-fmt-ctrl
+              assert= |tup:10:15 tup-res
+              assert= |box:8:9 str-method-res
+              assert= |numbers:10:6 rest-sum
+              assert= |ALT:numbers:box alt-sum
+              assert= 99 proto-m
+              assert= 42 (:__def bv)
+              assert= 99 (:__proto__ bv)
+              assert= |custom:ok custom-wire
+              assert-type iife-tup (Tuple Number Number)
+              assert= ([] 1 2) iife-tup
+              assert= ([] ([] 1 2) ([] 1 3)) cap-res
+              assert= ([] 1 2 3 4 5 6 |done) deep-let-res
+              assert= ([] 15 |s) shadow-fn
+              assert= ([] 42 55 true) loc-def
+              assert= None (&impl:origin probe-imp)
+              assert= false (= imp-c1 imp-c2)
+              assert= false (= 0 (&compare imp-c1 imp-c2))
+              assert= 0 (&compare imp-c1 imp-c1)
+              assert= false (= sd-d1 sd-d2)
+              assert= 2 (count (#{{}} sd-d1 sd-d2))
+              assert= true (&struct:matches? ol-1 ol-2)
+              assert= (Result :ok jv) jv-self
+              assert= 7 (deref r-dec)
+              assert= true r-bare-err
+              assert= |ready u-str
+              assert= (&{{}} :x |ok) u-ok-str
+              assert= (Result :ok (WireRec :id 7)) plain-edn-map
+              assert= ([] ([] |outer ([] |a ([] |b)))) c-paren-dollar
+              assert= ([] ([] |a ([] ([] |b)))) c-indent4
+              assert= true c-bad-q
+              assert= true c-bad-u
+              assert= (Result :ok ([] ([] |a "|'"))) c-ok-sq
+              assert= ([] ([] |a |$ "|," |)) c-rt-ctrl
+              assert= (Some 777) (js-value:as-number (js-value:from __proto__))
+              println |CR_3290_OK
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :state :js-ffi)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cr3290
+          :require
+            "|{fake_spec}" :refer $ __proto__
+"#
+  );
+
+  fs::write(&snapshot_path, snapshot).expect("write cr3290 snapshot");
+  fs::copy(&fake_mod_path, emit_path.parent().unwrap().join("js-out-placeholder")).ok();
+  fs::create_dir_all(&emit_path).expect("create js-out");
+  fs::copy(&fake_mod_path, emit_path.join("proto_mod.mjs")).expect("copy proto_mod.mjs into js-out");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let main_mjs = fs::read_to_string(emit_path.join("demo.cr3290.mjs")).expect("read emitted demo.cr3290.mjs");
+  assert!(
+    main_mjs.contains("import { __proto__ as "),
+    "expected valid named import for __proto__, got:\n{}",
+    main_mjs.lines().take(20).collect::<Vec<_>>().join("\n")
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_out.stdout).contains("CR_3290_OK"),
+    "expected CR_3290_OK in stdout, got:\n{}",
+    String::from_utf8_lossy(&node_out.stdout)
+  );
+
+  // Also verify RowNumOrMap rejects ambiguous MapRowNum(:x 1) encoding just like native
+  let runtime_mjs_path = emit_path.join("$runtime.mjs");
+  let mod_mjs_path = emit_path.join("demo.cr3290.mjs");
+  let ambig_check_script = r#"
+import { pathToFileURL } from "node:url";
+const rt = await import(pathToFileURL(process.argv[1]).href);
+await import(pathToFileURL(process.argv[2]).href);
+const shape = JSON.stringify({
+  root: 0,
+  nodes: [
+    { k: "union", name: "RowNumOrMap", members: [1, 3] },
+    { k: "struct", id: "demo.cr3290/MapRowNum", name: "MapRowNum", fields: [["x", 2]] },
+    { k: "number" },
+    { k: "map", key: 4, value: 2 },
+    { k: "tag" },
+  ],
+});
+let threwAmbig = false;
+try {
+  rt.$encodeMapAs({ __struct: "demo.cr3290/MapRowNum", x: 1 }, shape);
+} catch (err) {
+  threwAmbig = String(err.message ?? err).includes("share one shape");
+}
+if (!threwAmbig) throw new Error("expected struct-first union ambiguity rejection");
+if (rt.$formatCirruOneLiner(["add", 1, 2, true, null, undefined]) !== "add 1 2 true nil &unit") {
+  throw new Error("expected $formatCirruOneLiner data conversion");
+}
+if (rt.$formatCirru(rt.$parseCirru("a b")) !== "\na b\n") {
+  throw new Error("expected $formatCirru to accept list-root CirruQuote");
+}
+const wireRecShape = JSON.stringify({
+  root: 0,
+  nodes: [{ k: "struct", id: "demo.cr3290/WireRec", name: "WireRec", fields: [["id", 1]] }, { k: "number" }],
+});
+const recDecoded = rt.$tryDecodeMapAs(rt.$parseCirruEdnRaw("%{} :WireRec (:id 7)"), wireRecShape);
+if (recDecoded.tag !== "ok" || recDecoded.fields[0].id !== 7) {
+  throw new Error("expected raw %{} record EDN to decode cleanly");
+}
+const edA = rt.$enumDefinition(rt.$parseCirruEdnRaw("%:: 'A :x"));
+const edB = rt.$enumDefinition(rt.$parseCirruEdnRaw("%:: 'B :x"));
+if (rt.$eq(edA, edB) || rt.$compare(edA, edB) === 0 || rt.$hash(edA) === rt.$hash(edB)) {
+  throw new Error("expected fallback enum descriptors %:: 'A and %:: 'B to remain distinct");
+}
+const unownedDef = rt.$structDefNew(Symbol.for(":Point"), [Symbol.for(":__def"), "Number"]);
+const unownedInst = rt.$nativeStructConstruct(unownedDef, Symbol.for(":__def"), 42);
+const unownedMerged = rt.$mapMerge(unownedInst, new Map([[Symbol.for(":__def"), 55]]));
+if (unownedMerged.__def !== 55 || !rt.$eq(rt.$structDefinition(unownedInst), rt.$structDefinition(unownedMerged))) {
+  throw new Error("expected $mapMerge to preserve attached struct definition and :__def user field");
+}
+const probeFn = (x) => x + 1;
+const probeImp = rt.$implNew(Symbol.for(":Probe"), [Symbol.for(":name"), probeFn]);
+if (probeImp.name !== "Probe" || rt.$implGet(probeImp, Symbol.for(":name")) !== probeFn || rt.$implNth(probeImp, 0) !== probeFn) {
+  throw new Error("expected $implNew/:name method to remain separate from descriptor metadata");
+}
+"#;
+  let ambig_out = Command::new("node")
+    .args(["--input-type=module", "-e", ambig_check_script, "--"])
+    .arg(&runtime_mjs_path)
+    .arg(&mod_mjs_path)
+    .output()
+    .expect("run node ambiguity check");
+  assert!(
+    ambig_out.status.success(),
+    "ambiguity check failed:\n{}\n{}",
+    String::from_utf8_lossy(&ambig_out.stdout),
+    String::from_utf8_lossy(&ambig_out.stderr)
   );
 }
