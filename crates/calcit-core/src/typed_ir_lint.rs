@@ -4056,7 +4056,9 @@ fn verify_expr(
             report.expressions_checked += 1;
             let actual = verify_expr(ctx, expression, scope, report, errors)?;
             check_node_annotation(ctx, "inlined try body", &body.return_ty, &actual, true, errors);
-            return Some(arg.ty.clone());
+            let thunk = fn_type_from_typed_fn(body);
+            check_node_annotation(ctx, "inlined try thunk", &arg.ty, &thunk, false, errors);
+            return Some(thunk);
           }
           if checked_js_conversion
             && idx == 0
@@ -6371,9 +6373,6 @@ fn verify_direct_call(
         return verify_try_catch_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
       }
       "&method-spread" | "&apply-proc" => {
-        if arg_tys.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
-          return Some(Arc::new(CalcitTypeAnnotation::Never));
-        }
         return verify_spread_intrinsic_direct_call(
           ctx,
           callee_def,
@@ -7174,7 +7173,7 @@ fn verify_spread_intrinsic_direct_call(
   let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   if !matches!(
     expanded_spread.as_ref(),
-    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
+    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Never
   ) {
     push_err(
       errors,
@@ -7215,6 +7214,9 @@ fn verify_spread_intrinsic_direct_call(
       );
       return None;
     };
+    if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) {
+      return Some(expanded_spread);
+    }
     if fixed_args.is_empty() && matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Tuple(slots) if slots.is_empty()) {
       push_err(
         errors,
@@ -7258,7 +7260,9 @@ fn verify_spread_intrinsic_direct_call(
         }
       }
       CalcitTypeAnnotation::List(spread_elem) => {
-        if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+        if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never)
+          || fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never))
+        {
           return Some(Arc::new(CalcitTypeAnnotation::Never));
         }
         if let Some((recv, prefix_m_args)) = fixed_args.split_first() {
