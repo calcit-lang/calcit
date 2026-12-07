@@ -1317,9 +1317,7 @@ pub fn lower_compiled_program(
   }
   for slot_name in referenced_slots {
     let clean_slot: Arc<str> = Arc::from(slot_name.trim_start_matches('*').trim_start_matches(':'));
-    if let Some(resolved_slot) = crate::calcit::type_annotation::resolve_type_slot(&clean_slot)
-      .or_else(|| crate::calcit::type_annotation::observed_scoped_type_slot(&clean_slot))
-    {
+    if let Some(resolved_slot) = crate::calcit::type_annotation::resolve_type_slot(&clean_slot) {
       let expanded = CalcitTypeAnnotation::expand_value_type_aliases(&resolved_slot);
       let normalized = normalize_lexical_type_vars(&expanded);
       if !matches!(normalized.as_ref(), CalcitTypeAnnotation::Dynamic) {
@@ -1869,12 +1867,7 @@ pub fn lower_definition(
 }
 
 fn ffi_marks_js_host_trait(ffi: &cirru_edn::Edn) -> bool {
-  let cirru_edn::Edn::Map(map) = ffi else {
-    return false;
-  };
-  let tag_is =
-    |key: &str, expected: &str| matches!(map.get(&cirru_edn::Edn::tag(key)), Some(cirru_edn::Edn::Tag(t)) if t.ref_str() == expected);
-  tag_is("backend", "js") || tag_is("kind", "external-object")
+  crate::snapshot::ffi_metadata_is_external_object(ffi)
 }
 
 fn extract_effects(schema: &CalcitTypeAnnotation) -> TypedEffects {
@@ -2326,12 +2319,7 @@ fn lower_fn_form(
             fn_sig
               .as_ref()
               .and_then(|sig| sig.rest_type.clone())
-              .map(|item| match item.as_ref() {
-                CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::List(inner) => {
-                  Arc::new(CalcitTypeAnnotation::List(inner.clone()))
-                }
-                _ => Arc::new(CalcitTypeAnnotation::List(item)),
-              })
+              .map(|item| Arc::new(CalcitTypeAnnotation::List(item)))
               .unwrap_or_else(|| DYNAMIC_TYPE.clone())
           } else {
             fn_sig
@@ -2435,12 +2423,7 @@ fn lower_runtime_fn(info: &CalcitFn, schema_override: Option<&CalcitTypeAnnotati
                 .rest_type
                 .clone()
                 .or_else(|| override_sig.as_ref().and_then(|sig| sig.rest_type.clone()))
-                .map(|item| match item.as_ref() {
-                  CalcitTypeAnnotation::Variadic(inner) | CalcitTypeAnnotation::List(inner) => {
-                    Arc::new(CalcitTypeAnnotation::List(inner.clone()))
-                  }
-                  _ => Arc::new(CalcitTypeAnnotation::List(item)),
-                })
+                .map(|item| Arc::new(CalcitTypeAnnotation::List(item)))
                 .unwrap_or_else(|| DYNAMIC_TYPE.clone())
             } else {
               info
@@ -4446,17 +4429,65 @@ fn infer_enum_construct_type(enum_def: &Arc<CalcitEnumDef>, variant: &EdnTag, pa
     return Arc::new(CalcitTypeAnnotation::EnumValue(enum_def.clone()));
   }
   let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut present_generics: HashSet<Arc<str>> = HashSet::new();
   if let Some(var_def) = enum_def.find_variant_by_name(variant.ref_str()) {
     for (expected_ty, payload) in var_def.payload_types().iter().zip(payloads.iter()) {
+      collect_type_var_names_in_template(expected_ty, &mut present_generics);
       collect_type_var_bindings(expected_ty, &payload.ty, &mut bindings);
     }
   }
   let applied_args: Vec<Arc<CalcitTypeAnnotation>> = enum_def
     .generics()
     .iter()
-    .map(|g| bindings.get(g).cloned().unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never)))
+    .map(|g| {
+      bindings.get(g).cloned().unwrap_or_else(|| {
+        let bare = crate::calcit::type_annotation::source_type_variable(g).trim_start_matches('\'');
+        if present_generics.contains(g) || present_generics.contains(bare) {
+          DYNAMIC_TYPE.clone()
+        } else {
+          Arc::new(CalcitTypeAnnotation::Never)
+        }
+      })
+    })
     .collect();
   Arc::new(CalcitTypeAnnotation::Enum(enum_def.clone(), Arc::new(applied_args)))
+}
+
+fn collect_type_var_names_in_template(template: &CalcitTypeAnnotation, out: &mut HashSet<Arc<str>>) {
+  match template {
+    CalcitTypeAnnotation::TypeVar(name) => {
+      out.insert(name.clone());
+      let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+      out.insert(Arc::from(bare));
+    }
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner)
+    | CalcitTypeAnnotation::Nullable(inner, _) => collect_type_var_names_in_template(inner, out),
+    CalcitTypeAnnotation::Map(k, v) => {
+      collect_type_var_names_in_template(k, out);
+      collect_type_var_names_in_template(v, out);
+    }
+    CalcitTypeAnnotation::Tuple(items)
+    | CalcitTypeAnnotation::Struct(_, items)
+    | CalcitTypeAnnotation::Enum(_, items)
+    | CalcitTypeAnnotation::TypeRef(_, items) => {
+      for item in items.iter() {
+        collect_type_var_names_in_template(item, out);
+      }
+    }
+    CalcitTypeAnnotation::Fn(sig) => {
+      for arg in &sig.arg_types {
+        collect_type_var_names_in_template(arg, out);
+      }
+      if let Some(rest) = &sig.rest_type {
+        collect_type_var_names_in_template(rest, out);
+      }
+      collect_type_var_names_in_template(&sig.return_type, out);
+    }
+    _ => {}
+  }
 }
 
 fn collect_type_var_bindings(
@@ -9072,7 +9103,22 @@ fn visit_expr_with_context(
       if !js_ffi_authorized && !trusted_js_coerce {
         audit.js_host_boundary_expressions.push(owner.to_owned());
       }
-      op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      if let TypedJsHostOp::UnsafeCoerce(inner) = op
+        && trusted_js_coerce
+        && !is_dynamic_expr_type(&expr.ty)
+        && let TypedExprKind::JsHostBoundary(inner_op @ (TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })) =
+          &inner.kind
+      {
+        // An explicit closed cast consumes the dynamic conversion result, while still verifying
+        // `:js-ffi` authorization and every descendant of the conversion.
+        if !js_ffi_authorized {
+          audit.js_host_boundary_expressions.push(owner.to_owned());
+        }
+        audit.expressions += 1;
+        inner_op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      } else {
+        op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+      }
     }
     TypedExprKind::Opaque(_) => {
       audit.opaque_expressions.push(owner.to_owned());
@@ -9275,10 +9321,24 @@ pub fn collect_reachable_typed_defs(program: &TypedProgram, entry_roots: &[(&str
         continue;
       }
       visited_ns.insert(ns.clone());
-      let Some(module) = program.modules.get(&ns) else {
-        continue;
-      };
-      let Some(def) = module.defs.get(&def_name) else {
+      let Some(def) = program.modules.get(&ns).and_then(|module| module.defs.get(&def_name)) else {
+        // Compile-time-only `deftype` aliases are omitted from runtime modules, so follow
+        // their stored schema in `external_schemas` / `type_alias_declaration` to keep
+        // referenced nominal types and their attached impls reachable.
+        let mut alias_edges = Vec::new();
+        if let Some(ext_ty) = program.external_schemas.get(&(ns.clone(), def_name.clone())) {
+          collect_nominal_type_edges(ext_ty, &ns, &mut alias_edges);
+        }
+        if let Some(alias) = crate::calcit::type_annotation::type_alias_declaration(&format!("{ns}/{def_name}")) {
+          let dummy_args = vec![DYNAMIC_TYPE.clone(); alias.generics.len()];
+          let expanded = alias.expand(&ns, &dummy_args);
+          collect_nominal_type_edges(&expanded, &ns, &mut alias_edges);
+        }
+        for edge in alias_edges {
+          if !visited.contains(&edge) {
+            queue.push(edge);
+          }
+        }
         continue;
       };
       let mut edges = Vec::new();

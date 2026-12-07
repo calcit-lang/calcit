@@ -1743,13 +1743,18 @@ fn run_multi_entry_all_defs(scope: &AllDefsScope) -> Result<MultiEntryCheckOutco
 }
 
 /// Preprocess all definitions in `target_namespaces` for `calcit analyze typed-ir`,
-/// routing multi-target snapshots across their owning entry targets and applying
-/// `IsolatedJsFfiScopeConfig` for isolated `:js-ffi` definitions in non-JS entries.
-pub(crate) fn preprocess_definitions_for_typed_ir(
+/// invoking `on_entry` once per entry context while that entry's target, feature policy,
+/// and type-slots are active. Shared definitions reached by multiple entries are checked
+/// under every entry that reaches them.
+pub(crate) fn for_each_typed_ir_entry_context<F>(
   snapshot: &snapshot::Snapshot,
   project_namespaces: &HashSet<String>,
   target_namespaces: &BTreeSet<String>,
-) -> Result<(), String> {
+  mut on_entry: F,
+) -> Result<(), String>
+where
+  F: FnMut(&BTreeSet<(String, String)>) -> Result<(), String>,
+{
   let active = snapshot.active_entry()?;
   let (init_ns, init_def) = calcit_core::util::string::extract_ns_def(&active.init_fn)?;
   let (reload_ns, reload_def) = calcit_core::util::string::extract_ns_def(&active.reload_fn)?;
@@ -1788,11 +1793,11 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
   let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(Vec::new());
   let call_stack = CallStackList::default();
 
-  if scope.has_multiple_targets() {
+  if scope.has_multiple_targets() || scope.entry_contexts.len() > 1 {
     let include_core = scope.roots.iter().any(|(ns, _)| calcit_core::calcit::is_bundled_core_ns(ns));
     let entry_count = scope.entry_contexts.len();
     let mut reached_definitions = HashSet::<String>::new();
-    let mut first_owner = HashMap::<String, usize>::new();
+    let mut entry_reached: Vec<HashSet<String>> = vec![HashSet::new(); entry_count];
     let mut ns_entry_targets = HashMap::<String, Vec<SnapshotTarget>>::new();
     let mut ns_entry_indices = HashMap::<String, BTreeSet<usize>>::new();
 
@@ -1810,7 +1815,7 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
       let (graph, _) = build_graph_for_roots(&roots, include_core, Some(&scope.intrinsics))?;
       for fqn in graph.keys() {
         reached_definitions.insert(fqn.clone());
-        first_owner.entry(fqn.clone()).or_insert(idx);
+        entry_reached[idx].insert(fqn.clone());
         if let Some((ns, _)) = fqn.rsplit_once('/')
           && scope.project_namespaces.contains(ns)
         {
@@ -1827,7 +1832,7 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
         extra_fqns.sort();
         for fqn in extra_fqns {
           reached_definitions.insert(fqn.clone());
-          first_owner.entry(fqn.clone()).or_insert(idx);
+          entry_reached[idx].insert(fqn.clone());
           if let Some((ns, _)) = fqn.rsplit_once('/')
             && scope.project_namespaces.contains(ns)
           {
@@ -1852,14 +1857,20 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
       build_graph_for_roots(&unwired_roots, include_core, Some(&scope.intrinsics))?.0
     };
 
-    let mut owned_defs: Vec<Vec<(String, String)>> = vec![Vec::new(); entry_count];
+    let mut owned_defs: Vec<BTreeSet<(String, String)>> = vec![BTreeSet::new(); entry_count];
     for (ns, def) in target_defs {
       let fqn = format!("{ns}/{def}");
-      let owner = first_owner
-        .get(&fqn)
-        .copied()
-        .unwrap_or_else(|| assign_unwired_entry_owner(&ns, &def, &scope, &ns_entry_targets, &ns_entry_indices, &unwired_graph));
-      owned_defs[owner].push((ns, def));
+      let mut matched_any = false;
+      for (idx, reached) in entry_reached.iter().enumerate() {
+        if reached.contains(&fqn) {
+          owned_defs[idx].insert((ns.clone(), def.clone()));
+          matched_any = true;
+        }
+      }
+      if !matched_any {
+        let owner = assign_unwired_entry_owner(&ns, &def, &scope, &ns_entry_targets, &ns_entry_indices, &unwired_graph);
+        owned_defs[owner].insert((ns, def));
+      }
     }
 
     let _context_guard = EntryContextGuard::capture(&scope.entry_contexts[0].feature_policy);
@@ -1887,12 +1898,16 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
         None
       };
 
-      runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || -> Result<(), String> {
-        for (ns, def_name) in &owned_defs[idx] {
-          runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
-            .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
-        }
-        Ok(())
+      let entry_defs = &owned_defs[idx];
+      runner::preprocess::with_restored_compiled_program(|| -> Result<(), String> {
+        runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || -> Result<(), String> {
+          for (ns, def_name) in entry_defs {
+            runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
+              .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
+          }
+          Ok(())
+        })?;
+        on_entry(entry_defs)
       })?;
     }
     Ok(())
@@ -1918,13 +1933,15 @@ pub(crate) fn preprocess_definitions_for_typed_ir(
       None
     };
 
-    runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || {
-      for (ns, def_name) in &target_defs {
+    let all_defs: BTreeSet<(String, String)> = target_defs.into_iter().collect();
+    runner::preprocess::with_isolated_js_ffi_scope(isolated_scope, || -> Result<(), String> {
+      for (ns, def_name) in &all_defs {
         runner::preprocess::ensure_ns_def_compiled(ns, def_name, &warnings, &call_stack)
           .map_err(|failure| format!("Failed to preprocess `{ns}/{def_name}`: {}", failure.msg))?;
       }
       Ok(())
-    })
+    })?;
+    on_entry(&all_defs)
   }
 }
 

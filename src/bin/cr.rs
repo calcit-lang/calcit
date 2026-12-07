@@ -1868,7 +1868,13 @@ fn run_cli() -> Result<(), String> {
       _ => snapshot.active_entry()?.target.map(snapshot::ModuleTarget::from_snapshot_target),
     };
     let mut module_paths = active_entry_modules.clone();
-    if cli_args.all_defs || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none()) {
+    if cli_args.all_defs
+      || matches!(&cli_args.subcommand, Some(CalcitCommand::Fix(options)) if options.ns.is_none())
+      || matches!(
+        &cli_args.subcommand,
+        Some(CalcitCommand::Analyze(analyze_cmd)) if matches!(analyze_cmd.subcommand, AnalyzeSubcommand::TypedIr(_))
+      )
+    {
       let mut entry_names = snapshot.entries.keys().cloned().collect::<Vec<_>>();
       entry_names.sort();
       for name in entry_names {

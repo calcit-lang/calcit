@@ -501,21 +501,99 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   }
   let revision = type_coverage::analysis_revision(snapshot, &revision_ids)?;
 
-  crate::strict_check::preprocess_definitions_for_typed_ir(snapshot, project_namespaces, &target_namespaces)?;
-
   let target_ns_set: HashSet<String> = target_namespaces.iter().cloned().collect();
-  let compiled = program::clone_compiled_program_snapshot()?;
-  let typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
-  let audit = audit_static_core_ir(&typed_program);
-  let js_audit = audit_typed_js_target_ir(&typed_program);
-  let wasm_import_expressions = collect_wasm_import_definitions(&typed_program);
-  let (lint_report, lint_errors) = lint_typed_program(&typed_program);
-  let (_, js_lint_errors) = lint_typed_program_for_js(&typed_program);
-  let perceus_program = lower_perceus_program(&typed_program);
-  let perceus_errors = match verify_perceus_program(&perceus_program) {
-    Ok(()) => Vec::new(),
-    Err(errors) => errors,
+  let mut audit = TypedIrAudit::default();
+  let mut js_audit = TypedIrAudit::default();
+  let mut wasm_import_expressions = Vec::new();
+  let mut lint_report = CoreLintReport::default();
+  let mut lint_errors = Vec::new();
+  let mut js_lint_errors = Vec::new();
+  let mut perceus_stats = PerceusStats::default();
+  let mut perceus_errors: Vec<calcit_core::perceus_rc::PerceusVerifyError> = Vec::new();
+  let mut seen_defs: HashSet<(String, String)> = HashSet::new();
+
+  let extend_unique = |dst: &mut Vec<String>, src: Vec<String>| {
+    for item in src {
+      if !dst.contains(&item) {
+        dst.push(item);
+      }
+    }
   };
+  let extend_unique_lint = |dst: &mut Vec<CoreLintError>, src: Vec<CoreLintError>| {
+    for err in src {
+      if !dst
+        .iter()
+        .any(|e| e.owner == err.owner && e.kind == err.kind && e.message == err.message)
+      {
+        dst.push(err);
+      }
+    }
+  };
+
+  crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
+    let compiled = program::clone_compiled_program_snapshot()?;
+    let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
+    typed_program.modules.retain(|ns, module| {
+      module
+        .defs
+        .retain(|def_name, _| entry_defs.contains(&(ns.to_string(), def_name.to_string())));
+      !module.defs.is_empty()
+    });
+
+    let entry_audit = audit_static_core_ir(&typed_program);
+    let entry_js_audit = audit_typed_js_target_ir(&typed_program);
+    let entry_wasm_imports = collect_wasm_import_definitions(&typed_program);
+    let (entry_lint_report, entry_lint_errors) = lint_typed_program(&typed_program);
+    let (_, entry_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let entry_perceus = lower_perceus_program(&typed_program);
+    let entry_perceus_errors = match verify_perceus_program(&entry_perceus) {
+      Ok(()) => Vec::new(),
+      Err(errors) => errors,
+    };
+
+    // Accumulate stats once per unique definition while merging every entry's findings/errors.
+    let mut new_def_count = 0usize;
+    for (ns, module) in &typed_program.modules {
+      for def_name in module.defs.keys() {
+        if seen_defs.insert((ns.to_string(), def_name.to_string())) {
+          new_def_count += 1;
+        }
+      }
+    }
+    audit.definitions += new_def_count;
+    audit.expressions += entry_audit.expressions;
+    extend_unique(&mut audit.dynamic_expressions, entry_audit.dynamic_expressions);
+    extend_unique(&mut audit.opaque_expressions, entry_audit.opaque_expressions);
+    extend_unique(&mut audit.js_host_boundary_expressions, entry_audit.js_host_boundary_expressions);
+
+    js_audit.definitions += new_def_count;
+    js_audit.expressions += entry_js_audit.expressions;
+    extend_unique(&mut js_audit.dynamic_expressions, entry_js_audit.dynamic_expressions);
+    extend_unique(&mut js_audit.opaque_expressions, entry_js_audit.opaque_expressions);
+    extend_unique(
+      &mut js_audit.js_host_boundary_expressions,
+      entry_js_audit.js_host_boundary_expressions,
+    );
+    extend_unique(&mut wasm_import_expressions, entry_wasm_imports);
+
+    lint_report.definitions_checked += new_def_count;
+    lint_report.functions_checked += entry_lint_report.functions_checked;
+    lint_report.expressions_checked += entry_lint_report.expressions_checked;
+    extend_unique_lint(&mut lint_errors, entry_lint_errors);
+    extend_unique_lint(&mut js_lint_errors, entry_js_lint_errors);
+
+    perceus_stats.functions_analyzed += entry_perceus.stats.functions_analyzed;
+    perceus_stats.total_dups += entry_perceus.stats.total_dups;
+    perceus_stats.total_drops += entry_perceus.stats.total_drops;
+    perceus_stats.total_reuses += entry_perceus.stats.total_reuses;
+    perceus_stats.scalar_elided_ops += entry_perceus.stats.scalar_elided_ops;
+    for err in entry_perceus_errors {
+      if !perceus_errors.iter().any(|e| e.owner == err.owner && e.message == err.message) {
+        perceus_errors.push(err);
+      }
+    }
+    Ok(())
+  })?;
 
   let report = TypedIrReport::from_results(
     target_namespaces.into_iter().collect(),
@@ -525,7 +603,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     lint_report,
     lint_errors,
     js_lint_errors,
-    perceus_program.stats,
+    perceus_stats,
     perceus_errors,
   );
 

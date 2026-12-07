@@ -2976,7 +2976,7 @@ fn preprocess_with_type_slot_block(
   }
 
   // Push the scoped override
-  push_type_slot_override(slot_name.clone(), type_annotation);
+  push_type_slot_override(slot_name.clone(), type_annotation.clone());
 
   // Preprocess body expressions under the override
   let mut preprocessed_body: Vec<Calcit> = Vec::with_capacity(body_args.len());
@@ -2994,6 +2994,17 @@ fn preprocess_with_type_slot_block(
       Err(e) => {
         preprocess_err = Some(e);
         break;
+      }
+    }
+  }
+
+  // Resolve lexical references to `slot_name` on the compiled body before popping the override
+  // so downstream lowering sees the exact scoped binding without leaking it globally.
+  if preprocess_err.is_none() {
+    for form in &mut preprocessed_body {
+      let (next, changed) = erase_scoped_type_slot_in_calcit(form, &slot_name, &type_annotation);
+      if changed {
+        *form = next;
       }
     }
   }
@@ -3017,6 +3028,112 @@ fn preprocess_with_type_slot_block(
   ];
   result_items.extend(preprocessed_body);
   Ok(Calcit::from(CalcitList::from(result_items.as_slice())))
+}
+
+fn erase_scoped_type_slot_in_calcit(form: &Calcit, slot_name: &str, bound_ty: &Arc<CalcitTypeAnnotation>) -> (Calcit, bool) {
+  match form {
+    Calcit::Fn { id, info } => {
+      let mut updated = info.as_ref().clone();
+      let mut changed = false;
+      for arg_ty in &mut updated.arg_types {
+        let next = crate::calcit::type_annotation::substitute_type_slot_in_annotation(arg_ty, slot_name, bound_ty);
+        if next != *arg_ty {
+          *arg_ty = next;
+          changed = true;
+        }
+      }
+      if let Some(rest_ty) = &mut updated.rest_type {
+        let next = crate::calcit::type_annotation::substitute_type_slot_in_annotation(rest_ty, slot_name, bound_ty);
+        if next != *rest_ty {
+          *rest_ty = next;
+          changed = true;
+        }
+      }
+      let next_ret = crate::calcit::type_annotation::substitute_type_slot_in_annotation(&updated.return_type, slot_name, bound_ty);
+      if next_ret != updated.return_type {
+        updated.return_type = next_ret;
+        changed = true;
+      }
+      for stmt in &mut updated.body {
+        let (next, stmt_changed) = erase_scoped_type_slot_in_calcit(stmt, slot_name, bound_ty);
+        if stmt_changed {
+          *stmt = next;
+          changed = true;
+        }
+      }
+      if changed {
+        (
+          Calcit::Fn {
+            id: id.clone(),
+            info: Arc::new(updated),
+          },
+          true,
+        )
+      } else {
+        (form.to_owned(), false)
+      }
+    }
+    Calcit::Local(local) => {
+      let replaced = crate::calcit::type_annotation::substitute_type_slot_in_annotation(&local.type_info, slot_name, bound_ty);
+      if replaced == local.type_info {
+        (form.to_owned(), false)
+      } else {
+        let mut updated = local.to_owned();
+        updated.type_info = replaced;
+        (Calcit::Local(updated), true)
+      }
+    }
+    Calcit::List(items) => {
+      if let crate::calcit::CalcitCallKind::TypedFnHint(sig, generated) = items.call_kind() {
+        let fn_ty = Arc::new(CalcitTypeAnnotation::Fn(sig.clone()));
+        let replaced = crate::calcit::type_annotation::substitute_type_slot_in_annotation(&fn_ty, slot_name, bound_ty);
+        if replaced != fn_ty
+          && let CalcitTypeAnnotation::Fn(resolved_sig) = replaced.as_ref()
+        {
+          let head = items
+            .first()
+            .cloned()
+            .unwrap_or_else(|| Calcit::Syntax(CalcitSyntax::HintFn, Arc::from(calcit::CORE_NS)));
+          let rebuilt = CalcitList::executable(
+            vec![head, resolved_sig.to_schema_calcit()],
+            crate::calcit::CalcitCallKind::TypedFnHint(resolved_sig.clone(), *generated),
+          );
+          return (Calcit::List(Arc::new(rebuilt)), true);
+        }
+      } else if let Some(Calcit::Syntax(CalcitSyntax::HintFn, ns)) = items.first()
+        && let Some(parsed) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(form)
+          .or_else(|| CalcitTypeAnnotation::extract_fn_annotation_from_hint_form(form))
+      {
+        let replaced = crate::calcit::type_annotation::substitute_type_slot_in_annotation(&parsed, slot_name, bound_ty);
+        if replaced != parsed
+          && let CalcitTypeAnnotation::Fn(fn_annot) = replaced.as_ref()
+        {
+          return (
+            Calcit::from(CalcitList::from(
+              [Calcit::Syntax(CalcitSyntax::HintFn, ns.clone()), fn_annot.to_schema_calcit()].as_slice(),
+            )),
+            true,
+          );
+        }
+      }
+      let mut changed = false;
+      let mut out = Vec::with_capacity(items.len());
+      for item in items.iter() {
+        let (next, item_changed) = erase_scoped_type_slot_in_calcit(item, slot_name, bound_ty);
+        if item_changed {
+          changed = true;
+        }
+        out.push(next);
+      }
+      if changed {
+        let rebuilt = CalcitList::executable(out, items.call_kind().clone());
+        (Calcit::List(Arc::new(rebuilt)), true)
+      } else {
+        (form.to_owned(), false)
+      }
+    }
+    _ => (form.to_owned(), false),
+  }
 }
 
 fn lookup_callable_ns_def_for_preprocess(
