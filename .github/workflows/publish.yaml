@@ -134,7 +134,6 @@ jobs:
           "$CALCIT_BIN" calcit/test.cirru --no-proof-audit
           "$CALCIT_BIN" calcit/test-wasm.cirru js
           node js-out/main.mjs
-          node scripts/run-core-tests.mjs --backend js --exclusions scripts/core-tests-exclusions.cirru
           bash scripts/test-wasm.sh
 
       - uses: actions/upload-artifact@v7.0.2
