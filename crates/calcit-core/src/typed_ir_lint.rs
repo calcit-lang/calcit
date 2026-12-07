@@ -1741,10 +1741,6 @@ impl<'a> CoreLintEnv<'a> {
         let e = self.lookup_enum_by_name(name, current_ns)?;
         Some((e, args.as_ref().clone()))
       }
-      _ if is_any_enum_type(&unfolded) => self
-        .lookup_enum_by_name("calcit.core/AnonymousEnum", current_ns)
-        .or_else(|| Some(STATIC_ANONYMOUS_ENUM_DEF.clone()))
-        .map(|e| (e, vec![])),
       _ => None,
     }
   }
@@ -3973,32 +3969,7 @@ fn verify_expr(
       let (Some(t1), Some(t2)) = (then_ty, else_ty) else {
         return None;
       };
-      let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
-      let Some(joined) =
-        (expr_is_union && !contains_dynamic_type(&expr.ty) && env.is_subtype(&t1, &expr.ty, ns) && env.is_subtype(&t2, &expr.ty, ns))
-          .then(|| expr.ty.clone())
-          .or_else(|| env.join_types(&t1, &t2, ns))
-          .or_else(|| {
-            if !ctx.allow_decode_dyn || (!contains_dynamic_type(&t1) && !contains_dynamic_type(&t2)) {
-              return None;
-            }
-            if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(&t1, ns), env.resolve_enum(&t2, ns))
-              && same_enum_identity(&e1, &e2)
-              && a1.len() == a2.len()
-            {
-              let joined_args: Vec<Arc<CalcitTypeAnnotation>> = a1
-                .iter()
-                .zip(a2.iter())
-                .map(|(x, y)| env.join_types(x, y, ns).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
-                .collect();
-              return Some(Arc::new(CalcitTypeAnnotation::Enum(e1, Arc::new(joined_args))));
-            }
-            if contains_dynamic_type(&expr.ty) {
-              return Some(expr.ty.clone());
-            }
-            Some(Arc::new(CalcitTypeAnnotation::Dynamic))
-          })
-      else {
+      let Some(joined) = join_branches_with_decode_fallback(ctx, &expr.ty, &t1, &t2) else {
         push_err(
           errors,
           owner,
@@ -4138,9 +4109,16 @@ fn verify_expr(
       let arg_tys: Vec<Option<Arc<CalcitTypeAnnotation>>> = args.iter().map(|a| verify_expr(ctx, a, scope, report, errors)).collect();
       let resolved_args: Vec<Arc<CalcitTypeAnnotation>> = arg_tys.into_iter().collect::<Option<Vec<_>>>()?;
 
+      let is_narrowed_open_fn_callee = matches!(callee_ty.as_ref(), CalcitTypeAnnotation::DynFn)
+        && matches!(
+          &callee.kind,
+          TypedExprKind::Local { sym, idx }
+            if scope.contains_key(&(Arc::from(format!("#narrowed_open_fn:{sym}")), *idx))
+        );
       if ctx.allow_decode_dyn
         && (matches!(callee_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
-          || (ctx.js_target_mode && matches!(callee_ty.as_ref(), CalcitTypeAnnotation::JsObject)))
+          || (ctx.js_target_mode && matches!(callee_ty.as_ref(), CalcitTypeAnnotation::JsObject))
+          || is_narrowed_open_fn_callee)
       {
         // An open or host-module callee at an authorized decode boundary yields an open result.
         return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
@@ -5209,7 +5187,21 @@ fn verify_match_expr(
     }
     return Some(Arc::new(CalcitTypeAnnotation::Never));
   }
-  let Some((resolved_enum, enum_type_args)) = env.resolve_enum(&scrut_ty, ns) else {
+  let unfolded_scrut = env.unfold_type_alias(&scrut_ty, ns);
+  let is_open_enum_scrut = is_any_enum_type(&unfolded_scrut)
+    || matches!(
+      unfolded_scrut.as_ref(),
+      CalcitTypeAnnotation::TypeRef(name, args)
+        if args.is_empty() && matches!(name.as_ref(), "calcit.core/AnonymousEnum" | "AnonymousEnum")
+    );
+  let Some((resolved_enum, enum_type_args)) = env.resolve_enum(&scrut_ty, ns).or_else(|| {
+    is_open_enum_scrut.then(|| {
+      let anon = env
+        .lookup_enum_by_name("calcit.core/AnonymousEnum", ns)
+        .unwrap_or_else(|| STATIC_ANONYMOUS_ENUM_DEF.clone());
+      (anon, vec![])
+    })
+  }) else {
     push_err(
       errors,
       owner,
@@ -5296,17 +5288,9 @@ fn verify_match_expr(
               arm_scope.insert((binding.sym.clone(), binding.idx), binding.ty.clone());
             }
             if let Some(arm_ty) = verify_expr(ctx, &arm.body, &arm_scope, report, errors) {
-              let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
               joined_arm_ty = match joined_arm_ty {
                 None => Some(arm_ty),
-                Some(prev) => match (expr_is_union
-                  && !contains_dynamic_type(&expr.ty)
-                  && env.is_subtype(&prev, &expr.ty, ns)
-                  && env.is_subtype(&arm_ty, &expr.ty, ns))
-                .then(|| expr.ty.clone())
-                .or_else(|| env.join_types(&prev, &arm_ty, ns))
-                .or_else(|| ctx.allow_decode_dyn.then(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
-                {
+                Some(prev) => match join_branches_with_decode_fallback(ctx, &expr.ty, &prev, &arm_ty) {
                   Some(next) => Some(next),
                   None => {
                     push_err(
@@ -5423,17 +5407,9 @@ fn verify_match_expr(
     }
 
     if let Some(arm_ty) = verify_expr(ctx, &arm.body, &arm_scope, report, errors) {
-      let expr_is_union = env.resolve_closed_union_members(&expr.ty, ns).is_some();
       joined_arm_ty = match joined_arm_ty {
         None => Some(arm_ty),
-        Some(prev) => match (expr_is_union
-          && !contains_dynamic_type(&expr.ty)
-          && env.is_subtype(&prev, &expr.ty, ns)
-          && env.is_subtype(&arm_ty, &expr.ty, ns))
-        .then(|| expr.ty.clone())
-        .or_else(|| env.join_types(&prev, &arm_ty, ns))
-        .or_else(|| ctx.allow_decode_dyn.then(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
-        {
+        Some(prev) => match join_branches_with_decode_fallback(ctx, &expr.ty, &prev, &arm_ty) {
           Some(next) => Some(next),
           None => {
             push_err(
@@ -6091,11 +6067,22 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
         "fn?" => {
           if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
             set_narrowed_local(&mut then_scope, sym, *idx, m);
-          } else if (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
-            || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
-            || (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
-          {
-            set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
+          } else {
+            let from_open_decode_callee = ctx.allow_decode_dyn
+              && (matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic)
+                || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject)));
+            if from_open_decode_callee
+              || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
+              || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+            {
+              set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
+              if from_open_decode_callee {
+                then_scope.insert(
+                  (Arc::from(format!("#narrowed_open_fn:{sym}")), *idx),
+                  Arc::new(CalcitTypeAnnotation::Bool),
+                );
+              }
+            }
           }
         }
         _ => {}
@@ -6234,11 +6221,22 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
       CalcitProc::FnQuestion => {
         if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
-        } else if (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
-          || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
-          || (ctx.allow_decode_dyn && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic))
-        {
-          set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
+        } else {
+          let from_open_decode_callee = ctx.allow_decode_dyn
+            && (matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::Dynamic)
+              || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject)));
+          if from_open_decode_callee
+            || (ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject))
+            || matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          {
+            set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
+            if from_open_decode_callee {
+              then_scope.insert(
+                (Arc::from(format!("#narrowed_open_fn:{sym}")), *idx),
+                Arc::new(CalcitTypeAnnotation::Bool),
+              );
+            }
+          }
         }
       }
       _ => {}
@@ -6246,6 +6244,43 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
   }
 
   (then_scope, else_scope)
+}
+
+fn join_branches_with_decode_fallback(
+  ctx: &FnVerifyCtx<'_, '_>,
+  expected_expr_ty: &Arc<CalcitTypeAnnotation>,
+  left: &Arc<CalcitTypeAnnotation>,
+  right: &Arc<CalcitTypeAnnotation>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let env = ctx.env;
+  let ns = ctx.ns;
+  let expr_is_union = env.resolve_closed_union_members(expected_expr_ty, ns).is_some();
+  (expr_is_union
+    && !contains_dynamic_type(expected_expr_ty)
+    && env.is_subtype(left, expected_expr_ty, ns)
+    && env.is_subtype(right, expected_expr_ty, ns))
+  .then(|| expected_expr_ty.clone())
+  .or_else(|| env.join_types(left, right, ns))
+  .or_else(|| {
+    if !ctx.allow_decode_dyn || (!contains_dynamic_type(left) && !contains_dynamic_type(right)) {
+      return None;
+    }
+    if let (Some((e1, a1)), Some((e2, a2))) = (env.resolve_enum(left, ns), env.resolve_enum(right, ns))
+      && same_enum_identity(&e1, &e2)
+      && a1.len() == a2.len()
+    {
+      let joined_args: Vec<Arc<CalcitTypeAnnotation>> = a1
+        .iter()
+        .zip(a2.iter())
+        .map(|(x, y)| env.join_types(x, y, ns).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic)))
+        .collect();
+      return Some(Arc::new(CalcitTypeAnnotation::Enum(e1, Arc::new(joined_args))));
+    }
+    if contains_dynamic_type(expected_expr_ty) {
+      return Some(expected_expr_ty.clone());
+    }
+    Some(Arc::new(CalcitTypeAnnotation::Dynamic))
+  })
 }
 
 /// When `func` is exactly `(fn (a b ...) (proc a b ...))` and the proc accepts fewer arguments
@@ -7032,8 +7067,26 @@ fn verify_call_spread_direct_call(
     return None;
   }
   let callee_ty = &arg_tys[0];
+  let fixed_args = &arg_tys[1..arg_tys.len() - 1];
+  let spread_ty = &arg_tys[arg_tys.len() - 1];
+  let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   if ctx.allow_decode_dyn && (matches!(callee_ty.as_ref(), CalcitTypeAnnotation::Dynamic) || is_any_fn_type(callee_ty)) {
-    return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
+    if matches!(
+      expanded_spread.as_ref(),
+      CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Dynamic
+    ) {
+      return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
+    }
+    push_err(
+      errors,
+      ctx.owner,
+      CoreLintErrorKind::TypeMismatch,
+      format!(
+        "{label} spread tail must be `List<T>` or `Tuple`, got `{}`",
+        spread_ty.to_brief_string()
+      ),
+    );
+    return None;
   }
   let Some(fn_sig) = ctx.env.resolve_to_fn(callee_ty, ctx.ns) else {
     push_err(
@@ -7044,9 +7097,6 @@ fn verify_call_spread_direct_call(
     );
     return None;
   };
-  let fixed_args = &arg_tys[1..arg_tys.len() - 1];
-  let spread_ty = &arg_tys[arg_tys.len() - 1];
-  let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   match expanded_spread.as_ref() {
     CalcitTypeAnnotation::Tuple(slots) => {
       let mut all_args = Vec::with_capacity(fixed_args.len() + slots.len());
@@ -8223,7 +8273,9 @@ fn verify_proc_call(
             format!("`&enum:assoc` at index 0 expects `Tag`, got `{}`", val_arg.to_brief_string()),
           );
         }
-      } else if let Some((enum_def, type_args)) = ctx.env.resolve_enum(e_arg, ctx.ns) {
+      } else if let Some((enum_def, type_args)) = ctx.env.resolve_enum(e_arg, ctx.ns)
+        && !is_anonymous_enum_def(&enum_def)
+      {
         let subst = build_enum_type_var_subst(&enum_def, &type_args);
         if let Some(k) = lit_idx {
           let slot = k - 1;
@@ -13140,6 +13192,230 @@ mod tests {
     assert_eq!(
       compute_dissoc_in_lint_type(ctx.env, &list_of_boxes, Some(0), "test.lint"),
       Some(list_of_boxes)
+    );
+  }
+
+  #[test]
+  fn any_enum_supports_both_match_and_native_enum_assoc() {
+    let any_enum_ty = CalcitTypeAnnotation::open_family_type("AnyEnum").expect("AnyEnum open family");
+    let fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: crate::calcit::FnOpenReasonNote(Some(crate::calcit::FnOpenReason::Reflect)),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![any_enum_ty.clone()],
+      return_type: any_enum_ty.clone(),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let fn_def = TypedDef {
+      ns: Arc::from("demo"),
+      name: Arc::from("touch-enum"),
+      schema: fn_schema,
+      effects: crate::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("e"),
+          idx: 0,
+          ty: any_enum_ty.clone(),
+        }],
+        rest_param: None,
+        return_ty: any_enum_ty.clone(),
+        export_kind: crate::typed_ir::TypedExportKind::Normal,
+        is_async: false,
+        body: vec![
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Number),
+            kind: TypedExprKind::Match {
+              scrutinee: Box::new(TypedExpr {
+                ty: any_enum_ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: Arc::from("e"),
+                  idx: 0,
+                },
+              }),
+              enum_def: None,
+              arms: vec![TypedMatchArm {
+                pattern: TypedMatchPattern::Wildcard,
+                body: TypedExpr {
+                  ty: Arc::new(CalcitTypeAnnotation::Number),
+                  kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                },
+              }],
+            },
+          },
+          TypedExpr {
+            ty: any_enum_ty.clone(),
+            kind: TypedExprKind::CallProc {
+              proc: CalcitProc::NativeEnumAssoc,
+              args: vec![
+                TypedExpr {
+                  ty: any_enum_ty,
+                  kind: TypedExprKind::Local {
+                    sym: Arc::from("e"),
+                    idx: 0,
+                  },
+                },
+                TypedExpr {
+                  ty: Arc::new(CalcitTypeAnnotation::Number),
+                  kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                },
+                TypedExpr {
+                  ty: Arc::new(CalcitTypeAnnotation::Number),
+                  kind: TypedExprKind::Literal(TypedLiteral::Number(9.0)),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+    let mut modules = BTreeMap::new();
+    let mut defs = BTreeMap::new();
+    defs.insert(Arc::from("touch-enum"), fn_def);
+    modules.insert(
+      Arc::from("demo"),
+      crate::typed_ir::TypedModule {
+        namespace: Arc::from("demo"),
+        defs,
+      },
+    );
+    let prog = TypedProgram {
+      modules,
+      ..Default::default()
+    };
+    let (_, errors) = lint_typed_program(&prog);
+    assert!(errors.is_empty(), "expected AnyEnum match + &enum:assoc to pass, got {errors:?}");
+  }
+
+  #[test]
+  fn decode_boundary_rejects_non_dynamic_match_mismatch_bad_spread_and_explicit_dyn_fn_while_allowing_fn_guard() {
+    let prog = TypedProgram::default();
+    let env = CoreLintEnv::build(&prog);
+    let ctx = FnVerifyCtx {
+      env: &env,
+      ns: "demo",
+      owner: "demo/decode",
+      recur_target: None,
+      type_var_bounds: HashMap::new(),
+      js_target_mode: true,
+      allow_decode_dyn: true,
+    };
+    let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+
+    // 1. `(if (fn? f) (f 42) nil)` on `f: Dynamic` inside `allow_decode_dyn` passes.
+    let scope_dyn = LocalScope::from([((Arc::from("f"), 0), dyn_ty.clone())]);
+    let guarded_expr = TypedExpr {
+      ty: dyn_ty.clone(),
+      kind: TypedExprKind::If {
+        cond: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Bool),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::FnQuestion,
+            args: vec![TypedExpr {
+              ty: dyn_ty.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("f"),
+                idx: 0,
+              },
+            }],
+          },
+        }),
+        then_branch: Box::new(TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::CallDynamic {
+            callee: Box::new(TypedExpr {
+              ty: dyn_ty.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("f"),
+                idx: 0,
+              },
+            }),
+            args: vec![TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::Number),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(42.0)),
+            }],
+          },
+        }),
+        else_branch: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Nil),
+          kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        }),
+      },
+    };
+    let mut report = CoreLintReport::default();
+    let mut errs1 = Vec::new();
+    let res1 = verify_expr(&ctx, &guarded_expr, &scope_dyn, &mut report, &mut errs1);
+    assert!(errs1.is_empty(), "fn?-guarded Dynamic callee should pass: {errs1:?}");
+    assert_eq!(res1, Some(dyn_ty.clone()));
+
+    // 2. Explicit `f: DynFn` inside `allow_decode_dyn` (even after `fn?` guard) must still be rejected by `CallDynamic`.
+    let scope_dyn_fn = LocalScope::from([((Arc::from("f"), 0), Arc::new(CalcitTypeAnnotation::DynFn))]);
+    let mut errs2 = Vec::new();
+    let _ = verify_expr(&ctx, &guarded_expr, &scope_dyn_fn, &mut report, &mut errs2);
+    assert!(
+      errs2.iter().any(|e| e.message.contains("closed `Fn` type")),
+      "explicit DynFn callee must still be rejected: {errs2:?}"
+    );
+
+    // 3. `verify_call_spread_direct_call` on `f: Dynamic` with non-list spread tail `Number` must fail.
+    let mut errs3 = Vec::new();
+    let res3 = verify_call_spread_direct_call(
+      &ctx,
+      &[dyn_ty.clone(), Arc::new(CalcitTypeAnnotation::Number)],
+      &dyn_ty,
+      "direct call `calcit.core/apply`",
+      &mut errs3,
+    );
+    assert!(res3.is_none());
+    assert!(
+      errs3.iter().any(|e| e.message.contains("spread tail")),
+      "non-list spread tail must be rejected: {errs3:?}"
+    );
+
+    // 4. `match` on open enum with concrete mismatch (`Number` vs `String`) inside `allow_decode_dyn` must fail.
+    let scope_enum = LocalScope::from([((Arc::from("e"), 0), Arc::new(CalcitTypeAnnotation::AnonymousEnum))]);
+    let bad_match_expr = TypedExpr {
+      ty: dyn_ty,
+      kind: TypedExprKind::Match {
+        scrutinee: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::AnonymousEnum),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("e"),
+            idx: 0,
+          },
+        }),
+        enum_def: None,
+        arms: vec![
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Variant {
+              tag: EdnTag::new("a"),
+              variant_index: None,
+              bindings: vec![],
+            },
+            body: TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::Number),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+            },
+          },
+          TypedMatchArm {
+            pattern: TypedMatchPattern::Wildcard,
+            body: TypedExpr {
+              ty: Arc::new(CalcitTypeAnnotation::String),
+              kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("oops"))),
+            },
+          },
+        ],
+      },
+    };
+    let mut errs4 = Vec::new();
+    let _ = verify_expr(&ctx, &bad_match_expr, &scope_enum, &mut report, &mut errs4);
+    assert!(
+      errs4.iter().any(|e| e.message.contains("incompatible `match` arm types")),
+      "non-Dynamic match arm mismatch must be rejected: {errs4:?}"
     );
   }
 }

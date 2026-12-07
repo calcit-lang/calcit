@@ -4633,6 +4633,42 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
   }
 }
 
+fn coerced_trial_expr_is_sound(expr: &TypedExpr, expected: &CalcitTypeAnnotation) -> bool {
+  if is_dynamic_expr_type(&expr.ty) || !expr.ty.as_ref().is_proven_for(expected) {
+    return false;
+  }
+  match &expr.kind {
+    TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      elements.iter().all(|el| coerced_trial_expr_is_sound(el, elem_ty.as_ref()))
+    }
+    TypedExprKind::MapLiteral { key_ty, val_ty, entries } => entries
+      .iter()
+      .all(|(k, v)| coerced_trial_expr_is_sound(k, key_ty.as_ref()) && coerced_trial_expr_is_sound(v, val_ty.as_ref())),
+    TypedExprKind::TupleLiteral { elements } => {
+      let exp = CalcitTypeAnnotation::expand_schema_alias(&expr.ty);
+      match exp.as_ref() {
+        CalcitTypeAnnotation::Tuple(slots) => {
+          elements.len() == slots.len()
+            && elements
+              .iter()
+              .zip(slots.iter())
+              .all(|(el, slot)| coerced_trial_expr_is_sound(el, slot.as_ref()))
+        }
+        CalcitTypeAnnotation::List(elem_ty) => elements.iter().all(|el| coerced_trial_expr_is_sound(el, elem_ty.as_ref())),
+        _ => true,
+      }
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => coerced_trial_expr_is_sound(then_branch, expected) && coerced_trial_expr_is_sound(else_branch, expected),
+    TypedExprKind::Let { body, .. } | TypedExprKind::Do(body) => {
+      body.last().is_none_or(|tail| coerced_trial_expr_is_sound(tail, expected))
+    }
+    TypedExprKind::Match { arms, .. } => arms.iter().all(|arm| coerced_trial_expr_is_sound(&arm.body, expected)),
+    _ => true,
+  }
+}
+
 #[inline(never)]
 fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTypeAnnotation>) {
   let union_def = expanded.resolve_to_union().or_else(|| match expanded.as_ref() {
@@ -4656,15 +4692,7 @@ fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTy
     let target_map = map_members.pop().expect("checked len 1");
     let mut trial = Box::new(expr.clone());
     coerce_expr_to_expected_type(&mut trial, &target_map);
-    if let (CalcitTypeAnnotation::Map(k_exp, v_exp), TypedExprKind::MapLiteral { entries, .. }) =
-      (CalcitTypeAnnotation::expand_schema_alias(&target_map).as_ref(), &trial.kind)
-      && entries.iter().all(|(k, v)| {
-        !is_dynamic_expr_type(&k.ty)
-          && !is_dynamic_expr_type(&v.ty)
-          && k.ty.as_ref().is_proven_for(k_exp.as_ref())
-          && v.ty.as_ref().is_proven_for(v_exp.as_ref())
-      })
-    {
+    if coerced_trial_expr_is_sound(&trial, target_map.as_ref()) {
       *expr = *trial;
     }
   }
@@ -4699,9 +4727,26 @@ fn infer_map_val_type(entries: &[(TypedExpr, TypedExpr)], key_ty: &Arc<CalcitTyp
       }
     }
     if member_forms.len() >= 2 {
-      return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
-        crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), member_forms),
-      )))));
+      let union_def = crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), member_forms);
+      let reparsed = union_def.members();
+      let all_entries_preserved = entries.iter().all(|(_, v)| {
+        if matches!(v.ty.as_ref(), CalcitTypeAnnotation::Never) {
+          return true;
+        }
+        if let CalcitTypeAnnotation::Custom(c) = v.ty.as_ref()
+          && let Calcit::UnionDef(inner_u) = c.as_ref()
+          && inner_u.name.ref_str() == "BranchJoin"
+        {
+          return inner_u
+            .members()
+            .iter()
+            .all(|im| reparsed.iter().any(|m| im.as_ref().is_proven_for(m.as_ref())));
+        }
+        reparsed.iter().any(|m| v.ty.as_ref().is_proven_for(m.as_ref()))
+      });
+      if all_entries_preserved {
+        return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(union_def)))));
+      }
     }
   }
   val_ty
@@ -5189,21 +5234,11 @@ fn lookup_trait_method_return_type_with_args(
   let mut bindings = HashMap::new();
   bindings.insert(Arc::from("Self"), receiver_ty.clone());
   bindings.insert(Arc::from("'Self"), receiver_ty.clone());
-  if let Some(CalcitTypeAnnotation::TypeVar(recv_tv)) = fn_sig.arg_types.first().map(AsRef::as_ref) {
-    let bare = recv_tv.trim_start_matches('\'');
-    bindings.insert(recv_tv.clone(), receiver_ty.clone());
-    bindings.insert(Arc::from(bare), receiver_ty.clone());
-    bindings.insert(Arc::from(format!("'{bare}")), receiver_ty.clone());
+  if let Some(recv_param_ty) = fn_sig.arg_types.first() {
+    collect_type_var_bindings(recv_param_ty, receiver_ty, &mut bindings);
   }
   for (param_ty, arg_expr) in fn_sig.arg_types.iter().skip(1).zip(args.iter()) {
-    if let CalcitTypeAnnotation::TypeVar(tv) = param_ty.as_ref()
-      && !matches!(arg_expr.ty.as_ref(), CalcitTypeAnnotation::Dynamic)
-    {
-      let bare = tv.trim_start_matches('\'');
-      bindings.entry(tv.clone()).or_insert_with(|| arg_expr.ty.clone());
-      bindings.entry(Arc::from(bare)).or_insert_with(|| arg_expr.ty.clone());
-      bindings.entry(Arc::from(format!("'{bare}"))).or_insert_with(|| arg_expr.ty.clone());
-    }
+    collect_type_var_bindings(param_ty, &arg_expr.ty, &mut bindings);
   }
   Some(fn_sig.return_type.substitute_type_vars(&bindings))
 }
@@ -9693,6 +9728,16 @@ fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit {
     items.extend_from_slice(args);
     Calcit::List(Arc::new(CalcitList::from(items.as_slice())))
   };
+  let quoted = |name: &str| -> Calcit {
+    Calcit::List(Arc::new(CalcitList::from(&[
+      Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+      Calcit::Symbol {
+        sym: Arc::from(name),
+        info: sym_info(),
+        location: None,
+      },
+    ])))
+  };
   match ty {
     CalcitTypeAnnotation::List(inner) => app("List", &[branch_join_member_to_calcit(inner)]),
     CalcitTypeAnnotation::Set(inner) => app("Set", &[branch_join_member_to_calcit(inner)]),
@@ -9703,6 +9748,22 @@ fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit {
     }
     CalcitTypeAnnotation::StructValue(s) => Calcit::StructDef(s.clone()),
     CalcitTypeAnnotation::EnumValue(e) => Calcit::EnumDef(e.clone()),
+    CalcitTypeAnnotation::StructDef(_) => quoted("StructDef"),
+    CalcitTypeAnnotation::EnumDef(_) => quoted("EnumDef"),
+    CalcitTypeAnnotation::Trait(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),
+    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+      Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin" => quoted("UnionDef"),
+      Calcit::Impl(_) => quoted("Impl"),
+      Calcit::Tag(t) => match t.ref_str() {
+        "struct-def" => quoted("StructDef"),
+        "enum-def" => quoted("EnumDef"),
+        "union-def" => quoted("UnionDef"),
+        "trait" => quoted("Trait"),
+        "impl" => quoted("Impl"),
+        _ => ty.to_calcit(),
+      },
+      _ => ty.to_calcit(),
+    },
     CalcitTypeAnnotation::Struct(s, args) if !args.is_empty() => {
       let mapped: Vec<Calcit> = args.iter().map(|a| branch_join_member_to_calcit(a)).collect();
       if let Some(def_ref) = &s.definition_ref {
@@ -14134,5 +14195,162 @@ mod tests {
       "enclosing rigid `'T` on lexical `f` must not be quantified by right-hand `identity`: {:?}",
       after_f_sig.generics
     );
+  }
+
+  #[test]
+  fn try_coerce_map_literal_to_union_rejects_mismatched_nested_list_elements() {
+    let list_num = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let map_member = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), list_num));
+    let union_def = Arc::new(crate::calcit::CalcitUnionDef::new(
+      EdnTag::new("Payload"),
+      vec![branch_join_member_to_calcit(&map_member), Calcit::tag("string")],
+    ));
+    let union_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(union_def))));
+
+    let bad_inner_list = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::String),
+        elements: vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::String),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+        }],
+      },
+    };
+    let mut bad_map = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      )),
+      kind: TypedExprKind::MapLiteral {
+        key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+        val_ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+        entries: vec![(
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Tag),
+            kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+          },
+          bad_inner_list,
+        )],
+      },
+    };
+    try_coerce_map_literal_to_union(&mut bad_map, &union_ty);
+    assert_eq!(
+      bad_map.ty,
+      Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      )),
+      "unsound inner string list must not be coerced to Map Tag (List Number)"
+    );
+
+    let empty_inner_list = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::Never),
+        elements: vec![],
+      },
+    };
+    let mut valid_map = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      )),
+      kind: TypedExprKind::MapLiteral {
+        key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+        val_ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+        entries: vec![(
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Tag),
+            kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+          },
+          empty_inner_list,
+        )],
+      },
+    };
+    try_coerce_map_literal_to_union(&mut valid_map, &union_ty);
+    assert_eq!(valid_map.ty, map_member);
+  }
+
+  #[test]
+  fn infer_map_val_type_preserves_struct_def_entries_via_family_marker() {
+    let struct_def = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Widget"), vec![]).with_definition_ref("demo", "Widget"));
+    let entries = vec![
+      (
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("type"))),
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::StructDef(struct_def.clone())),
+          kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(struct_def)),
+        },
+      ),
+      (
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("id"))),
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        },
+      ),
+    ];
+    let inferred = infer_map_val_type(&entries, &Arc::new(CalcitTypeAnnotation::Tag));
+    let CalcitTypeAnnotation::Custom(c) = inferred.as_ref() else {
+      panic!("expected BranchJoin union, got {inferred:?}");
+    };
+    let Calcit::UnionDef(u) = c.as_ref() else {
+      panic!("expected UnionDef");
+    };
+    let members = u.members();
+    assert!(
+      entries[0].1.ty.as_ref().is_proven_for(members[0].as_ref()),
+      "StructDef entry must remain proven for reparsed union member {members:?}"
+    );
+  }
+
+  #[test]
+  fn lookup_trait_method_return_type_binds_receiver_payload_before_empty_list_fallback() {
+    let opt_param = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
+    ));
+    let fn_sig = CalcitFnTypeAnnotation {
+      generics: Arc::new(vec![Arc::from("T")]),
+      arg_types: vec![opt_param, Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
+      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      where_bounds: Arc::new(vec![]),
+      open_reason: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      cases: Default::default(),
+      features: Arc::new(HashSet::new()),
+    };
+    let trait_def = CalcitTrait::new(
+      EdnTag::new("OptionOps"),
+      vec![EdnTag::new("unwrap-or")],
+      vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(fn_sig)))],
+    )
+    .with_definition_ref("calcit.core", "OptionOps");
+
+    let list_num = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let recv_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![list_num.clone()]),
+    ));
+    let empty_list_arg = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::Never),
+        elements: vec![],
+      },
+    };
+    let ret = lookup_trait_method_return_type_with_args(&trait_def, "unwrap-or", &recv_ty, &[empty_list_arg])
+      .expect("inferred unwrap-or return type");
+    assert_eq!(ret, list_num);
   }
 }

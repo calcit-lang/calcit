@@ -530,20 +530,6 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     }
   };
 
-  let lint_owner_in_entry_defs = |owner: &str, entry_defs: &BTreeSet<(String, String)>| -> bool {
-    let Some((ns, rest)) = owner.split_once('/') else {
-      return false;
-    };
-    let def_part = rest.split('/').next().unwrap_or(rest);
-    if entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) {
-      return true;
-    }
-    if let Some((impl_base, _)) = def_part.split_once('.') {
-      return entry_defs.contains(&(ns.to_owned(), impl_base.to_owned()));
-    }
-    false
-  };
-
   crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
     let compiled = program::clone_compiled_program_snapshot()?;
     let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
@@ -673,6 +659,19 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   Ok(())
 }
 
+fn lint_owner_in_entry_defs(owner: &str, entry_defs: &BTreeSet<(String, String)>) -> bool {
+  let Some((ns, rest)) = owner.split_once('/') else {
+    return false;
+  };
+  let def_part = rest.split('/').next().unwrap_or(rest);
+  if entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) {
+    return true;
+  }
+  entry_defs
+    .range((ns.to_owned(), String::new())..=(ns.to_owned(), def_part.to_owned()))
+    .any(|(e_ns, e_def)| e_ns == ns && def_part.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -786,5 +785,19 @@ mod tests {
       .find(|e| e.owner == "demo.app/MyImpl.render")
       .expect("unauth impl method lint entry");
     assert!(unauth_impl_lint.remedy.contains("(:features :js-ffi)"));
+  }
+
+  #[test]
+  fn lint_owner_matches_dotted_defimpl_storage_keys_and_lambdas() {
+    let mut entry_defs = BTreeSet::new();
+    entry_defs.insert(("demo".to_owned(), "Meter.Gauge".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "MyImpl".to_owned()));
+
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading/<lambda>", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/MyImpl.render", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("demo/MeterOther.reading", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("other/Meter.Gauge.reading", &entry_defs));
   }
 }

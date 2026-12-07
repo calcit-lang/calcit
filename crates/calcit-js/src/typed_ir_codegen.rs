@@ -1412,9 +1412,9 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
   }
 
   let mut value_defs = Vec::with_capacity(consts.len() + refs.len());
-  value_defs.extend(consts);
   value_defs.extend(refs);
-  let ordered_values = topo_sort_module_value_defs(&module.namespace, value_defs);
+  value_defs.extend(consts);
+  let ordered_values = topo_sort_module_value_defs(&module.namespace, &module.defs, value_defs);
 
   let policy_allows_js_ffi = matches!(
     calcit_core::program::active_feature_policy("js-ffi"),
@@ -1494,23 +1494,193 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
   emitted_defs
 }
 
-fn topo_sort_module_value_defs<'a>(module_ns: &Arc<str>, value_defs: Vec<&'a TypedDef>) -> Vec<&'a TypedDef> {
+fn collect_eager_init_deps(
+  expr: &TypedExpr,
+  module_ns: &Arc<str>,
+  module_defs: &BTreeMap<Arc<str>, TypedDef>,
+  visited_fns: &mut HashSet<Arc<str>>,
+  out_names: &mut HashSet<Arc<str>>,
+) {
+  match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ns == module_ns {
+        out_names.insert(def.clone());
+      }
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" {
+        for arg in args {
+          if let TypedExprKind::Lambda(f) = &arg.kind {
+            for item in &f.body {
+              collect_eager_init_deps(item, module_ns, module_defs, visited_fns, out_names);
+            }
+          } else {
+            collect_eager_init_deps(arg, module_ns, module_defs, visited_fns, out_names);
+          }
+        }
+        return;
+      }
+      if callee_ns == module_ns {
+        out_names.insert(callee_def.clone());
+        if let Some(TypedDef {
+          kind: TypedDefKind::Function(f),
+          ..
+        }) = module_defs.get(callee_def)
+          && visited_fns.insert(callee_def.clone())
+        {
+          for item in &f.body {
+            collect_eager_init_deps(item, module_ns, module_defs, visited_fns, out_names);
+          }
+        }
+      }
+      for arg in args {
+        collect_eager_init_deps(arg, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      if let TypedExprKind::Lambda(f) = &callee.kind {
+        for item in &f.body {
+          collect_eager_init_deps(item, module_ns, module_defs, visited_fns, out_names);
+        }
+      } else {
+        collect_eager_init_deps(callee, module_ns, module_defs, visited_fns, out_names);
+      }
+      for arg in args {
+        collect_eager_init_deps(arg, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    // Lambdas that are merely constructed/stored do not execute during module initialization.
+    TypedExprKind::Lambda(_) => {}
+    TypedExprKind::Let { init, body, .. } => {
+      collect_eager_init_deps(init, module_ns, module_defs, visited_fns, out_names);
+      for item in body {
+        collect_eager_init_deps(item, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_eager_init_deps(cond, module_ns, module_defs, visited_fns, out_names);
+      collect_eager_init_deps(then_branch, module_ns, module_defs, visited_fns, out_names);
+      collect_eager_init_deps(else_branch, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::Do(items) | TypedExprKind::Recur(items) | TypedExprKind::CallProc { args: items, .. } => {
+      for item in items {
+        collect_eager_init_deps(item, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_eager_init_deps(receiver, module_ns, module_defs, visited_fns, out_names);
+      for arg in args {
+        collect_eager_init_deps(arg, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_eager_init_deps(trait_ref, module_ns, module_defs, visited_fns, out_names);
+      collect_eager_init_deps(receiver, module_ns, module_defs, visited_fns, out_names);
+      for arg in args {
+        collect_eager_init_deps(arg, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_eager_init_deps(v, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } => {
+      collect_eager_init_deps(target, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_eager_init_deps(target, module_ns, module_defs, visited_fns, out_names);
+      for u in updates {
+        collect_eager_init_deps(&u.value, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        collect_eager_init_deps(p, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_eager_init_deps(scrutinee, module_ns, module_defs, visited_fns, out_names);
+      for arm in arms {
+        collect_eager_init_deps(&arm.body, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => {
+      for el in elements {
+        collect_eager_init_deps(el, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::TupleNth { tuple, .. } => {
+      collect_eager_init_deps(tuple, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_eager_init_deps(k, module_ns, module_defs, visited_fns, out_names);
+        collect_eager_init_deps(v, module_ns, module_defs, visited_fns, out_names);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      collect_eager_init_deps(value, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::AnyDowncast { boxed, .. } => {
+      collect_eager_init_deps(boxed, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_eager_init_deps(target, module_ns, module_defs, visited_fns, out_names);
+      collect_eager_init_deps(value, module_ns, module_defs, visited_fns, out_names);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|child| collect_eager_init_deps(child, module_ns, module_defs, visited_fns, out_names));
+    }
+    TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)) => {
+      for v in imp.values.iter() {
+        if let calcit_core::calcit::Calcit::Import(i) = v
+          && i.ns == *module_ns
+        {
+          out_names.insert(i.def.clone());
+        }
+      }
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
+}
+
+fn topo_sort_module_value_defs<'a>(
+  module_ns: &Arc<str>,
+  module_defs: &BTreeMap<Arc<str>, TypedDef>,
+  value_defs: Vec<&'a TypedDef>,
+) -> Vec<&'a TypedDef> {
   if value_defs.len() <= 1 {
     return value_defs;
   }
   let index_by_name: BTreeMap<Arc<str>, usize> = value_defs.iter().enumerate().map(|(idx, def)| (def.name.clone(), idx)).collect();
   let mut deps_by_idx: Vec<Vec<usize>> = Vec::with_capacity(value_defs.len());
   for def in &value_defs {
-    let mut raw_refs = HashSet::new();
+    let mut eager_names = HashSet::new();
+    let mut visited_fns = HashSet::new();
     match &def.kind {
-      TypedDefKind::Const(init) => collect_referenced_defs(init, &mut raw_refs),
-      TypedDefKind::GlobalRef { init, .. } => collect_referenced_defs(init, &mut raw_refs),
+      TypedDefKind::Const(init) => collect_eager_init_deps(init, module_ns, module_defs, &mut visited_fns, &mut eager_names),
+      TypedDefKind::GlobalRef { init, .. } => {
+        collect_eager_init_deps(init, module_ns, module_defs, &mut visited_fns, &mut eager_names);
+      }
       _ => {}
     }
-    let mut same_mod_deps: Vec<usize> = raw_refs
+    let mut same_mod_deps: Vec<usize> = eager_names
       .into_iter()
-      .filter_map(|(ns, name)| {
-        if ns == *module_ns && name != def.name {
+      .filter_map(|name| {
+        if name != def.name {
           index_by_name.get(&name).copied()
         } else {
           None
@@ -10791,26 +10961,26 @@ export const newTag = (s) => (typeof s === "symbol" ? s : Symbol.for(":" + $turn
 export const init_tags = (names) => Object.fromEntries(Array.from(names ?? [], (n) => [String(n), Symbol.for(":" + String(n).replace(/^:/, ""))]));
 export const to_symbol = (s) => $sym($turnStr(s));
 export const option$colonnone$q = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "none");
-export const option_$o_none_$q_ = option$colonnone$q;
+export const option_$o_none_$q_ = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "none");
 export const option$colonsome$q = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "some");
-export const option_$o_some_$q_ = option$colonsome$q;
+export const option_$o_some_$q_ = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "some");
 export const option$colonunwrap = $optionUnwrap;
 export const option_$o_unwrap = $optionUnwrap;
 export const option$colonunwrap_or = $optionUnwrapOr;
 export const option_$o_unwrap_or = $optionUnwrapOr;
 export const result$colonok$q = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "ok");
-export const result_$o_ok_$q_ = result$colonok$q;
+export const result_$o_ok_$q_ = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "ok");
 export const result$colonerr$q = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "err");
-export const result_$o_err_$q_ = result$colonerr$q;
+export const result_$o_err_$q_ = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "err");
 export const result$colonunwrap = $resultUnwrap;
 export const result_$o_unwrap = $resultUnwrap;
 export const nil_$gtoption = (v) => (v === null || v === undefined ? $none : $some(v));
-export const nil__GT_option = nil_$gtoption;
+export const nil__GT_option = (v) => (v === null || v === undefined ? $none : $some(v));
 export const to_js_data = $toJsData;
 export const to_calcit_data = $toCalcitData;
 export const listToArray = (xs) => (Array.isArray(xs) ? [...xs] : typeof xs?.toArray === "function" ? xs.toArray() : Array.from(xs ?? []));
 export const arrayToList = (xs) => (Array.isArray(xs) ? [...xs] : Array.from(xs ?? []));
-export const _$L_ = arrayToList;
+export const _$L_ = (...xs) => xs;
 export const _$n__$M_ = (...kvs) => $mapAssoc(new Map(), ...kvs);
 export const _$n_map_$o_get = $mapGet;
 export const get = $get;
@@ -10827,16 +10997,25 @@ export const _$n_hash = $hash;
 export const hashFunction = $hash;
 export const _$n_struct_$o_definition = $structDefinition;
 export const _$n__PCT__$M_ = $nativeStructConstruct;
-export const _PCT__$o__$o_ = (enumDef, rawTag, ...payloads) => { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(payloads[0]); if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(payloads[0]) : $err(payloads[0]); return Object.freeze({ __enum: enumDef?.name ?? "calcit.core/AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: payloads }); };
+export const _PCT__$o__$o_ = (enumDef, rawTag, ...payloads) => { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(payloads[0]); if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(payloads[0]) : $err(payloads[0]); return Object.freeze({ __enum: enumDef?.name ?? "AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: payloads }); };
 export const _$o__$o_ = $anonEnum;
-export const _$n_enum_$o_nth = (e, idx) => (idx === 0 ? Symbol.for(":" + e.tag) : e.fields[idx - 1]);
+export const _$n_enum_$o_nth = $tupleNth;
 export const _$e_ = $eqAll;
 export const _$n__$e_ = $eq;
-export const CalcitEnumValue = function CalcitEnumValue(rawTag, fields = [], enumDef = null) { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); return Object.freeze({ __enum: enumDef?.name ?? "calcit.core/AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: Array.isArray(fields) ? fields : Array.from(fields ?? []) }); };
+export const CalcitEnumValue = function CalcitEnumValue(rawTag, fields = [], enumDef = null) { const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, ""); return Object.freeze({ __enum: enumDef?.name ?? "AnonymousEnum", ...(enumDef ? { __enumDef: enumDef } : {}), tag: t, fields: Array.isArray(fields) ? fields : Array.from(fields ?? []) }); };
 "#;
 
 fn append_filtered_core_shim_exports(emitted_defs: &HashSet<Arc<str>>, out: &mut String) {
-  let emitted_js_idents: HashSet<String> = emitted_defs.iter().map(|name| mangle_ident(name)).collect();
+  let mut emitted_js_idents: HashSet<String> = HashSet::with_capacity(emitted_defs.len() * 2);
+  for name in emitted_defs {
+    emitted_js_idents.insert(mangle_ident(name));
+    if !calcit_core::util::string::has_ns_part(name) {
+      let compat_name = crate::emit_js::escape_symbol_for_js(name);
+      if is_valid_js_prop_ident(&compat_name) {
+        emitted_js_idents.insert(compat_name);
+      }
+    }
+  }
   for line in CORE_SHIM_EXPORTS.lines() {
     if let Some(rest) = line.strip_prefix("export const ")
       && let Some((ident, _)) = rest.split_once(" =")
@@ -11968,6 +12147,189 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
     assert!(ctx.errors.is_empty(), "unexpected codegen errors: {:?}", ctx.errors);
     if let Some(stdout) = run_in_node(&out, "console.log(JSON.stringify(run_impl()));") {
       assert_eq!(stdout, "42");
+    }
+  }
+
+  #[test]
+  fn topo_sort_module_values_orders_transitive_ref_reads_and_ignores_deferred_lambdas() {
+    let ns: Arc<str> = Arc::from("demo.init");
+    let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+
+    // Scenario 1: `(def a (fn () b))` then `(def b a)` -> `a` must initialize before `b`.
+    let def_a = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("a"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::Lambda(TypedFn {
+          params: vec![],
+          rest_param: None,
+          return_ty: dyn_ty.clone(),
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+          body: vec![TypedExpr {
+            ty: dyn_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("b"),
+              def_id: None,
+            },
+          }],
+        }),
+      }),
+    };
+    let def_b = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("b"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::GlobalRef {
+          ns: ns.clone(),
+          def: Arc::from("a"),
+          def_id: None,
+        },
+      }),
+    };
+
+    // Scenario 2: `(def init-seed 7)`, `(defref r init-seed)`, `(defn read-r () (deref r))`, `(def snapshot (read-r))`
+    // -> `init-seed` before `r`, and `r` before `snapshot`.
+    let def_seed = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("init-seed"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+      }),
+    };
+    let def_r = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("r"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        value_ty: dyn_ty.clone(),
+        init: Box::new(TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from("init-seed"),
+            def_id: None,
+          },
+        }),
+      },
+    };
+    let def_read_r = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("read-r"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: dyn_ty.clone(),
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+        body: vec![TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::AtomDeref,
+            args: vec![TypedExpr {
+              ty: dyn_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("r"),
+                def_id: None,
+              },
+            }],
+          },
+        }],
+      }),
+    };
+    let def_snapshot = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("snapshot"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty,
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("read-r"),
+          args: vec![],
+        },
+      }),
+    };
+
+    let mut module_defs = BTreeMap::new();
+    for d in [def_a, def_b, def_seed, def_r, def_read_r, def_snapshot] {
+      module_defs.insert(d.name.clone(), d);
+    }
+    let module = TypedModule {
+      namespace: ns.clone(),
+      defs: module_defs,
+    };
+    let mut program_modules = BTreeMap::new();
+    program_modules.insert(ns.clone(), module);
+    let program = TypedProgram {
+      modules: program_modules,
+      ..Default::default()
+    };
+    let mut ctx = EmitContext::new(&program, false, Some(ns.clone()));
+    let mut out = String::new();
+    emit_module_definitions(&program.modules[&ns], &mut ctx, &mut out);
+    assert!(ctx.errors.is_empty(), "unexpected errors: {:?}", ctx.errors);
+
+    let pos_a = out.find("export const a =").expect("emitted a");
+    let pos_b = out.find("export const b =").expect("emitted b");
+    let pos_seed = out.find("export const init_seed =").expect("emitted init_seed");
+    let pos_r = out.find("export const r =").expect("emitted r");
+    let pos_snapshot = out.find("export const snapshot =").expect("emitted snapshot");
+    assert!(pos_a < pos_b, "deferred lambda `a` must emit before eager alias `b`:\n{out}");
+    assert!(pos_seed < pos_r, "`init_seed` must emit before `r`:\n{out}");
+    assert!(pos_r < pos_snapshot, "`r` must emit before `snapshot = (read-r)`:\n{out}");
+  }
+
+  #[test]
+  fn core_shim_exports_dedup_compat_aliases_and_preserve_variadic_list_and_enum_semantics() {
+    let mut emitted = HashSet::new();
+    emitted.insert(Arc::from("option:none?"));
+    emitted.insert(Arc::from("reset!"));
+    let mut out = String::new();
+    append_filtered_core_shim_exports(&emitted, &mut out);
+    assert!(!out.contains("export const option$colonnone$q ="));
+    assert!(!out.contains("export const option_$o_none_$q_ ="));
+    assert!(!out.contains("export const reset$bang ="));
+    assert!(!out.contains("export const reset_$x_ ="));
+
+    let mut full_shim = String::new();
+    full_shim.push_str(RUNTIME_PREAMBLE);
+    full_shim.push('\n');
+    append_filtered_core_shim_exports(&HashSet::new(), &mut full_shim);
+    let non_export_shim = full_shim.replace("export const ", "const ");
+    let probe = r#"
+      const xs = _$L_(1, 2, 3);
+      const anon1 = _PCT__$o__$o_(null, ":hit", 9);
+      const anon2 = new CalcitEnumValue(":hit", [9]);
+      const someTag = _$n_enum_$o_nth($some(42), 0);
+      const somePayload = _$n_enum_$o_nth($some(42), 1);
+      const anonType = $typeOf(anon1);
+      console.log(JSON.stringify([
+        xs,
+        anon1.__enum,
+        anon2.__enum,
+        Symbol.keyFor(someTag),
+        somePayload,
+        Symbol.keyFor(anonType),
+      ]));
+    "#;
+    if let Some(stdout) = run_in_node(&non_export_shim, probe) {
+      assert_eq!(stdout, r#"[[1,2,3],"AnonymousEnum","AnonymousEnum",":some",42,":enum"]"#);
     }
   }
 }
