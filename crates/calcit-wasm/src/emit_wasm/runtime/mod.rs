@@ -13,7 +13,10 @@ mod wasi_io;
 use collections::*;
 use json_parse::*;
 use numfmt::*;
-pub(super) use numfmt::{build_rt_bigint_mul_add, build_rt_parse_float, build_rt_parse_float_exact_midpoint};
+pub(super) use numfmt::{
+  build_rt_bigint_mul_add, build_rt_parse_float, build_rt_parse_float_exact_midpoint, build_rt_parse_float_from_slice,
+  build_rt_parse_float_midpoint_in_scratch, build_rt_parse_float_valid_from_slice,
+};
 use strings::*;
 pub(super) use wasi_io::*;
 

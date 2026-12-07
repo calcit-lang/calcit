@@ -26,6 +26,18 @@ pub(super) fn core_imports_upstream(core: &[u8]) -> Result<bool, String> {
   core_imports_module(core, MODULE)
 }
 
+pub(crate) fn package_wasi_http_component(core: Vec<u8>, has_custom_imports: bool) -> Result<Vec<u8>, String> {
+  if core_imports_upstream(&core)? {
+    package(core)
+  } else if core_imports_module(&core, "wasi:cli/environment@0.2.12")? {
+    package_service_component(core)
+  } else if has_custom_imports {
+    calcit_bindgen::package_wasi_http_service(&core)
+  } else {
+    calcit_bindgen::package_wasi_http_proxy(&core)
+  }
+}
+
 fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u8>, String> {
   wasm_encoder::CustomSection {
     name: "component-type".into(),
@@ -41,7 +53,7 @@ fn encode_service_component(mut core: Vec<u8>, err_prefix: &str) -> Result<Vec<u
     .map_err(err)
 }
 
-pub(super) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn package_service_component(core: Vec<u8>) -> Result<Vec<u8>, String> {
   encode_service_component(core, "core module does not implement the WASI 0.2 HTTP service Canonical ABI")
 }
 

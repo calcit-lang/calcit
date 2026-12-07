@@ -52,13 +52,13 @@ mod control_flow;
 mod dyn_trait;
 mod edn_parse;
 mod equality;
-mod http_outgoing;
+pub(crate) mod http_outgoing;
 mod http_proxy;
 mod link;
 mod math_ops;
 mod memory;
 mod methods;
-mod number_format;
+pub(crate) mod number_format;
 mod realtime_server;
 mod runtime;
 mod specialization;
@@ -2311,17 +2311,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   let wasm_bytes = if target == WasmTarget::Wasi && boundary == WasmBoundary::Component && !emit_core {
     match world {
       WasiWorld::Command => calcit_bindgen::package_wasi_command(&wasm_bytes)?,
-      WasiWorld::Http => {
-        if http_outgoing::core_imports_upstream(&wasm_bytes)? {
-          http_outgoing::package(wasm_bytes)?
-        } else if http_outgoing::core_imports_module(&wasm_bytes, "wasi:cli/environment@0.2.12")? {
-          http_outgoing::package_service_component(wasm_bytes)?
-        } else if component_import_adapters.is_empty() {
-          calcit_bindgen::package_wasi_http_proxy(&wasm_bytes)?
-        } else {
-          calcit_bindgen::package_wasi_http_service(&wasm_bytes)?
-        }
-      }
+      WasiWorld::Http => http_outgoing::package_wasi_http_component(wasm_bytes, !component_import_adapters.is_empty())?,
       WasiWorld::Realtime => realtime_server::package_realtime_component(wasm_bytes)?,
     }
   } else {
@@ -2352,14 +2342,26 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
 
 /// Intermediate representation of a compiled function before encoding.
 #[derive(Clone)]
-struct CompiledFn {
+pub(crate) struct CompiledFn {
   export_name: Option<String>,
-  params: Vec<ValType>,
-  results: Vec<ValType>,
+  pub(crate) params: Vec<ValType>,
+  pub(crate) results: Vec<ValType>,
   /// All local variables (including temporaries), indexed by declaration order
-  locals: Vec<ValType>,
+  pub(crate) locals: Vec<ValType>,
   /// Instruction sequence for the function body
-  instructions: Vec<Instruction<'static>>,
+  pub(crate) instructions: Vec<Instruction<'static>>,
+}
+
+pub(crate) fn compile_number_parse_slice(base: u32, scratch: i32) -> [CompiledFn; 3] {
+  [
+    runtime::build_rt_bigint_mul_add(),
+    runtime::build_rt_parse_float_midpoint_in_scratch(base, scratch),
+    runtime::build_rt_parse_float_from_slice(base + 1),
+  ]
+}
+
+pub(crate) fn compile_number_parse_slice_validator() -> CompiledFn {
+  runtime::build_rt_parse_float_valid_from_slice()
 }
 
 /// Internal unboxed WASM value representation for closed scalars, integer

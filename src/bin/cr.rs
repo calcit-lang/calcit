@@ -1045,17 +1045,20 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     "calcit wasm --perceus"
   };
   if is_wasi {
-    if options.world != calcit::wasm::WasiWorld::Command {
-      return Err("`calcit wasi --perceus` currently supports `--world command` only.".to_owned());
-    }
-    if options.emit_core {
+    if options.world == calcit::wasm::WasiWorld::Realtime {
       return Err(
-        "`calcit wasi --perceus` already emits a standalone linear-memory WASI command module; omit `--emit-core`.".to_owned(),
+        "`calcit wasi --perceus` currently supports `--world command` and `--world http` (`--world realtime` is not supported on `--perceus`)."
+          .to_owned(),
       );
     }
-    if options.boundary != calcit::wasm::WasmBoundary::Native {
+    if options.world == calcit::wasm::WasiWorld::Http && options.boundary != calcit::wasm::WasmBoundary::Component {
       return Err(
-        "`calcit wasi --perceus` emits a standalone linear-memory WASI Preview 1 command module and cannot be combined with `--boundary component`."
+        "`calcit wasi --world http --perceus` targets `wasi:http/proxy@0.2.12` and requires `--boundary component`.".to_owned(),
+      );
+    }
+    if options.emit_core && options.boundary != calcit::wasm::WasmBoundary::Component {
+      return Err(
+        "`calcit wasi --boundary native --perceus` already emits a standalone linear-memory WASI command module; omit `--emit-core`."
           .to_owned(),
       );
     }
@@ -1341,6 +1344,9 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     &calcit_wasm::PerceusWasmOptions {
       entry: Some((init_ns, init_def)),
       wasi: is_wasi,
+      boundary: options.boundary,
+      world: options.world,
+      emit_core: options.emit_core,
       ..Default::default()
     },
   )
@@ -1614,19 +1620,10 @@ fn run_cli() -> Result<(), String> {
       )?;
       options.world = command.world.parse()?;
       options.emit_core = command.emit_core;
+      options.boundary = command.boundary.parse()?;
       if command.perceus {
-        let explicit_boundary = raw_args
-          .iter()
-          .skip_while(|arg| arg.as_str() != "wasi")
-          .any(|arg| arg == "--boundary" || arg.starts_with("--boundary="));
-        options.boundary = if explicit_boundary {
-          command.boundary.parse()?
-        } else {
-          calcit::wasm::WasmBoundary::Native
-        };
         return run_perceus_wasm_cli(&options, true);
       }
-      options.boundary = command.boundary.parse()?;
       return calcit::wasm::run(&options, calcit::wasm::WasmTarget::Wasi);
     }
     #[cfg(not(feature = "wasm"))]

@@ -1,0 +1,1204 @@
+#![cfg(feature = "wasm")]
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use calcit_bindgen::wasmtime_db::{DbConfig, HttpDbServiceRunner, InMemoryKvBackend, SqliteSqlBackend, WasmtimeDbState};
+use http::Method;
+use wasmtime::component::Component;
+use wasmtime::{Caller, Config, Engine, Linker, Module, Store};
+
+fn repo_root() -> &'static Path {
+  Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn run_calcit(home: &Path, args: &[&str]) -> Output {
+  Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .current_dir(repo_root())
+    .env("HOME", home)
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .args(args)
+    .output()
+    .expect("Calcit CLI should run")
+}
+
+fn find_wasmtime_cli() -> Option<PathBuf> {
+  let require_live = std::env::var_os("CALCIT_WASI_REQUIRE_LIVE_TOOLS").is_some() || std::env::var_os("WASMTIME_CLI").is_some();
+  let found = std::env::var_os("WASMTIME_CLI")
+    .map(PathBuf::from)
+    .filter(|cli| {
+      Command::new(cli)
+        .arg("--version")
+        .output()
+        .is_ok_and(|probe| probe.status.success())
+    })
+    .or_else(|| {
+      Command::new("wasmtime")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|probe| probe.status.success())
+        .map(|_| PathBuf::from("wasmtime"))
+    });
+  if found.is_none() && require_live {
+    panic!("CALCIT_WASI_REQUIRE_LIVE_TOOLS / WASMTIME_CLI is set, but a working `wasmtime` CLI was not found");
+  }
+  found
+}
+
+fn build_p3_component_engine() -> Engine {
+  let mut config = Config::new();
+  config.wasm_component_model(true);
+  config.wasm_component_model_async(true);
+  config.wasm_component_model_async_stackful(true);
+  config.wasm_component_model_more_async_builtins(true);
+  Engine::new(&config).expect("Wasmtime P3 Component engine")
+}
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
+fn parse_serving_addr(line: &str) -> Option<SocketAddr> {
+  let rest = line.split("Serving HTTP on http://").nth(1)?;
+  rest.trim().trim_end_matches('/').parse::<SocketAddr>().ok()
+}
+
+fn spawn_wasmtime_serve(wasmtime_cli: &Path, wasm_path: &Path) -> (ChildGuard, SocketAddr) {
+  let mut cmd = Command::new(wasmtime_cli);
+  cmd.args([
+    "serve",
+    "--addr",
+    "127.0.0.1:0",
+    "--max-instance-reuse-count",
+    "128",
+    "--idle-instance-timeout",
+    "60s",
+    "-W",
+    "max-memory-size=8388608",
+  ]);
+  cmd.arg(wasm_path);
+  cmd.stdout(Stdio::piped());
+  cmd.stderr(Stdio::piped());
+
+  let mut guard = ChildGuard(cmd.spawn().expect("spawn wasmtime serve"));
+  let stderr = guard.0.stderr.take().expect("piped stderr");
+  let captured = Arc::new(Mutex::new(String::new()));
+  let captured_bg = Arc::clone(&captured);
+  let (tx, rx) = mpsc::channel::<SocketAddr>();
+  thread::spawn(move || {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    let mut sent = false;
+    loop {
+      line.clear();
+      match reader.read_line(&mut line) {
+        Ok(0) | Err(_) => break,
+        Ok(_) => {
+          if !sent {
+            if let Ok(mut b) = captured_bg.lock() {
+              b.push_str(&line);
+            }
+            if let Some(addr) = parse_serving_addr(&line) {
+              let _ = tx.send(addr);
+              sent = true;
+            }
+          }
+        }
+      }
+    }
+  });
+
+  let deadline = Instant::now() + Duration::from_secs(10);
+  loop {
+    let rem = deadline.saturating_duration_since(Instant::now());
+    assert!(
+      !rem.is_zero(),
+      "timed out waiting for `wasmtime serve`; stderr:\n{}",
+      captured.lock().unwrap()
+    );
+    match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
+      Ok(addr) => return (guard, addr),
+      Err(mpsc::RecvTimeoutError::Timeout) => {
+        if let Some(st) = guard.0.try_wait().expect("poll wasmtime serve") {
+          panic!("wasmtime serve exited early ({st}); stderr:\n{}", captured.lock().unwrap());
+        }
+      }
+      Err(mpsc::RecvTimeoutError::Disconnected) => {
+        panic!("wasmtime serve closed stderr early:\n{}", captured.lock().unwrap());
+      }
+    }
+  }
+}
+
+fn send_http_request(addr: SocketAddr, method: &str, path: &str, body: &[u8]) -> (u16, Vec<(String, String)>, String) {
+  let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).expect("connect to wasmtime serve");
+  stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+  stream.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
+  let req_head = format!(
+    "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+    body.len()
+  );
+  stream.write_all(req_head.as_bytes()).unwrap();
+  if !body.is_empty() {
+    stream.write_all(body).unwrap();
+  }
+  stream.flush().unwrap();
+
+  let mut raw = Vec::new();
+  stream.read_to_end(&mut raw).unwrap();
+  drop(stream);
+
+  let split = raw
+    .windows(4)
+    .position(|w| w == b"\r\n\r\n")
+    .expect("HTTP response header separator");
+  let head_str = std::str::from_utf8(&raw[..split]).expect("UTF-8 HTTP header");
+  let mut lines = head_str.split("\r\n");
+  let status_line = lines.next().expect("status line");
+  let status: u16 = status_line
+    .split_whitespace()
+    .nth(1)
+    .expect("status code")
+    .parse()
+    .expect("u16 status");
+  let mut headers = Vec::new();
+  let mut is_chunked = false;
+  for l in lines {
+    if let Some((k, v)) = l.split_once(':') {
+      let kn = k.trim().to_ascii_lowercase();
+      let vn = v.trim().to_owned();
+      if kn == "transfer-encoding" && vn.to_ascii_lowercase().contains("chunked") {
+        is_chunked = true;
+      }
+      headers.push((kn, vn));
+    }
+  }
+  let raw_body = &raw[split + 4..];
+  let decoded_body = if is_chunked {
+    let mut rest = raw_body;
+    let mut out = Vec::new();
+    loop {
+      let p = rest.windows(2).position(|w| w == b"\r\n").expect("chunk CRLF");
+      let sz = usize::from_str_radix(std::str::from_utf8(&rest[..p]).unwrap().trim(), 16).unwrap();
+      rest = &rest[p + 2..];
+      if sz == 0 {
+        break;
+      }
+      out.extend_from_slice(&rest[..sz]);
+      rest = &rest[sz + 2..];
+    }
+    out
+  } else {
+    raw_body.to_vec()
+  };
+  (status, headers, String::from_utf8(decoded_body).expect("UTF-8 HTTP body"))
+}
+
+#[test]
+fn cli_wasi_perceus_checks_cirru_edn_and_typed_map_decoding() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path();
+  let entry = home.join("calcit.cirru");
+  let artifact = home.join("roundtrip.wasm");
+  fs::copy(repo_root().join("tests/fixtures/wasi-command-03-exit.cirru"), &entry).expect("copy snapshot");
+  let entry = entry.to_str().unwrap();
+  for (name, code) in [
+    ("app.main/Score", "quote $ defstruct Score (:score (Option Int8))"),
+    ("app.main/Flag", "quote $ defstruct Flag (:flag (Option Bool))"),
+    ("app.main/Person", "quote $ defstruct Person (:age Number) (:name String)"),
+    ("app.main/Choice", "quote $ defenum Choice (:generics T) (:ok Number) (:text T)"),
+    ("app.main/JsonValue", "quote $ defenum JsonValue (:mine Number)"),
+    (
+      "app.main/format-choice",
+      "quote $ defn format-choice (choice)\n  hint-fn $ Fn (Choice String) (-> String)\n  match choice\n    (:ok n) (.trim (format-cirru-edn n))\n    (:text text) (, text)",
+    ),
+    (
+      "app.main/runtime-tag?",
+      "quote $ defn runtime-tag? (source)\n  hint-fn $ Fn String (-> Bool)\n  match (try-parse-cirru-edn-as source Tag)\n    (:ok _) true\n    (:err _) false",
+    ),
+  ] {
+    let edit = run_calcit(home, &[entry, "edit", "def", name, "--code", code]);
+    assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  }
+  let edit = run_calcit(
+    home,
+    &[
+      entry,
+      "edit",
+      "def",
+      "app.main/main!",
+      "--overwrite",
+      "--code",
+      r#"
+quote $ defn main! ()
+  let
+      empty-list $ assert-type ([]) (List Number)
+      empty-set $ assert-type (#{}) (Set Number)
+      empty-map $ assert-type ({}) (Map Tag Number)
+      nonempty-map $ {} (:a 42)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-list) (List Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-set) (Set Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-map) (Map Tag Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn nonempty-map) (Map Tag Number))
+      (:ok xs)
+        match (.get xs :a)
+          (:some x) (println x)
+          (:none) (println |missing)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|do 42" Number)
+      (:ok x) (println x)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as |{} (List Number))
+      (:ok xs) (println (count xs))
+      (:err _) (println |invalid-shape)
+    match (try-parse-cirru-edn-as "|do 255" UInt8)
+      (:ok x) (println x)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|do 256" UInt8)
+      (:ok x) (println x)
+      (:err _) (println |invalid-u8)
+    match (try-parse-cirru-edn-as "|do -129" Int8)
+      (:ok x) (println x)
+      (:err _) (println |invalid-i8)
+    match (try-parse-cirru-edn-as "|do 0.1" Float32)
+      (:ok x) (println x)
+      (:err _) (println |invalid-f32)
+    match (try-parse-cirru-edn-as "|do 55296" Char)
+      (:ok x) (println x)
+      (:err _) (println |invalid-char)
+    match (try-decode-map-as ({} (|score 128)) app.main/Score)
+      (:ok s) (println |unexpected)
+      (:err _) (println |out-of-range)
+    match (try-decode-map-as ({} (|score 127)) app.main/Score)
+      (:ok s)
+        match (:score s)
+          (:some x) (println x)
+          (:none) (println |missing)
+      (:err err) (println err)
+    match (try-decode-map-as ({} (|flag |wrong)) app.main/Flag)
+      (:ok f) (println |mismatch-accepted)
+      (:err _) (println |wrong-type)
+    match (try-decode-map-as ({} (|score 10) (|extra 99)) app.main/Score)
+      (:ok _) (println |accepted-extra)
+      (:err _) (println |rejected-extra)
+    match (try-parse-cirru-edn-as "|buf FE 00 80" Buffer)
+      (:ok b) (println (.len b))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as |buf Buffer)
+      (:ok b) (println (.len b))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|buf xx" Buffer)
+      (:ok b) (println (.len b))
+      (:err _) (println |invalid-buffer-byte)
+    match (try-parse-cirru-edn-as "|[] 10" Buffer)
+      (:ok b) (println (.len b))
+      (:err _) (println |invalid-buffer-operator)
+    match (try-parse-cirru-edn-as "|buf E4 BD A0 E5 A5 BD" Buffer)
+      (:ok shared) $ do
+        match (.to-utf8 shared)
+          (:ok text) (println text)
+          (:err _) (println |unexpected-invalid-utf8)
+        match (buffer:to-utf8 shared)
+          (:ok text) (println text)
+          (:err _) (println |unexpected-invalid-utf8)
+        println $ .len shared
+      (:err _) (println |unexpected-invalid-buffer)
+    match (try-parse-cirru-edn-as "|buf C0 AF" Buffer)
+      (:ok b)
+        match (.to-utf8 b)
+          (:ok _) (println |unexpected-valid-utf8)
+          (:err _) (println |invalid-utf8)
+      (:err _) (println |unexpected-invalid-buffer)
+    match (try-parse-cirru-edn-as "|#{} 4 4 5" (Set Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|#{} |aa |aa |bb" (Set String))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    println $ format-choice $ Choice :ok 42
+    match (try-parse-cirru-edn-as "|[] 1 2" (Tuple Number Number))
+      (:ok _) (println |valid-tuple)
+      (:err _) (println |unexpected-tuple-error)
+    match (try-parse-cirru-edn-as "|{} 1 2" (Tuple Number Number))
+      (:ok _) (println |unexpected-tuple)
+      (:err _) (println |invalid-tuple-marker)
+    match (try-parse-cirru-edn-as "|{} ((%{} :Person (:age 23) (:name |Ada)) |first) ((%{} :Person (:name |Ada) (:age 23)) |second)" (Map app.main/Person String))
+      (:ok _) (println |unexpected-map)
+      (:err _) (println |duplicate-decoded-key)
+    match (try-parse-cirru-edn-as "|#{} (%{} :Person (:age 23) (:name |Ada)) (%{} :Person (:name |Ada) (:age 23))" (Set app.main/Person))
+      (:ok _) (println |unexpected-set)
+      (:err _) (println |duplicate-decoded-member)
+    match (try-parse-cirru-edn-as "|#{} (%{} :Person (:age 23) (:name |Ada)) (%{} :Person (:age 23.0) (:name |Ada))" (Set app.main/Person))
+      (:ok people) (println (count people))
+      (:err _) (println |unexpected-repeated-member-error)
+    match (try-parse-cirru-edn-as "|do +1" Number)
+      (:ok n) (println n)
+      (:err _) (println |unexpected-leading-plus-error)
+    match (edn:parse "|do +1")
+      (:ok value) (println (.includes? (format-cirru-edn value) |1))
+      (:err _) (println |unexpected-edn-value-error)
+    let
+        n $ + 1 $ / 1 134217728
+      match (try-parse-cirru-edn-as (format-cirru-edn n) Number)
+        (:ok decoded) (println (= decoded n))
+        (:err _) (println |unexpected-number-roundtrip-error)
+      println $ .includes? (format-cirru-edn (EdnValue :number n)) |1.0000000074505806
+    println $ json-stringify ({})
+    match (try-parse-cirru-edn-as "|[]\n  , ([] 1) ([] 2) ([] 3)\n    [] 4\n  [] 5" (List (List Number)))
+      (:ok rows) (println (count rows))
+      (:err _) (println |unexpected-comma-error)
+    match (try-parse-cirru-edn-as (format-cirru-edn (app.main/JsonValue :mine 7)) app.main/JsonValue)
+      (:ok nominal)
+        match nominal
+          (:mine n) (println n)
+      (:err _) (println |unexpected-nominal-enum-error)
+    println $ and
+      .ok? $ edn:parse "|do 01"
+      .ok? $ edn:parse "|do 1."
+      .ok? $ edn:parse "|do .5"
+      .err? $ edn:parse "|do inf"
+      .err? $ edn:parse "|do NaN"
+      .err? $ edn:parse "|do 1e999"
+    println $ and
+      .ok? $ try-parse-cirru-edn-as "|do .5" Number
+      .ok? $ try-parse-cirru-edn-as "|do -inf" Number
+      .ok? $ try-parse-cirru-edn-as "|do NaN" Number
+      .err? $ json:parse |.5
+      .err? $ json:parse |01
+    match (try-parse-cirru-edn-as "|[] 1 , 2" (List Number))
+      (:ok items) (println (count items))
+      (:err _) (println |unexpected-standalone-comma-error)
+    match (try-parse-cirru-edn-as "|{} (|x |ignored) (|x 2)" (Map String Number))
+      (:ok items)
+        match (.get items |x)
+          (:some value) (println value)
+          (:none) (println |unexpected-missing-key)
+      (:err _) (println |unexpected-repeated-key-error)
+    match (try-parse-cirru-edn-as "|#{} ([] (%{} :Person (:age 23) (:name |Ada))) ([] (%{} :Person (:name |Ada) (:age 23)))" (Set (List app.main/Person)))
+      (:ok _) (println |unexpected-nested-set)
+      (:err _) (println |nested-decoded-member)
+    match (edn:parse "|{} (:a 1) (|a 2)")
+      (:ok raw) (println (.err? (try-decode-map-as raw (Map Tag Number))))
+      (:err _) (println |unexpected-edn-map-error)
+    println $ runtime-tag? "|do :a"
+    println $ runtime-tag? "|do :red"
+    println $ runtime-tag? "|do :tan"
+"#,
+    ],
+  );
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+
+  let expected = "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type\nrejected-extra\n3\n0\ninvalid-buffer-byte\ninvalid-buffer-operator\n你好\n你好\n6\ninvalid-utf8\n2\n2\ndo 42\nvalid-tuple\ninvalid-tuple-marker\nduplicate-decoded-key\nduplicate-decoded-member\n1\n1\ntrue\ntrue\ntrue\n{}\n5\n7\ntrue\ntrue\n2\n2\nnested-decoded-member\ntrue\ntrue";
+  let native = run_calcit(home, &[entry]);
+  assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+  assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), format!("{expected}\ntrue\ntrue"));
+
+  let build = run_calcit(home, &[entry, "wasi", "--perceus", "-o", artifact.to_str().unwrap()]);
+  assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+  Component::from_file(&build_p3_component_engine(), &artifact).expect("valid EDN codec Component");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let wasi = Command::new(wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(artifact)
+    .output()
+    .expect("run EDN codec Component");
+  assert!(wasi.status.success(), "{}", String::from_utf8_lossy(&wasi.stderr));
+  assert_eq!(String::from_utf8_lossy(&wasi.stdout).trim(), format!("{expected}\nfalse\nfalse"));
+}
+
+#[test]
+fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let ws_dir = tmp.path().join("workspace");
+  fs::create_dir_all(&ws_dir).expect("create workspace dir");
+  let comp_engine = build_p3_component_engine();
+
+  // 1. Build all 4 WASI 0.3.1 Components and validate every Component binary in-process via Wasmtime first.
+  let cmd_wasm = tmp.path().join("wasi_command.wasm");
+  let build = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "-o",
+      cmd_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build.status.success(),
+    "calcit wasi --perceus failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build.stdout),
+    String::from_utf8_lossy(&build.stderr)
+  );
+  let bytes = fs::read(&cmd_wasm).expect("read component bytes");
+  assert_eq!(
+    &bytes[0..8],
+    &[0x00, b'a', b's', b'm', 0x0d, 0x00, 0x01, 0x00],
+    "expected WASI 0.3.1 Component binary header"
+  );
+  let cmd_comp = Component::new(&comp_engine, &bytes).expect("valid WASI 0.3.1 command Component");
+  assert!(
+    cmd_comp
+      .component_type()
+      .exports(&comp_engine)
+      .any(|(name, _)| name == "wasi:cli/run@0.3.1"),
+    "WASI 0.3.1 command Component must export wasi:cli/run@0.3.1"
+  );
+
+  let manifest_wasm = tmp.path().join("manifest_cmd.wasm");
+  let build_manifest = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/manifest-main!",
+      "-o",
+      manifest_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build_manifest.status.success(),
+    "{}",
+    String::from_utf8_lossy(&build_manifest.stderr)
+  );
+  let manifest_bytes = fs::read(&manifest_wasm).expect("read manifest component bytes");
+  Component::new(&comp_engine, &manifest_bytes).expect("valid WASI 0.3.1 manifest Component");
+
+  let stdin_wasm = tmp.path().join("stdin_cmd.wasm");
+  let build_stdin = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/manifest-stdin-main!",
+      "-o",
+      stdin_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(build_stdin.status.success());
+  let stdin_bytes = fs::read(&stdin_wasm).expect("read stdin component bytes");
+  Component::new(&comp_engine, &stdin_bytes).expect("valid WASI 0.3.1 stdin Component");
+
+  let eval_order_wasm = tmp.path().join("eval_order.wasm");
+  let build_eval = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasi-command/calcit.cirru",
+      "wasi",
+      "--perceus",
+      "--init-fn",
+      "app.main/method-eval-main!",
+      "-o",
+      eval_order_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(build_eval.status.success());
+  let eval_bytes = fs::read(&eval_order_wasm).expect("read eval_order component bytes");
+  Component::new(&comp_engine, &eval_bytes).expect("valid WASI 0.3.1 eval_order Component");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+
+  // 2. Live `wasmtime run -S p3` execution checks.
+  fs::write(ws_dir.join("in.txt"), "Perceus WASI 0.3.1!").unwrap();
+  let preopen_map = format!("{}::/workspace", ws_dir.display());
+  let run_ok = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+      "--env",
+      "WASI_PREFIX=[ok] ",
+      "--dir",
+      &preopen_map,
+    ])
+    .arg(&cmd_wasm)
+    .args(["workspace/in.txt", "workspace/out.txt"])
+    .output()
+    .expect("run WASI 0.3.1 command in wasmtime");
+  assert_eq!(
+    run_ok.status.code(),
+    Some(0),
+    "wasmtime run failed:\n{}",
+    String::from_utf8_lossy(&run_ok.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&run_ok.stdout).trim(), "Wrote  workspace/out.txt");
+  assert_eq!(fs::read_to_string(ws_dir.join("out.txt")).unwrap(), "[ok] Perceus WASI 0.3.1!");
+
+  // Missing CLI args exits with status 64 via `wasi:cli/exit@0.3.1#exit-with-code`.
+  let run_usage = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&cmd_wasm)
+    .output()
+    .expect("run usage error");
+  assert_eq!(run_usage.status.code(), Some(64));
+  assert!(String::from_utf8_lossy(&run_usage.stderr).contains("Usage:"));
+
+  fs::write(
+    ws_dir.join("input.cirru"),
+    "%{} 'Manifest (:name |网关😀) (:enabled true) (:revision 7)\n",
+  )
+  .unwrap();
+  let run_manifest = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+      "--dir",
+      &preopen_map,
+    ])
+    .arg(&manifest_wasm)
+    .output()
+    .expect("run manifest-main!");
+  assert_eq!(
+    run_manifest.status.code(),
+    Some(0),
+    "{}",
+    String::from_utf8_lossy(&run_manifest.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&run_manifest.stdout).trim(), "Manifest-written");
+  let written_edn = fs::read_to_string(ws_dir.join("output.cirru")).unwrap();
+  assert!(
+    written_edn.contains("(:name |prod-网关😀)") && written_edn.contains("(:enabled true)") && written_edn.contains("(:revision 7)"),
+    "unexpected formatted manifest EDN: {written_edn:?}"
+  );
+
+  let mut child_ok = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&stdin_wasm)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  child_ok
+    .stdin
+    .take()
+    .unwrap()
+    .write_all(b"%{} 'Manifest (:name |api) (:enabled false) (:revision 12)")
+    .unwrap();
+  let stdin_out = child_ok.wait_with_output().unwrap();
+  assert_eq!(stdin_out.status.code(), Some(0));
+  let stdin_stdout = String::from_utf8_lossy(&stdin_out.stdout);
+  assert!(
+    stdin_stdout.contains("%{} 'Manifest") && stdin_stdout.contains("(:name |prod-api)") && stdin_stdout.contains("(:revision 12)"),
+    "unexpected stdin manifest output: {stdin_stdout:?}"
+  );
+
+  let mut child_bad = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&stdin_wasm)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  child_bad
+    .stdin
+    .take()
+    .unwrap()
+    .write_all(b"%{} 'Manifest (:name |) (:enabled true) (:revision 3)")
+    .unwrap();
+  let bad_out = child_bad.wait_with_output().unwrap();
+  assert_eq!(bad_out.status.code(), Some(65));
+
+  let eval_out = Command::new(&wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(&eval_order_wasm)
+    .output()
+    .unwrap();
+  assert_eq!(eval_out.status.code(), Some(0));
+  assert_eq!(String::from_utf8_lossy(&eval_out.stdout), "receiver\nargument\napi!\n");
+}
+
+#[tokio::test]
+async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero_leaks() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let comp_engine = build_p3_component_engine();
+
+  // 1. Package full `wasi:http/proxy@0.2.12` Component and validate in-process via Wasmtime first!
+  let http_comp_wasm = tmp.path().join("wasmcloud_http_component.wasm");
+  let build_comp = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasmcloud-http/calcit.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--perceus",
+      "-o",
+      http_comp_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build_comp.status.success(),
+    "calcit wasi --world http --perceus failed:\n{}",
+    String::from_utf8_lossy(&build_comp.stderr)
+  );
+  let comp_bytes = fs::read(&http_comp_wasm).unwrap();
+  assert_eq!(&comp_bytes[0..8], &[0x00, b'a', b's', b'm', 0x0d, 0x00, 0x01, 0x00]);
+  let http_comp = Component::new(&comp_engine, &comp_bytes).expect("valid wasi:http/proxy@0.2.12 Component");
+  assert!(
+    http_comp
+      .component_type()
+      .exports(&comp_engine)
+      .any(|(name, _)| name == "wasi:http/incoming-handler@0.2.12"),
+    "HTTP proxy Component must export wasi:http/incoming-handler@0.2.12"
+  );
+
+  // 2. Emit the pre-packaging Perceus HTTP core module (`--emit-core`) and run a 1,000-request stress loop
+  // in-process asserting `__perceus_live_allocs() == 0`, zero leaked WASI handles, and flat `memory.size` pages!
+  let http_core_wasm = tmp.path().join("wasmcloud_http_core.wasm");
+  let build_core = run_calcit(
+    tmp.path(),
+    &[
+      "examples/wasmcloud-http/calcit.cirru",
+      "wasi",
+      "--world",
+      "http",
+      "--emit-core",
+      "--perceus",
+      "-o",
+      http_core_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build_core.status.success(),
+    "calcit wasi --world http --emit-core --perceus failed:\n{}",
+    String::from_utf8_lossy(&build_core.stderr)
+  );
+
+  #[derive(Default)]
+  struct StressState {
+    next_h: i32,
+    live_h: HashSet<i32>,
+    method: u8,
+    path: String,
+    body: Vec<u8>,
+    read_off: usize,
+    fields: HashMap<i32, Vec<(String, String)>>,
+    resps: HashMap<i32, (u16, Vec<(String, String)>)>,
+    out_status: u16,
+    out_body: Vec<u8>,
+  }
+  impl StressState {
+    fn alloc(&mut self) -> i32 {
+      self.next_h += 1;
+      self.live_h.insert(self.next_h);
+      self.next_h
+    }
+    fn drop_h(&mut self, h: i32) {
+      assert!(self.live_h.remove(&h), "invalid/double-dropped WASI handle {h}");
+    }
+  }
+
+  let engine = Engine::default();
+  let core_mod = Module::from_file(&engine, &http_core_wasm).expect("compile HTTP core module");
+  let mut linker = Linker::<StressState>::new(&engine);
+  let ht = "wasi:http/types@0.2.12";
+  let io_s = "wasi:io/streams@0.2.12";
+  let io_e = "wasi:io/error@0.2.12";
+
+  let cabi_alloc = |caller: &mut Caller<'_, StressState>, align: i32, size: i32| -> i32 {
+    if size == 0 {
+      return align;
+    }
+    let f = caller
+      .get_export("cabi_realloc")
+      .and_then(|e| e.into_func())
+      .unwrap()
+      .typed::<(i32, i32, i32, i32), i32>(&*caller)
+      .unwrap();
+    f.call(caller, (0, 0, align, size)).unwrap()
+  };
+
+  linker
+    .func_wrap(ht, "[resource-drop]incoming-request", |mut c: Caller<'_, StressState>, h: i32| {
+      c.data_mut().drop_h(h);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.method",
+      |mut c: Caller<'_, StressState>, _h: i32, rp: i32| {
+        let m = c.data().method;
+        c.get_export("memory").unwrap().into_memory().unwrap().data_mut(&mut c)[rp as usize] = m;
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.path-with-query",
+      move |mut c: Caller<'_, StressState>, _h: i32, rp: i32| {
+        let p = c.data().path.as_bytes().to_vec();
+        let ptr = cabi_alloc(&mut c, 1, p.len() as i32);
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[(ptr as usize)..(ptr as usize + p.len())].copy_from_slice(&p);
+        let r = rp as usize;
+        mem.data_mut(&mut c)[r] = 1;
+        mem.data_mut(&mut c)[r + 4..r + 8].copy_from_slice(&ptr.to_le_bytes());
+        mem.data_mut(&mut c)[r + 8..r + 12].copy_from_slice(&(p.len() as i32).to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.headers",
+      |mut c: Caller<'_, StressState>, _h: i32| -> i32 { c.data_mut().alloc() },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.consume",
+      |mut c: Caller<'_, StressState>, _h: i32, rp: i32| {
+        let bh = c.data_mut().alloc();
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        mem.data_mut(&mut c)[(rp as usize + 4)..(rp as usize + 8)].copy_from_slice(&bh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]incoming-body", |mut c: Caller<'_, StressState>, h: i32| {
+      c.data_mut().drop_h(h);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-body.stream",
+      |mut c: Caller<'_, StressState>, _h: i32, rp: i32| {
+        let sh = c.data_mut().alloc();
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        mem.data_mut(&mut c)[(rp as usize + 4)..(rp as usize + 8)].copy_from_slice(&sh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[constructor]fields", |mut c: Caller<'_, StressState>| -> i32 {
+      let h = c.data_mut().alloc();
+      c.data_mut().fields.insert(h, Vec::new());
+      h
+    })
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]fields", |mut c: Caller<'_, StressState>, h: i32| {
+      c.data_mut().fields.remove(&h);
+      c.data_mut().drop_h(h);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]fields.entries",
+      move |mut c: Caller<'_, StressState>, _h: i32, rp: i32| {
+        let arr = cabi_alloc(&mut c, 4, 16);
+        let kp = cabi_alloc(&mut c, 1, 6);
+        let vp = cabi_alloc(&mut c, 1, 11);
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[(kp as usize)..(kp as usize + 6)].copy_from_slice(b"accept");
+        mem.data_mut(&mut c)[(vp as usize)..(vp as usize + 11)].copy_from_slice(b"text/plain!");
+        let a = arr as usize;
+        mem.data_mut(&mut c)[a..a + 4].copy_from_slice(&kp.to_le_bytes());
+        mem.data_mut(&mut c)[a + 4..a + 8].copy_from_slice(&6i32.to_le_bytes());
+        mem.data_mut(&mut c)[a + 8..a + 12].copy_from_slice(&vp.to_le_bytes());
+        mem.data_mut(&mut c)[a + 12..a + 16].copy_from_slice(&11i32.to_le_bytes());
+        let r = rp as usize;
+        mem.data_mut(&mut c)[r..r + 4].copy_from_slice(&arr.to_le_bytes());
+        mem.data_mut(&mut c)[r + 4..r + 8].copy_from_slice(&1i32.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]fields.append",
+      |mut c: Caller<'_, StressState>, fh: i32, kp: i32, kl: i32, vp: i32, vl: i32, rp: i32| {
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        let k = std::str::from_utf8(&mem.data(&c)[(kp as usize)..((kp + kl) as usize)])
+          .unwrap()
+          .to_owned();
+        let v = std::str::from_utf8(&mem.data(&c)[(vp as usize)..((vp + vl) as usize)])
+          .unwrap()
+          .to_owned();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        c.data_mut().fields.get_mut(&fh).unwrap().push((k, v));
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[constructor]outgoing-response",
+      |mut c: Caller<'_, StressState>, fh: i32| -> i32 {
+        let hdrs = c.data_mut().fields.remove(&fh).unwrap_or_default();
+        c.data_mut().drop_h(fh);
+        let rh = c.data_mut().alloc();
+        c.data_mut().resps.insert(rh, (200, hdrs));
+        rh
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]outgoing-response", |mut c: Caller<'_, StressState>, rh: i32| {
+      c.data_mut().resps.remove(&rh);
+      c.data_mut().drop_h(rh);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-response.set-status-code",
+      |mut c: Caller<'_, StressState>, rh: i32, code: i32| -> i32 {
+        c.data_mut().resps.get_mut(&rh).unwrap().0 = code as u16;
+        0
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-response.body",
+      |mut c: Caller<'_, StressState>, _rh: i32, rp: i32| {
+        let bh = c.data_mut().alloc();
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        mem.data_mut(&mut c)[(rp as usize + 4)..(rp as usize + 8)].copy_from_slice(&bh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]outgoing-body", |mut c: Caller<'_, StressState>, bh: i32| {
+      c.data_mut().drop_h(bh);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-body.write",
+      |mut c: Caller<'_, StressState>, _bh: i32, rp: i32| {
+        let sh = c.data_mut().alloc();
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        mem.data_mut(&mut c)[(rp as usize + 4)..(rp as usize + 8)].copy_from_slice(&sh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[static]outgoing-body.finish",
+      |mut c: Caller<'_, StressState>, bh: i32, _: i32, _: i32, rp: i32| {
+        c.data_mut().drop_h(bh);
+        c.get_export("memory").unwrap().into_memory().unwrap().data_mut(&mut c)[rp as usize] = 0;
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[static]response-outparam.set",
+      |mut c: Caller<'_, StressState>, out_h: i32, disc: i32, resp_h: i32, _: i32, _: i64, _: i32, _: i32, _: i32, _: i32| {
+        c.data_mut().drop_h(out_h);
+        assert_eq!(disc, 0);
+        let (st, _) = c.data_mut().resps.remove(&resp_h).unwrap();
+        c.data_mut().drop_h(resp_h);
+        c.data_mut().out_status = st;
+        c.data_mut().out_body.clear();
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[method]input-stream.blocking-read",
+      move |mut c: Caller<'_, StressState>, _sh: i32, max_len: i64, rp: i32| {
+        let off = c.data().read_off;
+        let tot = c.data().body.len();
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        let r = rp as usize;
+        if off >= tot {
+          mem.data_mut(&mut c)[r] = 1;
+          mem.data_mut(&mut c)[r + 4] = 1;
+          return;
+        }
+        let n = (tot - off).min(max_len as usize).min(4096);
+        let slice = c.data().body[off..off + n].to_vec();
+        c.data_mut().read_off += n;
+        let ptr = cabi_alloc(&mut c, 1, n as i32);
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        mem.data_mut(&mut c)[(ptr as usize)..(ptr as usize + n)].copy_from_slice(&slice);
+        mem.data_mut(&mut c)[r] = 0;
+        mem.data_mut(&mut c)[r + 4..r + 8].copy_from_slice(&ptr.to_le_bytes());
+        mem.data_mut(&mut c)[r + 8..r + 12].copy_from_slice(&(n as i32).to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(io_s, "[resource-drop]input-stream", |mut c: Caller<'_, StressState>, sh: i32| {
+      c.data_mut().drop_h(sh);
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[method]output-stream.blocking-write-and-flush",
+      |mut c: Caller<'_, StressState>, _sh: i32, ptr: i32, len: i32, rp: i32| {
+        let mem = c.get_export("memory").unwrap().into_memory().unwrap();
+        let slice = mem.data(&c)[(ptr as usize)..((ptr + len) as usize)].to_vec();
+        mem.data_mut(&mut c)[rp as usize] = 0;
+        c.data_mut().out_body.extend_from_slice(&slice);
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(io_s, "[resource-drop]output-stream", |mut c: Caller<'_, StressState>, sh: i32| {
+      c.data_mut().drop_h(sh);
+    })
+    .unwrap();
+  linker
+    .func_wrap(io_e, "[resource-drop]error", |mut c: Caller<'_, StressState>, eh: i32| {
+      c.data_mut().drop_h(eh);
+    })
+    .unwrap();
+
+  let mut store = Store::new(&engine, StressState::default());
+  let instance = linker.instantiate(&mut store, &core_mod).unwrap();
+  let memory = instance.get_memory(&mut store, "memory").unwrap();
+  let handle = instance
+    .get_typed_func::<(i32, i32), ()>(&mut store, "wasi:http/incoming-handler@0.2.12#handle")
+    .unwrap();
+  let live_allocs = instance.get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs").unwrap();
+  let total_allocs = instance.get_typed_func::<(), i32>(&mut store, "__perceus_total_allocs").unwrap();
+  let heap_ptr = instance.get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr").unwrap();
+
+  let initial_pages = memory.size(&store);
+  let mut warmup_heap_ptr = 0i32;
+  for i in 0..1000usize {
+    {
+      let st = store.data_mut();
+      st.read_off = 0;
+      match i % 3 {
+        0 => {
+          st.method = 0;
+          st.path = "/health".to_owned();
+          st.body.clear();
+        }
+        1 => {
+          st.method = 2;
+          st.path = "/health".to_owned();
+          st.body = vec![b'a'; 8192];
+        }
+        _ => {
+          st.method = 0;
+          st.path = format!("/route-{i:04}");
+          st.body.clear();
+        }
+      }
+    }
+    let req_h = store.data_mut().alloc();
+    let out_h = store.data_mut().alloc();
+    handle.call(&mut store, (req_h, out_h)).unwrap();
+    assert!(store.data().live_h.is_empty(), "leaked WASI handles at request {i}");
+    assert_eq!(live_allocs.call(&mut store, ()).unwrap(), 0, "leaked Perceus allocs at request {i}");
+    assert_eq!(memory.size(&store), initial_pages, "memory grew at request {i}");
+    let response = store.data();
+    let (expected_status, expected_body) = match i % 3 {
+      0 => (200, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#.to_owned()),
+      1 => (405, "Method Not Allowed".to_owned()),
+      _ => (404, format!("Not Found: /route-{i:04}")),
+    };
+    assert_eq!(response.out_status, expected_status, "request {i}");
+    assert_eq!(response.out_body.as_slice(), expected_body.as_bytes(), "request {i}");
+    if i == 3 {
+      warmup_heap_ptr = heap_ptr.call(&mut store, ()).unwrap();
+    } else if i > 3 {
+      assert_eq!(
+        heap_ptr.call(&mut store, ()).unwrap(),
+        warmup_heap_ptr,
+        "Perceus bump heap_ptr advanced at request {i}"
+      );
+    }
+  }
+  assert!(total_allocs.call(&mut store, ()).unwrap() > 10_000);
+
+  // 3. When live `wasmtime` CLI is available (`WASI 0.3 Rust tests` or local dev), verify live HTTP serving via `wasmtime serve`!
+  let status_entry = tmp.path().join("status.cirru");
+  fs::copy(repo_root().join("examples/wasmcloud-http/calcit.cirru"), &status_entry).unwrap();
+  let status_entry = status_entry.to_str().unwrap();
+  let edit = run_calcit(
+    tmp.path(),
+    &[
+      status_entry,
+      "edit",
+      "def",
+      "app.main/handle",
+      "--overwrite",
+      "--code",
+      r#"quote $ defn handle (req)
+  let
+      path $ :path req
+      length $ if (= path |/overflow) |9223372036854775808 |100000000
+      headers $ [] $ HttpHeader :name |content-length :value length
+    if (= path |/mismatch)
+      Result :ok $ HttpResponse :status 200 :headers headers :body (HttpBody :text |short)
+      Result :ok $ HttpResponse :status 304 :headers headers :body (HttpBody :empty)
+"#,
+    ],
+  );
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  let status_component = tmp.path().join("status.wasm");
+  let build = run_calcit(
+    tmp.path(),
+    &[
+      status_entry,
+      "wasi",
+      "--world",
+      "http",
+      "--perceus",
+      "-o",
+      status_component.to_str().unwrap(),
+    ],
+  );
+  assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+  let state = WasmtimeDbState::new(
+    DbConfig::default(),
+    Box::new(SqliteSqlBackend::in_memory().expect("open in-memory SQLite")),
+    Box::new(InMemoryKvBackend::new()),
+  );
+  let mut runner = HttpDbServiceRunner::new(&fs::read(&status_component).unwrap(), state, None)
+    .await
+    .expect("instantiate HTTP collector");
+  let cached = runner
+    .handle_request(Method::GET, "/cached", vec![], vec![])
+    .await
+    .expect("collect a 304 without an outgoing body");
+  assert_eq!(cached.status, 304);
+  assert!(cached.body.is_empty());
+  assert!(
+    cached
+      .headers
+      .iter()
+      .any(|(name, value)| name == "content-length" && value == b"100000000"),
+    "Component preserves representation length: {:?}",
+    cached.headers
+  );
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let (_server, addr) = spawn_wasmtime_serve(&wasmtime_cli, &http_comp_wasm);
+
+  let (s_root, h_root, b_root) = send_http_request(addr, "GET", "/", b"");
+  assert_eq!(s_root, 200);
+  assert_eq!(b_root, "Hello from Calcit on wasmCloud!");
+  assert!(h_root.iter().any(|(k, v)| k == "content-type" && v == "text/plain; charset=utf-8"));
+
+  let (s_health, h_health, b_health) = send_http_request(addr, "GET", "/health?probe=1", b"");
+  assert_eq!(s_health, 200);
+  assert_eq!(b_health, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#);
+  assert!(
+    h_health
+      .iter()
+      .any(|(k, v)| k == "content-type" && v == "application/json; charset=utf-8")
+  );
+
+  let (s_405, h_405, b_405) = send_http_request(addr, "POST", "/health", b"{\"ping\":1}");
+  assert_eq!(s_405, 405);
+  assert_eq!(b_405, "Method Not Allowed");
+  assert!(h_405.iter().any(|(k, v)| k == "allow" && v == "GET"));
+
+  let (s_404, _, b_404) = send_http_request(addr, "GET", "/missing?x=1", b"");
+  assert_eq!(s_404, 404);
+  assert_eq!(b_404, "Not Found: /missing?x=1");
+
+  let (_status_server, status_addr) = spawn_wasmtime_serve(&wasmtime_cli, &status_component);
+  // The server's HTTP serializer also applies its own 304 header policy.
+  let (status, _, body) = send_http_request(status_addr, "GET", "/cached", b"");
+  assert_eq!(status, 304);
+  assert!(body.is_empty());
+  assert_eq!(send_http_request(status_addr, "GET", "/mismatch", b"").0, 500);
+  assert_eq!(send_http_request(status_addr, "GET", "/overflow", b"").0, 500);
+}

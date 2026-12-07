@@ -597,8 +597,9 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
   );
   assert!(!out_wasm.exists());
 
-  // 2. Explicit `--boundary component` on `wasi --perceus` is rejected cleanly.
-  let bad_boundary = run_calcit(
+  // 2. Default `--boundary component` on `wasi --perceus` emits a packaged WASI 0.3.1 Component.
+  let comp_wasm = root.path().join("wasi_component.wasm");
+  let comp_out = run_calcit(
     root.path(),
     &[
       snapshot_path.to_str().expect("utf8"),
@@ -606,18 +607,27 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
       "--perceus",
       "--boundary",
       "component",
+      "-o",
+      comp_wasm.to_str().expect("utf8"),
     ],
   );
-  assert!(!bad_boundary.status.success());
-  assert!(String::from_utf8_lossy(&bad_boundary.stderr).contains("--boundary component"));
+  assert!(
+    comp_out.status.success(),
+    "calcit wasi --perceus --boundary component failed:\n{}",
+    String::from_utf8_lossy(&comp_out.stderr)
+  );
+  let comp_bytes = fs::read(&comp_wasm).expect("read component wasm");
+  assert_eq!(&comp_bytes[0..8], &[0x00, b'a', b's', b'm', 0x0d, 0x00, 0x01, 0x00]);
 
-  // 3. Emit standalone WASI Preview 1 command module.
+  // 3. Emit standalone WASI Preview 1 command module via `--boundary native`.
   let build_out = run_calcit(
     root.path(),
     &[
       snapshot_path.to_str().expect("utf8"),
       "wasi",
       "--perceus",
+      "--boundary",
+      "native",
       "-o",
       out_wasm.to_str().expect("utf8"),
     ],

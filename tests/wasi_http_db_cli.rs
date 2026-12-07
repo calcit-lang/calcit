@@ -111,6 +111,48 @@ fn http_db_fixture_tests_and_deterministic_component_packaging() {
   assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.12"]);
 }
 
+#[tokio::test]
+async fn perceus_http_component_executes_a_kv_import() {
+  let project = tempfile::tempdir().expect("isolated DB fixture");
+  let snapshot = project.path().join("calcit.cirru");
+  fs::copy("tests/fixtures/wasi-http-db.cirru", &snapshot).expect("copy HTTP DB fixture");
+  edit_def(
+    &snapshot,
+    "app.main/handle",
+    r#"quote $ defn handle (_req)
+  match (kv-get |app:demo)
+    (:ok _) (Result :ok (plain-response 200 |connected))
+    (:err _) (Result :ok (plain-response 503 |unavailable))"#,
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String))",
+  );
+  let built = calcit(
+    &[snapshot.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
+    project.path(),
+  );
+  assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+  let component_bytes = fs::read(project.path().join("program.wasm")).expect("read Perceus HTTP DB Component");
+
+  for (config, status, body) in [
+    (DbConfig::default(), 503, "unavailable"),
+    (DbConfig::default().allow_kv_prefix("app:"), 200, "connected"),
+  ] {
+    let state = WasmtimeDbState::new(
+      config,
+      Box::new(SqliteSqlBackend::in_memory().expect("open SQLite backend")),
+      Box::new(InMemoryKvBackend::new()),
+    );
+    let mut runner = HttpDbServiceRunner::new(&component_bytes, state, Some(MEMORY_LIMIT_BYTES))
+      .await
+      .expect("instantiate Perceus HTTP DB Component");
+    let response = runner
+      .handle_request(Method::GET, "/", vec![], vec![])
+      .await
+      .expect("run KV import");
+    assert_eq!(response.status, status);
+    assert_eq!(response.body, body.as_bytes());
+  }
+}
+
 #[test]
 fn http_db_sql_only_component_omits_kv_import() {
   let dir = tempfile::tempdir().expect("sql-only directory");

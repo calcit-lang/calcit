@@ -74,13 +74,18 @@ impl std::error::Error for PerceusCodegenError {}
 #[derive(Clone, Debug, Default)]
 pub struct PerceusWasmOptions {
   /// Optional entry function `(namespace, def_name)` to also export as `"main"`
-  /// (and invoke from `"_start"` when `wasi` is enabled).
+  /// (and invoke from `"_start"` / `wasi:cli/run` / `wasi:http/incoming-handler` when `wasi` is enabled).
   pub entry: Option<(String, String)>,
   /// Initial linear memory size in 64 KiB pages (defaults to 16 pages = 1 MiB).
   pub initial_memory_pages: Option<u64>,
-  /// Emit a WASI Preview 1 (`wasi_snapshot_preview1`) command module importing `fd_write`,
-  /// exporting `"_start"`, and enabling `println` / `echo` / `eprintln`.
+  /// Emit a WASI command/HTTP module (`Preview 1` when `boundary == Native`, Component Model when `boundary == Component`).
   pub wasi: bool,
+  /// Target ABI boundary (`Native` or `Component`).
+  pub boundary: crate::WasmBoundary,
+  /// Target WASI world (`Command` or `Http`).
+  pub world: crate::WasiWorld,
+  /// When true on `boundary == Component`, emit the pre-packaging core WASM module instead of wrapping as a Component.
+  pub emit_core: bool,
 }
 
 /// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
@@ -1625,7 +1630,7 @@ fn specialize_hof_lambdas_in_expr(expr: &mut TypedExpr, fn_param_sigs: &FnParamS
   }
 }
 
-fn intern_wasm_sig(
+pub(crate) fn intern_wasm_sig(
   type_sec: &mut TypeSection,
   sig_cache: &mut HashMap<(Vec<ValType>, Vec<ValType>), u32>,
   params: Vec<ValType>,
@@ -1668,6 +1673,8 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   let _ns_guard = ActiveModuleNamespacesGuard::install(program);
   let mut registry = TypeRegistry::default();
   registry.collect_program(program);
+  let mut codec_plan = crate::perceus_codecs::prepare_codecs_for_program(program, &mut registry)?;
+  let mut comp_plan = crate::perceus_component::prepare_component_for_program(program, options, &mut registry)?;
 
   // Collect all compilable top-level functions in deterministic order.
   let mut fn_entries: Vec<(String, String, &PerceusFn)> = Vec::new();
@@ -1692,33 +1699,43 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   let mut export_sec = ExportSection::new();
   let mut sig_cache: HashMap<(Vec<ValType>, Vec<ValType>), u32> = HashMap::new();
 
+  let native_wasi = options.wasi && options.boundary == crate::WasmBoundary::Native;
   let mut next_import_idx: u32 = 0;
   let mut io_log_line_idx: Option<u32> = None;
-  if options.wasi {
-    let fd_write_sig = intern_wasm_sig(
-      &mut type_sec,
-      &mut sig_cache,
-      vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-      vec![ValType::I32],
-    );
-    import_sec.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(fd_write_sig));
-    next_import_idx += 1;
-  } else if registry.uses_stdio_line {
-    let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
-    import_sec.import("io", "log_line", EntityType::Function(log_sig));
-    io_log_line_idx = Some(next_import_idx);
-    next_import_idx += 1;
-  }
-
   let mut raw_wasm_imports: HashMap<(String, String), u32> = HashMap::new();
-  for (ns, def_name, perceus_fn) in &fn_entries {
-    if let TypedExportKind::WasmImport { module, symbol } = &perceus_fn.export_kind {
-      let param_types: Vec<ValType> = perceus_fn.params.iter().map(|p| wasm_val_type(p.ty.as_ref())).collect();
-      let ret_type = wasm_val_type(perceus_fn.return_ty.as_ref());
-      let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types, vec![ret_type]);
-      import_sec.import(module, symbol, EntityType::Function(sig_idx));
-      raw_wasm_imports.insert((ns.clone(), def_name.clone()), next_import_idx);
+  if options.boundary == crate::WasmBoundary::Component {
+    next_import_idx = comp_plan.register_host_imports(&mut type_sec, &mut sig_cache, &mut import_sec);
+  } else {
+    if native_wasi {
+      let fd_write_sig = intern_wasm_sig(
+        &mut type_sec,
+        &mut sig_cache,
+        vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        vec![ValType::I32],
+      );
+      import_sec.import("wasi_snapshot_preview1", "fd_write", EntityType::Function(fd_write_sig));
       next_import_idx += 1;
+      if comp_plan.uses_preview1_quit {
+        let proc_exit_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32], vec![]);
+        import_sec.import("wasi_snapshot_preview1", "proc_exit", EntityType::Function(proc_exit_sig));
+        next_import_idx += 1;
+      }
+    } else if registry.uses_stdio_line {
+      let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+      import_sec.import("io", "log_line", EntityType::Function(log_sig));
+      io_log_line_idx = Some(next_import_idx);
+      next_import_idx += 1;
+    }
+
+    for (ns, def_name, perceus_fn) in &fn_entries {
+      if let TypedExportKind::WasmImport { module, symbol } = &perceus_fn.export_kind {
+        let param_types: Vec<ValType> = perceus_fn.params.iter().map(|p| wasm_val_type(p.ty.as_ref())).collect();
+        let ret_type = wasm_val_type(perceus_fn.return_ty.as_ref());
+        let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types, vec![ret_type]);
+        import_sec.import(module, symbol, EntityType::Function(sig_idx));
+        raw_wasm_imports.insert((ns.clone(), def_name.clone()), next_import_idx);
+        next_import_idx += 1;
+      }
     }
   }
   let import_offset: u32 = next_import_idx;
@@ -1879,8 +1896,30 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   };
   let post_global_ref_base =
     trampoline_func_base + (registry.dyn_trampolines.len() as u32) + if global_ref_fns_info.is_some() { 2 } else { 0 };
+  let mut next_extra_func_idx = post_global_ref_base;
+  next_extra_func_idx = codec_plan.register_functions(
+    &mut type_sec,
+    &mut sig_cache,
+    &mut func_sec,
+    next_extra_func_idx,
+    GLOBAL_NUMBER_STACK,
+  )?;
+  let rodata_base = HEAP_BASE.max((codec_plan.number_runtime_end() + 7) & !7);
+  for (address, _) in registry.string_pool.values_mut() {
+    *address += rodata_base - HEAP_BASE;
+  }
+  registry.global_ref_base = rodata_base + (((registry.rodata.len() as i32) + 7) & !7);
+  next_extra_func_idx = comp_plan.register_functions(
+    &mut type_sec,
+    &mut sig_cache,
+    &mut func_sec,
+    next_extra_func_idx,
+    &user_fn_map,
+    &fn_entries,
+    options,
+  )?;
 
-  let wasi_start_info: Option<(u32, u32, bool)> = if options.wasi {
+  let wasi_start_info: Option<(u32, u32, bool)> = if native_wasi {
     let (entry_ns, entry_def) = options.entry.as_ref().ok_or_else(|| {
       PerceusCodegenError::new(
         "_start",
@@ -1903,7 +1942,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       .iter()
       .find(|(n, d, _)| n == entry_ns && d == entry_def)
       .is_some_and(|(_, _, pf)| classify_ownership(pf.return_ty.as_ref()).is_heap_managed());
-    let start_func_idx = post_global_ref_base;
+    let start_func_idx = next_extra_func_idx;
     let start_sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![], vec![]);
     func_sec.function(start_sig_idx);
     Some((start_func_idx, info.func_idx, entry_ret_is_heap))
@@ -1917,6 +1956,10 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     impl_fns: &impl_fn_infos,
     import_offset,
     wasi: options.wasi,
+    boundary: options.boundary,
+    world: options.world,
+    codecs: &codec_plan,
+    component: &comp_plan,
     io_log_line_idx,
     init_globals_func_idx: global_ref_fns_info.map(|(init_idx, _)| init_idx),
   };
@@ -1946,7 +1989,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   code_sec.function(&build_rt_str_char_to_byte());
   emit_rt_fn(&mut code_sec, build_rt_f64_to_str(), import_offset);
   code_sec.function(&build_rt_pow_f64());
-  code_sec.function(&build_rt_wasi_write_all(options.wasi));
+  code_sec.function(&build_rt_wasi_write_all(native_wasi));
   let any_eq_fn = build_rt_any_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
   code_sec.function(&any_eq_fn);
   let dispatch_eq_fn = build_rt_dispatch_eq_borrow(&compile_env, &mut type_sec, &mut sig_cache)?;
@@ -1956,9 +1999,13 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   code_sec.function(&build_rt_trig_f64(false));
   code_sec.function(&build_rt_trig_f64(true));
 
-  // Emit user function bodies (including Perceus RC wrappers for `defwasm-import`).
+  // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
   for (ns, def_name, perceus_fn) in &fn_entries {
-    if let Some(&raw_import_idx) = raw_wasm_imports.get(&(ns.clone(), def_name.clone())) {
+    if options.boundary == crate::WasmBoundary::Component && matches!(perceus_fn.export_kind, TypedExportKind::WasmImport { .. }) {
+      let owner = format!("{ns}/{def_name}");
+      let wasm_fn = comp_plan.build_wasm_import_wrapper_fn(&owner, perceus_fn, &compile_env, &mut type_sec, &mut sig_cache)?;
+      code_sec.function(&wasm_fn);
+    } else if let Some(&raw_import_idx) = raw_wasm_imports.get(&(ns.clone(), def_name.clone())) {
       let ret_ty = wasm_val_type(perceus_fn.return_ty.as_ref());
       let mut wf = Function::new([(1, ret_ty)]);
       for i in 0..perceus_fn.params.len() {
@@ -2014,6 +2061,9 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     code_sec.function(&drop_fn);
   }
 
+  codec_plan.emit_functions(&compile_env, &mut type_sec, &mut sig_cache, &mut code_sec)?;
+  comp_plan.emit_functions(&compile_env, &mut type_sec, &mut sig_cache, &mut code_sec, options)?;
+
   if let Some((_, entry_func_idx, entry_ret_is_heap)) = wasi_start_info {
     let mut start_fn = Function::new([]);
     if let Some((init_idx, _)) = global_ref_fns_info {
@@ -2029,7 +2079,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     code_sec.function(&start_fn);
   }
 
-  // Static rodata (UTF-8 string literal bytes) lives at HEAP_BASE..global_ref_base,
+  // Static rodata lives after the used runtime regions, before the global reference cells,
   // followed by 16-byte static module `defref` cells up to `heap_start`.
   let heap_start = registry.global_ref_base + (registry.global_refs.len() as i32) * MIN_ALLOC_BYTES;
   let required_pages = (((heap_start as u64) + 65535) >> 16).max(1);
@@ -2065,6 +2115,17 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     );
   }
 
+  if !codec_plan.number_format_data.is_empty() {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_STACK_TOP),
+    );
+  }
+
   // Export section.
   let mut exported_names: HashSet<String> = HashSet::new();
   export_sec.export("memory", ExportKind::Memory, 0);
@@ -2092,6 +2153,10 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     }
   }
 
+  if options.boundary == crate::WasmBoundary::Component {
+    comp_plan.emit_exports(&mut export_sec, &mut exported_names);
+  }
+
   if let Some((start_func_idx, _, _)) = wasi_start_info
     && exported_names.insert("_start".to_owned())
   {
@@ -2104,7 +2169,8 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     if exported_names.insert(qualified.clone()) {
       export_sec.export(&qualified, ExportKind::Func, info.func_idx);
     }
-    if let TypedExportKind::WasmExport { symbol, .. } = &perceus_fn.export_kind
+    if options.boundary != crate::WasmBoundary::Component
+      && let TypedExportKind::WasmExport { symbol, .. } = &perceus_fn.export_kind
       && exported_names.insert(symbol.clone())
     {
       export_sec.export(symbol, ExportKind::Func, info.func_idx);
@@ -2140,6 +2206,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   module.section(&global_sec);
   module.section(&export_sec);
   if !options.wasi
+    && options.boundary == crate::WasmBoundary::Native
     && let Some((init_idx, _)) = global_ref_fns_info
   {
     module.section(&StartSection { function_index: init_idx });
@@ -2157,9 +2224,18 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     module.section(&elem_sec);
   }
   module.section(&code_sec);
-  if !registry.rodata.is_empty() {
+  if !registry.rodata.is_empty() || !codec_plan.number_format_data.is_empty() {
     let mut data_sec = DataSection::new();
-    data_sec.active(0, &ConstExpr::i32_const(HEAP_BASE), registry.rodata.iter().copied());
+    if !codec_plan.number_format_data.is_empty() {
+      data_sec.active(
+        0,
+        &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_TABLE_BASE),
+        codec_plan.number_format_data.iter().copied(),
+      );
+    }
+    if !registry.rodata.is_empty() {
+      data_sec.active(0, &ConstExpr::i32_const(rodata_base), registry.rodata.iter().copied());
+    }
     module.section(&data_sec);
   }
 
@@ -2169,6 +2245,10 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   wasmparser::Validator::new()
     .validate_all(&bytes)
     .map_err(|err| PerceusCodegenError::new("module", format!("emitted invalid WebAssembly: {err}")))?;
+
+  if options.boundary == crate::WasmBoundary::Component && !options.emit_core {
+    return crate::perceus_component::package_perceus_component(bytes, options, &comp_plan);
+  }
 
   Ok(bytes)
 }
@@ -2182,16 +2262,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
 /// (`>= 1024` bytes) free-list head lives at `640`. Heap bump allocation starts at 1024.
 const FREE_LIST_TABLE_BASE: i32 = 64;
 const FREE_LIST_BUCKETS: i32 = 128;
-const FREE_LIST_MAX_BYTES: i32 = FREE_LIST_BUCKETS * 8;
-const LARGE_BLOCK_SIZE_TAG: i32 = 0xFFFF;
+pub(crate) const FREE_LIST_MAX_BYTES: i32 = FREE_LIST_BUCKETS * 8;
+pub(crate) const LARGE_BLOCK_SIZE_TAG: i32 = 0xFFFF;
 const LARGE_BLOCK_KIND_ONLY: i32 = LARGE_BLOCK_SIZE_TAG << 16;
 const LARGE_BLOCK_PREFIX_BYTES: i32 = 8;
 const LARGE_BLOCK_MIN_SPLIT_REM: i32 = FREE_LIST_MAX_BYTES + LARGE_BLOCK_PREFIX_BYTES;
 const LARGE_FREE_LIST_HEAD: i32 = 640;
-const HEAP_BASE: i32 = 1024;
-const MIN_ALLOC_BYTES: i32 = 16;
+pub(crate) const HEAP_BASE: i32 = 1024;
+pub(crate) const MIN_ALLOC_BYTES: i32 = 16;
 
-fn compute_header_size_tag(total_bytes: i32) -> i32 {
+pub(crate) fn compute_header_size_tag(total_bytes: i32) -> i32 {
   if total_bytes < FREE_LIST_MAX_BYTES {
     total_bytes
   } else {
@@ -2200,21 +2280,21 @@ fn compute_header_size_tag(total_bytes: i32) -> i32 {
 }
 
 /// Built-in heap object descriptor IDs stored in `header_word1 & 0xFFFF`.
-const DESC_STRING: i32 = 1;
-const DESC_LIST_SCALAR: i32 = 2;
-const DESC_LIST_HEAP: i32 = 3;
-const DESC_SET_SCALAR: i32 = 4;
-const DESC_SET_HEAP: i32 = 5;
-const DESC_MAP_SS: i32 = 6;
-const DESC_MAP_SH: i32 = 7;
-const DESC_MAP_HS: i32 = 8;
-const DESC_MAP_HH: i32 = 9;
-const DESC_CLOSURE_SCALAR: i32 = 10;
-const DESC_ANY: i32 = 11;
-const DESC_DYN_TRAIT: i32 = 12;
+pub(crate) const DESC_STRING: i32 = 1;
+pub(crate) const DESC_LIST_SCALAR: i32 = 2;
+pub(crate) const DESC_LIST_HEAP: i32 = 3;
+pub(crate) const DESC_SET_SCALAR: i32 = 4;
+pub(crate) const DESC_SET_HEAP: i32 = 5;
+pub(crate) const DESC_MAP_SS: i32 = 6;
+pub(crate) const DESC_MAP_SH: i32 = 7;
+pub(crate) const DESC_MAP_HS: i32 = 8;
+pub(crate) const DESC_MAP_HH: i32 = 9;
+pub(crate) const DESC_CLOSURE_SCALAR: i32 = 10;
+pub(crate) const DESC_ANY: i32 = 11;
+pub(crate) const DESC_DYN_TRAIT: i32 = 12;
 const DESC_REF_SCALAR: i32 = 13;
 const DESC_REF_HEAP: i32 = 14;
-const DESC_BUFFER: i32 = 15;
+pub(crate) const DESC_BUFFER: i32 = 15;
 const DESC_ANON_ENUM: i32 = 16;
 const DESC_BUF_LIST: i32 = 17;
 const FIRST_NOMINAL_DESC_ID: i32 = 20;
@@ -2225,7 +2305,7 @@ const DYN_TRAIT_KIND_AND_SIZE: i32 = (BOXED_EXISTENTIAL_BYTES << 16) | DESC_DYN_
 const F64_FMT_SCRATCH_BASE: i32 = 576;
 const F64_FMT_SCRATCH_END: i32 = 640;
 
-fn map_desc_id(key_heap: bool, val_heap: bool) -> i32 {
+pub(crate) fn map_desc_id(key_heap: bool, val_heap: bool) -> i32 {
   match (key_heap, val_heap) {
     (false, false) => DESC_MAP_SS,
     (false, true) => DESC_MAP_SH,
@@ -2240,40 +2320,42 @@ const GLOBAL_TOTAL_ALLOCS: u32 = 2;
 const GLOBAL_REUSE_HITS: u32 = 3;
 const GLOBAL_LARGE_FREE_FINGER: u32 = 4;
 const GLOBAL_REFS_INITED: u32 = 5;
+const GLOBAL_NUMBER_STACK: u32 = 6;
 
-const FN_ALLOC: u32 = 0;
-const FN_FREE: u32 = 1;
-const FN_RC_DUP: u32 = 2;
-const FN_RC_DROP_CHILDREN: u32 = 3;
-const FN_RC_DROP: u32 = 4;
-const FN_RC_DROP_REUSE: u32 = 5;
-const FN_ALLOC_REUSE: u32 = 6;
-const FN_LIVE_ALLOCS: u32 = 7;
-const FN_TOTAL_ALLOCS: u32 = 8;
-const FN_REUSE_HITS: u32 = 9;
-const FN_HEAP_PTR: u32 = 10;
-const FN_STR_FROM_RODATA: u32 = 11;
-const FN_STR_CONCAT: u32 = 12;
-const FN_STR_EQ_BORROW: u32 = 13;
-const FN_STR_CHAR_COUNT: u32 = 14;
-const FN_LIST_PREPARE_APPEND: u32 = 15;
-const FN_LIST_PREPARE_PREPEND: u32 = 16;
-const FN_MAP_PREPARE_INSERT: u32 = 17;
-const FN_MAP_PREPARE_OVERWRITE: u32 = 18;
-const FN_MAP_REMOVE_AT: u32 = 19;
-const FN_SET_REMOVE_AT: u32 = 20;
-const FN_STR_CHAR_TO_BYTE: u32 = 21;
-const FN_F64_TO_STR: u32 = 22;
-const FN_POW_F64: u32 = 23;
-const FN_WASI_WRITE_ALL: u32 = 24;
-const FN_ANY_EQ_BORROW: u32 = 25;
-const FN_DISPATCH_EQ_BORROW: u32 = 26;
-const FN_DISPATCH_HASH_BORROW: u32 = 27;
-const FN_SIN_F64: u32 = 28;
-const FN_COS_F64: u32 = 29;
-const RUNTIME_FN_COUNT: u32 = 30;
+pub(crate) const FN_ALLOC: u32 = 0;
+pub(crate) const FN_FREE: u32 = 1;
+pub(crate) const FN_RC_DUP: u32 = 2;
+pub(crate) const FN_RC_DROP_CHILDREN: u32 = 3;
+pub(crate) const FN_RC_DROP: u32 = 4;
+pub(crate) const FN_RC_DROP_REUSE: u32 = 5;
+pub(crate) const FN_ALLOC_REUSE: u32 = 6;
+pub(crate) const FN_LIVE_ALLOCS: u32 = 7;
+pub(crate) const FN_TOTAL_ALLOCS: u32 = 8;
+pub(crate) const FN_REUSE_HITS: u32 = 9;
+pub(crate) const FN_HEAP_PTR: u32 = 10;
+pub(crate) const FN_STR_FROM_RODATA: u32 = 11;
+pub(crate) const FN_STR_CONCAT: u32 = 12;
+pub(crate) const FN_STR_EQ_BORROW: u32 = 13;
+pub(crate) const FN_STR_CHAR_COUNT: u32 = 14;
+pub(crate) const FN_LIST_PREPARE_APPEND: u32 = 15;
+pub(crate) const FN_LIST_PREPARE_PREPEND: u32 = 16;
+pub(crate) const FN_MAP_PREPARE_INSERT: u32 = 17;
+pub(crate) const FN_MAP_PREPARE_OVERWRITE: u32 = 18;
+pub(crate) const FN_MAP_REMOVE_AT: u32 = 19;
+pub(crate) const FN_SET_REMOVE_AT: u32 = 20;
+pub(crate) const FN_STR_CHAR_TO_BYTE: u32 = 21;
+pub(crate) const FN_F64_TO_STR: u32 = 22;
+pub(crate) const FN_POW_F64: u32 = 23;
+pub(crate) const FN_WASI_WRITE_ALL: u32 = 24;
+pub(crate) const FN_ANY_EQ_BORROW: u32 = 25;
+pub(crate) const FN_DISPATCH_EQ_BORROW: u32 = 26;
+pub(crate) const FN_DISPATCH_HASH_BORROW: u32 = 27;
+pub(crate) const FN_SIN_F64: u32 = 28;
+const BUFFER_UTF8_ERROR: &[u8] = b"invalid UTF-8 bytes";
+pub(crate) const FN_COS_F64: u32 = 29;
+pub(crate) const RUNTIME_FN_COUNT: u32 = 30;
 
-fn mem_u8(offset: u64) -> MemArg {
+pub(crate) fn mem_u8(offset: u64) -> MemArg {
   MemArg {
     offset,
     align: 0,
@@ -2281,7 +2363,7 @@ fn mem_u8(offset: u64) -> MemArg {
   }
 }
 
-fn mem_i32(offset: u64) -> MemArg {
+pub(crate) fn mem_i32(offset: u64) -> MemArg {
   MemArg {
     offset,
     align: 2,
@@ -2289,7 +2371,7 @@ fn mem_i32(offset: u64) -> MemArg {
   }
 }
 
-fn mem_f64(offset: u64) -> MemArg {
+pub(crate) fn mem_f64(offset: u64) -> MemArg {
   MemArg {
     offset,
     align: 3,
@@ -2301,7 +2383,7 @@ fn mem_f64(offset: u64) -> MemArg {
 // Type Mapping & Nominal Layout Registry
 // ---------------------------------------------------------------------------
 
-fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
+pub(crate) fn unwrap_schema_alias(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
   let CalcitTypeAnnotation::TypeRef(name, args) = ty else {
     return None;
   };
@@ -2361,7 +2443,7 @@ fn qualify_unqualified_type_refs(ty: &Arc<CalcitTypeAnnotation>, ns: &str, gener
   }
 }
 
-fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
+pub(crate) fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
   match ty {
     CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => ValType::F64,
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty)
@@ -2375,10 +2457,10 @@ fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
 }
 
 #[derive(Clone, Debug)]
-struct UserFnInfo {
-  func_idx: u32,
-  param_types: Vec<ValType>,
-  ret_type: ValType,
+pub(crate) struct UserFnInfo {
+  pub(crate) func_idx: u32,
+  pub(crate) param_types: Vec<ValType>,
+  pub(crate) ret_type: ValType,
 }
 
 #[derive(Clone, Debug)]
@@ -2417,36 +2499,40 @@ struct GlobalFnWrapper {
 }
 
 #[derive(Clone, Debug)]
-struct StructFieldLayout {
-  tag: EdnTag,
-  ty: Arc<CalcitTypeAnnotation>,
-  val_type: ValType,
-  ownership: RcOwnershipClass,
+pub(crate) struct StructFieldLayout {
+  pub(crate) tag: EdnTag,
+  pub(crate) ty: Arc<CalcitTypeAnnotation>,
+  pub(crate) val_type: ValType,
+  pub(crate) ownership: RcOwnershipClass,
 }
 
 #[derive(Clone, Debug)]
-struct StructLayout {
-  desc_id: i32,
-  base_key: String,
-  short_name_tag_id: i32,
-  struct_def_id: i32,
-  field_tag_ids: Vec<i32>,
-  fields: Vec<StructFieldLayout>,
-  total_bytes: i32,
-  kind_and_size: i32,
+pub(crate) struct StructLayout {
+  pub(crate) desc_id: i32,
+  pub(crate) base_key: String,
+  pub(crate) short_name_tag_id: i32,
+  pub(crate) struct_def_id: i32,
+  pub(crate) field_tag_ids: Vec<i32>,
+  pub(crate) fields: Vec<StructFieldLayout>,
+  pub(crate) total_bytes: i32,
+  pub(crate) kind_and_size: i32,
 }
 
 impl StructLayout {
-  fn has_heap_fields(&self) -> bool {
+  pub(crate) fn has_heap_fields(&self) -> bool {
     self.fields.iter().any(|f| f.ownership.is_heap_managed())
   }
 
-  fn field_offset(&self, index: usize) -> u64 {
+  pub(crate) fn field_offset(&self, index: usize) -> u64 {
     let base = if self.base_key == "calcit.core/Tuple" { 16 } else { 8 };
     base + (index as u64) * 8
   }
 
-  fn resolve_field_index(&self, field: &EdnTag, hint: Option<usize>) -> Option<usize> {
+  pub(crate) fn nominal_field_offset(index: usize) -> u64 {
+    8 + (index as u64) * 8
+  }
+
+  pub(crate) fn resolve_field_index(&self, field: &EdnTag, hint: Option<usize>) -> Option<usize> {
     if let Some(idx) = hint
       && self.fields.get(idx).is_some_and(|f| &f.tag == field)
     {
@@ -2457,34 +2543,34 @@ impl StructLayout {
 }
 
 #[derive(Clone, Debug)]
-struct EnumVariantLayout {
-  tag: EdnTag,
-  payload_types: Vec<Arc<CalcitTypeAnnotation>>,
-  payloads: Vec<(ValType, RcOwnershipClass)>,
+pub(crate) struct EnumVariantLayout {
+  pub(crate) tag: EdnTag,
+  pub(crate) payload_types: Vec<Arc<CalcitTypeAnnotation>>,
+  pub(crate) payloads: Vec<(ValType, RcOwnershipClass)>,
 }
 
 #[derive(Clone, Debug)]
-struct EnumLayout {
-  desc_id: i32,
-  base_key: String,
-  variants: Vec<EnumVariantLayout>,
-  total_bytes: i32,
-  kind_and_size: i32,
+pub(crate) struct EnumLayout {
+  pub(crate) desc_id: i32,
+  pub(crate) base_key: String,
+  pub(crate) variants: Vec<EnumVariantLayout>,
+  pub(crate) total_bytes: i32,
+  pub(crate) kind_and_size: i32,
 }
 
 impl EnumLayout {
-  fn has_heap_payloads(&self) -> bool {
+  pub(crate) fn has_heap_payloads(&self) -> bool {
     self
       .variants
       .iter()
       .any(|v| v.payloads.iter().any(|(_, own)| own.is_heap_managed()))
   }
 
-  fn payload_offset(index: usize) -> u64 {
+  pub(crate) fn payload_offset(index: usize) -> u64 {
     16 + (index as u64) * 8
   }
 
-  fn resolve_variant_index(&self, tag: &EdnTag, hint: Option<usize>) -> Option<usize> {
+  pub(crate) fn resolve_variant_index(&self, tag: &EdnTag, hint: Option<usize>) -> Option<usize> {
     if let Some(idx) = hint
       && self.variants.get(idx).is_some_and(|v| &v.tag == tag)
     {
@@ -2495,16 +2581,16 @@ impl EnumLayout {
 }
 
 #[derive(Clone, Debug)]
-struct StructFieldTemplate {
-  tag: EdnTag,
-  ty: Arc<CalcitTypeAnnotation>,
+pub(crate) struct StructFieldTemplate {
+  pub(crate) tag: EdnTag,
+  pub(crate) ty: Arc<CalcitTypeAnnotation>,
 }
 
 #[derive(Clone, Debug)]
-struct StructTemplate {
-  base_key: String,
-  generics: Vec<Arc<str>>,
-  fields: Vec<StructFieldTemplate>,
+pub(crate) struct StructTemplate {
+  pub(crate) base_key: String,
+  pub(crate) generics: Vec<Arc<str>>,
+  pub(crate) fields: Vec<StructFieldTemplate>,
 }
 
 impl StructTemplate {
@@ -2540,19 +2626,90 @@ impl StructTemplate {
       fields,
     }
   }
+
+  pub(crate) fn builtin_core_struct(stripped: &str) -> Option<Self> {
+    let str_ty = || Arc::new(CalcitTypeAnnotation::String);
+    let num_ty = || Arc::new(CalcitTypeAnnotation::Number);
+    let tref = |name: &'static str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name), Arc::new(Vec::new())));
+    match stripped {
+      "calcit.core/FsPath" | "FsPath" => Some(Self {
+        base_key: "calcit.core/FsPath".to_owned(),
+        generics: Vec::new(),
+        fields: vec![StructFieldTemplate {
+          tag: EdnTag::new("value"),
+          ty: str_ty(),
+        }],
+      }),
+      "calcit.core/HttpHeader" | "HttpHeader" => Some(Self {
+        base_key: "calcit.core/HttpHeader".to_owned(),
+        generics: Vec::new(),
+        fields: vec![
+          StructFieldTemplate {
+            tag: EdnTag::new("name"),
+            ty: str_ty(),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("value"),
+            ty: str_ty(),
+          },
+        ],
+      }),
+      "calcit.core/HttpRequest" | "HttpRequest" => Some(Self {
+        base_key: "calcit.core/HttpRequest".to_owned(),
+        generics: Vec::new(),
+        fields: vec![
+          StructFieldTemplate {
+            tag: EdnTag::new("body"),
+            ty: tref("calcit.core/HttpBody"),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("headers"),
+            ty: Arc::new(CalcitTypeAnnotation::List(tref("calcit.core/HttpHeader"))),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("method"),
+            ty: tref("calcit.core/HttpMethod"),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("path"),
+            ty: str_ty(),
+          },
+        ],
+      }),
+      "calcit.core/HttpResponse" | "HttpResponse" => Some(Self {
+        base_key: "calcit.core/HttpResponse".to_owned(),
+        generics: Vec::new(),
+        fields: vec![
+          StructFieldTemplate {
+            tag: EdnTag::new("body"),
+            ty: tref("calcit.core/HttpBody"),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("headers"),
+            ty: Arc::new(CalcitTypeAnnotation::List(tref("calcit.core/HttpHeader"))),
+          },
+          StructFieldTemplate {
+            tag: EdnTag::new("status"),
+            ty: num_ty(),
+          },
+        ],
+      }),
+      _ => None,
+    }
+  }
 }
 
 #[derive(Clone, Debug)]
-struct EnumVariantTemplate {
-  tag: EdnTag,
-  payload_types: Vec<Arc<CalcitTypeAnnotation>>,
+pub(crate) struct EnumVariantTemplate {
+  pub(crate) tag: EdnTag,
+  pub(crate) payload_types: Vec<Arc<CalcitTypeAnnotation>>,
 }
 
 #[derive(Clone, Debug)]
-struct EnumTemplate {
-  base_key: String,
-  generics: Vec<Arc<str>>,
-  variants: Vec<EnumVariantTemplate>,
+pub(crate) struct EnumTemplate {
+  pub(crate) base_key: String,
+  pub(crate) generics: Vec<Arc<str>>,
+  pub(crate) variants: Vec<EnumVariantTemplate>,
 }
 
 impl EnumTemplate {
@@ -2636,9 +2793,80 @@ impl EnumTemplate {
       ],
     }
   }
+
+  pub(crate) fn builtin_core_enum(stripped: &str) -> Option<Self> {
+    let str_ty = || Arc::new(CalcitTypeAnnotation::String);
+    let num_ty = || Arc::new(CalcitTypeAnnotation::Number);
+    let bool_ty = || Arc::new(CalcitTypeAnnotation::Bool);
+    let buf_ty = || Arc::new(CalcitTypeAnnotation::Buffer);
+    let tref = |name: &'static str| Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name), Arc::new(Vec::new())));
+    let v = |tag: &'static str, payloads: Vec<Arc<CalcitTypeAnnotation>>| EnumVariantTemplate {
+      tag: EdnTag::new(tag),
+      payload_types: payloads,
+    };
+    match stripped {
+      "calcit.core/Option" | "Option" => Some(Self::builtin_option()),
+      "calcit.core/Result" | "Result" => Some(Self::builtin_result()),
+      "calcit.core/JsonValue" | "JsonValue" => {
+        let jv = || tref("calcit.core/JsonValue");
+        Some(Self {
+          base_key: "calcit.core/JsonValue".to_owned(),
+          generics: Vec::new(),
+          variants: vec![
+            v("array", vec![Arc::new(CalcitTypeAnnotation::List(jv()))]),
+            v("bool", vec![bool_ty()]),
+            v("null", Vec::new()),
+            v("number", vec![num_ty()]),
+            v("object", vec![Arc::new(CalcitTypeAnnotation::Map(str_ty(), jv()))]),
+            v("string", vec![str_ty()]),
+          ],
+        })
+      }
+      "calcit.core/EdnValue" | "EdnValue" => {
+        let ev = || tref("calcit.core/EdnValue");
+        Some(Self {
+          base_key: "calcit.core/EdnValue".to_owned(),
+          generics: Vec::new(),
+          variants: vec![
+            v("bool", vec![bool_ty()]),
+            v("list", vec![Arc::new(CalcitTypeAnnotation::List(ev()))]),
+            v("map", vec![Arc::new(CalcitTypeAnnotation::Map(ev(), ev()))]),
+            v("nil", Vec::new()),
+            v("number", vec![num_ty()]),
+            v("set", vec![Arc::new(CalcitTypeAnnotation::Set(ev()))]),
+            v("string", vec![str_ty()]),
+            v("symbol", vec![str_ty()]),
+            v("tag", vec![str_ty()]),
+          ],
+        })
+      }
+      "calcit.core/HttpMethod" | "HttpMethod" => Some(Self {
+        base_key: "calcit.core/HttpMethod".to_owned(),
+        generics: Vec::new(),
+        variants: vec![
+          v("connect", Vec::new()),
+          v("delete", Vec::new()),
+          v("get", Vec::new()),
+          v("head", Vec::new()),
+          v("options", Vec::new()),
+          v("other", vec![str_ty()]),
+          v("patch", Vec::new()),
+          v("post", Vec::new()),
+          v("put", Vec::new()),
+          v("trace", Vec::new()),
+        ],
+      }),
+      "calcit.core/HttpBody" | "HttpBody" => Some(Self {
+        base_key: "calcit.core/HttpBody".to_owned(),
+        generics: Vec::new(),
+        variants: vec![v("bytes", vec![buf_ty()]), v("empty", Vec::new()), v("text", vec![str_ty()])],
+      }),
+      _ => None,
+    }
+  }
 }
 
-fn extract_applied_type_args(ty: &CalcitTypeAnnotation) -> Vec<Arc<CalcitTypeAnnotation>> {
+pub(crate) fn extract_applied_type_args(ty: &CalcitTypeAnnotation) -> Vec<Arc<CalcitTypeAnnotation>> {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return extract_applied_type_args(expanded.as_ref());
   }
@@ -2653,7 +2881,7 @@ fn extract_applied_type_args(ty: &CalcitTypeAnnotation) -> Vec<Arc<CalcitTypeAnn
   }
 }
 
-fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
+pub(crate) fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
   match ty {
     CalcitTypeAnnotation::List(elem) => Some(elem.clone()),
     CalcitTypeAnnotation::Tuple(slots) => CalcitTypeAnnotation::homogeneous_tuple_item(slots).cloned(),
@@ -2663,7 +2891,7 @@ fn extract_list_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnn
   }
 }
 
-fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
+pub(crate) fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnnotation>> {
   match ty {
     CalcitTypeAnnotation::Set(elem) => Some(elem.clone()),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_set_elem_type(r.as_ref())),
@@ -2672,7 +2900,7 @@ fn extract_set_elem_type(ty: &CalcitTypeAnnotation) -> Option<Arc<CalcitTypeAnno
   }
 }
 
-fn extract_map_kv_types(ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
+pub(crate) fn extract_map_kv_types(ty: &CalcitTypeAnnotation) -> Option<(Arc<CalcitTypeAnnotation>, Arc<CalcitTypeAnnotation>)> {
   match ty {
     CalcitTypeAnnotation::Map(k, v) => Some((k.clone(), v.clone())),
     CalcitTypeAnnotation::TypeRef(..) => unwrap_schema_alias(ty).and_then(|r| extract_map_kv_types(r.as_ref())),
@@ -2735,13 +2963,17 @@ fn merge_type_evidence(lhs: &Arc<CalcitTypeAnnotation>, rhs: &Arc<CalcitTypeAnno
         Arc::new(merge_type_arg_slices(a_args, b_args)),
       ))
     }
-    (
-      CalcitTypeAnnotation::TypeRef(name, a_args),
-      CalcitTypeAnnotation::TypeRef(_, b_args) | CalcitTypeAnnotation::Enum(_, b_args) | CalcitTypeAnnotation::Struct(_, b_args),
-    ) => Arc::new(CalcitTypeAnnotation::TypeRef(
-      name.clone(),
+    (CalcitTypeAnnotation::TypeRef(..), CalcitTypeAnnotation::StructValue(_) | CalcitTypeAnnotation::EnumValue(_)) => rhs.clone(),
+    (CalcitTypeAnnotation::TypeRef(_, a_args), CalcitTypeAnnotation::Struct(def, b_args)) => Arc::new(CalcitTypeAnnotation::Struct(
+      def.clone(),
       Arc::new(merge_type_arg_slices(a_args, b_args)),
     )),
+    (CalcitTypeAnnotation::TypeRef(name, a_args), CalcitTypeAnnotation::TypeRef(_, b_args) | CalcitTypeAnnotation::Enum(_, b_args)) => {
+      Arc::new(CalcitTypeAnnotation::TypeRef(
+        name.clone(),
+        Arc::new(merge_type_arg_slices(a_args, b_args)),
+      ))
+    }
     (CalcitTypeAnnotation::Fn(fa), CalcitTypeAnnotation::Fn(fb)) => {
       let mut merged = fa.as_ref().clone();
       merged.arg_types = merge_type_arg_slices(&fa.arg_types, &fb.arg_types);
@@ -2774,9 +3006,9 @@ fn contains_incomplete_type_slot(ty: &CalcitTypeAnnotation) -> bool {
   }
 }
 
-type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnotation>>>;
+pub(crate) type LocalEffTypeMap = HashMap<PerceusLocal, Vec<Arc<CalcitTypeAnnotation>>>;
 
-fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
+pub(crate) fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
   if let Some(expanded) = unwrap_schema_alias(ty) {
     return classify_ownership(expanded.as_ref());
   }
@@ -2788,7 +3020,7 @@ fn classify_ownership(ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
   raw_classify_ownership(ty)
 }
 
-fn effective_ownership(raw: RcOwnershipClass, eff_ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
+pub(crate) fn effective_ownership(raw: RcOwnershipClass, eff_ty: &CalcitTypeAnnotation) -> RcOwnershipClass {
   let eff_own = classify_ownership(eff_ty);
   if eff_own.is_scalar() && !matches!(eff_ty, CalcitTypeAnnotation::Never) {
     RcOwnershipClass::UnboxedScalar
@@ -2809,7 +3041,7 @@ fn is_result_type_annotation(ty: &CalcitTypeAnnotation) -> bool {
   }
 }
 
-fn resolve_enum_variant_payload_type(
+pub(crate) fn resolve_enum_variant_payload_type(
   enum_def: Option<&Arc<CalcitEnumDef>>,
   scrut_ty: &CalcitTypeAnnotation,
   tag: &EdnTag,
@@ -2849,10 +3081,58 @@ fn resolve_enum_variant_payload_type(
   }
 }
 
+fn extract_literal_tag(mut expr: &PerceusExpr) -> Option<&EdnTag> {
+  loop {
+    match &expr.kind {
+      PerceusExprKind::Dup { body, .. } | PerceusExprKind::Drop { body, .. } | PerceusExprKind::DropReuse { body, .. } => expr = body,
+      PerceusExprKind::Literal(TypedLiteral::Tag(tag)) => return Some(tag),
+      _ => return None,
+    }
+  }
+}
+
+fn resolve_struct_field_eff_type(
+  target_ty: &CalcitTypeAnnotation,
+  field_name: &str,
+  field_index: Option<usize>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  if let Some(expanded) = unwrap_schema_alias(target_ty) {
+    return resolve_struct_field_eff_type(expanded.as_ref(), field_name, field_index);
+  }
+  let tmpl = if let Some(def) = target_ty.resolve_to_struct() {
+    StructTemplate::from_def(&def, None)
+  } else if let CalcitTypeAnnotation::TypeRef(name, _) = target_ty {
+    let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+    StructTemplate::builtin_core_struct(stripped)?
+  } else {
+    return None;
+  };
+  let applied = extract_applied_type_args(target_ty);
+  let field_spec = field_index
+    .and_then(|idx| tmpl.fields.get(idx))
+    .filter(|f| f.tag.ref_str() == field_name)
+    .or_else(|| tmpl.fields.iter().find(|f| f.tag.ref_str() == field_name))?;
+  if tmpl.generics.is_empty() || applied.is_empty() {
+    Some(field_spec.ty.clone())
+  } else {
+    let mut bindings = HashMap::new();
+    for (g, arg) in tmpl.generics.iter().zip(applied.iter()) {
+      bindings.insert(g.clone(), arg.clone());
+    }
+    Some(field_spec.ty.substitute_type_vars(&bindings))
+  }
+}
+
 /// Resolve concrete expression type when an `If`/`Match` branch has an unconstructed
 /// `Never` slot (e.g. `(if flag None (Some 12))`, `(if flag ([]) ([] |a))`, `(let? ...)`)
 /// or an inline generic call carries an uninstantiated `TypeVar`.
-fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> Arc<CalcitTypeAnnotation> {
+pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTypeMap) -> Arc<CalcitTypeAnnotation> {
+  if let PerceusExprKind::Local { sym, idx } = &expr.kind {
+    let key = PerceusLocal::new(sym.clone(), *idx);
+    if let Some(bound) = local_types.get(&key).and_then(|stack| stack.last()) {
+      return merge_type_evidence(&expr.ty, bound);
+    }
+  }
   if !contains_incomplete_type_slot(expr.ty.as_ref()) {
     return expr.ty.clone();
   }
@@ -2949,10 +3229,23 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
       }
       Arc::new(CalcitTypeAnnotation::Map(k_acc, v_acc))
     }
-    PerceusExprKind::CallDynamic { callee, .. } => resolve_effective_expr_type(callee, local_types)
-      .resolve_to_fn()
-      .map(|sig| sig.return_type.clone())
-      .unwrap_or_else(|| expr.ty.clone()),
+    PerceusExprKind::CallDynamic { callee, args } => {
+      if args.len() == 1
+        && let Some(tag) = extract_literal_tag(callee)
+      {
+        let target_eff = resolve_effective_expr_type(&args[0], local_types);
+        if let Some(ft) = resolve_struct_field_eff_type(target_eff.as_ref(), tag.ref_str(), None) {
+          return ft;
+        }
+        if let Some((_, vt)) = extract_map_kv_types(target_eff.as_ref()) {
+          return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![vt])));
+        }
+      }
+      resolve_effective_expr_type(callee, local_types)
+        .resolve_to_fn()
+        .map(|sig| sig.return_type.clone())
+        .unwrap_or_else(|| expr.ty.clone())
+    }
     PerceusExprKind::Lambda { captures, func } => {
       let mut inner_locals = LocalEffTypeMap::new();
       for p in &func.params {
@@ -3186,10 +3479,61 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
         }
         Arc::new(CalcitTypeAnnotation::Map(k_acc, v_acc))
       }
-      "str" | "to-string" | "subs" | "trim" | "replace" => Arc::new(CalcitTypeAnnotation::String),
+      "str" | "to-string" | "subs" | "trim" | "replace" | "json:stringify" | "json-stringify" | "json:pretty" | "json-pretty"
+      | "format-cirru-edn" | "edn:format" | "buffer->utf8" => Arc::new(CalcitTypeAnnotation::String),
+      "&buffer" => Arc::new(CalcitTypeAnnotation::Buffer),
       "println" | "echo" | "eprintln" => Arc::new(CalcitTypeAnnotation::Unit),
       "integer?" | "starts-with?" | "ends-with?" => Arc::new(CalcitTypeAnnotation::Bool),
-      "pow" => Arc::new(CalcitTypeAnnotation::Number),
+      "pow" | "&buffer:count" | "count" | "len" => Arc::new(CalcitTypeAnnotation::Number),
+      "get-args" => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      "get-env" => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Option"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]),
+      )),
+      "read-stdin-text" => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)]),
+      )),
+      "fs:path" => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new()))),
+      "json:parse" | "&try-parse-json-value" => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::TypeRef(
+            Arc::from("calcit.core/JsonValue"),
+            Arc::new(Vec::new()),
+          )),
+          Arc::new(CalcitTypeAnnotation::String),
+        ]),
+      )),
+      "edn:parse" | "&edn:parse-pure" => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::TypeRef(
+            Arc::from("calcit.core/EdnValue"),
+            Arc::new(Vec::new()),
+          )),
+          Arc::new(CalcitTypeAnnotation::String),
+        ]),
+      )),
+      "&tuple" => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+        args.iter().map(|a| resolve_effective_expr_type(a, local_types)).collect(),
+      ))),
+      "&tuple:nth" => {
+        if let (Some(tup), Some(idx_expr)) = (args.first(), args.get(1)) {
+          let tup_eff = resolve_effective_expr_type(tup, local_types);
+          if let (CalcitTypeAnnotation::Tuple(slots), PerceusExprKind::Literal(TypedLiteral::Number(n))) =
+            (tup_eff.as_ref(), &idx_expr.kind)
+            && *n >= 0.0
+            && let Some(slot_ty) = slots.get(*n as usize)
+          {
+            slot_ty.clone()
+          } else {
+            expr.ty.clone()
+          }
+        } else {
+          expr.ty.clone()
+        }
+      }
       "include" | "exclude" => {
         if let Some(recv) = args.first() {
           let recv_eff = resolve_effective_expr_type(recv, local_types);
@@ -3205,11 +3549,67 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
           expr.ty.clone()
         }
       }
-      "map" | "&list:map" => args
+      "&list:map" => args
         .get(1)
         .and_then(|cb| resolve_effective_expr_type(cb, local_types).resolve_to_fn())
         .map(|sig| Arc::new(CalcitTypeAnnotation::List(sig.return_type.clone())))
         .unwrap_or_else(|| expr.ty.clone()),
+      "map" | "option:map" | "result:map" => {
+        let recv_eff = args.first().map(|r| resolve_effective_expr_type(r, local_types));
+        let cb_ret = args
+          .get(1)
+          .and_then(|cb| resolve_effective_expr_type(cb, local_types).resolve_to_fn())
+          .map(|sig| sig.return_type.clone());
+        match (callee_def.as_ref(), recv_eff, cb_ret) {
+          ("option:map", _, Some(ret)) => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![ret]))),
+          ("map", Some(r), Some(ret)) if r.is_option_type() => {
+            Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![ret])))
+          }
+          ("result:map", r_opt, Some(ret)) => {
+            let err_ty = r_opt
+              .and_then(|r| extract_applied_type_args(r.as_ref()).get(1).cloned())
+              .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+            Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![ret, err_ty]),
+            ))
+          }
+          ("map", Some(r), Some(ret)) if is_result_type_annotation(r.as_ref()) => {
+            let err_ty = extract_applied_type_args(r.as_ref())
+              .get(1)
+              .cloned()
+              .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+            Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![ret, err_ty]),
+            ))
+          }
+          ("map", _, Some(ret)) => Arc::new(CalcitTypeAnnotation::List(ret)),
+          _ => expr.ty.clone(),
+        }
+      }
+      "and-then" | "option:and-then" | "result:and-then" => {
+        let recv_eff = args.first().map(|r| resolve_effective_expr_type(r, local_types));
+        let cb_ret = args
+          .get(1)
+          .and_then(|cb| resolve_effective_expr_type(cb, local_types).resolve_to_fn())
+          .map(|sig| sig.return_type.clone());
+        match (recv_eff, cb_ret) {
+          (Some(r), Some(ret)) if is_result_type_annotation(r.as_ref()) => {
+            let err_ty = extract_applied_type_args(r.as_ref())
+              .get(1)
+              .cloned()
+              .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
+            let base = Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![Arc::new(CalcitTypeAnnotation::Never), err_ty]),
+            ));
+            merge_type_evidence(&ret, &base)
+          }
+          (_, Some(ret)) => ret,
+          _ => expr.ty.clone(),
+        }
+      }
       "reduce" | "foldl" => {
         let init_ty = args.get(1).map(|init| resolve_effective_expr_type(init, local_types));
         let cb_ret = args
@@ -3316,7 +3716,23 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
           }
         }
         "dissoc" | "filter" | "reverse" | "rest" | "slice" | "empty" => recv_eff,
-        "to-string" | "subs" | "trim" | "replace" | "join-string" => Arc::new(CalcitTypeAnnotation::String),
+        "to-string" | "subs" | "trim" | "replace" | "join-string" | "to-json" | "to-json-pretty" | "to-edn" => {
+          Arc::new(CalcitTypeAnnotation::String)
+        }
+        "to-utf8-bytes" => Arc::new(CalcitTypeAnnotation::Buffer),
+        "count" | "len" | "byte-length" => Arc::new(CalcitTypeAnnotation::Number),
+        "read-text" => Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from("calcit.core/Result"),
+          Arc::new(vec![Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)]),
+        )),
+        "read-bytes" => Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from("calcit.core/Result"),
+          Arc::new(vec![Arc::new(CalcitTypeAnnotation::Buffer), Arc::new(CalcitTypeAnnotation::String)]),
+        )),
+        "write-text!" | "write-bytes!" => Arc::new(CalcitTypeAnnotation::TypeRef(
+          Arc::from("calcit.core/Result"),
+          Arc::new(vec![Arc::new(CalcitTypeAnnotation::Unit), Arc::new(CalcitTypeAnnotation::String)]),
+        )),
         "find-index" => Arc::new(CalcitTypeAnnotation::TypeRef(
           Arc::from("calcit.core/Option"),
           Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
@@ -3425,6 +3841,10 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
           {
             sig.return_type.clone()
           } else if args.is_empty()
+            && let Some(ft) = resolve_struct_field_eff_type(recv_eff.as_ref(), clean, None)
+          {
+            ft
+          } else if args.is_empty()
             && let Some((_, vt)) = extract_map_kv_types(recv_eff.as_ref())
           {
             Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![vt])))
@@ -3433,6 +3853,14 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
           }
         }
       }
+    }
+    PerceusExprKind::StructFieldGet {
+      target,
+      field,
+      field_index,
+    } => {
+      let target_eff = resolve_effective_expr_type(target, local_types);
+      resolve_struct_field_eff_type(target_eff.as_ref(), field.ref_str(), *field_index).unwrap_or_else(|| expr.ty.clone())
     }
     PerceusExprKind::TraitCall {
       trait_def,
@@ -3660,7 +4088,27 @@ fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut LocalEffTyp
       | CalcitProc::NativeStrSlice
       | CalcitProc::NativeStrReplace
       | CalcitProc::Trim
-      | CalcitProc::NativeStrRest => Arc::new(CalcitTypeAnnotation::String),
+      | CalcitProc::NativeStrRest
+      | CalcitProc::FormatCirruEdn
+      | CalcitProc::JsonStringify => Arc::new(CalcitTypeAnnotation::String),
+      CalcitProc::NativeBuffer => Arc::new(CalcitTypeAnnotation::Buffer),
+      CalcitProc::GetArgs => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      CalcitProc::GetEnv => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Option"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]),
+      )),
+      CalcitProc::NativeReadStdinText | CalcitProc::NativeFsReadText => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)]),
+      )),
+      CalcitProc::NativeFsReadBytes => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::Buffer), Arc::new(CalcitTypeAnnotation::String)]),
+      )),
+      CalcitProc::NativeFsWriteText | CalcitProc::NativeFsWriteBytes => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![Arc::new(CalcitTypeAnnotation::Unit), Arc::new(CalcitTypeAnnotation::String)]),
+      )),
       CalcitProc::NativeStrFirst | CalcitProc::NativeStrNth => Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("calcit.core/Option"),
         Arc::new(vec![Arc::new(CalcitTypeAnnotation::String)]),
@@ -3766,12 +4214,12 @@ struct GlobalRefEntry {
 }
 
 #[derive(Default)]
-struct TypeRegistry {
+pub(crate) struct TypeRegistry {
   next_desc_id: i32,
   next_table_idx: u32,
-  named_structs: HashMap<String, Arc<CalcitStructDef>>,
+  pub(crate) named_structs: HashMap<String, Arc<CalcitStructDef>>,
   struct_namespaces: HashMap<String, String>,
-  named_enums: HashMap<String, Arc<CalcitEnumDef>>,
+  pub(crate) named_enums: HashMap<String, Arc<CalcitEnumDef>>,
   enum_namespaces: HashMap<String, String>,
   named_traits: HashMap<String, Arc<CalcitTrait>>,
   trait_namespaces: HashMap<String, String>,
@@ -3799,12 +4247,12 @@ struct TypeRegistry {
   any_type_ids: BTreeMap<String, i32>,
   boxed_any_types: BTreeMap<i32, Arc<CalcitTypeAnnotation>>,
   struct_def_ids: BTreeMap<String, i32>,
-  tag_ids: BTreeMap<String, i32>,
-  rodata: Vec<u8>,
+  pub(crate) tag_ids: BTreeMap<String, i32>,
+  pub(crate) rodata: Vec<u8>,
   string_pool: HashMap<Vec<u8>, (i32, i32)>,
-  uses_heap_list: bool,
-  uses_heap_set: bool,
-  uses_heap_map: bool,
+  pub(crate) uses_heap_list: bool,
+  pub(crate) uses_heap_set: bool,
+  pub(crate) uses_heap_map: bool,
   uses_heap_ref: bool,
   uses_any_box: bool,
   uses_dyn_box: bool,
@@ -3812,7 +4260,8 @@ struct TypeRegistry {
   uses_buf_list: bool,
   uses_type_of: bool,
   uses_stdio_line: bool,
-  uses_str_format: bool,
+  pub(crate) uses_buffer_to_utf8: bool,
+  pub(crate) uses_str_format: bool,
 }
 
 fn is_anonymous_enum_type_or_def(enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> bool {
@@ -3851,7 +4300,7 @@ impl TypeRegistry {
     self.next_desc_id
   }
 
-  fn intern_tag(&mut self, tag: &EdnTag) -> i32 {
+  pub(crate) fn intern_tag(&mut self, tag: &EdnTag) -> i32 {
     let key = tag.ref_str().to_owned();
     if let Some(&id) = self.tag_ids.get(&key) {
       return id;
@@ -3861,7 +4310,7 @@ impl TypeRegistry {
     id
   }
 
-  fn intern_string(&mut self, bytes: &[u8]) -> (i32, i32) {
+  pub(crate) fn intern_string(&mut self, bytes: &[u8]) -> (i32, i32) {
     if let Some(&loc) = self.string_pool.get(bytes) {
       return loc;
     }
@@ -3878,7 +4327,7 @@ impl TypeRegistry {
     loc
   }
 
-  fn lookup_string(&self, bytes: &[u8]) -> (i32, i32) {
+  pub(crate) fn lookup_string(&self, bytes: &[u8]) -> (i32, i32) {
     if bytes.is_empty() {
       return (HEAP_BASE, 0);
     }
@@ -3894,7 +4343,11 @@ impl TypeRegistry {
     id
   }
 
-  fn resolve_struct_template(&self, struct_def: Option<&Arc<CalcitStructDef>>, ty: &CalcitTypeAnnotation) -> Option<StructTemplate> {
+  pub(crate) fn resolve_struct_template(
+    &self,
+    struct_def: Option<&Arc<CalcitStructDef>>,
+    ty: &CalcitTypeAnnotation,
+  ) -> Option<StructTemplate> {
     if let Some(expanded) = unwrap_schema_alias(ty) {
       return self.resolve_struct_template(struct_def, expanded.as_ref());
     }
@@ -3943,7 +4396,7 @@ impl TypeRegistry {
           let ns = self.struct_namespaces.get(short).map(String::as_str);
           return Some(StructTemplate::from_def(def, ns));
         }
-        None
+        StructTemplate::builtin_core_struct(stripped)
       }
       CalcitTypeAnnotation::TypeSlot(slot) => {
         resolve_type_slot(slot.as_ref()).and_then(|resolved| self.resolve_struct_template(None, resolved.as_ref()))
@@ -3952,7 +4405,7 @@ impl TypeRegistry {
     }
   }
 
-  fn resolve_enum_template(&self, enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> Option<EnumTemplate> {
+  pub(crate) fn resolve_enum_template(&self, enum_def: Option<&Arc<CalcitEnumDef>>, ty: &CalcitTypeAnnotation) -> Option<EnumTemplate> {
     if is_anonymous_enum_type_or_def(enum_def, ty) {
       return None;
     }
@@ -3983,11 +4436,7 @@ impl TypeRegistry {
           let ns = self.enum_namespaces.get(short).map(String::as_str);
           return Some(EnumTemplate::from_def(def, ns));
         }
-        match stripped {
-          "calcit.core/Option" | "Option" => Some(EnumTemplate::builtin_option()),
-          "calcit.core/Result" | "Result" => Some(EnumTemplate::builtin_result()),
-          _ => None,
-        }
+        EnumTemplate::builtin_core_enum(stripped)
       }
       CalcitTypeAnnotation::TypeSlot(slot) => {
         resolve_type_slot(slot.as_ref()).and_then(|resolved| self.resolve_enum_template(None, resolved.as_ref()))
@@ -4098,7 +4547,7 @@ impl TypeRegistry {
     Some((key, tmpl.base_key, variants))
   }
 
-  fn register_struct_spec(
+  pub(crate) fn register_struct_spec(
     &mut self,
     struct_def: Option<&Arc<CalcitStructDef>>,
     ty: &CalcitTypeAnnotation,
@@ -4132,7 +4581,7 @@ impl TypeRegistry {
     Some(idx)
   }
 
-  fn register_enum_spec(
+  pub(crate) fn register_enum_spec(
     &mut self,
     enum_def: Option<&Arc<CalcitEnumDef>>,
     ty: &CalcitTypeAnnotation,
@@ -4159,7 +4608,7 @@ impl TypeRegistry {
     Some(idx)
   }
 
-  fn lookup_struct_spec(
+  pub(crate) fn lookup_struct_spec(
     &self,
     struct_def: Option<&Arc<CalcitStructDef>>,
     ty: &CalcitTypeAnnotation,
@@ -4169,7 +4618,7 @@ impl TypeRegistry {
     self.struct_keys.get(&key).map(|&idx| &self.structs[idx])
   }
 
-  fn lookup_enum_spec(
+  pub(crate) fn lookup_enum_spec(
     &self,
     enum_def: Option<&Arc<CalcitEnumDef>>,
     ty: &CalcitTypeAnnotation,
@@ -4235,7 +4684,7 @@ impl TypeRegistry {
     raw.to_owned()
   }
 
-  fn monomorphized_type_key(&self, ty: &CalcitTypeAnnotation, depth: usize) -> Option<String> {
+  pub(crate) fn monomorphized_type_key(&self, ty: &CalcitTypeAnnotation, depth: usize) -> Option<String> {
     if depth > 32 {
       return None;
     }
@@ -4363,6 +4812,11 @@ impl TypeRegistry {
   fn lookup_any_type_id(&self, ty: &CalcitTypeAnnotation, precomputed_key: &str) -> Option<i32> {
     let key = self.resolve_canonical_any_key(ty, precomputed_key)?;
     self.any_type_ids.get(&key).copied()
+  }
+
+  #[allow(dead_code)]
+  pub(crate) fn lookup_any_id_by_canonical_key(&self, key: &str) -> Option<i32> {
+    self.any_type_ids.get(key).copied()
   }
 
   fn resolve_nominal_base_key(&self, ty: &CalcitTypeAnnotation) -> Option<String> {
@@ -4602,7 +5056,7 @@ impl TypeRegistry {
     self.dyn_trampolines = trampolines;
   }
 
-  fn ensure_scalar_format_strings(&mut self) {
+  pub(crate) fn ensure_scalar_format_strings(&mut self) {
     if self.uses_type_of {
       for t in [
         "number", "bool", "string", "tag", "symbol", "nil", "unit", "list", "map", "set", "tuple", "struct", "enum", "fn", "ref",
@@ -4919,7 +5373,7 @@ impl TypeRegistry {
     self.finalize_dyn_vtables();
   }
 
-  fn collect_type(&mut self, ty: &CalcitTypeAnnotation) {
+  pub(crate) fn collect_type(&mut self, ty: &CalcitTypeAnnotation) {
     match ty {
       CalcitTypeAnnotation::List(elem) => {
         if classify_ownership(elem.as_ref()).is_heap_managed() {
@@ -4957,7 +5411,17 @@ impl TypeRegistry {
           self.collect_type(expanded.as_ref());
         }
       }
-      CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
+      CalcitTypeAnnotation::Tuple(items) => {
+        if let Some(elem) = CalcitTypeAnnotation::homogeneous_tuple_item(items)
+          && classify_ownership(elem.as_ref()).is_heap_managed()
+        {
+          self.uses_heap_list = true;
+        }
+        for item in items.iter() {
+          self.collect_type(item.as_ref());
+        }
+      }
+      CalcitTypeAnnotation::Struct(_, items) | CalcitTypeAnnotation::Enum(_, items) => {
         for item in items.iter() {
           self.collect_type(item.as_ref());
         }
@@ -5052,7 +5516,7 @@ impl TypeRegistry {
     }
   }
 
-  fn collect_option_for_elem(&mut self, elem_ty: Arc<CalcitTypeAnnotation>) {
+  pub(crate) fn collect_option_for_elem(&mut self, elem_ty: Arc<CalcitTypeAnnotation>) {
     let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![elem_ty]));
     self.collect_type(&opt_ty);
   }
@@ -5062,6 +5526,30 @@ impl TypeRegistry {
     let eff_expr_ty = resolve_effective_expr_type(expr, local_types);
     if !Arc::ptr_eq(&eff_expr_ty, &expr.ty) {
       self.collect_type(eff_expr_ty.as_ref());
+    }
+    let buffer_decode = match &expr.kind {
+      PerceusExprKind::CallProc {
+        proc: CalcitProc::NativeBufferToUtf8,
+        ..
+      } => true,
+      PerceusExprKind::CallDirect { callee_ns, callee_def, .. } => {
+        callee_ns.as_ref() == "calcit.core" && callee_def.as_ref() == "buffer:to-utf8"
+      }
+      PerceusExprKind::CallMethod { method, .. } => method.as_ref() == "to-utf8",
+      PerceusExprKind::TraitCall { method, .. } => method.ref_str() == "to-utf8",
+      PerceusExprKind::CallDynamic { callee, args } => {
+        args.len() == 1
+          && extract_literal_tag(callee).is_some_and(|tag| tag.ref_str() == "to-utf8")
+          && matches!(
+            resolve_effective_expr_type(&args[0], local_types).as_ref(),
+            CalcitTypeAnnotation::Buffer
+          )
+      }
+      _ => false,
+    };
+    if buffer_decode {
+      self.uses_buffer_to_utf8 = true;
+      self.intern_string(BUFFER_UTF8_ERROR);
     }
     match &expr.kind {
       PerceusExprKind::Literal(TypedLiteral::Tag(tag)) => {
@@ -9625,14 +10113,19 @@ fn build_rt_wasi_write_all(wasi_enabled: bool) -> Function {
   f
 }
 
-struct CompileEnv<'a> {
-  registry: &'a TypeRegistry,
-  user_fns: &'a HashMap<(String, String), UserFnInfo>,
+pub(crate) struct CompileEnv<'a> {
+  pub(crate) registry: &'a TypeRegistry,
+  pub(crate) user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
-  import_offset: u32,
-  wasi: bool,
+  pub(crate) import_offset: u32,
+  pub(crate) wasi: bool,
+  pub(crate) boundary: crate::WasmBoundary,
+  #[allow(dead_code)]
+  pub(crate) world: crate::WasiWorld,
+  pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
+  pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
   io_log_line_idx: Option<u32>,
-  init_globals_func_idx: Option<u32>,
+  pub(crate) init_globals_func_idx: Option<u32>,
 }
 
 impl<'a> CompileEnv<'a> {
@@ -11336,13 +11829,20 @@ struct ReuseSlot {
   src_local: u32,
 }
 
-struct FnCodegen<'a> {
-  owner: &'a str,
-  registry: &'a TypeRegistry,
+pub(crate) type PerceusWasmCtx<'a> = FnCodegen<'a>;
+
+pub(crate) struct FnCodegen<'a> {
+  pub(crate) owner: &'a str,
+  pub(crate) registry: &'a TypeRegistry,
   user_fns: &'a HashMap<(String, String), UserFnInfo>,
   impl_fns: &'a [UserFnInfo],
-  import_offset: u32,
-  wasi: bool,
+  pub(crate) import_offset: u32,
+  pub(crate) wasi: bool,
+  pub(crate) boundary: crate::WasmBoundary,
+  #[allow(dead_code)]
+  pub(crate) world: crate::WasiWorld,
+  pub(crate) codecs: &'a crate::perceus_codecs::CodecModulePlan,
+  pub(crate) component: &'a crate::perceus_component::ComponentModulePlan,
   io_log_line_idx: Option<u32>,
   init_globals_func_idx: Option<u32>,
   type_sec: &'a mut TypeSection,
@@ -11356,12 +11856,12 @@ struct FnCodegen<'a> {
   local_eff_types: LocalEffTypeMap,
   reuse_slots: HashMap<ReuseToken, ReuseSlot>,
   instrs: Vec<Instruction<'static>>,
-  block_depth: u32,
+  pub(crate) block_depth: u32,
   recur_loop_depth: Option<u32>,
 }
 
 impl<'a> FnCodegen<'a> {
-  fn new(
+  pub(crate) fn new(
     owner: &'a str,
     perceus_fn: &PerceusFn,
     has_env_param: bool,
@@ -11387,6 +11887,10 @@ impl<'a> FnCodegen<'a> {
       impl_fns: env.impl_fns,
       import_offset: env.import_offset,
       wasi: env.wasi,
+      boundary: env.boundary,
+      world: env.world,
+      codecs: env.codecs,
+      component: env.component,
       io_log_line_idx: env.io_log_line_idx,
       init_globals_func_idx: env.init_globals_func_idx,
       type_sec,
@@ -11405,11 +11909,11 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
-  fn intern_sig(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+  pub(crate) fn intern_sig(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
     intern_wasm_sig(self.type_sec, self.sig_cache, params, results)
   }
 
-  fn alloc_local(&mut self, ty: ValType) -> u32 {
+  pub(crate) fn alloc_local(&mut self, ty: ValType) -> u32 {
     let idx = self.wasm_param_count + self.extra_locals.len() as u32;
     self.extra_locals.push(ty);
     idx
@@ -11431,7 +11935,7 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
-  fn effective_type(&mut self, expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
+  pub(crate) fn effective_type(&mut self, expr: &PerceusExpr) -> Arc<CalcitTypeAnnotation> {
     let eff = resolve_effective_expr_type(expr, &mut self.local_eff_types);
     unwrap_schema_alias(eff.as_ref()).unwrap_or(eff)
   }
@@ -11454,12 +11958,16 @@ impl<'a> FnCodegen<'a> {
       .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("unbound local `{}` (idx {})", local.sym, local.idx)))
   }
 
-  fn emit(&mut self, instr: Instruction<'static>) {
+  pub(crate) fn emit(&mut self, instr: Instruction<'static>) {
     let mapped = match instr {
       Instruction::Call(idx) if idx < RUNTIME_FN_COUNT => Instruction::Call(idx + self.import_offset),
       other => other,
     };
     self.instrs.push(mapped);
+  }
+
+  pub(crate) fn emit_raw(&mut self, instr: Instruction<'static>) {
+    self.instrs.push(instr);
   }
 
   fn emit_sequence(&mut self, exprs: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
@@ -11482,7 +11990,7 @@ impl<'a> FnCodegen<'a> {
     self.emit_expr(&exprs[last])
   }
 
-  fn resolve_struct_layout(
+  pub(crate) fn resolve_struct_layout(
     &self,
     struct_def: Option<&Arc<CalcitStructDef>>,
     ty: &CalcitTypeAnnotation,
@@ -11494,7 +12002,7 @@ impl<'a> FnCodegen<'a> {
       .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot resolve nominal struct layout for type {ty:?}")))
   }
 
-  fn resolve_enum_layout(
+  pub(crate) fn resolve_enum_layout(
     &self,
     enum_def: Option<&Arc<CalcitEnumDef>>,
     ty: &CalcitTypeAnnotation,
@@ -11506,7 +12014,7 @@ impl<'a> FnCodegen<'a> {
       .ok_or_else(|| PerceusCodegenError::new(self.owner, format!("cannot resolve nominal enum layout for type {ty:?}")))
   }
 
-  fn emit_load_slot(&mut self, offset: u64, ty: ValType) {
+  pub(crate) fn emit_load_slot(&mut self, offset: u64, ty: ValType) {
     match ty {
       ValType::F64 => self.emit(Instruction::F64Load(mem_f64(offset))),
       ValType::I32 => self.emit(Instruction::I32Load(mem_i32(offset))),
@@ -11514,7 +12022,7 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
-  fn emit_store_slot(&mut self, offset: u64, ty: ValType) {
+  pub(crate) fn emit_store_slot(&mut self, offset: u64, ty: ValType) {
     match ty {
       ValType::F64 => self.emit(Instruction::F64Store(mem_f64(offset))),
       ValType::I32 => {
@@ -11525,7 +12033,7 @@ impl<'a> FnCodegen<'a> {
     }
   }
 
-  fn emit_expr(&mut self, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+  pub(crate) fn emit_expr(&mut self, expr: &PerceusExpr) -> Result<(), PerceusCodegenError> {
     match &expr.kind {
       PerceusExprKind::Literal(lit) => match lit {
         TypedLiteral::Number(n) => {
@@ -13048,6 +13556,18 @@ impl<'a> FnCodegen<'a> {
     callee: &PerceusExpr,
     args: &[PerceusExpr],
   ) -> Result<(), PerceusCodegenError> {
+    if args.len() == 1
+      && let Some(tag) = extract_literal_tag(callee)
+    {
+      let receiver = &args[0];
+      let receiver_ty = self.effective_type(receiver);
+      if extract_map_kv_types(receiver_ty.as_ref())
+        .is_some_and(|(key, _)| matches!(key.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Never))
+      {
+        return self.emit_map_tag_get_optional(expr_ty, receiver, tag.ref_str());
+      }
+      return self.emit_call_method(expr_ty, None, &args[0], tag.ref_str(), &[]);
+    }
     let callee_eff = self.effective_type(callee);
     let fn_sig = callee_eff.resolve_to_fn();
     if let Some(sig) = &fn_sig
@@ -14914,6 +15434,10 @@ impl<'a> FnCodegen<'a> {
       return Ok(());
     }
 
+    if crate::perceus_codecs::try_emit_codec_nominal_borrowed_equals(self, ty, a_local, b_local)? {
+      return Ok(());
+    }
+
     if self.registry.resolve_struct_template(None, ty).is_some()
       || self.registry.resolve_enum_template(None, ty).is_some()
       || is_anonymous_enum_type_or_def(None, ty)
@@ -15966,8 +16490,10 @@ impl<'a> FnCodegen<'a> {
         self.emit_buffer_recode(&args[0], DESC_BUFFER)
       }
       CalcitProc::NativeBufferToUtf8 => {
-        self.expect_arity("&buffer:to-utf8", args, 1)?;
-        self.emit_buffer_recode(&args[0], DESC_STRING)
+        self.expect_arity("&buffer:to-utf8", args, 2)?;
+        self.emit_expr(&args[0])?;
+        self.emit(Instruction::Drop);
+        self.emit_buffer_to_utf8(expr_ty, &args[1])
       }
       CalcitProc::NativeEnum => {
         if args.is_empty() {
@@ -16040,10 +16566,18 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(tmp));
         Ok(())
       }
-      other => Err(PerceusCodegenError::new(
-        self.owner,
-        format!("unsupported CalcitProc `{other}` in Perceus RC WASM prototype backend"),
-      )),
+      other => {
+        if crate::perceus_codecs::try_emit_codec_proc(self, expr_ty, other, args)? {
+          return Ok(());
+        }
+        if crate::perceus_component::try_emit_wasi_proc(self, expr_ty, other, args)? {
+          return Ok(());
+        }
+        Err(PerceusCodegenError::new(
+          self.owner,
+          format!("unsupported CalcitProc `{other}` in Perceus RC WASM prototype backend"),
+        ))
+      }
     }
   }
 
@@ -16204,6 +16738,12 @@ impl<'a> FnCodegen<'a> {
     }
 
     let method = clean_method;
+    if crate::perceus_codecs::try_emit_codec_method(self, expr_ty, receiver, recv_ty, method, args)? {
+      return Ok(());
+    }
+    if crate::perceus_component::try_emit_wasi_method(self, expr_ty, receiver, recv_ty, method, args)? {
+      return Ok(());
+    }
     if matches!(recv_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
       return match method {
         "compare" => {
@@ -16346,9 +16886,38 @@ impl<'a> FnCodegen<'a> {
           self.expect_arity(".split-lines", args, 0)?;
           self.emit_str_split_lines(receiver)
         }
+        "utf8-byte-count" => {
+          self.expect_arity(".utf8-byte-count", args, 0)?;
+          self.emit_call_proc(expr_ty, CalcitProc::NativeStrUtf8ByteCount, std::slice::from_ref(receiver))
+        }
+        "to-utf8-bytes" => {
+          self.expect_arity(".to-utf8-bytes", args, 0)?;
+          self.emit_buffer_recode(receiver, DESC_BUFFER)
+        }
         _ => Err(PerceusCodegenError::new(
           self.owner,
           format!("unsupported String method `.{method}` in Perceus RC WASM prototype backend"),
+        )),
+      };
+    }
+
+    if matches!(recv_ty, CalcitTypeAnnotation::Buffer) {
+      return match method {
+        "len" | "count" | "byte-length" => {
+          self.expect_arity(".len", args, 0)?;
+          self.emit_list_count(receiver)
+        }
+        "empty?" => {
+          self.expect_arity(".empty?", args, 0)?;
+          self.emit_list_empty(receiver)
+        }
+        "to-utf8" => {
+          self.expect_arity(".to-utf8", args, 0)?;
+          self.emit_buffer_to_utf8(expr_ty, receiver)
+        }
+        _ => Err(PerceusCodegenError::new(
+          self.owner,
+          format!("unsupported Buffer method `.{method}` in Perceus RC WASM prototype backend"),
         )),
       };
     }
@@ -16770,6 +17339,30 @@ impl<'a> FnCodegen<'a> {
       return self.emit_enum_contains(receiver, &args[0]);
     }
 
+    if args.is_empty()
+      && let Ok(s_layout) = self.resolve_struct_layout(None, recv_ty, None)
+      && let Some(idx) = s_layout.resolve_field_index(&EdnTag::new(method), None)
+    {
+      let f_layout = &s_layout.fields[idx];
+      let offset = s_layout.field_offset(idx);
+      self.emit_expr(receiver)?;
+      let target_tmp = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalTee(target_tmp));
+      self.emit_load_slot(offset, f_layout.val_type);
+      let val_tmp = self.alloc_local(f_layout.val_type);
+      self.emit(Instruction::LocalSet(val_tmp));
+      if f_layout.ownership.is_heap_managed() {
+        self.emit(Instruction::LocalGet(val_tmp));
+        self.emit(Instruction::Call(FN_RC_DUP));
+      }
+      if receiver.ownership.is_heap_managed() {
+        self.emit(Instruction::LocalGet(target_tmp));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      self.emit(Instruction::LocalGet(val_tmp));
+      return Ok(());
+    }
+
     Err(PerceusCodegenError::new(
       self.owner,
       format!("unsupported method call `.{method}` in Perceus RC WASM prototype backend"),
@@ -16781,6 +17374,10 @@ impl<'a> FnCodegen<'a> {
       return self.emit_call_proc(expr_ty, proc, args);
     }
     match name {
+      "buffer:to-utf8" => {
+        self.expect_arity(name, args, 1)?;
+        self.emit_buffer_to_utf8(expr_ty, &args[0])
+      }
       "&<=" | "<=" => self.emit_f64_binop(args, Instruction::F64Le, name),
       "&>=" | ">=" => self.emit_f64_binop(args, Instruction::F64Ge, name),
       "&!=" | "!=" | "not=" => {
@@ -17131,12 +17728,18 @@ impl<'a> FnCodegen<'a> {
         let recv_eff = self.effective_type(&args[0]);
         if extract_list_elem_type(recv_eff.as_ref()).is_some() {
           self.emit_list_map(expr_ty, &args[0], &args[1])
+        } else if name == "map" && (recv_eff.is_option_type() || is_result_type_annotation(recv_eff.as_ref())) {
+          self.emit_call_method(expr_ty, None, &args[0], "map", &args[1..])
         } else {
           Err(PerceusCodegenError::new(
             self.owner,
             format!("unsupported `{name}` receiver type `{recv_eff:?}` in Perceus RC WASM prototype backend"),
           ))
         }
+      }
+      "and-then" => {
+        self.expect_arity(name, args, 2)?;
+        self.emit_call_method(expr_ty, None, &args[0], "and-then", &args[1..])
       }
       "filter" | "&list:filter" => {
         self.expect_arity(name, args, 2)?;
@@ -17458,22 +18061,40 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("update", args, 3)?;
         self.emit_core_update(expr_ty, &args[0], &args[1], &args[2])
       }
+      "buffer->utf8" => {
+        self.expect_arity("buffer->utf8", args, 1)?;
+        self.emit_buffer_recode(&args[0], DESC_STRING)
+      }
       "decode-map-as" => {
+        if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
+          return Ok(());
+        }
         self.expect_arity("decode-map-as", args, 2)?;
         self.emit_decode_map_as(expr_ty, &args[0], &args[1])
       }
       "try-parse-cirru-edn-as" => {
+        if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
+          return Ok(());
+        }
         self.expect_arity("try-parse-cirru-edn-as", args, 2)?;
         self.emit_try_parse_cirru_edn_as(expr_ty, &args[0], &args[1])
       }
-      _ => Err(PerceusCodegenError::new(
-        self.owner,
-        format!("unsupported calcit.core direct call `calcit.core/{name}` in Perceus RC WASM prototype backend"),
-      )),
+      _ => {
+        if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
+          return Ok(());
+        }
+        if crate::perceus_component::try_emit_wasi_core_call(self, expr_ty, name, args)? {
+          return Ok(());
+        }
+        Err(PerceusCodegenError::new(
+          self.owner,
+          format!("unsupported calcit.core direct call `calcit.core/{name}` in Perceus RC WASM prototype backend"),
+        ))
+      }
     }
   }
 
-  fn expect_arity(&self, op: &str, args: &[PerceusExpr], expected: usize) -> Result<(), PerceusCodegenError> {
+  pub(crate) fn expect_arity(&self, op: &str, args: &[PerceusExpr], expected: usize) -> Result<(), PerceusCodegenError> {
     if args.len() != expected {
       return Err(PerceusCodegenError::new(
         self.owner,
@@ -17933,7 +18554,7 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
-  fn emit_local_to_str(
+  pub(crate) fn emit_local_to_str(
     &mut self,
     val_local: u32,
     ty: &CalcitTypeAnnotation,
@@ -18077,6 +18698,9 @@ impl<'a> FnCodegen<'a> {
   }
 
   fn emit_wasi_stdio_line(&mut self, name: &str, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+    if self.wasi && self.boundary == crate::WasmBoundary::Component {
+      return crate::perceus_component::emit_component_stdio_line(self, name, args);
+    }
     let fd = if name == "eprintln" { 2 } else { 1 };
     let mut evaluated = Vec::with_capacity(args.len());
     for arg in args {
@@ -25187,6 +25811,71 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Store8(mem_u8(12 + i as u64)));
     }
     self.emit(Instruction::LocalGet(ptr));
+    Ok(())
+  }
+
+  fn emit_buffer_to_utf8(&mut self, expr_ty: &CalcitTypeAnnotation, buffer: &PerceusExpr) -> Result<(), PerceusCodegenError> {
+    let layout = self.resolve_enum_layout(None, expr_ty, None)?;
+    let ok = layout
+      .resolve_variant_index(&EdnTag::new("ok"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "UTF-8 Result layout missing `:ok`"))?;
+    let err = layout
+      .resolve_variant_index(&EdnTag::new("err"), None)
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "UTF-8 Result layout missing `:err`"))?;
+    let size = layout.total_bytes;
+    let header = layout.kind_and_size;
+    let validate = self
+      .component
+      .fn_utf8_valid
+      .ok_or_else(|| PerceusCodegenError::new(self.owner, "missing UTF-8 validator"))?;
+
+    let src = self.alloc_local(ValType::I32);
+    let bytes = self.alloc_local(ValType::I32);
+    let len = self.alloc_local(ValType::I32);
+    let variant = self.alloc_local(ValType::I32);
+    let payload = self.alloc_local(ValType::I32);
+    let result = self.alloc_local(ValType::I32);
+
+    self.emit_expr(buffer)?;
+    self.emit(Instruction::LocalTee(src));
+    self.emit(Instruction::I32Load(mem_i32(8)));
+    self.emit(Instruction::LocalSet(len));
+    self.emit(Instruction::LocalGet(src));
+    self.emit(Instruction::I32Const(12));
+    self.emit(Instruction::I32Add);
+    self.emit(Instruction::LocalTee(bytes));
+    self.emit(Instruction::LocalGet(len));
+    self.emit_raw(Instruction::Call(validate));
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.emit(Instruction::I32Const(ok as i32));
+    self.emit(Instruction::LocalSet(variant));
+    self.emit(Instruction::LocalGet(bytes));
+    self.emit(Instruction::LocalGet(len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::Else);
+    self.emit(Instruction::I32Const(err as i32));
+    self.emit(Instruction::LocalSet(variant));
+    let (addr, len) = self.registry.lookup_string(BUFFER_UTF8_ERROR);
+    self.emit(Instruction::I32Const(addr));
+    self.emit(Instruction::I32Const(len));
+    self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+    self.emit(Instruction::End);
+    self.emit(Instruction::LocalSet(payload));
+    self.emit(Instruction::LocalGet(src));
+    self.emit(Instruction::Call(FN_RC_DROP));
+
+    self.emit(Instruction::I32Const(size));
+    self.emit(Instruction::Call(FN_ALLOC));
+    self.emit(Instruction::LocalTee(result));
+    self.emit(Instruction::I32Const(header));
+    self.emit(Instruction::I32Store(mem_i32(4)));
+    self.emit(Instruction::LocalGet(result));
+    self.emit(Instruction::LocalGet(variant));
+    self.emit(Instruction::I32Store(mem_i32(8)));
+    self.emit(Instruction::LocalGet(result));
+    self.emit(Instruction::LocalGet(payload));
+    self.emit(Instruction::I32Store(mem_i32(EnumLayout::payload_offset(0))));
+    self.emit(Instruction::LocalGet(result));
     Ok(())
   }
 
