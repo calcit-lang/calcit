@@ -5036,9 +5036,14 @@ const $some = (v) => Object.freeze({ __enum: "calcit.core/Option", tag: "some", 
 const $ok = (v) => Object.freeze({ __enum: "calcit.core/Result", tag: "ok", fields: [v] });
 const $err = (e) => Object.freeze({ __enum: "calcit.core/Result", tag: "err", fields: [e] });
 const $sym = (s) => Object.freeze({ __kind: "symbol", value: String(s) });
+const $CIRRU_QUOTES = (globalThis[Symbol.for("calcit.typed_ir.cirru_quotes")] ??= new WeakSet());
 const $CIRRU_QUOTE_SYM = Symbol.for("calcit.typed_ir.cirru_quote");
-const $cirruQuote = (node) => Object.freeze({ [$CIRRU_QUOTE_SYM]: true, node });
-const $isCirruQuote = (v) => v !== null && typeof v === "object" && v[$CIRRU_QUOTE_SYM] === true;
+const $cirruQuote = (node) => {
+  const q = Object.freeze({ [$CIRRU_QUOTE_SYM]: true, node });
+  $CIRRU_QUOTES.add(q);
+  return q;
+};
+const $isCirruQuote = (v) => v !== null && typeof v === "object" && $CIRRU_QUOTES.has(v);
 function $assertBool(v) {
   if (typeof v !== "boolean") {
     throw new TypeError("if condition expects a Bool");
@@ -7289,6 +7294,9 @@ function $assocIn(coll, path, val) {
 function $dissocIn(coll, path) {
   if (!Array.isArray(path)) throw new Error(`dissoc-in expected a list path, got ${$toStr(path)}`);
   if (path.length === 0 || coll === null || coll === undefined) return coll;
+  if ($isStruct(coll)) {
+    throw new Error("dissoc-in cannot remove declared Struct fields; use an optional field or convert the Struct to a map before removing keys");
+  }
   const [head, ...rest] = path;
   if (rest.length === 0) return $dissoc(coll, head);
   const childOpt = $get(coll, head);
@@ -9178,9 +9186,25 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       return Object.freeze({ __enum: node.id, tag: spec[0], fields: decodedPayloads });
     }
     case "union": {
-      const candidates = (!fromWire && !$isClosedWireEnum(val))
-        ? $unionCandidates(node.members, nodes, val, true)
-        : node.members;
+      let candidates = node.members;
+      if (!fromWire) {
+        if (!$isClosedWireEnum(val)) {
+          candidates = $unionCandidates(node.members, nodes, val, true);
+        } else {
+          const hasWireArm = node.members.some((mIdx) => {
+            const mNode = nodes[mIdx];
+            if (mNode?.k !== "enum") return false;
+            const shortExpected = mNode.name || (mNode.id.includes("/") ? mNode.id.slice(mNode.id.lastIndexOf("/") + 1) : mNode.id);
+            return val.__enum === mNode.id || val.__enum === shortExpected;
+          });
+          if (!hasWireArm) {
+            const unwrapped = $unwrapClosedWireShallow(val);
+            if (!Object.is(unwrapped, val)) {
+              candidates = $unionCandidates(node.members, nodes, unwrapped, true);
+            }
+          }
+        }
+      }
       let firstErr = null;
       for (const memberIdx of candidates) {
         try {

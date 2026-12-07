@@ -2655,6 +2655,49 @@ if (
 ) {
   throw new Error("expected ;note and ,note leaves to survive Cirru EDN roundtrip, got: " + JSON.stringify(reparsedQuote));
 }
+// 5. Round-4 checks:
+// 5a. Host Proxy throwing on symbol `get` traps must not fail `$isCirruQuote` / `$isCalcitInternalObject`:
+const symbolRejectingProxy = new Proxy({ ok: 1 }, {
+  get(target, prop, receiver) {
+    if (typeof prop === "symbol") {
+      throw new TypeError("symbol property access forbidden");
+    }
+    return Reflect.get(target, prop, receiver);
+  },
+});
+if (rt.$isCirruQuote(symbolRejectingProxy) || rt.$isCalcitInternalObject(symbolRejectingProxy)) {
+  throw new Error("symbol-rejecting host proxy must not be flagged as CirruQuote or Calcit internal object");
+}
+// 5b. `$dissocIn` rejects nonempty path into a Struct (direct and nested inside a Map):
+const sampleRow = Object.freeze({ __struct: "demo.cr3290/Row", items: [10, 20] });
+if (rt.$dissocIn(sampleRow, []) !== sampleRow) {
+  throw new Error("empty-path dissoc-in on Struct must be a no-op");
+}
+let structDissocThrew = false;
+try {
+  rt.$dissocIn(new Map([[Symbol.for(":row"), sampleRow]]), [Symbol.for(":row"), Symbol.for(":items"), 0]);
+} catch (_e) {
+  structDissocThrew = true;
+}
+if (!structDissocThrew) {
+  throw new Error("expected nonempty dissoc-in into nested Struct to throw");
+}
+// 5c. `JsonValue :object` decoded against `Row | Map<String, Number>` selects exact `Map` arm before fallback `Row`:
+const rowOrMapShape = JSON.stringify({
+  root: 0,
+  nodes: [
+    { k: "union", name: "RowOrMap", members: [1, 3] },
+    { k: "struct", id: "demo.cr3290/Row", name: "Row", fields: [["id", 2]] },
+    { k: "number" },
+    { k: "map", key: 4, value: 2 },
+    { k: "string" },
+  ],
+});
+const jsonValObj = rt.$jsonParseValue('{"id":7}').fields[0];
+const decodedRowOrMap = rt.$decodeMapAs(jsonValObj, rowOrMapShape);
+if (!(decodedRowOrMap instanceof Map) || decodedRowOrMap.get("id") !== 7) {
+  throw new Error("expected JsonValue :object to select exact Map arm before fallback Row arm");
+}
 "#;
   let ambig_out = Command::new("node")
     .args(["--input-type=module", "-e", ambig_check_script, "--"])

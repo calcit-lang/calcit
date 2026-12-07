@@ -3142,11 +3142,12 @@ fn lower_list_expr(
         {
           scope.insert((Arc::from(format!("#buflist:{}", local.sym)), local.idx), buf_elem_ty);
         }
-        if expr_produces_finite_json_string(&init) {
-          scope.insert(
-            (Arc::from(format!("#finite_json:{}", local.sym)), local.idx),
-            Arc::new(CalcitTypeAnnotation::String),
-          );
+        let finite_json_key: Arc<str> = Arc::from(format!("#finite_json:{}", local.sym));
+        scope.retain(|(k, _), _| k.as_ref() != finite_json_key.as_ref());
+        if expr_produces_finite_json_string(&init)
+          && !items.iter().skip(2).any(|b| calcit_assigns_local(b, local.sym.as_ref(), local.idx))
+        {
+          scope.insert((finite_json_key, local.idx), Arc::new(CalcitTypeAnnotation::String));
         }
         binding = TypedParam {
           sym: local.sym.clone(),
@@ -6397,11 +6398,18 @@ fn infer_dissoc_in_step_type_inner(
     if depth > 32 {
       return true;
     }
-    match CalcitTypeAnnotation::expand_schema_alias(ty).as_ref() {
+    let expanded = CalcitTypeAnnotation::expand_schema_alias(ty);
+    match expanded.as_ref() {
       CalcitTypeAnnotation::Tuple(_) => true,
       CalcitTypeAnnotation::Map(_, v) => has_nested_tuple(v, depth + 1),
-      CalcitTypeAnnotation::List(elem) => has_nested_tuple(elem, depth + 1),
-      _ => false,
+      CalcitTypeAnnotation::List(elem) | CalcitTypeAnnotation::Nullable(elem, _) => has_nested_tuple(elem, depth + 1),
+      _ => {
+        if let Some(u) = expanded.resolve_to_union() {
+          u.members().iter().any(|m| has_nested_tuple(m, depth + 1))
+        } else {
+          false
+        }
+      }
     }
   }
 
@@ -10151,6 +10159,73 @@ fn expr_produces_finite_json_string(expr: &TypedExpr) -> bool {
   }
 }
 
+fn calcit_assigns_local(expr: &Calcit, target_sym: &str, target_idx: u16) -> bool {
+  calcit_assigns_local_inner(expr, target_sym, target_idx, false)
+}
+
+fn calcit_assigns_local_inner(expr: &Calcit, target_sym: &str, target_idx: u16, sym_shadowed: bool) -> bool {
+  match expr {
+    Calcit::List(xs) => {
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _))) {
+        return false;
+      }
+      let is_set_head = match xs.first() {
+        Some(Calcit::Symbol { sym, .. }) => sym.as_ref() == "set!",
+        Some(Calcit::Import(imp)) => imp.def.as_ref() == "set!",
+        _ => false,
+      };
+      if is_set_head {
+        match xs.get(1) {
+          Some(Calcit::Local(loc)) if loc.sym.as_ref() == target_sym && loc.idx == target_idx => return true,
+          Some(Calcit::Symbol { sym, .. }) if !sym_shadowed && sym.as_ref() == target_sym => return true,
+          _ => {}
+        }
+      }
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)))
+        && let Some(Calcit::List(pair)) = xs.get(1)
+        && let (Some(bound), Some(init)) = (pair.first(), pair.get(1))
+      {
+        if calcit_assigns_local_inner(init, target_sym, target_idx, sym_shadowed) {
+          return true;
+        }
+        let next_shadowed = sym_shadowed
+          || match bound {
+            Calcit::Local(loc) => loc.sym.as_ref() == target_sym && loc.idx != target_idx,
+            Calcit::Symbol { sym, .. } => sym.as_ref() == target_sym,
+            _ => false,
+          };
+        return xs
+          .iter()
+          .skip(2)
+          .any(|child| calcit_assigns_local_inner(child, target_sym, target_idx, next_shadowed));
+      }
+      if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _)))
+        && let Some(Calcit::List(params)) = xs.get(2)
+      {
+        let param_shadows = params.iter().any(|p| match p {
+          Calcit::Local(loc) => loc.sym.as_ref() == target_sym && loc.idx != target_idx,
+          Calcit::Symbol { sym, .. } => sym.as_ref() == target_sym,
+          _ => false,
+        });
+        return xs
+          .iter()
+          .skip(3)
+          .any(|child| calcit_assigns_local_inner(child, target_sym, target_idx, sym_shadowed || param_shadows));
+      }
+      xs.iter()
+        .any(|child| calcit_assigns_local_inner(child, target_sym, target_idx, sym_shadowed))
+    }
+    Calcit::Map(m) => m.iter().any(|(k, v)| {
+      calcit_assigns_local_inner(k, target_sym, target_idx, sym_shadowed)
+        || calcit_assigns_local_inner(v, target_sym, target_idx, sym_shadowed)
+    }),
+    Calcit::Set(s) => s
+      .iter()
+      .any(|v| calcit_assigns_local_inner(v, target_sym, target_idx, sym_shadowed)),
+    _ => false,
+  }
+}
+
 fn is_established_finite_json(raw_src: &Calcit, scope: &HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>) -> bool {
   match raw_src {
     Calcit::Str(lit) => match serde_json::from_str::<serde_json::Value>(lit) {
@@ -10762,23 +10837,88 @@ fn specialize_fn_map_left_callback(
   if is_dynamic_expr_type(&g_sig.return_type) {
     return;
   }
+  if g_sig.generics.is_empty() {
+    specialize_callback_expr_arg(
+      raw_f,
+      f_expr,
+      std::slice::from_ref(&g_sig.return_type),
+      expected_return,
+      scope,
+      compiled,
+    );
+    return;
+  }
+  let mut rename_map: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let mut fresh_generics: Vec<Arc<str>> = Vec::with_capacity(g_sig.generics.len());
+  for (gi, g) in g_sig.generics.iter().enumerate() {
+    let bare = g.trim_start_matches('\'');
+    let fresh_name: Arc<str> = Arc::from(format!("#fnmap_r_{gi}_{bare}"));
+    let fresh_tv = Arc::new(CalcitTypeAnnotation::TypeVar(fresh_name.clone()));
+    rename_map.insert(g.clone(), fresh_tv.clone());
+    rename_map.insert(Arc::from(bare), fresh_tv.clone());
+    rename_map.insert(Arc::from(format!("'{bare}")), fresh_tv);
+    fresh_generics.push(fresh_name);
+  }
+  let renamed_g_ret = g_sig.return_type.substitute_free_type_vars(&rename_map);
   specialize_callback_expr_arg(
     raw_f,
     f_expr,
-    std::slice::from_ref(&g_sig.return_type),
+    std::slice::from_ref(&renamed_g_ret),
     expected_return,
     scope,
     compiled,
   );
-  if !g_sig.generics.is_empty()
-    && let CalcitTypeAnnotation::Fn(f_sig) = f_expr.ty.as_ref()
+  if let CalcitTypeAnnotation::Fn(f_sig) = f_expr.ty.as_ref()
     && f_sig.generics.is_empty()
-    && f_expr.ty.contains_type_var()
   {
-    let mut poly_f = f_sig.as_ref().clone();
-    poly_f.generics = g_sig.generics.clone();
-    poly_f.where_bounds = g_sig.where_bounds.clone();
-    f_expr.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_f)));
+    fn mentions_exact_tv(ty: &CalcitTypeAnnotation, target: &str) -> bool {
+      match ty {
+        CalcitTypeAnnotation::TypeVar(v) => v.trim_start_matches('\'') == target,
+        CalcitTypeAnnotation::List(e)
+        | CalcitTypeAnnotation::Set(e)
+        | CalcitTypeAnnotation::Ref(e, _)
+        | CalcitTypeAnnotation::Nullable(e, _)
+        | CalcitTypeAnnotation::Variadic(e) => mentions_exact_tv(e, target),
+        CalcitTypeAnnotation::Map(k, v) => mentions_exact_tv(k, target) || mentions_exact_tv(v, target),
+        CalcitTypeAnnotation::Tuple(xs)
+        | CalcitTypeAnnotation::Struct(_, xs)
+        | CalcitTypeAnnotation::Enum(_, xs)
+        | CalcitTypeAnnotation::TypeRef(_, xs) => xs.iter().any(|x| mentions_exact_tv(x, target)),
+        CalcitTypeAnnotation::Fn(inner) => {
+          !inner.generics.iter().any(|g| g.trim_start_matches('\'') == target)
+            && (inner.arg_types.iter().any(|a| mentions_exact_tv(a, target))
+              || inner.rest_type.as_ref().is_some_and(|r| mentions_exact_tv(r, target))
+              || mentions_exact_tv(&inner.return_type, target))
+        }
+        _ => false,
+      }
+    }
+    let used_fresh: Vec<Arc<str>> = fresh_generics
+      .iter()
+      .filter(|fg| mentions_exact_tv(&f_expr.ty, fg.as_ref()))
+      .cloned()
+      .collect();
+    if !used_fresh.is_empty() {
+      let mut poly_f = f_sig.as_ref().clone();
+      let renamed_bounds: Vec<crate::calcit::CalcitGenericBound> = g_sig
+        .where_bounds
+        .iter()
+        .filter_map(|wb| {
+          let bare = wb.name.trim_start_matches('\'');
+          let mapped = rename_map.get(bare)?;
+          let CalcitTypeAnnotation::TypeVar(fresh_nm) = mapped.as_ref() else {
+            return None;
+          };
+          used_fresh.contains(fresh_nm).then(|| crate::calcit::CalcitGenericBound {
+            name: fresh_nm.clone(),
+            traits: wb.traits.clone(),
+          })
+        })
+        .collect();
+      poly_f.generics = Arc::new(used_fresh);
+      poly_f.where_bounds = Arc::new(renamed_bounds);
+      f_expr.ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(poly_f)));
+    }
   }
 }
 
@@ -11488,28 +11628,40 @@ fn enum_def_matches_type_ref(enum_def: &CalcitEnumDef, ref_name: &str) -> bool {
 }
 
 fn is_dynamic_expr_type(ty: &CalcitTypeAnnotation) -> bool {
+  let mut visited = HashSet::new();
+  is_dynamic_expr_type_memo(ty, &mut visited)
+}
+
+fn is_dynamic_expr_type_arc(ty: &Arc<CalcitTypeAnnotation>, visited: &mut HashSet<usize>) -> bool {
+  if !visited.insert(Arc::as_ptr(ty) as usize) {
+    return false;
+  }
+  is_dynamic_expr_type_memo(ty.as_ref(), visited)
+}
+
+fn is_dynamic_expr_type_memo(ty: &CalcitTypeAnnotation, visited: &mut HashSet<usize>) -> bool {
   match ty {
     CalcitTypeAnnotation::Dynamic => true,
     CalcitTypeAnnotation::List(elem)
     | CalcitTypeAnnotation::Set(elem)
     | CalcitTypeAnnotation::Ref(elem, _)
     | CalcitTypeAnnotation::Nullable(elem, _)
-    | CalcitTypeAnnotation::Variadic(elem) => is_dynamic_expr_type(elem),
-    CalcitTypeAnnotation::Map(k, v) => is_dynamic_expr_type(k) || is_dynamic_expr_type(v),
-    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|t| is_dynamic_expr_type(t)),
+    | CalcitTypeAnnotation::Variadic(elem) => is_dynamic_expr_type_arc(elem, visited),
+    CalcitTypeAnnotation::Map(k, v) => is_dynamic_expr_type_arc(k, visited) || is_dynamic_expr_type_arc(v, visited),
+    CalcitTypeAnnotation::Tuple(items) => items.iter().any(|t| is_dynamic_expr_type_arc(t, visited)),
     CalcitTypeAnnotation::Struct(_, args) | CalcitTypeAnnotation::Enum(_, args) | CalcitTypeAnnotation::TypeRef(_, args) => {
-      args.iter().any(|t| is_dynamic_expr_type(t))
+      args.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
     }
     CalcitTypeAnnotation::Fn(sig) => {
       if sig.cases.is_empty() {
-        sig.arg_types.iter().any(|t| is_dynamic_expr_type(t))
-          || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
-          || is_dynamic_expr_type(&sig.return_type)
+        sig.arg_types.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
+          || sig.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type_arc(t, visited))
+          || is_dynamic_expr_type_arc(&sig.return_type, visited)
       } else {
         sig.cases.iter().any(|c| {
-          c.arg_types.iter().any(|t| is_dynamic_expr_type(t))
-            || c.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type(t))
-            || is_dynamic_expr_type(&c.return_type)
+          c.arg_types.iter().any(|t| is_dynamic_expr_type_arc(t, visited))
+            || c.rest_type.as_ref().is_some_and(|t| is_dynamic_expr_type_arc(t, visited))
+            || is_dynamic_expr_type_arc(&c.return_type, visited)
         })
       }
     }
@@ -13559,6 +13711,7 @@ mod tests {
       ]),
       Calcit::Number(42.0),
     ]);
+    let _fresh_unused_guard = LoweringNsGuard::enter(&Arc::from("demo.cr3290.unused"));
     let init_start = std::time::Instant::now();
     let mut init_scope = HashMap::new();
     let _ = lower_expr(&outer_unused_let, &mut init_scope, &empty_compiled);
@@ -13566,6 +13719,116 @@ mod tests {
       init_start.elapsed() < std::time::Duration::from_secs(2),
       "32 nested unused initializer lets took {:?} (expected zero-use skip before preview lowering)",
       init_start.elapsed()
+    );
+
+    // 11. Shared `DataShapeGraph` DAG with nested `Tuple([S(i+1), S(i+1)])` fields must check `is_dynamic_expr_type` in O(N).
+    let mut tuple_dag_nodes = Vec::new();
+    for i in 0..25usize {
+      let child_struct = 2 * i + 2;
+      let tup_node = 2 * i + 1;
+      let s_def = Arc::new(CalcitStructDef {
+        definition_ref: Some(Arc::from(format!("demo.cr3290/TupDagS{i}"))),
+        name: EdnTag::from(format!("TupDagS{i}").as_str()),
+        fields: Arc::new(vec![EdnTag::new("pair")]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![DYNAMIC_TYPE.clone()]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        field_defaults: Arc::new(vec![]),
+        impls: vec![],
+      });
+      tuple_dag_nodes.push(DataShapeNode::Struct {
+        nominal: s_def,
+        nominal_path: Some((Arc::from("demo.cr3290"), Arc::from(format!("TupDagS{i}")))),
+        type_args: Arc::from([]),
+        fields: vec![(EdnTag::new("pair"), tup_node)],
+      });
+      tuple_dag_nodes.push(DataShapeNode::Tuple(vec![child_struct, child_struct]));
+    }
+    let leaf_def = Arc::new(CalcitStructDef {
+      definition_ref: Some(Arc::from("demo.cr3290/TupDagLeaf")),
+      name: EdnTag::new("TupDagLeaf"),
+      fields: Arc::new(vec![EdnTag::new("n")]),
+      declaration_fields: None,
+      field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Number)]),
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      field_defaults: Arc::new(vec![]),
+      impls: vec![],
+    });
+    let num_leaf_idx = tuple_dag_nodes.len() + 1;
+    tuple_dag_nodes.push(DataShapeNode::Struct {
+      nominal: leaf_def,
+      nominal_path: Some((Arc::from("demo.cr3290"), Arc::from("TupDagLeaf"))),
+      type_args: Arc::from([]),
+      fields: vec![(EdnTag::new("n"), num_leaf_idx)],
+    });
+    tuple_dag_nodes.push(DataShapeNode::Number);
+    let tuple_dag_graph = DataShapeGraph::from_nodes(0, tuple_dag_nodes).expect("valid TupDagS25 DAG");
+    let tuple_dag_start = std::time::Instant::now();
+    let tuple_dag_ty = infer_encoded_map_return_type(&tuple_dag_graph);
+    assert!(
+      tuple_dag_start.elapsed() < std::time::Duration::from_secs(1),
+      "25-level shared Tuple DataShapeGraph DAG took {:?}",
+      tuple_dag_start.elapsed()
+    );
+    assert!(!is_dynamic_expr_type(&tuple_dag_ty));
+
+    // 12. Lexical `f: Fn('T) -> 'T` composed with generic `identity: Fn<'T>('T) -> 'T` must NOT generalize enclosing `'T`.
+    let _gen_guard = LoweringGenericsGuard::enter(&[Arc::from("T")]);
+    let lex_f_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
+      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    })));
+    let id_sig = CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![Arc::from("T")]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
+      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    };
+    let raw_lex_f = Calcit::Local(CalcitLocal {
+      idx: 11,
+      sym: Arc::from("f"),
+      info: Arc::new(crate::calcit::CalcitSymbolInfo {
+        at_ns: Arc::from("demo.cr3290"),
+        at_def: Arc::from("comp"),
+      }),
+      location: None,
+      type_info: lex_f_ty.clone(),
+    });
+    let mut f_expr = TypedExpr {
+      ty: lex_f_ty.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("f"),
+        idx: 11,
+      },
+    };
+    let mut comp_scope = HashMap::new();
+    comp_scope.insert((Arc::from("f"), 11), lex_f_ty);
+    specialize_fn_map_left_callback(&raw_lex_f, &mut f_expr, &id_sig, None, &mut comp_scope, &empty_compiled);
+    let CalcitTypeAnnotation::Fn(after_f_sig) = f_expr.ty.as_ref() else {
+      panic!("expected Fn type for lexical f");
+    };
+    assert!(
+      after_f_sig.generics.is_empty(),
+      "enclosing rigid `'T` on lexical `f` must not be quantified by right-hand `identity`: {:?}",
+      after_f_sig.generics
     );
   }
 }
