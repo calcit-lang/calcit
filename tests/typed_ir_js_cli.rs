@@ -2698,6 +2698,21 @@ const decodedRowOrMap = rt.$decodeMapAs(jsonValObj, rowOrMapShape);
 if (!(decodedRowOrMap instanceof Map) || decodedRowOrMap.get("id") !== 7) {
   throw new Error("expected JsonValue :object to select exact Map arm before fallback Row arm");
 }
+// A nominal wire value matches its own arm before payload conversion in either order.
+const wireNumber = rt.$jsonParseValue("7").fields[0];
+for (const members of [[1, 2], [2, 1]]) {
+  const wireOrNumberShape = JSON.stringify({
+    root: 0,
+    nodes: [
+      { k: "union", name: "WireOrNumber", members },
+      { k: "number" },
+      { k: "enum", id: "calcit.core/JsonValue", name: "JsonValue", variants: [["number", [1]]] },
+    ],
+  });
+  if (rt.$decodeMapAs(wireNumber, wireOrNumberShape) !== wireNumber) {
+    throw new Error("decoding to a union with a matching nominal arm must preserve the wire value");
+  }
+}
 // 5d. `JsonValue :null` decoded against `Option<Number> | String` retains `map_option` arm and decodes to `Option :none`:
 const optOrStrShape = JSON.stringify({
   root: 0,

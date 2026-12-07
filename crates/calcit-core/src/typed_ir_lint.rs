@@ -12507,6 +12507,42 @@ mod tests {
     );
     assert!(rec_env.is_subtype(&chain_join, &chain_join, "test.lint"));
 
+    // Wide tuple members exhaust structural key generation. A recursive list
+    // edge must still terminate and leave the distinct tuple members to check.
+    let mut wide_types = Vec::new();
+    for (prefix, member) in [("A", num_ty()), ("B", str_ty())] {
+      let name = format!("test.lint/{prefix}");
+      let list_name = format!("{name}List");
+      let tuple_name = format!("{name}Tuple");
+      let type_ref = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(name.as_str()), Arc::new(vec![])));
+      let type_symbol = |sym: &str| Calcit::Symbol {
+        sym: Arc::from(sym),
+        info: Arc::new(crate::calcit::CalcitSymbolInfo {
+          at_ns: Arc::from("test.lint"),
+          at_def: Arc::from(prefix),
+        }),
+        location: None,
+      };
+      let union =
+        crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), vec![type_symbol(&list_name), type_symbol(&tuple_name)]);
+      rec_env.type_aliases.insert(
+        name,
+        (
+          vec![],
+          Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(union))))),
+        ),
+      );
+      rec_env
+        .type_aliases
+        .insert(list_name, (vec![], Arc::new(CalcitTypeAnnotation::List(type_ref.clone()))));
+      rec_env.type_aliases.insert(
+        tuple_name,
+        (vec![], Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![member; 7_000])))),
+      );
+      wide_types.push(type_ref);
+    }
+    assert!(!rec_env.is_subtype(&wide_types[0], &wide_types[1], "test.lint"));
+
     // 7b. `dissoc-in` deleting a slot from nested `Tuple<Number, Number>` must NOT retain stale `Tuple` arity.
     let tup2_ty = Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()])));
     let map_tup_ty = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), tup2_ty));

@@ -9191,13 +9191,11 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
         if (!$isClosedWireEnum(val)) {
           candidates = $unionCandidates(node.members, nodes, val, true);
         } else {
-          const hasWireArm = node.members.some((mIdx) => {
-            const mNode = nodes[mIdx];
-            if (mNode?.k !== "enum") return false;
-            const shortExpected = mNode.name || (mNode.id.includes("/") ? mNode.id.slice(mNode.id.lastIndexOf("/") + 1) : mNode.id);
-            return val.__enum === mNode.id || val.__enum === shortExpected;
-          });
-          if (!hasWireArm) {
+          const wireArms = node.members.filter((mIdx) =>
+            nodes[mIdx]?.k === "enum" && $nodeAcceptsRuntimeKind(nodes[mIdx], val));
+          if (wireArms.length > 0) {
+            candidates = wireArms;
+          } else {
             const unwrapped = $unwrapClosedWireShallow(val);
             if (!Object.is(unwrapped, val)) {
               if (unwrapped === null && node.members.some((mIdx) => nodes[mIdx]?.k === "map_option")) {
