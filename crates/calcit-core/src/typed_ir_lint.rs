@@ -3495,7 +3495,7 @@ fn verify_def(
       }
 
       let outer_scope = LocalScope::new();
-      verify_typed_fn(
+      let _ = verify_typed_fn(
         env,
         ns,
         owner,
@@ -3525,7 +3525,7 @@ fn verify_typed_fn(
   allow_dyn_return: bool,
   report: &mut CoreLintReport,
   errors: &mut Vec<CoreLintError>,
-) {
+) -> Option<Arc<CalcitTypeAnnotation>> {
   report.functions_checked += 1;
   let mut scope = outer_scope.clone();
   let mut seen_params = HashSet::new();
@@ -3567,7 +3567,7 @@ fn verify_typed_fn(
   }
 
   if matches!(func.export_kind, TypedExportKind::WasmImport { .. }) {
-    return;
+    return None;
   }
 
   if matches!(func.export_kind, TypedExportKind::JsFfi { .. }) {
@@ -3579,7 +3579,7 @@ fn verify_typed_fn(
         "`:ffi :js` function definition belongs to `:js-ffi` and is rejected in portable Static Core",
       );
     }
-    return;
+    return None;
   }
 
   let ctx = FnVerifyCtx {
@@ -3602,9 +3602,9 @@ fn verify_typed_fn(
     last_ty
   };
 
-  if let Some(actual_ret) = body_synth
+  if let Some(actual_ret) = &body_synth
     && !contains_dynamic_type(&func.return_ty)
-    && !env.is_subtype(&actual_ret, &func.return_ty, ns)
+    && !env.is_subtype(actual_ret, &func.return_ty, ns)
   {
     push_err(
       errors,
@@ -3617,6 +3617,7 @@ fn verify_typed_fn(
       ),
     );
   }
+  body_synth
 }
 
 // ---------------------------------------------------------------------------
@@ -3877,11 +3878,17 @@ fn verify_expr(
 
       let mut inner_scope = scope.clone();
       inner_scope.remove(&(Arc::from(format!("#narrowed:{}", binding.sym)), binding.idx));
-      let scope_binding_ty = if matches!(
-        binding.ty.as_ref(),
-        CalcitTypeAnnotation::Custom(c)
-          if matches!(c.as_ref(), Calcit::Tag(t) if matches!(t.ref_str(), "trait" | "struct-def" | "enum-def" | "impl"))
-      ) && let Some(actual_init) = &init_ty
+      let proven_diverging_fn = init_ty
+        .as_ref()
+        .and_then(|ty| env.resolve_to_fn(ty, ns))
+        .is_some_and(|sig| matches!(sig.return_type.as_ref(), CalcitTypeAnnotation::Never));
+      let scope_binding_ty = if (proven_diverging_fn
+        || matches!(
+          binding.ty.as_ref(),
+          CalcitTypeAnnotation::Custom(c)
+            if matches!(c.as_ref(), Calcit::Tag(t) if matches!(t.ref_str(), "trait" | "struct-def" | "enum-def" | "impl"))
+        ))
+        && let Some(actual_init) = &init_ty
         && !contains_dynamic_type(actual_init)
         && env.is_subtype(actual_init, &binding.ty, ns)
       {
@@ -4029,9 +4036,46 @@ fn verify_expr(
       callee_def,
       args,
     } => {
-      let arg_tys: Vec<Option<Arc<CalcitTypeAnnotation>>> = args.iter().map(|a| verify_expr(ctx, a, scope, report, errors)).collect();
-      let resolved_args: Vec<Arc<CalcitTypeAnnotation>> = arg_tys.into_iter().collect::<Option<Vec<_>>>()?;
-
+      let inline_try_body = ctx.js_target_mode && callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch";
+      let checked_js_conversion = ctx.js_target_mode
+        && callee_ns.as_ref() == CORE_NS
+        && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")
+        && !contains_dynamic_type(&expr.ty);
+      let arg_tys = args
+        .iter()
+        .enumerate()
+        .map(|(idx, arg)| {
+          // JS emits this synthetic thunk in the enclosing function's control-flow scope.
+          if inline_try_body
+            && idx == 0
+            && let TypedExprKind::Lambda(body) = &arg.kind
+            && body.params.is_empty()
+            && body.rest_param.is_none()
+            && let [expression] = body.body.as_slice()
+          {
+            report.expressions_checked += 1;
+            let actual = verify_expr(ctx, expression, scope, report, errors)?;
+            check_node_annotation(ctx, "inlined try body", &body.return_ty, &actual, true, errors);
+            let thunk = fn_type_from_typed_fn(body);
+            check_node_annotation(ctx, "inlined try thunk", &arg.ty, &thunk, false, errors);
+            return Some(thunk);
+          }
+          if checked_js_conversion
+            && idx == 0
+            && let TypedExprKind::JsHostBoundary(
+              op @ (crate::typed_ir::TypedJsHostOp::ToCalcitData { .. } | crate::typed_ir::TypedJsHostOp::ExtractCirruEdn { .. }),
+            ) = &arg.kind
+          {
+            report.expressions_checked += 1;
+            let mut valid = true;
+            op.for_each_child(|child| {
+              valid &= verify_expr(ctx, child, scope, report, errors).is_some();
+            });
+            return valid.then(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+          }
+          verify_expr(ctx, arg, scope, report, errors)
+        })
+        .collect::<Option<Vec<_>>>()?;
       let label = format!("direct call `{callee_ns}/{callee_def}`");
       let ret_ty = verify_direct_call(
         ctx,
@@ -4039,7 +4083,7 @@ fn verify_expr(
         callee_def,
         CallLintArgs {
           raw_args: Some(args),
-          arg_tys: &resolved_args,
+          arg_tys: &arg_tys,
           scope,
         },
         &expr.ty,
@@ -4067,6 +4111,11 @@ fn verify_expr(
         &label,
         errors,
       )?;
+      let ret_ty = if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
+        Arc::new(CalcitTypeAnnotation::Never)
+      } else {
+        ret_ty
+      };
       check_node_annotation(ctx, &label, &expr.ty, &ret_ty, true, errors);
       Some(ret_ty)
     }
@@ -4104,6 +4153,11 @@ fn verify_expr(
         "higher-order function call",
         errors,
       )?;
+      let ret_ty = if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
+        Arc::new(CalcitTypeAnnotation::Never)
+      } else {
+        ret_ty
+      };
       check_node_annotation(ctx, "higher-order function call", &expr.ty, &ret_ty, true, errors);
       Some(ret_ty)
     }
@@ -4991,7 +5045,7 @@ fn verify_expr(
           lambda_bounds.insert(Arc::from(canonical_type_var_name(&bound.name)), bound.traits.to_vec());
         }
       }
-      verify_typed_fn(
+      let body_type = verify_typed_fn(
         env,
         ns,
         &lambda_owner,
@@ -5005,6 +5059,15 @@ fn verify_expr(
         errors,
       );
       let mut synth = fn_type_from_typed_fn(func);
+      if let Some(body_type) = body_type
+        && matches!(body_type.as_ref(), CalcitTypeAnnotation::Never)
+        && let CalcitTypeAnnotation::Fn(sig) = synth.as_ref()
+      {
+        let mut narrowed = sig.as_ref().clone();
+        narrowed.return_type = body_type;
+        synth = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(narrowed)));
+      }
+
       // A first-class builtin proc lowers to a lambda forwarding every parameter to the proc;
       // it accepts the proc's runtime arity (e.g. `trim` with an optional trailing argument).
       if let Some(arity) = proc_forwarder_arity(func)
@@ -5034,6 +5097,13 @@ fn verify_expr(
       let target_ty = verify_expr(ctx, target, scope, report, errors)?;
       let val_ty = verify_expr(ctx, value, scope, report, errors)?;
       let unfolded_target = env.unfold_type_alias(&target_ty, ns);
+      if matches!(unfolded_target.as_ref(), CalcitTypeAnnotation::Never)
+        || matches!(env.unfold_type_alias(&val_ty, ns).as_ref(), CalcitTypeAnnotation::Never)
+      {
+        let never = Arc::new(CalcitTypeAnnotation::Never);
+        check_node_annotation(ctx, "`reset!`", &expr.ty, &never, true, errors);
+        return Some(never);
+      }
       match unfolded_target.as_ref() {
         CalcitTypeAnnotation::Ref(inner_ty, _) => {
           if !env.is_subtype(&val_ty, inner_ty, ns) {
@@ -5973,6 +6043,8 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
         "fn?" => {
           if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
             set_narrowed_local(&mut then_scope, sym, *idx, m);
+          } else if ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject) {
+            set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
           }
         }
         _ => {}
@@ -6111,6 +6183,8 @@ fn narrow_scopes_for_if(ctx: &FnVerifyCtx<'_, '_>, cond: &TypedExpr, scope: &Loc
       CalcitProc::FnQuestion => {
         if let Some(m) = find_union_member_by_kind(env, bound_ty, ns, |t| env.resolve_to_fn(t, ns).is_some() || is_any_fn_type(t)) {
           set_narrowed_local(&mut then_scope, sym, *idx, m);
+        } else if ctx.js_target_mode && matches!(unfolded_bound.as_ref(), CalcitTypeAnnotation::JsObject) {
+          set_narrowed_local(&mut then_scope, sym, *idx, Arc::new(CalcitTypeAnnotation::DynFn));
         }
       }
       _ => {}
@@ -6850,31 +6924,18 @@ fn verify_try_catch_direct_call(
     );
     return None;
   };
-  let handler_arity = handler_sig.call_arity();
-  if handler_arity.min > 1 || handler_arity.max.is_some_and(|max| max < 1) {
-    push_err(
-      errors,
-      ctx.owner,
-      CoreLintErrorKind::ArityMismatch,
-      format!("{label} handler must accept 1 error string argument"),
-    );
-    return None;
-  }
-  if let Some(first_param) = handler_sig.arg_types.first().or(handler_sig.rest_type.as_ref())
-    && !ctx.env.is_subtype(&CalcitTypeAnnotation::String, first_param, ctx.ns)
-  {
-    push_err(
-      errors,
-      ctx.owner,
-      CoreLintErrorKind::TypeMismatch,
-      format!(
-        "{label} handler parameter must accept `String`, got `{}`",
-        first_param.to_brief_string()
-      ),
-    );
-  }
+  let handler_ret = check_fn_signature_call(
+    ctx,
+    &handler_sig,
+    None,
+    false,
+    &[Arc::new(CalcitTypeAnnotation::String)],
+    expected_ret_hint,
+    &format!("{label} handler"),
+    errors,
+  )?;
   let body_ret = &thunk_sig.return_type;
-  let handler_ret = &handler_sig.return_type;
+  let handler_ret = &handler_ret;
   if let Some(joined) = ctx.env.join_types(body_ret, handler_ret, ctx.ns)
     && !contains_dynamic_type(&joined)
   {
@@ -7112,7 +7173,7 @@ fn verify_spread_intrinsic_direct_call(
   let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   if !matches!(
     expanded_spread.as_ref(),
-    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_)
+    CalcitTypeAnnotation::List(_) | CalcitTypeAnnotation::Tuple(_) | CalcitTypeAnnotation::Never
   ) {
     push_err(
       errors,
@@ -7153,6 +7214,9 @@ fn verify_spread_intrinsic_direct_call(
       );
       return None;
     };
+    if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) {
+      return Some(expanded_spread);
+    }
     if fixed_args.is_empty() && matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Tuple(slots) if slots.is_empty()) {
       push_err(
         errors,
@@ -7196,7 +7260,9 @@ fn verify_spread_intrinsic_direct_call(
         }
       }
       CalcitTypeAnnotation::List(spread_elem) => {
-        if fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never)) {
+        if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never)
+          || fixed_args.iter().any(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Never))
+        {
           return Some(Arc::new(CalcitTypeAnnotation::Never));
         }
         if let Some((recv, prefix_m_args)) = fixed_args.split_first() {
