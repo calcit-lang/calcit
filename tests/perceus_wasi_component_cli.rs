@@ -207,6 +207,120 @@ fn send_http_request(addr: SocketAddr, method: &str, path: &str, body: &[u8]) ->
 }
 
 #[test]
+fn cli_wasi_perceus_checks_cirru_edn_and_typed_map_decoding() {
+  let tmp = tempfile::tempdir().expect("tempdir");
+  let home = tmp.path();
+  let entry = home.join("calcit.cirru");
+  let artifact = home.join("roundtrip.wasm");
+  fs::copy(repo_root().join("tests/fixtures/wasi-command-03-exit.cirru"), &entry).expect("copy snapshot");
+  let entry = entry.to_str().unwrap();
+  for (name, code) in [
+    ("app.main/Score", "quote $ defstruct Score (:score (Option Int8))"),
+    ("app.main/Flag", "quote $ defstruct Flag (:flag (Option Bool))"),
+  ] {
+    let edit = run_calcit(home, &[entry, "edit", "def", name, "--code", code]);
+    assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+  }
+  let edit = run_calcit(
+    home,
+    &[
+      entry,
+      "edit",
+      "def",
+      "app.main/main!",
+      "--overwrite",
+      "--code",
+      r#"
+quote $ defn main! ()
+  let
+      empty-list $ assert-type ([]) (List Number)
+      empty-set $ assert-type (#{}) (Set Number)
+      empty-map $ assert-type ({}) (Map Tag Number)
+      nonempty-map $ {} (:a 42)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-list) (List Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-set) (Set Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn empty-map) (Map Tag Number))
+      (:ok xs) (println (count xs))
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as (format-cirru-edn nonempty-map) (Map Tag Number))
+      (:ok xs)
+        match (.get xs :a)
+          (:some x) (println x)
+          (:none) (println |missing)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|do 42" Number)
+      (:ok x) (println x)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as |{} (List Number))
+      (:ok xs) (println (count xs))
+      (:err _) (println |invalid-shape)
+    match (try-parse-cirru-edn-as "|do 255" UInt8)
+      (:ok x) (println x)
+      (:err err) (println err)
+    match (try-parse-cirru-edn-as "|do 256" UInt8)
+      (:ok x) (println x)
+      (:err _) (println |invalid-u8)
+    match (try-parse-cirru-edn-as "|do -129" Int8)
+      (:ok x) (println x)
+      (:err _) (println |invalid-i8)
+    match (try-parse-cirru-edn-as "|do 0.1" Float32)
+      (:ok x) (println x)
+      (:err _) (println |invalid-f32)
+    match (try-parse-cirru-edn-as "|do 55296" Char)
+      (:ok x) (println x)
+      (:err _) (println |invalid-char)
+    match (try-decode-map-as ({} (|score 128)) app.main/Score)
+      (:ok s) (println |unexpected)
+      (:err _) (println |out-of-range)
+    match (try-decode-map-as ({} (|score 127)) app.main/Score)
+      (:ok s)
+        match (:score s)
+          (:some x) (println x)
+          (:none) (println |missing)
+      (:err err) (println err)
+    match (try-decode-map-as ({} (|flag |wrong)) app.main/Flag)
+      (:ok f) (println |mismatch-accepted)
+      (:err _) (println |wrong-type)
+"#,
+    ],
+  );
+  assert!(edit.status.success(), "{}", String::from_utf8_lossy(&edit.stderr));
+
+  let expected =
+    "0\n0\n0\n42\n42\ninvalid-shape\n255\ninvalid-u8\ninvalid-i8\ninvalid-f32\ninvalid-char\nout-of-range\n127\nwrong-type";
+  let native = run_calcit(home, &[entry]);
+  assert!(native.status.success(), "{}", String::from_utf8_lossy(&native.stderr));
+  assert_eq!(String::from_utf8_lossy(&native.stdout).trim(), expected);
+
+  let build = run_calcit(home, &[entry, "wasi", "--perceus", "-o", artifact.to_str().unwrap()]);
+  assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+  Component::from_file(&build_p3_component_engine(), &artifact).expect("valid EDN codec Component");
+
+  let Some(wasmtime_cli) = find_wasmtime_cli() else {
+    return;
+  };
+  let wasi = Command::new(wasmtime_cli)
+    .args([
+      "run",
+      "-S",
+      "p3",
+      "-W",
+      "component-model-async-stackful=y",
+      "-W",
+      "component-model-more-async-builtins=y",
+    ])
+    .arg(artifact)
+    .output()
+    .expect("run EDN codec Component");
+  assert!(wasi.status.success(), "{}", String::from_utf8_lossy(&wasi.stderr));
+  assert_eq!(String::from_utf8_lossy(&wasi.stdout).trim(), expected);
+}
+
+#[test]
 fn cli_wasi_command_perceus_builds_and_executes_wasi_03_component_in_wasmtime() {
   let tmp = tempfile::tempdir().expect("tempdir");
   let ws_dir = tmp.path().join("workspace");
@@ -853,6 +967,14 @@ fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_requests_zero
     assert!(store.data().live_h.is_empty(), "leaked WASI handles at request {i}");
     assert_eq!(live_allocs.call(&mut store, ()).unwrap(), 0, "leaked Perceus allocs at request {i}");
     assert_eq!(memory.size(&store), initial_pages, "memory grew at request {i}");
+    let response = store.data();
+    let (expected_status, expected_body) = match i % 3 {
+      0 => (200, r#"{"ok":true,"service":"wasmcloud-http","stateless":true}"#.to_owned()),
+      1 => (405, "Method Not Allowed".to_owned()),
+      _ => (404, format!("Not Found: /route-{i:04}")),
+    };
+    assert_eq!(response.out_status, expected_status, "request {i}");
+    assert_eq!(response.out_body.as_slice(), expected_body.as_bytes(), "request {i}");
     if i == 3 {
       warmup_heap_ptr = heap_ptr.call(&mut store, ()).unwrap();
     } else if i > 3 {

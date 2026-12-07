@@ -34,7 +34,7 @@ pub(crate) enum ShapeNode {
   Unit,
   Bool,
   Number,
-  Numeric(String),
+  Numeric(CalcitNumericRefinement),
   String,
   Symbol,
   Tag,
@@ -271,7 +271,10 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
       "unit" => ShapeNode::Unit,
       "bool" => ShapeNode::Bool,
       "number" => ShapeNode::Number,
-      "numeric" => ShapeNode::Numeric(item.get("kind").and_then(MiniJson::as_str).unwrap_or("float-64").to_owned()),
+      "numeric" => {
+        let kind = item.get("kind").and_then(MiniJson::as_str).ok_or("missing numeric refinement")?;
+        ShapeNode::Numeric(CalcitNumericRefinement::from_name(kind).ok_or_else(|| format!("unknown numeric refinement `{kind}`"))?)
+      }
       "string" => ShapeNode::String,
       "symbol" => ShapeNode::Symbol,
       "tag" => ShapeNode::Tag,
@@ -329,6 +332,9 @@ pub(crate) fn parse_shape_graph_json(raw: &str) -> Result<ShapeGraph, String> {
     };
     nodes.push(node);
   }
+  if root >= nodes.len() {
+    return Err(format!("DataShape root index {root} is out of bounds"));
+  }
   Ok(ShapeGraph { root, nodes })
 }
 
@@ -348,13 +354,7 @@ fn shape_node_to_type_annotation(
     ShapeNode::Unit => Ok(Arc::new(CalcitTypeAnnotation::Unit)),
     ShapeNode::Bool => Ok(Arc::new(CalcitTypeAnnotation::Bool)),
     ShapeNode::Number => Ok(Arc::new(CalcitTypeAnnotation::Number)),
-    ShapeNode::Numeric(kind) => {
-      if let Some(r) = CalcitNumericRefinement::from_name(kind) {
-        Ok(Arc::new(CalcitTypeAnnotation::Numeric(r)))
-      } else {
-        Ok(Arc::new(CalcitTypeAnnotation::Number))
-      }
-    }
+    ShapeNode::Numeric(kind) => Ok(Arc::new(CalcitTypeAnnotation::Numeric(*kind))),
     ShapeNode::String | ShapeNode::Symbol => Ok(Arc::new(CalcitTypeAnnotation::String)),
     ShapeNode::Tag => Ok(Arc::new(CalcitTypeAnnotation::Tag)),
     ShapeNode::Buffer => Ok(Arc::new(CalcitTypeAnnotation::Buffer)),
@@ -659,15 +659,6 @@ pub(crate) fn prepare_codecs_for_program(
     }
   }
 
-  // Intern static string literals needed by enabled codecs BEFORE WASM rodata is finalized!
-  if plan.uses_sb {
-    for lit in [
-      "null", "true", "false", "nil", "&unit", "do ", "\n", " ", ",", ":", "\"", "[", "]", "{", "}", "%{}", "(%{}", "%::", "(%::",
-      "[]", "([]", "([])", "#{}", "(#{}", "(#{})", "(", ")", "({}", "({})", "|", "\"|",
-    ] {
-      registry.intern_string(lit.as_bytes());
-    }
-  }
   if plan.uses_json_parse {
     let jv_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/JsonValue"),
@@ -705,7 +696,7 @@ pub(crate) fn prepare_codecs_for_program(
   if plan.uses_sb {
     for lit in [
       "null", "true", "false", "nil", "&unit", "do ", "\n", " ", ",", ":", "\"", "[", "]", "{", "}", "%{}", "(%{}", "%::", "(%::",
-      "[]", "([]", "([])", "#{}", "(#{}", "(#{})", "(", ")", "({}", "({})", "|", "\"|",
+      "[]", "([]", "([])", "{}", "#{}", "(#{}", "(#{})", "(", ")", "({}", "({})", "|", "\"|",
     ] {
       registry.intern_string(lit.as_bytes());
     }
@@ -7647,8 +7638,8 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
   // Param 0: str_ptr
   // Locals:
   // 1=arena, 2=base, 3=s_len, 4=pos, 5=line_start, 6=line_end, 7=indent,
-  // 8=stack_buf, 9=sp, 10=top_stmt, 11=line_node, 12=attach_node, 13=tmp, 14=c0
-  let mut f = Function::new([(14, ValType::I32)]);
+  // 8=stack_buf, 9=sp, 10=top_stmt, 11=line_node, 12=attach_node, 13=tmp, 14=c0, 15=is_leaf, 16=token_ptr, 17=token_len
+  let mut f = Function::new([(17, ValType::I32)]);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::I32Const(12));
@@ -8023,7 +8014,7 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
   f.instruction(&Instruction::End);
 
   // Normalize `top_stmt` (`local 10`):
-  // 1) If 1-element list, unwrap `c0` (handles both `(%{} ...)` and bare scalar line `42` / `|hi`).
+  // 1) Unwrap a parenthesized expression or a bare scalar, preserving empty collections.
   f.instruction(&Instruction::LocalGet(1));
   f.instruction(&Instruction::I32Load(mem_i32(8)));
   f.instruction(&Instruction::LocalGet(10));
@@ -8044,7 +8035,23 @@ fn build_fn_cirru_parse(plan: &CodecModulePlan, io: u32) -> Function {
     f.instruction(&Instruction::I32Shl);
     f.instruction(&Instruction::I32Add);
     f.instruction(&Instruction::I32Load(mem_i32(8)));
+    f.instruction(&Instruction::LocalSet(14));
+    emit_cirru_load_leaf_ptr_len(&mut f, 1, 14, 13, 15, 16, 17);
+    f.instruction(&Instruction::LocalGet(15));
+    f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    emit_bytes_eq_const(&mut f, 16, 17, b"[]");
+    for marker in [b"#{}".as_slice(), b"{}".as_slice()] {
+      emit_bytes_eq_const(&mut f, 16, 17, marker);
+      f.instruction(&Instruction::I32Or);
+    }
+    f.instruction(&Instruction::Else);
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::I32Eqz);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::LocalGet(14));
     f.instruction(&Instruction::LocalSet(10));
+    f.instruction(&Instruction::End);
   }
   f.instruction(&Instruction::End);
 
@@ -8188,6 +8195,8 @@ fn emit_bytes_eq_const(f: &mut Function, ptr: u32, len: u32, expected: &[u8]) {
   f.instruction(&Instruction::LocalGet(len));
   f.instruction(&Instruction::I32Const(expected.len() as i32));
   f.instruction(&Instruction::I32Eq);
+  f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+  f.instruction(&Instruction::I32Const(1));
   for (i, &b) in expected.iter().enumerate() {
     f.instruction(&Instruction::LocalGet(ptr));
     f.instruction(&Instruction::I32Load8U(mem_u8(i as u64)));
@@ -8195,6 +8204,9 @@ fn emit_bytes_eq_const(f: &mut Function, ptr: u32, len: u32, expected: &[u8]) {
     f.instruction(&Instruction::I32Eq);
     f.instruction(&Instruction::I32And);
   }
+  f.instruction(&Instruction::Else);
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::End);
 }
 
 /// `$edn_parse_ev_node(arena: i32, node_idx: i32, out_box: i32) -> ok: i32`
@@ -8999,38 +9011,58 @@ fn build_cirru_try_entry_wrapper(
   Ok(f)
 }
 
-fn emit_validate_numeric_refinement(f: &mut Function, kind: &str, f64_local: u32, fail_br_or_ret: bool) {
-  let Some((require_int, min_v, max_v)) = (match kind {
-    "int-8" | ":int-8" => Some((true, -128.0, 127.0)),
-    "int-16" | ":int-16" => Some((true, -32768.0, 32767.0)),
-    "int-32" | ":int-32" => Some((true, -2147483648.0, 2147483647.0)),
-    "int-64" | ":int-64" | "isize" | ":isize" => Some((true, -9007199254740991.0, 9007199254740991.0)),
-    "uint-8" | ":uint-8" => Some((true, 0.0, 255.0)),
-    "uint-16" | ":uint-16" => Some((true, 0.0, 65535.0)),
-    "uint-32" | ":uint-32" => Some((true, 0.0, 4294967295.0)),
-    "uint-64" | ":uint-64" | "usize" | ":usize" => Some((true, 0.0, 9007199254740991.0)),
-    _ => None,
-  }) else {
-    return;
-  };
-  if require_int {
-    f.instruction(&Instruction::LocalGet(f64_local));
-    f.instruction(&Instruction::LocalGet(f64_local));
-    f.instruction(&Instruction::F64Trunc);
-    f.instruction(&Instruction::F64Ne);
-    f.instruction(&Instruction::LocalGet(f64_local));
-    f.instruction(&Instruction::F64Const(Ieee64::from(min_v)));
-    f.instruction(&Instruction::F64Lt);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::LocalGet(f64_local));
-    f.instruction(&Instruction::F64Const(Ieee64::from(max_v)));
-    f.instruction(&Instruction::F64Gt);
-    f.instruction(&Instruction::I32Or);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    if fail_br_or_ret {
+fn emit_validate_numeric_refinement(f: &mut Function, kind: CalcitNumericRefinement, value: u32) {
+  use CalcitNumericRefinement::*;
+  let (min, max) = match kind {
+    Int8 => (-128.0, 127.0),
+    UInt8 => (0.0, 255.0),
+    Int16 => (-32_768.0, 32_767.0),
+    UInt16 => (0.0, 65_535.0),
+    Int32 => (-2_147_483_648.0, 2_147_483_647.0),
+    UInt32 => (0.0, 4_294_967_295.0),
+    Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
+    UInt64 => (0.0, 9_007_199_254_740_991.0),
+    Char => (0.0, 1_114_111.0),
+    Float64 => return,
+    Float32 => {
+      f.instruction(&Instruction::LocalGet(value));
+      f.instruction(&Instruction::LocalGet(value));
+      f.instruction(&Instruction::F32DemoteF64);
+      f.instruction(&Instruction::F64PromoteF32);
+      f.instruction(&Instruction::F64Ne);
+      f.instruction(&Instruction::If(BlockType::Empty));
       f.instruction(&Instruction::I32Const(0));
       f.instruction(&Instruction::Return);
+      f.instruction(&Instruction::End);
+      return;
     }
+  };
+  f.instruction(&Instruction::LocalGet(value));
+  f.instruction(&Instruction::LocalGet(value));
+  f.instruction(&Instruction::F64Trunc);
+  f.instruction(&Instruction::F64Ne);
+  f.instruction(&Instruction::LocalGet(value));
+  f.instruction(&Instruction::F64Const(Ieee64::from(min)));
+  f.instruction(&Instruction::F64Lt);
+  f.instruction(&Instruction::I32Or);
+  f.instruction(&Instruction::LocalGet(value));
+  f.instruction(&Instruction::F64Const(Ieee64::from(max)));
+  f.instruction(&Instruction::F64Gt);
+  f.instruction(&Instruction::I32Or);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+  if kind == Char {
+    f.instruction(&Instruction::LocalGet(value));
+    f.instruction(&Instruction::I32TruncF64U);
+    f.instruction(&Instruction::I32Const(-0x800));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::I32Const(0xD800));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::Return);
     f.instruction(&Instruction::End);
   }
 }
@@ -9177,7 +9209,7 @@ fn build_fn_edn_decode_node(
       f.instruction(&Instruction::LocalSet(num_f64));
 
       if let ShapeNode::Numeric(kind) = node {
-        emit_validate_numeric_refinement(&mut f, kind, num_f64, true);
+        emit_validate_numeric_refinement(&mut f, *kind, num_f64);
       }
 
       f.instruction(&Instruction::LocalGet(2));
@@ -10729,7 +10761,7 @@ fn build_fn_map_decode_node(
           f.instruction(&Instruction::F64Load(mem_f64(16)));
           f.instruction(&Instruction::LocalSet(num_f64));
           if let ShapeNode::Numeric(kind) = node {
-            emit_validate_numeric_refinement(&mut f, kind, num_f64, true);
+            emit_validate_numeric_refinement(&mut f, *kind, num_f64);
           }
           f.instruction(&Instruction::LocalGet(1));
           f.instruction(&Instruction::LocalGet(num_f64));
@@ -11755,8 +11787,11 @@ fn build_fn_map_decode_node(
         // Value conversion from `val_ty` -> `node_ty`
         let in_vt = wasm_val_type(val_ty.as_ref());
         let out_vt = wasm_val_type(node_ty.as_ref());
+        let input_key = env.registry.monomorphized_type_key(val_ty.as_ref(), 0);
+        let target_key = env.registry.monomorphized_type_key(node_ty.as_ref(), 0);
+        let same_type = input_key.is_some() && input_key == target_key;
         if let ShapeNode::MapOption { inner, .. } = node
-          && matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any)
+          && !same_type
         {
           let opt_layout = env
             .registry
@@ -11765,11 +11800,19 @@ fn build_fn_map_decode_node(
           let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
           let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(1) as i32;
           let inner_vt = wasm_val_type(spec.node_types[*inner].as_ref());
-          if let Some(nil_id) = lookup_any_id_in_registry(env.registry, "nil") {
-            f.instruction(&Instruction::LocalGet(0));
-            f.instruction(&Instruction::I32Load(mem_i32(8)));
-            f.instruction(&Instruction::I32Const(nil_id));
-            f.instruction(&Instruction::I32Eq);
+          let nil_id = matches!(val_ty.as_ref(), CalcitTypeAnnotation::Any)
+            .then(|| lookup_any_id_in_registry(env.registry, "nil"))
+            .flatten();
+          let is_nil = matches!(val_ty.as_ref(), CalcitTypeAnnotation::Nil);
+          if is_nil || nil_id.is_some() {
+            if let Some(nil_id) = nil_id {
+              f.instruction(&Instruction::LocalGet(0));
+              f.instruction(&Instruction::I32Load(mem_i32(8)));
+              f.instruction(&Instruction::I32Const(nil_id));
+              f.instruction(&Instruction::I32Eq);
+            } else {
+              f.instruction(&Instruction::I32Const(1));
+            }
             f.instruction(&Instruction::If(BlockType::Empty));
             f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
             f.instruction(&Instruction::Call(io + FN_ALLOC));
@@ -11858,7 +11901,7 @@ fn build_fn_map_decode_node(
                   f.instruction(&Instruction::F64Load(mem_f64(16)));
                   f.instruction(&Instruction::LocalSet(num_f64));
                   if let ShapeNode::Numeric(kind) = node {
-                    emit_validate_numeric_refinement(&mut f, kind, num_f64, true);
+                    emit_validate_numeric_refinement(&mut f, *kind, num_f64);
                   }
                   f.instruction(&Instruction::LocalGet(1));
                   f.instruction(&Instruction::LocalGet(num_f64));
@@ -11886,14 +11929,14 @@ fn build_fn_map_decode_node(
         } else if is_nominal_named(val_ty.as_ref(), "JsonValue") || is_nominal_named(val_ty.as_ref(), "EdnValue") {
           f.instruction(&Instruction::I32Const(0));
         } else if in_vt == out_vt
-          && (env.registry.monomorphized_type_key(val_ty.as_ref(), 0) == env.registry.monomorphized_type_key(node_ty.as_ref(), 0)
+          && (same_type
             || (matches!(val_ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
               && matches!(node, ShapeNode::Number | ShapeNode::Numeric(_))))
         {
           match out_vt {
             ValType::F64 => {
               if let ShapeNode::Numeric(kind) = node {
-                emit_validate_numeric_refinement(&mut f, kind, 0, true);
+                emit_validate_numeric_refinement(&mut f, *kind, 0);
               }
               f.instruction(&Instruction::LocalGet(1));
               f.instruction(&Instruction::LocalGet(0));
@@ -11909,41 +11952,6 @@ fn build_fn_map_decode_node(
               f.instruction(&Instruction::I32Store(mem_i32(8)));
             }
           }
-          f.instruction(&Instruction::I32Const(1));
-        } else if let ShapeNode::MapOption { inner, .. } = node
-          && wasm_val_type(spec.node_types[*inner].as_ref()) == in_vt
-        {
-          let opt_layout = env
-            .registry
-            .lookup_enum_spec(None, node_ty.as_ref(), None)
-            .ok_or_else(|| PerceusCodegenError::new("$map_dec", "missing Option layout"))?;
-          let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(0) as i32;
-          if classify_ownership(spec.node_types[*inner].as_ref()).is_heap_managed() && in_vt == ValType::I32 {
-            f.instruction(&Instruction::LocalGet(0));
-            f.instruction(&Instruction::Call(io + FN_RC_DUP));
-          }
-          f.instruction(&Instruction::I32Const(opt_layout.total_bytes));
-          f.instruction(&Instruction::Call(io + FN_ALLOC));
-          f.instruction(&Instruction::LocalTee(6));
-          f.instruction(&Instruction::I32Const(opt_layout.kind_and_size));
-          f.instruction(&Instruction::I32Store(mem_i32(4)));
-          f.instruction(&Instruction::LocalGet(6));
-          f.instruction(&Instruction::I32Const(some_idx));
-          f.instruction(&Instruction::I32Store(mem_i32(8)));
-          f.instruction(&Instruction::LocalGet(6));
-          match in_vt {
-            ValType::F64 => {
-              f.instruction(&Instruction::LocalGet(0));
-              f.instruction(&Instruction::F64Store(mem_f64(16)));
-            }
-            _ => {
-              f.instruction(&Instruction::LocalGet(0));
-              f.instruction(&Instruction::I32Store(mem_i32(16)));
-            }
-          }
-          f.instruction(&Instruction::LocalGet(1));
-          f.instruction(&Instruction::LocalGet(6));
-          f.instruction(&Instruction::I32Store(mem_i32(8)));
           f.instruction(&Instruction::I32Const(1));
         } else {
           f.instruction(&Instruction::I32Const(0));

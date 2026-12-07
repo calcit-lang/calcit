@@ -268,9 +268,25 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
                 edn-str $ format-cirru-edn o0
                 parsed-ok $ match (try-parse-cirru-edn-as edn-str 'Order)
                   (:ok o1)
-                    if
-                      and (= (:id o1) |ord-1) (= (:paid o1) true) (= (:rev o1) 7) (= (count (:items o1)) 2)
-                      , 1 0
+                    let
+                        items $ :items o1
+                        first-ok $ match (.get items 0)
+                          (:some item)
+                            and (= (:title item) |键盘😀) (= (:qty item) 2)
+                              match (:note item)
+                                (:some note) (= note |urgent)
+                                (:none) false
+                          (:none) false
+                        second-ok $ match (.get items 1)
+                          (:some item)
+                            and (= (:title item) |线缆) (= (:qty item) 5)
+                              match (:note item)
+                                (:some _) false
+                                (:none) true
+                          (:none) false
+                      if
+                        and (= (:id o1) |ord-1) (:paid o1) (= (:rev o1) 7) (= (count items) 2) first-ok second-ok
+                        , 1 0
                   (:err _e) 0
                 parsed-bad $ match (try-parse-cirru-edn-as "|%{} 'Order (:id 123)" 'Order)
                   (:ok _o) 0
@@ -806,6 +822,11 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
       2 => {
         assert_eq!(store.data().last_status, 405);
         assert_eq!(body_text, "Method Not Allowed");
+        assert_eq!(
+          store.data().body_read_offset,
+          store.data().req_body.len(),
+          "request {i} did not consume the full POST body"
+        );
       }
       _ => {
         assert_eq!(store.data().last_status, 404);
