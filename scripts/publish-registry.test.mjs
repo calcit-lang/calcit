@@ -33,6 +33,7 @@ test("publication runs only after every parallel release gate and never repeats 
   }
   assert.match(jobs.branch_ci, /publish-registry\.mjs ci "\$RELEASE_TAG"/);
   assert.match(jobs.package_dry_run, /cargo publish --workspace --dry-run --locked/);
+  assert.match(jobs.standard_binary, /"\$CALCIT_BIN" calcit\/test-wasm\.cirru js\n\s+node js-out\/main\.mjs/);
   // Branch Test already ran these on the exact commit; the gates must not run them again.
   assert.doesNotMatch(workflow.replace(/^\s*#.*$/gm, ""), /cargo test|check-all|check-docs-md|run-core-tests/);
   // Only the final job may write releases or mint registry identities.
