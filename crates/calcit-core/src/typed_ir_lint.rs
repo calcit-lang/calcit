@@ -4157,6 +4157,9 @@ fn verify_expr(
           || (ctx.js_target_mode && matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject))
           || is_narrowed_open_fn_callee)
       {
+        if resolved_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never)) {
+          return Some(Arc::new(CalcitTypeAnnotation::Never));
+        }
         // An open or host-module callee at an authorized decode boundary yields an open result.
         return Some(Arc::new(CalcitTypeAnnotation::Dynamic));
       }
@@ -7124,7 +7127,9 @@ fn verify_call_spread_direct_call(
   let unfolded_callee = ctx.env.unfold_type_alias(callee_ty, ctx.ns);
   let expanded_spread = ctx.env.unfold_type_alias(spread_ty, ctx.ns);
   if ctx.allow_decode_dyn && (matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::Dynamic) || is_any_fn_type(&unfolded_callee)) {
-    if matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never) {
+    if fixed_args.iter().any(|ty| matches!(ty.as_ref(), CalcitTypeAnnotation::Never))
+      || matches!(expanded_spread.as_ref(), CalcitTypeAnnotation::Never)
+    {
       return Some(Arc::new(CalcitTypeAnnotation::Never));
     }
     if matches!(
@@ -13544,6 +13549,33 @@ mod tests {
       "JsObject alias callee should pass in js_target_mode: {errs_host:?}"
     );
     assert_eq!(res_host, Some(dyn_ty.clone()));
+
+    let never_ty = Arc::new(CalcitTypeAnnotation::Never);
+    let diverging_host_call = TypedExpr {
+      ty: never_ty.clone(),
+      kind: TypedExprKind::CallDynamic {
+        callee: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo/Host"), Arc::new(vec![]))),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("h"),
+            idx: 0,
+          },
+        }),
+        args: vec![TypedExpr {
+          ty: never_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: Arc::from("never_arg"),
+            idx: 1,
+          },
+        }],
+      },
+    };
+    let mut scope_host_div = scope_host.clone();
+    scope_host_div.insert((Arc::from("never_arg"), 1), never_ty.clone());
+    let mut errs_host_div = Vec::new();
+    let res_host_div = verify_expr(&ctx_js, &diverging_host_call, &scope_host_div, &mut report, &mut errs_host_div);
+    assert!(errs_host_div.is_empty(), "diverging open host call should pass: {errs_host_div:?}");
+    assert_eq!(res_host_div, Some(never_ty));
 
     // 3e. Compound Option enum guard on `Option<Number>` must preserve `Option<Number>` (not erase to `Option<Dynamic>`).
     let opt_num_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
