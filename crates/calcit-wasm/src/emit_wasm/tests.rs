@@ -8540,3 +8540,134 @@ defwasm-export run ()
     .join()
     .expect("join wasm test thread");
 }
+
+#[test]
+fn heterogeneous_enum_list_preserves_tuple_slot_evidence_in_wasm() {
+  std::thread::Builder::new()
+    .stack_size(64 * 1024 * 1024)
+    .spawn(|| {
+      let _guard = calcit_core::program::lock_program_test_state();
+      let ns = "tests.wasm.heterogeneous-enum-list";
+      let core = calcit_core::load_core_snapshot().expect("embedded core");
+
+      let snippets = [
+        (
+          "make-declared",
+          r#"
+defn make-declared ()
+  []
+    Result :ok 42
+    Result :ok |hello
+"#,
+          CalcitTypeAnnotation::from_function_parts(
+            vec![],
+            Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![super::DYNAMIC_TYPE.clone(), Arc::new(CalcitTypeAnnotation::String)]),
+            )))),
+          ),
+        ),
+        (
+          "make-inferred",
+          r#"
+defn make-inferred ()
+  []
+    try-parse-cirru-edn-as "|do 7" 'Int32
+    try-parse-cirru-edn-as "|do |world" 'String
+"#,
+          CalcitTypeAnnotation::Dynamic,
+        ),
+        (
+          "run",
+          r#"
+defwasm-export run ()
+  let
+      xs $ make-declared
+      ys $ make-inferred
+      a $ result:unwrap-or (&list:nth xs 0) 0
+      b $ result:unwrap-or (&list:nth ys 0) 0
+    &+ a b
+"#,
+          CalcitTypeAnnotation::from_function_parts(vec![], Arc::new(CalcitTypeAnnotation::Number)),
+        ),
+        (
+          "main!",
+          "defn main! ()\n  , &unit",
+          CalcitTypeAnnotation::from_function_parts(vec![], Arc::new(CalcitTypeAnnotation::Unit)),
+        ),
+      ];
+
+      let mut defs = HashMap::new();
+      for (name, src, schema) in snippets {
+        let parsed = cirru_parser::parse(src).expect("parse wasm snippet");
+        let code = calcit_core::data::cirru::code_to_calcit(&parsed[0], ns, name, vec![]).expect("code_to_calcit");
+        defs.insert(
+          Arc::from(name),
+          calcit_core::program::ProgramDefEntry {
+            tags: Default::default(),
+            code,
+            schema: Arc::new(schema),
+            doc: Arc::from(""),
+            examples: vec![],
+            ffi: None,
+          },
+        );
+      }
+
+      {
+        let mut program_data = calcit_core::program::PROGRAM_CODE_DATA.write().unwrap();
+        program_data.extend(calcit_core::program::extract_program_data(&core).expect("core source"));
+        program_data.insert(
+          Arc::from(ns),
+          calcit_core::program::ProgramFileData {
+            import_map: HashMap::new(),
+            defs,
+          },
+        );
+      }
+
+      let warnings = std::cell::RefCell::new(vec![]);
+      calcit_core::runner::preprocess::ensure_ns_def_compiled(
+        calcit_core::calcit::CORE_NS,
+        calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+        &warnings,
+        &calcit_core::call_stack::CallStackList::default(),
+      )
+      .expect("bootstrap core impls");
+      for def_name in ["make-declared", "make-inferred", "run", "main!"] {
+        calcit_core::runner::preprocess::ensure_ns_def_compiled(
+          ns,
+          def_name,
+          &warnings,
+          &calcit_core::call_stack::CallStackList::default(),
+        )
+        .expect("preprocess wasm test def");
+      }
+
+      let dir = tempfile::tempdir().expect("tempdir for wasm output");
+      let wasm_path = dir.path().join("heterogeneous_enum_list.wasm");
+      super::emit_wasm_with_output(
+        ns,
+        "main!",
+        dir.path().to_str().expect("dir path"),
+        Some(wasm_path.to_str().expect("wasm path")),
+        WasmTarget::Core,
+        WasmBoundary::Native,
+        WasiWorld::Command,
+        false,
+      )
+      .expect("emit valid WASM module preserving heterogeneous enum list slot types");
+
+      let engine = Engine::default();
+      let module = Module::from_file(&engine, &wasm_path).expect("validate WASM module in Wasmtime");
+      let mut store = Store::new(&engine, ());
+      let instance = Instance::new(&mut store, &module, &[]).expect("instantiate WASM module");
+      let run_fn = instance
+        .get_typed_func::<(), f64>(&mut store, "run")
+        .expect("lookup exported `run`");
+      assert_eq!(run_fn.call(&mut store, ()).expect("execute `run`"), 49.0);
+    })
+    .expect("spawn wasm test thread")
+    .join()
+    .expect("join wasm test thread");
+}

@@ -1932,12 +1932,16 @@ pub(super) fn infer_wasm_evidence_in_scope(
             } else {
               let static_ty =
                 infer_static_type_from_expr(expr).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::List(DYNAMIC_TYPE.clone())));
+              let inner_is_erased_family = |ty: &Arc<CalcitTypeAnnotation>| {
+                wasm_type_requires_scalar_specialization(ty)
+                  || matches!(expand_wasm_value_type(ty).as_ref(), CalcitTypeAnnotation::AnonymousEnum)
+              };
               let preserves_tuple_slots = (matches!(
                 static_ty.as_ref(),
-                CalcitTypeAnnotation::List(inner) if wasm_type_requires_scalar_specialization(inner)
+                CalcitTypeAnnotation::List(inner) if inner_is_erased_family(inner)
               ) && all_elems_known
                 && !all_collection_members_known
-                && elem_types.iter().any(|e| !wasm_type_requires_scalar_specialization(e)))
+                && elem_types.iter().any(|e| !inner_is_erased_family(e)))
                 || (matches!(
                   static_ty.as_ref(),
                   CalcitTypeAnnotation::Tuple(slots)
@@ -1950,7 +1954,7 @@ pub(super) fn infer_wasm_evidence_in_scope(
                 static_ty.as_ref(),
                 CalcitTypeAnnotation::List(inner) if {
                   let exp_inner = expand_wasm_value_type(inner);
-                  matches!(exp_inner.as_ref(), CalcitTypeAnnotation::Never)
+                  matches!(exp_inner.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::AnonymousEnum)
                     || nil_type_evidence_is_open(&exp_inner)
                     || matches!(
                       (exp_inner.as_ref(), elem_types.first().map(|e| e.as_ref())),
@@ -4062,8 +4066,12 @@ pub(super) fn infer_wasm_callable_result(
       }
     })
   };
-  let list_of_enums =
-    matches!(expand_wasm_value_type(&declared).as_ref(), CalcitTypeAnnotation::List(elem) if elem.resolve_to_enum().is_some());
+  let list_of_enums = matches!(
+    expand_wasm_value_type(&declared).as_ref(),
+    CalcitTypeAnnotation::List(elem)
+      if elem.resolve_to_enum().is_some()
+        || matches!(expand_wasm_value_type(elem).as_ref(), CalcitTypeAnnotation::AnonymousEnum)
+  );
   if !list_of_enums
     && declared.resolve_to_enum().is_none()
     && declared.resolve_to_struct().is_none()
