@@ -4637,16 +4637,31 @@ fn infer_homogeneous_type<'a>(values: impl Iterator<Item = &'a Calcit>, scope_ty
         let trait_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("trait"))));
         let struct_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def"))));
         let enum_def_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def"))));
+        let struct_family = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct"))));
+        let is_struct_def_val = |t: &CalcitTypeAnnotation| {
+          matches!(t, CalcitTypeAnnotation::StructDef(_))
+            || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(tg) if tg.ref_str() == "struct-def"))
+        };
+        let is_enum_def_val = |t: &CalcitTypeAnnotation| {
+          matches!(t, CalcitTypeAnnotation::EnumDef(_))
+            || matches!(t, CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), Calcit::Tag(tg) if tg.ref_str() == "enum-def"))
+        };
         if saw_syntax && current.as_ref().is_proven_for(&syntax) && next.as_ref().is_proven_for(&syntax) {
           inferred = Some(syntax);
         } else if current.as_ref().is_proven_for(&impl_family) && next.as_ref().is_proven_for(&impl_family) {
           inferred = Some(impl_family);
         } else if current.as_ref().is_proven_for(&trait_family) && next.as_ref().is_proven_for(&trait_family) {
           inferred = Some(trait_family);
-        } else if current.as_ref().is_proven_for(&struct_def_family) && next.as_ref().is_proven_for(&struct_def_family) {
+        } else if is_struct_def_val(current.as_ref()) && is_struct_def_val(next.as_ref()) {
           inferred = Some(struct_def_family);
-        } else if current.as_ref().is_proven_for(&enum_def_family) && next.as_ref().is_proven_for(&enum_def_family) {
+        } else if is_enum_def_val(current.as_ref()) && is_enum_def_val(next.as_ref()) {
           inferred = Some(enum_def_family);
+        } else if current.as_ref().is_proven_for(&struct_family) && next.as_ref().is_proven_for(&struct_family) {
+          inferred = Some(struct_family);
+        } else if current.as_ref().is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
+          && next.as_ref().is_proven_for(&CalcitTypeAnnotation::AnonymousEnum)
+        {
+          inferred = Some(Arc::new(CalcitTypeAnnotation::AnonymousEnum));
         } else {
           return calcit::DYNAMIC_TYPE.clone();
         }

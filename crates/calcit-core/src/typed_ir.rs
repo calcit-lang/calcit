@@ -2936,7 +2936,7 @@ fn lower_expr(
         .map(|(k, v)| (lower_expr(k, scope, compiled), lower_expr(v, scope, compiled)))
         .collect();
       let key_ty = infer_homogeneous_type(entries.iter().map(|(k, _)| &k.ty));
-      let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+      let val_ty = infer_map_val_type(&entries, &key_ty);
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
@@ -3417,7 +3417,7 @@ fn lower_list_expr(
         entries.push((lower_expr(pair[0], scope, compiled), lower_expr(pair[1], scope, compiled)));
       }
       let key_ty = infer_homogeneous_type(entries.iter().map(|(k, _)| &k.ty));
-      let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+      let val_ty = infer_map_val_type(&entries, &key_ty);
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
@@ -3692,8 +3692,11 @@ fn lower_list_expr(
       let callee_ty = normalize_lexical_type_vars(&lookup_import_type(import, compiled));
       specialize_import_hof_callbacks(import, &callee_ty, &raw_args, &mut args, scope, compiled);
       if let Some(fn_sig) = callee_ty.resolve_to_fn() {
-        for (expected, arg) in fn_sig.arg_types.iter().zip(args.iter_mut()) {
-          if !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic) && !expected.contains_type_var() {
+        for (idx, arg) in args.iter_mut().enumerate() {
+          if let Some(expected) = fn_sig.arg_types.get(idx).or(fn_sig.rest_type.as_ref())
+            && !matches!(expected.as_ref(), CalcitTypeAnnotation::Dynamic)
+            && !expected.contains_type_var()
+          {
             coerce_expr_to_expected_type(arg, expected);
           }
         }
@@ -4309,7 +4312,7 @@ fn lower_trait_call_expr(
     });
   let ty = trait_def
     .as_ref()
-    .and_then(|t| lookup_trait_method_return_type(t, method.ref_str(), &receiver.ty))
+    .and_then(|t| lookup_trait_method_return_type_with_args(t, method.ref_str(), &receiver.ty, &args))
     .filter(|t| !is_dynamic_expr_type(t))
     .or_else(|| resolve_method_return_type_with_args(&receiver.ty, method.ref_str(), &args))
     .unwrap_or_else(|| DYNAMIC_TYPE.clone());
@@ -4622,8 +4625,118 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       }
       _ => {}
     },
-    _ => {}
+    _ => {
+      if matches!(&expr.kind, TypedExprKind::MapLiteral { entries, .. } if !entries.is_empty()) {
+        try_coerce_map_literal_to_union(expr, &expanded);
+      }
+    }
   }
+}
+
+fn coerced_trial_expr_is_sound(expr: &TypedExpr, expected: &CalcitTypeAnnotation) -> bool {
+  if is_dynamic_expr_type(&expr.ty) || !expr.ty.as_ref().is_proven_for(expected) {
+    return false;
+  }
+  match &expr.kind {
+    TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      elements.iter().all(|el| coerced_trial_expr_is_sound(el, elem_ty.as_ref()))
+    }
+    TypedExprKind::MapLiteral { key_ty, val_ty, entries } => entries
+      .iter()
+      .all(|(k, v)| coerced_trial_expr_is_sound(k, key_ty.as_ref()) && coerced_trial_expr_is_sound(v, val_ty.as_ref())),
+    TypedExprKind::TupleLiteral { elements } => {
+      let exp = CalcitTypeAnnotation::expand_schema_alias(&expr.ty);
+      match exp.as_ref() {
+        CalcitTypeAnnotation::Tuple(slots) => {
+          elements.len() == slots.len()
+            && elements
+              .iter()
+              .zip(slots.iter())
+              .all(|(el, slot)| coerced_trial_expr_is_sound(el, slot.as_ref()))
+        }
+        CalcitTypeAnnotation::List(elem_ty) => elements.iter().all(|el| coerced_trial_expr_is_sound(el, elem_ty.as_ref())),
+        _ => true,
+      }
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => coerced_trial_expr_is_sound(then_branch, expected) && coerced_trial_expr_is_sound(else_branch, expected),
+    TypedExprKind::Let { body, .. } | TypedExprKind::Do(body) => {
+      body.last().is_none_or(|tail| coerced_trial_expr_is_sound(tail, expected))
+    }
+    TypedExprKind::Match { arms, .. } => arms.iter().all(|arm| coerced_trial_expr_is_sound(&arm.body, expected)),
+    _ => true,
+  }
+}
+
+#[inline(never)]
+fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTypeAnnotation>) {
+  let union_def = expanded.resolve_to_union().or_else(|| match expanded.as_ref() {
+    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+      Calcit::UnionDef(u) => Some(u.clone()),
+      _ => None,
+    },
+    _ => None,
+  });
+  let Some(u) = union_def else {
+    return;
+  };
+  let mut map_members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
+  for m in u.members() {
+    let exp_m = CalcitTypeAnnotation::expand_schema_alias(&m);
+    if matches!(exp_m.as_ref(), CalcitTypeAnnotation::Map(_, _)) && !map_members.iter().any(|existing| existing == &m) {
+      map_members.push(m);
+    }
+  }
+  if map_members.len() == 1 {
+    let target_map = map_members.pop().expect("checked len 1");
+    let mut trial = Box::new(expr.clone());
+    coerce_expr_to_expected_type(&mut trial, &target_map);
+    if coerced_trial_expr_is_sound(&trial, target_map.as_ref()) {
+      *expr = *trial;
+    }
+  }
+}
+
+fn infer_map_val_type(entries: &[(TypedExpr, TypedExpr)], key_ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let val_ty = infer_homogeneous_type(entries.iter().map(|(_, v)| &v.ty));
+  if matches!(val_ty.as_ref(), CalcitTypeAnnotation::Dynamic)
+    && !entries.is_empty()
+    && !is_dynamic_expr_type(key_ty)
+    && entries.iter().all(|(_, v)| !is_dynamic_expr_type(&v.ty))
+  {
+    let mut member_forms: Vec<Calcit> = Vec::new();
+    for (_, v) in entries {
+      extend_branch_join_member_forms(&v.ty, &mut member_forms);
+    }
+    if member_forms.len() >= 2 {
+      let union_def = crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), member_forms);
+      let reparsed = union_def.members();
+      let all_entries_preserved = entries.iter().all(|(_, v)| {
+        if matches!(v.ty.as_ref(), CalcitTypeAnnotation::Never) {
+          return true;
+        }
+        if let CalcitTypeAnnotation::Custom(c) = v.ty.as_ref()
+          && let Calcit::UnionDef(inner_u) = c.as_ref()
+        {
+          let decl_ns = inner_u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+          return inner_u.members().iter().all(|im| {
+            let qm = if let Some(ns) = decl_ns {
+              qualify_schema_type_refs_in_ns(im, ns)
+            } else {
+              im.clone()
+            };
+            reparsed.iter().any(|m| qm.as_ref().is_proven_for(m.as_ref()))
+          });
+        }
+        reparsed.iter().any(|m| v.ty.as_ref().is_proven_for(m.as_ref()))
+      });
+      if all_entries_preserved {
+        return Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(union_def)))));
+      }
+    }
+  }
+  val_ty
 }
 
 fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<CalcitTypeAnnotation>>) -> Arc<CalcitTypeAnnotation> {
@@ -5089,39 +5202,55 @@ fn lookup_trait_method_type(trait_def: &CalcitTrait, method_name: &str) -> Optio
   None
 }
 
-fn lookup_trait_method_return_type(
+fn lookup_trait_method_return_type_with_args(
   trait_def: &CalcitTrait,
   method_name: &str,
   receiver_ty: &Arc<CalcitTypeAnnotation>,
+  args: &[TypedExpr],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let method_ty = lookup_trait_method_type(trait_def, method_name)?;
   let fn_sig = method_ty.resolve_to_fn()?;
   let mut bindings = HashMap::new();
   bindings.insert(Arc::from("Self"), receiver_ty.clone());
+  bindings.insert(Arc::from("'Self"), receiver_ty.clone());
+  if let Some(recv_param_ty) = fn_sig.arg_types.first() {
+    collect_type_var_bindings(recv_param_ty, receiver_ty, &mut bindings);
+  }
+  for (param_ty, arg_expr) in fn_sig.arg_types.iter().skip(1).zip(args.iter()) {
+    collect_type_var_bindings(param_ty, &arg_expr.ty, &mut bindings);
+  }
   Some(fn_sig.return_type.substitute_type_vars(&bindings))
 }
 
 fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_name: &str) -> Option<Arc<CalcitTypeAnnotation>> {
+  resolve_method_return_type_for_trait_args(receiver_ty, method_name, &[])
+}
+
+fn resolve_method_return_type_for_trait_args(
+  receiver_ty: &Arc<CalcitTypeAnnotation>,
+  method_name: &str,
+  args: &[TypedExpr],
+) -> Option<Arc<CalcitTypeAnnotation>> {
   match receiver_ty.as_ref() {
     CalcitTypeAnnotation::DynTrait(trait_def) | CalcitTypeAnnotation::Trait(trait_def) => {
-      lookup_trait_method_return_type(trait_def, method_name, receiver_ty)
+      lookup_trait_method_return_type_with_args(trait_def, method_name, receiver_ty, args)
     }
     CalcitTypeAnnotation::TraitSet(traits) => traits
       .iter()
-      .find_map(|t| lookup_trait_method_return_type(t, method_name, receiver_ty)),
+      .find_map(|t| lookup_trait_method_return_type_with_args(t, method_name, receiver_ty, args)),
     _ => {
       let ext_traits = extract_external_traits_from_type(receiver_ty.as_ref());
       if !ext_traits.is_empty() {
         return ext_traits
           .iter()
-          .find_map(|t| lookup_trait_method_return_type(t, method_name, receiver_ty));
+          .find_map(|t| lookup_trait_method_return_type_with_args(t, method_name, receiver_ty, args));
       }
       if let Some((trait_def, _)) = receiver_ty.resolve_to_source_trait_with_ref() {
-        return lookup_trait_method_return_type(&trait_def, method_name, receiver_ty);
+        return lookup_trait_method_return_type_with_args(&trait_def, method_name, receiver_ty, args);
       }
       let expanded = CalcitTypeAnnotation::expand_schema_alias(receiver_ty);
       if !Arc::ptr_eq(&expanded, receiver_ty) && expanded.as_ref() != receiver_ty.as_ref() {
-        return resolve_method_return_type(&expanded, method_name);
+        return resolve_method_return_type_for_trait_args(&expanded, method_name, args);
       }
       let impls: Vec<Arc<CalcitImpl>> = if let Some(s) = receiver_ty.resolve_to_struct() {
         s.impls
@@ -5130,7 +5259,7 @@ fn resolve_method_return_type(receiver_ty: &Arc<CalcitTypeAnnotation>, method_na
       };
       for imp in impls {
         if let Some(origin) = imp.origin()
-          && let Some(ret) = lookup_trait_method_return_type(origin, method_name, receiver_ty)
+          && let Some(ret) = lookup_trait_method_return_type_with_args(origin, method_name, receiver_ty, args)
         {
           return Some(ret);
         }
@@ -5150,7 +5279,7 @@ fn resolve_method_return_type_with_args(
   method_name: &str,
   args: &[TypedExpr],
 ) -> Option<Arc<CalcitTypeAnnotation>> {
-  if let Some(ret) = resolve_method_return_type(receiver_ty, method_name)
+  if let Some(ret) = resolve_method_return_type_for_trait_args(receiver_ty, method_name, args)
     && !matches!(ret.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Never)
     && !ret.contains_type_var()
   {
@@ -5159,7 +5288,7 @@ fn resolve_method_return_type_with_args(
   if let Some(builtin) = infer_builtin_receiver_method_return_type(receiver_ty, method_name, args) {
     return Some(normalize_lexical_type_vars(&builtin));
   }
-  resolve_method_return_type(receiver_ty, method_name).map(|r| normalize_lexical_type_vars(&r))
+  resolve_method_return_type_for_trait_args(receiver_ty, method_name, args).map(|r| normalize_lexical_type_vars(&r))
 }
 
 fn infer_builtin_receiver_method_return_type(
@@ -5419,14 +5548,11 @@ fn lower_try_expr(
       && !is_dynamic_expr_type(&body_expr.ty)
       && !is_dynamic_expr_type(&handler_ret_ty)
     {
+      let mut join_forms = Vec::new();
+      extend_branch_join_member_forms(&body_expr.ty, &mut join_forms);
+      extend_branch_join_member_forms(&handler_ret_ty, &mut join_forms);
       Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(Arc::new(
-        crate::calcit::CalcitUnionDef::new(
-          EdnTag::new("BranchJoin"),
-          vec![
-            branch_join_member_to_calcit(&body_expr.ty),
-            branch_join_member_to_calcit(&handler_ret_ty),
-          ],
-        ),
+        crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), join_forms),
       )))))
     } else {
       merged
@@ -8389,7 +8515,7 @@ fn lower_call_spread_expr(
           } else {
             trait_def
               .as_ref()
-              .and_then(|t| lookup_trait_method_return_type(t, method.ref_str(), &receiver.ty))
+              .and_then(|t| lookup_trait_method_return_type_with_args(t, method.ref_str(), &receiver.ty, &extra_args))
               .unwrap_or_else(|| DYNAMIC_TYPE.clone())
           };
           let mut out_expr = TypedExpr {
@@ -8430,7 +8556,7 @@ fn lower_call_spread_expr(
           });
         if let Some(ret_ty) = trait_def
           .as_ref()
-          .and_then(|t| lookup_trait_method_return_type(t, method_tag.ref_str(), receiver_ty))
+          .and_then(|t| lookup_trait_method_return_type_with_args(t, method_tag.ref_str(), receiver_ty, &synth_args[3..]))
           && !is_dynamic_expr_type(&ret_ty)
         {
           let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
@@ -9553,6 +9679,30 @@ fn compose_fn_map_signature(f_sig: &CalcitFnTypeAnnotation, g_sig: &CalcitFnType
   Arc::new(CalcitTypeAnnotation::Fn(Arc::new(out_sig)))
 }
 
+fn extend_branch_join_member_forms(ty: &CalcitTypeAnnotation, out: &mut Vec<Calcit>) {
+  if matches!(ty, CalcitTypeAnnotation::Never) {
+    return;
+  }
+  if let CalcitTypeAnnotation::Custom(c) = ty
+    && let Calcit::UnionDef(u) = c.as_ref()
+  {
+    let decl_ns = u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(n, _)| n));
+    for member in u.members() {
+      let qualified = if let Some(ns) = decl_ns {
+        qualify_schema_type_refs_in_ns(&member, ns)
+      } else {
+        member
+      };
+      extend_branch_join_member_forms(&qualified, out);
+    }
+    return;
+  }
+  let form = branch_join_member_to_calcit(ty);
+  if !out.contains(&form) {
+    out.push(form);
+  }
+}
+
 fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit {
   let sym_info = || {
     Arc::new(crate::calcit::CalcitSymbolInfo {
@@ -9578,6 +9728,16 @@ fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit {
     items.extend_from_slice(args);
     Calcit::List(Arc::new(CalcitList::from(items.as_slice())))
   };
+  let quoted = |name: &str| -> Calcit {
+    Calcit::List(Arc::new(CalcitList::from(&[
+      Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
+      Calcit::Symbol {
+        sym: Arc::from(name),
+        info: sym_info(),
+        location: None,
+      },
+    ])))
+  };
   match ty {
     CalcitTypeAnnotation::List(inner) => app("List", &[branch_join_member_to_calcit(inner)]),
     CalcitTypeAnnotation::Set(inner) => app("Set", &[branch_join_member_to_calcit(inner)]),
@@ -9588,6 +9748,30 @@ fn branch_join_member_to_calcit(ty: &CalcitTypeAnnotation) -> Calcit {
     }
     CalcitTypeAnnotation::StructValue(s) => Calcit::StructDef(s.clone()),
     CalcitTypeAnnotation::EnumValue(e) => Calcit::EnumDef(e.clone()),
+    CalcitTypeAnnotation::StructDef(_) => quoted("StructDef"),
+    CalcitTypeAnnotation::EnumDef(_) => quoted("EnumDef"),
+    CalcitTypeAnnotation::Trait(_) if ty.resolve_to_external_object_trait_with_ref().is_none() => quoted("Trait"),
+    CalcitTypeAnnotation::Custom(c) => match c.as_ref() {
+      Calcit::UnionDef(u) if u.name.ref_str() != "BranchJoin" => {
+        if let Some(def_ref) = u.definition_ref() {
+          quoted(def_ref)
+        } else {
+          let mut forms = Vec::new();
+          extend_branch_join_member_forms(ty, &mut forms);
+          Calcit::UnionDef(Arc::new(crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), forms)))
+        }
+      }
+      Calcit::Impl(_) => quoted("Impl"),
+      Calcit::Tag(t) => match t.ref_str() {
+        "struct-def" => quoted("StructDef"),
+        "enum-def" => quoted("EnumDef"),
+        "union-def" => quoted("UnionDef"),
+        "trait" => quoted("Trait"),
+        "impl" => quoted("Impl"),
+        _ => ty.to_calcit(),
+      },
+      _ => ty.to_calcit(),
+    },
     CalcitTypeAnnotation::Struct(s, args) if !args.is_empty() => {
       let mapped: Vec<Calcit> = args.iter().map(|a| branch_join_member_to_calcit(a)).collect();
       if let Some(def_ref) = &s.definition_ref {
@@ -14018,6 +14202,209 @@ mod tests {
       after_f_sig.generics.is_empty(),
       "enclosing rigid `'T` on lexical `f` must not be quantified by right-hand `identity`: {:?}",
       after_f_sig.generics
+    );
+  }
+
+  #[test]
+  fn try_coerce_map_literal_to_union_rejects_mismatched_nested_list_elements() {
+    let list_num = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let map_member = Arc::new(CalcitTypeAnnotation::Map(Arc::new(CalcitTypeAnnotation::Tag), list_num));
+    let union_def = Arc::new(crate::calcit::CalcitUnionDef::new(
+      EdnTag::new("Payload"),
+      vec![branch_join_member_to_calcit(&map_member), Calcit::tag("string")],
+    ));
+    let union_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(union_def))));
+
+    let bad_inner_list = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::String),
+        elements: vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::String),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+        }],
+      },
+    };
+    let mut bad_map = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      )),
+      kind: TypedExprKind::MapLiteral {
+        key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+        val_ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+        entries: vec![(
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Tag),
+            kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+          },
+          bad_inner_list,
+        )],
+      },
+    };
+    try_coerce_map_literal_to_union(&mut bad_map, &union_ty);
+    assert_eq!(
+      bad_map.ty,
+      Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+      )),
+      "unsound inner string list must not be coerced to Map Tag (List Number)"
+    );
+
+    let empty_inner_list = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::Never),
+        elements: vec![],
+      },
+    };
+    let mut valid_map = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Map(
+        Arc::new(CalcitTypeAnnotation::Tag),
+        Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      )),
+      kind: TypedExprKind::MapLiteral {
+        key_ty: Arc::new(CalcitTypeAnnotation::Tag),
+        val_ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+        entries: vec![(
+          TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Tag),
+            kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+          },
+          empty_inner_list,
+        )],
+      },
+    };
+    try_coerce_map_literal_to_union(&mut valid_map, &union_ty);
+    assert_eq!(valid_map.ty, map_member);
+  }
+
+  #[test]
+  fn infer_map_val_type_preserves_struct_def_entries_via_family_marker() {
+    let struct_def = Arc::new(CalcitStructDef::from_fields(EdnTag::new("Widget"), vec![]).with_definition_ref("demo", "Widget"));
+    let entries = vec![
+      (
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("type"))),
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::StructDef(struct_def.clone())),
+          kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(struct_def)),
+        },
+      ),
+      (
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Tag),
+          kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("id"))),
+        },
+        TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        },
+      ),
+    ];
+    let inferred = infer_map_val_type(&entries, &Arc::new(CalcitTypeAnnotation::Tag));
+    let CalcitTypeAnnotation::Custom(c) = inferred.as_ref() else {
+      panic!("expected BranchJoin union, got {inferred:?}");
+    };
+    let Calcit::UnionDef(u) = c.as_ref() else {
+      panic!("expected UnionDef");
+    };
+    let members = u.members();
+    assert!(
+      entries[0].1.ty.as_ref().is_proven_for(members[0].as_ref()),
+      "StructDef entry must remain proven for reparsed union member {members:?}"
+    );
+  }
+
+  #[test]
+  fn lookup_trait_method_return_type_binds_receiver_payload_before_empty_list_fallback() {
+    let opt_param = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))]),
+    ));
+    let fn_sig = CalcitFnTypeAnnotation {
+      generics: Arc::new(vec![Arc::from("T")]),
+      arg_types: vec![opt_param, Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T")))],
+      return_type: Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from("T"))),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      where_bounds: Arc::new(vec![]),
+      open_reason: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      cases: Default::default(),
+      features: Arc::new(HashSet::new()),
+    };
+    let trait_def = CalcitTrait::new(
+      EdnTag::new("OptionOps"),
+      vec![EdnTag::new("unwrap-or")],
+      vec![Arc::new(CalcitTypeAnnotation::Fn(Arc::new(fn_sig)))],
+    )
+    .with_definition_ref("calcit.core", "OptionOps");
+
+    let list_num = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number)));
+    let recv_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![list_num.clone()]),
+    ));
+    let empty_list_arg = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Never))),
+      kind: TypedExprKind::ListLiteral {
+        elem_ty: Arc::new(CalcitTypeAnnotation::Never),
+        elements: vec![],
+      },
+    };
+    let ret = lookup_trait_method_return_type_with_args(&trait_def, "unwrap-or", &recv_ty, &[empty_list_arg])
+      .expect("inferred unwrap-or return type");
+    assert_eq!(ret, list_num);
+
+    let none_recv_ty = Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::Never)]),
+    ));
+    let fallback_num_arg = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Number),
+      kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+    };
+    let none_ret = lookup_trait_method_return_type_with_args(&trait_def, "unwrap-or", &none_recv_ty, &[fallback_num_arg])
+      .expect("inferred unwrap-or return type from fallback arg");
+    assert_eq!(none_ret, Arc::new(CalcitTypeAnnotation::Number));
+  }
+
+  #[test]
+  fn branch_join_preserves_named_union_member_alternatives() {
+    let map_member = Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      Arc::new(CalcitTypeAnnotation::Number),
+    ));
+    let named_union = Arc::new(
+      crate::calcit::CalcitUnionDef::new(
+        EdnTag::new("Payload"),
+        vec![branch_join_member_to_calcit(&map_member), Calcit::tag("string")],
+      )
+      .with_definition_ref("demo", "Payload"),
+    );
+    let named_union_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::UnionDef(named_union))));
+    let handler_ty = Arc::new(CalcitTypeAnnotation::Number);
+
+    let mut join_forms = Vec::new();
+    extend_branch_join_member_forms(&named_union_ty, &mut join_forms);
+    extend_branch_join_member_forms(&handler_ty, &mut join_forms);
+    let joined_union = crate::calcit::CalcitUnionDef::new(EdnTag::new("BranchJoin"), join_forms);
+    let members = joined_union.members();
+    assert_eq!(members.len(), 3);
+    assert!(members.iter().any(|m| map_member.as_ref().is_proven_for(m.as_ref())));
+    assert!(members.iter().any(|m| CalcitTypeAnnotation::String.is_proven_for(m.as_ref())));
+    assert!(members.iter().any(|m| CalcitTypeAnnotation::Number.is_proven_for(m.as_ref())));
+
+    let nested_form = branch_join_member_to_calcit(&named_union_ty);
+    let reparsed_nested = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&nested_form, &[]);
+    assert_eq!(
+      reparsed_nested,
+      Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo/Payload"), Arc::new(vec![])))
     );
   }
 }

@@ -15,7 +15,7 @@
 //!   with exact `Option` (`{ __enum: "calcit.core/Option", tag: "some" | "none", fields }`) return values.
 //! - Tail recursion (`recur`): lowered to `while (true)` loops with simultaneous parameter reassignment.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -1391,7 +1391,7 @@ impl<'a> EmitContext<'a> {
 }
 
 /// Emit all definitions in a [`TypedModule`] in a declaration-safe order:
-/// traits -> structs/enums -> functions -> impls -> global refs -> constants.
+/// traits -> structs/enums -> functions -> impls -> topologically ordered constants & global refs.
 fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out: &mut String) -> HashSet<Arc<str>> {
   let mut traits = Vec::new();
   let mut types = Vec::new();
@@ -1411,13 +1411,33 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
     }
   }
 
+  let mut value_defs = Vec::with_capacity(consts.len() + refs.len());
+  value_defs.extend(refs);
+  value_defs.extend(consts);
+  let (ordered_values, init_cycles) = topo_sort_module_value_defs_checked(&module.namespace, &module.defs, value_defs);
+  for cycle in init_cycles {
+    let all_reachable = cycle.iter().all(|name| {
+      ctx
+        .reachable_defs
+        .is_none_or(|reached| reached.contains(&(module.namespace.clone(), name.clone())))
+    });
+    if all_reachable {
+      let rendered: Vec<&str> = cycle.iter().map(AsRef::as_ref).collect();
+      ctx.push_error(format!(
+        "ambiguous or cyclic module value initialization in `{}` involving: {}",
+        module.namespace,
+        rendered.join(" -> ")
+      ));
+    }
+  }
+
   let policy_allows_js_ffi = matches!(
     calcit_core::program::active_feature_policy("js-ffi"),
     calcit_core::snapshot::FeaturePolicy::Allow
   );
   let mut emitted_defs: HashSet<Arc<str>> = HashSet::new();
 
-  for def in traits.into_iter().chain(types).chain(fns).chain(impls).chain(refs).chain(consts) {
+  for def in traits.into_iter().chain(types).chain(fns).chain(impls).chain(ordered_values) {
     let is_reachable = ctx
       .reachable_defs
       .is_none_or(|reached| reached.contains(&(def.ns.clone(), def.name.clone())));
@@ -1487,6 +1507,1268 @@ fn emit_module_definitions(module: &TypedModule, ctx: &mut EmitContext<'_>, out:
     }
   }
   emitted_defs
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum StaticLitKey {
+  Unit,
+  Nil,
+  Bool(bool),
+  NumberBits(u64),
+  Str(Arc<str>),
+  Tag(Arc<str>),
+  Buffer(Arc<[u8]>),
+}
+
+impl StaticLitKey {
+  fn from_lit(lit: &TypedLiteral) -> Self {
+    match lit {
+      TypedLiteral::Unit => Self::Unit,
+      TypedLiteral::Nil => Self::Nil,
+      TypedLiteral::Bool(b) => Self::Bool(*b),
+      TypedLiteral::Number(n) => Self::NumberBits(if *n == 0.0 { 0.0_f64.to_bits() } else { n.to_bits() }),
+      TypedLiteral::Str(s) => Self::Str(s.clone()),
+      TypedLiteral::Tag(t) => Self::Tag(Arc::from(t.ref_str())),
+      TypedLiteral::Buffer(b) => Self::Buffer(b.clone()),
+    }
+  }
+}
+
+type FnMemoKey = (Arc<str>, Vec<(u16, StaticLitKey)>);
+
+#[derive(Clone, Default)]
+struct InitDeps {
+  must: HashSet<Arc<str>>,
+  may: HashSet<Arc<str>>,
+  may_abrupt: bool,
+  always_abrupt: bool,
+}
+
+impl InitDeps {
+  fn record_read(&mut self, sym: Arc<str>) {
+    if self.always_abrupt {
+      return;
+    }
+    if self.may_abrupt {
+      if !self.must.contains(&sym) {
+        self.may.insert(sym);
+      }
+    } else {
+      self.may.remove(&sym);
+      self.must.insert(sym);
+    }
+  }
+
+  fn may_extend_reads(&mut self, other: &InitDeps) {
+    for sym in other.must.iter().chain(other.may.iter()) {
+      if !self.must.contains(sym) {
+        self.may.insert(sym.clone());
+      }
+    }
+  }
+
+  fn seq_extend(&mut self, other: InitDeps) {
+    if self.always_abrupt {
+      return;
+    }
+    if self.may_abrupt {
+      self.may_extend_reads(&other);
+    } else {
+      for sym in other.must {
+        self.may.remove(&sym);
+        self.must.insert(sym);
+      }
+      for sym in other.may {
+        if !self.must.contains(&sym) {
+          self.may.insert(sym);
+        }
+      }
+    }
+    self.always_abrupt = other.always_abrupt;
+    self.may_abrupt |= other.may_abrupt || other.always_abrupt;
+  }
+
+  fn may_extend(&mut self, other: InitDeps) {
+    if !self.always_abrupt {
+      self.may_extend_reads(&other);
+    }
+  }
+}
+
+fn expr_contains_recur(expr: &TypedExpr) -> bool {
+  match &expr.kind {
+    TypedExprKind::Recur(_) => true,
+    TypedExprKind::Lambda(_)
+    | TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_) => false,
+    TypedExprKind::Let { init, body, .. } => expr_contains_recur(init) || body.iter().any(expr_contains_recur),
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => expr_contains_recur(cond) || expr_contains_recur(then_branch) || expr_contains_recur(else_branch),
+    TypedExprKind::Do(items)
+    | TypedExprKind::CallDirect { args: items, .. }
+    | TypedExprKind::CallProc { args: items, .. }
+    | TypedExprKind::EnumConstruct { payloads: items, .. }
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::SetLiteral { elements: items, .. } => items.iter().any(expr_contains_recur),
+    TypedExprKind::CallDynamic { callee, args } => expr_contains_recur(callee) || args.iter().any(expr_contains_recur),
+    TypedExprKind::CallMethod { receiver, args, .. } => expr_contains_recur(receiver) || args.iter().any(expr_contains_recur),
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => expr_contains_recur(trait_ref) || expr_contains_recur(receiver) || args.iter().any(expr_contains_recur),
+    TypedExprKind::StructConstruct { fields, .. } => fields.iter().any(|(_, v)| expr_contains_recur(v)),
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => expr_contains_recur(target),
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      expr_contains_recur(target) || updates.iter().any(|u| expr_contains_recur(&u.value))
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => expr_contains_recur(scrutinee) || arms.iter().any(|a| expr_contains_recur(&a.body)),
+    TypedExprKind::MapLiteral { entries, .. } => entries.iter().any(|(k, v)| expr_contains_recur(k) || expr_contains_recur(v)),
+    TypedExprKind::ResetRef { target, value } => expr_contains_recur(target) || expr_contains_recur(value),
+    TypedExprKind::JsHostBoundary(op) => {
+      let mut found = false;
+      op.for_each_child(|child| {
+        if expr_contains_recur(child) {
+          found = true;
+        }
+      });
+      found
+    }
+  }
+}
+
+fn collect_immutable_module_refs(module_ns: &Arc<str>, module_defs: &BTreeMap<Arc<str>, TypedDef>) -> HashSet<Arc<str>> {
+  let mut candidates: HashSet<Arc<str>> = module_defs
+    .iter()
+    .filter(|(_, def)| matches!(def.kind, TypedDefKind::GlobalRef { .. }))
+    .map(|(name, _)| name.clone())
+    .collect();
+  if candidates.is_empty() {
+    return candidates;
+  }
+  fn scan_expr(expr: &TypedExpr, module_ns: &Arc<str>, candidates: &mut HashSet<Arc<str>>) {
+    match &expr.kind {
+      TypedExprKind::CallProc {
+        proc: calcit_core::calcit::CalcitProc::AtomDeref,
+        args,
+      } if args.len() == 1 => {
+        if !matches!(&args[0].kind, TypedExprKind::GlobalRef { ns, .. } if ns == module_ns) {
+          scan_expr(&args[0], module_ns, candidates);
+        }
+      }
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "deref" && args.len() == 1 => {
+        if !matches!(&args[0].kind, TypedExprKind::GlobalRef { ns, .. } if ns == module_ns) {
+          scan_expr(&args[0], module_ns, candidates);
+        }
+      }
+      TypedExprKind::GlobalRef { ns, def, .. } => {
+        if ns == module_ns {
+          candidates.remove(def);
+        }
+      }
+      TypedExprKind::Lambda(f) => {
+        for b in &f.body {
+          scan_expr(b, module_ns, candidates);
+        }
+      }
+      TypedExprKind::Let { init, body, .. } => {
+        scan_expr(init, module_ns, candidates);
+        for b in body {
+          scan_expr(b, module_ns, candidates);
+        }
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        scan_expr(cond, module_ns, candidates);
+        scan_expr(then_branch, module_ns, candidates);
+        scan_expr(else_branch, module_ns, candidates);
+      }
+      TypedExprKind::Do(items)
+      | TypedExprKind::Recur(items)
+      | TypedExprKind::CallDirect { args: items, .. }
+      | TypedExprKind::CallProc { args: items, .. }
+      | TypedExprKind::EnumConstruct { payloads: items, .. }
+      | TypedExprKind::ListLiteral { elements: items, .. }
+      | TypedExprKind::TupleLiteral { elements: items }
+      | TypedExprKind::SetLiteral { elements: items, .. } => {
+        for item in items {
+          scan_expr(item, module_ns, candidates);
+        }
+      }
+      TypedExprKind::CallDynamic { callee, args } => {
+        scan_expr(callee, module_ns, candidates);
+        for a in args {
+          scan_expr(a, module_ns, candidates);
+        }
+      }
+      TypedExprKind::CallMethod { receiver, args, .. } => {
+        scan_expr(receiver, module_ns, candidates);
+        for a in args {
+          scan_expr(a, module_ns, candidates);
+        }
+      }
+      TypedExprKind::TraitCall {
+        trait_ref, receiver, args, ..
+      } => {
+        scan_expr(trait_ref, module_ns, candidates);
+        scan_expr(receiver, module_ns, candidates);
+        for a in args {
+          scan_expr(a, module_ns, candidates);
+        }
+      }
+      TypedExprKind::StructConstruct { fields, .. } => {
+        for (_, v) in fields {
+          scan_expr(v, module_ns, candidates);
+        }
+      }
+      TypedExprKind::StructFieldGet { target, .. }
+      | TypedExprKind::TupleNth { tuple: target, .. }
+      | TypedExprKind::DynBox { value: target, .. }
+      | TypedExprKind::AnyBox { value: target, .. }
+      | TypedExprKind::AnyDowncast { boxed: target, .. } => scan_expr(target, module_ns, candidates),
+      TypedExprKind::StructFieldUpdate { target, updates } => {
+        scan_expr(target, module_ns, candidates);
+        for u in updates {
+          scan_expr(&u.value, module_ns, candidates);
+        }
+      }
+      TypedExprKind::Match { scrutinee, arms, .. } => {
+        scan_expr(scrutinee, module_ns, candidates);
+        for a in arms {
+          scan_expr(&a.body, module_ns, candidates);
+        }
+      }
+      TypedExprKind::MapLiteral { entries, .. } => {
+        for (k, v) in entries {
+          scan_expr(k, module_ns, candidates);
+          scan_expr(v, module_ns, candidates);
+        }
+      }
+      TypedExprKind::ResetRef { target, value } => {
+        scan_expr(target, module_ns, candidates);
+        scan_expr(value, module_ns, candidates);
+      }
+      TypedExprKind::JsHostBoundary(op) => {
+        op.for_each_child(|child| scan_expr(child, module_ns, candidates));
+      }
+      TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+    }
+  }
+  for def in module_defs.values() {
+    match &def.kind {
+      TypedDefKind::Function(f) => {
+        for b in &f.body {
+          scan_expr(b, module_ns, &mut candidates);
+        }
+      }
+      TypedDefKind::Const(init) => scan_expr(init, module_ns, &mut candidates),
+      TypedDefKind::GlobalRef { init, .. } => scan_expr(init, module_ns, &mut candidates),
+      _ => {}
+    }
+  }
+  candidates
+}
+
+struct InitAnalysisCtx<'a> {
+  module_ns: &'a Arc<str>,
+  module_defs: &'a BTreeMap<Arc<str>, TypedDef>,
+  immutable_refs: HashSet<Arc<str>>,
+  fn_memo: HashMap<FnMemoKey, InitDeps>,
+  eval_memo: HashMap<FnMemoKey, Option<TypedLiteral>>,
+  active_eval_fns: HashSet<Arc<str>>,
+  active_eval_defs: HashSet<Arc<str>>,
+}
+
+impl<'a> InitAnalysisCtx<'a> {
+  fn new(module_ns: &'a Arc<str>, module_defs: &'a BTreeMap<Arc<str>, TypedDef>) -> Self {
+    let immutable_refs = collect_immutable_module_refs(module_ns, module_defs);
+    Self {
+      module_ns,
+      module_defs,
+      immutable_refs,
+      fn_memo: HashMap::new(),
+      eval_memo: HashMap::new(),
+      active_eval_fns: HashSet::new(),
+      active_eval_defs: HashSet::new(),
+    }
+  }
+
+  fn eval_seq_literal(
+    &mut self,
+    items: &[TypedExpr],
+    const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+    depth: usize,
+  ) -> (Option<TypedLiteral>, bool) {
+    if items.is_empty() {
+      return (Some(TypedLiteral::Unit), false);
+    }
+    let mut last = None;
+    let mut saw_cycle = false;
+    for item in items {
+      let (val, c) = self.eval_literal_inner(item, const_env, depth);
+      saw_cycle |= c;
+      match val {
+        Some(v) => last = Some(v),
+        None => return (None, saw_cycle),
+      }
+    }
+    (last, saw_cycle)
+  }
+
+  fn eval_literal(&mut self, expr: &TypedExpr, const_env: &HashMap<(Arc<str>, u16), TypedLiteral>) -> Option<TypedLiteral> {
+    self.eval_literal_inner(expr, const_env, 0).0
+  }
+
+  fn eval_bool(&mut self, expr: &TypedExpr, const_env: &HashMap<(Arc<str>, u16), TypedLiteral>) -> Option<bool> {
+    self.eval_bool_inner(expr, const_env, 0).0
+  }
+
+  fn eval_bool_inner(
+    &mut self,
+    expr: &TypedExpr,
+    const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+    depth: usize,
+  ) -> (Option<bool>, bool) {
+    let (lit_opt, c) = self.eval_literal_inner(expr, const_env, depth);
+    if let Some(lit) = lit_opt {
+      return (
+        Some(match lit {
+          TypedLiteral::Bool(b) => b,
+          TypedLiteral::Nil => false,
+          _ => true,
+        }),
+        c,
+      );
+    }
+    (None, c)
+  }
+
+  fn eval_literal_inner(
+    &mut self,
+    expr: &TypedExpr,
+    const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+    depth: usize,
+  ) -> (Option<TypedLiteral>, bool) {
+    use calcit_core::calcit::CalcitProc as P;
+    if depth > 32 {
+      return (None, false);
+    }
+    match &expr.kind {
+      TypedExprKind::Literal(lit) => (Some(lit.clone()), false),
+      TypedExprKind::Local { sym, idx } => (const_env.get(&(sym.clone(), *idx)).cloned(), false),
+      TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => self.eval_literal_inner(value, const_env, depth + 1),
+      TypedExprKind::GlobalRef { ns, def, .. } if ns == self.module_ns => {
+        if let Some(TypedDef {
+          kind: TypedDefKind::Const(init),
+          ..
+        }) = self.module_defs.get(def)
+        {
+          if self.active_eval_defs.insert(def.clone()) {
+            let res = self.eval_literal_inner(init, &HashMap::new(), depth + 1);
+            self.active_eval_defs.remove(def);
+            return res;
+          }
+          return (None, true);
+        }
+        (None, false)
+      }
+      TypedExprKind::If {
+        cond,
+        then_branch,
+        else_branch,
+      } => {
+        let (b_opt, c1) = self.eval_bool_inner(cond, const_env, depth + 1);
+        match b_opt {
+          Some(true) => {
+            let (v, c2) = self.eval_literal_inner(then_branch, const_env, depth + 1);
+            (v, c1 || c2)
+          }
+          Some(false) => {
+            let (v, c2) = self.eval_literal_inner(else_branch, const_env, depth + 1);
+            (v, c1 || c2)
+          }
+          None => (None, c1),
+        }
+      }
+      TypedExprKind::Let { binding, init, body } => {
+        let (init_val, c1) = self.eval_literal_inner(init, const_env, depth + 1);
+        let Some(lit) = init_val else {
+          return (None, c1);
+        };
+        let mut inner = const_env.clone();
+        inner.insert((binding.sym.clone(), binding.idx), lit);
+        let (b_val, c2) = self.eval_seq_literal(body, &inner, depth + 1);
+        (b_val, c1 || c2)
+      }
+      TypedExprKind::Do(items) => self.eval_seq_literal(items, const_env, depth + 1),
+      TypedExprKind::CallDynamic { callee, args } => {
+        if let TypedExprKind::Lambda(f) = &callee.kind
+          && f.rest_param.is_none()
+          && args.len() == f.params.len()
+          && !f.body.iter().any(expr_contains_recur)
+        {
+          let mut callee_consts = HashMap::with_capacity(args.len());
+          let mut saw_cycle = false;
+          for (param, arg) in f.params.iter().zip(args.iter()) {
+            let (v, c) = self.eval_literal_inner(arg, const_env, depth + 1);
+            saw_cycle |= c;
+            let Some(lit) = v else {
+              return (None, saw_cycle);
+            };
+            callee_consts.insert((param.sym.clone(), param.idx), lit);
+          }
+          let (res, bc) = self.eval_seq_literal(&f.body, &callee_consts, depth + 1);
+          return (res, saw_cycle || bc);
+        }
+        (None, false)
+      }
+      TypedExprKind::CallProc { proc, args } => match (proc, args.as_slice()) {
+        (P::AtomDeref, [target]) => {
+          if let TypedExprKind::GlobalRef { ns, def, .. } = &target.kind
+            && ns == self.module_ns
+            && self.immutable_refs.contains(def)
+            && let Some(TypedDef {
+              kind: TypedDefKind::GlobalRef { init, .. },
+              ..
+            }) = self.module_defs.get(def)
+          {
+            if self.active_eval_defs.insert(def.clone()) {
+              let res = self.eval_literal_inner(init, &HashMap::new(), depth + 1);
+              self.active_eval_defs.remove(def);
+              return res;
+            }
+            return (None, true);
+          }
+          if let TypedExprKind::CallProc {
+            proc: P::Ref,
+            args: ref_args,
+          } = &target.kind
+            && ref_args.len() == 1
+          {
+            return self.eval_literal_inner(&ref_args[0], const_env, depth + 1);
+          }
+          (None, false)
+        }
+        (P::Not, [a]) => {
+          let (b, c) = self.eval_bool_inner(a, const_env, depth + 1);
+          (b.map(|v| TypedLiteral::Bool(!v)), c)
+        }
+        (P::NativeEquals | P::Identical, [a, b]) => {
+          let (la, ca) = self.eval_literal_inner(a, const_env, depth + 1);
+          let (lb, cb) = self.eval_literal_inner(b, const_env, depth + 1);
+          match (la, lb) {
+            (Some(va), Some(vb)) => (
+              Some(TypedLiteral::Bool(StaticLitKey::from_lit(&va) == StaticLitKey::from_lit(&vb))),
+              ca || cb,
+            ),
+            _ => (None, ca || cb),
+          }
+        }
+        (P::NativeLessThan | P::NativeGreaterThan | P::NativeAdd | P::NativeMinus | P::NativeMultiply, [a, b]) => {
+          let (la, ca) = self.eval_literal_inner(a, const_env, depth + 1);
+          let (lb, cb) = self.eval_literal_inner(b, const_env, depth + 1);
+          if let (Some(TypedLiteral::Number(na)), Some(TypedLiteral::Number(nb))) = (la, lb) {
+            let out = match proc {
+              P::NativeLessThan => Some(TypedLiteral::Bool(na < nb)),
+              P::NativeGreaterThan => Some(TypedLiteral::Bool(na > nb)),
+              P::NativeAdd => (na + nb).is_finite().then_some(TypedLiteral::Number(na + nb)),
+              P::NativeMinus => (na - nb).is_finite().then_some(TypedLiteral::Number(na - nb)),
+              P::NativeMultiply => (na * nb).is_finite().then_some(TypedLiteral::Number(na * nb)),
+              _ => None,
+            };
+            (out, ca || cb)
+          } else {
+            (None, ca || cb)
+          }
+        }
+        (P::NilQuestion | P::BoolQuestion | P::NumberQuestion | P::StringQuestion | P::TagQuestion, [a]) => {
+          let (la, c) = self.eval_literal_inner(a, const_env, depth + 1);
+          let Some(va) = la else {
+            return (None, c);
+          };
+          let res = match proc {
+            P::NilQuestion => matches!(va, TypedLiteral::Nil),
+            P::BoolQuestion => matches!(va, TypedLiteral::Bool(_)),
+            P::NumberQuestion => matches!(va, TypedLiteral::Number(_)),
+            P::StringQuestion => matches!(va, TypedLiteral::Str(_)),
+            P::TagQuestion => matches!(va, TypedLiteral::Tag(_)),
+            _ => false,
+          };
+          (Some(TypedLiteral::Bool(res)), c)
+        }
+        (P::NativeGetCalcitBackend | P::NativeGetCalcitRunningMode, []) => {
+          let calcit_core::Calcit::Tag(js_tag) = calcit_core::Calcit::tag("js") else {
+            unreachable!()
+          };
+          (Some(TypedLiteral::Tag(js_tag)), false)
+        }
+        _ => (None, false),
+      },
+      TypedExprKind::CallDirect {
+        callee_ns,
+        callee_def,
+        args,
+      } => {
+        if callee_ns.as_ref() == CORE_NS {
+          match (callee_def.as_ref(), args.as_slice()) {
+            ("deref", [target]) => {
+              let synth = TypedExpr {
+                ty: expr.ty.clone(),
+                kind: TypedExprKind::CallProc {
+                  proc: P::AtomDeref,
+                  args: vec![target.clone()],
+                },
+              };
+              return self.eval_literal_inner(&synth, const_env, depth + 1);
+            }
+            ("not", [a]) => {
+              let (b, c) = self.eval_bool_inner(a, const_env, depth + 1);
+              return (b.map(|v| TypedLiteral::Bool(!v)), c);
+            }
+            ("=", [a, b]) => {
+              let (la, ca) = self.eval_literal_inner(a, const_env, depth + 1);
+              let (lb, cb) = self.eval_literal_inner(b, const_env, depth + 1);
+              return match (la, lb) {
+                (Some(va), Some(vb)) => (
+                  Some(TypedLiteral::Bool(StaticLitKey::from_lit(&va) == StaticLitKey::from_lit(&vb))),
+                  ca || cb,
+                ),
+                _ => (None, ca || cb),
+              };
+            }
+            _ => return (None, false),
+          }
+        }
+        if callee_ns == self.module_ns
+          && let Some(TypedDef {
+            kind: TypedDefKind::Function(f),
+            ..
+          }) = self.module_defs.get(callee_def)
+          && f.rest_param.is_none()
+          && args.len() == f.params.len()
+          && !f.body.iter().any(expr_contains_recur)
+        {
+          let params = f.params.clone();
+          let body = f.body.clone();
+          let mut callee_consts = HashMap::with_capacity(args.len());
+          let mut memo_params = Vec::with_capacity(args.len());
+          let mut arg_cycle = false;
+          for (param, arg) in params.iter().zip(args.iter()) {
+            let (v, c) = self.eval_literal_inner(arg, const_env, depth + 1);
+            arg_cycle |= c;
+            let Some(lit) = v else {
+              return (None, arg_cycle);
+            };
+            memo_params.push((param.idx, StaticLitKey::from_lit(&lit)));
+            callee_consts.insert((param.sym.clone(), param.idx), lit);
+          }
+          let memo_key = (callee_def.clone(), memo_params);
+          if let Some(cached) = self.eval_memo.get(&memo_key) {
+            return (cached.clone(), arg_cycle);
+          }
+          if self.active_eval_fns.insert(callee_def.clone()) {
+            let (res, fn_cycle) = self.eval_seq_literal(&body, &callee_consts, depth + 1);
+            self.active_eval_fns.remove(callee_def);
+            if !fn_cycle {
+              self.eval_memo.insert(memo_key, res.clone());
+            }
+            return (res, arg_cycle || fn_cycle);
+          }
+          return (None, true);
+        }
+        (None, false)
+      }
+      _ => (None, false),
+    }
+  }
+}
+
+fn proc_always_completes_normally(proc: calcit_core::calcit::CalcitProc) -> bool {
+  use calcit_core::calcit::CalcitProc as P;
+  matches!(
+    proc,
+    P::Ref
+      | P::AtomDeref
+      | P::Not
+      | P::Identical
+      | P::NativeEquals
+      | P::NativeCompare
+      | P::NativeLessThan
+      | P::NativeGreaterThan
+      | P::NativeAdd
+      | P::NativeMinus
+      | P::NativeMultiply
+      | P::NilQuestion
+      | P::BoolQuestion
+      | P::NumberQuestion
+      | P::StringQuestion
+      | P::TagQuestion
+      | P::SymbolQuestion
+      | P::ListQuestion
+      | P::NativeListQ
+      | P::MapQuestion
+      | P::SetQuestion
+      | P::FnQuestion
+      | P::StructQuestion
+      | P::EnumQuestion
+      | P::NativeGetCalcitBackend
+      | P::NativeGetCalcitRunningMode
+      | P::NativeDisplayStack
+      | P::List
+  )
+}
+
+fn collect_seq_init_deps(
+  items: &[TypedExpr],
+  analysis: &mut InitAnalysisCtx<'_>,
+  const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+  active_fns: &mut HashSet<Arc<str>>,
+) -> (InitDeps, bool) {
+  let mut out = InitDeps::default();
+  let mut saw_cycle = false;
+  for item in items {
+    if out.always_abrupt {
+      break;
+    }
+    let (d, c) = collect_expr_init_deps(item, analysis, const_env, active_fns);
+    out.seq_extend(d);
+    saw_cycle |= c;
+  }
+  (out, saw_cycle)
+}
+
+fn collect_same_module_fn_call_deps(
+  callee_def: &Arc<str>,
+  f: &TypedFn,
+  args: &[TypedExpr],
+  analysis: &mut InitAnalysisCtx<'_>,
+  const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+  active_fns: &mut HashSet<Arc<str>>,
+) -> (InitDeps, bool) {
+  let mut callee_consts = HashMap::new();
+  let mut memo_params = Vec::new();
+  if f.rest_param.is_none() && args.len() == f.params.len() && !f.body.iter().any(expr_contains_recur) {
+    for (param, arg) in f.params.iter().zip(args.iter()) {
+      if let Some(lit) = analysis.eval_literal(arg, const_env) {
+        memo_params.push((param.idx, StaticLitKey::from_lit(&lit)));
+        callee_consts.insert((param.sym.clone(), param.idx), lit);
+      }
+    }
+  }
+  let memo_key = (callee_def.clone(), memo_params);
+  if let Some(cached) = analysis.fn_memo.get(&memo_key) {
+    return (cached.clone(), false);
+  }
+  if active_fns.insert(callee_def.clone()) {
+    let body = f.body.clone();
+    let (mut fn_deps, fn_cycle) = collect_seq_init_deps(&body, analysis, &callee_consts, active_fns);
+    active_fns.remove(callee_def);
+    if fn_cycle {
+      fn_deps.may_abrupt = true;
+    } else {
+      analysis.fn_memo.insert(memo_key, fn_deps.clone());
+    }
+    (fn_deps, fn_cycle)
+  } else {
+    (
+      InitDeps {
+        must: HashSet::new(),
+        may: HashSet::new(),
+        may_abrupt: true,
+        always_abrupt: false,
+      },
+      true,
+    )
+  }
+}
+
+fn collect_expr_init_deps(
+  expr: &TypedExpr,
+  analysis: &mut InitAnalysisCtx<'_>,
+  const_env: &HashMap<(Arc<str>, u16), TypedLiteral>,
+  active_fns: &mut HashSet<Arc<str>>,
+) -> (InitDeps, bool) {
+  let mut out = InitDeps::default();
+  let mut saw_cycle = false;
+  match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      if ns == analysis.module_ns {
+        out.record_read(def.clone());
+      }
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if callee_ns.as_ref() == CORE_NS && callee_def.as_ref() == "&try-catch" {
+        let mut body_deps = InitDeps::default();
+        if let Some(body_arg) = args.first() {
+          if let TypedExprKind::Lambda(f) = &body_arg.kind {
+            let (d, c) = collect_seq_init_deps(&f.body, analysis, &HashMap::new(), active_fns);
+            body_deps = d;
+            saw_cycle |= c;
+          } else {
+            let (mut d, c) = collect_expr_init_deps(body_arg, analysis, const_env, active_fns);
+            d.may_abrupt = true;
+            body_deps = d;
+            saw_cycle |= c;
+          }
+        }
+        out.must = body_deps.must;
+        out.may = body_deps.may;
+        let mut has_handler = false;
+        let mut handler_may_abrupt = false;
+        let mut handler_always_abrupt = true;
+        for handler_arg in args.iter().skip(1) {
+          has_handler = true;
+          if let TypedExprKind::Lambda(f) = &handler_arg.kind {
+            let (d, c) = collect_seq_init_deps(&f.body, analysis, &HashMap::new(), active_fns);
+            handler_may_abrupt |= d.may_abrupt || d.always_abrupt;
+            handler_always_abrupt &= d.always_abrupt;
+            out.may_extend(d);
+            saw_cycle |= c;
+          } else {
+            let (d, c) = collect_expr_init_deps(handler_arg, analysis, const_env, active_fns);
+            out.may_extend(d);
+            saw_cycle |= c;
+            if let TypedExprKind::GlobalRef { ns, def, .. } = &handler_arg.kind
+              && ns == analysis.module_ns
+              && let Some(TypedDef {
+                kind: TypedDefKind::Function(hf),
+                ..
+              }) = analysis.module_defs.get(def).cloned()
+            {
+              let (hd, hc) = collect_same_module_fn_call_deps(def, &hf, &[], analysis, &HashMap::new(), active_fns);
+              handler_may_abrupt |= hd.may_abrupt || hd.always_abrupt;
+              handler_always_abrupt &= hd.always_abrupt;
+              out.may_extend(hd);
+              saw_cycle |= hc;
+            } else {
+              handler_may_abrupt = true;
+              handler_always_abrupt = false;
+            }
+          }
+        }
+        if !body_deps.may_abrupt && !body_deps.always_abrupt {
+          out.may_abrupt = false;
+          out.always_abrupt = false;
+        } else if !has_handler {
+          out.may_abrupt = body_deps.may_abrupt || body_deps.always_abrupt;
+          out.always_abrupt = body_deps.always_abrupt;
+        } else if body_deps.always_abrupt {
+          out.may_abrupt = handler_may_abrupt || handler_always_abrupt;
+          out.always_abrupt = handler_always_abrupt;
+        } else {
+          out.may_abrupt = handler_may_abrupt;
+          out.always_abrupt = false;
+        }
+        if matches!(expr.ty.as_ref(), calcit_core::calcit::CalcitTypeAnnotation::Never) {
+          out.always_abrupt = true;
+          out.may_abrupt = true;
+        }
+        return (out, saw_cycle);
+      }
+      let (arg_deps, arg_cycle) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+      out.seq_extend(arg_deps);
+      saw_cycle |= arg_cycle;
+      if callee_ns == analysis.module_ns {
+        out.record_read(callee_def.clone());
+        if let Some(TypedDef {
+          kind: TypedDefKind::Function(f),
+          ..
+        }) = analysis.module_defs.get(callee_def).cloned()
+        {
+          let (fn_deps, fn_cycle) = collect_same_module_fn_call_deps(callee_def, &f, args, analysis, const_env, active_fns);
+          saw_cycle |= fn_cycle;
+          out.seq_extend(fn_deps);
+        } else if !out.always_abrupt {
+          out.may_abrupt = true;
+        }
+      } else if callee_ns.as_ref() == CORE_NS && matches!(callee_def.as_ref(), "deref" | "not" | "=") {
+        // Total core ops on typed values complete normally when their args complete normally.
+      } else if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      if let TypedExprKind::Lambda(f) = &callee.kind {
+        let (arg_deps, arg_cycle) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+        out.seq_extend(arg_deps);
+        saw_cycle |= arg_cycle;
+        let mut callee_consts = HashMap::new();
+        if f.rest_param.is_none() && args.len() == f.params.len() && !f.body.iter().any(expr_contains_recur) {
+          for (param, arg) in f.params.iter().zip(args.iter()) {
+            if let Some(lit) = analysis.eval_literal(arg, const_env) {
+              callee_consts.insert((param.sym.clone(), param.idx), lit);
+            }
+          }
+        }
+        let (body_deps, body_cycle) = collect_seq_init_deps(&f.body, analysis, &callee_consts, active_fns);
+        out.seq_extend(body_deps);
+        saw_cycle |= body_cycle;
+      } else {
+        let (c_deps, c_cycle) = collect_expr_init_deps(callee, analysis, const_env, active_fns);
+        out.seq_extend(c_deps);
+        saw_cycle |= c_cycle;
+        let (a_deps, a_cycle) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+        out.seq_extend(a_deps);
+        saw_cycle |= a_cycle;
+        if !out.always_abrupt {
+          out.may_abrupt = true;
+        }
+      }
+    }
+    // Lambdas that are merely constructed/stored do not execute during module initialization.
+    TypedExprKind::Lambda(_) => {}
+    TypedExprKind::Let { binding, init, body } => {
+      let (i_deps, i_cycle) = collect_expr_init_deps(init, analysis, const_env, active_fns);
+      out.seq_extend(i_deps);
+      saw_cycle |= i_cycle;
+      let mut inner_consts = const_env.clone();
+      if let Some(lit) = analysis.eval_literal(init, const_env) {
+        inner_consts.insert((binding.sym.clone(), binding.idx), lit);
+      } else {
+        inner_consts.remove(&(binding.sym.clone(), binding.idx));
+      }
+      let (b_deps, b_cycle) = collect_seq_init_deps(body, analysis, &inner_consts, active_fns);
+      out.seq_extend(b_deps);
+      saw_cycle |= b_cycle;
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      let (c_deps, c_cycle) = collect_expr_init_deps(cond, analysis, const_env, active_fns);
+      out.seq_extend(c_deps);
+      saw_cycle |= c_cycle;
+      match analysis.eval_bool(cond, const_env) {
+        Some(true) => {
+          let (t_deps, t_cycle) = collect_expr_init_deps(then_branch, analysis, const_env, active_fns);
+          out.seq_extend(t_deps);
+          saw_cycle |= t_cycle;
+        }
+        Some(false) => {
+          let (e_deps, e_cycle) = collect_expr_init_deps(else_branch, analysis, const_env, active_fns);
+          out.seq_extend(e_deps);
+          saw_cycle |= e_cycle;
+        }
+        None => {
+          let (t_deps, t_cycle) = collect_expr_init_deps(then_branch, analysis, const_env, active_fns);
+          let (e_deps, e_cycle) = collect_expr_init_deps(else_branch, analysis, const_env, active_fns);
+          saw_cycle |= t_cycle || e_cycle;
+          let mut branch_joined = InitDeps::default();
+          for sym in t_deps.must.intersection(&e_deps.must) {
+            branch_joined.must.insert(sym.clone());
+          }
+          for sym in t_deps.must.iter().chain(&t_deps.may).chain(&e_deps.must).chain(&e_deps.may) {
+            if !branch_joined.must.contains(sym) {
+              branch_joined.may.insert(sym.clone());
+            }
+          }
+          branch_joined.always_abrupt = t_deps.always_abrupt && e_deps.always_abrupt;
+          branch_joined.may_abrupt = t_deps.may_abrupt || e_deps.may_abrupt || branch_joined.always_abrupt;
+          out.seq_extend(branch_joined);
+        }
+      }
+    }
+    TypedExprKind::Do(items) | TypedExprKind::Recur(items) => {
+      let (d, c) = collect_seq_init_deps(items, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+    }
+    TypedExprKind::CallProc { proc, args } => {
+      use calcit_core::calcit::CalcitProc as P;
+      let (d, c) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+      if !out.always_abrupt {
+        if matches!(proc, P::Raise | P::Unreachable | P::NativeUnreachable | P::Todo) {
+          out.always_abrupt = true;
+          out.may_abrupt = true;
+        } else if !proc_always_completes_normally(*proc) {
+          out.may_abrupt = true;
+        }
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      let (r_deps, r_cycle) = collect_expr_init_deps(receiver, analysis, const_env, active_fns);
+      out.seq_extend(r_deps);
+      saw_cycle |= r_cycle;
+      let (a_deps, a_cycle) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+      out.seq_extend(a_deps);
+      saw_cycle |= a_cycle;
+      if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      let (t_deps, t_cycle) = collect_expr_init_deps(trait_ref, analysis, const_env, active_fns);
+      out.seq_extend(t_deps);
+      saw_cycle |= t_cycle;
+      let (r_deps, r_cycle) = collect_expr_init_deps(receiver, analysis, const_env, active_fns);
+      out.seq_extend(r_deps);
+      saw_cycle |= r_cycle;
+      let (a_deps, a_cycle) = collect_seq_init_deps(args, analysis, const_env, active_fns);
+      out.seq_extend(a_deps);
+      saw_cycle |= a_cycle;
+      if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        let (d, c) = collect_expr_init_deps(v, analysis, const_env, active_fns);
+        out.seq_extend(d);
+        saw_cycle |= c;
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } => {
+      let (d, c) = collect_expr_init_deps(target, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      let (t_deps, t_cycle) = collect_expr_init_deps(target, analysis, const_env, active_fns);
+      out.seq_extend(t_deps);
+      saw_cycle |= t_cycle;
+      for u in updates {
+        let (d, c) = collect_expr_init_deps(&u.value, analysis, const_env, active_fns);
+        out.seq_extend(d);
+        saw_cycle |= c;
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. } => {
+      let (d, c) = collect_seq_init_deps(payloads, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      let (s_deps, s_cycle) = collect_expr_init_deps(scrutinee, analysis, const_env, active_fns);
+      out.seq_extend(s_deps);
+      saw_cycle |= s_cycle;
+      if !arms.is_empty() {
+        let mut arm_results = Vec::with_capacity(arms.len());
+        for arm in arms {
+          let (d, c) = collect_expr_init_deps(&arm.body, analysis, const_env, active_fns);
+          saw_cycle |= c;
+          arm_results.push(d);
+        }
+        let mut common_must = arm_results[0].must.clone();
+        for d in arm_results.iter().skip(1) {
+          common_must.retain(|sym| d.must.contains(sym));
+        }
+        let all_always_abrupt = arm_results.iter().all(|d| d.always_abrupt);
+        let any_may_abrupt = arm_results.iter().any(|d| d.may_abrupt || d.always_abrupt);
+        let mut match_joined = InitDeps {
+          must: common_must,
+          may: HashSet::new(),
+          may_abrupt: any_may_abrupt,
+          always_abrupt: all_always_abrupt,
+        };
+        for d in arm_results {
+          for sym in d.must.into_iter().chain(d.may) {
+            if !match_joined.must.contains(&sym) {
+              match_joined.may.insert(sym);
+            }
+          }
+        }
+        out.seq_extend(match_joined);
+      }
+    }
+    TypedExprKind::ListLiteral { elements, .. }
+    | TypedExprKind::TupleLiteral { elements }
+    | TypedExprKind::SetLiteral { elements, .. } => {
+      let (d, c) = collect_seq_init_deps(elements, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+    }
+    TypedExprKind::TupleNth { tuple, .. } => {
+      let (d, c) = collect_expr_init_deps(tuple, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+      if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        let (kd, kc) = collect_expr_init_deps(k, analysis, const_env, active_fns);
+        out.seq_extend(kd);
+        saw_cycle |= kc;
+        let (vd, vc) = collect_expr_init_deps(v, analysis, const_env, active_fns);
+        out.seq_extend(vd);
+        saw_cycle |= vc;
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      let (d, c) = collect_expr_init_deps(value, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+    }
+    TypedExprKind::AnyDowncast { boxed, .. } => {
+      let (d, c) = collect_expr_init_deps(boxed, analysis, const_env, active_fns);
+      out.seq_extend(d);
+      saw_cycle |= c;
+      if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      let (td, tc) = collect_expr_init_deps(target, analysis, const_env, active_fns);
+      out.seq_extend(td);
+      saw_cycle |= tc;
+      let (vd, vc) = collect_expr_init_deps(value, analysis, const_env, active_fns);
+      out.seq_extend(vd);
+      saw_cycle |= vc;
+      if !out.always_abrupt {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|child| {
+        let (d, c) = collect_expr_init_deps(child, analysis, const_env, active_fns);
+        out.seq_extend(d);
+        saw_cycle |= c;
+      });
+      if !out.always_abrupt
+        && !matches!(
+          op,
+          TypedJsHostOp::Typeof(_)
+            | TypedJsHostOp::ArrayLiteral(_)
+            | TypedJsHostOp::ObjectLiteral(_)
+            | TypedJsHostOp::ModuleImport { .. }
+        )
+      {
+        out.may_abrupt = true;
+      }
+    }
+    TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)) => {
+      for v in imp.values.iter() {
+        if let calcit_core::calcit::Calcit::Import(i) = v
+          && i.ns == *analysis.module_ns
+        {
+          out.record_read(i.def.clone());
+        }
+      }
+    }
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+  }
+  if matches!(expr.ty.as_ref(), calcit_core::calcit::CalcitTypeAnnotation::Never) {
+    out.always_abrupt = true;
+    out.may_abrupt = true;
+  }
+  (out, saw_cycle)
+}
+
+fn can_reach_dep(start: usize, goal: usize, deps_by_idx: &[Vec<usize>]) -> bool {
+  let mut visited = vec![false; deps_by_idx.len()];
+  let mut stack = vec![start];
+  while let Some(curr) = stack.pop() {
+    if curr == goal {
+      return true;
+    }
+    if visited[curr] {
+      continue;
+    }
+    visited[curr] = true;
+    for &next in &deps_by_idx[curr] {
+      if !visited[next] {
+        stack.push(next);
+      }
+    }
+  }
+  false
+}
+
+fn find_dependency_cycles(value_defs: &[&TypedDef], deps_by_idx: &[Vec<usize>]) -> Vec<Vec<Arc<str>>> {
+  struct Tarjan<'a> {
+    deps_by_idx: &'a [Vec<usize>],
+    index: usize,
+    indices: Vec<Option<usize>>,
+    lowlink: Vec<usize>,
+    on_stack: Vec<bool>,
+    stack: Vec<usize>,
+    sccs: Vec<Vec<usize>>,
+  }
+  impl<'a> Tarjan<'a> {
+    fn strongconnect(&mut self, v: usize) {
+      self.indices[v] = Some(self.index);
+      self.lowlink[v] = self.index;
+      self.index += 1;
+      self.stack.push(v);
+      self.on_stack[v] = true;
+      for &w in &self.deps_by_idx[v] {
+        if self.indices[w].is_none() {
+          self.strongconnect(w);
+          self.lowlink[v] = self.lowlink[v].min(self.lowlink[w]);
+        } else if self.on_stack[w] {
+          self.lowlink[v] = self.lowlink[v].min(self.indices[w].unwrap());
+        }
+      }
+      if Some(self.lowlink[v]) == self.indices[v] {
+        let mut scc = Vec::new();
+        while let Some(w) = self.stack.pop() {
+          self.on_stack[w] = false;
+          scc.push(w);
+          if w == v {
+            break;
+          }
+        }
+        if scc.len() > 1 {
+          self.sccs.push(scc);
+        }
+      }
+    }
+  }
+  let n = value_defs.len();
+  let mut t = Tarjan {
+    deps_by_idx,
+    index: 0,
+    indices: vec![None; n],
+    lowlink: vec![0; n],
+    on_stack: vec![false; n],
+    stack: Vec::new(),
+    sccs: Vec::new(),
+  };
+  for v in 0..n {
+    if t.indices[v].is_none() {
+      t.strongconnect(v);
+    }
+  }
+  let mut cycles: Vec<Vec<Arc<str>>> = t
+    .sccs
+    .into_iter()
+    .map(|scc| {
+      let mut names: Vec<Arc<str>> = scc.into_iter().map(|idx| value_defs[idx].name.clone()).collect();
+      names.sort();
+      if let Some(first) = names.first().cloned() {
+        names.push(first);
+      }
+      names
+    })
+    .collect();
+  cycles.sort();
+  cycles
+}
+
+#[cfg(test)]
+fn topo_sort_module_value_defs<'a>(
+  module_ns: &Arc<str>,
+  module_defs: &BTreeMap<Arc<str>, TypedDef>,
+  value_defs: Vec<&'a TypedDef>,
+) -> Vec<&'a TypedDef> {
+  topo_sort_module_value_defs_checked(module_ns, module_defs, value_defs).0
+}
+
+fn topo_sort_module_value_defs_checked<'a>(
+  module_ns: &Arc<str>,
+  module_defs: &BTreeMap<Arc<str>, TypedDef>,
+  mut value_defs: Vec<&'a TypedDef>,
+) -> (Vec<&'a TypedDef>, Vec<Vec<Arc<str>>>) {
+  if value_defs.len() <= 1 {
+    return (value_defs, Vec::new());
+  }
+  // Canonicalize initial slot ordering by (is_const, name) so emitted order never depends on caller vec permutation.
+  value_defs.sort_by(|a, b| {
+    let a_const = matches!(a.kind, TypedDefKind::Const(_));
+    let b_const = matches!(b.kind, TypedDefKind::Const(_));
+    a_const.cmp(&b_const).then_with(|| a.name.cmp(&b.name))
+  });
+  let index_by_name: BTreeMap<Arc<str>, usize> = value_defs.iter().enumerate().map(|(idx, def)| (def.name.clone(), idx)).collect();
+  let mut must_by_idx: Vec<Vec<usize>> = Vec::with_capacity(value_defs.len());
+  let mut may_by_idx: Vec<Vec<usize>> = Vec::with_capacity(value_defs.len());
+  let mut analysis = InitAnalysisCtx::new(module_ns, module_defs);
+  let mut self_cycles: Vec<Vec<Arc<str>>> = Vec::new();
+  for def in &value_defs {
+    let init_expr = match &def.kind {
+      TypedDefKind::Const(init) => Some(init),
+      TypedDefKind::GlobalRef { init, .. } => Some(init.as_ref()),
+      _ => None,
+    };
+    let deps = if let Some(init) = init_expr {
+      let mut active_fns = HashSet::new();
+      collect_expr_init_deps(init, &mut analysis, &HashMap::new(), &mut active_fns).0
+    } else {
+      InitDeps::default()
+    };
+    if deps.must.contains(&def.name) {
+      self_cycles.push(vec![def.name.clone(), def.name.clone()]);
+    }
+    let map_names = |names: &HashSet<Arc<str>>| -> Vec<usize> {
+      let mut out: Vec<usize> = names
+        .iter()
+        .filter_map(|name| {
+          if name != &def.name {
+            index_by_name.get(name).copied()
+          } else {
+            None
+          }
+        })
+        .collect();
+      out.sort_unstable();
+      out.dedup();
+      out
+    };
+    let must_indices = map_names(&deps.must);
+    let may_indices: Vec<usize> = map_names(&deps.may).into_iter().filter(|idx| !must_indices.contains(idx)).collect();
+    must_by_idx.push(must_indices);
+    may_by_idx.push(may_indices);
+  }
+
+  // Keep 100% of mandatory reads (`must_by_idx`), and keep speculative `may` edges unless the
+  // opposite order is required by mandatory reads (`can_reach_dep(dep_idx, u, &must_by_idx)`).
+  // Any remaining cycle in `deps_by_idx` (either a mandatory cycle or a mutually ambiguous `may`
+  // cycle where no safe order is established) is reported rather than silently emitting an unsafe order.
+  let mut deps_by_idx = must_by_idx.clone();
+  for (u, may_deps) in may_by_idx.into_iter().enumerate() {
+    for dep_idx in may_deps {
+      if !deps_by_idx[u].contains(&dep_idx) && !can_reach_dep(dep_idx, u, &must_by_idx) {
+        deps_by_idx[u].push(dep_idx);
+        deps_by_idx[u].sort_unstable();
+      }
+    }
+  }
+
+  let mut cycles = self_cycles;
+  cycles.extend(find_dependency_cycles(&value_defs, &deps_by_idx));
+
+  let mut state = vec![0_u8; value_defs.len()];
+  let mut ordered = Vec::with_capacity(value_defs.len());
+  fn visit<'a>(idx: usize, value_defs: &[&'a TypedDef], deps_by_idx: &[Vec<usize>], state: &mut [u8], ordered: &mut Vec<&'a TypedDef>) {
+    if state[idx] != 0 {
+      return;
+    }
+    state[idx] = 1;
+    for &dep_idx in &deps_by_idx[idx] {
+      visit(dep_idx, value_defs, deps_by_idx, state, ordered);
+    }
+    state[idx] = 2;
+    ordered.push(value_defs[idx]);
+  }
+  for idx in 0..value_defs.len() {
+    visit(idx, &value_defs, &deps_by_idx, &mut state, &mut ordered);
+  }
+  (ordered, cycles)
 }
 
 fn emit_typed_def(def: &TypedDef, ctx: &mut EmitContext<'_>, out: &mut String) {
@@ -9664,6 +10946,7 @@ function $jsDelete(target, key) {
 
 function $enumDefinition(e) {
   if (!$isEnum(e) || e.__enum === "AnonymousEnum" || e.__enum === "_") return $none;
+  if (e.__enumDef) return $some(e.__enumDef);
   const reg = $enumDefs.get(e.__enum);
   if (reg) return $some(reg);
   const hasOwner = e.__enum.includes("/");
@@ -10717,6 +12000,51 @@ function $ffiTaskCancelWith(task, _reason) {
   }
   throw new Error("ffi-task:cancel-with requires an active FFI task capability (&ffi-task-cancel is unavailable on empty handle)");
 }
+
+const $compatToTag = (s) => Symbol.for(":" + $turnStr(s));
+const $compatNewTag = (s) => (typeof s === "symbol" ? s : Symbol.for(":" + $turnStr(s).replace(/^:/, "")));
+const $compatInitTags = (names) => Object.fromEntries(Array.from(names ?? [], (n) => [String(n), Symbol.for(":" + String(n).replace(/^:/, ""))]));
+const $compatToSymbol = (s) => $sym($turnStr(s));
+const $compatOptionNoneQ = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "none");
+const $compatOptionSomeQ = (v) => Boolean(v && v.__enum === "calcit.core/Option" && v.tag === "some");
+const $compatResultOkQ = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "ok");
+const $compatResultErrQ = (v) => Boolean(v && v.__enum === "calcit.core/Result" && v.tag === "err");
+const $compatNilToOption = (v) => (v === null || v === undefined ? $none : $some(v));
+const $compatListToArray = (xs) => (Array.isArray(xs) ? [...xs] : typeof xs?.toArray === "function" ? xs.toArray() : Array.from(xs ?? []));
+const $compatArrayToList = (xs) => (Array.isArray(xs) ? [...xs] : Array.from(xs ?? []));
+const $compatList = (...xs) => xs;
+const $compatMap = (...kvs) => {
+  if (kvs.length % 2 !== 0) throw new Error("&{} expected even number of arguments");
+  return $mapAssoc(new Map(), ...kvs);
+};
+const $compatConcat = (...lists) => lists.flatMap((xs) => (Array.isArray(xs) ? xs : Array.from(xs ?? [])));
+function $compatEnumConstruct(enumDef, rawTag, ...payloads) {
+  const t = typeof rawTag === "symbol" ? (Symbol.keyFor(rawTag) ?? String(rawTag)).replace(/^:/, "") : String(rawTag).replace(/^:/, "");
+  if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(payloads[0]);
+  if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(payloads[0]) : $err(payloads[0]);
+  return Object.freeze({
+    __enum: enumDef?.name ?? "AnonymousEnum",
+    ...(enumDef ? { __enumDef: enumDef } : {}),
+    tag: t,
+    fields: payloads,
+  });
+}
+function $compatCalcitEnumValue(rawTag, fields = [], enumDef = null) {
+  const tagVal = typeof rawTag === "string"
+    ? (rawTag.startsWith(":") ? Symbol.for(rawTag) : (enumDef ? Symbol.for(":" + rawTag) : rawTag))
+    : rawTag;
+  const t = typeof tagVal === "symbol" ? (Symbol.keyFor(tagVal) ?? String(tagVal)).replace(/^:/, "") : $toStr(tagVal);
+  const arr = Array.isArray(fields) ? fields : Array.from(fields ?? []);
+  if (enumDef?.name === "calcit.core/Option") return t === "none" ? $none : $some(arr[0]);
+  if (enumDef?.name === "calcit.core/Result") return t === "ok" ? $ok(arr[0]) : $err(arr[0]);
+  return Object.freeze({
+    __enum: enumDef?.name ?? "AnonymousEnum",
+    ...(enumDef ? { __enumDef: enumDef } : {}),
+    tag: t,
+    tagVal,
+    fields: arr,
+  });
+}
 "#;
 
 const CORE_SHIM_EXPORTS: &str = r#"export const Option = $coreOptionDef;
@@ -10733,12 +12061,67 @@ export const JsValue = $coreJsValueDef;
 export const monotonic_time_ms = $monotonicTimeMs;
 export const unix_time_ms = $unixTimeMs;
 export const to_string = $toStringTrait;
-export const to_tag = (s) => Symbol.for(":" + $turnStr(s));
-export const to_symbol = (s) => $sym($turnStr(s));
+export const to_tag = $compatToTag;
+export const turn_tag = $compatToTag;
+export const newTag = $compatNewTag;
+export const init_tags = $compatInitTags;
+export const to_symbol = $compatToSymbol;
+export const option$colonnone$q = $compatOptionNoneQ;
+export const option_$o_none_$q_ = $compatOptionNoneQ;
+export const option$colonsome$q = $compatOptionSomeQ;
+export const option_$o_some_$q_ = $compatOptionSomeQ;
+export const option$colonunwrap = $optionUnwrap;
+export const option_$o_unwrap = $optionUnwrap;
+export const option$colonunwrap_or = $optionUnwrapOr;
+export const option_$o_unwrap_or = $optionUnwrapOr;
+export const result$colonok$q = $compatResultOkQ;
+export const result_$o_ok_$q_ = $compatResultOkQ;
+export const result$colonerr$q = $compatResultErrQ;
+export const result_$o_err_$q_ = $compatResultErrQ;
+export const result$colonunwrap = $resultUnwrap;
+export const result_$o_unwrap = $resultUnwrap;
+export const nil_$gtoption = $compatNilToOption;
+export const nil__GT_option = $compatNilToOption;
+export const to_js_data = $toJsData;
+export const to_calcit_data = $toCalcitData;
+export const listToArray = $compatListToArray;
+export const arrayToList = $compatArrayToList;
+export const _$L_ = $compatList;
+export const _$n__$M_ = $compatMap;
+export const _$n_map_$o_get = $mapGet;
+export const get = $get;
+export const assoc_in = $assocIn;
+export const count = $count;
+export const concat = $compatConcat;
+export const deref = $deref;
+export const reset$bang = $resetRef;
+export const reset_$x_ = $resetRef;
+export const str = $strMulti;
+export const format_cirru_edn = $formatCirruEdn;
+export const parse_cirru_edn = $parseCirruEdnRaw;
+export const _$n_hash = $hash;
+export const hashFunction = $hash;
+export const _$n_struct_$o_definition = $structDefinition;
+export const _$n__PCT__$M_ = $nativeStructConstruct;
+export const _PCT__$o__$o_ = $compatEnumConstruct;
+export const _$o__$o_ = $anonEnum;
+export const _$n_enum_$o_nth = $tupleNth;
+export const _$e_ = $eqAll;
+export const _$n__$e_ = $eq;
+export const CalcitEnumValue = $compatCalcitEnumValue;
 "#;
 
 fn append_filtered_core_shim_exports(emitted_defs: &HashSet<Arc<str>>, out: &mut String) {
-  let emitted_js_idents: HashSet<String> = emitted_defs.iter().map(|name| mangle_ident(name)).collect();
+  let mut emitted_js_idents: HashSet<String> = HashSet::with_capacity(emitted_defs.len() * 2);
+  for name in emitted_defs {
+    emitted_js_idents.insert(mangle_ident(name));
+    if !calcit_core::util::string::has_ns_part(name) {
+      let compat_name = crate::emit_js::escape_symbol_for_js(name);
+      if is_valid_js_prop_ident(&compat_name) {
+        emitted_js_idents.insert(compat_name);
+      }
+    }
+  }
   for line in CORE_SHIM_EXPORTS.lines() {
     if let Some(rest) = line.strip_prefix("export const ")
       && let Some((ident, _)) = rest.split_once(" =")
@@ -11871,5 +13254,1026 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
     if let Some(stdout) = run_in_node(&out, "console.log(JSON.stringify(run_impl()));") {
       assert_eq!(stdout, "42");
     }
+  }
+
+  #[test]
+  fn topo_sort_module_values_orders_transitive_ref_reads_and_ignores_deferred_lambdas() {
+    let ns: Arc<str> = Arc::from("demo.init");
+    let dyn_ty = Arc::new(CalcitTypeAnnotation::Dynamic);
+
+    // Scenario 1: `(def a (fn () b))` then `(def b a)` -> `a` must initialize before `b`.
+    let def_a = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("a"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::Lambda(TypedFn {
+          params: vec![],
+          rest_param: None,
+          return_ty: dyn_ty.clone(),
+          export_kind: TypedExportKind::Normal,
+          is_async: false,
+          body: vec![TypedExpr {
+            ty: dyn_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("b"),
+              def_id: None,
+            },
+          }],
+        }),
+      }),
+    };
+    let def_b = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("b"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty.clone(),
+        kind: TypedExprKind::GlobalRef {
+          ns: ns.clone(),
+          def: Arc::from("a"),
+          def_id: None,
+        },
+      }),
+    };
+
+    // Scenario 2: `(def init-seed 7)`, `(defref r init-seed)`, `(defn read-r () (deref r))`, `(def snapshot (read-r))`
+    // -> `init-seed` before `r`, and `r` before `snapshot`.
+    let def_seed = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("init-seed"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+      }),
+    };
+    let def_r = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("r"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        value_ty: dyn_ty.clone(),
+        init: Box::new(TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from("init-seed"),
+            def_id: None,
+          },
+        }),
+      },
+    };
+    let def_read_r = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("read-r"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: dyn_ty.clone(),
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+        body: vec![TypedExpr {
+          ty: dyn_ty.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::AtomDeref,
+            args: vec![TypedExpr {
+              ty: dyn_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("r"),
+                def_id: None,
+              },
+            }],
+          },
+        }],
+      }),
+    };
+    let def_snapshot = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("snapshot"),
+      schema: dyn_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: dyn_ty,
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("read-r"),
+          args: vec![],
+        },
+      }),
+    };
+
+    let mut module_defs = BTreeMap::new();
+    for d in [def_a, def_b, def_seed, def_r, def_read_r, def_snapshot] {
+      module_defs.insert(d.name.clone(), d);
+    }
+    let module = TypedModule {
+      namespace: ns.clone(),
+      defs: module_defs,
+    };
+    let mut program_modules = BTreeMap::new();
+    program_modules.insert(ns.clone(), module);
+    let program = TypedProgram {
+      modules: program_modules,
+      ..Default::default()
+    };
+    let mut ctx = EmitContext::new(&program, false, Some(ns.clone()));
+    let mut out = String::new();
+    emit_module_definitions(&program.modules[&ns], &mut ctx, &mut out);
+    assert!(ctx.errors.is_empty(), "unexpected errors: {:?}", ctx.errors);
+
+    let pos_a = out.find("export const a =").expect("emitted a");
+    let pos_b = out.find("export const b =").expect("emitted b");
+    let pos_seed = out.find("export const init_seed =").expect("emitted init_seed");
+    let pos_r = out.find("export const r =").expect("emitted r");
+    let pos_snapshot = out.find("export const snapshot =").expect("emitted snapshot");
+    assert!(pos_a < pos_b, "deferred lambda `a` must emit before eager alias `b`:\n{out}");
+    assert!(pos_seed < pos_r, "`init_seed` must emit before `r`:\n{out}");
+    assert!(pos_r < pos_snapshot, "`r` must emit before `snapshot = (read-r)`:\n{out}");
+  }
+
+  #[test]
+  fn core_shim_exports_dedup_compat_aliases_and_preserve_variadic_list_and_enum_semantics() {
+    let mut emitted = HashSet::new();
+    emitted.insert(Arc::from("option:none?"));
+    emitted.insert(Arc::from("reset!"));
+    let mut out = String::new();
+    append_filtered_core_shim_exports(&emitted, &mut out);
+    assert!(!out.contains("export const option$colonnone$q ="));
+    assert!(!out.contains("export const option_$o_none_$q_ ="));
+    assert!(!out.contains("export const reset$bang ="));
+    assert!(!out.contains("export const reset_$x_ ="));
+
+    let mut full_shim = String::new();
+    full_shim.push_str(RUNTIME_PREAMBLE);
+    full_shim.push('\n');
+    append_filtered_core_shim_exports(&HashSet::new(), &mut full_shim);
+    let non_export_shim = full_shim.replace("export const ", "const ");
+    let probe = r#"
+      const xs = _$L_(1, 2, 3);
+      const anon1 = _PCT__$o__$o_(null, ":hit", 9);
+      const anon2 = new CalcitEnumValue(":hit", [9]);
+      const anonNum = new CalcitEnumValue(42, [9]);
+      const anonStr = new CalcitEnumValue("ready", [9]);
+      const anonDirectStr = _$o__$o_("ready", 9);
+      const unprefixedSome = new CalcitEnumValue("some", [42], Option);
+      const unownedDef = Object.freeze({ __kind: "enum-def", name: "Choice", shortName: "Choice", hasOwner: false, variants: [["a", []], ["b", []]] });
+      const unownedVal = new CalcitEnumValue("a", [], unownedDef);
+      const reflectedDef = $enumDefinition(unownedVal);
+      const someTag = _$n_enum_$o_nth($some(42), 0);
+      const somePayload = _$n_enum_$o_nth($some(42), 1);
+      const anon2Head = _$n_enum_$o_nth(anon2, 0);
+      const anonNumHead = _$n_enum_$o_nth(anonNum, 0);
+      const anonStrHead = _$n_enum_$o_nth(anonStr, 0);
+      const unprefixedHead = _$n_enum_$o_nth(unprefixedSome, 0);
+      const anonType = $typeOf(anon1);
+      let oddMapRejected = false;
+      try { _$n__$M_(Symbol.for(":id")); } catch { oddMapRejected = true; }
+      const okMap = _$n__$M_(turn_tag(":id"), 7);
+      console.log(JSON.stringify([
+        xs,
+        anon1.__enum,
+        anon2.__enum,
+        Symbol.keyFor(someTag),
+        somePayload,
+        Symbol.keyFor(anon2Head),
+        anonNumHead,
+        anonStrHead,
+        $eq(anonStr, anonDirectStr),
+        Symbol.keyFor(unprefixedHead),
+        $eq(unprefixedSome, $some(42)),
+        reflectedDef.fields[0] === unownedDef,
+        Symbol.keyFor(anonType),
+        Symbol.keyFor(turn_tag(":id")),
+        Symbol.keyFor(newTag(":id")),
+        oddMapRejected,
+        $mapGet(okMap, Symbol.for("::id")).fields[0],
+      ]));
+    "#;
+    if let Some(stdout) = run_in_node(&non_export_shim, probe) {
+      assert_eq!(
+        stdout,
+        r#"[[1,2,3],"AnonymousEnum","AnonymousEnum",":some",42,":hit",42,"ready",true,":some",true,true,":enum","::id",":id",true,7]"#
+      );
+    }
+  }
+
+  #[test]
+  fn topo_sort_module_value_defs_does_not_reverse_definite_dep_on_untaken_fn_branch() {
+    let ns: Arc<str> = Arc::from("demo.init");
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+
+    // defn choose(flag) = if flag b 7
+    let choose_fn = TypedFn {
+      params: vec![TypedParam {
+        sym: Arc::from("flag"),
+        idx: 0,
+        ty: bool_ty.clone(),
+      }],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: Arc::from("flag"),
+              idx: 0,
+            },
+          }),
+          then_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("b"),
+              def_id: None,
+            },
+          }),
+          else_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+          }),
+        },
+      }],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    };
+    let choose_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("choose"),
+      schema: num_ty.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(choose_fn),
+    };
+    // def a = choose(false)
+    let a_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("a"),
+      schema: num_ty.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("choose"),
+          args: vec![TypedExpr {
+            ty: bool_ty,
+            kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+          }],
+        },
+      }),
+    };
+    // def b = a
+    let b_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("b"),
+      schema: num_ty.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty,
+        kind: TypedExprKind::GlobalRef {
+          ns: ns.clone(),
+          def: Arc::from("a"),
+          def_id: None,
+        },
+      }),
+    };
+
+    let mut module_defs = BTreeMap::new();
+    module_defs.insert(Arc::from("choose"), choose_def);
+    module_defs.insert(Arc::from("a"), a_def.clone());
+    module_defs.insert(Arc::from("b"), b_def.clone());
+
+    let sorted = topo_sort_module_value_defs(&ns, &module_defs, vec![&a_def, &b_def]);
+    let names: Vec<&str> = sorted.iter().map(|d| d.name.as_ref()).collect();
+    assert_eq!(names, vec!["a", "b"], "definite dependency `b -> a` must not be inverted");
+
+    // Round-3 regression: `a = read-c()`, `b = choose-c(@flag-src)` (`if flag c 7`), `c = read-b()`
+    // must preserve unconditional transitive read `c -> b` and emit `[flag-src, b, c, a]` regardless of order.
+    let num_ty2 = Arc::new(CalcitTypeAnnotation::Number);
+    let bool_ty2 = Arc::new(CalcitTypeAnnotation::Bool);
+    let make_reader_fn = |name: &str, target: &str| TypedDef {
+      ns: ns.clone(),
+      name: Arc::from(name),
+      schema: num_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty2.clone(),
+        body: vec![TypedExpr {
+          ty: num_ty2.clone(),
+          kind: TypedExprKind::GlobalRef {
+            ns: ns.clone(),
+            def: Arc::from(target),
+            def_id: None,
+          },
+        }],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    };
+    let choose_c_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("choose-c"),
+      schema: num_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("flag"),
+          idx: 0,
+          ty: bool_ty2.clone(),
+        }],
+        rest_param: None,
+        return_ty: num_ty2.clone(),
+        body: vec![TypedExpr {
+          ty: num_ty2.clone(),
+          kind: TypedExprKind::If {
+            cond: Box::new(TypedExpr {
+              ty: bool_ty2.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("flag"),
+                idx: 0,
+              },
+            }),
+            then_branch: Box::new(TypedExpr {
+              ty: num_ty2.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("c"),
+                def_id: None,
+              },
+            }),
+            else_branch: Box::new(TypedExpr {
+              ty: num_ty2.clone(),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+            }),
+          },
+        }],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    };
+    let flag_src = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("flag-src"),
+      schema: bool_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        init: Box::new(TypedExpr {
+          ty: bool_ty2.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+        }),
+        value_ty: bool_ty2.clone(),
+      },
+    };
+    let a3 = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("a"),
+      schema: num_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty2.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("read-c"),
+          args: vec![],
+        },
+      }),
+    };
+    let ref_bool_ty2 = Arc::new(CalcitTypeAnnotation::Ref(bool_ty2.clone(), Default::default()));
+    let b3 = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("b"),
+      schema: num_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty2.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("choose-c"),
+          args: vec![TypedExpr {
+            ty: bool_ty2,
+            kind: TypedExprKind::CallProc {
+              proc: CalcitProc::AtomDeref,
+              args: vec![TypedExpr {
+                ty: ref_bool_ty2,
+                kind: TypedExprKind::GlobalRef {
+                  ns: ns.clone(),
+                  def: Arc::from("flag-src"),
+                  def_id: None,
+                },
+              }],
+            },
+          }],
+        },
+      }),
+    };
+    let c3 = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("c"),
+      schema: num_ty2.clone(),
+      effects: calcit_core::typed_ir::TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty2.clone(),
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("read-b"),
+          args: vec![],
+        },
+      }),
+    };
+    let mut defs3 = BTreeMap::new();
+    defs3.insert(Arc::from("read-c"), make_reader_fn("read-c", "c"));
+    defs3.insert(Arc::from("read-b"), make_reader_fn("read-b", "b"));
+    defs3.insert(Arc::from("choose-c"), choose_c_def);
+    defs3.insert(Arc::from("flag-src"), flag_src.clone());
+    defs3.insert(Arc::from("a"), a3.clone());
+    defs3.insert(Arc::from("b"), b3.clone());
+    defs3.insert(Arc::from("c"), c3.clone());
+
+    let sorted3 = topo_sort_module_value_defs(&ns, &defs3, vec![&a3, &b3, &c3, &flag_src]);
+    let names3: Vec<&str> = sorted3.iter().map(|d| d.name.as_ref()).collect();
+    assert_eq!(names3, vec!["flag-src", "b", "c", "a"]);
+
+    let mut program_modules3 = BTreeMap::new();
+    program_modules3.insert(
+      ns.clone(),
+      TypedModule {
+        namespace: ns.clone(),
+        defs: defs3,
+      },
+    );
+    let program3 = TypedProgram {
+      modules: program_modules3,
+      ..Default::default()
+    };
+    let mut ctx3 = EmitContext::new(&program3, false, Some(ns.clone()));
+    let mut mod_js3 = String::new();
+    emit_module_definitions(&program3.modules[&ns], &mut ctx3, &mut mod_js3);
+    assert!(ctx3.errors.is_empty(), "unexpected errors: {:?}", ctx3.errors);
+    let runnable3 = format!(
+      "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([b, c, a]));",
+      mod_js3.replace("export const ", "const ").replace("export function ", "function ")
+    );
+    if let Some(stdout) = run_in_node(&runnable3, "") {
+      assert_eq!(stdout, "[7,7,7]");
+    }
+  }
+
+  #[test]
+  fn topo_sort_module_value_defs_handles_try_catch_abruptness_memo_and_call_guards() {
+    let ns: Arc<str> = Arc::from("demo.round4");
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let bool_ty = Arc::new(CalcitTypeAnnotation::Bool);
+    let str_ty = Arc::new(CalcitTypeAnnotation::String);
+    let ref_num_ty = Arc::new(CalcitTypeAnnotation::Ref(num_ty.clone(), Default::default()));
+
+    // 1. 4835719508 & 4835719515:
+    //    r1 = try(do(fail(), snapshot1), handler1), snapshot1 = deref(r1)
+    //    r2 = try(7, h2), h2 = make_handler(deref(r2))
+    let fail_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("fail"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: num_ty.clone(),
+        body: vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Never),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::Raise,
+            args: vec![TypedExpr {
+              ty: str_ty.clone(),
+              kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("boom"))),
+            }],
+          },
+        }],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    };
+    let r1_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("r1"),
+      schema: ref_num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        value_ty: num_ty.clone(),
+        init: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallDirect {
+            callee_ns: Arc::from(CORE_NS),
+            callee_def: Arc::from("&try-catch"),
+            args: vec![
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Lambda(TypedFn {
+                  params: vec![],
+                  rest_param: None,
+                  return_ty: num_ty.clone(),
+                  body: vec![TypedExpr {
+                    ty: num_ty.clone(),
+                    kind: TypedExprKind::Do(vec![
+                      TypedExpr {
+                        ty: num_ty.clone(),
+                        kind: TypedExprKind::CallDirect {
+                          callee_ns: ns.clone(),
+                          callee_def: Arc::from("fail"),
+                          args: vec![],
+                        },
+                      },
+                      TypedExpr {
+                        ty: num_ty.clone(),
+                        kind: TypedExprKind::GlobalRef {
+                          ns: ns.clone(),
+                          def: Arc::from("snapshot1"),
+                          def_id: None,
+                        },
+                      },
+                    ]),
+                  }],
+                  export_kind: TypedExportKind::Normal,
+                  is_async: false,
+                }),
+              },
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Lambda(TypedFn {
+                  params: vec![TypedParam {
+                    sym: Arc::from("err"),
+                    idx: 0,
+                    ty: str_ty.clone(),
+                  }],
+                  rest_param: None,
+                  return_ty: num_ty.clone(),
+                  body: vec![TypedExpr {
+                    ty: num_ty.clone(),
+                    kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                  }],
+                  export_kind: TypedExportKind::Normal,
+                  is_async: false,
+                }),
+              },
+            ],
+          },
+        }),
+      },
+    };
+    let snapshot1_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("snapshot1"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::CallProc {
+          proc: CalcitProc::AtomDeref,
+          args: vec![TypedExpr {
+            ty: ref_num_ty.clone(),
+            kind: TypedExprKind::GlobalRef {
+              ns: ns.clone(),
+              def: Arc::from("r1"),
+              def_id: None,
+            },
+          }],
+        },
+      }),
+    };
+    let r2_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("r2"),
+      schema: ref_num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        value_ty: num_ty.clone(),
+        init: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallDirect {
+            callee_ns: Arc::from(CORE_NS),
+            callee_def: Arc::from("&try-catch"),
+            args: vec![
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Lambda(TypedFn {
+                  params: vec![],
+                  rest_param: None,
+                  return_ty: num_ty.clone(),
+                  body: vec![TypedExpr {
+                    ty: num_ty.clone(),
+                    kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                  }],
+                  export_kind: TypedExportKind::Normal,
+                  is_async: false,
+                }),
+              },
+              TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::GlobalRef {
+                  ns: ns.clone(),
+                  def: Arc::from("h2"),
+                  def_id: None,
+                },
+              },
+            ],
+          },
+        }),
+      },
+    };
+    let h2_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("h2"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::Let {
+          binding: TypedParam {
+            sym: Arc::from("seed"),
+            idx: 0,
+            ty: num_ty.clone(),
+          },
+          init: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::CallProc {
+              proc: CalcitProc::AtomDeref,
+              args: vec![TypedExpr {
+                ty: ref_num_ty.clone(),
+                kind: TypedExprKind::GlobalRef {
+                  ns: ns.clone(),
+                  def: Arc::from("r2"),
+                  def_id: None,
+                },
+              }],
+            },
+          }),
+          body: vec![TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Lambda(TypedFn {
+              params: vec![TypedParam {
+                sym: Arc::from("_err"),
+                idx: 1,
+                ty: str_ty,
+              }],
+              rest_param: None,
+              return_ty: num_ty.clone(),
+              body: vec![TypedExpr {
+                ty: num_ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: Arc::from("seed"),
+                  idx: 0,
+                },
+              }],
+              export_kind: TypedExportKind::Normal,
+              is_async: false,
+            }),
+          }],
+        },
+      }),
+    };
+
+    let mut try_defs = BTreeMap::new();
+    for d in [fail_def, r1_def, snapshot1_def, r2_def, h2_def] {
+      try_defs.insert(d.name.clone(), d);
+    }
+    let mut try_modules = BTreeMap::new();
+    try_modules.insert(
+      ns.clone(),
+      TypedModule {
+        namespace: ns.clone(),
+        defs: try_defs,
+      },
+    );
+    let try_prog = TypedProgram {
+      modules: try_modules,
+      ..Default::default()
+    };
+    let mut try_ctx = EmitContext::new(&try_prog, false, Some(ns.clone()));
+    let mut try_js = String::new();
+    emit_module_definitions(&try_prog.modules[&ns], &mut try_ctx, &mut try_js);
+    assert!(try_ctx.errors.is_empty(), "unexpected errors: {:?}", try_ctx.errors);
+    let runnable_try = format!(
+      "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([snapshot1, h2(\"e\")]));",
+      try_js.replace("export const ", "const ").replace("export function ", "function ")
+    );
+    if let Some(stdout) = run_in_node(&runnable_try, "") {
+      assert_eq!(stdout, "[7,7]");
+    }
+
+    // 2. 4835719527: off() -> false, on() -> true across all 6 input permutations of [a-trigger, b-cell, snapshot]
+    let mk_bool_fn = |name: &str, val: bool| TypedDef {
+      ns: ns.clone(),
+      name: Arc::from(name),
+      schema: bool_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Function(TypedFn {
+        params: vec![],
+        rest_param: None,
+        return_ty: bool_ty.clone(),
+        body: vec![TypedExpr {
+          ty: bool_ty.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(val)),
+        }],
+        export_kind: TypedExportKind::Normal,
+        is_async: false,
+      }),
+    };
+    let mk_guarded_ref = |name: &str, else_val: f64| TypedDef {
+      ns: ns.clone(),
+      name: Arc::from(name),
+      schema: ref_num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::GlobalRef {
+        value_ty: num_ty.clone(),
+        init: Box::new(TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::If {
+            cond: Box::new(TypedExpr {
+              ty: bool_ty.clone(),
+              kind: TypedExprKind::CallDirect {
+                callee_ns: ns.clone(),
+                callee_def: Arc::from("off"),
+                args: vec![],
+              },
+            }),
+            then_branch: Box::new(TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("snapshot"),
+                def_id: None,
+              },
+            }),
+            else_branch: Box::new(TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(else_val)),
+            }),
+          },
+        }),
+      },
+    };
+    let a_trigger = mk_guarded_ref("a-trigger", 0.0);
+    let b_cell = mk_guarded_ref("b-cell", 7.0);
+    let snapshot_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("snapshot"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: bool_ty.clone(),
+            kind: TypedExprKind::CallDirect {
+              callee_ns: ns.clone(),
+              callee_def: Arc::from("on"),
+              args: vec![],
+            },
+          }),
+          then_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::CallProc {
+              proc: CalcitProc::AtomDeref,
+              args: vec![TypedExpr {
+                ty: ref_num_ty.clone(),
+                kind: TypedExprKind::GlobalRef {
+                  ns: ns.clone(),
+                  def: Arc::from("b-cell"),
+                  def_id: None,
+                },
+              }],
+            },
+          }),
+          else_branch: Box::new(TypedExpr {
+            ty: num_ty.clone(),
+            kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+          }),
+        },
+      }),
+    };
+    let mut guard_defs = BTreeMap::new();
+    for d in [
+      mk_bool_fn("off", false),
+      mk_bool_fn("on", true),
+      a_trigger.clone(),
+      b_cell.clone(),
+      snapshot_def.clone(),
+    ] {
+      guard_defs.insert(d.name.clone(), d);
+    }
+    for perm in [
+      vec![&a_trigger, &b_cell, &snapshot_def],
+      vec![&a_trigger, &snapshot_def, &b_cell],
+      vec![&b_cell, &a_trigger, &snapshot_def],
+      vec![&b_cell, &snapshot_def, &a_trigger],
+      vec![&snapshot_def, &a_trigger, &b_cell],
+      vec![&snapshot_def, &b_cell, &a_trigger],
+    ] {
+      let (sorted, cycles) = topo_sort_module_value_defs_checked(&ns, &guard_defs, perm);
+      assert!(cycles.is_empty(), "expected no unresolved cycles, got {cycles:?}");
+      let names: Vec<&str> = sorted.iter().map(|d| d.name.as_ref()).collect();
+      let pos_b = names.iter().position(|n| *n == "b-cell").unwrap();
+      let pos_s = names.iter().position(|n| *n == "snapshot").unwrap();
+      assert!(pos_b < pos_s, "b-cell must precede snapshot in {names:?}");
+    }
+    let mut guard_modules = BTreeMap::new();
+    guard_modules.insert(
+      ns.clone(),
+      TypedModule {
+        namespace: ns.clone(),
+        defs: guard_defs,
+      },
+    );
+    let guard_prog = TypedProgram {
+      modules: guard_modules,
+      ..Default::default()
+    };
+    let mut guard_ctx = EmitContext::new(&guard_prog, false, Some(ns.clone()));
+    let mut guard_js = String::new();
+    emit_module_definitions(&guard_prog.modules[&ns], &mut guard_ctx, &mut guard_js);
+    assert!(guard_ctx.errors.is_empty(), "unexpected errors: {:?}", guard_ctx.errors);
+    let runnable_guard = format!(
+      "{RUNTIME_PREAMBLE}\n{}\nconsole.log(JSON.stringify([snapshot]));",
+      guard_js.replace("export const ", "const ").replace("export function ", "function ")
+    );
+    if let Some(stdout) = run_in_node(&runnable_guard, "") {
+      assert_eq!(stdout, "[7]");
+    }
+
+    // Also verify unresolvable dynamic mutual `may` cycle reports an ambiguity diagnostic instead of silently misordering.
+    let mut opaque_defs = BTreeMap::new();
+    for name in ["off", "on"] {
+      opaque_defs.insert(
+        Arc::from(name),
+        TypedDef {
+          ns: ns.clone(),
+          name: Arc::from(name),
+          schema: bool_ty.clone(),
+          effects: TypedEffects::default(),
+          kind: TypedDefKind::Function(TypedFn {
+            params: vec![],
+            rest_param: None,
+            return_ty: bool_ty.clone(),
+            body: vec![TypedExpr {
+              ty: bool_ty.clone(),
+              kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::GlobalCall {
+                name: Arc::from("externalBool"),
+                args: vec![],
+              }),
+            }],
+            export_kind: TypedExportKind::Normal,
+            is_async: false,
+          }),
+        },
+      );
+    }
+    opaque_defs.insert(a_trigger.name.clone(), a_trigger);
+    opaque_defs.insert(b_cell.name.clone(), b_cell);
+    opaque_defs.insert(snapshot_def.name.clone(), snapshot_def);
+    let mut opaque_modules = BTreeMap::new();
+    opaque_modules.insert(
+      ns.clone(),
+      TypedModule {
+        namespace: ns.clone(),
+        defs: opaque_defs,
+      },
+    );
+    let opaque_prog = TypedProgram {
+      modules: opaque_modules,
+      ..Default::default()
+    };
+    let mut opaque_ctx = EmitContext::new(&opaque_prog, false, Some(ns.clone()));
+    let mut opaque_js = String::new();
+    emit_module_definitions(&opaque_prog.modules[&ns], &mut opaque_ctx, &mut opaque_js);
+    assert!(
+      opaque_ctx
+        .errors
+        .iter()
+        .any(|e| e.contains("ambiguous or cyclic module value initialization")),
+      "expected ambiguity diagnostic, got {:?}",
+      opaque_ctx.errors
+    );
+
+    // 3. 4835719521: 32-level doubled literal specialization chain completes linearly (< 1s, not 2^32 visits).
+    let mut chain_defs = BTreeMap::new();
+    let target_def = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("z-target"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty.clone(),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+      }),
+    };
+    chain_defs.insert(target_def.name.clone(), target_def.clone());
+    let depth_n = 32_usize;
+    for i in (0..=depth_n).rev() {
+      let fn_name: Arc<str> = Arc::from(format!("f{i}"));
+      let body_expr = if i == depth_n {
+        TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::If {
+            cond: Box::new(TypedExpr {
+              ty: bool_ty.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("flag"),
+                idx: 0,
+              },
+            }),
+            then_branch: Box::new(TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::GlobalRef {
+                ns: ns.clone(),
+                def: Arc::from("z-target"),
+                def_id: None,
+              },
+            }),
+            else_branch: Box::new(TypedExpr {
+              ty: num_ty.clone(),
+              kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+            }),
+          },
+        }
+      } else {
+        let next_fn: Arc<str> = Arc::from(format!("f{}", i + 1));
+        let mk_call = || TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallDirect {
+            callee_ns: ns.clone(),
+            callee_def: next_fn.clone(),
+            args: vec![TypedExpr {
+              ty: bool_ty.clone(),
+              kind: TypedExprKind::Local {
+                sym: Arc::from("flag"),
+                idx: 0,
+              },
+            }],
+          },
+        };
+        TypedExpr {
+          ty: num_ty.clone(),
+          kind: TypedExprKind::CallProc {
+            proc: CalcitProc::NativeAdd,
+            args: vec![mk_call(), mk_call()],
+          },
+        }
+      };
+      chain_defs.insert(
+        fn_name.clone(),
+        TypedDef {
+          ns: ns.clone(),
+          name: fn_name,
+          schema: num_ty.clone(),
+          effects: TypedEffects::default(),
+          kind: TypedDefKind::Function(TypedFn {
+            params: vec![TypedParam {
+              sym: Arc::from("flag"),
+              idx: 0,
+              ty: bool_ty.clone(),
+            }],
+            rest_param: None,
+            return_ty: num_ty.clone(),
+            body: vec![body_expr],
+            export_kind: TypedExportKind::Normal,
+            is_async: false,
+          }),
+        },
+      );
+    }
+    let entry_val = TypedDef {
+      ns: ns.clone(),
+      name: Arc::from("a-entry"),
+      schema: num_ty.clone(),
+      effects: TypedEffects::default(),
+      kind: TypedDefKind::Const(TypedExpr {
+        ty: num_ty,
+        kind: TypedExprKind::CallDirect {
+          callee_ns: ns.clone(),
+          callee_def: Arc::from("f0"),
+          args: vec![TypedExpr {
+            ty: bool_ty,
+            kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+          }],
+        },
+      }),
+    };
+    chain_defs.insert(entry_val.name.clone(), entry_val.clone());
+    let sorted_chain = topo_sort_module_value_defs(&ns, &chain_defs, vec![&entry_val, &target_def]);
+    let chain_names: Vec<&str> = sorted_chain.iter().map(|d| d.name.as_ref()).collect();
+    assert_eq!(chain_names, vec!["z-target", "a-entry"]);
   }
 }

@@ -533,6 +533,19 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   crate::strict_check::for_each_typed_ir_entry_context(snapshot, project_namespaces, &target_namespaces, |entry_defs| {
     let compiled = program::clone_compiled_program_snapshot()?;
     let mut typed_program = lower_compiled_program(&compiled, Some(&target_ns_set))?;
+    // Run Core Lint before pruning already-visited cross-entry dependencies so shared
+    // definitions, structs, enums, and traits stay resolvable in `CoreLintEnv`.
+    let (_, full_lint_errors) = lint_typed_program(&typed_program);
+    let (_, full_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let entry_lint_errors: Vec<CoreLintError> = full_lint_errors
+      .into_iter()
+      .filter(|err| lint_owner_in_entry_defs(&err.owner, entry_defs))
+      .collect();
+    let entry_js_lint_errors: Vec<CoreLintError> = full_js_lint_errors
+      .into_iter()
+      .filter(|err| lint_owner_in_entry_defs(&err.owner, entry_defs))
+      .collect();
+
     typed_program.modules.retain(|ns, module| {
       module
         .defs
@@ -543,8 +556,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     let entry_audit = audit_static_core_ir(&typed_program);
     let entry_js_audit = audit_typed_js_target_ir(&typed_program);
     let entry_wasm_imports = collect_wasm_import_definitions(&typed_program);
-    let (entry_lint_report, entry_lint_errors) = lint_typed_program(&typed_program);
-    let (_, entry_js_lint_errors) = lint_typed_program_for_js(&typed_program);
+    let (entry_lint_report, _) = lint_typed_program(&typed_program);
     let entry_perceus = lower_perceus_program(&typed_program);
     let entry_perceus_errors = match verify_perceus_program(&entry_perceus) {
       Ok(()) => Vec::new(),
@@ -645,6 +657,32 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   }
 
   Ok(())
+}
+
+fn lint_owner_in_entry_defs(owner: &str, entry_defs: &BTreeSet<(String, String)>) -> bool {
+  let Some((ns, rest)) = owner.split_once('/') else {
+    return false;
+  };
+  if entry_defs.contains(&(ns.to_owned(), rest.to_owned())) {
+    return true;
+  }
+  let mut base = rest;
+  while let Some(stripped) = base.strip_suffix("/<lambda>") {
+    base = stripped;
+    if entry_defs.contains(&(ns.to_owned(), base.to_owned())) {
+      return true;
+    }
+  }
+  let matches_dotted_prefix = |candidate: &str| {
+    entry_defs
+      .range((ns.to_owned(), String::new())..=(ns.to_owned(), candidate.to_owned()))
+      .any(|(e_ns, e_def)| e_ns == ns && candidate.strip_prefix(e_def.as_str()).is_some_and(|suffix| suffix.starts_with('.')))
+  };
+  if matches_dotted_prefix(base) {
+    return true;
+  }
+  let def_part = base.split('/').next().unwrap_or(base);
+  entry_defs.contains(&(ns.to_owned(), def_part.to_owned())) || matches_dotted_prefix(def_part)
 }
 
 #[cfg(test)]
@@ -760,5 +798,26 @@ mod tests {
       .find(|e| e.owner == "demo.app/MyImpl.render")
       .expect("unauth impl method lint entry");
     assert!(unauth_impl_lint.remedy.contains("(:features :js-ffi)"));
+  }
+
+  #[test]
+  fn lint_owner_matches_dotted_defimpl_storage_keys_and_lambdas() {
+    let mut entry_defs = BTreeSet::new();
+    entry_defs.insert(("demo".to_owned(), "Meter.Gauge".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "MyImpl".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "/".to_owned()));
+    entry_defs.insert(("demo".to_owned(), "math/div".to_owned()));
+
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/Meter.Gauge.reading/<lambda>", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/MyImpl.render", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo//", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo///<lambda>", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/math/div", &entry_defs));
+    assert!(super::lint_owner_in_entry_defs("demo/math/div/<lambda>", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("demo/MeterOther.reading", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("other/Meter.Gauge.reading", &entry_defs));
+    assert!(!super::lint_owner_in_entry_defs("other//", &entry_defs));
   }
 }
