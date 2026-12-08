@@ -24,12 +24,13 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 0.62.0-alpha.2 Typed Core JS 与 Perceus RC
+## 0.62.0-alpha.3 Typed Core JS 与 Perceus RC
 
-试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.2`。npm 的预发布渠道为 `next`。上一个 alpha 的上传在发布验收阶段停止，原 GitHub tag 保留。从 0.61.0 升级且仍使用开放值的 JS 项目，应先运行 `calcit calcit.cirru js --check-only`，再按下文迁移实际阻断生成的入口。
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.3`。npm 的预发布渠道为 `next`。从 0.61.0 升级且仍使用开放值的 JS 项目，应先运行 `calcit calcit.cirru js --check-only`，再按下文迁移实际阻断生成的入口。
 
 ### 本版本的用户可见变化
 
+- **Typed Core JS 生态迁移兼容与 Core Lint 校准**：增强结构体/枚举/异构 Map 与 trait 方法的 Typed IR 推导及安全 Map 联合类型收窄，校准 `defimpl` 方法归属与开放边界校验，为模块级值定义增加依赖拓扑排序与可达初始化环诊断，并将兼容辅助函数收敛至共享 `$runtime.mjs`。
 - **Typed Core JS**。默认 `calcit js` 和 `:mode :js` 使用 Typed Core IR。生成物按命名空间拆分，共享 `$runtime.mjs`，入口 `index.mjs` 无顶层 `await`。命令 `calcit analyze typed-ir` 可查看跨后端和 JS 目标的就绪度。JS 目标检查会指出可达的开放值与不受支持的宿主边界。
 - **JsValue 与 `swap!`**。在 `:js-ffi` 适配器中，用 `js-value:from` 包装未知宿主值，再用 `js-value:as-string`、`js-value:as-number`、`js-value:as-bool`、`js-value:as-object` 解码。数值收窄只接受有限值，对象收窄结果可交给 `try-js-cast`。用 `js-value:nullish?` 显式处理宿主缺值。`swap!` 保留被更新 `Ref<T>` 的类型关系，宏签名为 `Macro (Expr (Ref T)) (Expr Fn) (& Syntax) (-> (Expr T)) (:generics T)`。
 - **Perceus RC 预览**。`calcit wasm --perceus` 支持闭包和静态无环 `Ref<T>`。`calcit wasi --perceus` 可生成 WASI 0.3.1 command Component，`--world http` 可生成 HTTP proxy Component。类型化 JSON、Cirru EDN 和 DataShape 编解码按入口实际使用验证。命令及目标限制见 [WASM / WASI 支持](../installation/wasm-support.md)。
