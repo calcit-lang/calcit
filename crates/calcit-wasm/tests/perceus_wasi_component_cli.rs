@@ -946,3 +946,723 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
   );
   let _ = Arc::new(());
 }
+
+#[test]
+fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
+  let snapshot = r#"{} (:package |variadic-perceus-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'VarFormatter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait VarFormatter
+            .join-tagged $ Fn Self String (& String) (-> String)
+          :examples $ []
+          :schema nil
+        'PrefixBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct PrefixBox (:tag String) (:impls VarFormatter)
+          :examples $ []
+          :schema nil
+        'PrefixBox:VarFormatter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl PrefixBox VarFormatter
+            .join-tagged $ fn (self head & rest-parts)
+              hint-fn $ Fn PrefixBox String (& String) (-> String)
+              str (:tag self) |: head |# (count rest-parts) |: (.join-string rest-parts |,)
+          :examples $ []
+          :schema nil
+        'join-words $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn join-words (sep & words)
+            .join-string words sep
+          :examples $ []
+          :schema $ quote $ Fn String (& String) (-> String)
+        'sum2-plus $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sum2-plus (a b & more)
+            let
+                tail-sum $ foldl more 0 $ fn (acc x)
+                  hint-fn $ Fn Number Number (-> Number)
+                  &+ acc x
+              &+ (&* a 100) (&+ (&* b 10) tail-sum)
+          :examples $ []
+          :schema $ quote $ Fn Number Number (& Number) (-> Number)
+        'poly-tail-len $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn poly-tail-len (head & tail)
+            let
+                _keep head
+              &+ 1 (count tail)
+          :examples $ []
+          :schema $ quote $ Fn T (& T) (:generics T) (-> Number)
+        'invoke-str-var $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn invoke-str-var (f)
+            str (f |- |x |y |z) || (f |+)
+          :examples $ []
+          :schema $ quote $ Fn
+            Fn String (& String) (-> String)
+            -> String
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                captured-prefix $ str |cap- |hdr
+                closure-join $ fn (sep & items)
+                  hint-fn $ Fn String (& String) (-> String)
+                  str captured-prefix |: (.join-string items sep)
+                closure-recur $ fn (acc & nums)
+                  hint-fn $ Fn Number (& Number) (-> Number)
+                  if (empty? nums) acc
+                    if (= (count nums) 3)
+                      recur (&+ acc (&list:nth nums 0)) (&list:nth nums 1) (&list:nth nums 2)
+                      if (= (count nums) 2)
+                        recur (&+ acc (&list:nth nums 0)) (&list:nth nums 1)
+                        recur (&+ acc (&list:nth nums 0))
+                c1 $ if (= (closure-join |/ |a |b |c) |cap-hdr:a/b/c) 1 0
+                c2 $ if (= (closure-join |/) |cap-hdr:) 2 0
+                c3 $ if (= (closure-recur 10 5 6 7) 28) 4 0
+                c4 $ if (= (invoke-str-var join-words) |x-y-z|) 8 0
+                pbox $ PrefixBox :tag (str |box |1)
+                c5 $ if (= (.join-tagged pbox |h |p |q) |box1:h#2:p,q) 16 0
+                c6 $ if (= (&trait-call VarFormatter :join-tagged pbox |solo) |box1:solo#0:) 32 0
+                c7 $ if (and (= (poly-tail-len |only) 1) (= (poly-tail-len |a |b |c) 3) (= (poly-tail-len 10 20) 2)) 64 0
+                s-lt-exact $ apply sum2-plus ([] 3 4)
+                s-lt-more $ apply sum2-plus ([] 3 4 5 6)
+                s-lt-one $ &call-spread sum2-plus 3 & ([] 4 5)
+                s-eq $ &call-spread sum2-plus 3 4 & ([] 5 6)
+                s-gt $ &call-spread sum2-plus 3 4 5 & ([] 6 7)
+                c8 $ if
+                  and (= s-lt-exact 340) (= s-lt-more 351) (= s-lt-one 345) (= s-eq 351) (= s-gt 358)
+                  , 128 0
+                dyn-var closure-join
+                d-lt $ apply dyn-var ([] |: |m |n)
+                d-eq $ &call-spread dyn-var |: & ([] |m |n)
+                d-gt $ &call-spread dyn-var |: |m & ([] |n |o)
+                c9 $ if
+                  and (= d-lt |cap-hdr:m:n) (= d-eq |cap-hdr:m:n) (= d-gt |cap-hdr:m:n:o)
+                  , 256 0
+                dyn-fixed $ fn (a b c)
+                  hint-fn $ Fn String String String (-> String)
+                  str a |- b |- c
+                c10 $ if (= (&call-spread dyn-fixed |u & ([] |v |w)) |u-v-w) 512 0
+              &+ c1 (&+ c2 (&+ c3 (&+ c4 (&+ c5 (&+ c6 (&+ c7 (&+ c8 (&+ c9 c10))))))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(
+    snapshot,
+    "app.main",
+    &[
+      "VarFormatter",
+      "PrefixBox",
+      "PrefixBox:VarFormatter",
+      "join-words",
+      "sum2-plus",
+      "poly-tail-len",
+      "invoke-str-var",
+      "main!",
+    ],
+  );
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus variadic test module");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile variadic module");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate variadic module");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+
+  let mask = main_fn.call(&mut store, ()).expect("execute variadic checks");
+  assert_eq!(
+    mask, 1023.0,
+    "all 10 Perceus variadic closure/trait/first-class/polymorphic/apply checks must pass (got mask {mask})"
+  );
+  assert_eq!(
+    live_allocs.call(&mut store, ()).expect("live_allocs"),
+    0,
+    "Perceus variadic packing, closures, trait methods, and dynamic apply must leave 0 live allocations"
+  );
+}
+
+fn compile_multi_ns_perceus_snapshot(
+  snapshot_text: &str,
+  project_namespaces: &[&str],
+  roots: &[(&str, &str)],
+) -> (TypedProgram, program::ProgramTestStateGuard) {
+  static INIT_LOG_PROCS: std::sync::Once = std::sync::Once::new();
+  let guard = program::lock_program_test_state();
+  INIT_LOG_PROCS.call_once(|| {
+    let log_sig = calcit_core::calcit::ProcTypeSignature {
+      arg_types: vec![Arc::new(calcit_core::calcit::CalcitTypeAnnotation::Variadic(
+        calcit_core::calcit::DYNAMIC_TYPE.clone(),
+      ))],
+      return_type: Arc::new(calcit_core::calcit::CalcitTypeAnnotation::Unit),
+    };
+    for name in ["echo", "println", "eprintln"] {
+      calcit_core::builtins::register_import_proc_with_descriptor(
+        name,
+        |_xs, _stack| Ok(calcit_core::calcit::Calcit::Unit),
+        calcit_core::builtins::RegisteredProcDescriptor {
+          type_signature: Some(log_sig.clone()),
+          ..Default::default()
+        },
+      );
+    }
+  });
+  calcit_core::codegen::set_codegen_mode(true);
+  let _ref_safe = preprocess::PerceusRefSafeModeGuard::enabled();
+  let edn = cirru_edn::parse(snapshot_text).expect("parse snapshot");
+  let mut snap = calcit_core::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+  let core = calcit_core::load_core_snapshot().expect("load core snapshot");
+  for (core_ns, file) in core.files {
+    snap.files.entry(core_ns).or_insert(file);
+  }
+  let project_ns: HashSet<String> = project_namespaces.iter().map(|s| (*s).to_owned()).collect();
+  preprocess::set_project_namespaces(&project_ns);
+  drop(preprocess::take_advisories());
+  {
+    let mut data = program::PROGRAM_CODE_DATA.write().expect("write program data");
+    *data = program::extract_program_data(&snap).expect("extract program data");
+  }
+  let core_warnings = RefCell::new(vec![]);
+  preprocess::ensure_ns_def_compiled(
+    calcit_core::calcit::CORE_NS,
+    calcit_core::calcit::BUILTIN_IMPLS_ENTRY,
+    &core_warnings,
+    &CallStackList::default(),
+  )
+  .expect("bootstrap core impls");
+  let warnings = RefCell::new(vec![]);
+  for (ns, def) in roots {
+    preprocess::ensure_ns_def_compiled(ns, def, &warnings, &CallStackList::default())
+      .unwrap_or_else(|e| panic!("preprocess {ns}/{def} failed: {e}"));
+  }
+  let (blocking, _) = preprocess::split_blocking_advisories(preprocess::take_advisories());
+  warnings.borrow_mut().extend(blocking);
+  let project_warnings: Vec<_> = warnings
+    .into_inner()
+    .into_iter()
+    .filter(|w| w.location().ns.as_ref() != calcit_core::calcit::CORE_NS)
+    .collect();
+  assert!(project_warnings.is_empty(), "unexpected preprocess warnings: {project_warnings:?}");
+  let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+  let typed = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to TypedProgram");
+  (typed, guard)
+}
+
+fn perceus_realtime_snapshot(case: &str, init_state_body: &str, with_import: bool, extra_export: bool) -> String {
+  let ns_types = format!("rt-perceus-{case}.types");
+  let ns_main = format!("rt-perceus-{case}.main");
+  let import_block = if with_import {
+    r#"
+        'host-ping $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import host-ping () |example:host/ping@0.1.0 |ping
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)"#
+  } else {
+    ""
+  };
+  let extra_export_block = if extra_export {
+    r#"
+        'extra-export $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export extra-export () |extra
+          :examples $ []
+          :schema $ quote $ Fn (-> String)"#
+  } else {
+    ""
+  };
+  format!(
+    r#"{{}} (:package |rt-perceus-{case})
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn '{ns_main}/main!) (:mode :native) (:reload-fn '{ns_main}/reload!) (:target :wasm)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    '{ns_types} $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'OutboundFrame $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OutboundFrame (:sid UInt32) (:payload String)
+          :examples $ []
+          :schema $ quote StructDef
+        'StepResult $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :frames $ List {ns_types}/OutboundFrame
+            :dirty Bool
+            :reel-length UInt32
+          :examples $ []
+          :schema $ quote StructDef
+        'EngineError $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defenum EngineError (:invalid-wire String) (:invalid-snapshot String) (:unknown-op String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'RoomState $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct RoomState
+            :seed String
+            :seq Number
+            :online Number
+            :last-op String
+          :examples $ []
+          :schema $ quote StructDef
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns_types}
+    '{ns_main} $ %{{}} 'FileEntry
+      :defs $ {{}}
+        '*room $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defref *room $ types/RoomState :seed |boot :seq 0 :online 0 :last-op |none
+          :examples $ []
+          :schema $ quote $ Ref {ns_types}/RoomState
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'to-u32 $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-u32 (n)
+            match (number->uint32 n)
+              (:ok v) v
+              (:err _) $ .unwrap $ number->uint32 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> UInt32)
+        'init-state $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export init-state (snapshot-edn)
+            {init_state_body}
+          :examples $ []
+          :schema $ quote $ Fn String
+            -> $ Result Unit {ns_types}/EngineError
+            :features :state
+        'on-connect $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-connect (sid _now-ms)
+            let
+                cur @*room
+                next-seq $ &+ (:seq cur) 1
+                next-online $ &+ (:online cur) 1
+              reset! *room $ types/RoomState
+                , :seed (:seed cur) :seq next-seq :online next-online :last-op |connect
+              Result :ok $ types/StepResult
+                , :frames
+                  [] $ types/OutboundFrame :sid sid :payload (str |join: sid |: next-online)
+                , :dirty false :reel-length (to-u32 next-seq)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64
+            -> $ Result {ns_types}/StepResult {ns_types}/EngineError
+            :features :state
+        'on-message $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-message (sid payload op-id _now-ms)
+            if (= op-id |unknown)
+              Result :err $ types/EngineError :unknown-op op-id
+              let
+                  cur @*room
+                  next-seq $ &+ (:seq cur) 1
+                reset! *room $ types/RoomState
+                  , :seed (:seed cur) :seq next-seq :online (:online cur) :last-op (str op-id |: payload)
+                Result :ok $ types/StepResult
+                  , :frames
+                    [] $ types/OutboundFrame :sid sid :payload (str payload |@ next-seq)
+                  , :dirty true :reel-length (to-u32 next-seq)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 String String UInt64
+            -> $ Result {ns_types}/StepResult {ns_types}/EngineError
+            :features :state
+        'on-disconnect $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-disconnect (_sid _now-ms)
+            let
+                cur @*room
+                next-online $ if (> (:online cur) 0) (&- (:online cur) 1) 0
+              reset! *room $ types/RoomState
+                , :seed (:seed cur) :seq (:seq cur) :online next-online :last-op (:last-op cur)
+              Result :ok $ types/StepResult
+                , :frames ([]) :dirty false :reel-length (to-u32 (:seq cur))
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64
+            -> $ Result {ns_types}/StepResult {ns_types}/EngineError
+            :features :state
+        'export-snapshot $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export export-snapshot ()
+            let
+                cur @*room
+              str |seed= (:seed cur) ||seq= (:seq cur) ||online= (:online cur) ||op= (:last-op cur)
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :state)
+{import_block}{extra_export_block}
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns {ns_main} $ :require ({ns_types} :as types)
+"#
+  )
+}
+
+#[test]
+fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_stress() {
+  let init_body = r#"if (= snapshot-edn |bad)
+              Result :err $ types/EngineError :invalid-snapshot |bad-snapshot
+              do
+                reset! *room $ types/RoomState :seed snapshot-edn :seq 10 :online 0 :last-op |init
+                Result :ok &unit"#;
+  let snap = perceus_realtime_snapshot("ok", init_body, false, false);
+  let ns_t = "rt-perceus-ok.types";
+  let ns_m = "rt-perceus-ok.main";
+  let roots = [
+    (ns_t, "OutboundFrame"),
+    (ns_t, "StepResult"),
+    (ns_t, "EngineError"),
+    (ns_t, "RoomState"),
+    (ns_m, "*room"),
+    (ns_m, "main!"),
+    (ns_m, "reload!"),
+    (ns_m, "to-u32"),
+    (ns_m, "init-state"),
+    (ns_m, "on-connect"),
+    (ns_m, "on-disconnect"),
+    (ns_m, "on-message"),
+    (ns_m, "export-snapshot"),
+  ];
+
+  // 1. Packaged WASM Component validation & Wasmtime Component stateful lifecycle roundtrip
+  let (typed, prog_guard) = compile_multi_ns_perceus_snapshot(&snap, &[ns_t, ns_m], &roots);
+  let component_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some((ns_m.to_owned(), "main!".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Realtime,
+      emit_core: false,
+      initial_memory_pages: None,
+    },
+  )
+  .expect("emit Perceus WASI realtime component");
+  assert!(
+    wasmparser::Parser::is_component(&component_bytes),
+    "Perceus --world realtime without --emit-core must emit a WebAssembly Component"
+  );
+  wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+    .validate_all(&component_bytes)
+    .expect("Perceus WASI realtime component must validate");
+
+  let mut comp_cfg = wasmtime::Config::new();
+  comp_cfg.wasm_component_model(true);
+  let comp_engine = Engine::new(&comp_cfg).expect("component engine");
+  let component = wasmtime::component::Component::from_binary(&comp_engine, &component_bytes).expect("load component");
+  let comp_linker = wasmtime::component::Linker::new(&comp_engine);
+  let mut comp_store = Store::new(&comp_engine, ());
+  let comp_inst = comp_linker
+    .instantiate(&mut comp_store, &component)
+    .expect("instantiate realtime component");
+
+  use wasmtime::component::Val;
+  let init_fn = comp_inst.get_func(&mut comp_store, "init-state").expect("init-state");
+  let mut out = [Val::Bool(false)];
+  init_fn
+    .call(&mut comp_store, &[Val::String("bad".into())], &mut out)
+    .expect("init-state(bad)");
+  assert!(matches!(&out[0], Val::Result(Err(Some(_)))), "expected invalid-snapshot err");
+
+  init_fn
+    .call(&mut comp_store, &[Val::String("lobby-1".into())], &mut out)
+    .expect("init-state(lobby-1)");
+  assert!(matches!(&out[0], Val::Result(Ok(_))), "expected ok unit");
+
+  let on_connect = comp_inst.get_func(&mut comp_store, "on-connect").expect("on-connect");
+  on_connect
+    .call(&mut comp_store, &[Val::U32(7), Val::U64(1000)], &mut out)
+    .expect("on-connect");
+  let Val::Result(Ok(Some(step_box))) = &out[0] else {
+    panic!("expected StepResult, got {:?}", out[0]);
+  };
+  let Val::Record(fields) = step_box.as_ref() else {
+    panic!("expected record");
+  };
+  assert_eq!(fields[0].0, "frames");
+  assert_eq!(fields[1], ("dirty".to_owned(), Val::Bool(false)));
+  assert_eq!(fields[2], ("reel-length".to_owned(), Val::U32(11)));
+
+  let on_message = comp_inst.get_func(&mut comp_store, "on-message").expect("on-message");
+  on_message
+    .call(
+      &mut comp_store,
+      &[
+        Val::U32(7),
+        Val::String("move-north".into()),
+        Val::String("op-1".into()),
+        Val::U64(2000),
+      ],
+      &mut out,
+    )
+    .expect("on-message ok");
+  let Val::Result(Ok(Some(msg_box))) = &out[0] else {
+    panic!("expected StepResult, got {:?}", out[0]);
+  };
+  let Val::Record(m_fields) = msg_box.as_ref() else {
+    panic!("expected record");
+  };
+  assert_eq!(m_fields[1], ("dirty".to_owned(), Val::Bool(true)));
+  assert_eq!(m_fields[2], ("reel-length".to_owned(), Val::U32(12)));
+
+  on_message
+    .call(
+      &mut comp_store,
+      &[
+        Val::U32(7),
+        Val::String("bad".into()),
+        Val::String("unknown".into()),
+        Val::U64(2500),
+      ],
+      &mut out,
+    )
+    .expect("on-message unknown-op");
+  assert!(matches!(&out[0], Val::Result(Err(Some(_)))), "expected unknown-op error");
+
+  let on_disconnect = comp_inst.get_func(&mut comp_store, "on-disconnect").expect("on-disconnect");
+  on_disconnect
+    .call(&mut comp_store, &[Val::U32(7), Val::U64(3000)], &mut out)
+    .expect("on-disconnect");
+
+  let export_snap = comp_inst
+    .get_typed_func::<(), (String,)>(&mut comp_store, "export-snapshot")
+    .expect("export-snapshot");
+  let (snap_text,) = export_snap.call(&mut comp_store, ()).expect("call export-snapshot");
+  assert_eq!(snap_text, "seed=lobby-1|seq=12|online=0|op=op-1:move-north");
+
+  // 2. 1,000-turn stateful core-CABI stress test: prove flat linear memory, free-list recycling of replaced `defref` state, and 0 leaks on teardown!
+  let core_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some((ns_m.to_owned(), "main!".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Realtime,
+      emit_core: true,
+      initial_memory_pages: None,
+    },
+  )
+  .expect("emit Perceus WASI realtime core module");
+  drop(prog_guard);
+
+  let core_engine = Engine::default();
+  let core_mod = Module::new(&core_engine, &core_bytes).expect("compile core module");
+  let mut core_store = Store::new(&core_engine, ());
+  let core_inst = Instance::new(&mut core_store, &core_mod, &[]).expect("instantiate core module");
+  let mem = core_inst.get_memory(&mut core_store, "memory").expect("memory");
+  let cabi_realloc = core_inst
+    .get_typed_func::<(i32, i32, i32, i32), i32>(&mut core_store, "cabi_realloc")
+    .expect("cabi_realloc");
+  let core_init = core_inst
+    .get_typed_func::<(i32, i32), i32>(&mut core_store, "init-state")
+    .expect("init-state");
+  let post_init = core_inst
+    .get_typed_func::<i32, ()>(&mut core_store, "cabi_post_init-state")
+    .expect("cabi_post_init-state");
+  let core_msg = core_inst
+    .get_typed_func::<(i32, i32, i32, i32, i32, i64), i32>(&mut core_store, "on-message")
+    .expect("on-message");
+  let post_msg = core_inst
+    .get_typed_func::<i32, ()>(&mut core_store, "cabi_post_on-message")
+    .expect("cabi_post_on-message");
+  let core_snap = core_inst
+    .get_typed_func::<(), i32>(&mut core_store, "export-snapshot")
+    .expect("export-snapshot");
+  let post_snap = core_inst
+    .get_typed_func::<i32, ()>(&mut core_store, "cabi_post_export-snapshot")
+    .expect("cabi_post_export-snapshot");
+  let drop_globals = core_inst
+    .get_typed_func::<(), ()>(&mut core_store, "__perceus_drop_globals")
+    .expect("__perceus_drop_globals");
+  let live_allocs = core_inst
+    .get_typed_func::<(), i32>(&mut core_store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let total_allocs = core_inst
+    .get_typed_func::<(), i32>(&mut core_store, "__perceus_total_allocs")
+    .expect("__perceus_total_allocs");
+  let heap_ptr = core_inst
+    .get_typed_func::<(), i32>(&mut core_store, "__perceus_heap_ptr")
+    .expect("__perceus_heap_ptr");
+
+  let seed = b"stress-room";
+  let seed_ptr = cabi_realloc.call(&mut core_store, (0, 0, 1, seed.len() as i32)).unwrap();
+  mem.data_mut(&mut core_store)[(seed_ptr as usize)..(seed_ptr as usize + seed.len())].copy_from_slice(seed);
+  let rp_init = core_init.call(&mut core_store, (seed_ptr, seed.len() as i32)).unwrap();
+  assert_eq!(mem.data(&core_store)[rp_init as usize], 0);
+  post_init.call(&mut core_store, rp_init).unwrap();
+
+  let mut warmup_pages = mem.size(&core_store);
+  let mut warmup_heap_ptr = heap_ptr.call(&mut core_store, ()).unwrap();
+  let mut warmup_live = live_allocs.call(&mut core_store, ()).unwrap();
+
+  for turn in 0..1000usize {
+    let payload = format!("frame-payload-{turn:04}");
+    let op = if turn % 10 == 9 { "unknown" } else { "tick" };
+    let p_ptr = cabi_realloc.call(&mut core_store, (0, 0, 1, payload.len() as i32)).unwrap();
+    mem.data_mut(&mut core_store)[(p_ptr as usize)..(p_ptr as usize + payload.len())].copy_from_slice(payload.as_bytes());
+    let o_ptr = cabi_realloc.call(&mut core_store, (0, 0, 1, op.len() as i32)).unwrap();
+    mem.data_mut(&mut core_store)[(o_ptr as usize)..(o_ptr as usize + op.len())].copy_from_slice(op.as_bytes());
+
+    let rp = core_msg
+      .call(
+        &mut core_store,
+        ((turn % 8) as i32, p_ptr, payload.len() as i32, o_ptr, op.len() as i32, turn as i64),
+      )
+      .unwrap();
+    post_msg.call(&mut core_store, rp).unwrap();
+
+    let snap_rp = core_snap.call(&mut core_store, ()).unwrap();
+    post_snap.call(&mut core_store, snap_rp).unwrap();
+
+    // Snapshot steady-state baseline after 2-digit -> 3-digit `seq` string size-class warmup (`seq >= 100`).
+    if turn == 115 {
+      warmup_pages = mem.size(&core_store);
+      warmup_heap_ptr = heap_ptr.call(&mut core_store, ()).unwrap();
+      warmup_live = live_allocs.call(&mut core_store, ()).unwrap();
+    } else if turn > 115 {
+      assert_eq!(mem.size(&core_store), warmup_pages, "realtime linear memory grew at turn {turn}");
+      assert_eq!(
+        heap_ptr.call(&mut core_store, ()).unwrap(),
+        warmup_heap_ptr,
+        "realtime Perceus bump heap_ptr advanced after warmup at turn {turn}"
+      );
+      assert_eq!(
+        live_allocs.call(&mut core_store, ()).unwrap(),
+        warmup_live,
+        "realtime live allocations drifted at turn {turn} (state mutation leaked!)"
+      );
+    }
+  }
+
+  assert!(total_allocs.call(&mut core_store, ()).unwrap() > 8_000);
+  drop_globals.call(&mut core_store, ()).unwrap();
+  assert_eq!(
+    live_allocs.call(&mut core_store, ()).unwrap(),
+    0,
+    "after dropping *room global defref, 0 live Perceus allocations must remain"
+  );
+
+  // 3. Negative contract diagnostics parity (`E_WASI_WORLD`, `E_WASI_REALTIME_IMPORT`, `E_WASI_REALTIME_EXPORT`, `E_WASI_REALTIME_CAPABILITY`, `E_WASI_REALTIME_SIGNATURE`, foreign probes)
+  let check_realtime_case =
+    |case_name: &str, snap_src: &str, extra_ns: Option<&str>, boundary: WasmBoundary, emit_core: bool| -> Result<Vec<u8>, String> {
+      let t_ns = format!("rt-perceus-{case_name}.types");
+      let m_ns = format!("rt-perceus-{case_name}.main");
+      let mut proj = vec![t_ns.as_str(), m_ns.as_str()];
+      if let Some(ext) = extra_ns {
+        proj.push(ext);
+      }
+      let mut r = vec![
+        (t_ns.as_str(), "OutboundFrame"),
+        (t_ns.as_str(), "StepResult"),
+        (t_ns.as_str(), "EngineError"),
+        (t_ns.as_str(), "RoomState"),
+        (m_ns.as_str(), "*room"),
+        (m_ns.as_str(), "main!"),
+        (m_ns.as_str(), "reload!"),
+        (m_ns.as_str(), "to-u32"),
+        (m_ns.as_str(), "init-state"),
+        (m_ns.as_str(), "on-connect"),
+        (m_ns.as_str(), "on-disconnect"),
+        (m_ns.as_str(), "on-message"),
+      ];
+      if snap_src.contains("'export-snapshot") {
+        r.push((m_ns.as_str(), "export-snapshot"));
+      }
+      if snap_src.contains("'host-ping") {
+        r.push((m_ns.as_str(), "host-ping"));
+      }
+      if snap_src.contains("'extra-export") {
+        r.push((m_ns.as_str(), "extra-export"));
+      }
+      let (tp, _g) = compile_multi_ns_perceus_snapshot(snap_src, &proj, &r);
+      emit_perceus_wasm_module(
+        &tp,
+        &PerceusWasmOptions {
+          entry: Some((m_ns, "main!".to_owned())),
+          wasi: true,
+          boundary,
+          world: WasiWorld::Realtime,
+          emit_core,
+          initial_memory_pages: None,
+        },
+      )
+      .map_err(|e| e.to_string())
+    };
+
+  let err_world = check_realtime_case(
+    "native",
+    &perceus_realtime_snapshot("native", "Result :ok &unit", false, false),
+    None,
+    WasmBoundary::Native,
+    false,
+  )
+  .unwrap_err();
+  assert!(err_world.contains("E_WASI_WORLD"), "got: {err_world}");
+
+  let import_snap = perceus_realtime_snapshot("imp", "Result :ok &unit", true, false);
+  let err_imp = check_realtime_case("imp", &import_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(err_imp.contains("E_WASI_REALTIME_IMPORT"), "got: {err_imp}");
+  let core_with_imp = check_realtime_case("imp", &import_snap, None, WasmBoundary::Component, true).expect("emit_core allows import");
+  assert!(!wasmparser::Parser::is_component(&core_with_imp));
+
+  let extra_snap = perceus_realtime_snapshot("ext", "Result :ok &unit", false, true);
+  let err_ext = check_realtime_case("ext", &extra_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(err_ext.contains("E_WASI_REALTIME_EXPORT"), "got: {err_ext}");
+
+  let print_snap = perceus_realtime_snapshot("prt", "do (println |nope) (Result :ok &unit)", false, false);
+  let err_prt = check_realtime_case("prt", &print_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(err_prt.contains("E_WASI_REALTIME_CAPABILITY"), "got: {err_prt}");
+
+  let env_snap = perceus_realtime_snapshot("env", "let ((_e (&get-env |HOME))) (Result :ok &unit)", false, false);
+  let err_env = check_realtime_case("env", &env_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(err_env.contains("E_WASI_REALTIME_CAPABILITY"), "got: {err_env}");
+
+  let missing_snap = perceus_realtime_snapshot("mis", "Result :ok &unit", false, false)
+    .replace("defwasm-export export-snapshot", "defn export-snapshot");
+  let err_mis = check_realtime_case("mis", &missing_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(
+    err_mis.contains("E_WASI_REALTIME_EXPORT") && err_mis.contains("export-snapshot"),
+    "got: {err_mis}"
+  );
+
+  let bad_order_snap = perceus_realtime_snapshot("ord", "Result :ok &unit", false, false).replace(
+    r#"        'StepResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :frames $ List rt-perceus-ord.types/OutboundFrame
+            :dirty Bool
+            :reel-length UInt32"#,
+    r#"        'StepResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :dirty Bool
+            :frames $ List rt-perceus-ord.types/OutboundFrame
+            :reel-length UInt32"#,
+  );
+  let err_ord = check_realtime_case("ord", &bad_order_snap, None, WasmBoundary::Component, false).unwrap_err();
+  assert!(err_ord.contains("E_WASI_REALTIME_SIGNATURE"), "got: {err_ord}");
+
+  let foreign_probe = r#"
+    'dep-lib.wasm-probe $ %{} 'FileEntry
+      :defs $ {}
+        'probe-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import probe-import (x) |custom |probe
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'probe-export $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export probe-export () 42
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep-lib.wasm-probe
+"#;
+  let foreign_snap = perceus_realtime_snapshot("for", "Result :ok &unit", false, false)
+    .replace("\n    'rt-perceus-for.types", &format!("{foreign_probe}    'rt-perceus-for.types"));
+  check_realtime_case("for", &foreign_snap, Some("dep-lib.wasm-probe"), WasmBoundary::Component, false)
+    .expect("foreign dependency defwasm-export/import must be ignored in Perceus --world realtime");
+}

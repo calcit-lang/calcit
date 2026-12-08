@@ -91,7 +91,8 @@ pub struct PerceusWasmOptions {
 /// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
 /// verification, then compile it into a standalone linear-memory WebAssembly module.
 pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOptions) -> Result<Vec<u8>, PerceusCodegenError> {
-  let prepared = prepare_typed_program_for_perceus(program);
+  let scoped = scope_realtime_foreign_exports_and_imports(program, options);
+  let prepared = prepare_typed_program_for_perceus(&scoped);
   let perceus = lower_perceus_program(&prepared);
   if let Err(errors) = verify_perceus_program(&perceus) {
     let summary = errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ");
@@ -100,55 +101,558 @@ pub fn emit_perceus_wasm_module(program: &TypedProgram, options: &PerceusWasmOpt
   emit_perceus_program_to_wasm(&perceus, options)
 }
 
+fn collect_direct_def_refs_in_typed_expr(expr: &TypedExpr, out: &mut HashSet<(Arc<str>, Arc<str>)>) {
+  match &expr.kind {
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      out.insert((ns.clone(), def.clone()));
+    }
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      out.insert((callee_ns.clone(), callee_def.clone()));
+      for a in args {
+        collect_direct_def_refs_in_typed_expr(a, out);
+      }
+    }
+    TypedExprKind::Let { init, body, .. } => {
+      collect_direct_def_refs_in_typed_expr(init, out);
+      for e in body {
+        collect_direct_def_refs_in_typed_expr(e, out);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_direct_def_refs_in_typed_expr(cond, out);
+      collect_direct_def_refs_in_typed_expr(then_branch, out);
+      collect_direct_def_refs_in_typed_expr(else_branch, out);
+    }
+    TypedExprKind::Do(items)
+    | TypedExprKind::ListLiteral { elements: items, .. }
+    | TypedExprKind::SetLiteral { elements: items, .. }
+    | TypedExprKind::TupleLiteral { elements: items }
+    | TypedExprKind::Recur(items)
+    | TypedExprKind::EnumConstruct { payloads: items, .. }
+    | TypedExprKind::CallProc { args: items, .. } => {
+      for it in items {
+        collect_direct_def_refs_in_typed_expr(it, out);
+      }
+    }
+    TypedExprKind::TupleNth { tuple: inner, .. }
+    | TypedExprKind::StructFieldGet { target: inner, .. }
+    | TypedExprKind::DynBox { value: inner, .. }
+    | TypedExprKind::AnyBox { value: inner, .. }
+    | TypedExprKind::AnyDowncast { boxed: inner, .. } => {
+      collect_direct_def_refs_in_typed_expr(inner, out);
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_direct_def_refs_in_typed_expr(k, out);
+        collect_direct_def_refs_in_typed_expr(v, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_direct_def_refs_in_typed_expr(v, out);
+      }
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_direct_def_refs_in_typed_expr(target, out);
+      for u in updates {
+        collect_direct_def_refs_in_typed_expr(&u.value, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_direct_def_refs_in_typed_expr(scrutinee, out);
+      for arm in arms {
+        collect_direct_def_refs_in_typed_expr(&arm.body, out);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_direct_def_refs_in_typed_expr(target, out);
+      collect_direct_def_refs_in_typed_expr(value, out);
+    }
+    TypedExprKind::CallDynamic { callee, args }
+    | TypedExprKind::CallMethod {
+      receiver: callee, args, ..
+    } => {
+      collect_direct_def_refs_in_typed_expr(callee, out);
+      for a in args {
+        collect_direct_def_refs_in_typed_expr(a, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_direct_def_refs_in_typed_expr(trait_ref, out);
+      collect_direct_def_refs_in_typed_expr(receiver, out);
+      for a in args {
+        collect_direct_def_refs_in_typed_expr(a, out);
+      }
+    }
+    TypedExprKind::Lambda(inner_fn) => {
+      for e in &inner_fn.body {
+        collect_direct_def_refs_in_typed_expr(e, out);
+      }
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &PerceusWasmOptions) -> TypedProgram {
+  let Some((entry_ns, _)) = options.entry.as_ref() else {
+    return program.clone();
+  };
+  if !options.wasi || options.world != crate::WasiWorld::Realtime || entry_ns.is_empty() {
+    return program.clone();
+  }
+  let has_foreign = program
+    .modules
+    .keys()
+    .any(|ns| !crate::emit_wasm::realtime_server::same_package(ns, entry_ns));
+  if !has_foreign {
+    return program.clone();
+  }
+
+  let mut reached: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
+  let mut queue: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+  for (ns, module) in &program.modules {
+    if crate::emit_wasm::realtime_server::same_package(ns, entry_ns) {
+      for def_name in module.defs.keys() {
+        let key = (ns.clone(), def_name.clone());
+        if reached.insert(key.clone()) {
+          queue.push(key);
+        }
+      }
+    }
+  }
+  while let Some((cur_ns, cur_def)) = queue.pop() {
+    let Some(def) = program.modules.get(&cur_ns).and_then(|m| m.defs.get(&cur_def)) else {
+      continue;
+    };
+    let mut edges = HashSet::new();
+    match &def.kind {
+      TypedDefKind::Function(tf) => {
+        for e in &tf.body {
+          collect_direct_def_refs_in_typed_expr(e, &mut edges);
+        }
+      }
+      TypedDefKind::GlobalRef { init, .. } => collect_direct_def_refs_in_typed_expr(init, &mut edges),
+      TypedDefKind::Const(e) => collect_direct_def_refs_in_typed_expr(e, &mut edges),
+      TypedDefKind::ImplDef(impl_def) => {
+        for (_, m_expr) in &impl_def.methods {
+          collect_direct_def_refs_in_typed_expr(m_expr, &mut edges);
+        }
+      }
+      TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+    }
+    for next in edges {
+      if reached.insert(next.clone()) {
+        queue.push(next);
+      }
+    }
+  }
+
+  let mut out = program.clone();
+  for (ns, module) in &mut out.modules {
+    if crate::emit_wasm::realtime_server::same_package(ns, entry_ns) {
+      continue;
+    }
+    module.defs.retain(|def_name, def| {
+      if let TypedDefKind::Function(tf) = &def.kind
+        && matches!(
+          tf.export_kind,
+          TypedExportKind::WasmExport { .. } | TypedExportKind::WasmImport { .. }
+        )
+      {
+        return reached.contains(&(ns.clone(), def_name.clone()));
+      }
+      true
+    });
+    for def in module.defs.values_mut() {
+      if let TypedDefKind::Function(tf) = &mut def.kind
+        && matches!(tf.export_kind, TypedExportKind::WasmExport { .. })
+      {
+        tf.export_kind = TypedExportKind::Normal;
+      }
+    }
+  }
+  out
+}
+
 // ---------------------------------------------------------------------------
 // Pre-Perceus TypedProgram Preparation: Variadic Desugaring & Monomorphization
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
 struct VariadicFnSpec {
+  fixed_param_tys: Vec<Arc<CalcitTypeAnnotation>>,
   fixed_arity: usize,
   rest_elem_ty: Arc<CalcitTypeAnnotation>,
 }
 
+#[derive(Default)]
+struct VariadicRewriteCtx {
+  variadic_fns: HashMap<(Arc<str>, Arc<str>), VariadicFnSpec>,
+  raw_variadic_fn_tys: HashMap<(Arc<str>, Arc<str>), Arc<CalcitTypeAnnotation>>,
+  fixed_fn_arities: FnParamSigMap,
+  fixed_fn_tys: HashMap<(Arc<str>, Arc<str>), Arc<CalcitTypeAnnotation>>,
+  variadic_methods: HashMap<(String, String), VariadicFnSpec>,
+  variadic_methods_by_name: HashMap<String, Vec<VariadicFnSpec>>,
+}
+
+impl VariadicRewriteCtx {
+  fn register_variadic_method(&mut self, owners: &[String], clean_method: &str, spec: VariadicFnSpec) {
+    for owner in owners {
+      let trimmed = owner.trim();
+      if !trimmed.is_empty() {
+        self
+          .variadic_methods
+          .entry((trimmed.to_owned(), clean_method.to_owned()))
+          .or_insert_with(|| spec.clone());
+      }
+    }
+    let list = self.variadic_methods_by_name.entry(clean_method.to_owned()).or_default();
+    if !list
+      .iter()
+      .any(|existing| existing.fixed_arity == spec.fixed_arity && existing.rest_elem_ty == spec.rest_elem_ty)
+    {
+      list.push(spec);
+    }
+  }
+
+  fn lookup_variadic_method_for_owners(&self, owners: &[String], clean_method: &str) -> Option<VariadicFnSpec> {
+    for owner in owners {
+      if let Some(spec) = self.variadic_methods.get(&(owner.clone(), clean_method.to_owned())) {
+        return Some(spec.clone());
+      }
+    }
+    None
+  }
+
+  fn lookup_unique_variadic_method_by_name(&self, clean_method: &str) -> Option<VariadicFnSpec> {
+    let list = self.variadic_methods_by_name.get(clean_method)?;
+    let first = list.first()?;
+    if list.iter().all(|s| s.fixed_arity == first.fixed_arity) {
+      Some(first.clone())
+    } else {
+      None
+    }
+  }
+}
+
+fn unwrap_variadic_elem_ty(rt: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  if let CalcitTypeAnnotation::Variadic(inner) = rt.as_ref() {
+    inner.clone()
+  } else {
+    rt.clone()
+  }
+}
+
 fn extract_rest_elem_ty(rest_param_ty: &CalcitTypeAnnotation, schema: &CalcitTypeAnnotation) -> Arc<CalcitTypeAnnotation> {
+  if let Some(et) = extract_list_elem_type(rest_param_ty)
+    && !matches!(et.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    return et;
+  }
+  if let CalcitTypeAnnotation::Variadic(inner) = rest_param_ty
+    && !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
+  {
+    return inner.clone();
+  }
+  if let Some(sig) = schema.resolve_to_fn()
+    && let Some(rt) = &sig.rest_type
+  {
+    let inner = unwrap_variadic_elem_ty(rt);
+    if !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      return inner;
+    }
+  }
   if let Some(et) = extract_list_elem_type(rest_param_ty) {
     return et;
   }
   if let CalcitTypeAnnotation::Variadic(inner) = rest_param_ty {
     return inner.clone();
   }
-  if let Some(sig) = schema.resolve_to_fn()
-    && let Some(rt) = &sig.rest_type
-  {
-    if let CalcitTypeAnnotation::Variadic(inner) = rt.as_ref() {
-      return inner.clone();
-    }
-    return rt.clone();
-  }
   Arc::new(CalcitTypeAnnotation::Dynamic)
+}
+
+fn make_plain_fn_ty(
+  arg_types: Vec<Arc<CalcitTypeAnnotation>>,
+  rest_elem_ty: Option<Arc<CalcitTypeAnnotation>>,
+  return_type: Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  Arc::new(CalcitTypeAnnotation::Fn(Arc::new(calcit_core::CalcitFnTypeAnnotation {
+    generics: Arc::new(Vec::new()),
+    where_bounds: Arc::new(Vec::new()),
+    arg_types,
+    return_type,
+    fn_kind: Default::default(),
+    rest_type: rest_elem_ty.map(|et| Arc::new(CalcitTypeAnnotation::Variadic(et))),
+    features: Arc::new(HashSet::new()),
+    runtime_arity: None,
+    open_reason: Default::default(),
+    guard: None,
+    cases: Arc::new(Vec::new()),
+  })))
+}
+
+fn build_or_preserve_raw_variadic_fn_ty(
+  existing_ty: &CalcitTypeAnnotation,
+  fixed_param_tys: &[Arc<CalcitTypeAnnotation>],
+  rest_elem_ty: &Arc<CalcitTypeAnnotation>,
+  return_ty: &Arc<CalcitTypeAnnotation>,
+) -> Arc<CalcitTypeAnnotation> {
+  if let Some(sig) = existing_ty.resolve_to_fn() {
+    let mut s = sig.as_ref().clone();
+    if s.arg_types.len() != fixed_param_tys.len() {
+      s.arg_types = fixed_param_tys.to_vec();
+    } else {
+      for (slot, p_ty) in s.arg_types.iter_mut().zip(fixed_param_tys.iter()) {
+        *slot = merge_type_evidence(slot, p_ty);
+      }
+    }
+    let merged_rest = match &s.rest_type {
+      Some(rt) => merge_type_evidence(&unwrap_variadic_elem_ty(rt), rest_elem_ty),
+      None => rest_elem_ty.clone(),
+    };
+    s.rest_type = Some(Arc::new(CalcitTypeAnnotation::Variadic(merged_rest)));
+    s.return_type = merge_type_evidence(&s.return_type, return_ty);
+    s.runtime_arity = None;
+    Arc::new(CalcitTypeAnnotation::Fn(Arc::new(s)))
+  } else {
+    make_plain_fn_ty(fixed_param_tys.to_vec(), Some(rest_elem_ty.clone()), return_ty.clone())
+  }
+}
+
+fn collect_nominal_owner_keys(ns: &str, ty: &CalcitTypeAnnotation, out: &mut Vec<String>) {
+  let push_key = |raw: &str, out: &mut Vec<String>| {
+    let clean = raw.trim_start_matches('.').trim_start_matches(':');
+    if clean.is_empty() {
+      return;
+    }
+    out.push(clean.to_owned());
+    if let Some((_, short)) = clean.rsplit_once('/') {
+      out.push(short.to_owned());
+    } else if !ns.is_empty() {
+      out.push(format!("{ns}/{clean}"));
+    }
+  };
+  match ty {
+    CalcitTypeAnnotation::TypeRef(name, _) => push_key(name, out),
+    CalcitTypeAnnotation::Struct(s, _) | CalcitTypeAnnotation::StructDef(s) | CalcitTypeAnnotation::StructValue(s) => {
+      push_key(s.name.ref_str(), out)
+    }
+    CalcitTypeAnnotation::Enum(e, _) | CalcitTypeAnnotation::EnumDef(e) | CalcitTypeAnnotation::EnumValue(e) => {
+      push_key(e.name().ref_str(), out)
+    }
+    CalcitTypeAnnotation::Trait(t) | CalcitTypeAnnotation::DynTrait(t) => push_key(t.name.ref_str(), out),
+    CalcitTypeAnnotation::TraitSet(ts) => {
+      for t in ts.iter() {
+        push_key(t.name.ref_str(), out);
+      }
+    }
+    CalcitTypeAnnotation::Custom(inner) => {
+      if let Some(unwrapped) = unwrap_schema_alias(ty) {
+        collect_nominal_owner_keys(ns, unwrapped.as_ref(), out);
+      } else {
+        let _ = inner;
+      }
+    }
+    _ => {}
+  }
 }
 
 type FnParamSigMap = HashMap<(Arc<str>, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>;
 type SelfRecurSpec = (Arc<str>, Arc<str>, Vec<Arc<CalcitTypeAnnotation>>, Arc<CalcitTypeAnnotation>);
 type TypedLocalEnv = HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>;
 
-fn rewrite_variadic_calls_in_fn(
-  func: &mut TypedFn,
-  self_variadic: Option<&VariadicFnSpec>,
-  variadic_fns: &HashMap<(Arc<str>, Arc<str>), VariadicFnSpec>,
-  fixed_fn_arities: &FnParamSigMap,
-) {
+fn infer_raw_callable_ty(expr: &TypedExpr, ctx: &VariadicRewriteCtx, local_env: &TypedLocalEnv) -> Arc<CalcitTypeAnnotation> {
+  match &expr.kind {
+    TypedExprKind::Local { sym, idx } => local_env
+      .get(&(*idx, sym.clone()))
+      .and_then(|stack| stack.last().cloned())
+      .unwrap_or_else(|| expr.ty.clone()),
+    TypedExprKind::GlobalRef { ns, def, .. } => {
+      let key = (ns.clone(), def.clone());
+      if let Some(raw_var_ty) = ctx.raw_variadic_fn_tys.get(&key) {
+        return raw_var_ty.clone();
+      }
+      if let Some(fixed_ty) = ctx.fixed_fn_tys.get(&key) {
+        return fixed_ty.clone();
+      }
+      expr.ty.clone()
+    }
+    TypedExprKind::Do(items) => items
+      .last()
+      .map(|tail| infer_raw_callable_ty(tail, ctx, local_env))
+      .unwrap_or_else(|| expr.ty.clone()),
+    TypedExprKind::Let { binding, init, body } => {
+      let init_ty = infer_raw_callable_ty(init, ctx, local_env);
+      if let Some(tail) = body.last() {
+        if let TypedExprKind::Local { sym, idx } = &tail.kind
+          && *idx == binding.idx
+          && *sym == binding.sym
+        {
+          return init_ty;
+        }
+        return infer_raw_callable_ty(tail, ctx, local_env);
+      }
+      expr.ty.clone()
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      let t_ty = infer_raw_callable_ty(then_branch, ctx, local_env);
+      if t_ty.resolve_to_fn().is_some() {
+        t_ty
+      } else {
+        infer_raw_callable_ty(else_branch, ctx, local_env)
+      }
+    }
+    _ => expr.ty.clone(),
+  }
+}
+
+fn pack_variadic_tail_args(args: &mut Vec<TypedExpr>, spec: &VariadicFnSpec) {
+  if args.len() < spec.fixed_arity {
+    return;
+  }
+  let tail: Vec<TypedExpr> = args.drain(spec.fixed_arity..).collect();
+  let mut elem_ty = if matches!(spec.rest_elem_ty.as_ref(), CalcitTypeAnnotation::TypeVar(_)) {
+    Arc::new(CalcitTypeAnnotation::Never)
+  } else {
+    spec.rest_elem_ty.clone()
+  };
+  for t in &tail {
+    elem_ty = merge_type_evidence(&elem_ty, &t.ty);
+  }
+  args.push(TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::List(elem_ty.clone())),
+    kind: TypedExprKind::ListLiteral { elem_ty, elements: tail },
+  });
+}
+
+enum SpreadCallTarget {
+  Direct(Arc<str>, Arc<str>),
+  Dynamic,
+}
+
+enum SpreadCallableSig {
+  Variadic(VariadicFnSpec, Arc<CalcitTypeAnnotation>),
+  Fixed(Vec<Arc<CalcitTypeAnnotation>>, Arc<CalcitTypeAnnotation>),
+}
+
+fn build_spread_call_expr(
+  target: SpreadCallTarget,
+  callee_expr: TypedExpr,
+  call_args: Vec<TypedExpr>,
+  ret_ty: Arc<CalcitTypeAnnotation>,
+) -> TypedExpr {
+  match target {
+    SpreadCallTarget::Direct(ns, def) => TypedExpr {
+      ty: ret_ty,
+      kind: TypedExprKind::CallDirect {
+        callee_ns: ns,
+        callee_def: def,
+        args: call_args,
+      },
+    },
+    SpreadCallTarget::Dynamic => TypedExpr {
+      ty: ret_ty,
+      kind: TypedExprKind::CallDynamic {
+        callee: Box::new(callee_expr),
+        args: call_args,
+      },
+    },
+  }
+}
+
+fn wrap_spread_let_with_optional_callee(
+  target: SpreadCallTarget,
+  callee_expr: TypedExpr,
+  spread_binding: TypedParam,
+  spread_init: TypedExpr,
+  build_call: impl FnOnce(SpreadCallTarget, TypedExpr) -> TypedExpr,
+  next_synth_idx: &mut u16,
+  ret_ty: Arc<CalcitTypeAnnotation>,
+) -> TypedExprKind {
+  match target {
+    SpreadCallTarget::Direct(ns, def) => {
+      let inner_call = build_call(SpreadCallTarget::Direct(ns, def), callee_expr);
+      TypedExprKind::Let {
+        binding: spread_binding,
+        init: Box::new(spread_init),
+        body: vec![inner_call],
+      }
+    }
+    SpreadCallTarget::Dynamic => {
+      if matches!(callee_expr.kind, TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. }) {
+        let inner_call = build_call(SpreadCallTarget::Dynamic, callee_expr);
+        TypedExprKind::Let {
+          binding: spread_binding,
+          init: Box::new(spread_init),
+          body: vec![inner_call],
+        }
+      } else {
+        let c_idx = *next_synth_idx;
+        *next_synth_idx = next_synth_idx.wrapping_add(1);
+        let c_sym: Arc<str> = Arc::from(format!("__callee_{c_idx}"));
+        let c_ty = callee_expr.ty.clone();
+        let callee_local = TypedExpr {
+          ty: c_ty.clone(),
+          kind: TypedExprKind::Local {
+            sym: c_sym.clone(),
+            idx: c_idx,
+          },
+        };
+        let inner_call = build_call(SpreadCallTarget::Dynamic, callee_local);
+        let inner_let = TypedExpr {
+          ty: ret_ty,
+          kind: TypedExprKind::Let {
+            binding: spread_binding,
+            init: Box::new(spread_init),
+            body: vec![inner_call],
+          },
+        };
+        TypedExprKind::Let {
+          binding: TypedParam {
+            sym: c_sym,
+            idx: c_idx,
+            ty: c_ty,
+          },
+          init: Box::new(callee_expr),
+          body: vec![inner_let],
+        }
+      }
+    }
+  }
+}
+
+fn rewrite_variadic_calls_in_fn(func: &mut TypedFn, self_variadic: Option<&VariadicFnSpec>, ctx: &VariadicRewriteCtx) {
   let mut next_synth_idx: u16 = 60_000;
+  let mut local_env = TypedLocalEnv::new();
+  for p in &func.params {
+    local_env.entry((p.idx, p.sym.clone())).or_default().push(p.ty.clone());
+  }
   for expr in &mut func.body {
-    rewrite_variadic_calls_in_expr(expr, self_variadic, variadic_fns, fixed_fn_arities, &mut next_synth_idx);
+    rewrite_variadic_calls_in_expr(expr, self_variadic, ctx, &mut local_env, &mut next_synth_idx);
   }
 }
 
 fn rewrite_variadic_calls_in_expr(
   expr: &mut TypedExpr,
   self_variadic: Option<&VariadicFnSpec>,
-  variadic_fns: &HashMap<(Arc<str>, Arc<str>), VariadicFnSpec>,
-  fixed_fn_arities: &FnParamSigMap,
+  ctx: &VariadicRewriteCtx,
+  local_env: &mut TypedLocalEnv,
   next_synth_idx: &mut u16,
 ) {
   match &mut expr.kind {
@@ -157,10 +661,25 @@ fn rewrite_variadic_calls_in_expr(
     | TypedExprKind::GlobalRef { .. }
     | TypedExprKind::TypeValue(_)
     | TypedExprKind::Opaque(_) => {}
-    TypedExprKind::Let { init, body, .. } => {
-      rewrite_variadic_calls_in_expr(init, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      for e in body {
-        rewrite_variadic_calls_in_expr(e, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+    TypedExprKind::Let { binding, init, body } => {
+      rewrite_variadic_calls_in_expr(init, self_variadic, ctx, local_env, next_synth_idx);
+      binding.ty = merge_type_evidence(&binding.ty, &init.ty);
+      let raw_init_ty = infer_raw_callable_ty(init, ctx, local_env);
+      let eff_binding_ty = if raw_init_ty.resolve_to_fn().is_some_and(|s| s.rest_type.is_some()) {
+        raw_init_ty
+      } else {
+        merge_type_evidence(&binding.ty, &raw_init_ty)
+      };
+      let key = (binding.idx, binding.sym.clone());
+      local_env.entry(key.clone()).or_default().push(eff_binding_ty);
+      for e in body.iter_mut() {
+        rewrite_variadic_calls_in_expr(e, self_variadic, ctx, local_env, next_synth_idx);
+      }
+      if let Some(tail) = body.last() {
+        expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
+      }
+      if let Some(stack) = local_env.get_mut(&key) {
+        stack.pop();
       }
     }
     TypedExprKind::If {
@@ -168,16 +687,16 @@ fn rewrite_variadic_calls_in_expr(
       then_branch,
       else_branch,
     } => {
-      rewrite_variadic_calls_in_expr(cond, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      rewrite_variadic_calls_in_expr(then_branch, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      rewrite_variadic_calls_in_expr(else_branch, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(cond, self_variadic, ctx, local_env, next_synth_idx);
+      rewrite_variadic_calls_in_expr(then_branch, self_variadic, ctx, local_env, next_synth_idx);
+      rewrite_variadic_calls_in_expr(else_branch, self_variadic, ctx, local_env, next_synth_idx);
     }
     TypedExprKind::Do(items)
     | TypedExprKind::ListLiteral { elements: items, .. }
     | TypedExprKind::SetLiteral { elements: items, .. }
     | TypedExprKind::TupleLiteral { elements: items } => {
       for it in items {
-        rewrite_variadic_calls_in_expr(it, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(it, self_variadic, ctx, local_env, next_synth_idx);
       }
     }
     TypedExprKind::TupleNth { tuple, .. }
@@ -185,90 +704,197 @@ fn rewrite_variadic_calls_in_expr(
     | TypedExprKind::DynBox { value: tuple, .. }
     | TypedExprKind::AnyBox { value: tuple, .. }
     | TypedExprKind::AnyDowncast { boxed: tuple, .. } => {
-      rewrite_variadic_calls_in_expr(tuple, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(tuple, self_variadic, ctx, local_env, next_synth_idx);
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        rewrite_variadic_calls_in_expr(k, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-        rewrite_variadic_calls_in_expr(v, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(k, self_variadic, ctx, local_env, next_synth_idx);
+        rewrite_variadic_calls_in_expr(v, self_variadic, ctx, local_env, next_synth_idx);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, v) in fields {
-        rewrite_variadic_calls_in_expr(v, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(v, self_variadic, ctx, local_env, next_synth_idx);
       }
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      rewrite_variadic_calls_in_expr(target, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(target, self_variadic, ctx, local_env, next_synth_idx);
       for u in updates {
-        rewrite_variadic_calls_in_expr(&mut u.value, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(&mut u.value, self_variadic, ctx, local_env, next_synth_idx);
       }
     }
     TypedExprKind::EnumConstruct { payloads, .. } | TypedExprKind::CallProc { args: payloads, .. } => {
       for p in payloads {
-        rewrite_variadic_calls_in_expr(p, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(p, self_variadic, ctx, local_env, next_synth_idx);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      rewrite_variadic_calls_in_expr(scrutinee, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(scrutinee, self_variadic, ctx, local_env, next_synth_idx);
       for arm in arms {
-        rewrite_variadic_calls_in_expr(&mut arm.body, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        let mut pushed = Vec::new();
+        if let calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            let key = (b.idx, b.sym.clone());
+            local_env.entry(key.clone()).or_default().push(b.ty.clone());
+            pushed.push(key);
+          }
+        }
+        rewrite_variadic_calls_in_expr(&mut arm.body, self_variadic, ctx, local_env, next_synth_idx);
+        for key in pushed {
+          if let Some(stack) = local_env.get_mut(&key) {
+            stack.pop();
+          }
+        }
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      rewrite_variadic_calls_in_expr(target, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      rewrite_variadic_calls_in_expr(value, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(target, self_variadic, ctx, local_env, next_synth_idx);
+      rewrite_variadic_calls_in_expr(value, self_variadic, ctx, local_env, next_synth_idx);
     }
-    TypedExprKind::CallDynamic { callee, args }
-    | TypedExprKind::CallMethod {
-      receiver: callee, args, ..
-    } => {
-      rewrite_variadic_calls_in_expr(callee, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      for a in args {
-        rewrite_variadic_calls_in_expr(a, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+    TypedExprKind::CallDynamic { callee, args } => {
+      if args.len() == 1 && matches!(&callee.kind, TypedExprKind::Literal(TypedLiteral::Tag(_))) {
+        rewrite_variadic_calls_in_expr(&mut args[0], self_variadic, ctx, local_env, next_synth_idx);
+        return;
+      }
+      rewrite_variadic_calls_in_expr(callee, self_variadic, ctx, local_env, next_synth_idx);
+      for a in args.iter_mut() {
+        rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
+      }
+      let callee_spec = if let TypedExprKind::GlobalRef { ns, def, .. } = &callee.kind
+        && let Some(spec) = ctx.variadic_fns.get(&(ns.clone(), def.clone()))
+      {
+        Some(spec.clone())
+      } else {
+        let raw_callee_ty = infer_raw_callable_ty(callee, ctx, local_env);
+        raw_callee_ty.resolve_to_fn().and_then(|sig| {
+          sig.rest_type.as_ref().map(|rt| VariadicFnSpec {
+            fixed_arity: sig.arg_types.len(),
+            fixed_param_tys: sig.arg_types.clone(),
+            rest_elem_ty: unwrap_variadic_elem_ty(rt),
+          })
+        })
+      };
+      if let Some(spec) = callee_spec {
+        pack_variadic_tail_args(args, &spec);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, method, args } => {
+      rewrite_variadic_calls_in_expr(receiver, self_variadic, ctx, local_env, next_synth_idx);
+      for a in args.iter_mut() {
+        rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
+      }
+      let clean_m = method.trim_start_matches('.').trim_start_matches(':');
+      let recv_eff_ty = infer_raw_callable_ty(receiver, ctx, local_env);
+      let mut owners = Vec::new();
+      collect_nominal_owner_keys("", recv_eff_ty.as_ref(), &mut owners);
+      let m_spec = ctx.lookup_variadic_method_for_owners(&owners, clean_m).or_else(|| {
+        if owners.is_empty() {
+          ctx.lookup_unique_variadic_method_by_name(clean_m)
+        } else {
+          None
+        }
+      });
+      if let Some(spec) = m_spec {
+        pack_variadic_tail_args(args, &spec);
       }
     }
     TypedExprKind::TraitCall {
-      trait_ref, receiver, args, ..
+      trait_def,
+      trait_ref,
+      method,
+      receiver,
+      args,
     } => {
-      rewrite_variadic_calls_in_expr(trait_ref, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      rewrite_variadic_calls_in_expr(receiver, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
-      for a in args {
-        rewrite_variadic_calls_in_expr(a, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+      rewrite_variadic_calls_in_expr(trait_ref, self_variadic, ctx, local_env, next_synth_idx);
+      rewrite_variadic_calls_in_expr(receiver, self_variadic, ctx, local_env, next_synth_idx);
+      for a in args.iter_mut() {
+        rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
+      }
+      let clean_m = method.ref_str().trim_start_matches('.').trim_start_matches(':');
+      let from_trait_def = trait_def.as_ref().and_then(|ct| {
+        ct.methods
+          .iter()
+          .zip(ct.method_types.iter())
+          .find(|(tm, _)| tm.ref_str().trim_start_matches('.').trim_start_matches(':') == clean_m)
+          .and_then(|(_, m_ty)| m_ty.resolve_to_fn())
+          .and_then(|sig| {
+            sig.rest_type.as_ref().map(|rt| {
+              let non_recv_tys: Vec<Arc<CalcitTypeAnnotation>> = sig.arg_types.iter().skip(1).cloned().collect();
+              VariadicFnSpec {
+                fixed_arity: non_recv_tys.len(),
+                fixed_param_tys: non_recv_tys,
+                rest_elem_ty: unwrap_variadic_elem_ty(rt),
+              }
+            })
+          })
+      });
+      let m_spec = from_trait_def.or_else(|| {
+        let mut owners = Vec::new();
+        if let Some(ct) = trait_def {
+          owners.push(ct.name.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned());
+        }
+        if let TypedExprKind::GlobalRef { ns, def, .. } = &trait_ref.kind {
+          owners.push(format!("{ns}/{def}"));
+          owners.push(def.to_string());
+        }
+        let recv_eff_ty = infer_raw_callable_ty(receiver, ctx, local_env);
+        collect_nominal_owner_keys("", recv_eff_ty.as_ref(), &mut owners);
+        ctx.lookup_variadic_method_for_owners(&owners, clean_m)
+      });
+      if let Some(spec) = m_spec {
+        pack_variadic_tail_args(args, &spec);
       }
     }
     TypedExprKind::Lambda(inner_fn) => {
+      let mut pushed = Vec::new();
+      for p in &inner_fn.params {
+        let key = (p.idx, p.sym.clone());
+        local_env.entry(key.clone()).or_default().push(p.ty.clone());
+        pushed.push(key);
+      }
       let inner_spec = inner_fn.rest_param.take().map(|mut rp| {
-        let et = extract_list_elem_ty_or_dyn(&rp.ty);
-        rp.ty = Arc::new(CalcitTypeAnnotation::List(et.clone()));
-        let fixed_arity = inner_fn.params.len();
+        let et = extract_rest_elem_ty(rp.ty.as_ref(), expr.ty.as_ref());
+        let fixed_param_tys: Vec<Arc<CalcitTypeAnnotation>> = inner_fn.params.iter().map(|p| p.ty.clone()).collect();
+        let fixed_arity = fixed_param_tys.len();
+        let list_ty = Arc::new(CalcitTypeAnnotation::List(et.clone()));
+        rp.ty = list_ty.clone();
+        let rp_key = (rp.idx, rp.sym.clone());
+        local_env.entry(rp_key.clone()).or_default().push(list_ty);
+        pushed.push(rp_key);
         inner_fn.params.push(rp);
+        expr.ty = build_or_preserve_raw_variadic_fn_ty(expr.ty.as_ref(), &fixed_param_tys, &et, &inner_fn.return_ty);
         VariadicFnSpec {
+          fixed_param_tys,
           fixed_arity,
           rest_elem_ty: et,
         }
       });
       for e in &mut inner_fn.body {
-        rewrite_variadic_calls_in_expr(e, inner_spec.as_ref(), variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(e, inner_spec.as_ref(), ctx, local_env, next_synth_idx);
+      }
+      if let Some(spec) = &inner_spec
+        && let Some(tail) = inner_fn.body.last()
+      {
+        inner_fn.return_ty = merge_type_evidence(&inner_fn.return_ty, &tail.ty);
+        expr.ty =
+          build_or_preserve_raw_variadic_fn_ty(expr.ty.as_ref(), &spec.fixed_param_tys, &spec.rest_elem_ty, &inner_fn.return_ty);
+      }
+      for key in pushed {
+        if let Some(stack) = local_env.get_mut(&key) {
+          stack.pop();
+        }
       }
     }
     TypedExprKind::Recur(args) => {
       for a in args.iter_mut() {
-        rewrite_variadic_calls_in_expr(a, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
       }
       if let Some(spec) = self_variadic
         && args.len() >= spec.fixed_arity
       {
         let already_packed = args.len() == spec.fixed_arity + 1 && extract_list_elem_type(args[spec.fixed_arity].ty.as_ref()).is_some();
         if !already_packed {
-          let tail: Vec<TypedExpr> = args.drain(spec.fixed_arity..).collect();
-          args.push(TypedExpr {
-            ty: Arc::new(CalcitTypeAnnotation::List(spec.rest_elem_ty.clone())),
-            kind: TypedExprKind::ListLiteral {
-              elem_ty: spec.rest_elem_ty.clone(),
-              elements: tail,
-            },
-          });
+          pack_variadic_tail_args(args, spec);
         }
       }
     }
@@ -278,121 +904,489 @@ fn rewrite_variadic_calls_in_expr(
       args,
     } => {
       for a in args.iter_mut() {
-        rewrite_variadic_calls_in_expr(a, self_variadic, variadic_fns, fixed_fn_arities, next_synth_idx);
+        rewrite_variadic_calls_in_expr(a, self_variadic, ctx, local_env, next_synth_idx);
       }
-      if callee_ns.as_ref() == "calcit.core"
-        && matches!(callee_def.as_ref(), "&call-spread" | "apply")
-        && args.len() >= 2
-        && let TypedExprKind::GlobalRef {
+      if callee_ns.as_ref() == "calcit.core" && matches!(callee_def.as_ref(), "&call-spread" | "apply") && args.len() >= 2 {
+        let resolved_spread: Option<(SpreadCallTarget, SpreadCallableSig)> = if let TypedExprKind::GlobalRef {
           ns: target_ns,
           def: target_def,
           ..
         } = &args[0].kind
-      {
-        let target_key = (target_ns.clone(), target_def.clone());
-        if let Some(v_spec) = variadic_fns.get(&target_key) {
-          let mut all = std::mem::take(args);
-          let spread_list = all.pop().expect("spread tail list");
-          let mut prefix: Vec<TypedExpr> = all.into_iter().skip(1).collect();
-          if prefix.len() == v_spec.fixed_arity {
-            prefix.push(spread_list);
-            *callee_ns = target_key.0;
-            *callee_def = target_key.1;
-            *args = prefix;
-            return;
-          } else if prefix.len() > v_spec.fixed_arity {
-            let extra: Vec<TypedExpr> = prefix.drain(v_spec.fixed_arity..).collect();
-            let list_ty = Arc::new(CalcitTypeAnnotation::List(v_spec.rest_elem_ty.clone()));
-            let extra_list = TypedExpr {
-              ty: list_ty.clone(),
-              kind: TypedExprKind::ListLiteral {
-                elem_ty: v_spec.rest_elem_ty.clone(),
-                elements: extra,
-              },
-            };
-            prefix.push(TypedExpr {
-              ty: list_ty,
-              kind: TypedExprKind::CallProc {
-                proc: CalcitProc::NativeListConcat,
-                args: vec![extra_list, spread_list],
-              },
-            });
-            *callee_ns = target_key.0;
-            *callee_def = target_key.1;
-            *args = prefix;
-            return;
-          }
-        } else if let Some(param_tys) = fixed_fn_arities.get(&target_key)
-          && args.len() - 2 <= param_tys.len()
         {
-          let mut all = std::mem::take(args);
-          let spread_list = all.pop().expect("spread tail list");
-          let prefix: Vec<TypedExpr> = all.into_iter().skip(1).collect();
-          let needed = param_tys.len() - prefix.len();
-          let sp_idx = *next_synth_idx;
-          *next_synth_idx = next_synth_idx.wrapping_add(1);
-          let sp_sym: Arc<str> = Arc::from(format!("__spread_{sp_idx}"));
-          let sp_ty = spread_list.ty.clone();
-          let mut call_args = prefix;
-          for k in 0..needed {
-            let p_ty = param_tys[call_args.len()].clone();
-            call_args.push(TypedExpr {
-              ty: p_ty,
-              kind: TypedExprKind::CallProc {
-                proc: CalcitProc::NativeListNth,
-                args: vec![
-                  TypedExpr {
-                    ty: sp_ty.clone(),
-                    kind: TypedExprKind::Local {
-                      sym: sp_sym.clone(),
-                      idx: sp_idx,
+          let target_key = (target_ns.clone(), target_def.clone());
+          if let Some(v_spec) = ctx.variadic_fns.get(&target_key) {
+            let ret_ty = ctx
+              .raw_variadic_fn_tys
+              .get(&target_key)
+              .and_then(|t| t.resolve_to_fn())
+              .map(|s| s.return_type.clone())
+              .unwrap_or_else(|| expr.ty.clone());
+            Some((
+              SpreadCallTarget::Direct(target_key.0, target_key.1),
+              SpreadCallableSig::Variadic(v_spec.clone(), ret_ty),
+            ))
+          } else if let Some(param_tys) = ctx.fixed_fn_arities.get(&target_key) {
+            let ret_ty = ctx
+              .fixed_fn_tys
+              .get(&target_key)
+              .and_then(|t| t.resolve_to_fn())
+              .map(|s| s.return_type.clone())
+              .unwrap_or_else(|| expr.ty.clone());
+            Some((
+              SpreadCallTarget::Direct(target_key.0, target_key.1),
+              SpreadCallableSig::Fixed(param_tys.clone(), ret_ty),
+            ))
+          } else {
+            infer_raw_callable_ty(&args[0], ctx, local_env).resolve_to_fn().map(|sig| {
+              if let Some(rt) = &sig.rest_type {
+                (
+                  SpreadCallTarget::Dynamic,
+                  SpreadCallableSig::Variadic(
+                    VariadicFnSpec {
+                      fixed_arity: sig.arg_types.len(),
+                      fixed_param_tys: sig.arg_types.clone(),
+                      rest_elem_ty: unwrap_variadic_elem_ty(rt),
                     },
-                  },
-                  TypedExpr {
-                    ty: Arc::new(CalcitTypeAnnotation::Number),
-                    kind: TypedExprKind::Literal(TypedLiteral::Number(k as f64)),
-                  },
-                ],
-              },
-            });
+                    sig.return_type.clone(),
+                  ),
+                )
+              } else {
+                (
+                  SpreadCallTarget::Dynamic,
+                  SpreadCallableSig::Fixed(sig.arg_types.clone(), sig.return_type.clone()),
+                )
+              }
+            })
           }
-          let direct_call = TypedExpr {
-            ty: expr.ty.clone(),
-            kind: TypedExprKind::CallDirect {
-              callee_ns: target_key.0,
-              callee_def: target_key.1,
-              args: call_args,
-            },
-          };
-          expr.kind = TypedExprKind::Let {
-            binding: TypedParam {
-              sym: sp_sym,
-              idx: sp_idx,
-              ty: sp_ty,
-            },
-            init: Box::new(spread_list),
-            body: vec![direct_call],
-          };
-          return;
+        } else {
+          infer_raw_callable_ty(&args[0], ctx, local_env).resolve_to_fn().map(|sig| {
+            if let Some(rt) = &sig.rest_type {
+              (
+                SpreadCallTarget::Dynamic,
+                SpreadCallableSig::Variadic(
+                  VariadicFnSpec {
+                    fixed_arity: sig.arg_types.len(),
+                    fixed_param_tys: sig.arg_types.clone(),
+                    rest_elem_ty: unwrap_variadic_elem_ty(rt),
+                  },
+                  sig.return_type.clone(),
+                ),
+              )
+            } else {
+              (
+                SpreadCallTarget::Dynamic,
+                SpreadCallableSig::Fixed(sig.arg_types.clone(), sig.return_type.clone()),
+              )
+            }
+          })
+        };
+
+        if let Some((target, sig)) = resolved_spread {
+          match sig {
+            SpreadCallableSig::Variadic(v_spec, callee_ret_ty) => {
+              expr.ty = merge_type_evidence(&expr.ty, &callee_ret_ty);
+              let mut all = std::mem::take(args);
+              let spread_list = all.pop().expect("spread tail list");
+              let callee_expr = all.remove(0);
+              let mut prefix = all;
+
+              let mut elem_ty = v_spec.rest_elem_ty.clone();
+              if let Some(sp_elem) = extract_list_elem_type(spread_list.ty.as_ref()) {
+                elem_ty = merge_type_evidence(&elem_ty, &sp_elem);
+              }
+              for extra_arg in prefix.iter().skip(v_spec.fixed_arity) {
+                elem_ty = merge_type_evidence(&elem_ty, &extra_arg.ty);
+              }
+              let list_ty = Arc::new(CalcitTypeAnnotation::List(elem_ty.clone()));
+
+              if prefix.len() == v_spec.fixed_arity {
+                prefix.push(spread_list);
+                *expr = build_spread_call_expr(target, callee_expr, prefix, expr.ty.clone());
+                return;
+              } else if prefix.len() > v_spec.fixed_arity {
+                let extra: Vec<TypedExpr> = prefix.drain(v_spec.fixed_arity..).collect();
+                let extra_list = TypedExpr {
+                  ty: list_ty.clone(),
+                  kind: TypedExprKind::ListLiteral { elem_ty, elements: extra },
+                };
+                prefix.push(TypedExpr {
+                  ty: list_ty,
+                  kind: TypedExprKind::CallProc {
+                    proc: CalcitProc::NativeListConcat,
+                    args: vec![extra_list, spread_list],
+                  },
+                });
+                *expr = build_spread_call_expr(target, callee_expr, prefix, expr.ty.clone());
+                return;
+              } else {
+                let needed = v_spec.fixed_arity - prefix.len();
+                let sp_idx = *next_synth_idx;
+                *next_synth_idx = next_synth_idx.wrapping_add(1);
+                let sp_sym: Arc<str> = Arc::from(format!("__spread_{sp_idx}"));
+
+                let mut inferred_sp_elem = elem_ty.clone();
+                for p_ty in v_spec.fixed_param_tys.iter().skip(prefix.len()) {
+                  inferred_sp_elem = merge_type_evidence(&inferred_sp_elem, p_ty);
+                }
+                let sp_ty = merge_type_evidence(&spread_list.ty, &Arc::new(CalcitTypeAnnotation::List(inferred_sp_elem.clone())));
+                let slice_elem_ty = if matches!(elem_ty.as_ref(), CalcitTypeAnnotation::Dynamic) {
+                  inferred_sp_elem.clone()
+                } else {
+                  elem_ty
+                };
+                let slice_list_ty = Arc::new(CalcitTypeAnnotation::List(slice_elem_ty));
+
+                let mut call_args = prefix;
+                for k in 0..needed {
+                  let raw_p_ty = v_spec
+                    .fixed_param_tys
+                    .get(call_args.len())
+                    .cloned()
+                    .unwrap_or_else(|| inferred_sp_elem.clone());
+                  let p_ty = merge_type_evidence(&raw_p_ty, &inferred_sp_elem);
+                  call_args.push(TypedExpr {
+                    ty: p_ty,
+                    kind: TypedExprKind::CallProc {
+                      proc: CalcitProc::NativeListNth,
+                      args: vec![
+                        TypedExpr {
+                          ty: sp_ty.clone(),
+                          kind: TypedExprKind::Local {
+                            sym: sp_sym.clone(),
+                            idx: sp_idx,
+                          },
+                        },
+                        TypedExpr {
+                          ty: Arc::new(CalcitTypeAnnotation::Number),
+                          kind: TypedExprKind::Literal(TypedLiteral::Number(k as f64)),
+                        },
+                      ],
+                    },
+                  });
+                }
+                call_args.push(TypedExpr {
+                  ty: slice_list_ty,
+                  kind: TypedExprKind::CallProc {
+                    proc: CalcitProc::NativeListSlice,
+                    args: vec![
+                      TypedExpr {
+                        ty: sp_ty.clone(),
+                        kind: TypedExprKind::Local {
+                          sym: sp_sym.clone(),
+                          idx: sp_idx,
+                        },
+                      },
+                      TypedExpr {
+                        ty: Arc::new(CalcitTypeAnnotation::Number),
+                        kind: TypedExprKind::Literal(TypedLiteral::Number(needed as f64)),
+                      },
+                    ],
+                  },
+                });
+
+                let ret_ty = expr.ty.clone();
+                let spread_binding = TypedParam {
+                  sym: sp_sym,
+                  idx: sp_idx,
+                  ty: sp_ty,
+                };
+                expr.kind = wrap_spread_let_with_optional_callee(
+                  target,
+                  callee_expr,
+                  spread_binding,
+                  spread_list,
+                  |t, c| build_spread_call_expr(t, c, call_args, ret_ty.clone()),
+                  next_synth_idx,
+                  expr.ty.clone(),
+                );
+                return;
+              }
+            }
+            SpreadCallableSig::Fixed(param_tys, callee_ret_ty) if args.len() - 2 <= param_tys.len() => {
+              expr.ty = merge_type_evidence(&expr.ty, &callee_ret_ty);
+              let mut all = std::mem::take(args);
+              let spread_list = all.pop().expect("spread tail list");
+              let callee_expr = all.remove(0);
+              let prefix = all;
+              let needed = param_tys.len() - prefix.len();
+              let sp_idx = *next_synth_idx;
+              *next_synth_idx = next_synth_idx.wrapping_add(1);
+              let sp_sym: Arc<str> = Arc::from(format!("__spread_{sp_idx}"));
+
+              let mut inferred_sp_elem =
+                extract_list_elem_type(spread_list.ty.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+              for p_ty in param_tys.iter().skip(prefix.len()) {
+                inferred_sp_elem = merge_type_evidence(&inferred_sp_elem, p_ty);
+              }
+              let sp_ty = if needed > 0 {
+                merge_type_evidence(&spread_list.ty, &Arc::new(CalcitTypeAnnotation::List(inferred_sp_elem)))
+              } else {
+                spread_list.ty.clone()
+              };
+
+              let mut call_args = prefix;
+              for k in 0..needed {
+                let p_ty = param_tys[call_args.len()].clone();
+                call_args.push(TypedExpr {
+                  ty: p_ty,
+                  kind: TypedExprKind::CallProc {
+                    proc: CalcitProc::NativeListNth,
+                    args: vec![
+                      TypedExpr {
+                        ty: sp_ty.clone(),
+                        kind: TypedExprKind::Local {
+                          sym: sp_sym.clone(),
+                          idx: sp_idx,
+                        },
+                      },
+                      TypedExpr {
+                        ty: Arc::new(CalcitTypeAnnotation::Number),
+                        kind: TypedExprKind::Literal(TypedLiteral::Number(k as f64)),
+                      },
+                    ],
+                  },
+                });
+              }
+
+              let ret_ty = expr.ty.clone();
+              let spread_binding = TypedParam {
+                sym: sp_sym,
+                idx: sp_idx,
+                ty: sp_ty,
+              };
+              expr.kind = wrap_spread_let_with_optional_callee(
+                target,
+                callee_expr,
+                spread_binding,
+                spread_list,
+                |t, c| build_spread_call_expr(t, c, call_args, ret_ty.clone()),
+                next_synth_idx,
+                expr.ty.clone(),
+              );
+              return;
+            }
+            SpreadCallableSig::Fixed(..) => {}
+          }
         }
       }
 
       let key = (callee_ns.clone(), callee_def.clone());
-      if let Some(spec) = variadic_fns.get(&key)
-        && args.len() >= spec.fixed_arity
-      {
-        let tail: Vec<TypedExpr> = args.drain(spec.fixed_arity..).collect();
-        let mut elem_ty = spec.rest_elem_ty.clone();
-        for t in &tail {
-          elem_ty = merge_type_evidence(&elem_ty, &t.ty);
-        }
-        args.push(TypedExpr {
-          ty: Arc::new(CalcitTypeAnnotation::List(elem_ty.clone())),
-          kind: TypedExprKind::ListLiteral { elem_ty, elements: tail },
-        });
+      if let Some(spec) = ctx.variadic_fns.get(&key) {
+        pack_variadic_tail_args(args, spec);
       }
     }
     TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn canonicalize_variadic_fn_ty(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  match ty.as_ref() {
+    CalcitTypeAnnotation::Fn(sig) => {
+      let mut arg_types: Vec<Arc<CalcitTypeAnnotation>> = sig.arg_types.iter().map(canonicalize_variadic_fn_ty).collect();
+      if let Some(rt) = &sig.rest_type {
+        let inner = canonicalize_variadic_fn_ty(&unwrap_variadic_elem_ty(rt));
+        arg_types.push(Arc::new(CalcitTypeAnnotation::List(inner)));
+      }
+      let return_type = canonicalize_variadic_fn_ty(&sig.return_type);
+      let guard = sig.guard.as_ref().map(canonicalize_variadic_fn_ty);
+      let cases = if sig.cases.is_empty() {
+        sig.cases.clone()
+      } else {
+        Arc::new(
+          sig
+            .cases
+            .iter()
+            .filter_map(|c| {
+              let wrapped = Arc::new(CalcitTypeAnnotation::Fn(c.clone()));
+              canonicalize_variadic_fn_ty(&wrapped).resolve_to_fn()
+            })
+            .collect(),
+        )
+      };
+      let mut updated = sig.as_ref().clone();
+      updated.arg_types = arg_types;
+      updated.return_type = return_type;
+      updated.guard = guard;
+      updated.cases = cases;
+      if updated.rest_type.is_some() {
+        updated.rest_type = None;
+        updated.runtime_arity = None;
+      }
+      Arc::new(CalcitTypeAnnotation::Fn(Arc::new(updated)))
+    }
+    CalcitTypeAnnotation::List(inner) => Arc::new(CalcitTypeAnnotation::List(canonicalize_variadic_fn_ty(inner))),
+    CalcitTypeAnnotation::Set(inner) => Arc::new(CalcitTypeAnnotation::Set(canonicalize_variadic_fn_ty(inner))),
+    CalcitTypeAnnotation::Ref(inner, note) => Arc::new(CalcitTypeAnnotation::Ref(canonicalize_variadic_fn_ty(inner), *note)),
+    CalcitTypeAnnotation::Nullable(inner, origin) => {
+      Arc::new(CalcitTypeAnnotation::Nullable(canonicalize_variadic_fn_ty(inner), *origin))
+    }
+    CalcitTypeAnnotation::Variadic(inner) => Arc::new(CalcitTypeAnnotation::Variadic(canonicalize_variadic_fn_ty(inner))),
+    CalcitTypeAnnotation::Map(k, v) => Arc::new(CalcitTypeAnnotation::Map(
+      canonicalize_variadic_fn_ty(k),
+      canonicalize_variadic_fn_ty(v),
+    )),
+    CalcitTypeAnnotation::Tuple(items) => Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(
+      items.iter().map(canonicalize_variadic_fn_ty).collect(),
+    ))),
+    CalcitTypeAnnotation::TypeRef(name, args) if !args.is_empty() => Arc::new(CalcitTypeAnnotation::TypeRef(
+      name.clone(),
+      Arc::new(args.iter().map(canonicalize_variadic_fn_ty).collect()),
+    )),
+    CalcitTypeAnnotation::Custom(_) => {
+      if let Some(unwrapped) = unwrap_schema_alias(ty.as_ref())
+        && unwrapped.resolve_to_fn().is_some_and(|s| s.rest_type.is_some())
+      {
+        canonicalize_variadic_fn_ty(&unwrapped)
+      } else {
+        ty.clone()
+      }
+    }
+    _ => ty.clone(),
+  }
+}
+
+fn canonicalize_variadic_types_in_fn(func: &mut TypedFn) {
+  for p in &mut func.params {
+    p.ty = canonicalize_variadic_fn_ty(&p.ty);
+  }
+  func.return_ty = canonicalize_variadic_fn_ty(&func.return_ty);
+  for e in &mut func.body {
+    canonicalize_variadic_types_in_expr(e);
+  }
+}
+
+fn canonicalize_variadic_types_in_expr(expr: &mut TypedExpr) {
+  expr.ty = canonicalize_variadic_fn_ty(&expr.ty);
+  match &mut expr.kind {
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+    TypedExprKind::Let { binding, init, body } => {
+      binding.ty = canonicalize_variadic_fn_ty(&binding.ty);
+      canonicalize_variadic_types_in_expr(init);
+      for e in body {
+        canonicalize_variadic_types_in_expr(e);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      canonicalize_variadic_types_in_expr(cond);
+      canonicalize_variadic_types_in_expr(then_branch);
+      canonicalize_variadic_types_in_expr(else_branch);
+    }
+    TypedExprKind::ListLiteral { elem_ty, elements } | TypedExprKind::SetLiteral { elem_ty, elements } => {
+      *elem_ty = canonicalize_variadic_fn_ty(elem_ty);
+      for it in elements {
+        canonicalize_variadic_types_in_expr(it);
+      }
+    }
+    TypedExprKind::Do(items) | TypedExprKind::TupleLiteral { elements: items } | TypedExprKind::Recur(items) => {
+      for it in items {
+        canonicalize_variadic_types_in_expr(it);
+      }
+    }
+    TypedExprKind::TupleNth { tuple, .. }
+    | TypedExprKind::StructFieldGet { target: tuple, .. }
+    | TypedExprKind::DynBox { value: tuple, .. }
+    | TypedExprKind::AnyBox { value: tuple, .. }
+    | TypedExprKind::AnyDowncast { boxed: tuple, .. } => {
+      canonicalize_variadic_types_in_expr(tuple);
+    }
+    TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
+      *key_ty = canonicalize_variadic_fn_ty(key_ty);
+      *val_ty = canonicalize_variadic_fn_ty(val_ty);
+      for (k, v) in entries {
+        canonicalize_variadic_types_in_expr(k);
+        canonicalize_variadic_types_in_expr(v);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        canonicalize_variadic_types_in_expr(v);
+      }
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      canonicalize_variadic_types_in_expr(target);
+      for u in updates {
+        canonicalize_variadic_types_in_expr(&mut u.value);
+      }
+    }
+    TypedExprKind::EnumConstruct { payloads, .. }
+    | TypedExprKind::CallProc { args: payloads, .. }
+    | TypedExprKind::CallDirect { args: payloads, .. } => {
+      for p in payloads {
+        canonicalize_variadic_types_in_expr(p);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      canonicalize_variadic_types_in_expr(scrutinee);
+      for arm in arms {
+        if let calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } = &mut arm.pattern {
+          for b in bindings {
+            b.ty = canonicalize_variadic_fn_ty(&b.ty);
+          }
+        }
+        canonicalize_variadic_types_in_expr(&mut arm.body);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      canonicalize_variadic_types_in_expr(target);
+      canonicalize_variadic_types_in_expr(value);
+    }
+    TypedExprKind::CallDynamic { callee, args }
+    | TypedExprKind::CallMethod {
+      receiver: callee, args, ..
+    } => {
+      canonicalize_variadic_types_in_expr(callee);
+      for a in args {
+        canonicalize_variadic_types_in_expr(a);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      canonicalize_variadic_types_in_expr(trait_ref);
+      canonicalize_variadic_types_in_expr(receiver);
+      for a in args {
+        canonicalize_variadic_types_in_expr(a);
+      }
+    }
+    TypedExprKind::Lambda(inner_fn) => {
+      canonicalize_variadic_types_in_fn(inner_fn);
+    }
+  }
+}
+
+fn canonicalize_variadic_fn_types_in_program(program: &mut TypedProgram) {
+  for ext_ty in program.external_schemas.values_mut() {
+    *ext_ty = canonicalize_variadic_fn_ty(ext_ty);
+  }
+  for module in program.modules.values_mut() {
+    for def in module.defs.values_mut() {
+      if !matches!(def.kind, TypedDefKind::TraitDef(_)) {
+        def.schema = canonicalize_variadic_fn_ty(&def.schema);
+      }
+      match &mut def.kind {
+        TypedDefKind::Function(tf) => canonicalize_variadic_types_in_fn(tf),
+        TypedDefKind::GlobalRef { init, value_ty } => {
+          *value_ty = canonicalize_variadic_fn_ty(value_ty);
+          canonicalize_variadic_types_in_expr(init);
+        }
+        TypedDefKind::Const(e) => canonicalize_variadic_types_in_expr(e),
+        TypedDefKind::ImplDef(impl_def) => {
+          for (_, m_expr) in &mut impl_def.methods {
+            canonicalize_variadic_types_in_expr(m_expr);
+          }
+        }
+        TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
+      }
+    }
   }
 }
 
@@ -403,13 +1397,6 @@ fn clean_type_var_name(name: &str) -> &str {
     name
   };
   src.trim_start_matches('\'')
-}
-
-fn extract_list_elem_ty_or_dyn(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
-  extract_list_elem_type(ty.as_ref()).unwrap_or_else(|| match ty.as_ref() {
-    CalcitTypeAnnotation::Variadic(inner) => inner.clone(),
-    _ => Arc::new(CalcitTypeAnnotation::Dynamic),
-  })
 }
 
 fn ty_has_poly_or_any_enum(ty: &CalcitTypeAnnotation) -> bool {
@@ -452,7 +1439,10 @@ fn unify_poly_pattern(
   actual: &Arc<CalcitTypeAnnotation>,
   bindings: &mut HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
 ) {
-  if actual.as_ref() == &CalcitTypeAnnotation::Never || actual.as_ref() == &CalcitTypeAnnotation::Dynamic {
+  if matches!(
+    actual.as_ref(),
+    CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_)
+  ) {
     return;
   }
   match pattern {
@@ -993,6 +1983,18 @@ impl<'a> MonoState<'a> {
         }
         let arg_tys: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| a.ty.clone()).collect();
         if let Some((spec_def, spec_ret)) = self.instantiate_call(callee_ns, callee_def, self_owner, &arg_tys) {
+          if let Some(spec_entry) = self.specialized.get(&(callee_ns.clone(), spec_def.clone()))
+            && let TypedDefKind::Function(spec_fn) = &spec_entry.kind
+          {
+            for (arg, p) in args.iter_mut().zip(spec_fn.params.iter()) {
+              arg.ty = merge_type_evidence(&p.ty, &arg.ty);
+              if let TypedExprKind::ListLiteral { elem_ty, .. } = &mut arg.kind
+                && let Some(p_elem) = extract_list_elem_type(p.ty.as_ref())
+              {
+                *elem_ty = merge_type_evidence(&p_elem, elem_ty);
+              }
+            }
+          }
           *callee_def = spec_def;
           expr.ty = merge_type_evidence(&expr.ty, &spec_ret);
         }
@@ -1005,34 +2007,68 @@ impl<'a> MonoState<'a> {
 fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
   let mut out = program.clone();
 
-  // Phase 1: Variadic rest parameter desugaring (`rest_param` -> trailing `List<T>` param)
-  // and call-site packing + `&call-spread` / `apply` static target lowering.
-  let mut variadic_fns: HashMap<(Arc<str>, Arc<str>), VariadicFnSpec> = HashMap::new();
-  let mut fixed_fn_arities: FnParamSigMap = HashMap::new();
+  // Phase 1a: Variadic rest parameter desugaring (`rest_param` -> trailing `List<T>` param)
+  // across top-level functions, closures, and trait/impl methods, plus call-site packing
+  // (`CallDirect`, `CallDynamic`, `CallMethod`, `TraitCall`, `Recur`) and general
+  // `&call-spread` / `apply` lowering (both direct and dynamic callees across all prefix arities).
+  let mut ctx = VariadicRewriteCtx::default();
+
+  for (ns, module) in &out.modules {
+    for (def_name, def) in &module.defs {
+      if let TypedDefKind::TraitDef(ct) = &def.kind {
+        let short_trait = ct.name.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+        let owner_keys = [
+          format!("{ns}/{def_name}"),
+          format!("{ns}/{short_trait}"),
+          def_name.to_string(),
+          short_trait,
+        ];
+        for (m_tag, m_ty) in ct.methods.iter().zip(ct.method_types.iter()) {
+          if let Some(sig) = m_ty.resolve_to_fn()
+            && let Some(rt) = &sig.rest_type
+          {
+            let clean_m = m_tag.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+            let non_recv_tys: Vec<Arc<CalcitTypeAnnotation>> = sig.arg_types.iter().skip(1).cloned().collect();
+            let spec = VariadicFnSpec {
+              fixed_arity: non_recv_tys.len(),
+              fixed_param_tys: non_recv_tys,
+              rest_elem_ty: unwrap_variadic_elem_ty(rt),
+            };
+            ctx.register_variadic_method(&owner_keys, &clean_m, spec);
+          }
+        }
+      }
+    }
+  }
+
   for (ns, module) in &mut out.modules {
     for (def_name, def) in &mut module.defs {
       if let TypedDefKind::Function(tf) = &mut def.kind {
         if let Some(mut rp) = tf.rest_param.take() {
           let elem_ty = extract_rest_elem_ty(rp.ty.as_ref(), def.schema.as_ref());
-          let list_ty = Arc::new(CalcitTypeAnnotation::List(elem_ty.clone()));
-          rp.ty = list_ty.clone();
-          let fixed_arity = tf.params.len();
+          let fixed_param_tys: Vec<Arc<CalcitTypeAnnotation>> = tf.params.iter().map(|p| p.ty.clone()).collect();
+          let fixed_arity = fixed_param_tys.len();
+          let raw_fn_ty = build_or_preserve_raw_variadic_fn_ty(def.schema.as_ref(), &fixed_param_tys, &elem_ty, &tf.return_ty);
+          ctx.raw_variadic_fn_tys.insert((ns.clone(), def_name.clone()), raw_fn_ty);
+          rp.ty = Arc::new(CalcitTypeAnnotation::List(elem_ty.clone()));
           tf.params.push(rp);
-          if let Some(sig) = def.schema.resolve_to_fn() {
-            let mut s = sig.as_ref().clone();
-            s.rest_type = None;
-            s.arg_types.push(list_ty);
-            def.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(s)));
-          }
-          variadic_fns.insert(
+          ctx.variadic_fns.insert(
             (ns.clone(), def_name.clone()),
             VariadicFnSpec {
+              fixed_param_tys,
               fixed_arity,
               rest_elem_ty: elem_ty,
             },
           );
         } else if !matches!(tf.export_kind, TypedExportKind::WasmImport { .. } | TypedExportKind::JsFfi { .. }) {
-          fixed_fn_arities.insert((ns.clone(), def_name.clone()), tf.params.iter().map(|p| p.ty.clone()).collect());
+          let param_tys: Vec<Arc<CalcitTypeAnnotation>> = tf.params.iter().map(|p| p.ty.clone()).collect();
+          let fn_ty = if def.schema.resolve_to_fn().is_some() {
+            def.schema.clone()
+          } else {
+            make_plain_fn_ty(param_tys.clone(), None, tf.return_ty.clone())
+          };
+          ctx.fixed_fn_tys.insert((ns.clone(), def_name.clone()), fn_ty);
+          ctx.fixed_fn_arities.insert((ns.clone(), def_name.clone()), param_tys);
         } else if let TypedExportKind::WasmImport { module, symbol } = &mut tf.export_kind
           && module.is_empty()
           && let Some(calcit_core::Calcit::List(items)) = calcit_core::program::lookup_def_code(ns, def_name)
@@ -1057,29 +2093,112 @@ fn prepare_typed_program_for_perceus(program: &TypedProgram) -> TypedProgram {
 
   for (ns, module) in &mut out.modules {
     for (def_name, def) in &mut module.defs {
+      if let TypedDefKind::ImplDef(impl_def) = &mut def.kind {
+        let mut base_owners: Vec<String> = Vec::new();
+        if let Some((type_short, trait_short)) = def_name.split_once(':') {
+          base_owners.push(type_short.to_owned());
+          base_owners.push(format!("{ns}/{type_short}"));
+          base_owners.push(trait_short.to_owned());
+          base_owners.push(format!("{ns}/{trait_short}"));
+        }
+        let raw_impl_name = impl_def.name.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+        if !raw_impl_name.is_empty() {
+          base_owners.push(format!("{ns}/{raw_impl_name}"));
+          base_owners.push(raw_impl_name);
+        }
+        if let Some(origin) = &impl_def.origin {
+          let origin_short = origin.name.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+          base_owners.push(format!("{ns}/{origin_short}"));
+          base_owners.push(origin_short);
+        }
+
+        for (m_tag, m_expr) in &mut impl_def.methods {
+          let clean_m = m_tag.ref_str().trim_start_matches('.').trim_start_matches(':').to_owned();
+          if let Some(origin) = &impl_def.origin
+            && let Some((_, trait_m_ty)) = origin
+              .methods
+              .iter()
+              .zip(origin.method_types.iter())
+              .find(|(tm, _)| tm.ref_str().trim_start_matches('.').trim_start_matches(':') == clean_m)
+            && m_expr.ty.resolve_to_fn().is_none_or(|s| s.rest_type.is_none())
+            && trait_m_ty.resolve_to_fn().is_some_and(|s| s.rest_type.is_some())
+          {
+            m_expr.ty = trait_m_ty.clone();
+          }
+
+          let mut owners = base_owners.clone();
+          let method_spec = match &m_expr.kind {
+            TypedExprKind::Lambda(lfn) => {
+              if let Some(recv_p) = lfn.params.first() {
+                collect_nominal_owner_keys(ns, recv_p.ty.as_ref(), &mut owners);
+              }
+              lfn.rest_param.as_ref().map(|rp| {
+                let elem_ty = extract_rest_elem_ty(rp.ty.as_ref(), m_expr.ty.as_ref());
+                let non_recv_tys: Vec<Arc<CalcitTypeAnnotation>> = lfn.params.iter().skip(1).map(|p| p.ty.clone()).collect();
+                VariadicFnSpec {
+                  fixed_arity: non_recv_tys.len(),
+                  fixed_param_tys: non_recv_tys,
+                  rest_elem_ty: elem_ty,
+                }
+              })
+            }
+            TypedExprKind::GlobalRef { ns: g_ns, def: g_def, .. } => {
+              ctx.variadic_fns.get(&(g_ns.clone(), g_def.clone())).map(|fn_spec| {
+                if let Some(recv_ty) = fn_spec.fixed_param_tys.first() {
+                  collect_nominal_owner_keys(ns, recv_ty.as_ref(), &mut owners);
+                }
+                let non_recv_tys: Vec<Arc<CalcitTypeAnnotation>> = fn_spec.fixed_param_tys.iter().skip(1).cloned().collect();
+                VariadicFnSpec {
+                  fixed_arity: non_recv_tys.len(),
+                  fixed_param_tys: non_recv_tys,
+                  rest_elem_ty: fn_spec.rest_elem_ty.clone(),
+                }
+              })
+            }
+            _ => None,
+          };
+          if let Some(spec) = method_spec {
+            ctx.register_variadic_method(&owners, &clean_m, spec);
+          }
+        }
+      }
+    }
+  }
+
+  for (ns, module) in &mut out.modules {
+    for (def_name, def) in &mut module.defs {
       match &mut def.kind {
         TypedDefKind::Function(tf) => {
-          let self_var = variadic_fns.get(&(ns.clone(), def_name.clone()));
-          rewrite_variadic_calls_in_fn(tf, self_var, &variadic_fns, &fixed_fn_arities);
+          let self_var = ctx.variadic_fns.get(&(ns.clone(), def_name.clone()));
+          rewrite_variadic_calls_in_fn(tf, self_var, &ctx);
         }
         TypedDefKind::GlobalRef { init, .. } => {
           let mut synth = 60_000u16;
-          rewrite_variadic_calls_in_expr(init, None, &variadic_fns, &fixed_fn_arities, &mut synth);
+          let mut local_env = TypedLocalEnv::new();
+          rewrite_variadic_calls_in_expr(init, None, &ctx, &mut local_env, &mut synth);
         }
         TypedDefKind::Const(e) => {
           let mut synth = 60_000u16;
-          rewrite_variadic_calls_in_expr(e, None, &variadic_fns, &fixed_fn_arities, &mut synth);
+          let mut local_env = TypedLocalEnv::new();
+          rewrite_variadic_calls_in_expr(e, None, &ctx, &mut local_env, &mut synth);
         }
         TypedDefKind::ImplDef(impl_def) => {
           let mut synth = 60_000u16;
           for (_, m_expr) in &mut impl_def.methods {
-            rewrite_variadic_calls_in_expr(m_expr, None, &variadic_fns, &fixed_fn_arities, &mut synth);
+            let mut local_env = TypedLocalEnv::new();
+            rewrite_variadic_calls_in_expr(m_expr, None, &ctx, &mut local_env, &mut synth);
           }
         }
         _ => {}
       }
     }
   }
+
+  // Phase 1b: Canonicalize all remaining variadic `Fn` type annotations (`rest_type: Some(...)`
+  // -> trailing `List<T>` argument + `rest_type: None`) across definitions, parameters, and
+  // expressions, while keeping `TraitDef` `CalcitTrait` signatures untouched so `dyn Trait`
+  // continues to reject non-object-safe variadic trait methods.
+  canonicalize_variadic_fn_types_in_program(&mut out);
 
   // Phase 2: Call-site monomorphization of `:generics` / `TypeVar` / `AnyEnum` helper functions.
   let mut templates: HashMap<(Arc<str>, Arc<str>), TypedDef> = HashMap::new();
@@ -2440,6 +3559,23 @@ fn qualify_unqualified_type_refs(ty: &Arc<CalcitTypeAnnotation>, ns: &str, gener
       Arc::new(args.iter().map(|a| qualify_unqualified_type_refs(a, ns, generics)).collect()),
     )),
     _ => ty.clone(),
+  }
+}
+
+fn numeric_refinement_for_core_converter(name: &str) -> Option<calcit_core::calcit::CalcitNumericRefinement> {
+  use calcit_core::calcit::CalcitNumericRefinement::*;
+  match name {
+    "number->int8" => Some(Int8),
+    "number->int16" => Some(Int16),
+    "number->int32" => Some(Int32),
+    "number->int64" | "number->isize" => Some(Int64),
+    "number->uint8" => Some(UInt8),
+    "number->uint16" => Some(UInt16),
+    "number->uint32" => Some(UInt32),
+    "number->uint64" | "number->usize" => Some(UInt64),
+    "number->float32" => Some(Float32),
+    "number->float64" => Some(Float64),
+    _ => None,
   }
 }
 
@@ -5877,6 +7013,19 @@ impl TypeRegistry {
             if let Some(key) = self.resolve_canonical_any_key(eff_expr_ty.as_ref(), "") {
               self.intern_any_type_id(key);
             }
+          }
+          if let Some(refinement) = numeric_refinement_for_core_converter(callee_def.as_ref()) {
+            self.collect_type(eff_expr_ty.as_ref());
+            let fallback_res = CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![
+                Arc::new(CalcitTypeAnnotation::Numeric(refinement)),
+                Arc::new(CalcitTypeAnnotation::String),
+              ]),
+            );
+            self.collect_type(&fallback_res);
+            let err_msg = format!("{callee_def}: value out of range");
+            self.intern_string(err_msg.as_bytes());
           }
           if callee_def.as_ref() == "try-parse-cirru-edn-as" {
             self.collect_type(eff_expr_ty.as_ref());
@@ -12228,6 +13377,10 @@ impl<'a> FnCodegen<'a> {
         self.emit_expr(else_branch)?;
         self.emit(Instruction::End);
         self.block_depth -= 1;
+        if matches!(eff_ty.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
+        }
         Ok(())
       }
 
@@ -12655,6 +13808,10 @@ impl<'a> FnCodegen<'a> {
         for _ in 0..open_ifs {
           self.emit(Instruction::End);
           self.block_depth -= 1;
+        }
+        if open_ifs > 0 && matches!(expr_eff.as_ref(), CalcitTypeAnnotation::Never) {
+          self.emit(Instruction::Drop);
+          self.emit(Instruction::Unreachable);
         }
         Ok(())
       }
@@ -18078,6 +19235,134 @@ impl<'a> FnCodegen<'a> {
         }
         self.expect_arity("try-parse-cirru-edn-as", args, 2)?;
         self.emit_try_parse_cirru_edn_as(expr_ty, &args[0], &args[1])
+      }
+      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
+      | "number->uint32" | "number->uint64" | "number->usize" | "number->float32" | "number->float64" => {
+        self.expect_arity(name, args, 1)?;
+        let refinement = numeric_refinement_for_core_converter(name).expect("matched numeric converter");
+        let fallback_res = CalcitTypeAnnotation::TypeRef(
+          Arc::from("calcit.core/Result"),
+          Arc::new(vec![
+            Arc::new(CalcitTypeAnnotation::Numeric(refinement)),
+            Arc::new(CalcitTypeAnnotation::String),
+          ]),
+        );
+        let res_layout = self
+          .resolve_enum_layout(None, expr_ty, None)
+          .or_else(|_| self.resolve_enum_layout(None, &fallback_res, None))?
+          .clone();
+        let ok_idx = res_layout
+          .resolve_variant_index(&EdnTag::new("ok"), Some(0))
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, "Result layout missing `:ok`"))?;
+        let err_idx = res_layout
+          .resolve_variant_index(&EdnTag::new("err"), Some(1))
+          .ok_or_else(|| PerceusCodegenError::new(self.owner, "Result layout missing `:err`"))?;
+
+        self.emit_expr(&args[0])?;
+        let n_tmp = self.alloc_local(ValType::F64);
+        self.emit(Instruction::LocalSet(n_tmp));
+
+        // Finite check: `(n - n) == 0.0` is 1 iff `n` is finite in IEEE-754.
+        self.emit(Instruction::LocalGet(n_tmp));
+        self.emit(Instruction::LocalGet(n_tmp));
+        self.emit(Instruction::F64Sub);
+        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+        self.emit(Instruction::F64Eq);
+
+        match name {
+          "number->float64" => {}
+          "number->float32" => {
+            let promoted = self.alloc_local(ValType::F64);
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::F32DemoteF64);
+            self.emit(Instruction::F64PromoteF32);
+            self.emit(Instruction::LocalTee(promoted));
+            self.emit(Instruction::LocalGet(promoted));
+            self.emit(Instruction::F64Sub);
+            self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+            self.emit(Instruction::F64Eq);
+            self.emit(Instruction::I32And);
+
+            self.emit(Instruction::LocalGet(promoted));
+            self.emit(Instruction::I64ReinterpretF64);
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::I64ReinterpretF64);
+            self.emit(Instruction::I64Eq);
+            self.emit(Instruction::I32And);
+          }
+          _ => {
+            let (min_v, max_v) = match name {
+              "number->int8" => (-128.0, 127.0),
+              "number->int16" => (-32768.0, 32767.0),
+              "number->int32" => (-2147483648.0, 2147483647.0),
+              "number->int64" | "number->isize" => (-9007199254740991.0, 9007199254740991.0),
+              "number->uint8" => (0.0, 255.0),
+              "number->uint16" => (0.0, 65535.0),
+              "number->uint32" => (0.0, 4294967295.0),
+              _ => (0.0, 9007199254740991.0),
+            };
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::F64Trunc);
+            self.emit(Instruction::F64Eq);
+            self.emit(Instruction::I32And);
+
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::F64Const(Ieee64::from(min_v)));
+            self.emit(Instruction::F64Ge);
+            self.emit(Instruction::I32And);
+
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::F64Const(Ieee64::from(max_v)));
+            self.emit(Instruction::F64Le);
+            self.emit(Instruction::I32And);
+          }
+        }
+
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.block_depth += 1;
+        {
+          let ptr = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(res_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC));
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::I32Const(res_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::I32Const(ok_idx as i32));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::LocalGet(n_tmp));
+          self.emit(Instruction::F64Store(mem_f64(EnumLayout::payload_offset(0))));
+          self.emit(Instruction::LocalGet(ptr));
+        }
+        self.emit(Instruction::Else);
+        {
+          let err_msg = format!("{name}: value out of range");
+          let (addr, len) = self.registry.lookup_string(err_msg.as_bytes());
+          self.emit(Instruction::I32Const(addr));
+          self.emit(Instruction::I32Const(len));
+          self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          let err_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalSet(err_tmp));
+
+          let ptr = self.alloc_local(ValType::I32);
+          self.emit(Instruction::I32Const(res_layout.total_bytes));
+          self.emit(Instruction::Call(FN_ALLOC));
+          self.emit(Instruction::LocalTee(ptr));
+          self.emit(Instruction::I32Const(res_layout.kind_and_size));
+          self.emit(Instruction::I32Store(mem_i32(4)));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::I32Const(err_idx as i32));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+          self.emit(Instruction::LocalGet(ptr));
+          self.emit(Instruction::LocalGet(err_tmp));
+          self.emit(Instruction::I32Store(mem_i32(EnumLayout::payload_offset(0))));
+          self.emit(Instruction::LocalGet(ptr));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+        Ok(())
       }
       _ => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {

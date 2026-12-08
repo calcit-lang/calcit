@@ -1,12 +1,12 @@
 use super::*;
 use wasm_encoder::Section;
 
-pub(super) const MODULE: &str = "calcit:realtime@0.1.0";
+pub(crate) const MODULE: &str = "calcit:realtime@0.1.0";
 
-const REQUIRED_EXPORTS: [&str; 5] = ["export-snapshot", "init-state", "on-connect", "on-disconnect", "on-message"];
+pub(crate) const REQUIRED_EXPORTS: [&str; 5] = ["export-snapshot", "init-state", "on-connect", "on-disconnect", "on-message"];
 
 /// Scope `defwasm-export` and `defwasm-import` scanning in `--world realtime` to the entry package.
-pub(super) fn same_package(ns: &str, init_ns: &str) -> bool {
+pub(crate) fn same_package(ns: &str, init_ns: &str) -> bool {
   ns.split('.').next() == init_ns.split('.').next()
 }
 
@@ -226,7 +226,7 @@ pub(super) fn validate_wasi_realtime_component_in_program(
 }
 
 /// Package a Canonical ABI core module targeting `calcit:realtime@0.1.0` as a validated WASM Component.
-pub(super) fn package_realtime_component(mut core: Vec<u8>) -> Result<Vec<u8>, String> {
+pub(crate) fn package_realtime_component(mut core: Vec<u8>) -> Result<Vec<u8>, String> {
   wasm_encoder::CustomSection {
     name: "component-type".into(),
     data: include_bytes!("realtime-server.section").as_slice().into(),
