@@ -732,7 +732,7 @@ fn cli_wasi_perceus_executes_stdio_in_wasmtime_with_zero_leaks() {
   let dyn_snapshot = r#"{} (:package |perceus-core-lint-reject)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.bad/main!) (:mode :native) (:reload-fn 'demo.bad/main!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'demo.bad
@@ -1138,7 +1138,7 @@ fn cli_wasm_perceus_struct_enum_closure_and_list_inplace_reuse_hits() {
   let snapshot = r#"{} (:package |perceus-inplace-reuse-suite)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.reuse/main!) (:mode :native) (:reload-fn 'demo.reuse/main!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'demo.reuse

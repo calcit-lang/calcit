@@ -146,7 +146,7 @@
                     not $ number? value
                     raise |expected-number
                   &+ value 1
-                  set! value |changed
+                  calcit.js/set! value |changed
                   recur $ inc i
                 , &unit
             , &unit
@@ -183,7 +183,7 @@
         'count-items $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn count-items (items) (.len items)
           :examples $ []
-          :schema $ quote $ Fn (List Dynamic) (-> Number)
+          :schema $ quote $ Fn (List T) (-> Number) (:generics T)
         'inc-checked $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn inc-checked (value)
             when
@@ -205,7 +205,7 @@
                 get-value $ fn ()
                   hint-fn $ Fn $ -> AnyFn
                   , checked
-              set! f 1
+              calcit.js/set! f 1
               get-value
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> AnyFn) (:features :js-ffi) (:open :reflect)

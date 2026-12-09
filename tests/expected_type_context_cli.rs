@@ -74,7 +74,6 @@ fn lambdas_and_tags_take_the_expected_type_of_their_position() {
     "tag-match-return",
     "tag-literal-match",
     "tag-union-match",
-    "tag-data-view-match",
     "match-scrutinee-keeps-tag",
     "tag-method-arg",
     "tag-struct-field",
@@ -114,7 +113,6 @@ fn contextual_forms_run_with_their_typed_values() {
   assert!(text.contains("true false green red"), "{text}");
   assert!(text.contains("green 1"), "{text}");
   assert!(text.contains("red green green 1"), "{text}");
-  assert!(text.contains("red green\n"), "{text}");
   assert!(text.contains("red green green 2"), "{text}");
   assert!(text.contains("red,red"), "{text}");
   assert!(text.contains("green,green green,red red red green 3"), "{text}");
@@ -211,13 +209,6 @@ fn a_wrong_tag_is_reported_at_its_position() {
       "(String s) :green",
       "(String s) :grene",
       "union-match-typo",
-      "E_ENUM_TAG_UNKNOWN",
-      "return value",
-    ),
-    (
-      "(:string s) :red",
-      "(:string s) :rde",
-      "data-view-match-typo",
       "E_ENUM_TAG_UNKNOWN",
       "return value",
     ),

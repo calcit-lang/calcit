@@ -226,7 +226,7 @@ fn ffi_resource_and_named_union_end_to_end_check_export_and_wasm_rejection() {
           :examples $ []
           :tests $ []
         'decode-handle $ %{} 'CodeEntry (:doc "|Checked runtime projection from Dynamic FFI return to FfiResource")
-          :schema $ quote $ Fn Dynamic (-> (Result FfiResource String))
+          :schema $ quote $ Fn Dynamic (-> (Result FfiResource String)) (:open :decode)
           :code $ quote
             defn decode-handle (raw)
               try-decode-map-as raw FfiResource

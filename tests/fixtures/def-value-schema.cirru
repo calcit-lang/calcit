@@ -4,7 +4,7 @@
   :package |app
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {}
@@ -269,7 +269,7 @@
           :code $ quote $ defn rebound-style (raw)
             count-style $ let
                 style $ {}
-              set! style raw
+              calcit.js/set! style raw
               , style
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi)
@@ -1945,7 +1945,7 @@
               if (number? item)
                 do
                   assert= true $ number? $ &+ item 1
-                  set! item |changed
+                  calcit.js/set! item |changed
               , item
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
@@ -1958,7 +1958,7 @@
           :code $ quote $ defn dead-branch-assignment (value)
             if (number? value)
               do
-                if true &unit $ set! value |changed
+                if true &unit $ calcit.js/set! value |changed
                 &+ value 1
               , 0
           :examples $ []
@@ -2070,7 +2070,7 @@
             if (number? value)
               match choice
                 (:some item)
-                  do (set! value |changed) value
+                  do (calcit.js/set! value |changed) value
                 _ $ &+ value 1
               , value
           :examples $ []
@@ -2082,7 +2082,7 @@
             :tags $ #{} :empty-collection-assignment
         'narrowed-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn narrowed-assignment (value)
-            if (number? value) (set! value |changed)
+            if (number? value) (calcit.js/set! value |changed)
             , value
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
@@ -2115,7 +2115,7 @@
           :code $ quote $ defn rebound-map ()
             let
                 items $ {}
-              set! items $ {} $ |a |wrong
+              calcit.js/set! items $ {} $ |a |wrong
               assert-type items $ Map String Number
           :examples $ []
           :schema $ quote $ Fn
@@ -2184,10 +2184,10 @@
               do
                 let
                     value 1
-                  set! value 2
+                  calcit.js/set! value 2
                   assert= 2 value
                 assert= 2 $ &+ value 1
-                set! value |changed
+                calcit.js/set! value |changed
             , value
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Dynamic) (:features :js-ffi) (:open :reflect)
@@ -2199,7 +2199,7 @@
             if (number? value)
               do
                 match choice
-                  (:some value) (set! value 2)
+                  (:some value) (calcit.js/set! value 2)
                   (:none) &unit
                 &+ value 1
               , 0
@@ -2213,7 +2213,7 @@
         'stale-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn stale-assignment (value)
             if (number? value)
-              do (set! value |changed) (&+ value 1)
+              do (calcit.js/set! value |changed) (&+ value 1)
               , 0
           :examples $ []
           :schema $ quote $ Fn Dynamic (-> Number) (:features :js-ffi) (:open :reflect)
@@ -2221,7 +2221,7 @@
           :code $ quote $ defn stale-branch-assignment (value flag)
             if (number? value)
               do
-                if flag $ set! value |changed
+                if flag $ calcit.js/set! value |changed
                 &+ value 1
               , 0
           :examples $ []
@@ -2232,7 +2232,7 @@
               do
                 let
                     ignored 0
-                  set! value |changed
+                  calcit.js/set! value |changed
                 &+ value 1
               , 0
           :examples $ []
@@ -2242,7 +2242,7 @@
             if (number? value)
               do
                 match choice
-                  (:some item) (set! value |changed)
+                  (:some item) (calcit.js/set! value |changed)
                   (:none) &unit
                 &+ value 1
               , 0
@@ -2252,7 +2252,7 @@
           :code $ quote $ defn typed-assignment ()
             let
                 items $ assert-type ({}) (Map String Number)
-              set! items $ {} $ |a 1
+              calcit.js/set! items $ {} $ |a 1
               , items
           :examples $ []
           :schema $ quote $ Fn
@@ -2304,7 +2304,7 @@
         'wrong-match-payload-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn wrong-match-payload-assignment (value choice)
             match choice
-              (:some value) (set! value |wrong)
+              (:some value) (calcit.js/set! value |wrong)
               (:none) &unit
             , value
           :examples $ []
@@ -2324,7 +2324,7 @@
           :examples $ []
         'wrong-typed-assignment $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn wrong-typed-assignment (value)
-            if (number? value) (set! value |wrong)
+            if (number? value) (calcit.js/set! value |wrong)
             , value
           :examples $ []
           :schema $ quote $ Fn Number (-> Number) (:features :js-ffi) (:open :reflect)
@@ -2493,10 +2493,10 @@
         %{} 'CodeEntry
           :doc "|JS 数组 spread 保留宿主对象返回证据；运行时创建互不共享的子数组，不声称元素或长度具有静态合同。"
           :code $ quote $ defn make-arrays (n)
-            js-array & $ map (range n)
+            calcit.js/js-array & $ map (range n)
               fn (_idx)
                 hint-fn $ Fn Number (-> JsObject) (:features :js-ffi)
-                js-array
+                calcit.js/js-array
           :examples $ []
           :schema $ quote $ Fn Number (-> JsObject) (:features :js-ffi)
           :tests $ []
@@ -2508,13 +2508,13 @@
                         empty-array $ make-arrays 0
                         arrays $ make-arrays 3
                       assert= ([])
-                        decode-map-as (to-calcit-data empty-array)
+                        decode-map-as (calcit.js/to-calcit-data empty-array)
                           List $ List Number
-                      assert |independent-children $ not $ identical? (aget arrays 0) (aget arrays 1)
-                      js/Reflect.set (aget arrays 0) |0 7
+                      assert |independent-children $ not $ identical? (calcit.js/aget arrays 0) (calcit.js/aget arrays 1)
+                      js/Reflect.set (calcit.js/aget arrays 0) |0 7
                       assert=
                         [] ([] 7) ([]) ([])
-                        decode-map-as (to-calcit-data arrays)
+                        decode-map-as (calcit.js/to-calcit-data arrays)
                           List $ List Number
                     , &unit
                 verify!
@@ -2525,8 +2525,8 @@
                     hint-fn $ Fn (-> Unit) (:features :js-ffi)
                     let
                         members $ decode-map-as ([] 0 false nil |) 'List
-                        array $ js-array & members
-                      assert= ([] 0 false nil |) (to-calcit-data array)
+                        array $ calcit.js/js-array & members
+                      assert= ([] 0 false nil |) (calcit.js/to-calcit-data array)
                     , &unit
                 verify!
               :tags $ #{} :js-array-spread :unit
@@ -2536,7 +2536,7 @@
                     hint-fn $ Fn (-> Unit) (:features :js-ffi)
                     let
                         trace $ ref $ [] 0
-                        array $ js-array
+                        array $ calcit.js/js-array
                           do (swap! trace append 1) |prefix
                           , & $ do (swap! trace append 2)
                             map ([] 3 4)
@@ -2545,7 +2545,7 @@
                                 swap! trace append value
                                 , value
                       assert= ([] 0 1 2 3 4) @trace
-                      assert= ([] |prefix 3 4) (to-calcit-data array)
+                      assert= ([] |prefix 3 4) (calcit.js/to-calcit-data array)
                     , &unit
                 verify!
               :tags $ #{} :js-array-spread :unit
@@ -3028,7 +3028,7 @@
             let
                 order &list:sort-by
                 copy-order order
-              set! order &list:sort-by
+              calcit.js/set! order &list:sort-by
               copy-order rows $ fn (row)
                 .unwrap $ &map:get row :n
           :examples $ []
@@ -3120,7 +3120,7 @@
             let
                 order &list:sort-by
               order rows :n
-              set! order &list:sort-by
+              calcit.js/set! order &list:sort-by
               order rows :n
           :examples $ []
           :schema $ quote $ Fn

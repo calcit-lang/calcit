@@ -1581,7 +1581,7 @@ fn typed_ir_js_enum_eq_and_hash_preserve_nominal_anonymous_parity() {
   let snapshot = r#"{} (:package |typed-ir-enum-hash-parity)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.enum-hash/main!) (:mode :native) (:reload-fn 'demo.enum-hash/main!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {}
@@ -2145,7 +2145,7 @@ fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
   let snapshot = r#"{} (:package |typed-ir-cli-parity-3281)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.parity/main!) (:mode :js) (:reload-fn 'demo.parity/main!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'demo.parity

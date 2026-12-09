@@ -916,7 +916,7 @@ fn wasi_command_selective_linking_prunes_unused_number_format_and_preserves_floa
   :about "|WASI 0.3 float println selective linking test"
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!) (:target :wasm)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'app.main
@@ -980,7 +980,7 @@ fn wasi_command_runs_lifted_closures_composition_and_nested_recur_without_call_i
   :about "|WASI 0.3 closure lifting, composition, zero-capture singletons, and nested recursive defn test"
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!) (:target :wasm)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'app.main

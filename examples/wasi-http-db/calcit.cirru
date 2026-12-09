@@ -343,7 +343,7 @@
                                         (:err e) (db-error-response e)
                                         (:ok _deleted) (web/json-response 201 reply-text)
           :examples $ []
-          :schema $ quote $ Fn HttpBody (-> HttpResponse)
+          :schema $ quote $ Fn HttpBody (-> HttpResponse) (:open :decode)
         'handle-delete-blob $ %{} 'CodeEntry
           :doc "|Handle DELETE /api/blobs/:key removing a binary KV entry."
           :code $ quote $ defn handle-delete-blob (key)
@@ -527,7 +527,7 @@
                                                             reply $ web/ItemsPageReply :items rows :limit lim :offset off :hits hits
                                                           web/json-response 201 $ json-stringify $ encode-map-as reply app.web/ItemsPageReply
           :examples $ []
-          :schema $ quote $ Fn HttpBody (-> HttpResponse) (:features :state)
+          :schema $ quote $ Fn HttpBody (-> HttpResponse) (:features :state) (:open :decode)
         'handle-tx-leak $ %{} 'CodeEntry
           :doc "|Handle POST /api/tx/leak to exercise host-side rollback of unclosed transaction handles."
           :code $ quote $ defn handle-tx-leak (body)
@@ -558,7 +558,7 @@
                                         reply $ web/InsertReply :last-insert-id (:last-insert-id exec-res) :rows-affected $ :rows-affected exec-res
                                       web/json-response 200 $ json-stringify $ encode-map-as reply app.web/InsertReply
           :examples $ []
-          :schema $ quote $ Fn HttpBody (-> HttpResponse)
+          :schema $ quote $ Fn HttpBody (-> HttpResponse) (:open :decode)
         'item-cache-key $ %{} 'CodeEntry (:doc "|Build KV cache key for an item ID.")
           :code $ quote $ defn item-cache-key (id) (str |cache:item: id)
           :examples $ []
@@ -572,6 +572,7 @@
           :examples $ []
           :schema $ quote $ Fn Int64
             -> $ Result (List web/ItemRow) db/DbError
+            :open :decode
         'query-items-page $ %{} 'CodeEntry
           :doc "|Query paginated and optionally category-filtered item rows via query-as."
           :code $ quote $ defn query-items-page (limit-i64 offset-i64 category-opt)
@@ -587,6 +588,7 @@
           :examples $ []
           :schema $ quote $ Fn Int64 Int64 (Option String)
             -> $ Result (List web/ItemRow) db/DbError
+            :open :decode
         'reload! $ %{} 'CodeEntry (:doc "|No-op reload placeholder.")
           :code $ quote $ defn reload! () &unit
           :examples $ []

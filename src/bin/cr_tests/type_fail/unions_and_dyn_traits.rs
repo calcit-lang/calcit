@@ -1497,7 +1497,10 @@ defn main! ()
       "expected E_WASM_CAPABILITY, got: {walk_core_err}"
     );
 
-    let bad_component_wasi = bad_wasi_code.replace("(wait-ms 1)", "(try-parse-cirru-edn \"|do 1\")");
+    let bad_component_wasi = bad_wasi_code.replace(
+      "hint-fn $ Fn BadWorker (-> Number)\n  do (wait-ms 1)",
+      "hint-fn $ Fn BadWorker (-> Number) (:open :decode)\n  do (try-parse-cirru-edn \"|do 1\")",
+    );
     let bad_component_entries = load_wasi_entries(&bad_component_wasi);
     run_check_only(&bad_component_entries).expect("bad component snippet preprocesses");
     let comp_err = calcit::wasm::emit_wasm::check_wasi_component(
@@ -1827,7 +1830,7 @@ defn main! ()
   let
       m1 .list?
       m2 .leaf?
-      methods $ &methods-of $ cirru-quote x
+      methods $ [] m1 m2
       _a $ = 1 1 1
       _b $ not= |a |b
       _c $ /= :x :y
@@ -2000,7 +2003,7 @@ defn main! ()
 fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgrade() {
   run_with_large_stack(|| {
     let entries = load_snippet_entries(
-      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      viewed $ match (data-view raw)\n        (:number n) n\n        _ 0\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind viewed anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      viewed $ match (data-view raw)\n        (:number n) n\n        _ 0\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind viewed\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
+      "def ShowTrait $ deftrait ShowTrait\n  .show $ Fn Self (-> String)\n\ndefstruct Box (:value Number) (:impls ShowTrait)\n\ndefimpl Box ShowTrait\n  .show $ fn (self) (str (:value self))\n\ndefenum Choice (:some Number) (:none)\n\ndefenum ShadowOption (:some Number) (:none)\n\ndefn legacy-case (raw num text shadowed)\n  hint-fn $ Fn Dynamic Number String ShadowOption (-> Dynamic)\n  let\n      DynBox $ defstruct DynBox (:value Number)\n      dyn-impl $ defimpl DynBox ShowTrait\n        .show $ fn (self) (str (:value self))\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      is-dead-nil $ nil? num\n      is-dead-non-nil $ non-nil? text\n      is-dead-shadow $ nil? shadowed\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      is-struct $ struct? raw\n      anon $ %{} _ (:x 1)\n    [] is-list is-nil is-lit-nil is-non-nil is-dead-nil is-dead-non-nil is-dead-shadow kind lit-kind is-struct anon\n\ndefn plain-helper (raw)\n  hint-fn $ Fn Dynamic (-> String)\n  type-of raw\n\ndefn open-legacy-case (raw)\n  hint-fn $ Fn Dynamic (-> Dynamic) (:open :reflect)\n  let\n      callee-kind $ plain-helper raw\n      is-list $ list? raw\n      is-nil $ nil? raw\n      is-lit-nil $ nil? nil\n      is-non-nil $ non-nil? raw\n      kind $ type-of raw\n      lit-kind $ type-of 1\n      is-struct $ struct? raw\n    [] callee-kind is-list is-nil is-lit-nil is-non-nil kind lit-kind is-struct\n\ndefn modern-case (opt)\n  hint-fn $ Fn (Option Number) (-> Number)\n  let\n      b $ Box :value 2\n      c $ Choice :some (:value b)\n    match opt\n      (:some n) (+ n (:value b))\n      (:none) 0\n\ndefn main! ()\n  [] (legacy-case 1 4 |ok (ShadowOption :none)) (open-legacy-case 1) (modern-case (Option :some 3))",
     );
 
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
@@ -2067,7 +2070,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
         (a.location().coord.as_ref().to_vec(), a.message().to_owned())
       })
       .collect();
-    // list?, nil? raw, nil? nil, non-nil? raw, type-of raw, type-of 1, data-view -> 7 blocking errors
+    // list?, nil? raw, nil? nil, non-nil? raw, type-of raw, type-of 1, struct? -> 7 blocking errors
     assert_eq!(
       pred_errors.len(),
       7,
@@ -2080,7 +2083,7 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
       (&[4, 1, 5, 1], "`non-nil?`"),
       (&[4, 1, 9, 1], "`type-of`"),
       (&[4, 1, 10, 1], "`type-of`"),
-      (&[4, 1, 11, 1, 1], "`data-view`"),
+      (&[4, 1, 11, 1], "`struct?`"),
     ];
     for (expected_coord, expected_name) in expected_pred_sites {
       assert!(
@@ -2170,9 +2173,30 @@ fn runtime_type_predicates_and_legacy_styles_block_while_open_boundaries_downgra
 
     // Capture replay when `recur` invalidates an entry-only refinement must roll back
     // first-pass body advisories so a mutable Dynamic capture passes with a note inside (:open :reflect).
-    let capture_replay_entries = load_snippet_entries(
-      "defn main! ()\n  hint-fn $ Fn (-> Unit) (:open :reflect)\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
-    );
+    struct CaptureCodegenGuard(bool);
+    impl Drop for CaptureCodegenGuard {
+      fn drop(&mut self) {
+        calcit::codegen::set_codegen_mode(self.0);
+      }
+    }
+    let _capture_js_mode = {
+      let prev = calcit::codegen::codegen_mode();
+      calcit::codegen::set_codegen_mode(true);
+      CaptureCodegenGuard(prev)
+    };
+    let capture_replay_entries = {
+      let mut snapshot = snapshot::Snapshot::default();
+      let file = snapshot::create_file_from_snippet(
+        "defn main! ()\n  hint-fn $ Fn (-> Unit) (:features :js-ffi) (:open :reflect)\n  let ((x (assert-type 1 Dynamic)))\n    if (number? x)\n      let\n          step $ fn (n)\n            non-nil? x\n            if (> n 0)\n              do (calcit.js/set! x nil) (recur (- n 1))\n              , &unit\n        step 1\n      , &unit",
+      )
+      .expect("capture replay snippet should parse");
+      snapshot.files.insert("app.main".to_owned(), file);
+      if let Some(entry) = snapshot.entries.get_mut("default") {
+        entry.mode = snapshot::SnapshotRunMode::Js;
+        entry.target = Some(snapshot::SnapshotTarget::Node);
+      }
+      prepare_snapshot_entries(snapshot)
+    };
     run_check_only(&capture_replay_entries).expect("capture replay must roll back invalidated E_LEGACY_NIL_USAGE");
     let replay_advisories = runner::preprocess::take_advisories();
     assert!(

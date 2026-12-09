@@ -492,15 +492,13 @@ calcit query search "reload"
 
 ## Runtime Code Inspection
 
-For comparison, built-in functions inspect live data and definitions at runtime:
+For comparison, built-in functions inspect live data and definitions at runtime (for static method/trait discovery before running, prefer `calcit query type <type>` or `calcit query def`):
 
 ```cirru
 let
     Point $ defstruct Point (:x :number) (:y :number)
     p (Point :x 1 :y 2)
   do
-    ; "Get all methods/traits implemented by a value"
-    println $ &methods-of p
     ; 'Get the definition tag name of a struct value'
     println $ &struct:get-name p
     ; "Describe any value's internal type"

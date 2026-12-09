@@ -370,7 +370,7 @@
               assert= true $ result:err? $ &list:nth results 13
               println |WASI-typed-EDN-scalars:-ok
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :decode)
         'edn-parse-map-main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn edn-parse-map-main! ()
             let
@@ -510,6 +510,7 @@
           :examples $ []
           :schema $ quote $ Fn
             -> $ List $ Result Dynamic String
+            :open :decode
           :tests $ []
             %{} 'TestEntry (:name |parses-bounded-scalars)
               :code $ quote $ assert=

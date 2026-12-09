@@ -136,12 +136,6 @@
               (Number n) :red
               (String s) :green
           :schema $ quote $ Fn NumOrStr (-> Color)
-        'tag-data-view-match $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn tag-data-view-match (x)
-            match (data-view x)
-              (:string s) :red
-              _ :green
-          :schema $ quote $ Fn Dynamic (-> Color) (:open :reflect)
         'match-scrutinee-keeps-tag $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn match-scrutinee-keeps-tag ()
             match (Some :sentinel)
@@ -242,7 +236,6 @@
             println (tag-eq (Color :red)) (tag-eq (Color :green)) (tag-match-arg (tag-payload)) (tag-match-arg (Wrap :zero))
             println (show-color (tag-match-return (Wrap :zero))) (count ([] (tag-some-return)))
             println (show-color (tag-literal-match 0)) (show-color (tag-literal-match 1)) (show-color (tag-union-match |s)) (count ([] (match-scrutinee-keeps-tag)))
-            println (show-color (tag-data-view-match |s)) (show-color (tag-data-view-match 1))
             println (show-color (tag-method-arg (Option :none))) (tag-local-fn-arg) (show-color (nth (tag-tuple-return) 0)) (count (tag-tuple-list))
             println $ show-colors (:tags (tag-assoc-field (Task :title |t :tags ([]))))
             println (show-colors (tag-map-callback ([] 1 2))) (show-colors (tag-map-callback-if ([] 1 2))) (show-colors (tag-method-callback ([] 1))) (show-colors (tag-user-hof ([] 1))) (show-color (tag-generic-slot)) (count (plain-callback-tags ([] 1 2 3)))

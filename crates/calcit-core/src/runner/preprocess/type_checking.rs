@@ -2592,7 +2592,7 @@ pub(super) fn expression_is_proven_for(
 /// guarded branch that may write is left to the ordinary joined-type proof.
 pub(super) fn may_rebind_local(expr: &Calcit) -> bool {
   match expr {
-    Calcit::Symbol { sym, .. } => sym.as_ref() == "set!",
+    Calcit::Symbol { sym, .. } => matches!(sym.as_ref(), "set!" | "calcit.js/set!"),
     Calcit::Import(import) => import.def.as_ref() == "set!",
     Calcit::List(items) => items.iter().any(may_rebind_local),
     Calcit::Fn { info, .. } => info.body.iter().any(may_rebind_local),

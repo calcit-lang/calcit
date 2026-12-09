@@ -445,7 +445,16 @@ fn strict_workflow_accepts_open_map_callbacks_through_generic_contracts() {
     "--input-format",
     "cirru",
     "--code",
-    "quote $ defn main! () (assert= ({} (:name |Ada)) (tagging-edn $ {} (|name |Ada))) (assert= ({} (1 2)) (keep-open $ {} (1 2))) (, &unit)",
+    "quote $ defn main! () (assert= ({} (1 2)) (keep-open $ {} (1 2))) (, &unit)",
+  ]);
+  edit(&[
+    "edit",
+    "schema",
+    "app.main/main!",
+    "--input-format",
+    "cirru",
+    "--code",
+    "quote $ Fn (-> Unit) (:open :reflect)",
   ]);
   let verified = run_fix(&snapshot, &["--workflow", "strict", "--verify", "--format", "json"]);
   assert_success(&verified, "open map callbacks pass the strict workflow");
@@ -975,7 +984,7 @@ fn whole_project_fix_previews_node_only_definitions_without_weakening_entry_chec
   );
   let fixture = fixture.replace(
     "        'reload! $ %{} 'CodeEntry",
-    "        'NodeClock $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftrait NodeClock\n            .get-date $ Fn app.main/NodeClock (-> Number)\n          :examples $ []\n          :ffi $ {} (:backend :js) (:kind :external-object) (:target :node)\n            :names $ {} (:get-date |getDate)\n          :schema $ quote Trait\n        'node-date $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn node-date ()\n            do $ let\n                date $ unsafe-coerce (new js/Date) NodeClock\n              date .get-date\n          :examples $ []\n          :ffi $ {} (:backend :js) (:target :node)\n          :schema $ quote $ Fn (-> Number) (:features :js-ffi)\n        'reload! $ %{} 'CodeEntry",
+    "        'NodeClock $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftrait NodeClock\n            .get-date $ Fn app.main/NodeClock (-> Number)\n          :examples $ []\n          :ffi $ {} (:backend :js) (:kind :external-object) (:target :node)\n            :names $ {} (:get-date |getDate)\n          :schema $ quote Trait\n        'node-date $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn node-date ()\n            do $ let\n                date $ unsafe-coerce (calcit.js/new js/Date) NodeClock\n              date .get-date\n          :examples $ []\n          :ffi $ {} (:backend :js) (:target :node)\n          :schema $ quote $ Fn (-> Number) (:features :js-ffi)\n        'reload! $ %{} 'CodeEntry",
   );
   fs::write(&snapshot, &fixture).expect("multi-target fixture should write");
 

@@ -31,7 +31,7 @@
         'read-tree $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn read-tree (x) (decode-map-as x Tree)
           :examples $ []
-          :schema $ quote $ Fn Dynamic (-> Tree)
+          :schema $ quote $ Fn Dynamic (-> Tree) (:open :decode)
       :ns $ %{} 'NsEntry (:doc |)
         :code $ quote $ ns app.main
           :require $ app.model :refer $ Tree

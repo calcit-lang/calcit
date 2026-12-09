@@ -25,7 +25,8 @@
           :examples $ []
           :schema $ quote Impl
         'PluginTrait $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait PluginTrait (.render AnyFn)
+          :code $ quote $ deftrait PluginTrait
+            .render $ Fn Self (-> Number)
           :examples $ []
           :schema $ quote Trait
         'main! $ %{} 'CodeEntry (:doc |)

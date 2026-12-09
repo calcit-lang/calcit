@@ -2259,23 +2259,6 @@ fn iter_impls_in_precedence_order<'a>(
   }
 }
 
-fn collect_method_names(value: &Calcit, impls: &[Arc<CalcitImpl>]) -> Vec<String> {
-  let mut seen: HashMap<String, ()> = HashMap::new();
-  let mut methods: Vec<String> = Vec::new();
-
-  for imp in iter_impls_in_precedence_order(value, impls, true) {
-    for field in imp.fields().iter() {
-      let name = format!(".{}", field.ref_str());
-      if !seen.contains_key(&name) {
-        seen.insert(name.clone(), ());
-        methods.push(name);
-      }
-    }
-  }
-
-  methods
-}
-
 fn trait_method_names(trait_def: &CalcitTrait) -> String {
   trait_def
     .methods
@@ -2400,98 +2383,6 @@ pub fn trait_call(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, C
 /// Method names declared directly on a bare trait definition (with leading dot).
 /// Traits declare methods directly rather than through attached impls, so this
 /// is handled separately from `collect_impls_for_value`.
-fn trait_dot_method_names(trait_def: &CalcitTrait) -> Vec<String> {
-  trait_def.methods.iter().map(|m| format!(".{}", m.ref_str())).collect()
-}
-
-/// Returns method selectors for a value, or the declared selectors of a trait.
-/// Usage: (&methods-of value)
-pub fn methods_of(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
-  if xs.len() != 1 {
-    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&methods-of expected 1 argument, but received:", xs);
-  }
-
-  let value = &xs[0];
-  let methods = if let Calcit::Trait(trait_def) = value {
-    trait_dot_method_names(trait_def)
-  } else if let Calcit::DynTrait(dyn_trait) = value {
-    let mut names = dyn_trait.vtable.keys().map(|m| format!(".{}", m.ref_str())).collect::<Vec<_>>();
-    names.sort();
-    names
-  } else {
-    let impls = collect_impls_for_value(value, true, call_stack)?;
-    collect_method_names(value, &impls)
-  };
-  Ok(Calcit::from(
-    methods
-      .into_iter()
-      .map(|s| {
-        let name = s.strip_prefix('.').unwrap_or(&s);
-        Calcit::Method(name.into(), crate::calcit::MethodKind::Invoke(crate::calcit::DYNAMIC_TYPE.clone()))
-      })
-      .collect::<Vec<_>>(),
-  ))
-}
-
-/// Inspect and print method information for debugging.
-/// Usage: (&inspect-methods value "optional note")
-/// Returns the value unchanged while printing method information to stderr.
-pub fn inspect_methods(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
-  if xs.is_empty() || xs.len() > 2 {
-    return CalcitErr::err_nodes(
-      CalcitErrKind::Arity,
-      "&inspect-methods expected 1 or 2 arguments (value, optional note), but received:",
-      xs,
-    );
-  }
-
-  let value = &xs[0];
-  let note = if xs.len() == 2 {
-    match &xs[1] {
-      Calcit::Str(s) => s.as_ref(),
-      _ => "(non-string note)",
-    }
-  } else {
-    ""
-  };
-
-  eprintln!("\n&inspect-methods");
-  if !note.is_empty() {
-    eprintln!("Note: {note}");
-  }
-  eprintln!("Value type: {}", type_of(std::slice::from_ref(value))?);
-  eprintln!("Value: {value}");
-  eprintln!("Method call syntax: `.method self p1 p2`");
-  eprintln!("  - dot is part of the method name, first arg is the receiver");
-
-  let methods = if let Calcit::Trait(trait_def) = value {
-    let names = trait_dot_method_names(trait_def);
-    eprintln!("\nTrait methods declared directly (no impls): {}", names.len());
-    names
-  } else if let Calcit::DynTrait(dyn_trait) = value {
-    let mut names = dyn_trait.vtable.keys().map(|m| format!(".{}", m.ref_str())).collect::<Vec<_>>();
-    names.sort();
-    eprintln!("\nDyn trait vtable methods: {}", names.len());
-    names
-  } else {
-    let impls = collect_impls_for_value(value, true, call_stack)?;
-    eprintln!("\nImpl records (high → low precedence): {}", impls.len());
-    for (idx, imp) in iter_impls_in_precedence_order(value, &impls, true).enumerate() {
-      let mut method_keys = imp.fields().iter().map(|x| format!(".{}", x.ref_str())).collect::<Vec<_>>();
-      method_keys.sort();
-      let origin_label = imp.trait_name().unwrap_or_else(|| imp.name());
-      eprintln!("  #{idx}: {}  ({})", origin_label, method_keys.join(" "));
-    }
-    collect_method_names(value, &impls)
-  };
-
-  eprintln!("\nAll methods (unique, high → low): {}", methods.len());
-  eprintln!("  {}", methods.join(" "));
-  eprintln!();
-
-  Ok(value.to_owned())
-}
-
 pub fn assert_traits(xs: &[Calcit], call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
   if xs.len() != 2 {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&assert-traits expected 2 arguments, but received:", xs);
@@ -3767,12 +3658,6 @@ mod tests {
       let assert_err = assert_traits(&[def_val.clone(), trait_val.clone()], &stack)
         .expect_err(&format!("{label} def must not satisfy instance trait assertion"));
       assert!(assert_err.msg.contains("does not nominally implement"), "{label}: {assert_err}");
-
-      let methods = methods_of(std::slice::from_ref(def_val), &stack).expect("methods-of introspects def");
-      assert!(
-        format!("{methods}").contains(".mark"),
-        "{label} methods-of should expose instance method .mark: {methods}"
-      );
 
       assert_eq!(
         trait_call(&[trait_val.clone(), mark_tag.clone(), inst_val.clone()], &stack).unwrap(),

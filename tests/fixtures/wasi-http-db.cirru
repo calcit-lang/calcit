@@ -294,6 +294,7 @@
           :schema $ quote $ Fn HttpRequest
             -> $ Result HttpResponse String
             :features :state
+            :open :decode
           :tests $ [] $ %{} 'TestEntry (:name |handles-pure-health-and-fallback-natively)
             :code $ quote $ do (reset! *hits 0)
               assert=

@@ -1869,7 +1869,7 @@ const viewTasks = [
     task: "JS text conversion: executable string-preserving example",
     snapshot: "crates/calcit-core/cirru/calcit-core.cirru",
     args: ["query", "def", "calcit.core/to-calcit-data", "--only", "examples"],
-    answer: /assert= \(\[\] \|:keyword\)\n  to-calcit-data \(js-array \|:keyword\) true/,
+    answer: /assert= \(\[\] \|:keyword\)\n  calcit\.js\/to-calcit-data \(calcit\.js\/js-array \|:keyword\) true/,
   },
   {
     task: "module overview: add-numbers signature",

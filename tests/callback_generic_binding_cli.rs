@@ -167,7 +167,7 @@ fn compositional_generics_branch_joins_and_core_callbacks() {
           :code $ quote $ defn use-my-group-open (xs)
             my-group xs (fn (x) x)
           :examples $ []
-          :schema $ quote $ Fn (List Dynamic) (-> (List Dynamic))
+          :schema $ quote $ Fn (List Dynamic) (-> (List Dynamic)) (:open :reflect)
         'bad-my-group $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn bad-my-group ()
             my-group ([] |a |b) (fn (x) (&+ x 1))

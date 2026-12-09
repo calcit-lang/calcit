@@ -103,7 +103,7 @@ entry 的 `:feature-policy` 控制检查强度，取值 `:allow`、`:warn`、`:e
 ```
 
 - entry 未写 `:state` / `:io` 时按 `:error`：报 `E_STATE_FEATURE_REQUIRED` / `E_IO_FEATURE_REQUIRED`，检查失败。
-- 通过 `calcit config add-entry`（不带 `--from`）新建的入口默认写入 `:dynamic :error`；已有快照中未写 `:dynamic` 的旧入口保持 `:allow` 兼容。设为 `:warn` 时对未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct` / `AnyEnum`、`unsafe-coerce` 与未注解 `defref` 报 `W_DYNAMIC_BOUNDARY_REQUIRED`，设为 `:error` 时报 `E_DYNAMIC_BOUNDARY_REQUIRED`。
+- 未写 `:dynamic` 的入口默认按 `:error` 检查，对未隔离在 `:js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct` / `AnyEnum`、`unsafe-coerce`、`::`/`%::`、`?{}` 与未注解 `defref` 报 `E_DYNAMIC_BOUNDARY_REQUIRED`；遗留项目迁移期可显式设 `:dynamic :warn`（报 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `:dynamic :allow` 过渡。
 - `:global-state` 默认为 `:allow`；设为 `:warn` 时对顶层 `defref` 声明以及读写全局可变状态的函数（即使函数已声明 `(:features :state)`）报 `W_GLOBAL_STATE_POLICY`，设为 `:error` 时报 `E_GLOBAL_STATE_POLICY`（函数内通过 `ref` 创建的局部可变引用不受影响），适合 wasmCloud / `wadm` 等需要水平扩缩容的无状态组件入口。
 - 设为 `:warn` 时报 `W_STATE_FEATURE_REQUIRED` / `W_IO_FEATURE_REQUIRED` / `W_DYNAMIC_BOUNDARY_REQUIRED` / `W_GLOBAL_STATE_POLICY`，检查仍然通过；设为 `:allow` 时不检查。
 - 同一函数的同一 feature 只报第一处。

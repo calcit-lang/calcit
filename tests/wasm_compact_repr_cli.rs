@@ -1833,7 +1833,7 @@ fn recursive_and_nested_generic_deftype_aliases_do_not_overflow_reachability() {
   :package |aliascheck
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'aliascheck.main/main!) (:mode :native) (:reload-fn 'aliascheck.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {}
@@ -1978,7 +1978,7 @@ fn option_niche_zero_alloc_writes_direct_consumers_and_escaping_identity() {
   :about "|OptionHeapPtrI32 niche optimization test"
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'opt-niche.main/main!) (:mode :native) (:reload-fn 'opt-niche.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'opt-niche.main
@@ -2957,7 +2957,7 @@ fn typed_container_safety_guards_json_keys_map_widening_and_encode_kinds() {
   :about "|Regression checks for typed container non-heap probes, map key widening, json-parse tag keys, struct-to-map scalar fields, and encoded option lists"
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'typed-guards.main/main!) (:mode :native) (:reload-fn 'typed-guards.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'typed-guards.main
@@ -3238,7 +3238,7 @@ fn compact_struct_dyn_trait_fn_and_buf_list_fields_promote_and_compact() {
   :about "|Compact 4B HeapPtrI32 footprint and defref compaction for DynTrait/Fn/DynFn/BufList fields"
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'compact-heap-fields.main/main!) (:mode :native) (:reload-fn 'compact-heap-fields.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'compact-heap-fields.main
@@ -4189,7 +4189,7 @@ fn option_normalized_open_map_fields_pass_through_erased_cache_boundary_preservi
 {} (:package |opt-erased)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'opt-erased.main/main!) (:mode :native) (:reload-fn 'opt-erased.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'opt-erased.main
@@ -4401,7 +4401,7 @@ fn wasm_closed_defunion_recursive_boxing_in_dynamic_map_and_enum_payload() {
 {} (:package |union-box)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'union-box.main/main!) (:mode :native) (:reload-fn 'union-box.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'union-box.main
@@ -4550,7 +4550,7 @@ fn wasm_rejects_ambiguous_scalar_defunion_recursive_cycle_and_open_defref_map() 
 {} (:package |ambig-union)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'ambig-union.main/main!) (:mode :native) (:reload-fn 'ambig-union.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'ambig-union.main
@@ -4590,7 +4590,7 @@ fn wasm_rejects_ambiguous_scalar_defunion_recursive_cycle_and_open_defref_map() 
 {} (:package |rec-union)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'rec-union.main/main!) (:mode :native) (:reload-fn 'rec-union.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'rec-union.main
@@ -4630,7 +4630,7 @@ fn wasm_rejects_ambiguous_scalar_defunion_recursive_cycle_and_open_defref_map() 
 {} (:package |open-defref)
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'open-defref.main/main!) (:mode :native) (:reload-fn 'open-defref.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'open-defref.main

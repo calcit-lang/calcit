@@ -105,7 +105,7 @@ fn union_external_object_trait_runs_in_js_and_is_rejected_on_wasm() {
         'make-blob-upload $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn make-blob-upload ()
             hint-fn $ Fn (-> UploadFile) (:features :js-ffi)
-            js-cast (new js/Blob (js-array |hello) (js-object (:type |text/plain))) BlobHost
+            js-cast (calcit.js/new js/Blob (calcit.js/js-array |hello) (js-object (:type |text/plain))) BlobHost
           :examples $ []
           :schema $ quote $ Fn (-> UploadFile) (:features :js-ffi)
         'main! $ %{} 'CodeEntry (:doc |)
@@ -506,7 +506,7 @@ fn js_string_boundary_preserves_js_methods_without_relaxing_js_cast() {
         'camel-case-kebab $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn camel-case-kebab (text)
             hint-fn $ Fn String (-> String) (:features :js-ffi)
-            .replace-regex (js-string text) (new js/RegExp |-[a-z] |g) $ fn (matched)
+            .replace-regex (js-string text) (calcit.js/new js/RegExp |-[a-z] |g) $ fn (matched)
               .to-upper-case $ js-string (&str:rest matched)
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi)

@@ -145,7 +145,7 @@
                 true
                   Result :ok $ plain-response 404 |not-found
           :examples $ []
-          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :state)
+          :schema $ quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :state) (:open :decode)
           :tests $ [] $ %{} 'TestEntry (:name |handles-routes-and-types-natively)
             :code $ quote $ do
               reset! *hits 0

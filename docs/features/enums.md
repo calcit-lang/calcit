@@ -290,28 +290,13 @@ let
   ; => true
 ```
 
-## 按运行时类型分派：`data-view`
+## 按运行时类型分派与封闭多态
 
-`data-view` 把一个 Dynamic 值转换成封闭的 `Data` enum，之后用 `match` 分派，分支里的 payload 带有类型：
+`data-view` 与 `Data` 运行时分派辅助已在 `0.62.0` 移除；涉及动态输入时，优先使用封闭的 `edn:parse`（`EdnValue`）、`json:parse`（`JsonValue`）、`try-decode-map-as`，或用 `Any`（`any:box` / `any:downcast`）在封闭类型间传递。
 
-```cirru
-defn preview (x)
-  match (data-view x)
-    (:nil) |nil
-    (:string s) $ to-lispy-string s
-    (:number n) $ str n
-    (:list xs) $ str |List/ (count xs)
-    (:map m) $ str |Map/ (count m)
-    _ |other
-```
+### `type-of`（`:deprecated`）
 
-`Data` 的变体是 `:nil` `:bool` `:number` `:string` `:tag` `:symbol` `:list` `:map` `:set` `:fn` `:enum` `:struct` `:ref` `:other`。标量分支提供对应的具体类型；`:list` / `:map` / `:set` 的 payload 是 `List<Dynamic>` / `Map<Dynamic,Dynamic>` / `Set<Dynamic>`，转换不会深入元素。集合元素以及 `:fn` / `:enum` / `:struct` / `:ref` / `:other` 的 payload 仍是 Dynamic，具体使用前需要进一步 decode 或类型证明。
-
-`:other` 保留不属于前面类别的值，包括 Buffer、类型定义和后端内部或宿主值。二选一的判断仍然使用 `string?` 等谓词。`data-view` 是普通 core 函数，通过现有谓词构造 Data。`match (data-view x)` 直接写在 `match` 里时，预处理会把它降级成只测试有分支的变体的谓词链，不构造 Data 值；分支绑定的类型与 Data 的 payload 声明一致。把 `data-view` 的结果存进变量再 `match` 时，仍然构造 Data 值。
-
-### 与 `type-of` 的关系
-
-`type-of` 返回 `Tag`，但不会让分支里的值收窄；各后端返回的 tag 集合也不完全一致。需要按运行时类型分派时使用 `match (data-view x)`；二选一的判断使用 `string?` 等谓词。`type-of` 保留为低层原语，供 core 内部和调试输出使用。
+`type-of` 返回 `Tag`，但不会让分支里的值收窄；各后端返回的 tag 集合也不完全一致。`type-of` 已在 `0.62.0` 标记为 `:deprecated`（仅建议用于调试检查或经迁移工具 `calcit analyze weak-types --only deprecated-call` 盘点替换）。
 
 ## Common Patterns
 

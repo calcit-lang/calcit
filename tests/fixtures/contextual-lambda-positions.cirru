@@ -15,7 +15,7 @@
           :code $ quote $ defn tail-lambda () $ fn (x) $ .len $ :title x
           :schema $ quote $ Fn (-> (Fn Task (-> Number)))
         'let-tail $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn let-tail (suffix) $ let ((other (fn (y) y))) $ fn (x) $ str (:title x) suffix
+          :code $ quote $ defn let-tail (suffix) $ let ((other (fn (y) (hint-fn $ Fn Number (-> Number)) y))) $ fn (x) $ str (:title x) suffix
           :schema $ quote $ Fn String (-> (Fn Task (-> String)))
         'if-tail $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn if-tail (flag) $ if flag (fn (x) $ .len $ :title x) (fn (x) 0)

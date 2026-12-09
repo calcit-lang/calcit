@@ -8,7 +8,7 @@
       :init-fn 'type-fail-directional-explicit-dynamic.main/main!
       :mode :native
       :reload-fn 'type-fail-directional-explicit-dynamic.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'type-fail-directional-explicit-dynamic.main

@@ -7,7 +7,7 @@
       :init-fn 'type-fail-callback-contravariance.main/reject-wrong-arity
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :default $ {}
@@ -15,35 +15,35 @@
       :init-fn 'type-fail-callback-contravariance.main/accept-callbacks
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :rest-for-fixed $ {} (:description |)
       :init-fn 'type-fail-callback-contravariance.main/reject-nominal-rest-for-fixed
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :result $ {} (:description |)
       :init-fn 'type-fail-callback-contravariance.main/reject-open-result
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :reverse $ {} (:description |)
       :init-fn 'type-fail-callback-contravariance.main/reject-nominal-callback
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :reverse-rest $ {} (:description |)
       :init-fn 'type-fail-callback-contravariance.main/reject-nominal-rest-callback
       :mode :native
       :reload-fn 'type-fail-callback-contravariance.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'type-fail-callback-contravariance.main

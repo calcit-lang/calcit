@@ -96,10 +96,6 @@ pub enum CalcitProc {
   NativeEnumValidate,
   #[strum(serialize = "&display-stack")]
   NativeDisplayStack,
-  #[strum(serialize = "&methods-of")]
-  NativeMethodsOf,
-  #[strum(serialize = "&inspect-methods")]
-  NativeInspectMethods,
   #[strum(serialize = "&trait-call")]
   NativeTraitCall,
   #[strum(serialize = "&inspect-type")]
@@ -713,8 +709,8 @@ impl CalcitProc {
     use CalcitProc::*;
     match self {
       GenerateId | Range | NativeListRange => 2,
-      NativeInspectMethods | NativeInspectType | Trim | NativeStrSlice | Sort | NativeListSort | NativeListSlice | NativeStructNth
-      | NativeFsReadDir | ReadDir | ParseCirruEdn | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable | NativeTraitNew => 1,
+      NativeInspectType | Trim | NativeStrSlice | Sort | NativeListSort | NativeListSlice | NativeStructNth | NativeFsReadDir
+      | ReadDir | ParseCirruEdn | FormatCirru | FormatCirruEdn | Raise | Todo | Unreachable | NativeTraitNew => 1,
       _ => 0,
     }
   }
@@ -770,7 +766,6 @@ mod tests {
       CalcitProc::GenerateId,
       CalcitProc::Range,
       CalcitProc::NativeListRange,
-      CalcitProc::NativeInspectMethods,
       CalcitProc::NativeInspectType,
       CalcitProc::Trim,
       CalcitProc::NativeStrSlice,
@@ -813,7 +808,6 @@ mod tests {
       (CalcitProc::Unreachable, ProcArity { min: 0, max: Some(1) }),
       (CalcitProc::Range, ProcArity { min: 1, max: Some(3) }),
       (CalcitProc::NativeListRange, ProcArity { min: 1, max: Some(3) }),
-      (CalcitProc::NativeInspectMethods, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::NativeInspectType, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::Trim, ProcArity { min: 1, max: Some(2) }),
       (CalcitProc::NativeStrSlice, ProcArity { min: 2, max: Some(3) }),

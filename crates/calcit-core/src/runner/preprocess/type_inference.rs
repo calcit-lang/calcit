@@ -2533,7 +2533,7 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
 
         // Import: could be a function, try to get its return type
         Calcit::Import(CalcitImport { ns, def, .. }) => {
-          if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-await" {
+          if matches!(ns.as_ref(), calcit::CORE_NS | crate::ffi_boundary::JS_FFI_NS) && def.as_ref() == "js-await" {
             return xs
               .get(1)
               .and_then(|value| resolve_type_value(value, scope_types))

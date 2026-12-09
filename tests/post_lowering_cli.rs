@@ -554,22 +554,22 @@ fn past_lowering_regressions_pass_post_lowering_validation() {
     (
       "write-open-map",
       "quote $ defn write-open-map (db) $ assoc-in db ([] :repo :current) |main",
-      "quote $ Fn (Map Tag Dynamic) (-> $ Map Tag Dynamic)",
+      "quote $ Fn (Map Tag Dynamic) (-> $ Map Tag Dynamic) (:open :reflect)",
     ),
     (
       "write-generic-key",
       "quote $ defn write-generic-key (db key) $ assoc-in db ([] key :current) |main",
-      "quote $ Fn (Map K Dynamic) K (-> $ Map K Dynamic) (:generics K)",
+      "quote $ Fn (Map K Dynamic) K (-> $ Map K Dynamic) (:generics K) (:open :reflect)",
     ),
     (
       "write-nested-prefix",
       "quote $ defn write-nested-prefix (db) $ assoc-in db ([] :repo |current :value) |main",
-      "quote $ Fn (Map Tag $ Map String Dynamic) (-> $ Map Tag $ Map String Dynamic)",
+      "quote $ Fn (Map Tag $ Map String Dynamic) (-> $ Map Tag $ Map String Dynamic) (:open :reflect)",
     ),
     (
       "update-open-map",
-      "quote $ defn update-open-map (db) $ update-in db ([] :current) $ fn (value) (hint-fn $ Fn (Option Dynamic) (-> String)) |main",
-      "quote $ Fn (Map Tag Dynamic) (-> $ Map Tag Dynamic)",
+      "quote $ defn update-open-map (db) $ update-in db ([] :current) $ fn (value) (hint-fn $ Fn (Option Dynamic) (-> String) (:open :reflect)) |main",
+      "quote $ Fn (Map Tag Dynamic) (-> $ Map Tag Dynamic) (:open :reflect)",
     ),
   ] {
     define(&snapshot, name, code, schema, false);

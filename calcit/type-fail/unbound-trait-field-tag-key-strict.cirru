@@ -27,7 +27,7 @@
             let
                 host $ unsafe-coerce (js-object) type-fail-unbound-trait-field-tag-key-strict.main/Host
                 style $ host :style
-              js-set style :width |100px
+              calcit.js/js-set style :width |100px
               , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)

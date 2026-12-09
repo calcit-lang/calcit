@@ -71,10 +71,10 @@
           :code $ quote $ defn main! ()
             let
                 transport $ make-local-transport
-                ok-some $ js-await $ run-order-roundtrip transport "|  Notebook  " 3 true |rush
-                ok-none $ js-await $ run-order-roundtrip transport |Book 2 false |
-                err-empty $ js-await $ run-order-roundtrip transport "|   " 1 false |
-                err-qty $ js-await $ run-order-roundtrip transport |Pen 0 false |
+                ok-some $ calcit.js/js-await $ run-order-roundtrip transport "|  Notebook  " 3 true |rush
+                ok-none $ calcit.js/js-await $ run-order-roundtrip transport |Book 2 false |
+                err-empty $ calcit.js/js-await $ run-order-roundtrip transport "|   " 1 false |
+                err-qty $ calcit.js/js-await $ run-order-roundtrip transport |Pen 0 false |
               println ok-some
               println ok-none
               println err-empty
@@ -103,9 +103,9 @@
                           json-stringify $ encode-map-as
                             contract/result->wire $ contract/fulfill-order req
                             , contract/OrderResultWire
-                new js/Promise $ fn (resolve _reject)
+                calcit.js/new js/Promise $ fn (resolve _reject)
                   resolve $ js-object (:status 200)
-                    :text $ fn () $ new js/Promise
+                    :text $ fn () $ calcit.js/new js/Promise
                       fn (resolve-text _reject-text) (resolve-text reply-json)
           :examples $ []
           :schema $ quote $ Fn (-> JsObject) (:features :js-ffi) (:open :decode)
@@ -115,10 +115,10 @@
             try
               let
                   client $ js-cast raw-client TransportClientHost
-                  raw-resp $ js-await $ client .post-json endpoint body-json
+                  raw-resp $ calcit.js/js-await $ client .post-json endpoint body-json
                   resp $ js-cast raw-resp TransportResponseHost
                   status $ .-status resp
-                  raw-text $ js-await $ resp .text
+                  raw-text $ calcit.js/js-await $ resp .text
                 match (try-decode-map-as raw-text String)
                   (:err reason)
                     Result :err $ contract/AppError :transport-error reason
@@ -148,7 +148,7 @@
                 note $ if has-note? (Some note-text)
                   assert-type None $ Option String
                 req $ contract/CreateOrderReq :title title :quantity qty :note note
-                outcome $ js-await $ submit-order raw-client req
+                outcome $ calcit.js/js-await $ submit-order raw-client req
               format-client-outcome outcome
           :examples $ []
           :schema $ quote $ Fn JsObject String Number Bool String (-> String) (:features :js-ffi) (:async)
@@ -157,7 +157,7 @@
           :code $ quote $ defn submit-order (raw-client req)
             let
                 payload-json $ encode-order-req req
-                wire-res $ js-await $ post-order-json raw-client |/orders payload-json
+                wire-res $ calcit.js/js-await $ post-order-json raw-client |/orders payload-json
               match wire-res
                 (:err err) (Result :err err)
                 (:ok body-text) (decode-order-result body-text)

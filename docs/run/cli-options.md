@@ -352,7 +352,7 @@ programs that deliberately exercise open `Dynamic` idioms, such as Calcit's own
 the same effect for every command of a run; Calcit's own CI check-all uses it for
 its fixture programs.
 
-普通业务与库代码中残留的运行时谓词（`nil?`/`non-nil?`、`type-of`、`data-view` 及 `list?`/`map?` 等）默认以 `E_RUNTIME_TYPE_PREDICATE` 阻断；`--deny-migration-warnings`（或环境变量 `CALCIT_DENY_MIGRATION_WARNINGS=1`）会进一步将显式 `(:open :reflect)` / `(:open :decode)` 边界上降级保留的 `W_RUNTIME_TYPE_PREDICATE` 警告升格为阻断错误，覆盖 `--check-only`（含 `--ns` / `--incremental`）、直接运行与 `js` / `wasm` / `wasi`，用于核对已清零运行时谓词的仓库。
+普通业务与库代码中残留的运行时谓词（`nil?`/`non-nil?`、`type-of` 及 `list?`/`map?` 等）默认以 `E_RUNTIME_TYPE_PREDICATE` 阻断；`--deny-migration-warnings`（或环境变量 `CALCIT_DENY_MIGRATION_WARNINGS=1`）会进一步将显式 `(:open :reflect)` / `(:open :decode)` 边界上降级保留的 `W_RUNTIME_TYPE_PREDICATE` 警告升格为阻断错误，覆盖 `--check-only`（含 `--ns` / `--incremental`）、直接运行与 `js` / `wasm` / `wasi`，用于核对已清零运行时谓词的仓库。
 `calcit analyze weak-types --only legacy-migration [--summary-only] [--format edn|json]` 提供只读的静态源码盘点（汇总 `legacy-nil`、`legacy-dynamic-style` 与 `runtime-type-predicate`），`calcit fix --rule legacy-comment-nil-v1` 可安全将丢弃位置或 `Unit` 尾位置的空 `(;nil)` 自动改写为 `&unit`。
 
 ```bash
@@ -432,7 +432,7 @@ whose structured contract does not claim the generic relationship.
 当显式开放的值（由 `hint-fn` 或 schema 声明为 `Dynamic`、`List<Dynamic>` 等的参数，或用 `let` 从中取出的元素）
 进入不含泛型关系的具体参数时，例如
 `Fn(Number) -> Number` 的参数、`inc` 的参数或 `Data :number` 的 payload，严格模式报告
-`E_CALL_ARGUMENT_UNPROVEN`，并定位到该实参。先用谓词收窄、`data-view` 分类或 decode 证明值的类型，
+`E_CALL_ARGUMENT_UNPROVEN`，并定位到该实参。先用谓词收窄或 decode 证明值的类型，
 再调用具体函数；开放值仍可保存、转交给 `Dynamic` 参数或经泛型函数传递。
 
 If a typed operation directly introduced the open value, the error includes a

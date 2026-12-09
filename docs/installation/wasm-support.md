@@ -54,7 +54,7 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 | stderr 与多参数单行日志 | supported | core 以 `channel=1/2` 区分 stdout/stderr，每次表层调用只发出一次 host call；WASI 使用标准通道。全部参数先按从左到右顺序求值，再格式化输出 | `calcit.core/dbg#registered-stderr-returns-unit`、`registered-log-arguments-evaluate-once-in-order` |
 | 局部 `ref`、`deref` 与 `reset!` | supported-with-type-evidence | 可在函数间传递同一单元，闭包读取别名写入的新值。创建或写入时需要确定 payload 的存储类型 | `calcit.core/deref#closure-reads-shared-local-ref`、`calcit.core/reset!#returns-assigned-scalar` 和 arena 压实测试 |
 | `add-watch!` / `remove-watch!` | unsupported | WASM/WASI 暂不支持注册或移除观察者 | `calcit.core/add-watch!#registers-once-and-preserves-callback-order` |
-| 运行时 quote 值、`macroexpand`、`format-to-lisp` 非静态表达式 | unsupported | 宏在编译前展开，不受影响 | `calcit.core/deftrait#requires-head-accepts-bare-and-quoted`、`calcit.core/data-view#classifies-symbol-struct-ref` 排除项 |
+| 运行时 quote 值、`macroexpand`、`format-to-lisp` 非静态表达式 | unsupported | 宏在编译前展开，不受影响 | `calcit.core/deftrait#requires-head-accepts-bare-and-quoted` 排除项 |
 | `turn-tag` / `to-tag` 运行时转换 | unsupported | 需要运行时 tag interning（`E_WASM_TAG_CONVERSION`） | `calcit.core/filter-map-kv#preserves-captured-generic-relations` 排除项 |
 | `format-cirru-edn`、`try-parse-cirru-edn-as` | supported-with-type-evidence | 需要闭合静态类型与数据形状（`E_WASM_EDN_*`），见 [WASM 编译与验证](../../scripts/wasm-validation.md#cirru-edn-格式化边界) | `scripts/check-parse-boundary.mjs` |
 | `decode-map-as`、`try-decode-map-as`、`encode-map-as`、`parse-cirru-edn-as` | supported-with-type-evidence | `decode-map-as` / `try-decode-map-as` / `encode-map-as` 复用闭合 `DataShapeGraph` 编解码受支持的标量种类（`Nil`、`Unit`、`Bool`、`Number` 与数值 refinement、`String`、`Tag`）、开放原样透传节点 `Dynamic`（含声明为 `Dynamic` 的 Struct 字段，编码时无需标量类型证据）、容器（`List`、`Tuple`、`Set`、`Map`）及名义 `Struct` / `Enum` / `Option` / `Result`；`parse-cirru-edn-as` 支持上述闭合标量、`List`、标量键 `Map` 及 `Struct` / `Enum`。编译期排除项与运行期失败严格区分：不支持的图节点（`Union`、`Ref`、`Symbol`、`Buffer`、`CirruQuote`，以及 `parse-cirru-edn-as` 中的 `Tuple` / `Set`）在 WASM 编译期以 `E_WASM_EDN_SHAPE` 拒绝模块，`decode-map-as` / `try-decode-map-as` 中缺少具体静态 `:tag` 证据的开放 `Tag` 节点，以及 `encode-map-as` 中缺少具体静态类型证据的开放 `Nil` / `Unit` / `Bool` / `Number` / `Numeric` / `Tag` 标量节点或开放 `Option` 节点在编译期以 `E_WASM_NIL_TYPE_EVIDENCE` 拒绝，共享节点展开超限在编译期以 `E_WASM_EDN_DEPTH` 拒绝；已通过编译的受支持形状在运行期遇到值或范围不匹配时，`try-decode-map-as` 返回 `Result :err`，`decode-map-as`、`encode-map-as` 与 `parse-cirru-edn-as` 在运行期 trap | `calcit.core/decode-map-as#decodes-struct-and-option`、`calcit.core/try-decode-map-as#result-contract`、`calcit.core/encode-map-as#round-trips-struct-and-option`、`calcit.core/encode-map-as#encodes-structs-inside-enum-payloads`、`calcit.core/try-parse-cirru-edn-as#parse-form-inside-typed-nth` |
@@ -98,8 +98,6 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 &get-def-doc
 &get-def-schema
 &get-os
-&inspect-methods
-&methods-of
 &read-dir
 &read-file
 &reset-gensym-index!
