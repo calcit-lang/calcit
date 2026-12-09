@@ -3119,3 +3119,144 @@ fn typed_ir_js_executes_try_struct_to_map() {
     String::from_utf8_lossy(&node_out.stdout)
   );
 }
+
+#[test]
+fn typed_ir_js_reports_diagnostic_coordinates_and_multiple_errors_in_single_pass() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("multi-diag.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |diag-coords-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.diag/main!) (:mode :js) (:reload-fn 'demo.diag/main!) (:target :node)
+      :feature-policy $ {} (:io :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.diag $ %{} 'FileEntry
+      :defs $ {}
+        'second-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn second-dyn (flag)
+            let
+                items $ &{} (if flag :a :c) (ref 1) :b |two
+              if (<= (&map:count items) 2) &unit &unit
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Unit) (:features :io)
+        'multi-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn multi-dyn (flag text)
+            let
+                chosen $ if flag (js/JSON.stringify text) |fallback
+                mixed $ &{} (if flag :a :b) (ref 1) :c :two
+              if (<= (&map:count mixed) 2) &unit &unit
+          :examples $ []
+          :schema $ quote $ Fn Bool String (-> Unit) (:features :io :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              multi-dyn true |hello
+              second-dyn true
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.diag
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write multi-diag snapshot");
+
+  // Baseline native check passes (reproducing #3309 where --check-only passes while JS target audit rejects).
+  let native_check = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["--check-only", "--all-defs"])
+    .output()
+    .expect("run native check-only");
+  assert!(
+    native_check.status.success(),
+    "native check-only unexpectedly failed:\n{}\n{}",
+    String::from_utf8_lossy(&native_check.stdout),
+    String::from_utf8_lossy(&native_check.stderr)
+  );
+
+  for js_args in [
+    &["js", "--check-only"][..],
+    &["js", "--typed-ir", "--emit-path", emit_path.to_str().unwrap()][..],
+  ] {
+    let out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+      .env("HOME", root.path())
+      .env("NO_COLOR", "1")
+      .args(["--tips-level", "none"])
+      .arg(&snapshot_path)
+      .args(js_args)
+      .output()
+      .expect("run calcit js command");
+    assert!(!out.status.success(), "expected JS check/emit failure");
+    let combined = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(
+      combined.contains("6 error(s)"),
+      "expected all 6 independent audit + CoreLint errors in a single pass ({js_args:?}), got:\n{combined}"
+    );
+    assert!(
+      combined.contains("demo.diag/multi-dyn @3.1.0.1 [type-mismatch]"),
+      "expected CoreLint TypeMismatch with @3.1.0.1 coord in the same pass, got:\n{combined}"
+    );
+    assert!(
+      combined.contains("demo.diag/multi-dyn @") && combined.contains("if (then:"),
+      "expected @coord + `if (then:` label for multi-dyn, got:\n{combined}"
+    );
+    assert!(
+      combined.contains("map (2 entries, values:") && combined.contains("-> map<:tag,dynamic>"),
+      "expected specific map value summary, got:\n{combined}"
+    );
+    assert!(
+      combined.contains("demo.diag/second-dyn @"),
+      "expected @coord for second-dyn in the same run, got:\n{combined}"
+    );
+    assert!(
+      !combined.contains("[expr `dynamic`]"),
+      "must not emit bare [expr `dynamic`] fallback, got:\n{combined}"
+    );
+  }
+
+  let analyze_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["analyze", "typed-ir", "--format", "json"])
+    .output()
+    .expect("run analyze typed-ir json");
+  assert!(
+    analyze_out.status.success(),
+    "analyze typed-ir json failed:\n{}\n{}",
+    String::from_utf8_lossy(&analyze_out.stdout),
+    String::from_utf8_lossy(&analyze_out.stderr)
+  );
+  let doc: serde_json::Value = serde_json::from_slice(&analyze_out.stdout).expect("parse analyze typed-ir json");
+  let js_dyn = doc["data"]["js_target"]["dynamic_expressions"]
+    .as_array()
+    .expect("js_target.dynamic_expressions array");
+  assert!(
+    js_dyn.iter().any(|v| v
+      .as_str()
+      .is_some_and(|s| s.contains("demo.diag/multi-dyn @") && s.contains("if (then:"))),
+    "expected @coord in js_target.dynamic_expressions: {js_dyn:?}"
+  );
+  assert!(
+    js_dyn.iter().any(|v| v
+      .as_str()
+      .is_some_and(|s| s.contains("demo.diag/second-dyn @") && s.contains("map (2 entries"))),
+    "expected second-dyn @coord in js_target.dynamic_expressions: {js_dyn:?}"
+  );
+  let core_lint_errors = doc["data"]["core_lint"]["errors"].as_array().expect("core_lint.errors array");
+  assert!(
+    core_lint_errors.iter().any(|e| {
+      e["owner"] == "demo.diag/multi-dyn"
+        && e["kind"] == "dynamic-leakage"
+        && e["location"]["ns"] == "demo.diag"
+        && e["location"]["def"] == "multi-dyn"
+        && e["location"]["coord"].as_array().is_some_and(|c| !c.is_empty())
+    }),
+    "expected structured location on core_lint.errors: {core_lint_errors:?}"
+  );
+}

@@ -2197,6 +2197,7 @@ impl<'a> FnLowerCtx<'a> {
           sym: tmp.sym.clone(),
           idx: tmp.idx,
         },
+        location: None,
       };
       let synth_match = TypedExpr {
         ty: expr.ty.clone(),
@@ -2205,6 +2206,7 @@ impl<'a> FnLowerCtx<'a> {
           enum_def: enum_def.clone(),
           arms: arms.to_vec(),
         },
+        location: None,
       };
       let synth_let = TypedExpr {
         ty: expr.ty.clone(),
@@ -2217,6 +2219,7 @@ impl<'a> FnLowerCtx<'a> {
           init: Box::new(scrutinee.clone()),
           body: vec![synth_match],
         },
+        location: None,
       };
       return self.lower_expr(&synth_let, live_out, outer_reuse);
     }

@@ -1390,6 +1390,20 @@ pub struct NodeLocation {
   pub coord: Arc<Vec<u16>>,
 }
 
+impl Serialize for NodeLocation {
+  fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+  where
+    S: serde::Serializer,
+  {
+    use serde::ser::SerializeStruct;
+    let mut state = serializer.serialize_struct("NodeLocation", 3)?;
+    state.serialize_field("ns", self.ns.as_ref())?;
+    state.serialize_field("def", self.def.as_ref())?;
+    state.serialize_field("coord", self.coord.as_ref())?;
+    state.end()
+  }
+}
+
 impl From<NodeLocation> for Edn {
   fn from(v: NodeLocation) -> Self {
     Edn::map_from_iter([
@@ -1411,13 +1425,7 @@ impl fmt::Display for NodeLocation {
     if self.coord.is_empty() {
       write!(f, "{}/{}", self.ns, self.def)
     } else {
-      write!(
-        f,
-        "{}/{} @{}",
-        self.ns,
-        self.def,
-        self.coord.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")
-      )
+      write!(f, "{}/{} @{}", self.ns, self.def, self.coord_string())
     }
   }
 }
@@ -1425,6 +1433,15 @@ impl fmt::Display for NodeLocation {
 impl NodeLocation {
   pub fn new(ns: Arc<str>, def: Arc<str>, coord: Arc<Vec<u16>>) -> Self {
     NodeLocation { ns, def, coord }
+  }
+
+  /// Return the dot-joined AST coordinate string, or empty when no coordinate is set.
+  pub fn coord_string(&self) -> String {
+    if self.coord.is_empty() {
+      String::new()
+    } else {
+      self.coord.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(".")
+    }
   }
 }
 
