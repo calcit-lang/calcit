@@ -225,8 +225,21 @@ fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &
   let mut reached: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   let mut queue: Vec<(Arc<str>, Arc<str>)> = Vec::new();
   for (ns, module) in &program.modules {
-    if crate::emit_wasm::realtime_server::same_package(ns, entry_ns) {
-      for def_name in module.defs.keys() {
+    let is_entry_pkg = crate::emit_wasm::realtime_server::same_package(ns, entry_ns);
+    for (def_name, def) in &module.defs {
+      // Seed entry-package definitions plus all unconditionally retained foreign
+      // definitions (such as `defimpl` methods and helper functions) so any foreign
+      // `defwasm-export` / `defwasm-import` they call is retained rather than pruned.
+      let is_foreign_prunable = !is_entry_pkg
+        && matches!(
+          &def.kind,
+          TypedDefKind::Function(tf)
+            if matches!(
+              tf.export_kind,
+              TypedExportKind::WasmExport { .. } | TypedExportKind::WasmImport { .. }
+            )
+        );
+      if !is_foreign_prunable {
         let key = (ns.clone(), def_name.clone());
         if reached.insert(key.clone()) {
           queue.push(key);
@@ -576,65 +589,85 @@ fn build_spread_call_expr(
   }
 }
 
-fn wrap_spread_let_with_optional_callee(
+fn is_trivial_spread_operand(expr: &TypedExpr) -> bool {
+  matches!(
+    expr.kind,
+    TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. }
+  )
+}
+
+fn wrap_spread_bindings_in_source_order(
   target: SpreadCallTarget,
   callee_expr: TypedExpr,
+  prefix: Vec<TypedExpr>,
   spread_binding: TypedParam,
   spread_init: TypedExpr,
-  build_call: impl FnOnce(SpreadCallTarget, TypedExpr) -> TypedExpr,
+  build_inner: impl FnOnce(SpreadCallTarget, TypedExpr, Vec<TypedExpr>) -> TypedExpr,
   next_synth_idx: &mut u16,
-  ret_ty: Arc<CalcitTypeAnnotation>,
 ) -> TypedExprKind {
-  match target {
-    SpreadCallTarget::Direct(ns, def) => {
-      let inner_call = build_call(SpreadCallTarget::Direct(ns, def), callee_expr);
-      TypedExprKind::Let {
-        binding: spread_binding,
-        init: Box::new(spread_init),
-        body: vec![inner_call],
+  let mut bindings: Vec<(TypedParam, TypedExpr)> = Vec::new();
+
+  let bound_callee = match target {
+    SpreadCallTarget::Dynamic if !is_trivial_spread_operand(&callee_expr) => {
+      let c_idx = *next_synth_idx;
+      *next_synth_idx = next_synth_idx.wrapping_add(1);
+      let c_sym: Arc<str> = Arc::from(format!("__callee_{c_idx}"));
+      let c_ty = callee_expr.ty.clone();
+      bindings.push((
+        TypedParam {
+          sym: c_sym.clone(),
+          idx: c_idx,
+          ty: c_ty.clone(),
+        },
+        callee_expr,
+      ));
+      TypedExpr {
+        ty: c_ty,
+        kind: TypedExprKind::Local { sym: c_sym, idx: c_idx },
       }
     }
-    SpreadCallTarget::Dynamic => {
-      if matches!(callee_expr.kind, TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. }) {
-        let inner_call = build_call(SpreadCallTarget::Dynamic, callee_expr);
-        TypedExprKind::Let {
-          binding: spread_binding,
-          init: Box::new(spread_init),
-          body: vec![inner_call],
-        }
-      } else {
-        let c_idx = *next_synth_idx;
-        *next_synth_idx = next_synth_idx.wrapping_add(1);
-        let c_sym: Arc<str> = Arc::from(format!("__callee_{c_idx}"));
-        let c_ty = callee_expr.ty.clone();
-        let callee_local = TypedExpr {
-          ty: c_ty.clone(),
-          kind: TypedExprKind::Local {
-            sym: c_sym.clone(),
-            idx: c_idx,
-          },
-        };
-        let inner_call = build_call(SpreadCallTarget::Dynamic, callee_local);
-        let inner_let = TypedExpr {
-          ty: ret_ty,
-          kind: TypedExprKind::Let {
-            binding: spread_binding,
-            init: Box::new(spread_init),
-            body: vec![inner_call],
-          },
-        };
-        TypedExprKind::Let {
-          binding: TypedParam {
-            sym: c_sym,
-            idx: c_idx,
-            ty: c_ty,
-          },
-          init: Box::new(callee_expr),
-          body: vec![inner_let],
-        }
-      }
+    _ => callee_expr,
+  };
+
+  let mut bound_prefix = Vec::with_capacity(prefix.len());
+  for arg in prefix {
+    if is_trivial_spread_operand(&arg) {
+      bound_prefix.push(arg);
+    } else {
+      let a_idx = *next_synth_idx;
+      *next_synth_idx = next_synth_idx.wrapping_add(1);
+      let a_sym: Arc<str> = Arc::from(format!("__arg_{a_idx}"));
+      let a_ty = arg.ty.clone();
+      bindings.push((
+        TypedParam {
+          sym: a_sym.clone(),
+          idx: a_idx,
+          ty: a_ty.clone(),
+        },
+        arg,
+      ));
+      bound_prefix.push(TypedExpr {
+        ty: a_ty,
+        kind: TypedExprKind::Local { sym: a_sym, idx: a_idx },
+      });
     }
   }
+
+  bindings.push((spread_binding, spread_init));
+
+  let mut acc = build_inner(target, bound_callee, bound_prefix);
+  let acc_ty = acc.ty.clone();
+  for (binding, init) in bindings.into_iter().rev() {
+    acc = TypedExpr {
+      ty: acc_ty.clone(),
+      kind: TypedExprKind::Let {
+        binding,
+        init: Box::new(init),
+        body: vec![acc],
+      },
+    };
+  }
+  acc.kind
 }
 
 fn rewrite_variadic_calls_in_fn(func: &mut TypedFn, self_variadic: Option<&VariadicFnSpec>, ctx: &VariadicRewriteCtx) {
@@ -785,10 +818,16 @@ fn rewrite_variadic_calls_in_expr(
       }
       let clean_m = method.trim_start_matches('.').trim_start_matches(':');
       let recv_eff_ty = infer_raw_callable_ty(receiver, ctx, local_env);
+      let recv_clean = unwrap_schema_alias(recv_eff_ty.as_ref()).unwrap_or_else(|| recv_eff_ty.clone());
       let mut owners = Vec::new();
-      collect_nominal_owner_keys("", recv_eff_ty.as_ref(), &mut owners);
+      collect_nominal_owner_keys("", recv_clean.as_ref(), &mut owners);
+      let allow_unique_fallback = owners.is_empty()
+        && matches!(
+          recv_clean.as_ref(),
+          CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) | CalcitTypeAnnotation::TypeSlot(_)
+        );
       let m_spec = ctx.lookup_variadic_method_for_owners(&owners, clean_m).or_else(|| {
-        if owners.is_empty() {
+        if allow_unique_fallback {
           ctx.lookup_unique_variadic_method_by_name(clean_m)
         } else {
           None
@@ -892,10 +931,7 @@ fn rewrite_variadic_calls_in_expr(
       if let Some(spec) = self_variadic
         && args.len() >= spec.fixed_arity
       {
-        let already_packed = args.len() == spec.fixed_arity + 1 && extract_list_elem_type(args[spec.fixed_arity].ty.as_ref()).is_some();
-        if !already_packed {
-          pack_variadic_tail_args(args, spec);
-        }
+        pack_variadic_tail_args(args, spec);
       }
     }
     TypedExprKind::CallDirect {
@@ -1036,15 +1072,15 @@ fn rewrite_variadic_calls_in_expr(
                 };
                 let slice_list_ty = Arc::new(CalcitTypeAnnotation::List(slice_elem_ty));
 
-                let mut call_args = prefix;
+                let mut tail_args = Vec::with_capacity(needed + 1);
                 for k in 0..needed {
                   let raw_p_ty = v_spec
                     .fixed_param_tys
-                    .get(call_args.len())
+                    .get(prefix.len() + k)
                     .cloned()
                     .unwrap_or_else(|| inferred_sp_elem.clone());
                   let p_ty = merge_type_evidence(&raw_p_ty, &inferred_sp_elem);
-                  call_args.push(TypedExpr {
+                  tail_args.push(TypedExpr {
                     ty: p_ty,
                     kind: TypedExprKind::CallProc {
                       proc: CalcitProc::NativeListNth,
@@ -1064,7 +1100,7 @@ fn rewrite_variadic_calls_in_expr(
                     },
                   });
                 }
-                call_args.push(TypedExpr {
+                tail_args.push(TypedExpr {
                   ty: slice_list_ty,
                   kind: TypedExprKind::CallProc {
                     proc: CalcitProc::NativeListSlice,
@@ -1090,14 +1126,17 @@ fn rewrite_variadic_calls_in_expr(
                   idx: sp_idx,
                   ty: sp_ty,
                 };
-                expr.kind = wrap_spread_let_with_optional_callee(
+                expr.kind = wrap_spread_bindings_in_source_order(
                   target,
                   callee_expr,
+                  prefix,
                   spread_binding,
                   spread_list,
-                  |t, c| build_spread_call_expr(t, c, call_args, ret_ty.clone()),
+                  move |t, c, mut bound_prefix| {
+                    bound_prefix.extend(tail_args);
+                    build_spread_call_expr(t, c, bound_prefix, ret_ty)
+                  },
                   next_synth_idx,
-                  expr.ty.clone(),
                 );
                 return;
               }
@@ -1124,10 +1163,10 @@ fn rewrite_variadic_calls_in_expr(
                 spread_list.ty.clone()
               };
 
-              let mut call_args = prefix;
+              let mut tail_args = Vec::with_capacity(needed);
               for k in 0..needed {
-                let p_ty = param_tys[call_args.len()].clone();
-                call_args.push(TypedExpr {
+                let p_ty = param_tys[prefix.len() + k].clone();
+                tail_args.push(TypedExpr {
                   ty: p_ty,
                   kind: TypedExprKind::CallProc {
                     proc: CalcitProc::NativeListNth,
@@ -1149,19 +1188,64 @@ fn rewrite_variadic_calls_in_expr(
               }
 
               let ret_ty = expr.ty.clone();
+              let sp_ref = TypedExpr {
+                ty: sp_ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: sp_sym.clone(),
+                  idx: sp_idx,
+                },
+              };
               let spread_binding = TypedParam {
                 sym: sp_sym,
                 idx: sp_idx,
                 ty: sp_ty,
               };
-              expr.kind = wrap_spread_let_with_optional_callee(
+              expr.kind = wrap_spread_bindings_in_source_order(
                 target,
                 callee_expr,
+                prefix,
                 spread_binding,
                 spread_list,
-                |t, c| build_spread_call_expr(t, c, call_args, ret_ty.clone()),
+                move |t, c, mut bound_prefix| {
+                  bound_prefix.extend(tail_args);
+                  let inner_call = build_spread_call_expr(t, c, bound_prefix, ret_ty.clone());
+                  TypedExpr {
+                    ty: ret_ty,
+                    kind: TypedExprKind::If {
+                      cond: Box::new(TypedExpr {
+                        ty: Arc::new(CalcitTypeAnnotation::Bool),
+                        kind: TypedExprKind::CallProc {
+                          proc: CalcitProc::NativeEquals,
+                          args: vec![
+                            TypedExpr {
+                              ty: Arc::new(CalcitTypeAnnotation::Number),
+                              kind: TypedExprKind::CallProc {
+                                proc: CalcitProc::NativeListCount,
+                                args: vec![sp_ref],
+                              },
+                            },
+                            TypedExpr {
+                              ty: Arc::new(CalcitTypeAnnotation::Number),
+                              kind: TypedExprKind::Literal(TypedLiteral::Number(needed as f64)),
+                            },
+                          ],
+                        },
+                      }),
+                      then_branch: Box::new(inner_call),
+                      else_branch: Box::new(TypedExpr {
+                        ty: Arc::new(CalcitTypeAnnotation::Never),
+                        kind: TypedExprKind::CallProc {
+                          proc: CalcitProc::Raise,
+                          args: vec![TypedExpr {
+                            ty: Arc::new(CalcitTypeAnnotation::String),
+                            kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("spread call arity mismatch"))),
+                          }],
+                        },
+                      }),
+                    },
+                  }
+                },
                 next_synth_idx,
-                expr.ty.clone(),
               );
               return;
             }
@@ -1294,9 +1378,12 @@ fn canonicalize_variadic_types_in_expr(expr: &mut TypedExpr) {
     TypedExprKind::TupleNth { tuple, .. }
     | TypedExprKind::StructFieldGet { target: tuple, .. }
     | TypedExprKind::DynBox { value: tuple, .. }
-    | TypedExprKind::AnyBox { value: tuple, .. }
-    | TypedExprKind::AnyDowncast { boxed: tuple, .. } => {
+    | TypedExprKind::AnyBox { value: tuple, .. } => {
       canonicalize_variadic_types_in_expr(tuple);
+    }
+    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
+      *target_ty = canonicalize_variadic_fn_ty(target_ty);
+      canonicalize_variadic_types_in_expr(boxed);
     }
     TypedExprKind::MapLiteral { key_ty, val_ty, entries } => {
       *key_ty = canonicalize_variadic_fn_ty(key_ty);
@@ -3568,11 +3655,11 @@ fn numeric_refinement_for_core_converter(name: &str) -> Option<calcit_core::calc
     "number->int8" => Some(Int8),
     "number->int16" => Some(Int16),
     "number->int32" => Some(Int32),
-    "number->int64" | "number->isize" => Some(Int64),
+    "number->int64" => Some(Int64),
     "number->uint8" => Some(UInt8),
     "number->uint16" => Some(UInt16),
     "number->uint32" => Some(UInt32),
-    "number->uint64" | "number->usize" => Some(UInt64),
+    "number->uint64" => Some(UInt64),
     "number->float32" => Some(Float32),
     "number->float64" => Some(Float64),
     _ => None,
@@ -19236,8 +19323,8 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("try-parse-cirru-edn-as", args, 2)?;
         self.emit_try_parse_cirru_edn_as(expr_ty, &args[0], &args[1])
       }
-      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->isize" | "number->uint8" | "number->uint16"
-      | "number->uint32" | "number->uint64" | "number->usize" | "number->float32" | "number->float64" => {
+      "number->int8" | "number->int16" | "number->int32" | "number->int64" | "number->uint8" | "number->uint16" | "number->uint32"
+      | "number->uint64" | "number->float32" | "number->float64" => {
         self.expect_arity(name, args, 1)?;
         let refinement = numeric_refinement_for_core_converter(name).expect("matched numeric converter");
         let fallback_res = CalcitTypeAnnotation::TypeRef(
@@ -19262,45 +19349,38 @@ impl<'a> FnCodegen<'a> {
         let n_tmp = self.alloc_local(ValType::F64);
         self.emit(Instruction::LocalSet(n_tmp));
 
-        // Finite check: `(n - n) == 0.0` is 1 iff `n` is finite in IEEE-754.
-        self.emit(Instruction::LocalGet(n_tmp));
-        self.emit(Instruction::LocalGet(n_tmp));
-        self.emit(Instruction::F64Sub);
-        self.emit(Instruction::F64Const(Ieee64::from(0.0)));
-        self.emit(Instruction::F64Eq);
-
         match name {
-          "number->float64" => {}
+          "number->float64" => {
+            // `CalcitNumericRefinement::Float64::accepts` accepts every `Number`, including `NaN`.
+            self.emit(Instruction::I32Const(1));
+          }
           "number->float32" => {
-            let promoted = self.alloc_local(ValType::F64);
+            // Matches `!value.is_nan() && (value as f32) as f64 == value`:
+            // `f64.eq` rejects `NaN`, accepts `+-inf`, and accepts exact finite values only.
             self.emit(Instruction::LocalGet(n_tmp));
             self.emit(Instruction::F32DemoteF64);
             self.emit(Instruction::F64PromoteF32);
-            self.emit(Instruction::LocalTee(promoted));
-            self.emit(Instruction::LocalGet(promoted));
-            self.emit(Instruction::F64Sub);
-            self.emit(Instruction::F64Const(Ieee64::from(0.0)));
-            self.emit(Instruction::F64Eq);
-            self.emit(Instruction::I32And);
-
-            self.emit(Instruction::LocalGet(promoted));
-            self.emit(Instruction::I64ReinterpretF64);
             self.emit(Instruction::LocalGet(n_tmp));
-            self.emit(Instruction::I64ReinterpretF64);
-            self.emit(Instruction::I64Eq);
-            self.emit(Instruction::I32And);
+            self.emit(Instruction::F64Eq);
           }
           _ => {
             let (min_v, max_v) = match name {
               "number->int8" => (-128.0, 127.0),
               "number->int16" => (-32768.0, 32767.0),
               "number->int32" => (-2147483648.0, 2147483647.0),
-              "number->int64" | "number->isize" => (-9007199254740991.0, 9007199254740991.0),
+              "number->int64" => (-9007199254740991.0, 9007199254740991.0),
               "number->uint8" => (0.0, 255.0),
               "number->uint16" => (0.0, 65535.0),
               "number->uint32" => (0.0, 4294967295.0),
               _ => (0.0, 9007199254740991.0),
             };
+            // Finite check: `(n - n) == 0.0` is 1 iff `n` is finite in IEEE-754.
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::LocalGet(n_tmp));
+            self.emit(Instruction::F64Sub);
+            self.emit(Instruction::F64Const(Ieee64::from(0.0)));
+            self.emit(Instruction::F64Eq);
+
             self.emit(Instruction::LocalGet(n_tmp));
             self.emit(Instruction::LocalGet(n_tmp));
             self.emit(Instruction::F64Trunc);
@@ -20265,6 +20345,10 @@ impl<'a> FnCodegen<'a> {
     for _ in 0..open_ifs {
       self.emit(Instruction::End);
       self.block_depth -= 1;
+    }
+    if open_ifs > 0 && matches!(expr_eff, CalcitTypeAnnotation::Never) {
+      self.emit(Instruction::Drop);
+      self.emit(Instruction::Unreachable);
     }
     Ok(())
   }

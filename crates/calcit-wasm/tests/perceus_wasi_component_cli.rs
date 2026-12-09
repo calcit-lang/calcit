@@ -1095,6 +1095,219 @@ fn perceus_variadic_closures_traits_first_class_and_dynamic_apply_zero_leaks() {
   );
 }
 
+#[test]
+fn perceus_variadic_and_enum_float_regressions() {
+  let snapshot = r#"{} (:package |variadic-regressions-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*ord-cell $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *ord-cell 10
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'VarLenTrait $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait VarLenTrait
+            .len $ Fn Self (& Number) (-> Number)
+          :examples $ []
+          :schema nil
+        'DummyBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct DummyBox (:v Number) (:impls VarLenTrait)
+          :examples $ []
+          :schema nil
+        'DummyBox:VarLenTrait $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl DummyBox VarLenTrait
+            .len $ fn (self & xs)
+              hint-fn $ Fn DummyBox (& Number) (-> Number)
+              &+ (:v self) (count xs)
+          :examples $ []
+          :schema nil
+        'unary-inc $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unary-inc (x) (&+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'call-unary-spread $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-unary-spread (xs)
+            apply unary-inc xs
+          :examples $ []
+          :schema $ quote $ Fn (List Number) (-> Number)
+        'unary-fn-val $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn unary-fn-val () unary-inc
+          :examples $ []
+          :schema $ quote $ Fn (-> (Fn Number (-> Number)))
+        'call-zero-empty $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-zero-empty ()
+            let
+                f $ unary-fn-val
+              apply f $ concat ([] 40) ([])
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'add-three $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn add-three (a b c) (&+ a (&+ b c))
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (-> Number)
+        'var-three-sum $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn var-three-sum (a b c & more)
+            let
+                tail-sum $ foldl more 0 $ fn (acc x)
+                  hint-fn $ Fn Number Number (-> Number)
+                  &+ acc x
+              &+ a (&+ b (&+ c tail-sum))
+          :examples $ []
+          :schema $ quote $ Fn Number Number Number (& Number) (-> Number)
+        'call-ord-fixed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-ord-fixed ()
+            &call-spread add-three @*ord-cell & (do (swap! *ord-cell inc) ([] 5 6))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'call-ord-var $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-ord-var ()
+            &call-spread var-three-sum @*ord-cell & (do (swap! *ord-cell inc) ([] 7 8 9))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+        'anon-match-never-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn anon-match-never-loop (limit)
+            loop
+                tag $ :: :go
+                acc 0
+              if (= acc limit)
+                , acc
+                match tag
+                  (:go) (recur (:: :more) (&+ acc 1))
+                  (:more) (recur (:: :done) (&+ acc 2))
+                  (:done) (recur (:: :go) acc)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'trap-fixed-surplus $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-fixed-surplus ()
+            call-unary-spread $ [] 10 20
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'trap-fixed-zero-needed-nonempty $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-fixed-zero-needed-nonempty ()
+            let
+                f $ unary-fn-val
+                tail $ [] 99
+              apply f $ concat ([] 5) tail
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                box $ DummyBox :v 1
+                _keep-impl $ .len box 2 3
+                xs $ [] 10 20 30
+                c-list-len $ if (= (.len xs) 3) 1 0
+                recur-rest-list $ fn (step & items)
+                  hint-fn $ Fn Number (& (List Number)) (-> Number)
+                  if (= step 0)
+                    count items
+                    recur 0 ([] 1 2)
+                c-recur $ if (= (recur-rest-list 1 ([] 9)) 1) 2 0
+                s-unary $ call-unary-spread ([] 10)
+                s-zero-empty $ call-zero-empty
+                c-spread-ok $ if (and (= s-unary 11) (= s-zero-empty 41)) 4 0
+                _reset $ reset! *ord-cell 10
+                ord-fixed $ call-ord-fixed
+                ord-var $ call-ord-var
+                c-order $ if (and (= ord-fixed 21) (= ord-var 35) (= @*ord-cell 12)) 8 0
+                var-fn $ fn (sep & parts)
+                  hint-fn $ Fn String (& String) (-> String)
+                  .join-string parts sep
+                boxed-var $ any:box var-fn
+                downcasted $ any:downcast boxed-var (Fn String (& String) (-> String))
+                c-any $ match downcasted
+                  (:some f) (if (= (f |- |a |b) |a-b) 16 0)
+                  (:none) 0
+                c-anon $ if (= (anon-match-never-loop 3) 3) 32 0
+                pos-inf $ &/ 1 0
+                nan-v $ &/ 0 0
+                f64-ok $ and
+                  result:ok? (number->float64 1.25)
+                  result:ok? (number->float64 pos-inf)
+                  result:ok? (number->float64 nan-v)
+                f32-ok $ and
+                  result:ok? (number->float32 0.5)
+                  result:ok? (number->float32 pos-inf)
+                  result:err? (number->float32 0.1)
+                  result:err? (number->float32 1e300)
+                  result:err? (number->float32 nan-v)
+                c-float $ if (and f64-ok f32-ok) 64 0
+              &+ c-list-len (&+ c-recur (&+ c-spread-ok (&+ c-order (&+ c-any (&+ c-anon c-float)))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+
+  let (typed, _prog_guard) = compile_snapshot_text_to_typed_program(
+    snapshot,
+    "app.main",
+    &[
+      "*ord-cell",
+      "VarLenTrait",
+      "DummyBox",
+      "DummyBox:VarLenTrait",
+      "unary-inc",
+      "call-unary-spread",
+      "unary-fn-val",
+      "call-zero-empty",
+      "add-three",
+      "var-three-sum",
+      "call-ord-fixed",
+      "call-ord-var",
+      "anon-match-never-loop",
+      "trap-fixed-surplus",
+      "trap-fixed-zero-needed-nonempty",
+      "main!",
+    ],
+  );
+  let wasm_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus variadic/enum/float regression module");
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &wasm_bytes).expect("compile regression module");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate regression module");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  let mask = main_fn.call(&mut store, ()).expect("execute regression main");
+  assert_eq!(mask, 127.0, "expected all 7 regression bits to pass, got {mask}");
+
+  let drop_globals = instance
+    .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")
+    .expect("__perceus_drop_globals");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  drop_globals.call(&mut store, ()).expect("drop_globals");
+  assert_eq!(live_allocs.call(&mut store, ()).expect("live_allocs"), 0);
+
+  let trap_surplus = instance
+    .get_typed_func::<(), f64>(&mut store, "trap-fixed-surplus")
+    .expect("trap-fixed-surplus");
+  assert!(
+    trap_surplus.call(&mut store, ()).is_err(),
+    "fixed-callee spread must reject surplus arguments"
+  );
+  let trap_zero = instance
+    .get_typed_func::<(), f64>(&mut store, "trap-fixed-zero-needed-nonempty")
+    .expect("trap-fixed-zero-needed-nonempty");
+  assert!(
+    trap_zero.call(&mut store, ()).is_err(),
+    "fixed-callee spread with full prefix must reject non-empty spread list"
+  );
+}
+
 fn compile_multi_ns_perceus_snapshot(
   snapshot_text: &str,
   project_namespaces: &[&str],
@@ -1665,4 +1878,233 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     .replace("\n    'rt-perceus-for.types", &format!("{foreign_probe}    'rt-perceus-for.types"));
   check_realtime_case("for", &foreign_snap, Some("dep-lib.wasm-probe"), WasmBoundary::Component, false)
     .expect("foreign dependency defwasm-export/import must be ignored in Perceus --world realtime");
+
+  // Retained foreign defimpl calling its own foreign defwasm-export compiles cleanly in realtime,
+  // hides the foreign export symbol, and still omits unreferenced foreign exports.
+  let foreign_impl_snap = r#"{} (:package |realtime-foreign-impl)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'rt-perceus-fimpl.main/main!) (:mode :native) (:reload-fn 'rt-perceus-fimpl.main/reload!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'dep-lib.impl-probe $ %{} 'FileEntry
+      :defs $ {}
+        'Bumpable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Bumpable
+            .bump $ Fn Self (-> Number)
+          :examples $ []
+          :schema nil
+        'ForeignExportedBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ForeignExportedBox (:v Number) (:impls Bumpable)
+          :examples $ []
+          :schema $ quote StructDef
+        'foreign-internal-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export foreign-internal-helper (x) (&+ x 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'ForeignExportedBox:Bumpable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl ForeignExportedBox Bumpable
+            .bump $ fn (self)
+              hint-fn $ Fn ForeignExportedBox (-> Number)
+              foreign-internal-helper (:v self)
+          :examples $ []
+          :schema nil
+        'unreferenced-foreign-export $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export unreferenced-foreign-export () 77
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep-lib.impl-probe
+    'rt-perceus-fimpl.types $ %{} 'FileEntry
+      :defs $ {}
+        'OutboundFrame $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OutboundFrame (:sid UInt32) (:payload String)
+          :examples $ []
+          :schema $ quote StructDef
+        'StepResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :frames $ List rt-perceus-fimpl.types/OutboundFrame
+            :dirty Bool
+            :reel-length UInt32
+          :examples $ []
+          :schema $ quote StructDef
+        'EngineError $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum EngineError (:invalid-wire String) (:invalid-snapshot String) (:unknown-op String)
+          :examples $ []
+          :schema $ quote EnumDef
+        'RoomState $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct RoomState (:seq UInt32)
+          :examples $ []
+          :schema $ quote StructDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rt-perceus-fimpl.types
+    'rt-perceus-fimpl.main $ %{} 'FileEntry
+      :defs $ {}
+        '*room $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *room $ RoomState :seq (.unwrap (number->uint32 0))
+          :examples $ []
+          :schema $ quote $ Ref rt-perceus-fimpl.types/RoomState
+        'to-u32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-u32 (n)
+            match (number->uint32 n)
+              (:ok v) v
+              (:err _) (.unwrap (number->uint32 0))
+          :examples $ []
+          :schema $ quote $ Fn Number (-> UInt32)
+        'init-state $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export init-state (_s) (Result :ok &unit)
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result Unit rt-perceus-fimpl.types/EngineError))
+        'on-connect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-connect (sid _now)
+            let
+                box $ dep-lib.impl-probe/ForeignExportedBox :v 1
+                _ $ .bump box
+              Result :ok $ StepResult :frames ([]) :dirty false :reel-length (to-u32 1)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64 (-> (Result rt-perceus-fimpl.types/StepResult rt-perceus-fimpl.types/EngineError))
+        'on-disconnect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-disconnect (_sid _now)
+            Result :ok $ StepResult :frames ([]) :dirty false :reel-length (to-u32 0)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64 (-> (Result rt-perceus-fimpl.types/StepResult rt-perceus-fimpl.types/EngineError))
+        'on-message $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-message (_sid _p _o _n)
+            Result :ok $ StepResult :frames ([]) :dirty false :reel-length (to-u32 0)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 String String UInt64 (-> (Result rt-perceus-fimpl.types/StepResult rt-perceus-fimpl.types/EngineError))
+        'export-snapshot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export export-snapshot () |ok
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rt-perceus-fimpl.main
+          :require
+            rt-perceus-fimpl.types :refer $ OutboundFrame StepResult EngineError RoomState
+"#;
+  let (fimpl_tp, fimpl_guard) = compile_multi_ns_perceus_snapshot(
+    foreign_impl_snap,
+    &["dep-lib.impl-probe", "rt-perceus-fimpl.types", "rt-perceus-fimpl.main"],
+    &[
+      ("dep-lib.impl-probe", "Bumpable"),
+      ("dep-lib.impl-probe", "ForeignExportedBox"),
+      ("dep-lib.impl-probe", "foreign-internal-helper"),
+      ("dep-lib.impl-probe", "ForeignExportedBox:Bumpable"),
+      ("dep-lib.impl-probe", "unreferenced-foreign-export"),
+      ("rt-perceus-fimpl.types", "OutboundFrame"),
+      ("rt-perceus-fimpl.types", "StepResult"),
+      ("rt-perceus-fimpl.types", "EngineError"),
+      ("rt-perceus-fimpl.types", "RoomState"),
+      ("rt-perceus-fimpl.main", "*room"),
+      ("rt-perceus-fimpl.main", "main!"),
+      ("rt-perceus-fimpl.main", "reload!"),
+      ("rt-perceus-fimpl.main", "to-u32"),
+      ("rt-perceus-fimpl.main", "init-state"),
+      ("rt-perceus-fimpl.main", "on-connect"),
+      ("rt-perceus-fimpl.main", "on-disconnect"),
+      ("rt-perceus-fimpl.main", "on-message"),
+      ("rt-perceus-fimpl.main", "export-snapshot"),
+    ],
+  );
+  let fimpl_comp = emit_perceus_wasm_module(
+    &fimpl_tp,
+    &PerceusWasmOptions {
+      entry: Some(("rt-perceus-fimpl.main".to_owned(), "main!".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Realtime,
+      emit_core: false,
+      initial_memory_pages: None,
+    },
+  )
+  .expect("retained foreign defimpl calling its own foreign defwasm-export must compile in realtime");
+  drop(fimpl_guard);
+  let mut fimpl_cfg = wasmtime::Config::new();
+  fimpl_cfg.wasm_component_model(true);
+  let fimpl_engine = Engine::new(&fimpl_cfg).expect("component engine");
+  let fimpl_component =
+    wasmtime::component::Component::from_binary(&fimpl_engine, &fimpl_comp).expect("parse realtime foreign-impl component");
+  let fimpl_linker = wasmtime::component::Linker::new(&fimpl_engine);
+  let mut fimpl_store = Store::new(&fimpl_engine, ());
+  let fimpl_inst = fimpl_linker.instantiate(&mut fimpl_store, &fimpl_component).expect("instantiate");
+  assert!(fimpl_inst.get_func(&mut fimpl_store, "foreign-internal-helper").is_none());
+  assert!(fimpl_inst.get_func(&mut fimpl_store, "unreferenced-foreign-export").is_none());
+
+  // Duplicate realtime adapter export across entry-package namespaces must reject with both owner names.
+  let dup_extra = r#"
+    'rt-perceus-dup.extra $ %{} 'FileEntry
+      :defs $ {}
+        'on-connect-dup $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-connect-dup (sid now)
+            Result :ok $ rt-perceus-dup.types/StepResult :frames ([]) :dirty false :reel-length (rt-perceus-dup.main/to-u32 0)
+          :examples $ []
+          :ffi $ {}
+            :wasm $ {}
+              :symbol |on-connect
+          :schema $ quote $ Fn UInt32 UInt64 (-> (Result rt-perceus-dup.types/StepResult rt-perceus-dup.types/EngineError))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rt-perceus-dup.extra
+"#;
+  let dup_snap = perceus_realtime_snapshot("dup", "Result :ok &unit", false, false)
+    .replace("\n    'rt-perceus-dup.types", &format!("{dup_extra}    'rt-perceus-dup.types"));
+  let (dup_tp, dup_guard) = compile_multi_ns_perceus_snapshot(
+    &dup_snap,
+    &["rt-perceus-dup.extra", "rt-perceus-dup.types", "rt-perceus-dup.main"],
+    &[
+      ("rt-perceus-dup.types", "OutboundFrame"),
+      ("rt-perceus-dup.types", "StepResult"),
+      ("rt-perceus-dup.types", "EngineError"),
+      ("rt-perceus-dup.types", "RoomState"),
+      ("rt-perceus-dup.main", "*room"),
+      ("rt-perceus-dup.main", "main!"),
+      ("rt-perceus-dup.main", "reload!"),
+      ("rt-perceus-dup.main", "to-u32"),
+      ("rt-perceus-dup.main", "init-state"),
+      ("rt-perceus-dup.main", "on-connect"),
+      ("rt-perceus-dup.main", "on-disconnect"),
+      ("rt-perceus-dup.main", "on-message"),
+      ("rt-perceus-dup.main", "export-snapshot"),
+      ("rt-perceus-dup.extra", "on-connect-dup"),
+    ],
+  );
+  let err_dup = emit_perceus_wasm_module(
+    &dup_tp,
+    &PerceusWasmOptions {
+      entry: Some(("rt-perceus-dup.main".to_owned(), "main!".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Realtime,
+      emit_core: false,
+      initial_memory_pages: None,
+    },
+  )
+  .unwrap_err()
+  .to_string();
+  drop(dup_guard);
+  assert!(
+    err_dup.contains("E_WASI_REALTIME_EXPORT")
+      && err_dup.contains("on-connect")
+      && err_dup.contains("rt-perceus-dup.main/on-connect")
+      && err_dup.contains("rt-perceus-dup.extra/on-connect-dup"),
+    "got: {err_dup}"
+  );
+
+  // Clocks (`unix-time-ms` and `monotonic-time-ms`) must emit E_WASI_REALTIME_CAPABILITY in --world realtime.
+  for clock_call in ["(unix-time-ms)", "(monotonic-time-ms)"] {
+    let clk_snap = perceus_realtime_snapshot("clk", &format!("do {clock_call} (Result :ok &unit)"), false, false);
+    let err_clk = check_realtime_case("clk", &clk_snap, None, WasmBoundary::Component, false).unwrap_err();
+    assert!(
+      err_clk.contains("E_WASI_REALTIME_CAPABILITY"),
+      "expected E_WASI_REALTIME_CAPABILITY for {clock_call}, got: {err_clk}"
+    );
+  }
 }

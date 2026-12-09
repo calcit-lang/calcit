@@ -1469,7 +1469,7 @@ fn validate_perceus_realtime_component(
     ));
   }
 
-  let mut found = HashSet::new();
+  let mut found: HashMap<&str, &str> = HashMap::new();
   for adapter in export_adapters {
     if !allow_custom_imports && !REQUIRED_EXPORTS.contains(&adapter.raw_symbol.as_str()) {
       return Err(PerceusCodegenError::new(
@@ -1493,14 +1493,22 @@ fn validate_perceus_realtime_component(
         ));
       }
       validate_perceus_realtime_adapter_signature(adapter)?;
-      found.insert(adapter.raw_symbol.as_str());
+      if let Some(prev_owner) = found.insert(adapter.raw_symbol.as_str(), adapter.owner.as_str()) {
+        return Err(PerceusCodegenError::new(
+          &adapter.owner,
+          format!(
+            "E_WASI_REALTIME_EXPORT: duplicate `--world realtime` (`{MODULE}`) export `{}` declared by both `{prev_owner}` and `{}`",
+            adapter.raw_symbol, adapter.owner
+          ),
+        ));
+      }
     }
   }
 
   let missing: Vec<&str> = REQUIRED_EXPORTS
     .iter()
     .copied()
-    .filter(|required| !found.contains(required))
+    .filter(|required| !found.contains_key(required))
     .collect();
   if !missing.is_empty() {
     return Err(PerceusCodegenError::new(
@@ -1668,6 +1676,12 @@ fn scan_expr_wasi_usage(
           "secure-random-bytes" | "&secure-random-bytes" => {
             require_wasi_component_capability(owner, "&secure-random-bytes", options, true)?;
           }
+          "unix-time-ms" => {
+            require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
+          }
+          "monotonic-time-ms" => {
+            require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
+          }
           "fs:path" | "fs-path:to-string" => {
             let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
             plan.fs_path_layout = ensure_struct_layout(registry, None, fsp.as_ref());
@@ -1748,6 +1762,12 @@ fn scan_expr_wasi_usage(
         }
         CalcitProc::NativeFsReadDir => {
           require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+        }
+        CalcitProc::UnixTimeMs => {
+          require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
+        }
+        CalcitProc::MonotonicTimeMs => {
+          require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
         }
         _ => {}
       }

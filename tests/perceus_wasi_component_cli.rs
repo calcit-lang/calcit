@@ -1432,3 +1432,75 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
     .unwrap();
   assert_eq!(snap_str, "cli-count=12");
 }
+
+#[test]
+fn cli_wasm_perceus_omits_unused_dependency_defwasm_import() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let snapshot_path = work.path().join("unused-dep-import.cirru");
+  let emit_dir = work.path().join("out");
+
+  let snapshot = r#"{} (:package |cli-unused-dep-import)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'dep.host-probe $ %{} 'FileEntry
+      :defs $ {}
+        'used-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn used-helper (n) (&+ n 10)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'unused-host-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import unused-host-import (x) |custom-host |unused-fn
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep.host-probe
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            dep.host-probe/used-helper 32
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            dep.host-probe :as probe
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  let out = run_calcit(
+    home.path(),
+    &[
+      "wasm",
+      "--perceus",
+      "--emit-path",
+      emit_dir.to_str().unwrap(),
+      snapshot_path.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "`calcit wasm --perceus` failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(emit_dir.join("program.wasm")).expect("read program.wasm");
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile core wasm");
+  assert!(
+    !module
+      .imports()
+      .any(|imp| imp.module() == "custom-host" || imp.name() == "unused-fn"),
+    "unused dependency defwasm-import must not be emitted into core wasm imports"
+  );
+  let mut store = wasmtime::Store::new(&engine, ());
+  let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate without unused host import");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  assert_eq!(main_fn.call(&mut store, ()).unwrap(), 42.0);
+}

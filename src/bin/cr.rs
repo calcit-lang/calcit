@@ -1235,6 +1235,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
       let allow_export_root = !is_realtime_wasi || same_realtime_pkg(ns);
+      let allow_import_root = is_realtime_wasi && same_realtime_pkg(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
       for def_name in &def_names {
@@ -1245,12 +1246,14 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
         if entry_opt.is_some_and(|entry| code_head_is(&entry.code, &["deftype"])) {
           continue;
         }
-        // Preprocess all definitions in `init_ns` (matching `wasm_cli.rs`), plus exported/imported
-        // functions (scoped to entry package in `--world realtime`) and nominal/trait/impl declarations.
+        // Preprocess all definitions in `init_ns` (matching `wasm_cli.rs`), exported
+        // functions (scoped to entry package in `--world realtime`), realtime entry
+        // package imports, and nominal/trait/impl declarations.
         let should_preprocess_root = is_entry_ns
           || entry_opt.is_some_and(|entry| {
             code_head_is(&entry.code, &["defstruct", "defenum", "deftrait", "defimpl"])
-              || (allow_export_root && code_head_is(&entry.code, &["defwasm-export", "defwasm-import"]))
+              || (allow_export_root && code_head_is(&entry.code, &["defwasm-export"]))
+              || (allow_import_root && code_head_is(&entry.code, &["defwasm-import"]))
           });
         if !should_preprocess_root {
           continue;
