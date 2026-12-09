@@ -742,7 +742,7 @@ calcit calcit.cirru wasi --perceus -o target/perceus-wasi/program.wasm
 wasmtime run -S p3 -W component-model-async-stackful=y -W component-model-more-async-builtins=y target/perceus-wasi/program.wasm
 ```
 
-`calcit wasm --perceus` 与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 默认生成 WASI 0.3.1 command 组件，支持标准流、参数、环境变量和已预开放的文件系统。使用 `--world http` 生成 `wasi:http/proxy@0.2.12` 服务组件，或用 `--boundary native` 生成 WASI Preview 1 模块。
+`calcit wasm --perceus`（支持默认 `--boundary native` 与生成 Canonical ABI 核心模块的 `--boundary component`）与 `calcit wasi --perceus` 共享预处理、严格静态核心 IR 审计与线性内存布局，支持标量、UTF-8 `String`、`Buffer`、名义 `defstruct` / `defenum`、`Option<T>` / `Result<T,E>`、泛型 `List<T>` / `Set<T>` / `Map<K,V>`、词法闭包、变长参数与 `apply`、DataShape `encode-map-as` / `try-decode-map-as`、闭合存在类型 `Any`（`any:box` / `any:downcast`）以及对象安全 `dyn Trait` 虚表间接调用（`dyn:box` 与方法动态派发）。`calcit wasi --perceus` 默认生成 WASI 0.3.1 command 组件，支持标准流、参数、环境变量、时钟、安全随机数和已预开放的文件系统；也可使用 `--world http` 生成 `wasi:http/proxy@0.2.12` 服务组件、`--world realtime` 生成 `calcit:realtime@0.1.0` 有状态实时组件，或用 `--boundary native` 生成 WASI Preview 1 模块。
 
 Perceus 的 `FsPath` 支持 `.read-text`、`.read-bytes`、`.write-text!`、`.write-bytes!` 与 `.to-string`。需要 `.read-dir` 或 `.walk-dir` 时，使用主 WASI 后端并选择支持目录访问的边界。
 

@@ -675,16 +675,28 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::TypeRef(name, args) => {
         let new_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| self.qualify_type_refs_in_ns(a, owner_ns)).collect();
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+        let is_known = |k: &str| -> bool {
+          self.structs.contains_key(k)
+            || self.enums.contains_key(k)
+            || self.unions.contains_key(k)
+            || self.traits.contains_key(k)
+            || self.type_aliases.contains_key(k)
+        };
         if !stripped.contains('/') {
           let cand = format!("{owner_ns}/{stripped}");
-          if self.structs.contains_key(&cand)
-            || self.enums.contains_key(&cand)
-            || self.unions.contains_key(&cand)
-            || self.traits.contains_key(&cand)
-            || self.type_aliases.contains_key(&cand)
-          {
+          if is_known(&cand) {
             return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(cand), Arc::new(new_args)));
           }
+          let core_cand = format!("calcit.core/{stripped}");
+          if is_known(&core_cand) {
+            return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(core_cand), Arc::new(new_args)));
+          }
+        }
+        if !is_known(stripped)
+          && let Some((resolved_ns, resolved_def)) = crate::program::resolve_type_name_in_ns(owner_ns, stripped)
+        {
+          let resolved_key = format!("{resolved_ns}/{resolved_def}");
+          return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(resolved_key), Arc::new(new_args)));
         }
         Arc::new(CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(new_args)))
       }
@@ -13690,5 +13702,52 @@ mod tests {
       errs4.iter().any(|e| e.message.contains("incompatible `match` arm types")),
       "non-Dynamic match arm mismatch must be rejected: {errs4:?}"
     );
+  }
+
+  #[test]
+  fn registered_owner_type_wins_over_program_code_data_qualification() {
+    let snapshot = r#"{} (:package |shadow-opt)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Option $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Option (:v Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'Holder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Holder (:opt demo.main/Option)
+          :examples $ []
+          :schema $ quote StructDef
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                h $ Holder :opt (demo.main/Option :v 7)
+                o $ :opt h
+              :v o
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.main", &["Option", "Holder", "main!"]);
+    // Re-wrap Holder's `:opt` field with unqualified `TypeRef("Option")` directly inside the lowered TypedProgram,
+    // while `PROGRAM_CODE_DATA` still contains `calcit.core/Option`. CoreLint must prefer registered `demo.main/Option`.
+    let ctx = CoreLintEnv::build(&lowered);
+    let resolved = ctx.qualify_type_refs_in_ns(
+      &Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("Option"), Arc::new(Vec::new()))),
+      "demo.main",
+    );
+    assert_eq!(
+      resolved,
+      Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo.main/Option"), Arc::new(Vec::new()))),
+      "registered local `demo.main/Option` must win over `calcit.core/Option`"
+    );
+    let report = verify_typed_program(&lowered).expect("verify shadowed Option field projection");
+    assert!(report.definitions_checked >= 3);
   }
 }

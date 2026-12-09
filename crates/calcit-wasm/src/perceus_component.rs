@@ -621,6 +621,10 @@ fn cabi_export_needs_post_return(res: &CabiType) -> bool {
 #[derive(Default)]
 pub(crate) struct ComponentModulePlan {
   pub(crate) uses_preview1_quit: bool,
+  pub(crate) uses_preview1_clock: bool,
+  pub(crate) uses_preview1_random: bool,
+  pub(crate) preview1_clock_idx: Option<u32>,
+  pub(crate) preview1_random_idx: Option<u32>,
   is_component: bool,
   needs_utf8_validator: bool,
   is_wasi: bool,
@@ -634,6 +638,9 @@ pub(crate) struct ComponentModulePlan {
   uses_stdin: bool,
   uses_fs_read: bool,
   uses_fs_write: bool,
+  uses_monotonic_clock: bool,
+  uses_wall_clock: bool,
+  uses_random: bool,
 
   host_imports: Vec<HostImportSpec>,
   host_import_map: HashMap<(String, String), u32>,
@@ -649,12 +656,13 @@ pub(crate) struct ComponentModulePlan {
   pub(crate) fn_str_from_cabi: Option<u32>,
   pub(crate) fn_buf_from_cabi: Option<u32>,
 
-  // WASI 0.3.1 CLI / FS helper function indices
+  // WASI 0.3.1 CLI / FS / Random helper function indices
   pub(crate) fn_cli_write_stdout: Option<u32>,
   pub(crate) fn_cli_write_stderr: Option<u32>,
   pub(crate) fn_cli_get_args: Option<u32>,
   pub(crate) fn_cli_get_env: Option<u32>,
   pub(crate) fn_cli_read_stdin: Option<u32>,
+  pub(crate) fn_wasi_random_bytes: Option<u32>,
   fn_fs_route_path: Option<u32>,
   fn_fs_select_preopen: Option<u32>,
   fn_fs_open_at: Option<u32>,
@@ -886,6 +894,8 @@ pub(crate) fn prepare_component_for_program(
       Arc::new(vec![str_ty.clone(), str_ty.clone()]),
     ));
     plan.res_string_string_layout = ensure_enum_layout(registry, None, res_str.as_ref());
+  }
+  if plan.uses_stdin || plan.uses_fs_read || plan.uses_random || plan.uses_preview1_random {
     let res_buf = Arc::new(CalcitTypeAnnotation::TypeRef(
       Arc::from("calcit.core/Result"),
       Arc::new(vec![buf_ty, str_ty.clone()]),
@@ -944,6 +954,20 @@ pub(crate) fn prepare_component_for_program(
           }
           if plan.uses_exit {
             plan.add_import("wasi:cli/exit@0.3.1", "exit-with-code", vec![ValType::I32], vec![]);
+          }
+          if plan.uses_monotonic_clock {
+            plan.add_import("wasi:clocks/monotonic-clock@0.3.1", "now", vec![], vec![ValType::I64]);
+          }
+          if plan.uses_wall_clock {
+            plan.add_import("wasi:clocks/system-clock@0.3.1", "now", vec![ValType::I32], vec![]);
+          }
+          if plan.uses_random {
+            plan.add_import(
+              "wasi:random/random@0.3.1",
+              "get-random-bytes",
+              vec![ValType::I64, ValType::I32],
+              vec![],
+            );
           }
           if plan.uses_stdin {
             let m = "wasi:cli/stdin@0.3.1";
@@ -1056,6 +1080,20 @@ pub(crate) fn prepare_component_for_program(
           }
           if plan.uses_env {
             plan.add_import("wasi:cli/environment@0.2.12", "get-environment", vec![ValType::I32], vec![]);
+          }
+          if plan.uses_monotonic_clock {
+            plan.add_import("wasi:clocks/monotonic-clock@0.2.12", "now", vec![], vec![ValType::I64]);
+          }
+          if plan.uses_wall_clock {
+            plan.add_import("wasi:clocks/wall-clock@0.2.12", "now", vec![ValType::I32], vec![]);
+          }
+          if plan.uses_random {
+            plan.add_import(
+              "wasi:random/random@0.2.12",
+              "get-random-bytes",
+              vec![ValType::I64, ValType::I32],
+              vec![],
+            );
           }
         }
         WasiWorld::Realtime => {}
@@ -1698,14 +1736,33 @@ fn scan_expr_wasi_usage(
           "wait-ms" | "&wait-ms" => {
             require_wasi_component_capability(owner, "&wait-ms", options, false)?;
           }
-          "secure-random-bytes" | "&secure-random-bytes" => {
-            require_wasi_component_capability(owner, "&secure-random-bytes", options, true)?;
+          "monotonic-time-ms" => {
+            require_wasi_clock_or_random_capability(owner, "monotonic-time-ms", options)?;
+            if options.boundary == WasmBoundary::Component {
+              plan.uses_monotonic_clock = true;
+            } else {
+              plan.uses_preview1_clock = true;
+            }
           }
           "unix-time-ms" => {
-            require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
+            require_wasi_clock_or_random_capability(owner, "unix-time-ms", options)?;
+            if options.boundary == WasmBoundary::Component {
+              plan.uses_wall_clock = true;
+            } else {
+              plan.uses_preview1_clock = true;
+            }
           }
-          "monotonic-time-ms" => {
-            require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
+          "secure-random-bytes" | "&secure-random-bytes" => {
+            require_wasi_clock_or_random_capability(owner, callee_def.as_ref(), options)?;
+            if callee_def.as_ref() == "secure-random-bytes" {
+              let _ = registry.intern_string(b"secure-random-bytes failed");
+              let _ = registry.intern_string(b"secure-random-bytes expected an integer byte count in 0..65536");
+            }
+            if options.boundary == WasmBoundary::Component {
+              plan.uses_random = true;
+            } else {
+              plan.uses_preview1_random = true;
+            }
           }
           "fs:path" | "fs-path:to-string" => {
             let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
@@ -1774,8 +1831,29 @@ fn scan_expr_wasi_usage(
         CalcitProc::NativeWaitMs => {
           require_wasi_component_capability(owner, "&wait-ms", options, false)?;
         }
+        CalcitProc::MonotonicTimeMs => {
+          require_wasi_clock_or_random_capability(owner, "monotonic-time-ms", options)?;
+          if options.boundary == WasmBoundary::Component {
+            plan.uses_monotonic_clock = true;
+          } else {
+            plan.uses_preview1_clock = true;
+          }
+        }
+        CalcitProc::UnixTimeMs => {
+          require_wasi_clock_or_random_capability(owner, "unix-time-ms", options)?;
+          if options.boundary == WasmBoundary::Component {
+            plan.uses_wall_clock = true;
+          } else {
+            plan.uses_preview1_clock = true;
+          }
+        }
         CalcitProc::NativeSecureRandomBytes => {
-          require_wasi_component_capability(owner, "&secure-random-bytes", options, true)?;
+          require_wasi_clock_or_random_capability(owner, "&secure-random-bytes", options)?;
+          if options.boundary == WasmBoundary::Component {
+            plan.uses_random = true;
+          } else {
+            plan.uses_preview1_random = true;
+          }
         }
         CalcitProc::NativeFsReadText | CalcitProc::NativeFsReadBytes => {
           require_wasi_component_capability(owner, "FsPath .read-text", options, false)?;
@@ -1787,12 +1865,6 @@ fn scan_expr_wasi_usage(
         }
         CalcitProc::NativeFsReadDir => {
           require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
-        }
-        CalcitProc::UnixTimeMs => {
-          require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
-        }
-        CalcitProc::MonotonicTimeMs => {
-          require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
         }
         _ => {}
       }
@@ -2085,6 +2157,9 @@ impl ComponentModulePlan {
       if self.uses_env {
         self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
       }
+      if self.uses_random {
+        self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
+      }
       if self.uses_stdin {
         self.fn_cli_read_stdin = Some(reg_fn(vec![], vec![ValType::I32]));
       }
@@ -2157,6 +2232,9 @@ impl ComponentModulePlan {
       }
       if self.uses_env {
         self.fn_cli_get_env = Some(reg_fn(vec![ValType::I32], vec![ValType::I32]));
+      }
+      if self.uses_random {
+        self.fn_wasi_random_bytes = Some(reg_fn(vec![ValType::F64, ValType::I32], vec![ValType::I32]));
       }
 
       let (entry_ns, entry_def) = options.entry.as_ref().ok_or_else(|| {
@@ -2231,6 +2309,9 @@ impl ComponentModulePlan {
       if self.uses_env {
         code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, "wasi:cli/environment@0.3.1"));
       }
+      if self.uses_random {
+        code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, "wasi:random/random@0.3.1"));
+      }
       if self.uses_stdin {
         code_sec.function(&self.build_wasi_03_read_stdin_fn(env));
       }
@@ -2269,6 +2350,9 @@ impl ComponentModulePlan {
       }
       if self.uses_env {
         code_sec.function(&self.build_wasi_get_env_fn(env.import_offset, "wasi:cli/environment@0.2.12"));
+      }
+      if self.uses_random {
+        code_sec.function(&self.build_wasi_random_bytes_fn(env.import_offset, "wasi:random/random@0.2.12"));
       }
       if let Some((_, entry_func_idx)) = self.fn_http_handle {
         code_sec.function(&self.build_http_incoming_handler_fn(env, entry_func_idx));
@@ -3641,6 +3725,201 @@ impl ComponentModulePlan {
       Instruction::LocalGet(out_opt),
     ]);
     b.finish()
+  }
+
+  /// `&secure-random-bytes(size: f64, err_str: i32) -> Result<Buffer, String>` (consumes `err_str`).
+  fn build_wasi_random_bytes_fn(&self, import_offset: u32, rand_module: &str) -> Function {
+    let get_rand_idx = self.imp(rand_module, "get-random-bytes");
+    let realloc_idx = self.fn_cabi_realloc.expect("cabi_realloc");
+    let free_idx = self.fn_cabi_free.expect("cabi_free");
+    let res_layout = self.res_buffer_string_layout.as_ref().expect("Result<Buffer, String> layout");
+    let ok_idx = res_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+    let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+    // Params: 0=size(f64), 1=err_str(i32)
+    // Locals: 2=size_i32, 3=aligned, 4=buf_ptr, 5=retptr, 6=offset, 7=rem, 8=chunk_ptr, 9=chunk_len, 10=res_ptr
+    let mut f = Function::new([(9, ValType::I32)]);
+
+    // Validate integer `size` in `0..=65536`.
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::F64Trunc);
+    f.instruction(&Instruction::F64Ne);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
+    f.instruction(&Instruction::F64Lt);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::F64Const(Ieee64::from(65_536.0)));
+    f.instruction(&Instruction::F64Gt);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::I32Const(res_layout.total_bytes));
+      f.instruction(&Instruction::Call(import_offset + FN_ALLOC));
+      f.instruction(&Instruction::LocalTee(10));
+      f.instruction(&Instruction::I32Const(res_layout.kind_and_size));
+      f.instruction(&Instruction::I32Store(mem_i32(4)));
+      f.instruction(&Instruction::LocalGet(10));
+      f.instruction(&Instruction::I32Const(err_idx));
+      f.instruction(&Instruction::I32Store(mem_i32(8)));
+      f.instruction(&Instruction::LocalGet(10));
+      f.instruction(&Instruction::LocalGet(1));
+      f.instruction(&Instruction::I32Store(mem_i32(16)));
+      f.instruction(&Instruction::LocalGet(10));
+      f.instruction(&Instruction::Return);
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(0));
+    f.instruction(&Instruction::I32TruncF64U);
+    f.instruction(&Instruction::LocalTee(2));
+    f.instruction(&Instruction::I32Const(19));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Const(-8));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::LocalTee(3));
+    f.instruction(&Instruction::Call(import_offset + FN_ALLOC));
+    f.instruction(&Instruction::LocalTee(4));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(crate::perceus_codegen::LARGE_BLOCK_SIZE_TAG));
+    f.instruction(&Instruction::LocalGet(3));
+    f.instruction(&Instruction::I32Const(crate::perceus_codegen::FREE_LIST_MAX_BYTES));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::Select);
+    f.instruction(&Instruction::I32Const(16));
+    f.instruction(&Instruction::I32Shl);
+    f.instruction(&Instruction::I32Const(DESC_BUFFER));
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::I32Store(mem_i32(4)));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Store(mem_i32(8)));
+
+    f.instruction(&Instruction::LocalGet(2));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32GtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    {
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::I32Const(4));
+      f.instruction(&Instruction::I32Const(8));
+      f.instruction(&Instruction::Call(realloc_idx));
+      f.instruction(&Instruction::LocalSet(5));
+      f.instruction(&Instruction::I32Const(0));
+      f.instruction(&Instruction::LocalSet(6));
+
+      f.instruction(&Instruction::Block(BlockType::Empty));
+      f.instruction(&Instruction::Loop(BlockType::Empty));
+      {
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::BrIf(1));
+
+        f.instruction(&Instruction::LocalGet(2));
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::LocalTee(7));
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::Call(get_rand_idx));
+
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::I32Load(mem_i32(0)));
+        f.instruction(&Instruction::LocalSet(8));
+        f.instruction(&Instruction::LocalGet(5));
+        f.instruction(&Instruction::I32Load(mem_i32(4)));
+        f.instruction(&Instruction::LocalTee(9));
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::LocalGet(7));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+          f.instruction(&Instruction::LocalGet(8));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::I32Ne);
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::I32Const(0));
+          f.instruction(&Instruction::I32GtU);
+          f.instruction(&Instruction::I32And);
+          f.instruction(&Instruction::If(BlockType::Empty));
+          f.instruction(&Instruction::LocalGet(8));
+          f.instruction(&Instruction::LocalGet(9));
+          f.instruction(&Instruction::Call(free_idx));
+          f.instruction(&Instruction::End);
+
+          f.instruction(&Instruction::LocalGet(5));
+          f.instruction(&Instruction::I32Const(8));
+          f.instruction(&Instruction::Call(free_idx));
+
+          f.instruction(&Instruction::LocalGet(4));
+          f.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
+
+          f.instruction(&Instruction::I32Const(res_layout.total_bytes));
+          f.instruction(&Instruction::Call(import_offset + FN_ALLOC));
+          f.instruction(&Instruction::LocalTee(10));
+          f.instruction(&Instruction::I32Const(res_layout.kind_and_size));
+          f.instruction(&Instruction::I32Store(mem_i32(4)));
+          f.instruction(&Instruction::LocalGet(10));
+          f.instruction(&Instruction::I32Const(err_idx));
+          f.instruction(&Instruction::I32Store(mem_i32(8)));
+          f.instruction(&Instruction::LocalGet(10));
+          f.instruction(&Instruction::LocalGet(1));
+          f.instruction(&Instruction::I32Store(mem_i32(16)));
+          f.instruction(&Instruction::LocalGet(10));
+          f.instruction(&Instruction::Return);
+        }
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::LocalGet(4));
+        f.instruction(&Instruction::I32Const(12));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalGet(8));
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::MemoryCopy { src_mem: 0, dst_mem: 0 });
+
+        f.instruction(&Instruction::LocalGet(8));
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::Call(free_idx));
+
+        f.instruction(&Instruction::LocalGet(6));
+        f.instruction(&Instruction::LocalGet(9));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::LocalSet(6));
+        f.instruction(&Instruction::Br(0));
+      }
+      f.instruction(&Instruction::End);
+      f.instruction(&Instruction::End);
+
+      f.instruction(&Instruction::LocalGet(5));
+      f.instruction(&Instruction::I32Const(8));
+      f.instruction(&Instruction::Call(free_idx));
+    }
+    f.instruction(&Instruction::End);
+
+    f.instruction(&Instruction::LocalGet(1));
+    f.instruction(&Instruction::Call(import_offset + FN_RC_DROP));
+
+    f.instruction(&Instruction::I32Const(res_layout.total_bytes));
+    f.instruction(&Instruction::Call(import_offset + FN_ALLOC));
+    f.instruction(&Instruction::LocalTee(10));
+    f.instruction(&Instruction::I32Const(res_layout.kind_and_size));
+    f.instruction(&Instruction::I32Store(mem_i32(4)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::I32Const(ok_idx));
+    f.instruction(&Instruction::I32Store(mem_i32(8)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::LocalGet(4));
+    f.instruction(&Instruction::I32Store(mem_i32(16)));
+    f.instruction(&Instruction::LocalGet(10));
+    f.instruction(&Instruction::End);
+    f
   }
 
   /// Read bounded stream (stdin or file) into CABI `(ptr, len)` pair at `out_pair`.
@@ -8903,6 +9182,20 @@ pub(crate) fn try_emit_wasi_proc(
       ctx.emit_raw(Instruction::Call(fn_idx));
       Ok(true)
     }
+    CalcitProc::MonotonicTimeMs => {
+      ctx.expect_arity("monotonic-time-ms", args, 0)?;
+      emit_wasi_clock_ms_expr(ctx, 1)?;
+      Ok(true)
+    }
+    CalcitProc::UnixTimeMs => {
+      ctx.expect_arity("unix-time-ms", args, 0)?;
+      emit_wasi_clock_ms_expr(ctx, 0)?;
+      Ok(true)
+    }
+    CalcitProc::NativeSecureRandomBytes => {
+      emit_wasi_secure_random_bytes_expr(ctx, args)?;
+      Ok(true)
+    }
     _ => Ok(false),
   }
 }
@@ -9023,6 +9316,325 @@ pub(crate) fn try_emit_wasi_core_call(
       emit_fs_path_to_string(ctx, &args[0])?;
       Ok(true)
     }
+    "monotonic-time-ms" => {
+      ctx.expect_arity(name, args, 0)?;
+      emit_wasi_clock_ms_expr(ctx, 1)?;
+      Ok(true)
+    }
+    "unix-time-ms" => {
+      ctx.expect_arity(name, args, 0)?;
+      emit_wasi_clock_ms_expr(ctx, 0)?;
+      Ok(true)
+    }
+    "secure-random-bytes" => {
+      emit_wasi_public_secure_random_bytes_expr(ctx, args)?;
+      Ok(true)
+    }
+    "&secure-random-bytes" => {
+      emit_wasi_secure_random_bytes_expr(ctx, args)?;
+      Ok(true)
+    }
     _ => Ok(false),
   }
+}
+
+fn require_wasi_clock_or_random_capability(owner: &str, op: &str, options: &PerceusWasmOptions) -> Result<(), PerceusCodegenError> {
+  if !options.wasi {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASM_CAPABILITY: `{op}` requires `calcit wasi --perceus` and is unavailable on freestanding `calcit wasm`"),
+    ));
+  }
+  if options.world == WasiWorld::Realtime {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        crate::emit_wasm::realtime_server::MODULE
+      ),
+    ));
+  }
+  if options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!("E_WASI_HTTP_CAPABILITY: `{op}` in `--world http` requires `--boundary component`"),
+    ));
+  }
+  Ok(())
+}
+
+const PERCEUS_WASI_CLOCK_SCRATCH: i32 = 32;
+
+fn emit_wasi_clock_ms_expr(ctx: &mut PerceusWasmCtx<'_>, clock_id: i32) -> Result<(), PerceusCodegenError> {
+  if ctx.boundary == WasmBoundary::Component {
+    if ctx.component.world == WasiWorld::Http {
+      if clock_id == 1 {
+        let now_idx = ctx.component.imp("wasi:clocks/monotonic-clock@0.2.12", "now");
+        ctx.emit_raw(Instruction::Call(now_idx));
+        ctx.emit(Instruction::F64ConvertI64U);
+        ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
+        ctx.emit(Instruction::F64Div);
+        return Ok(());
+      }
+      let now_idx = ctx.component.imp("wasi:clocks/wall-clock@0.2.12", "now");
+      ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+      ctx.emit_raw(Instruction::Call(now_idx));
+      ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+      ctx.emit(Instruction::I64Load(mem_f64(0)));
+      ctx.emit(Instruction::F64ConvertI64U);
+      ctx.emit(Instruction::F64Const(Ieee64::from(1000.0)));
+      ctx.emit(Instruction::F64Mul);
+      ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+      ctx.emit(Instruction::I32Load(mem_i32(8)));
+      ctx.emit(Instruction::F64ConvertI32U);
+      ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
+      ctx.emit(Instruction::F64Div);
+      ctx.emit(Instruction::F64Add);
+      return Ok(());
+    }
+    if clock_id == 1 {
+      let now_idx = ctx.component.imp("wasi:clocks/monotonic-clock@0.3.1", "now");
+      ctx.emit_raw(Instruction::Call(now_idx));
+      ctx.emit(Instruction::F64ConvertI64U);
+      ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
+      ctx.emit(Instruction::F64Div);
+      return Ok(());
+    }
+    let now_idx = ctx.component.imp("wasi:clocks/system-clock@0.3.1", "now");
+    ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+    ctx.emit_raw(Instruction::Call(now_idx));
+    ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+    ctx.emit(Instruction::I64Load(mem_f64(0)));
+    ctx.emit(Instruction::F64ConvertI64S);
+    ctx.emit(Instruction::F64Const(Ieee64::from(1000.0)));
+    ctx.emit(Instruction::F64Mul);
+    ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+    ctx.emit(Instruction::I32Load(mem_i32(8)));
+    ctx.emit(Instruction::F64ConvertI32U);
+    ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
+    ctx.emit(Instruction::F64Div);
+    ctx.emit(Instruction::F64Add);
+    return Ok(());
+  }
+
+  let clock_idx = ctx.component.preview1_clock_idx.expect("preview1 clock_time_get import");
+  ctx.emit(Instruction::I32Const(clock_id));
+  ctx.emit(Instruction::I64Const(1_000_000));
+  ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+  ctx.emit_raw(Instruction::Call(clock_idx));
+  ctx.emit(Instruction::If(BlockType::Empty));
+  ctx.emit(Instruction::Unreachable);
+  ctx.emit(Instruction::End);
+  ctx.emit(Instruction::I32Const(PERCEUS_WASI_CLOCK_SCRATCH));
+  ctx.emit(Instruction::I64Load(mem_f64(0)));
+  ctx.emit(Instruction::F64ConvertI64U);
+  ctx.emit(Instruction::F64Const(Ieee64::from(1_000_000.0)));
+  ctx.emit(Instruction::F64Div);
+  Ok(())
+}
+
+fn emit_wasi_public_secure_random_bytes_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  ctx.expect_arity("secure-random-bytes", args, 1)?;
+  let size_loc = ctx.alloc_local(ValType::F64);
+  ctx.emit_expr(&args[0])?;
+  ctx.emit(Instruction::LocalSet(size_loc));
+
+  let res_layout = ctx
+    .component
+    .res_buffer_string_layout
+    .as_ref()
+    .expect("Result<Buffer, String> layout")
+    .clone();
+  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Trunc);
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
+  ctx.emit(Instruction::F64Lt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(65_536.0)));
+  ctx.emit(Instruction::F64Gt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  {
+    let (ra, rl) = ctx
+      .registry
+      .lookup_string(b"secure-random-bytes expected an integer byte count in 0..65536");
+    let err_str = ctx.alloc_local(ValType::I32);
+    let res_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(ra));
+    ctx.emit(Instruction::I32Const(rl));
+    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+    ctx.emit(Instruction::LocalSet(err_str));
+    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+    ctx.emit(Instruction::Call(FN_ALLOC));
+    ctx.emit(Instruction::LocalTee(res_ptr));
+    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+    ctx.emit(Instruction::I32Store(mem_i32(4)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(err_idx));
+    ctx.emit(Instruction::I32Store(mem_i32(8)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::LocalGet(err_str));
+    ctx.emit(Instruction::I32Store(mem_i32(16)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+  }
+  ctx.emit(Instruction::Else);
+  {
+    let (ha, hl) = ctx.registry.lookup_string(b"secure-random-bytes failed");
+    let err_loc = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(ha));
+    ctx.emit(Instruction::I32Const(hl));
+    ctx.emit(Instruction::Call(crate::perceus_codegen::FN_STR_FROM_RODATA));
+    ctx.emit(Instruction::LocalSet(err_loc));
+    emit_wasi_secure_random_bytes_from_locals(ctx, size_loc, err_loc)?;
+  }
+  ctx.emit(Instruction::End);
+  Ok(())
+}
+
+fn emit_wasi_secure_random_bytes_expr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  ctx.expect_arity("&secure-random-bytes", args, 3)?;
+  // Arg 0 is EnumDef prototype (`UnboxedScalar`, drop).
+  ctx.emit_expr(&args[0])?;
+  ctx.emit(Instruction::Drop);
+  let size_loc = ctx.alloc_local(ValType::F64);
+  ctx.emit_expr(&args[1])?;
+  ctx.emit(Instruction::LocalSet(size_loc));
+  let err_loc = ctx.alloc_local(ValType::I32);
+  ctx.emit_expr(&args[2])?;
+  ctx.emit(Instruction::LocalSet(err_loc));
+  emit_wasi_secure_random_bytes_from_locals(ctx, size_loc, err_loc)
+}
+
+fn emit_wasi_secure_random_bytes_from_locals(
+  ctx: &mut PerceusWasmCtx<'_>,
+  size_loc: u32,
+  err_loc: u32,
+) -> Result<(), PerceusCodegenError> {
+  if ctx.boundary == WasmBoundary::Component {
+    let fn_idx = ctx.component.fn_wasi_random_bytes.expect("fn_wasi_random_bytes");
+    ctx.emit(Instruction::LocalGet(size_loc));
+    ctx.emit(Instruction::LocalGet(err_loc));
+    ctx.emit_raw(Instruction::Call(fn_idx));
+    return Ok(());
+  }
+
+  let rand_idx = ctx.component.preview1_random_idx.expect("preview1 random_get import");
+  let res_layout = ctx
+    .component
+    .res_buffer_string_layout
+    .as_ref()
+    .expect("Result<Buffer, String> layout")
+    .clone();
+  let ok_idx = res_layout.resolve_variant_index(&EdnTag::new("ok"), None).unwrap_or(0) as i32;
+  let err_idx = res_layout.resolve_variant_index(&EdnTag::new("err"), None).unwrap_or(1) as i32;
+
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Trunc);
+  ctx.emit(Instruction::F64Ne);
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(0.0)));
+  ctx.emit(Instruction::F64Lt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::LocalGet(size_loc));
+  ctx.emit(Instruction::F64Const(Ieee64::from(65_536.0)));
+  ctx.emit(Instruction::F64Gt);
+  ctx.emit(Instruction::I32Or);
+  ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+  {
+    let res_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+    ctx.emit(Instruction::Call(FN_ALLOC));
+    ctx.emit(Instruction::LocalTee(res_ptr));
+    ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+    ctx.emit(Instruction::I32Store(mem_i32(4)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::I32Const(err_idx));
+    ctx.emit(Instruction::I32Store(mem_i32(8)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+    ctx.emit(Instruction::LocalGet(err_loc));
+    ctx.emit(Instruction::I32Store(mem_i32(16)));
+    ctx.emit(Instruction::LocalGet(res_ptr));
+  }
+  ctx.emit(Instruction::Else);
+  {
+    let size_i32 = ctx.alloc_local(ValType::I32);
+    let aligned = ctx.alloc_local(ValType::I32);
+    let buf_ptr = ctx.alloc_local(ValType::I32);
+    let res_ptr = ctx.alloc_local(ValType::I32);
+    ctx.emit(Instruction::LocalGet(size_loc));
+    ctx.emit(Instruction::I32TruncF64U);
+    ctx.emit(Instruction::LocalTee(size_i32));
+    ctx.emit(Instruction::I32Const(19));
+    ctx.emit(Instruction::I32Add);
+    ctx.emit(Instruction::I32Const(-8));
+    ctx.emit(Instruction::I32And);
+    ctx.emit(Instruction::LocalTee(aligned));
+    ctx.emit(Instruction::Call(FN_ALLOC));
+    ctx.emit(Instruction::LocalTee(buf_ptr));
+    ctx.emit(Instruction::LocalGet(aligned));
+    ctx.emit(Instruction::I32Const(crate::perceus_codegen::LARGE_BLOCK_SIZE_TAG));
+    ctx.emit(Instruction::LocalGet(aligned));
+    ctx.emit(Instruction::I32Const(crate::perceus_codegen::FREE_LIST_MAX_BYTES));
+    ctx.emit(Instruction::I32LtU);
+    ctx.emit(Instruction::Select);
+    ctx.emit(Instruction::I32Const(16));
+    ctx.emit(Instruction::I32Shl);
+    ctx.emit(Instruction::I32Const(DESC_BUFFER));
+    ctx.emit(Instruction::I32Or);
+    ctx.emit(Instruction::I32Store(mem_i32(4)));
+    ctx.emit(Instruction::LocalGet(buf_ptr));
+    ctx.emit(Instruction::LocalGet(size_i32));
+    ctx.emit(Instruction::I32Store(mem_i32(8)));
+
+    ctx.emit(Instruction::LocalGet(buf_ptr));
+    ctx.emit(Instruction::I32Const(12));
+    ctx.emit(Instruction::I32Add);
+    ctx.emit(Instruction::LocalGet(size_i32));
+    ctx.emit_raw(Instruction::Call(rand_idx));
+    ctx.emit(Instruction::I32Eqz);
+    ctx.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    {
+      ctx.emit(Instruction::LocalGet(err_loc));
+      ctx.emit(Instruction::Call(FN_RC_DROP));
+      ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+      ctx.emit(Instruction::Call(FN_ALLOC));
+      ctx.emit(Instruction::LocalTee(res_ptr));
+      ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+      ctx.emit(Instruction::I32Store(mem_i32(4)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(ok_idx));
+      ctx.emit(Instruction::I32Store(mem_i32(8)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::LocalGet(buf_ptr));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+    }
+    ctx.emit(Instruction::Else);
+    {
+      ctx.emit(Instruction::LocalGet(buf_ptr));
+      ctx.emit(Instruction::Call(FN_RC_DROP));
+      ctx.emit(Instruction::I32Const(res_layout.total_bytes));
+      ctx.emit(Instruction::Call(FN_ALLOC));
+      ctx.emit(Instruction::LocalTee(res_ptr));
+      ctx.emit(Instruction::I32Const(res_layout.kind_and_size));
+      ctx.emit(Instruction::I32Store(mem_i32(4)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::I32Const(err_idx));
+      ctx.emit(Instruction::I32Store(mem_i32(8)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+      ctx.emit(Instruction::LocalGet(err_loc));
+      ctx.emit(Instruction::I32Store(mem_i32(16)));
+      ctx.emit(Instruction::LocalGet(res_ptr));
+    }
+    ctx.emit(Instruction::End);
+  }
+  ctx.emit(Instruction::End);
+  Ok(())
 }

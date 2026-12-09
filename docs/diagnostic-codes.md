@@ -316,7 +316,7 @@
 | `E_WASI_COMMAND_ENTRY` | `crates/calcit-wasm/src/emit_wasm/validation.rs` |
 | `E_WASI_COMMAND_EXPORT` | `crates/calcit-wasm/src/emit_wasm/validation.rs` |
 | `E_WASI_COMMAND_IMPORT` | `crates/calcit-wasm/src/emit_wasm/validation.rs` |
-| `E_WASI_EMIT_CORE` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/wasm_cli.rs` |
+| `E_WASI_EMIT_CORE` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/wasm_cli.rs`<br>`src/bin/cr.rs` |
 | `E_WASI_HTTP_CAPABILITY` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/http_proxy.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/emit_wasm/wasi_io.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_WASI_HTTP_DB_IMPORT` | `crates/calcit-wasm/src/emit_wasm/http_proxy.rs` |
 | `E_WASI_HTTP_ENTRY` | `crates/calcit-wasm/src/emit_wasm/http_proxy.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |

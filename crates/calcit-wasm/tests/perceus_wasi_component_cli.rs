@@ -115,6 +115,13 @@ fn cabi_realloc_and_canonical_abi_share_perceus_heap_with_zero_leaks() {
   let mut linker = Linker::new(&engine);
   linker
     .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
       "env",
       "host-echo",
       |mut caller: Caller<'_, ()>, s_ptr: i32, s_len: i32, retptr: i32| {
@@ -2270,4 +2277,423 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
       "got: {err_cabi}"
     );
   }
+}
+
+#[test]
+fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
+  let snapshot = r#"{} (:package |encode-map-as-and-statement-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'enc-test.main/main!) (:mode :native) (:reload-fn 'enc-test.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'enc-test.types $ %{} 'FileEntry
+      :defs $ {}
+        'AuthScheme $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum AuthScheme (:bearer) (:hmac)
+          :examples $ []
+          :schema $ quote EnumDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns enc-test.types
+    'enc-test.main $ %{} 'FileEntry
+      :defs $ {}
+        'ItemReply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ItemReply
+            :id Number
+            :ok Bool
+            :note $ Option String
+            :scheme types/AuthScheme
+          :examples $ []
+          :schema $ quote StructDef
+        'ErrReply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ErrReply (:code String) (:msg String)
+          :examples $ []
+          :schema $ quote StructDef
+        'SortBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct SortBox
+            :z_key Number
+            :a_key Number
+            :m_key Number
+            :b_key Number
+            :y_key Number
+            :c_key Number
+            :x_key Number
+            :d_key Number
+          :examples $ []
+          :schema $ quote StructDef
+        'side-effect-match $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn side-effect-match (r flag)
+            match (if flag (Option :some 7) (Option :none))
+              (:some v) (reset! r v)
+              (:none) &unit
+            deref r
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) Bool (-> Number) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r $ ref 1
+                after $ side-effect-match r true
+                item1 $ ItemReply :id 42 :ok true :note (Option :none) :scheme (types/AuthScheme :bearer)
+                item2 $ ItemReply :id 9 :ok false :note (Option :some |hi) :scheme (types/AuthScheme :hmac)
+                err1 $ ErrReply :code |E_BAD :msg |oops
+                sbox $ SortBox :z_key 8 :a_key 1 :m_key 5 :b_key 2 :y_key 7 :c_key 3 :x_key 6 :d_key 4
+                enc1 $ encode-map-as item1 enc-test.main/ItemReply
+                j1 $ json-stringify enc1
+                j2 $ json-stringify $ encode-map-as item2 enc-test.main/ItemReply
+                j3 $ json-stringify $ encode-map-as err1 enc-test.main/ErrReply
+                jsort $ json-stringify $ encode-map-as sbox enc-test.main/SortBox
+                edn_text $ format-cirru-edn enc1
+                enc_str_map $ assert-type
+                  encode-map-as err1 enc-test.main/ErrReply
+                  Map String EdnValue
+                js_str_map $ json-stringify enc_str_map
+                rt_ok $ match (try-decode-map-as enc1 enc-test.main/ItemReply)
+                  (:ok dec) (and (&= (:id dec) 42) (:ok dec))
+                  (:err _) false
+                b0 $ str (&buffer)
+                b2 $ str (&buffer 10 255)
+                b10 $ str (&buffer 0 1 2 3 4 5 6 7 8 9)
+                stripped $ strip-suffix (strip-prefix |pre:hello.txt |pre:) |.txt
+                parts $ split |a,b,c |,
+                lines $ split-lines "|row1\nrow2"
+                ok_v $ match (option:ok-or (Option :some |yes) |no)
+                  (:ok s) s
+                  (:err e) e
+                err_v $ match (option:ok-or (assert-type (Option :none) (Option String)) |fallback)
+                  (:ok s) s
+                  (:err e) e
+              &+ (if (&= after 7) 1 0)
+                &+ (if (&= j1 "|{\"id\":42,\"ok\":true,\"scheme\":\"bearer\"}") 2 0)
+                  &+ (if (and (.includes? j2 "|\"id\":9") (.includes? j2 "|\"note\":\"hi\"") (.includes? j2 "|\"ok\":false") (.includes? j2 "|\"scheme\":\"hmac\"")) 4 0)
+                    &+ (if (&= j3 "|{\"code\":\"E_BAD\",\"msg\":\"oops\"}") 8 0)
+                      &+ (if rt_ok 16 0)
+                        &+ (if (&= b0 "|(&buffer)") 32 0)
+                          &+ (if (&= b2 "|(&buffer 0a ff)") 64 0)
+                            &+ (if (&= b10 "|(&buffer 00 01 02 03 04 05 06 07 ..+2)") 128 0)
+                              &+ (if (and (.blank? "|   \t\n ") (not (.blank? |x))) 256 0)
+                                &+ (if (&= stripped |hello) 512 0)
+                                  &+ (if (and (&= ok_v |yes) (&= err_v |fallback)) 1024 0)
+                                    &+ (if (&= jsort "|{\"a_key\":1,\"b_key\":2,\"c_key\":3,\"d_key\":4,\"m_key\":5,\"x_key\":6,\"y_key\":7,\"z_key\":8}") 2048 0)
+                                      &+ (if (&= js_str_map "|{\"code\":\"E_BAD\",\"msg\":\"oops\"}") 4096 0)
+                                        &+ (if (and (.includes? edn_text |:id) (.includes? edn_text |42)) 8192 0)
+                                          &+ (if (and (&= (count parts) 3) (&= (count lines) 2)) 16384 0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns enc-test.main
+          :require
+            enc-test.types :as types
+"#;
+  let (typed, prog_guard) = compile_multi_ns_perceus_snapshot(
+    snapshot,
+    &["enc-test.types", "enc-test.main"],
+    &[
+      ("enc-test.types", "AuthScheme"),
+      ("enc-test.main", "ItemReply"),
+      ("enc-test.main", "ErrReply"),
+      ("enc-test.main", "SortBox"),
+      ("enc-test.main", "side-effect-match"),
+      ("enc-test.main", "main!"),
+    ],
+  );
+  let bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("enc-test.main".to_owned(), "main!".to_owned())),
+      initial_memory_pages: None,
+      wasi: false,
+      boundary: WasmBoundary::Native,
+      world: WasiWorld::Command,
+      emit_core: false,
+      ..Default::default()
+    },
+  )
+  .expect("emit perceus wasm");
+  drop(prog_guard);
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("valid perceus wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let ret = main_fn.call(&mut store, ()).expect("call main");
+  assert_eq!(ret, 32767.0, "expected all 15 bitmask checks (32767) to pass, got {ret}");
+  assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
+}
+
+#[test]
+fn perceus_codecs_ref_tuple_nested_map_option_nil_and_split_regressions_zero_leaks() {
+  let snapshot = r#"{} (:package |codec-edge-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'edge.main/main!) (:mode :native) (:reload-fn 'edge.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'edge.main
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'TupleHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct TupleHolder
+            :pair $ Tuple Number String
+            :ok Bool
+          :examples $ []
+          :schema $ quote StructDef
+        'SetHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct SetHolder
+            :tags $ Set Tag
+          :examples $ []
+          :schema $ quote StructDef
+        'OptNilHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OptNilHolder
+            :some-nil $ Option Nil
+            :none-nil $ Option Nil
+          :examples $ []
+          :schema $ quote StructDef
+        'MixedOptNilHolder $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct MixedOptNilHolder
+            :some-nil $ Option Nil
+            :none-nil $ Option Nil
+            :flag Bool
+          :examples $ []
+          :schema $ quote StructDef
+        'trap-bad-ev-json-key $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export trap-bad-ev-json-key ()
+            let
+                bad-key-ev $ EdnValue :map
+                  {} ((EdnValue :number 1) (EdnValue :string |a)) ((EdnValue :number 2) (EdnValue :string |b))
+              json-stringify bad-key-ev
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                ; Case 10: split drops empty segments on non-empty separator
+                s-parts $ split |a,,b |,
+                s-only-sep $ split |,, |,
+                ok-split $ and (&= (count s-parts) 2) (&= (count s-only-sep) 0)
+
+                ; Case 11: split-lines drops trailing newline and returns empty list for empty string
+                l-trail $ split-lines "|row1\n"
+                l-empty $ split-lines |
+                l-inner $ split-lines "|a\n\nb\n"
+                ok-lines $ and
+                  &= (count l-trail) 1
+                  &= (count l-empty) 0
+                  &= (count l-inner) 3
+
+                ; Case 4: encode-map-as supports Ref shapes
+                ref-val $ ref 42
+                enc-ref $ assert-type (encode-map-as ref-val (Ref Number)) EdnValue
+                ok-ref $ match enc-ref
+                  (:number n) (&= n 42)
+                  _ false
+
+                ; Case 5: valid empty-string key serializes cleanly
+                empty-key-ev $ EdnValue :map
+                  {} ((EdnValue :string |) (EdnValue :number 5))
+                ok-empty-key $ &= (json-stringify empty-key-ev) "|{\"\":5}"
+
+                ; Case 6: Set decoder rejects distinct wire items that decode to the same Tag value
+                dup-set-ev $ EdnValue :map
+                  {} ((EdnValue :tag |tags) (EdnValue :list ([] (EdnValue :tag |ready) (EdnValue :string |ready))))
+                _register-tag $ identical? :ready :ready
+                ok-dup-set $ result:err? (try-decode-map-as dup-set-ev edge.main/SetHolder)
+
+                ; Case 7: Tuple field roundtrip through encode-map-as -> Map Tag EdnValue -> try-decode-map-as
+                th $ TupleHolder :pair ([] 7 |ok) :ok true
+                enc-th $ encode-map-as th edge.main/TupleHolder
+                ok-tuple $ match (try-decode-map-as enc-th edge.main/TupleHolder)
+                  (:ok dec) (and (&= (&list:nth (:pair dec) 0) 7) (&= (&list:nth (:pair dec) 1) |ok) (:ok dec))
+                  (:err _) false
+
+                ; Case 8: Map<String, Point> encoded to Map<String, Map<Tag, Number>> decodes back via child map decoder
+                pt-map $ {} (|origin (Point :x 9))
+                enc-pt-map $ assert-type
+                  encode-map-as pt-map (Map String edge.main/Point)
+                  Map String (Map Tag Number)
+                ok-nested-map $ match (try-decode-map-as enc-pt-map (Map String edge.main/Point))
+                  (:ok dec)
+                    match (get dec |origin)
+                      (:some p) (&= (:x p) 9)
+                      (:none) false
+                  (:err _) false
+
+                ; Case 9: Option<Nil> keeps Some(nil) distinct from None across round-trip
+                onh $ OptNilHolder :some-nil (Option :some nil) :none-nil (Option :none)
+                enc-onh $ encode-map-as onh edge.main/OptNilHolder
+                ok-opt-nil-struct $ match (try-decode-map-as enc-onh edge.main/OptNilHolder)
+                  (:ok dec) (and (.some? (:some-nil dec)) (.none? (:none-nil dec)))
+                  (:err _) false
+                monh $ MixedOptNilHolder :some-nil (Option :some nil) :none-nil (Option :none) :flag true
+                enc-monh $ assert-type (encode-map-as monh edge.main/MixedOptNilHolder) (Map Tag EdnValue)
+                ok-mixed-opt-nil $ match (try-decode-map-as enc-monh edge.main/MixedOptNilHolder)
+                  (:ok dec) (and (.some? (:some-nil dec)) (.none? (:none-nil dec)) (:flag dec))
+                  (:err _) false
+                standalone-some-nil $ assert-type (Option :some nil) (Option Nil)
+                enc-standalone-some $ assert-type (encode-map-as standalone-some-nil (Option Nil)) EdnValue
+                ok-opt-nil-val $ match (try-decode-map-as enc-standalone-some (Option Nil))
+                  (:ok dec) (.some? dec)
+                  (:err _) false
+                standalone-none-nil $ assert-type (Option :none) (Option Nil)
+                enc-standalone-none $ assert-type (encode-map-as standalone-none-nil (Option Nil)) EdnValue
+                ok-opt-nil-none $ match (try-decode-map-as enc-standalone-none (Option Nil))
+                  (:ok dec) (.none? dec)
+                  (:err _) false
+              &+ (if ok-split 1 0)
+                &+ (if ok-lines 2 0)
+                  &+ (if ok-ref 4 0)
+                    &+ (if ok-empty-key 8 0)
+                      &+ (if ok-dup-set 16 0)
+                        &+ (if ok-tuple 32 0)
+                          &+ (if ok-nested-map 64 0)
+                            &+ (if (and ok-opt-nil-struct ok-mixed-opt-nil ok-opt-nil-val ok-opt-nil-none) 128 0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns edge.main
+"#;
+  let (typed, prog_guard) = compile_snapshot_text_to_typed_program(
+    snapshot,
+    "edge.main",
+    &[
+      "Point",
+      "TupleHolder",
+      "SetHolder",
+      "OptNilHolder",
+      "MixedOptNilHolder",
+      "trap-bad-ev-json-key",
+      "main!",
+    ],
+  );
+  let bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("edge.main".to_owned(), "main!".to_owned())),
+      ..Default::default()
+    },
+  )
+  .expect("emit codec regression module");
+  drop(prog_guard);
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("compile codec regression module");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let ret = main_fn.call(&mut store, ()).expect("call main");
+  assert_eq!(ret, 255.0, "expected all 8 regression bits (255) to pass, got {ret}");
+  assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
+
+  let trap_bad_key = instance
+    .get_typed_func::<(), i32>(&mut store, "trap-bad-ev-json-key")
+    .expect("trap-bad-ev-json-key");
+  assert!(
+    trap_bad_key.call(&mut store, ()).is_err(),
+    "json-stringify on unsupported EdnValue numeric map key must reject/trap instead of emitting empty key"
+  );
+}
+
+#[test]
+fn perceus_wasi_preview1_clocks_and_csprng_zero_leaks() {
+  let snapshot = r#"{} (:package |wasi-clock-rng-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                t-mono $ monotonic-time-ms
+                t-wall $ unix-time-ms
+                r-ok0 $ match (secure-random-bytes 0)
+                  (:ok buf) (&= (count buf) 0)
+                  (:err _) false
+                r-ok16 $ match (secure-random-bytes 16)
+                  (:ok buf) (and (&= (count buf) 16) (&= (str buf) "|(&buffer 41 41 41 41 41 41 41 41 ..+8)"))
+                  (:err _) false
+                r-neg $ result:err? (secure-random-bytes -1)
+                r-frac $ result:err? (secure-random-bytes 1.5)
+                r-big $ result:err? (secure-random-bytes 65537)
+              if
+                and (&= t-mono 1234.0) (&= t-wall 5678.0) r-ok0 r-ok16 r-neg r-frac r-big
+                , &unit
+                raise |clock-or-rng-failed
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  let (typed, prog_guard) = compile_snapshot_text_to_typed_program(snapshot, "app.main", &["main!"]);
+  let bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "main!".to_owned())),
+      initial_memory_pages: None,
+      wasi: true,
+      boundary: WasmBoundary::Native,
+      world: WasiWorld::Command,
+      emit_core: false,
+      ..Default::default()
+    },
+  )
+  .expect("emit Preview1 clock/random wasm");
+  drop(prog_guard);
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("valid Preview1 clock/random wasm");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "clock_time_get",
+      |mut c: Caller<'_, ()>, clock_id: i32, _precision: i64, out_ptr: i32| -> i32 {
+        let ns: u64 = if clock_id == 1 { 1_234_000_000 } else { 5_678_000_000 };
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[(out_ptr as usize)..(out_ptr as usize + 8)].copy_from_slice(&ns.to_le_bytes());
+        0
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "random_get",
+      |mut c: Caller<'_, ()>, ptr: i32, len: i32| -> i32 {
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[(ptr as usize)..((ptr + len) as usize)].fill(b'A');
+        0
+      },
+    )
+    .unwrap();
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate Preview1 wasm");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  start.call(&mut store, ()).expect("execute _start cleanly");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
 }

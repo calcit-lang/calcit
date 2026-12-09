@@ -1061,8 +1061,8 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
           .to_owned(),
       );
     }
-  } else if options.boundary != calcit::wasm::WasmBoundary::Native {
-    return Err("`calcit wasm --perceus` emits standalone linear-memory core modules and requires `--boundary native`.".to_owned());
+  } else if options.emit_core {
+    return Err("E_WASI_EMIT_CORE: `--emit-core` is only supported for `calcit wasi`".to_owned());
   }
   if let Some(output_file) = options.output_file.as_deref()
     && (output_file.trim().is_empty()
@@ -1180,6 +1180,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   };
 
   let is_realtime_wasi = is_wasi && options.world == calcit::wasm::WasiWorld::Realtime;
+  let is_freestanding_component = !is_wasi && options.boundary == calcit::wasm::WasmBoundary::Component;
   let entry_package_namespaces: HashSet<String> = if project_namespaces.contains(&init_ns) {
     project_namespaces
       .iter()
@@ -1206,14 +1207,16 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       ns_queue.push(seed_ns.to_string());
     }
   }
-  if is_realtime_wasi {
+  if is_realtime_wasi || is_freestanding_component {
+    let seed_heads: &[&str] = if is_realtime_wasi {
+      &["defwasm-export", "defwasm-import"]
+    } else {
+      &["defwasm-export"]
+    };
     for ns in &target_namespaces {
       if is_entry_pkg_ns(ns)
         && let Some(file) = snapshot.files.get(ns)
-        && file
-          .defs
-          .values()
-          .any(|entry| code_head_is(&entry.code, &["defwasm-export", "defwasm-import"]))
+        && file.defs.values().any(|entry| code_head_is(&entry.code, seed_heads))
         && reachable_namespaces.insert(ns.clone())
       {
         ns_queue.push(ns.clone());
@@ -1252,7 +1255,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     ordered_namespaces.sort();
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
-      let allow_export_root = !is_realtime_wasi || is_entry_pkg_ns(ns);
+      let allow_export_root = (!is_realtime_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
       let allow_import_root = is_realtime_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
