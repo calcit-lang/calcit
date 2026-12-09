@@ -92,6 +92,8 @@ struct CoreLintErrorEntry {
   message: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   location: Option<calcit_core::calcit::NodeLocation>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  location_inherited: bool,
   remedy: &'static str,
 }
 
@@ -314,6 +316,7 @@ impl TypedIrReport {
           kind: err.kind,
           message: err.message,
           location: err.location,
+          location_inherited: err.location_inherited,
           remedy,
         }
       })
@@ -469,7 +472,7 @@ fn print_human(report: &TypedIrReport, revision: &str) {
       println!(
         "  - {}{} [{}]: {}",
         error.owner,
-        calcit_core::typed_ir::format_location_suffix(error.location.as_ref()),
+        calcit_core::typed_ir::format_location_suffix_with_origin(error.location.as_ref(), error.location_inherited),
         error.kind,
         error.message
       );
@@ -738,24 +741,28 @@ mod tests {
         kind: CoreLintErrorKind::OpaqueNode,
         message: "unlowered `Opaque` form in Typed Core IR".to_owned(),
         location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/adapter".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary".to_owned(),
         location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/unauth".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary".to_owned(),
         location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/MyImpl.render".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary in impl method".to_owned(),
         location: None,
+        location_inherited: false,
       },
     ];
 
@@ -764,6 +771,7 @@ mod tests {
       kind: CoreLintErrorKind::OpaqueNode,
       message: "unlowered `Opaque` form in Typed Core IR".to_owned(),
       location: None,
+      location_inherited: false,
     }];
 
     let report = TypedIrReport::from_results(

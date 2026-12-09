@@ -1253,7 +1253,9 @@ fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
   }
   let (_, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(program);
   for err in lint_errors {
-    if err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::DynamicLeakage && dynamic_audit_owners.contains(&err.owner) {
+    if err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
+      && dynamic_audit_owners.contains(calcit_core::typed_ir_lint::normalize_core_lint_owner(&err.owner))
+    {
       continue;
     }
     errors.push(err.to_string());

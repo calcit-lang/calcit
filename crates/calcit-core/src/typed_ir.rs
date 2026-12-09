@@ -668,15 +668,27 @@ impl TypedExpr {
   }
 }
 
-/// Format an optional node coordinate as `" @<coord>"` or `""`.
-pub fn format_location_suffix(loc: Option<&crate::calcit::NodeLocation>) -> String {
+/// Format an optional node coordinate as `" @<coord>"`, `" ~@<coord>"` (when inherited from an
+/// enclosing expression), or `""`.
+pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocation>, inherited: bool) -> String {
   match loc {
     Some(loc) => {
       let coord = loc.coord_string();
-      if coord.is_empty() { String::new() } else { format!(" @{coord}") }
+      if coord.is_empty() {
+        String::new()
+      } else if inherited {
+        format!(" ~@{coord}")
+      } else {
+        format!(" @{coord}")
+      }
     }
     None => String::new(),
   }
+}
+
+/// Format an optional node coordinate as `" @<coord>"` or `""`.
+pub fn format_location_suffix(loc: Option<&crate::calcit::NodeLocation>) -> String {
+  format_location_suffix_with_origin(loc, false)
 }
 
 fn extract_expr_location(expr: &Calcit) -> Option<Arc<crate::calcit::NodeLocation>> {
@@ -684,8 +696,9 @@ fn extract_expr_location(expr: &Calcit) -> Option<Arc<crate::calcit::NodeLocatio
     Calcit::Symbol { .. } | Calcit::Local(_) => expr.get_location().map(Arc::new),
     Calcit::List(items) => {
       let head = items.first()?;
-      if matches!(head, Calcit::Method(..)) {
-        let loc = items.get(1).and_then(extract_expr_location)?;
+      if matches!(head, Calcit::Method(..))
+        && let Some(loc) = items.get(1).and_then(extract_expr_location)
+      {
         let mut coord = (*loc.coord).clone();
         coord.pop();
         return Some(Arc::new(crate::calcit::NodeLocation::new(
@@ -12793,10 +12806,14 @@ fn visit_expr(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut TypedIrAudit
   visit_expr_with_context(expr, ctx.with_discarded(false), audit)
 }
 
+fn nonempty_loc(loc: Option<&crate::calcit::NodeLocation>) -> Option<&crate::calcit::NodeLocation> {
+  loc.filter(|l| !l.coord.is_empty())
+}
+
 fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut TypedIrAudit) -> bool {
   audit.expressions += 1;
   let owner = ctx.owner;
-  let expr_nearest_loc = expr.location.as_deref().or(ctx.nearest_loc);
+  let expr_nearest_loc = nonempty_loc(expr.location.as_deref()).or(ctx.nearest_loc);
   let child_ctx = ctx.with_loc(expr_nearest_loc);
   let loc_marker = audit_location_marker(expr, ctx.nearest_loc);
   let mut child_reported_dynamic = false;
@@ -12851,7 +12868,7 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
           }
           if let TypedExprKind::JsHostBoundary(op) = &arg.kind {
             audit.expressions += 1;
-            let arg_ctx = child_ctx.with_loc(arg.location.as_deref().or(expr_nearest_loc));
+            let arg_ctx = child_ctx.with_loc(nonempty_loc(arg.location.as_deref()).or(expr_nearest_loc));
             op.for_each_child(|child| {
               child_reported_dynamic |= visit_expr(child, arg_ctx, audit);
             });
@@ -12973,7 +12990,7 @@ fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut
           audit.js_host_boundary_expressions.push(owner.to_owned());
         }
         audit.expressions += 1;
-        let inner_ctx = child_ctx.with_loc(inner.location.as_deref().or(expr_nearest_loc));
+        let inner_ctx = child_ctx.with_loc(nonempty_loc(inner.location.as_deref()).or(expr_nearest_loc));
         inner_op.for_each_child(|child| {
           child_reported_dynamic |= visit_expr(child, inner_ctx, audit);
         });
@@ -13631,7 +13648,9 @@ pub fn validate_reachable_typed_js_target(program: &TypedProgram, entry_roots: &
   };
   let (_lint_report, lint_errors) = crate::typed_ir_lint::lint_typed_program_for_js(&reachable_program);
   for err in lint_errors {
-    if err.kind == crate::typed_ir_lint::CoreLintErrorKind::DynamicLeakage && dynamic_audit_owners.contains(&err.owner) {
+    if err.kind == crate::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
+      && dynamic_audit_owners.contains(crate::typed_ir_lint::normalize_core_lint_owner(&err.owner))
+    {
       continue;
     }
     errors.push(err.to_string());
@@ -15406,6 +15425,214 @@ mod tests {
     assert!(
       combined_errs.iter().any(|e| e.contains("demo.diag/main! @3.1 [type-mismatch]")),
       "missing CoreLint TypeMismatch error with @3.1 coord in same pass: {combined_errs:?}"
+    );
+  }
+
+  #[test]
+  fn extract_expr_location_falls_back_to_arguments_when_method_receiver_is_unlocated() {
+    let call_node = Calcit::List(Arc::new(CalcitList::from(
+      &[
+        Calcit::Method(Arc::from("append"), crate::calcit::MethodKind::Invoke(DYNAMIC_TYPE.clone())),
+        Calcit::Number(1.0),
+        Calcit::Local(CalcitLocal {
+          idx: 0,
+          sym: Arc::from("x"),
+          info: Arc::new(crate::calcit::CalcitSymbolInfo {
+            at_ns: Arc::from("demo.loc"),
+            at_def: Arc::from("f"),
+          }),
+          location: Some(Arc::new(vec![2, 1, 2])),
+          type_info: Arc::new(CalcitTypeAnnotation::Number),
+        }),
+      ][..],
+    )));
+    let loc = extract_expr_location(&call_node).expect("should fall back to located argument at index 2");
+    assert_eq!(loc.coord.as_ref(), &[2, 1]);
+  }
+
+  #[test]
+  fn audit_ignores_empty_coord_location_when_inheriting_nearest_ancestor() {
+    let outer_loc = Arc::new(crate::calcit::NodeLocation::new(
+      Arc::from("demo.empty"),
+      Arc::from("f"),
+      Arc::from(vec![1, 2]),
+    ));
+    let empty_loc = Arc::new(crate::calcit::NodeLocation::new(
+      Arc::from("demo.empty"),
+      Arc::from("f"),
+      Arc::from(vec![]),
+    ));
+    let unlocated_dyn = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("raw"),
+        idx: 0,
+      },
+      location: None,
+    };
+    let inner_do = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Do(vec![unlocated_dyn]),
+      location: Some(empty_loc),
+    };
+    let outer_do = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Do(vec![inner_do]),
+      location: Some(outer_loc),
+    };
+    let program = TypedProgram {
+      modules: BTreeMap::from([(
+        Arc::from("demo.empty"),
+        TypedModule {
+          namespace: Arc::from("demo.empty"),
+          defs: BTreeMap::from([(
+            Arc::from("f"),
+            TypedDef {
+              ns: Arc::from("demo.empty"),
+              name: Arc::from("f"),
+              effects: TypedEffects::default(),
+              schema: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+                open_reason: Default::default(),
+                cases: Default::default(),
+                guard: None,
+                runtime_arity: None,
+                generics: Arc::new(vec![]),
+                where_bounds: Arc::new(vec![]),
+                arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+                return_type: Arc::new(CalcitTypeAnnotation::Number),
+                fn_kind: crate::calcit::SchemaKind::Fn,
+                rest_type: None,
+                features: Default::default(),
+              }))),
+              kind: TypedDefKind::Function(TypedFn {
+                params: vec![TypedParam {
+                  sym: Arc::from("raw"),
+                  idx: 0,
+                  ty: Arc::new(CalcitTypeAnnotation::Number),
+                }],
+                rest_param: None,
+                return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                is_async: false,
+                export_kind: TypedExportKind::Normal,
+                body: vec![outer_do],
+              }),
+            },
+          )]),
+        },
+      )]),
+      external_schemas: BTreeMap::new(),
+    };
+
+    let audit = audit_typed_js_target_ir(&program);
+    assert!(
+      audit.dynamic_expressions.iter().any(|s| s.contains(" ~@1.2 ")),
+      "expected empty inner coord not to erase outer ~@1.2: {:?}",
+      audit.dynamic_expressions
+    );
+  }
+
+  #[test]
+  fn validate_reachable_js_target_dedups_lambda_dynamic_leakage_while_keeping_type_mismatch() {
+    let lambda_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        fn_kind: crate::calcit::SchemaKind::Fn,
+        rest_type: None,
+        features: Default::default(),
+      }))),
+      kind: TypedExprKind::Lambda(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("x"),
+          idx: 0,
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+        }],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Number),
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+        body: vec![TypedExpr {
+          ty: DYNAMIC_TYPE.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("wrong-and-dyn"))),
+          location: Some(Arc::new(crate::calcit::NodeLocation::new(
+            Arc::from("demo.dedup"),
+            Arc::from("main!"),
+            Arc::from(vec![2, 1]),
+          ))),
+        }],
+      }),
+      location: None,
+    };
+    let bad_ret_call = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("not-a-number"))),
+      location: Some(Arc::new(crate::calcit::NodeLocation::new(
+        Arc::from("demo.dedup"),
+        Arc::from("main!"),
+        Arc::from(vec![3]),
+      ))),
+    };
+    let fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Number),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+    })));
+    let program = TypedProgram {
+      modules: BTreeMap::from([(
+        Arc::from("demo.dedup"),
+        TypedModule {
+          namespace: Arc::from("demo.dedup"),
+          defs: BTreeMap::from([(
+            Arc::from("main!"),
+            TypedDef {
+              ns: Arc::from("demo.dedup"),
+              name: Arc::from("main!"),
+              effects: TypedEffects::default(),
+              schema: fn_schema,
+              kind: TypedDefKind::Function(TypedFn {
+                params: vec![],
+                rest_param: None,
+                return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                is_async: false,
+                export_kind: TypedExportKind::Normal,
+                body: vec![lambda_expr, bad_ret_call],
+              }),
+            },
+          )]),
+        },
+      )]),
+      external_schemas: BTreeMap::new(),
+    };
+
+    let errs = validate_reachable_typed_js_target(&program, &[("demo.dedup", "main!")])
+      .expect_err("must report audit error and independent TypeMismatch");
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.contains("static-core audit rejected expression with Dynamic type")),
+      "missing dynamic audit error: {errs:?}"
+    );
+    assert!(
+      !errs.iter().any(|e| e.contains("[dynamic-leakage]")),
+      "nested `<lambda>` dynamic-leakage duplicate should be suppressed: {errs:?}"
+    );
+    assert!(
+      errs.iter().any(|e| e.contains("[type-mismatch]")),
+      "independent TypeMismatch error must still be preserved: {errs:?}"
     );
   }
 }

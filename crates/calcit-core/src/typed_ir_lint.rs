@@ -81,6 +81,12 @@ impl fmt::Display for CoreLintErrorKind {
   }
 }
 
+/// Normalize nested CoreLint owners such as `ns/def/<lambda>` back to the
+/// owning top-level definition `ns/def` for audit deduplication.
+pub fn normalize_core_lint_owner(owner: &str) -> &str {
+  owner.split("/<").next().unwrap_or(owner)
+}
+
 /// One type verification error produced by [`verify_typed_program`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CoreLintError {
@@ -89,6 +95,8 @@ pub struct CoreLintError {
   pub message: String,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub location: Option<crate::calcit::NodeLocation>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub location_inherited: bool,
 }
 
 impl fmt::Display for CoreLintError {
@@ -97,7 +105,7 @@ impl fmt::Display for CoreLintError {
       f,
       "{}{} [{}]: {}",
       self.owner,
-      crate::typed_ir::format_location_suffix(self.location.as_ref()),
+      crate::typed_ir::format_location_suffix_with_origin(self.location.as_ref(), self.location_inherited),
       self.kind,
       self.message
     )
@@ -143,6 +151,12 @@ fn lint_typed_program_inner(program: &TypedProgram, js_target_mode: bool) -> (Co
       report.definitions_checked += 1;
       let owner = format!("{ns}/{name}");
       verify_def(&env, ns.as_ref(), &owner, def, js_target_mode, &mut report, &mut errors);
+    }
+  }
+
+  for err in &mut errors {
+    if err.location.is_none() {
+      err.location_inherited = false;
     }
   }
 
@@ -3026,6 +3040,7 @@ fn push_err(errors: &mut Vec<CoreLintError>, owner: &str, kind: CoreLintErrorKin
     kind,
     message: message.into(),
     location: None,
+    location_inherited: false,
   });
 }
 
@@ -3824,10 +3839,17 @@ fn verify_expr(
 ) -> Option<Arc<CalcitTypeAnnotation>> {
   let err_start = errors.len();
   let result = verify_expr_inner(ctx, expr, scope, report, errors);
-  if let Some(loc) = &expr.location {
+  let direct_loc = expr.location.as_deref().filter(|loc| !loc.coord.is_empty());
+  if let Some(loc) = direct_loc {
     for err in &mut errors[err_start..] {
       if err.location.is_none() {
-        err.location = Some(loc.as_ref().clone());
+        err.location = Some(loc.clone());
+      }
+    }
+  } else {
+    for err in &mut errors[err_start..] {
+      if err.location.is_none() {
+        err.location_inherited = true;
       }
     }
   }
@@ -13954,5 +13976,111 @@ mod tests {
     );
     let report = verify_typed_program(&lowered).expect("verify shadowed Option field projection");
     assert!(report.definitions_checked >= 3);
+  }
+
+  #[test]
+  fn core_lint_distinguishes_direct_inherited_and_absent_locations() {
+    let empty_fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Number),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+    })));
+    let make_single_fn_program = |name: &str, body_expr: TypedExpr| -> TypedProgram {
+      TypedProgram {
+        modules: BTreeMap::from([(
+          Arc::from("demo.loc"),
+          TypedModule {
+            namespace: Arc::from("demo.loc"),
+            defs: BTreeMap::from([(
+              Arc::from(name),
+              TypedDef {
+                ns: Arc::from("demo.loc"),
+                name: Arc::from(name),
+                effects: TypedEffects::default(),
+                schema: empty_fn_schema.clone(),
+                kind: TypedDefKind::Function(TypedFn {
+                  params: vec![],
+                  rest_param: None,
+                  return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                  is_async: false,
+                  export_kind: TypedExportKind::Normal,
+                  body: vec![body_expr],
+                }),
+              },
+            )]),
+          },
+        )]),
+        external_schemas: BTreeMap::new(),
+      }
+    };
+
+    // 1. Direct error on a located expression renders `@coord` (`location_inherited == false`).
+    let direct_prog = make_single_fn_program(
+      "direct",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        location: Some(Arc::new(crate::calcit::NodeLocation::new(
+          Arc::from("demo.loc"),
+          Arc::from("direct"),
+          Arc::from(vec![2, 1]),
+        ))),
+      },
+    );
+    let direct_errs = verify_typed_program(&direct_prog).expect_err("direct dynamic error expected");
+    let direct_dyn = direct_errs
+      .iter()
+      .find(|e| e.kind == CoreLintErrorKind::DynamicLeakage)
+      .expect("direct dynamic error");
+    assert!(!direct_dyn.location_inherited);
+    assert!(direct_dyn.to_string().contains("demo.loc/direct @2.1 [dynamic-leakage]"));
+
+    // 2. Error on an unlocated child inside a located parent renders `~@coord` (`location_inherited == true`).
+    let inherited_prog = make_single_fn_program(
+      "inherited",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Do(vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          location: None,
+        }]),
+        location: Some(Arc::new(crate::calcit::NodeLocation::new(
+          Arc::from("demo.loc"),
+          Arc::from("inherited"),
+          Arc::from(vec![4, 0]),
+        ))),
+      },
+    );
+    let inherited_errs = verify_typed_program(&inherited_prog).expect_err("inherited dynamic error expected");
+    let inherited_dyn = inherited_errs
+      .iter()
+      .find(|e| e.kind == CoreLintErrorKind::DynamicLeakage)
+      .expect("inherited dynamic error");
+    assert!(inherited_dyn.location_inherited);
+    assert!(inherited_dyn.to_string().contains("demo.loc/inherited ~@4.0 [dynamic-leakage]"));
+
+    // 3. Error with no location anywhere has `location == None` and `location_inherited == false`.
+    let unlocated_prog = make_single_fn_program(
+      "unlocated",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        location: None,
+      },
+    );
+    let unlocated_errs = verify_typed_program(&unlocated_prog).expect_err("unlocated dynamic error expected");
+    for err in &unlocated_errs {
+      assert!(err.location.is_none());
+      assert!(!err.location_inherited, "unlocated error must never set location_inherited");
+    }
   }
 }
