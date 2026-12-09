@@ -166,6 +166,9 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
 defexternal MetricsHost (:target :browser)
   :score Number
 
+defexternal ArrayLikeHost (:target :browser)
+  :length Number
+
 defn decode-host-score (raw)
   hint-fn $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
   if (js-value:nullish? raw)
@@ -180,7 +183,10 @@ defn decode-host-score (raw)
               (:none) (Result :err |missing-score-field)
           (:none)
             match (js-value:as-array raw)
-              (:some arr) (Result :ok (calcit.js/js-get arr :length))
+              (:some arr)
+                match (try-js-cast arr ArrayLikeHost)
+                  (:some host) (Result :ok (:length host))
+                  (:none) (Result :err |missing-length-field)
               (:none) (Result :err |unsupported-js-value)
 ```
 
@@ -190,18 +196,30 @@ defn decode-host-score (raw)
   - `try-js` 严格要求词法 `:features :js-ffi` 与 JS 目标（`:browser` / `:node`），在 `--static-core`、Native 与 WASM/WASI 下拒绝。
 
 ```cirru.no-check
+defexternal BrowserWindowStorageHost (:target :browser)
+  :localStorage JsObject
+
+defexternal WebStorageHost (:target :browser)
+  :names $ {} (:get-item |getItem)
+  .get-item $ Fn WebStorageHost String (-> (JsNullish String))
+
+defexternal BlobTextHost (:target :browser)
+  .text $ Fn BlobTextHost (-> String) (:async)
+
 defn read-local-storage (key)
   hint-fn $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
   try-js
     let
-        store $ calcit.js/js-get js/window :localStorage
-        raw $ .!getItem store key
-      js-value:as-string (js-value:from raw)
+        win $ js-cast js/window BrowserWindowStorageHost
+        store $ js-cast (:localStorage win) WebStorageHost
+      js-nullish->option (.get-item store key)
 
 defn read-blob-text (blob)
   hint-fn $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
   try-js
-    calcit.js/js-await $ .!text blob
+    let
+        readable $ js-cast blob BlobTextHost
+      calcit.js/js-await $ .text readable
 ```
 
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）

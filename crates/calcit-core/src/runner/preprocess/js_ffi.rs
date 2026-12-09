@@ -1010,6 +1010,16 @@ mod tests {
 
   #[test]
   fn try_js_parses_rejects_native_enforces_arity_feature_and_infers_result() {
+    let _guard = program::lock_program_test_state();
+    struct TargetGuard(Option<crate::snapshot::SnapshotTarget>);
+    impl Drop for TargetGuard {
+      fn drop(&mut self) {
+        program::configure_entry_target(self.0);
+      }
+    }
+    let _target_guard = TargetGuard(program::active_entry_target());
+    program::configure_entry_target(None);
+
     let parsed = code_to_calcit(
       &Cirru::List(vec![Cirru::leaf("try-js"), Cirru::leaf("expr")]),
       "app.main",

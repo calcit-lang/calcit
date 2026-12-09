@@ -2235,6 +2235,31 @@ fn typed_ir_js_executes_try_js_and_extended_js_value_narrowers() {
           :ffi $ {} (:target :node)
             :js $ {} (:inline "|() => new Proxy({}, { getPrototypeOf() { throw new Error('revoked'); }, has() { throw new Error('revoked'); } })")
           :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-spoofed-int16 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-spoofed-int16 () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Object.defineProperty(new Int16Array([256]), Symbol.toStringTag, { value: 'Uint8Array' })")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-foreign-uint8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-foreign-uint8 () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => vm.runInNewContext('new Uint8Array([104, 105])')")
+              :modules $ {} $ :vm |node:vm
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'throw-null-proto-err $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn throw-null-proto-err () 0
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { throw Object.create(null); }")
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+        'throw-bad-getter-err $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn throw-bad-getter-err () 0
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { throw { get message() { throw new Error('getter'); } }; }")
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
         'sync-getter-case $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn sync-getter-case ()
             try-js
@@ -2310,6 +2335,13 @@ fn typed_ir_js_executes_try_js_and_extended_js_value_narrowers() {
               assert= :buffer $ classify-kind (make-node-buffer)
               assert= :callable $ classify-kind (make-js-fn)
               assert= :other $ classify-kind (make-throwing-proxy)
+              assert= :object $ classify-kind (make-spoofed-int16)
+              assert= true $ .none? (js-value:as-buffer (make-spoofed-int16))
+              match (js-value:as-buffer (make-foreign-uint8))
+                (:some buf) (assert= (Result :ok |hi) (.to-utf8 buf))
+                (:none) (raise |expected-foreign-uint8-buffer)
+              assert= (Result :err "|JavaScript host error") (try-js $ throw-null-proto-err)
+              assert= (Result :err "|JavaScript host error") (try-js $ throw-bad-getter-err)
               ; Ensure `js-value:as-object` rejects ALL Calcit runtime values
               let
                   r $ ref 10

@@ -2245,17 +2245,20 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
   );
 
   // Negative 2: WASM check rejects `try-js` with `E_WASM_UNSUPPORTED_JS_FFI`.
-  let wasm_out = run_calcit(&pos_snap, &["wasm", "--check-only"]);
-  assert!(!wasm_out.status.success(), "WASM must reject try-js");
-  let wasm_combined = format!(
-    "{}\n{}",
-    String::from_utf8_lossy(&wasm_out.stdout),
-    String::from_utf8_lossy(&wasm_out.stderr)
-  );
-  assert!(
-    wasm_combined.contains("E_WASM_UNSUPPORTED_JS_FFI"),
-    "expected E_WASM_UNSUPPORTED_JS_FFI, got:\n{wasm_combined}"
-  );
+  #[cfg(feature = "wasm")]
+  {
+    let wasm_out = run_calcit(&pos_snap, &["wasm", "--check-only"]);
+    assert!(!wasm_out.status.success(), "WASM must reject try-js");
+    let wasm_combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&wasm_out.stdout),
+      String::from_utf8_lossy(&wasm_out.stderr)
+    );
+    assert!(
+      wasm_combined.contains("E_WASM_UNSUPPORTED_JS_FFI"),
+      "expected E_WASM_UNSUPPORTED_JS_FFI, got:\n{wasm_combined}"
+    );
+  }
 
   // Negative 3: missing `:features :js-ffi` on `try-js` fails with `E_JS_FFI_FEATURE_REQUIRED`.
   let missing_feat_snap = directory.path().join("try-js-missing-feat.cirru");
