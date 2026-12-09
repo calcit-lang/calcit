@@ -231,11 +231,6 @@
               [] |a |b $ [] |c |d
             assert= "|a b $ c d" $ trim $ format-cirru
               [] $ [] |a |b $ [] |c |d
-            assert=
-              {} (:a 1)
-                :b $ [] $ {} (:c 3) (4 5)
-              tagging-edn $ {} (|a 1)
-                :b $ [] $ {} (|c 3) (4 5)
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
         'test-detects $ %{} 'CodeEntry (:doc |)

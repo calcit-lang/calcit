@@ -8,28 +8,28 @@
       :init-fn 'type-fail-variadic-fixed-arity.main/accept-fixed-callbacks
       :mode :native
       :reload-fn 'type-fail-variadic-fixed-arity.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :nominal-extra $ {} (:description |)
       :init-fn 'type-fail-variadic-fixed-arity.main/reject-nominal-extra
       :mode :native
       :reload-fn 'type-fail-variadic-fixed-arity.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :too-few $ {} (:description |)
       :init-fn 'type-fail-variadic-fixed-arity.main/reject-too-few-params
       :mode :native
       :reload-fn 'type-fail-variadic-fixed-arity.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
     :wrong-element $ {} (:description |)
       :init-fn 'type-fail-variadic-fixed-arity.main/reject-wrong-element
       :mode :native
       :reload-fn 'type-fail-variadic-fixed-arity.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'type-fail-variadic-fixed-arity.main

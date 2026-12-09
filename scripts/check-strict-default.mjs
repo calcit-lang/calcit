@@ -168,7 +168,8 @@ try {
     ["edit", "schema", "app.main/main!", "--input-format", "cirru", "--code",
       "quote $ Fn (-> Unit)"],
     ["config", "set", "reload-fn", "app.main/main!"],
-    ["config", "set", "target", "native"],
+    ["config", "set", "mode", "js"],
+    ["config", "set", "target", "node"],
     ["edit", "def", "app.main/guarded", "--input-format", "cirru", "--code", "quote $ defn guarded (f) f"],
     ["edit", "schema", "app.main/guarded", "--input-format", "cirru", "--code",
       "quote $ Fn Dynamic (-> Fn) (:features :js-ffi) (:open :reflect)"],
@@ -183,20 +184,20 @@ try {
   ]);
   const guard = "when (not (fn? f)) (raise |expected-function)";
   for (const [label, body, diagnostic] of [
-    ["direct rebinding", `${guard}\n  set! f 1\n  , f`, /E_FN_RETURN_UNPROVEN/],
-    ["surviving branch rebinding", "if (not (fn? f)) (raise |expected-function) (do (set! f 1) &unit)\n  , f", /E_FN_RETURN_UNPROVEN/],
-    ["captured rebinding", `let ((replace (fn () (set! f 1)))) (${guard}) (replace) f`, /E_FN_RETURN_UNPROVEN/],
-    ["known helper invokes an unknown callback", `let ((replace (fn () (set! f 1)))) (${guard}) (fake/invoke replace) f`, /E_FN_RETURN_UNPROVEN/],
-    ["argument rebinding", `let ((replace (fn () (set! f 1)))) (${guard}) ((fn (ignored value) (hint-fn ({} (:args ([] 'Dynamic 'Fn)) (:return 'Fn))) value) (replace) f)`, /E_CALL_ARGUMENT_UNPROVEN/],
-    ["condition rebinding", `let ((replace (fn () (set! f 1)))) (${guard}) (if (do (replace) true) f (fn () 1))`, /E_FN_RETURN_UNPROVEN/],
-    ["readonly index query still checks argument effects", `let ((replace (fn () (set! f 1)))) (${guard}) (&list:contains? ([] 1) (do (replace) 0)) f`, /E_FN_RETURN_UNPROVEN/],
-    ["initializer rebinding", `let ((replace (fn () (set! f 1)))) (${guard}) (let ((ignored (replace))) f)`, /E_FN_RETURN_UNPROVEN/],
-    ["interpolation rebinding", `let ((replace (fn () (set! f 1)))) (${guard}) (let ((syntax (quasiquote (ignored (~ (replace)))))) f)`, /E_FN_RETURN_UNPROVEN/],
-    ["escaping capture", `${guard}\n  let ((get-value (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))) (set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
-    ["immediate mutation", `${guard}\n  ((fn () (set! f 1) f))`, /E_FN_RETURN_UNPROVEN/],
-    ["escaping from an immediate function", `${guard}\n  let ((get-value ((fn () (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))))) (set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
-    ["assertion lifetime", `let ((replace (fn () (set! f 1)))) (${guard}) (assert-type f 'Fn) (replace) f`, /E_FN_RETURN_UNPROVEN/],
-    ["mutated local condition cannot hide a captured writer", `let ((replace (fn () (set! f 1)))) (${guard}) (let ((run? false)) (set! run? true) (when run? (replace))) f`, /E_FN_RETURN_UNPROVEN/],
+    ["direct rebinding", `${guard}\n  calcit.js/set! f 1\n  , f`, /E_FN_RETURN_UNPROVEN/],
+    ["surviving branch rebinding", "if (not (fn? f)) (raise |expected-function) (do (calcit.js/set! f 1) &unit)\n  , f", /E_FN_RETURN_UNPROVEN/],
+    ["captured rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (replace) f`, /E_FN_RETURN_UNPROVEN/],
+    ["known helper invokes an unknown callback", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (fake/invoke replace) f`, /E_FN_RETURN_UNPROVEN/],
+    ["argument rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) ((fn (ignored value) (hint-fn ({} (:args ([] 'Dynamic 'Fn)) (:return 'Fn))) value) (replace) f)`, /E_CALL_ARGUMENT_UNPROVEN/],
+    ["condition rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (if (do (replace) true) f (fn () 1))`, /E_FN_RETURN_UNPROVEN/],
+    ["readonly index query still checks argument effects", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (&list:contains? ([] 1) (do (replace) 0)) f`, /E_FN_RETURN_UNPROVEN/],
+    ["initializer rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((ignored (replace))) f)`, /E_FN_RETURN_UNPROVEN/],
+    ["interpolation rebinding", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((syntax (quasiquote (ignored (~ (replace)))))) f)`, /E_FN_RETURN_UNPROVEN/],
+    ["escaping capture", `${guard}\n  let ((get-value (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
+    ["immediate mutation", `${guard}\n  ((fn () (calcit.js/set! f 1) f))`, /E_FN_RETURN_UNPROVEN/],
+    ["escaping from an immediate function", `${guard}\n  let ((get-value ((fn () (fn () (hint-fn ({} (:args ([])) (:return 'Fn))) f))))) (calcit.js/set! f 1) (get-value)`, /E_FN_RETURN_UNPROVEN/],
+    ["assertion lifetime", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (assert-type f 'Fn) (replace) f`, /E_FN_RETURN_UNPROVEN/],
+    ["mutated local condition cannot hide a captured writer", `let ((replace (fn () (calcit.js/set! f 1)))) (${guard}) (let ((run? false)) (calcit.js/set! run? true) (when run? (replace))) f`, /E_FN_RETURN_UNPROVEN/],
     ["same-named user predicate", "when (not (fake/js-present? f)) (raise |expected-function)\n  , f", /E_FN_RETURN_UNPROVEN/],
   ]) {
     apply([["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
@@ -216,14 +217,14 @@ try {
   assert.match(kindOnly.stdout + kindOnly.stderr, /E_FN_RETURN_UNPROVEN/);
 
   for (const [label, effect, consume, advance, diagnostic] of [
-    ["direct write", "set! value |wrong", "&+ value 1", "inc i", /E_CALL_ARGUMENT_UNPROVEN/],
+    ["direct write", "calcit.js/set! value |wrong", "&+ value 1", "inc i", /E_CALL_ARGUMENT_UNPROVEN/],
     ["captured writer with method lowering", "replace", ".inc value", "inc i", /E_DYNAMIC_METHOD_DISPATCH/],
-    ["write in recur arguments", ", &unit", ".inc value", "do (set! value |wrong) (inc i)", /E_DYNAMIC_METHOD_DISPATCH/],
+    ["write in recur arguments", ", &unit", ".inc value", "do (calcit.js/set! value |wrong) (inc i)", /E_DYNAMIC_METHOD_DISPATCH/],
   ]) {
     apply([
       ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
         `quote $ defn guarded (value)
-  let ((replace (fn () (set! value |wrong))))
+  let ((replace (fn () (calcit.js/set! value |wrong))))
     when (not (number? value)) (raise |expected-number)
     loop ((i 0))
       if (< i 2)
@@ -256,7 +257,7 @@ try {
     if (&< i 2)
       do
         recheck-once
-        set! value |changed
+        calcit.js/set! value |changed
         recur (&+ i 1)
       , &unit`],
   ]);
@@ -304,7 +305,7 @@ try {
   // only known after expansion, so such a definition keeps the old barrier.
   apply([
     ["edit", "def", "app.main/clobber!", "--input-format", "cirru", "--code",
-      "quote $ defmacro clobber! (name) (quasiquote (set! (~ name) 1))"],
+      "quote $ defmacro clobber! (name) (quasiquote (calcit.js/set! (~ name) 1))"],
     ["edit", "schema", "app.main/clobber!", "--input-format", "cirru", "--code",
       "quote $ :: 'Macro $ {} (:required $ [] 'Syntax) (:expansion $ :: 'Expr 'Dynamic)"],
     ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
@@ -330,7 +331,7 @@ try {
       '{} (:target :node) (:js $ {} $ :inline "|() => { globalThis.__guard_mutate?.(); }")'],
     ["edit", "def", "app.main/guarded", "--overwrite", "--input-format", "cirru", "--code",
       `quote $ defn guarded (f)
-  let ((replace (fn () (set! f 1))))
+  let ((replace (fn () (calcit.js/set! f 1))))
     js/Reflect.set js/globalThis |__guard_mutate replace
     ${guard}
     fake/opaque!

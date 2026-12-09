@@ -538,8 +538,6 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       | CalcitProc::NativeCirruQuoteLeafText
       | CalcitProc::NativeExtractCodeIntoEdn
       | CalcitProc::NativeDataToCode
-      | CalcitProc::NativeMethodsOf
-      | CalcitProc::NativeInspectMethods
       | CalcitProc::NativeInspectType
       | CalcitProc::NativeGetOs
       | CalcitProc::NativeGetCalcitBackend),
@@ -1471,8 +1469,6 @@ mod tests {
       Calcit::from(vec![Calcit::Proc(CalcitProc::NativeCirruQuoteLeafText), Calcit::Nil]),
       Calcit::from(vec![Calcit::Proc(CalcitProc::NativeExtractCodeIntoEdn), Calcit::Nil]),
       Calcit::from(vec![Calcit::Proc(CalcitProc::NativeDataToCode), Calcit::Nil]),
-      Calcit::from(vec![Calcit::Proc(CalcitProc::NativeMethodsOf), Calcit::Nil]),
-      Calcit::from(vec![Calcit::Proc(CalcitProc::NativeInspectMethods), Calcit::Nil]),
       Calcit::from(vec![Calcit::Proc(CalcitProc::NativeInspectType), Calcit::Nil]),
       Calcit::from(vec![
         Calcit::Import(CalcitImport {

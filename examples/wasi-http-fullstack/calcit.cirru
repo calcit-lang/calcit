@@ -142,13 +142,13 @@
                       js-object (:method method) (:headers headers-obj) (:body body-str)
                     (:none)
                       js-object (:method method) (:headers headers-obj)
-                  raw-resp $ js-await $ js/fetch url init-obj
+                  raw-resp $ calcit.js/js-await $ js/fetch url init-obj
                   resp $ js-cast raw-resp FetchResponseHost
                   hdrs $ js-cast (.-headers resp) FetchHeadersHost
                   set-cookie $ js-nullish->option $ hdrs .get |set-cookie
                   www-auth $ js-nullish->option $ hdrs .get |www-authenticate
                   allow-hdr $ js-nullish->option $ hdrs .get |allow
-                  raw-text $ js-await $ resp .text
+                  raw-text $ calcit.js/js-await $ resp .text
                 match (try-decode-map-as raw-text String)
                   (:err msg) (Result :err msg)
                   (:ok text)
@@ -168,7 +168,7 @@
                 base-url $ .unwrap-or
                   js-nullish->option $ .-server-url env-host
                   , |http://127.0.0.1:8080
-                summary $ js-await $ run-smoke! base-url
+                summary $ calcit.js/js-await $ run-smoke! base-url
               println summary
               , &unit
           :examples $ []
@@ -181,7 +181,7 @@
           :doc "|Exercise repeated /api/me and /api/webhook/verify requests sequentially against live WASI server."
           :code $ quote $ defn run-repeated-turns (base-url token remaining)
             if (<= remaining 0) &unit $ let
-                me-res $ js-await $ fetch-http (str base-url |/api/me?turn= remaining) |GET
+                me-res $ calcit.js/js-await $ fetch-http (str base-url |/api/me?turn= remaining) |GET
                   js-object $ :Authorization $ str "|Bearer " token
                   , None
                 me-reply $ match me-res
@@ -193,7 +193,7 @@
                 payload $ str "|{\"turn\":" remaining |}
                 sig $ contract/hmac-sha256-hex |calcit-webhook-secret-2026 payload
                 wh-body $ encode-webhook-req $ contract/WebhookVerifyReq :payload payload :signature (str |sha256= sig)
-                wh-res $ js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
+                wh-res $ calcit.js/js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
                   js-object $ :Content-Type |application/json
                   Some wh-body
                 wh-reply $ match wh-res
@@ -222,7 +222,7 @@
                 _ $ assert-true!
                   = b64u-rt $ Result :ok "|jwt-payload-中文"
                   , |js-base64url-roundtrip-failed
-                health-res $ js-await $ fetch-http (str base-url |/health?client=js) |GET (js-object) None
+                health-res $ calcit.js/js-await $ fetch-http (str base-url |/health?client=js) |GET (js-object) None
                 health-reply $ match health-res
                   (:ok r) r
                   (:err e) (raise e)
@@ -238,7 +238,7 @@
                     = (:service health-dto) |wasi-http-fullstack
                   , |health-dto-mismatch
                 login-req $ contract/LoginReq :username |alice :password |calcit-secret :role $ Some |admin
-                login-res $ js-await $ fetch-http (str base-url |/api/login?next=/) |POST
+                login-res $ calcit.js/js-await $ fetch-http (str base-url |/api/login?next=/) |POST
                   js-object $ :Content-Type |application/json
                   Some $ encode-login-req login-req
                 login-reply $ match login-res
@@ -264,7 +264,7 @@
                   (:some ct) ct
                   (:none) (raise |missing-sid-in-set-cookie)
                 _ $ assert-true! (= cookie-token token) |cookie-token-must-match-login-token
-                me-bearer-res $ js-await $ fetch-http (str base-url |/api/me?mode=bearer) |GET
+                me-bearer-res $ calcit.js/js-await $ fetch-http (str base-url |/api/me?mode=bearer) |GET
                   js-object $ :Authorization $ str "|Bearer " token
                   , None
                 me-bearer-reply $ match me-bearer-res
@@ -282,7 +282,7 @@
                     = (:username me-bearer-dto) |alice
                     = (:scheme me-bearer-dto) |bearer
                   , |me-bearer-dto-mismatch
-                me-cookie-res $ js-await $ fetch-http (str base-url |/api/me?mode=cookie) |GET
+                me-cookie-res $ calcit.js/js-await $ fetch-http (str base-url |/api/me?mode=cookie) |GET
                   js-object $ :Cookie $ str |sid= cookie-token
                   , None
                 me-cookie-reply $ match me-cookie-res
@@ -300,7 +300,7 @@
                     = (:username me-cookie-dto) |alice
                     = (:scheme me-cookie-dto) |cookie
                   , |me-cookie-dto-mismatch
-                tampered-res $ js-await $ fetch-http (str base-url |/api/me) |GET
+                tampered-res $ calcit.js/js-await $ fetch-http (str base-url |/api/me) |GET
                   js-object $ :Authorization $ str "|Bearer " token |x
                   , None
                 tampered-reply $ match tampered-res
@@ -321,7 +321,7 @@
                     not $ :ok? tampered-err
                     = (:status tampered-err) 401
                   , |tampered-error-dto-mismatch
-                missing-res $ js-await $ fetch-http (str base-url |/api/me) |GET (js-object) None
+                missing-res $ calcit.js/js-await $ fetch-http (str base-url |/api/me) |GET (js-object) None
                 missing-reply $ match missing-res
                   (:ok r) r
                   (:err e) (raise e)
@@ -332,7 +332,7 @@
                   , |missing-auth-expected-401
                 wh-payload "|{\"event\":\"invoice.paid\",\"id\":\"inv_99\"}"
                 wh-sig $ contract/hmac-sha256-hex |calcit-webhook-secret-2026 wh-payload
-                wh-ok-res $ js-await $ fetch-http (str base-url |/api/webhook/verify?src=js) |POST
+                wh-ok-res $ calcit.js/js-await $ fetch-http (str base-url |/api/webhook/verify?src=js) |POST
                   js-object $ :Content-Type |application/json
                   Some $ encode-webhook-req $ contract/WebhookVerifyReq :payload wh-payload :signature (str |sha256= wh-sig)
                 wh-ok-reply $ match wh-ok-res
@@ -349,7 +349,7 @@
                   and (:verified wh-ok-dto)
                     = (:digest wh-ok-dto) wh-sig
                   , |webhook-ok-dto-mismatch
-                wh-bad-res $ js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
+                wh-bad-res $ calcit.js/js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
                   js-object $ :Content-Type |application/json
                   Some $ encode-webhook-req $ contract/WebhookVerifyReq :payload wh-payload :signature |sha256=0000000000000000000000000000000000000000000000000000000000000000
                 wh-bad-reply $ match wh-bad-res
@@ -365,7 +365,7 @@
                 _ $ assert-true!
                   not $ :verified wh-bad-dto
                   , |webhook-bad-expected-verified-false
-                wh-400-res $ js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
+                wh-400-res $ calcit.js/js-await $ fetch-http (str base-url |/api/webhook/verify) |POST
                   js-object $ :Content-Type |application/json
                   Some |{malformed
                 wh-400-reply $ match wh-400-res
@@ -374,7 +374,7 @@
                 _ $ assert-true!
                   = (:status wh-400-reply) 400
                   , |webhook-malformed-expected-400
-                m405-res $ js-await $ fetch-http (str base-url |/api/login) |GET (js-object) None
+                m405-res $ calcit.js/js-await $ fetch-http (str base-url |/api/login) |GET (js-object) None
                 m405-reply $ match m405-res
                   (:ok r) r
                   (:err e) (raise e)
@@ -383,14 +383,14 @@
                     = (:status m405-reply) 405
                     = (:allow m405-reply) (Some "|POST, OPTIONS")
                   , |expected-405-with-allow
-                m404-res $ js-await $ fetch-http (str base-url |/not-found) |GET (js-object) None
+                m404-res $ calcit.js/js-await $ fetch-http (str base-url |/not-found) |GET (js-object) None
                 m404-reply $ match m404-res
                   (:ok r) r
                   (:err e) (raise e)
                 _ $ assert-true!
                   = (:status m404-reply) 404
                   , |expected-404
-                _ $ js-await $ run-repeated-turns base-url token 12
+                _ $ calcit.js/js-await $ run-repeated-turns base-url token 12
               , |fullstack-smoke-ok:turns=12
           :examples $ []
           :schema $ quote $ Fn String (-> String) (:features :js-ffi) (:async) (:open :decode)

@@ -730,64 +730,28 @@ let
     (:err msg) (raise msg)
 ```
 
-与返回 `Result Dynamic String` 的 `try-parse-cirru-edn` / `.parse-cirru-edn` 不同，`EdnValue` 将 `:tag` 与 `:symbol` 的名称保存为 `String`，并支持递归 `Set EdnValue` 与 `Map EdnValue EdnValue`，因此在 WASM/WASI 上也能解析编译期未知的任意 tag/symbol 与嵌套集合。
-
-若数据已经是内存中的开放运行期值（例如含裸 `nil` 的列表 Map 键 `[] nil` 或保留 `{:legacy nil}` 的旧存档状态），在 Native 与 JS 目标上可使用 `edn:from-dynamic`（签名 `Fn Dynamic (-> (Result EdnValue String)) (:open :decode)`）一次性校验并收口为封闭 `EdnValue`，拒绝 `fn`、`ref`、`struct`、非有限浮点数等非 EDN 运行期值：
-
-```cirru
-let
-    raw $ {} (([] nil :grid) ({} (:legacy nil) (:ok true)))
-  match (edn:from-dynamic raw)
-    (:ok value)
-      assert= (Result :ok value) (edn:parse (.to-edn value))
-    (:err msg) (raise msg)
-```
+与返回 `Result Dynamic String` 的旧式 `try-parse-cirru-edn` / `.parse-cirru-edn`（已在 `0.62.0` 标记为 `:deprecated`）不同，`EdnValue` 将 `:tag` 与 `:symbol` 的名称保存为 `String`，并支持递归 `Set EdnValue` 与 `Map EdnValue EdnValue`，因此在 Native、JS 与 WASM/WASI 上都能无动态反射地解析编译期未知的任意 tag/symbol 与嵌套集合。
 
 ### 异构 EDN 集合去重与开放排序
 
-`distinct`、`distinct-values` 与单参数 `sort` 保持严格的 `Eq` / `Hash` / `Compare` 泛型约束，`List Dynamic` 与 `Map String Dynamic` 仍会报 `E_GENERIC_WHERE_BOUND_MISMATCH`。开放异构数据在输入边界有两条受检路径：
+`distinct`、`distinct-values` 与单参数 `sort` 保持严格的 `Eq` / `Hash` / `Compare` 泛型约束，`List Dynamic` 与 `Map String Dynamic` 仍会报 `E_GENERIC_WHERE_BOUND_MISMATCH`。开放或异构数据请在输入边界收敛为封闭表示后再处理：
 
-1. **封闭名义表示（支持 WASM/WASI）**：若数据仅包含 9 种核心 EDN 值（`nil`、`Bool`、有限 `Number`、`String`、`Tag`、`Symbol`、`List`、`Set`、`Map`），在 Native 和 JS 中可在输入边界调用 `edn:from-dynamic`，再匹配 `EdnValue :list` 后调用 `distinct`（或对 `EdnValue :map` 调用 `distinct-values`）：
-
-```cirru
-let
-    raw $ [] :k |k :k ({} (:a 1) (:b 2)) ({} (:b 2) (:a 1))
-  match (edn:from-dynamic raw)
-    (:err msg) (raise msg)
-    (:ok value)
-      match value
-        (:list items)
-          assert= (edn:parse "|[] :k |k ({} (:a 1) (:b 2))")
-            Result :ok $ EdnValue :list $ distinct items
-        _ $ raise "|expected an EDN list"
-```
-
-2. **保留原值的受检 Cirru EDN 去重与排序（含 `::` 匿名 tuple 与 `CirruQuote`）**：当格式化器（如 `edn-formatter`）或配置图入口（如 `Map String Dynamic`）需要保留原始值、匿名 `::` tuple、`quote (...)`（`CirruQuote`）或嵌套 `Map`/`List` 并按 `&compare` 排序时，在 Native 与 JS 上使用 `edn:distinct` 与 `edn:sort`（签名 `Fn (List Dynamic) (-> (Result (List Dynamic) String)) (:open :decode)`）。两者会递归校验每个元素并拒绝 `Fn`、`Ref`、`BufList`、`Struct`、名义 `Enum`、`Unit`、宿主对象与非有限数值；`edn:distinct` 基于哈希集合与 `&=` 保留首次出现的原始元素，`edn:sort` 按跨后端一致的 `&compare` 全序排列。对 `Map String Dynamic` 的配置值去重（替代 `distinct-values`），可直接传入 `(&map:vals m)`：
+1. **封闭名义表示 `EdnValue`（支持 Native / JS / WASM）**：先用 `edn:parse` 将文本解析为 `EdnValue`（或匹配 `EdnValue :list` / `EdnValue :map`），再直接调用 `distinct`、`distinct-values` 或按 `Compare` 排序：
 
 ```cirru
-let
-    raw $ [] ({} (:b 2) (:a 1)) (:: :entry 1) (cirru-quote (+ 1 2)) ({} (:a 1) (:b 2)) (:: :entry 1) (cirru-quote (+ 1 2)) :z |a 1
-    configs $ assert-type
-      {}
-        :first $ {} (:init-fn 'app/main) (:meta (:: :entry 1))
-        :second $ {} (:meta (:: :entry 1)) (:init-fn 'app/main)
-      Map Tag Dynamic
-  match (edn:distinct raw)
-    (:err msg) (raise msg)
-    (:ok unique-items)
-      match (edn:sort unique-items)
-        (:err msg) (raise msg)
-        (:ok sorted)
-          assert= ([] 1 :z |a (cirru-quote (+ 1 2)) (:: :entry 1) ({} (:a 1) (:b 2))) sorted
-  match (edn:distinct (&map:vals configs))
-    (:err msg) (raise msg)
-    (:ok unique-configs)
-      assert= 1 $ &list:count unique-configs
+match (edn:parse "|[] :k |k ({} (:a 1) (:b 2)) ({} (:b 2) (:a 1))")
+  (:err msg) (raise msg)
+  (:ok value)
+    match value
+      (:list items)
+        assert= (edn:parse "|[] :k |k ({} (:a 1) (:b 2))")
+          Result :ok $ EdnValue :list $ distinct items
+      _ $ raise "|expected an EDN list"
 ```
 
-3. **开放 `Struct` / `Map` 结构深比较（如保存补丁对比）**：对于无法收窄为同一静态类型、且可能包含 `Struct`、`CirruQuote` 与额外元数据字段的值比较（例如 `FileEntry` / `CodeEntry` 持久化对比），直接使用正式公开的受审计二元深比较 `&=`；涉及宿主对象身份判断时使用 `identical?`。
+2. **开放 `Struct` / `Map` 结构深比较（如保存补丁对比）**：对于无法收窄为同一静态类型、且可能包含 `Struct`、`CirruQuote` 与额外元数据字段的值比较（例如 `FileEntry` / `CodeEntry` 持久化对比），直接使用正式公开的受审计二元深比较 `&=`；涉及宿主对象身份判断时使用 `identical?`。
 
-- `edn:distinct` 与 `edn:sort` 属于开放运行期值边界，仅支持 Native 与 JS 目标（与 `edn:from-dynamic` 一致，WASM/WASI 请使用 `edn:parse` 解码文本）。[下游验收记录 #3048](https://github.com/calcit-lang/calcit/issues/3048)
+- 早期曾作为过渡入口的 `edn:from-dynamic`、`edn:distinct` 与 `edn:sort` 已在 `0.62.0` 移除；异构数据统一通过 `edn:parse`（`EdnValue`）、`json:parse`（`JsonValue`）、`try-decode-map-as` 或 `any:box` / `Any` 在输入边界收口。
 
 ## 封闭存在容器 `Any`（`any:box` / `any:downcast`）
 

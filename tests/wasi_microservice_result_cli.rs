@@ -521,7 +521,7 @@ async fn wasi_http_db_handler_let_try_end_to_end() {
       "      true\n",
       "        Result :ok $ plain-response 404 |not-found",
     ),
-    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :state)",
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :state) (:open :decode)",
   );
   for obsolete in ["app.main/kv-get", "app.main/kv-set", "app.main/kv-delete"] {
     run_calcit_edit(&snapshot, &["edit", "rm-def", obsolete]);

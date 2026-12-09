@@ -4,7 +4,7 @@
   :package |test-js
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'test-js.main/main!) (:mode :native) (:reload-fn 'test-js.main/reload!)
-      :feature-policy $ {}
+      :feature-policy $ {} $ :dynamic :allow
       :modules $ [] |./util.cirru
       :type-slots $ {}
   :files $ {} $ 'test-js.main
@@ -75,7 +75,7 @@
             -> $ Expr Dynamic
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () (hint-fn Async) (log-title "|Testing js") (test-js) (test-let-example) (test-collection) (test-async)
-            js-await $ test-async-in-data
+            calcit.js/js-await $ test-async-in-data
             test-data-gen
             test-regexp
             test-property
@@ -94,7 +94,7 @@
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi)
         'reassign-same-generic $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn reassign-same-generic (value replacement) (set! value replacement) value
+          :code $ quote $ defn reassign-same-generic (value replacement) (calcit.js/set! value replacement) value
           :examples $ []
           :schema $ quote $ Fn T T (-> T) (:generics T) (:features :js-ffi)
           :tests $ []
@@ -119,15 +119,15 @@
           :code $ quote $ fn ()
             let
                 f1 $ fn () (hint-fn Async)
-                  new js/Promise $ fn (resolve reject)
+                  calcit.js/new js/Promise $ fn (resolve reject)
                     js/setTimeout
                       fn () (println "|async code finished after 200ms") (resolve true)
                       , 200
                 f2 $ fn () (hint-fn Async)
-                  js-await $ f1
-                  assert= true $ if true $ js-await (f1)
+                  calcit.js/js-await $ f1
+                  assert= true $ if true $ calcit.js/js-await (f1)
                   let
-                      a $ js-await $ f1
+                      a $ calcit.js/js-await $ f1
                     assert= true a
               f2
           :examples $ []
@@ -137,16 +137,16 @@
           :code $ quote $ fn () (hint-fn Async)
             let
                 timeout $ fn (ms)
-                  new js/Promise $ fn (resolve reject) (js/setTimeout resolve ms)
+                  calcit.js/new js/Promise $ fn (resolve reject) (js/setTimeout resolve ms)
                 f 0
                 f $ let
                     b $ fn () (hint-fn Async)
                       let
                           a 1
-                          a $ js-await $ timeout 200
+                          a $ calcit.js/js-await $ timeout 200
                         assert= &unit a
                   b
-              js/console.log "|a promise from nested let" $ js-await f
+              js/console.log "|a promise from nested let" $ calcit.js/js-await f
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :js-ffi)
         'test-case-async $ %{} 'CodeEntry (:doc "|case async")
@@ -154,10 +154,10 @@
             let
                 a $ {} $ :a 1
                 b $ .unwrap $ get a :a
-                ret $ js-await $ match b
-                  1 $ new js/Promise $ fn (resolve reject) (resolve |one)
-                  2 $ new js/Promise $ fn (resolve reject) (resolve |two)
-                  _ $ new js/Promise $ fn (resolve _reject)
+                ret $ calcit.js/js-await $ match b
+                  1 $ calcit.js/new js/Promise $ fn (resolve reject) (resolve |one)
+                  2 $ calcit.js/new js/Promise $ fn (resolve reject) (resolve |two)
+                  _ $ calcit.js/new js/Promise $ fn (resolve _reject)
                     js/setTimeout
                       fn () $ resolve |one
                       , 100
@@ -167,11 +167,11 @@
         'test-collection $ %{} 'CodeEntry (:doc |)
           :code $ quote $ fn () (log-title "|Testing quick collection syntax")
             &let
-              a $ unsafe-coerce (js-array 1 2 3 4) test-js.main/TestArray
+              a $ unsafe-coerce (calcit.js/js-array 1 2 3 4) test-js.main/TestArray
               assert= 4 $ .-length a
-              assert= 1 $ aget a 0
-              assert= 4 $ aget a 3
-              assert= js/undefined $ aget a 4
+              assert= 1 $ calcit.js/aget a 0
+              assert= 4 $ calcit.js/aget a 3
+              assert= js/undefined $ calcit.js/aget a 4
               assert= 2 $ .-1 a
             &let
               b $ unsafe-coerce
@@ -180,13 +180,13 @@
               assert= 1 $ .-a b
               assert= 2 $ .-b b
               assert= 3 $ .-c b
-              assert= 2 $ aget b |b
+              assert= 2 $ calcit.js/aget b |b
             let
                 c nil
                 d $ unsafe-coerce
                   js-object $ :a 2
                   , test-js.main/TestObject
-                e $ unsafe-coerce (js-array 1 2 3) test-js.main/TestArray
+                e $ unsafe-coerce (calcit.js/js-array 1 2 3) test-js.main/TestArray
               assert= nil $ .?-a c
               assert= nil $ .?-1 c
               assert= 2 $ .?-a d
@@ -197,8 +197,8 @@
                 d $ unsafe-coerce
                   js-object $ :f caller
                   , test-js.main/TestObject
-                e $ unsafe-coerce (js-array caller) test-js.main/TestArray
-                f $ unsafe-coerce (js-array) test-js.main/TestArray
+                e $ unsafe-coerce (calcit.js/js-array caller) test-js.main/TestArray
+                f $ unsafe-coerce (calcit.js/js-array) test-js.main/TestArray
               assert= nil $ .?!f c
               assert= 2 $ .?!f d
               assert= nil $ .?!2 f
@@ -216,10 +216,10 @@
           :code $ quote $ fn ()
             hint-fn $ Async $ :features :js-ffi
             let
-                gen $ &raw-code "|async function* genDemo() { yield 1; yield 2; yield 3; } "
-                ret $ js-await $ js-for-await (gen)
+                gen $ calcit.js/&raw-code "|async function* genDemo() { yield 1; yield 2; yield 3; } "
+                ret $ calcit.js/js-await $ calcit.js/js-for-await (gen)
                   fn (item)
-                    new js/Promise $ fn (resolve _reject)
+                    calcit.js/new js/Promise $ fn (resolve _reject)
                       js/setTimeout $ fn () $ resolve item
               assert= 3 ret
           :examples $ []
@@ -234,7 +234,7 @@
             .!log (unsafe-coerce js/console test-js.main/TestConsole) |demo
             js/console.log "|Dates in difference syntax" $ .!now $ unsafe-coerce js/Date test-js.main/TestDate
             js/console.log $ .-PI $ unsafe-coerce js/Math test-js.main/TestMath
-            js/console.log $ aget (unsafe-coerce js/Math test-js.main/TestMath) |PI
+            js/console.log $ calcit.js/aget (unsafe-coerce js/Math test-js.main/TestMath) |PI
             ; "a local named like a JS global must not shadow `js/...` (#1687)"
             let
                 Math $ unsafe-coerce js/Math test-js.main/TestMath
@@ -248,53 +248,53 @@
               assert= 2 $ count $ #{} a b a
             let
                 a js/{}
-              aset a |name |demo
+              calcit.js/aset a |name |demo
               js/console.log a
             js/console.log $ os/arch
             println $ {} (:n 1)
-              :js $ js-array 1 2 3
+              :js $ calcit.js/js-array 1 2 3
             js/console.log $ {} (:n 1)
-              :js $ js-array 1 2 3
+              :js $ calcit.js/js-array 1 2 3
             eprintln "|a simulated error for eprintln"
             js/console.log $ :: 'quote $ + 1 2 3
             js/console.log $ parse-cirru "|+ 1 2 3"
             js/console.log $ parse-cirru "|defn f (a b) (+ x y) (* x y)"
             println $ parse-cirru "|+ 1 2 3"
-            assert= 0 $ .-length $ unsafe-coerce (new js/Array) test-js.main/TestArray
+            assert= 0 $ .-length $ unsafe-coerce (calcit.js/new js/Array) test-js.main/TestArray
             assert= 7 $ .-length $ unsafe-coerce
-              new js/Array $ + 3 4
+              calcit.js/new js/Array $ + 3 4
               , test-js.main/TestArray
             let
-                a $ unsafe-coerce (new js/Object) test-js.main/TestObject
-              set! (.-a a) 2
+                a $ unsafe-coerce (calcit.js/new js/Object) test-js.main/TestObject
+              calcit.js/set! (.-a a) 2
               assert= (.-a a) 2
               assert= a.-a 2
-              set! (.-a-b a) 3
+              calcit.js/set! (.-a-b a) 3
               assert= (.-a-b a) 3
             ; js/console.log $ range 1000
             ; js/console.log $ repeat
               {} $ :a $ range 10
               , 400
             assert/deepEqual
-              to-js-data $ [] 1 2 3
-              js-array 1 2 3
+              calcit.js/to-js-data $ [] 1 2 3
+              calcit.js/js-array 1 2 3
             assert/deepEqual
-              to-js-data ([] 1 2 3)
+              calcit.js/to-js-data ([] 1 2 3)
                 {} $ :js-array true
-              js-array 1 2 3
+              calcit.js/js-array 1 2 3
             assert/deepEqual
-              to-js-data $ :: :a 1 2
-              js-array |a 1 2
-            assert-detect identity $ instance? js/Number $ new js/Number 1
-            assert-detect not $ instance? js/String $ new js/Number 1
+              calcit.js/to-js-data $ :: :a 1 2
+              calcit.js/js-array |a 1 2
+            assert-detect identity $ calcit.js/instance? js/Number $ calcit.js/new js/Number 1
+            assert-detect not $ calcit.js/instance? js/String $ calcit.js/new js/Number 1
             assert=
               [] 1 ([] 2 3)
                 :: :quote $ [] 'a 'b
-              to-calcit-data $ js-array 1 ([] 2 3)
+              calcit.js/to-calcit-data $ calcit.js/js-array 1 ([] 2 3)
                 :: :quote $ [] 'a 'b
             assert=
               &{} |a 1 :b 2 |c $ [] 3 4
-              to-calcit-data $ &js-object |a 1 |:b 2 :c $ [] 3 4
+              calcit.js/to-calcit-data $ calcit.js/&js-object |a 1 |:b 2 :c $ [] 3 4
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :io :js-ffi)
         'test-let-example $ %{} 'CodeEntry (:doc |)
@@ -357,11 +357,11 @@
                   js-object $ :style $ js-object (:width |)
                   , test-js.main/TestQualifiedStyleHost
                 qualified-style $ qualified :style
-              js-set style :width |100px
-              js-set qualified-style :width |200px
+              calcit.js/js-set style :width |100px
+              calcit.js/js-set qualified-style :width |200px
               assert= "|{\"width\":\"100px\"}" $ js/JSON.stringify style
               assert= "|{\"width\":\"200px\"}" $ js/JSON.stringify qualified-style
-              assert= |100px $ js-get style :width
+              assert= |100px $ calcit.js/js-get style :width
               , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
@@ -369,16 +369,16 @@
           :code $ quote $ fn ()
             let
                 a $ unsafe-coerce (js-object) test-js.main/TestObject
-              js-set a |b 1
-              assert= 1 $ js-get a |b
-              js-delete a |b
-              assert= js/undefined $ js-get a |b
+              calcit.js/js-set a |b 1
+              assert= 1 $ calcit.js/js-get a |b
+              calcit.js/js-delete a |b
+              assert= js/undefined $ calcit.js/js-get a |b
           :examples $ []
           :schema $ quote $ Fn (-> Dynamic) (:features :js-ffi)
         'test-regexp $ %{} 'CodeEntry (:doc "|try raw code and regexp")
           :code $ quote $ fn ()
             let
-                pattern $ &raw-code |/^\d+$/
+                pattern $ calcit.js/&raw-code |/^\d+$/
               js/console.log pattern
               assert= true $ .!test pattern |12
               assert= false $ .!test pattern |xy
@@ -389,10 +389,10 @@
         'test-return-raw-code $ %{} 'CodeEntry (:doc "|return with &raw-code")
           :code $ quote $ fn ()
             let
-                a $ unsafe-coerce (js-array 1 2) test-js.main/TestArray
+                a $ unsafe-coerce (calcit.js/js-array 1 2) test-js.main/TestArray
                 f $ fn (t)
                   hint-fn $ Fn Bool $ -> Dynamic
-                  if t (.-0 a) (&raw-code |a[1])
+                  if t (.-0 a) (calcit.js/&raw-code |a[1])
               assert= (f true) 1
               assert= (f false) 2
           :examples $ []

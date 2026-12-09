@@ -4,7 +4,7 @@
   :package |app
   :entries $ {} $ :default
     {} (:description "|只读 Option→nil 源码证据与共享语义回归") (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/reload!) (:target :native)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {}

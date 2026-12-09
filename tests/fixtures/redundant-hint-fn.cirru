@@ -2,6 +2,7 @@
   :package |demo
   :entries $ {}
     :default $ {} (:init-fn 'demo.main/main!) (:reload-fn 'demo.main/main!) (:mode :js) (:target :browser)
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
   :files $ {}
     'demo.main $ %{} 'FileEntry

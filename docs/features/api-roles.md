@@ -39,7 +39,7 @@ leads_to:
 | 构造 | `Person :name name`、`Option :some value`、`Result :err error`；集合字面量 `[]` / `{}` | 调用已知名义定义，保留 `T -> Option<T>` 等具体关系，不以 `%` 前缀猜构造类别 | `%{}`、`%::` 的静态可替代场景；已删除的 `%some/%none/%ok/%err` |
 | 接收者方法 | `value .unwrap`、`text .includes? fragment`、`items .get index` | 接收者类型决定可用方法与返回类型；名称用 kebab-case，布尔谓词以 `?` 结尾；`query type` 应显示 `proven` | 在业务代码直接使用 `option:unwrap`、`&str:includes?` |
 | 无接收者函数 | `parse-float source`、导入的 `module/function` | 行为无自然接收者，或显式跨模块复用；名称用 kebab-case；`parse-float: String -> Result<Number,String>` | 为已有 typed receiver 另造平行的公开 `type:verb` 函数 |
-| 内部 helper 与 primitive | `option:unwrap`、`&str:includes?`、`&list:count` | `:internal` 标签与实现链接表明它们是 core/lowering 细节；`&` 通常保留给 runtime/backend primitive（唯一例外：`calcit.core/&=` 已作为经过审计的开放深比较入口去掉 `:internal`，`edn:distinct`/`edn:sort` 为受检开放解码边界） | 把内部路径写成应用文档中的首选 API，或仅凭名字推断其类型安全性 |
+| 内部 helper 与 primitive | `option:unwrap`、`&str:includes?`、`&list:count` | `:internal` 标签与实现链接表明它们是 core/lowering 细节；`&` 通常保留给 runtime/backend primitive（唯一例外：`calcit.core/&=` 已作为经过审计的开放深比较入口去掉 `:internal`） | 把内部路径写成应用文档中的首选 API，或仅凭名字推断其类型安全性 |
 
 `?` 表示返回布尔判断，`!` 只用于确有作用或特殊控制语义的公开名字；不要机械地给每个动词添加后缀。模块名和普通函数继续用 kebab-case。公开名称是否是方法由类型契约和解析证据决定，不由字符串里是否有 `:` 或 `&` 决定。内部 helper 与 primitive 暂有不同实现命名；它们不是两套公开语言风格，不承诺用户可依赖其拼写。下一步先迁移公开调用，再根据真实编译器重复逻辑决定是否调整内部名字，避免为了表面一致重做 lowering。
 
@@ -59,7 +59,7 @@ leads_to:
 
 The public, human-facing form is distinct from macro-expanded core definitions and JS/native/WASI lowering names. Type schemas and receiver resolution—not punctuation alone—establish a method's contract. Keep Calcit's kebab-case, `?` predicates, and meaningful `!` effects; Rust is a model for clear roles, not a mandate to copy Rust syntax. Deprecated constructors may remain during migration, but Agent-facing examples should show one preferred spelling. Ambiguous or shadowed calls require manual review rather than an unproven rewrite.
 
-`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_HOST_VALUE_EQUALITY` 与 WASM `E_WASM_NIL_TYPE_EVIDENCE` 边界；异构 Cirru EDN 列表去重与排序使用 `edn:distinct` / `edn:sort`（`(:open :decode)`）。
+`Option` / `Result` 等名义定义即使在 core 元数据中带 `:internal`，也可以是公开的 schema 类型和直接构造入口；判断是否推荐给应用要看其**角色和调用契约**，不能只按一个 tag 或定义路径过滤。对于无法静态收窄的开放值深比较，直接采用去掉 `:internal` 的单一受支持入口 `calcit.core/&=`（不新增平行的公开别名），并遵守其 `E_HOST_VALUE_EQUALITY` 与 WASM `E_WASM_NIL_TYPE_EVIDENCE` 边界。
 
 | 遇到的写法 | 新代码首选 | 迁移与限制 |
 | --- | --- | --- |

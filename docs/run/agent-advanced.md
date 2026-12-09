@@ -165,12 +165,11 @@ echo 'range 10' | calcit eval --stdin
 
 > 本文档工作流以标准 `calcit` CLI 命令为主。
 
-### LLM 辅助：动态方法提示
+### LLM 辅助：方法来源与 Trait 消歧
 
-在运行时调试 trait 分派时，可使用以下内置函数（低频场景，需运行期有值后调用）：
+在静态分析或调试 trait 分派时，可使用以下命令与内置接口：
 
-- `&methods-of value` 返回某值的可用方法选择器（`List Method`，如 `[] .foo .bar`），可用 `str` 读取显示名称。
-- `&inspect-methods value` — 打印方法与 impl 来源（调试 trait override 链，可临时插入 pipeline）
+- `calcit query methods <type>` / `calcit query def <ns/def>` — 静态查看类型与 trait 实现的方法列表及契约（原运行时 `&methods-of` / `&inspect-methods` 已在 `0.62.0` 移除）
 - `impl-origin impl` — 以 `Option<Trait>` 读取 nominal impl 的 trait 来源
 - `&trait-call Trait :method receiver & args` — 显式消歧：只调用属于指定 trait 的方法实现
 

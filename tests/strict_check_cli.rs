@@ -1741,7 +1741,7 @@ fn core_cirru_quote_guard_narrows_dynamic_for_struct_fields() {
         "schema",
         "app.main/checked-quote",
         "--code",
-        "quote $ Fn Dynamic (-> app.main/QuoteBox)",
+        "quote $ Fn Dynamic (-> app.main/QuoteBox) (:open :decode)",
       ],
     ),
     "declare Dynamic to QuoteBox contract",
@@ -2778,6 +2778,10 @@ fn wasm_and_wasi_reject_open_scalar_equality_and_untyped_json_codecs() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow open Dynamic inputs in WASM scalar rejection fixture",
+  );
   edit_definition(&snapshot, "*cell", "quote $ defref *cell 1", false);
   assert_success(
     &run_calcit(&snapshot, &["edit", "schema", "app.main/*cell", "--code", "quote $ Ref Number"]),
@@ -2846,6 +2850,10 @@ fn wasm_and_wasi_boxed_open_scalar_equality_matches_native() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow open Dynamic inputs in WASM boxed scalar equality fixture",
+  );
 
   let checks: &[(&str, &str)] = &[
     (
@@ -3366,6 +3374,10 @@ fn bare_broad_types_fail_the_check_and_block_dependents() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow broad Dynamic return in broad-types blocking fixture",
+  );
   edit_definition(&snapshot, "broad", "quote $ defn broad (f) (f 1)", false);
   edit_definition(&snapshot, "user", "quote $ defn user () $ broad inc", false);
   edit_definition(&snapshot, "main!", "quote $ defn main! () $ do (user) nil", true);
@@ -3589,6 +3601,10 @@ fn traversal_and_predicate_receivers_reject_closed_unsupported_inputs_and_preser
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/test-traits.cirru", &snapshot).unwrap();
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow unhinted dynamic callback probes in traversal boundary fixture",
+  );
   assert_success(
     &run_calcit(
       &snapshot,
@@ -3818,6 +3834,10 @@ fn a_single_local_call_uses_positional_evidence_without_assuming_its_result() {
       .unwrap();
     assert_eq!(row["diagnostics"][0]["code"], code, "{body}: {row}");
   }
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow polymorphic macro-duplicated unhinted fn in call-twice test",
+  );
   // A macro can duplicate one value use into calls with different arguments.
   assert_success(
     &run_calcit(
@@ -3902,6 +3922,10 @@ fn wasm_json_codecs_scalar_identity_and_equality_fixes() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();
   fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow open DynBox in WASM JSON codec fixture",
+  );
 
   for (name, code) in [
     (
@@ -4243,7 +4267,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
           :code $ quote
             defn main! ()
               let
-                  win $ js-cast (new js/Object) BrowserWindow
+                  win $ js-cast (calcit.js/new js/Object) BrowserWindow
                 println $ demo.shared/format-label (read-title win)
                 , &unit
           :examples $ []
@@ -4281,7 +4305,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
           :code $ quote
             defn main! ()
               let
-                  req $ js-cast (new js/Object) NodeRequest
+                  req $ js-cast (calcit.js/new js/Object) NodeRequest
                 println $ demo.shared/format-label (read-url req)
                 , &unit
           :examples $ []
@@ -4305,7 +4329,7 @@ fn dual_entry_browser_and_node_all_defs_checks_each_target_and_rejects_cross_tar
         |m-node-helper $ %{} :CodeEntry (:doc |) (:schema $ quote $ Fn (-> String) (:features :js-ffi))
           :code $ quote
             defn m-node-helper ()
-              demo.server/read-url (js-cast (new js/Object) demo.server/NodeRequest)
+              demo.server/read-url (js-cast (calcit.js/new js/Object) demo.server/NodeRequest)
           :examples $ []
         |unwired-node-only $ %{} :CodeEntry (:doc |) (:schema $ quote $ Fn demo.server/NodeRequest (-> String))
           :code $ quote
@@ -4848,7 +4872,7 @@ fn pairs_map_rejects_malformed_inputs_and_preserves_open_and_tuple_boundaries() 
   let initial = r#"
 {} (:about "|pairs-map input contract test") (:package |demo)
   :entries $ {}
-    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native) (:feature-policy $ {} (:dynamic :allow))
   :files $ {}
     |demo.main $ %{} :FileEntry
       :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
@@ -5005,7 +5029,7 @@ fn indexed_readers_preserve_receiver_checks_and_semantics_across_aliases_and_spr
   let initial = r#"
 {} (:about "|indexed access alias and spread test") (:package |demo)
   :entries $ {}
-    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native) (:feature-policy $ {} (:dynamic :allow))
   :files $ {}
     |demo.shadow $ %{} :FileEntry
       :ns $ %{} :CodeEntry (:doc |) (:schema nil)
@@ -5447,7 +5471,7 @@ fn collection_updates_enforce_closed_receivers_arity_and_preserve_open_runtime_e
   let initial = r#"
 {} (:about "|assoc/update/dissoc receiver and arity test") (:package |demo)
   :entries $ {}
-    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native)
+    :default $ {} (:init-fn |demo.main/main!) (:reload-fn |demo.main/reload!) (:version |0.0.1) (:modules $ []) (:mode :native) (:feature-policy $ {} (:dynamic :allow))
   :files $ {}
     |demo.main $ %{} :FileEntry
       :ns $ %{} :CodeEntry (:doc |) (:schema nil) (:code $ quote (ns demo.main))
@@ -6389,11 +6413,22 @@ fn feature_policy_dynamic_isolates_weak_types_to_ffi_and_open_boundaries() {
     )
   };
 
-  // 1. Default (:feature-policy $ {}) preserves backwards compatibility.
-  fs::write(&snapshot, build_snapshot("{}")).expect("write default policy snapshot");
+  // 1. Explicit `:dynamic :allow` preserves legacy weak types, while omitted `{}` defaults to `:error`.
+  fs::write(&snapshot, build_snapshot("{} (:dynamic :allow)")).expect("write allow policy snapshot");
   assert_success(
     &run_calcit(&snapshot, &["--check-only"]),
-    "default dynamic policy allows legacy weak types",
+    ":dynamic :allow preserves legacy weak types",
+  );
+  fs::write(&snapshot, build_snapshot("{}")).expect("write omitted default policy snapshot");
+  let default_err = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    !default_err.status.success(),
+    "omitted :dynamic policy must default to :dynamic :error on unisolated weak types"
+  );
+  let default_stderr = String::from_utf8_lossy(&default_err.stderr);
+  assert!(
+    default_stderr.contains("E_DYNAMIC_BOUNDARY_REQUIRED"),
+    "expected E_DYNAMIC_BOUNDARY_REQUIRED on omitted :dynamic policy:\n{default_stderr}"
   );
 
   // 2. `:dynamic :warn` passes while reporting W_DYNAMIC_BOUNDARY_REQUIRED.
@@ -6559,8 +6594,21 @@ fn calcit_js_namespace_and_fix_rule_isolate_js_syntax_procs() {
   )
   .expect("write calcit.js namespace snapshot");
 
-  // 1. Both `calcit.js/*` and alias `j/*` check cleanly in JS mode and classify as `js-ffi-boundary`.
-  assert_success(&run_calcit(&snapshot, &["--check-only"]), "calcit.js/* must pass JS check-only");
+  // 1. Bare JS FFI procs are retired (`E_REMOVED_CORE_FUNCTION`), while `read-qualified` (`calcit.js/*` + `j/*`) classifies as `js-ffi-boundary`.
+  let pre_fix_fail = run_calcit(&snapshot, &["--check-only"]);
+  assert!(
+    !pre_fix_fail.status.success(),
+    "bare JS procs must fail JS check-only before migration"
+  );
+  let pre_fix_output = format!(
+    "{}{}",
+    String::from_utf8_lossy(&pre_fix_fail.stdout),
+    String::from_utf8_lossy(&pre_fix_fail.stderr)
+  );
+  assert!(
+    pre_fix_output.contains("E_REMOVED_CORE_FUNCTION") && pre_fix_output.contains("calcit.js/"),
+    "expected E_REMOVED_CORE_FUNCTION pointing to calcit.js/*, got:\n{pre_fix_output}"
+  );
   let q = run_calcit(&snapshot, &["query", "def", "app.main/read-qualified", "--format", "json"]);
   assert_success(&q, "query read-qualified");
   let qj: serde_json::Value = serde_json::from_slice(&q.stdout).expect("parse query json");
@@ -8187,5 +8235,165 @@ fn dynamic_policy_catches_unisolated_open_calls_and_unhinted_local_lambdas() {
   for clean_id in ["app.main/open-wire-reader", "app.main/ok-isolated-open", "app.main/main!"] {
     let row = defs.iter().find(|r| r["definition"] == clean_id).expect("clean row exists");
     assert_eq!(row["status"], "passed", "{clean_id} must pass under :dynamic :error: {row}");
+  }
+}
+
+#[test]
+fn retired_062_core_apis_and_deprecated_call_audit() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+
+  // 1. All 7 deleted reflection & open-EDN helpers emit E_REMOVED_CORE_FUNCTION with migration hints.
+  for (call_expr, expected_hint) in [
+    ("&methods-of 1", "calcit query"),
+    ("&inspect-methods 1", "calcit query"),
+    ("data-view 1", "Any"),
+    ("edn:from-dynamic 1", "edn:parse"),
+    ("edn:distinct $ [] 1", "edn:parse"),
+    ("edn:sort $ [] 1", "edn:parse"),
+    ("tagging-edn $ {} (:a 1)", "EdnValue"),
+  ] {
+    fs::write(
+      &snapshot,
+      format!(
+        r#"
+{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {{}}
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () ({call_expr}) &unit
+          :schema $ quote $ Fn (-> Unit)
+"#
+      ),
+    )
+    .expect("write deleted-api snapshot");
+    let check = run_calcit(&snapshot, &["--check-only"]);
+    assert!(!check.status.success(), "{call_expr} must fail check-only");
+    let combined = format!(
+      "{}{}",
+      String::from_utf8_lossy(&check.stdout),
+      String::from_utf8_lossy(&check.stderr)
+    );
+    assert!(
+      combined.contains("E_REMOVED_CORE_FUNCTION") && combined.contains(expected_hint),
+      "{call_expr}: expected E_REMOVED_CORE_FUNCTION with `{expected_hint}`, got:\n{combined}"
+    );
+  }
+
+  // 2. Bare JS syntax procs report E_REMOVED_CORE_FUNCTION pointing to `calcit.js/<name>`, while `calcit.js/<name>` passes.
+  for (name, call_expr) in [
+    ("js-await", "calcit.js/js-await"),
+    ("to-js-data", "calcit.js/to-js-data"),
+    ("js-array", "calcit.js/js-array"),
+  ] {
+    let bare = call_expr.strip_prefix("calcit.js/").unwrap();
+    let make_js_snap = |expr: &str| {
+      format!(
+        r#"
+{{}} (:package |app)
+  :entries $ {{}}
+    :default $ {{}} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {{}} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    |app.main $ %{{}} :FileEntry
+      :ns $ %{{}} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {{}}
+        |main! $ %{{}} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            hint-fn Async
+            {expr}
+            , &unit
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi) (:async)
+"#
+      )
+    };
+    let bare_expr = match bare {
+      "js-await" => "js-await (calcit.js/new js/Promise (fn (r _j) (r 1)))",
+      "to-js-data" => "to-js-data $ [] 1 2",
+      _ => "js-array 1 2",
+    };
+    fs::write(&snapshot, make_js_snap(bare_expr)).expect("write bare js snapshot");
+    let bare_res = run_calcit(&snapshot, &["--check-only"]);
+    assert!(!bare_res.status.success(), "bare {name} must fail check-only");
+    let bare_out = format!(
+      "{}{}",
+      String::from_utf8_lossy(&bare_res.stdout),
+      String::from_utf8_lossy(&bare_res.stderr)
+    );
+    assert!(
+      bare_out.contains("E_REMOVED_CORE_FUNCTION") && bare_out.contains(call_expr) && bare_out.contains("js-ffi-namespace-v1"),
+      "bare {name}: expected E_REMOVED_CORE_FUNCTION -> `{call_expr}`:\n{bare_out}"
+    );
+
+    let qual_expr = match bare {
+      "js-await" => "calcit.js/js-await (calcit.js/new js/Promise (fn (r _j) (r 1)))",
+      "to-js-data" => "calcit.js/to-js-data $ [] 1 2",
+      _ => "calcit.js/js-array 1 2",
+    };
+    fs::write(&snapshot, make_js_snap(qual_expr)).expect("write qualified js snapshot");
+    assert_success(
+      &run_calcit(&snapshot, &["--check-only"]),
+      &format!("qualified `{call_expr}` must pass js check-only"),
+    );
+  }
+
+  // 3. `analyze weak-types --only deprecated-call` surfaces all 7 `:deprecated` 0.62 APIs including `try` syntax.
+  fs::write(
+    &snapshot,
+    r#"
+{} (:package |app)
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:dynamic :allow)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    |app.main $ %{} :FileEntry
+      :ns $ %{} :NsEntry (:doc |) (:code $ quote $ ns app.main)
+      :defs $ {}
+        |main! $ %{} :CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! ()
+            let
+                _a $ json-parse "|1"
+                _b $ try-parse-json "|1"
+                _c $ parse-cirru-edn "|1"
+                _d $ try-parse-cirru-edn "|1"
+                _e $ try 1 (fn (_err) 0)
+                _f $ type-of 1
+                _g $ turn-tag :ok
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+"#,
+  )
+  .expect("write deprecated-call snapshot");
+  let audit = run_calcit(
+    &snapshot,
+    &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"],
+  );
+  assert_success(&audit, "analyze deprecated-call");
+  let report: serde_json::Value = serde_json::from_slice(&audit.stdout).expect("parse deprecated-call json");
+  let json_text = report.to_string();
+  for expected in [
+    "calcit.core/json-parse",
+    "calcit.core/try-parse-json",
+    "calcit.core/parse-cirru-edn",
+    "calcit.core/try-parse-cirru-edn",
+    "calcit.core/try",
+    "calcit.core/type-of",
+    "calcit.core/turn-tag",
+  ] {
+    assert!(
+      json_text.contains(&format!("\"{expected}\"")),
+      "expected deprecated API `{expected}` in report: {json_text}"
+    );
   }
 }

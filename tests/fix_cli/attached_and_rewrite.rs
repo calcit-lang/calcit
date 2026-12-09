@@ -1528,6 +1528,10 @@ fn named_enum_constructor_fix_migrates_unshadowed_core_enums() {
   let snapshot = directory.path().join("calcit.cirru");
   fs::copy("tests/fixtures/deep-recursion.cirru", &snapshot).unwrap();
   assert_success(&run_calcit(&snapshot, &["query", "config"]), "inspect core enum fixture");
+  assert_success(
+    &run_calcit(&snapshot, &["config", "set", "feature-policy.dynamic", "allow"]),
+    "allow open loop accumulator in constructor migration fixture",
+  );
   for (target, code, overwrite) in [
     (
       "app.main/main!",

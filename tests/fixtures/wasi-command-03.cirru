@@ -132,7 +132,7 @@
             assert= true $ result:ok? $ try-parse-cirru-edn "|do 1"
             , &unit
           :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io)
+          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :decode)
         'main-unsupported-alias! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main-unsupported-alias! ()
             let

@@ -938,7 +938,7 @@
                 p4 $ .assoc p1 :age 30
                 assert= 20 $ :age p1
                 assert= 30 $ :age p4
-              inside-js: $ js/console.log $ to-js-data p1
+              inside-js: $ js/console.log $ calcit.js/to-js-data p1
               assert-detect identity $ = p1 p1
               assert-detect identity $ = p1 p2
               assert-detect not $ = p1 p3

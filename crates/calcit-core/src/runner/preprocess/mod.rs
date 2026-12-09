@@ -1695,7 +1695,10 @@ impl AssignableLocalsScope {
 }
 
 fn is_assignment_spelling(text: &str) -> bool {
-  matches!(text, "set!" | "|set!" | "\"set!")
+  matches!(
+    text,
+    "set!" | "calcit.js/set!" | "|set!" | "\"set!" | "|calcit.js/set!" | "\"calcit.js/set!"
+  )
 }
 
 /// Whether `expr` names a non-core macro whose source, or a macro it names in
@@ -2196,25 +2199,50 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
       "0.48.0",
       "use a closed nominal `defenum` direct constructor (`Enum :variant`, or `calcit fix --rule named-enum-constructor-v1`) or `::` for anonymous enums",
     )),
+    "&methods-of" | "&inspect-methods" => Some((
+      "0.62.0",
+      "use static trait declarations and `calcit query def` / `calcit query impls` at compile time",
+    )),
+    "data-view" => Some((
+      "0.62.0",
+      "use `match` on nominal `defenum` / `defunion`, `EdnValue`, `JsonValue`, or `any:downcast` on `Any`",
+    )),
+    "edn:from-dynamic" | "edn:distinct" | "edn:sort" => Some((
+      "0.62.0",
+      "parse directly into closed `EdnValue` with `edn:parse` or typed `try-parse-cirru-edn-as`, and use `distinct` / `sort` on typed collections",
+    )),
+    "tagging-edn" => Some((
+      "0.62.0",
+      "parse into closed `EdnValue` or decode directly into nominal types with `try-parse-cirru-edn-as` / `try-decode-map-as`",
+    )),
     _ => None,
   }
+}
+
+fn retired_js_syntax_proc_message(def: &str) -> Option<String> {
+  is_js_syntax_procs(def).then(|| {
+    format!(
+      "`{def}` is no longer available as a bare symbol or in calcit.core as of 0.62.0; use `calcit.js/{def}` (or run `calcit <snapshot> fix --rule js-ffi-namespace-v1 --apply`)"
+    )
+  })
 }
 
 fn warn_on_retired_core_import(ns: &str, name: &str, source: &Calcit, warnings: &RefCell<Vec<LocatedWarning>>) -> bool {
   if ns != calcit::CORE_NS || program::has_def_code(ns, name) {
     return false;
   }
-  let Some((version, migration)) = retired_core_function_migration(name) else {
+  let msg = if let Some((version, migration)) = retired_core_function_migration(name) {
+    format!("`{name}` was removed from calcit.core in {version}, {migration}")
+  } else if let Some(js_msg) = retired_js_syntax_proc_message(name) {
+    js_msg
+  } else {
     return false;
   };
   let Calcit::Symbol { info, location, .. } = source else {
     return false;
   };
   gen_check_warning_with_location_code(
-    format!(
-      "[Error] unknown `{name}` in {}/{}; `{name}` was removed from calcit.core in {version}, {migration}",
-      info.at_ns, info.at_def
-    ),
+    format!("[Error] unknown `{name}` in {}/{}; {msg}", info.at_ns, info.at_def),
     "E_REMOVED_CORE_FUNCTION",
     NodeLocation::new(info.at_ns.clone(), info.at_def.clone(), location.clone().unwrap_or_default()),
     warnings,
@@ -3855,7 +3883,7 @@ fn preprocess_expr_unguarded(
                 program::active_entry_target(),
                 Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
               );
-              if codegen::codegen_mode() && !non_js_target {
+              if (codegen::codegen_mode() && !non_js_target) || file_ns == calcit::CORE_NS {
                 require_js_ffi_feature(
                   &format!("JavaScript syntax `calcit.js/{def_part}`"),
                   js_loc,
@@ -3906,7 +3934,7 @@ fn preprocess_expr_unguarded(
                   program::active_entry_target(),
                   Some(crate::snapshot::SnapshotTarget::Native | crate::snapshot::SnapshotTarget::Wasm)
                 );
-                if codegen::codegen_mode() && !non_js_target {
+                if (codegen::codegen_mode() && !non_js_target) || file_ns == calcit::CORE_NS {
                   require_js_ffi_feature(
                     &format!("JavaScript syntax `calcit.js/{def_part}`"),
                     js_loc,
@@ -4145,7 +4173,7 @@ fn preprocess_expr_unguarded(
                 });
                 Ok(retain_resolved_source_usage(form, expr, call_stack))
               }
-              None if (codegen::codegen_mode() || static_core::static_core_mode()) && is_js_syntax_procs(def) => {
+              None if static_core::static_core_mode() && is_js_syntax_procs(def) => {
                 let js_loc = location
                   .as_ref()
                   .map(|coord| NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), coord.to_owned()));
@@ -4200,6 +4228,9 @@ fn preprocess_expr_unguarded(
                     let mut message = format!("[Error] unknown `{def}` in {def_ns}/{at_def}, locals {{{}}}", names.join(" "));
                     if let Some((version, migration)) = retired_core_function_migration(def) {
                       message.push_str(&format!("; `{def}` was removed from calcit.core in {version}, {migration}"));
+                      code = "E_REMOVED_CORE_FUNCTION";
+                    } else if let Some(js_msg) = retired_js_syntax_proc_message(def) {
+                      message.push_str(&format!("; {js_msg}"));
                       code = "E_REMOVED_CORE_FUNCTION";
                     }
                     gen_check_warning_with_location_code(message, code, node_location, check_warnings);
@@ -4413,7 +4444,7 @@ fn reject_pending_async_arguments(
   scope_types: &ScopeTypes,
   call_stack: &CallStackList,
 ) -> Result<(), CalcitErr> {
-  let is_js_await = matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if ns.as_ref() == calcit::CORE_NS && def.as_ref() == "js-await")
+  let is_js_await = matches!(head, Calcit::Import(CalcitImport { ns, def, .. }) if matches!(ns.as_ref(), calcit::CORE_NS | crate::ffi_boundary::JS_FFI_NS) && def.as_ref() == "js-await")
     || matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "js-await");
   if is_js_await {
     return Ok(());

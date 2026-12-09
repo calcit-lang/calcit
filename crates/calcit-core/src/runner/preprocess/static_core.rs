@@ -388,19 +388,12 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "parse-cirru-list"
       | "try-parse-cirru-list"
       | "&try-parse-cirru-list"
-      | "edn:from-dynamic"
-      | "edn:distinct"
-      | "edn:sort"
-      | "tagging-edn"
       | "unsafe-coerce"
       | "try"
       | "eval"
       | "type-of"
-      | "data-view"
       | "struct-match"
       | "&inspect-type"
-      | "&inspect-methods"
-      | "&methods-of"
       | "&get-def-doc"
       | "&get-def-schema"
       | "&enum:validate"
@@ -1045,7 +1038,6 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "?{}"
       | "add-watch!"
       | "remove-watch!"
-      | "tagging-edn"
       | "turn-tag"
       | "to-tag"
       | "turn-symbol"
@@ -1062,9 +1054,6 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "parse-cirru-list"
       | "try-parse-cirru-list"
       | "&try-parse-cirru-list"
-      | "edn:from-dynamic"
-      | "edn:distinct"
-      | "edn:sort"
       | "data-definition-clause?"
       | "data-definition-clauses"
       | "data-definition-form"
@@ -1167,8 +1156,6 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     _ if is_runtime_type_predicate_proc(proc) => Some("runtime reflection or dynamic structure primitive"),
     TypeOf
     | NativeInspectType
-    | NativeInspectMethods
-    | NativeMethodsOf
     | NativeGetDefDoc
     | NativeGetDefSchema
     | NativeEnumValidate
@@ -2210,6 +2197,7 @@ fn calcit_root_head(source: &Calcit) -> Option<&str> {
   match source {
     Calcit::List(items) => match items.first() {
       Some(Calcit::Symbol { sym, .. }) => Some(sym.as_ref()),
+      Some(Calcit::Proc(proc)) => Some(proc.as_ref()),
       Some(Calcit::Syntax(syntax, _)) => Some(match syntax {
         CalcitSyntax::Defn => "defn",
         CalcitSyntax::Defmacro => "defmacro",
@@ -2257,15 +2245,16 @@ fn find_unisolated_weak_type(annotation: &Arc<CalcitTypeAnnotation>) -> Option<&
   )
 }
 
-fn find_nominal_weak_type(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Option<&'static str> {
+fn find_nominal_weak_type(ns: &str, def: &str, source: &Calcit, _resolved: &Calcit) -> Option<&'static str> {
   if is_deftype_source(source) {
-    if let Calcit::List(items) = resolved
-      && matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::Quote, _)))
-      && let Some(type_form) = items.get(1)
-    {
-      let parsed =
-        super::resolve_namespace_type_refs_for_body(CalcitTypeAnnotation::parse_type_annotation_form_with_generics(type_form, &[]), ns);
-      return find_unisolated_weak_type(&parsed);
+    if let Some(alias) = crate::calcit::type_annotation::type_alias_from_code(source) {
+      let generic_vars: Vec<Arc<CalcitTypeAnnotation>> = alias
+        .generics
+        .iter()
+        .map(|g| Arc::new(CalcitTypeAnnotation::TypeVar(g.clone())))
+        .collect();
+      let expanded = alias.expand(ns, &generic_vars);
+      return find_unisolated_weak_type(&expanded);
     }
     return None;
   }
@@ -2331,14 +2320,36 @@ fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
   let Calcit::List(list) = expr else {
     return None;
   };
+  let is_surrounding = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(expr);
   let annotation = if let CalcitCallKind::TypedFnHint(signature, _) = list.call_kind() {
     Arc::new(CalcitTypeAnnotation::Fn(signature.clone()))
-  } else if let Some(parsed) = CalcitTypeAnnotation::extract_surrounding_fn_annotation_from_hint_form(expr) {
-    parsed
+  } else if let Some(parsed) = is_surrounding.as_ref() {
+    parsed.clone()
   } else {
     let form = list.get(1).filter(|_| list.len() == 2)?;
     CalcitTypeAnnotation::parse_type_annotation_form_with_generics(form, &[])
   };
+  if let CalcitTypeAnnotation::Fn(sig) = annotation.as_ref() {
+    if signature_isolates_weak_types(sig) {
+      return None;
+    }
+    if is_surrounding.is_some() {
+      if CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "args")
+        && let Some(kind) = sig.arg_types.iter().find_map(|ty| find_unisolated_weak_type(ty))
+      {
+        return Some(kind);
+      }
+      if CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "rest")
+        && let Some(kind) = sig.rest_type.as_ref().and_then(|ty| find_unisolated_weak_type(ty))
+      {
+        return Some(kind);
+      }
+      if CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "return") {
+        return find_unisolated_weak_type(&sig.return_type);
+      }
+      return None;
+    }
+  }
   find_unisolated_weak_type(&annotation)
 }
 
@@ -2349,11 +2360,16 @@ fn is_generated_fn_hint(expr: &Calcit) -> bool {
   )
 }
 
+fn hint_declares_parameters(expr: &Calcit) -> bool {
+  CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "args") || CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "rest")
+}
+
 fn is_user_hint_fn_form(expr: &Calcit) -> bool {
   let Calcit::List(list) = expr else {
     return false;
   };
   !is_generated_fn_hint(expr)
+    && hint_declares_parameters(expr)
     && (matches!(list.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
       || matches!(list.call_kind(), CalcitCallKind::TypedFnHint(_, false)))
 }
@@ -2362,11 +2378,12 @@ fn is_closed_fn_hint_form(expr: &Calcit) -> bool {
   let Calcit::List(list) = expr else {
     return false;
   };
-  (matches!(list.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
-    || matches!(
-      list.call_kind(),
-      CalcitCallKind::GeneratedFnHint | CalcitCallKind::TypedFnHint(_, _)
-    ))
+  hint_declares_parameters(expr)
+    && (matches!(list.first(), Some(Calcit::Syntax(CalcitSyntax::HintFn, _)))
+      || matches!(
+        list.call_kind(),
+        CalcitCallKind::GeneratedFnHint | CalcitCallKind::TypedFnHint(_, _)
+      ))
     && hint_form_weak_type(expr).is_none()
 }
 
@@ -2479,6 +2496,23 @@ fn find_unisolated_weak_use(expr: &Calcit, isolated: bool, is_root_defn: bool, s
             .get(1)
             .and_then(|value| find_unisolated_weak_use(value, isolated, false, scope_types))
         }
+        Some(Calcit::Syntax(
+          CalcitSyntax::AssertType
+          | CalcitSyntax::AssertTraits
+          | CalcitSyntax::ParseCirruEdnAs
+          | CalcitSyntax::TryParseCirruEdnAs
+          | CalcitSyntax::DecodeMapAs
+          | CalcitSyntax::TryDecodeMapAs
+          | CalcitSyntax::EncodeMapAs
+          | CalcitSyntax::DynBox
+          | CalcitSyntax::AnyDowncast
+          | CalcitSyntax::JsCast
+          | CalcitSyntax::TryJsCast
+          | CalcitSyntax::AnyBox,
+          _,
+        )) => items
+          .get(1)
+          .and_then(|value| find_unisolated_weak_use(value, isolated, false, scope_types)),
         Some(Calcit::Syntax(CalcitSyntax::HintFn, _)) => {
           // Each explicit signature is checked at its own position, so a nested one is not hidden by the outer closed signature.
           if isolated || is_generated_fn_hint(expr) {
@@ -2609,13 +2643,22 @@ fn is_host_ffi_definition(ns: &str, def: &str, source: &Calcit, declared_schema:
 /// so weak/open types (`Dynamic`, `AnyEnum`/`AnyFn`/`AnyStruct`, unannotated `defref`,
 /// and user-written `unsafe-coerce`) stay confined to explicit host FFI or `(:open ...)` boundaries.
 pub(crate) fn check_dynamic_boundary_policy(ns: &str, def: &str, source: &Calcit, resolved: &Calcit) -> Vec<LocatedWarning> {
-  let policy = program::configured_feature_policy(DYNAMIC_POLICY).unwrap_or(FeaturePolicy::Allow);
+  if is_core_or_replay_ns(ns) {
+    return vec![];
+  }
+  let policy = program::configured_feature_policy(DYNAMIC_POLICY).unwrap_or_else(|| {
+    if super::default_proof_enabled() {
+      FeaturePolicy::Error
+    } else {
+      FeaturePolicy::Allow
+    }
+  });
   let (code, severity_label) = match policy {
     FeaturePolicy::Allow => return vec![],
     FeaturePolicy::Warn => (DYNAMIC_BOUNDARY_WARNING, "Warning"),
     FeaturePolicy::Error => (DYNAMIC_BOUNDARY_ERROR, "Error"),
   };
-  if calcit_root_head(source) == Some("defmacro") {
+  if matches!(calcit_root_head(source), Some("defmacro" | "deftype-slot")) {
     return vec![];
   }
   let raw_schema = program::lookup_def_schema(ns, def);
@@ -3091,9 +3134,9 @@ mod tests {
         "defn bad-turn-tag (s)\n  hint-fn $ Fn String (-> Tag)\n  turn-tag s",
       ),
       (
-        "tagging-edn open helper",
-        "bad-tagging-edn",
-        "defn bad-tagging-edn ()\n  hint-fn $ Fn (-> String)\n  tagging-edn |:ok\n  , |done",
+        "parse-cirru-edn open parser",
+        "bad-parse-cirru-edn",
+        "defn bad-parse-cirru-edn ()\n  hint-fn $ Fn (-> String)\n  parse-cirru-edn \"|:ok\"\n  , |done",
       ),
       ("unannotated defref", "*bad-unannotated-ref", "defref *bad-unannotated-ref $ {}"),
     ];
@@ -3490,6 +3533,9 @@ mod tests {
         ("BoxA", "defstruct BoxA (:x Number) (:impls Renderable)"),
         ("BoxB", "defstruct BoxB (:x Number) (:impls Renderable)"),
         ("Renderable", "deftrait Renderable (.render $ Fn Self (-> String))"),
+        ("OkAlias", "deftype OkAlias $ Tuple Number Number Number"),
+        ("OkGenericAlias", "deftype OkGenericAlias (:generics T) $ List T"),
+        ("BadAlias", "deftype BadAlias $ List Dynamic"),
         (
           "BoxA-Renderable",
           "defimpl BoxA Renderable\n  .render $ fn (s)\n    hint-fn $ Fn BoxA (-> String)\n    unsafe-coerce (:x s) String",
@@ -3545,6 +3591,9 @@ mod tests {
         "BoxA",
         "BoxB",
         "Renderable",
+        "OkAlias",
+        "OkGenericAlias",
+        "BadAlias",
         "BoxA-Renderable",
         "BoxB-Renderable",
       ] {
@@ -3558,9 +3607,9 @@ mod tests {
       out
     };
 
-    let allow_res = run_checks(HashMap::new());
+    let allow_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Allow)]));
     for (name, list) in &allow_res {
-      assert!(list.is_empty(), "default allow should emit nothing for {name}: {list:?}");
+      assert!(list.is_empty(), "explicit allow should emit nothing for {name}: {list:?}");
     }
 
     let warn_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Warn)]));
@@ -3572,6 +3621,7 @@ mod tests {
       "bad-nested-sig",
       "bad-callback-dyn",
       "BoxA-Renderable",
+      "BadAlias",
     ] {
       assert_eq!(warn_res[bad].len(), 1, "{bad} should warn once under :warn");
       assert_eq!(warn_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_WARNING));
@@ -3584,37 +3634,59 @@ mod tests {
       "open-nested-sig",
       "ok-callback",
       "BoxB-Renderable",
+      "OkAlias",
+      "OkGenericAlias",
     ] {
       assert!(warn_res[ok].is_empty(), "{ok} should pass cleanly under :warn: {:?}", warn_res[ok]);
     }
 
-    let err_res = run_checks(HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
-    for bad in [
-      "BadRec",
-      "*unannotated",
-      "bad-fn",
-      "bad-coerce",
-      "bad-nested-sig",
-      "bad-callback-dyn",
-      "BoxA-Renderable",
-    ] {
-      assert_eq!(err_res[bad].len(), 1, "{bad} should error once under :error");
-      assert_eq!(err_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
+    struct StrictGuard(bool);
+    impl Drop for StrictGuard {
+      fn drop(&mut self) {
+        runner::preprocess::set_strict_types(self.0);
+      }
     }
-    for ok in [
-      "*cache",
-      "open-fn",
-      "ffi-fn",
-      "closed-any",
-      "open-nested-sig",
-      "ok-callback",
-      "BoxB-Renderable",
+    let _strict_guard = StrictGuard(runner::preprocess::is_strict_types_enabled());
+    runner::preprocess::set_strict_types(true);
+
+    for (label, policy) in [
+      ("default omitted policy", HashMap::new()),
+      (
+        "explicit :error",
+        HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]),
+      ),
     ] {
-      assert!(err_res[ok].is_empty(), "{ok} should pass cleanly under :error: {:?}", err_res[ok]);
+      let err_res = run_checks(policy);
+      for bad in [
+        "BadRec",
+        "*unannotated",
+        "bad-fn",
+        "bad-coerce",
+        "bad-nested-sig",
+        "bad-callback-dyn",
+        "BoxA-Renderable",
+        "BadAlias",
+      ] {
+        assert_eq!(err_res[bad].len(), 1, "{bad} should error once under {label}");
+        assert_eq!(err_res[bad][0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
+      }
+      for ok in [
+        "*cache",
+        "open-fn",
+        "ffi-fn",
+        "closed-any",
+        "open-nested-sig",
+        "ok-callback",
+        "BoxB-Renderable",
+        "OkAlias",
+        "OkGenericAlias",
+      ] {
+        assert!(err_res[ok].is_empty(), "{ok} should pass cleanly under {label}: {:?}", err_res[ok]);
+      }
     }
 
     // A definition compiled under `:allow` is reused under `:error` and must still report.
-    program::configure_entry_feature_policy(&HashMap::new());
+    program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Allow)]));
     program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
     let warnings = RefCell::new(vec![]);
     let call_stack = CallStackList::default();
@@ -3907,7 +3979,7 @@ mod tests {
         ("open-json-parse", "defn open-json-parse (s)\n  let ((_v $ json-parse s))\n    , 0"),
         (
           "ok-closed-exprs",
-          "defn ok-closed-exprs (s)\n  let\n      *acc $ ref 0\n      bump $ fn (n)\n        hint-fn $ Fn Number (-> Number)\n        + n 1\n      mapped $ map ([] 1 2) $ fn (item) (+ item 10)\n      _ $ swap! *acc $ fn (cur) (+ cur (count mapped))\n    match (json:parse s)\n      (:ok _v) (bump (deref *acc))\n      (:err _e) 0",
+          "defn ok-closed-exprs (s)\n  let\n      *acc $ ref 0\n      empty $ assert-type ([]) (List String)\n      bump $ fn (n)\n        hint-fn $ Fn Number (-> Number)\n        + n 1\n      mapped $ map ([] 1 2) $ fn (item) (+ item 10)\n      _ $ swap! *acc $ fn (cur) (+ cur (count mapped))\n    match (json:parse s)\n      (:ok _v) (+ (count empty) (bump (deref *acc)))\n      (:err _e) 0",
         ),
       ],
     );
@@ -3976,6 +4048,70 @@ mod tests {
         );
       }
     }
+
+    program::configure_entry_feature_policy(&HashMap::new());
+  }
+
+  #[test]
+  fn async_marker_hint_on_closed_fn_passes_under_error_policy_while_dynamic_hint_fails() {
+    let _program_guard = program::lock_program_test_state();
+    let app_ns = "tests.static-core-async-marker";
+    let mut snap = build_test_snapshot(
+      app_ns,
+      &[
+        ("ok-async", "fn () (hint-fn Async) 7"),
+        ("bad-dynamic-hint", "fn () (hint-fn $ Fn (-> Dynamic)) 7"),
+        ("bad-async-unhinted", "fn () (fn (x) (hint-fn Async) x)"),
+      ],
+    );
+    let parse_schema = |schema_src: &str| {
+      let parsed = cirru_parser::parse(schema_src).expect("schema parses").pop().expect("form");
+      snapshot::parse_schema_annotation_for_write(&parsed).expect("valid schema")
+    };
+    let defs = &mut snap.files.get_mut(app_ns).expect("ns").defs;
+    defs.get_mut("ok-async").unwrap().schema = parse_schema("Fn (-> Number)");
+    defs.get_mut("bad-dynamic-hint").unwrap().schema = parse_schema("Fn (-> Number)");
+    defs.get_mut("bad-async-unhinted").unwrap().schema = parse_schema("Fn (-> $ Fn Dynamic (-> Dynamic))");
+
+    {
+      let mut prgm = program::PROGRAM_CODE_DATA.write().expect("program write lock");
+      *prgm = program::extract_program_data(&snap).expect("extract program data");
+    }
+
+    program::configure_entry_feature_policy(&HashMap::from([(DYNAMIC_POLICY.to_owned(), FeaturePolicy::Error)]));
+    program::clear_runtime_caches_for_reload(app_ns.into(), app_ns.into(), true).expect("clear runtime caches");
+
+    let warnings = RefCell::new(vec![]);
+    let call_stack = CallStackList::default();
+
+    let ok_source = program::lookup_def_code(app_ns, "ok-async").expect("ok-async source");
+    let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, "ok-async", &warnings, &call_stack);
+    let ok_resolved = program::lookup_compiled_def(app_ns, "ok-async")
+      .map(|compiled| compiled.preprocessed_code)
+      .unwrap_or_else(|| ok_source.clone());
+    let ok_advisories = check_dynamic_boundary_policy(app_ns, "ok-async", &ok_source, &ok_resolved);
+    assert!(
+      ok_advisories.is_empty(),
+      "async marker hint on closed fn must not fail dynamic boundary policy: {ok_advisories:?}; ok_resolved={ok_resolved:?}"
+    );
+
+    let bad_source = program::lookup_def_code(app_ns, "bad-dynamic-hint").expect("bad-dynamic-hint source");
+    let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-dynamic-hint", &warnings, &call_stack);
+    let bad_resolved = program::lookup_compiled_def(app_ns, "bad-dynamic-hint")
+      .map(|compiled| compiled.preprocessed_code)
+      .unwrap_or_else(|| bad_source.clone());
+    let bad_advisories = check_dynamic_boundary_policy(app_ns, "bad-dynamic-hint", &bad_source, &bad_resolved);
+    assert_eq!(bad_advisories.len(), 1);
+    assert_eq!(bad_advisories[0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
+
+    let unhinted_source = program::lookup_def_code(app_ns, "bad-async-unhinted").expect("bad-async-unhinted source");
+    let _ = runner::preprocess::ensure_ns_def_compiled(app_ns, "bad-async-unhinted", &warnings, &call_stack);
+    let unhinted_resolved = program::lookup_compiled_def(app_ns, "bad-async-unhinted")
+      .map(|compiled| compiled.preprocessed_code)
+      .unwrap_or_else(|| unhinted_source.clone());
+    let unhinted_advisories = check_dynamic_boundary_policy(app_ns, "bad-async-unhinted", &unhinted_source, &unhinted_resolved);
+    assert_eq!(unhinted_advisories.len(), 1);
+    assert_eq!(unhinted_advisories[0].code(), Some(DYNAMIC_BOUNDARY_ERROR));
 
     program::configure_entry_feature_policy(&HashMap::new());
   }

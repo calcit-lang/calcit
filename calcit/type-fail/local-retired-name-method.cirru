@@ -21,11 +21,14 @@
           :schema $ quote StructDef
         'LocalPathImpl $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defimpl LocalPath Writer
-            .write-text $ fn (self content) content
+            .write-text $ fn (self content)
+              hint-fn $ Fn LocalPath String (-> String)
+              , content
           :examples $ []
           :schema $ quote Impl
         'Writer $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ deftrait Writer (.write-text AnyFn)
+          :code $ quote $ deftrait Writer
+            .write-text $ Fn Self String (-> String)
           :examples $ []
           :schema $ quote Trait
         'main! $ %{} 'CodeEntry (:doc |)

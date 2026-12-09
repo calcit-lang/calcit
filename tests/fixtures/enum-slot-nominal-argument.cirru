@@ -4,7 +4,7 @@
   :package |demo
   :entries $ {} $ :default
     {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!)
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {} $ :dispatch-op 'demo.main/ViewDispatch
   :files $ {} $ 'demo.main

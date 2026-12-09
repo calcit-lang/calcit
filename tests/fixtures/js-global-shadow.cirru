@@ -36,7 +36,7 @@
             hint-fn $ Fn
               -> $ Option JsObject
               :features :js-ffi
-            js-nullish->option $ if (exists? js/Element) js/Element js/Error
+            js-nullish->option $ if (calcit.js/exists? js/Element) js/Element js/Error
           :examples $ []
           :schema $ quote $ Fn
             -> $ Option JsObject

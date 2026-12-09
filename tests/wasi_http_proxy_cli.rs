@@ -1347,6 +1347,7 @@ fn http_proxy_supports_get_env_with_minimal_imports_and_live_wasmtime_serve() {
       "quote $ defn handle (req)\n",
       "  let\n",
       "      fmt $ fn (opt)\n",
+      "        hint-fn $ Fn (Option String) (-> String)\n",
       "        match opt\n",
       "          (:some v) (str |some: v)\n",
       "          (:none) |none\n",
@@ -1430,7 +1431,7 @@ fn http_proxy_supports_get_env_with_minimal_imports_and_live_wasmtime_serve() {
       "        (:ok rows) (Result :ok (plain-response 200 (str mode |: (count rows))))\n",
       "      Result :ok $ plain-response 404 |not-found",
     ),
-    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io :state)",
+    "quote $ Fn HttpRequest (-> (Result HttpResponse String)) (:features :io :state) (:open :decode)",
   );
   let db_env_dir = tempfile::tempdir().expect("db+env emit dir");
   let built_db_env = calcit(&[db_env_src.to_str().unwrap(), "wasi", "--world", "http"], db_env_dir.path());

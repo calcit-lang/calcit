@@ -1053,8 +1053,6 @@
             test-option-result-map
             ; Test assert-traits
             test-assert-trait
-            ; Debug helpers: methods introspection
-            test-method-introspection
             ; Test requires between ordinary traits
             test-trait-requires
             source-impl/test-source-defimpl
@@ -1823,39 +1821,6 @@
             println "|  precedence: ✓"
           :examples $ []
           :schema $ quote $ Fn (-> Unit) (:features :io)
-        'test-method-introspection $ %{} 'CodeEntry (:doc "|Test runtime method introspection helpers")
-          :code $ quote $ defn test-method-introspection () (println "|Testing method introspection...")
-            let
-                xs $ [] 1 2
-                ms $ &methods-of xs
-              assert= :list $ type-of ms
-              assert= true $ includes? ms .add
-              assert= true $ includes? ms .count
-              assert= true $ includes? ms .includes?
-              assert-type ms $ List Method
-              assert= true $ any? ms $ fn (m)
-                hint-fn $ Fn Method $ -> Bool
-                and
-                  = :method $ type-of m
-                  not $ fn? m
-                  = (str m) |.add
-              ; "`&inspect-methods`" returns the original value unchanged
-              assert= xs $ &inspect-methods xs |list
-            let
-                p $ %{} Person0 $ :name |Alice
-                ms2 $ &methods-of p
-              assert= true $ includes? ms2 .foo
-              assert= p $ &inspect-methods p |struct
-            let
-                ms3 $ &methods-of Person0
-                ms4 $ &methods-of DemoBar
-                ms5 $ &methods-of MyFoo
-              assert= true $ includes? ms3 .foo
-              assert= true $ includes? ms4 .bar
-              assert= true $ includes? ms5 .foo
-            println "|  method introspection: ✓"
-          :examples $ []
-          :schema $ quote $ Fn (-> Unit) (:features :io) (:open :reflect)
         'test-option-result-map $ %{} 'CodeEntry (:doc "|Test Mappable trait for Option/Result")
           :code $ quote $ defn test-option-result-map () (println "|Testing Option/Result Mappable...")
             let

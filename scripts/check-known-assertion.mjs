@@ -534,9 +534,10 @@ try {
       const factoryNs = "test-types-inference.main";
       const factoryOptions = { ...options, env: { ...process.env, CALCIT_PROOF_AUDIT: "1" } };
       const boxType = (item, seed = "String") => ["::", `'${factoryNs}/EmptyFieldBox`, `'${item}`, `'${seed}`];
-      const factoryFn = (args, returned, generics = [], features = []) => ["::", "'Fn", ["{}",
+      const factoryFn = (args, returned, generics = [], features = [], open = null) => ["::", "'Fn", ["{}",
         [":args", ["[]", ...args]], [":return", returned], [":generics", ["[]", ...generics]],
-        [":features", ["#{}", ...features]]]];
+        [":features", ["#{}", ...features]],
+        ...(open ? [[":open", open]] : [])]];
       const factoryDef = (name, body, schema) => [
         ["edit", "def", `${factoryNs}/${name}`, "--input-format", "json-ast", "--code", JSON.stringify(body)],
         ["edit", "schema", `${factoryNs}/${name}`, "--input-format", "json-ast", "--code", JSON.stringify(schema)],
@@ -544,7 +545,7 @@ try {
       const factoryHelpers = [
         ...factoryDef("open-field-box", ["defn", "open-field-box", ["items"],
           ["EmptyFieldBox", ":items", "items", ":seed", "|seed"]],
-          factoryFn([["::", "'List", "'Dynamic"]], boxType("Dynamic"))),
+          factoryFn([["::", "'List", "'Dynamic"]], boxType("Dynamic"), [], [], ":reflect")),
         ...factoryDef("callback-field-box", ["defn", "callback-field-box", ["producer"],
           ["EmptyFieldBox", ":items", ["[]", ["producer"]], ":seed", "|seed"]],
           factoryFn([factoryFn([], "'T")], boxType("T"), ["'T"])),
@@ -558,9 +559,9 @@ try {
         ["existing-alias", ["let", [["box", ["empty-field-box", "|seed"]]],
           ["assert-type", "box", boxType("Number")], ["assert-type", "box", boxType("String")]]],
         ["changed-alias", ["assert-type", ["let", [["box", ["empty-field-box", "|seed"]]],
-          ["set!", "box", ["open-field-box", ["[]", "|wrong"]]], "box"], boxType("Number")]],
+          ["calcit.js/set!", "box", ["open-field-box", ["[]", "|wrong"]]], "box"], boxType("Number")]],
         ["changed-literal-alias", ["assert-type", ["let", [["box", ["EmptyFieldBox", ":items", ["[]"], ":seed", "|seed"]]],
-          ["set!", "box", ["open-field-box", ["[]", "|wrong"]]], "box"], boxType("Number")]],
+          ["calcit.js/set!", "box", ["open-field-box", ["[]", "|wrong"]]], "box"], boxType("Number")]],
         ["caller-binder", ["return-as-caller", "|caller"]],
       ];
       for (const [name, form] of factoryNegatives) {
@@ -1351,10 +1352,10 @@ try {
         ["config", "set", "reload-fn", "app.main/main!"],
       ];
       for (const [name, params, types, body] of [
-        ["literal", "", "", "js-array & ([] 1 2)"],
-        ["open-elements", "values", "(:: 'List 'Dynamic)", "js-array & values"],
-        ["prefix", "values", "(:: 'List 'Number)", "js-array |prefix & values"],
-        ["explicit-core", "values", "(:: 'List 'Number)", "&call-spread js-array & values"],
+        ["literal", "", "", "calcit.js/js-array & ([] 1 2)"],
+        ["open-elements", "values", "(:: 'List 'Dynamic)", "calcit.js/js-array & values"],
+        ["prefix", "values", "(:: 'List 'Number)", "calcit.js/js-array |prefix & values"],
+        ["explicit-core", "values", "(:: 'List 'Number)", "&call-spread calcit.js/js-array & values"],
         ["aliased-result", "n", "'Number", "let ((result (make-arrays n))) result"],
       ]) {
         arrayOps.push(
@@ -1379,16 +1380,16 @@ try {
       assert.equal(arrayStrict.data.workflow.status, "passed");
       assert.deepEqual(await readFile(arraySnapshot), arrayBefore, "array proofs must not rewrite the source");
       for (const [name, params, types, body, returned, features = true] of [
-        ["wrong-result", "values", "(:: 'List 'Number)", "js-array & values", "'Number"],
-        ["invented-members", "values", "(:: 'List 'Number)", "js-array & values", "(:: 'List 'Number)"],
+        ["wrong-result", "values", "(:: 'List 'Number)", "calcit.js/js-array & values", "'Number"],
+        ["invented-members", "values", "(:: 'List 'Number)", "calcit.js/js-array & values", "(:: 'List 'Number)"],
         ["opaque-host", "values", "(:: 'List 'Number)", "js/Array.from & values", "'JsObject"],
-        ["non-list", "values", "'Number", "js-array & values", "'JsObject"],
-        ["unknown-list", "values", "'Dynamic", "js-array & values", "'JsObject"],
+        ["non-list", "values", "'Number", "calcit.js/js-array & values", "'JsObject"],
+        ["unknown-list", "values", "'Dynamic", "calcit.js/js-array & values", "'JsObject"],
         ["shadowed", "js-array values", "(:: 'Fn ({} (:args ([])) (:rest 'Number) (:return 'Number))) (:: 'List 'Number)",
           "js-array & values", "'JsObject"],
         ["wrong-callback", "values", "(:: 'List 'Number)",
-          "js-array & $ map values $ fn (n) (hint-fn $ {} (:args ([] 'Number)) (:return 'JsObject)) n", "'JsObject"],
-        ["missing-feature", "values", "(:: 'List 'Number)", "js-array & values", "'JsObject", false],
+          "calcit.js/js-array & $ map values $ fn (n) (hint-fn $ {} (:args ([] 'Number)) (:return 'JsObject)) n", "'JsObject"],
+        ["missing-feature", "values", "(:: 'List 'Number)", "calcit.js/js-array & values", "'JsObject", false],
       ]) {
         const ops = [
           ["edit", "def", `app.js-spread/${name}`, "--input-format", "cirru", "--code", `quote $ defn ${name} (${params}) (${body})`],
@@ -2707,7 +2708,7 @@ try {
       for (const authorized of [false, true]) {
         const target = "test-struct.main/try-rejected";
         run("edit", "def", target, "--overwrite", "--input-format", "cirru", "--code",
-          "quote $ defn try-rejected () $ try (raise |fixture-failure) $ fn (message) (js-get message |length) 0");
+          "quote $ defn try-rejected () $ try (raise |fixture-failure) $ fn (message) (calcit.js/js-get message |length) 0");
         run("edit", "schema", target, "--input-format", "cirru", "--code",
           `quote $ :: 'Fn $ {} (:args ([])) (:return 'Number)${authorized ? " (:features $ #{} :js-ffi)" : ""}`);
         const original = await readFile(snapshot);
@@ -3041,55 +3042,6 @@ try {
           assert.match(`${rejected.stdout}\n${rejected.stderr}`, /E_FN_ARG_TYPE_MISMATCH/);
           assert.deepEqual(await readFile(snapshot), original);
           if (mode[0] === "js") await assertRejectedArtifacts(output, label, /E_FN_ARG_TYPE_MISMATCH/, true);
-        }
-      }
-      await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
-      // Replay the attached open-value view contracts without inventing deep proof.
-      run("test", "calcit.core/data-view", "--tag", "data-view", "--require-match");
-      const dataView = JSON.parse(run("query", "def", "calcit.core/data-view", "--format", "json"));
-      assert.deepEqual(dataView.diagnostics, []);
-      const dataViewTests = dataView.data.tests.filter(test => test.tags.includes("data-view"));
-      assert.deepEqual(dataViewTests.map(test => test.name).sort(), [
-        "classifies-symbol-struct-ref", "classifies-values", "exhaustive-view", "lowered-match-agrees-with-enum-path",
-        "preserves-shallow-payloads",
-      ]);
-      run("edit", "add-ns", "calcit.data-view-replay");
-      run("edit", "def", "calcit.data-view-replay/run!", "--input-format", "json-ast", "--code",
-        JSON.stringify(["defn", "run!", [], ...dataViewTests.map(test => test.code), "&unit"]));
-      run("edit", "schema", "calcit.data-view-replay/run!", "--input-format", "cirru", "--code",
-        "quote $ Fn (-> Unit) (:open :reflect)");
-      const dataViewEntry = ["--init-fn", "calcit.data-view-replay/run!", "--reload-fn", "calcit.data-view-replay/run!"];
-      run(...dataViewEntry);
-      const dataViewOutput = join(project, "data-view-js");
-      const openDataViewJs = spawnSync(binary, [snapshot, ...dataViewEntry, "--emit-path", dataViewOutput, "js"], options);
-      assert.equal(openDataViewJs.status, 1, "Typed Core IR JS rejects open Dynamic data-view reflection");
-      assert.match(openDataViewJs.stdout + openDataViewJs.stderr, /Dynamic/);
-      run("edit", "def", "calcit.data-view-replay/number-only", "--input-format", "cirru", "--code",
-        "quote $ defn number-only (x) (&+ x 1)");
-      run("edit", "schema", "calcit.data-view-replay/number-only", "--input-format", "cirru", "--code",
-        "quote $ Fn Number (-> Number)");
-      run("edit", "def", "calcit.data-view-replay/RequiredNumber", "--input-format", "cirru", "--code",
-        "quote $ defstruct RequiredNumber (:value Number)");
-      run("edit", "schema", "calcit.data-view-replay/RequiredNumber", "--input-format", "cirru", "--code", "quote 'StructDef");
-      for (const [label, body, diagnostic] of [
-        ["wrong-scalar", "match (data-view |text) ((:string value) (number-only value)) (_ 0)", /E_FN_ARG_TYPE_MISMATCH/],
-        ["open-list-element", "match (data-view ([] 1)) ((:list items) (do (RequiredNumber :value (&list:nth items 0)) 0)) (_ 0)", /E_FN_ARG_TYPE_MISMATCH/],
-        ["non-exhaustive", "match (data-view 1) ((:number value) value)", /non-exhaustive|not exhaustive|W_MATCH/],
-      ]) {
-        run("edit", "def", "calcit.data-view-replay/rejected", "--overwrite", "--input-format", "cirru", "--code",
-          `quote $ defn rejected () (${body})`);
-        run("edit", "schema", "calcit.data-view-replay/rejected", "--input-format", "cirru", "--code",
-          "quote $ Fn (-> Number) (:open :reflect)");
-        const before = await readFile(snapshot);
-        for (const mode of [["--check-only"], ["js"]]) {
-          const output = join(project, `data-view-${label}-${mode[0] === "js" ? "js" : "native"}`);
-          const result = spawnSync(binary, [snapshot, "--init-fn", "calcit.data-view-replay/rejected",
-            "--reload-fn", "calcit.data-view-replay/rejected", "--emit-path", output, ...mode], options);
-          if (result.error) throw result.error;
-          assert.equal(result.status, 1, `${label}: ${result.stdout}\n${result.stderr}`);
-          assert.match(`${result.stdout}\n${result.stderr}`, diagnostic);
-          assert.deepEqual(await readFile(snapshot), before);
-          if (mode[0] === "js") await assertRejectedArtifacts(output, label, diagnostic, true);
         }
       }
       await copyFile("crates/calcit-core/cirru/calcit-core.cirru", snapshot);
@@ -4716,8 +4668,8 @@ try {
       // Assignment is not a new generic invocation. Neither a concrete producer
       // nor an unrelated binder may specialize an established local contract.
       for (const [name, parameters, body, types, generics, arguments_] of [
-        ["concrete-assignment", ["value"], ["set!", "value", ["[]", "|wrong"]], "'T", "'T", [["[]", "1"]]],
-        ["unrelated-assignment", ["value", "replacement"], ["set!", "value", "replacement"], "'T 'U", "'T 'U", [["[]", "1"], ["[]", "|wrong"]]],
+        ["concrete-assignment", ["value"], ["calcit.js/set!", "value", ["[]", "|wrong"]], "'T", "'T", [["[]", "1"]]],
+        ["unrelated-assignment", ["value", "replacement"], ["calcit.js/set!", "value", "replacement"], "'T 'U", "'T 'U", [["[]", "1"], ["[]", "|wrong"]]],
       ]) {
         await copyFile("tests/fixtures/count-contract.cirru", snapshot);
         run("edit", "def", "fix-command.main/rejected-assignment", "--input-format", "json-ast", "--code",

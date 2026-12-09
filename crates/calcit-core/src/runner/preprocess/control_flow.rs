@@ -49,8 +49,13 @@ pub(super) fn propagate_scope_widening(parent: &mut ScopeTypes, after: &ScopeTyp
 }
 
 pub(super) fn is_local_assignment(head: &Calcit) -> bool {
-  matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "set!")
-    || matches!(head, Calcit::Import(import) if import.ns.as_ref() == calcit::CORE_NS && import.def.as_ref() == "set!")
+  matches!(head, Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "set!" | "calcit.js/set!"))
+    || matches!(
+      head,
+      Calcit::Import(import)
+        if matches!(import.ns.as_ref(), calcit::CORE_NS | crate::ffi_boundary::JS_FFI_NS)
+          && import.def.as_ref() == "set!"
+    )
 }
 
 pub(super) fn preprocess_if(

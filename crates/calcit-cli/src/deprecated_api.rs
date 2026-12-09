@@ -110,6 +110,7 @@ fn collect_uses(
     match head {
       // Reader-resolved builtins have no Symbol/Import node left to inspect.
       Calcit::Proc(proc) => push_use(uses, targets, calcit_core::calcit::CORE_NS, proc.as_ref(), path),
+      Calcit::Syntax(syntax, _) => push_use(uses, targets, calcit_core::calcit::CORE_NS, syntax.as_ref(), path),
       Calcit::Import(import) => push_use(uses, targets, import.ns.as_ref(), import.def.as_ref(), path),
       Calcit::Symbol { sym, .. } => {
         if let Some((namespace, definition)) = sym.rsplit_once('/') {
@@ -164,6 +165,118 @@ fn source_node_at<'a>(mut node: &'a Calcit, path: &[usize]) -> Option<&'a Calcit
   Some(node)
 }
 
+fn symbol_list_contains(node: &Calcit, name: &str) -> bool {
+  match node {
+    Calcit::List(items) => items.iter().any(|item| symbol_list_contains(item, name)),
+    Calcit::Symbol { sym, .. } => sym.as_ref() == name,
+    Calcit::Local(local) => local.sym.as_ref() == name,
+    _ => false,
+  }
+}
+
+fn binding_pair_binds(pair: &Calcit, name: &str) -> bool {
+  let Calcit::List(items) = pair else {
+    return false;
+  };
+  items.first().is_some_and(|binder| symbol_list_contains(binder, name))
+}
+
+fn is_locally_bound(root: &Calcit, path: &[usize], name: &str) -> bool {
+  let mut cursor = root;
+  for (depth, &step) in path.iter().enumerate() {
+    let Calcit::List(items) = cursor else {
+      break;
+    };
+    match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::Defmacro, _)) => {
+        if step >= 3 && items.get(2).is_some_and(|params| symbol_list_contains(params, name)) {
+          return true;
+        }
+      }
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "defn" | "defmacro") => {
+        if step >= 3 && items.get(2).is_some_and(|params| symbol_list_contains(params, name)) {
+          return true;
+        }
+      }
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" => {
+        if step >= 2 && items.get(1).is_some_and(|params| symbol_list_contains(params, name)) {
+          return true;
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
+        if step >= 2 && items.get(1).is_some_and(|pair| binding_pair_binds(pair, name)) {
+          return true;
+        }
+      }
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "&let" => {
+        if step >= 2 && items.get(1).is_some_and(|pair| binding_pair_binds(pair, name)) {
+          return true;
+        }
+      }
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "let" | "let*") => {
+        if let Some(Calcit::List(pairs)) = items.get(1) {
+          if step >= 2 && pairs.iter().any(|pair| binding_pair_binds(pair, name)) {
+            return true;
+          }
+          if step == 1
+            && let Some(&pair_idx) = path.get(depth + 1)
+            && pairs.iter().take(pair_idx).any(|pair| binding_pair_binds(pair, name))
+          {
+            return true;
+          }
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+        if step >= 2
+          && path.get(depth + 1).is_some_and(|&branch_idx| branch_idx >= 1)
+          && let Some(Calcit::List(branch)) = items.get(step)
+          && branch.first().is_some_and(|pattern| symbol_list_contains(pattern, name))
+        {
+          return true;
+        }
+      }
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "match" => {
+        if step >= 2
+          && path.get(depth + 1).is_some_and(|&branch_idx| branch_idx >= 1)
+          && let Some(Calcit::List(branch)) = items.get(step)
+          && branch.first().is_some_and(|pattern| symbol_list_contains(pattern, name))
+        {
+          return true;
+        }
+      }
+      _ => {}
+    }
+    let Some(next) = items.get(step) else {
+      break;
+    };
+    cursor = next;
+  }
+  false
+}
+
+fn is_parameter_list_path(node: &Calcit, path: &[usize]) -> bool {
+  let mut cursor = node;
+  for (depth, &step) in path.iter().enumerate() {
+    let Calcit::List(items) = cursor else {
+      break;
+    };
+    let is_param_slot = match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::Defmacro, _)) => step == 2,
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "defn" | "defmacro") => step == 2,
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" => step == 1,
+      _ => false,
+    };
+    if is_param_slot && depth + 1 == path.len() {
+      return true;
+    }
+    let Some(next) = items.get(step) else {
+      break;
+    };
+    cursor = next;
+  }
+  false
+}
+
 /// Retain reader-resolved proc calls and use the compiler resolver for symbol calls.
 /// Failed source proofs keep the existing conservative static report.
 fn resolved_function_uses(
@@ -193,7 +306,26 @@ fn resolved_function_uses(
       let Some(path) = parse_path(&usage.path) else {
         return false;
       };
-      matches!(source_node_at(node, &path), Some(Calcit::List(children)) if matches!(children.first(), Some(Calcit::Proc(_))))
+      if is_parameter_list_path(node, &path) {
+        return false;
+      }
+      let Some(Calcit::List(children)) = source_node_at(node, &path) else {
+        return false;
+      };
+      match children.first() {
+        Some(Calcit::Proc(_) | Calcit::Syntax(_, _)) => true,
+        // Core syntax keywords like `try` stay `Calcit::Symbol` at reader time and
+        // lower to `Calcit::Syntax` during preprocessing without emitting an Import usage.
+        Some(Calcit::Symbol { sym, .. })
+          if usage.target_namespace == calcit_core::calcit::CORE_NS
+            && usage.target_name == sym.as_ref()
+            && CalcitSyntax::is_valid(sym)
+            && !is_locally_bound(node, &path, sym) =>
+        {
+          true
+        }
+        _ => false,
+      }
     })
     .cloned()
     .collect::<Vec<_>>();
@@ -677,5 +809,64 @@ mod tests {
     );
     assert_eq!(legacy_uses.len(), 1);
     assert_eq!(legacy_uses[0].target_name, "OldHelper");
+  }
+
+  #[test]
+  fn reports_unshadowed_try_syntax_and_skips_shadowed_try_binding() {
+    let parse_one = |src: &str| {
+      cirru_parser::parse(src)
+        .expect("parse expression")
+        .into_iter()
+        .next()
+        .expect("one expression")
+    };
+    let unshadowed_src = parse_one("defn demo () $ try 1 (fn (_e) 0)");
+    let unshadowed_code = code_to_calcit(&unshadowed_src, "app.main", "demo", vec![]).expect("convert unshadowed");
+    let shadowed_src = parse_one("defn demo (try) $ try 1");
+    let shadowed_code = code_to_calcit(&shadowed_src, "app.main", "demo", vec![]).expect("convert shadowed");
+    let targets = HashMap::from([(
+      (calcit_core::calcit::CORE_NS.to_owned(), "try".to_owned()),
+      DeprecatedTarget {
+        doc: "Prefer Result.".to_owned(),
+      },
+    )]);
+    let mut unshadowed_candidates = vec![];
+    collect_uses(
+      &unshadowed_code,
+      "app.main",
+      &HashMap::new(),
+      &targets,
+      &HashSet::new(),
+      &mut vec![],
+      &mut unshadowed_candidates,
+    );
+    let unshadowed_resolved = resolved_function_uses(
+      &unshadowed_code,
+      &unshadowed_src,
+      "app.main",
+      "demo",
+      &targets,
+      &unshadowed_candidates,
+    )
+    .expect("resolved uses");
+    assert_eq!(unshadowed_resolved.len(), 1);
+    assert_eq!(unshadowed_resolved[0].target_name, "try");
+
+    let mut shadowed_candidates = vec![];
+    collect_uses(
+      &shadowed_code,
+      "app.main",
+      &HashMap::new(),
+      &targets,
+      &HashSet::new(),
+      &mut vec![],
+      &mut shadowed_candidates,
+    );
+    let shadowed_resolved =
+      resolved_function_uses(&shadowed_code, &shadowed_src, "app.main", "demo", &targets, &shadowed_candidates).expect("resolved uses");
+    assert!(
+      shadowed_resolved.is_empty(),
+      "shadowed try parameter must be ignored: {shadowed_resolved:?}"
+    );
   }
 }

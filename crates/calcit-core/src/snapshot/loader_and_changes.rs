@@ -605,7 +605,7 @@ pub(super) fn extract_def_name(items: &[Cirru], index: usize) -> Option<String> 
 pub(super) fn snippet_runtime_entry(code: Cirru) -> CodeEntry {
   let mut entry = CodeEntry::from_code(code);
   entry.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
-    open_reason: Default::default(),
+    open_reason: crate::calcit::FnOpenReasonNote(Some(crate::calcit::FnOpenReason::Host)),
     cases: Default::default(),
     guard: None,
     runtime_arity: None,
@@ -613,6 +613,24 @@ pub(super) fn snippet_runtime_entry(code: Cirru) -> CodeEntry {
     where_bounds: Arc::new(vec![]),
     arg_types: vec![],
     return_type: DYNAMIC_TYPE.clone(),
+    fn_kind: SchemaKind::Fn,
+    rest_type: None,
+    features: Arc::new(HashSet::from([EdnTag::new("state"), EdnTag::new("io")])),
+  })));
+  entry
+}
+
+fn snippet_noop_entry(name: &str) -> CodeEntry {
+  let mut entry = CodeEntry::from_code(vec![Cirru::leaf("defn"), name.into(), Cirru::List(vec![]), Cirru::leaf("&unit")].into());
+  entry.schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+    open_reason: Default::default(),
+    cases: Default::default(),
+    guard: None,
+    runtime_arity: None,
+    generics: Arc::new(vec![]),
+    where_bounds: Arc::new(vec![]),
+    arg_types: vec![],
+    return_type: Arc::new(CalcitTypeAnnotation::Unit),
     fn_kind: SchemaKind::Fn,
     rest_type: None,
     features: Arc::new(HashSet::from([EdnTag::new("state"), EdnTag::new("io")])),
@@ -676,12 +694,10 @@ pub fn create_file_from_snippet(raw: &str) -> Result<FileInSnapShot, String> {
         def_dict.insert("main!".into(), snippet_runtime_entry(Cirru::List(func_code)));
       }
 
-      def_dict
-        .entry("main!".to_string())
-        .or_insert_with(|| snippet_runtime_entry(vec![Cirru::leaf("defn"), "main!".into(), Cirru::List(vec![])].into()));
+      def_dict.entry("main!".to_string()).or_insert_with(|| snippet_noop_entry("main!"));
       def_dict
         .entry("reload!".to_string())
-        .or_insert_with(|| snippet_runtime_entry(vec![Cirru::leaf("defn"), "reload!".into(), Cirru::List(vec![])].into()));
+        .or_insert_with(|| snippet_noop_entry("reload!"));
 
       Ok(FileInSnapShot {
         ns: NsEntry {

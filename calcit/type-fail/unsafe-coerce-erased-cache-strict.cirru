@@ -8,7 +8,7 @@
       :init-fn 'type-fail-unsafe-coerce-erased-cache-strict.main/main!
       :mode :native
       :reload-fn 'type-fail-unsafe-coerce-erased-cache-strict.main/reload!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'type-fail-unsafe-coerce-erased-cache-strict.main

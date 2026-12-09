@@ -59,8 +59,6 @@ impl CalcitProc {
       | NativeHash
       | NativeCirruType
       | NativeDisplayStack
-      | NativeMethodsOf
-      | NativeInspectMethods
       | NativeInspectType
       | NativeGetCalcitBackend
       | RegisterCalcitBuiltinImpls

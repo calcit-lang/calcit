@@ -8,7 +8,7 @@
       :init-fn 'dissoc-in-map-root.main/main!
       :mode :native
       :reload-fn 'dissoc-in-map-root.main/main!
-      :feature-policy $ {}
+      :feature-policy $ {} (:dynamic :allow)
       :modules $ []
       :type-slots $ {}
   :files $ {} $ 'dissoc-in-map-root.main

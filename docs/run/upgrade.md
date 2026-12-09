@@ -24,6 +24,29 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 0.62.0-alpha.4 动态类型 API 退役与默认 `:dynamic :error` 门禁
+
+从 `0.62.0` 起，编译器进一步收口遗留动态 API 与开放边界默认策略，为 Typed Core JS 与 WASM/WASI 生态迁移提供明确诊断：
+
+1. **21 个裸 JS FFI 语法原语退役（须显式 `calcit.js/<name>`）**：
+   - `aget`、`aset`、`js-get`、`js-set`、`js-delete`、`exists?`、`extract-cirru-edn`、`instance?`、`&js-object`、`js-array`、`js-await`、`load-console-formatter!`、`printable`、`new`、`set!`、`timeout-call`、`to-calcit-data`、`to-cirru-edn`、`to-js-data`、`&raw-code`、`js-for-await` 不再在无前缀或 `calcit.core/<name>` 形式下接受（预处理报 `E_REMOVED_CORE_FUNCTION`）。
+   - 迁移命令：`calcit <snapshot> fix --rule js-ffi-namespace-v1 --apply`。
+2. **移除 7 个低/零使用率动态反射与开放 EDN 辅助**：
+   - `&methods-of`、`&inspect-methods`（改用 `calcit query methods` / `calcit query def`）；
+   - `data-view`（改用具体模式匹配、`edn:parse`/`json:parse` 或 `Any`）；
+   - `edn:from-dynamic`、`edn:distinct`、`edn:sort`（改用 `edn:parse` 解码为闭合 `EdnValue` 后再使用 `distinct` / `sort`，或用 `&=` 进行受检结构深比较）；
+   - `tagging-edn`（直接使用字面量 tag 键 `{}` 或 `edn:parse`）。
+3. **7 个开放解析 / 运行时反射 / `try` API 标记为 `:deprecated`**：
+   - `json-parse`、`try-parse-json`（迁移至 `json:parse` / `try-decode-map-as`）；
+   - `parse-cirru-edn`、`try-parse-cirru-edn`（迁移至 `edn:parse` / `try-parse-cirru-edn-as`）；
+   - `try`（迁移至显式 `Result :ok` / `Result :err` + `match`）；
+   - `type-of`（改用名义模式匹配或 `calcit query`）；
+   - `turn-tag`（改用静态 `Tag` 字面量、枚举变体或 `EdnValue`）。
+   - 可用 `calcit <snapshot> analyze weak-types --only deprecated-call` 盘点项目全部调用点。
+4. **未配置 `:feature-policy (:dynamic ...)` 的入口默认按 `:error` 检查**：
+   - 省略 `:dynamic` 策略时，未隔离在 `:features :js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct` / `AnyEnum`、`unsafe-coerce`、`::`/`%::`、`?{}` 与未注解 `defref` 直接报 `E_DYNAMIC_BOUNDARY_REQUIRED`。
+   - 仍在迁移中的遗留项目可临时在 `:feature-policy` 显式配置 `(:dynamic :warn)`（降为 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `(:dynamic :allow)` 过渡。
+
 ## 0.62.0-alpha.3 Typed Core JS 与 Perceus RC
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.3`。npm 的预发布渠道为 `next`。从 0.61.0 升级且仍使用开放值的 JS 项目，应先运行 `calcit calcit.cirru js --check-only`，再按下文迁移实际阻断生成的入口。

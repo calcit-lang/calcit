@@ -54,22 +54,20 @@ fn nil_tests_on_option_literals_are_errors() {
 }
 
 #[test]
-fn data_view_nil_arm_on_an_option_is_not_a_nil_check() {
+fn option_none_arm_on_an_option_is_not_a_nil_check() {
   run_with_large_stack(|| {
-    // The lowered `:nil` arm tests a generated local with `nil?`; only the
-    // user-written `nil? x` is an error.
-    let entries = load_snippet_entries(
-      "let\n    m $ {} (:a 1)\n    x $ get m :a\n  [] (nil? x)\n    match (data-view x)\n      (:nil) 1\n      _ 2",
-    );
+    // Only the user-written `nil? x` is an E_OPTION_NIL_CHECK error; matching `(:none)` is not.
+    let entries =
+      load_snippet_entries("let\n    m $ {} (:a 1)\n    x $ get m :a\n  [] (nil? x)\n    match x\n      (:none) 1\n      (:some _) 2");
     let warnings: RefCell<Vec<LocatedWarning>> = RefCell::new(vec![]);
     runner::preprocess::take_advisories();
     runner::preprocess::ensure_ns_def_compiled(&entries.init_ns, &entries.init_def, &warnings, &CallStackList::default())
-      .expect("data-view match preprocesses");
+      .expect("option match preprocesses");
     let nil_checks = runner::preprocess::take_advisories()
       .into_iter()
       .filter(|advisory| advisory.code() == Some(snapshot::OPTION_NIL_CHECK_ERROR))
       .collect::<Vec<_>>();
-    assert_eq!(nil_checks.len(), 1, "`nil? x` fails, the data-view guard does not: {nil_checks:?}");
+    assert_eq!(nil_checks.len(), 1, "`nil? x` fails, the match guard does not: {nil_checks:?}");
     assert!(
       nil_checks.iter().all(|check| !check.message().contains("match_v")),
       "{nil_checks:?}"
