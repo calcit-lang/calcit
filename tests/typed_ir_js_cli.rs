@@ -2137,6 +2137,282 @@ fn typed_ir_js_executes_js_value_narrowers_and_try_js_cast_composition() {
 }
 
 #[test]
+fn typed_ir_js_executes_try_js_and_extended_js_value_narrowers() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |typed-ir-try-js-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.tryjs/main!) (:mode :js) (:reload-fn 'demo.tryjs/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.tryjs
+    %{} 'FileEntry
+      :defs $ {}
+        'Showable $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftrait Showable
+            .tag-label $ Fn Self (-> String)
+          :examples $ []
+          :schema $ quote Trait
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:impls Showable) (:x Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'PointShowImpl $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defimpl Point Showable
+            .tag-label $ fn (p) |point
+          :examples $ []
+          :schema $ quote Impl
+        'throw-sync-value $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn throw-sync-value () 0
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { throw new Error('sync-boom'); }")
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+        'read-throwing-getter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-throwing-getter ()
+            let
+                host $ calcit.js/&js-object :ok true
+              calcit.js/js-get host :localStorage
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { const host = {}; Object.defineProperty(host, 'localStorage', { get() { throw new Error('SecurityError'); } }); return host.localStorage; }")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'AsyncTextHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal AsyncTextHost (:target :node)
+            .text $ Fn Self (-> String) (:async)
+          :examples $ []
+          :schema $ quote Trait
+        'make-async-ok-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-async-ok-host ()
+            js-cast (calcit.js/&js-object) AsyncTextHost
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ text: () => Promise.resolve('async-ok') })")
+          :schema $ quote $ Fn (-> AsyncTextHost) (:features :js-ffi)
+        'make-async-fail-host $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-async-fail-host ()
+            js-cast (calcit.js/&js-object) AsyncTextHost
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ({ text: () => Promise.reject(new Error('async-boom')) })")
+          :schema $ quote $ Fn (-> AsyncTextHost) (:features :js-ffi)
+        'make-js-array $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-js-array () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ['a', 'b']")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-null-proto-obj $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-null-proto-obj () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Object.assign(Object.create(null), { k: 1 })")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-uint8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-uint8 () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new Uint8Array([9, 8])")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-node-buffer $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-node-buffer () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Buffer.from([1, 2, 3])")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-js-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-js-fn () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => ((x) => x + 1)")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-throwing-proxy $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-throwing-proxy () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => new Proxy({}, { getPrototypeOf() { throw new Error('revoked'); }, has() { throw new Error('revoked'); } })")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-spoofed-int16 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-spoofed-int16 () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Object.defineProperty(new Int16Array([256]), Symbol.toStringTag, { value: 'Uint8Array' })")
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'make-foreign-uint8 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-foreign-uint8 () (js-value:from 0)
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => vm.runInNewContext('new Uint8Array([104, 105])')")
+              :modules $ {} $ :vm |node:vm
+          :schema $ quote $ Fn (-> JsValue) (:features :js-ffi)
+        'throw-null-proto-err $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn throw-null-proto-err () 0
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { throw Object.create(null); }")
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+        'throw-bad-getter-err $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn throw-bad-getter-err () 0
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => { throw { get message() { throw new Error('getter'); } }; }")
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+        'sync-getter-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sync-getter-case ()
+            try-js
+              let
+                  _ $ read-throwing-getter
+                , |unreachable
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result String String)) (:features :js-ffi)
+        'sync-throw-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sync-throw-case ()
+            try-js $ throw-sync-value
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result Number String)) (:features :js-ffi)
+        'async-ok-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn async-ok-case ()
+            try-js
+              calcit.js/js-await $ .text (make-async-ok-host)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result String String)) (:async) (:features :js-ffi)
+        'async-reject-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn async-reject-case ()
+            try-js
+              calcit.js/js-await $ .text (make-async-fail-host)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result String String)) (:async) (:features :js-ffi)
+        'async-pre-throw-case $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn async-pre-throw-case ()
+            try-js
+              do
+                let ((_ $ throw-sync-value)) &unit
+                calcit.js/js-await $ .text (make-async-ok-host)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result String String)) (:async) (:features :js-ffi)
+        'classify-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn classify-kind (v)
+            match (js-value:as-object v)
+              (:some _) :object
+              (:none)
+                match (js-value:as-array v)
+                  (:some _) :array
+                  (:none)
+                    match (js-value:as-buffer v)
+                      (:some _) :buffer
+                      (:none)
+                        match (js-value:as-callable v)
+                          (:some _) :callable
+                          (:none) :other
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> Tag) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              assert= (Result :ok 42) (try-js 42)
+              assert= (Result :err |sync-boom) (sync-throw-case)
+              assert= (Result :err |SecurityError) (sync-getter-case)
+              let
+                  ok-async $ calcit.js/js-await (async-ok-case)
+                  err-async $ calcit.js/js-await (async-reject-case)
+                  pre-err $ calcit.js/js-await (async-pre-throw-case)
+                assert= (Result :ok |async-ok) ok-async
+                assert= (Result :err |async-boom) err-async
+                assert= (Result :err |sync-boom) pre-err
+              let
+                  as-arr-fn js-value:as-array
+                  as-buf-fn js-value:as-buffer
+                  as-fn js-value:as-callable
+                assert= true $ .some? (as-arr-fn (make-js-array))
+                assert= true $ .some? (as-buf-fn (make-uint8))
+                assert= true $ .some? (as-fn (make-js-fn))
+              assert= :object $ classify-kind (make-null-proto-obj)
+              assert= :array $ classify-kind (make-js-array)
+              assert= :buffer $ classify-kind (make-uint8)
+              assert= :buffer $ classify-kind (make-node-buffer)
+              assert= :callable $ classify-kind (make-js-fn)
+              assert= :other $ classify-kind (make-throwing-proxy)
+              assert= :object $ classify-kind (make-spoofed-int16)
+              assert= true $ .none? (js-value:as-buffer (make-spoofed-int16))
+              match (js-value:as-buffer (make-foreign-uint8))
+                (:some buf) (assert= (Result :ok |hi) (.to-utf8 buf))
+                (:none) (raise |expected-foreign-uint8-buffer)
+              assert= (Result :err "|JavaScript host error") (try-js $ throw-null-proto-err)
+              assert= (Result :err "|JavaScript host error") (try-js $ throw-bad-getter-err)
+              ; Ensure `js-value:as-object` rejects ALL Calcit runtime values
+              let
+                  r $ ref 10
+                  d $ dyn:box (Point :x 1) Showable
+                  a $ any:box (Point :x 2)
+                assert= :other $ classify-kind (js-value:from (Point :x 3))
+                assert= :other $ classify-kind (js-value:from (Some 1))
+                assert= :other $ classify-kind (js-value:from (Result :ok 1))
+                assert= :other $ classify-kind (js-value:from (&{} :a 1))
+                assert= :other $ classify-kind (js-value:from (#{} 1 2))
+                assert= :other $ classify-kind (js-value:from r)
+                assert= :other $ classify-kind (js-value:from (quote sym))
+                assert= :other $ classify-kind (js-value:from :kw)
+                match ("|a b" .parse-cirru)
+                  (:ok cq) (assert= :other $ classify-kind (js-value:from cq))
+                  (:err err) (raise err)
+                assert= :other $ classify-kind (js-value:from d)
+                assert= :other $ classify-kind (js-value:from a)
+                assert= :buffer $ classify-kind (js-value:from (&buffer 4 5))
+                println |TRY_JS_E2E_OK
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:async) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.tryjs
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write try-js e2e snapshot");
+
+  let dep_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"])
+    .output()
+    .expect("run analyze weak-types");
+  assert!(
+    dep_out.status.success(),
+    "analyze weak-types failed:\n{}\n{}",
+    String::from_utf8_lossy(&dep_out.stdout),
+    String::from_utf8_lossy(&dep_out.stderr)
+  );
+  let dep_json: serde_json::Value = serde_json::from_slice(&dep_out.stdout).expect("parse weak-types json");
+  assert_eq!(dep_json["data"]["summary"]["calls"], 0, "expected 0 deprecated calls: {dep_json}");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_out.stdout).contains("TRY_JS_E2E_OK"),
+    "expected TRY_JS_E2E_OK in stdout, got:\n{}",
+    String::from_utf8_lossy(&node_out.stdout)
+  );
+}
+
+#[test]
 fn typed_ir_js_cli_cirru_descriptors_and_static_surface_parity() {
   let root = tempfile::tempdir().expect("create temp workspace");
   let snapshot_path = root.path().join("calcit.cirru");

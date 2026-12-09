@@ -453,7 +453,7 @@ pub(super) fn find_unsupported_wasm_runtime_construct(expr: &Calcit, label: &str
 
 pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, label: &str, target: WasmTarget) -> Option<String> {
   match expr {
-    Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast), _) => {
+    Calcit::Syntax(syn @ (CalcitSyntax::Try | CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => {
       if *syn == CalcitSyntax::Try {
         Some(format!(
           "E_WASM_UNSUPPORTED_TRY: {label} uses `try`, which is not supported on WASM/WASI; return nominal `Result` (`Result :ok` / `Result :err` with `match`) or `Option` for recoverable errors and reserve `raise` for unrecoverable traps"
@@ -553,6 +553,9 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
             | "js-value:as-number"
             | "js-value:as-bool"
             | "js-value:as-object"
+            | "js-value:as-array"
+            | "js-value:as-buffer"
+            | "js-value:as-callable"
             | "js-value:nullish?"
         ) =>
     {
@@ -1662,7 +1665,11 @@ mod tests {
       "{impl_err}"
     );
 
-    for (syntax, expected_name) in [(CalcitSyntax::JsCast, "`js-cast`"), (CalcitSyntax::TryJsCast, "`try-js-cast`")] {
+    for (syntax, expected_name) in [
+      (CalcitSyntax::JsCast, "`js-cast`"),
+      (CalcitSyntax::TryJsCast, "`try-js-cast`"),
+      (CalcitSyntax::TryJs, "`try-js`"),
+    ] {
       let cast_prog = main_program(
         vec![Calcit::from(vec![
           Calcit::Syntax(syntax, Arc::from(ns)),
@@ -1678,6 +1685,30 @@ mod tests {
         assert!(
           cast_err.contains("E_WASM_UNSUPPORTED_JS_FFI") && cast_err.contains(expected_name),
           "expected E_WASM_UNSUPPORTED_JS_FFI mentioning {expected_name}, got: {cast_err}"
+        );
+      }
+    }
+
+    for js_value_name in ["js-value:as-array", "js-value:as-buffer", "js-value:as-callable"] {
+      let jsv_prog = main_program(
+        vec![Calcit::from(vec![
+          Calcit::Import(calcit_core::calcit::CalcitImport {
+            ns: Arc::from("calcit.core"),
+            def: Arc::from(js_value_name),
+            info: Arc::new(calcit_core::calcit::ImportInfo::Core { at_ns: Arc::from(ns) }),
+            def_id: None,
+          }),
+          Calcit::Nil,
+        ])],
+        vec![],
+        vec![],
+      );
+      for target in [WasmTarget::Core, WasmTarget::Wasi] {
+        let jsv_err = validate_wasm_target_in_program(&jsv_prog, ns, "main!", target, WasiWorld::Command)
+          .expect_err("WASM/WASI must reject js-value:* narrowers");
+        assert!(
+          jsv_err.contains("E_WASM_UNSUPPORTED_JS_FFI") && jsv_err.contains(js_value_name),
+          "expected E_WASM_UNSUPPORTED_JS_FFI mentioning {js_value_name}, got: {jsv_err}"
         );
       }
     }

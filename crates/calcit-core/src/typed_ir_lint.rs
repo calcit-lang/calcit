@@ -11503,6 +11503,43 @@ mod tests {
         .any(|e| e.owner == "test.js_lint/host-now" && e.kind == CoreLintErrorKind::JsHostBoundary),
       "expected JsHostBoundary on host-now, got: {errs:?}"
     );
+
+    let try_js_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![str_ty(), str_ty()]),
+      )),
+      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJs {
+        body: Box::new(str_lit("ok")),
+        is_async: false,
+      }),
+    };
+    let try_js_fn = TypedFn {
+      params: vec![],
+      rest_param: None,
+      return_ty: try_js_expr.ty.clone(),
+      body: vec![try_js_expr],
+      export_kind: TypedExportKind::Normal,
+      is_async: false,
+    };
+    let mut try_js_program = program;
+    try_js_program.modules.get_mut("test.js_lint").expect("module").defs.insert(
+      Arc::from("probe-try-js"),
+      TypedDef {
+        ns: Arc::from("test.js_lint"),
+        name: Arc::from("probe-try-js"),
+        schema: fn_type_from_typed_fn(&try_js_fn),
+        effects: TypedEffects::default(),
+        kind: TypedDefKind::Function(try_js_fn),
+      },
+    );
+    let try_js_errs = verify_typed_program(&try_js_program).expect_err("portable Core Lint must reject TryJs");
+    assert!(
+      try_js_errs
+        .iter()
+        .any(|e| e.owner == "test.js_lint/probe-try-js" && e.kind == CoreLintErrorKind::JsHostBoundary),
+      "expected JsHostBoundary on probe-try-js, got: {try_js_errs:?}"
+    );
   }
 
   #[test]

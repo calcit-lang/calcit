@@ -2160,3 +2160,225 @@ fn js_value_boundary_enforces_feature_target_static_core_and_zero_predicate_warn
   let any_box_out = run_calcit(&any_box_snap, &["js", "--check-only"]);
   assert!(!any_box_out.status.success(), "any:box on JsValue must fail");
 }
+
+#[test]
+fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
+  let directory = TestDirectory::create();
+
+  // Positive: `try-js` + `js-value:as-array` / `as-buffer` / `as-callable` pass strict `--check-only`,
+  // `js --check-only`, and report 0 `deprecated-call` hits and 0 `W_RUNTIME_TYPE_PREDICATE`.
+  let pos_snap = directory.path().join("try-js-pos.cirru");
+  fs::write(
+    &pos_snap,
+    r#"
+{}
+  :about "|try-js and js-value narrowers positive gate check"
+  :package |try-js-pos
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'read-safe $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-safe ()
+            try-js 42
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result Number String)) (:features :js-ffi)
+        'classify-kind $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn classify-kind (v)
+            match (js-value:as-array v)
+              (:some _) :array
+              (:none)
+                match (js-value:as-buffer v)
+                  (:some _) :buffer
+                  (:none)
+                    match (js-value:as-callable v)
+                      (:some _) :callable
+                      (:none) :other
+          :examples $ []
+          :schema $ quote $ Fn JsValue (-> Tag) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ read-safe
+                _ classify-kind
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write try-js positive snapshot");
+
+  let check_json_out = run_calcit(
+    &pos_snap,
+    &["--check-only", "--all-defs", "--deny-migration-warnings", "--format", "json"],
+  );
+  assert_success(&check_json_out, "try-js positive --check-only");
+  let check_json: serde_json::Value = serde_json::from_slice(&check_json_out.stdout).expect("parse check json");
+  assert_eq!(check_json["data"]["advisories"], serde_json::json!([]));
+  assert_success(&run_calcit(&pos_snap, &["js", "--check-only"]), "try-js js --check-only");
+
+  let dep_out = run_calcit(
+    &pos_snap,
+    &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"],
+  );
+  assert_success(&dep_out, "try-js deprecated-call analyze");
+  let dep_json: serde_json::Value = serde_json::from_slice(&dep_out.stdout).expect("parse dep json");
+  assert_eq!(dep_json["data"]["summary"]["calls"], 0, "expected 0 deprecated calls: {dep_json}");
+
+  // Negative 1: `--static-core` rejects `try-js` and `js-value:as-*`.
+  let static_out = run_calcit(&pos_snap, &["--check-only", "--all-defs", "--static-core"]);
+  assert!(!static_out.status.success(), "--static-core must reject try-js");
+  let static_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&static_out.stdout),
+    String::from_utf8_lossy(&static_out.stderr)
+  );
+  assert!(
+    static_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY, got:\n{static_combined}"
+  );
+
+  // Negative 2: WASM check rejects `try-js` with `E_WASM_UNSUPPORTED_JS_FFI`.
+  #[cfg(feature = "wasm")]
+  {
+    let wasm_out = run_calcit(&pos_snap, &["wasm", "--check-only"]);
+    assert!(!wasm_out.status.success(), "WASM must reject try-js");
+    let wasm_combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&wasm_out.stdout),
+      String::from_utf8_lossy(&wasm_out.stderr)
+    );
+    assert!(
+      wasm_combined.contains("E_WASM_UNSUPPORTED_JS_FFI"),
+      "expected E_WASM_UNSUPPORTED_JS_FFI, got:\n{wasm_combined}"
+    );
+  }
+
+  // Negative 3: missing `:features :js-ffi` on `try-js` fails with `E_JS_FFI_FEATURE_REQUIRED`.
+  let missing_feat_snap = directory.path().join("try-js-missing-feat.cirru");
+  fs::write(
+    &missing_feat_snap,
+    r#"
+{}
+  :about "|try-js missing :js-ffi"
+  :package |try-js-missing-feat
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :js) (:reload-fn 'app.main/main!) (:target :node)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'bad-try $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-try () (try-js 1)
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result Number String))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let ((_ bad-try)) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write missing feature snapshot");
+  let missing_out = run_calcit(&missing_feat_snap, &["js", "--check-only"]);
+  assert!(!missing_out.status.success(), "try-js without :js-ffi must fail");
+  let missing_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&missing_out.stdout),
+    String::from_utf8_lossy(&missing_out.stderr)
+  );
+  assert!(
+    missing_combined.contains("E_JS_FFI_FEATURE_REQUIRED"),
+    "expected E_JS_FFI_FEATURE_REQUIRED, got:\n{missing_combined}"
+  );
+
+  // Negative 4: `:target :native` rejects `try-js` with `E_JS_FFI_TARGET_MISMATCH`.
+  let native_target_snap = directory.path().join("try-js-native-target.cirru");
+  fs::write(
+    &native_target_snap,
+    r#"
+{}
+  :about "|try-js native target negative check"
+  :package |try-js-native-target
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            match (try-js 1)
+              (:ok _) &unit
+              (:err _) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native target snapshot");
+  let native_target_out = run_calcit(&native_target_snap, &["--check-only"]);
+  assert!(!native_target_out.status.success(), "try-js on :target :native must fail");
+  let native_target_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_target_out.stdout),
+    String::from_utf8_lossy(&native_target_out.stderr)
+  );
+  assert!(
+    native_target_combined.contains("E_JS_FFI_TARGET_MISMATCH"),
+    "expected E_JS_FFI_TARGET_MISMATCH, got:\n{native_target_combined}"
+  );
+
+  // Negative 5: targetless native runtime execution gives deterministic unsupported error.
+  let native_exec_snap = directory.path().join("try-js-native-exec.cirru");
+  fs::write(
+    &native_exec_snap,
+    r#"
+{}
+  :about "|try-js targetless native exec"
+  :package |try-js-native-exec
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            match (try-js 1)
+              (:ok _) &unit
+              (:err _) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write native exec snapshot");
+  let native_exec_out = run_calcit(&native_exec_snap, &[]);
+  assert!(!native_exec_out.status.success(), "native execution of try-js must fail");
+  let native_exec_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&native_exec_out.stdout),
+    String::from_utf8_lossy(&native_exec_out.stderr)
+  );
+  assert!(
+    native_exec_combined.contains("try-js is unavailable in the native runtime"),
+    "expected deterministic native error, got:\n{native_exec_combined}"
+  );
+}

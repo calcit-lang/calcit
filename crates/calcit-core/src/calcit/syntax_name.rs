@@ -86,6 +86,9 @@ pub enum CalcitSyntax {
   /// Non-throwing check of a JavaScript host object's declared external-trait member shape, returning Option.
   #[strum(serialize = "try-js-cast")]
   TryJsCast,
+  /// Capture JavaScript host exceptions (sync throws, getter throws, async Promise rejections) as Result<T, String>.
+  #[strum(serialize = "try-js")]
+  TryJs,
   /// Parse Cirru EDN and deeply validate/construct the declared closed type.
   #[strum(serialize = "parse-cirru-edn-as")]
   ParseCirruEdnAs,
@@ -171,6 +174,14 @@ impl CalcitSyntax {
             param_names: vec!["expr", "err", "catch-expr"],
             param_types: vec![Arc::clone(&dyn_t), Arc::clone(&symbol_t), Arc::clone(&dyn_t)],
             return_type: Arc::clone(&dyn_t),
+          }),
+          TryJs => Some(SyntaxTypeSignature {
+            param_names: vec!["body"],
+            param_types: vec![Arc::clone(&value_t)],
+            return_type: Arc::new(CalcitTypeAnnotation::TypeRef(
+              Arc::from("calcit.core/Result"),
+              Arc::new(vec![Arc::clone(&value_t), Arc::clone(&string_t)]),
+            )),
           }),
           Defref => Some(SyntaxTypeSignature {
             param_names: vec!["name", "init"],

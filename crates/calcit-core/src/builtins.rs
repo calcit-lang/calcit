@@ -676,6 +676,7 @@ pub fn handle_syntax(
     UnsafeCoerce => syntax::unsafe_coerce(nodes, scope, file_ns, call_stack),
     JsCast => CalcitErr::err_str(CalcitErrKind::Syntax, "js-cast is unavailable in the native runtime"),
     TryJsCast => CalcitErr::err_str(CalcitErrKind::Syntax, "try-js-cast is unavailable in the native runtime"),
+    TryJs => CalcitErr::err_str(CalcitErrKind::Syntax, "try-js is unavailable in the native runtime"),
     ParseCirruEdnAs => syntax::parse_cirru_edn_as(nodes, scope, file_ns, call_stack),
     TryParseCirruEdnAs => syntax::try_parse_cirru_edn_as(nodes, scope, file_ns, call_stack),
     DecodeMapAs => syntax::decode_map_as(nodes, scope, file_ns, call_stack),

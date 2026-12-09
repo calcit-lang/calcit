@@ -39,8 +39,8 @@ related:
 3. **7 个开放解析 / 运行时反射 / `try` API 标记为 `:deprecated`**：
    - `json-parse`、`try-parse-json`（迁移至 `json:parse` / `try-decode-map-as`）；
    - `parse-cirru-edn`、`try-parse-cirru-edn`（迁移至 `edn:parse` / `try-parse-cirru-edn-as`）；
-   - `try`（迁移至显式 `Result :ok` / `Result :err` + `match`）；
-   - `type-of`（改用名义模式匹配或 `calcit query`）；
+   - `try`（可移植核心迁移至显式 `Result :ok` / `Result :err` + `match`；`:features :js-ffi` 中捕获 JS 同步异常、getter 异常与 Promise rejection 迁移至 `try-js`）；
+   - `type-of`（核心代码改用名义模式匹配或 `calcit query`；`:features :js-ffi` 中区分 JS 宿主对象/数组/缓冲/函数与 Calcit 值迁移至 `js-value:from` + `js-value:as-object` / `js-value:as-array` / `js-value:as-buffer` / `js-value:as-callable`）；
    - `turn-tag`（改用静态 `Tag` 字面量、枚举变体或 `EdnValue`）。
    - 可用 `calcit <snapshot> analyze weak-types --only deprecated-call` 盘点项目全部调用点。
 4. **未配置 `:feature-policy (:dynamic ...)` 的入口在默认证明审计启用时按 `:error` 检查**：
@@ -55,7 +55,7 @@ related:
 
 - **Typed Core JS 生态迁移兼容与 Core Lint 校准**：增强结构体/枚举/异构 Map 与 trait 方法的 Typed IR 推导及安全 Map 联合类型收窄，校准 `defimpl` 方法归属与开放边界校验，为模块级值定义增加依赖拓扑排序与可达初始化环诊断，并将兼容辅助函数收敛至共享 `$runtime.mjs`。
 - **Typed Core JS**。默认 `calcit js` 和 `:mode :js` 使用 Typed Core IR。生成物按命名空间拆分，共享 `$runtime.mjs`，入口 `index.mjs` 无顶层 `await`。命令 `calcit analyze typed-ir` 可查看跨后端和 JS 目标的就绪度。JS 目标检查会指出可达的开放值与不受支持的宿主边界。
-- **JsValue 与 `swap!`**。在 `:js-ffi` 适配器中，用 `js-value:from` 包装未知宿主值，再用 `js-value:as-string`、`js-value:as-number`、`js-value:as-bool`、`js-value:as-object` 解码。数值收窄只接受有限值，对象收窄结果可交给 `try-js-cast`。用 `js-value:nullish?` 显式处理宿主缺值。`swap!` 保留被更新 `Ref<T>` 的类型关系，宏签名为 `Macro (Expr (Ref T)) (Expr Fn) (& Syntax) (-> (Expr T)) (:generics T)`。
+- **JsValue 与 `swap!`**。在 `:js-ffi` 适配器中，用 `js-value:from` 包装未知宿主值，再用 `js-value:as-string`、`js-value:as-number`、`js-value:as-bool`、`js-value:as-object`、`js-value:as-array`、`js-value:as-buffer`、`js-value:as-callable` 解码，并用 `try-js` 将同步或异步宿主异常收窄为 `Result<T, String>`。数值收窄只接受有限值，对象收窄结果可交给 `try-js-cast`。用 `js-value:nullish?` 显式处理宿主缺值。`swap!` 保留被更新 `Ref<T>` 的类型关系，宏签名为 `Macro (Expr (Ref T)) (Expr Fn) (& Syntax) (-> (Expr T)) (:generics T)`。
 - **Perceus RC 预览**。`calcit wasm --perceus` 支持闭包和静态无环 `Ref<T>`。`calcit wasi --perceus` 可生成 WASI 0.3.1 command Component，`--world http` 可生成 HTTP proxy Component。类型化 JSON、Cirru EDN 和 DataShape 编解码按入口实际使用验证。命令及目标限制见 [WASM / WASI 支持](../installation/wasm-support.md)。
 
 ### Alpha 已知的 JS 兼容性限制

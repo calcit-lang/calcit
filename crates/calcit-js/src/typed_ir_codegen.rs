@@ -4244,6 +4244,14 @@ fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> Strin
         methods_js.join(", ")
       )
     }
+    TypedJsHostOp::TryJs { body, is_async } => {
+      let body_js = emit_expr(body, ctx);
+      if *is_async || expr_has_await_js(body) {
+        format!("(await $tryJsAsync(async () => ({body_js})))")
+      } else {
+        format!("$tryJs(() => ({body_js}))")
+      }
+    }
     TypedJsHostOp::JsStrCheck(val) => format!("$jsStrCheck({})", emit_expr(val, ctx)),
     TypedJsHostOp::UnsafeCoerce(val) => emit_expr(val, ctx),
     TypedJsHostOp::JsStringNew(val) => format!(
@@ -4424,8 +4432,13 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     "js-value:as-number" => "(($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())".to_owned(),
     "js-value:as-bool" => "(($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())".to_owned(),
     "js-value:as-object" => {
-      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
+      "(($v) => { try { return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !$isUint8ArrayView($v) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
     }
+    "js-value:as-array" => {
+      "(($v) => { try { return Array.isArray($v) ? $some($v) : $noneVal(); } catch { return $noneVal(); } })".to_owned()
+    }
+    "js-value:as-buffer" => "$jsValueAsBuffer".to_owned(),
+    "js-value:as-callable" => "(($v) => typeof $v === \"function\" ? $some($v) : $noneVal())".to_owned(),
     "js-value:nullish?" => "(($v) => $v === null || $v === undefined)".to_owned(),
     "FsPath" => "$coreFsPathDef".to_owned(),
     "MapEntry" => "$coreMapEntryDef".to_owned(),
@@ -4677,8 +4690,13 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("js-value:as-number", [v]) => format!("((($v) => typeof $v === \"number\" && Number.isFinite($v) ? $some($v) : $noneVal())({v}))"),
     ("js-value:as-bool", [v]) => format!("((($v) => typeof $v === \"boolean\" ? $some($v) : $noneVal())({v}))"),
     ("js-value:as-object", [v]) => format!(
-      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !(ArrayBuffer.isView($v) && ($v instanceof Uint8Array || $v[Symbol.toStringTag] === \"Uint8Array\")) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
+      "((($v) => {{ try {{ return $v !== null && typeof $v === \"object\" && !Array.isArray($v) && !($v instanceof Map) && !($v instanceof Set) && !$isCirruQuote($v) && !$isUint8ArrayView($v) && !(\"__struct\" in $v || \"__enum\" in $v || \"__kind\" in $v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))"
     ),
+    ("js-value:as-array", [v]) => {
+      format!("((($v) => {{ try {{ return Array.isArray($v) ? $some($v) : $noneVal(); }} catch {{ return $noneVal(); }} }})({v}))")
+    }
+    ("js-value:as-buffer", [v]) => format!("$jsValueAsBuffer({v})"),
+    ("js-value:as-callable", [v]) => format!("((($v) => typeof $v === \"function\" ? $some($v) : $noneVal())({v}))"),
     ("js-value:nullish?", [v]) => format!("((($v) => $v === null || $v === undefined)({v}))"),
     ("format-cirru", [v]) => format!("$formatCirru({v}, false)"),
     ("format-cirru", [v, inline_opt]) => format!("$formatCirru({v}, {inline_opt})"),
@@ -10701,6 +10719,38 @@ function $tryCatch(thunk, getHandler) {
   }
 }
 
+function $jsValueAsBuffer(v) {
+  try {
+    if (!$isUint8ArrayView(v)) return $none;
+    if (v instanceof Uint8Array) return $some(v);
+    const out = new Uint8Array(v.byteLength);
+    out.set(v);
+    return $some(out);
+  } catch {
+    return $none;
+  }
+}
+
+function $jsErrorMessage(err) {
+  try {
+    if (err !== null && (typeof err === "object" || typeof err === "function")) {
+      const msg = err.message;
+      if (typeof msg === "string") return msg;
+    }
+    return String(err);
+  } catch {
+    return "JavaScript host error";
+  }
+}
+
+function $tryJs(thunk) {
+  try {
+    return $ok(thunk());
+  } catch (err) {
+    return $err($jsErrorMessage(err));
+  }
+}
+
 function $assert(cond, msg) {
   if (!cond) throw new Error(msg);
   return undefined;
@@ -10928,6 +10978,14 @@ async function $tryCatchAsync(thunk, getHandler) {
   } catch (err) {
     const handler = await getHandler();
     return await handler(typeof err?.message === "string" ? err.message : String(err));
+  }
+}
+
+async function $tryJsAsync(thunk) {
+  try {
+    return $ok(await thunk());
+  } catch (err) {
+    return $err($jsErrorMessage(err));
   }
 }
 

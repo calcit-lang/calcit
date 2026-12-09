@@ -6031,7 +6031,7 @@
           :schema $ quote Impl
           :tags $ #{} :internal :trait-impl
         'JsValue $ %{} 'CodeEntry
-          :doc "|Opaque JavaScript host value boundary (`:js-ffi`). Wrap an untyped host boundary value via `js-value:from` or an `:ffi :js` / `defexternal` binding, then narrow without throwing via `js-value:as-string`, `js-value:as-number`, `js-value:as-bool`, `js-value:as-object`, or `js-value:nullish?`."
+          :doc "|Opaque JavaScript host value boundary (`:js-ffi`). Wrap an untyped host boundary value via `js-value:from` or an `:ffi :js` / `defexternal` binding, then narrow without throwing via `js-value:as-string`, `js-value:as-number`, `js-value:as-bool`, `js-value:as-object`, `js-value:as-array`, `js-value:as-buffer`, `js-value:as-callable`, or `js-value:nullish?`."
           :code $ quote $ def JsValue (defstruct JsValue)
           :examples $ []
           :schema $ quote StructDef
@@ -12747,6 +12747,15 @@
           :examples $ []
           :schema $ quote $ Fn JsString (-> String) (:features :js-ffi)
           :tags $ #{} :internal :interop
+        'js-value:as-array $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript array narrower on `JsValue`: returns `Some` (as `JsObject`) when `Array.isArray(v)`, or `None` otherwise."
+          :code $ quote $ defn js-value:as-array (v)
+            raise "|js-value:as-array is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option JsObject
+            :features :js-ffi
+          :tags $ #{} :interop
         'js-value:as-bool $ %{} 'CodeEntry
           :doc "|Non-throwing JavaScript boolean narrower on `JsValue`: returns `Some` when `typeof v === \"boolean\"`, or `None` otherwise."
           :code $ quote $ defn js-value:as-bool (v)
@@ -12754,6 +12763,24 @@
           :examples $ []
           :schema $ quote $ Fn JsValue
             -> $ Option Bool
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:as-buffer $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript byte view narrower on `JsValue`: returns `Some` (as `Buffer`) for `Uint8Array` and Node `Buffer` instances, or `None` otherwise."
+          :code $ quote $ defn js-value:as-buffer (v)
+            raise "|js-value:as-buffer is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option Buffer
+            :features :js-ffi
+          :tags $ #{} :interop
+        'js-value:as-callable $ %{} 'CodeEntry
+          :doc "|Non-throwing JavaScript function narrower on `JsValue`: returns `Some` (as `JsCallable`) when `typeof v === \"function\"`, or `None` otherwise."
+          :code $ quote $ defn js-value:as-callable (v)
+            raise "|js-value:as-callable is a JavaScript (:js-ffi) host boundary and is unavailable in the native runtime"
+          :examples $ []
+          :schema $ quote $ Fn JsValue
+            -> $ Option JsCallable
             :features :js-ffi
           :tags $ #{} :interop
         'js-value:as-number $ %{} 'CodeEntry
@@ -16456,7 +16483,7 @@
                   fn (_msg) |rejected
               :tags $ #{} :core :unicode :unit
         'try $ %{} 'CodeEntry
-          :doc "|[Deprecated] Evaluate body and return its value on success. On failure, evaluate handler-fn and call it with the error message String. Prefer `Result` with `match` / `let?` instead. Syntax: (try body handler-fn). The handler is a one-argument function, not a (catch ...) form."
+          :doc "|[Deprecated] Evaluate body and return its value on success. On failure, evaluate handler-fn and call it with the error message String. Prefer `Result` with `match` / `let?` in portable Calcit code, or `(try-js body)` inside `:features :js-ffi` adapters for JavaScript host exceptions. Syntax: (try body handler-fn). The handler is a one-argument function, not a (catch ...) form."
           :code $ quote &runtime-implementation
           :examples $ [] $ quote
             assert= |boom $ try (raise |boom)
@@ -16613,6 +16640,15 @@
                       assert= true $ identical? original decoded
                   (:err msg) (raise msg)
               :tags $ #{} :core :types :unit
+        'try-js $ %{} 'CodeEntry
+          :doc "|Capture JavaScript host exceptions (synchronous throws, host property getter throws, and async `calcit.js/js-await` Promise rejections) inside a `:js-ffi` adapter and return `Result<T, String>`. Syntax: (try-js body). Unavailable on Native, WASM/WASI, and `--static-core`."
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn T
+            -> $ Result T String
+            :generics T
+            :features :js-ffi
+          :tags $ #{} :builtin :control :interop :syntax
         'try-parse-cirru $ %{} 'CodeEntry
           :doc "|Parse Cirru as Result<CirruQuote,String>; errors are returned instead of raised. Prefer the .parse-cirru String method in user code."
           :code $ quote $ defn try-parse-cirru (source) (&try-parse-cirru Result source)
