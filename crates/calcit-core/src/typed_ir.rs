@@ -1798,7 +1798,14 @@ pub fn lower_definition(
   }
 
   let kind = match code {
-    Calcit::StructDef(def) => TypedDefKind::StructDef(def.clone()),
+    Calcit::StructDef(def) => {
+      let mut qualified = def.as_ref().clone();
+      if qualified.definition_ref.is_none() {
+        qualified.definition_ref = Some(Arc::from(format!("{ns}/{name}")));
+      }
+      qualified.field_types = Arc::new(def.field_types.iter().map(|ft| qualify_schema_type_refs_in_ns(ft, ns)).collect());
+      TypedDefKind::StructDef(Arc::new(qualified))
+    }
     Calcit::EnumDef(def) => TypedDefKind::EnumDef(def.clone()),
     Calcit::UnionDef(def) => {
       if matches!(schema.as_ref(), CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::Nil) {
@@ -2553,6 +2560,7 @@ fn lower_fn_form(
       .map(|item| lower_expr(item, &mut scope, compiled))
       .collect()
   };
+  coerce_non_tail_statements_to_unit(&mut body);
 
   let return_ty = normalize_lexical_type_vars(
     &fn_sig
@@ -2656,6 +2664,7 @@ fn lower_runtime_fn(info: &CalcitFn, schema_override: Option<&CalcitTypeAnnotati
     .filter(|item| !is_hint_fn_form(item))
     .map(|item| lower_expr(item, &mut scope, compiled))
     .collect();
+  coerce_non_tail_statements_to_unit(&mut body);
 
   let return_ty = normalize_lexical_type_vars(&if !matches!(info.return_type.as_ref(), CalcitTypeAnnotation::Dynamic) {
     info.return_type.clone()
@@ -2977,7 +2986,8 @@ fn lower_list_expr(
     Calcit::Syntax(CalcitSyntax::CoreLet, _) => {
       if matches!(items.get(1), Some(Calcit::List(pair)) if pair.is_empty()) {
         let saved = scope.clone();
-        let body: Vec<TypedExpr> = items.iter().skip(2).map(|item| lower_expr(item, scope, compiled)).collect();
+        let mut body: Vec<TypedExpr> = items.iter().skip(2).map(|item| lower_expr(item, scope, compiled)).collect();
+        coerce_non_tail_statements_to_unit(&mut body);
         let ty = body
           .last()
           .map(|e| e.ty.clone())
@@ -3166,7 +3176,8 @@ fn lower_list_expr(
           ty,
         };
       }
-      let body: Vec<TypedExpr> = items.iter().skip(2).map(|item| lower_expr(item, scope, compiled)).collect();
+      let mut body: Vec<TypedExpr> = items.iter().skip(2).map(|item| lower_expr(item, scope, compiled)).collect();
+      coerce_non_tail_statements_to_unit(&mut body);
       let ty = body
         .last()
         .map(|e| e.ty.clone())
@@ -4478,6 +4489,105 @@ fn core_result_type(ok_ty: Arc<CalcitTypeAnnotation>, err_ty: Arc<CalcitTypeAnno
   ))
 }
 
+fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
+  coerce_discarded_statement_expr(branch);
+  if matches!(branch.ty.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Unit) {
+    return;
+  }
+  let unit_ty = Arc::new(CalcitTypeAnnotation::Unit);
+  let taken = std::mem::replace(
+    branch,
+    TypedExpr {
+      ty: unit_ty.clone(),
+      kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    },
+  );
+  *branch = TypedExpr {
+    ty: unit_ty.clone(),
+    kind: TypedExprKind::Do(vec![
+      taken,
+      TypedExpr {
+        ty: unit_ty,
+        kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      },
+    ]),
+  };
+}
+
+fn coerce_discarded_statement_expr(expr: &mut TypedExpr) {
+  match &mut expr.kind {
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => {
+      coerce_discarded_statement_expr(then_branch);
+      coerce_discarded_statement_expr(else_branch);
+      let branches_heterogeneous = is_dynamic_expr_type(&expr.ty)
+        || (!matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+          && !matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+          && then_branch.ty != else_branch.ty);
+      if branches_heterogeneous {
+        wrap_discarded_branch_in_unit(then_branch);
+        wrap_discarded_branch_in_unit(else_branch);
+        expr.ty = if matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+          && matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+        {
+          Arc::new(CalcitTypeAnnotation::Never)
+        } else {
+          Arc::new(CalcitTypeAnnotation::Unit)
+        };
+      }
+    }
+    TypedExprKind::Match { arms, .. } => {
+      for arm in arms.iter_mut() {
+        coerce_discarded_statement_expr(&mut arm.body);
+      }
+      if arms.is_empty() {
+        return;
+      }
+      let mut first_non_never: Option<&Arc<CalcitTypeAnnotation>> = None;
+      let mut mismatch = is_dynamic_expr_type(&expr.ty);
+      for arm in arms.iter() {
+        if !matches!(arm.body.ty.as_ref(), CalcitTypeAnnotation::Never) {
+          if let Some(prev) = first_non_never {
+            if prev != &arm.body.ty {
+              mismatch = true;
+            }
+          } else {
+            first_non_never = Some(&arm.body.ty);
+          }
+        }
+      }
+      if mismatch {
+        for arm in arms.iter_mut() {
+          wrap_discarded_branch_in_unit(&mut arm.body);
+        }
+        expr.ty = if arms.iter().all(|a| matches!(a.body.ty.as_ref(), CalcitTypeAnnotation::Never)) {
+          Arc::new(CalcitTypeAnnotation::Never)
+        } else {
+          Arc::new(CalcitTypeAnnotation::Unit)
+        };
+      }
+    }
+    TypedExprKind::Let { body, .. } | TypedExprKind::Do(body) => {
+      coerce_non_tail_statements_to_unit(body);
+      if let Some(tail) = body.last_mut() {
+        coerce_discarded_statement_expr(tail);
+        expr.ty = tail.ty.clone();
+      }
+    }
+    _ => {}
+  }
+}
+
+fn coerce_non_tail_statements_to_unit(stmts: &mut [TypedExpr]) {
+  if stmts.len() >= 2 {
+    let non_tail_len = stmts.len() - 1;
+    for stmt in &mut stmts[..non_tail_len] {
+      coerce_discarded_statement_expr(stmt);
+    }
+  }
+}
+
 fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeAnnotation>) {
   let expanded = CalcitTypeAnnotation::expand_schema_alias(expected);
   match &mut expr.kind {
@@ -4508,6 +4618,10 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     } => {
       coerce_expr_to_expected_type(then_branch, expected);
       coerce_expr_to_expected_type(else_branch, expected);
+      if matches!(expanded.as_ref(), CalcitTypeAnnotation::Unit) {
+        coerce_discarded_statement_expr(expr);
+        return;
+      }
       let then_ok = matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
         || (!is_dynamic_expr_type(&then_branch.ty) && then_branch.ty.as_ref().is_proven_for(expected.as_ref()));
       let else_ok = matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
@@ -4520,6 +4634,10 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     TypedExprKind::Match { arms, .. } => {
       for arm in arms.iter_mut() {
         coerce_expr_to_expected_type(&mut arm.body, expected);
+      }
+      if matches!(expanded.as_ref(), CalcitTypeAnnotation::Unit) {
+        coerce_discarded_statement_expr(expr);
+        return;
       }
       let all_ok = !arms.is_empty()
         && arms.iter().all(|arm| {

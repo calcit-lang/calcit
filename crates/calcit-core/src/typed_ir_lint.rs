@@ -675,14 +675,22 @@ impl<'a> CoreLintEnv<'a> {
       CalcitTypeAnnotation::TypeRef(name, args) => {
         let new_args: Vec<Arc<CalcitTypeAnnotation>> = args.iter().map(|a| self.qualify_type_refs_in_ns(a, owner_ns)).collect();
         let stripped = name.trim_start_matches('\'').trim_start_matches(':');
+        let is_known = |k: &str| -> bool {
+          self.structs.contains_key(k)
+            || self.enums.contains_key(k)
+            || self.unions.contains_key(k)
+            || self.traits.contains_key(k)
+            || self.type_aliases.contains_key(k)
+        };
+        if !is_known(stripped)
+          && let Some((resolved_ns, resolved_def)) = crate::program::resolve_type_name_in_ns(owner_ns, stripped)
+        {
+          let resolved_key = format!("{resolved_ns}/{resolved_def}");
+          return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(resolved_key), Arc::new(new_args)));
+        }
         if !stripped.contains('/') {
           let cand = format!("{owner_ns}/{stripped}");
-          if self.structs.contains_key(&cand)
-            || self.enums.contains_key(&cand)
-            || self.unions.contains_key(&cand)
-            || self.traits.contains_key(&cand)
-            || self.type_aliases.contains_key(&cand)
-          {
+          if is_known(&cand) {
             return Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from(cand), Arc::new(new_args)));
           }
         }

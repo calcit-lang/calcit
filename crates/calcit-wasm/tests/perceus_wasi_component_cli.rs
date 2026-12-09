@@ -2271,3 +2271,123 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     );
   }
 }
+
+#[test]
+fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
+  let snapshot = r#"{} (:package |encode-map-as-and-statement-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'enc-test.main/main!) (:mode :native) (:reload-fn 'enc-test.main/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'enc-test.types $ %{} 'FileEntry
+      :defs $ {}
+        'AuthScheme $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum AuthScheme (:bearer) (:hmac)
+          :examples $ []
+          :schema $ quote EnumDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns enc-test.types
+    'enc-test.main $ %{} 'FileEntry
+      :defs $ {}
+        'ItemReply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ItemReply
+            :id Number
+            :ok Bool
+            :note $ Option String
+            :scheme types/AuthScheme
+          :examples $ []
+          :schema $ quote StructDef
+        'ErrReply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct ErrReply (:code String) (:msg String)
+          :examples $ []
+          :schema $ quote StructDef
+        'side-effect-match $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn side-effect-match (r flag)
+            match (if flag (Option :some 7) (Option :none))
+              (:some v) (reset! r v)
+              (:none) &unit
+            deref r
+          :examples $ []
+          :schema $ quote $ Fn (Ref Number) Bool (-> Number) (:features :state)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                r $ ref 1
+                after $ side-effect-match r true
+                item1 $ ItemReply :id 42 :ok true :note (Option :none) :scheme (types/AuthScheme :bearer)
+                item2 $ ItemReply :id 9 :ok false :note (Option :some |hi) :scheme (types/AuthScheme :hmac)
+                err1 $ ErrReply :code |E_BAD :msg |oops
+                enc1 $ encode-map-as item1 enc-test.main/ItemReply
+                j1 $ json-stringify enc1
+                j2 $ json-stringify $ encode-map-as item2 enc-test.main/ItemReply
+                j3 $ json-stringify $ encode-map-as err1 enc-test.main/ErrReply
+                rt_ok $ match (try-decode-map-as enc1 enc-test.main/ItemReply)
+                  (:ok dec) (and (&= (:id dec) 42) (:ok dec))
+                  (:err _) false
+                b0 $ str (&buffer)
+                b2 $ str (&buffer 10 255)
+                b10 $ str (&buffer 0 1 2 3 4 5 6 7 8 9)
+                stripped $ strip-suffix (strip-prefix |pre:hello.txt |pre:) |.txt
+                ok_v $ match (option:ok-or (Option :some |yes) |no)
+                  (:ok s) s
+                  (:err e) e
+                err_v $ match (option:ok-or (assert-type (Option :none) (Option String)) |fallback)
+                  (:ok s) s
+                  (:err e) e
+              &+ (if (&= after 7) 1 0)
+                &+ (if (&= j1 "|{\"id\":42,\"ok\":true,\"scheme\":\"bearer\"}") 2 0)
+                  &+ (if (and (.includes? j2 "|\"id\":9") (.includes? j2 "|\"note\":\"hi\"") (.includes? j2 "|\"ok\":false") (.includes? j2 "|\"scheme\":\"hmac\"")) 4 0)
+                    &+ (if (&= j3 "|{\"code\":\"E_BAD\",\"msg\":\"oops\"}") 8 0)
+                      &+ (if rt_ok 16 0)
+                        &+ (if (&= b0 "|(&buffer)") 32 0)
+                          &+ (if (&= b2 "|(&buffer 0a ff)") 64 0)
+                            &+ (if (&= b10 "|(&buffer 00 01 02 03 04 05 06 07 ..+2)") 128 0)
+                              &+ (if (and (.blank? "|   \t\n ") (not (.blank? |x))) 256 0)
+                                &+ (if (&= stripped |hello) 512 0)
+                                  &+ (if (and (&= ok_v |yes) (&= err_v |fallback)) 1024 0) 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns enc-test.main
+          :require
+            enc-test.types :as types
+"#;
+  let (typed, prog_guard) = compile_multi_ns_perceus_snapshot(
+    snapshot,
+    &["enc-test.types", "enc-test.main"],
+    &[
+      ("enc-test.types", "AuthScheme"),
+      ("enc-test.main", "ItemReply"),
+      ("enc-test.main", "ErrReply"),
+      ("enc-test.main", "side-effect-match"),
+      ("enc-test.main", "main!"),
+    ],
+  );
+  let bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("enc-test.main".to_owned(), "main!".to_owned())),
+      initial_memory_pages: None,
+      wasi: false,
+      boundary: WasmBoundary::Native,
+      world: WasiWorld::Command,
+      emit_core: false,
+    },
+  )
+  .expect("emit perceus wasm");
+  drop(prog_guard);
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("valid perceus wasm");
+  let mut store = Store::new(&engine, ());
+  let instance = Instance::new(&mut store, &module, &[]).expect("instantiate");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let ret = main_fn.call(&mut store, ()).expect("call main");
+  assert_eq!(ret, 2047.0, "expected all 11 bitmask checks (2047) to pass, got {ret}");
+  assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
+}

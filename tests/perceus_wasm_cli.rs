@@ -327,7 +327,8 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   );
   assert!(!math_out_file.exists(), "failed build must not write .wasm artifact");
 
-  // Case 3: `--boundary component` rejected cleanly.
+  // Case 4: Freestanding `calcit wasm --perceus --boundary component` rejects WASI-only `quit!` with `E_WASM_CAPABILITY`,
+  // while `calcit wasi --boundary native --perceus --emit-core` is rejected cleanly.
   let out3 = run_calcit(
     root.path(),
     &[io_snap_path.to_str().expect("utf8"), "wasm", "--perceus", "--boundary", "component"],
@@ -335,8 +336,25 @@ fn cli_wasm_perceus_reports_clear_errors_for_unsupported_host_constructs() {
   assert!(!out3.status.success());
   let stderr3 = String::from_utf8_lossy(&out3.stderr);
   assert!(
-    stderr3.contains("--boundary native"),
-    "expected boundary error message, got stderr:\n{stderr3}"
+    stderr3.contains("E_WASM_CAPABILITY") && stderr3.contains("quit!"),
+    "expected E_WASM_CAPABILITY on freestanding component quit!, got stderr:\n{stderr3}"
+  );
+  let out_emit_core = run_calcit(
+    root.path(),
+    &[
+      io_snap_path.to_str().expect("utf8"),
+      "wasi",
+      "--boundary",
+      "native",
+      "--perceus",
+      "--emit-core",
+    ],
+  );
+  assert!(!out_emit_core.status.success());
+  let stderr_emit_core = String::from_utf8_lossy(&out_emit_core.stderr);
+  assert!(
+    stderr_emit_core.contains("omit `--emit-core`"),
+    "expected --emit-core rejection on wasi --boundary native --perceus, got stderr:\n{stderr_emit_core}"
   );
 }
 

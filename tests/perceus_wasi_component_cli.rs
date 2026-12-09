@@ -1434,6 +1434,7 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn cli_wasm_perceus_omits_unused_dependency_defwasm_import() {
   let home = tempfile::tempdir().expect("temp home");
   let work = tempfile::tempdir().expect("temp workdir");
@@ -1634,4 +1635,162 @@ fn cli_wasi_realtime_perceus_scopes_shared_prefix_dependency_package() {
     String::from_utf8_lossy(&out.stdout),
     String::from_utf8_lossy(&out.stderr)
   );
+}
+
+#[test]
+fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic_component_core() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+
+  // 1. Verify freestanding `calcit wasm --boundary component --perceus` emits valid, deterministic Canonical ABI core WASM.
+  let out_a = work.path().join("polyglot_a.wasm");
+  let out_b = work.path().join("polyglot_b.wasm");
+  for dst in [&out_a, &out_b] {
+    let build = run_calcit(
+      home.path(),
+      &[
+        "wasm",
+        "examples/wasi-component-polyglot/calcit.cirru",
+        "--boundary",
+        "component",
+        "--perceus",
+        "-o",
+        dst.to_str().unwrap(),
+      ],
+    );
+    assert!(
+      build.status.success(),
+      "calcit wasm --boundary component --perceus failed on wasi-component-polyglot:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&build.stdout),
+      String::from_utf8_lossy(&build.stderr)
+    );
+  }
+  let bytes_a = fs::read(&out_a).expect("read polyglot_a.wasm");
+  let bytes_b = fs::read(&out_b).expect("read polyglot_b.wasm");
+  assert_eq!(
+    bytes_a, bytes_b,
+    "Perceus Canonical ABI core module emit must be byte-for-byte deterministic"
+  );
+  wasmparser::Validator::new()
+    .validate_all(&bytes_a)
+    .expect("valid Canonical ABI core WASM module");
+
+  // 2. Verify all 10 official WASM/WASI examples pass `--perceus --check-only`.
+  let cases: &[(&str, &[&str])] = &[
+    (
+      "wasi-command",
+      &["wasi", "examples/wasi-command/calcit.cirru", "--perceus", "--check-only"],
+    ),
+    (
+      "wasi-component-polyglot",
+      &[
+        "wasm",
+        "examples/wasi-component-polyglot/calcit.cirru",
+        "--boundary",
+        "component",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-bff",
+      &[
+        "wasi",
+        "examples/wasi-http-bff/calcit.cirru",
+        "--world",
+        "http",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-client",
+      &[
+        "wasm",
+        "examples/wasi-http-client/calcit.cirru",
+        "--boundary",
+        "component",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-compose-rust",
+      &[
+        "wasi",
+        "examples/wasi-http-compose-rust/calcit.cirru",
+        "--world",
+        "http",
+        "--emit-core",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-db",
+      &[
+        "wasi",
+        "examples/wasi-http-db/calcit.cirru",
+        "--world",
+        "http",
+        "--emit-core",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-fullstack",
+      &[
+        "wasi",
+        "examples/wasi-http-fullstack/calcit.cirru",
+        "--world",
+        "http",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-ssr",
+      &[
+        "wasi",
+        "examples/wasi-http-ssr/calcit.cirru",
+        "--world",
+        "http",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasi-http-web-api",
+      &[
+        "wasi",
+        "examples/wasi-http-web-api/calcit.cirru",
+        "--world",
+        "http",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+    (
+      "wasmcloud-http",
+      &[
+        "wasi",
+        "examples/wasmcloud-http/calcit.cirru",
+        "--world",
+        "http",
+        "--perceus",
+        "--check-only",
+      ],
+    ),
+  ];
+
+  for (label, args) in cases {
+    let out = run_calcit(home.path(), args);
+    assert!(
+      out.status.success(),
+      "official example `{label}` failed `--perceus --check-only`:\nstdout:\n{}\nstderr:\n{}",
+      String::from_utf8_lossy(&out.stdout),
+      String::from_utf8_lossy(&out.stderr)
+    );
+  }
 }
