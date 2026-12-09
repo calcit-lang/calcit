@@ -538,6 +538,7 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
       | CalcitProc::NativeCirruQuoteLeafText
       | CalcitProc::NativeExtractCodeIntoEdn
       | CalcitProc::NativeDataToCode
+      | CalcitProc::NativeStructTryToMap
       | CalcitProc::NativeInspectType
       | CalcitProc::NativeGetOs
       | CalcitProc::NativeGetCalcitBackend),
@@ -561,6 +562,14 @@ pub(super) fn find_unsupported_wasm_runtime_construct_for_target(expr: &Calcit, 
     {
       Some(format!(
         "E_WASM_UNSUPPORTED_JS_FFI: {label} uses `calcit.core/{}`, which is a JavaScript (`:js-ffi`) host boundary not supported on WASM/WASI",
+        import.def
+      ))
+    }
+    Calcit::Import(import)
+      if import.ns.as_ref() == "calcit.core" && matches!(import.def.as_ref(), "try-struct->map" | "&struct:try-to-map") =>
+    {
+      Some(format!(
+        "E_WASM_TARGET: {label} uses wire-struct extractor `calcit.core/{}`, which is not supported on WASM/WASI; decode closed nominal data with `try-parse-cirru-edn-as` or `try-decode-map-as` instead",
         import.def
       ))
     }
@@ -1709,6 +1718,38 @@ mod tests {
         assert!(
           jsv_err.contains("E_WASM_UNSUPPORTED_JS_FFI") && jsv_err.contains(js_value_name),
           "expected E_WASM_UNSUPPORTED_JS_FFI mentioning {js_value_name}, got: {jsv_err}"
+        );
+      }
+    }
+
+    let try_proc_prog = main_program(
+      vec![Calcit::from(vec![
+        Calcit::Proc(calcit_core::calcit::CalcitProc::NativeStructTryToMap),
+        Calcit::Nil,
+      ])],
+      vec![],
+      vec![],
+    );
+    let try_import_prog = main_program(
+      vec![Calcit::from(vec![
+        Calcit::Import(calcit_core::calcit::CalcitImport {
+          ns: Arc::from("calcit.core"),
+          def: Arc::from("try-struct->map"),
+          info: Arc::new(calcit_core::calcit::ImportInfo::Core { at_ns: Arc::from(ns) }),
+          def_id: None,
+        }),
+        Calcit::Nil,
+      ])],
+      vec![],
+      vec![],
+    );
+    for (prog, expected_name) in [(&try_proc_prog, "&struct:try-to-map"), (&try_import_prog, "try-struct->map")] {
+      for target in [WasmTarget::Core, WasmTarget::Wasi] {
+        let err = validate_wasm_target_in_program(prog, ns, "main!", target, WasiWorld::Command)
+          .expect_err("WASM/WASI must reject wire-struct extractor");
+        assert!(
+          err.contains("E_WASM_TARGET") && err.contains(expected_name),
+          "expected E_WASM_TARGET mentioning {expected_name}, got: {err}"
         );
       }
     }

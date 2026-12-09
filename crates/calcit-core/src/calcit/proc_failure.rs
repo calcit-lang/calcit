@@ -219,6 +219,7 @@ impl CalcitProc {
         Total
       }
       NativeStructDefinition => Result("`Option :none` for an anonymous struct value"),
+      NativeStructTryToMap => Result("`Option :none` for any non-struct value"),
       NativeLooseStruct => Raises("a field name is not a tag or appears twice"),
       NativeStruct => Raises("the fields do not match the struct definition"),
       NativeStructWith | NativeStructAssoc | NativeStructGet => Raises("the struct has no such field"),

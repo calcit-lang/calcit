@@ -4971,6 +4971,13 @@
             -> $ Map Tag Dynamic
             :open :reflect
           :tags $ #{} :builtin :internal
+        '&struct:try-to-map $ %{} 'CodeEntry (:doc "|Checked non-throwing wire-struct map extractor returning Option<Map<Tag, Dynamic>> (`Some` for structs, `None` otherwise).")
+          :code $ quote &runtime-implementation
+          :examples $ []
+          :schema $ quote $ Fn Dynamic
+            -> $ Option (Map Tag Dynamic)
+            :open :decode
+          :tags $ #{} :builtin :internal
         '&struct:with $ %{} 'CodeEntry (:doc "|Return a struct value with updated fields.")
           :code $ quote &runtime-implementation
           :examples $ []
@@ -16897,6 +16904,27 @@
                   (:err message)
                     assert= true $ string? message
               :tags $ #{} :file
+        'try-struct->map $ %{} 'CodeEntry
+          :doc "|Checked non-throwing wire-struct extractor for `(:open :decode)` FFI boundaries. Returns `Some (Map Tag Dynamic)` for struct values (including wire structs reconstructed across C FFI) and `None` for any non-struct value so adapters can reject non-structs and decode with `decode-map-as` without `struct?` (`W_RUNTIME_TYPE_PREDICATE`)."
+          :code $ quote $ defn try-struct->map (v)
+            &struct:try-to-map v
+          :examples $ []
+            quote $ try-struct->map $ {} (:a 1)
+          :schema $ quote $ Fn T
+            -> $ Option (Map Tag Dynamic)
+            :generics T
+            :open :decode
+          :tags $ #{} :data :interop
+          :tests $ [] $ %{} 'TestEntry (:name |struct-and-non-struct-contract)
+            :code $ quote $ let
+                inst $ HttpHeader :name |X-Test :value |ok
+              assert= true $ .some? (try-struct->map inst)
+              assert= None $ try-struct->map $ {} (:name |X-Test)
+              assert= None $ try-struct->map |not-struct
+              match (try-struct->map inst)
+                (:some m) (assert= (decode-map-as m HttpHeader) inst)
+                (:none) (assert= true false)
+            :tags $ #{} :core :unit
         'turn-symbol $ %{} 'CodeEntry
           :doc "|内部 String → Symbol 转换。严格类型调用只接受 String，成功返回 Symbol；不支持的输入会报错。native 运行时仍接受 Tag/Symbol 作为历史兼容，但这不是静态类型契约；新代码不应依赖该隐式转换。"
           :code $ quote &runtime-implementation

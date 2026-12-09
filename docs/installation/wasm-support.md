@@ -102,6 +102,7 @@ WASI command 和 HTTP handler 执行 `raise |订单不存在` 时，会先向宿
 &read-file
 &reset-gensym-index!
 &struct-def:new
+&struct:try-to-map
 &try-parse-cirru
 &try-parse-cirru-edn
 &try-parse-cirru-list

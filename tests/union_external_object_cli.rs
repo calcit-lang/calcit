@@ -2382,3 +2382,175 @@ fn try_js_and_js_value_narrowers_enforce_gates_and_zero_deprecated() {
     "expected deterministic native error, got:\n{native_exec_combined}"
   );
 }
+
+#[test]
+fn try_struct_to_map_decodes_wire_structs_without_predicate_warning_and_gates_static_core_and_wasm() {
+  let directory = TestDirectory::create();
+  let snap = directory.path().join("try-struct-to-map.cirru");
+
+  fs::write(
+    &snap,
+    r#"
+{}
+  :about "|try-struct->map wire struct decode contract"
+  :package |try-struct-to-map-test
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!)
+      :feature-policy $ {} (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'FswatchEvent $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct FswatchEvent (:kind Tag) (:path String)
+          :examples $ []
+          :schema nil
+        'WireFswatchEvent $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WireFswatchEvent (:kind Tag) (:path String)
+          :examples $ []
+          :schema nil
+        'decode-wire-event $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-wire-event (raw)
+            match (try-struct->map raw)
+              (:some m) (try-decode-map-as m FswatchEvent)
+              (:none) (Result :err |not-struct)
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> (Result FswatchEvent String)) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              assert= (Result :ok (FswatchEvent :kind :modify :path |/tmp/owned))
+                decode-wire-event $ FswatchEvent :kind :modify :path |/tmp/owned
+              assert= (Result :ok (FswatchEvent :kind :create :path |/tmp/wire))
+                decode-wire-event $ WireFswatchEvent :kind :create :path |/tmp/wire
+              assert= (Result :err |not-struct)
+                decode-wire-event $ {} (:kind :modify) (:path |/tmp/map)
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write try-struct->map test snapshot");
+
+  let check_json_out = run_calcit(
+    &snap,
+    &["--check-only", "--all-defs", "--deny-migration-warnings", "--format", "json"],
+  );
+  assert_success(&check_json_out, "try-struct->map --check-only --deny-migration-warnings");
+  let check_json: serde_json::Value = serde_json::from_slice(&check_json_out.stdout).expect("parse check json");
+  assert_eq!(check_json["data"]["advisories"], serde_json::json!([]));
+
+  let dep_out = run_calcit(&snap, &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"]);
+  assert_success(&dep_out, "try-struct->map analyze deprecated-call");
+  let dep_json: serde_json::Value = serde_json::from_slice(&dep_out.stdout).expect("parse dep json");
+  assert_eq!(dep_json["data"]["summary"]["calls"], 0, "expected 0 deprecated calls: {dep_json}");
+
+  let static_out = run_calcit(&snap, &["--check-only", "--all-defs", "--static-core"]);
+  assert!(!static_out.status.success(), "--static-core must reject try-struct->map");
+  let static_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&static_out.stdout),
+    String::from_utf8_lossy(&static_out.stderr)
+  );
+  assert!(
+    static_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY, got:\n{static_combined}"
+  );
+
+  #[cfg(feature = "wasm")]
+  {
+    let wasm_out = run_calcit(&snap, &["wasm", "--check-only"]);
+    assert!(!wasm_out.status.success(), "WASM must reject try-struct->map");
+    let wasm_combined = format!(
+      "{}\n{}",
+      String::from_utf8_lossy(&wasm_out.stdout),
+      String::from_utf8_lossy(&wasm_out.stderr)
+    );
+    assert!(
+      wasm_combined.contains("E_WASM_TARGET"),
+      "expected E_WASM_TARGET, got:\n{wasm_combined}"
+    );
+  }
+
+  let native_exec = run_calcit(&snap, &[]);
+  assert_success(&native_exec, "try-struct->map native execution");
+}
+
+#[test]
+fn try_call_dylib_edn_returns_result_without_deprecated_try_and_gates_static_core() {
+  let directory = TestDirectory::create();
+  let snap = directory.path().join("try-call-dylib.cirru");
+
+  fs::write(
+    &snap,
+    r#"
+{}
+  :about "|try-call-dylib-edn native Result contract"
+  :package |try-call-dylib-test
+  :entries $ {}
+    :default $ {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :native)
+      :feature-policy $ {} (:io :error) (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'read-missing-clipboard! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-missing-clipboard! ()
+            let
+                *cleaned $ ref false
+                outcome $ &try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste
+              reset! *cleaned true
+              match outcome
+                (:ok v) (try-decode-map-as v String)
+                (:err msg) (Result :err (str "|cleaned=" (deref *cleaned) "|;" msg))
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result String String)) (:open :decode) (:features :io)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            match (read-missing-clipboard!)
+              (:ok _) (raise |expected-missing-dylib-err)
+              (:err msg)
+                do
+                  assert= true $ .includes? msg |cleaned=true;
+                  assert= true $ .includes? msg "|failed to load dylib"
+                  , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#,
+  )
+  .expect("write try-call-dylib snapshot");
+
+  let check_json_out = run_calcit(
+    &snap,
+    &["--check-only", "--all-defs", "--deny-migration-warnings", "--format", "json"],
+  );
+  assert_success(&check_json_out, "try-call-dylib --check-only --deny-migration-warnings");
+  let check_json: serde_json::Value = serde_json::from_slice(&check_json_out.stdout).expect("parse check json");
+  assert_eq!(check_json["data"]["advisories"], serde_json::json!([]));
+
+  let dep_out = run_calcit(&snap, &["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"]);
+  assert_success(&dep_out, "try-call-dylib analyze deprecated-call");
+  let dep_json: serde_json::Value = serde_json::from_slice(&dep_out.stdout).expect("parse dep json");
+  assert_eq!(dep_json["data"]["summary"]["calls"], 0, "expected 0 deprecated calls: {dep_json}");
+
+  let static_out = run_calcit(&snap, &["--check-only", "--all-defs", "--static-core"]);
+  assert!(!static_out.status.success(), "--static-core must reject &try-call-dylib-edn");
+  let static_combined = format!(
+    "{}\n{}",
+    String::from_utf8_lossy(&static_out.stdout),
+    String::from_utf8_lossy(&static_out.stderr)
+  );
+  assert!(
+    static_combined.contains("E_STATIC_CORE_BOUNDARY"),
+    "expected E_STATIC_CORE_BOUNDARY, got:\n{static_combined}"
+  );
+
+  let native_exec = run_calcit(&snap, &[]);
+  assert_success(&native_exec, "try-call-dylib native execution");
+}

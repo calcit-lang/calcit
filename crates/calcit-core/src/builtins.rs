@@ -1,5 +1,5 @@
 mod core_enum_value;
-pub use core_enum_value::core_enum_def;
+pub use core_enum_value::{core_enum_def, value as core_enum_value};
 pub mod effects;
 mod json;
 mod lists;
@@ -609,6 +609,7 @@ fn handle_proc_internal(name: CalcitProc, args: &[Calcit], call_stack: &CallStac
     NativeStructGetName => structs::get_struct_name(args),
     NativeStructDefinition => structs::get_struct_def(args),
     NativeStructToMap => structs::turn_map(args),
+    NativeStructTryToMap => structs::try_turn_map(args),
     NativeStructMatches => structs::matches(args),
     NativeStructCount => structs::count(args),
     NativeStructContains => structs::contains_ques(args),

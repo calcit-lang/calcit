@@ -58,7 +58,7 @@ pub extern "C" fn calcit_ffi_resource_release_v1(
 Calcit 提供内置闭合类型 `FfiResource`，用于标注由 `resource-v1` 托管的不透明原生资源句柄（例如 `defstruct Regex (:source String) (:handle FfiResource)`），替代在结构体句柄字段上使用 `Dynamic`：
 
 - `FfiResource` 不是开放类型：`Dynamic`、`String`、`Nil` 或普通 `AnyRef` 都不能隐式满足 `FfiResource`，也不应使用 `unsafe-coerce` 绕过检查。
-- 从 `&call-dylib-edn` 返回的 `Dynamic` 载荷进入静态类型层时，使用 `decode-map-as` 或 `try-decode-map-as`（例如 `try-decode-map-as raw (Result FfiResource String)`）完成运行时检查；运行时只接受真实的 `resource-v1` 宿主 lease，拒绝普通 `AnyRef`、标量以及手工伪造的保留 token。
+- 从 `&call-dylib-edn` 返回的 `Dynamic` 载荷进入静态类型层时，使用 `decode-map-as` 或 `try-decode-map-as`（例如 `try-decode-map-as raw (Result FfiResource String)`）完成运行时检查；运行时只接受真实的 `resource-v1` 宿主 lease，拒绝普通 `AnyRef`、标量以及手工伪造的保留 token。需要把宿主调用错误或异步回调启动失败捕获为 `Result`（例如测试中确保执行 `try-copy!` 清理后再抛出原始错误）时，优先使用同签名的 `&try-call-dylib-edn` / `&try-call-dylib-edn-fn`（返回 `Result Dynamic String`）。若 C-safe 异步回调以 wire `Struct` 传入载荷，在 `(:open :decode)` 适配层用 `try-struct->map` 非抛错提取 `Option (Map Tag Dynamic)`（非 Struct 返回 `None`），再交由 `decode-map-as` 验证名义类型，避免 `struct?` 触发 `W_RUNTIME_TYPE_PREDICATE`。
 - 不可序列化约束在静态与运行时同时生效：`parse-cirru-edn-as`、`try-parse-cirru-edn-as` 与 `encode-map-as` 会在编译期拒绝 `FfiResource` 及包含它的结构体；`format-cirru-edn` 与 JSON 序列化在运行时同样拒绝。
 - 跨后端边界：WASM / WASI 目标遇到 `FfiResource` 会显式报 `E_WASM_UNSUPPORTED_FFI_RESOURCE`，不会静默擦除为 `f64` 或 `Dynamic`；JavaScript 运行时解码器也会明确拒绝 `FfiResource`。
 
