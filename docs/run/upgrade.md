@@ -47,6 +47,7 @@ related:
 ```cirru.no-check
 ; Native dylib FFI：将 `&call-dylib-edn` 替换为 `&try-call-dylib-edn` 并在恢复后重抛原始错误（零 `try`）
 defn run-with-restore! (lib-path expected)
+  hint-fn $ Fn String String (-> Unit) (:features :io) (:open :decode)
   let
       original $ decode-map-as (&call-dylib-edn lib-path |paste) 'String
       res $ &try-call-dylib-edn lib-path |copy expected

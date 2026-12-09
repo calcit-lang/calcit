@@ -2526,6 +2526,28 @@ fn try_call_dylib_edn_returns_result_without_deprecated_try_and_gates_static_cor
   )
   .expect("write try-call-dylib snapshot");
 
+  let annotated = fs::read_to_string(&snap).expect("read snapshot");
+  for call in [
+    "&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste",
+    "&try-call-dylib-edn-fn |/nonexistent/libcalcit_missing.dylib |paste (fn (event) event)",
+  ] {
+    let source = annotated.replace("&try-call-dylib-edn |/nonexistent/libcalcit_missing.dylib |paste", call);
+    fs::write(&snap, &source).unwrap();
+    assert_success(&run_calcit(&snap, &["--check-only", "--all-defs"]), "declared dylib I/O");
+    fs::write(&snap, source.replace("(:open :decode) (:features :io)", "(:open :decode)")).unwrap();
+    let unannotated = run_calcit(&snap, &["--check-only", "--all-defs"]);
+    let diagnostic = format!(
+      "{}{}",
+      String::from_utf8_lossy(&unannotated.stdout),
+      String::from_utf8_lossy(&unannotated.stderr)
+    );
+    assert!(
+      !unannotated.status.success() && diagnostic.contains("E_IO_FEATURE_REQUIRED"),
+      "undeclared dylib I/O: {diagnostic}"
+    );
+  }
+  fs::write(&snap, annotated).unwrap();
+
   let check_json_out = run_calcit(
     &snap,
     &["--check-only", "--all-defs", "--deny-migration-warnings", "--format", "json"],
