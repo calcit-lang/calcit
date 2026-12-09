@@ -1866,12 +1866,6 @@ fn scan_expr_wasi_usage(
         CalcitProc::NativeFsReadDir => {
           require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
         }
-        CalcitProc::UnixTimeMs => {
-          require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
-        }
-        CalcitProc::MonotonicTimeMs => {
-          require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
-        }
         _ => {}
       }
     }

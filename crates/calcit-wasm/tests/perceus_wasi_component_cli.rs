@@ -115,6 +115,13 @@ fn cabi_realloc_and_canonical_abi_share_perceus_heap_with_zero_leaks() {
   let mut linker = Linker::new(&engine);
   linker
     .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
       "env",
       "host-echo",
       |mut caller: Caller<'_, ()>, s_ptr: i32, s_len: i32, retptr: i32| {
@@ -2303,6 +2310,18 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
           :code $ quote $ defstruct ErrReply (:code String) (:msg String)
           :examples $ []
           :schema $ quote StructDef
+        'SortBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct SortBox
+            :z_key Number
+            :a_key Number
+            :m_key Number
+            :b_key Number
+            :y_key Number
+            :c_key Number
+            :x_key Number
+            :d_key Number
+          :examples $ []
+          :schema $ quote StructDef
         'side-effect-match $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn side-effect-match (r flag)
             match (if flag (Option :some 7) (Option :none))
@@ -2319,10 +2338,17 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
                 item1 $ ItemReply :id 42 :ok true :note (Option :none) :scheme (types/AuthScheme :bearer)
                 item2 $ ItemReply :id 9 :ok false :note (Option :some |hi) :scheme (types/AuthScheme :hmac)
                 err1 $ ErrReply :code |E_BAD :msg |oops
+                sbox $ SortBox :z_key 8 :a_key 1 :m_key 5 :b_key 2 :y_key 7 :c_key 3 :x_key 6 :d_key 4
                 enc1 $ encode-map-as item1 enc-test.main/ItemReply
                 j1 $ json-stringify enc1
                 j2 $ json-stringify $ encode-map-as item2 enc-test.main/ItemReply
                 j3 $ json-stringify $ encode-map-as err1 enc-test.main/ErrReply
+                jsort $ json-stringify $ encode-map-as sbox enc-test.main/SortBox
+                edn_text $ format-cirru-edn enc1
+                enc_str_map $ assert-type
+                  encode-map-as err1 enc-test.main/ErrReply
+                  Map String EdnValue
+                js_str_map $ json-stringify enc_str_map
                 rt_ok $ match (try-decode-map-as enc1 enc-test.main/ItemReply)
                   (:ok dec) (and (&= (:id dec) 42) (:ok dec))
                   (:err _) false
@@ -2330,6 +2356,8 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
                 b2 $ str (&buffer 10 255)
                 b10 $ str (&buffer 0 1 2 3 4 5 6 7 8 9)
                 stripped $ strip-suffix (strip-prefix |pre:hello.txt |pre:) |.txt
+                parts $ split |a,b,c |,
+                lines $ split-lines "|row1\nrow2"
                 ok_v $ match (option:ok-or (Option :some |yes) |no)
                   (:ok s) s
                   (:err e) e
@@ -2346,7 +2374,11 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
                             &+ (if (&= b10 "|(&buffer 00 01 02 03 04 05 06 07 ..+2)") 128 0)
                               &+ (if (and (.blank? "|   \t\n ") (not (.blank? |x))) 256 0)
                                 &+ (if (&= stripped |hello) 512 0)
-                                  &+ (if (and (&= ok_v |yes) (&= err_v |fallback)) 1024 0) 0
+                                  &+ (if (and (&= ok_v |yes) (&= err_v |fallback)) 1024 0)
+                                    &+ (if (&= jsort "|{\"a_key\":1,\"b_key\":2,\"c_key\":3,\"d_key\":4,\"m_key\":5,\"x_key\":6,\"y_key\":7,\"z_key\":8}") 2048 0)
+                                      &+ (if (&= js_str_map "|{\"code\":\"E_BAD\",\"msg\":\"oops\"}") 4096 0)
+                                        &+ (if (and (.includes? edn_text |:id) (.includes? edn_text |42)) 8192 0)
+                                          &+ (if (and (&= (count parts) 3) (&= (count lines) 2)) 16384 0) 0
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
       :ns $ %{} 'NsEntry (:doc |)
@@ -2361,6 +2393,7 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
       ("enc-test.types", "AuthScheme"),
       ("enc-test.main", "ItemReply"),
       ("enc-test.main", "ErrReply"),
+      ("enc-test.main", "SortBox"),
       ("enc-test.main", "side-effect-match"),
       ("enc-test.main", "main!"),
     ],
@@ -2374,6 +2407,7 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
       boundary: WasmBoundary::Native,
       world: WasiWorld::Command,
       emit_core: false,
+      ..Default::default()
     },
   )
   .expect("emit perceus wasm");
@@ -2388,6 +2422,99 @@ fn perceus_encode_map_as_buffer_format_blank_and_statement_match_zero_leaks() {
     .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
     .expect("__perceus_live_allocs");
   let ret = main_fn.call(&mut store, ()).expect("call main");
-  assert_eq!(ret, 2047.0, "expected all 11 bitmask checks (2047) to pass, got {ret}");
+  assert_eq!(ret, 32767.0, "expected all 15 bitmask checks (32767) to pass, got {ret}");
+  assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
+}
+
+#[test]
+fn perceus_wasi_preview1_clocks_and_csprng_zero_leaks() {
+  let snapshot = r#"{} (:package |wasi-clock-rng-test)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                t-mono $ monotonic-time-ms
+                t-wall $ unix-time-ms
+                r-ok0 $ match (secure-random-bytes 0)
+                  (:ok buf) (&= (count buf) 0)
+                  (:err _) false
+                r-ok16 $ match (secure-random-bytes 16)
+                  (:ok buf) (and (&= (count buf) 16) (&= (str buf) "|(&buffer 41 41 41 41 41 41 41 41 ..+8)"))
+                  (:err _) false
+                r-neg $ result:err? (secure-random-bytes -1)
+                r-frac $ result:err? (secure-random-bytes 1.5)
+                r-big $ result:err? (secure-random-bytes 65537)
+              if
+                and (&= t-mono 1234.0) (&= t-wall 5678.0) r-ok0 r-ok16 r-neg r-frac r-big
+                , &unit
+                raise |clock-or-rng-failed
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  let (typed, prog_guard) = compile_snapshot_text_to_typed_program(snapshot, "app.main", &["main!"]);
+  let bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "main!".to_owned())),
+      initial_memory_pages: None,
+      wasi: true,
+      boundary: WasmBoundary::Native,
+      world: WasiWorld::Command,
+      emit_core: false,
+      ..Default::default()
+    },
+  )
+  .expect("emit Preview1 clock/random wasm");
+  drop(prog_guard);
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &bytes).expect("valid Preview1 clock/random wasm");
+  let mut linker = Linker::new(&engine);
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "fd_write",
+      |_fd: i32, _iovs: i32, _iovs_len: i32, _nwritten: i32| -> i32 { 0 },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "clock_time_get",
+      |mut c: Caller<'_, ()>, clock_id: i32, _precision: i64, out_ptr: i32| -> i32 {
+        let ns: u64 = if clock_id == 1 { 1_234_000_000 } else { 5_678_000_000 };
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[(out_ptr as usize)..(out_ptr as usize + 8)].copy_from_slice(&ns.to_le_bytes());
+        0
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      "wasi_snapshot_preview1",
+      "random_get",
+      |mut c: Caller<'_, ()>, ptr: i32, len: i32| -> i32 {
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[(ptr as usize)..((ptr + len) as usize)].fill(b'A');
+        0
+      },
+    )
+    .unwrap();
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &module).expect("instantiate Preview1 wasm");
+  let start = instance.get_typed_func::<(), ()>(&mut store, "_start").expect("_start");
+  start.call(&mut store, ()).expect("execute _start cleanly");
+  let live_fn = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
   assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
 }

@@ -1434,7 +1434,6 @@ fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
 }
 
 #[test]
-<<<<<<< HEAD
 fn cli_wasm_perceus_omits_unused_dependency_defwasm_import() {
   let home = tempfile::tempdir().expect("temp home");
   let work = tempfile::tempdir().expect("temp workdir");

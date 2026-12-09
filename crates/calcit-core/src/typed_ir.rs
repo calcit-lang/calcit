@@ -4490,7 +4490,6 @@ fn core_result_type(ok_ty: Arc<CalcitTypeAnnotation>, err_ty: Arc<CalcitTypeAnno
 }
 
 fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
-  coerce_discarded_statement_expr(branch);
   if matches!(branch.ty.as_ref(), CalcitTypeAnnotation::Never | CalcitTypeAnnotation::Unit) {
     return;
   }
@@ -4618,10 +4617,6 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     } => {
       coerce_expr_to_expected_type(then_branch, expected);
       coerce_expr_to_expected_type(else_branch, expected);
-      if matches!(expanded.as_ref(), CalcitTypeAnnotation::Unit) {
-        coerce_discarded_statement_expr(expr);
-        return;
-      }
       let then_ok = matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
         || (!is_dynamic_expr_type(&then_branch.ty) && then_branch.ty.as_ref().is_proven_for(expected.as_ref()));
       let else_ok = matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
@@ -4634,10 +4629,6 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     TypedExprKind::Match { arms, .. } => {
       for arm in arms.iter_mut() {
         coerce_expr_to_expected_type(&mut arm.body, expected);
-      }
-      if matches!(expanded.as_ref(), CalcitTypeAnnotation::Unit) {
-        coerce_discarded_statement_expr(expr);
-        return;
       }
       let all_ok = !arms.is_empty()
         && arms.iter().all(|arm| {
@@ -14523,6 +14514,56 @@ mod tests {
     assert_eq!(
       reparsed_nested,
       Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("demo/Payload"), Arc::new(vec![])))
+    );
+  }
+
+  #[test]
+  fn statement_position_coerces_heterogeneous_branches_but_tail_unit_keeps_mismatch() {
+    let make_heterogeneous_if = || TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::If {
+        cond: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Bool),
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+        }),
+        then_branch: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        }),
+        else_branch: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::String),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("hi"))),
+        }),
+      },
+    };
+
+    // Non-tail statement-position heterogeneous `if` in a body sequence coerces to `Unit`.
+    let mut stmts = vec![
+      make_heterogeneous_if(),
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(42.0)),
+      },
+    ];
+    coerce_non_tail_statements_to_unit(&mut stmts);
+    assert_eq!(stmts[0].ty.as_ref(), &CalcitTypeAnnotation::Unit);
+    if let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &stmts[0].kind
+    {
+      assert_eq!(then_branch.ty.as_ref(), &CalcitTypeAnnotation::Unit);
+      assert_eq!(else_branch.ty.as_ref(), &CalcitTypeAnnotation::Unit);
+    } else {
+      panic!("expected coerced If statement");
+    }
+
+    // Tail-position heterogeneous `if` expected to return `Unit` must NOT be silently coerced to `Unit`.
+    let mut tail_if = make_heterogeneous_if();
+    coerce_expr_to_expected_type(&mut tail_if, &Arc::new(CalcitTypeAnnotation::Unit));
+    assert!(
+      matches!(tail_if.ty.as_ref(), CalcitTypeAnnotation::Dynamic),
+      "tail-position heterogeneous `if` must remain uncoerced so CoreLint rejects it, got {:?}",
+      tail_if.ty
     );
   }
 }
