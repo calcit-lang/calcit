@@ -357,7 +357,7 @@ pub struct EmitWasiCommand {
   /// validate the WASI component without writing program.wasm
   #[argh(switch)]
   pub check_only: bool,
-  /// preview: emit standalone linear-memory WASI Preview 1 command module via Typed Core IR and Perceus RC
+  /// preview: emit standalone linear-memory WASI module or Component (`command`, `http`, `realtime`) via Typed Core IR and Perceus RC
   #[argh(switch, long = "perceus")]
   pub perceus: bool,
 }

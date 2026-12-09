@@ -794,4 +794,4 @@ Recommended block modes:
 - `calcit js`（含 `:mode :js` 与 `calcit js --check-only`）拒绝可达定义中的未收窄 `Dynamic`、未降级 `Opaque`、`defwasm-import` 与未授权 `:js-ffi` 宿主调用。
 - `calcit wasm --perceus` 与 `calcit wasi --perceus` 仅接受通过静态核心 IR 审计的闭合类型程序，包含开放 `Dynamic` 或 `:js-ffi` 宿主边界的快照会在编译阶段报错退出。
 - `calcit wasm --perceus` 生成无宿主依赖的纯计算模块，标准流输出需改用 `calcit wasi --perceus`。
-- `calcit wasi --perceus` 支持 `command` 和 `http`。类型化解码为 `Tag` 时，输入名称必须已在模块中注册。完全来自运行时的新名称可使用 `String`，避免把不同名称解码成同一身份。
+- `calcit wasi --perceus` 支持 `command`、`http` 和 `realtime`。类型化解码为 `Tag` 时，输入名称必须已在模块中注册。完全来自运行时的新名称可使用 `String`，避免把不同名称解码成同一身份。

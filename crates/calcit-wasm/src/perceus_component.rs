@@ -476,7 +476,10 @@ fn resolve_cabi_struct_from_def(
       ),
     )
   })?;
-  let resolved_def = def_opt.map(|d| d.as_ref().clone()).or_else(|| clean.resolve_to_struct());
+  let resolved_def = def_opt
+    .map(|d| d.as_ref().clone())
+    .or_else(|| registry.named_structs.get(&base_key).map(|d| d.as_ref().clone()))
+    .or_else(|| clean.resolve_to_struct());
   let decl_order: Vec<EdnTag> = if let Some(def) = &resolved_def {
     def.declaration_fields().to_vec()
   } else {
@@ -535,8 +538,11 @@ fn resolve_cabi_enum_from_def(
     let (err_c, _) = resolve_cabi_type_at_depth(owner, &args[1], registry, depth + 1)?;
     return Ok((CabiType::Result(Box::new(ok_c), Box::new(err_c)), clean.clone()));
   }
-  let nominal_def = def_opt.or_else(|| registry.named_enums.get(&base_key));
-  let decl_tags: Vec<EdnTag> = if let Some(def) = nominal_def {
+  let nominal_def = def_opt
+    .map(|d| d.as_ref().clone())
+    .or_else(|| registry.named_enums.get(&base_key).map(|d| d.as_ref().clone()))
+    .or_else(|| clean.resolve_to_enum());
+  let decl_tags: Vec<EdnTag> = if let Some(def) = &nominal_def {
     def.variants_in_declaration_order().into_iter().map(|v| v.tag.clone()).collect()
   } else {
     layout.variants.iter().map(|v| v.tag.clone()).collect()
@@ -571,6 +577,8 @@ struct CabiExportAdapter {
   owner: String,
   target_ns: String,
   target_def: String,
+  interface: Option<String>,
+  raw_symbol: String,
   emitted_symbol: String,
   post_return_symbol: Option<String>,
   params: Vec<(CabiType, Arc<CalcitTypeAnnotation>)>,
@@ -725,10 +733,10 @@ pub(crate) fn prepare_component_for_program(
   options: &PerceusWasmOptions,
   registry: &mut TypeRegistry,
 ) -> Result<ComponentModulePlan, PerceusCodegenError> {
-  if options.wasi && options.world == WasiWorld::Realtime {
+  if options.wasi && options.world == WasiWorld::Realtime && options.boundary != WasmBoundary::Component {
     return Err(PerceusCodegenError::new(
       "wasi",
-      "`calcit wasi --perceus` supports `--world command` and `--world http` (`--world realtime` is not supported on `--perceus`)",
+      "E_WASI_WORLD: `--world realtime` requires `--boundary component`; WASI Preview 1 has no realtime component world",
     ));
   }
   if options.wasi && options.world == WasiWorld::Http && options.boundary != WasmBoundary::Component {
@@ -762,6 +770,18 @@ pub(crate) fn prepare_component_for_program(
                     "E_WASI_HTTP_EXPORT: `calcit wasi --world http --perceus` only exports `wasi:http/incoming-handler@0.2.12`",
                   ));
                 }
+                if options.wasi
+                  && options.world == WasiWorld::Realtime
+                  && def.schema.resolve_to_fn().is_some_and(|s| s.is_async_invocation())
+                {
+                  return Err(PerceusCodegenError::new(
+                    &owner,
+                    format!(
+                      "E_WASI_REALTIME_SIGNATURE: `{owner}` in `--world realtime` (`{}`) must be synchronous",
+                      crate::emit_wasm::realtime_server::MODULE
+                    ),
+                  ));
+                }
                 let mut params = Vec::with_capacity(pf.params.len());
                 for p in &pf.params {
                   params.push(resolve_cabi_type(&owner, &p.ty, registry)?);
@@ -773,6 +793,8 @@ pub(crate) fn prepare_component_for_program(
                   owner,
                   target_ns: ns.to_string(),
                   target_def: def_name.to_string(),
+                  interface: interface.clone(),
+                  raw_symbol: symbol.clone(),
                   emitted_symbol,
                   post_return_symbol,
                   params,
@@ -811,6 +833,10 @@ pub(crate) fn prepare_component_for_program(
           let mut local_types = LocalEffTypeMap::new();
           scan_expr_wasi_usage(&owner, init, options, &mut plan, registry, &mut local_types)?;
         }
+        PerceusDefKind::Const(init) => {
+          let mut local_types = LocalEffTypeMap::new();
+          scan_expr_wasi_usage(&owner, init, options, &mut plan, registry, &mut local_types)?;
+        }
         PerceusDefKind::ImplDef(impl_block) => {
           for (m_tag, method_expr) in &impl_block.methods {
             let m_owner = format!("{owner}#{}", m_tag.ref_str());
@@ -821,6 +847,10 @@ pub(crate) fn prepare_component_for_program(
         _ => {}
       }
     }
+  }
+
+  if options.wasi && options.world == WasiWorld::Realtime {
+    validate_perceus_realtime_component(options.emit_core, &plan.import_adapters, &plan.export_adapters)?;
   }
 
   // Intern static strings & nominal layouts needed by WASI / HTTP runtime helpers.
@@ -1227,6 +1257,294 @@ fn require_wasi_component_capability(
       format!("E_WASI_HTTP_CAPABILITY: `{op}` is not supported in `--world http` (`wasi:http/proxy@0.2.12`)"),
     ));
   }
+  if options.world == WasiWorld::Realtime {
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_REALTIME_CAPABILITY: `{op}` is not supported in `--world realtime` (`{}`)",
+        crate::emit_wasm::realtime_server::MODULE
+      ),
+    ));
+  }
+  Ok(())
+}
+
+fn validate_perceus_realtime_outbound_frame(definition: &str, ty: &CabiType) -> Result<(), PerceusCodegenError> {
+  let CabiType::Struct { wit_fields, .. } = ty else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` must use `OutboundFrame` struct `(sid: UInt32, payload: String)` in declaration order"
+      ),
+    ));
+  };
+  let [(t0, f0), (t1, f1)] = wit_fields.as_slice() else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` `OutboundFrame` must declare exactly fields `(sid: UInt32, payload: String)` in order"
+      ),
+    ));
+  };
+  let matches_fields = t0.ref_str() == "sid"
+    && matches!(f0, CabiType::Numeric(CalcitNumericRefinement::UInt32))
+    && t1.ref_str() == "payload"
+    && matches!(f1, CabiType::String);
+  if !matches_fields {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `OutboundFrame` fields must match WIT order `(sid: UInt32, payload: String)`"),
+    ));
+  }
+  Ok(())
+}
+
+fn validate_perceus_realtime_step_result(definition: &str, ty: &CabiType) -> Result<(), PerceusCodegenError> {
+  let CabiType::Struct { wit_fields, .. } = ty else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` ok result must be `StepResult` struct `(frames: List OutboundFrame, dirty: Bool, reel-length: UInt32)`"
+      ),
+    ));
+  };
+  let [(t0, f0), (t1, f1), (t2, f2)] = wit_fields.as_slice() else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` must declare exactly fields `(frames, dirty, reel-length)` in order"
+      ),
+    ));
+  };
+  if t0.ref_str() != "frames" || t1.ref_str() != "dirty" || t2.ref_str() != "reel-length" {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` fields must match WIT declaration order `(frames, dirty, reel-length)`"
+      ),
+    ));
+  }
+  let CabiType::List(frame_ty) = f0 else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult.:frames` must be `List OutboundFrame`"),
+    ));
+  };
+  validate_perceus_realtime_outbound_frame(definition, frame_ty.as_ref())?;
+  if !matches!(f1, CabiType::Bool) || !matches!(f2, CabiType::Numeric(CalcitNumericRefinement::UInt32)) {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` `StepResult` expects `:dirty Bool` and `:reel-length UInt32`"),
+    ));
+  }
+  Ok(())
+}
+
+fn validate_perceus_realtime_engine_error(definition: &str, ty: &CabiType) -> Result<(), PerceusCodegenError> {
+  let CabiType::Enum { wit_variants, .. } = ty else {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!("E_WASI_REALTIME_SIGNATURE: `{definition}` error result must be `EngineError` enum"),
+    ));
+  };
+  let matches_variants = wit_variants.iter().map(|(tag, payload)| (tag.ref_str(), payload.as_slice())).eq([
+    ("invalid-wire", &[CabiType::String][..]),
+    ("invalid-snapshot", &[CabiType::String][..]),
+    ("unknown-op", &[CabiType::String][..]),
+  ]);
+  if !matches_variants {
+    return Err(PerceusCodegenError::new(
+      definition,
+      format!(
+        "E_WASI_REALTIME_SIGNATURE: `{definition}` `EngineError` variants must match WIT declaration order `(invalid-wire String, invalid-snapshot String, unknown-op String)`"
+      ),
+    ));
+  }
+  Ok(())
+}
+
+fn validate_perceus_realtime_adapter_signature(adapter: &CabiExportAdapter) -> Result<(), PerceusCodegenError> {
+  use crate::emit_wasm::realtime_server::{MODULE, REQUIRED_EXPORTS};
+  use CalcitNumericRefinement::{UInt32, UInt64};
+
+  let param_types: Vec<&CabiType> = adapter.params.iter().map(|(t, _)| t).collect();
+  let res_ty = &adapter.result.0;
+  let def = &adapter.owner;
+
+  match adapter.raw_symbol.as_str() {
+    "init-state" => {
+      if !matches!(param_types.as_slice(), [CabiType::String]) {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `(String)` and return `Result Unit EngineError`"),
+        ));
+      }
+      let CabiType::Result(ok_ty, err_ty) = res_ty else {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result Unit EngineError`"),
+        ));
+      };
+      if !matches!(ok_ty.as_ref(), CabiType::Unit) {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` ok result must be `Unit`"),
+        ));
+      }
+      validate_perceus_realtime_engine_error(def, err_ty.as_ref())
+    }
+    "on-connect" | "on-disconnect" => {
+      if !matches!(param_types.as_slice(), [CabiType::Numeric(UInt32), CabiType::Numeric(UInt64)]) {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `(UInt32, UInt64)` and return `Result StepResult EngineError`"),
+        ));
+      }
+      let CabiType::Result(ok_ty, err_ty) = res_ty else {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result StepResult EngineError`"),
+        ));
+      };
+      validate_perceus_realtime_step_result(def, ok_ty.as_ref())?;
+      validate_perceus_realtime_engine_error(def, err_ty.as_ref())
+    }
+    "on-message" => {
+      if !matches!(
+        param_types.as_slice(),
+        [
+          CabiType::Numeric(UInt32),
+          CabiType::String,
+          CabiType::String,
+          CabiType::Numeric(UInt64)
+        ]
+      ) {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!(
+            "E_WASI_REALTIME_SIGNATURE: `{def}` must take `(UInt32, String, String, UInt64)` and return `Result StepResult EngineError`"
+          ),
+        ));
+      }
+      let CabiType::Result(ok_ty, err_ty) = res_ty else {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must return `Result StepResult EngineError`"),
+        ));
+      };
+      validate_perceus_realtime_step_result(def, ok_ty.as_ref())?;
+      validate_perceus_realtime_engine_error(def, err_ty.as_ref())
+    }
+    "export-snapshot" => {
+      if !param_types.is_empty() || !matches!(res_ty, CabiType::String) {
+        return Err(PerceusCodegenError::new(
+          def,
+          format!("E_WASI_REALTIME_SIGNATURE: `{def}` must take `()` and return `String`"),
+        ));
+      }
+      Ok(())
+    }
+    other => Err(PerceusCodegenError::new(
+      def,
+      format!(
+        "E_WASI_REALTIME_EXPORT: `{def}` declares unsupported export `{other}`; `--world realtime` (`{MODULE}`) only exports {}",
+        REQUIRED_EXPORTS.join(", ")
+      ),
+    )),
+  }
+}
+
+fn validate_perceus_realtime_component(
+  allow_custom_imports: bool,
+  import_adapters: &HashMap<String, CabiImportAdapter>,
+  export_adapters: &[CabiExportAdapter],
+) -> Result<(), PerceusCodegenError> {
+  use crate::emit_wasm::realtime_server::{MODULE, REQUIRED_EXPORTS};
+
+  if !allow_custom_imports && !import_adapters.is_empty() {
+    let mut owners: Vec<&String> = import_adapters.keys().collect();
+    owners.sort();
+    let owner = owners[0];
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASI_REALTIME_IMPORT: `{owner}` declares custom WASM import, which is disallowed in `--world realtime` without `--emit-core`"
+      ),
+    ));
+  }
+
+  let mut found: HashMap<&str, &str> = HashMap::new();
+  let mut claimed_symbols: HashMap<&str, &str> = HashMap::new();
+  for adapter in export_adapters {
+    if let Some(prev_owner) = claimed_symbols.insert(adapter.emitted_symbol.as_str(), adapter.owner.as_str()) {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{}` collides between `{prev_owner}` and `{}`",
+          adapter.emitted_symbol, adapter.owner
+        ),
+      ));
+    }
+    if let Some(post_sym) = adapter.post_return_symbol.as_deref()
+      && let Some(prev_owner) = claimed_symbols.insert(post_sym, adapter.owner.as_str())
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
+          adapter.owner
+        ),
+      ));
+    }
+    if !allow_custom_imports && !REQUIRED_EXPORTS.contains(&adapter.raw_symbol.as_str()) {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASI_REALTIME_EXPORT: `{}` declares unexpected export `{}`; `--world realtime` (`{MODULE}`) exports {}",
+          adapter.owner,
+          adapter.raw_symbol,
+          REQUIRED_EXPORTS.join(", ")
+        ),
+      ));
+    }
+    if REQUIRED_EXPORTS.contains(&adapter.raw_symbol.as_str()) {
+      if let Some(interface) = &adapter.interface {
+        return Err(PerceusCodegenError::new(
+          &adapter.owner,
+          format!(
+            "E_WASI_REALTIME_EXPORT: `{}` declares WIT interface `{interface}`, but `--world realtime` (`{MODULE}`) exports top-level world functions only",
+            adapter.owner
+          ),
+        ));
+      }
+      validate_perceus_realtime_adapter_signature(adapter)?;
+      if let Some(prev_owner) = found.insert(adapter.raw_symbol.as_str(), adapter.owner.as_str()) {
+        return Err(PerceusCodegenError::new(
+          &adapter.owner,
+          format!(
+            "E_WASI_REALTIME_EXPORT: duplicate `--world realtime` (`{MODULE}`) export `{}` declared by both `{prev_owner}` and `{}`",
+            adapter.raw_symbol, adapter.owner
+          ),
+        ));
+      }
+    }
+  }
+
+  let missing: Vec<&str> = REQUIRED_EXPORTS
+    .iter()
+    .copied()
+    .filter(|required| !found.contains_key(required))
+    .collect();
+  if !missing.is_empty() {
+    return Err(PerceusCodegenError::new(
+      "wasi_realtime",
+      format!(
+        "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) requires `defwasm-export` definitions for {}; missing: {}",
+        REQUIRED_EXPORTS.join(", "),
+        missing.join(", ")
+      ),
+    ));
+  }
   Ok(())
 }
 
@@ -1310,11 +1628,29 @@ fn scan_expr_wasi_usage(
       if callee_ns.as_ref() == "calcit.core" {
         match callee_def.as_ref() {
           "println" | "echo" => {
+            if options.wasi && options.world == WasiWorld::Realtime {
+              return Err(PerceusCodegenError::new(
+                owner,
+                format!(
+                  "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
+                  crate::emit_wasm::realtime_server::MODULE
+                ),
+              ));
+            }
             if options.wasi && options.boundary == WasmBoundary::Component {
               plan.uses_stdout = true;
             }
           }
           "eprintln" => {
+            if options.wasi && options.world == WasiWorld::Realtime {
+              return Err(PerceusCodegenError::new(
+                owner,
+                format!(
+                  "E_WASI_REALTIME_CAPABILITY: `println` / `eprintln` / `echo` are not supported in `--world realtime` (`{}`)",
+                  crate::emit_wasm::realtime_server::MODULE
+                ),
+              ));
+            }
             if options.wasi && options.boundary == WasmBoundary::Component {
               plan.uses_stderr = true;
             }
@@ -1340,6 +1676,15 @@ fn scan_expr_wasi_usage(
                 "E_WASI_HTTP_CAPABILITY: `quit!` is not supported in `--world http`",
               ));
             }
+            if options.world == WasiWorld::Realtime {
+              return Err(PerceusCodegenError::new(
+                owner,
+                format!(
+                  "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
+                  crate::emit_wasm::realtime_server::MODULE
+                ),
+              ));
+            }
             if options.boundary == WasmBoundary::Component {
               plan.uses_exit = true;
             } else {
@@ -1349,6 +1694,18 @@ fn scan_expr_wasi_usage(
           "read-stdin-text" | "&read-stdin-text" => {
             require_wasi_component_capability(owner, "read-stdin-text", options, false)?;
             plan.uses_stdin = true;
+          }
+          "wait-ms" | "&wait-ms" => {
+            require_wasi_component_capability(owner, "&wait-ms", options, false)?;
+          }
+          "secure-random-bytes" | "&secure-random-bytes" => {
+            require_wasi_component_capability(owner, "&secure-random-bytes", options, true)?;
+          }
+          "unix-time-ms" => {
+            require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
+          }
+          "monotonic-time-ms" => {
+            require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
           }
           "fs:path" | "fs-path:to-string" => {
             let fsp = Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new())));
@@ -1361,6 +1718,9 @@ fn scan_expr_wasi_usage(
           "fs-path:write-text" | "fs-path:write-text!" | "fs-path:write-bytes" | "fs-path:write-bytes!" => {
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
+          }
+          "read-dir" | "&fs-read-dir" | "fs-path:read-dir" => {
+            require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
           }
           _ => {}
         }
@@ -1392,6 +1752,15 @@ fn scan_expr_wasi_usage(
               "E_WASI_HTTP_CAPABILITY: `quit!` is not supported in `--world http`",
             ));
           }
+          if options.world == WasiWorld::Realtime {
+            return Err(PerceusCodegenError::new(
+              owner,
+              format!(
+                "E_WASI_REALTIME_CAPABILITY: `quit!` is not supported in `--world realtime` (`{}`); return `Result :err` instead",
+                crate::emit_wasm::realtime_server::MODULE
+              ),
+            ));
+          }
           if options.boundary == WasmBoundary::Component {
             plan.uses_exit = true;
           } else {
@@ -1402,6 +1771,12 @@ fn scan_expr_wasi_usage(
           require_wasi_component_capability(owner, "read-stdin-text", options, false)?;
           plan.uses_stdin = true;
         }
+        CalcitProc::NativeWaitMs => {
+          require_wasi_component_capability(owner, "&wait-ms", options, false)?;
+        }
+        CalcitProc::NativeSecureRandomBytes => {
+          require_wasi_component_capability(owner, "&secure-random-bytes", options, true)?;
+        }
         CalcitProc::NativeFsReadText | CalcitProc::NativeFsReadBytes => {
           require_wasi_component_capability(owner, "FsPath .read-text", options, false)?;
           plan.uses_fs_read = true;
@@ -1409,6 +1784,15 @@ fn scan_expr_wasi_usage(
         CalcitProc::NativeFsWriteText | CalcitProc::NativeFsWriteBytes => {
           require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
           plan.uses_fs_write = true;
+        }
+        CalcitProc::NativeFsReadDir => {
+          require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
+        }
+        CalcitProc::UnixTimeMs => {
+          require_wasi_component_capability(owner, "unix-time-ms", options, false)?;
+        }
+        CalcitProc::MonotonicTimeMs => {
+          require_wasi_component_capability(owner, "monotonic-time-ms", options, false)?;
         }
         _ => {}
       }
@@ -1429,6 +1813,9 @@ fn scan_expr_wasi_usage(
           "write-text!" | "write-bytes!" => {
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
+          }
+          "read-dir" => {
+            require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());
@@ -1460,6 +1847,9 @@ fn scan_expr_wasi_usage(
           "write-text!" | "write-bytes!" => {
             require_wasi_component_capability(owner, "FsPath .write-text!", options, false)?;
             plan.uses_fs_write = true;
+          }
+          "read-dir" => {
+            require_wasi_component_capability(owner, "&fs-read-dir", options, false)?;
           }
           "to-string" => {
             plan.fs_path_layout = ensure_struct_layout(registry, None, r_clean.as_ref());
@@ -1972,10 +2362,8 @@ pub(crate) fn package_perceus_component(
     WasiWorld::Command => calcit_bindgen::package_wasi_command(&bytes).map_err(|e| PerceusCodegenError::new("package_wasi_command", e)),
     WasiWorld::Http => crate::emit_wasm::http_outgoing::package_wasi_http_component(bytes, !plan.import_adapters.is_empty())
       .map_err(|e| PerceusCodegenError::new("package_wasi_http_component", e)),
-    WasiWorld::Realtime => Err(PerceusCodegenError::new(
-      "package_wasi_realtime",
-      "`--world realtime` is not supported on `--perceus`",
-    )),
+    WasiWorld::Realtime => crate::emit_wasm::realtime_server::package_realtime_component(bytes)
+      .map_err(|e| PerceusCodegenError::new("package_wasi_realtime", e)),
   }
 }
 

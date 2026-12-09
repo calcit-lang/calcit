@@ -1202,3 +1202,436 @@ async fn cli_wasmcloud_http_perceus_serves_in_wasmtime_and_survives_1000_request
   assert_eq!(send_http_request(status_addr, "GET", "/mismatch", b"").0, 500);
   assert_eq!(send_http_request(status_addr, "GET", "/overflow", b"").0, 500);
 }
+
+#[test]
+fn cli_wasi_perceus_realtime_world_builds_component_and_enforces_contracts() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let snapshot_path = work.path().join("realtime-app.cirru");
+  let emit_dir = work.path().join("out");
+
+  let snapshot = r#"{} (:package |cli-realtime-perceus)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'cli-rt.main/main!) (:mode :native) (:reload-fn 'cli-rt.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'dep-lib.probe $ %{} 'FileEntry
+      :defs $ {}
+        'unused-foreign-export $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export unused-foreign-export () 99
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'helper-const $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn helper-const () 10
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep-lib.probe
+    'cli-rt.types $ %{} 'FileEntry
+      :defs $ {}
+        'OutboundFrame $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OutboundFrame (:sid UInt32) (:payload String)
+          :examples $ []
+          :schema $ quote StructDef
+        'StepResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :frames $ List cli-rt.types/OutboundFrame
+            :dirty Bool
+            :reel-length UInt32
+          :examples $ []
+          :schema $ quote StructDef
+        'EngineError $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum EngineError (:invalid-wire String) (:invalid-snapshot String) (:unknown-op String)
+          :examples $ []
+          :schema $ quote EnumDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns cli-rt.types
+    'cli-rt.handlers $ %{} 'FileEntry
+      :defs $ {}
+        '*counter $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defref *counter 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'to-u32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-u32 (n)
+            match (number->uint32 n)
+              (:ok v) v
+              (:err _) $ .unwrap $ number->uint32 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> UInt32)
+        'init-state $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export init-state (snap-text)
+            if (= snap-text |bad)
+              Result :err $ types/EngineError :invalid-snapshot |bad
+              do
+                reset! *counter (probe/helper-const)
+                Result :ok &unit
+          :examples $ []
+          :schema $ quote $ Fn String
+            -> $ Result Unit cli-rt.types/EngineError
+            :features :state
+        'on-connect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-connect (sid _now)
+            let
+                next $ &+ @*counter 1
+              reset! *counter next
+              Result :ok $ types/StepResult
+                , :frames ([] $ types/OutboundFrame :sid sid :payload (str |hi- sid))
+                , :dirty false :reel-length (to-u32 next)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64
+            -> $ Result cli-rt.types/StepResult cli-rt.types/EngineError
+            :features :state
+        'on-message $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-message (sid payload _op _now)
+            let
+                next $ &+ @*counter 1
+              reset! *counter next
+              Result :ok $ types/StepResult
+                , :frames ([] $ types/OutboundFrame :sid sid :payload payload)
+                , :dirty true :reel-length (to-u32 next)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 String String UInt64
+            -> $ Result cli-rt.types/StepResult cli-rt.types/EngineError
+            :features :state
+        'on-disconnect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-disconnect (_sid _now)
+            Result :ok $ types/StepResult
+              , :frames ([]) :dirty false :reel-length (to-u32 @*counter)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64
+            -> $ Result cli-rt.types/StepResult cli-rt.types/EngineError
+            :features :state
+        'export-snapshot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export export-snapshot ()
+            str |cli-count= @*counter
+          :examples $ []
+          :schema $ quote $ Fn (-> String) (:features :state)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns cli-rt.handlers
+          :require
+            cli-rt.types :as types
+            dep-lib.probe :as probe
+    'cli-rt.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns cli-rt.main
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  // 1. `--boundary native` must fail with `E_WASI_WORLD`
+  let bad_boundary = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--perceus",
+      "--world",
+      "realtime",
+      "--boundary",
+      "native",
+      "--check-only",
+      snapshot_path.to_str().unwrap(),
+    ],
+  );
+  assert!(!bad_boundary.status.success());
+  let bad_stderr = String::from_utf8_lossy(&bad_boundary.stderr);
+  assert!(bad_stderr.contains("E_WASI_WORLD"), "expected E_WASI_WORLD, got:\n{bad_stderr}");
+
+  // 2. `--check-only` succeeds across sibling `cli-rt.handlers` exports while ignoring `dep-lib.probe/unused-foreign-export`
+  let check_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--perceus",
+      "--world",
+      "realtime",
+      "--boundary",
+      "component",
+      "--check-only",
+      "--emit-path",
+      emit_dir.to_str().unwrap(),
+      snapshot_path.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    check_out.status.success(),
+    "`calcit wasi --perceus --world realtime --check-only` failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&check_out.stdout),
+    String::from_utf8_lossy(&check_out.stderr)
+  );
+  assert!(!emit_dir.join("program.wasm").exists());
+
+  // 3. Full CLI build emits validated Component and executes stateful room turns in Wasmtime
+  let build_out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--perceus",
+      "--world",
+      "realtime",
+      "--boundary",
+      "component",
+      "--emit-path",
+      emit_dir.to_str().unwrap(),
+      snapshot_path.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build_out.status.success(),
+    "`calcit wasi --perceus --world realtime` failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build_out.stdout),
+    String::from_utf8_lossy(&build_out.stderr)
+  );
+  let comp_bytes = fs::read(emit_dir.join("program.wasm")).expect("read program.wasm");
+  assert!(wasmparser::Parser::is_component(&comp_bytes));
+
+  let mut cfg = Config::new();
+  cfg.wasm_component_model(true);
+  let engine = Engine::new(&cfg).expect("component engine");
+  let component = Component::from_binary(&engine, &comp_bytes).expect("parse component");
+  let linker = wasmtime::component::Linker::new(&engine);
+  let mut store = Store::new(&engine, ());
+  let instance = linker.instantiate(&mut store, &component).expect("instantiate");
+
+  use wasmtime::component::Val;
+  let mut out = [Val::Bool(false)];
+  instance
+    .get_func(&mut store, "init-state")
+    .unwrap()
+    .call(&mut store, &[Val::String("ok".into())], &mut out)
+    .unwrap();
+  assert!(matches!(&out[0], Val::Result(Ok(_))));
+  instance
+    .get_func(&mut store, "on-connect")
+    .unwrap()
+    .call(&mut store, &[Val::U32(3), Val::U64(100)], &mut out)
+    .unwrap();
+  instance
+    .get_func(&mut store, "on-message")
+    .unwrap()
+    .call(
+      &mut store,
+      &[Val::U32(3), Val::String("ping".into()), Val::String("op1".into()), Val::U64(200)],
+      &mut out,
+    )
+    .unwrap();
+  let (snap_str,) = instance
+    .get_typed_func::<(), (String,)>(&mut store, "export-snapshot")
+    .unwrap()
+    .call(&mut store, ())
+    .unwrap();
+  assert_eq!(snap_str, "cli-count=12");
+}
+
+#[test]
+fn cli_wasm_perceus_omits_unused_dependency_defwasm_import() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let snapshot_path = work.path().join("unused-dep-import.cirru");
+  let emit_dir = work.path().join("out");
+
+  let snapshot = r#"{} (:package |cli-unused-dep-import)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'dep.host-probe $ %{} 'FileEntry
+      :defs $ {}
+        'used-helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn used-helper (n) (&+ n 10)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'unused-host-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import unused-host-import (x) |custom-host |unused-fn
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns dep.host-probe
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            dep.host-probe/used-helper 32
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+          :require
+            dep.host-probe :as probe
+"#;
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  let out = run_calcit(
+    home.path(),
+    &[
+      "wasm",
+      "--perceus",
+      "--emit-path",
+      emit_dir.to_str().unwrap(),
+      snapshot_path.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "`calcit wasm --perceus` failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+
+  let wasm_bytes = fs::read(emit_dir.join("program.wasm")).expect("read program.wasm");
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile core wasm");
+  assert!(
+    !module
+      .imports()
+      .any(|imp| imp.module() == "custom-host" || imp.name() == "unused-fn"),
+    "unused dependency defwasm-import must not be emitted into core wasm imports"
+  );
+  let mut store = wasmtime::Store::new(&engine, ());
+  let instance = wasmtime::Instance::new(&mut store, &module, &[]).expect("instantiate without unused host import");
+  let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
+  assert_eq!(main_fn.call(&mut store, ()).unwrap(), 42.0);
+}
+
+#[test]
+fn cli_wasi_realtime_perceus_scopes_shared_prefix_dependency_package() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let dep_dir = work.path().join("acme-lib");
+  fs::create_dir_all(&dep_dir).expect("create acme-lib dir");
+
+  let dep_snapshot = r#"{} (:package |acme-lib) (:targets $ [] :wasm :wasi/realtime)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'acme.lib.api/helper) (:mode :native) (:reload-fn 'acme.lib.api/helper) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'acme.lib.api $ %{} 'FileEntry
+      :defs $ {}
+        'helper $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn helper (n) (&+ n 1)
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+        'unused-acme-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import unused-acme-import (x) |custom-host |unused-acme-fn
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns acme.lib.api
+"#;
+  fs::write(dep_dir.join("calcit.cirru"), dep_snapshot).expect("write acme-lib snapshot");
+
+  let app_snapshot = r#"{} (:package |acme-app)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'acme.app.main/main!) (:mode :native) (:reload-fn 'acme.app.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ [] |./acme-lib/
+      :type-slots $ {}
+  :files $ {}
+    'acme.app.types $ %{} 'FileEntry
+      :defs $ {}
+        'OutboundFrame $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct OutboundFrame (:sid UInt32) (:payload String)
+          :examples $ []
+          :schema $ quote StructDef
+        'StepResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct StepResult
+            :frames $ List acme.app.types/OutboundFrame
+            :dirty Bool
+            :reel-length UInt32
+          :examples $ []
+          :schema $ quote StructDef
+        'EngineError $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defenum EngineError (:invalid-wire String) (:invalid-snapshot String) (:unknown-op String)
+          :examples $ []
+          :schema $ quote EnumDef
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns acme.app.types
+    'acme.app.handlers $ %{} 'FileEntry
+      :defs $ {}
+        'to-u32 $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn to-u32 (n)
+            match (number->uint32 n)
+              (:ok v) v
+              (:err _) $ .unwrap $ number->uint32 0
+          :examples $ []
+          :schema $ quote $ Fn Number (-> UInt32)
+        'init-state $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export init-state (_snap)
+            let ((_v (api/helper 1)))
+              Result :ok &unit
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Result Unit acme.app.types/EngineError))
+        'on-connect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-connect (_sid _now)
+            Result :ok $ types/StepResult :frames ([]) :dirty false :reel-length (to-u32 0)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64 (-> (Result acme.app.types/StepResult acme.app.types/EngineError))
+        'on-message $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-message (_sid _p _op _now)
+            Result :ok $ types/StepResult :frames ([]) :dirty false :reel-length (to-u32 0)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 String String UInt64 (-> (Result acme.app.types/StepResult acme.app.types/EngineError))
+        'on-disconnect $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export on-disconnect (_sid _now)
+            Result :ok $ types/StepResult :frames ([]) :dirty false :reel-length (to-u32 0)
+          :examples $ []
+          :schema $ quote $ Fn UInt32 UInt64 (-> (Result acme.app.types/StepResult acme.app.types/EngineError))
+        'export-snapshot $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export export-snapshot () |ok
+          :examples $ []
+          :schema $ quote $ Fn (-> String)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns acme.app.handlers
+          :require
+            acme.app.types :as types
+            acme.lib.api :as api
+    'acme.app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+        'reload! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns acme.app.main
+"#;
+  let app_path = work.path().join("app.cirru");
+  fs::write(&app_path, app_snapshot).expect("write app snapshot");
+
+  let out = run_calcit(
+    home.path(),
+    &[
+      "wasi",
+      "--perceus",
+      "--world",
+      "realtime",
+      "--boundary",
+      "component",
+      "--check-only",
+      app_path.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    out.status.success(),
+    "shared-prefix dependency `acme.lib` unused `defwasm-import` must not break `acme.app` realtime check:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&out.stdout),
+    String::from_utf8_lossy(&out.stderr)
+  );
+}

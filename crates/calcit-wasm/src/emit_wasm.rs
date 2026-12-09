@@ -59,7 +59,7 @@ mod math_ops;
 mod memory;
 mod methods;
 pub(crate) mod number_format;
-mod realtime_server;
+pub(crate) mod realtime_server;
 mod runtime;
 mod specialization;
 mod static_data;

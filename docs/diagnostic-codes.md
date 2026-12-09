@@ -323,12 +323,12 @@
 | `E_WASI_HTTP_EXPORT` | `crates/calcit-wasm/src/emit_wasm/http_proxy.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_WASI_HTTP_IMPORT` | `crates/calcit-wasm/src/emit_wasm/http_proxy.rs` |
 | `E_WASI_HTTP_UPSTREAM` | `crates/calcit-wasm/src/emit_wasm/http_outgoing.rs` |
-| `E_WASI_REALTIME_CAPABILITY` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/emit_wasm/wasi_io.rs` |
-| `E_WASI_REALTIME_EXPORT` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs` |
-| `E_WASI_REALTIME_IMPORT` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs` |
+| `E_WASI_REALTIME_CAPABILITY` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/emit_wasm/wasi_io.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
+| `E_WASI_REALTIME_EXPORT` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
+| `E_WASI_REALTIME_IMPORT` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_WASI_REALTIME_PACKAGE` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs` |
-| `E_WASI_REALTIME_SIGNATURE` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs` |
-| `E_WASI_WORLD` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/wasm_cli.rs` |
+| `E_WASI_REALTIME_SIGNATURE` | `crates/calcit-wasm/src/emit_wasm/realtime_server.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
+| `E_WASI_WORLD` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/perceus_component.rs`<br>`crates/calcit-wasm/src/wasm_cli.rs`<br>`src/bin/cr.rs` |
 | `E_WASM_ANY_TYPE_ID` | `crates/calcit-wasm/src/emit_wasm/any_box.rs` |
 | `E_WASM_BOUNDARY` | `crates/calcit-wasm/src/emit_wasm.rs` |
 | `E_WASM_BOUNDARY_DYNAMIC` | `crates/calcit-core/src/runner/preprocess/schema_validation.rs` |
