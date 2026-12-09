@@ -83,8 +83,11 @@ impl fmt::Display for CoreLintErrorKind {
 
 /// Normalize nested CoreLint owners such as `ns/def/<lambda>` back to the
 /// owning top-level definition `ns/def` for audit deduplication.
-pub fn normalize_core_lint_owner(owner: &str) -> &str {
-  owner.split("/<").next().unwrap_or(owner)
+pub fn normalize_core_lint_owner(mut owner: &str) -> &str {
+  while let Some(stripped) = owner.strip_suffix("/<lambda>") {
+    owner = stripped;
+  }
+  owner
 }
 
 /// One type verification error produced by [`verify_typed_program`].
@@ -14082,5 +14085,13 @@ mod tests {
       assert!(err.location.is_none());
       assert!(!err.location_inherited, "unlocated error must never set location_inherited");
     }
+  }
+
+  #[test]
+  fn normalize_core_lint_owner_preserves_operator_names_while_stripping_lambda_suffixes() {
+    assert_eq!(normalize_core_lint_owner("demo.ops/<="), "demo.ops/<=");
+    assert_eq!(normalize_core_lint_owner("demo.ops/<"), "demo.ops/<");
+    assert_eq!(normalize_core_lint_owner("demo.ops/<=/<lambda>"), "demo.ops/<=");
+    assert_eq!(normalize_core_lint_owner("demo.app/f/<lambda>/<lambda>"), "demo.app/f");
   }
 }
