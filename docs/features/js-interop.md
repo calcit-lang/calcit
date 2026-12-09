@@ -166,8 +166,9 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
 defexternal MetricsHost (:target :browser)
   :score Number
 
-defexternal ArrayLikeHost (:target :browser)
-  :length Number
+; defn js-array-length (arr) 配合如下元数据定义：
+; :schema $ quote $ Fn JsObject (-> Number) (:features :js-ffi)
+; :ffi $ {} (:target :browser) (:js $ {} (:inline "|(arr) => arr.length"))
 
 defn decode-host-score (raw)
   hint-fn $ Fn JsValue (-> (Result Number String)) (:features :js-ffi)
@@ -183,10 +184,7 @@ defn decode-host-score (raw)
               (:none) (Result :err |missing-score-field)
           (:none)
             match (js-value:as-array raw)
-              (:some arr)
-                match (try-js-cast arr ArrayLikeHost)
-                  (:some host) (Result :ok (:length host))
-                  (:none) (Result :err |missing-length-field)
+              (:some arr) (Result :ok (js-array-length arr))
               (:none) (Result :err |unsupported-js-value)
 ```
 
