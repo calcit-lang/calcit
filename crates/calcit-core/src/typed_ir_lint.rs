@@ -81,17 +81,37 @@ impl fmt::Display for CoreLintErrorKind {
   }
 }
 
+/// Normalize nested CoreLint owners such as `ns/def/<lambda>` back to the
+/// owning top-level definition `ns/def` for audit deduplication.
+pub fn normalize_core_lint_owner(mut owner: &str) -> &str {
+  while let Some(stripped) = owner.strip_suffix("/<lambda>") {
+    owner = stripped;
+  }
+  owner
+}
+
 /// One type verification error produced by [`verify_typed_program`].
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct CoreLintError {
   pub owner: String,
   pub kind: CoreLintErrorKind,
   pub message: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub location: Option<crate::calcit::NodeLocation>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  pub location_inherited: bool,
 }
 
 impl fmt::Display for CoreLintError {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{} [{}]: {}", self.owner, self.kind, self.message)
+    write!(
+      f,
+      "{}{} [{}]: {}",
+      self.owner,
+      crate::typed_ir::format_location_suffix_with_origin(self.location.as_ref(), self.location_inherited),
+      self.kind,
+      self.message
+    )
   }
 }
 
@@ -134,6 +154,12 @@ fn lint_typed_program_inner(program: &TypedProgram, js_target_mode: bool) -> (Co
       report.definitions_checked += 1;
       let owner = format!("{ns}/{name}");
       verify_def(&env, ns.as_ref(), &owner, def, js_target_mode, &mut report, &mut errors);
+    }
+  }
+
+  for err in &mut errors {
+    if err.location.is_none() {
+      err.location_inherited = false;
     }
   }
 
@@ -3016,6 +3042,8 @@ fn push_err(errors: &mut Vec<CoreLintError>, owner: &str, kind: CoreLintErrorKin
     owner: owner.to_owned(),
     kind,
     message: message.into(),
+    location: None,
+    location_inherited: false,
   });
 }
 
@@ -3806,6 +3834,32 @@ fn verify_expr_in_case(
 }
 
 fn verify_expr(
+  ctx: &FnVerifyCtx<'_, '_>,
+  expr: &TypedExpr,
+  scope: &LocalScope,
+  report: &mut CoreLintReport,
+  errors: &mut Vec<CoreLintError>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let err_start = errors.len();
+  let result = verify_expr_inner(ctx, expr, scope, report, errors);
+  let direct_loc = expr.location.as_deref().filter(|loc| !loc.coord.is_empty());
+  if let Some(loc) = direct_loc {
+    for err in &mut errors[err_start..] {
+      if err.location.is_none() {
+        err.location = Some(loc.clone());
+      }
+    }
+  } else {
+    for err in &mut errors[err_start..] {
+      if err.location.is_none() {
+        err.location_inherited = true;
+      }
+    }
+  }
+  result
+}
+
+fn verify_expr_inner(
   ctx: &FnVerifyCtx<'_, '_>,
   expr: &TypedExpr,
   scope: &LocalScope,
@@ -10773,6 +10827,7 @@ mod tests {
     TypedExpr {
       ty: num_ty(),
       kind: TypedExprKind::Literal(TypedLiteral::Number(n)),
+      location: None,
     }
   }
 
@@ -10780,6 +10835,7 @@ mod tests {
     TypedExpr {
       ty: str_ty(),
       kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(s))),
+      location: None,
     }
   }
 
@@ -10787,6 +10843,7 @@ mod tests {
     TypedExpr {
       ty: bool_ty(),
       kind: TypedExprKind::Literal(TypedLiteral::Bool(b)),
+      location: None,
     }
   }
 
@@ -10971,6 +11028,7 @@ mod tests {
         then_branch: Box::new(num_lit(10.0)),
         else_branch: Box::new(str_lit("not-a-number")),
       },
+      location: None,
     };
     let program = single_fn_program("test.lint", "bad-if", vec![], num_ty(), vec![bad_if]);
     let errs = verify_typed_program(&program).expect_err("must reject non-Bool condition and mismatched if branches");
@@ -11004,6 +11062,7 @@ mod tests {
             sym: Arc::from("s"),
             idx: 1,
           },
+          location: None,
         }),
         enum_def: Some(shape_def.clone()),
         arms: vec![TypedMatchArm {
@@ -11019,6 +11078,7 @@ mod tests {
           body: num_lit(1.0),
         }],
       },
+      location: None,
     };
     let program = single_fn_program(
       "test.lint",
@@ -11055,6 +11115,7 @@ mod tests {
             sym: Arc::from("s"),
             idx: 1,
           },
+          location: None,
         }),
         enum_def: Some(shape_def),
         arms: vec![
@@ -11091,6 +11152,7 @@ mod tests {
           },
         ],
       },
+      location: None,
     };
     let program2 = single_fn_program(
       "test.lint",
@@ -11145,6 +11207,7 @@ mod tests {
             callee_def: Arc::from("target"),
             args: vec![num_lit(1.0)],
           },
+          location: None,
         },
         TypedExpr {
           ty: num_ty(),
@@ -11153,6 +11216,7 @@ mod tests {
             callee_def: Arc::from("target"),
             args: vec![str_lit("wrong-type"), bool_lit(true)],
           },
+          location: None,
         },
       ],
       export_kind: TypedExportKind::Normal,
@@ -11219,6 +11283,7 @@ mod tests {
         struct_def: Some(point_def),
         fields: vec![(EdnTag::from("x"), str_lit("bad-x"))],
       },
+      location: None,
     };
     // Bad StructFieldUpdate: updating `:y` with `Bool`.
     let bad_update = TypedExpr {
@@ -11231,6 +11296,7 @@ mod tests {
           value: bool_lit(false),
         }],
       },
+      location: None,
     };
     // Bad EnumConstruct: `:circle` expects 1 `Number` payload, given `String`.
     let bad_enum = TypedExpr {
@@ -11241,6 +11307,7 @@ mod tests {
         variant_index: Some(0),
         payloads: vec![str_lit("not-a-radius")],
       },
+      location: None,
     };
 
     let program = single_fn_program("test.lint", "bad-nominal", vec![], shape_ty, vec![bad_update, bad_enum]);
@@ -11279,6 +11346,7 @@ mod tests {
         sym: Arc::from("ghost"),
         idx: 99,
       },
+      location: None,
     };
     let dynamic_let = TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
@@ -11292,8 +11360,10 @@ mod tests {
         body: vec![TypedExpr {
           ty: DYNAMIC_TYPE.clone(),
           kind: TypedExprKind::Opaque(Calcit::Nil),
+          location: None,
         }],
       },
+      location: None,
     };
     let num_key = canonical_type_key(&CalcitTypeAnnotation::Number, None).expect("number key");
     let num_hash = canonical_type_hash(&num_key);
@@ -11308,11 +11378,13 @@ mod tests {
             type_key: Arc::from(num_key.as_str()),
             type_hash: num_hash,
           },
+          location: None,
         }),
         target_ty: num_ty(),
         type_key: Arc::from(num_key.as_str()),
         type_hash: num_hash,
       },
+      location: None,
     };
 
     let program = single_fn_program(
@@ -11387,9 +11459,11 @@ mod tests {
             struct_def: Some(point_def),
             fields: vec![(EdnTag::from("x"), num_lit(1.0)), (EdnTag::from("y"), num_lit(2.0))],
           },
+          location: None,
         }),
         trait_def: binary_trait,
       },
+      location: None,
     };
 
     let program = single_fn_program("test.lint", "bad-dyn-box", vec![], dyn_ty, vec![bad_dyn_box]);
@@ -11419,6 +11493,7 @@ mod tests {
         callee_def: Arc::from("parse-cirru-edn"),
         args: vec![str_lit("|1")],
       },
+      location: None,
     };
     let forged_global = TypedExpr {
       // Forged static `Unit` annotation on a `Dynamic`-carrying global ref!
@@ -11428,10 +11503,12 @@ mod tests {
         def: Arc::from("&impl:get"),
         def_id: None,
       },
+      location: None,
     };
     let do_block = TypedExpr {
       ty: num_ty(),
       kind: TypedExprKind::Do(vec![forged_call, forged_global, num_lit(0.0)]),
+      location: None,
     };
 
     let program = single_fn_program("test.lint", "forged-dyn-in-do", vec![], num_ty(), vec![do_block]);
@@ -11452,6 +11529,7 @@ mod tests {
     let js_expr = TypedExpr {
       ty: str_ty(),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Typeof(Box::new(str_lit("hi")))),
+      location: None,
     };
     let probe_fn = TypedFn {
       params: vec![],
@@ -11529,6 +11607,7 @@ mod tests {
         body: Box::new(str_lit("ok")),
         is_async: false,
       }),
+      location: None,
     };
     let try_js_fn = TypedFn {
       params: vec![],
@@ -11578,6 +11657,7 @@ mod tests {
             struct_def: Some(user_def),
             fields: vec![(EdnTag::from("x"), num_lit(1.0)), (EdnTag::from("y"), num_lit(2.0))],
           },
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: point_ty,
@@ -11585,8 +11665,10 @@ mod tests {
             struct_def: Some(point_def),
             fields: vec![(EdnTag::from("x"), num_lit(3.0)), (EdnTag::from("y"), num_lit(4.0))],
           },
+          location: None,
         }),
       },
+      location: None,
     };
 
     let opt_num_ty = core_option_type(num_ty());
@@ -11605,6 +11687,7 @@ mod tests {
             callee_def: Arc::from("Some"),
             args: vec![num_lit(1.0)],
           },
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: res_str_ty,
@@ -11614,8 +11697,10 @@ mod tests {
             variant_index: Some(1),
             payloads: vec![str_lit("hi")],
           },
+          location: None,
         }),
       },
+      location: None,
     };
 
     // `(&enum:assoc (Some 1) 1 |bad)` must fail payload slot type check!
@@ -11631,11 +11716,13 @@ mod tests {
               callee_def: Arc::from("Some"),
               args: vec![num_lit(1.0)],
             },
+            location: None,
           },
           num_lit(1.0),
           str_lit("bad"),
         ],
       },
+      location: None,
     };
 
     // Forged `String` annotation on `(&enum:nth (Some 1) 1)` (whose slot is `Number`) must fail!
@@ -11651,10 +11738,12 @@ mod tests {
               callee_def: Arc::from("Some"),
               args: vec![num_lit(1.0)],
             },
+            location: None,
           },
           num_lit(1.0),
         ],
       },
+      location: None,
     };
 
     let program1 = single_fn_program(
@@ -11718,6 +11807,7 @@ mod tests {
         elem_ty: num_ty(),
         elements: vec![num_lit(1.0), num_lit(2.0)],
       },
+      location: None,
     };
 
     // Valid `(&apply-proc "|&+" ([] 1 2))` synthesizing `Number`.
@@ -11728,6 +11818,7 @@ mod tests {
         callee_def: Arc::from("&apply-proc"),
         args: vec![str_lit("&+"), num_list_lit.clone()],
       },
+      location: None,
     };
     let ok_program = single_fn_program("test.lint", "ok-apply-proc", vec![], num_ty(), vec![valid_apply]);
     assert!(verify_typed_program(&ok_program).is_ok(), "expected valid &apply-proc to pass lint");
@@ -11740,6 +11831,7 @@ mod tests {
         callee_def: Arc::from("&apply-proc"),
         args: vec![str_lit("&+")],
       },
+      location: None,
     };
     let bad_name_ty = TypedExpr {
       ty: num_ty(),
@@ -11748,6 +11840,7 @@ mod tests {
         callee_def: Arc::from("&method-spread"),
         args: vec![num_lit(1.0), num_list_lit.clone()],
       },
+      location: None,
     };
     let bad_tail_ty = TypedExpr {
       ty: num_ty(),
@@ -11756,6 +11849,7 @@ mod tests {
         callee_def: Arc::from("&method-spread"),
         args: vec![str_lit("count"), num_lit(1.0)],
       },
+      location: None,
     };
     let dyn_leak = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Dynamic),
@@ -11764,6 +11858,7 @@ mod tests {
         callee_def: Arc::from("&method-spread"),
         args: vec![str_lit("count"), num_list_lit.clone()],
       },
+      location: None,
     };
     let forged_proc_ret = TypedExpr {
       ty: str_ty(),
@@ -11772,18 +11867,21 @@ mod tests {
         callee_def: Arc::from("&apply-proc"),
         args: vec![str_lit("&+"), num_list_lit],
       },
+      location: None,
     };
     let tup_num_str = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), str_ty()]))),
       kind: TypedExprKind::TupleLiteral {
         elements: vec![num_lit(7.0), str_lit("ok")],
       },
+      location: None,
     };
     let spread_tup_args = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![tup_num_str.ty.clone(), num_ty()]))),
       kind: TypedExprKind::TupleLiteral {
         elements: vec![tup_num_str, num_lit(1.0)],
       },
+      location: None,
     };
     let forged_tuple_nth = TypedExpr {
       ty: num_ty(),
@@ -11792,6 +11890,7 @@ mod tests {
         callee_def: Arc::from("&apply-proc"),
         args: vec![str_lit("&list:nth"), spread_tup_args],
       },
+      location: None,
     };
 
     let bad_program = single_fn_program(
@@ -12118,6 +12217,7 @@ mod tests {
         callee_def: Arc::from("add2"),
         args: vec![num_lit(1.0), str_lit("forged")],
       },
+      location: None,
     };
     let forged_bad_arity = TypedExpr {
       ty: num_ty(),
@@ -12126,6 +12226,7 @@ mod tests {
         callee_def: Arc::from("add2"),
         args: vec![num_lit(1.0)],
       },
+      location: None,
     };
     let main_fn = TypedFn {
       params: vec![],
@@ -12230,6 +12331,7 @@ mod tests {
         sym: Arc::from("receiver"),
         idx: 1,
       },
+      location: None,
     };
     let scope = LocalScope::from([((Arc::from("receiver"), 1), receiver_ty)]);
     let ctx = FnVerifyCtx {
@@ -12249,6 +12351,7 @@ mod tests {
           field: EdnTag::new(field),
           field_index: Some(index),
         },
+        location: None,
       };
       let mut report = CoreLintReport::default();
       let mut errors = Vec::new();
@@ -12352,6 +12455,7 @@ mod tests {
     let local = |sym: &str, idx: u16| TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("test.lint/Mixed"), Arc::new(vec![]))),
       kind: TypedExprKind::Local { sym: Arc::from(sym), idx },
+      location: None,
     };
     let forged = TypedExpr {
       ty: bool_ty(),
@@ -12362,6 +12466,7 @@ mod tests {
             proc: CalcitProc::StructQuestion,
             args: vec![local("v", 1)],
           },
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: bool_ty(),
@@ -12372,12 +12477,15 @@ mod tests {
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::StructDef(make_point_struct_def())),
                 kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(make_point_struct_def())),
+                location: None,
               },
             ],
           },
+          location: None,
         }),
         else_branch: Box::new(bool_lit(false)),
       },
+      location: None,
     };
     let mut scope: LocalScope = HashMap::new();
     scope.insert((Arc::from("v"), 1), local("v", 1).ty);
@@ -12411,9 +12519,11 @@ mod tests {
             sym: Arc::from("f"),
             idx: 1,
           },
+          location: None,
         }),
         args: vec![num_lit(1.0)],
       },
+      location: None,
     };
     let mut scope: LocalScope = HashMap::new();
     scope.insert((Arc::from("f"), 1), Arc::new(CalcitTypeAnnotation::Dynamic));
@@ -12534,8 +12644,10 @@ mod tests {
             sym: Arc::from("s"),
             idx: 1,
           },
+          location: None,
         }],
       },
+      location: None,
     };
     let (_, else_scope) = narrow_scopes_for_if(&ctx, &nil_check, &scope);
     assert_eq!(
@@ -12554,8 +12666,10 @@ mod tests {
             sym: Arc::from("t"),
             idx: 2,
           },
+          location: None,
         }],
       },
+      location: None,
     };
     let (then_scope, _) = narrow_scopes_for_if(&ctx, &list_check, &scope);
     let expected_skolem_list = Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::TypeVar(Arc::from(
@@ -12581,8 +12695,10 @@ mod tests {
             sym: Arc::from("p"),
             idx: 3,
           },
+          location: None,
         }],
       },
+      location: None,
     };
     let (then_scope, _) = narrow_scopes_for_if(&ctx, &struct_check, &scope);
     assert_eq!(
@@ -12634,6 +12750,7 @@ mod tests {
         body: vec![TypedExpr {
           ty: str_ty(),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("oops"))),
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -12747,6 +12864,7 @@ mod tests {
                 elem_ty: num_ty(),
                 elements: vec![],
               },
+              location: None,
             },
             num_lit(0.0),
             num_lit(99.0),
@@ -12756,9 +12874,11 @@ mod tests {
                 sym: Arc::from("bad_cb"),
                 idx: 77,
               },
+              location: None,
             },
           ],
         },
+        location: None,
       };
       let mut bad_fold_scope = LocalScope::new();
       bad_fold_scope.insert((Arc::from("bad_cb"), 77), bad_reducer_ty);
@@ -12809,14 +12929,17 @@ mod tests {
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::Bool),
                 kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+                location: None,
               },
               str_lit("stop"),
             ],
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
       }),
+      location: None,
     };
     let wrong_payload_fold = TypedExpr {
       ty: num_ty(),
@@ -12829,12 +12952,14 @@ mod tests {
               elem_ty: num_ty(),
               elements: vec![],
             },
+            location: None,
           },
           num_lit(0.0),
           num_lit(99.0),
           str_payload_reducer,
         ],
       },
+      location: None,
     };
     let mut wrong_pay_errs = Vec::new();
     let _ = verify_expr(
@@ -13004,6 +13129,7 @@ mod tests {
               val_ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![num_ty(), num_ty()]))),
               entries: vec![],
             },
+            location: None,
           },
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![
@@ -13015,13 +13141,16 @@ mod tests {
                 TypedExpr {
                   ty: Arc::new(CalcitTypeAnnotation::Tag),
                   kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("a"))),
+                  location: None,
                 },
                 num_lit(0.0),
               ],
             },
+            location: None,
           },
         ],
       },
+      location: None,
     };
     let mut dissoc_in_errs = Vec::new();
     let _ = verify_expr(&ctx, &stale_dissoc_in, &LocalScope::new(), &mut dummy_report, &mut dissoc_in_errs);
@@ -13037,6 +13166,7 @@ mod tests {
         proc: CalcitProc::NativeImplNew,
         args: vec![num_lit(42.0)],
       },
+      location: None,
     };
     let mut bad_impl_errs = Vec::new();
     let _ = verify_expr(&ctx, &bad_impl_new, &LocalScope::new(), &mut dummy_report, &mut bad_impl_errs);
@@ -13253,6 +13383,7 @@ mod tests {
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::Bool),
                 kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+                location: None,
               },
               TypedExpr {
                 ty: num_ty(),
@@ -13260,13 +13391,16 @@ mod tests {
                   sym: Arc::from("x"),
                   idx: 2,
                 },
+                location: None,
               },
             ],
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
       }),
+      location: None,
     };
     let nil_init_fold = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Nullable(num_ty(), crate::calcit::NullableOrigin::Inferred)),
@@ -13279,15 +13413,18 @@ mod tests {
               elem_ty: num_ty(),
               elements: vec![],
             },
+            location: None,
           },
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Nil),
             kind: TypedExprKind::Literal(TypedLiteral::Nil),
+            location: None,
           },
           num_lit(0.0),
           poly_nullable_reducer,
         ],
       },
+      location: None,
     };
     let mut nil_fold_errs = Vec::new();
     let _ = verify_expr(&ctx, &nil_init_fold, &LocalScope::new(), &mut dummy_report, &mut nil_fold_errs);
@@ -13362,6 +13499,7 @@ mod tests {
                   sym: Arc::from("e"),
                   idx: 0,
                 },
+                location: None,
               }),
               enum_def: None,
               arms: vec![TypedMatchArm {
@@ -13369,9 +13507,11 @@ mod tests {
                 body: TypedExpr {
                   ty: Arc::new(CalcitTypeAnnotation::Number),
                   kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                  location: None,
                 },
               }],
             },
+            location: None,
           },
           TypedExpr {
             ty: any_enum_ty.clone(),
@@ -13384,17 +13524,21 @@ mod tests {
                     sym: Arc::from("e"),
                     idx: 0,
                   },
+                  location: None,
                 },
                 TypedExpr {
                   ty: Arc::new(CalcitTypeAnnotation::Number),
                   kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                  location: None,
                 },
                 TypedExpr {
                   ty: Arc::new(CalcitTypeAnnotation::Number),
                   kind: TypedExprKind::Literal(TypedLiteral::Number(9.0)),
+                  location: None,
                 },
               ],
             },
+            location: None,
           },
         ],
       }),
@@ -13447,8 +13591,10 @@ mod tests {
                 sym: Arc::from("f"),
                 idx: 0,
               },
+              location: None,
             }],
           },
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: dyn_ty.clone(),
@@ -13459,18 +13605,23 @@ mod tests {
                 sym: Arc::from("f"),
                 idx: 0,
               },
+              location: None,
             }),
             args: vec![TypedExpr {
               ty: Arc::new(CalcitTypeAnnotation::Number),
               kind: TypedExprKind::Literal(TypedLiteral::Number(42.0)),
+              location: None,
             }],
           },
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Nil),
           kind: TypedExprKind::Literal(TypedLiteral::Nil),
+          location: None,
         }),
       },
+      location: None,
     };
     let mut report = CoreLintReport::default();
     let mut errs1 = Vec::new();
@@ -13528,8 +13679,10 @@ mod tests {
                 sym: Arc::from("f"),
                 idx: 0,
               },
+              location: None,
             }],
           },
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: dyn_ty.clone(),
@@ -13545,6 +13698,7 @@ mod tests {
                 sym: Arc::from("explicit_fn"),
                 idx: 1,
               },
+              location: None,
             }),
             body: vec![TypedExpr {
               ty: dyn_ty.clone(),
@@ -13555,17 +13709,22 @@ mod tests {
                     sym: Arc::from("f"),
                     idx: 0,
                   },
+                  location: None,
                 }),
                 args: vec![],
               },
+              location: None,
             }],
           },
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Nil),
           kind: TypedExprKind::Literal(TypedLiteral::Nil),
+          location: None,
         }),
       },
+      location: None,
     };
     let scope_shadow = LocalScope::from([
       ((Arc::from("f"), 0), dyn_ty.clone()),
@@ -13603,9 +13762,11 @@ mod tests {
             sym: Arc::from("h"),
             idx: 0,
           },
+          location: None,
         }),
         args: vec![],
       },
+      location: None,
     };
     let mut errs_host = Vec::new();
     let res_host = verify_expr(&ctx_js, &call_host_expr, &scope_host, &mut report, &mut errs_host);
@@ -13625,6 +13786,7 @@ mod tests {
             sym: Arc::from("h"),
             idx: 0,
           },
+          location: None,
         }),
         args: vec![TypedExpr {
           ty: never_ty.clone(),
@@ -13632,8 +13794,10 @@ mod tests {
             sym: Arc::from("never_arg"),
             idx: 1,
           },
+          location: None,
         }],
       },
+      location: None,
     };
     let mut scope_host_div = scope_host.clone();
     scope_host_div.insert((Arc::from("never_arg"), 1), never_ty.clone());
@@ -13661,8 +13825,10 @@ mod tests {
                 sym: Arc::from("v"),
                 idx: 0,
               },
+              location: None,
             }],
           },
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -13679,8 +13845,10 @@ mod tests {
                       sym: Arc::from("v"),
                       idx: 0,
                     },
+                    location: None,
                   }],
                 },
+                location: None,
               },
               TypedExpr {
                 ty: dyn_ty.clone(),
@@ -13695,17 +13863,22 @@ mod tests {
                       def: Arc::from("Option"),
                       def_id: None,
                     },
+                    location: None,
                   }],
                 },
+                location: None,
               },
             ],
           },
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Bool),
           kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+          location: None,
         }),
       },
+      location: None,
     };
     let (then_opt_scope, _) = narrow_scopes_for_if(&ctx, &compound_opt_cond, &scope_opt);
     assert_eq!(
@@ -13725,6 +13898,7 @@ mod tests {
             sym: Arc::from("e"),
             idx: 0,
           },
+          location: None,
         }),
         enum_def: None,
         arms: vec![
@@ -13737,6 +13911,7 @@ mod tests {
             body: TypedExpr {
               ty: Arc::new(CalcitTypeAnnotation::Number),
               kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+              location: None,
             },
           },
           TypedMatchArm {
@@ -13744,10 +13919,12 @@ mod tests {
             body: TypedExpr {
               ty: Arc::new(CalcitTypeAnnotation::String),
               kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("oops"))),
+              location: None,
             },
           },
         ],
       },
+      location: None,
     };
     let mut errs4 = Vec::new();
     let _ = verify_expr(&ctx, &bad_match_expr, &scope_enum, &mut report, &mut errs4);
@@ -13802,5 +13979,119 @@ mod tests {
     );
     let report = verify_typed_program(&lowered).expect("verify shadowed Option field projection");
     assert!(report.definitions_checked >= 3);
+  }
+
+  #[test]
+  fn core_lint_distinguishes_direct_inherited_and_absent_locations() {
+    let empty_fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Number),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+    })));
+    let make_single_fn_program = |name: &str, body_expr: TypedExpr| -> TypedProgram {
+      TypedProgram {
+        modules: BTreeMap::from([(
+          Arc::from("demo.loc"),
+          TypedModule {
+            namespace: Arc::from("demo.loc"),
+            defs: BTreeMap::from([(
+              Arc::from(name),
+              TypedDef {
+                ns: Arc::from("demo.loc"),
+                name: Arc::from(name),
+                effects: TypedEffects::default(),
+                schema: empty_fn_schema.clone(),
+                kind: TypedDefKind::Function(TypedFn {
+                  params: vec![],
+                  rest_param: None,
+                  return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                  is_async: false,
+                  export_kind: TypedExportKind::Normal,
+                  body: vec![body_expr],
+                }),
+              },
+            )]),
+          },
+        )]),
+        external_schemas: BTreeMap::new(),
+      }
+    };
+
+    // 1. Direct error on a located expression renders `@coord` (`location_inherited == false`).
+    let direct_prog = make_single_fn_program(
+      "direct",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        location: Some(Arc::new(crate::calcit::NodeLocation::new(
+          Arc::from("demo.loc"),
+          Arc::from("direct"),
+          Arc::from(vec![2, 1]),
+        ))),
+      },
+    );
+    let direct_errs = verify_typed_program(&direct_prog).expect_err("direct dynamic error expected");
+    let direct_dyn = direct_errs
+      .iter()
+      .find(|e| e.kind == CoreLintErrorKind::DynamicLeakage)
+      .expect("direct dynamic error");
+    assert!(!direct_dyn.location_inherited);
+    assert!(direct_dyn.to_string().contains("demo.loc/direct @2.1 [dynamic-leakage]"));
+
+    // 2. Error on an unlocated child inside a located parent renders `~@coord` (`location_inherited == true`).
+    let inherited_prog = make_single_fn_program(
+      "inherited",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Do(vec![TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          location: None,
+        }]),
+        location: Some(Arc::new(crate::calcit::NodeLocation::new(
+          Arc::from("demo.loc"),
+          Arc::from("inherited"),
+          Arc::from(vec![4, 0]),
+        ))),
+      },
+    );
+    let inherited_errs = verify_typed_program(&inherited_prog).expect_err("inherited dynamic error expected");
+    let inherited_dyn = inherited_errs
+      .iter()
+      .find(|e| e.kind == CoreLintErrorKind::DynamicLeakage)
+      .expect("inherited dynamic error");
+    assert!(inherited_dyn.location_inherited);
+    assert!(inherited_dyn.to_string().contains("demo.loc/inherited ~@4.0 [dynamic-leakage]"));
+
+    // 3. Error with no location anywhere has `location == None` and `location_inherited == false`.
+    let unlocated_prog = make_single_fn_program(
+      "unlocated",
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Dynamic),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        location: None,
+      },
+    );
+    let unlocated_errs = verify_typed_program(&unlocated_prog).expect_err("unlocated dynamic error expected");
+    for err in &unlocated_errs {
+      assert!(err.location.is_none());
+      assert!(!err.location_inherited, "unlocated error must never set location_inherited");
+    }
+  }
+
+  #[test]
+  fn normalize_core_lint_owner_preserves_operator_names_while_stripping_lambda_suffixes() {
+    assert_eq!(normalize_core_lint_owner("demo.ops/<="), "demo.ops/<=");
+    assert_eq!(normalize_core_lint_owner("demo.ops/<"), "demo.ops/<");
+    assert_eq!(normalize_core_lint_owner("demo.ops/<=/<lambda>"), "demo.ops/<=");
+    assert_eq!(normalize_core_lint_owner("demo.app/f/<lambda>/<lambda>"), "demo.app/f");
   }
 }

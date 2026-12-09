@@ -652,6 +652,90 @@ impl TypedJsHostOp {
 pub struct TypedExpr {
   pub ty: Arc<CalcitTypeAnnotation>,
   pub kind: TypedExprKind,
+  pub location: Option<Arc<crate::calcit::NodeLocation>>,
+}
+
+impl TypedExpr {
+  pub fn new(ty: Arc<CalcitTypeAnnotation>, kind: TypedExprKind) -> Self {
+    Self { ty, kind, location: None }
+  }
+
+  pub fn with_location(mut self, location: Option<Arc<crate::calcit::NodeLocation>>) -> Self {
+    if self.location.is_none() {
+      self.location = location;
+    }
+    self
+  }
+}
+
+/// Format an optional node coordinate as `" @<coord>"`, `" ~@<coord>"` (when inherited from an
+/// enclosing expression), or `""`.
+pub fn format_location_suffix_with_origin(loc: Option<&crate::calcit::NodeLocation>, inherited: bool) -> String {
+  match loc {
+    Some(loc) => {
+      let coord = loc.coord_string();
+      if coord.is_empty() {
+        String::new()
+      } else if inherited {
+        format!(" ~@{coord}")
+      } else {
+        format!(" @{coord}")
+      }
+    }
+    None => String::new(),
+  }
+}
+
+/// Format an optional node coordinate as `" @<coord>"` or `""`.
+pub fn format_location_suffix(loc: Option<&crate::calcit::NodeLocation>) -> String {
+  format_location_suffix_with_origin(loc, false)
+}
+
+fn extract_expr_location(expr: &Calcit) -> Option<Arc<crate::calcit::NodeLocation>> {
+  match expr {
+    Calcit::Symbol { .. } | Calcit::Local(_) => expr.get_location().map(Arc::new),
+    Calcit::List(items) => {
+      let head = items.first()?;
+      if matches!(head, Calcit::Method(..))
+        && let Some(loc) = items.get(1).and_then(extract_expr_location)
+      {
+        let mut coord = (*loc.coord).clone();
+        coord.pop();
+        return Some(Arc::new(crate::calcit::NodeLocation::new(
+          loc.ns.clone(),
+          loc.def.clone(),
+          Arc::from(coord),
+        )));
+      }
+      if let Some(loc) = head.get_location() {
+        if items.len() == 2
+          && matches!(head, Calcit::Symbol { sym, .. } if sym.as_ref() == "deref")
+          && items.get(1).and_then(Calcit::get_location).is_some_and(|operand| operand == loc)
+        {
+          return Some(Arc::new(loc));
+        }
+        let mut coord = (*loc.coord).clone();
+        coord.pop();
+        return Some(Arc::new(crate::calcit::NodeLocation::new(loc.ns, loc.def, Arc::from(coord))));
+      }
+      for (idx, item) in items.iter().enumerate() {
+        if let Some(child_loc) = extract_expr_location(item)
+          && !child_loc.coord.is_empty()
+          && child_loc.coord.last() == Some(&(idx as u16))
+        {
+          let mut coord = (*child_loc.coord).clone();
+          coord.pop();
+          return Some(Arc::new(crate::calcit::NodeLocation::new(
+            child_loc.ns.clone(),
+            child_loc.def.clone(),
+            Arc::from(coord),
+          )));
+        }
+      }
+      None
+    }
+    _ => None,
+  }
 }
 
 /// Expression forms in Typed Core IR.
@@ -1796,6 +1880,7 @@ pub fn lower_definition(
       kind: TypedDefKind::Const(TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Tag),
         kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag(name.clone()))),
+        location: None,
       }),
     });
   }
@@ -1817,6 +1902,7 @@ pub fn lower_definition(
       TypedDefKind::Const(TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Tag),
         kind: TypedExprKind::Literal(TypedLiteral::Tag(def.name.clone())),
+        location: None,
       })
     }
     Calcit::Trait(def) => TypedDefKind::TraitDef(def.clone()),
@@ -1846,6 +1932,7 @@ pub fn lower_definition(
           .unwrap_or_else(|| TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Unit),
             kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            location: None,
           });
         let value_ty = match schema.as_ref() {
           CalcitTypeAnnotation::Ref(inner, _) if !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic) => {
@@ -1887,6 +1974,7 @@ pub fn lower_definition(
         TypedDefKind::Const(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Tag),
           kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag(name.clone()))),
+          location: None,
         })
       }
       Some(Calcit::Proc(CalcitProc::NativeTraitNew)) => {
@@ -2263,6 +2351,7 @@ fn lower_impl_new_form(ns: &str, name: &str, items: &CalcitList, compiled: &prog
           TypedExpr {
             ty: fn_type_from_typed_fn(&lambda),
             kind: TypedExprKind::Lambda(lambda),
+            location: None,
           }
         }
         _ => lower_expr(raw_method, &mut scope, compiled),
@@ -2715,34 +2804,53 @@ fn lower_expr(
   scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
   compiled: &program::CompiledProgram,
 ) -> TypedExpr {
+  let mut lowered = lower_expr_inner(expr, scope, compiled);
+  if lowered.location.is_none() {
+    lowered.location = extract_expr_location(expr);
+  }
+  lowered
+}
+
+fn lower_expr_inner(
+  expr: &Calcit,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
   match expr {
     Calcit::Unit => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Unit),
       kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
     },
     Calcit::Nil => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Nil),
       kind: TypedExprKind::Literal(TypedLiteral::Nil),
+      location: None,
     },
     Calcit::Bool(b) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
       kind: TypedExprKind::Literal(TypedLiteral::Bool(*b)),
+      location: None,
     },
     Calcit::Number(n) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Number),
       kind: TypedExprKind::Literal(TypedLiteral::Number(*n)),
+      location: None,
     },
     Calcit::Str(s) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::Literal(TypedLiteral::Str(s.clone())),
+      location: None,
     },
     Calcit::Tag(t) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Tag),
       kind: TypedExprKind::Literal(TypedLiteral::Tag(t.clone())),
+      location: None,
     },
     Calcit::Buffer(b) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Buffer),
       kind: TypedExprKind::Literal(TypedLiteral::Buffer(Arc::from(&b[..]))),
+      location: None,
     },
     Calcit::Local(local) => {
       let ty = if let Some(override_ty) = scope.get(&(Arc::from(format!("#override:{}", local.sym)), local.idx)) {
@@ -2799,6 +2907,7 @@ fn lower_expr(
           sym: local.sym.clone(),
           idx: local.idx,
         },
+        location: None,
       }
     }
     Calcit::Proc(proc) => lower_proc_as_lambda(*proc),
@@ -2809,6 +2918,7 @@ fn lower_expr(
         def: name.clone(),
         def_id: None,
       },
+      location: None,
     },
     Calcit::Import(import) => {
       if let Some(js_import) = lower_js_module_import_ref(import) {
@@ -2822,23 +2932,28 @@ fn lower_expr(
           def: import.def.clone(),
           def_id: import.def_id,
         },
+        location: None,
       }
     }
     Calcit::RawCode(RawCodeType::Js, code) => TypedExpr {
       ty: js_host_type_for_global(code.as_ref()),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name: code.clone() }),
+      location: None,
     },
     Calcit::StructDef(def) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::StructDef(def.clone())),
       kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(def.clone())),
+      location: None,
     },
     Calcit::EnumDef(def) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::EnumDef(def.clone())),
       kind: TypedExprKind::TypeValue(TypedTypeValue::EnumDef(def.clone())),
+      location: None,
     },
     Calcit::Trait(def) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Trait(def.clone())),
       kind: TypedExprKind::TypeValue(TypedTypeValue::Trait(def.clone())),
+      location: None,
     },
     Calcit::Impl(impl_def) => {
       let impl_ty = Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Impl(impl_def.clone()))));
@@ -2846,6 +2961,7 @@ fn lower_expr(
         TypedExpr {
           ty: impl_ty,
           kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(impl_def.clone())),
+          location: None,
         }
       } else {
         let lowered_impl = lower_runtime_impl_def(impl_def, compiled);
@@ -2853,10 +2969,12 @@ fn lower_expr(
           Some(trait_def) => TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone())),
             kind: TypedExprKind::TypeValue(TypedTypeValue::Trait(trait_def.clone())),
+            location: None,
           },
           None => TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Tag),
             kind: TypedExprKind::Literal(TypedLiteral::Tag(lowered_impl.name)),
+            location: None,
           },
         };
         let mut args = Vec::with_capacity(1 + lowered_impl.methods.len());
@@ -2871,10 +2989,12 @@ fn lower_expr(
                 TypedExpr {
                   ty: tag_ty,
                   kind: TypedExprKind::Literal(TypedLiteral::Tag(field_tag)),
+                  location: None,
                 },
                 method_expr,
               ],
             },
+            location: None,
           });
         }
         TypedExpr {
@@ -2883,6 +3003,7 @@ fn lower_expr(
             proc: CalcitProc::NativeImplNew,
             args,
           },
+          location: None,
         }
       }
     }
@@ -2896,6 +3017,7 @@ fn lower_expr(
       TypedExpr {
         ty: fn_type_from_typed_fn_with_hint(&lambda, embedded.as_deref()),
         kind: TypedExprKind::Lambda(lambda),
+        location: None,
       }
     }
     Calcit::Struct(struct_val) => {
@@ -2913,6 +3035,7 @@ fn lower_expr(
           struct_def: Some(struct_val.struct_ref.clone()),
           fields,
         },
+        location: None,
       }
     }
     Calcit::Enum(enum_val) => {
@@ -2938,6 +3061,7 @@ fn lower_expr(
           variant_index,
           payloads,
         },
+        location: None,
       }
     }
     Calcit::Map(map) => {
@@ -2952,6 +3076,7 @@ fn lower_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
+        location: None,
       }
     }
     Calcit::Set(set) => {
@@ -2962,6 +3087,7 @@ fn lower_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone())),
         kind: TypedExprKind::SetLiteral { elem_ty, elements },
+        location: None,
       }
     }
     Calcit::List(items) => lower_list_expr(items, scope, compiled),
@@ -2969,6 +3095,7 @@ fn lower_expr(
     other => TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(other.clone()),
+      location: None,
     },
   }
 }
@@ -2982,6 +3109,7 @@ fn lower_list_expr(
     return TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Unit),
       kind: TypedExprKind::Do(vec![]),
+      location: None,
     };
   };
 
@@ -2999,6 +3127,7 @@ fn lower_list_expr(
         return TypedExpr {
           ty,
           kind: TypedExprKind::Do(body),
+          location: None,
         };
       }
       let saved = scope.clone();
@@ -3010,6 +3139,7 @@ fn lower_list_expr(
       let mut init = TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       };
       if let Some(Calcit::List(pair)) = items.get(1)
         && let (Some(Calcit::Local(local)), Some(raw_init)) = (pair.first(), pair.get(1))
@@ -3039,6 +3169,7 @@ fn lower_list_expr(
               init: Box::new(wire_init),
               body,
             },
+            location: None,
           };
         }
         init = if matches!(
@@ -3067,6 +3198,7 @@ fn lower_list_expr(
             TypedExpr {
               ty: fn_ty,
               kind: TypedExprKind::Lambda(lambda),
+              location: None,
             }
           } else if let Calcit::Fn { info, .. } = raw_init
             && let Some(asserted_fn) = find_assert_type_for_local(&local.sym, local.idx, items.iter().skip(2))
@@ -3087,6 +3219,7 @@ fn lower_list_expr(
             TypedExpr {
               ty: fn_ty,
               kind: TypedExprKind::Lambda(lambda),
+              location: None,
             }
           } else {
             lower_expr(raw_init, scope, compiled)
@@ -3193,20 +3326,24 @@ fn lower_list_expr(
           init: Box::new(init),
           body,
         },
+        location: None,
       }
     }
     Calcit::Syntax(CalcitSyntax::If, _) => {
       let cond = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Bool),
         kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+        location: None,
       });
       let then_branch = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       });
       let else_branch = items.get(3).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       });
       let ty = merge_branch_never_type_args(&then_branch.ty, &else_branch.ty);
       TypedExpr {
@@ -3216,6 +3353,7 @@ fn lower_list_expr(
           then_branch: Box::new(then_branch),
           else_branch: Box::new(else_branch),
         },
+        location: None,
       }
     }
     Calcit::Syntax(CalcitSyntax::Match, _) => {
@@ -3228,6 +3366,7 @@ fn lower_list_expr(
       let mut inner = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       });
       if let Some(type_form) = items.get(2) {
         let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
@@ -3251,6 +3390,7 @@ fn lower_list_expr(
       let mut inner = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       });
       if let Some(type_form) = items.get(2) {
         let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
@@ -3269,6 +3409,7 @@ fn lower_list_expr(
             return TypedExpr {
               ty: parsed,
               kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::UnsafeCoerce(Box::new(inner))),
+              location: None,
             };
           }
         }
@@ -3289,6 +3430,7 @@ fn lower_list_expr(
       items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       })
     }
     Calcit::Proc(CalcitProc::Recur) => {
@@ -3296,16 +3438,19 @@ fn lower_list_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Never),
         kind: TypedExprKind::Recur(args),
+        location: None,
       }
     }
     Calcit::Syntax(CalcitSyntax::Reset, _) => {
       let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       });
       let mut value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       });
       if let CalcitTypeAnnotation::Ref(inner, _) = CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref()
         && !matches!(inner.as_ref(), CalcitTypeAnnotation::Dynamic)
@@ -3324,6 +3469,7 @@ fn lower_list_expr(
           target: Box::new(target),
           value: Box::new(value),
         },
+        location: None,
       }
     }
     Calcit::Syntax(CalcitSyntax::Defn, _) => {
@@ -3355,11 +3501,13 @@ fn lower_list_expr(
       TypedExpr {
         ty: fn_type_from_typed_fn_with_hint(&lambda, embedded.as_deref()),
         kind: TypedExprKind::Lambda(lambda),
+        location: None,
       }
     }
     Calcit::Syntax(CalcitSyntax::HintFn, _) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Unit),
       kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
     },
     Calcit::Syntax(CalcitSyntax::JsCast, _) => lower_js_cast_expr(false, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJsCast, _) => lower_js_cast_expr(true, items, scope, compiled),
@@ -3373,11 +3521,13 @@ fn lower_list_expr(
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Typeof(Box::new(inner))),
+          location: None,
         }
       } else {
         TypedExpr {
           ty: js_nullish_host_type(),
           kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::GlobalCall { name: code.clone(), args }),
+          location: None,
         }
       }
     }
@@ -3399,11 +3549,13 @@ fn lower_list_expr(
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(slot_tys))),
           kind: TypedExprKind::TupleLiteral { elements },
+          location: None,
         }
       } else {
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::List(elem_ty.clone())),
           kind: TypedExprKind::ListLiteral { elem_ty, elements },
+          location: None,
         }
       }
     }
@@ -3413,6 +3565,7 @@ fn lower_list_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Set(elem_ty.clone())),
         kind: TypedExprKind::SetLiteral { elem_ty, elements },
+        location: None,
       }
     }
     Calcit::Proc(CalcitProc::NativeMap) => {
@@ -3425,6 +3578,7 @@ fn lower_list_expr(
             proc: CalcitProc::NativeMap,
             args,
           },
+          location: None,
         };
       }
       let mut entries = Vec::with_capacity(raw_args.len() / 2);
@@ -3436,6 +3590,7 @@ fn lower_list_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Map(key_ty.clone(), val_ty.clone())),
         kind: TypedExprKind::MapLiteral { key_ty, val_ty, entries },
+        location: None,
       }
     }
     Calcit::Proc(CalcitProc::NativeStructNew | CalcitProc::NativeStructImplTraits) => {
@@ -3446,6 +3601,7 @@ fn lower_list_expr(
         return TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::StructDef(def.clone())),
           kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(def)),
+          location: None,
         };
       }
       let proc = match head {
@@ -3456,6 +3612,7 @@ fn lower_list_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("struct-def")))),
         kind: TypedExprKind::CallProc { proc, args },
+        location: None,
       }
     }
     Calcit::Proc(CalcitProc::NativeEnumNew | CalcitProc::NativeEnumImplTraits) => {
@@ -3466,6 +3623,7 @@ fn lower_list_expr(
         return TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::EnumDef(def.clone())),
           kind: TypedExprKind::TypeValue(TypedTypeValue::EnumDef(def)),
+          location: None,
         };
       }
       let proc = match head {
@@ -3476,11 +3634,13 @@ fn lower_list_expr(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::tag("enum-def")))),
         kind: TypedExprKind::CallProc { proc, args },
+        location: None,
       }
     }
     Calcit::Proc(CalcitProc::NativeUnionNew) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Tag),
       kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("union-def"))),
+      location: None,
     },
     Calcit::Proc(CalcitProc::NativeStruct) => lower_struct_construct_expr(items, scope, compiled),
     Calcit::Proc(CalcitProc::NativeStructGet | CalcitProc::NativeStructNth) => lower_struct_field_get_expr(items, scope, compiled),
@@ -3516,6 +3676,7 @@ fn lower_list_expr(
           return TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::String),
             kind: TypedExprKind::Literal(TypedLiteral::Str(s)),
+            location: None,
           };
         }
       }
@@ -3538,6 +3699,7 @@ fn lower_list_expr(
               variant_index: Some(0),
               payloads,
             },
+            location: None,
           };
         }
       }
@@ -3550,6 +3712,7 @@ fn lower_list_expr(
         return TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::List(elem_ty)),
           kind: TypedExprKind::CallProc { proc: *proc, args },
+          location: None,
         };
       }
       if *proc == CalcitProc::NativeListNth
@@ -3568,6 +3731,7 @@ fn lower_list_expr(
             tuple: Box::new(tuple),
             index: n as usize,
           },
+          location: None,
         };
       }
       specialize_proc_hof_callbacks(*proc, &raw_args, &mut args, scope, compiled);
@@ -3575,6 +3739,7 @@ fn lower_list_expr(
       TypedExpr {
         ty,
         kind: TypedExprKind::CallProc { proc: *proc, args },
+        location: None,
       }
     }
     Calcit::Import(import) => {
@@ -3590,6 +3755,7 @@ fn lower_list_expr(
             binding: TypedJsImportedBinding::Namespace,
             alias: alias.clone(),
           }),
+          location: None,
         };
         let (args, spread_indices, _) = lower_args_with_spread(items.iter().skip(1), scope, compiled);
         return TypedExpr {
@@ -3601,6 +3767,7 @@ fn lower_list_expr(
             spread_indices,
             optional: false,
           }),
+          location: None,
         };
       }
       if let Some(js_import) = lower_js_module_import_ref(import) {
@@ -3611,6 +3778,7 @@ fn lower_list_expr(
             callee: Box::new(js_import),
             args,
           },
+          location: None,
         };
       }
       let raw_args: Vec<&Calcit> = items.iter().skip(1).collect();
@@ -3639,6 +3807,7 @@ fn lower_list_expr(
             method: Arc::from(method_name),
             args: extra_args,
           },
+          location: None,
         };
       }
       if import.ns.as_ref() == CORE_NS && import.def.as_ref() == "reset!" && args.len() == 2 {
@@ -3662,6 +3831,7 @@ fn lower_list_expr(
             target: Box::new(target),
             value: Box::new(value),
           },
+          location: None,
         };
       }
       if import.ns.as_ref() == CORE_NS && matches!(import.def.as_ref(), "add-watch" | "add-watch!") {
@@ -3671,6 +3841,7 @@ fn lower_list_expr(
             proc: CalcitProc::AddWatch,
             args,
           },
+          location: None,
         };
       }
       if import.ns.as_ref() == CORE_NS && matches!(import.def.as_ref(), "remove-watch" | "remove-watch!") {
@@ -3680,6 +3851,7 @@ fn lower_list_expr(
             proc: CalcitProc::RemoveWatch,
             args,
           },
+          location: None,
         };
       }
       if import.ns.as_ref() == CORE_NS
@@ -3699,6 +3871,7 @@ fn lower_list_expr(
             tuple: Box::new(tuple),
             index: n as usize,
           },
+          location: None,
         };
       }
       if let Some(js_expr) = try_lower_core_js_ffi_import_call(import, items, &raw_args, &mut args, scope, compiled) {
@@ -3724,6 +3897,7 @@ fn lower_list_expr(
           callee_def: import.def.clone(),
           args,
         },
+        location: None,
       }
     }
     Calcit::Registered(name) if matches!(name.as_ref(), "println" | "echo" | "eprintln") => {
@@ -3735,6 +3909,7 @@ fn lower_list_expr(
           callee_def: name.clone(),
           args,
         },
+        location: None,
       }
     }
     Calcit::Symbol { sym, .. }
@@ -3751,6 +3926,7 @@ fn lower_list_expr(
             proc: CalcitProc::AddWatch,
             args,
           },
+          location: None,
         },
         "remove-watch" | "remove-watch!" => TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Unit),
@@ -3758,6 +3934,7 @@ fn lower_list_expr(
             proc: CalcitProc::RemoveWatch,
             args,
           },
+          location: None,
         },
         _ => {
           let ty = match args.first().map(|a| a.ty.as_ref()) {
@@ -3771,6 +3948,7 @@ fn lower_list_expr(
               callee_def: Arc::from("swap!"),
               args,
             },
+            location: None,
           }
         }
       }
@@ -3793,6 +3971,7 @@ fn lower_list_expr(
       let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       });
       if let Some((field_index, field_ty)) = resolve_struct_field_by_name(&target.ty, field_name.as_ref()) {
         return TypedExpr {
@@ -3802,6 +3981,7 @@ fn lower_list_expr(
             field: EdnTag(field_name.clone()),
             field_index: Some(field_index),
           },
+          location: None,
         };
       }
       if !extract_external_traits_from_type(&target.ty).is_empty() {
@@ -3815,6 +3995,7 @@ fn lower_list_expr(
             prop: host_prop,
             optional: false,
           }),
+          location: None,
         };
       }
       let ty = match CalcitTypeAnnotation::expand_schema_alias(&target.ty).as_ref() {
@@ -3831,12 +4012,14 @@ fn lower_list_expr(
           method: field_name.clone(),
           args: vec![],
         },
+        location: None,
       }
     }
     Calcit::Method(method, MethodKind::Invoke(receiver_hint)) => {
       let mut receiver = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: DYNAMIC_TYPE.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Nil),
+        location: None,
       });
       let (mut args, spread_indices, raw_args) = lower_args_with_spread(items.iter().skip(2), scope, compiled);
       if spread_indices.is_empty()
@@ -3874,6 +4057,7 @@ fn lower_list_expr(
             spread_indices,
             optional: false,
           }),
+          location: None,
         };
       }
       TypedExpr {
@@ -3883,6 +4067,7 @@ fn lower_list_expr(
           method: method.clone(),
           args,
         },
+        location: None,
       }
     }
     _ => {
@@ -3919,6 +4104,7 @@ fn lower_list_expr(
           callee: Box::new(callee),
           args,
         },
+        location: None,
       }
     }
   }
@@ -3958,6 +4144,7 @@ fn lower_struct_construct_expr(
         proc: CalcitProc::NativeStruct,
         args,
       },
+      location: None,
     };
   }
   let ty = match &struct_def {
@@ -3967,6 +4154,7 @@ fn lower_struct_construct_expr(
   TypedExpr {
     ty,
     kind: TypedExprKind::StructConstruct { struct_def, fields },
+    location: None,
   }
 }
 
@@ -3990,6 +4178,7 @@ fn lower_direct_struct_def_call(
       struct_def: Some(struct_def.clone()),
       fields,
     },
+    location: None,
   }
 }
 
@@ -4001,6 +4190,7 @@ fn lower_struct_field_get_expr(
   let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   match items.first() {
     Some(Calcit::Proc(CalcitProc::NativeStructNth)) => {
@@ -4024,6 +4214,7 @@ fn lower_struct_field_get_expr(
           field,
           field_index,
         },
+        location: None,
       }
     }
     _ => {
@@ -4042,6 +4233,7 @@ fn lower_struct_field_get_expr(
           field,
           field_index,
         },
+        location: None,
       }
     }
   }
@@ -4055,6 +4247,7 @@ fn lower_struct_field_update_expr(
   let target = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let struct_def = target.ty.resolve_to_struct();
   let mut updates = Vec::new();
@@ -4116,6 +4309,7 @@ fn lower_struct_field_update_expr(
       target: Box::new(target),
       updates,
     },
+    location: None,
   }
 }
 
@@ -4143,6 +4337,7 @@ fn lower_enum_construct_expr(
       variant_index,
       payloads,
     },
+    location: None,
   }
 }
 
@@ -4167,6 +4362,7 @@ fn lower_direct_enum_def_call(
       variant_index,
       payloads,
     },
+    location: None,
   }
 }
 
@@ -4178,6 +4374,7 @@ fn lower_match_expr(
   let scrutinee = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
 
   // Preprocessed `match` has two shapes:
@@ -4287,6 +4484,7 @@ fn lower_match_expr(
       enum_def,
       arms,
     },
+    location: None,
   }
 }
 
@@ -4298,6 +4496,7 @@ fn lower_trait_call_expr(
   let trait_ref = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let method = items
     .get(2)
@@ -4306,6 +4505,7 @@ fn lower_trait_call_expr(
   let mut receiver = items.get(3).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let raw_extra: Vec<&Calcit> = items.iter().skip(4).collect();
   let mut args: Vec<TypedExpr> = raw_extra.iter().map(|e| lower_expr(e, scope, compiled)).collect();
@@ -4340,6 +4540,7 @@ fn lower_trait_call_expr(
       receiver: Box::new(receiver),
       args,
     },
+    location: None,
   }
 }
 
@@ -4351,11 +4552,13 @@ fn lower_dyn_box_expr(
   let value = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) else {
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   TypedExpr {
@@ -4364,6 +4567,7 @@ fn lower_dyn_box_expr(
       value: Box::new(value),
       trait_def,
     },
+    location: None,
   }
 }
 
@@ -4375,6 +4579,7 @@ fn lower_any_box_expr(
   let value = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let (type_key, type_hash) = if let Some(handle) = items.get(2).and_then(CompiledAnyTypeId::from_calcit_handle) {
     (handle.type_key.clone(), handle.type_hash)
@@ -4391,6 +4596,7 @@ fn lower_any_box_expr(
       type_key,
       type_hash,
     },
+    location: None,
   }
 }
 
@@ -4402,6 +4608,7 @@ fn lower_any_downcast_expr(
   let boxed = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Any),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let mut target_ty = items
     .get(2)
@@ -4460,6 +4667,7 @@ fn lower_any_downcast_expr(
       type_key,
       type_hash,
     },
+    location: None,
   }
 }
 
@@ -4503,6 +4711,7 @@ fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
     TypedExpr {
       ty: unit_ty.clone(),
       kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
     },
   );
   *branch = TypedExpr {
@@ -4512,8 +4721,10 @@ fn wrap_discarded_branch_in_unit(branch: &mut TypedExpr) {
       TypedExpr {
         ty: unit_ty,
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       },
     ]),
+    location: None,
   };
 }
 
@@ -5593,6 +5804,7 @@ fn lower_js_module_import_ref(import: &CalcitImport) -> Option<TypedExpr> {
           binding: TypedJsImportedBinding::Default,
           alias: alias.clone(),
         }),
+        location: None,
       })
     }
     ImportInfo::NsAs { alias, .. } if raw_ns.starts_with(['|', '"']) => {
@@ -5604,6 +5816,7 @@ fn lower_js_module_import_ref(import: &CalcitImport) -> Option<TypedExpr> {
           binding: TypedJsImportedBinding::Namespace,
           alias: alias.clone(),
         }),
+        location: None,
       };
       if import.def.is_empty() {
         Some(ns_mod)
@@ -5615,6 +5828,7 @@ fn lower_js_module_import_ref(import: &CalcitImport) -> Option<TypedExpr> {
             prop: import.def.clone(),
             optional: false,
           }),
+          location: None,
         })
       }
     }
@@ -5627,6 +5841,7 @@ fn lower_js_module_import_ref(import: &CalcitImport) -> Option<TypedExpr> {
           binding: TypedJsImportedBinding::Named(import.def.clone()),
           alias: import.def.clone(),
         }),
+        location: None,
       })
     }
     _ => None,
@@ -5641,10 +5856,12 @@ fn lower_try_expr(
   let body_expr = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Unit),
     kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    location: None,
   });
   let mut handler_expr = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: DYNAMIC_TYPE.clone(),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   if let Some(raw_handler) = items.get(2) {
     let string_ty = Arc::new(CalcitTypeAnnotation::String);
@@ -5687,6 +5904,7 @@ fn lower_try_expr(
   let body_thunk = TypedExpr {
     ty: fn_type_from_typed_fn(&body_thunk_fn),
     kind: TypedExprKind::Lambda(body_thunk_fn),
+    location: None,
   };
   TypedExpr {
     ty: joined_ty,
@@ -5695,6 +5913,7 @@ fn lower_try_expr(
       callee_def: Arc::from("&try-catch"),
       args: vec![body_thunk, handler_expr],
     },
+    location: None,
   }
 }
 
@@ -5707,11 +5926,13 @@ fn lower_js_cast_expr(
   let value = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::JsObject),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) else {
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   let (required_fields, required_methods) = collect_external_trait_host_members(&trait_def);
@@ -5727,6 +5948,7 @@ fn lower_js_cast_expr(
         required_fields,
         required_methods,
       }),
+      location: None,
     }
   } else {
     TypedExpr {
@@ -5738,6 +5960,7 @@ fn lower_js_cast_expr(
         required_fields,
         required_methods,
       }),
+      location: None,
     }
   }
 }
@@ -5750,6 +5973,7 @@ fn lower_try_js_expr(
   let body_expr = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Unit),
     kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    location: None,
   });
   let is_async = expr_has_direct_await(&body_expr);
   let ty = core_result_type(body_expr.ty.clone(), Arc::new(CalcitTypeAnnotation::String));
@@ -5759,6 +5983,7 @@ fn lower_try_js_expr(
       body: Box::new(body_expr),
       is_async,
     }),
+    location: None,
   }
 }
 
@@ -5894,6 +6119,7 @@ fn lower_js_method_expr(
   let receiver = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::JsObject),
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
+    location: None,
   });
   match kind {
     MethodKind::Access | MethodKind::AccessOptional => {
@@ -5911,6 +6137,7 @@ fn lower_js_method_expr(
           prop: name.clone(),
           optional,
         }),
+        location: None,
       }
     }
     MethodKind::ExternalAccess(type_hint) | MethodKind::ExternalGet(type_hint) => {
@@ -5935,12 +6162,14 @@ fn lower_js_method_expr(
           prop: host_prop,
           optional: false,
         }),
+        location: None,
       }
     }
     MethodKind::ExternalSet(type_hint) => {
       let value = items.get(2).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Unit),
         kind: TypedExprKind::Literal(TypedLiteral::Unit),
+        location: None,
       });
       let effective_ty = if !extract_external_traits_from_type(&receiver.ty).is_empty() {
         &receiver.ty
@@ -5956,6 +6185,7 @@ fn lower_js_method_expr(
           prop: host_prop,
           value: Box::new(value),
         }),
+        location: None,
       }
     }
     MethodKind::InvokeNative | MethodKind::InvokeNativeOptional => {
@@ -5969,6 +6199,7 @@ fn lower_js_method_expr(
           spread_indices,
           optional: matches!(kind, MethodKind::InvokeNativeOptional),
         }),
+        location: None,
       }
     }
     MethodKind::ExternalInvoke(type_hint) => {
@@ -5991,6 +6222,7 @@ fn lower_js_method_expr(
           spread_indices,
           optional: false,
         }),
+        location: None,
       }
     }
     _ => unreachable!("non-JS method kind passed to lower_js_method_expr"),
@@ -6007,12 +6239,14 @@ fn lower_js_proc_expr(
   let unit_fallback = || TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::Unit),
     kind: TypedExprKind::Literal(TypedLiteral::Unit),
+    location: None,
   };
   let take = |idx: usize| -> TypedExpr { args.get(idx).cloned().unwrap_or_else(unit_fallback) };
   match proc {
     CalcitProc::NativeJsStrCheck => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStrCheck(Box::new(take(0)))),
+      location: None,
     },
     CalcitProc::NativeJsStrToUpperCase => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6020,6 +6254,7 @@ fn lower_js_proc_expr(
         value: Box::new(take(0)),
         unwrap_js_string: false,
       }),
+      location: None,
     },
     CalcitProc::NativeJsStrToLowerCase => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6027,6 +6262,7 @@ fn lower_js_proc_expr(
         value: Box::new(take(0)),
         unwrap_js_string: false,
       }),
+      location: None,
     },
     CalcitProc::NativeJsStrReplace => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6036,6 +6272,7 @@ fn lower_js_proc_expr(
         replacement: Box::new(take(2)),
         unwrap_js_string: false,
       }),
+      location: None,
     },
     CalcitProc::NativeJsStrReplaceRegex => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6045,6 +6282,7 @@ fn lower_js_proc_expr(
         callback: Box::new(take(2)),
         unwrap_js_string: false,
       }),
+      location: None,
     },
     CalcitProc::NativeJsStrCharCodeAt => TypedExpr {
       ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
@@ -6053,10 +6291,12 @@ fn lower_js_proc_expr(
         index: Box::new(take(1)),
         unwrap_js_string: false,
       }),
+      location: None,
     },
     CalcitProc::NativeJsCallableCheck => TypedExpr {
       ty: core_js_callable_type(compiled),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCallableCheck(Box::new(take(0)))),
+      location: None,
     },
     _ => unreachable!("non-JS proc passed to lower_js_proc_expr"),
   }
@@ -6070,6 +6310,7 @@ fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[Ty
         value: Box::new(receiver),
         unwrap_js_string: true,
       }),
+      location: None,
     }),
     ("to-lower-case", []) => Some(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6077,6 +6318,7 @@ fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[Ty
         value: Box::new(receiver),
         unwrap_js_string: true,
       }),
+      location: None,
     }),
     ("replace", [pattern, replacement]) => Some(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6086,6 +6328,7 @@ fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[Ty
         replacement: Box::new(replacement.clone()),
         unwrap_js_string: true,
       }),
+      location: None,
     }),
     ("replace-regex", [regex, callback]) => Some(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
@@ -6095,6 +6338,7 @@ fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[Ty
         callback: Box::new(callback.clone()),
         unwrap_js_string: true,
       }),
+      location: None,
     }),
     ("char-code-at", [index]) => Some(TypedExpr {
       ty: core_option_type(Arc::new(CalcitTypeAnnotation::Number)),
@@ -6103,6 +6347,7 @@ fn try_lower_js_string_method_call(method: &str, receiver: TypedExpr, args: &[Ty
         index: Box::new(index.clone()),
         unwrap_js_string: true,
       }),
+      location: None,
     }),
     _ => None,
   }
@@ -6165,6 +6410,7 @@ fn try_lower_core_js_ffi_import_call(
     ("js-string", [s]) => Some(TypedExpr {
       ty: core_js_string_type(compiled),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsStringNew(Box::new(s.clone()))),
+      location: None,
     }),
     ("js-string:to-upper-case", [recv]) => try_lower_js_string_method_call("to-upper-case", recv.clone(), &[]),
     ("js-string:to-lower-case", [recv]) => try_lower_js_string_method_call("to-lower-case", recv.clone(), &[]),
@@ -6176,6 +6422,7 @@ fn try_lower_core_js_ffi_import_call(
     ("js-callable", [val]) => Some(TypedExpr {
       ty: core_js_callable_type(compiled),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCallableCheck(Box::new(val.clone()))),
+      location: None,
     }),
     ("js-nullish?", [val]) => Some(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -6183,6 +6430,7 @@ fn try_lower_core_js_ffi_import_call(
         value: Box::new(val.clone()),
         negate: false,
       }),
+      location: None,
     }),
     ("js-present?", [val]) => Some(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -6190,6 +6438,7 @@ fn try_lower_core_js_ffi_import_call(
         value: Box::new(val.clone()),
         negate: true,
       }),
+      location: None,
     }),
     ("js-nullish->option", [val]) => {
       let inner_ty = match val.ty.as_ref() {
@@ -6199,6 +6448,7 @@ fn try_lower_core_js_ffi_import_call(
       Some(TypedExpr {
         ty: core_option_type(inner_ty),
         kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::NullishToOption(Box::new(val.clone()))),
+        location: None,
       })
     }
     ("option->js-nullish", [val]) => {
@@ -6210,6 +6460,7 @@ fn try_lower_core_js_ffi_import_call(
           callee_def: Arc::from("option->js-nullish"),
           args: vec![val.clone()],
         },
+        location: None,
       })
     }
     _ => None,
@@ -6257,10 +6508,12 @@ fn lower_js_syntax_symbol_call(
     let target = TypedExpr {
       ty: js_host_type_for_global(target_sym.as_ref()),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name: target_sym.clone() }),
+      location: None,
     };
     return TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Exists(Box::new(target))),
+      location: None,
     };
   }
   let raw_args: Vec<&Calcit> = items.iter().skip(1).collect();
@@ -6292,6 +6545,7 @@ fn lower_js_syntax_symbol_call_with_args(
           ctor: Box::new(args[0].clone()),
           args: args[1..].to_vec(),
         }),
+        location: None,
       }
     }
     "&js-object" | "js-object" if args.len().is_multiple_of(2) => {
@@ -6304,11 +6558,13 @@ fn lower_js_syntax_symbol_call_with_args(
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::JsObject),
         kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ObjectLiteral(pairs)),
+        location: None,
       }
     }
     "js-array" => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::JsObject),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ArrayLiteral(args.to_vec())),
+      location: None,
     },
     "js-get" | "aget" if args.len() == 2 => TypedExpr {
       ty: js_nullish_host_type(),
@@ -6317,6 +6573,7 @@ fn lower_js_syntax_symbol_call_with_args(
         key: Box::new(args[1].clone()),
         nullish_coalesce: sym == "js-get",
       }),
+      location: None,
     },
     "js-set" | "aset" if args.len() == 3 => TypedExpr {
       ty: args[2].ty.clone(),
@@ -6325,6 +6582,7 @@ fn lower_js_syntax_symbol_call_with_args(
         key: Box::new(args[1].clone()),
         value: Box::new(args[2].clone()),
       }),
+      location: None,
     },
     "js-delete" if args.len() == 2 => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -6332,10 +6590,12 @@ fn lower_js_syntax_symbol_call_with_args(
         target: Box::new(args[0].clone()),
         key: Box::new(args[1].clone()),
       }),
+      location: None,
     },
     "exists?" if args.len() == 1 => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Exists(Box::new(args[0].clone()))),
+      location: None,
     },
     "instance?" if args.len() == 2 => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -6343,12 +6603,14 @@ fn lower_js_syntax_symbol_call_with_args(
         ctor: Box::new(args[0].clone()),
         value: Box::new(args[1].clone()),
       }),
+      location: None,
     },
     "js-await" if args.len() == 1 => {
       let ty = awaited_type(&args[0].ty);
       TypedExpr {
         ty,
         kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Await(Box::new(args[0].clone()))),
+        location: None,
       }
     }
     "js-for-await" if args.len() == 2 => {
@@ -6360,6 +6622,7 @@ fn lower_js_syntax_symbol_call_with_args(
           iterable: Box::new(args[0].clone()),
           callback: Box::new(args[1].clone()),
         }),
+        location: None,
       }
     }
     "set!" if args.len() == 2 => TypedExpr {
@@ -6368,17 +6631,20 @@ fn lower_js_syntax_symbol_call_with_args(
         target: Box::new(args[0].clone()),
         value: Box::new(args[1].clone()),
       }),
+      location: None,
     },
     "&raw-code" if args.len() == 1 => {
       if let TypedExprKind::Literal(TypedLiteral::Str(s)) = &args[0].kind {
         TypedExpr {
           ty: js_nullish_host_type(),
           kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::RawCode(s.clone())),
+          location: None,
         }
       } else {
         TypedExpr {
           ty: DYNAMIC_TYPE.clone(),
           kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+          location: None,
         }
       }
     }
@@ -6391,6 +6657,7 @@ fn lower_js_syntax_symbol_call_with_args(
           ms: Box::new(args[0].clone()),
           callback: Box::new(args[1].clone()),
         }),
+        location: None,
       }
     }
     "printable" => TypedExpr {
@@ -6400,10 +6667,12 @@ fn lower_js_syntax_symbol_call_with_args(
         callee_def: Arc::from("str-spaced"),
         args: args.to_vec(),
       },
+      location: None,
     },
     "load-console-formatter!" => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Unit),
       kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
     },
     "to-js-data" if (1..=2).contains(&args.len()) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::JsObject),
@@ -6411,6 +6680,7 @@ fn lower_js_syntax_symbol_call_with_args(
         value: Box::new(args[0].clone()),
         options: args.get(1).cloned().map(Box::new),
       }),
+      location: None,
     },
     "to-calcit-data" if (1..=2).contains(&args.len()) => TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
@@ -6418,10 +6688,12 @@ fn lower_js_syntax_symbol_call_with_args(
         value: Box::new(args[0].clone()),
         no_keyword: args.get(1).cloned().map(Box::new),
       }),
+      location: None,
     },
     "to-cirru-edn" if args.len() == 1 => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::JsObject),
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCirruEdn(Box::new(args[0].clone()))),
+      location: None,
     },
     "extract-cirru-edn" if (1..=2).contains(&args.len()) => TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
@@ -6429,10 +6701,12 @@ fn lower_js_syntax_symbol_call_with_args(
         value: Box::new(args[0].clone()),
         options: args.get(1).cloned().map(Box::new),
       }),
+      location: None,
     },
     _ => TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     },
   }
 }
@@ -6926,6 +7200,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
               .map(|slot| TypedExpr {
                 ty: slot.clone(),
                 kind: TypedExprKind::Literal(TypedLiteral::Unit),
+                location: None,
               })
               .collect();
             Some(instantiate_fn_signature_return(&sig, &synths))
@@ -6941,6 +7216,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
               let synth = TypedExpr {
                 ty: elem.clone(),
                 kind: TypedExprKind::Literal(TypedLiteral::Unit),
+                location: None,
               };
               Some(instantiate_fn_signature_return(&sig, &[synth]))
             }
@@ -7629,11 +7905,13 @@ fn lower_proc_as_lambda(proc: CalcitProc) -> TypedExpr {
     call_args.push(TypedExpr {
       ty,
       kind: TypedExprKind::Local { sym, idx },
+      location: None,
     });
   }
   let body_expr = TypedExpr {
     ty: return_ty.clone(),
     kind: TypedExprKind::CallProc { proc, args: call_args },
+    location: None,
   };
   let lambda = TypedFn {
     params,
@@ -7661,6 +7939,7 @@ fn lower_proc_as_lambda(proc: CalcitProc) -> TypedExpr {
   TypedExpr {
     ty,
     kind: TypedExprKind::Lambda(lambda),
+    location: None,
   }
 }
 
@@ -7775,32 +8054,39 @@ fn lower_quote_expr(items: &CalcitList) -> TypedExpr {
     return TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Nil),
       kind: TypedExprKind::Literal(TypedLiteral::Nil),
+      location: None,
     };
   };
   match datum {
     Calcit::Unit => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Unit),
       kind: TypedExprKind::Literal(TypedLiteral::Unit),
+      location: None,
     },
     Calcit::Nil => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Nil),
       kind: TypedExprKind::Literal(TypedLiteral::Nil),
+      location: None,
     },
     Calcit::Bool(b) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Bool),
       kind: TypedExprKind::Literal(TypedLiteral::Bool(*b)),
+      location: None,
     },
     Calcit::Number(n) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Number),
       kind: TypedExprKind::Literal(TypedLiteral::Number(*n)),
+      location: None,
     },
     Calcit::Str(s) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::Literal(TypedLiteral::Str(s.clone())),
+      location: None,
     },
     Calcit::Tag(t) => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Tag),
       kind: TypedExprKind::Literal(TypedLiteral::Tag(t.clone())),
+      location: None,
     },
     Calcit::Symbol { sym, .. } => TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Symbol),
@@ -7809,8 +8095,10 @@ fn lower_quote_expr(items: &CalcitList) -> TypedExpr {
         args: vec![TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(sym.clone())),
+          location: None,
         }],
       },
+      location: None,
     },
     Calcit::List(xs) => {
       let mut elems = Vec::with_capacity(xs.len());
@@ -7824,6 +8112,7 @@ fn lower_quote_expr(items: &CalcitList) -> TypedExpr {
               Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
               datum.clone(),
             ])))),
+            location: None,
           };
         }
         elems.push(lowered);
@@ -7836,11 +8125,13 @@ fn lower_quote_expr(items: &CalcitList) -> TypedExpr {
             elem_ty: hom,
             elements: elems,
           },
+          location: None,
         }
       } else {
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(elems.iter().map(|e| e.ty.clone()).collect()))),
           kind: TypedExprKind::TupleLiteral { elements: elems },
+          location: None,
         }
       }
     }
@@ -7850,6 +8141,7 @@ fn lower_quote_expr(items: &CalcitList) -> TypedExpr {
         Calcit::Syntax(CalcitSyntax::Quote, Arc::from(CORE_NS)),
         other.clone(),
       ])))),
+      location: None,
     },
   }
 }
@@ -7907,6 +8199,7 @@ fn lower_list_literal_with_spread(
             elem_ty: DYNAMIC_TYPE.clone(),
             elements: elems,
           },
+          location: None,
         });
       }
       let spread_expr = lower_expr(item, scope, compiled);
@@ -7947,6 +8240,7 @@ fn lower_list_literal_with_spread(
         elem_ty: DYNAMIC_TYPE.clone(),
         elements: current_elems,
       },
+      location: None,
     });
   }
   let unified_elem_ty = infer_homogeneous_type(elem_tys.iter());
@@ -7974,6 +8268,7 @@ fn lower_list_literal_with_spread(
         elem_ty: unified_elem_ty,
         elements: vec![],
       },
+      location: None,
     }
   } else {
     TypedExpr {
@@ -7982,6 +8277,7 @@ fn lower_list_literal_with_spread(
         proc: CalcitProc::NativeListConcat,
         args: segments,
       },
+      location: None,
     }
   }
 }
@@ -8262,6 +8558,7 @@ fn lower_call_spread_expr(
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   if let Calcit::Symbol { sym, .. } = raw_callee
@@ -8274,12 +8571,14 @@ fn lower_call_spread_expr(
         receiver: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::JsObject),
           kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global { name: Arc::from("Array") }),
+          location: None,
         }),
         method: Arc::from("of"),
         args,
         spread_indices,
         optional: false,
       }),
+      location: None,
     };
   }
   let mut segments: Vec<(bool, TypedExpr)> = Vec::new();
@@ -8299,6 +8598,7 @@ fn lower_call_spread_expr(
           synth_args.push(TypedExpr {
             ty: elem.clone(),
             kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            location: None,
           });
         }
         CalcitTypeAnnotation::Tuple(slots) => {
@@ -8311,6 +8611,7 @@ fn lower_call_spread_expr(
               synth_args.push(TypedExpr {
                 ty: slot.clone(),
                 kind: TypedExprKind::Literal(TypedLiteral::Unit),
+                location: None,
               });
             }
           }
@@ -8330,6 +8631,7 @@ fn lower_call_spread_expr(
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   }
   let orig_segments = segments.clone();
@@ -8384,6 +8686,7 @@ fn lower_call_spread_expr(
         elem_ty: Arc::new(CalcitTypeAnnotation::Never),
         elements: vec![],
       },
+      location: None,
     }
   } else if tail_segments.len() == 1 && tail_segments[0].0 {
     let only = tail_segments.into_iter().next().unwrap().1;
@@ -8394,6 +8697,7 @@ fn lower_call_spread_expr(
           proc: CalcitProc::NativeListConcat,
           args: vec![only],
         },
+        location: None,
       }
     } else {
       only
@@ -8412,6 +8716,7 @@ fn lower_call_spread_expr(
               elem_ty: expr.ty.clone(),
               elements: vec![expr],
             },
+            location: None,
           }
         }
       })
@@ -8422,6 +8727,7 @@ fn lower_call_spread_expr(
         proc: CalcitProc::NativeListConcat,
         args: list_parts,
       },
+      location: None,
     }
   };
   if let Calcit::Method(method_name, method_kind) = raw_callee {
@@ -8450,6 +8756,7 @@ fn lower_call_spread_expr(
           spread_indices,
           optional: matches!(method_kind, MethodKind::InvokeNativeOptional),
         }),
+        location: None,
       };
     }
     let ext_hint = match method_kind {
@@ -8487,6 +8794,7 @@ fn lower_call_spread_expr(
             spread_indices,
             optional: false,
           }),
+          location: None,
         };
       }
     }
@@ -8505,6 +8813,7 @@ fn lower_call_spread_expr(
     call_args.push(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::Literal(TypedLiteral::Str(method_name.clone())),
+      location: None,
     });
     call_args.extend(fixed_prefix_args);
     call_args.push(tail_args_list);
@@ -8515,6 +8824,7 @@ fn lower_call_spread_expr(
         callee_def: Arc::from("&method-spread"),
         args: call_args,
       },
+      location: None,
     };
   }
   if let Calcit::Proc(proc) = raw_callee {
@@ -8571,6 +8881,7 @@ fn lower_call_spread_expr(
                   sym: tmp_sym,
                   idx: tmp_idx,
                 },
+                location: None,
               });
             } else {
               exec_args.push(seg_expr);
@@ -8604,6 +8915,7 @@ fn lower_call_spread_expr(
                     sym: tmp_sym,
                     idx: tmp_idx,
                   },
+                  location: None,
                 });
               } else {
                 exec_args.push(elem);
@@ -8631,9 +8943,11 @@ fn lower_call_spread_expr(
                       sym: tmp_sym.clone(),
                       idx: tmp_idx,
                     },
+                    location: None,
                   }),
                   index: slot_i,
                 },
+                location: None,
               });
             }
           }
@@ -8668,6 +8982,7 @@ fn lower_call_spread_expr(
               receiver: Box::new(receiver),
               args: extra_args,
             },
+            location: None,
           };
           for (binding, init) in tuple_lets.into_iter().rev() {
             out_expr = TypedExpr {
@@ -8677,6 +8992,7 @@ fn lower_call_spread_expr(
                 init: Box::new(init),
                 body: vec![out_expr],
               },
+              location: None,
             };
           }
           return out_expr;
@@ -8704,6 +9020,7 @@ fn lower_call_spread_expr(
           call_args.push(TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::String),
             kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(CalcitProc::NativeTraitCall.as_ref()))),
+            location: None,
           });
           call_args.extend(fixed_prefix_args);
           call_args.push(tail_args_list);
@@ -8718,6 +9035,7 @@ fn lower_call_spread_expr(
               callee_def: Arc::from("&apply-proc"),
               args: call_args,
             },
+            location: None,
           };
         }
       }
@@ -8736,6 +9054,7 @@ fn lower_call_spread_expr(
     call_args.push(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(proc.as_ref()))),
+      location: None,
     });
     call_args.extend(fixed_prefix_args);
     call_args.push(tail_args_list);
@@ -8750,6 +9069,7 @@ fn lower_call_spread_expr(
         callee_def: Arc::from("&apply-proc"),
         args: call_args,
       },
+      location: None,
     };
   }
   if let Calcit::Import(imp) = raw_callee
@@ -8767,6 +9087,7 @@ fn lower_call_spread_expr(
     call_args.push(TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::String),
       kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(CalcitProc::NativeListNth.as_ref()))),
+      location: None,
     });
     call_args.extend(fixed_prefix_args);
     call_args.push(tail_args_list);
@@ -8781,6 +9102,7 @@ fn lower_call_spread_expr(
         callee_def: Arc::from("&apply-proc"),
         args: call_args,
       },
+      location: None,
     };
   }
   let mut callee = lower_expr(raw_callee, scope, compiled);
@@ -8853,6 +9175,7 @@ fn lower_call_spread_expr(
         callee_def: Arc::from("apply"),
         args: vec![callee, tail_args_list],
       },
+      location: None,
     }
   } else {
     let mut call_args = Vec::with_capacity(2 + fixed_prefix_args.len());
@@ -8866,6 +9189,7 @@ fn lower_call_spread_expr(
         callee_def: Arc::from("&call-spread"),
         args: call_args,
       },
+      location: None,
     }
   }
 }
@@ -8880,12 +9204,14 @@ fn lower_data_shape_syntax_expr(
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   let Some(type_form) = items.get(2) else {
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   let input = lower_expr(raw_input, scope, compiled);
@@ -8912,6 +9238,7 @@ fn lower_data_shape_syntax_expr(
     return TypedExpr {
       ty: DYNAMIC_TYPE.clone(),
       kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+      location: None,
     };
   };
   let resolved_target_ty = resolve_target_type_from_shape_graph(&graph, &target_ty);
@@ -8945,6 +9272,7 @@ fn lower_data_shape_syntax_expr(
   let shape_arg = TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::String),
     kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(shape_json))),
+    location: None,
   };
   TypedExpr {
     ty: return_ty,
@@ -8953,6 +9281,7 @@ fn lower_data_shape_syntax_expr(
       callee_def: Arc::from(callee_def),
       args: vec![input, shape_arg],
     },
+    location: None,
   }
 }
 
@@ -9390,10 +9719,12 @@ fn specialize_proc_hof_callbacks(
           let witness = TypedExpr {
             ty: elem.clone(),
             kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            location: None,
           };
           let initial = TypedExpr {
             ty: seed.clone(),
             kind: TypedExprKind::Literal(TypedLiteral::Unit),
+            location: None,
           };
           let result = instantiate_fn_signature_return(&callback, &[initial, witness]);
           if let CalcitTypeAnnotation::List(result_elem) = result.as_ref()
@@ -9672,13 +10003,16 @@ fn lower_cirru_quote_literal(node: &cirru_parser::Cirru) -> TypedExpr {
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(edn_text))),
+          location: None,
         },
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from(r#"{"v":3,"root":0,"nodes":[{"k":"quote"}]}"#))),
+          location: None,
         },
       ],
     },
+    location: None,
   }
 }
 
@@ -10432,6 +10766,7 @@ fn try_inline_polymorphic_let_callable(
   Some(TypedExpr {
     ty,
     kind: TypedExprKind::Do(lowered_body),
+    location: None,
   })
 }
 
@@ -10739,6 +11074,7 @@ fn build_typed_wire_parse_result(is_json: bool, src: TypedExpr) -> (TypedExpr, A
       callee_def: Arc::from(if is_json { "json:parse" } else { "edn:parse" }),
       args: vec![src],
     },
+    location: None,
   };
   (call, payload_ty)
 }
@@ -10770,6 +11106,7 @@ fn try_lower_closed_wire_expr(
         callee_def: Arc::from("result:unwrap"),
         args: vec![res_call],
       },
+      location: None,
     });
   }
   if let Calcit::List(xs) = raw {
@@ -10833,8 +11170,10 @@ fn try_lower_closed_wire_expr(
                 val_ty: payload_ty.clone(),
                 entries: vec![],
               },
+              location: None,
             }],
           },
+          location: None,
         };
         return Some(TypedExpr {
           ty: payload_ty,
@@ -10843,6 +11182,7 @@ fn try_lower_closed_wire_expr(
             callee_def: Arc::from("result:unwrap-or"),
             args: vec![res_call, empty_obj],
           },
+          location: None,
         });
       }
     }
@@ -11064,6 +11404,7 @@ fn try_lower_closed_wire_match(
       enum_def,
       arms,
     },
+    location: None,
   })
 }
 
@@ -11466,6 +11807,7 @@ fn specialize_callback_expr_arg_inner(
         call_args.push(TypedExpr {
           ty: ty.clone(),
           kind: TypedExprKind::Local { sym, idx },
+          location: None,
         });
       }
       let ret_ty = normalize_lexical_type_vars(&sig.return_type);
@@ -11480,6 +11822,7 @@ fn specialize_callback_expr_arg_inner(
             callee_def: import.def.clone(),
             args: call_args,
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: sig.is_async_invocation(),
@@ -11675,6 +12018,7 @@ fn specialize_callback_expr_arg_inner(
         call_args.push(TypedExpr {
           ty: exp_ty.clone(),
           kind: TypedExprKind::Local { sym, idx },
+          location: None,
         });
       }
       let ret_ty = infer_proc_return_type(*proc, &call_args);
@@ -11696,6 +12040,7 @@ fn specialize_callback_expr_arg_inner(
             proc: *proc,
             args: call_args,
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -12198,6 +12543,172 @@ fn fn_has_verified_closed_cases(schema: &CalcitTypeAnnotation) -> bool {
   })
 }
 
+fn summarize_elem_types<'a>(types: impl Iterator<Item = &'a CalcitTypeAnnotation>) -> String {
+  let mut uniq = Vec::new();
+  for t in types {
+    let s = t.to_brief_string();
+    if !uniq.contains(&s) {
+      uniq.push(s);
+    }
+    if uniq.len() >= 4 {
+      break;
+    }
+  }
+  if uniq.is_empty() { "empty".to_owned() } else { uniq.join(" | ") }
+}
+
+fn describe_js_host_op_for_audit(op: &TypedJsHostOp, ty: &CalcitTypeAnnotation) -> String {
+  let ty_s = ty.to_brief_string();
+  match op {
+    TypedJsHostOp::Global { name } => format!("js global `js/{name}`: {ty_s}"),
+    TypedJsHostOp::GlobalCall { name, .. } => format!("js call `js/{name}` -> {ty_s}"),
+    TypedJsHostOp::Typeof(_) => format!("js typeof -> {ty_s}"),
+    TypedJsHostOp::ModuleImport { specifier, alias, .. } => format!("js import `{specifier}` as `{alias}`: {ty_s}"),
+    TypedJsHostOp::New { ctor, .. } => format!("js new ({}) -> {ty_s}", ctor.ty.to_brief_string()),
+    TypedJsHostOp::ObjectLiteral(pairs) => format!("js object ({} fields) -> {ty_s}", pairs.len()),
+    TypedJsHostOp::ArrayLiteral(elems) => format!("js array [{}] -> {ty_s}", summarize_elem_types(elems.iter().map(|e| e.ty.as_ref()))),
+    TypedJsHostOp::PropGet { prop, optional, .. } => {
+      let op_str = if *optional { ".?-" } else { ".-" };
+      format!("js prop `{op_str}{prop}` -> {ty_s}")
+    }
+    TypedJsHostOp::IndexGet { nullish_coalesce, .. } => {
+      let op_str = if *nullish_coalesce { "js-get?" } else { "aget" };
+      format!("{op_str} -> {ty_s}")
+    }
+    TypedJsHostOp::PropSet { prop, .. } => format!("js set `.-{prop}` -> {ty_s}"),
+    TypedJsHostOp::IndexSet { .. } => format!("aset -> {ty_s}"),
+    TypedJsHostOp::MethodCall { method, optional, .. } => {
+      let op_str = if *optional { ".?!" } else { ".!" };
+      format!("js method `{op_str}{method}` -> {ty_s}")
+    }
+    TypedJsHostOp::JsCast { trait_label, .. } => format!("js-cast `{trait_label}` -> {ty_s}"),
+    TypedJsHostOp::TryJsCast { trait_label, .. } => format!("try-js-cast `{trait_label}` -> {ty_s}"),
+    TypedJsHostOp::TryJs { is_async, .. } => {
+      let kind = if *is_async { "try-js-async" } else { "try-js" };
+      format!("{kind} -> {ty_s}")
+    }
+    TypedJsHostOp::JsStrCheck(_) => format!("js-str:check -> {ty_s}"),
+    TypedJsHostOp::UnsafeCoerce(inner) => format!("unsafe-coerce ({}) -> {ty_s}", inner.ty.to_brief_string()),
+    TypedJsHostOp::JsStringNew(_) => format!("js-string -> {ty_s}"),
+    TypedJsHostOp::JsStrToUpperCase { .. } => format!("js-str:to-upper-case -> {ty_s}"),
+    TypedJsHostOp::JsStrToLowerCase { .. } => format!("js-str:to-lower-case -> {ty_s}"),
+    TypedJsHostOp::JsStrReplace { .. } => format!("js-str:replace -> {ty_s}"),
+    TypedJsHostOp::JsStrReplaceRegex { .. } => format!("js-str:replace-regex -> {ty_s}"),
+    TypedJsHostOp::JsStrCharCodeAt { .. } => format!("js-str:char-code-at -> {ty_s}"),
+    TypedJsHostOp::JsCallableCheck(_) => format!("js-callable -> {ty_s}"),
+    TypedJsHostOp::InstanceOf { .. } => format!("instance? -> {ty_s}"),
+    TypedJsHostOp::NullishCheck { negate, .. } => {
+      let name = if *negate { "js-present?" } else { "js-nullish?" };
+      format!("{name} -> {ty_s}")
+    }
+    TypedJsHostOp::NullishToOption(_) => format!("js-nullish->option -> {ty_s}"),
+    TypedJsHostOp::Await(_) => format!("js-await -> {ty_s}"),
+    TypedJsHostOp::ForAwait { .. } => format!("js-for-await -> {ty_s}"),
+    TypedJsHostOp::Delete { .. } => format!("js-delete -> {ty_s}"),
+    TypedJsHostOp::Exists(_) => format!("exists? -> {ty_s}"),
+    TypedJsHostOp::SetVar { .. } => format!("set! -> {ty_s}"),
+    TypedJsHostOp::RawCode(_) => format!("raw-code -> {ty_s}"),
+    TypedJsHostOp::TimeoutCall { .. } => format!("timeout-call -> {ty_s}"),
+    TypedJsHostOp::ToJsData { .. } => format!("to-js-data -> {ty_s}"),
+    TypedJsHostOp::ToCalcitData { .. } => format!("to-calcit-data -> {ty_s}"),
+    TypedJsHostOp::ToCirruEdn(_) => format!("to-cirru-edn -> {ty_s}"),
+    TypedJsHostOp::ExtractCirruEdn { .. } => format!("extract-cirru-edn -> {ty_s}"),
+  }
+}
+
+fn describe_typed_expr_for_audit(expr: &TypedExpr) -> String {
+  let ty_s = expr.ty.to_brief_string();
+  match &expr.kind {
+    TypedExprKind::Literal(lit) => format!("literal `{lit:?}`: {ty_s}"),
+    TypedExprKind::Local { sym, .. } => format!("local `{sym}`: {ty_s}"),
+    TypedExprKind::GlobalRef { ns, def, .. } => format!("ref `{ns}/{def}`: {ty_s}"),
+    TypedExprKind::Let { binding, init, .. } => {
+      format!("let `{}` ({}) -> {ty_s}", binding.sym, init.ty.to_brief_string())
+    }
+    TypedExprKind::If {
+      then_branch, else_branch, ..
+    } => format!(
+      "if (then: {}, else: {}) -> {ty_s}",
+      then_branch.ty.to_brief_string(),
+      else_branch.ty.to_brief_string()
+    ),
+    TypedExprKind::Recur(_) => format!("recur -> {ty_s}"),
+    TypedExprKind::CallDirect { callee_ns, callee_def, .. } => format!("call `{callee_ns}/{callee_def}` -> {ty_s}"),
+    TypedExprKind::CallProc { proc, .. } => format!("proc `{proc}` -> {ty_s}"),
+    TypedExprKind::CallDynamic { callee, .. } => format!("dynamic call ({}) -> {ty_s}", callee.ty.to_brief_string()),
+    TypedExprKind::CallMethod { method, receiver, .. } => {
+      format!("method `.{method}` on {} -> {ty_s}", receiver.ty.to_brief_string())
+    }
+    TypedExprKind::TraitCall {
+      trait_def,
+      method,
+      receiver,
+      ..
+    } => {
+      let t_name = trait_def.as_ref().map_or("Trait", |t| t.name.ref_str());
+      format!(
+        "trait call `{t_name} .{}` on {} -> {ty_s}",
+        method.ref_str(),
+        receiver.ty.to_brief_string()
+      )
+    }
+    TypedExprKind::StructConstruct { struct_def, .. } => {
+      let s_name = struct_def.as_ref().map_or("_", |s| s.name.ref_str());
+      format!("struct `{s_name}` -> {ty_s}")
+    }
+    TypedExprKind::StructFieldGet { field, .. } => format!("field `.:{}` -> {ty_s}", field.ref_str()),
+    TypedExprKind::StructFieldUpdate { .. } => format!("struct update -> {ty_s}"),
+    TypedExprKind::EnumConstruct { enum_def, variant, .. } => {
+      let e_name = enum_def.as_ref().map_or("_", |e| e.name().ref_str());
+      format!("enum `{e_name} :{}` -> {ty_s}", variant.ref_str())
+    }
+    TypedExprKind::Match { scrutinee, .. } => format!("match ({}) -> {ty_s}", scrutinee.ty.to_brief_string()),
+    TypedExprKind::ListLiteral { elements, .. } => {
+      format!("list [{}] -> {ty_s}", summarize_elem_types(elements.iter().map(|e| e.ty.as_ref())))
+    }
+    TypedExprKind::TupleLiteral { elements } => {
+      format!("tuple [{}] -> {ty_s}", summarize_elem_types(elements.iter().map(|e| e.ty.as_ref())))
+    }
+    TypedExprKind::TupleNth { index, .. } => format!("tuple.{index} -> {ty_s}"),
+    TypedExprKind::MapLiteral { entries, .. } => format!(
+      "map ({} entries, values: {}) -> {ty_s}",
+      entries.len(),
+      summarize_elem_types(entries.iter().map(|(_, v)| v.ty.as_ref()))
+    ),
+    TypedExprKind::SetLiteral { elements, .. } => {
+      format!(
+        "set #{{{}}} -> {ty_s}",
+        summarize_elem_types(elements.iter().map(|e| e.ty.as_ref()))
+      )
+    }
+    TypedExprKind::TypeValue(_) => format!("type value -> {ty_s}"),
+    TypedExprKind::DynBox { trait_def, .. } => format!("dyn:box `{}` -> {ty_s}", trait_def.name.ref_str()),
+    TypedExprKind::AnyBox { type_key, .. } => format!("any:box `{type_key}` -> {ty_s}"),
+    TypedExprKind::AnyDowncast { target_ty, .. } => format!("any:downcast `{}` -> {ty_s}", target_ty.to_brief_string()),
+    TypedExprKind::Lambda(_) => format!("lambda `{ty_s}`"),
+    TypedExprKind::ResetRef { .. } => format!("reset! -> {ty_s}"),
+    TypedExprKind::Do(_) => format!("do -> {ty_s}"),
+    TypedExprKind::JsHostBoundary(op) => describe_js_host_op_for_audit(op, &expr.ty),
+    TypedExprKind::Opaque(_) => format!("opaque -> {ty_s}"),
+  }
+}
+
+fn audit_location_marker(expr: &TypedExpr, nearest_loc: Option<&crate::calcit::NodeLocation>) -> String {
+  if let Some(loc) = expr.location.as_deref() {
+    let coord = loc.coord_string();
+    if !coord.is_empty() {
+      return format!(" @{coord}");
+    }
+  }
+  if let Some(loc) = nearest_loc {
+    let coord = loc.coord_string();
+    if !coord.is_empty() {
+      return format!(" ~@{coord}");
+    }
+  }
+  String::new()
+}
+
 fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool) -> TypedIrAudit {
   let mut audit = TypedIrAudit::default();
   let policy_allows_js_ffi =
@@ -12223,31 +12734,34 @@ fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool)
           }
           for (idx, expr) in f.body.iter().enumerate() {
             let discarded = idx + 1 < f.body.len();
-            visit_expr_with_context(
-              expr,
-              &owner,
+            let ctx = AuditVisitCtx {
+              owner: &owner,
+              nearest_loc: None,
               allow_authorized_js_ffi,
               js_ffi_authorized,
               allow_decode_dyn,
-              discarded,
-              &mut audit,
-            );
+              value_discarded: discarded,
+            };
+            visit_expr_with_context(expr, ctx, &mut audit);
           }
         }
         TypedDefKind::GlobalRef { init, value_ty } => {
           if is_dynamic_expr_type(value_ty) {
             audit.dynamic_expressions.push(owner.clone());
           }
-          visit_expr(init, &owner, allow_authorized_js_ffi, js_ffi_authorized, false, &mut audit);
+          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
+          visit_expr(init, ctx, &mut audit);
         }
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
         TypedDefKind::ImplDef(impl_def) => {
+          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
           for (_, method_expr) in &impl_def.methods {
-            visit_expr(method_expr, &owner, allow_authorized_js_ffi, js_ffi_authorized, false, &mut audit);
+            visit_expr(method_expr, ctx, &mut audit);
           }
         }
         TypedDefKind::Const(expr) => {
-          visit_expr(expr, &owner, allow_authorized_js_ffi, js_ffi_authorized, false, &mut audit);
+          let ctx = AuditVisitCtx::new(&owner, allow_authorized_js_ffi, js_ffi_authorized);
+          visit_expr(expr, ctx, &mut audit);
         }
       }
     }
@@ -12255,76 +12769,61 @@ fn audit_program_internal(program: &TypedProgram, allow_authorized_js_ffi: bool)
   audit
 }
 
-fn visit_expr(
-  expr: &TypedExpr,
-  owner: &str,
-  allow_authorized_js_ffi: bool,
-  js_ffi_authorized: bool,
-  allow_decode_dyn: bool,
-  audit: &mut TypedIrAudit,
-) {
-  visit_expr_with_context(
-    expr,
-    owner,
-    allow_authorized_js_ffi,
-    js_ffi_authorized,
-    allow_decode_dyn,
-    false,
-    audit,
-  );
-}
-
-fn visit_expr_with_context(
-  expr: &TypedExpr,
-  owner: &str,
+#[derive(Clone, Copy)]
+struct AuditVisitCtx<'a> {
+  owner: &'a str,
+  nearest_loc: Option<&'a crate::calcit::NodeLocation>,
   allow_authorized_js_ffi: bool,
   js_ffi_authorized: bool,
   allow_decode_dyn: bool,
   value_discarded: bool,
-  audit: &mut TypedIrAudit,
-) {
-  audit.expressions += 1;
-  let discarded_js_decode_op = value_discarded
-    && js_ffi_authorized
-    && matches!(
-      expr.kind,
-      TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })
-    );
-  let has_dyn = if allow_authorized_js_ffi {
-    is_dynamic_expr_type(expr.ty.as_ref())
-  } else {
-    is_strict_static_core_dynamic(expr.ty.as_ref())
-  };
-  if !allow_decode_dyn && !discarded_js_decode_op && has_dyn {
-    let label = match &expr.kind {
-      TypedExprKind::Local { sym, .. } => format!("local `{sym}`: {}", expr.ty.to_brief_string()),
-      TypedExprKind::GlobalRef { ns, def, .. } => format!("ref `{ns}/{def}`: {}", expr.ty.to_brief_string()),
-      TypedExprKind::CallDirect { callee_ns, callee_def, .. } => {
-        format!("call `{callee_ns}/{callee_def}` -> {}", expr.ty.to_brief_string())
-      }
-      TypedExprKind::CallProc { proc, .. } => format!("proc `{proc}` -> {}", expr.ty.to_brief_string()),
-      TypedExprKind::CallMethod { method, .. } => format!("method `.{method}` -> {}", expr.ty.to_brief_string()),
-      TypedExprKind::CallDynamic { .. } => format!("dynamic call -> {}", expr.ty.to_brief_string()),
-      TypedExprKind::Lambda(_) => format!("lambda `{}`", expr.ty.to_brief_string()),
-      _ => format!("expr `{}`", expr.ty.to_brief_string()),
-    };
-    audit.dynamic_expressions.push(format!("{owner} [{label}]"));
+}
+
+impl<'a> AuditVisitCtx<'a> {
+  fn new(owner: &'a str, allow_authorized_js_ffi: bool, js_ffi_authorized: bool) -> Self {
+    Self {
+      owner,
+      nearest_loc: None,
+      allow_authorized_js_ffi,
+      js_ffi_authorized,
+      allow_decode_dyn: false,
+      value_discarded: false,
+    }
   }
+
+  fn with_loc(mut self, loc: Option<&'a crate::calcit::NodeLocation>) -> Self {
+    self.nearest_loc = loc;
+    self
+  }
+
+  fn with_discarded(mut self, value_discarded: bool) -> Self {
+    self.value_discarded = value_discarded;
+    self
+  }
+}
+
+fn visit_expr(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut TypedIrAudit) -> bool {
+  visit_expr_with_context(expr, ctx.with_discarded(false), audit)
+}
+
+fn nonempty_loc(loc: Option<&crate::calcit::NodeLocation>) -> Option<&crate::calcit::NodeLocation> {
+  loc.filter(|l| !l.coord.is_empty())
+}
+
+fn visit_expr_with_context(expr: &TypedExpr, ctx: AuditVisitCtx<'_>, audit: &mut TypedIrAudit) -> bool {
+  audit.expressions += 1;
+  let owner = ctx.owner;
+  let expr_nearest_loc = nonempty_loc(expr.location.as_deref()).or(ctx.nearest_loc);
+  let child_ctx = ctx.with_loc(expr_nearest_loc);
+  let loc_marker = audit_location_marker(expr, ctx.nearest_loc);
+  let mut child_reported_dynamic = false;
   match &expr.kind {
     TypedExprKind::Literal(_) | TypedExprKind::Local { .. } | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) => {}
     TypedExprKind::Let { init, body, .. } => {
-      visit_expr(init, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(init, child_ctx, audit);
       for (idx, item) in body.iter().enumerate() {
         let discarded = idx + 1 < body.len();
-        visit_expr_with_context(
-          item,
-          owner,
-          allow_authorized_js_ffi,
-          js_ffi_authorized,
-          allow_decode_dyn,
-          discarded,
-          audit,
-        );
+        child_reported_dynamic |= visit_expr_with_context(item, child_ctx.with_discarded(discarded), audit);
       }
     }
     TypedExprKind::If {
@@ -12332,43 +12831,19 @@ fn visit_expr_with_context(
       then_branch,
       else_branch,
     } => {
-      visit_expr(cond, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
-      visit_expr_with_context(
-        then_branch,
-        owner,
-        allow_authorized_js_ffi,
-        js_ffi_authorized,
-        allow_decode_dyn,
-        value_discarded,
-        audit,
-      );
-      visit_expr_with_context(
-        else_branch,
-        owner,
-        allow_authorized_js_ffi,
-        js_ffi_authorized,
-        allow_decode_dyn,
-        value_discarded,
-        audit,
-      );
+      child_reported_dynamic |= visit_expr(cond, child_ctx, audit);
+      child_reported_dynamic |= visit_expr_with_context(then_branch, child_ctx, audit);
+      child_reported_dynamic |= visit_expr_with_context(else_branch, child_ctx, audit);
     }
     TypedExprKind::Recur(args) => {
       for arg in args {
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
       }
     }
     TypedExprKind::Do(args) => {
       for (idx, arg) in args.iter().enumerate() {
-        let discarded = value_discarded || idx + 1 < args.len();
-        visit_expr_with_context(
-          arg,
-          owner,
-          allow_authorized_js_ffi,
-          js_ffi_authorized,
-          allow_decode_dyn,
-          discarded,
-          audit,
-        );
+        let discarded = ctx.value_discarded || idx + 1 < args.len();
+        child_reported_dynamic |= visit_expr_with_context(arg, child_ctx.with_discarded(discarded), audit);
       }
     }
     TypedExprKind::CallDirect {
@@ -12376,7 +12851,7 @@ fn visit_expr_with_context(
       callee_def,
       args,
     } => {
-      let is_decode_boundary = allow_authorized_js_ffi
+      let is_decode_boundary = ctx.allow_authorized_js_ffi
         && callee_ns.as_ref() == CORE_NS
         && matches!(callee_def.as_ref(), "decode-map-as" | "try-decode-map-as")
         && !is_dynamic_expr_type(&expr.ty);
@@ -12388,151 +12863,119 @@ fn visit_expr_with_context(
             TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })
           )
         {
-          if !js_ffi_authorized {
+          if !ctx.js_ffi_authorized {
             audit.js_host_boundary_expressions.push(owner.to_owned());
           }
           if let TypedExprKind::JsHostBoundary(op) = &arg.kind {
             audit.expressions += 1;
-            op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+            let arg_ctx = child_ctx.with_loc(nonempty_loc(arg.location.as_deref()).or(expr_nearest_loc));
+            op.for_each_child(|child| {
+              child_reported_dynamic |= visit_expr(child, arg_ctx, audit);
+            });
           }
         } else {
-          let child_allow_decode = allow_decode_dyn || (is_decode_boundary && idx == 0);
-          visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, child_allow_decode, audit);
+          let mut arg_ctx = child_ctx;
+          arg_ctx.allow_decode_dyn = ctx.allow_decode_dyn || (is_decode_boundary && idx == 0);
+          child_reported_dynamic |= visit_expr(arg, arg_ctx, audit);
         }
       }
     }
     TypedExprKind::CallProc { args, .. } => {
       for arg in args {
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
       }
     }
     TypedExprKind::CallDynamic { callee, args } => {
-      visit_expr(callee, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(callee, child_ctx, audit);
       for arg in args {
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
       }
     }
     TypedExprKind::CallMethod { receiver, args, .. } => {
-      visit_expr(receiver, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(receiver, child_ctx, audit);
       for arg in args {
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
       }
     }
     TypedExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      visit_expr(
-        trait_ref,
-        owner,
-        allow_authorized_js_ffi,
-        js_ffi_authorized,
-        allow_decode_dyn,
-        audit,
-      );
-      visit_expr(receiver, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(trait_ref, child_ctx, audit);
+      child_reported_dynamic |= visit_expr(receiver, child_ctx, audit);
       for arg in args {
-        visit_expr(arg, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(arg, child_ctx, audit);
       }
     }
     TypedExprKind::StructConstruct { fields, .. } => {
       for (_, value) in fields {
-        visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(value, child_ctx, audit);
       }
     }
     TypedExprKind::StructFieldGet { target, .. } => {
-      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
     }
     TypedExprKind::StructFieldUpdate { target, updates } => {
-      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
       for update in updates {
-        visit_expr(
-          &update.value,
-          owner,
-          allow_authorized_js_ffi,
-          js_ffi_authorized,
-          allow_decode_dyn,
-          audit,
-        );
+        child_reported_dynamic |= visit_expr(&update.value, child_ctx, audit);
       }
     }
     TypedExprKind::EnumConstruct { payloads, .. } => {
       for payload in payloads {
-        visit_expr(payload, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(payload, child_ctx, audit);
       }
     }
     TypedExprKind::Match { scrutinee, arms, .. } => {
-      visit_expr(
-        scrutinee,
-        owner,
-        allow_authorized_js_ffi,
-        js_ffi_authorized,
-        allow_decode_dyn,
-        audit,
-      );
+      child_reported_dynamic |= visit_expr(scrutinee, child_ctx, audit);
       for arm in arms {
-        visit_expr(
-          &arm.body,
-          owner,
-          allow_authorized_js_ffi,
-          js_ffi_authorized,
-          allow_decode_dyn,
-          audit,
-        );
+        child_reported_dynamic |= visit_expr_with_context(&arm.body, child_ctx, audit);
       }
     }
     TypedExprKind::ListLiteral { elements, .. }
     | TypedExprKind::TupleLiteral { elements }
     | TypedExprKind::SetLiteral { elements, .. } => {
       for elem in elements {
-        visit_expr(elem, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(elem, child_ctx, audit);
       }
     }
     TypedExprKind::TupleNth { tuple, .. } => {
-      visit_expr(tuple, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(tuple, child_ctx, audit);
     }
     TypedExprKind::MapLiteral { entries, .. } => {
       for (k, v) in entries {
-        visit_expr(k, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
-        visit_expr(v, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+        child_reported_dynamic |= visit_expr(k, child_ctx, audit);
+        child_reported_dynamic |= visit_expr(v, child_ctx, audit);
       }
     }
     TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
-      visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(value, child_ctx, audit);
     }
     TypedExprKind::AnyDowncast { boxed, .. } => {
-      visit_expr(boxed, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(boxed, child_ctx, audit);
     }
     TypedExprKind::Lambda(f) => {
-      let lambda_authorizes = allow_authorized_js_ffi
+      let lambda_authorizes = ctx.allow_authorized_js_ffi
         && expr
           .ty
           .resolve_to_fn()
           .is_some_and(|sig| sig.features.contains(&EdnTag::new("js-ffi")));
-      let inner_authorized = js_ffi_authorized || lambda_authorizes;
-      let lambda_decode = allow_authorized_js_ffi && fn_has_static_decode_boundary(&expr.ty, f);
-      let inner_decode = allow_decode_dyn || lambda_decode;
+      let mut inner_ctx = child_ctx;
+      inner_ctx.js_ffi_authorized = ctx.js_ffi_authorized || lambda_authorizes;
+      inner_ctx.allow_decode_dyn = ctx.allow_decode_dyn || (ctx.allow_authorized_js_ffi && fn_has_static_decode_boundary(&expr.ty, f));
       for (idx, item) in f.body.iter().enumerate() {
         let discarded = idx + 1 < f.body.len();
-        visit_expr_with_context(
-          item,
-          owner,
-          allow_authorized_js_ffi,
-          inner_authorized,
-          inner_decode,
-          discarded,
-          audit,
-        );
+        child_reported_dynamic |= visit_expr_with_context(item, inner_ctx.with_discarded(discarded), audit);
       }
     }
     TypedExprKind::ResetRef { target, value } => {
-      visit_expr(target, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
-      visit_expr(value, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit);
+      child_reported_dynamic |= visit_expr(target, child_ctx, audit);
+      child_reported_dynamic |= visit_expr(value, child_ctx, audit);
     }
     TypedExprKind::JsHostBoundary(op) => {
       // `unsafe-coerce` emits its operand unchanged on the JS target, so it needs no `:js-ffi`
       // authorization there; portable Static Core audits still report it.
-      let trusted_js_coerce = allow_authorized_js_ffi && matches!(op, TypedJsHostOp::UnsafeCoerce(_));
-      if !js_ffi_authorized && !trusted_js_coerce {
+      let trusted_js_coerce = ctx.allow_authorized_js_ffi && matches!(op, TypedJsHostOp::UnsafeCoerce(_));
+      if !ctx.js_ffi_authorized && !trusted_js_coerce {
         audit.js_host_boundary_expressions.push(owner.to_owned());
       }
       if let TypedJsHostOp::UnsafeCoerce(inner) = op
@@ -12543,23 +12986,51 @@ fn visit_expr_with_context(
       {
         // An explicit closed cast consumes the dynamic conversion result, while still verifying
         // `:js-ffi` authorization and every descendant of the conversion.
-        if !js_ffi_authorized {
+        if !ctx.js_ffi_authorized {
           audit.js_host_boundary_expressions.push(owner.to_owned());
         }
         audit.expressions += 1;
-        inner_op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+        let inner_ctx = child_ctx.with_loc(nonempty_loc(inner.location.as_deref()).or(expr_nearest_loc));
+        inner_op.for_each_child(|child| {
+          child_reported_dynamic |= visit_expr(child, inner_ctx, audit);
+        });
       } else {
-        op.for_each_child(|child| visit_expr(child, owner, allow_authorized_js_ffi, js_ffi_authorized, allow_decode_dyn, audit));
+        op.for_each_child(|child| {
+          child_reported_dynamic |= visit_expr(child, child_ctx, audit);
+        });
       }
     }
     TypedExprKind::Opaque(_) => {
       audit.opaque_expressions.push(owner.to_owned());
     }
   }
+
+  let discarded_js_decode_op = ctx.value_discarded
+    && ctx.js_ffi_authorized
+    && matches!(
+      expr.kind,
+      TypedExprKind::JsHostBoundary(TypedJsHostOp::ToCalcitData { .. } | TypedJsHostOp::ExtractCirruEdn { .. })
+    );
+  let has_dyn = if ctx.allow_authorized_js_ffi {
+    is_dynamic_expr_type(expr.ty.as_ref())
+  } else {
+    is_strict_static_core_dynamic(expr.ty.as_ref())
+  };
+  let is_structural_container = matches!(
+    expr.kind,
+    TypedExprKind::Do(_) | TypedExprKind::Let { .. } | TypedExprKind::If { .. } | TypedExprKind::Match { .. }
+  );
+  if !ctx.allow_decode_dyn && !discarded_js_decode_op && has_dyn && !(is_structural_container && child_reported_dynamic) {
+    let label = describe_typed_expr_for_audit(expr);
+    audit.dynamic_expressions.push(format!("{owner}{loc_marker} [{label}]"));
+    return true;
+  }
+  child_reported_dynamic
 }
 
 /// Audit a single [`TypedDef`] for Typed Core JS eligibility.
 pub fn audit_typed_def_for_js(def: &TypedDef, policy_allows_js_ffi: bool) -> Result<(), Vec<String>> {
+  const MAX_DYNAMIC_ERRORS_PER_DEF: usize = 12;
   let owner = format!("{}/{}", def.ns, def.name);
   let mut audit = TypedIrAudit::default();
   let js_ffi_authorized = def.effects.js_ffi || policy_allows_js_ffi;
@@ -12580,35 +13051,63 @@ pub fn audit_typed_def_for_js(def: &TypedDef, policy_allows_js_ffi: bool) -> Res
         && (f.params.iter().any(|p| is_dynamic_expr_type(&p.ty)) || f.rest_param.as_ref().is_some_and(|p| is_dynamic_expr_type(&p.ty))))
         || (!allow_closed_cases && is_dynamic_expr_type(&f.return_ty))
       {
-        audit.dynamic_expressions.push(owner.clone());
+        audit
+          .dynamic_expressions
+          .push(format!("{owner} [signature `{}`]", def.schema.to_brief_string()));
       }
       for (idx, expr) in f.body.iter().enumerate() {
         let discarded = idx + 1 < f.body.len();
-        visit_expr_with_context(expr, &owner, true, js_ffi_authorized, allow_decode_dyn, discarded, &mut audit);
+        let ctx = AuditVisitCtx {
+          owner: &owner,
+          nearest_loc: None,
+          allow_authorized_js_ffi: true,
+          js_ffi_authorized,
+          allow_decode_dyn,
+          value_discarded: discarded,
+        };
+        visit_expr_with_context(expr, ctx, &mut audit);
       }
     }
     TypedDefKind::GlobalRef { init, value_ty } => {
       if is_dynamic_expr_type(value_ty) {
-        audit.dynamic_expressions.push(owner.clone());
+        audit
+          .dynamic_expressions
+          .push(format!("{owner} [def value: `{}`]", value_ty.to_brief_string()));
       }
-      visit_expr(init, &owner, true, js_ffi_authorized, false, &mut audit);
+      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
+      visit_expr(init, ctx, &mut audit);
     }
     TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
     TypedDefKind::ImplDef(impl_def) => {
+      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
       for (_, method_expr) in &impl_def.methods {
-        visit_expr(method_expr, &owner, true, js_ffi_authorized, false, &mut audit);
+        visit_expr(method_expr, ctx, &mut audit);
       }
     }
     TypedDefKind::Const(expr) => {
-      visit_expr(expr, &owner, true, js_ffi_authorized, false, &mut audit);
+      let ctx = AuditVisitCtx::new(&owner, true, js_ffi_authorized);
+      visit_expr(expr, ctx, &mut audit);
     }
   }
   let mut errors = wasm_imports;
   if !audit.dynamic_expressions.is_empty() {
-    let first = &audit.dynamic_expressions[0];
-    errors.push(format!(
-      "{owner}: static-core audit rejected expression with Dynamic type ({first}; migrate with explicit static type schemas, `defexternal` + `try-js-cast` for JS host objects, or `any:box`/`any:downcast` for closed existential values)"
-    ));
+    let mut seen = HashSet::new();
+    let mut distinct = Vec::new();
+    for site in audit.dynamic_expressions {
+      if seen.insert(site.clone()) {
+        distinct.push(site);
+      }
+    }
+    let total = distinct.len();
+    for site in distinct.into_iter().take(MAX_DYNAMIC_ERRORS_PER_DEF) {
+      errors.push(format!(
+        "{owner}: static-core audit rejected expression with Dynamic type ({site}; migrate with explicit static type schemas, `defexternal` + `try-js-cast` for JS host objects, or `any:box`/`any:downcast` for closed existential values)"
+      ));
+    }
+    if total > MAX_DYNAMIC_ERRORS_PER_DEF {
+      let rest = total - MAX_DYNAMIC_ERRORS_PER_DEF;
+      errors.push(format!("{owner}: ... and {rest} more dynamic expression(s)"));
+    }
   }
   if !audit.opaque_expressions.is_empty() {
     errors.push(format!("{owner}: static-core audit rejected Opaque expression in Typed Core IR"));
@@ -13097,18 +13596,23 @@ pub fn validate_reachable_typed_js_target(program: &TypedProgram, entry_roots: &
     return Err(errors);
   }
   let reachable = collect_reachable_typed_defs(program, entry_roots);
+  let mut dynamic_audit_owners: HashSet<String> = HashSet::new();
   for (ns, def_name) in &reachable {
     if let Some(def) = program.modules.get(ns).and_then(|m| m.defs.get(def_name))
       && let Err(def_errors) = audit_typed_def_for_js(def, policy_allows_js_ffi)
     {
+      if def_errors
+        .iter()
+        .any(|msg| msg.contains("static-core audit rejected expression with Dynamic type"))
+      {
+        dynamic_audit_owners.insert(format!("{ns}/{def_name}"));
+      }
       errors.extend(def_errors);
     }
   }
-  if !errors.is_empty() {
-    return Err(errors);
-  }
 
-  // Enforce independent CoreLint verification across the reachable JS program slice.
+  // Enforce independent CoreLint verification across the reachable JS program slice without
+  // short-circuiting on audit errors so independent type mismatches surface in one pass.
   let mut reachable_modules: BTreeMap<Arc<str>, TypedModule> = BTreeMap::new();
   let mut reachable_externals = program.external_schemas.clone();
   for (ns, module) in &program.modules {
@@ -13144,7 +13648,12 @@ pub fn validate_reachable_typed_js_target(program: &TypedProgram, entry_roots: &
   };
   let (_lint_report, lint_errors) = crate::typed_ir_lint::lint_typed_program_for_js(&reachable_program);
   for err in lint_errors {
-    errors.push(format!("{} [{}]: {}", err.owner, err.kind, err.message));
+    if err.kind == crate::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
+      && dynamic_audit_owners.contains(crate::typed_ir_lint::normalize_core_lint_owner(&err.owner))
+    {
+      continue;
+    }
+    errors.push(err.to_string());
   }
   if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -13599,13 +14108,16 @@ mod tests {
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::Number),
                 kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                location: None,
               },
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::String),
                 kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+                location: None,
               },
             ],
           },
+          location: None,
         }),
       },
     );
@@ -13619,6 +14131,7 @@ mod tests {
         kind: TypedDefKind::Const(TypedExpr {
           ty: DYNAMIC_TYPE.clone(),
           kind: TypedExprKind::Opaque(Calcit::RawCode(crate::calcit::RawCodeType::Js, Arc::from("1 + 1"))),
+          location: None,
         }),
       },
     );
@@ -13739,6 +14252,7 @@ mod tests {
       kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::Global {
         name: Arc::from("Math.PI"),
       }),
+      location: None,
     });
     let bad_js_audit = audit_typed_js_target_ir(&unauthorized);
     assert!(!bad_js_audit.is_clean_static_core());
@@ -14333,6 +14847,7 @@ mod tests {
         sym: Arc::from("f"),
         idx: 11,
       },
+      location: None,
     };
     let mut comp_scope = HashMap::new();
     comp_scope.insert((Arc::from("f"), 11), lex_f_ty);
@@ -14364,8 +14879,10 @@ mod tests {
         elements: vec![TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+          location: None,
         }],
       },
+      location: None,
     };
     let mut bad_map = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Map(
@@ -14379,10 +14896,12 @@ mod tests {
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Tag),
             kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+            location: None,
           },
           bad_inner_list,
         )],
       },
+      location: None,
     };
     try_coerce_map_literal_to_union(&mut bad_map, &union_ty);
     assert_eq!(
@@ -14400,6 +14919,7 @@ mod tests {
         elem_ty: Arc::new(CalcitTypeAnnotation::Never),
         elements: vec![],
       },
+      location: None,
     };
     let mut valid_map = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Map(
@@ -14413,10 +14933,12 @@ mod tests {
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Tag),
             kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("items"))),
+            location: None,
           },
           empty_inner_list,
         )],
       },
+      location: None,
     };
     try_coerce_map_literal_to_union(&mut valid_map, &union_ty);
     assert_eq!(valid_map.ty, map_member);
@@ -14430,20 +14952,24 @@ mod tests {
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Tag),
           kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("type"))),
+          location: None,
         },
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::StructDef(struct_def.clone())),
           kind: TypedExprKind::TypeValue(TypedTypeValue::StructDef(struct_def)),
+          location: None,
         },
       ),
       (
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Tag),
           kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("id"))),
+          location: None,
         },
         TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          location: None,
         },
       ),
     ];
@@ -14498,6 +15024,7 @@ mod tests {
         elem_ty: Arc::new(CalcitTypeAnnotation::Never),
         elements: vec![],
       },
+      location: None,
     };
     let ret = lookup_trait_method_return_type_with_args(&trait_def, "unwrap-or", &recv_ty, &[empty_list_arg])
       .expect("inferred unwrap-or return type");
@@ -14510,6 +15037,7 @@ mod tests {
     let fallback_num_arg = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Number),
       kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+      location: None,
     };
     let none_ret = lookup_trait_method_return_type_with_args(&trait_def, "unwrap-or", &none_recv_ty, &[fallback_num_arg])
       .expect("inferred unwrap-or return type from fallback arg");
@@ -14558,16 +15086,20 @@ mod tests {
         cond: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Bool),
           kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("hi"))),
+          location: None,
         }),
       },
+      location: None,
     };
 
     // Non-tail statement-position heterogeneous `if` in a body sequence coerces to `Unit`.
@@ -14576,6 +15108,7 @@ mod tests {
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Number),
         kind: TypedExprKind::Literal(TypedLiteral::Number(42.0)),
+        location: None,
       },
     ];
     coerce_non_tail_statements_to_unit(&mut stmts);
@@ -14598,16 +15131,20 @@ mod tests {
         cond: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Bool),
           kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+          location: None,
         }),
         then_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          location: None,
         }),
         else_branch: Box::new(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::String),
           kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+          location: None,
         }),
       },
+      location: None,
     };
     let mut nested_stmts = vec![
       TypedExpr {
@@ -14616,14 +15153,17 @@ mod tests {
           cond: Box::new(TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Bool),
             kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+            location: None,
           }),
           then_branch: Box::new(make_wrapped_list_if()),
           else_branch: Box::new(make_wrapped_list_if()),
         },
+        location: None,
       },
       TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Number),
         kind: TypedExprKind::Literal(TypedLiteral::Number(9.0)),
+        location: None,
       },
     ];
     coerce_non_tail_statements_to_unit(&mut nested_stmts);
@@ -14774,6 +15314,325 @@ mod tests {
     assert!(
       js_errs.is_empty(),
       "JS target CoreLint must accept sync and async try-js, got: {js_errs:?}"
+    );
+  }
+
+  #[test]
+  fn audit_and_validate_report_exact_coords_specific_labels_and_multiple_errors() {
+    let snapshot = r#"{} (:package |diag-coords-unit)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.diag/main!) (:mode :js) (:reload-fn 'demo.diag/main!) (:target :node)
+      :feature-policy $ {} (:io :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.diag $ %{} 'FileEntry
+      :defs $ {}
+        'multi-dyn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn multi-dyn (flag text)
+            let
+                chosen $ if flag (js/JSON.stringify text) |fallback
+                mixed $ &{} (if flag :a :b) (ref 1) :c :two
+              if (<= (&map:count mixed) 2) &unit &unit
+          :examples $ []
+          :schema $ quote $ Fn Bool String (-> Unit) (:features :io :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            multi-dyn true |hello
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.diag
+"#;
+    let _guard = crate::program::lock_program_test_state();
+    let edn = cirru_edn::parse(snapshot).expect("parse diag snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load diag snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+    {
+      let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+      *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+    }
+    let warnings = std::cell::RefCell::new(vec![]);
+    let call_stack = crate::call_stack::CallStackList::default();
+    let typed_result = (|| -> Result<TypedProgram, String> {
+      crate::runner::preprocess::ensure_ns_def_compiled("demo.diag", "main!", &warnings, &call_stack).map_err(|err| err.msg)?;
+      let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+      let ns_set = HashSet::from(["demo.diag".to_owned()]);
+      lower_compiled_program(&compiled, Some(&ns_set))
+    })();
+    *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+    let mut typed = typed_result.expect("lower diag typed program");
+    let demo = typed.modules.get("demo.diag").expect("demo.diag module");
+    let multi_def = demo.defs.get("multi-dyn").expect("multi-dyn def");
+
+    let errs = audit_typed_def_for_js(multi_def, false).expect_err("multi-dyn must report dynamic errors");
+    assert_eq!(
+      errs.len(),
+      3,
+      "expected 3 distinct dynamic sites (without outer let wrapper): {errs:?}"
+    );
+    for err in &errs {
+      assert!(err.contains(" @"), "expected @coord in audit error: {err}");
+      assert!(!err.contains("[expr `dynamic`]"), "unexpected generic [expr `dynamic`] in: {err}");
+      assert!(!err.contains("[let "), "unexpected outer let wrapper duplicate in: {err}");
+    }
+    assert!(
+      errs.iter().any(|e| e.contains("if (then:")),
+      "expected specific `if` label in errors: {errs:?}"
+    );
+    assert!(
+      errs.iter().any(|e| e.contains("map (2 entries")),
+      "expected specific `map` label in errors: {errs:?}"
+    );
+
+    // Inject an independent reachable CoreLint TypeMismatch on `main!` alongside `multi-dyn`
+    // and verify `validate_reachable_typed_js_target` surfaces BOTH without short-circuiting.
+    let mut injected_loc = crate::calcit::NodeLocation::new(Arc::from("demo.diag"), Arc::from("main!"), Arc::from(vec![3, 1]));
+    let bad_call = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Number),
+      kind: TypedExprKind::CallDirect {
+        callee_ns: Arc::from("demo.diag"),
+        callee_def: Arc::from("multi-dyn"),
+        args: vec![
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::Number),
+            TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+          ),
+          TypedExpr::new(
+            Arc::new(CalcitTypeAnnotation::String),
+            TypedExprKind::Literal(TypedLiteral::Str(Arc::from("hi"))),
+          ),
+        ],
+      },
+      location: Some(Arc::new(injected_loc.clone())),
+    };
+    let main_def = typed.modules.get_mut("demo.diag").unwrap().defs.get_mut("main!").unwrap();
+    if let TypedDefKind::Function(ref mut f) = main_def.kind {
+      f.body = vec![bad_call];
+    }
+    injected_loc.coord = Arc::from(vec![3, 1]);
+    let combined_errs = validate_reachable_typed_js_target(&typed, &[("demo.diag", "main!")])
+      .expect_err("must report both audit dynamic errors and independent CoreLint error");
+    assert!(
+      combined_errs.iter().any(|e| e.contains("demo.diag/multi-dyn") && e.contains(" @")),
+      "missing dynamic audit error with coord: {combined_errs:?}"
+    );
+    assert!(
+      combined_errs.iter().any(|e| e.contains("demo.diag/main! @3.1 [type-mismatch]")),
+      "missing CoreLint TypeMismatch error with @3.1 coord in same pass: {combined_errs:?}"
+    );
+  }
+
+  #[test]
+  fn extract_expr_location_falls_back_to_arguments_when_method_receiver_is_unlocated() {
+    let call_node = Calcit::List(Arc::new(CalcitList::from(
+      &[
+        Calcit::Method(Arc::from("append"), crate::calcit::MethodKind::Invoke(DYNAMIC_TYPE.clone())),
+        Calcit::Number(1.0),
+        Calcit::Local(CalcitLocal {
+          idx: 0,
+          sym: Arc::from("x"),
+          info: Arc::new(crate::calcit::CalcitSymbolInfo {
+            at_ns: Arc::from("demo.loc"),
+            at_def: Arc::from("f"),
+          }),
+          location: Some(Arc::new(vec![2, 1, 2])),
+          type_info: Arc::new(CalcitTypeAnnotation::Number),
+        }),
+      ][..],
+    )));
+    let loc = extract_expr_location(&call_node).expect("should fall back to located argument at index 2");
+    assert_eq!(loc.coord.as_ref(), &[2, 1]);
+  }
+
+  #[test]
+  fn audit_ignores_empty_coord_location_when_inheriting_nearest_ancestor() {
+    let outer_loc = Arc::new(crate::calcit::NodeLocation::new(
+      Arc::from("demo.empty"),
+      Arc::from("f"),
+      Arc::from(vec![1, 2]),
+    ));
+    let empty_loc = Arc::new(crate::calcit::NodeLocation::new(
+      Arc::from("demo.empty"),
+      Arc::from("f"),
+      Arc::from(vec![]),
+    ));
+    let unlocated_dyn = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Local {
+        sym: Arc::from("raw"),
+        idx: 0,
+      },
+      location: None,
+    };
+    let inner_do = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Do(vec![unlocated_dyn]),
+      location: Some(empty_loc),
+    };
+    let outer_do = TypedExpr {
+      ty: DYNAMIC_TYPE.clone(),
+      kind: TypedExprKind::Do(vec![inner_do]),
+      location: Some(outer_loc),
+    };
+    let program = TypedProgram {
+      modules: BTreeMap::from([(
+        Arc::from("demo.empty"),
+        TypedModule {
+          namespace: Arc::from("demo.empty"),
+          defs: BTreeMap::from([(
+            Arc::from("f"),
+            TypedDef {
+              ns: Arc::from("demo.empty"),
+              name: Arc::from("f"),
+              effects: TypedEffects::default(),
+              schema: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+                open_reason: Default::default(),
+                cases: Default::default(),
+                guard: None,
+                runtime_arity: None,
+                generics: Arc::new(vec![]),
+                where_bounds: Arc::new(vec![]),
+                arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+                return_type: Arc::new(CalcitTypeAnnotation::Number),
+                fn_kind: crate::calcit::SchemaKind::Fn,
+                rest_type: None,
+                features: Default::default(),
+              }))),
+              kind: TypedDefKind::Function(TypedFn {
+                params: vec![TypedParam {
+                  sym: Arc::from("raw"),
+                  idx: 0,
+                  ty: Arc::new(CalcitTypeAnnotation::Number),
+                }],
+                rest_param: None,
+                return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                is_async: false,
+                export_kind: TypedExportKind::Normal,
+                body: vec![outer_do],
+              }),
+            },
+          )]),
+        },
+      )]),
+      external_schemas: BTreeMap::new(),
+    };
+
+    let audit = audit_typed_js_target_ir(&program);
+    assert!(
+      audit.dynamic_expressions.iter().any(|s| s.contains(" ~@1.2 ")),
+      "expected empty inner coord not to erase outer ~@1.2: {:?}",
+      audit.dynamic_expressions
+    );
+  }
+
+  #[test]
+  fn validate_reachable_js_target_dedups_lambda_dynamic_leakage_while_keeping_type_mismatch() {
+    let lambda_expr = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+        open_reason: Default::default(),
+        cases: Default::default(),
+        guard: None,
+        runtime_arity: None,
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        arg_types: vec![Arc::new(CalcitTypeAnnotation::Number)],
+        return_type: Arc::new(CalcitTypeAnnotation::Number),
+        fn_kind: crate::calcit::SchemaKind::Fn,
+        rest_type: None,
+        features: Default::default(),
+      }))),
+      kind: TypedExprKind::Lambda(TypedFn {
+        params: vec![TypedParam {
+          sym: Arc::from("x"),
+          idx: 0,
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+        }],
+        rest_param: None,
+        return_ty: Arc::new(CalcitTypeAnnotation::Number),
+        is_async: false,
+        export_kind: TypedExportKind::Normal,
+        body: vec![TypedExpr {
+          ty: DYNAMIC_TYPE.clone(),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("wrong-and-dyn"))),
+          location: Some(Arc::new(crate::calcit::NodeLocation::new(
+            Arc::from("demo.dedup"),
+            Arc::from("main!"),
+            Arc::from(vec![2, 1]),
+          ))),
+        }],
+      }),
+      location: None,
+    };
+    let bad_ret_call = TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::String),
+      kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("not-a-number"))),
+      location: Some(Arc::new(crate::calcit::NodeLocation::new(
+        Arc::from("demo.dedup"),
+        Arc::from("main!"),
+        Arc::from(vec![3]),
+      ))),
+    };
+    let fn_schema = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(crate::calcit::CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Number),
+      fn_kind: crate::calcit::SchemaKind::Fn,
+      rest_type: None,
+      features: Default::default(),
+    })));
+    let program = TypedProgram {
+      modules: BTreeMap::from([(
+        Arc::from("demo.dedup"),
+        TypedModule {
+          namespace: Arc::from("demo.dedup"),
+          defs: BTreeMap::from([(
+            Arc::from("main!"),
+            TypedDef {
+              ns: Arc::from("demo.dedup"),
+              name: Arc::from("main!"),
+              effects: TypedEffects::default(),
+              schema: fn_schema,
+              kind: TypedDefKind::Function(TypedFn {
+                params: vec![],
+                rest_param: None,
+                return_ty: Arc::new(CalcitTypeAnnotation::Number),
+                is_async: false,
+                export_kind: TypedExportKind::Normal,
+                body: vec![lambda_expr, bad_ret_call],
+              }),
+            },
+          )]),
+        },
+      )]),
+      external_schemas: BTreeMap::new(),
+    };
+
+    let errs = validate_reachable_typed_js_target(&program, &[("demo.dedup", "main!")])
+      .expect_err("must report audit error and independent TypeMismatch");
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.contains("static-core audit rejected expression with Dynamic type")),
+      "missing dynamic audit error: {errs:?}"
+    );
+    assert!(
+      !errs.iter().any(|e| e.contains("[dynamic-leakage]")),
+      "nested `<lambda>` dynamic-leakage duplicate should be suppressed: {errs:?}"
+    );
+    assert!(
+      errs.iter().any(|e| e.contains("[type-mismatch]")),
+      "independent TypeMismatch error must still be preserved: {errs:?}"
     );
   }
 }

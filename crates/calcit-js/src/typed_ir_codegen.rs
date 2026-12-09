@@ -1226,25 +1226,39 @@ fn collect_unreached_wasm_imports(
   unreached
 }
 
+fn extract_audit_owner(entry: &str) -> &str {
+  entry
+    .split(" [")
+    .next()
+    .and_then(|head| head.split(" @").next())
+    .and_then(|head| head.split(" ~@").next())
+    .unwrap_or(entry)
+}
+
 fn check_static_core_audit(program: &TypedProgram) -> Result<(), Vec<String>> {
   let audit = audit_typed_js_target_ir(program);
   let mut errors = Vec::new();
-  for owner in audit.dynamic_expressions {
-    errors.push(format!("{owner}: static-core audit rejected expression with Dynamic type"));
+  let mut dynamic_audit_owners = BTreeSet::new();
+  for site in audit.dynamic_expressions {
+    dynamic_audit_owners.insert(extract_audit_owner(&site).to_owned());
+    errors.push(format!("{site}: static-core audit rejected expression with Dynamic type"));
   }
-  for owner in audit.opaque_expressions {
-    errors.push(format!("{owner}: static-core audit rejected Opaque expression"));
+  for site in audit.opaque_expressions {
+    errors.push(format!("{site}: static-core audit rejected Opaque expression"));
   }
-  for owner in audit.js_host_boundary_expressions {
+  for site in audit.js_host_boundary_expressions {
     errors.push(format!(
-      "{owner}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
+      "{site}: static-core audit rejected unauthorized :js-ffi JsHostBoundary expression without `:features :js-ffi`"
     ));
   }
-  if errors.is_empty() {
-    let (_, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(program);
-    for err in lint_errors {
-      errors.push(err.to_string());
+  let (_, lint_errors) = calcit_core::typed_ir_lint::lint_typed_program_for_js(program);
+  for err in lint_errors {
+    if err.kind == calcit_core::typed_ir_lint::CoreLintErrorKind::DynamicLeakage
+      && dynamic_audit_owners.contains(calcit_core::typed_ir_lint::normalize_core_lint_owner(&err.owner))
+    {
+      continue;
     }
+    errors.push(err.to_string());
   }
   if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
@@ -2034,6 +2048,7 @@ impl<'a> InitAnalysisCtx<'a> {
                   proc: P::AtomDeref,
                   args: vec![target.clone()],
                 },
+                location: None,
               };
               return self.eval_literal_inner(&synth, const_env, depth + 1);
             }
@@ -6027,6 +6042,7 @@ fn emit_calcit_impl_value(field_name: &str, val: &calcit_core::calcit::Calcit, c
           args.push(TypedExpr {
             ty: calcit_core::calcit::DYNAMIC_TYPE.clone(),
             kind: TypedExprKind::Local { sym, idx },
+            location: None,
           });
         }
         let body_js = emit_call_proc(*proc, &args, ctx);
@@ -12604,6 +12620,7 @@ mod tests {
         kind: TypedDefKind::Const(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Opaque(Calcit::RawCode(RawCodeType::Js, Arc::from("1 + 1"))),
+          location: None,
         }),
       },
     );
@@ -12620,6 +12637,7 @@ mod tests {
             proc: CalcitProc::NativeGetOs,
             args: vec![],
           },
+          location: None,
         }),
       },
     );
@@ -12681,6 +12699,7 @@ mod tests {
         kind: TypedDefKind::Const(TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Literal(TypedLiteral::Number(41.0)),
+          location: None,
         }),
       },
     );
@@ -12704,13 +12723,16 @@ mod tests {
                   def: Arc::from("helper"),
                   def_id: None,
                 },
+                location: None,
               },
               TypedExpr {
                 ty: Arc::new(CalcitTypeAnnotation::Number),
                 kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+                location: None,
               },
             ],
           },
+          location: None,
         }),
       },
     );
@@ -13254,6 +13276,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
     let impl_expr = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Custom(Arc::new(Calcit::Tag(EdnTag::new("impl"))))),
       kind: TypedExprKind::TypeValue(TypedTypeValue::Impl(imp)),
+      location: None,
     };
     let get_expr = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Dynamic),
@@ -13264,9 +13287,11 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           TypedExpr {
             ty: Arc::new(CalcitTypeAnnotation::Tag),
             kind: TypedExprKind::Literal(TypedLiteral::Tag(EdnTag::new("run"))),
+            location: None,
           },
         ],
       },
+      location: None,
     };
     let call_expr = TypedExpr {
       ty: Arc::new(CalcitTypeAnnotation::Number),
@@ -13275,8 +13300,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
         args: vec![TypedExpr {
           ty: Arc::new(CalcitTypeAnnotation::Number),
           kind: TypedExprKind::Literal(TypedLiteral::Number(41.0)),
+          location: None,
         }],
       },
+      location: None,
     };
     let mut defs = BTreeMap::new();
     defs.insert(
@@ -13347,8 +13374,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
               def: Arc::from("b"),
               def_id: None,
             },
+            location: None,
           }],
         }),
+        location: None,
       }),
     };
     let def_b = TypedDef {
@@ -13363,6 +13392,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           def: Arc::from("a"),
           def_id: None,
         },
+        location: None,
       }),
     };
 
@@ -13376,6 +13406,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       kind: TypedDefKind::Const(TypedExpr {
         ty: Arc::new(CalcitTypeAnnotation::Number),
         kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+        location: None,
       }),
     };
     let def_r = TypedDef {
@@ -13392,6 +13423,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
             def: Arc::from("init-seed"),
             def_id: None,
           },
+          location: None,
         }),
       },
     };
@@ -13417,8 +13449,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 def: Arc::from("r"),
                 def_id: None,
               },
+              location: None,
             }],
           },
+          location: None,
         }],
       }),
     };
@@ -13434,6 +13468,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           callee_def: Arc::from("read-r"),
           args: vec![],
         },
+        location: None,
       }),
     };
 
@@ -13556,6 +13591,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
               sym: Arc::from("flag"),
               idx: 0,
             },
+            location: None,
           }),
           then_branch: Box::new(TypedExpr {
             ty: num_ty.clone(),
@@ -13564,12 +13600,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
               def: Arc::from("b"),
               def_id: None,
             },
+            location: None,
           }),
           else_branch: Box::new(TypedExpr {
             ty: num_ty.clone(),
             kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+            location: None,
           }),
         },
+        location: None,
       }],
       export_kind: TypedExportKind::Normal,
       is_async: false,
@@ -13595,8 +13634,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           args: vec![TypedExpr {
             ty: bool_ty,
             kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+            location: None,
           }],
         },
+        location: None,
       }),
     };
     // def b = a
@@ -13612,6 +13653,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           def: Arc::from("a"),
           def_id: None,
         },
+        location: None,
       }),
     };
 
@@ -13644,6 +13686,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
             def: Arc::from(target),
             def_id: None,
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -13671,6 +13714,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 sym: Arc::from("flag"),
                 idx: 0,
               },
+              location: None,
             }),
             then_branch: Box::new(TypedExpr {
               ty: num_ty2.clone(),
@@ -13679,12 +13723,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 def: Arc::from("c"),
                 def_id: None,
               },
+              location: None,
             }),
             else_branch: Box::new(TypedExpr {
               ty: num_ty2.clone(),
               kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+              location: None,
             }),
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -13699,6 +13746,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
         init: Box::new(TypedExpr {
           ty: bool_ty2.clone(),
           kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+          location: None,
         }),
         value_ty: bool_ty2.clone(),
       },
@@ -13715,6 +13763,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           callee_def: Arc::from("read-c"),
           args: vec![],
         },
+        location: None,
       }),
     };
     let ref_bool_ty2 = Arc::new(CalcitTypeAnnotation::Ref(bool_ty2.clone(), Default::default()));
@@ -13739,10 +13788,13 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   def: Arc::from("flag-src"),
                   def_id: None,
                 },
+                location: None,
               }],
             },
+            location: None,
           }],
         },
+        location: None,
       }),
     };
     let c3 = TypedDef {
@@ -13757,6 +13809,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           callee_def: Arc::from("read-b"),
           args: vec![],
         },
+        location: None,
       }),
     };
     let mut defs3 = BTreeMap::new();
@@ -13824,8 +13877,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
             args: vec![TypedExpr {
               ty: str_ty.clone(),
               kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("boom"))),
+              location: None,
             }],
           },
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -13860,6 +13915,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                           callee_def: Arc::from("fail"),
                           args: vec![],
                         },
+                        location: None,
                       },
                       TypedExpr {
                         ty: num_ty.clone(),
@@ -13868,12 +13924,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                           def: Arc::from("snapshot1"),
                           def_id: None,
                         },
+                        location: None,
                       },
                     ]),
+                    location: None,
                   }],
                   export_kind: TypedExportKind::Normal,
                   is_async: false,
                 }),
+                location: None,
               },
               TypedExpr {
                 ty: num_ty.clone(),
@@ -13888,13 +13947,16 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   body: vec![TypedExpr {
                     ty: num_ty.clone(),
                     kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                    location: None,
                   }],
                   export_kind: TypedExportKind::Normal,
                   is_async: false,
                 }),
+                location: None,
               },
             ],
           },
+          location: None,
         }),
       },
     };
@@ -13914,8 +13976,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
               def: Arc::from("r1"),
               def_id: None,
             },
+            location: None,
           }],
         },
+        location: None,
       }),
     };
     let r2_def = TypedDef {
@@ -13940,10 +14004,12 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   body: vec![TypedExpr {
                     ty: num_ty.clone(),
                     kind: TypedExprKind::Literal(TypedLiteral::Number(7.0)),
+                    location: None,
                   }],
                   export_kind: TypedExportKind::Normal,
                   is_async: false,
                 }),
+                location: None,
               },
               TypedExpr {
                 ty: num_ty.clone(),
@@ -13952,9 +14018,11 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   def: Arc::from("h2"),
                   def_id: None,
                 },
+                location: None,
               },
             ],
           },
+          location: None,
         }),
       },
     };
@@ -13982,8 +14050,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   def: Arc::from("r2"),
                   def_id: None,
                 },
+                location: None,
               }],
             },
+            location: None,
           }),
           body: vec![TypedExpr {
             ty: num_ty.clone(),
@@ -14001,12 +14071,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   sym: Arc::from("seed"),
                   idx: 0,
                 },
+                location: None,
               }],
               export_kind: TypedExportKind::Normal,
               is_async: false,
             }),
+            location: None,
           }],
         },
+        location: None,
       }),
     };
 
@@ -14051,6 +14124,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
         body: vec![TypedExpr {
           ty: bool_ty.clone(),
           kind: TypedExprKind::Literal(TypedLiteral::Bool(val)),
+          location: None,
         }],
         export_kind: TypedExportKind::Normal,
         is_async: false,
@@ -14073,6 +14147,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 callee_def: Arc::from("off"),
                 args: vec![],
               },
+              location: None,
             }),
             then_branch: Box::new(TypedExpr {
               ty: num_ty.clone(),
@@ -14081,12 +14156,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 def: Arc::from("snapshot"),
                 def_id: None,
               },
+              location: None,
             }),
             else_branch: Box::new(TypedExpr {
               ty: num_ty.clone(),
               kind: TypedExprKind::Literal(TypedLiteral::Number(else_val)),
+              location: None,
             }),
           },
+          location: None,
         }),
       },
     };
@@ -14107,6 +14185,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
               callee_def: Arc::from("on"),
               args: vec![],
             },
+            location: None,
           }),
           then_branch: Box::new(TypedExpr {
             ty: num_ty.clone(),
@@ -14119,14 +14198,18 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                   def: Arc::from("b-cell"),
                   def_id: None,
                 },
+                location: None,
               }],
             },
+            location: None,
           }),
           else_branch: Box::new(TypedExpr {
             ty: num_ty.clone(),
             kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+            location: None,
           }),
         },
+        location: None,
       }),
     };
     let mut guard_defs = BTreeMap::new();
@@ -14198,6 +14281,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 name: Arc::from("externalBool"),
                 args: vec![],
               }),
+              location: None,
             }],
             export_kind: TypedExportKind::Normal,
             is_async: false,
@@ -14242,6 +14326,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       kind: TypedDefKind::Const(TypedExpr {
         ty: num_ty.clone(),
         kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        location: None,
       }),
     };
     chain_defs.insert(target_def.name.clone(), target_def.clone());
@@ -14258,6 +14343,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 sym: Arc::from("flag"),
                 idx: 0,
               },
+              location: None,
             }),
             then_branch: Box::new(TypedExpr {
               ty: num_ty.clone(),
@@ -14266,12 +14352,15 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 def: Arc::from("z-target"),
                 def_id: None,
               },
+              location: None,
             }),
             else_branch: Box::new(TypedExpr {
               ty: num_ty.clone(),
               kind: TypedExprKind::Literal(TypedLiteral::Number(0.0)),
+              location: None,
             }),
           },
+          location: None,
         }
       } else {
         let next_fn: Arc<str> = Arc::from(format!("f{}", i + 1));
@@ -14286,8 +14375,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
                 sym: Arc::from("flag"),
                 idx: 0,
               },
+              location: None,
             }],
           },
+          location: None,
         };
         TypedExpr {
           ty: num_ty.clone(),
@@ -14295,6 +14386,7 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
             proc: CalcitProc::NativeAdd,
             args: vec![mk_call(), mk_call()],
           },
+          location: None,
         }
       };
       chain_defs.insert(
@@ -14332,8 +14424,10 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
           args: vec![TypedExpr {
             ty: bool_ty,
             kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+            location: None,
           }],
         },
+        location: None,
       }),
     };
     chain_defs.insert(entry_val.name.clone(), entry_val.clone());

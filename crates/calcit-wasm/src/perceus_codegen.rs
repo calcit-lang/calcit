@@ -557,6 +557,7 @@ fn pack_variadic_tail_args(args: &mut Vec<TypedExpr>, spec: &VariadicFnSpec) {
   args.push(TypedExpr {
     ty: Arc::new(CalcitTypeAnnotation::List(elem_ty.clone())),
     kind: TypedExprKind::ListLiteral { elem_ty, elements: tail },
+    location: None,
   });
 }
 
@@ -584,6 +585,7 @@ fn build_spread_call_expr(
         callee_def: def,
         args: call_args,
       },
+      location: None,
     },
     SpreadCallTarget::Dynamic => TypedExpr {
       ty: ret_ty,
@@ -591,6 +593,7 @@ fn build_spread_call_expr(
         callee: Box::new(callee_expr),
         args: call_args,
       },
+      location: None,
     },
   }
 }
@@ -630,6 +633,7 @@ fn wrap_spread_bindings_in_source_order(
       TypedExpr {
         ty: c_ty,
         kind: TypedExprKind::Local { sym: c_sym, idx: c_idx },
+        location: None,
       }
     }
     _ => callee_expr,
@@ -655,6 +659,7 @@ fn wrap_spread_bindings_in_source_order(
       bound_prefix.push(TypedExpr {
         ty: a_ty,
         kind: TypedExprKind::Local { sym: a_sym, idx: a_idx },
+        location: None,
       });
     }
   }
@@ -671,6 +676,7 @@ fn wrap_spread_bindings_in_source_order(
         init: Box::new(init),
         body: vec![acc],
       },
+      location: None,
     };
   }
   acc.kind
@@ -1050,6 +1056,7 @@ fn rewrite_variadic_calls_in_expr(
                 let extra_list = TypedExpr {
                   ty: list_ty.clone(),
                   kind: TypedExprKind::ListLiteral { elem_ty, elements: extra },
+                  location: None,
                 };
                 prefix.push(TypedExpr {
                   ty: list_ty,
@@ -1057,6 +1064,7 @@ fn rewrite_variadic_calls_in_expr(
                     proc: CalcitProc::NativeListConcat,
                     args: vec![extra_list, spread_list],
                   },
+                  location: None,
                 });
                 *expr = build_spread_call_expr(target, callee_expr, prefix, expr.ty.clone());
                 return;
@@ -1097,13 +1105,16 @@ fn rewrite_variadic_calls_in_expr(
                             sym: sp_sym.clone(),
                             idx: sp_idx,
                           },
+                          location: None,
                         },
                         TypedExpr {
                           ty: Arc::new(CalcitTypeAnnotation::Number),
                           kind: TypedExprKind::Literal(TypedLiteral::Number(k as f64)),
+                          location: None,
                         },
                       ],
                     },
+                    location: None,
                   });
                 }
                 tail_args.push(TypedExpr {
@@ -1117,13 +1128,16 @@ fn rewrite_variadic_calls_in_expr(
                           sym: sp_sym.clone(),
                           idx: sp_idx,
                         },
+                        location: None,
                       },
                       TypedExpr {
                         ty: Arc::new(CalcitTypeAnnotation::Number),
                         kind: TypedExprKind::Literal(TypedLiteral::Number(needed as f64)),
+                        location: None,
                       },
                     ],
                   },
+                  location: None,
                 });
 
                 let ret_ty = expr.ty.clone();
@@ -1183,13 +1197,16 @@ fn rewrite_variadic_calls_in_expr(
                           sym: sp_sym.clone(),
                           idx: sp_idx,
                         },
+                        location: None,
                       },
                       TypedExpr {
                         ty: Arc::new(CalcitTypeAnnotation::Number),
                         kind: TypedExprKind::Literal(TypedLiteral::Number(k as f64)),
+                        location: None,
                       },
                     ],
                   },
+                  location: None,
                 });
               }
 
@@ -1200,6 +1217,7 @@ fn rewrite_variadic_calls_in_expr(
                   sym: sp_sym.clone(),
                   idx: sp_idx,
                 },
+                location: None,
               };
               let spread_binding = TypedParam {
                 sym: sp_sym,
@@ -1229,13 +1247,16 @@ fn rewrite_variadic_calls_in_expr(
                                 proc: CalcitProc::NativeListCount,
                                 args: vec![sp_ref],
                               },
+                              location: None,
                             },
                             TypedExpr {
                               ty: Arc::new(CalcitTypeAnnotation::Number),
                               kind: TypedExprKind::Literal(TypedLiteral::Number(needed as f64)),
+                              location: None,
                             },
                           ],
                         },
+                        location: None,
                       }),
                       then_branch: Box::new(inner_call),
                       else_branch: Box::new(TypedExpr {
@@ -1245,10 +1266,13 @@ fn rewrite_variadic_calls_in_expr(
                           args: vec![TypedExpr {
                             ty: Arc::new(CalcitTypeAnnotation::String),
                             kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("spread call arity mismatch"))),
+                            location: None,
                           }],
                         },
+                        location: None,
                       }),
                     },
+                    location: None,
                   }
                 },
                 next_synth_idx,

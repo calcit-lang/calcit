@@ -90,6 +90,10 @@ struct CoreLintErrorEntry {
   owner: String,
   kind: CoreLintErrorKind,
   message: String,
+  #[serde(skip_serializing_if = "Option::is_none")]
+  location: Option<calcit_core::calcit::NodeLocation>,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  location_inherited: bool,
   remedy: &'static str,
 }
 
@@ -134,6 +138,15 @@ struct TypedIrReport {
   perceus: PerceusSection,
 }
 
+fn clean_audit_owner(site: &str) -> &str {
+  site
+    .split(" [")
+    .next()
+    .and_then(|head| head.split(" @").next())
+    .and_then(|head| head.split(" ~@").next())
+    .unwrap_or(site)
+}
+
 fn collect_audit_findings(
   dynamic_expressions: &[String],
   opaque_expressions: &[String],
@@ -142,8 +155,8 @@ fn collect_audit_findings(
   wasm_import_expressions: &[String],
 ) -> Vec<AuditFindingEntry> {
   let mut unique = BTreeSet::new();
-  for owner in dynamic_expressions {
-    unique.insert((owner.clone(), AuditFindingKind::Dynamic));
+  for site in dynamic_expressions {
+    unique.insert((clean_audit_owner(site).to_owned(), AuditFindingKind::Dynamic));
   }
   for owner in opaque_expressions {
     unique.insert((owner.clone(), AuditFindingKind::Opaque));
@@ -302,6 +315,8 @@ impl TypedIrReport {
           owner: err.owner,
           kind: err.kind,
           message: err.message,
+          location: err.location,
+          location_inherited: err.location_inherited,
           remedy,
         }
       })
@@ -454,7 +469,13 @@ fn print_human(report: &TypedIrReport, revision: &str) {
   if !report.core_lint.errors.is_empty() {
     println!("- lint errors:");
     for error in &report.core_lint.errors {
-      println!("  - {} [{}]: {}", error.owner, error.kind, error.message);
+      println!(
+        "  - {}{} [{}]: {}",
+        error.owner,
+        calcit_core::typed_ir::format_location_suffix_with_origin(error.location.as_ref(), error.location_inherited),
+        error.kind,
+        error.message
+      );
       println!("    remedy: {}", error.remedy);
     }
   }
@@ -523,7 +544,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     for err in src {
       if !dst
         .iter()
-        .any(|e| e.owner == err.owner && e.kind == err.kind && e.message == err.message)
+        .any(|e| e.owner == err.owner && e.kind == err.kind && e.message == err.message && e.location == err.location)
       {
         dst.push(err);
       }
@@ -719,21 +740,29 @@ mod tests {
         owner: "demo.app/legacy-op".to_owned(),
         kind: CoreLintErrorKind::OpaqueNode,
         message: "unlowered `Opaque` form in Typed Core IR".to_owned(),
+        location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/adapter".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary".to_owned(),
+        location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/unauth".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary".to_owned(),
+        location: None,
+        location_inherited: false,
       },
       CoreLintError {
         owner: "demo.app/MyImpl.render".to_owned(),
         kind: CoreLintErrorKind::JsHostBoundary,
         message: "js host boundary in impl method".to_owned(),
+        location: None,
+        location_inherited: false,
       },
     ];
 
@@ -741,6 +770,8 @@ mod tests {
       owner: "demo.app/legacy-op".to_owned(),
       kind: CoreLintErrorKind::OpaqueNode,
       message: "unlowered `Opaque` form in Typed Core IR".to_owned(),
+      location: None,
+      location_inherited: false,
     }];
 
     let report = TypedIrReport::from_results(
