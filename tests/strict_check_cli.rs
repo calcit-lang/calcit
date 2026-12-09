@@ -1779,9 +1779,14 @@ fn decoder_derivation_failures_are_reported_as_root_failures() {
   for (name, body) in [
     ("bad-map", "quote $ defn bad-map (raw) $ decode-map-as raw $ app.main/Box T"),
     ("bad-text", "quote $ defn bad-text (raw) $ parse-cirru-edn-as raw $ app.main/Box T"),
+    ("bad-text-nil", "quote $ defn bad-text-nil (raw) $ parse-cirru-edn-as raw nil"),
   ] {
     edit_definition(&snapshot, name, body, false);
-    let (input, generics) = if name == "bad-text" { ("String", "T") } else { ("Raw", "Raw T") };
+    let (input, generics) = if name.starts_with("bad-text") {
+      ("String", "T")
+    } else {
+      ("Raw", "Raw T")
+    };
     let schema = format!("quote $ Fn {input} (-> (app.main/Box T)) (:generics {generics}) (:open :decode)");
     assert_success(
       &run_calcit(&snapshot, &["edit", "schema", &format!("app.main/{name}"), "--code", &schema]),
@@ -1791,9 +1796,9 @@ fn decoder_derivation_failures_are_reported_as_root_failures() {
   let output = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "json"]);
   assert!(!output.status.success());
   let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-  assert_eq!(report["data"]["summary"]["failed"], 2, "{report}");
+  assert_eq!(report["data"]["summary"]["failed"], 3, "{report}");
   assert_eq!(report["data"]["summary"]["cascaded"], 0, "{report}");
-  for name in ["app.main/bad-map", "app.main/bad-text"] {
+  for name in ["app.main/bad-map", "app.main/bad-text", "app.main/bad-text-nil"] {
     let row = report["data"]["definitions"]
       .as_array()
       .unwrap()

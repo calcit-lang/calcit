@@ -1322,10 +1322,12 @@ fn preprocess_list_call_at(
         }
         CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::TryParseCirruEdnAs => {
           let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
+          ctx.call_location = call_location;
           preprocess_parse_cirru_edn_as(name, name_ns, &args, &mut ctx)
         }
         CalcitSyntax::DecodeMapAs | CalcitSyntax::TryDecodeMapAs => {
           let mut ctx = PreprocessContext::new(scope_defs, scope_types, file_ns, check_warnings, call_stack);
+          ctx.call_location = call_location;
           preprocess_decode_map_as(name, name_ns, &args, &mut ctx)
         }
         CalcitSyntax::EncodeMapAs => {

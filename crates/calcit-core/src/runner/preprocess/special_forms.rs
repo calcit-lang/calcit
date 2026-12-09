@@ -1559,7 +1559,8 @@ pub fn preprocess_parse_cirru_edn_as(
       source_type_form
         .get_location()
         .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
-        .or_else(|| ctx.call_location.clone()),
+        .or_else(|| ctx.call_location.clone())
+        .or_else(|| args.first().and_then(Calcit::get_location)),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
@@ -1626,7 +1627,8 @@ pub fn preprocess_decode_map_as(
       source_type_form
         .get_location()
         .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
-        .or_else(|| ctx.call_location.clone()),
+        .or_else(|| ctx.call_location.clone())
+        .or_else(|| args.first().and_then(Calcit::get_location)),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
