@@ -7460,7 +7460,7 @@ impl TypeRegistry {
               self.register_struct_spec(None, s_eff.as_ref(), None);
             }
           }
-          CalcitProc::NativeStructToMap => {
+          CalcitProc::NativeStructToMap | CalcitProc::NativeStructTryToMap => {
             if let Some(arg0) = args.first() {
               let s_eff = resolve_effective_expr_type(arg0, local_types);
               self.register_struct_spec(None, s_eff.as_ref(), None);
@@ -17921,6 +17921,10 @@ impl<'a> FnCodegen<'a> {
         self.expect_arity("&struct:to-map", args, 1)?;
         self.emit_struct_to_map(expr_ty, &args[0])
       }
+      CalcitProc::NativeStructTryToMap => Err(PerceusCodegenError::new(
+        self.owner,
+        "E_WASM_TARGET: `&struct:try-to-map` / `try-struct->map` is not supported in WASM",
+      )),
       CalcitProc::NativeStructGetName => {
         self.expect_arity("&struct:get-name", args, 1)?;
         self.emit_struct_get_name(&args[0])

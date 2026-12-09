@@ -509,6 +509,8 @@ pub enum CalcitProc {
   NativeStructDefinition,
   #[strum(serialize = "&struct:to-map")]
   NativeStructToMap,
+  #[strum(serialize = "&struct:try-to-map")]
+  NativeStructTryToMap,
   #[strum(serialize = "&struct:count")]
   NativeStructCount,
   #[strum(serialize = "&struct:contains?")]
@@ -968,6 +970,7 @@ mod tests {
       CalcitProc::NativeEnumDefinition,
       CalcitProc::NativeImplOrigin,
       CalcitProc::NativeStructDefinition,
+      CalcitProc::NativeStructTryToMap,
     ] {
       let signature = proc.get_type_signature().expect("absence-returning proc signature");
       assert!(

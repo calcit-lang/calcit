@@ -8274,6 +8274,22 @@ fn verify_proc_call(
       );
       return None;
     }
+    CalcitProc::NativeStructTryToMap => {
+      let _ = arg_tys.first()?;
+      if ctx.allow_decode_dyn {
+        return Some(core_option_type(Arc::new(CalcitTypeAnnotation::Map(
+          Arc::new(CalcitTypeAnnotation::Tag),
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+        ))));
+      }
+      push_err(
+        errors,
+        ctx.owner,
+        CoreLintErrorKind::DynamicLeakage,
+        "`&struct:try-to-map` returns `Option (Map Tag Dynamic)` and must be isolated with `(:open :decode)`",
+      );
+      return None;
+    }
     CalcitProc::NativeEnumDefinition => {
       let a = arg_tys.first()?;
       let unfolded_a = ctx.env.unfold_type_alias(a, ctx.ns);

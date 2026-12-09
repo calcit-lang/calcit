@@ -346,6 +346,8 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "ffi-response:reject"
       | "&call-dylib-edn"
       | "&call-dylib-edn-fn"
+      | "&try-call-dylib-edn"
+      | "&try-call-dylib-edn-fn"
   ) {
     return Some(ApiLayer::NativeFfiBoundary);
   }
@@ -421,6 +423,8 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       | "ref?"
       | "struct-def?"
       | "enum-def?"
+      | "&struct:try-to-map"
+      | "try-struct->map"
       | "&list?"
       | "cirru-quote?"
       | "::"
@@ -1027,6 +1031,8 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "ref?"
       | "struct-def?"
       | "enum-def?"
+      | "&struct:try-to-map"
+      | "try-struct->map"
       | "&list?"
       | "cirru-quote?"
       | "&cirru-type"
@@ -1112,6 +1118,8 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "ffi-response:reject"
       | "&call-dylib-edn"
       | "&call-dylib-edn-fn"
+      | "&try-call-dylib-edn"
+      | "&try-call-dylib-edn-fn"
   )
 }
 
@@ -1177,6 +1185,9 @@ fn is_forbidden_proc(proc: &CalcitProc) -> Option<&'static str> {
     | NativeResetGenSymIndex => Some("runtime reflection or dynamic structure primitive"),
     NativeStructFromMap | NativeStructExtendAs => {
       Some("dynamic struct construction primitive (use a nominal `defstruct` direct constructor or `try-decode-map-as`)")
+    }
+    NativeStructTryToMap => {
+      Some("checked wire-struct map extractor (isolate inside `(:open :decode)` or replace with closed nominal decoding)")
     }
     NativeLooseStruct => Some(
       "legacy anonymous loose struct constructor `?{}` / `%{} _` (define a nominal `defstruct` and use direct constructor syntax, e.g. `Point :x 1`)",
@@ -1287,11 +1298,18 @@ pub(super) fn check_resolved_reference(
       call_stack,
       location,
     )),
-    Calcit::Registered(name) if matches!(name.as_ref(), "&call-dylib-edn" | "&call-dylib-edn-fn") => Err(static_core_error(
-      format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
-      call_stack,
-      location,
-    )),
+    Calcit::Registered(name)
+      if matches!(
+        name.as_ref(),
+        "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
+      ) =>
+    {
+      Err(static_core_error(
+        format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{file_ns}/{def_name}`"),
+        call_stack,
+        location,
+      ))
+    }
     Calcit::Proc(proc) => check_proc_reference(*proc, file_ns, def_name, location, call_stack),
     Calcit::Struct(struct_def) => {
       if let Some(def_ref) = struct_def.struct_ref.definition_ref.as_deref()
@@ -1746,10 +1764,17 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("raw JavaScript global `js/{name}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
-    Calcit::Registered(name) if matches!(name.as_ref(), "&call-dylib-edn" | "&call-dylib-edn-fn") => Some((
-      format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
-      expr.get_location(),
-    )),
+    Calcit::Registered(name)
+      if matches!(
+        name.as_ref(),
+        "&call-dylib-edn" | "&call-dylib-edn-fn" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
+      ) =>
+    {
+      Some((
+        format!("native dylib FFI `{name}` belongs to Native FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
+        expr.get_location(),
+      ))
+    }
     Calcit::Method(
       name,
       MethodKind::InvokeNative

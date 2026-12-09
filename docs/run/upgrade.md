@@ -39,10 +39,33 @@ related:
 3. **7 个开放解析 / 运行时反射 / `try` API 标记为 `:deprecated`**：
    - `json-parse`、`try-parse-json`（迁移至 `json:parse` / `try-decode-map-as`）；
    - `parse-cirru-edn`、`try-parse-cirru-edn`（迁移至 `edn:parse` / `try-parse-cirru-edn-as`）；
-   - `try`（可移植核心迁移至显式 `Result :ok` / `Result :err` + `match`；`:features :js-ffi` 中捕获 JS 同步异常、getter 异常与 Promise rejection 迁移至 `try-js`）；
-   - `type-of`（核心代码改用名义模式匹配或 `calcit query`；`:features :js-ffi` 中区分 JS 宿主对象/数组/缓冲/函数与 Calcit 值迁移至 `js-value:from` + `js-value:as-object` / `js-value:as-array` / `js-value:as-buffer` / `js-value:as-callable`）；
+   - `try`（可移植核心迁移至显式 `Result :ok` / `Result :err` + `match`；`:features :js-ffi` 中捕获 JS 同步异常、getter 异常与 Promise rejection 迁移至 `try-js`；Native dylib FFI 边界可使用 `&try-call-dylib-edn` / `&try-call-dylib-edn-fn` 直接返回 `Result<Dynamic, String>`，配合显式恢复逻辑替代 `try` 清理块）；
+   - `type-of` / `struct?`（核心代码改用名义模式匹配或 `calcit query`；`:features :js-ffi` 中区分 JS 宿主对象/数组/缓冲/函数与 Calcit 值迁移至 `js-value:from` + `js-value:as-object` / `js-value:as-array` / `js-value:as-buffer` / `js-value:as-callable`；Native `(:open :decode)` 入口接收跨 C-FFI wire Struct 时先调用 `try-struct->map` 非抛错提取 `Option (Map Tag Dynamic)` 再交由 `decode-map-as` 验证，避免 `struct?` 触发 `W_RUNTIME_TYPE_PREDICATE`）；
    - `turn-tag`（改用静态 `Tag` 字面量、枚举变体或 `EdnValue`）。
    - 可用 `calcit <snapshot> analyze weak-types --only deprecated-call` 盘点项目全部调用点。
+
+```cirru.no-check
+; Native dylib FFI：将 `&call-dylib-edn` 替换为 `&try-call-dylib-edn` 并在恢复后重抛原始错误（零 `try`）
+defn run-with-restore! (lib-path expected)
+  hint-fn $ Fn String String (-> Unit) (:features :io) (:open :decode)
+  let
+      original $ decode-map-as (&call-dylib-edn lib-path |paste) 'String
+      res $ &try-call-dylib-edn lib-path |copy expected
+      restore-res $ &try-call-dylib-edn lib-path |copy original
+    match restore-res
+      (:err restore-err) (raise restore-err)
+      (:ok _)
+        match res
+          (:err call-err) (raise call-err)
+          (:ok _) &unit
+
+; Native C-FFI 异步回调：用 `try-struct->map` 替代 `struct?` + `&struct:to-map`（零 `W_RUNTIME_TYPE_PREDICATE`）
+defn decode-wire-event (raw-event)
+  hint-fn $ Fn Raw (-> FswatchEvent) (:generics Raw) (:open :decode)
+  match (try-struct->map raw-event)
+    (:some raw-map) (decode-map-as raw-map FswatchEvent)
+    (:none) (raise "|expected a Struct event")
+```
 4. **未配置 `:feature-policy (:dynamic ...)` 的入口在默认证明审计启用时按 `:error` 检查**：
    - 默认证明审计启用时（未传 `--no-proof-audit` 且未设 `CALCIT_PROOF_AUDIT=0`），省略 `:dynamic` 策略会让未隔离在 `:features :js-ffi` 或 `(:open ...)` 边界内的 `Dynamic` / `AnyFn` / `AnyStruct` / `AnyEnum`、`unsafe-coerce`、`::`/`%::`、`?{}` 与未注解 `defref` 直接报 `E_DYNAMIC_BOUNDARY_REQUIRED`；关闭默认证明审计时仍默认 `:allow`。
    - 仍在迁移中的遗留项目可临时在 `:feature-policy` 显式配置 `(:dynamic :warn)`（降为 `W_DYNAMIC_BOUNDARY_REQUIRED`）或 `(:dynamic :allow)` 过渡。

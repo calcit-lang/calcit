@@ -4455,6 +4455,7 @@ fn emit_core_global_ref(def: &str, ctx: &mut EmitContext<'_>) -> String {
     }
     "enum-definition" => "$enumDefinition".to_owned(),
     "struct-definition" => "$structDefinition".to_owned(),
+    "try-struct->map" => "$tryStructToMap".to_owned(),
     "read-file" => "$readFile".to_owned(),
     "write-file" => "$writeFile".to_owned(),
     "read-dir" => "$readDir".to_owned(),
@@ -5059,6 +5060,7 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     }
     ("enum-definition", [e]) => format!("$enumDefinition({e})"),
     ("struct-definition", [s]) => format!("$structDefinition({s})"),
+    ("try-struct->map", [v]) => format!("$tryStructToMap({v})"),
     ("get-args", []) => "$getArgs()".to_owned(),
     ("get-env", [k]) => format!("$getEnv({k})"),
     ("quit!", [code]) => format!("$quit({code})"),
@@ -5483,6 +5485,7 @@ fn emit_call_proc(proc: CalcitProc, args: &[TypedExpr], ctx: &mut EmitContext<'_
     NativeStructCount => check_unary(proc, &emitted, ctx, |s| format!("(Object.keys({s}).length - 1)")),
     NativeStructContains => check_binary(proc, &emitted, ctx, |s, k| format!("$structContains({s}, {k})")),
     NativeStructToMap => check_unary(proc, &emitted, ctx, |s| format!("$structToMap({s})")),
+    NativeStructTryToMap => check_unary(proc, &emitted, ctx, |s| format!("$tryStructToMap({s})")),
     NativeStructDefinition => check_unary(proc, &emitted, ctx, |s| format!("$structDefinition({s})")),
     NativeStructFieldTag => check_binary(proc, &emitted, ctx, |s, idx| format!("$structFieldTag({s}, {idx})")),
     NativeStructGetName => check_unary(proc, &emitted, ctx, |s| format!("$structGetName({s})")),
@@ -8220,6 +8223,10 @@ function $structToMap(s) {
     if (k !== "__struct") out.set(Symbol.for(":" + k), s[k]);
   }
   return out;
+}
+
+function $tryStructToMap(v) {
+  return $isStruct(v) ? $some($structToMap(v)) : $noneVal();
 }
 
 function $map(coll, f) {

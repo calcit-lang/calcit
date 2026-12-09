@@ -357,7 +357,7 @@
 | `E_WASM_SET_ELEMENT_KIND` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/lists.rs`<br>`crates/calcit-wasm/src/emit_wasm/maps.rs`<br>`crates/calcit-wasm/src/emit_wasm/sets.rs`<br>`crates/calcit-wasm/src/emit_wasm/tests.rs` |
 | `E_WASM_STRUCT_IDENTITY` | `crates/calcit-wasm/src/emit_wasm/structs.rs` |
 | `E_WASM_TAG_CONVERSION` | `crates/calcit-wasm/src/emit_wasm.rs` |
-| `E_WASM_TARGET` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/control_flow.rs`<br>`crates/calcit-wasm/src/emit_wasm/tests.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs` |
+| `E_WASM_TARGET` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/control_flow.rs`<br>`crates/calcit-wasm/src/emit_wasm/tests.rs`<br>`crates/calcit-wasm/src/emit_wasm/validation.rs`<br>`crates/calcit-wasm/src/perceus_codegen.rs` |
 | `E_WASM_TRAIT_CALL` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_RESOLUTION` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/dyn_trait.rs` |
 | `E_WASM_TRAIT_TYPE_EVIDENCE` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/closure.rs`<br>`crates/calcit-wasm/src/emit_wasm/control_flow.rs`<br>`crates/calcit-wasm/src/emit_wasm/dyn_trait.rs`<br>`crates/calcit-wasm/src/emit_wasm/specialization.rs`<br>`crates/calcit-wasm/src/emit_wasm/type_evidence.rs` |

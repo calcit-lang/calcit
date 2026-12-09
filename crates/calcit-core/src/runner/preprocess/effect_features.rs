@@ -109,9 +109,13 @@ pub(crate) fn proc_effect(proc: &CalcitProc) -> Option<Effect> {
   }
 }
 
-/// Console output registered by the host (`println`, `eprintln`, `echo`).
+/// Effectful procedures registered by the native host.
 pub(crate) fn registered_effect(name: &str) -> Option<Effect> {
-  matches!(name, "println" | "eprintln" | "echo").then_some(Effect::Io)
+  matches!(
+    name,
+    "println" | "eprintln" | "echo" | "&try-call-dylib-edn" | "&try-call-dylib-edn-fn"
+  )
+  .then_some(Effect::Io)
 }
 
 fn declared_effects(features: &HashSet<cirru_edn::EdnTag>) -> HashSet<Effect> {

@@ -41,7 +41,7 @@ pub fn core_enum_def(name: &'static str) -> Result<Arc<CalcitEnumDef>, CalcitErr
   Ok(def)
 }
 
-pub(crate) fn value(name: &'static str, tag: &str, extra: Vec<Calcit>) -> Result<Calcit, CalcitErr> {
+pub fn value(name: &'static str, tag: &str, extra: Vec<Calcit>) -> Result<Calcit, CalcitErr> {
   Ok(Calcit::Enum(CalcitEnumValue::new(
     Arc::new(Calcit::tag(tag)),
     extra,

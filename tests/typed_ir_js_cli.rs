@@ -3018,3 +3018,104 @@ if (!decodedOptOrStr || decodedOptOrStr.__enum !== "calcit.core/Option" || decod
     String::from_utf8_lossy(&ambig_out.stderr)
   );
 }
+
+#[test]
+fn typed_ir_js_executes_try_struct_to_map() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("try-struct-to-map.cirru");
+  let emit_path = root.path().join("js-out");
+
+  let snapshot = r#"{} (:package |try-struct-js-e2e)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.wire/main!) (:mode :js) (:reload-fn 'demo.wire/main!) (:target :node)
+      :feature-policy $ {} (:io :error) (:dynamic :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'demo.wire $ %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'WirePoint $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WirePoint (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'apply-extractor $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-extractor (f v)
+            match (f v)
+              (:some m) (try-decode-map-as m Point)
+              (:none) (Result :err |not-struct)
+          :examples $ []
+          :schema $ quote $ Fn (Fn Dynamic (-> (Option (Map Tag Dynamic)))) Dynamic (-> (Result Point String)) (:open :decode)
+        'decode-via-ref $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-via-ref (raw)
+            apply-extractor try-struct->map raw
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> (Result Point String)) (:open :decode)
+        'decode-wire-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn decode-wire-point (raw)
+            match (try-struct->map raw)
+              (:some m) (try-decode-map-as m Point)
+              (:none) (Result :err |not-struct)
+          :examples $ []
+          :schema $ quote $ Fn Dynamic (-> (Result Point String)) (:open :decode)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            do
+              assert= (Result :ok (Point :x 1 :y 2)) (decode-via-ref (Point :x 1 :y 2))
+              assert= (Result :ok (Point :x 3 :y 4)) (decode-wire-point (WirePoint :x 3 :y 4))
+              assert= (Result :err |not-struct) (decode-wire-point ({} (:x 1) (:y 2)))
+              assert= (Result :err |not-struct) (decode-wire-point 42)
+              assert= (Result :err |not-struct) (decode-wire-point (Option :some 1))
+              println |TRY_STRUCT_TO_MAP_JS_OK
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :io)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.wire
+"#;
+
+  fs::write(&snapshot_path, snapshot).expect("write try-struct->map js snapshot");
+
+  let dep_out = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("HOME", root.path())
+    .env("NO_COLOR", "1")
+    .args(["--tips-level", "none"])
+    .arg(&snapshot_path)
+    .args(["analyze", "weak-types", "--only", "deprecated-call", "--format", "json"])
+    .output()
+    .expect("run analyze weak-types");
+  assert!(
+    dep_out.status.success(),
+    "analyze weak-types failed:\n{}\n{}",
+    String::from_utf8_lossy(&dep_out.stdout),
+    String::from_utf8_lossy(&dep_out.stderr)
+  );
+  let dep_json: serde_json::Value = serde_json::from_slice(&dep_out.stdout).expect("parse weak-types json");
+  assert_eq!(dep_json["data"]["summary"]["calls"], 0, "expected 0 deprecated calls: {dep_json}");
+
+  let js_compile = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    js_compile.status.success(),
+    "js compile failed:\n{}\n{}",
+    String::from_utf8_lossy(&js_compile.stdout),
+    String::from_utf8_lossy(&js_compile.stderr)
+  );
+
+  let node_out = Command::new("node")
+    .arg(emit_path.join("index.mjs"))
+    .output()
+    .expect("run node index.mjs");
+  assert!(
+    node_out.status.success(),
+    "node index.mjs failed:\n{}\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert!(
+    String::from_utf8_lossy(&node_out.stdout).contains("TRY_STRUCT_TO_MAP_JS_OK"),
+    "expected TRY_STRUCT_TO_MAP_JS_OK in stdout, got:\n{}",
+    String::from_utf8_lossy(&node_out.stdout)
+  );
+}

@@ -1933,6 +1933,34 @@ pub fn inject_platform_apis() {
       ..Default::default()
     },
   );
+  let try_dylib_signature = ProcTypeSignature {
+    arg_types: vec![
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::String),
+      Arc::new(CalcitTypeAnnotation::Variadic(calcit_core::calcit::DYNAMIC_TYPE.clone())),
+    ],
+    return_type: Arc::new(CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Result"),
+      Arc::new(vec![
+        calcit_core::calcit::DYNAMIC_TYPE.clone(),
+        Arc::new(CalcitTypeAnnotation::String),
+      ]),
+    )),
+  };
+  builtins::register_import_proc_with_descriptor(
+    "&try-call-dylib-edn",
+    try_call_dylib_edn,
+    RegisteredProcDescriptor {
+      arity_min: 2,
+      arity_max: None,
+      platforms: vec![RegisteredProcPlatform::Native],
+      stability: RegisteredProcStability::Public,
+      docs_hint: Some(Arc::from("Fix: use native runtime and pass (lib-name method ...args).")),
+      callback_last: false,
+      type_signature: Some(try_dylib_signature.clone()),
+      tags: proc_tags(["interop", "io"]),
+    },
+  );
   let log_io = proc_tags(["log", "io"]);
   let log_signature = ProcTypeSignature {
     arg_types: vec![Arc::new(CalcitTypeAnnotation::Variadic(calcit_core::calcit::DYNAMIC_TYPE.clone()))],
@@ -1977,6 +2005,20 @@ pub fn inject_platform_apis() {
       callback_last: true,
       tags: proc_tags(["interop", "io"]),
       ..Default::default()
+    },
+  );
+  builtins::register_import_proc_with_descriptor(
+    "&try-call-dylib-edn-fn",
+    try_call_dylib_edn_fn,
+    RegisteredProcDescriptor {
+      arity_min: 3,
+      arity_max: None,
+      platforms: vec![RegisteredProcPlatform::Native],
+      stability: RegisteredProcStability::Public,
+      docs_hint: Some(Arc::from("Fix: use native runtime and put callback fn as last argument.")),
+      callback_last: true,
+      type_signature: Some(try_dylib_signature),
+      tags: proc_tags(["interop", "io"]),
     },
   );
   builtins::register_import_proc_with_descriptor(
@@ -2104,6 +2146,36 @@ pub fn call_dylib_edn(xs: Vec<Calcit>, _call_stack: &CallStackList) -> Result<Ca
       ))
     }
   }
+}
+
+fn wrap_dylib_result(outcome: Result<Calcit, CalcitErr>) -> Result<Calcit, CalcitErr> {
+  match outcome {
+    Ok(value) => calcit_core::builtins::core_enum_value("Result", "ok", vec![value]),
+    Err(failure) => calcit_core::builtins::core_enum_value("Result", "err", vec![Calcit::Str(Arc::from(failure.msg))]),
+  }
+}
+
+/// Result-returning wrapper over `&call-dylib-edn` that converts runtime dylib/FFI failures into `Result :err`.
+pub fn try_call_dylib_edn(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if xs.len() < 2 {
+    return CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("&try-call-dylib-edn expected at least 2 arguments, got: {xs:?}"),
+    );
+  }
+  if !matches!(&xs[0], Calcit::Str(_)) {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&try-call-dylib-edn expected a lib_name, got: {}", xs[0]),
+    );
+  }
+  if !matches!(&xs[1], Calcit::Str(_)) {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&try-call-dylib-edn expected a method name, got: {}", xs[1]),
+    );
+  }
+  wrap_dylib_result(call_dylib_edn(xs, call_stack))
 }
 
 pub fn stdout_println(xs: Vec<Calcit>, _call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
@@ -2313,6 +2385,38 @@ pub fn call_dylib_edn_fn(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<
     &method,
     &format!("`calcit_ffi_async_version` and `{symbol}`"),
   ))
+}
+
+/// Result-returning wrapper over `&call-dylib-edn-fn` that converts runtime dylib/FFI failures into `Result :err`.
+pub fn try_call_dylib_edn_fn(xs: Vec<Calcit>, call_stack: &CallStackList) -> Result<Calcit, CalcitErr> {
+  if xs.len() < 3 {
+    return CalcitErr::err_str(
+      CalcitErrKind::Arity,
+      format!("&try-call-dylib-edn-fn expected at least 3 arguments, got: {xs:?}"),
+    );
+  }
+  if !matches!(&xs[0], Calcit::Str(_)) {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&try-call-dylib-edn-fn expected a lib_name, got: {}", xs[0]),
+    );
+  }
+  if !matches!(&xs[1], Calcit::Str(_)) {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!("&try-call-dylib-edn-fn expected a method name, got: {}", xs[1]),
+    );
+  }
+  if !matches!(xs.last(), Some(Calcit::Fn { .. })) {
+    return CalcitErr::err_str(
+      CalcitErrKind::Type,
+      format!(
+        "expected last argument to be callback fn, got: {}",
+        xs.last().expect("checked len >= 3")
+      ),
+    );
+  }
+  wrap_dylib_result(call_dylib_edn_fn(xs, call_stack))
 }
 
 fn release_blocking_task(runtime: &NativeAsyncRuntime, handle: FfiAsyncHandle) -> Result<(usize, Vec<String>), String> {
@@ -3380,5 +3484,112 @@ mod async_callback_tests {
       runtime.registry.state(owner),
       Err(calcit_core::wasm::ffi_abi::FfiAsyncHandleError::StaleHandle)
     );
+  }
+
+  #[test]
+  fn try_call_dylib_edn_wraps_runtime_failures_and_preserves_contract_errors() {
+    use calcit_core::calcit::{CORE_NS, CalcitEnumDef, CalcitList, CalcitStructDef, CalcitStructValue, CalcitTypeAnnotation};
+    use calcit_core::program::{PROGRAM_CODE_DATA, ProgramDefEntry, ProgramFileData, lock_program_test_state};
+    use cirru_edn::EdnTag;
+
+    let _guard = lock_program_test_state();
+    let result_prototype = CalcitStructValue {
+      struct_ref: Arc::new(CalcitStructDef {
+        field_defaults: Default::default(),
+        definition_ref: None,
+        name: EdnTag::new("Result"),
+        fields: Arc::new(vec![EdnTag::new("err"), EdnTag::new("ok")]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+        ]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        impls: vec![],
+      }),
+      values: Arc::from([
+        Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
+        Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
+      ]),
+    };
+    let result_enum = Arc::new(CalcitEnumDef::from_struct(result_prototype).expect("result enum"));
+    let prev_core = {
+      let mut prgm = PROGRAM_CODE_DATA.write().expect("seed Result enum");
+      let prev = prgm.get(CORE_NS).cloned();
+      let entry = prgm.entry(Arc::from(CORE_NS)).or_insert_with(|| ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::new(),
+      });
+      entry.defs.entry(Arc::from("Result")).or_insert(ProgramDefEntry {
+        tags: Default::default(),
+        code: Calcit::EnumDef(result_enum),
+        schema: calcit_core::calcit::DYNAMIC_TYPE.clone(),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      });
+      prev
+    };
+
+    let stack = CallStackList::default();
+    let missing_res = try_call_dylib_edn(
+      vec![Calcit::new_str("/nonexistent/libcalcit_missing.dylib"), Calcit::new_str("paste")],
+      &stack,
+    )
+    .expect("missing dylib converts to Result :err");
+    let Calcit::Enum(enum_val) = missing_res else {
+      panic!("expected Result enum, got: {missing_res}");
+    };
+    assert_eq!(*enum_val.tag, Calcit::tag("err"));
+    assert_eq!(enum_val.extra.len(), 1);
+    let Calcit::Str(msg) = &enum_val.extra[0] else {
+      panic!("expected string err payload, got: {:?}", enum_val.extra);
+    };
+    assert!(msg.contains("failed to load dylib"), "unexpected msg: {msg}");
+
+    let missing_fn_res = try_call_dylib_edn_fn(
+      vec![
+        Calcit::new_str("/nonexistent/libcalcit_missing.dylib"),
+        Calcit::new_str("watch"),
+        constant_callback_value(Calcit::Unit),
+      ],
+      &stack,
+    )
+    .expect("missing callback dylib converts to Result :err");
+    let Calcit::Enum(fn_enum_val) = missing_fn_res else {
+      panic!("expected Result enum, got: {missing_fn_res}");
+    };
+    assert_eq!(*fn_enum_val.tag, Calcit::tag("err"));
+    let Calcit::Str(fn_msg) = &fn_enum_val.extra[0] else {
+      panic!("expected string err payload, got: {:?}", fn_enum_val.extra);
+    };
+    assert!(fn_msg.contains("failed to load dylib"), "unexpected msg: {fn_msg}");
+
+    // Contract errors must remain immediate CalcitErr rather than Result :err.
+    let arity_err = try_call_dylib_edn(vec![Calcit::new_str("lib")], &stack).expect_err("bad arity");
+    assert_eq!(arity_err.kind, CalcitErrKind::Arity);
+    assert!(arity_err.msg.contains("at least 2 arguments"), "{}", arity_err.msg);
+
+    let bad_lib = try_call_dylib_edn(vec![Calcit::Number(1.0), Calcit::new_str("m")], &stack).expect_err("non-str lib");
+    assert_eq!(bad_lib.kind, CalcitErrKind::Type);
+
+    let bad_method = try_call_dylib_edn(vec![Calcit::new_str("lib"), Calcit::Number(1.0)], &stack).expect_err("non-str method");
+    assert_eq!(bad_method.kind, CalcitErrKind::Type);
+
+    let fn_arity_err = try_call_dylib_edn_fn(vec![Calcit::new_str("lib"), Calcit::new_str("m")], &stack).expect_err("bad fn arity");
+    assert_eq!(fn_arity_err.kind, CalcitErrKind::Arity);
+    assert!(fn_arity_err.msg.contains("at least 3 arguments"), "{}", fn_arity_err.msg);
+
+    let bad_cb =
+      try_call_dylib_edn_fn(vec![Calcit::new_str("lib"), Calcit::new_str("m"), Calcit::Nil], &stack).expect_err("non-Fn callback");
+    assert_eq!(bad_cb.kind, CalcitErrKind::Type);
+
+    let mut prgm = PROGRAM_CODE_DATA.write().expect("restore core state");
+    if let Some(prev) = prev_core {
+      prgm.insert(Arc::from(CORE_NS), prev);
+    } else {
+      prgm.remove(CORE_NS);
+    }
   }
 }

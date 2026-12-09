@@ -1165,6 +1165,23 @@ pub fn turn_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   }
 }
 
+/// Checked non-throwing struct-to-map conversion returning `Option<Map<Tag, Dynamic>>` (`Some` for structs, `None` otherwise).
+pub fn try_turn_map(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
+  if xs.len() != 1 {
+    return CalcitErr::err_nodes(CalcitErrKind::Arity, "&struct:try-to-map expected 1 argument, but received:", xs);
+  }
+  match &xs[0] {
+    Calcit::Struct(CalcitStructValue { struct_ref, values, .. }) => {
+      let mut ys: rpds::HashTrieMapSync<Calcit, Calcit> = rpds::HashTrieMap::new_sync();
+      for idx in 0..struct_ref.fields.len() {
+        ys.insert_mut(Calcit::Tag(struct_ref.fields[idx].to_owned()), values[idx].to_owned());
+      }
+      option_value::some(Calcit::Map(ys))
+    }
+    _ => option_value::none(),
+  }
+}
+
 pub fn matches(xs: &[Calcit]) -> Result<Calcit, CalcitErr> {
   if xs.len() != 2 {
     return CalcitErr::err_nodes(CalcitErrKind::Arity, "&struct:matches? expected 2 arguments, but received:", xs);
@@ -1922,5 +1939,119 @@ mod tests {
       err.msg.contains("does not satisfy `trait Renderable`") || err.msg.contains("does not satisfy `Renderable`"),
       "unexpected error: {err:?}"
     );
+  }
+
+  #[test]
+  fn try_turn_map_extracts_owned_and_wire_structs_and_returns_none_for_non_structs() {
+    use crate::calcit::{CORE_NS, CalcitEnumDef};
+    use crate::program::{PROGRAM_CODE_DATA, ProgramDefEntry, ProgramFileData, lock_program_test_state};
+
+    let _guard = lock_program_test_state();
+    let option_prototype = CalcitStructValue {
+      struct_ref: Arc::new(CalcitStructDef {
+        field_defaults: Default::default(),
+        definition_ref: None,
+        name: EdnTag::new("Option"),
+        fields: Arc::new(vec![EdnTag::new("none"), EdnTag::new("some")]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+          Arc::new(CalcitTypeAnnotation::Dynamic),
+        ]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        impls: vec![],
+      }),
+      values: Arc::from([
+        Calcit::List(Arc::new(CalcitList::default())),
+        Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
+      ]),
+    };
+    let option_enum = Arc::new(CalcitEnumDef::from_struct(option_prototype).expect("option enum"));
+    let prev_core = {
+      let mut prgm = PROGRAM_CODE_DATA.write().expect("seed Option enum");
+      let prev = prgm.get(CORE_NS).cloned();
+      let entry = prgm.entry(Arc::from(CORE_NS)).or_insert_with(|| ProgramFileData {
+        import_map: HashMap::new(),
+        defs: HashMap::new(),
+      });
+      entry.defs.entry(Arc::from("Option")).or_insert(ProgramDefEntry {
+        tags: Default::default(),
+        code: Calcit::EnumDef(option_enum.clone()),
+        schema: crate::calcit::DYNAMIC_TYPE.clone(),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      });
+      prev
+    };
+
+    let wire_struct = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
+        EdnTag::new("FswatchEvent"),
+        vec![EdnTag::new("kind"), EdnTag::new("path")],
+      )),
+      vec![Calcit::tag("modify"), Calcit::new_str("/tmp/demo")],
+    ));
+    let nominal_struct = Calcit::Struct(CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef {
+        field_defaults: Default::default(),
+        definition_ref: Some(Arc::from("demo.fs/FswatchEvent")),
+        name: EdnTag::new("FswatchEvent"),
+        fields: Arc::new(vec![EdnTag::new("kind"), EdnTag::new("path")]),
+        declaration_fields: None,
+        field_types: Arc::new(vec![Arc::new(CalcitTypeAnnotation::Tag), Arc::new(CalcitTypeAnnotation::String)]),
+        generics: Arc::new(vec![]),
+        where_bounds: Arc::new(vec![]),
+        impls: vec![],
+      }),
+      vec![Calcit::tag("modify"), Calcit::new_str("/tmp/demo")],
+    ));
+
+    let expected_map = rpds::HashTrieMap::new_sync()
+      .insert(Calcit::tag("kind"), Calcit::tag("modify"))
+      .insert(Calcit::tag("path"), Calcit::new_str("/tmp/demo"));
+
+    for value in [nominal_struct, wire_struct] {
+      let extracted = try_turn_map(&[value]).expect("struct value returns Option :some");
+      let Calcit::Enum(enum_val) = extracted else {
+        panic!("expected Option enum");
+      };
+      assert_eq!(*enum_val.tag, Calcit::tag("some"));
+      assert_eq!(enum_val.extra.as_ref(), &[Calcit::Map(expected_map.clone())]);
+    }
+
+    let sample_enum = Calcit::Enum(crate::calcit::CalcitEnumValue::new(
+      Arc::new(Calcit::tag("none")),
+      vec![],
+      Some(option_enum),
+    ));
+    for non_struct in [
+      Calcit::Map(expected_map),
+      Calcit::new_str("str"),
+      Calcit::Number(1.0),
+      Calcit::Nil,
+      Calcit::from(vec![]),
+      sample_enum,
+    ] {
+      let extracted = try_turn_map(&[non_struct]).expect("non-struct returns Option :none");
+      let Calcit::Enum(enum_val) = extracted else {
+        panic!("expected Option enum");
+      };
+      assert_eq!(*enum_val.tag, Calcit::tag("none"));
+      assert!(enum_val.extra.is_empty());
+    }
+
+    let empty_err = try_turn_map(&[]).expect_err("0 args must fail with arity error");
+    assert_eq!(empty_err.kind, CalcitErrKind::Arity);
+    let extra_err = try_turn_map(&[Calcit::Nil, Calcit::Nil]).expect_err("2 args must fail with arity error");
+    assert_eq!(extra_err.kind, CalcitErrKind::Arity);
+
+    let mut prgm = PROGRAM_CODE_DATA.write().expect("restore core state");
+    if let Some(prev) = prev_core {
+      prgm.insert(Arc::from(CORE_NS), prev);
+    } else {
+      prgm.remove(CORE_NS);
+    }
   }
 }

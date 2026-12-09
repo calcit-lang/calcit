@@ -124,6 +124,7 @@ const runtimePolymorphic = new Set([
   "with-type-slot",
 ]);
 const openDataBoundaries = new Set([
+  "&struct:try-to-map",
   "&try-parse-cirru-edn",
   "&try-parse-json",
   "data-definition-clause?",
@@ -140,6 +141,7 @@ const openDataBoundaries = new Set([
   "try-parse-cirru-edn-as",
   "try-parse-cirru-list",
   "try-parse-json",
+  "try-struct->map",
 ]);
 const compilerSpecializedPositions = new Map([
   [

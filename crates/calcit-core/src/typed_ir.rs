@@ -7415,6 +7415,10 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       .map(|a| a.ty.clone())
       .unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::AnonymousEnum)),
     NativeStructToMap => infer_struct_to_map_return_type(args),
+    NativeStructTryToMap => core_option_type(Arc::new(CalcitTypeAnnotation::Map(
+      Arc::new(CalcitTypeAnnotation::Tag),
+      DYNAMIC_TYPE.clone(),
+    ))),
     NativeStructDefinition => args
       .first()
       .and_then(|a| a.ty.resolve_to_struct())
