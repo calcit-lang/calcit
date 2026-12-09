@@ -248,6 +248,7 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
       definition,
       "js-cast"
         | "try-js-cast"
+        | "try-js"
         | "js-object"
         | "js-string"
         | "js-string:to-upper-case"
@@ -266,6 +267,9 @@ fn core_builtin_layer(definition: &str) -> Option<ApiLayer> {
         | "js-value:as-number"
         | "js-value:as-bool"
         | "js-value:as-object"
+        | "js-value:as-array"
+        | "js-value:as-buffer"
+        | "js-value:as-callable"
         | "js-value:nullish?"
         | "js-nullish?"
         | "js-present?"
@@ -799,7 +803,7 @@ fn classify_source_cirru_boundary<'a>(namespace: &str, node: &'a Cirru, quoted: 
       if !quoted && matches!(head, Some("defwasm-import" | "defwasm-export")) {
         return Some(ApiLayer::WasiHostBoundary);
       }
-      if !quoted && matches!(head, Some("js-cast" | "try-js-cast")) {
+      if !quoted && matches!(head, Some("js-cast" | "try-js-cast" | "try-js")) {
         return Some(ApiLayer::JsFfiBoundary);
       }
       if !quoted && head == Some("hint-fn") {
@@ -1092,6 +1096,9 @@ fn is_forbidden_core_reflection_or_open_name(name: &str) -> bool {
       | "js-value:as-number"
       | "js-value:as-bool"
       | "js-value:as-object"
+      | "js-value:as-array"
+      | "js-value:as-buffer"
+      | "js-value:as-callable"
       | "js-value:nullish?"
       | "js-nullish?"
       | "js-present?"
@@ -1716,7 +1723,7 @@ fn find_non_static_core_runtime_construct(expr: &Calcit, ns: &str, def: &str) ->
       format!("`try` is not portable in Static Core `{ns}/{def}`; return `Result<T, E>` with `let?` / `match` instead"),
       expr.get_location(),
     )),
-    Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast), _) => Some((
+    Calcit::Syntax(syn @ (CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs), _) => Some((
       format!("`{syn}` belongs to JS-FFI boundary and is not allowed in Static Core `{ns}/{def}`"),
       expr.get_location(),
     )),
@@ -2515,6 +2522,7 @@ fn find_unisolated_weak_use(expr: &Calcit, isolated: bool, is_root_defn: bool, s
           | CalcitSyntax::AnyDowncast
           | CalcitSyntax::JsCast
           | CalcitSyntax::TryJsCast
+          | CalcitSyntax::TryJs
           | CalcitSyntax::AnyBox,
           _,
         )) => items

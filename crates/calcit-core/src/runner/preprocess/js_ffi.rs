@@ -89,6 +89,59 @@ pub(super) fn preprocess_js_cast(
   ]))
 }
 
+/// Checked JavaScript exception boundary `(try-js body) -> Result<T, String>`.
+pub(super) fn preprocess_try_js(
+  syntax: CalcitSyntax,
+  head_ns: &str,
+  args: &CalcitList,
+  ctx: &mut PreprocessContext,
+) -> Result<Calcit, CalcitErr> {
+  let syntax_name = syntax.as_ref();
+  let location = args.first().and_then(Calcit::get_location);
+  let fail =
+    |kind, code: &str, message| CalcitErr::use_msg_stack_location_with_code(kind, message, code, ctx.call_stack, location.clone());
+  if args.len() != 1 {
+    return Err(fail(
+      CalcitErrKind::Arity,
+      "E_TRY_JS_ARITY",
+      format!("{syntax_name} expects exactly 1 body expression"),
+    ));
+  }
+  let def_name = super::current_compiling_def_name(ctx.file_ns);
+  super::static_core::check_js_ffi_operation(
+    &format!("`{syntax_name}`"),
+    ctx.file_ns,
+    &def_name,
+    location.clone(),
+    ctx.call_stack,
+  )?;
+  validate_js_backend_target(
+    &format!("`{syntax_name}`"),
+    location.clone(),
+    ctx.file_ns,
+    &def_name,
+    ctx.call_stack,
+  )?;
+  if !current_function_has_js_ffi_feature() {
+    return Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!("{syntax_name} requires a lexical :js-ffi feature on the adapter function"),
+      "E_JS_FFI_FEATURE_REQUIRED",
+      ctx.call_stack,
+      location,
+    ));
+  }
+  let body = preprocess_expr(
+    args.first().expect("checked arity"),
+    ctx.scope_defs,
+    ctx.scope_types,
+    ctx.file_ns,
+    ctx.check_warnings,
+    ctx.call_stack,
+  )?;
+  Ok(Calcit::from(vec![Calcit::Syntax(syntax, Arc::from(head_ns)), body]))
+}
+
 /// Capability validation for operations that lower directly to JavaScript.
 ///
 /// This deliberately runs after ordinary resolution and does not alter type
@@ -233,6 +286,9 @@ fn is_js_string_boundary_head(head: &Calcit) -> bool {
           | "js-value:as-number"
           | "js-value:as-bool"
           | "js-value:as-object"
+          | "js-value:as-array"
+          | "js-value:as-buffer"
+          | "js-value:as-callable"
           | "js-value:nullish?"
       )
     }
@@ -318,6 +374,9 @@ pub(super) fn js_ffi_operation_name(head: &Calcit) -> Option<&'static str> {
             | "js-value:as-number"
             | "js-value:as-bool"
             | "js-value:as-object"
+            | "js-value:as-array"
+            | "js-value:as-buffer"
+            | "js-value:as-callable"
             | "js-value:nullish?"
         ) =>
     {
@@ -946,6 +1005,87 @@ mod tests {
       non_trait_err
         .msg
         .contains("try-js-cast target must be a declared external-object trait")
+    );
+  }
+
+  #[test]
+  fn try_js_parses_rejects_native_enforces_arity_feature_and_infers_result() {
+    let parsed = code_to_calcit(
+      &Cirru::List(vec![Cirru::leaf("try-js"), Cirru::leaf("expr")]),
+      "app.main",
+      "wrap-host",
+      vec![],
+    )
+    .expect("try-js syntax should parse");
+    let Calcit::List(items) = &parsed else {
+      panic!("expected list form, got {parsed}");
+    };
+    assert!(matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::TryJs, _))));
+
+    let native_err = builtins::handle_syntax(
+      &CalcitSyntax::TryJs,
+      &CalcitList::from(&[Calcit::Nil][..]).view(),
+      &CalcitScope::default(),
+      "app.main",
+      &CallStackList::default(),
+    )
+    .expect_err("native runtime must reject try-js");
+    assert!(
+      native_err.msg.contains("try-js is unavailable in the native runtime"),
+      "unexpected native error: {}",
+      native_err.msg
+    );
+
+    let scope_defs: HashSet<Arc<str>> = HashSet::new();
+    let mut scope_types = ScopeTypes::default();
+    let warnings = RefCell::new(Vec::new());
+    let call_stack = CallStackList::default();
+    let mut ctx = PreprocessContext::new(&scope_defs, &mut scope_types, "app.main", &warnings, &call_stack);
+
+    let arity_err = preprocess_try_js(CalcitSyntax::TryJs, "app.main", &CalcitList::default(), &mut ctx)
+      .expect_err("zero-arg try-js must fail arity check");
+    assert_eq!(arity_err.code.as_deref(), Some("E_TRY_JS_ARITY"));
+
+    let two_arg_err = preprocess_try_js(
+      CalcitSyntax::TryJs,
+      "app.main",
+      &CalcitList::from(&[Calcit::Number(1.0), Calcit::Number(2.0)][..]),
+      &mut ctx,
+    )
+    .expect_err("two-arg try-js must fail arity check");
+    assert_eq!(two_arg_err.code.as_deref(), Some("E_TRY_JS_ARITY"));
+
+    let missing_feature_err = preprocess_try_js(
+      CalcitSyntax::TryJs,
+      "app.main",
+      &CalcitList::from(&[Calcit::Number(1.0)][..]),
+      &mut ctx,
+    )
+    .expect_err("try-js without lexical :js-ffi must fail");
+    assert_eq!(missing_feature_err.code.as_deref(), Some("E_JS_FFI_FEATURE_REQUIRED"));
+
+    let lowered = CURRENT_FN_FEATURES.with(|cell| {
+      let prev = cell.replace(Some(Arc::new(HashSet::from([EdnTag::new("js-ffi")]))));
+      let result = preprocess_try_js(
+        CalcitSyntax::TryJs,
+        "app.main",
+        &CalcitList::from(&[Calcit::Number(42.0)][..]),
+        &mut ctx,
+      );
+      cell.replace(prev);
+      result.expect("try-js with :js-ffi must preprocess")
+    });
+    let inferred = super::super::type_inference::infer_static_type_from_expr(&lowered).expect("try-js static type");
+    assert!(
+      matches!(
+        inferred.as_ref(),
+        CalcitTypeAnnotation::TypeRef(name, args)
+          if name.as_ref() == "calcit.core/Result"
+            && args.len() == 2
+            && matches!(args[0].as_ref(), CalcitTypeAnnotation::Number)
+            && matches!(args[1].as_ref(), CalcitTypeAnnotation::String)
+      ),
+      "expected Result<Number, String>, got {inferred:?}"
     );
   }
 }

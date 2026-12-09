@@ -84,7 +84,7 @@ impl CalcitSyntax {
   pub fn host_target(self) -> Option<HostTarget> {
     match self {
       Self::DefWasmExport | Self::DefWasmImport => Some(HostTarget::Wasm),
-      Self::JsCast | Self::TryJsCast => Some(HostTarget::Js),
+      Self::JsCast | Self::TryJsCast | Self::TryJs => Some(HostTarget::Js),
       Self::Defn
       | Self::Defmacro
       | Self::If
@@ -236,6 +236,7 @@ mod tests {
         (CalcitSyntax::DefWasmImport, HostTarget::Wasm),
         (CalcitSyntax::JsCast, HostTarget::Js),
         (CalcitSyntax::TryJsCast, HostTarget::Js),
+        (CalcitSyntax::TryJs, HostTarget::Js),
       ]
     );
     assert_eq!(core_count + host_forms.len(), CalcitSyntax::iter().count());
@@ -327,6 +328,7 @@ mod tests {
   fn wasm_boundary_audit_excludes_js_host_constructs() {
     assert_eq!(CalcitSyntax::JsCast.host_target(), Some(HostTarget::Js));
     assert_eq!(CalcitSyntax::TryJsCast.host_target(), Some(HostTarget::Js));
+    assert_eq!(CalcitSyntax::TryJs.host_target(), Some(HostTarget::Js));
     assert_eq!(CalcitTypeAnnotation::JsObject.host_target(), Some(HostTarget::Js));
     assert_eq!(MethodKind::InvokeNative.host_target(), Some(HostTarget::Js));
     assert_eq!(CalcitSyntax::DefWasmExport.host_target(), Some(HostTarget::Wasm));

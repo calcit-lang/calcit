@@ -2444,6 +2444,17 @@ fn infer_expression_type(expr: &Calcit, scope_types: &ScopeTypes) -> Option<Arc<
           ))
         }),
 
+        Calcit::Syntax(CalcitSyntax::TryJs, _) => {
+          let ok_ty = xs
+            .get(1)
+            .and_then(|body| infer_type_from_expr(body, scope_types))
+            .unwrap_or_else(|| calcit::DYNAMIC_TYPE.clone());
+          Some(Arc::new(CalcitTypeAnnotation::TypeRef(
+            Arc::from("calcit.core/Result"),
+            Arc::new(vec![ok_ty, Arc::new(CalcitTypeAnnotation::String)]),
+          )))
+        }
+
         Calcit::Syntax(CalcitSyntax::ParseCirruEdnAs | CalcitSyntax::DecodeMapAs, _) => xs.get(2).map(|form| {
           let desugared = crate::calcit::type_expr::desugar_quoted_form(form)
             .or_else(|| crate::calcit::type_expr::desugar_bare_form(form))

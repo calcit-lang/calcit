@@ -464,6 +464,8 @@ pub enum TypedJsHostOp {
     required_fields: Vec<Arc<str>>,
     required_methods: Vec<Arc<str>>,
   },
+  /// Checked JS FFI host-exception capture (`try-js body` -> `Result<T, String>`).
+  TryJs { body: Box<TypedExpr>, is_async: bool },
   /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
   JsStrCheck(Box<TypedExpr>),
   /// Trusted static re-annotation (`unsafe-coerce value Type`) that emits `value` unchanged.
@@ -562,6 +564,7 @@ impl TypedJsHostOp {
       | Self::Exists(inner)
       | Self::JsCast { value: inner, .. }
       | Self::TryJsCast { value: inner, .. }
+      | Self::TryJs { body: inner, .. }
       | Self::ToCirruEdn(inner)
       | Self::PropGet { target: inner, .. } => f(inner),
       Self::New { ctor, args } => {
@@ -3360,6 +3363,7 @@ fn lower_list_expr(
     },
     Calcit::Syntax(CalcitSyntax::JsCast, _) => lower_js_cast_expr(false, items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::TryJsCast, _) => lower_js_cast_expr(true, items, scope, compiled),
+    Calcit::Syntax(CalcitSyntax::TryJs, _) => lower_try_js_expr(items, scope, compiled),
     Calcit::Syntax(CalcitSyntax::Try, _) => lower_try_expr(items, scope, compiled),
     Calcit::RawCode(RawCodeType::Js, code) => {
       let args: Vec<TypedExpr> = items.iter().skip(1).map(|e| lower_expr(e, scope, compiled)).collect();
@@ -5735,6 +5739,26 @@ fn lower_js_cast_expr(
         required_methods,
       }),
     }
+  }
+}
+
+fn lower_try_js_expr(
+  items: &CalcitList,
+  scope: &mut HashMap<(Arc<str>, u16), Arc<CalcitTypeAnnotation>>,
+  compiled: &program::CompiledProgram,
+) -> TypedExpr {
+  let body_expr = items.get(1).map(|e| lower_expr(e, scope, compiled)).unwrap_or_else(|| TypedExpr {
+    ty: Arc::new(CalcitTypeAnnotation::Unit),
+    kind: TypedExprKind::Literal(TypedLiteral::Unit),
+  });
+  let is_async = expr_has_direct_await(&body_expr);
+  let ty = core_result_type(body_expr.ty.clone(), Arc::new(CalcitTypeAnnotation::String));
+  TypedExpr {
+    ty,
+    kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJs {
+      body: Box::new(body_expr),
+      is_async,
+    }),
   }
 }
 
@@ -14656,5 +14680,96 @@ mod tests {
     *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
     let lint_report = res.expect("specialized map callback with discarded heterogeneous if must verify cleanly");
     assert!(lint_report.functions_checked >= 1);
+  }
+
+  #[test]
+  fn lowers_try_js_sync_and_async_with_result_type() {
+    let snapshot = r#"{} (:package |try-js-typed-ir)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :node)
+      :feature-policy $ {} (:dynamic :error) (:js-ffi :error)
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        'make-promise $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn make-promise ()
+            unsafe-coerce (calcit.js/&raw-code "|Promise.resolve(7)") JsObject
+          :examples $ []
+          :ffi $ {} (:target :node)
+            :js $ {} (:inline "|() => Promise.resolve(7)")
+          :schema $ quote $ Fn (-> JsObject) (:features :js-ffi)
+        'sync-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sync-read ()
+            try-js 42
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result Number String)) (:features :js-ffi)
+        'async-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn async-read ()
+            try-js
+              calcit.js/js-await $ make-promise
+          :examples $ []
+          :schema $ quote $ Fn (-> (Result JsObject String)) (:async) (:features :js-ffi)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                _ sync-read
+                _ async-read
+              , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+    let _guard = crate::program::lock_program_test_state();
+    let edn = cirru_edn::parse(snapshot).expect("parse try-js snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load try-js snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+    {
+      let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+      *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+    }
+    let warnings = std::cell::RefCell::new(vec![]);
+    let call_stack = crate::call_stack::CallStackList::default();
+    let typed_result = (|| -> Result<TypedProgram, String> {
+      crate::runner::preprocess::ensure_ns_def_compiled("demo.main", "main!", &warnings, &call_stack).map_err(|err| err.msg)?;
+      let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+      let ns_set = HashSet::from(["demo.main".to_owned()]);
+      lower_compiled_program(&compiled, Some(&ns_set))
+    })();
+    *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+
+    let typed = typed_result.expect("lower try-js typed program");
+    let demo = typed.modules.get("demo.main").expect("demo.main module");
+    let sync_def = demo.defs.get("sync-read").expect("sync-read def");
+    let TypedDefKind::Function(sync_fn) = &sync_def.kind else {
+      panic!("expected function def");
+    };
+    assert!(!sync_fn.is_async);
+    assert!(matches!(
+      &sync_fn.body[0].kind,
+      TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJs { is_async: false, .. })
+    ));
+
+    let async_def = demo.defs.get("async-read").expect("async-read def");
+    let TypedDefKind::Function(async_fn) = &async_def.kind else {
+      panic!("expected function def");
+    };
+    assert!(async_fn.is_async);
+    assert!(matches!(
+      &async_fn.body[0].kind,
+      TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJs { is_async: true, .. })
+    ));
+
+    let (_lint_report, js_errs) = crate::typed_ir_lint::lint_typed_program_for_js(&typed);
+    assert!(
+      js_errs.is_empty(),
+      "JS target CoreLint must accept sync and async try-js, got: {js_errs:?}"
+    );
   }
 }

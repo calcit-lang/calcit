@@ -1743,6 +1743,7 @@ fn is_js_host_head(head: &str) -> bool {
         | "&raw-code"
         | "js-cast"
         | "try-js-cast"
+        | "try-js"
         | "unsafe-coerce"
     )
 }

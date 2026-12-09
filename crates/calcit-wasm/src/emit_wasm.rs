@@ -6949,7 +6949,9 @@ fn emit_call_expr(ctx: &mut WasmGenCtx, xs: &calcit_core::calcit::CalcitList) ->
       CalcitSyntax::DecodeMapAs => edn_parse::emit_decode_map_as(ctx, &args_list),
       CalcitSyntax::EncodeMapAs => edn_parse::emit_encode_map_as(ctx, &args_list),
       CalcitSyntax::DynBox => dyn_trait::emit_dyn_box(ctx, &args_list),
-      CalcitSyntax::JsCast | CalcitSyntax::TryJsCast => Err(format!("{syn} is not yet supported in WASM codegen")),
+      CalcitSyntax::JsCast | CalcitSyntax::TryJsCast | CalcitSyntax::TryJs => {
+        Err(format!("{syn} is not yet supported in WASM codegen"))
+      }
       CalcitSyntax::Defn => {
         let full_expr = Calcit::List(Arc::new(xs.clone()));
         closure::emit_defn_value(ctx, &xs.to_vec(), &full_expr)

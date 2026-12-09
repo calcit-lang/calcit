@@ -12,17 +12,22 @@ aliases:
   - "defexternal"
   - "js-cast"
   - "try-js-cast"
+  - "try-js"
   - "js-value"
   - "js-callable"
   - "js-string"
   - "typed-ir js"
 entry_for:
+  - "try-js"
   - "try-js-cast"
   - "js-value:from"
   - "js-value:as-string"
   - "js-value:as-number"
   - "js-value:as-bool"
   - "js-value:as-object"
+  - "js-value:as-array"
+  - "js-value:as-buffer"
+  - "js-value:as-callable"
   - "js-value:nullish?"
   - "js-callable"
   - "js-string"
@@ -48,7 +53,8 @@ Calcit 遵循**“宿主不透明优先、边界一次收窄”**原则：所有
 | `defexternal` | 外部宿主对象的类型化接口声明 | 支持 `:target`（`:browser`/`:node`）、`:names` 键名映射、`:writable` 可写白名单与 `requires` 继承 |
 | `js-cast val Host` | 运行期检查字段存在与方法可调用（不匹配抛 `TypeError`） | 仅允许在 `:js-ffi` 作用域调用；支持普通对象与带静态成员的 callable/class |
 | `try-js-cast val Host` | 非抛错运行期检查宿主成员形状，返回 `Option Host` | 仅允许在 `:js-ffi` 作用域调用；匹配返回 `Option :some`，遇到 `null`/`undefined`、原语、`Uint8Array` 或缺成员对象返回 `Option :none` |
-| `JsValue`（`js-value:*`） | 任意未知 JS 值的不透明受检收窄块 | 通过 `js-value:from` 或 `:ffi :js` / `defexternal` 进入，用 `js-value:as-string` / `as-number` / `as-bool` / `as-object` / `nullish?` 非抛错收窄为 `Option` 或 `Bool`，零 `Dynamic`、零 `W_RUNTIME_TYPE_PREDICATE` |
+| `try-js body` | 捕获 JS 宿主异常与异步拒绝，返回 `Result T String` | 仅允许在 `:js-ffi` 作用域调用；统一捕获同步异常、宿主 getter 异常及 `calcit.js/js-await` Promise rejection，拒绝于 Native/`--static-core`/WASM |
+| `JsValue`（`js-value:*`） | 任意未知 JS 值的不透明受检收窄块 | 通过 `js-value:from` 或 `:ffi :js` / `defexternal` 进入，用 `js-value:as-string` / `as-number` / `as-bool` / `as-object` / `as-array` / `as-buffer` / `as-callable` / `nullish?` 非抛错收窄为 `Option` 或 `Bool`，零 `Dynamic`、零 `W_RUNTIME_TYPE_PREDICATE` |
 | `JsString` | JS 原始字符串方法受检视图 | 通过 `js-string s` 转换后调用单次 `.replace`、`.replace-regex`、`.to-upper-case`、`.to-lower-case`、`.char-code-at` |
 | `JsCallable` | JS 原生可调用值受检句柄 | 通过 `js-callable f` 在运行期校验 `typeof f === "function"`，保留原始 JS 函数引用并传入外部宿主方法，不可直接构造 |
 | `Any`（`any:box` / `any:downcast`） | 应用内封闭存在类型装箱 | 用 `any:box v` 封存闭合静态类型值与编译期规范类型标识，用 `any:downcast boxed Type` 还原为 `Option Type`，替代开放 `Dynamic` |
@@ -152,6 +158,9 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
     - `js-value:as-number`：`Fn JsValue (-> (Option Number)) (:features :js-ffi)`，仅在有限数值（`typeof v === "number" && Number.isFinite(v)`）时返回 `Some`，`NaN` 与 `±Infinity` 返回 `None`。
     - `js-value:as-bool`：`Fn JsValue (-> (Option Bool)) (:features :js-ffi)`，`typeof v === "boolean"` 时返回 `Some`。
     - `js-value:as-object`：`Fn JsValue (-> (Option JsObject)) (:features :js-ffi)`，仅对非空 JS 宿主对象返回 `Some`，自动排除原语、JS 数组、`Map`/`Set`、`Uint8Array`/`Buffer` 与 Calcit 运行时名义结构，可直接衔接 `try-js-cast`。
+    - `js-value:as-array`：`Fn JsValue (-> (Option JsObject)) (:features :js-ffi)`，`Array.isArray(v)` 时返回 `Some`（将 revoked Proxy 等访问异常安全转为 `None`）。
+    - `js-value:as-buffer`：`Fn JsValue (-> (Option Buffer)) (:features :js-ffi)`，匹配 `Uint8Array` / Node `Buffer` 时返回 `Some`。
+    - `js-value:as-callable`：`Fn JsValue (-> (Option JsCallable)) (:features :js-ffi)`，`typeof v === "function"` 时返回 `Some`。
 
 ```cirru.no-check
 defexternal MetricsHost (:target :browser)
@@ -169,7 +178,30 @@ defn decode-host-score (raw)
             match (try-js-cast obj MetricsHost)
               (:some host) (Result :ok (host :score))
               (:none) (Result :err |missing-score-field)
-          (:none) (Result :err |unsupported-js-value)
+          (:none)
+            match (js-value:as-array raw)
+              (:some arr) (Result :ok (calcit.js/js-get arr :length))
+              (:none) (Result :err |unsupported-js-value)
+```
+
+- **受检 JS 宿主异常边界（`try-js`）**：
+  - 当 `:js-ffi` 适配函数需要把宿主同步抛错（例如未定义的全局构造或方法 throw）、浏览器/宿主 getter 异常（例如受限 iframe 中访问 `window.localStorage` 抛出 `SecurityError`）或异步 `calcit.js/js-await` 的 Promise rejection 转为结构化错误值时，使用 `(try-js body)` 替代已弃用的 `try`：
+  - 返回闭合名义类型 `Result<T, String>`（成功为 `Result :ok value`，异常为 `Result :err message`），并由编译器根据 `body` 内是否出现 `js-await` 自动生成同步或 `async` 的 `try/catch` 边界。
+  - `try-js` 严格要求词法 `:features :js-ffi` 与 JS 目标（`:browser` / `:node`），在 `--static-core`、Native 与 WASM/WASI 下拒绝。
+
+```cirru.no-check
+defn read-local-storage (key)
+  hint-fn $ Fn String (-> (Result (Option String) String)) (:features :js-ffi)
+  try-js
+    let
+        store $ calcit.js/js-get js/window :localStorage
+        raw $ .!getItem store key
+      js-value:as-string (js-value:from raw)
+
+defn read-blob-text (blob)
+  hint-fn $ Fn JsObject (-> (Result String String)) (:async) (:features :js-ffi)
+  try-js
+    calcit.js/js-await $ .!text blob
 ```
 
 ## 4. `Promise` 异步互操作（`:async` / `js-await` / `js-for-await`）
@@ -276,5 +308,5 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 - `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
 - `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
 - `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。
-- `JsValue` 与 `js-value:*` 属于 `:js-ffi` 宿主边界能力，不可直接构造 `(JsValue)`、不可通过 `any:box` 或 `DataShape` 序列化，在 Native、`--static-core` 与 WASM/WASI 目标下均被拒绝。
+- `JsValue` 与 `js-value:*`（含 `js-value:as-array` / `js-value:as-buffer` / `js-value:as-callable`）及 `try-js` 属于 `:js-ffi` 宿主边界能力，不可直接构造 `(JsValue)`、不可通过 `any:box` 或 `DataShape` 序列化，在 Native、`--static-core` 与 WASM/WASI 目标下均被拒绝。
 - `calcit js`（含 `:mode :js` 入口与 `calcit js --check-only`）要求入口可达定义不含未收窄的 `Dynamic` 类型、未降级 `Opaque` 节点与 `defwasm-import`，且所有 JavaScript 宿主边界均由定义级 `:features :js-ffi` 或入口 `:feature-policy (:js-ffi :allow)` 显式授权。

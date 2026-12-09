@@ -1163,6 +1163,7 @@ fn record_control_head(head: &Calcit, control: &mut Vec<String>) {
     Calcit::Syntax(CalcitSyntax::CoreLet, _) => Some("let"),
     Calcit::Syntax(CalcitSyntax::Match, _) => Some("match"),
     Calcit::Syntax(CalcitSyntax::Try, _) => Some("try"),
+    Calcit::Syntax(CalcitSyntax::TryJs, _) => Some("try-js"),
     Calcit::Proc(CalcitProc::Foldl) => Some("foldl"),
     Calcit::Symbol { sym, .. } if matches!(sym.as_ref(), "fold" | "foldl" | "map" | "filter") => Some(sym.as_ref()),
     _ => None,
