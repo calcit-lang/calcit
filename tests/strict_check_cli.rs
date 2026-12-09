@@ -1771,6 +1771,42 @@ fn core_cirru_quote_guard_narrows_dynamic_for_struct_fields() {
 }
 
 #[test]
+fn decoder_derivation_failures_are_reported_as_root_failures() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/add.cirru", &snapshot).expect("minimal snapshot fixture should copy");
+  edit_definition(&snapshot, "Box", "quote $ defstruct Box (:generics T) (:value T)", false);
+  for (name, body) in [
+    ("bad-map", "quote $ defn bad-map (raw) $ decode-map-as raw $ app.main/Box T"),
+    ("bad-text", "quote $ defn bad-text (raw) $ parse-cirru-edn-as raw $ app.main/Box T"),
+  ] {
+    edit_definition(&snapshot, name, body, false);
+    let (input, generics) = if name == "bad-text" { ("String", "T") } else { ("Raw", "Raw T") };
+    let schema = format!("quote $ Fn {input} (-> (app.main/Box T)) (:generics {generics}) (:open :decode)");
+    assert_success(
+      &run_calcit(&snapshot, &["edit", "schema", &format!("app.main/{name}"), "--code", &schema]),
+      "set schema",
+    );
+  }
+  let output = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "json"]);
+  assert!(!output.status.success());
+  let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(report["data"]["summary"]["failed"], 2, "{report}");
+  assert_eq!(report["data"]["summary"]["cascaded"], 0, "{report}");
+  for name in ["app.main/bad-map", "app.main/bad-text"] {
+    let row = report["data"]["definitions"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|row| row["definition"] == name)
+      .unwrap();
+    assert_eq!(row["status"], "failed", "{row}");
+    assert_eq!(row["diagnostics"][0]["code"], "E_DECODER_DERIVE", "{row}");
+    assert!(!row["diagnostics"][0]["path"].as_array().unwrap().is_empty(), "{row}");
+  }
+}
+
+#[test]
 fn keep_going_reports_independent_failures_and_blocks_dependents() {
   let (_directory, snapshot) = prepare_project();
   let output = run_calcit(&snapshot, &["--check-only", "--keep-going", "--format", "json"]);

@@ -1556,7 +1556,10 @@ pub fn preprocess_parse_cirru_edn_as(
       CalcitErrKind::Type,
       format!("{head} cannot derive a decoder: {error}"),
       ctx.call_stack,
-      source_type_form.get_location(),
+      source_type_form
+        .get_location()
+        .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
+        .or_else(|| ctx.call_location.clone()),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
@@ -1620,7 +1623,10 @@ pub fn preprocess_decode_map_as(
       CalcitErrKind::Type,
       format!("{head} cannot derive a runtime map decoder: {error}"),
       ctx.call_stack,
-      source_type_form.get_location(),
+      source_type_form
+        .get_location()
+        .or_else(|| crate::calcit::type_expr::first_location(source_type_form))
+        .or_else(|| ctx.call_location.clone()),
     )
     .with_code("E_DECODER_DERIVE")
   })?;
