@@ -85,6 +85,8 @@ struct CompactCheckData {
   status: &'static str,
   scope: &'static str,
   summary_only: bool,
+  #[serde(skip_serializing_if = "std::ops::Not::not")]
+  failures_only: bool,
   entries: Vec<String>,
   summary: CheckSummary,
   definitions: Vec<CompactDefinitionResult>,
@@ -1244,11 +1246,11 @@ fn compact_hint(hint: Option<&str>) -> Option<String> {
   hint.map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned)
 }
 
-fn compact_check_data(data: &CheckData) -> CompactCheckData {
+fn compact_check_data(data: &CheckData, failures_only: bool) -> CompactCheckData {
   let definitions = data
     .definitions
     .iter()
-    .filter(|result| result.status != "passed")
+    .filter(|result| result.status != "passed" && (!failures_only || result.status != "blocked"))
     .map(|result| CompactDefinitionResult {
       definition: result.definition.clone(),
       status: result.status,
@@ -1285,6 +1287,7 @@ fn compact_check_data(data: &CheckData) -> CompactCheckData {
     status: data.status,
     scope: data.scope,
     summary_only: true,
+    failures_only,
     entries: data.entries.clone(),
     summary: data.summary.clone(),
     definitions,
@@ -1330,6 +1333,9 @@ fn print_human_compact(data: &CompactCheckData) {
   println!("- status: **{}**", data.status.to_uppercase());
   println!("- scope: {}", data.scope);
   println!("- summary-only: true");
+  if data.failures_only {
+    println!("- failures-only: true (blocked details omitted; rerun without --failures-only to see them)");
+  }
   println!(
     "- entries: {}",
     data.entries.iter().map(|entry| format!("`{entry}`")).collect::<Vec<_>>().join(", ")
@@ -1945,7 +1951,13 @@ where
   }
 }
 
-pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefsScope>, summary_only: bool) -> Result<(), String> {
+pub fn run(
+  entries: &ProgramEntries,
+  raw_format: &str,
+  all_defs: Option<&AllDefsScope>,
+  summary_only: bool,
+  failures_only: bool,
+) -> Result<(), String> {
   let format = StructuredOutputFormat::parse(raw_format, "check-only")?;
   let _output_guard = crate::ProgramOutputGuard::new(format != StructuredOutputFormat::Human, false);
   let (checked_entries, results, advisories) = match all_defs {
@@ -1990,7 +2002,7 @@ pub fn run(entries: &ProgramEntries, raw_format: &str, all_defs: Option<&AllDefs
   };
 
   if summary_only {
-    let compact = compact_check_data(&data);
+    let compact = compact_check_data(&data, failures_only);
     let envelope = serde_json::json!({
       "schema_version": 1,
       "command": "check-only",
@@ -2161,7 +2173,7 @@ mod tests {
       advisories: vec![advisory],
     };
 
-    let compact = compact_check_data(&data);
+    let compact = compact_check_data(&data, false);
     assert!(compact.summary_only);
     assert_eq!(compact.summary.total, 3);
     assert_eq!(compact.summary.passed, 1);
