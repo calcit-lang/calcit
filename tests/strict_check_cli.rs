@@ -4888,6 +4888,10 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
     filtered_human.contains("failures-only: true") && !filtered_human.contains("demo.main/blocked-caller"),
     "{filtered_human}"
   );
+  assert!(
+    filtered_human.contains("without `--summary-only` and `--failures-only`"),
+    "{filtered_human}"
+  );
   for args in [
     vec!["--failures-only"],
     vec!["--check-only", "--all-defs", "--failures-only"],

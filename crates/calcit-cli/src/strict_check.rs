@@ -1387,7 +1387,13 @@ fn print_human_compact(data: &CompactCheckData) {
   }
 
   if !data.definitions.is_empty() {
-    println!("\n- next: rerun without `--summary-only` (or run `--check-only --ns <ns>`) for full provenance and type details.");
+    if data.failures_only {
+      println!(
+        "\n- next: rerun without `--summary-only` and `--failures-only` (or run `--check-only --ns <ns>`) for full provenance and type details."
+      );
+    } else {
+      println!("\n- next: rerun without `--summary-only` (or run `--check-only --ns <ns>`) for full provenance and type details.");
+    }
   }
 }
 

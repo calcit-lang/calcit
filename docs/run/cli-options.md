@@ -302,7 +302,7 @@ calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 calcit calcit.cirru --check-only --all-defs --summary-only --failures-only --format edn
 ```
 
-该选项只省略 `blocked` 定义行，保留失败及级联诊断、advisory、完整 summary 计数和退出码。结构化输出包含 `failures-only: true`；需要查看被阻塞的定义及依赖链时，去掉此选项重跑。它要求 `--summary-only` 与 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+该选项只省略 `blocked` 定义行，保留失败及级联诊断、advisory、完整 summary 计数和退出码。JSON 输出包含 `data.failures_only: true`，EDN 输出包含 `:failures-only true`；需要查看被阻塞的定义及依赖链时，去掉此选项重跑。它要求 `--summary-only` 与 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
 
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition
