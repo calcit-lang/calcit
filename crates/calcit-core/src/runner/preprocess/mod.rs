@@ -2201,7 +2201,7 @@ fn retired_core_function_migration(name: &str) -> Option<(&'static str, &'static
     )),
     "&methods-of" | "&inspect-methods" => Some((
       "0.62.0",
-      "use static trait declarations and `calcit query def` / `calcit query impls` at compile time",
+      "use static trait declarations and `calcit query def` / `calcit query type` at compile time",
     )),
     "data-view" => Some((
       "0.62.0",

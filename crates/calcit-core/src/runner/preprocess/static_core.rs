@@ -2344,6 +2344,13 @@ fn hint_form_weak_type(expr: &Calcit) -> Option<&'static str> {
       {
         return Some(kind);
       }
+      if let Some(kind) = sig
+        .cases
+        .iter()
+        .find_map(|case| find_unisolated_weak_type(&Arc::new(CalcitTypeAnnotation::Fn(Arc::clone(case)))))
+      {
+        return Some(kind);
+      }
       if CalcitTypeAnnotation::surrounding_fn_hint_declares(expr, "return") {
         return find_unisolated_weak_type(&sig.return_type);
       }

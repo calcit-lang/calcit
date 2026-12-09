@@ -492,7 +492,7 @@ calcit query search "reload"
 
 ## Runtime Code Inspection
 
-For comparison, built-in functions inspect live data and definitions at runtime (for static method/trait discovery before running, prefer `calcit query methods <type>` or `calcit query def`):
+For comparison, built-in functions inspect live data and definitions at runtime (for static method/trait discovery before running, prefer `calcit query type <type>` or `calcit query def`):
 
 ```cirru
 let

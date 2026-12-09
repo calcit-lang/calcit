@@ -169,7 +169,7 @@ echo 'range 10' | calcit eval --stdin
 
 在静态分析或调试 trait 分派时，可使用以下命令与内置接口：
 
-- `calcit query methods <type>` / `calcit query def <ns/def>` — 静态查看类型与 trait 实现的方法列表及契约（原运行时 `&methods-of` / `&inspect-methods` 已在 `0.62.0` 移除）
+- `calcit query type <type>` / `calcit query def <ns/def>` — 静态查看类型与 trait 实现的方法列表及契约（原运行时 `&methods-of` / `&inspect-methods` 已在 `0.62.0` 移除）
 - `impl-origin impl` — 以 `Option<Trait>` 读取 nominal impl 的 trait 来源
 - `&trait-call Trait :method receiver & args` — 显式消歧：只调用属于指定 trait 的方法实现
 

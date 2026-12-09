@@ -213,7 +213,7 @@ fn is_locally_bound(root: &Calcit, path: &[usize], name: &str) -> bool {
           return true;
         }
       }
-      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "let" | "let*") => {
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "let" | "let*" | "loop") => {
         if let Some(Calcit::List(pairs)) = items.get(1) {
           if step >= 2 && pairs.iter().any(|pair| binding_pair_binds(pair, name)) {
             return true;
@@ -254,19 +254,24 @@ fn is_locally_bound(root: &Calcit, path: &[usize], name: &str) -> bool {
   false
 }
 
-fn is_parameter_list_path(node: &Calcit, path: &[usize]) -> bool {
+fn is_binding_declaration_path(node: &Calcit, path: &[usize]) -> bool {
   let mut cursor = node;
   for (depth, &step) in path.iter().enumerate() {
     let Calcit::List(items) = cursor else {
       break;
     };
-    let is_param_slot = match items.first() {
-      Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::Defmacro, _)) => step == 2,
-      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "defn" | "defmacro") => step == 2,
-      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" => step == 1,
+    let is_binding_slot = match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::Defmacro, _)) => step == 2 && depth + 1 == path.len(),
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "defn" | "defmacro") => step == 2 && depth + 1 == path.len(),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "fn" => step == 1 && depth + 1 == path.len(),
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => step == 1 && depth + 1 == path.len(),
+      Some(Calcit::Symbol { sym, .. }) if sym.as_ref() == "&let" => step == 1 && depth + 1 == path.len(),
+      Some(Calcit::Symbol { sym, .. }) if matches!(sym.as_ref(), "let" | "let*" | "loop") => {
+        step == 1 && (depth + 1 == path.len() || depth + 2 == path.len())
+      }
       _ => false,
     };
-    if is_param_slot && depth + 1 == path.len() {
+    if is_binding_slot {
       return true;
     }
     let Some(next) = items.get(step) else {
@@ -306,7 +311,7 @@ fn resolved_function_uses(
       let Some(path) = parse_path(&usage.path) else {
         return false;
       };
-      if is_parameter_list_path(node, &path) {
+      if is_binding_declaration_path(node, &path) {
         return false;
       }
       let Some(Calcit::List(children)) = source_node_at(node, &path) else {
@@ -868,5 +873,25 @@ mod tests {
       shadowed_resolved.is_empty(),
       "shadowed try parameter must be ignored: {shadowed_resolved:?}"
     );
+
+    for loop_or_let_src in ["defn demo () $ &let (try 1) try", "defn demo () $ loop ((try (fn (x) x))) (try 1)"] {
+      let src = parse_one(loop_or_let_src);
+      let code = code_to_calcit(&src, "app.main", "demo", vec![]).expect("convert binding shadow");
+      let mut candidates = vec![];
+      collect_uses(
+        &code,
+        "app.main",
+        &HashMap::new(),
+        &targets,
+        &HashSet::new(),
+        &mut vec![],
+        &mut candidates,
+      );
+      let resolved = resolved_function_uses(&code, &src, "app.main", "demo", &targets, &candidates).expect("resolved uses");
+      assert!(
+        resolved.is_empty(),
+        "binding pair or loop-shadowed `try` must be ignored for `{loop_or_let_src}`: {resolved:?}"
+      );
+    }
   }
 }

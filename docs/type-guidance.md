@@ -736,7 +736,7 @@ let
 
 `distinct`、`distinct-values` 与单参数 `sort` 保持严格的 `Eq` / `Hash` / `Compare` 泛型约束，`List Dynamic` 与 `Map String Dynamic` 仍会报 `E_GENERIC_WHERE_BOUND_MISMATCH`。开放或异构数据请在输入边界收敛为封闭表示后再处理：
 
-1. **封闭名义表示 `EdnValue`（支持 Native / JS / WASM）**：先用 `edn:parse` 将文本解析为 `EdnValue`（或匹配 `EdnValue :list` / `EdnValue :map`），再直接调用 `distinct`、`distinct-values` 或按 `Compare` 排序：
+1. **封闭名义表示 `EdnValue`（支持 Native / JS / WASM）**：先用 `edn:parse` 将文本解析为 `EdnValue`（或匹配 `EdnValue :list` / `EdnValue :map`），再直接调用 `distinct` / `distinct-values`（`EdnValue` 已实现 `Eq` / `Hash`）；如需对 `EdnValue` 列表排序，由于 `EdnValue` 未实现 `Compare`，请通过 `&list:sort` / `.sort-by` 提供显式比较器：
 
 ```cirru
 match (edn:parse "|[] :k |k ({} (:a 1) (:b 2)) ({} (:b 2) (:a 1))")
@@ -744,8 +744,10 @@ match (edn:parse "|[] :k |k ({} (:a 1) (:b 2)) ({} (:b 2) (:a 1))")
   (:ok value)
     match value
       (:list items)
-        assert= (edn:parse "|[] :k |k ({} (:a 1) (:b 2))")
-          Result :ok $ EdnValue :list $ distinct items
+        do
+          assert= (edn:parse "|[] :k |k ({} (:a 1) (:b 2))")
+            Result :ok $ EdnValue :list $ distinct items
+          &list:sort items $ fn (a b) (&compare (edn:format a) (edn:format b))
       _ $ raise "|expected an EDN list"
 ```
 
