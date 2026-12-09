@@ -26,7 +26,7 @@ related:
 
 ## 0.62.0-alpha.4 动态类型 API 退役与默认 `:dynamic :error` 门禁
 
-从 `0.62.0` 起，编译器进一步收口遗留动态 API 与开放边界默认策略，为 Typed Core JS 与 WASM/WASI 生态迁移提供明确诊断：
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.4`。npm 的预发布渠道为 `next`。从 `0.62.0` 起，编译器进一步收口遗留动态 API 与开放边界默认策略，为 Typed Core JS 与 WASM/WASI 生态迁移提供明确诊断：
 
 1. **21 个裸 JS FFI 语法原语退役（须显式 `calcit.js/<name>`）**：
    - `aget`、`aset`、`js-get`、`js-set`、`js-delete`、`exists?`、`extract-cirru-edn`、`instance?`、`&js-object`、`js-array`、`js-await`、`load-console-formatter!`、`printable`、`new`、`set!`、`timeout-call`、`to-calcit-data`、`to-cirru-edn`、`to-js-data`、`&raw-code`、`js-for-await` 不再在无前缀或 `calcit.core/<name>` 形式下接受（预处理报 `E_REMOVED_CORE_FUNCTION`）。
