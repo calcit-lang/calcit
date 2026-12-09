@@ -1208,13 +1208,15 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     }
   }
   if is_realtime_wasi || is_freestanding_component {
+    let seed_heads: &[&str] = if is_realtime_wasi {
+      &["defwasm-export", "defwasm-import"]
+    } else {
+      &["defwasm-export"]
+    };
     for ns in &target_namespaces {
       if is_entry_pkg_ns(ns)
         && let Some(file) = snapshot.files.get(ns)
-        && file
-          .defs
-          .values()
-          .any(|entry| code_head_is(&entry.code, &["defwasm-export", "defwasm-import"]))
+        && file.defs.values().any(|entry| code_head_is(&entry.code, seed_heads))
         && reachable_namespaces.insert(ns.clone())
       {
         ns_queue.push(ns.clone());
@@ -1254,7 +1256,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
       let allow_export_root = (!is_realtime_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
-      let allow_import_root = (is_realtime_wasi || is_freestanding_component) && is_entry_pkg_ns(ns);
+      let allow_import_root = is_realtime_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
       for def_name in &def_names {

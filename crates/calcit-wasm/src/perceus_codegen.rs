@@ -24970,7 +24970,7 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
-  fn emit_str_split(&mut self, s_expr: &PerceusExpr, sep_expr: &PerceusExpr, _keep_empty: bool) -> Result<(), PerceusCodegenError> {
+  fn emit_str_split(&mut self, s_expr: &PerceusExpr, sep_expr: &PerceusExpr, keep_empty: bool) -> Result<(), PerceusCodegenError> {
     self.emit_expr(s_expr)?;
     let s_ptr = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(s_ptr));
@@ -25080,6 +25080,13 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::LocalGet(cursor));
           self.emit(Instruction::I32Sub);
           self.emit(Instruction::LocalSet(seg_len));
+          if !keep_empty {
+            self.emit(Instruction::LocalGet(seg_len));
+            self.emit(Instruction::I32Const(0));
+            self.emit(Instruction::I32GtU);
+            self.emit(Instruction::If(BlockType::Empty));
+            self.block_depth += 1;
+          }
           let seg = self.emit_str_copy_range(s_ptr, cursor, seg_len);
           let old_len = self.alloc_local(ValType::I32);
           self.emit(Instruction::LocalGet(list_ptr));
@@ -25101,6 +25108,10 @@ impl<'a> FnCodegen<'a> {
           self.emit(Instruction::I32Const(1));
           self.emit(Instruction::I32Add);
           self.emit(Instruction::I32Store(mem_i32(8)));
+          if !keep_empty {
+            self.emit(Instruction::End);
+            self.block_depth -= 1;
+          }
           self.emit(Instruction::Br(2));
         }
         self.emit(Instruction::End);
@@ -25110,6 +25121,13 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::LocalGet(cursor));
         self.emit(Instruction::I32Sub);
         self.emit(Instruction::LocalSet(seg_len));
+        if !keep_empty {
+          self.emit(Instruction::LocalGet(seg_len));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32GtU);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+        }
         let seg = self.emit_str_copy_range(s_ptr, cursor, seg_len);
         let old_len = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalGet(list_ptr));
@@ -25131,6 +25149,10 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Const(1));
         self.emit(Instruction::I32Add);
         self.emit(Instruction::I32Store(mem_i32(8)));
+        if !keep_empty {
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+        }
 
         self.emit(Instruction::LocalGet(found));
         self.emit(Instruction::LocalGet(sep_len));
@@ -25190,31 +25212,40 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
       {
-        self.emit(Instruction::LocalGet(s_len));
         self.emit(Instruction::LocalGet(cursor));
-        self.emit(Instruction::I32Sub);
-        self.emit(Instruction::LocalSet(seg_len));
-        let seg = self.emit_str_copy_range(s_ptr, cursor, seg_len);
-        let old_len = self.alloc_local(ValType::I32);
-        self.emit(Instruction::LocalGet(list_ptr));
-        self.emit(Instruction::I32Load(mem_i32(8)));
-        self.emit(Instruction::LocalSet(old_len));
-        self.emit(Instruction::LocalGet(list_ptr));
-        self.emit(Instruction::I32Const(DESC_LIST_HEAP));
-        self.emit(Instruction::Call(FN_LIST_PREPARE_APPEND));
-        self.emit(Instruction::LocalSet(list_ptr));
-        self.emit(Instruction::LocalGet(list_ptr));
-        self.emit(Instruction::LocalGet(old_len));
-        self.emit(Instruction::I32Const(3));
-        self.emit(Instruction::I32Shl);
-        self.emit(Instruction::I32Add);
-        self.emit(Instruction::LocalGet(seg));
-        self.emit(Instruction::I32Store(mem_i32(16)));
-        self.emit(Instruction::LocalGet(list_ptr));
-        self.emit(Instruction::LocalGet(old_len));
-        self.emit(Instruction::I32Const(1));
-        self.emit(Instruction::I32Add);
-        self.emit(Instruction::I32Store(mem_i32(8)));
+        self.emit(Instruction::LocalGet(s_len));
+        self.emit(Instruction::I32LtU);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.block_depth += 1;
+        {
+          self.emit(Instruction::LocalGet(s_len));
+          self.emit(Instruction::LocalGet(cursor));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(seg_len));
+          let seg = self.emit_str_copy_range(s_ptr, cursor, seg_len);
+          let old_len = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalGet(list_ptr));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::LocalSet(old_len));
+          self.emit(Instruction::LocalGet(list_ptr));
+          self.emit(Instruction::I32Const(DESC_LIST_HEAP));
+          self.emit(Instruction::Call(FN_LIST_PREPARE_APPEND));
+          self.emit(Instruction::LocalSet(list_ptr));
+          self.emit(Instruction::LocalGet(list_ptr));
+          self.emit(Instruction::LocalGet(old_len));
+          self.emit(Instruction::I32Const(3));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(seg));
+          self.emit(Instruction::I32Store(mem_i32(16)));
+          self.emit(Instruction::LocalGet(list_ptr));
+          self.emit(Instruction::LocalGet(old_len));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Store(mem_i32(8)));
+        }
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
         self.emit(Instruction::Br(2));
       }
       self.emit(Instruction::End);

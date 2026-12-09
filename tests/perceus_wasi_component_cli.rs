@@ -1673,6 +1673,38 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
   wasmparser::Validator::new()
     .validate_all(&bytes_a)
     .expect("valid Canonical ABI core WASM module");
+  let poly_engine = wasmtime::Engine::default();
+  let poly_mod = wasmtime::Module::new(&poly_engine, &bytes_a).expect("compile Canonical ABI polyglot module");
+  let realloc_ext = poly_mod.get_export("cabi_realloc").expect("must export cabi_realloc");
+  let wasmtime::ExternType::Func(realloc_ty) = realloc_ext else {
+    panic!("cabi_realloc must be a func export");
+  };
+  assert!(matches!(
+    realloc_ty.params().collect::<Vec<_>>().as_slice(),
+    [
+      wasmtime::ValType::I32,
+      wasmtime::ValType::I32,
+      wasmtime::ValType::I32,
+      wasmtime::ValType::I32
+    ]
+  ));
+  assert!(matches!(
+    realloc_ty.results().collect::<Vec<_>>().as_slice(),
+    [wasmtime::ValType::I32]
+  ));
+  let tier_ext = poly_mod
+    .get_export("tier-discount-percent")
+    .expect("must export tier-discount-percent adapter");
+  let wasmtime::ExternType::Func(tier_ty) = tier_ext else {
+    panic!("tier-discount-percent must be a func export");
+  };
+  assert!(matches!(tier_ty.params().collect::<Vec<_>>().as_slice(), [wasmtime::ValType::I32]));
+  assert!(matches!(tier_ty.results().collect::<Vec<_>>().as_slice(), [wasmtime::ValType::F64]));
+  assert!(matches!(poly_mod.get_export("evaluate-quote"), Some(wasmtime::ExternType::Func(_))));
+  assert!(matches!(
+    poly_mod.get_export("format-quote-summary"),
+    Some(wasmtime::ExternType::Func(_))
+  ));
 
   // 2. Verify all 10 official WASM/WASI examples pass `--perceus --check-only`.
   let cases: &[(&str, &[&str])] = &[
@@ -1792,4 +1824,66 @@ fn cli_perceus_compiles_all_10_official_wasm_and_wasi_examples_and_deterministic
       String::from_utf8_lossy(&out.stderr)
     );
   }
+}
+
+#[test]
+fn cli_wasm_component_perceus_omits_unused_sibling_defwasm_import() {
+  let home = tempfile::tempdir().expect("temp home");
+  let work = tempfile::tempdir().expect("temp workdir");
+  let snap_path = work.path().join("freestanding-sibling-import.cirru");
+  let out_wasm = work.path().join("out.wasm");
+
+  let snapshot = r#"{} (:package |standalone-unused-import)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'app.main/main!) (:mode :native) (:reload-fn 'app.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {}
+    'app.host $ %{} 'FileEntry
+      :defs $ {}
+        'unused-sibling-import $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-import unused-sibling-import (x) |custom-host |unused-sibling-fn
+          :examples $ []
+          :schema $ quote $ Fn Number (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.host
+    'app.main $ %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () 0
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns app.main
+"#;
+  fs::write(&snap_path, snapshot).expect("write snapshot");
+
+  let build = run_calcit(
+    home.path(),
+    &[
+      "wasm",
+      snap_path.to_str().unwrap(),
+      "--boundary",
+      "component",
+      "--perceus",
+      "-o",
+      out_wasm.to_str().unwrap(),
+    ],
+  );
+  assert!(
+    build.status.success(),
+    "standalone component build failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&build.stdout),
+    String::from_utf8_lossy(&build.stderr)
+  );
+  let wasm_bytes = fs::read(&out_wasm).expect("read out.wasm");
+  let engine = wasmtime::Engine::default();
+  let module = wasmtime::Module::new(&engine, &wasm_bytes).expect("compile core wasm");
+  assert!(
+    !module
+      .imports()
+      .any(|imp| imp.module() == "custom-host" || imp.name() == "unused-sibling-fn"),
+    "unreferenced sibling `defwasm-import` must not be emitted into standalone component imports"
+  );
 }

@@ -4527,14 +4527,16 @@ fn coerce_discarded_statement_expr(expr: &mut TypedExpr) {
       if branches_heterogeneous {
         wrap_discarded_branch_in_unit(then_branch);
         wrap_discarded_branch_in_unit(else_branch);
-        expr.ty = if matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
-          && matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
-        {
-          Arc::new(CalcitTypeAnnotation::Never)
-        } else {
-          Arc::new(CalcitTypeAnnotation::Unit)
-        };
       }
+      expr.ty = match (
+        matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never),
+        matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never),
+      ) {
+        (true, true) => Arc::new(CalcitTypeAnnotation::Never),
+        (true, false) => else_branch.ty.clone(),
+        (false, true) => then_branch.ty.clone(),
+        (false, false) => then_branch.ty.clone(),
+      };
     }
     TypedExprKind::Match { arms, .. } => {
       for arm in arms.iter_mut() {
@@ -4565,6 +4567,8 @@ fn coerce_discarded_statement_expr(expr: &mut TypedExpr) {
         } else {
           Arc::new(CalcitTypeAnnotation::Unit)
         };
+      } else {
+        expr.ty = first_non_never.cloned().unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Never));
       }
     }
     TypedExprKind::Let { body, .. } | TypedExprKind::Do(body) => {
@@ -11746,6 +11750,7 @@ fn specialize_callback_expr_arg_inner(
             .collect();
         }
       }
+      coerce_non_tail_statements_to_unit(&mut body);
       let declared_ret = embedded
         .as_ref()
         .and_then(|s| s.resolve_to_fn())
@@ -14557,6 +14562,45 @@ mod tests {
       panic!("expected coerced If statement");
     }
 
+    // Nested discarded `If` whose children both coerce from identical non-Unit types to `Unit`
+    // must refresh the enclosing `If` type to `Unit`.
+    let make_wrapped_list_if = || TypedExpr {
+      ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+      kind: TypedExprKind::If {
+        cond: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Bool),
+          kind: TypedExprKind::Literal(TypedLiteral::Bool(true)),
+        }),
+        then_branch: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::Number),
+          kind: TypedExprKind::Literal(TypedLiteral::Number(1.0)),
+        }),
+        else_branch: Box::new(TypedExpr {
+          ty: Arc::new(CalcitTypeAnnotation::String),
+          kind: TypedExprKind::Literal(TypedLiteral::Str(Arc::from("x"))),
+        }),
+      },
+    };
+    let mut nested_stmts = vec![
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::Number))),
+        kind: TypedExprKind::If {
+          cond: Box::new(TypedExpr {
+            ty: Arc::new(CalcitTypeAnnotation::Bool),
+            kind: TypedExprKind::Literal(TypedLiteral::Bool(false)),
+          }),
+          then_branch: Box::new(make_wrapped_list_if()),
+          else_branch: Box::new(make_wrapped_list_if()),
+        },
+      },
+      TypedExpr {
+        ty: Arc::new(CalcitTypeAnnotation::Number),
+        kind: TypedExprKind::Literal(TypedLiteral::Number(9.0)),
+      },
+    ];
+    coerce_non_tail_statements_to_unit(&mut nested_stmts);
+    assert_eq!(nested_stmts[0].ty.as_ref(), &CalcitTypeAnnotation::Unit);
+
     // Tail-position heterogeneous `if` expected to return `Unit` must NOT be silently coerced to `Unit`.
     let mut tail_if = make_heterogeneous_if();
     coerce_expr_to_expected_type(&mut tail_if, &Arc::new(CalcitTypeAnnotation::Unit));
@@ -14565,5 +14609,52 @@ mod tests {
       "tail-position heterogeneous `if` must remain uncoerced so CoreLint rejects it, got {:?}",
       tail_if.ty
     );
+
+    // Specialized `map` callback with a non-tail discarded heterogeneous `if` must coerce cleanly and pass CoreLint.
+    let cb_snapshot = r#"{} (:package |cb-stmt-coerce)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.main/main!) (:mode :native) (:reload-fn 'demo.main/main!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.main
+    %{} 'FileEntry
+      :defs $ {}
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                xs $ assert-type ([] 1 2 3) (List Number)
+              map xs $ fn (n)
+                if (> n 1) 10 |s
+                &+ n 1
+          :examples $ []
+          :schema $ quote $ Fn (-> (List Number))
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+"#;
+    let _guard = crate::program::lock_program_test_state();
+    let edn = cirru_edn::parse(cb_snapshot).expect("parse callback snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load callback snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let prev = crate::program::PROGRAM_CODE_DATA.read().expect("read program").clone();
+    {
+      let mut prgm = crate::program::PROGRAM_CODE_DATA.write().expect("write program");
+      *prgm = crate::program::extract_program_data(&snap).expect("extract program");
+    }
+    let warnings = std::cell::RefCell::new(vec![]);
+    let call_stack = crate::call_stack::CallStackList::default();
+    let res = {
+      crate::runner::preprocess::ensure_ns_def_compiled("demo.main", "main!", &warnings, &call_stack).expect("compile main!");
+      let compiled = crate::program::clone_compiled_program_snapshot().expect("clone compiled");
+      let ns_set = HashSet::from(["demo.main".to_owned()]);
+      let typed = lower_compiled_program(&compiled, Some(&ns_set)).expect("lower typed");
+      crate::typed_ir_lint::verify_typed_program(&typed)
+    };
+    *crate::program::PROGRAM_CODE_DATA.write().expect("restore program") = prev;
+    let lint_report = res.expect("specialized map callback with discarded heterogeneous if must verify cleanly");
+    assert!(lint_report.functions_checked >= 1);
   }
 }
