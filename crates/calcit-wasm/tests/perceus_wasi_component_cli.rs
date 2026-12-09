@@ -105,7 +105,7 @@ fn cabi_realloc_and_canonical_abi_share_perceus_heap_with_zero_leaks() {
       boundary: WasmBoundary::Component,
       world: WasiWorld::Command,
       emit_core: true,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .expect("emit Perceus Component core module");
@@ -480,7 +480,7 @@ fn wasi_http_handler_1000_requests_zero_leaks_and_flat_memory() {
       boundary: WasmBoundary::Component,
       world: WasiWorld::Http,
       emit_core: true,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .expect("emit Perceus HTTP handler core module");
@@ -1143,7 +1143,8 @@ fn perceus_variadic_and_enum_float_regressions() {
           :code $ quote $ defn call-zero-empty ()
             let
                 f $ unary-fn-val
-              apply f $ concat ([] 40) ([])
+                empty-tail $ []
+              &call-spread f 40 & empty-tail
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'add-three $ %{} 'CodeEntry (:doc |)
@@ -1192,7 +1193,7 @@ fn perceus_variadic_and_enum_float_regressions() {
             let
                 f $ unary-fn-val
                 tail $ [] 99
-              apply f $ concat ([] 5) tail
+              &call-spread f 5 & tail
           :examples $ []
           :schema $ quote $ Fn (-> Number)
         'main! $ %{} 'CodeEntry (:doc |)
@@ -1223,6 +1224,28 @@ fn perceus_variadic_and_enum_float_regressions() {
                 c-any $ match downcasted
                   (:some f) (if (= (f |- |a |b) |a-b) 16 0)
                   (:none) 0
+                fixed-list-fn $ fn (xs)
+                  hint-fn $ Fn (List Number) (-> Number)
+                  foldl xs 0 $ fn (a x)
+                    hint-fn $ Fn Number Number (-> Number)
+                    &+ a x
+                var-num-fn $ fn (& xs)
+                  hint-fn $ Fn (& Number) (-> Number)
+                  foldl xs 0 $ fn (a x)
+                    hint-fn $ Fn Number Number (-> Number)
+                    &+ a x
+                boxed-fixed $ any:box fixed-list-fn
+                boxed-var-num $ any:box var-num-fn
+                cross-fixed-to-var $ match (any:downcast boxed-fixed (Fn (& Number) (-> Number)))
+                  (:some _) false
+                  (:none) true
+                cross-var-to-fixed $ match (any:downcast boxed-var-num (Fn (List Number) (-> Number)))
+                  (:some _) false
+                  (:none) true
+                same-var-call $ match (any:downcast boxed-var-num (Fn (& Number) (-> Number)))
+                  (:some f) (= (f 10 20 30) 60)
+                  (:none) false
+                c-any-fn-tag $ if (and cross-fixed-to-var cross-var-to-fixed same-var-call) 128 0
                 c-anon $ if (= (anon-match-never-loop 3) 3) 32 0
                 pos-inf $ &/ 1 0
                 nan-v $ &/ 0 0
@@ -1237,7 +1260,7 @@ fn perceus_variadic_and_enum_float_regressions() {
                   result:err? (number->float32 1e300)
                   result:err? (number->float32 nan-v)
                 c-float $ if (and f64-ok f32-ok) 64 0
-              &+ c-list-len (&+ c-recur (&+ c-spread-ok (&+ c-order (&+ c-any (&+ c-anon c-float)))))
+              &+ c-list-len (&+ c-recur (&+ c-spread-ok (&+ c-order (&+ c-any (&+ c-any-fn-tag (&+ c-anon c-float))))))
           :examples $ []
           :schema $ quote $ Fn (-> Number) (:features :state)
       :ns $ %{} 'NsEntry (:doc |)
@@ -1281,7 +1304,7 @@ fn perceus_variadic_and_enum_float_regressions() {
   let instance = Instance::new(&mut store, &module, &[]).expect("instantiate regression module");
   let main_fn = instance.get_typed_func::<(), f64>(&mut store, "main").expect("main");
   let mask = main_fn.call(&mut store, ()).expect("execute regression main");
-  assert_eq!(mask, 127.0, "expected all 7 regression bits to pass, got {mask}");
+  assert_eq!(mask, 255.0, "expected all 8 regression bits to pass, got {mask}");
 
   let drop_globals = instance
     .get_typed_func::<(), ()>(&mut store, "__perceus_drop_globals")
@@ -1554,7 +1577,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
       boundary: WasmBoundary::Component,
       world: WasiWorld::Realtime,
       emit_core: false,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .expect("emit Perceus WASI realtime component");
@@ -1659,7 +1682,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
       boundary: WasmBoundary::Component,
       world: WasiWorld::Realtime,
       emit_core: true,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .expect("emit Perceus WASI realtime core module");
@@ -1803,7 +1826,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
           boundary,
           world: WasiWorld::Realtime,
           emit_core,
-          initial_memory_pages: None,
+          ..Default::default()
         },
       )
       .map_err(|e| e.to_string())
@@ -2023,11 +2046,40 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
       boundary: WasmBoundary::Component,
       world: WasiWorld::Realtime,
       emit_core: false,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .expect("retained foreign defimpl calling its own foreign defwasm-export must compile in realtime");
+  let fimpl_core = emit_perceus_wasm_module(
+    &fimpl_tp,
+    &PerceusWasmOptions {
+      entry: Some(("rt-perceus-fimpl.main".to_owned(), "main!".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Realtime,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit core module for realtime foreign-impl scoping check");
   drop(fimpl_guard);
+  let mut core_exports: std::collections::HashSet<String> = std::collections::HashSet::new();
+  for payload in wasmparser::Parser::new(0).parse_all(&fimpl_core) {
+    if let Ok(wasmparser::Payload::ExportSection(reader)) = payload {
+      for exp in reader {
+        let exp = exp.expect("valid export entry");
+        core_exports.insert(exp.name.to_owned());
+      }
+    }
+  }
+  assert!(
+    !core_exports.contains("dep-lib.impl-probe/unreferenced-foreign-export") && !core_exports.contains("unreferenced-foreign-export"),
+    "unreferenced foreign defwasm-export must be pruned from core module exports, got: {core_exports:?}"
+  );
+  assert!(
+    !core_exports.contains("foreign-internal-helper"),
+    "reached foreign helper must not emit a bare Canonical ABI export, got: {core_exports:?}"
+  );
   let mut fimpl_cfg = wasmtime::Config::new();
   fimpl_cfg.wasm_component_model(true);
   let fimpl_engine = Engine::new(&fimpl_cfg).expect("component engine");
@@ -2084,7 +2136,7 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
       boundary: WasmBoundary::Component,
       world: WasiWorld::Realtime,
       emit_core: false,
-      initial_memory_pages: None,
+      ..Default::default()
     },
   )
   .unwrap_err()
@@ -2098,13 +2150,124 @@ fn perceus_wasi_realtime_component_roundtrip_contracts_and_1000_turn_zero_leak_s
     "got: {err_dup}"
   );
 
-  // Clocks (`unix-time-ms` and `monotonic-time-ms`) must emit E_WASI_REALTIME_CAPABILITY in --world realtime.
+  // Clocks (`unix-time-ms` and `monotonic-time-ms`) must emit E_WASI_REALTIME_CAPABILITY in --world realtime,
+  // including when read inside a top-level `Const` (`def`).
   for clock_call in ["(unix-time-ms)", "(monotonic-time-ms)"] {
     let clk_snap = perceus_realtime_snapshot("clk", &format!("do {clock_call} (Result :ok &unit)"), false, false);
     let err_clk = check_realtime_case("clk", &clk_snap, None, WasmBoundary::Component, false).unwrap_err();
     assert!(
       err_clk.contains("E_WASI_REALTIME_CAPABILITY"),
       "expected E_WASI_REALTIME_CAPABILITY for {clock_call}, got: {err_clk}"
+    );
+  }
+  {
+    let const_boot = r#"
+        'boot-ms $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ def boot-ms (unix-time-ms)
+          :examples $ []
+          :schema $ quote Number
+        'export-snapshot"#;
+    let cclk_snap = perceus_realtime_snapshot("cclk", "let ((_n boot-ms)) (Result :ok &unit)", false, false)
+      .replace("\n        'export-snapshot", const_boot);
+    let (cclk_tp, cclk_guard) = compile_multi_ns_perceus_snapshot(
+      &cclk_snap,
+      &["rt-perceus-cclk.types", "rt-perceus-cclk.main"],
+      &[
+        ("rt-perceus-cclk.types", "OutboundFrame"),
+        ("rt-perceus-cclk.types", "StepResult"),
+        ("rt-perceus-cclk.types", "EngineError"),
+        ("rt-perceus-cclk.types", "RoomState"),
+        ("rt-perceus-cclk.main", "*room"),
+        ("rt-perceus-cclk.main", "boot-ms"),
+        ("rt-perceus-cclk.main", "main!"),
+        ("rt-perceus-cclk.main", "reload!"),
+        ("rt-perceus-cclk.main", "to-u32"),
+        ("rt-perceus-cclk.main", "init-state"),
+        ("rt-perceus-cclk.main", "on-connect"),
+        ("rt-perceus-cclk.main", "on-disconnect"),
+        ("rt-perceus-cclk.main", "on-message"),
+        ("rt-perceus-cclk.main", "export-snapshot"),
+      ],
+    );
+    let err_cclk = emit_perceus_wasm_module(
+      &cclk_tp,
+      &PerceusWasmOptions {
+        entry: Some(("rt-perceus-cclk.main".to_owned(), "main!".to_owned())),
+        wasi: true,
+        boundary: WasmBoundary::Component,
+        world: WasiWorld::Realtime,
+        emit_core: false,
+        ..Default::default()
+      },
+    )
+    .unwrap_err()
+    .to_string();
+    drop(cclk_guard);
+    assert!(
+      err_cclk.contains("E_WASI_REALTIME_CAPABILITY"),
+      "expected E_WASI_REALTIME_CAPABILITY for top-level Const clock read, got: {err_cclk}"
+    );
+  }
+
+  // Extra `--emit-core` defwasm-export colliding with a generated `cabi_post_*` export must reject with `E_WASI_REALTIME_EXPORT`.
+  {
+    let post_collision_ns = r#"
+    'rt-perceus-cabi.aaa $ %{} 'FileEntry
+      :defs $ {}
+        'hijack-post $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defwasm-export hijack-post () 42
+          :examples $ []
+          :ffi $ {}
+            :wasm $ {}
+              :symbol |cabi_post_on-connect
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns rt-perceus-cabi.aaa
+"#;
+    let cabi_snap = perceus_realtime_snapshot("cabi", "Result :ok &unit", false, false).replace(
+      "\n    'rt-perceus-cabi.types",
+      &format!("{post_collision_ns}    'rt-perceus-cabi.types"),
+    );
+    let (cabi_tp, cabi_guard) = compile_multi_ns_perceus_snapshot(
+      &cabi_snap,
+      &["rt-perceus-cabi.aaa", "rt-perceus-cabi.types", "rt-perceus-cabi.main"],
+      &[
+        ("rt-perceus-cabi.types", "OutboundFrame"),
+        ("rt-perceus-cabi.types", "StepResult"),
+        ("rt-perceus-cabi.types", "EngineError"),
+        ("rt-perceus-cabi.types", "RoomState"),
+        ("rt-perceus-cabi.aaa", "hijack-post"),
+        ("rt-perceus-cabi.main", "*room"),
+        ("rt-perceus-cabi.main", "main!"),
+        ("rt-perceus-cabi.main", "reload!"),
+        ("rt-perceus-cabi.main", "to-u32"),
+        ("rt-perceus-cabi.main", "init-state"),
+        ("rt-perceus-cabi.main", "on-connect"),
+        ("rt-perceus-cabi.main", "on-disconnect"),
+        ("rt-perceus-cabi.main", "on-message"),
+        ("rt-perceus-cabi.main", "export-snapshot"),
+      ],
+    );
+    let err_cabi = emit_perceus_wasm_module(
+      &cabi_tp,
+      &PerceusWasmOptions {
+        entry: Some(("rt-perceus-cabi.main".to_owned(), "main!".to_owned())),
+        wasi: true,
+        boundary: WasmBoundary::Component,
+        world: WasiWorld::Realtime,
+        emit_core: true,
+        ..Default::default()
+      },
+    )
+    .unwrap_err()
+    .to_string();
+    drop(cabi_guard);
+    assert!(
+      err_cabi.contains("E_WASI_REALTIME_EXPORT")
+        && err_cabi.contains("cabi_post_on-connect")
+        && err_cabi.contains("rt-perceus-cabi.aaa/hijack-post")
+        && err_cabi.contains("rt-perceus-cabi.main/on-connect"),
+      "got: {err_cabi}"
     );
   }
 }

@@ -86,6 +86,8 @@ pub struct PerceusWasmOptions {
   pub world: crate::WasiWorld,
   /// When true on `boundary == Component`, emit the pre-packaging core WASM module instead of wrapping as a Component.
   pub emit_core: bool,
+  /// Snapshot-owned namespaces belonging to the active entry package (used for `--world realtime` scoping).
+  pub entry_package_namespaces: Option<HashSet<String>>,
 }
 
 /// Lower a verified [`TypedProgram`] through Perceus RC insertion and ownership
@@ -214,10 +216,14 @@ fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &
   if !options.wasi || options.world != crate::WasiWorld::Realtime || entry_ns.is_empty() {
     return program.clone();
   }
-  let has_foreign = program
-    .modules
-    .keys()
-    .any(|ns| !crate::emit_wasm::realtime_server::same_package(ns, entry_ns));
+  let is_entry_pkg = |ns: &str| -> bool {
+    if let Some(owned) = options.entry_package_namespaces.as_ref() {
+      owned.contains(ns)
+    } else {
+      crate::emit_wasm::realtime_server::same_package(ns, entry_ns)
+    }
+  };
+  let has_foreign = program.modules.keys().any(|ns| !is_entry_pkg(ns));
   if !has_foreign {
     return program.clone();
   }
@@ -225,12 +231,12 @@ fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &
   let mut reached: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   let mut queue: Vec<(Arc<str>, Arc<str>)> = Vec::new();
   for (ns, module) in &program.modules {
-    let is_entry_pkg = crate::emit_wasm::realtime_server::same_package(ns, entry_ns);
+    let in_entry_pkg = is_entry_pkg(ns);
     for (def_name, def) in &module.defs {
       // Seed entry-package definitions plus all unconditionally retained foreign
       // definitions (such as `defimpl` methods and helper functions) so any foreign
       // `defwasm-export` / `defwasm-import` they call is retained rather than pruned.
-      let is_foreign_prunable = !is_entry_pkg
+      let is_foreign_prunable = !in_entry_pkg
         && matches!(
           &def.kind,
           TypedDefKind::Function(tf)
@@ -276,7 +282,7 @@ fn scope_realtime_foreign_exports_and_imports(program: &TypedProgram, options: &
 
   let mut out = program.clone();
   for (ns, module) in &mut out.modules {
-    if crate::emit_wasm::realtime_server::same_package(ns, entry_ns) {
+    if is_entry_pkg(ns) {
       continue;
     }
     module.defs.retain(|def_name, def| {
@@ -1377,11 +1383,28 @@ fn canonicalize_variadic_types_in_expr(expr: &mut TypedExpr) {
     }
     TypedExprKind::TupleNth { tuple, .. }
     | TypedExprKind::StructFieldGet { target: tuple, .. }
-    | TypedExprKind::DynBox { value: tuple, .. }
-    | TypedExprKind::AnyBox { value: tuple, .. } => {
+    | TypedExprKind::DynBox { value: tuple, .. } => {
       canonicalize_variadic_types_in_expr(tuple);
     }
-    TypedExprKind::AnyDowncast { boxed, target_ty, .. } => {
+    TypedExprKind::AnyBox { value, type_key, .. } => {
+      if type_key.is_empty()
+        && let Ok(key) = calcit_core::calcit::canonical_type_key(&value.ty, None)
+      {
+        *type_key = Arc::from(key);
+      }
+      canonicalize_variadic_types_in_expr(value);
+    }
+    TypedExprKind::AnyDowncast {
+      boxed,
+      target_ty,
+      type_key,
+      ..
+    } => {
+      if type_key.is_empty()
+        && let Ok(key) = calcit_core::calcit::canonical_type_key(target_ty, None)
+      {
+        *type_key = Arc::from(key);
+      }
       *target_ty = canonicalize_variadic_fn_ty(target_ty);
       canonicalize_variadic_types_in_expr(boxed);
     }
@@ -1474,6 +1497,28 @@ fn canonicalize_variadic_fn_types_in_program(program: &mut TypedProgram) {
         TypedDefKind::StructDef(_) | TypedDefKind::EnumDef(_) | TypedDefKind::TraitDef(_) => {}
       }
     }
+  }
+}
+
+fn ty_contains_fn(ty: &CalcitTypeAnnotation) -> bool {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return ty_contains_fn(expanded.as_ref());
+  }
+  if let CalcitTypeAnnotation::TypeSlot(slot) = ty {
+    return resolve_type_slot(slot.as_ref()).is_some_and(|resolved| ty_contains_fn(resolved.as_ref()));
+  }
+  match ty {
+    CalcitTypeAnnotation::Fn(_) => true,
+    CalcitTypeAnnotation::List(inner)
+    | CalcitTypeAnnotation::Set(inner)
+    | CalcitTypeAnnotation::Ref(inner, _)
+    | CalcitTypeAnnotation::Nullable(inner, _)
+    | CalcitTypeAnnotation::Variadic(inner) => ty_contains_fn(inner.as_ref()),
+    CalcitTypeAnnotation::Map(k, v) => ty_contains_fn(k.as_ref()) || ty_contains_fn(v.as_ref()),
+    CalcitTypeAnnotation::Tuple(items) | CalcitTypeAnnotation::TypeRef(_, items) => {
+      items.iter().any(|item| ty_contains_fn(item.as_ref()))
+    }
+    _ => false,
   }
 }
 
@@ -6017,6 +6062,14 @@ impl TypeRegistry {
   }
 
   fn resolve_canonical_any_key(&self, ty: &CalcitTypeAnnotation, precomputed_key: &str) -> Option<String> {
+    if ty_contains_fn(ty) {
+      if !precomputed_key.is_empty() {
+        return Some(precomputed_key.to_owned());
+      }
+      if let Ok(key) = calcit_core::calcit::canonical_type_key(ty, None) {
+        return Some(key);
+      }
+    }
     if let Some(key) = self.monomorphized_type_key(ty, 0) {
       return Some(key);
     }

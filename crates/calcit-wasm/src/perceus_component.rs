@@ -833,6 +833,10 @@ pub(crate) fn prepare_component_for_program(
           let mut local_types = LocalEffTypeMap::new();
           scan_expr_wasi_usage(&owner, init, options, &mut plan, registry, &mut local_types)?;
         }
+        PerceusDefKind::Const(init) => {
+          let mut local_types = LocalEffTypeMap::new();
+          scan_expr_wasi_usage(&owner, init, options, &mut plan, registry, &mut local_types)?;
+        }
         PerceusDefKind::ImplDef(impl_block) => {
           for (m_tag, method_expr) in &impl_block.methods {
             let m_owner = format!("{owner}#{}", m_tag.ref_str());
@@ -1470,7 +1474,28 @@ fn validate_perceus_realtime_component(
   }
 
   let mut found: HashMap<&str, &str> = HashMap::new();
+  let mut claimed_symbols: HashMap<&str, &str> = HashMap::new();
   for adapter in export_adapters {
+    if let Some(prev_owner) = claimed_symbols.insert(adapter.emitted_symbol.as_str(), adapter.owner.as_str()) {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{}` collides between `{prev_owner}` and `{}`",
+          adapter.emitted_symbol, adapter.owner
+        ),
+      ));
+    }
+    if let Some(post_sym) = adapter.post_return_symbol.as_deref()
+      && let Some(prev_owner) = claimed_symbols.insert(post_sym, adapter.owner.as_str())
+    {
+      return Err(PerceusCodegenError::new(
+        &adapter.owner,
+        format!(
+          "E_WASI_REALTIME_EXPORT: `--world realtime` (`{MODULE}`) export symbol `{post_sym}` collides between `{prev_owner}` and `{}`",
+          adapter.owner
+        ),
+      ));
+    }
     if !allow_custom_imports && !REQUIRED_EXPORTS.contains(&adapter.raw_symbol.as_str()) {
       return Err(PerceusCodegenError::new(
         &adapter.owner,

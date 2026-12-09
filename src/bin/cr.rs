@@ -1112,6 +1112,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     snapshot::ModuleTarget::Wasm
   };
   let module_paths = snapshot.active_entry()?.modules.clone();
+  let mut loaded_module_namespace_sets: Vec<HashSet<String>> = Vec::with_capacity(module_paths.len());
   for module_path in &module_paths {
     let loaded = calcit::load_module(module_path, base_dir, &module_folder)?;
     if !snapshot::ModuleTarget::supports(&loaded.targets, required_module_target) {
@@ -1128,7 +1129,9 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
         required_module_target.as_str()
       ));
     }
-    target_namespaces.extend(loaded.files.keys().filter(|ns| !ns.ends_with(".$meta")).cloned());
+    let module_namespaces: HashSet<String> = loaded.files.keys().filter(|ns| !ns.ends_with(".$meta")).cloned().collect();
+    target_namespaces.extend(module_namespaces.iter().cloned());
+    loaded_module_namespace_sets.push(module_namespaces);
     calcit::merge_project_module_files(&mut snapshot, &loaded, module_path)?;
   }
 
@@ -1177,7 +1180,22 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   };
 
   let is_realtime_wasi = is_wasi && options.world == calcit::wasm::WasiWorld::Realtime;
-  let same_realtime_pkg = |ns: &str| -> bool { ns.split('.').next() == init_ns.split('.').next() };
+  let entry_package_namespaces: HashSet<String> = if project_namespaces.contains(&init_ns) {
+    project_namespaces
+      .iter()
+      .filter(|ns| !ns.ends_with(".$meta") && ns.split('.').next() == init_ns.split('.').next())
+      .cloned()
+      .collect()
+  } else if let Some(module_namespaces) = loaded_module_namespace_sets.iter().find(|set| set.contains(&init_ns)) {
+    module_namespaces
+      .iter()
+      .filter(|ns| ns.split('.').next() == init_ns.split('.').next())
+      .cloned()
+      .collect()
+  } else {
+    HashSet::from([init_ns.clone()])
+  };
+  let is_entry_pkg_ns = |ns: &str| -> bool { entry_package_namespaces.contains(ns) };
 
   // Compute transitively imported project/module namespaces reachable from `init_ns` and `reload_ns`,
   // skipping unimported negative-test or unrelated namespaces in multi-namespace snapshots.
@@ -1190,7 +1208,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   }
   if is_realtime_wasi {
     for ns in &target_namespaces {
-      if same_realtime_pkg(ns)
+      if is_entry_pkg_ns(ns)
         && let Some(file) = snapshot.files.get(ns)
         && file
           .defs
@@ -1234,8 +1252,8 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     ordered_namespaces.sort();
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
-      let allow_export_root = !is_realtime_wasi || same_realtime_pkg(ns);
-      let allow_import_root = is_realtime_wasi && same_realtime_pkg(ns);
+      let allow_export_root = !is_realtime_wasi || is_entry_pkg_ns(ns);
+      let allow_import_root = is_realtime_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
       for def_name in &def_names {
@@ -1369,6 +1387,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       boundary: options.boundary,
       world: options.world,
       emit_core: options.emit_core,
+      entry_package_namespaces: Some(entry_package_namespaces),
       ..Default::default()
     },
   )
