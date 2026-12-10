@@ -7,6 +7,56 @@ use std::time::{SystemTime, UNIX_EPOCH};
 static TEST_DIRECTORY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn unknown_symbol_diagnostics_sort_local_names() {
+  let directory = TestDirectory::create();
+  let snapshot = directory.snapshot();
+  fs::copy("calcit/add.cirru", &snapshot).unwrap();
+  edit_definition(
+    &snapshot,
+    "unknown-probe",
+    "quote $ defn unknown-probe (cherry apple berry) (missing-name apple berry cherry)",
+    false,
+  );
+  edit_definition(
+    &snapshot,
+    "retired-probe",
+    "quote $ defn retired-probe (cherry apple berry) (aget apple berry cherry)",
+    false,
+  );
+  for id in ["app.main/unknown-probe", "app.main/retired-probe"] {
+    assert_success(
+      &run_calcit(
+        &snapshot,
+        &["edit", "schema", id, "--code", "quote $ Fn Number Number Number (-> Number)"],
+      ),
+      "declare probe schema",
+    );
+  }
+
+  let result = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "json"]);
+  assert!(!result.status.success());
+  let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+  let rows = report["data"]["definitions"].as_array().unwrap();
+  for (id, code) in [
+    ("app.main/unknown-probe", "E_UNKNOWN_SYMBOL"),
+    ("app.main/retired-probe", "E_REMOVED_CORE_FUNCTION"),
+  ] {
+    let row = rows
+      .iter()
+      .find(|row| row["definition"] == id)
+      .unwrap_or_else(|| panic!("missing {id}: {report}"));
+    let diagnostic = row["diagnostics"]
+      .as_array()
+      .unwrap()
+      .iter()
+      .find(|item| item["code"] == code)
+      .unwrap_or_else(|| panic!("missing {code}: {row}"));
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(message.contains("locals {apple berry cherry}"), "{message}");
+  }
+}
+
+#[test]
 fn failing_test_compilation_does_not_poison_later_tests() {
   let directory = TestDirectory::create();
   let snapshot = directory.snapshot();

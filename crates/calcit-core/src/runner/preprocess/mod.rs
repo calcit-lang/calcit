@@ -4210,6 +4210,7 @@ fn preprocess_expr_unguarded(
                   for def in scope_defs {
                     names.push(def.to_owned());
                   }
+                  names.sort_unstable();
                   let node_location = NodeLocation::new(def_ns.to_owned(), at_def.to_owned(), location.to_owned().unwrap_or_default());
                   if def.as_ref() == "tag-match" {
                     return Err(removed_tag_match_error(expr, call_stack));
