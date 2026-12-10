@@ -6886,6 +6886,7 @@ defn demo (when)
     use std::collections::HashSet;
 
     let _lock = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     set_project_namespaces(&HashSet::from(["app.main".to_owned()]));
     let loc_a = NodeLocation::new(Arc::from("app.main"), Arc::from("caller-a"), Arc::from(vec![1_u16]));
     let loc_b = NodeLocation::new(Arc::from("app.main"), Arc::from("caller-b"), Arc::from(vec![2_u16]));
