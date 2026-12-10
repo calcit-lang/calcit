@@ -942,6 +942,9 @@ pub struct QuerySearchCommand {
   /// also print parent path for each match (strip trailing index for editable node)
   #[argh(switch, long = "parent-path")]
   pub parent_path: bool,
+  /// show definition-level match counts without individual matches
+  #[argh(switch, long = "summary-only")]
+  pub summary_only: bool,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
@@ -978,6 +981,9 @@ pub struct QuerySearchExprCommand {
   /// start index for detailed display window (3 detailed items)
   #[argh(option, long = "detail-offset", default = "0")]
   pub detail_offset: usize,
+  /// show definition-level match counts without individual matches
+  #[argh(switch, long = "summary-only")]
+  pub summary_only: bool,
   /// output format: Markdown-compatible human (default), edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
