@@ -29,8 +29,14 @@
           :code $ quote $ defenum DemoEnum (:ok) (:err String)
           :examples $ []
           :schema $ quote EnumDef
+        'JsonOrNumber $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion JsonOrNumber JsonValue Number
+          :examples $ []
         'MapOf $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftype MapOf (:generics T) (Map Tag T)
+          :examples $ []
+        'NumberOrString $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion NumberOrString Number String
           :examples $ []
         'Person $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Person (:name String) (:age Number)
@@ -47,6 +53,16 @@
             :members $ :: 'List Person
           :examples $ []
           :schema $ quote StructDef
+        'WireOrNumber $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion WireOrNumber EdnValue Number
+          :examples $ []
+        'WireRow $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct WireRow (:id Number)
+          :examples $ []
+          :schema $ quote StructDef
+        'WireRowOrMap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion WireRowOrMap test-edn.main/WireRow (Map String Number)
+          :examples $ []
         'main! $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn main! () (log-title "|Testing edn") (test-edn) (test-edn-comment)
             inside-eval: $ test-symbol
@@ -245,9 +261,90 @@
               , &unit
           :examples $ []
           :schema $ quote $ Fn (-> Unit)
-          :tests $ [] $ %{} 'TestEntry (:name |nominal-enum-boundary)
-            :code $ quote $ test-runtime-map-decode
-            :tags $ #{} :unit
+          :tests $ []
+            %{} 'TestEntry (:name |nominal-enum-boundary)
+              :code $ quote $ test-runtime-map-decode
+              :tags $ #{} :unit
+            %{} 'TestEntry (:name |closed-wire-parity)
+              :code $ quote $ do
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ edn:parse "|do 7"
+                  , Number
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ edn:parse "|[] 1 2"
+                  List Number
+                assert= true $ .err? $ try-decode-map-as
+                  .unwrap $ edn:parse "|[] 1 false"
+                  List Number
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ edn:parse "|[] ([] 1 2) ([] 3)"
+                  List $ List Number
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ edn:parse "|do 7"
+                  , EdnValue
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ json:parse |[1,2]
+                  List Number
+                assert= true $ .err? $ try-decode-map-as
+                  .unwrap $ json:parse |[1,false]
+                  List Number
+              :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-containers)
+              :code $ quote $ do
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ json:parse "|{\"a\":[1,2]}"
+                  Map String $ List Number
+                assert= true $ .err? $ try-decode-map-as
+                  .unwrap $ json:parse "|{\"a\":[1,false]}"
+                  Map String $ List Number
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ edn:parse "|{} (:a ([] 1 2))"
+                  Map Tag $ List Number
+                assert= true $ .none? $ .unwrap
+                  try-decode-map-as
+                    .unwrap $ json:parse |null
+                    Option Number
+                assert= true $ .some? $ .unwrap
+                  try-decode-map-as
+                    .unwrap $ json:parse |7
+                    Option Number
+                assert= true $ .some? $ .unwrap
+                  try-decode-map-as
+                    .unwrap $ edn:parse "|do nil"
+                    Option EdnValue
+                assert= true $ .ok? $ try-decode-map-as
+                  .unwrap $ json:parse "|{\"name\":\"Ada\",\"age\":3,\"extra\":1}"
+                  , test-edn.main/Person
+                assert= true $ .err? $ try-decode-map-as
+                  .unwrap $ json:parse "|{\"name\":\"Ada\"}"
+                  , test-edn.main/Person
+                assert= (Person :name |tag :age 3)
+                  .unwrap $ try-decode-map-as
+                    .unwrap $ edn:parse "|{} (:name |tag) (|name |string) (:age 3)"
+                    , test-edn.main/Person
+              :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-union)
+              :code $ quote $ do
+                let
+                    raw $ .unwrap $ edn:parse "|do 7"
+                    out $ .unwrap $ try-decode-map-as raw test-edn.main/WireOrNumber
+                  assert= true $ identical? raw out
+                let
+                    raw $ .unwrap $ json:parse |7
+                    out $ .unwrap $ try-decode-map-as raw test-edn.main/JsonOrNumber
+                  assert= true $ identical? raw out
+              :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-union-dispatch)
+              :code $ quote $ do
+                assert= 7 $ .unwrap $ try-decode-map-as
+                  .unwrap $ edn:parse "|do 7"
+                  , test-edn.main/NumberOrString
+                assert=
+                  {} $ |id 7
+                  .unwrap $ try-decode-map-as
+                    .unwrap $ json:parse "|{\"id\":7}"
+                    , test-edn.main/WireRowOrMap
+              :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")
             assert= (&extract-code-into-edn 'aa)

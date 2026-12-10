@@ -74,6 +74,99 @@ struct MapDecoder<'a> {
   shape: &'a DataShapeGraph,
 }
 
+/// Unwrap one layer of a canonical closed wire value, preserving nested values
+/// for the target shape to validate. Other nominal enums are never converted.
+fn unwrap_wire_shallow(value: &Calcit, path: &str) -> Result<Option<Calcit>, EdnDecodeError> {
+  let Calcit::Enum(wire) = value else { return Ok(None) };
+  let Some(def) = &wire.sum_type else { return Ok(None) };
+  let Some(name) = def.definition_ref().map(|s| s.as_ref()) else {
+    return Ok(None);
+  };
+  let is_edn = name == "calcit.core/EdnValue";
+  if !is_edn && name != "calcit.core/JsonValue" {
+    return Ok(None);
+  }
+  let Calcit::Tag(tag) = wire.tag.as_ref() else {
+    return Err(EdnDecodeError::at(path, "wire value variant must be a tag"));
+  };
+  let tag = tag.ref_str();
+  let payload = wire.extra.as_ref();
+  let converted = match (tag, payload) {
+    ("nil", []) if is_edn => Calcit::Nil,
+    ("null", []) if !is_edn => Calcit::Nil,
+    ("bool", [value @ Calcit::Bool(_)]) | ("number", [value @ Calcit::Number(_)]) | ("string", [value @ Calcit::Str(_)]) => {
+      value.clone()
+    }
+    ("list", [value @ Calcit::List(_)]) if is_edn => value.clone(),
+    ("array", [value @ Calcit::List(_)]) if !is_edn => value.clone(),
+    ("set", [value @ Calcit::Set(_)]) if is_edn => value.clone(),
+    ("object", [value @ Calcit::Map(_)]) if !is_edn => value.clone(),
+    ("tag", [Calcit::Str(value)]) if is_edn => Calcit::tag(value),
+    ("symbol", [Calcit::Str(value)]) if is_edn => Calcit::Symbol {
+      sym: value.clone(),
+      info: Arc::new(calcit::CalcitSymbolInfo {
+        at_ns: calcit::GEN_NS.into(),
+        at_def: calcit::GENERATED_DEF.into(),
+      }),
+      location: None,
+    },
+    ("map", [Calcit::Map(entries)]) if is_edn => {
+      let mut result = rpds::HashTrieMap::new_sync();
+      for (key, item) in entries {
+        let decoded_key = unwrap_wire_shallow(key, path)?.unwrap_or_else(|| key.clone());
+        if result.contains_key(&decoded_key) {
+          return Err(EdnDecodeError::at(path, "duplicate decoded map key"));
+        }
+        result.insert_mut(decoded_key, item.clone());
+      }
+      Calcit::Map(result)
+    }
+    _ => return Err(EdnDecodeError::at(path, format!("invalid {name} :{tag} payload"))),
+  };
+  Ok(Some(converted))
+}
+
+fn unwrap_wire_deep(value: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
+  if depth > MAX_DECODE_DEPTH {
+    return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+  }
+  let Some(value) = unwrap_wire_shallow(value, path)? else {
+    return Ok(value.clone());
+  };
+  match value {
+    Calcit::List(items) => {
+      let values = items
+        .iter()
+        .map(|item| unwrap_wire_deep(item, path, depth + 1))
+        .collect::<Result<Vec<_>, _>>()?;
+      Ok(Calcit::from(values))
+    }
+    Calcit::Set(items) => {
+      let mut values = rpds::HashTrieSet::new_sync();
+      for item in &items {
+        let decoded = unwrap_wire_deep(item, path, depth + 1)?;
+        if values.contains(&decoded) {
+          return Err(EdnDecodeError::at(path, "duplicate decoded set value"));
+        }
+        values.insert_mut(decoded);
+      }
+      Ok(Calcit::Set(values))
+    }
+    Calcit::Map(items) => {
+      let mut values = rpds::HashTrieMap::new_sync();
+      for (key, value) in &items {
+        let decoded_key = unwrap_wire_deep(key, path, depth + 1)?;
+        if values.contains_key(&decoded_key) {
+          return Err(EdnDecodeError::at(path, "duplicate decoded map key"));
+        }
+        values.insert_mut(decoded_key, unwrap_wire_deep(value, path, depth + 1)?);
+      }
+      Ok(Calcit::Map(values))
+    }
+    other => Ok(other),
+  }
+}
+
 impl MapDecoder<'_> {
   fn decode_node(&self, node_id: usize, input: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
@@ -84,6 +177,18 @@ impl MapDecoder<'_> {
       .nodes
       .get(node_id)
       .ok_or_else(|| EdnDecodeError::at(path, format!("invalid data shape node #{node_id}")))?;
+    // Exact nominal targets and union/Option dispatch inspect the original
+    // value first; all other shapes decode one wire layer at a time.
+    let exact_enum = matches!(node, DataShapeNode::Enum { .. }) && node.accepts_runtime_kind(input);
+    let converted = if exact_enum || matches!(node, DataShapeNode::Union { .. } | DataShapeNode::MapOption { .. }) {
+      None
+    } else if matches!(node, DataShapeNode::Dynamic) && unwrap_wire_shallow(input, path)?.is_some() {
+      Some(unwrap_wire_deep(input, path, depth)?)
+    } else {
+      unwrap_wire_shallow(input, path)?
+    };
+    let wire_input = converted.is_some();
+    let input = converted.as_ref().unwrap_or(input);
     match node {
       DataShapeNode::Dynamic => Ok(input.to_owned()),
       DataShapeNode::Nil => {
@@ -195,6 +300,20 @@ impl MapDecoder<'_> {
             }
             _ => Err(EdnDecodeError::at(path, "invalid Option value")),
           };
+        }
+        if let Some(Calcit::Nil) = unwrap_wire_shallow(input, path)? {
+          if let Ok(value) = self.decode_node(*inner, input, path, depth + 1) {
+            return Ok(Calcit::Enum(CalcitEnumValue {
+              tag: Arc::new(Calcit::tag("some")),
+              extra: vec![value].into(),
+              sum_type: Some(nominal.clone()),
+            }));
+          }
+          return Ok(Calcit::Enum(CalcitEnumValue {
+            tag: Arc::new(Calcit::tag("none")),
+            extra: vec![].into(),
+            sum_type: Some(nominal.clone()),
+          }));
         }
         let payload = self.decode_node(*inner, input, path, depth + 1)?;
         Ok(Calcit::Enum(CalcitEnumValue {
@@ -310,24 +429,28 @@ impl MapDecoder<'_> {
         let Calcit::Map(items) = input else {
           return Err(map_kind_mismatch(path, &format!("map for struct :{}", nominal.name), input));
         };
-        let mut seen_fields = HashSet::new();
-        for key in items.keys() {
-          let name = match key {
-            Calcit::Tag(tag) => tag.ref_str(),
-            Calcit::Str(text) => text,
-            _ => return Err(EdnDecodeError::at(path, "struct map keys must be tags or strings")),
-          };
-          if !fields.iter().any(|(field, _)| field.ref_str() == name) {
-            return Err(EdnDecodeError::at(
-              path,
-              format!("struct :{} has unknown field :{name}", nominal.name),
-            ));
-          }
-          if !seen_fields.insert(name) {
-            return Err(EdnDecodeError::at(
-              path,
-              format!("struct :{} has duplicate field :{name}", nominal.name),
-            ));
+        // Typed JS currently projects known fields for closed wire maps.
+        // Preserve the existing strict check for ordinary Native runtime maps.
+        if !wire_input {
+          let mut seen_fields = HashSet::new();
+          for key in items.keys() {
+            let name = match key {
+              Calcit::Tag(tag) => tag.ref_str(),
+              Calcit::Str(text) => text,
+              _ => return Err(EdnDecodeError::at(path, "struct map keys must be tags or strings")),
+            };
+            if !fields.iter().any(|(field, _)| field.ref_str() == name) {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("struct :{} has unknown field :{name}", nominal.name),
+              ));
+            }
+            if !seen_fields.insert(name) {
+              return Err(EdnDecodeError::at(
+                path,
+                format!("struct :{} has duplicate field :{name}", nominal.name),
+              ));
+            }
           }
         }
         let mut values = Vec::with_capacity(fields.len());
@@ -397,7 +520,25 @@ impl MapDecoder<'_> {
         }))
       }
       DataShapeNode::Union { name, members, .. } => {
-        let candidates = self.shape.union_candidates(members, input, true);
+        let exact = self.shape.union_candidates(members, input, false);
+        let wire = unwrap_wire_shallow(input, path)?;
+        let candidates = if wire.is_some() && !exact.is_empty() {
+          exact
+        } else if let Some(unwrapped) = wire.as_ref() {
+          let mut candidates = self.shape.union_candidates(members, unwrapped, true);
+          if matches!(unwrapped, Calcit::Nil) {
+            candidates = members
+              .iter()
+              .copied()
+              .filter(|member| {
+                candidates.contains(member) || matches!(self.shape.nodes.get(*member), Some(DataShapeNode::MapOption { .. }))
+              })
+              .collect();
+          }
+          candidates
+        } else {
+          self.shape.union_candidates(members, input, true)
+        };
         let mut first_error = None;
         for member in candidates {
           match self.decode_node(member, input, path, depth + 1) {
@@ -817,6 +958,23 @@ mod tests {
       ]),
     };
     Arc::new(CalcitEnumDef::from_struct(prototype).expect("option enum"))
+  }
+
+  #[test]
+  fn closed_wire_decoder_rejects_foreign_and_malformed_nominal_values() {
+    let shape = DataShapeGraph::from_nodes(0, vec![DataShapeNode::Number]).unwrap();
+    let base = option_enum();
+    let make = |ns: &str, tag: &str, extra: Vec<Calcit>| {
+      Calcit::Enum(CalcitEnumValue {
+        tag: Arc::new(Calcit::tag(tag)),
+        extra: extra.into(),
+        sum_type: Some(Arc::new((*base).clone().with_definition_ref(ns, "EdnValue"))),
+      })
+    };
+    let foreign = make("another.namespace", "number", vec![Calcit::Number(7.0)]);
+    assert!(decode_map(&shape, &foreign).is_err(), "a foreign enum must not be unwrapped");
+    let malformed = make("calcit.core", "number", vec![Calcit::Bool(false)]);
+    assert!(decode_map(&shape, &malformed).is_err(), "invalid wire payload must not be accepted");
   }
 
   #[test]

@@ -4,6 +4,7 @@
 
 node scripts/run-core-tests.mjs
 node scripts/run-core-tests.mjs --snapshot calcit/test-struct.cirru --backend native,js
+node scripts/run-core-tests.mjs --snapshot calcit/test-edn.cirru --tag closed-wire --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-struct.cirru --tag wasm-compact-portable --backend native,js,wasm
 node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --backend native,js
 node scripts/run-core-tests.mjs --snapshot calcit/test-traits.cirru --target test-traits.main/ResultBox --backend native,js,wasm
