@@ -79,7 +79,7 @@ let
   assert= (Result :ok path-val) roundtrip
 ```
 
-受检文本解析的目标含有名义 Struct 时，输入须包含对应的 `%{}` 记录名和完整字段集合。Native 与 JS 都会拒绝普通 Map、缺失字段、额外字段及重复字段。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
+受检文本解析把一个值解码为名义 Struct 时，该值须使用对应记录名的 `%{}` 写法，字段必须完整且不能多出或重复。如果目标是同时包含 Map 和 Struct 的联合类型，普通 Map 仍可由 Map 分支接收。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。 跨 Native 和 JS 交换的 Struct 应避开字段名 `__struct`，这是 JS 运行时的内部标记。
 
 如果存档使用的是普通 Map，可保留现有的两步迁移路径：在 `(:open :decode)` 边界内用 `parse-cirru-edn` 解析历史文本，再用 `try-decode-map-as` 校验运行时 Map。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。运行时 Map 含未声明的键时，Native 返回错误，JS 会丢弃该键。需要拒绝未知字段的项目应在解码前检查键集合；原业务允许忽略额外字段时，可先投影到声明的字段。
 
