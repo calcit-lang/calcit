@@ -1509,6 +1509,11 @@ fn run_cli() -> Result<(), String> {
         .to_owned(),
     );
   }
+  if cli_args.failures_only
+    && (!cli_args.check_only || !cli_args.summary_only || !keep_going || public_check_scope || cli_args.subcommand.is_some())
+  {
+    return Err("`--failures-only` requires direct `--check-only --summary-only` with `--all-defs` or `--keep-going`.".to_owned());
+  }
   if public_check_scope && (keep_going || cli_args.incremental) {
     return Err(
       "`--check-only --ns` checks the selected namespaces cold and reports every definition; drop `--keep-going`, `--all-defs`, and `--incremental`."
@@ -2075,7 +2080,13 @@ fn run_cli() -> Result<(), String> {
         .all_defs
         .then(|| strict_check::AllDefsScope::from_snapshot(&snapshot, &project_namespaces, &entries))
         .transpose()?;
-      strict_check::run(&entries, &cli_args.format, all_defs_scope.as_ref(), cli_args.summary_only)
+      strict_check::run(
+        &entries,
+        &cli_args.format,
+        all_defs_scope.as_ref(),
+        cli_args.summary_only,
+        cli_args.failures_only,
+      )
     } else if matches!(&cli_args.subcommand, Some(CalcitCommand::EmitJs(_))) {
       run_js_check_only(&entries).inspect(|_| print_open_family_summary())
     } else {

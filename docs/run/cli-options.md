@@ -296,6 +296,14 @@ calcit calcit.cirru --check-only --all-defs --summary-only --format edn
 
 大型项目在迁移排错或重跑全量检查时，可在 `--check-only --keep-going` 或 `--check-only --all-defs` 后附加 `--summary-only`（支持 `human`、`edn`、`json`）：它保持相同的退出码与 `summary` 计数（`total`、`passed`、`failed`、`blocked`、`cascaded`），省略已通过的 definition 行，只输出未通过的定义及其诊断码（`code`）、位置路径（`path`）、可行动的诊断说明（`message` 及可选 `hint`）、`blocked_by` 依赖链，以及 advisory note 的位置与说明，从而大幅压缩输出体积；需要查看完整 `expected`/`actual` 或 `provenance` 细节时，去掉 `--summary-only` 重跑，或对目标命名空间单独运行 `--check-only --ns <ns>`。
 
+需要优先处理独立失败时，可在上述摘要模式中增加 `--failures-only`：
+
+```bash
+calcit calcit.cirru --check-only --all-defs --summary-only --failures-only --format edn
+```
+
+该选项只省略 `blocked` 定义行，保留失败及级联诊断、advisory、完整 summary 计数和退出码。JSON 输出包含 `data.failures_only: true`，EDN 输出包含 `:failures-only true`；需要查看被阻塞的定义及依赖链时，去掉此选项重跑。它要求 `--summary-only` 与 `--all-defs` 或 `--keep-going`，不适用于 `--ns`。
+
 每个 definition 独立得出结论：根集合按命名空间与定义名排序，依赖图按强连通分量的依赖顺序检查，
 已确认失败的依赖让调用者标记为 `blocked`。因此结果与 Snapshot 中的定义顺序、命名空间加载顺序、其他无关 definition
 是否存在都无关；回归测试比较了不同创建顺序下的完整报告。core 内置 `&runtime-implementation` 占位符没有源码函数体，

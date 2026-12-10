@@ -4825,6 +4825,23 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
       .expect("blocked-caller row preserved");
     assert_eq!(blocked_row["status"], "blocked");
     assert_eq!(blocked_row["blocked_by"], serde_json::json!(["demo.main/broken-dep"]));
+
+    let failures = run_calcit(
+      &snapshot,
+      &["--check-only", extra, "--summary-only", "--failures-only", "--format", "json"],
+    );
+    assert!(!failures.status.success(), "filtered failures must still fail");
+    let report: serde_json::Value = serde_json::from_slice(&failures.stdout).expect("filtered JSON");
+    assert_eq!(report["data"]["failures_only"], true);
+    assert_eq!(report["data"]["summary"], compact_report["data"]["summary"]);
+    assert_eq!(report["data"]["advisories"], compact_report["data"]["advisories"]);
+    let filtered = report["data"]["definitions"].as_array().expect("filtered definitions");
+    assert!(filtered.iter().all(|row| row["status"] == "failed" || row["status"] == "cascaded"));
+    assert_eq!(
+      filtered.iter().find(|row| row["definition"] == "demo.main/broken-dep"),
+      Some(failed_row)
+    );
+    assert!(filtered.iter().all(|row| row["definition"] != "demo.main/blocked-caller"));
   }
 
   let compact_fail_edn = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--format", "edn"]);
@@ -4893,6 +4910,38 @@ fn check_only_all_defs_summary_only_compacts_passing_and_failing_reports() {
     compact_fail_human.stdout.len(),
     full_fail_human.stdout.len()
   );
+
+  let filtered_edn = run_calcit(
+    &snapshot,
+    &["--check-only", "--all-defs", "--summary-only", "--failures-only", "--format", "edn"],
+  );
+  assert!(!filtered_edn.status.success());
+  let filtered_edn = String::from_utf8_lossy(&filtered_edn.stdout);
+  assert!(cirru_edn::parse(&filtered_edn).is_ok(), "{filtered_edn}");
+  assert!(
+    filtered_edn.contains("failures-only") && !filtered_edn.contains("demo.main/blocked-caller"),
+    "{filtered_edn}"
+  );
+  let filtered_human = run_calcit(&snapshot, &["--check-only", "--all-defs", "--summary-only", "--failures-only"]);
+  assert!(!filtered_human.status.success());
+  let filtered_human = String::from_utf8_lossy(&filtered_human.stdout);
+  assert!(
+    filtered_human.contains("failures-only: true") && !filtered_human.contains("demo.main/blocked-caller"),
+    "{filtered_human}"
+  );
+  assert!(
+    filtered_human.contains("without `--summary-only` and `--failures-only`"),
+    "{filtered_human}"
+  );
+  for args in [
+    vec!["--failures-only"],
+    vec!["--check-only", "--all-defs", "--failures-only"],
+    vec!["--check-only", "--ns", "demo.main", "--summary-only", "--failures-only"],
+  ] {
+    let rejected = run_calcit(&snapshot, &args);
+    assert!(!rejected.status.success(), "{args:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--failures-only"));
+  }
 
   // 3. Invalid --summary-only flag combinations keep clear error messages.
   for bad_args in [vec!["--check-only", "--summary-only"], vec!["--summary-only"]] {

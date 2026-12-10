@@ -34,6 +34,9 @@ pub struct ToplevelCalcit {
   /// with --check-only (--ns, --keep-going, or --all-defs), emit compact summary output without passed definition rows
   #[argh(switch, long = "summary-only")]
   pub summary_only: bool,
+  /// with --check-only --summary-only and --all-defs or --keep-going, omit blocked rows while retaining counts and failures
+  #[argh(switch, long = "failures-only")]
+  pub failures_only: bool,
   /// check-only report format: human, edn, or json
   #[argh(option, default = "String::from(\"human\")")]
   pub format: String,
