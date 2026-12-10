@@ -5026,8 +5026,14 @@ fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTy
   let Some(u) = union_def else {
     return;
   };
+  let declaring_ns = u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(ns, _)| ns));
   let mut map_members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
   for m in u.members() {
+    let m = if let Some(ns) = declaring_ns {
+      qualify_schema_type_refs_in_ns(&m, ns)
+    } else {
+      m
+    };
     let exp_m = CalcitTypeAnnotation::expand_schema_alias(&m);
     if matches!(exp_m.as_ref(), CalcitTypeAnnotation::Map(_, _)) && !map_members.iter().any(|existing| existing == &m) {
       map_members.push(m);

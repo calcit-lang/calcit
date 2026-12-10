@@ -56,7 +56,17 @@ assert.equal(missing.get(Symbol.for(':body')), 'missing');
     String::from_utf8_lossy(&node.stderr)
   );
 
-  let (before, after) = snapshot.rsplit_once("(:body |ok)").expect("immediate map value in fixture");
+  let short_names = snapshot.replacen("(Map Tag app.main/ResponseField)", "(Map Tag ResponseField)", 2);
+  assert_ne!(short_names, snapshot, "fixture must contain named union members");
+  fs::write(&snapshot_path, &short_names).expect("write short-name snapshot");
+  let short_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("short-js"));
+  assert!(
+    short_output.status.success(),
+    "short-name union failed:\n{}",
+    String::from_utf8_lossy(&short_output.stderr)
+  );
+
+  let (before, after) = short_names.rsplit_once("(:body |ok)").expect("immediate map value in fixture");
   let invalid = format!("{before}(:body true){after}");
   fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
   let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("invalid-js"));
