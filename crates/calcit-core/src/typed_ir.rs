@@ -4848,8 +4848,12 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
         || (!is_dynamic_expr_type(&then_branch.ty) && then_branch.ty.as_ref().is_proven_for(expected.as_ref()));
       let else_ok = matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
         || (!is_dynamic_expr_type(&else_branch.ty) && else_branch.ty.as_ref().is_proven_for(expected.as_ref()));
-      if then_ok && else_ok && (is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))) {
-        expr.ty = expected.clone();
+      if then_ok && else_ok {
+        if then_branch.ty == else_branch.ty {
+          expr.ty = then_branch.ty.clone();
+        } else if is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_)) {
+          expr.ty = expected.clone();
+        }
       }
       return;
     }
@@ -4963,7 +4967,12 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     },
     _ => {
       if matches!(&expr.kind, TypedExprKind::MapLiteral { entries, .. } if !entries.is_empty()) {
-        try_coerce_map_literal_to_union(expr, &expanded);
+        // Preserve the named union: expanding its schema can yield the
+        // `UnionDef` constructor type rather than its value members.
+        try_coerce_map_literal_to_union(expr, expected);
+        if expected != &expanded {
+          try_coerce_map_literal_to_union(expr, &expanded);
+        }
       }
     }
   }
