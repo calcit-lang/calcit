@@ -79,6 +79,10 @@ let
   assert= (Result :ok path-val) roundtrip
 ```
 
+受检文本解析的目标含有名义 Struct 时，输入须包含对应的 `%{}` 记录名和完整字段集合。Native 与 JS 都会拒绝普通 Map、缺失字段、额外字段及重复字段。`Option` 字段也要在文本中出现，名义值的序列化写法可由 `format-cirru-edn` 生成。
+
+如果存档使用的是普通 Map，可保留现有的两步迁移路径：在 `(:open :decode)` 边界内用 `parse-cirru-edn` 解析历史文本，再用 `try-decode-map-as` 校验运行时 Map。此路径会把已提供的普通字段值解码为 `Some`，并把缺失的 `Option` 字段还原为 `None`。如果原业务允许忽略额外字段，在解码前显式投影到声明的字段。
+
 对自定义顶层 `defstruct`，`Option` 字段在 `encode-map-as` 时自动展开 `Some` 并省略 `None`，在 `try-decode-map-as` 时对称还原（对已经是名义 `Struct` 的静态值重复调用 `decode-map-as` 会报 `E_DECODE_MAP_AS_ALREADY_STRUCT`）：
 
 ```cirru.no-check

@@ -275,6 +275,24 @@
                   (:none) 0
                 assert-type some-label $ Option String
               :tags $ #{} :option-fields :unit
+            %{} 'TestEntry (:name |nominal-edn-text-contract)
+              :code $ quote $ do
+                let
+                    value $ OptionFields :count (Option :none) :label $ Option :some |hello
+                    wire $ format-cirru-edn value
+                  assert= (Result :ok value) (try-parse-cirru-edn-as wire OptionFields)
+                  assert= (Result :ok value)
+                    try-decode-map-as
+                      {} $ :label |hello
+                      , OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|{} (:count (%:: :Option :none)) (:label (%:: :Option :some |hello))" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:label (%:: :Option :none))" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :A0 (:count (%:: :Option :none)) (:label (%:: :Option :none))" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:legacy |extra)" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:label (%:: :Option :some |again))" OptionFields
+                assert= true $ .err? $ try-parse-cirru-edn-as "|[] ({} (:count (%:: :Option :none)) (:label (%:: :Option :some |hello)))" (List OptionFields)
+                assert= true $ .err? $ try-parse-cirru-edn-as "|[] (%{} :OptionFields (:count (%:: :Option :none)) (:label (%:: :Option :none)) (:legacy |extra))" (List OptionFields)
+              :tags $ #{} :unit
         'Person $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Person (:name String) (:age Number) (:position Tag)
           :examples $ []

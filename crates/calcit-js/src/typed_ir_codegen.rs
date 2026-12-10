@@ -10059,56 +10059,60 @@ function $parseCirruTree(raw) {
   return parseBlock(ref, lines[0].indent);
 }
 
-function $evalEdnNode(node) {
+function $evalEdnNode(node, strictRecords = false) {
   if (!Array.isArray(node)) return $parseEdnScalar(node);
   if (node.length === 0) return [];
+  const evalChild = (child) => $evalEdnNode(child, strictRecords);
   const head = $unquoteCirruLeaf(node[0]);
-  if (head === "[]") return node.slice(1).map($evalEdnNode);
-  if (head === '#{}') return $setInclude(new Set(), ...node.slice(1).map($evalEdnNode));
+  if (head === "[]") return node.slice(1).map(evalChild);
+  if (head === '#{}') return $setInclude(new Set(), ...node.slice(1).map(evalChild));
   if (head === "{}") {
     const out = new Map();
     for (const entry of node.slice(1)) {
       if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid map entry in Cirru EDN");
-      const k = $evalEdnNode(entry[0]);
-      const v = $evalEdnNode(entry[1]);
+      const k = evalChild(entry[0]);
+      const v = evalChild(entry[1]);
       const hit = $mapFindKey(out, k);
       out.set(hit.found ? hit.key : k, v);
     }
     return out;
   }
   if (head === "::") {
-    const rawTag = $evalEdnNode(node[1]);
+    const rawTag = evalChild(node[1]);
     const tagName = typeof rawTag === "symbol"
       ? (Symbol.keyFor(rawTag) ?? "").replace(/^:/, "")
       : (rawTag && rawTag.__kind === "symbol" ? rawTag.value : String(rawTag));
-    const fields = node.slice(2).map($evalEdnNode);
+    const fields = node.slice(2).map(evalChild);
     return $anonEnum(Symbol.for(":" + tagName), ...fields);
   }
   if (head === "%::") {
-    const rawEnum = $evalEdnNode(node[1]);
+    const rawEnum = evalChild(node[1]);
     const enumName = typeof rawEnum === "symbol"
       ? (Symbol.keyFor(rawEnum) ?? "").replace(/^:/, "")
       : (rawEnum && rawEnum.__kind === "symbol" ? rawEnum.value : String(rawEnum));
-    const tagSym = $evalEdnNode(node[2]);
+    const tagSym = evalChild(node[2]);
     const tag = typeof tagSym === "symbol"
       ? (Symbol.keyFor(tagSym) ?? "").replace(/^:/, "")
       : (tagSym && tagSym.__kind === "symbol" ? tagSym.value : String(tagSym));
-    const fields = node.slice(3).map($evalEdnNode);
+    const fields = node.slice(3).map(evalChild);
     return Object.freeze({ __enum: enumName, tag, fields });
   }
   if (head === "%{}") {
-    const rawStruct = $evalEdnNode(node[1]);
+    const rawStruct = evalChild(node[1]);
     const structName = typeof rawStruct === "symbol"
       ? (Symbol.keyFor(rawStruct) ?? "").replace(/^:/, "")
       : (rawStruct && rawStruct.__kind === "symbol" ? rawStruct.value : String(rawStruct));
     const obj = { __struct: structName };
     for (const entry of node.slice(2)) {
       if (!Array.isArray(entry) || entry.length < 2) throw new Error("Invalid record entry in Cirru EDN");
-      const k = $evalEdnNode(entry[0]);
+      const k = evalChild(entry[0]);
       const field = typeof k === "symbol" ? (Symbol.keyFor(k) ?? "").replace(/^:/, "") : String(k);
       if (field === "__struct") throw new Error("Reserved field `__struct` in Cirru EDN record");
+      if (strictRecords && Object.hasOwn(obj, field)) {
+        throw new Error(`struct :${structName} has duplicate field :${field}`);
+      }
       Object.defineProperty(obj, field, {
-        value: $evalEdnNode(entry[1]),
+        value: evalChild(entry[1]),
         enumerable: true,
         configurable: true,
         writable: true,
@@ -10120,8 +10124,8 @@ function $evalEdnNode(node) {
     const unq = (n) => (Array.isArray(n) ? n.map(unq) : $unquoteCirruLeaf(n));
     return $cirruQuote(unq(node[1]));
   }
-  if (head === "do" && node.length === 2) return $evalEdnNode(node[1]);
-  return node.map($evalEdnNode);
+  if (head === "do" && node.length === 2) return evalChild(node[1]);
+  return node.map(evalChild);
 }
 
 function $typeLabel(v) {
@@ -10399,9 +10403,21 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
     }
     case "struct": {
       const shortExpected = node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id);
+      if (fromWire && !$isStruct(val)) {
+        throw new Error(`${path}: expected struct :${shortExpected}, got ${$typeLabel(val)}`);
+      }
       if ($isStruct(val)) {
-        if (val.__struct !== node.id && val.__struct !== shortExpected) {
+        if (val.__struct !== shortExpected && (fromWire || val.__struct !== node.id)) {
           throw new Error(`${path}: expected struct ${node.id}, got ${val.__struct}`);
+        }
+        if (fromWire) {
+          const expected = new Set(node.fields.map(([name]) => name));
+          const actual = new Set(Object.keys(val).filter((name) => name !== "__struct"));
+          const missing = [...expected].filter((name) => !actual.has(name)).sort();
+          const unknown = [...actual].filter((name) => !expected.has(name)).sort();
+          if (missing.length !== 0 || unknown.length !== 0) {
+            throw new Error(`${path}: struct :${shortExpected} fields mismatch; missing [${missing.join(", ")}], unknown [${unknown.join(", ")}]`);
+          }
         }
         const out = { __struct: node.id };
         let changed = val.__struct !== node.id;
@@ -10655,7 +10671,7 @@ function $tryParseCirruEdnAs(raw, shapeJson) {
   try {
     if (typeof raw !== "string") return $err(`expected String input, got ${$toStr(raw)}`);
     const tree = $parseCirruTree(raw);
-    const ednVal = $evalEdnNode(tree);
+    const ednVal = $evalEdnNode(tree, true);
     const g = $loadShapeGraph(shapeJson);
     return $ok($decodeWithNode(ednVal, g.root, g.nodes, "$"));
   } catch (err) {

@@ -24,6 +24,10 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 待发布：受检 Cirru EDN 的 Struct 合同
+
+- JS 中用 `try-parse-cirru-edn-as` / `parse-cirru-edn-as` 读取名义 Struct 时，按 Native 的合同要求正确记录名和完整字段集合。旧 Map 输入和额外字段的迁移见 [Cirru EDN 编解码](../data/edn.md)。
+
 ## 0.62.0-alpha.4 动态类型 API 退役与默认 `:dynamic :error` 门禁
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.4`。npm 的预发布渠道为 `next`。从 `0.62.0` 起，编译器进一步收口遗留动态 API 与开放边界默认策略，为 Typed Core JS 与 WASM/WASI 生态迁移提供明确诊断：
