@@ -1347,6 +1347,7 @@ mod type_query_tests {
   #[test]
   fn helper_analysis_does_not_leak_strict_compilation_cache() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     on_cli_stack(|| {
       let snapshot = load_snapshot_for_static_analysis(
         concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/test-helper-inference.cirru"),
@@ -1661,6 +1662,7 @@ mod type_query_tests {
   #[test]
   fn number_type_query_uses_static_dispatch_metadata() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
@@ -1713,6 +1715,7 @@ mod type_query_tests {
   #[test]
   fn originless_enum_methods_are_not_reported_as_strict_callable() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
@@ -1754,6 +1757,7 @@ mod type_query_tests {
   #[test]
   fn tuple_method_query_matches_trait_bound_checking() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
@@ -1783,6 +1787,7 @@ mod type_query_tests {
   #[test]
   fn predicate_method_query_distinguishes_index_key_and_value_origins() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
@@ -1815,6 +1820,7 @@ mod type_query_tests {
   #[test]
   fn indexed_sequence_methods_expose_proven_agent_contracts() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
 
@@ -1846,6 +1852,7 @@ mod type_query_tests {
   #[test]
   fn structured_method_call_types_preserve_specialized_container_and_callback_nodes() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
     let receiver = parse_type_annotation_query(":: 'List 'Number").expect("list type");
@@ -1879,6 +1886,7 @@ mod type_query_tests {
   #[test]
   fn parse_method_queries_keep_open_results_open_and_prove_cirru_rows() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
     let methods = runner::preprocess::static_method_contracts(&CalcitTypeAnnotation::String)
@@ -1920,6 +1928,7 @@ mod type_query_tests {
   #[test]
   fn method_query_reuses_bound_collection_contracts_and_keeps_open_schemas_explicit() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot.clone());
 
@@ -2055,6 +2064,7 @@ mod type_query_tests {
   #[test]
   fn method_query_reads_source_external_object_trait_without_project_initialization() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot =
       load_snapshot(concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/test-js.cirru"), None).expect("JS fixture should load");
     prepare_program_for_type_query_on_cli_stack(snapshot.clone());
@@ -2080,6 +2090,7 @@ mod type_query_tests {
   #[test]
   fn js_ffi_query_exposes_dependency_owner_and_source_without_executing_js() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let input = concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/js-ffi-consumer.cirru");
     let snapshot = load_snapshot(input, None).expect("JS FFI consumer should load");
     let file = snapshot.files.get("app.main").expect("dependency namespace");
@@ -2136,6 +2147,7 @@ mod type_query_tests {
   #[test]
   fn special_builtin_context_preserves_examples_and_intent() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     let envelope = on_cli_stack(move || {
       let meta = lookup_special_builtin_query_meta("calcit.core", "to-js-data")
@@ -2207,6 +2219,7 @@ mod type_query_tests {
   #[test]
   fn regular_context_carries_snapshot_revision_and_tree_location() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     let (envelope, expected_revision) = on_cli_stack(move || {
       let entry = snapshot
@@ -2230,6 +2243,7 @@ mod type_query_tests {
   #[test]
   fn project_function_schema_argument_resolves_source_backed_struct() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot =
       load_snapshot(concat!(env!("CARGO_MANIFEST_DIR"), "/../../calcit/test.cirru"), None).expect("test snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot.clone());
@@ -2415,6 +2429,7 @@ mod type_query_tests {
   #[test]
   fn type_at_does_not_borrow_global_schema_for_unresolved_shadowed_symbol() {
     let _guard = crate::GLOBAL_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let _program_guard = calcit_core::program::lock_program_test_state();
     let snapshot = load_core_snapshot().expect("core snapshot should load");
     prepare_program_for_type_query_on_cli_stack(snapshot);
     assert!(
