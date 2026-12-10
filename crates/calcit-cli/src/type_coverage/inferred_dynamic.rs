@@ -239,11 +239,15 @@ pub fn run(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<
   let mut findings = Vec::new();
   let mut failed = Vec::new();
   let mut unlocated = 0;
+  let mut unlocated_definitions = Vec::new();
   let mut by_source: BTreeMap<&'static str, usize> = BTreeMap::new();
   let mut by_binding: BTreeMap<&'static str, usize> = BTreeMap::new();
   for (namespace, definition, _) in entries {
     match definition_findings(namespace, definition) {
       Ok((rows, unlocated_here)) => {
+        if !unlocated_here.is_empty() {
+          unlocated_definitions.push(json!({ "definition": format!("{namespace}/{definition}"), "count": unlocated_here.len() }));
+        }
         for (binding, source) in unlocated_here {
           unlocated += 1;
           *by_source.entry(source.as_str()).or_default() += 1;
@@ -282,6 +286,7 @@ pub fn run(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<
         "uncompiled_definitions": failed.len(),
       },
       "findings": if options.summary_only { Vec::<Value>::new() } else { findings.clone() },
+      "unlocated_definitions": if options.summary_only { Vec::<Value>::new() } else { unlocated_definitions.clone() },
       "uncompiled": failed,
     },
     "diagnostics": [],
@@ -321,6 +326,13 @@ pub fn run(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<
             finding["path"].as_str().unwrap_or_default(),
             finding["type"].as_str().unwrap_or_default(),
             finding["source"].as_str().unwrap_or_default()
+          );
+        }
+        for item in &unlocated_definitions {
+          println!(
+            "\n- no source path: {} ({} binding(s))",
+            item["definition"].as_str().unwrap_or_default(),
+            item["count"].as_u64().unwrap_or_default()
           );
         }
         for item in &failed {

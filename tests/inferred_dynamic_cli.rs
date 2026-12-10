@@ -59,6 +59,10 @@ fn open_bindings_are_counted_by_source() {
     serde_json::json!({ "dynamic-source": 4, "map-field": 1, "inference-failure": 1 })
   );
   assert_eq!(summary["unlocated_bindings"], 1);
+  assert_eq!(
+    data["unlocated_definitions"],
+    serde_json::json!([{ "definition": "demo.main/macro-bound", "count": 1 }])
+  );
   assert_eq!(summary["uncompiled_definitions"], 0);
   assert_eq!(report["diagnostics"], serde_json::json!([]));
 }
@@ -75,6 +79,7 @@ fn summary_only_keeps_counts() {
   );
   assert_eq!(summary["unlocated_bindings"], 1);
   assert_eq!(report["data"]["findings"], serde_json::json!([]));
+  assert_eq!(report["data"]["unlocated_definitions"], serde_json::json!([]));
 }
 
 #[test]
