@@ -16,6 +16,36 @@ fn calcit(fixture_home: &Path) -> Command {
   command
 }
 
+#[cfg(feature = "wasm")]
+#[test]
+fn wasm_tag_index_is_only_shown_in_verbose_mode() {
+  let project = tempfile::tempdir().expect("create isolated WASM project");
+  let snapshot = project.path().join("calcit.cirru");
+  std::fs::copy("calcit/add.cirru", &snapshot).expect("copy WASM fixture");
+  let compile = |verbose: bool, output: &str| {
+    let mut command = calcit(project.path());
+    command.arg("--tips-level").arg("none");
+    if verbose {
+      command.arg("--verbose");
+    }
+    command
+      .arg(&snapshot)
+      .args(["wasm", "--emit-path"])
+      .arg(project.path().join(output));
+    let result = command.output().expect("run WASM compiler");
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    result
+  };
+  let normal = compile(false, "normal");
+  let verbose = compile(true, "verbose");
+  assert!(!String::from_utf8_lossy(&normal.stderr).contains("[wasm] tag index:"));
+  assert!(String::from_utf8_lossy(&verbose.stderr).contains("[wasm] tag index:"));
+  assert_eq!(
+    std::fs::read(project.path().join("normal/program.wasm")).expect("read normal WASM"),
+    std::fs::read(project.path().join("verbose/program.wasm")).expect("read verbose WASM")
+  );
+}
+
 // Namespace ownership, entry selection and process failures are CLI/loader
 // boundaries; the loaded values and assertions still use real Calcit source.
 #[test]

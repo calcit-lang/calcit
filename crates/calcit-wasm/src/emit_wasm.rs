@@ -765,7 +765,7 @@ fn emit_wasm_impl(init_ns: &str, init_def: &str, emit_path: &str, config: WasiEm
   // Layout collection includes registered reachable definitions on every boundary, even
   // when their functions are not emitted. Their tags must use the same scope.
   let tag_index = collect_all_tags_from(&fn_defs, Some(&program_data), Some(&reachable_defs), &reachable_extra_exprs);
-  if write_output {
+  if write_output && verbose {
     eprintln!("[wasm] tag index: {tag_index:?}");
   }
 
