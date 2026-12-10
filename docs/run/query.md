@@ -361,6 +361,13 @@ definition ordering and global `cursor_index` assignment.
 可编辑父路径。EDN stdout 是单个带版本的 envelope；JSON 只作为显式互操作投影。默认 source 且未显式
 指定 `--entry` 时，project/core namespace 过滤仍沿用浅加载，不会装载无关依赖模块。
 
+两个搜索命令支持 `--summary-only`，只返回总命中数和每个定义的命中数、来源；结构化结果保留 revision、过滤条件和定义来源，但省略单个匹配的路径、树和 cursor index。盘点范围时可先使用汇总，再去掉该选项查看精确坐标；`--detail-offset` 和 `--parent-path` 只影响完整结果的展示。该选项不改变搜索范围、排序或默认输出。
+
+```bash
+calcit query search Dynamic --source project --exact --summary-only
+calcit query search-expr "fn (x)" --summary-only --format json
+```
+
 ### Inspect Static Type Methods (`type`)
 
 ```bash

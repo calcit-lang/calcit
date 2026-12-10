@@ -283,6 +283,7 @@ path 使用从零开始的 child index：`@3.2` 表示先取 definition 根 list
 
 `query search` 默认为兼容的 `--source all`，会包含 project、所选 entry 的 dependencies 与 bundled core。
 Agent 做本项目编辑定位时优先显式传 `--source project`；盘点 core 或依赖时分别使用 `core`/`deps`。
+只需按定义盘点时可加 `--summary-only`；汇总省略单个路径和 cursor index，精确定位时去掉该选项。
 JSON 中 definition 和 match 都带 `source`、`origin`，并用 `node_kind: leaf|call|expr` 区分裸值与调用位置。
 
 编辑选择规则：

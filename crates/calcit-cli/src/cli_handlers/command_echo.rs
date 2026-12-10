@@ -625,6 +625,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       value "source" => &opts.source; default "all",
       value "detail-offset" => opts.detail_offset; default "0",
       switch "parent-path" => opts.parent_path,
+      switch "summary-only" => opts.summary_only,
       value "format" => &opts.format; default "human",
       opt_owned "set-cursor" => opts.set_cursor.map(|value| value.to_string()); default "none"
     ),
@@ -638,6 +639,7 @@ fn push_query(tokens: &mut Vec<String>, cmd: &QueryCommand) {
       switch "json" => opts.json,
       opt "entry" => opts.entry.as_deref(); default "none",
       value "detail-offset" => opts.detail_offset; default "0",
+      switch "summary-only" => opts.summary_only,
       value "format" => &opts.format; default "human",
       opt_owned "set-cursor" => opts.set_cursor.map(|value| value.to_string()); default "none"
     ),

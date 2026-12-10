@@ -63,6 +63,7 @@ struct SearchCommonOpts<'a> {
   format: QueryRenderFormat,
   set_cursor: Option<usize>,
   compact_output: bool,
+  summary_only: bool,
 }
 
 const DETAILED_RESULTS_WINDOW: usize = 3;
@@ -1113,6 +1114,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
         format: parse_query_render_format(&opts.format)?,
         set_cursor: opts.set_cursor,
         compact_output: false,
+        summary_only: opts.summary_only,
       };
       handle_search_leaf(input_path, &opts.pattern, opts.start_path.as_deref(), &common_opts)
     }
@@ -1129,6 +1131,7 @@ fn handle_query_command_inner(cmd: &QueryCommand, input_path: &str, entry: Optio
         format: parse_query_render_format(&opts.format)?,
         set_cursor: opts.set_cursor,
         compact_output: false,
+        summary_only: opts.summary_only,
       };
       handle_search_expr(input_path, &opts.pattern, opts.json, opts.start_path.as_deref(), &common_opts)
     }
@@ -1639,6 +1642,7 @@ mod type_query_tests {
       format: QueryRenderFormat::Json,
       set_cursor: None,
       compact_output: false,
+      summary_only: false,
     };
     let sources = snapshot_search_sources(&snapshot, SearchSource::Project, None);
     let catalog = SearchCatalog { snapshot, sources };
@@ -6558,6 +6562,14 @@ fn format_search_results_json(
         .sources
         .get(namespace)
         .ok_or_else(|| format!("Source origin disappeared while formatting search results: {namespace}/{definition}"))?;
+      if common_opts.summary_only {
+        return Ok(serde_json::json!({
+          "id": format!("{namespace}/{definition}"),
+          "source": source,
+          "origin": origin,
+          "match_count": matches.len(),
+        }));
+      }
       Ok(serde_json::json!({
         "id": format!("{namespace}/{definition}"),
         "namespace": namespace,
@@ -6630,7 +6642,12 @@ fn format_search_results_json(
     },
     "diagnostics": [],
   });
-  serde_json::to_string_pretty(&envelope).map_err(|error| format!("Failed to encode search JSON: {error}"))
+  if common_opts.summary_only {
+    serde_json::to_string(&envelope)
+  } else {
+    serde_json::to_string_pretty(&envelope)
+  }
+  .map_err(|error| format!("Failed to encode search JSON: {error}"))
 }
 
 fn maybe_set_cursor_from_search_results(
@@ -6919,6 +6936,22 @@ fn finish_search_results(
         emit_query_structured(&value, QueryRenderFormat::Edn, "search query result")?;
       }
       QueryRenderFormat::Human => unreachable!("structured search format checked above"),
+    }
+    return Ok(());
+  }
+  if common_opts.summary_only {
+    let total_matches: usize = all_results.iter().map(|(_, _, matches)| matches.len()).sum();
+    println!(
+      "# Search results\n\n- Matches: {total_matches}\n- Definitions: {}\n",
+      all_results.len()
+    );
+    for (namespace, definition, matches) in all_results {
+      let source = catalog
+        .sources
+        .get(namespace)
+        .map(|(source, _)| source.as_str())
+        .unwrap_or("unknown");
+      println!("- `{namespace}/{definition}`: {} ({source})", matches.len());
     }
     return Ok(());
   }

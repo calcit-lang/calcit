@@ -390,3 +390,53 @@ fn library_default_graph_is_independent_of_the_demo_entry() {
   ));
   assert_success(&run_isolated(root, &["--entry", "page", "library.cirru"]));
 }
+
+#[test]
+fn search_summary_keeps_counts_and_origin_without_match_details() {
+  for args in [
+    vec!["search", "comp-icon", "--source", "deps"],
+    vec!["search-expr", "defn comp-icon"],
+    vec!["search", "__no_such_leaf__", "--source", "project"],
+  ] {
+    let mut full_args = args.clone();
+    full_args.extend(["--format", "json"]);
+    let full_output = run_query(Some("page"), &full_args);
+    assert_success(&full_output);
+    let full = parse_single_json(&full_output);
+    if args[1] == "__no_such_leaf__" {
+      assert_eq!(full["data"]["summary"]["matches"], 0);
+    } else {
+      assert!(full["data"]["summary"]["matches"].as_u64().unwrap() > 0);
+    }
+
+    let mut summary_args = args.clone();
+    summary_args.extend(["--format", "json", "--summary-only"]);
+    let summary_output = run_query(Some("page"), &summary_args);
+    assert_success(&summary_output);
+    let summary = parse_single_json(&summary_output);
+    assert_eq!(summary["data"]["summary"], full["data"]["summary"]);
+    assert_eq!(summary["data"]["filters"], full["data"]["filters"]);
+    assert_eq!(summary["revision"], full["revision"]);
+    let full_definitions = full["data"]["definitions"].as_array().expect("full definitions");
+    let summary_definitions = summary["data"]["definitions"].as_array().expect("summary definitions");
+    assert_eq!(summary_definitions.len(), full_definitions.len());
+    for (short, detailed) in summary_definitions.iter().zip(full_definitions) {
+      for field in ["id", "match_count", "source", "origin"] {
+        assert_eq!(short[field], detailed[field]);
+      }
+      assert!(short.get("matches").is_none(), "summary must omit individual matches");
+    }
+    let mut human_args = args.clone();
+    human_args.push("--summary-only");
+    let human = assert_success(&run_query(Some("page"), &human_args));
+    assert!(human.contains(&format!("- Matches: {}", full["data"]["summary"]["matches"])));
+    assert!(!human.contains("### Match"), "summary should not print match previews");
+    for definition in summary_definitions {
+      assert!(human.contains(definition["id"].as_str().unwrap()));
+    }
+    let mut edn_args = args.clone();
+    edn_args.extend(["--format", "edn", "--summary-only"]);
+    let edn = assert_success(&run_query(Some("page"), &edn_args));
+    cirru_edn::parse(&edn).expect("summary must remain valid EDN");
+  }
+}
