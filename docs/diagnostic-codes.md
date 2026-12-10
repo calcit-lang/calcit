@@ -67,10 +67,10 @@
 | `E_COMPONENT_IR_SYMBOL_CONFLICT` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
 | `E_COMPONENT_IR_UNSUPPORTED_ARITY` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
 | `E_COMPONENT_IR_UNSUPPORTED_GENERIC` | `crates/calcit-core/src/wasm/ffi_interface_ir.rs` |
-| `E_COMPONENT_STREAM_BOUND_ORDER` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs`<br>`crates/calcit-wasm/src/emit_wasm/http_proxy.rs` |
+| `E_COMPONENT_STREAM_BOUND_ORDER` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs`<br>`crates/calcit-wasm/src/emit_wasm/http_proxy.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_COMPONENT_STREAM_CONSUMER_SHAPE` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs` |
 | `E_COMPONENT_STREAM_HANDLER` | `crates/calcit-wasm/src/emit_wasm.rs`<br>`crates/calcit-wasm/src/emit_wasm/component_abi.rs` |
-| `E_COMPONENT_STREAM_LITERAL_BOUND` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs`<br>`crates/calcit-wasm/src/emit_wasm/http_proxy.rs` |
+| `E_COMPONENT_STREAM_LITERAL_BOUND` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs`<br>`crates/calcit-wasm/src/emit_wasm/http_proxy.rs`<br>`crates/calcit-wasm/src/perceus_component.rs` |
 | `E_COMPONENT_STREAM_PARAMETER` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs` |
 | `E_COMPONENT_STREAM_PARAMETER_COUNT` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs` |
 | `E_COMPONENT_STREAM_REQUIRES_ASYNC` | `crates/calcit-wasm/src/emit_wasm/component_abi.rs` |
