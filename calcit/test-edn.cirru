@@ -345,6 +345,14 @@
                     .unwrap $ json:parse "|{\"id\":7}"
                     , test-edn.main/WireRowOrMap
               :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-nominal-map-key)
+              :code $ quote $ do
+                let
+                    value $ .unwrap $ edn:parse "|{} (:a 1)"
+                    decoded $ try-decode-map-as value $ Map EdnValue Number
+                  assert= (Some 1)
+                    .get (.unwrap decoded) (EdnValue :tag |a)
+              :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")
             assert= (&extract-code-into-edn 'aa)
