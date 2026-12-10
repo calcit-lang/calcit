@@ -328,6 +328,9 @@ pub fn run(options: &WeakTypesCommand, snapshot: &snapshot::Snapshot) -> Result<
             finding["source"].as_str().unwrap_or_default()
           );
         }
+        if !unlocated_definitions.is_empty() {
+          println!("\n## Bindings without source paths");
+        }
         for item in &unlocated_definitions {
           println!(
             "\n- no source path: {} ({} binding(s))",

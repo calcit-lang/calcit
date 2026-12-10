@@ -68,6 +68,22 @@ fn open_bindings_are_counted_by_source() {
 }
 
 #[test]
+fn human_unlocated_definitions_have_separate_heading() {
+  let output = Command::new(env!("CARGO_BIN_EXE_calcit"))
+    .env("NO_COLOR", "1")
+    .arg("tests/fixtures/inferred-dynamic.cirru")
+    .args(["analyze", "weak-types", "--only", "inferred-dynamic", "--format", "human"])
+    .output()
+    .expect("calcit command should run");
+  assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+  let text = String::from_utf8(output.stdout).unwrap();
+  assert!(
+    text.contains("## Bindings without source paths\n\n- no source path: demo.main/macro-bound (1 binding(s))"),
+    "{text}"
+  );
+}
+
+#[test]
 fn summary_only_keeps_counts() {
   let report = run(&["--summary-only"]);
   let summary = &report["data"]["summary"];
