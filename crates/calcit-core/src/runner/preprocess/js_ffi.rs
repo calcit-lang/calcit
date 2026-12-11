@@ -23,14 +23,22 @@ pub(super) fn preprocess_js_cast(
     return Err(fail(
       CalcitErrKind::Arity,
       "E_JS_CAST_ARITY",
-      format!("{syntax_name} expects a value and an external-object trait"),
+      format!("{syntax_name} expects a value and an external-object trait or closed Fn signature"),
     ));
   }
+  let def_name = super::current_compiling_def_name(ctx.file_ns);
   super::static_core::check_js_ffi_operation(
     &format!("`{syntax_name}`"),
     ctx.file_ns,
-    &super::current_compiling_def_name(ctx.file_ns),
+    &def_name,
     location.clone(),
+    ctx.call_stack,
+  )?;
+  validate_js_backend_target(
+    &format!("`{syntax_name}`"),
+    location.clone(),
+    ctx.file_ns,
+    &def_name,
     ctx.call_stack,
   )?;
   if !current_function_has_js_ffi_feature() {
@@ -46,13 +54,47 @@ pub(super) fn preprocess_js_cast(
     CalcitTypeAnnotation::parse_type_annotation_form_with_generics(&desugar_decoder_type_form(syntax_name, args, ctx)?, &[]),
     ctx.file_ns,
   ));
-  let CalcitTypeAnnotation::Trait(trait_def) = target.as_ref() else {
-    return Err(fail(
-      CalcitErrKind::Type,
-      "E_JS_CAST_TARGET",
-      format!("{syntax_name} target must be a declared external-object trait"),
-    ));
+  let lowered_target = match target.as_ref() {
+    CalcitTypeAnnotation::Trait(trait_def) => {
+      validate_external_object_trait_target(trait_def, syntax_name, &location, ctx)?;
+      target.to_calcit()
+    }
+    CalcitTypeAnnotation::Fn(fn_sig) => {
+      validate_js_cast_fn_signature(fn_sig, syntax_name, &location, ctx)?;
+      let qualified = qualify_js_cast_fn_for_source(&target);
+      CalcitTypeAnnotation::edn_type_to_calcit(&qualified.to_type_edn())
+    }
+    _ => {
+      return Err(fail(
+        CalcitErrKind::Type,
+        "E_JS_CAST_TARGET",
+        format!("{syntax_name} target must be a declared external-object trait or closed Fn signature"),
+      ));
+    }
   };
+  let value = preprocess_expr(
+    args.first().expect("checked arity"),
+    ctx.scope_defs,
+    ctx.scope_types,
+    ctx.file_ns,
+    ctx.check_warnings,
+    ctx.call_stack,
+  )?;
+  Ok(Calcit::from(vec![
+    Calcit::Syntax(syntax, Arc::from(head_ns)),
+    value,
+    lowered_target,
+  ]))
+}
+
+fn validate_external_object_trait_target(
+  trait_def: &Arc<CalcitTrait>,
+  syntax_name: &str,
+  location: &Option<NodeLocation>,
+  ctx: &PreprocessContext,
+) -> Result<(), CalcitErr> {
+  let fail =
+    |kind, code: &str, message| CalcitErr::use_msg_stack_location_with_code(kind, message, code, ctx.call_stack, location.clone());
   trait_def
     .validate_reachable_method_schemas()
     .map_err(|message| fail(CalcitErrKind::Type, "E_JS_CAST_TARGET", message))?;
@@ -74,19 +116,146 @@ pub(super) fn preprocess_js_cast(
       validate_js_ffi_target(target, syntax_name, location.clone(), ctx.file_ns, def, ctx.call_stack)?;
     }
   }
-  let value = preprocess_expr(
-    args.first().expect("checked arity"),
-    ctx.scope_defs,
-    ctx.scope_types,
-    ctx.file_ns,
-    ctx.check_warnings,
-    ctx.call_stack,
-  )?;
-  Ok(Calcit::from(vec![
-    Calcit::Syntax(syntax, Arc::from(head_ns)),
-    value,
-    target.to_calcit(),
-  ]))
+  Ok(())
+}
+
+fn is_core_js_ffi_opaque_type(ty: &CalcitTypeAnnotation) -> bool {
+  let is_opaque_def = |def_ref: Option<&str>| matches!(def_ref, Some("calcit.core/JsCallable" | "calcit.core/JsValue"));
+  match ty {
+    CalcitTypeAnnotation::Struct(s, args) if args.is_empty() => is_opaque_def(s.definition_ref.as_deref()),
+    CalcitTypeAnnotation::StructValue(s) => is_opaque_def(s.definition_ref.as_deref()),
+    CalcitTypeAnnotation::TypeRef(name, args) if args.is_empty() => {
+      let trimmed = name.trim_start_matches('\'');
+      matches!(trimmed, "calcit.core/JsCallable" | "calcit.core/JsValue")
+        || ty.resolve_to_struct().is_some_and(|s| is_opaque_def(s.definition_ref.as_deref()))
+    }
+    _ => false,
+  }
+}
+
+fn validate_js_cast_fn_abi_type(
+  ty: &CalcitTypeAnnotation,
+  syntax_name: &str,
+  role: &str,
+  location: &Option<NodeLocation>,
+  ctx: &PreprocessContext,
+) -> Result<(), CalcitErr> {
+  if is_core_js_ffi_opaque_type(ty) {
+    return Ok(());
+  }
+  let expanded = CalcitTypeAnnotation::expand_schema_alias(&Arc::new(ty.clone()));
+  if is_core_js_ffi_opaque_type(expanded.as_ref()) {
+    return Ok(());
+  }
+  match expanded.as_ref() {
+    CalcitTypeAnnotation::Bool
+    | CalcitTypeAnnotation::Number
+    | CalcitTypeAnnotation::String
+    | CalcitTypeAnnotation::Unit
+    | CalcitTypeAnnotation::JsObject => Ok(()),
+    CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => {
+      validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx)
+    }
+    CalcitTypeAnnotation::Trait(trait_def) => validate_external_object_trait_target(trait_def, syntax_name, location, ctx),
+    CalcitTypeAnnotation::TypeRef(..) => {
+      if let Some((trait_def, _)) = expanded.resolve_to_external_object_trait_with_ref() {
+        validate_external_object_trait_target(&trait_def, syntax_name, location, ctx)
+      } else {
+        Err(CalcitErr::use_msg_stack_location_with_code(
+          CalcitErrKind::Type,
+          format!(
+            "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
+            ty.to_brief_string()
+          ),
+          "E_JS_CAST_TARGET",
+          ctx.call_stack,
+          location.clone(),
+        ))
+      }
+    }
+    CalcitTypeAnnotation::Fn(inner_sig) => validate_js_cast_fn_signature(inner_sig, syntax_name, location, ctx),
+    _ => Err(CalcitErr::use_msg_stack_location_with_code(
+      CalcitErrKind::Type,
+      format!(
+        "{syntax_name} `Fn` target {role} has unsupported ABI type `{}`; expected closed JS FFI ABI types (`Bool`, `Number`, `String`, `Unit`, `JsObject`, `JsNullish`, `JsValue`, `JsCallable`, `defexternal`, or closed JS-ABI `Fn`)",
+        ty.to_brief_string()
+      ),
+      "E_JS_CAST_TARGET",
+      ctx.call_stack,
+      location.clone(),
+    )),
+  }
+}
+
+fn validate_js_cast_fn_signature(
+  fn_sig: &CalcitFnTypeAnnotation,
+  syntax_name: &str,
+  location: &Option<NodeLocation>,
+  ctx: &PreprocessContext,
+) -> Result<(), CalcitErr> {
+  let fail = |message| {
+    CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_JS_CAST_TARGET", ctx.call_stack, location.clone())
+  };
+  if matches!(fn_sig.fn_kind, SchemaKind::Macro) {
+    return Err(fail(format!("{syntax_name} `Fn` target cannot be a macro schema")));
+  }
+  if !fn_sig.generics.is_empty() {
+    return Err(fail(format!("{syntax_name} `Fn` target does not support generic signatures")));
+  }
+  if fn_sig.rest_type.is_some() {
+    return Err(fail(format!(
+      "{syntax_name} `Fn` target does not support variadic `:rest` signatures"
+    )));
+  }
+  if !fn_sig.cases.is_empty() {
+    return Err(fail(format!(
+      "{syntax_name} `Fn` target does not support overloaded `:cases` signatures"
+    )));
+  }
+  for (idx, arg) in fn_sig.arg_types.iter().enumerate() {
+    validate_js_cast_fn_abi_type(arg, syntax_name, &format!("argument {}", idx + 1), location, ctx)?;
+  }
+  validate_js_cast_fn_abi_type(&fn_sig.return_type, syntax_name, "return", location, ctx)
+}
+
+fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
+  let mapped = qualify_js_cast_fn_for_source;
+  let rewritten = match ty.as_ref() {
+    CalcitTypeAnnotation::Struct(definition, args) => match &definition.definition_ref {
+      Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
+      None => CalcitTypeAnnotation::Struct(definition.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
+    },
+    CalcitTypeAnnotation::StructValue(definition) => definition.definition_ref.as_ref().map_or_else(
+      || ty.as_ref().clone(),
+      |owner| CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
+    ),
+    CalcitTypeAnnotation::Enum(definition, args) => match definition.definition_ref() {
+      Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
+      None => CalcitTypeAnnotation::Enum(definition.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>())),
+    },
+    CalcitTypeAnnotation::EnumValue(definition) => definition.definition_ref().map_or_else(
+      || ty.as_ref().clone(),
+      |owner| CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
+    ),
+    CalcitTypeAnnotation::Trait(trait_def) => match &trait_def.definition_ref {
+      Some(owner) => CalcitTypeAnnotation::TypeRef(owner.clone(), Arc::new(vec![])),
+      None => CalcitTypeAnnotation::Trait(trait_def.clone()),
+    },
+    CalcitTypeAnnotation::TypeRef(name, args) => {
+      CalcitTypeAnnotation::TypeRef(name.clone(), Arc::new(args.iter().map(mapped).collect::<Vec<_>>()))
+    }
+    CalcitTypeAnnotation::Nullable(inner, origin) => CalcitTypeAnnotation::Nullable(mapped(inner), *origin),
+    CalcitTypeAnnotation::Fn(signature) => {
+      let mut signature = signature.as_ref().clone();
+      signature.arg_types = signature.arg_types.iter().map(mapped).collect();
+      signature.return_type = mapped(&signature.return_type);
+      signature.guard = signature.guard.as_ref().map(mapped);
+      signature.rest_type = signature.rest_type.as_ref().map(mapped);
+      CalcitTypeAnnotation::Fn(Arc::new(signature))
+    }
+    _ => return ty.clone(),
+  };
+  Arc::new(rewritten)
 }
 
 /// Checked JavaScript exception boundary `(try-js body) -> Result<T, String>`.

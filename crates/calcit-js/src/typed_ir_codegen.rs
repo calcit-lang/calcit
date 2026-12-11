@@ -4259,6 +4259,21 @@ fn emit_js_host_boundary(op: &TypedJsHostOp, ctx: &mut EmitContext<'_>) -> Strin
         methods_js.join(", ")
       )
     }
+    TypedJsHostOp::JsCastFn {
+      value,
+      fn_sig,
+      sig_label,
+      is_try,
+    } => {
+      let val_js = emit_expr(value, ctx);
+      let returns_unit = matches!(fn_sig.return_type.as_ref(), calcit_core::calcit::CalcitTypeAnnotation::Unit);
+      let is_async = fn_sig.is_async_invocation();
+      if *is_try {
+        format!("$tryJsCastFn({val_js}, {returns_unit}, {is_async})")
+      } else {
+        format!("$jsCastFn({val_js}, {}, {returns_unit}, {is_async})", js_string(sig_label))
+      }
+    }
     TypedJsHostOp::TryJs { body, is_async } => {
       let body_js = emit_expr(body, ctx);
       if *is_async || expr_has_await_js(body) {
@@ -8967,6 +8982,32 @@ function $jsCast(value, traitLabel, fields, methods) {
 
 function $tryJsCast(value, _traitLabel, fields, methods) {
   return $validateJsCast(value, fields, methods) === null ? $some(value) : $none;
+}
+
+function $wrapJsCastFn(value, returnsUnit, isAsync) {
+  if (!returnsUnit) return value;
+  if (isAsync) {
+    return async (...args) => {
+      await value(...args);
+      return undefined;
+    };
+  }
+  return (...args) => {
+    value(...args);
+    return undefined;
+  };
+}
+
+function $jsCastFn(value, sigLabel, returnsUnit, isAsync) {
+  if (typeof value !== "function") {
+    throw new TypeError(`js-cast ${sigLabel}: expected a JavaScript function, got ${value === null ? "null" : typeof value}`);
+  }
+  return $wrapJsCastFn(value, returnsUnit, isAsync);
+}
+
+function $tryJsCastFn(value, returnsUnit, isAsync) {
+  if (typeof value !== "function") return $none;
+  return $some($wrapJsCastFn(value, returnsUnit, isAsync));
 }
 
 function $jsStrCheck(s, opName = "js-string") {

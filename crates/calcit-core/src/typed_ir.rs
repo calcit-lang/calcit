@@ -464,6 +464,13 @@ pub enum TypedJsHostOp {
     required_fields: Vec<Arc<str>>,
     required_methods: Vec<Arc<str>>,
   },
+  /// Checked JS function callable cast (`js-cast value (Fn ...)` or `try-js-cast value (Fn ...)`).
+  JsCastFn {
+    value: Box<TypedExpr>,
+    fn_sig: Arc<crate::calcit::CalcitFnTypeAnnotation>,
+    sig_label: Arc<str>,
+    is_try: bool,
+  },
   /// Checked JS FFI host-exception capture (`try-js body` -> `Result<T, String>`).
   TryJs { body: Box<TypedExpr>, is_async: bool },
   /// Checked JS string primitive assertion (`&js-str:check` -> `String`).
@@ -564,6 +571,7 @@ impl TypedJsHostOp {
       | Self::Exists(inner)
       | Self::JsCast { value: inner, .. }
       | Self::TryJsCast { value: inner, .. }
+      | Self::JsCastFn { value: inner, .. }
       | Self::TryJs { body: inner, .. }
       | Self::ToCirruEdn(inner)
       | Self::PropGet { target: inner, .. } => f(inner),
@@ -5928,40 +5936,66 @@ fn lower_js_cast_expr(
     kind: TypedExprKind::Literal(TypedLiteral::Nil),
     location: None,
   });
-  let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) else {
-    return TypedExpr {
-      ty: DYNAMIC_TYPE.clone(),
-      kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
-      location: None,
+  if let Some(trait_def) = items.get(2).and_then(|e| resolve_trait_def_from_expr(e, compiled)) {
+    let (required_fields, required_methods) = collect_external_trait_host_members(&trait_def);
+    let trait_label: Arc<str> = Arc::from(trait_def.origin_label());
+    let trait_ty = Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone()));
+    return if is_try {
+      TypedExpr {
+        ty: core_option_type(trait_ty),
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJsCast {
+          value: Box::new(value),
+          trait_def,
+          trait_label,
+          required_fields,
+          required_methods,
+        }),
+        location: None,
+      }
+    } else {
+      TypedExpr {
+        ty: trait_ty,
+        kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCast {
+          value: Box::new(value),
+          trait_def,
+          trait_label,
+          required_fields,
+          required_methods,
+        }),
+        location: None,
+      }
     };
-  };
-  let (required_fields, required_methods) = collect_external_trait_host_members(&trait_def);
-  let trait_label: Arc<str> = Arc::from(trait_def.origin_label());
-  let trait_ty = Arc::new(CalcitTypeAnnotation::Trait(trait_def.clone()));
-  if is_try {
-    TypedExpr {
-      ty: core_option_type(trait_ty),
-      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::TryJsCast {
-        value: Box::new(value),
-        trait_def,
-        trait_label,
-        required_fields,
-        required_methods,
-      }),
-      location: None,
+  }
+  if let Some(type_form) = items.get(2) {
+    let desugared = crate::calcit::type_expr::desugar_quoted_form(type_form)
+      .or_else(|| crate::calcit::type_expr::desugar_bare_form(type_form))
+      .and_then(Result::ok);
+    let parsed = CalcitTypeAnnotation::parse_type_annotation_form_with_generics(desugared.as_ref().unwrap_or(type_form), &[]);
+    if matches!(parsed.as_ref(), CalcitTypeAnnotation::Fn(_)) {
+      let lowering_ns = current_lowering_ns();
+      let default_ns = if lowering_ns.is_empty() { CORE_NS } else { lowering_ns.as_ref() };
+      let qualified = qualify_schema_type_refs_in_ns(&parsed, default_ns);
+      if let CalcitTypeAnnotation::Fn(fn_sig) = qualified.as_ref() {
+        let fn_ty = qualified.clone();
+        let sig_label: Arc<str> = Arc::from(fn_ty.to_brief_string());
+        let ty = if is_try { core_option_type(fn_ty) } else { fn_ty };
+        return TypedExpr {
+          ty,
+          kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCastFn {
+            value: Box::new(value),
+            fn_sig: fn_sig.clone(),
+            sig_label,
+            is_try,
+          }),
+          location: None,
+        };
+      }
     }
-  } else {
-    TypedExpr {
-      ty: trait_ty,
-      kind: TypedExprKind::JsHostBoundary(TypedJsHostOp::JsCast {
-        value: Box::new(value),
-        trait_def,
-        trait_label,
-        required_fields,
-        required_methods,
-      }),
-      location: None,
-    }
+  }
+  TypedExpr {
+    ty: DYNAMIC_TYPE.clone(),
+    kind: TypedExprKind::Opaque(Calcit::List(Arc::new(items.clone()))),
+    location: None,
   }
 }
 
@@ -12583,6 +12617,10 @@ fn describe_js_host_op_for_audit(op: &TypedJsHostOp, ty: &CalcitTypeAnnotation) 
     }
     TypedJsHostOp::JsCast { trait_label, .. } => format!("js-cast `{trait_label}` -> {ty_s}"),
     TypedJsHostOp::TryJsCast { trait_label, .. } => format!("try-js-cast `{trait_label}` -> {ty_s}"),
+    TypedJsHostOp::JsCastFn { sig_label, is_try, .. } => {
+      let op_name = if *is_try { "try-js-cast" } else { "js-cast" };
+      format!("{op_name} `{sig_label}` -> {ty_s}")
+    }
     TypedJsHostOp::TryJs { is_async, .. } => {
       let kind = if *is_async { "try-js-async" } else { "try-js" };
       format!("{kind} -> {ty_s}")
