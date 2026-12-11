@@ -15688,4 +15688,55 @@ mod tests {
       "independent TypeMismatch error must still be preserved: {errs:?}"
     );
   }
+
+  #[test]
+  fn if_with_equal_map_branches_keeps_the_branch_type_under_a_declared_nested_union() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |demo-equal-branch)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.eq/main!) (:mode :native) (:reload-fn 'demo.eq/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.eq
+    %{} 'FileEntry
+      :defs $ {}
+        'ReplyField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ReplyField Number String (Map String String)
+          :examples $ []
+          :schema $ quote UnionDef
+        'Reply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Reply (Map Tag demo.eq/ReplyField) String
+          :examples $ []
+          :schema $ quote UnionDef
+        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (ok)
+            if ok
+              {} (:code 200) (:body |ok)
+              {} (:code 200) (:body |ok)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> demo.eq/Reply)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (pick true) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.eq
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.eq", &["ReplyField", "Reply", "pick", "main!"]);
+    let TypedDefKind::Function(pick_fn) = &ir.modules["demo.eq"].defs["pick"].kind else {
+      panic!("expected Function for pick");
+    };
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &pick_fn.body[0].kind
+    else {
+      panic!("expected If as the body of pick, got {:?}", pick_fn.body[0].kind);
+    };
+    assert_eq!(then_branch.ty, else_branch.ty, "the two literal branches synthesize the same type");
+    assert_eq!(
+      pick_fn.body[0].ty, then_branch.ty,
+      "equal branches must keep their own type rather than being widened to the declared union"
+    );
+  }
 }
