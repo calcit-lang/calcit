@@ -353,6 +353,15 @@ fn write_snapshot(path: &Path) {
 
 #[test]
 fn non_alphabetical_wit_order_round_trips_through_external_wit_and_wasmtime() {
+  run_wit_declaration_order_roundtrip(false);
+}
+
+#[test]
+fn perceus_non_alphabetical_wit_order_round_trips_through_external_wit_and_wasmtime() {
+  run_wit_declaration_order_roundtrip(true);
+}
+
+fn run_wit_declaration_order_roundtrip(perceus: bool) {
   let tmp = TempDir::new().expect("tempdir");
   let snapshot_path = tmp.path().join("calcit.cirru");
   write_snapshot(&snapshot_path);
@@ -430,14 +439,12 @@ fn non_alphabetical_wit_order_round_trips_through_external_wit_and_wasmtime() {
 
   // 3. Emit Component core WASM module
   let wasm_out = tmp.path().join("component-core");
-  let wasm_compile = calcit_cmd(&[
-    snapshot_str,
-    "wasm",
-    "--boundary",
-    "component",
-    "--emit-path",
-    wasm_out.to_str().expect("utf8 emit path"),
-  ]);
+  let emit_str = wasm_out.to_str().expect("utf8 emit path");
+  let mut cli_args = vec![snapshot_str, "wasm", "--boundary", "component", "--emit-path", emit_str];
+  if perceus {
+    cli_args.push("--perceus");
+  }
+  let wasm_compile = calcit_cmd(&cli_args);
   assert_success(&wasm_compile, "calcit wasm --boundary component");
   let core_wasm = wasm_out.join("program.wasm");
   assert!(core_wasm.is_file(), "expected core module at {}", core_wasm.display());

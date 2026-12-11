@@ -3201,6 +3201,8 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     *address += rodata_base - HEAP_BASE;
   }
   registry.global_ref_base = rodata_base + (((registry.rodata.len() as i32) + 7) & !7);
+  let comp_global_base = 6 + u32::from(!codec_plan.number_format_data.is_empty());
+  comp_plan.assign_globals(comp_global_base);
   next_extra_func_idx = comp_plan.register_functions(
     &mut type_sec,
     &mut sig_cache,
@@ -3415,6 +3417,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         shared: false,
       },
       &ConstExpr::i32_const(crate::emit_wasm::number_format::NUMBER_STACK_TOP),
+    );
+  }
+  for _ in 0..comp_plan.extra_i32_globals_count() {
+    global_sec.global(
+      GlobalType {
+        val_type: ValType::I32,
+        mutable: true,
+        shared: false,
+      },
+      &ConstExpr::i32_const(0),
     );
   }
 
@@ -4832,6 +4844,16 @@ pub(crate) fn resolve_effective_expr_type(expr: &PerceusExpr, local_types: &mut 
         Arc::new(vec![Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)]),
       )),
       "fs:path" => Arc::new(CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/FsPath"), Arc::new(Vec::new()))),
+      "consume-readable-byte-stream" => Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("calcit.core/Result"),
+        Arc::new(vec![
+          Arc::new(CalcitTypeAnnotation::Unit),
+          Arc::new(CalcitTypeAnnotation::TypeRef(
+            Arc::from("calcit.core/StreamConsumeError"),
+            Arc::new(Vec::new()),
+          )),
+        ]),
+      )),
       "json:parse" | "&try-parse-json-value" => Arc::new(CalcitTypeAnnotation::TypeRef(
         Arc::from("calcit.core/Result"),
         Arc::new(vec![
@@ -5914,6 +5936,10 @@ impl TypeRegistry {
       .collect();
     let key = format!("enum:{}:{}", tmpl.base_key, var_sigs.join(","));
     Some((key, tmpl.base_key, variants))
+  }
+
+  pub(crate) fn has_func_table(&self) -> bool {
+    self.next_table_idx > 0
   }
 
   pub(crate) fn register_struct_spec(
@@ -9178,6 +9204,18 @@ fn build_rt_str_eq_borrow() -> Function {
   f.instruction(&Instruction::I32Eq);
   f.instruction(&Instruction::If(BlockType::Empty));
   f.instruction(&Instruction::I32Const(1));
+  f.instruction(&Instruction::Return);
+  f.instruction(&Instruction::End);
+
+  f.instruction(&Instruction::LocalGet(0));
+  f.instruction(&Instruction::I32Load(mem_i32(4)));
+  f.instruction(&Instruction::LocalGet(1));
+  f.instruction(&Instruction::I32Load(mem_i32(4)));
+  f.instruction(&Instruction::I32Xor);
+  f.instruction(&Instruction::I32Const(0xFFFF));
+  f.instruction(&Instruction::I32And);
+  f.instruction(&Instruction::If(BlockType::Empty));
+  f.instruction(&Instruction::I32Const(0));
   f.instruction(&Instruction::Return);
   f.instruction(&Instruction::End);
 
@@ -12933,8 +12971,10 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::End);
 
   const INV_PIO2: f64 = std::f64::consts::FRAC_2_PI;
-  const PIO2_HI: f64 = std::f64::consts::FRAC_PI_2;
-  const PIO2_LO: f64 = 6.123233995736766e-17;
+  const PIO2_1: f64 = f64::from_bits(0x3FF9_21FB_5400_0000);
+  const PIO2_2: f64 = f64::from_bits(0x3E11_0B46_1100_0000);
+  const PIO2_3: f64 = f64::from_bits(0x3C44_C4C6_6200_0000);
+  const PIO2_4: f64 = f64::from_bits(0x3A71_701B_839A_2520);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::F64Const(Ieee64::from(INV_PIO2)));
@@ -12944,11 +12984,19 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_HI)));
+  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_1)));
   f.instruction(&Instruction::F64Mul);
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalGet(6));
-  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_LO)));
+  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_2)));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::F64Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_3)));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::F64Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_4)));
   f.instruction(&Instruction::F64Mul);
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalTee(1)); // r
@@ -13542,7 +13590,11 @@ impl<'a> FnCodegen<'a> {
             let s_id = self.registry.struct_def_ids.get(&tmpl.base_key).copied().unwrap_or(0);
             self.emit(Instruction::I32Const(s_id));
             Ok(())
-          } else if (ns.as_ref() == "calcit.core" && def.as_ref() == "do")
+          } else if (ns.as_ref() == "calcit.core" && matches!(def.as_ref(), "do" | "Result" | "Option"))
+            || matches!(
+              expr.ty.as_ref(),
+              CalcitTypeAnnotation::EnumDef(_) | CalcitTypeAnnotation::StructDef(_)
+            )
             || self.registry.named_traits.contains_key(&qualified)
             || self.registry.named_enums.contains_key(&qualified)
             || self.registry.named_traits.contains_key(def.as_ref())
@@ -17202,6 +17254,54 @@ impl<'a> FnCodegen<'a> {
     let a_own = classify_ownership(eff_a.as_ref());
     let b_own = classify_ownership(eff_b.as_ref());
 
+    let a_is_any = matches!(eff_a.as_ref(), CalcitTypeAnnotation::Any);
+    let b_is_any = matches!(eff_b.as_ref(), CalcitTypeAnnotation::Any);
+    if a_is_any != b_is_any {
+      self.emit_expr(&args[0])?;
+      let a_loc = self.alloc_local(lhs_ty);
+      self.emit(Instruction::LocalSet(a_loc));
+      self.emit_expr(&args[1])?;
+      let b_loc = self.alloc_local(rhs_ty);
+      self.emit(Instruction::LocalSet(b_loc));
+
+      let (any_loc, concrete_loc, concrete_ty, concrete_vt, concrete_own) = if a_is_any {
+        (a_loc, b_loc, eff_b.as_ref(), rhs_ty, b_own)
+      } else {
+        (b_loc, a_loc, eff_a.as_ref(), lhs_ty, a_own)
+      };
+
+      let eq_res = self.alloc_local(ValType::I32);
+      if let Some(expected_tag) = self.registry.lookup_any_type_id(concrete_ty, "") {
+        self.emit(Instruction::LocalGet(any_loc));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(expected_tag));
+        self.emit(Instruction::I32Eq);
+        self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        self.block_depth += 1;
+        let unboxed = self.alloc_local(concrete_vt);
+        self.emit(Instruction::LocalGet(any_loc));
+        self.emit_load_slot(16, concrete_vt);
+        self.emit(Instruction::LocalSet(unboxed));
+        self.emit_borrowed_equals(concrete_ty, unboxed, concrete_loc, 0)?;
+        self.emit(Instruction::Else);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::End);
+        self.block_depth -= 1;
+      } else {
+        self.emit(Instruction::I32Const(0));
+      }
+      self.emit(Instruction::LocalSet(eq_res));
+
+      self.emit(Instruction::LocalGet(any_loc));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      if concrete_own.is_heap_managed() && concrete_vt == ValType::I32 {
+        self.emit(Instruction::LocalGet(concrete_loc));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      self.emit(Instruction::LocalGet(eq_res));
+      return Ok(());
+    }
+
     let scalar_family = |t: &CalcitTypeAnnotation| -> Option<u8> {
       match t {
         CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) => Some(1),
@@ -17260,8 +17360,14 @@ impl<'a> FnCodegen<'a> {
     let b = self.alloc_local(rhs_ty);
     self.emit(Instruction::LocalSet(b));
 
-    let merged_ty = merge_type_evidence(&eff_a, &eff_b);
-    self.emit_borrowed_equals(merged_ty.as_ref(), a, b, 0)?;
+    if matches!(eff_a.as_ref(), CalcitTypeAnnotation::Dynamic) || matches!(eff_b.as_ref(), CalcitTypeAnnotation::Dynamic) {
+      self.emit(Instruction::LocalGet(a));
+      self.emit(Instruction::LocalGet(b));
+      self.emit(Instruction::Call(FN_DISPATCH_EQ_BORROW));
+    } else {
+      let merged_ty = merge_type_evidence(&eff_a, &eff_b);
+      self.emit_borrowed_equals(merged_ty.as_ref(), a, b, 0)?;
+    }
     let eq_res = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(eq_res));
 
@@ -19655,6 +19761,10 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::End);
         self.block_depth -= 1;
         Ok(())
+      }
+      "&assert-numeric" => {
+        self.expect_arity("&assert-numeric", args, 1)?;
+        self.emit_expr(&args[0])
       }
       _ => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {

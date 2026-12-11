@@ -2909,6 +2909,35 @@ fn lower_expr_inner(
           .cloned()
           .unwrap_or_else(|| DYNAMIC_TYPE.clone())
       };
+      if let Some(scope_ty) = scope.get(&(local.sym.clone(), local.idx)) {
+        let ty_expanded = CalcitTypeAnnotation::expand_schema_alias(&ty);
+        let scope_expanded = CalcitTypeAnnotation::expand_schema_alias(scope_ty);
+        if matches!(ty_expanded.as_ref(), CalcitTypeAnnotation::Numeric(_))
+          && matches!(
+            scope_expanded.as_ref(),
+            CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+          )
+          && ty_expanded != scope_expanded
+        {
+          let base_local = TypedExpr {
+            ty: scope_ty.clone(),
+            kind: TypedExprKind::Local {
+              sym: local.sym.clone(),
+              idx: local.idx,
+            },
+            location: None,
+          };
+          return TypedExpr {
+            ty,
+            kind: TypedExprKind::CallDirect {
+              callee_ns: Arc::from(CORE_NS),
+              callee_def: Arc::from("&assert-numeric"),
+              args: vec![base_local],
+            },
+            location: None,
+          };
+        }
+      }
       TypedExpr {
         ty,
         kind: TypedExprKind::Local {
@@ -3389,6 +3418,29 @@ fn lower_list_expr(
           && (!is_dynamic_expr_type(&parsed) || is_dynamic_expr_type(&inner.ty))
         {
           coerce_expr_to_expected_type(&mut inner, &parsed);
+          let parsed_expanded = CalcitTypeAnnotation::expand_schema_alias(&parsed);
+          let inner_expanded = CalcitTypeAnnotation::expand_schema_alias(&inner.ty);
+          if matches!(parsed_expanded.as_ref(), CalcitTypeAnnotation::Numeric(_))
+            && matches!(
+              inner_expanded.as_ref(),
+              CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)
+            )
+            && inner_expanded != parsed_expanded
+            && !matches!(
+              (&inner.kind, parsed_expanded.as_ref()),
+              (TypedExprKind::Literal(TypedLiteral::Number(n)), CalcitTypeAnnotation::Numeric(r)) if r.accepts(*n)
+            )
+          {
+            return TypedExpr {
+              ty: parsed,
+              kind: TypedExprKind::CallDirect {
+                callee_ns: Arc::from(CORE_NS),
+                callee_def: Arc::from("&assert-numeric"),
+                args: vec![inner],
+              },
+              location: None,
+            };
+          }
           inner.ty = parsed;
         }
       }

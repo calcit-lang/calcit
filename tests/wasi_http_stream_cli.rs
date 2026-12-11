@@ -579,3 +579,193 @@ fn http_stream_live_wasmtime_serve_bounded_early_stop_and_large_body() {
   assert_eq!(health2.status, 200);
   assert_eq!(String::from_utf8_lossy(&health2.body), "ok:2:true");
 }
+
+#[test]
+fn perceus_http_stream_component_emits_deterministically_and_validates() {
+  let dir = tempfile::tempdir().expect("temp fixture dir");
+  let snapshot = dir.path().join("calcit.cirru");
+  fs::write(&snapshot, STREAMING_HTTP_SNAPSHOT).expect("write streaming snapshot");
+  let snapshot_str = snapshot.to_str().expect("UTF-8 snapshot path");
+
+  let check_out = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus", "--check-only"], dir.path());
+  assert!(
+    check_out.status.success(),
+    "perceus check-only failed:\nstdout: {}\nstderr: {}",
+    String::from_utf8_lossy(&check_out.stdout),
+    String::from_utf8_lossy(&check_out.stderr)
+  );
+
+  let emit_a = tempfile::tempdir().expect("emit dir A");
+  let emit_b = tempfile::tempdir().expect("emit dir B");
+  let out_a = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus"], emit_a.path());
+  assert!(out_a.status.success(), "{}", String::from_utf8_lossy(&out_a.stderr));
+  let out_b = calcit(&[snapshot_str, "wasi", "--world", "http", "--perceus"], emit_b.path());
+  assert!(out_b.status.success(), "{}", String::from_utf8_lossy(&out_b.stderr));
+
+  let wasm_a = fs::read(emit_a.path().join("program.wasm")).expect("read first streaming Perceus Component");
+  let wasm_b = fs::read(emit_b.path().join("program.wasm")).expect("read second streaming Perceus Component");
+  assert_eq!(
+    wasm_a, wasm_b,
+    "streaming Perceus WASI HTTP Component output must be byte-deterministic"
+  );
+
+  let config = Config::new();
+  let engine = Engine::new(&config).expect("create Wasmtime engine");
+  let component = Component::new(&engine, &wasm_a).expect("valid Perceus WASI 0.2.12 streaming HTTP proxy Component");
+  let component_type = component.component_type();
+  let imports = component_type.imports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
+  assert!(imports.contains(&"wasi:io/error@0.2.12"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:io/streams@0.2.12"), "imports: {imports:?}");
+  assert!(imports.contains(&"wasi:http/types@0.2.12"), "imports: {imports:?}");
+  let exports = component_type.exports(&engine).map(|(name, _)| name).collect::<Vec<_>>();
+  assert_eq!(exports, vec!["wasi:http/incoming-handler@0.2.12"]);
+}
+
+#[test]
+fn perceus_http_stream_validation_rejects_invalid_schemas_and_bounds() {
+  let dir = tempfile::tempdir().expect("temp dir");
+  let out = tempfile::tempdir().expect("out dir");
+
+  let bad_second_param = r#"
+{}
+  :about "|Invalid streaming schema fixture"
+  :package |app
+  :entries $ {} $ :default
+    {} (:description "|Bad schema") (:init-fn 'app.main/handle) (:mode :native) (:reload-fn 'app.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        'handle $ %{} 'CodeEntry (:doc "|Bad second param.")
+          :code $ quote $ defn handle (_req _extra)
+            Result :ok $ HttpResponse :status 200 :headers ([]) :body (HttpBody :empty)
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest String (-> (Result HttpResponse String))
+        'reload! $ %{} 'CodeEntry (:doc "|No-op reload.")
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc "|Bad schema ns.")
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Unit
+"#;
+  let bad_schema_path = dir.path().join("bad-schema.cirru");
+  fs::write(&bad_schema_path, bad_second_param).expect("write bad schema snapshot");
+  let res = calcit(
+    &[
+      bad_schema_path.to_str().unwrap(),
+      "wasi",
+      "--world",
+      "http",
+      "--perceus",
+      "--check-only",
+    ],
+    out.path(),
+  );
+  assert!(!res.status.success());
+  let err = String::from_utf8_lossy(&res.stderr);
+  assert!(err.contains("E_WASI_HTTP_ENTRY"), "expected E_WASI_HTTP_ENTRY, got:\n{err}");
+
+  let bad_zero_bound = STREAMING_HTTP_SNAPSHOT.replace(
+    "consume-readable-byte-stream body-stream 16 4 on-chunk",
+    "consume-readable-byte-stream body-stream 0 4 on-chunk",
+  );
+  let bad_zero_path = dir.path().join("bad-zero.cirru");
+  fs::write(&bad_zero_path, bad_zero_bound).expect("write bad zero bound snapshot");
+  let res = calcit(
+    &[bad_zero_path.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
+    out.path(),
+  );
+  assert!(!res.status.success());
+  let err = String::from_utf8_lossy(&res.stderr);
+  assert!(
+    err.contains("E_COMPONENT_STREAM_LITERAL_BOUND"),
+    "expected E_COMPONENT_STREAM_LITERAL_BOUND, got:\n{err}"
+  );
+
+  let bad_order = STREAMING_HTTP_SNAPSHOT.replace(
+    "consume-readable-byte-stream body-stream 16 4 on-chunk",
+    "consume-readable-byte-stream body-stream 8 16 on-chunk",
+  );
+  let bad_order_path = dir.path().join("bad-order.cirru");
+  fs::write(&bad_order_path, bad_order).expect("write bad order snapshot");
+  let res = calcit(
+    &[bad_order_path.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
+    out.path(),
+  );
+  assert!(!res.status.success());
+  let err = String::from_utf8_lossy(&res.stderr);
+  assert!(
+    err.contains("E_COMPONENT_STREAM_BOUND_ORDER"),
+    "expected E_COMPONENT_STREAM_BOUND_ORDER, got:\n{err}"
+  );
+}
+
+#[test]
+fn perceus_http_stream_live_wasmtime_serve_bounded_early_stop_and_large_body() {
+  let Some(wasmtime_cli) = require_wasmtime_cli() else {
+    eprintln!("skipping live Wasmtime Perceus HTTP streaming test: `wasmtime` CLI not found");
+    return;
+  };
+  // In sandboxed environments where ephemeral localhost TCP bind is blocked (`Operation not permitted`),
+  // skip cleanly unless `CALCIT_WASI_REQUIRE_LIVE_TOOLS=1` AND TCP bind is permitted.
+  if std::net::TcpListener::bind("127.0.0.1:0").is_err() {
+    eprintln!("skipping live `wasmtime serve` TCP test: localhost bind is blocked in current sandbox");
+    return;
+  }
+
+  let dir = tempfile::tempdir().expect("temp fixture dir");
+  let snapshot = dir.path().join("calcit.cirru");
+  fs::write(&snapshot, STREAMING_HTTP_SNAPSHOT).expect("write streaming snapshot");
+  let emit_dir = tempfile::tempdir().expect("emit dir");
+  let compile = calcit(
+    &[snapshot.to_str().unwrap(), "wasi", "--world", "http", "--perceus"],
+    emit_dir.path(),
+  );
+  assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
+  let wasm_path = emit_dir.path().join("program.wasm");
+
+  let (mut server, addr) = spawn_wasmtime_serve_ephemeral(&wasmtime_cli, &wasm_path);
+
+  let health = send_http(&mut server.0, addr, "GET", "/health", b"");
+  assert_eq!(health.status, 200);
+  assert_eq!(String::from_utf8_lossy(&health.body), "ok:1:true");
+
+  let empty = send_http(&mut server.0, addr, "POST", "/count", b"");
+  assert_eq!(empty.status, 200);
+  assert_eq!(String::from_utf8_lossy(&empty.body), "bytes=0,chunks=0,first=0");
+
+  let exact_payload: Vec<u8> = (1u8..=16u8).collect();
+  let exact = send_http(&mut server.0, addr, "POST", "/count", &exact_payload);
+  assert_eq!(exact.status, 200);
+  let exact_text = String::from_utf8_lossy(&exact.body);
+  assert!(
+    exact_text.starts_with("bytes=16,chunks=") && exact_text.ends_with(",first=1"),
+    "unexpected exact response: {exact_text}"
+  );
+
+  let overflow = send_http(&mut server.0, addr, "POST", "/count", &[b'x'; 17]);
+  assert_eq!(overflow.status, 413);
+  assert_eq!(String::from_utf8_lossy(&overflow.body), "total-limit");
+
+  let stopped = send_http(&mut server.0, addr, "POST", "/stop-early", &[b'a'; 32]);
+  assert_eq!(stopped.status, 200);
+  assert_eq!(String::from_utf8_lossy(&stopped.body), "stopped-bytes=8,chunks=2");
+
+  let large_len = 5 * 1024 * 1024;
+  let large_payload = vec![3u8; large_len];
+  let large = send_http(&mut server.0, addr, "POST", "/large", &large_payload);
+  assert_eq!(large.status, 200);
+  assert!(String::from_utf8_lossy(&large.body).starts_with(&format!("bytes={large_len},chunks=")));
+
+  let double_res = send_http(&mut server.0, addr, "POST", "/double-consume", b"hello");
+  assert_eq!(double_res.status, 200);
+  assert!(String::from_utf8_lossy(&double_res.body).starts_with("bytes=5,chunks="));
+
+  let health2 = send_http(&mut server.0, addr, "GET", "/health", b"");
+  assert_eq!(health2.status, 200);
+  assert_eq!(String::from_utf8_lossy(&health2.body), "ok:2:true");
+}

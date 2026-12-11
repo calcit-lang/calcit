@@ -2697,3 +2697,610 @@ fn perceus_wasi_preview1_clocks_and_csprng_zero_leaks() {
     .expect("__perceus_live_allocs");
   assert_eq!(live_fn.call(&mut store, ()).expect("live allocs"), 0);
 }
+
+#[test]
+fn wasi_http_streaming_5mib_bounded_early_stop_double_consume_and_zero_leaks() {
+  let snapshot = r#"
+{}
+  :about "|WASI HTTP streaming integration fixture"
+  :package |app
+  :entries $ {} $ :default
+    {} (:description "|Streaming HTTP handler") (:init-fn 'app.main/handle) (:mode :native) (:reload-fn 'app.main/reload!) (:target :wasm)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'app.main
+    %{} 'FileEntry
+      :defs $ {}
+        '*bytes $ %{} 'CodeEntry (:doc "|Accumulated bytes in current stream.")
+          :code $ quote $ defref *bytes 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*chunks $ %{} 'CodeEntry (:doc "|Accumulated chunk count in current stream.")
+          :code $ quote $ defref *chunks 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*first-ok $ %{} 'CodeEntry (:doc "|Tracks whether chunk bytes match expected bytes.")
+          :code $ quote $ defref *first-ok 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        '*hits $ %{} 'CodeEntry (:doc "|Request hit counter.")
+          :code $ quote $ defref *hits 0
+          :examples $ []
+          :schema $ quote $ Ref Number
+        'on-chunk $ %{} 'CodeEntry (:doc "|Accumulate chunk stats and continue reading.")
+          :code $ quote $ defn on-chunk (chunk)
+            reset! *bytes (&+ @*bytes (&buffer:count chunk))
+            reset! *chunks (&+ @*chunks 1)
+            when (&= chunk (&buffer 1 2 3 4))
+              reset! *first-ok 1
+            , true
+          :examples $ []
+          :schema $ quote $ Fn Buffer (-> Bool) (:features :state)
+        'plain-response $ %{} 'CodeEntry (:doc "|Plain text HTTP response.")
+          :code $ quote $ defn plain-response (status text)
+            HttpResponse :status status :headers ([] (HttpHeader :name |content-type :value "|text/plain; charset=utf-8")) :body (HttpBody :text text)
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> HttpResponse)
+        'reset-counters! $ %{} 'CodeEntry (:doc "|Reset per-request streaming accumulators.")
+          :code $ quote $ defn reset-counters! ()
+            reset! *bytes 0
+            reset! *chunks 0
+            reset! *first-ok 0
+            , &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit) (:features :state)
+        'handle $ %{} 'CodeEntry (:doc "|Streaming WASI HTTP handler.")
+          :code $ quote $ defn handle (req body-stream)
+            let
+                path $ :path req
+                empty-req-body? $ match (:body req)
+                  (:empty) true
+                  _ false
+              cond
+                (= path |/health)
+                  let
+                      next-hits $ &+ @*hits 1
+                    reset! *hits next-hits
+                    Result :ok $ plain-response 200 (str |ok: next-hits |: empty-req-body?)
+                (= path |/count)
+                  do
+                    reset-counters!
+                    match (consume-readable-byte-stream body-stream 16 4 on-chunk)
+                      (:ok _u)
+                        Result :ok $ plain-response 200 (str |bytes= @*bytes |,chunks= @*chunks |,first= @*first-ok)
+                      (:err err)
+                        match err
+                          (:total-limit) (Result :ok (plain-response 413 |total-limit))
+                (= path |/stop-early)
+                  do
+                    reset-counters!
+                    let
+                        stop-at 5
+                      match
+                        consume-readable-byte-stream body-stream 64 4
+                          fn (chunk)
+                            let
+                                next $ &+ @*bytes (&buffer:count chunk)
+                              reset! *bytes next
+                              reset! *chunks (&+ @*chunks 1)
+                              < next stop-at
+                        (:ok _u)
+                          Result :ok $ plain-response 200 (str |stopped-bytes= @*bytes |,chunks= @*chunks)
+                        (:err _err)
+                          Result :ok $ plain-response 413 |total-limit
+                (= path |/large)
+                  do
+                    reset-counters!
+                    match (consume-readable-byte-stream body-stream 6291456 65536 on-chunk)
+                      (:ok _u)
+                        Result :ok $ plain-response 200 (str |bytes= @*bytes |,chunks= @*chunks)
+                      (:err _err)
+                        Result :ok $ plain-response 413 |total-limit
+                (= path |/double-consume)
+                  do
+                    reset-counters!
+                    let
+                        first-res $ consume-readable-byte-stream body-stream 16 4 on-chunk
+                        second-res $ consume-readable-byte-stream body-stream 16 4 on-chunk
+                      match first-res
+                        (:ok _u1)
+                          match second-res
+                            (:ok _u2)
+                              Result :ok $ plain-response 200 (str |bytes= @*bytes |,chunks= @*chunks)
+                            (:err _e2)
+                              Result :ok $ plain-response 500 |second-err
+                        (:err _e1)
+                          Result :ok $ plain-response 413 |total-limit
+                true
+                  Result :ok $ plain-response 404 |not-found
+          :examples $ []
+          :schema $ quote $ Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String)) (:features :state)
+        'reload! $ %{} 'CodeEntry (:doc "|No-op reload.")
+          :code $ quote $ defn reload! () &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'CodeEntry (:doc "|Streaming HTTP service.")
+        :code $ quote $ ns app.main
+        :examples $ []
+        :schema $ quote Unit
+"#;
+
+  let (typed, prog_guard) = compile_snapshot_text_to_typed_program(
+    snapshot,
+    "app.main",
+    &[
+      "*bytes",
+      "*chunks",
+      "*first-ok",
+      "*hits",
+      "handle",
+      "on-chunk",
+      "plain-response",
+      "reload!",
+      "reset-counters!",
+    ],
+  );
+  let core_bytes = emit_perceus_wasm_module(
+    &typed,
+    &PerceusWasmOptions {
+      entry: Some(("app.main".to_owned(), "handle".to_owned())),
+      wasi: true,
+      boundary: WasmBoundary::Component,
+      world: WasiWorld::Http,
+      emit_core: true,
+      ..Default::default()
+    },
+  )
+  .expect("emit Perceus streaming HTTP core module");
+  drop(prog_guard);
+
+  struct StreamMockState {
+    inner: MockHttpHostState,
+    active_in_body: Option<i32>,
+    active_in_stream: Option<i32>,
+    limits: wasmtime::StoreLimits,
+  }
+
+  let engine = Engine::default();
+  let module = Module::new(&engine, &core_bytes).expect("compile Perceus streaming HTTP core module");
+  let mut linker = Linker::<StreamMockState>::new(&engine);
+
+  let ht = "wasi:http/types@0.2.12";
+  let io_s = "wasi:io/streams@0.2.12";
+  let io_e = "wasi:io/error@0.2.12";
+
+  let cabi_alloc = |caller: &mut Caller<'_, StreamMockState>, align: i32, size: i32| -> i32 {
+    if size == 0 {
+      return align;
+    }
+    let f = caller
+      .get_export("cabi_realloc")
+      .and_then(|e| e.into_func())
+      .expect("cabi_realloc")
+      .typed::<(i32, i32, i32, i32), i32>(&*caller)
+      .expect("typed cabi_realloc");
+    f.call(caller, (0, 0, align, size)).expect("call cabi_realloc")
+  };
+
+  linker
+    .func_wrap(
+      ht,
+      "[resource-drop]incoming-request",
+      |mut c: Caller<'_, StreamMockState>, h: i32| {
+        c.data_mut().inner.drop_handle(h, "incoming-request");
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.method",
+      |mut c: Caller<'_, StreamMockState>, _h: i32, retptr: i32| {
+        let m = c.data().inner.req_method;
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[retptr as usize] = m;
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.path-with-query",
+      move |mut c: Caller<'_, StreamMockState>, _h: i32, retptr: i32| {
+        let p = c.data().inner.req_path.as_bytes().to_vec();
+        let ptr = cabi_alloc(&mut c, 1, p.len() as i32);
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        if !p.is_empty() {
+          mem.data_mut(&mut c)[(ptr as usize)..(ptr as usize + p.len())].copy_from_slice(&p);
+        }
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp] = 1;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&ptr.to_le_bytes());
+        mem.data_mut(&mut c)[rp + 8..rp + 12].copy_from_slice(&(p.len() as i32).to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.headers",
+      |mut c: Caller<'_, StreamMockState>, _h: i32| -> i32 { c.data_mut().inner.alloc_handle() },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-request.consume",
+      |mut c: Caller<'_, StreamMockState>, _h: i32, retptr: i32| {
+        let bh = c.data_mut().inner.alloc_handle();
+        c.data_mut().active_in_body = Some(bh);
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp] = 0;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&bh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]incoming-body", |mut c: Caller<'_, StreamMockState>, h: i32| {
+      assert!(
+        c.data().active_in_stream.is_none(),
+        "WASI 0.2.12 violation: incoming-body dropped while child input-stream is still alive!"
+      );
+      assert_eq!(c.data_mut().active_in_body.take(), Some(h));
+      c.data_mut().inner.drop_handle(h, "incoming-body");
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]incoming-body.stream",
+      |mut c: Caller<'_, StreamMockState>, _h: i32, retptr: i32| {
+        let sh = c.data_mut().inner.alloc_handle();
+        c.data_mut().active_in_stream = Some(sh);
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp] = 0;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&sh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[constructor]fields", |mut c: Caller<'_, StreamMockState>| -> i32 {
+      let h = c.data_mut().inner.alloc_handle();
+      c.data_mut().inner.out_fields.insert(h, Vec::new());
+      h
+    })
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]fields", |mut c: Caller<'_, StreamMockState>, h: i32| {
+      c.data_mut().inner.out_fields.remove(&h);
+      c.data_mut().inner.drop_handle(h, "fields");
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]fields.entries",
+      move |mut c: Caller<'_, StreamMockState>, _h: i32, retptr: i32| {
+        let hdrs = c.data().inner.req_headers.clone();
+        let count = hdrs.len() as i32;
+        let arr_ptr = cabi_alloc(&mut c, 4, count * 16);
+        for (i, (k, v)) in hdrs.iter().enumerate() {
+          let kp = cabi_alloc(&mut c, 1, k.len() as i32);
+          let vp = cabi_alloc(&mut c, 1, v.len() as i32);
+          let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+          mem.data_mut(&mut c)[(kp as usize)..(kp as usize + k.len())].copy_from_slice(k.as_bytes());
+          mem.data_mut(&mut c)[(vp as usize)..(vp as usize + v.len())].copy_from_slice(v.as_bytes());
+          let base = (arr_ptr as usize) + i * 16;
+          mem.data_mut(&mut c)[base..base + 4].copy_from_slice(&kp.to_le_bytes());
+          mem.data_mut(&mut c)[base + 4..base + 8].copy_from_slice(&(k.len() as i32).to_le_bytes());
+          mem.data_mut(&mut c)[base + 8..base + 12].copy_from_slice(&vp.to_le_bytes());
+          mem.data_mut(&mut c)[base + 12..base + 16].copy_from_slice(&(v.len() as i32).to_le_bytes());
+        }
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp..rp + 4].copy_from_slice(&arr_ptr.to_le_bytes());
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&count.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]fields.append",
+      |mut c: Caller<'_, StreamMockState>, fh: i32, kp: i32, kl: i32, vp: i32, vl: i32, retptr: i32| {
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let k = std::str::from_utf8(&mem.data(&c)[(kp as usize)..((kp + kl) as usize)])
+          .unwrap()
+          .to_owned();
+        let v = std::str::from_utf8(&mem.data(&c)[(vp as usize)..((vp + vl) as usize)])
+          .unwrap()
+          .to_owned();
+        mem.data_mut(&mut c)[retptr as usize] = 0;
+        c.data_mut().inner.out_fields.get_mut(&fh).unwrap().push((k, v));
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[constructor]outgoing-response",
+      |mut c: Caller<'_, StreamMockState>, fh: i32| -> i32 {
+        let hdrs = c.data_mut().inner.out_fields.remove(&fh).unwrap_or_default();
+        c.data_mut().inner.drop_handle(fh, "fields(consumed by outgoing-response)");
+        let rh = c.data_mut().inner.alloc_handle();
+        c.data_mut().inner.out_responses.insert(rh, (200, hdrs));
+        rh
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[resource-drop]outgoing-response",
+      |mut c: Caller<'_, StreamMockState>, rh: i32| {
+        c.data_mut().inner.out_responses.remove(&rh);
+        c.data_mut().inner.drop_handle(rh, "outgoing-response");
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-response.set-status-code",
+      |mut c: Caller<'_, StreamMockState>, rh: i32, code: i32| -> i32 {
+        c.data_mut().inner.out_responses.get_mut(&rh).unwrap().0 = code as u16;
+        0
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-response.body",
+      |mut c: Caller<'_, StreamMockState>, _rh: i32, retptr: i32| {
+        let bh = c.data_mut().inner.alloc_handle();
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp] = 0;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&bh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(ht, "[resource-drop]outgoing-body", |mut c: Caller<'_, StreamMockState>, bh: i32| {
+      c.data_mut().inner.drop_handle(bh, "outgoing-body");
+    })
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[method]outgoing-body.write",
+      |mut c: Caller<'_, StreamMockState>, _bh: i32, retptr: i32| {
+        let sh = c.data_mut().inner.alloc_handle();
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        mem.data_mut(&mut c)[rp] = 0;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&sh.to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[static]outgoing-body.finish",
+      |mut c: Caller<'_, StreamMockState>, bh: i32, _has_tr: i32, _tr: i32, retptr: i32| {
+        c.data_mut().inner.drop_handle(bh, "outgoing-body(finish)");
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[retptr as usize] = 0;
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      ht,
+      "[static]response-outparam.set",
+      |mut c: Caller<'_, StreamMockState>,
+       out_h: i32,
+       disc: i32,
+       resp_h: i32,
+       _p3: i32,
+       _p4: i64,
+       _p5: i32,
+       _p6: i32,
+       _p7: i32,
+       _p8: i32| {
+        c.data_mut().inner.drop_handle(out_h, "response-outparam");
+        assert_eq!(disc, 0);
+        let (status, hdrs) = c.data_mut().inner.out_responses.remove(&resp_h).unwrap();
+        c.data_mut().inner.drop_handle(resp_h, "outgoing-response(consumed by outparam)");
+        c.data_mut().inner.last_status = status;
+        c.data_mut().inner.last_headers = hdrs;
+        c.data_mut().inner.last_body.clear();
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[method]input-stream.blocking-read",
+      move |mut c: Caller<'_, StreamMockState>, sh: i32, max_len: i64, retptr: i32| {
+        assert_eq!(
+          c.data().active_in_stream,
+          Some(sh),
+          "blocking-read called on inactive/dropped input-stream"
+        );
+        let off = c.data().inner.body_read_offset;
+        let total = c.data().inner.req_body.len();
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let rp = retptr as usize;
+        if off >= total {
+          mem.data_mut(&mut c)[rp] = 1;
+          mem.data_mut(&mut c)[rp + 4] = 1; // stream-error::closed
+          return;
+        }
+        // Serve up to `max_len` bytes (up to 65536 per read, matching Wasmtime HTTP chunks).
+        let n = (total - off).min(max_len as usize).min(65536);
+        let slice = c.data().inner.req_body[off..off + n].to_vec();
+        c.data_mut().inner.body_read_offset += n;
+        let ptr = cabi_alloc(&mut c, 1, n as i32);
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        mem.data_mut(&mut c)[(ptr as usize)..(ptr as usize + n)].copy_from_slice(&slice);
+        mem.data_mut(&mut c)[rp] = 0;
+        mem.data_mut(&mut c)[rp + 4..rp + 8].copy_from_slice(&ptr.to_le_bytes());
+        mem.data_mut(&mut c)[rp + 8..rp + 12].copy_from_slice(&(n as i32).to_le_bytes());
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[resource-drop]input-stream",
+      |mut c: Caller<'_, StreamMockState>, sh: i32| {
+        assert_eq!(c.data_mut().active_in_stream.take(), Some(sh));
+        c.data_mut().inner.drop_handle(sh, "input-stream");
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[method]output-stream.blocking-write-and-flush",
+      |mut c: Caller<'_, StreamMockState>, _sh: i32, ptr: i32, len: i32, retptr: i32| {
+        let mem = c.get_export("memory").and_then(|e| e.into_memory()).unwrap();
+        let bytes = mem.data(&c)[(ptr as usize)..((ptr + len) as usize)].to_vec();
+        mem.data_mut(&mut c)[retptr as usize] = 0;
+        c.data_mut().inner.last_body.extend_from_slice(&bytes);
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(
+      io_s,
+      "[resource-drop]output-stream",
+      |mut c: Caller<'_, StreamMockState>, sh: i32| {
+        c.data_mut().inner.drop_handle(sh, "output-stream");
+      },
+    )
+    .unwrap();
+  linker
+    .func_wrap(io_e, "[resource-drop]error", |mut c: Caller<'_, StreamMockState>, eh: i32| {
+      c.data_mut().inner.drop_handle(eh, "io-error");
+    })
+    .unwrap();
+
+  // Enforce strict 8 MiB max linear memory limit (matching `-W max-memory-size=8388608`) while streaming 5 MiB!
+  let mut store = Store::new(
+    &engine,
+    StreamMockState {
+      inner: MockHttpHostState::default(),
+      active_in_body: None,
+      active_in_stream: None,
+      limits: wasmtime::StoreLimitsBuilder::new().memory_size(8 * 1024 * 1024).build(),
+    },
+  );
+  store.limiter(|s| &mut s.limits);
+
+  let instance = linker
+    .instantiate(&mut store, &module)
+    .expect("instantiate streaming HTTP core module");
+  let memory = instance.get_memory(&mut store, "memory").expect("memory");
+  let handle_fn = instance
+    .get_typed_func::<(i32, i32), ()>(&mut store, "wasi:http/incoming-handler@0.2.12#handle")
+    .expect("incoming-handler#handle");
+  let live_allocs = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_live_allocs")
+    .expect("__perceus_live_allocs");
+  let heap_ptr = instance
+    .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+    .expect("__perceus_heap_ptr");
+
+  let call_req = |store: &mut Store<StreamMockState>, method: u8, path: &str, body: Vec<u8>| -> (u16, String, usize) {
+    {
+      let st = &mut store.data_mut().inner;
+      st.req_method = method;
+      st.req_path = path.to_owned();
+      st.req_headers = vec![("host".to_owned(), "127.0.0.1".to_owned())];
+      st.req_body = body;
+      st.body_read_offset = 0;
+    }
+    let req_h = store.data_mut().inner.alloc_handle();
+    let out_h = store.data_mut().inner.alloc_handle();
+    handle_fn.call(&mut *store, (req_h, out_h)).expect("execute streaming HTTP request");
+    assert!(
+      store.data().inner.live_handles.is_empty(),
+      "host WASI handles leaked on {path}: {:?}",
+      store.data().inner.live_handles
+    );
+    assert!(store.data().active_in_stream.is_none());
+    assert!(store.data().active_in_body.is_none());
+    let status = store.data().inner.last_status;
+    let text = String::from_utf8(store.data().inner.last_body.clone()).expect("UTF-8 response body");
+    let read_off = store.data().inner.body_read_offset;
+    (status, text, read_off)
+  };
+
+  // 1. Unconsumed stream route: skips consume-readable-byte-stream, drops input-stream before incoming-body!
+  let (st, body, read_off) = call_req(&mut store, 0, "/health", b"ignored-unconsumed-payload".to_vec());
+  assert_eq!((st, body.as_str(), read_off), (200, "ok:1:true", 0));
+
+  // 2. Empty body stream.
+  let (st, body, _) = call_req(&mut store, 2, "/count", Vec::new());
+  assert_eq!((st, body.as_str()), (200, "bytes=0,chunks=0,first=0"));
+
+  // 3. Exact 16-byte stream across 4 chunks of 4 bytes (first chunk == [1,2,3,4] verified via Buffer `&=`).
+  let (st, body, read_off) = call_req(&mut store, 2, "/count", (1u8..=16u8).collect());
+  assert_eq!((st, body.as_str(), read_off), (200, "bytes=16,chunks=4,first=1", 16));
+
+  // 4. Overflow by 1 byte (17 > 16) -> StreamConsumeError :total-limit -> 413 without reading remainder!
+  let (st, body, read_off) = call_req(&mut store, 2, "/count", vec![b'x'; 64]);
+  assert_eq!((st, body.as_str()), (413, "total-limit"));
+  assert_eq!(read_off, 17, "total-limit probe must stop immediately at max_total + 1 (17 bytes)");
+
+  // 5. Early stop via inline closure returning false once >= 5 bytes read out of 32 bytes.
+  let (st, body, read_off) = call_req(&mut store, 2, "/stop-early", vec![b'a'; 32]);
+  assert_eq!((st, body.as_str(), read_off), (200, "stopped-bytes=8,chunks=2", 8));
+
+  // 6. Large 5 MiB (5,242,880 bytes > 4 MiB buffered cap) streamed in 80 x 64 KiB chunks under 8 MiB memory limit!
+  let large_len = 5 * 1024 * 1024;
+  let (st, body, read_off) = call_req(&mut store, 2, "/large", vec![3u8; large_len]);
+  assert_eq!((st, body.as_str(), read_off), (200, "bytes=5242880,chunks=80", large_len));
+  assert!(
+    memory.data_size(&store) <= 2 * 1024 * 1024,
+    "5 MiB chunked stream must reuse >= 1 KiB free-list blocks without growing memory linearly (actual: {} bytes)",
+    memory.data_size(&store)
+  );
+
+  // 7. Double consume on the same ReadableByteStream is idempotent (no double-drop or trap).
+  let (st, body, read_off) = call_req(&mut store, 2, "/double-consume", b"hello".to_vec());
+  assert_eq!((st, body.as_str(), read_off), (200, "bytes=5,chunks=2", 5));
+
+  // 8. 50-turn steady-state streaming loop: flat heap_ptr and zero page growth.
+  let steady_pages = memory.size(&store);
+  let steady_heap = heap_ptr.call(&mut store, ()).unwrap();
+  for _ in 0..50 {
+    let (st, body, _) = call_req(&mut store, 2, "/large", vec![7u8; 256 * 1024]);
+    assert_eq!((st, body.as_str()), (200, "bytes=262144,chunks=4"));
+  }
+  assert_eq!(
+    memory.size(&store),
+    steady_pages,
+    "zero linear memory growth across 50 streaming turns"
+  );
+  assert_eq!(
+    heap_ptr.call(&mut store, ()).unwrap(),
+    steady_heap,
+    "flat Perceus heap_ptr across 50 streaming turns"
+  );
+
+  // 9. Follow-up /health confirms *hits persisted cleanly; verify only the 4 module-level `defref`s remain live!
+  let (st, body, _) = call_req(&mut store, 0, "/health", Vec::new());
+  assert_eq!((st, body.as_str()), (200, "ok:2:true"));
+  assert_eq!(
+    live_allocs.call(&mut store, ()).unwrap(),
+    0,
+    "module-level scalar defrefs live in WASM globals; __perceus_live_allocs() must be strictly 0!"
+  );
+}

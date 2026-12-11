@@ -6593,6 +6593,48 @@ fn verify_direct_call(
       "&call-spread" | "apply" => {
         return verify_call_spread_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
       }
+      "&assert-numeric" => {
+        if arg_tys.len() != 1 {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::ArityMismatch,
+            format!("{label} expects 1 argument, got {}", arg_tys.len()),
+          );
+          return None;
+        }
+        let target_ty = expected_ret_hint.clone();
+        let unfolded_target = ctx.env.unfold_type_alias(&target_ty, ctx.ns);
+        if !matches!(unfolded_target.as_ref(), CalcitTypeAnnotation::Numeric(_)) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "{label} requires a refined `Numeric` target type, got `{}`",
+              target_ty.to_brief_string()
+            ),
+          );
+          return None;
+        }
+        let arg_ty = &arg_tys[0];
+        let unfolded_arg = ctx.env.unfold_type_alias(arg_ty, ctx.ns);
+        if !matches!(
+          unfolded_arg.as_ref(),
+          CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_) | CalcitTypeAnnotation::Never
+        ) {
+          push_err(
+            errors,
+            ctx.owner,
+            CoreLintErrorKind::TypeMismatch,
+            format!(
+              "{label} requires a `Number` or `Numeric` operand, got `{}`",
+              arg_ty.to_brief_string()
+            ),
+          );
+        }
+        return Some(target_ty);
+      }
       "&try-catch" | "&try-catch-async" => {
         return verify_try_catch_direct_call(ctx, arg_tys, expected_ret_hint, label, errors);
       }

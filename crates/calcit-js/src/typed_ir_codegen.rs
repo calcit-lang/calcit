@@ -5057,6 +5057,7 @@ fn emit_core_call_direct(def: &str, args: &[TypedExpr], ctx: &mut EmitContext<'_
     ("println" | "echo", xs) => {
       format!("(console.log($printableLine({})), undefined)", xs.join(", "))
     }
+    ("&assert-numeric", [val]) => val.clone(),
     ("eprintln", xs) => {
       format!("(console.error($printableLine({})), undefined)", xs.join(", "))
     }
