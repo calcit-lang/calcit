@@ -3394,7 +3394,7 @@ fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() 
   let snapshot_path = root.path().join("calcit.cirru");
   let extra =
     "        'Loop $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftype Loop $ Fn (-> Loop)\n          :examples $ []\n";
-  let body = "            let\n                f $ js-cast raw-fn! Loop\n              , 0";
+  let body = "            let\n                f $ js-cast raw-fn! (Fn (-> Loop))\n              , 0";
   fs::write(&snapshot_path, with_extra_js_cast_defs(js_cast_fn_snapshot(body), extra)).expect("write snapshot");
   let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out"));
   let text = format!(
@@ -3408,4 +3408,8 @@ fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() 
   );
   assert!(!output.status.success(), "self-referencing alias must be rejected: {text}");
   assert!(text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {text}");
+  assert!(
+    text.contains("nests deeper"),
+    "expected the depth-limit diagnostic, not a plain TypeRef rejection: {text}"
+  );
 }
