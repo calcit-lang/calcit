@@ -15,6 +15,66 @@ fn run_calcit_js_typed_ir(home: &Path, snapshot: &Path, emit_path: &Path) -> Out
 }
 
 #[test]
+fn typed_ir_js_cli_joins_named_union_map_and_callback_without_accepting_invalid_values() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+  let snapshot = include_str!("fixtures/nested_union_map_callback.cirru");
+  fs::write(&snapshot_path, snapshot).expect("write snapshot");
+
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "typed JS generation failed:\n{}",
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let node = Command::new("node")
+    .args([
+      "--input-type=module",
+      "-e",
+      r#"
+import assert from 'node:assert/strict';
+import { choose } from './app.main.mjs';
+const immediate = choose('GET');
+let delayed;
+choose('POST')(value => { delayed = value; });
+for (const value of [immediate, delayed]) {
+  assert.equal(value.get(Symbol.for(':code')), 200);
+  assert.equal(value.get(Symbol.for(':body')), 'ok');
+}
+const missing = choose('OTHER');
+assert.equal(missing.get(Symbol.for(':code')), 404);
+assert.equal(missing.get(Symbol.for(':body')), 'missing');
+"#,
+    ])
+    .current_dir(&emit_path)
+    .output()
+    .expect("run generated JavaScript");
+  assert!(
+    node.status.success(),
+    "generated JS failed:\n{}",
+    String::from_utf8_lossy(&node.stderr)
+  );
+
+  let short_names = snapshot.replacen("(Map Tag app.main/ResponseField)", "(Map Tag ResponseField)", 2);
+  assert_ne!(short_names, snapshot, "fixture must contain named union members");
+  fs::write(&snapshot_path, &short_names).expect("write short-name snapshot");
+  let short_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("short-js"));
+  assert!(
+    short_output.status.success(),
+    "short-name union failed:\n{}",
+    String::from_utf8_lossy(&short_output.stderr)
+  );
+
+  let (before, after) = short_names.rsplit_once("(:body |ok)").expect("immediate map value in fixture");
+  let invalid = format!("{before}(:body true){after}");
+  fs::write(&snapshot_path, invalid).expect("write invalid snapshot");
+  let invalid_output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("invalid-js"));
+  assert!(!invalid_output.status.success(), "a Boolean outside ResponseField must be rejected");
+  assert!(String::from_utf8_lossy(&invalid_output.stderr).contains("E_FN_RETURN_UNPROVEN"));
+}
+
+#[test]
 fn typed_ir_js_cli_emits_and_runs_static_core_program_in_node() {
   let root = tempfile::tempdir().expect("create temp workspace");
   let snapshot_path = root.path().join("calcit.cirru");

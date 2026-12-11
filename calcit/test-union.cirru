@@ -144,6 +144,14 @@
           :code $ quote $ def PointAlias Point
           :examples $ []
           :schema $ quote StructDef
+        'Reply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Reply (Map Tag test-union.main/ReplyField) String
+          :examples $ []
+          :schema $ quote UnionDef
+        'ReplyField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ReplyField Number String (Map String String)
+          :examples $ []
+          :schema $ quote UnionDef
         'RouteSegment $ %{} 'CodeEntry
           :doc "|A route pattern segment: literal text, a Symbol parameter, or a Tag parameter."
           :code $ quote $ defunion RouteSegment String Symbol Tag
@@ -304,6 +312,22 @@
               (HostBlob _blob) |blob
           :examples $ []
           :schema $ quote $ Fn UploadInput (-> String)
+        'equal-branch-reply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn equal-branch-reply (ok)
+            if ok
+              {} (:code 200) (:body |ok)
+              {} (:code 200) (:body |ok)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> test-union.main/Reply)
+          :tests $ [] $ %{} 'TestEntry (:name |equal-branches-keep-declared-nested-union)
+            :code $ quote $ do
+              assert=
+                {} (:code 200) (:body |ok)
+                equal-branch-reply true
+              assert=
+                {} (:code 200) (:body |ok)
+                equal-branch-reply false
+            :tags $ #{} :union :unit
         'erased-cells $ %{} 'CodeEntry
           :doc "|Restores a value from a type-erased cache without checking it, so `%::` has to."
           :code $ quote $ defn erased-cells (x) (unsafe-coerce x 'Cells)

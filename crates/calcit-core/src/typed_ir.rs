@@ -4848,8 +4848,12 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
         || (!is_dynamic_expr_type(&then_branch.ty) && then_branch.ty.as_ref().is_proven_for(expected.as_ref()));
       let else_ok = matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
         || (!is_dynamic_expr_type(&else_branch.ty) && else_branch.ty.as_ref().is_proven_for(expected.as_ref()));
-      if then_ok && else_ok && (is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))) {
-        expr.ty = expected.clone();
+      if then_ok && else_ok {
+        if then_branch.ty == else_branch.ty {
+          expr.ty = then_branch.ty.clone();
+        } else if is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_)) {
+          expr.ty = expected.clone();
+        }
       }
       return;
     }
@@ -4963,7 +4967,12 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
     },
     _ => {
       if matches!(&expr.kind, TypedExprKind::MapLiteral { entries, .. } if !entries.is_empty()) {
-        try_coerce_map_literal_to_union(expr, &expanded);
+        // Preserve the named union: expanding its schema can yield the
+        // `UnionDef` constructor type rather than its value members.
+        try_coerce_map_literal_to_union(expr, expected);
+        if expected != &expanded {
+          try_coerce_map_literal_to_union(expr, &expanded);
+        }
       }
     }
   }
@@ -5017,8 +5026,14 @@ fn try_coerce_map_literal_to_union(expr: &mut TypedExpr, expanded: &Arc<CalcitTy
   let Some(u) = union_def else {
     return;
   };
+  let declaring_ns = u.definition_ref().and_then(|r| r.rsplit_once('/').map(|(ns, _)| ns));
   let mut map_members: Vec<Arc<CalcitTypeAnnotation>> = Vec::new();
   for m in u.members() {
+    let m = if let Some(ns) = declaring_ns {
+      qualify_schema_type_refs_in_ns(&m, ns)
+    } else {
+      m
+    };
     let exp_m = CalcitTypeAnnotation::expand_schema_alias(&m);
     if matches!(exp_m.as_ref(), CalcitTypeAnnotation::Map(_, _)) && !map_members.iter().any(|existing| existing == &m) {
       map_members.push(m);
@@ -15671,6 +15686,57 @@ mod tests {
     assert!(
       errs.iter().any(|e| e.contains("[type-mismatch]")),
       "independent TypeMismatch error must still be preserved: {errs:?}"
+    );
+  }
+
+  #[test]
+  fn if_with_equal_map_branches_keeps_the_branch_type_under_a_declared_nested_union() {
+    let _guard = program::lock_program_test_state();
+    let snapshot_text = r#"{} (:package |demo-equal-branch)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.eq/main!) (:mode :native) (:reload-fn 'demo.eq/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.eq
+    %{} 'FileEntry
+      :defs $ {}
+        'ReplyField $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion ReplyField Number String (Map String String)
+          :examples $ []
+          :schema $ quote UnionDef
+        'Reply $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion Reply (Map Tag demo.eq/ReplyField) String
+          :examples $ []
+          :schema $ quote UnionDef
+        'pick $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pick (ok)
+            if ok
+              {} (:code 200) (:body |ok)
+              {} (:code 200) (:body |ok)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> demo.eq/Reply)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! () (pick true) &unit
+          :examples $ []
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.eq
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.eq", &["ReplyField", "Reply", "pick", "main!"]);
+    let TypedDefKind::Function(pick_fn) = &ir.modules["demo.eq"].defs["pick"].kind else {
+      panic!("expected Function for pick");
+    };
+    let TypedExprKind::If {
+      then_branch, else_branch, ..
+    } = &pick_fn.body[0].kind
+    else {
+      panic!("expected If as the body of pick, got {:?}", pick_fn.body[0].kind);
+    };
+    assert_eq!(then_branch.ty, else_branch.ty, "the two literal branches synthesize the same type");
+    assert_eq!(
+      pick_fn.body[0].ty, then_branch.ty,
+      "equal branches must keep their own type rather than being widened to the declared union"
     );
   }
 }
