@@ -3364,3 +3364,48 @@ fn typed_ir_js_cli_js_cast_throws_on_non_function_and_uncast_call_is_rejected() 
   assert!(!rejected.status.success(), "uncast host call must be rejected: {text}");
   assert!(text.contains("js-cast"), "diagnostic must point at js-cast: {text}");
 }
+
+fn with_extra_js_cast_defs(snapshot: String, extra: &str) -> String {
+  snapshot.replace("        'main! $", &format!("{extra}        'main! $"))
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_unit_alias_return_keeps_unit_wrapper() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+  let extra = "        'Void $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftype Void Unit\n          :examples $ []\n";
+  let body = "            let\n                f $ js-cast raw-fn! (Fn String Number (-> Void))\n                _r $ f |abc 4\n              , 7";
+  fs::write(&snapshot_path, with_extra_js_cast_defs(js_cast_fn_snapshot(body), extra)).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let emitted = fs::read_to_string(emit_path.join("demo.main.mjs")).expect("read emitted module");
+  assert!(
+    emitted.contains(", true, false)") && emitted.contains("$jsCastFn("),
+    "a `Unit` alias return must select the Unit-normalizing wrapper:\n{emitted}"
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let extra =
+    "        'Loop $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftype Loop $ Fn (-> Loop)\n          :examples $ []\n";
+  let body = "            let\n                f $ js-cast raw-fn! Loop\n              , 0";
+  fs::write(&snapshot_path, with_extra_js_cast_defs(js_cast_fn_snapshot(body), extra)).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out"));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(
+    output.status.code().is_some(),
+    "validator must terminate instead of aborting: {text}"
+  );
+  assert!(!output.status.success(), "self-referencing alias must be rejected: {text}");
+  assert!(text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {text}");
+}

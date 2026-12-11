@@ -60,7 +60,7 @@ pub(super) fn preprocess_js_cast(
       target.to_calcit()
     }
     CalcitTypeAnnotation::Fn(fn_sig) => {
-      validate_js_cast_fn_signature(fn_sig, syntax_name, &location, ctx)?;
+      validate_js_cast_fn_signature(fn_sig, syntax_name, &location, ctx, 0)?;
       let qualified = qualify_js_cast_fn_for_source(&target);
       CalcitTypeAnnotation::edn_type_to_calcit(&qualified.to_type_edn())
     }
@@ -133,12 +133,16 @@ fn is_core_js_ffi_opaque_type(ty: &CalcitTypeAnnotation) -> bool {
   }
 }
 
+/// Maximum nesting of `Fn` signatures (including alias expansion) accepted by `js-cast`.
+const JS_CAST_FN_MAX_DEPTH: usize = 16;
+
 fn validate_js_cast_fn_abi_type(
   ty: &CalcitTypeAnnotation,
   syntax_name: &str,
   role: &str,
   location: &Option<NodeLocation>,
   ctx: &PreprocessContext,
+  depth: usize,
 ) -> Result<(), CalcitErr> {
   if is_core_js_ffi_opaque_type(ty) {
     return Ok(());
@@ -154,7 +158,7 @@ fn validate_js_cast_fn_abi_type(
     | CalcitTypeAnnotation::Unit
     | CalcitTypeAnnotation::JsObject => Ok(()),
     CalcitTypeAnnotation::Nullable(inner, NullableOrigin::JsHost) => {
-      validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx)
+      validate_js_cast_fn_abi_type(inner, syntax_name, role, location, ctx, depth)
     }
     CalcitTypeAnnotation::Trait(trait_def) => validate_external_object_trait_target(trait_def, syntax_name, location, ctx),
     CalcitTypeAnnotation::TypeRef(..) => {
@@ -173,7 +177,7 @@ fn validate_js_cast_fn_abi_type(
         ))
       }
     }
-    CalcitTypeAnnotation::Fn(inner_sig) => validate_js_cast_fn_signature(inner_sig, syntax_name, location, ctx),
+    CalcitTypeAnnotation::Fn(inner_sig) => validate_js_cast_fn_signature(inner_sig, syntax_name, location, ctx, depth + 1),
     _ => Err(CalcitErr::use_msg_stack_location_with_code(
       CalcitErrKind::Type,
       format!(
@@ -192,10 +196,16 @@ fn validate_js_cast_fn_signature(
   syntax_name: &str,
   location: &Option<NodeLocation>,
   ctx: &PreprocessContext,
+  depth: usize,
 ) -> Result<(), CalcitErr> {
   let fail = |message| {
     CalcitErr::use_msg_stack_location_with_code(CalcitErrKind::Type, message, "E_JS_CAST_TARGET", ctx.call_stack, location.clone())
   };
+  if depth > JS_CAST_FN_MAX_DEPTH {
+    return Err(fail(format!(
+      "{syntax_name} `Fn` target nests deeper than {JS_CAST_FN_MAX_DEPTH} levels; self-referencing `Fn` aliases are not a closed JS FFI signature"
+    )));
+  }
   if matches!(fn_sig.fn_kind, SchemaKind::Macro) {
     return Err(fail(format!("{syntax_name} `Fn` target cannot be a macro schema")));
   }
@@ -213,9 +223,9 @@ fn validate_js_cast_fn_signature(
     )));
   }
   for (idx, arg) in fn_sig.arg_types.iter().enumerate() {
-    validate_js_cast_fn_abi_type(arg, syntax_name, &format!("argument {}", idx + 1), location, ctx)?;
+    validate_js_cast_fn_abi_type(arg, syntax_name, &format!("argument {}", idx + 1), location, ctx, depth)?;
   }
-  validate_js_cast_fn_abi_type(&fn_sig.return_type, syntax_name, "return", location, ctx)
+  validate_js_cast_fn_abi_type(&fn_sig.return_type, syntax_name, "return", location, ctx, depth)
 }
 
 fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTypeAnnotation> {
@@ -248,7 +258,16 @@ fn qualify_js_cast_fn_for_source(ty: &Arc<CalcitTypeAnnotation>) -> Arc<CalcitTy
     CalcitTypeAnnotation::Fn(signature) => {
       let mut signature = signature.as_ref().clone();
       signature.arg_types = signature.arg_types.iter().map(mapped).collect();
-      signature.return_type = mapped(&signature.return_type);
+      // A `Unit` alias must reach codegen as literal `Unit`, which selects the wrapper
+      // that normalizes the host return value.
+      signature.return_type = if matches!(
+        CalcitTypeAnnotation::expand_schema_alias(&signature.return_type).as_ref(),
+        CalcitTypeAnnotation::Unit
+      ) {
+        Arc::new(CalcitTypeAnnotation::Unit)
+      } else {
+        mapped(&signature.return_type)
+      };
       signature.guard = signature.guard.as_ref().map(mapped);
       signature.rest_type = signature.rest_type.as_ref().map(mapped);
       CalcitTypeAnnotation::Fn(Arc::new(signature))
