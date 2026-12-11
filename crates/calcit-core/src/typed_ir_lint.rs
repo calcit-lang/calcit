@@ -1001,10 +1001,17 @@ impl<'a> CoreLintEnv<'a> {
         self.harvest_expr(value, ns);
       }
       TypedExprKind::JsHostBoundary(op) => {
-        if let crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } =
-          op
-        {
-          self.register_trait(None, trait_def);
+        match op {
+          crate::typed_ir::TypedJsHostOp::JsCast { trait_def, .. } | crate::typed_ir::TypedJsHostOp::TryJsCast { trait_def, .. } => {
+            self.register_trait(None, trait_def);
+          }
+          crate::typed_ir::TypedJsHostOp::JsCastFn { fn_sig, .. } => {
+            for arg in &fn_sig.arg_types {
+              self.harvest_type(arg, ns);
+            }
+            self.harvest_type(&fn_sig.return_type, ns);
+          }
+          _ => {}
         }
         op.for_each_child(|child| self.harvest_expr(child, ns));
       }
@@ -4231,15 +4238,22 @@ fn verify_expr_inner(
       }
 
       let Some(fn_sig) = env.resolve_to_fn(&callee_ty, ns) else {
-        push_err(
-          errors,
-          owner,
-          CoreLintErrorKind::TypeMismatch,
+        let is_js_host_callee = matches!(unfolded_callee.as_ref(), CalcitTypeAnnotation::JsObject)
+          || env
+            .resolve_struct(unfolded_callee.as_ref(), ns)
+            .is_some_and(|(s, _)| s.definition_ref.as_deref() == Some("calcit.core/JsCallable"));
+        let msg = if is_js_host_callee {
+          format!(
+            "dynamic call target must have a closed `Fn` type, got `{}` (narrow JS host functions with `js-cast` / `try-js-cast` to a closed `Fn` signature inside a `:features :js-ffi` adapter, or declare a `defexternal` host trait / `:ffi :js` binding)",
+            callee_ty.to_brief_string()
+          )
+        } else {
           format!(
             "dynamic call target must have a closed `Fn` type, got `{}`",
             callee_ty.to_brief_string()
-          ),
-        );
+          )
+        };
+        push_err(errors, owner, CoreLintErrorKind::TypeMismatch, msg);
         return None;
       };
 

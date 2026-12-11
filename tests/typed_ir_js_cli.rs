@@ -3260,3 +3260,156 @@ fn typed_ir_js_reports_diagnostic_coordinates_and_multiple_errors_in_single_pass
     "expected structured location on core_lint.errors: {core_lint_errors:?}"
   );
 }
+
+fn js_cast_fn_snapshot(main_body: &str) -> String {
+  format!(
+    r#"{{}} (:package |js-cast-fn)
+  :entries $ {{}} $ :default
+    {{}} (:description |) (:init-fn 'demo.main/main!) (:mode :js) (:reload-fn 'demo.main/main!) (:target :node)
+      :feature-policy $ {{}}
+      :modules $ []
+      :type-slots $ {{}}
+  :files $ {{}}
+    'demo.main $ %{{}} 'FileEntry
+      :defs $ {{}}
+        'main! $ %{{}} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+{main_body}
+          :examples $ []
+          :schema $ quote $ Fn (-> Number) (:features :js-ffi)
+      :ns $ %{{}} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.main
+          :require
+            |hudpkg :default raw-fn!
+            |numpkg :default raw-num!
+"#
+  )
+}
+
+fn stage_js_cast_packages(root: &Path) {
+  for (name, source) in [
+    ("hudpkg", "export default function hud(text, n) { return text.length + n; }\n"),
+    ("numpkg", "export default 42;\n"),
+  ] {
+    let dir = root.join("node_modules").join(name);
+    fs::create_dir_all(&dir).expect("create package dir");
+    fs::write(
+      dir.join("package.json"),
+      format!("{{\"name\":\"{name}\",\"type\":\"module\",\"main\":\"index.js\"}}"),
+    )
+    .expect("write package.json");
+    fs::write(dir.join("index.js"), source).expect("write package index");
+  }
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_closed_fn_narrows_npm_default_export() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+  let body = "            let\n                f $ js-cast raw-fn! (Fn String Number (-> Number))\n                maybe $ try-js-cast raw-num! (Fn String Number (-> Number))\n                miss $ match maybe\n                  (:some _g) 0\n                  (:none) 100\n              + (f |abc 4) miss";
+  fs::write(&snapshot_path, js_cast_fn_snapshot(body)).expect("write snapshot");
+
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(
+    output.status.success(),
+    "calcit js failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  let node_out = Command::new("node").arg(emit_path.join("main.mjs")).output().expect("run node");
+  assert!(
+    node_out.status.success(),
+    "node failed:\nstdout:\n{}\nstderr:\n{}",
+    String::from_utf8_lossy(&node_out.stdout),
+    String::from_utf8_lossy(&node_out.stderr)
+  );
+  assert_eq!(String::from_utf8_lossy(&node_out.stdout).trim(), "107");
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_throws_on_non_function_and_uncast_call_is_rejected() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+
+  // `js-cast` on a non-function default export must throw at runtime.
+  let throwing = "            let\n                f $ js-cast raw-num! (Fn String Number (-> Number))\n              f |abc 4";
+  fs::write(&snapshot_path, js_cast_fn_snapshot(throwing)).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let node_out = Command::new("node").arg(emit_path.join("main.mjs")).output().expect("run node");
+  assert!(!node_out.status.success(), "js-cast on a non-function must fail at runtime");
+  assert!(String::from_utf8_lossy(&node_out.stderr).contains("expected a JavaScript function"));
+
+  // Non-ABI signatures (here a Calcit `List` parameter) are rejected at the cast.
+  let bad_abi = "            let\n                f $ js-cast raw-fn! (Fn (List Number) Number (-> Number))\n              , 0";
+  fs::write(&snapshot_path, js_cast_fn_snapshot(bad_abi)).expect("write snapshot");
+  let bad = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-abi"));
+  let bad_text = format!("{}{}", String::from_utf8_lossy(&bad.stdout), String::from_utf8_lossy(&bad.stderr));
+  assert!(!bad.status.success(), "non-ABI Fn target must be rejected: {bad_text}");
+  assert!(bad_text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {bad_text}");
+
+  // An uncast call on the imported default must be rejected with an actionable hint.
+  let uncast = "            let\n                r $ raw-fn! |abc 4\n              , 0";
+  fs::write(&snapshot_path, js_cast_fn_snapshot(uncast)).expect("write snapshot");
+  let rejected = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out-2"));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&rejected.stdout),
+    String::from_utf8_lossy(&rejected.stderr)
+  );
+  assert!(!rejected.status.success(), "uncast host call must be rejected: {text}");
+  assert!(text.contains("js-cast"), "diagnostic must point at js-cast: {text}");
+}
+
+fn with_extra_js_cast_defs(snapshot: String, extra: &str) -> String {
+  snapshot.replace("        'main! $", &format!("{extra}        'main! $"))
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_unit_alias_return_keeps_unit_wrapper() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let emit_path = root.path().join("js-out");
+  let extra = "        'Void $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftype Void Unit\n          :examples $ []\n";
+  let body = "            let\n                f $ js-cast raw-fn! (Fn String Number (-> Void))\n                _r $ f |abc 4\n              , 7";
+  fs::write(&snapshot_path, with_extra_js_cast_defs(js_cast_fn_snapshot(body), extra)).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &emit_path);
+  assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+  let emitted = fs::read_to_string(emit_path.join("demo.main.mjs")).expect("read emitted module");
+  assert!(
+    emitted.contains(", true, false)") && emitted.contains("$jsCastFn("),
+    "a `Unit` alias return must select the Unit-normalizing wrapper:\n{emitted}"
+  );
+}
+
+#[test]
+fn typed_ir_js_cli_js_cast_rejects_self_referencing_fn_alias_without_crashing() {
+  let root = tempfile::tempdir().expect("create temp workspace");
+  stage_js_cast_packages(root.path());
+  let snapshot_path = root.path().join("calcit.cirru");
+  let extra =
+    "        'Loop $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ deftype Loop $ Fn (-> Loop)\n          :examples $ []\n";
+  let body = "            let\n                f $ js-cast raw-fn! (Fn (-> Loop))\n              , 0";
+  fs::write(&snapshot_path, with_extra_js_cast_defs(js_cast_fn_snapshot(body), extra)).expect("write snapshot");
+  let output = run_calcit_js_typed_ir(root.path(), &snapshot_path, &root.path().join("js-out"));
+  let text = format!(
+    "{}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert!(
+    output.status.code().is_some(),
+    "validator must terminate instead of aborting: {text}"
+  );
+  assert!(!output.status.success(), "self-referencing alias must be rejected: {text}");
+  assert!(text.contains("E_JS_CAST_TARGET"), "expected E_JS_CAST_TARGET: {text}");
+  assert!(
+    text.contains("nests deeper"),
+    "expected the depth-limit diagnostic, not a plain TypeRef rejection: {text}"
+  );
+}

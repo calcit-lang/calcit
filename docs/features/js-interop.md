@@ -150,6 +150,20 @@ defn install-dayjs-plugin! (raw-dayjs raw-plugin)
     .extend! factory plugin
 ```
 
+- **npm 默认导出函数与闭合 `Fn` 签名（`js-cast` / `try-js-cast`）**：
+  - `ns` 中用 `|pkg :default hud!` 导入的函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会报 `dynamic call target must have a closed Fn type`。在 `:features :js-ffi` 适配函数内用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名，之后按普通函数调用。
+  - `js-cast raw (Fn String Number (-> Number))` 在运行期检查 `typeof raw === "function"`，非函数抛 `TypeError`；`try-js-cast` 对非函数返回 `Option :none`。参数按原样传给宿主函数。
+  - 返回类型为 `Unit` 的签名会把宿主函数的返回值规整为 `Unit`；带 `(:async)` 的签名返回的 Promise 由 `js-await` 消费。
+  - 签名的参数和返回值只能是闭合的 JS FFI 类型：`Bool`、`Number`、`String`、`Unit`、`JsObject`、`JsNullish`、`JsValue`、`JsCallable`、`defexternal` 宿主 trait，以及同样闭合的嵌套 `Fn`。
+
+```cirru.no-check
+defn call-hud! (raw-hud)
+  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  let
+      hud $ js-cast raw-hud (Fn String Number (-> Number))
+    hud |ok~ 4
+```
+
 - **任意未知 JS 值的非抛错受检收窄（`JsValue` / `js-value:*`）**：
   - 当 `:js-ffi` 适配函数读取未知类型的宿主返回值或属性（例如 `Reflect.get`、`postMessage` 事件 `data`、配置项字段）时，使用不透明边界类型 `JsValue` 及其非抛错收窄函数替代 `string?` / `number?` / `bool?` / `type-of` 动态谓词，实现零 `Dynamic` 与零 `W_RUNTIME_TYPE_PREDICATE`：
     - `js-value:from`：`Fn T (-> JsValue) (:generics T) (:features :js-ffi)`，将宿主边界值封装为 `JsValue`（`:ffi :js` 与 `defexternal` 签名也可直接声明 `JsValue` 参数或返回值）。
@@ -323,6 +337,7 @@ calcit calcit.cirru query context app.browser/update-banner! --format edn
 
 - `js-cast` 与 `try-js-cast` 仅在 JavaScript 目标（`:browser` / `:node`）且声明 `:features :js-ffi` 的函数内可用，Native 运行时、`--static-core` 与 WASM/WASI 目标均在编译或执行前拒绝。
 - `js-cast` 与 `try-js-cast` 在运行期只检查字段存在性与方法可调用性，不提前调用宿主方法，也不对外部方法的参数或返回值做运行期签名校验。
+- `js-cast` / `try-js-cast` 的 `Fn` 目标不支持泛型、`:rest`、`:cases` 重载，参数与返回值不能是 `Dynamic`、`List`、`Map`、`Option` 等 Calcit 数据类型；运行期只检查目标是函数，不校验参数和返回值。
 - `Uint8Array` 与 Node `Buffer` 属于字节视图而非通用宿主对象，须经 `try-decode-map-as ... Buffer` 解码，不通过 `js-cast` 或 `try-js-cast` 转换。
 - `JsValue` 与 `js-value:*`（含 `js-value:as-array` / `js-value:as-buffer` / `js-value:as-callable`）及 `try-js` 属于 `:js-ffi` 宿主边界能力，不可直接构造 `(JsValue)`、不可通过 `any:box` 或 `DataShape` 序列化，在 Native、`--static-core` 与 WASM/WASI 目标下均被拒绝。
 - `calcit js`（含 `:mode :js` 入口与 `calcit js --check-only`）要求入口可达定义不含未收窄的 `Dynamic` 类型、未降级 `Opaque` 节点与 `defwasm-import`，且所有 JavaScript 宿主边界均由定义级 `:features :js-ffi` 或入口 `:feature-policy (:js-ffi :allow)` 显式授权。

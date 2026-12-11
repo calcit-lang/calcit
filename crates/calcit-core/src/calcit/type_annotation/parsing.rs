@@ -884,7 +884,7 @@ impl CalcitTypeAnnotation {
   /// [`Self::parse_type_annotation_form`] can be reused without duplicating its logic.
   /// Only the variants that appear inside schema type expressions need to be handled:
   /// Preserve nested schema metadata as well as type expressions.
-  pub(super) fn edn_type_to_calcit(form: &Edn) -> Calcit {
+  pub(crate) fn edn_type_to_calcit(form: &Edn) -> Calcit {
     match form {
       Edn::Nil => Calcit::Nil,
       Edn::Bool(value) => Calcit::Bool(*value),

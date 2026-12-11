@@ -28,6 +28,20 @@ related:
 
 - JS 中用 `try-parse-cirru-edn-as` / `parse-cirru-edn-as` 读取名义 Struct 时，按 Native 的合同要求正确记录名和完整字段集合。旧 Map 输入和额外字段的迁移见 [Cirru EDN 编解码](../data/edn.md)。
 
+## 0.62.0-alpha.5 npm 默认导出函数的可声明调用合同
+
+`ns` 里用 `|pkg :default hud!` 导入的 npm 函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会被 `calcit js` 拒绝（`dynamic call target must have a closed Fn type`）。现在可以在带 `:features :js-ffi` 的适配函数里，用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名：
+
+```cirru.no-check
+defn call-hud! (raw-hud)
+  hint-fn $ Fn JsObject (-> Number) (:features :js-ffi)
+  let
+      hud $ js-cast raw-hud (Fn String Number (-> Number))
+    hud |ok~ 4
+```
+
+非函数值在 `js-cast` 时抛 `TypeError`，在 `try-js-cast` 时得到 `Option :none`。签名只接受闭合的 JS FFI 类型，不接受泛型、`:rest` 和 `:cases`。详见 [JavaScript 互操作](../features/js-interop.md)。
+
 ## 0.62.0-alpha.4 动态类型 API 退役与默认 `:dynamic :error` 门禁
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.4`。npm 的预发布渠道为 `next`。从 `0.62.0` 起，编译器进一步收口遗留动态 API 与开放边界默认策略，为 Typed Core JS 与 WASM/WASI 生态迁移提供明确诊断：
