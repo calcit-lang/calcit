@@ -10192,7 +10192,7 @@ function $isClosedWireEnum(val) {
   return $isEnum(val) && (val.__enum === "calcit.core/JsonValue" || val.__enum === "calcit.core/EdnValue");
 }
 
-function $unwrapClosedWireShallow(val) {
+function $unwrapClosedWireShallow(val, normalizeMapKeys = false) {
   if (!$isEnum(val)) return val;
   if (val.__enum === "calcit.core/JsonValue") {
     switch (val.tag) {
@@ -10215,6 +10215,7 @@ function $unwrapClosedWireShallow(val) {
       case "symbol": return $sym(val.fields[0]);
       case "set": return new Set(val.fields[0]);
       case "map": {
+        if (!normalizeMapKeys) return new Map(val.fields[0]);
         const out = new Map();
         for (const [k, v] of val.fields[0]) {
           const uk = $unwrapClosedWireShallow(k);
@@ -10286,7 +10287,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
     : null;
   const preserveExactWireEnum = node?.k === "enum" && $isEnum(rawVal) && (rawVal.__enum === node.id || rawVal.__enum === shortEnumExpected);
   const val = (!fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum)
-    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal) : $unwrapClosedWireShallow(rawVal))
+    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal) : $unwrapClosedWireShallow(rawVal, node?.k === "struct"))
     : rawVal;
   switch (node.k) {
     case "dynamic":
