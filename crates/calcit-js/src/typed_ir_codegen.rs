@@ -10193,6 +10193,19 @@ function $isClosedWireEnum(val) {
   return $isEnum(val) && (val.__enum === "calcit.core/JsonValue" || val.__enum === "calcit.core/EdnValue");
 }
 
+const $MAX_DECODE_DEPTH = 1024;
+
+function $unwrapClosedWireMap(entries, normalizeMapKeys, path) {
+  if (!normalizeMapKeys) return new Map(entries);
+  const out = new Map();
+  for (const [key, value] of entries) {
+    const normalized = $unwrapClosedWireShallow(key, false, path);
+    if ($mapFindKey(out, normalized).found) throw new Error(`${path}: duplicate decoded map key`);
+    out.set(normalized, value);
+  }
+  return out;
+}
+
 function $unwrapClosedWireShallow(val, normalizeMapKeys = false, path = "$") {
   if (!$isClosedWireEnum(val)) return val;
   const fields = Array.isArray(val.fields) ? val.fields : null;
@@ -10205,7 +10218,9 @@ function $unwrapClosedWireShallow(val, normalizeMapKeys = false, path = "$") {
     if (val.tag === "number" && fields.length === 1 && typeof fields[0] === "number") return fields[0];
     if (val.tag === "string" && fields.length === 1 && typeof fields[0] === "string") return fields[0];
     if (val.tag === "array" && fields.length === 1 && Array.isArray(fields[0])) return fields[0];
-    if (val.tag === "object" && fields.length === 1 && fields[0] instanceof Map) return new Map(fields[0]);
+    if (val.tag === "object" && fields.length === 1 && fields[0] instanceof Map) {
+      return $unwrapClosedWireMap(fields[0], normalizeMapKeys, path);
+    }
     throw new Error(`${path}: invalid ${val.__enum} :${val.tag} payload`);
   }
   if (val.tag === "nil" && fields.length === 0) return null;
@@ -10217,20 +10232,13 @@ function $unwrapClosedWireShallow(val, normalizeMapKeys = false, path = "$") {
   if (val.tag === "list" && fields.length === 1 && Array.isArray(fields[0])) return fields[0];
   if (val.tag === "set" && fields.length === 1 && fields[0] instanceof Set) return new Set(fields[0]);
   if (val.tag === "map" && fields.length === 1 && fields[0] instanceof Map) {
-    if (!normalizeMapKeys) return new Map(fields[0]);
-    const out = new Map();
-    for (const [k, v] of fields[0]) {
-      const uk = $unwrapClosedWireShallow(k, false, path);
-      if ($mapFindKey(out, uk).found) throw new Error(`${path}: duplicate decoded map key`);
-      out.set(uk, v);
-    }
-    return out;
+    return $unwrapClosedWireMap(fields[0], normalizeMapKeys, path);
   }
   throw new Error(`${path}: invalid ${val.__enum} :${val.tag} payload`);
 }
 
 function $unwrapClosedWireEnum(val, path = "$", depth = 0) {
-  if (depth > 1024) throw new Error(`${path}: decode nesting exceeds 1024`);
+  if (depth > $MAX_DECODE_DEPTH) throw new Error(`${path}: decode nesting exceeds ${$MAX_DECODE_DEPTH}`);
   if (!$isClosedWireEnum(val)) return val;
   const shallow = $unwrapClosedWireShallow(val, false, path);
   if (Array.isArray(shallow)) {
@@ -10308,14 +10316,15 @@ function $unionCandidates(members, nodes, val, mapToStruct) {
   return exact.concat(fallback);
 }
 
-function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
+function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0) {
+  if (depth > $MAX_DECODE_DEPTH) throw new Error(`${path}: decode nesting exceeds ${$MAX_DECODE_DEPTH}`);
   const node = nodes[nodeIdx];
   const shortEnumExpected = node?.k === "enum"
     ? (node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id))
     : null;
   const preserveExactWireEnum = node?.k === "enum" && $isEnum(rawVal) && (rawVal.__enum === node.id || rawVal.__enum === shortEnumExpected);
   const val = (!fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum)
-    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal, path) : $unwrapClosedWireShallow(rawVal, node?.k === "struct", path))
+    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal, path, depth) : $unwrapClosedWireShallow(rawVal, node?.k === "struct", path))
     : rawVal;
   switch (node.k) {
     case "dynamic":
@@ -10360,15 +10369,15 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       if (val !== null && typeof val === "object" && val.__ffiResource === true) return val;
       throw new Error(`encode-map-as: expected FfiResource, got ${$toStr(val)}`);
     case "ref":
-      if ($isRef(val)) return new $Ref($decodeWithNode(val.value, node.inner, nodes, `${path}.value`, fromWire));
+      if ($isRef(val)) return new $Ref($decodeWithNode(val.value, node.inner, nodes, `${path}.value`, fromWire, depth + 1));
       if (!fromWire) throw new Error(`${path}: expected ref, got ${$typeLabel(val)}`);
-      return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire));
+      return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
     case "map_option": {
       if (val === undefined) return $none;
       const wireNil = !fromWire && $isClosedWireEnum(val) && $unwrapClosedWireShallow(val, false, path) === null;
       if (val === null || wireNil) {
         try {
-          return $some($decodeWithNode(val, node.inner, nodes, path, fromWire));
+          return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
         } catch (_) {
           return $none;
         }
@@ -10376,18 +10385,18 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       if ($isEnum(val) && val.__enum === "calcit.core/Option") {
         if (val.tag === "none" && Array.isArray(val.fields) && val.fields.length === 0) return val;
         if (val.tag === "some" && Array.isArray(val.fields) && val.fields.length === 1) {
-          const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire);
+          const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire, depth + 1);
           return Object.is(inner, val.fields[0]) ? val : $some(inner);
         }
         throw new Error(`${path}: invalid Option value`);
       }
-      return $some($decodeWithNode(val, node.inner, nodes, path, fromWire));
+      return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
     }
     case "list": {
       if (!Array.isArray(val)) throw new Error(`${path}: expected list, got ${$typeLabel(val)}`);
       let changed = false;
       const out = val.map((el, i) => {
-        const d = $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`, fromWire);
+        const d = $decodeWithNode(el, node.inner, nodes, `${path}[${i}]`, fromWire, depth + 1);
         if (!Object.is(d, el)) changed = true;
         return d;
       });
@@ -10399,7 +10408,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       let changed = !(val instanceof Set);
       const out = new Set();
       for (let i = 0; i < items.length; i++) {
-        const d = $decodeWithNode(items[i], node.inner, nodes, `${path}.item`, fromWire);
+        const d = $decodeWithNode(items[i], node.inner, nodes, `${path}.item`, fromWire, depth + 1);
         if (!Object.is(d, items[i])) changed = true;
         if ($setHas(out, d)) {
           if (!fromWire) throw new Error(`${path}: duplicate decoded set value`);
@@ -10415,7 +10424,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       }
       let changed = false;
       const out = node.slots.map((elemIdx, i) => {
-        const d = $decodeWithNode(val[i], elemIdx, nodes, `${path}[${i}]`, fromWire);
+        const d = $decodeWithNode(val[i], elemIdx, nodes, `${path}[${i}]`, fromWire, depth + 1);
         if (!Object.is(d, val[i])) changed = true;
         return d;
       });
@@ -10426,8 +10435,8 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       const out = new Map();
       let changed = false;
       for (const [k, v] of val) {
-        const dk = $decodeWithNode(k, node.key, nodes, `${path}.key`, fromWire);
-        const dv = $decodeWithNode(v, node.value, nodes, `${path}.value`, fromWire);
+        const dk = $decodeWithNode(k, node.key, nodes, `${path}.key`, fromWire, depth + 1);
+        const dv = $decodeWithNode(v, node.value, nodes, `${path}.value`, fromWire, depth + 1);
         if (!Object.is(dk, k) || !Object.is(dv, v)) changed = true;
         const hit = $mapFindKey(out, dk);
         if (hit.found && !fromWire) throw new Error(`${path}: duplicate decoded map key`);
@@ -10464,7 +10473,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
             }
             throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
           }
-          const d = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`, fromWire);
+          const d = $decodeWithNode(val[fName], fTy, nodes, `${path}.${fName}`, fromWire, depth + 1);
           if (!Object.is(d, val[fName])) changed = true;
           Object.defineProperty(out, fName, { value: d, enumerable: true, configurable: true, writable: true });
         }
@@ -10498,7 +10507,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
           throw new Error(`${path}: missing required field :${fName} for ${node.id}`);
         }
         Object.defineProperty(out, fName, {
-          value: $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire),
+          value: $decodeWithNode(rawFieldVal, fTy, nodes, `${path}.${fName}`, fromWire, depth + 1),
           enumerable: true,
           configurable: true,
           writable: true,
@@ -10551,7 +10560,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       if (rawPayloads.length !== specPayloads.length) {
         throw new Error(`${path}: variant :${vTag} expected ${specPayloads.length} payload(s), got ${rawPayloads.length}`);
       }
-      const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`, fromWire));
+      const decodedPayloads = specPayloads.map((pIdx, i) => $decodeWithNode(rawPayloads[i], pIdx, nodes, `${path}:${vTag}[${i}]`, fromWire, depth + 1));
       if ($isEnum(val) && val.__enum === node.id && val.tag === spec[0]
           && decodedPayloads.every((d, i) => Object.is(d, rawPayloads[i]))) {
         return val;
@@ -10579,7 +10588,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       let firstErr = null;
       for (const memberIdx of candidates) {
         try {
-          return $decodeWithNode(val, memberIdx, nodes, path, fromWire);
+          return $decodeWithNode(val, memberIdx, nodes, path, fromWire, depth + 1);
         } catch (err) {
           if (!firstErr) firstErr = err;
         }

@@ -3119,6 +3119,35 @@ try {
 if (!rejectedDupWireMapStruct) {
   throw new Error("expected duplicate decoded map key in Struct closed-wire unwrapping to be rejected");
 }
+const jsonObject = (entries) => ({ __enum: "calcit.core/JsonValue", tag: "object", fields: [new Map(entries)] });
+const jsonNumber = (value) => ({ __enum: "calcit.core/JsonValue", tag: "number", fields: [value] });
+const jsonFieldCollision = rt.$tryDecodeMapAs(jsonObject([
+  [Symbol.for(":id"), jsonNumber(7)],
+  [{ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["id"] }, jsonNumber(8)],
+]), wireRecShape);
+if (jsonFieldCollision.tag !== "err" || !jsonFieldCollision.fields[0].includes("duplicate decoded map key")) {
+  throw new Error("expected duplicate normalized JsonValue object keys to be rejected before Struct decoding");
+}
+if (rt.$decodeMapAs(jsonObject([["id", jsonNumber(7)]]), wireRecShape).id !== 7) {
+  throw new Error("expected an ordinary JSON String field key to decode unchanged");
+}
+
+const listDynShape = JSON.stringify({ root: 0, nodes: [{ k: "list", inner: 1 }, { k: "dynamic" }] });
+let nestedWire = jsonNumber(1);
+for (let depth = 0; depth < 1024; depth++) {
+  nestedWire = { __enum: "calcit.core/JsonValue", tag: "array", fields: [[nestedWire]] };
+}
+if (rt.$tryDecodeMapAs(nestedWire, listDynShape).tag !== "ok") {
+  throw new Error("expected List<Dynamic> decoding at the 1024 depth limit to succeed");
+}
+nestedWire = { __enum: "calcit.core/JsonValue", tag: "array", fields: [[nestedWire]] };
+for (const shape of [dynShape, listDynShape]) {
+  const tooDeep = rt.$tryDecodeMapAs(nestedWire, shape);
+  if (tooDeep.tag !== "err" || !tooDeep.fields[0].includes("decode nesting exceeds 1024")) {
+    throw new Error("expected a shared nesting limit for Dynamic and List<Dynamic>");
+  }
+}
+
 const dupWireSet = Object.freeze({
   __enum: "calcit.core/EdnValue",
   tag: "set",
