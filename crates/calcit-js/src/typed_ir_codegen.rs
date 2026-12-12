@@ -10189,86 +10189,72 @@ function $typeLabel(v) {
   return typeof v;
 }
 
-function $unwrapClosedWireEnum(val) {
-  if (!$isEnum(val)) return val;
-  if (val.__enum === "calcit.core/JsonValue") {
-    switch (val.tag) {
-      case "null": return null;
-      case "bool":
-      case "number":
-      case "string": return val.fields[0];
-      case "array": return val.fields[0].map($unwrapClosedWireEnum);
-      case "object": {
-        const out = new Map();
-        for (const [k, v] of val.fields[0]) out.set(k, $unwrapClosedWireEnum(v));
-        return out;
-      }
-    }
-  }
-  if (val.__enum === "calcit.core/EdnValue") {
-    switch (val.tag) {
-      case "nil": return null;
-      case "bool":
-      case "number":
-      case "string": return val.fields[0];
-      case "tag": return Symbol.for(":" + val.fields[0]);
-      case "symbol": return $sym(val.fields[0]);
-      case "list": return val.fields[0].map($unwrapClosedWireEnum);
-      case "set": return $setInclude(new Set(), ...Array.from(val.fields[0], $unwrapClosedWireEnum));
-      case "map": {
-        const out = new Map();
-        for (const [k, v] of val.fields[0]) {
-          const uk = $unwrapClosedWireEnum(k);
-          const uv = $unwrapClosedWireEnum(v);
-          const hit = $mapFindKey(out, uk);
-          out.set(hit.found ? hit.key : uk, uv);
-        }
-        return out;
-      }
-    }
-  }
-  return val;
-}
-
 function $isClosedWireEnum(val) {
   return $isEnum(val) && (val.__enum === "calcit.core/JsonValue" || val.__enum === "calcit.core/EdnValue");
 }
 
-function $unwrapClosedWireShallow(val, normalizeMapKeys = false) {
-  if (!$isEnum(val)) return val;
+function $unwrapClosedWireShallow(val, normalizeMapKeys = false, path = "$") {
+  if (!$isClosedWireEnum(val)) return val;
+  const fields = Array.isArray(val.fields) ? val.fields : null;
+  if (typeof val.tag !== "string" || fields === null) {
+    throw new Error(`${path}: wire value variant must be a tag`);
+  }
   if (val.__enum === "calcit.core/JsonValue") {
-    switch (val.tag) {
-      case "null": return null;
-      case "bool":
-      case "number":
-      case "string":
-      case "array": return val.fields[0];
-      case "object": return new Map(val.fields[0]);
-    }
+    if (val.tag === "null" && fields.length === 0) return null;
+    if (val.tag === "bool" && fields.length === 1 && typeof fields[0] === "boolean") return fields[0];
+    if (val.tag === "number" && fields.length === 1 && typeof fields[0] === "number") return fields[0];
+    if (val.tag === "string" && fields.length === 1 && typeof fields[0] === "string") return fields[0];
+    if (val.tag === "array" && fields.length === 1 && Array.isArray(fields[0])) return fields[0];
+    if (val.tag === "object" && fields.length === 1 && fields[0] instanceof Map) return new Map(fields[0]);
+    throw new Error(`${path}: invalid ${val.__enum} :${val.tag} payload`);
   }
-  if (val.__enum === "calcit.core/EdnValue") {
-    switch (val.tag) {
-      case "nil": return null;
-      case "bool":
-      case "number":
-      case "string":
-      case "list": return val.fields[0];
-      case "tag": return Symbol.for(":" + val.fields[0]);
-      case "symbol": return $sym(val.fields[0]);
-      case "set": return new Set(val.fields[0]);
-      case "map": {
-        if (!normalizeMapKeys) return new Map(val.fields[0]);
-        const out = new Map();
-        for (const [k, v] of val.fields[0]) {
-          const uk = $unwrapClosedWireShallow(k);
-          const hit = $mapFindKey(out, uk);
-          out.set(hit.found ? hit.key : uk, v);
-        }
-        return out;
-      }
+  if (val.tag === "nil" && fields.length === 0) return null;
+  if (val.tag === "bool" && fields.length === 1 && typeof fields[0] === "boolean") return fields[0];
+  if (val.tag === "number" && fields.length === 1 && typeof fields[0] === "number") return fields[0];
+  if (val.tag === "string" && fields.length === 1 && typeof fields[0] === "string") return fields[0];
+  if (val.tag === "tag" && fields.length === 1 && typeof fields[0] === "string") return Symbol.for(":" + fields[0]);
+  if (val.tag === "symbol" && fields.length === 1 && typeof fields[0] === "string") return $sym(fields[0]);
+  if (val.tag === "list" && fields.length === 1 && Array.isArray(fields[0])) return fields[0];
+  if (val.tag === "set" && fields.length === 1 && fields[0] instanceof Set) return new Set(fields[0]);
+  if (val.tag === "map" && fields.length === 1 && fields[0] instanceof Map) {
+    if (!normalizeMapKeys) return new Map(fields[0]);
+    const out = new Map();
+    for (const [k, v] of fields[0]) {
+      const uk = $unwrapClosedWireShallow(k, false, path);
+      if ($mapFindKey(out, uk).found) throw new Error(`${path}: duplicate decoded map key`);
+      out.set(uk, v);
     }
+    return out;
   }
-  return val;
+  throw new Error(`${path}: invalid ${val.__enum} :${val.tag} payload`);
+}
+
+function $unwrapClosedWireEnum(val, path = "$", depth = 0) {
+  if (depth > 1024) throw new Error(`${path}: decode nesting exceeds 1024`);
+  if (!$isClosedWireEnum(val)) return val;
+  const shallow = $unwrapClosedWireShallow(val, false, path);
+  if (Array.isArray(shallow)) {
+    return shallow.map((item) => $unwrapClosedWireEnum(item, path, depth + 1));
+  }
+  if (shallow instanceof Set) {
+    const out = new Set();
+    for (const item of shallow) {
+      const decoded = $unwrapClosedWireEnum(item, path, depth + 1);
+      if ($setHas(out, decoded)) throw new Error(`${path}: duplicate decoded set value`);
+      out.add(decoded);
+    }
+    return out;
+  }
+  if (shallow instanceof Map) {
+    const out = new Map();
+    for (const [k, v] of shallow) {
+      const uk = $unwrapClosedWireEnum(k, path, depth + 1);
+      if ($mapFindKey(out, uk).found) throw new Error(`${path}: duplicate decoded map key`);
+      out.set(uk, $unwrapClosedWireEnum(v, path, depth + 1));
+    }
+    return out;
+  }
+  return shallow;
 }
 
 function $nodeAcceptsRuntimeKind(node, val) {
@@ -10329,7 +10315,7 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
     : null;
   const preserveExactWireEnum = node?.k === "enum" && $isEnum(rawVal) && (rawVal.__enum === node.id || rawVal.__enum === shortEnumExpected);
   const val = (!fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum)
-    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal) : $unwrapClosedWireShallow(rawVal, node?.k === "struct"))
+    ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal, path) : $unwrapClosedWireShallow(rawVal, node?.k === "struct", path))
     : rawVal;
   switch (node.k) {
     case "dynamic":
@@ -10377,9 +10363,10 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
       if ($isRef(val)) return new $Ref($decodeWithNode(val.value, node.inner, nodes, `${path}.value`, fromWire));
       if (!fromWire) throw new Error(`${path}: expected ref, got ${$typeLabel(val)}`);
       return new $Ref($decodeWithNode(val, node.inner, nodes, path, fromWire));
-    case "map_option":
+    case "map_option": {
       if (val === undefined) return $none;
-      if (val === null || (!fromWire && $isClosedWireEnum(val) && (val.tag === "null" || val.tag === "nil"))) {
+      const wireNil = !fromWire && $isClosedWireEnum(val) && $unwrapClosedWireShallow(val, false, path) === null;
+      if (val === null || wireNil) {
         try {
           return $some($decodeWithNode(val, node.inner, nodes, path, fromWire));
         } catch (_) {
@@ -10387,11 +10374,15 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
         }
       }
       if ($isEnum(val) && val.__enum === "calcit.core/Option") {
-        if (val.tag === "none") return val;
-        const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire);
-        return Object.is(inner, val.fields[0]) ? val : $some(inner);
+        if (val.tag === "none" && Array.isArray(val.fields) && val.fields.length === 0) return val;
+        if (val.tag === "some" && Array.isArray(val.fields) && val.fields.length === 1) {
+          const inner = $decodeWithNode(val.fields[0], node.inner, nodes, path, fromWire);
+          return Object.is(inner, val.fields[0]) ? val : $some(inner);
+        }
+        throw new Error(`${path}: invalid Option value`);
       }
       return $some($decodeWithNode(val, node.inner, nodes, path, fromWire));
+    }
     case "list": {
       if (!Array.isArray(val)) throw new Error(`${path}: expected list, got ${$typeLabel(val)}`);
       let changed = false;
@@ -10570,23 +10561,18 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true) {
     case "union": {
       let candidates = node.members;
       if (!fromWire) {
-        if (!$isClosedWireEnum(val)) {
-          candidates = $unionCandidates(node.members, nodes, val, true);
+        const wireArms = $isClosedWireEnum(val)
+          ? node.members.filter((mIdx) => nodes[mIdx]?.k === "enum" && $nodeAcceptsRuntimeKind(nodes[mIdx], val))
+          : [];
+        if (wireArms.length > 0) {
+          candidates = wireArms;
         } else {
-          const wireArms = node.members.filter((mIdx) =>
-            nodes[mIdx]?.k === "enum" && $nodeAcceptsRuntimeKind(nodes[mIdx], val));
-          if (wireArms.length > 0) {
-            candidates = wireArms;
+          const probe = $isClosedWireEnum(val) ? $unwrapClosedWireShallow(val, false, path) : val;
+          if (probe === null && node.members.some((mIdx) => nodes[mIdx]?.k === "map_option")) {
+            const baseSet = new Set($unionCandidates(node.members, nodes, probe, true));
+            candidates = node.members.filter((mIdx) => baseSet.has(mIdx) || nodes[mIdx]?.k === "map_option");
           } else {
-            const unwrapped = $unwrapClosedWireShallow(val);
-            if (!Object.is(unwrapped, val)) {
-              if (unwrapped === null && node.members.some((mIdx) => nodes[mIdx]?.k === "map_option")) {
-                const baseSet = new Set($unionCandidates(node.members, nodes, unwrapped, true));
-                candidates = node.members.filter((mIdx) => baseSet.has(mIdx) || nodes[mIdx]?.k === "map_option");
-              } else {
-                candidates = $unionCandidates(node.members, nodes, unwrapped, true);
-              }
-            }
+            candidates = $unionCandidates(node.members, nodes, probe, true);
           }
         }
       }

@@ -279,10 +279,11 @@ impl MapDecoder<'_> {
           // Runtime values reconstructed from snapshots may carry a distinct Arc for the
           // canonical core Option declaration; the canonical type path is enforced while
           // building the graph, so retain the nominal name fallback here.
-          && enum_value
-            .sum_type
-            .as_ref()
-            .is_some_and(|actual| Arc::ptr_eq(actual, nominal) || actual.name() == nominal.name())
+          && enum_value.sum_type.as_ref().is_some_and(|actual| {
+            Arc::ptr_eq(actual, nominal)
+              || actual.same_nominal_definition(nominal)
+              || ((actual.definition_ref().is_none() || nominal.definition_ref().is_none()) && actual.name() == nominal.name())
+          })
         {
           return match (enum_value.tag.as_ref(), enum_value.extra.as_ref()) {
             (Calcit::Tag(tag), []) if tag.ref_str() == "none" => Ok(input.to_owned()),
@@ -532,9 +533,10 @@ impl MapDecoder<'_> {
         let wire = unwrap_wire_shallow(input, path)?;
         let candidates = if wire.is_some() && !exact.is_empty() {
           exact
-        } else if let Some(unwrapped) = wire.as_ref() {
-          let mut candidates = self.shape.union_candidates(members, unwrapped, true);
-          if matches!(unwrapped, Calcit::Nil) {
+        } else {
+          let probe = wire.as_ref().unwrap_or(input);
+          let mut candidates = self.shape.union_candidates(members, probe, true);
+          if matches!(probe, Calcit::Nil) {
             candidates = members
               .iter()
               .copied()
@@ -544,8 +546,6 @@ impl MapDecoder<'_> {
               .collect();
           }
           candidates
-        } else {
-          self.shape.union_candidates(members, input, true)
         };
         let mut first_error = None;
         for member in candidates {
@@ -1417,6 +1417,57 @@ mod tests {
     assert!(
       !crate::builtins::is_identical(&raw_transform_map, &decoded_transform_map),
       "transformed map value must allocate a new Map"
+    );
+  }
+
+  #[test]
+  fn union_with_option_member_decodes_raw_and_wire_nil_as_none_without_wrapping_plain_values() {
+    let option_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "Option"));
+    let edn_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "EdnValue"));
+    let json_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "JsonValue"));
+    let shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::Union {
+          name: Arc::from("OptOrStr"),
+          nominal_path: None,
+          members: vec![1, 3],
+        },
+        DataShapeNode::MapOption {
+          nominal: option_nominal.clone(),
+          nominal_path: Some((Arc::from("calcit.core"), Arc::from("Option"))),
+          inner: 2,
+        },
+        DataShapeNode::Number,
+        DataShapeNode::String,
+      ],
+    )
+    .expect("union with Option shape");
+
+    let expected_none = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("none")),
+      extra: vec![].into(),
+      sum_type: Some(option_nominal),
+    });
+    assert_eq!(decode_map(&shape, &Calcit::Nil).expect("raw nil -> None"), expected_none);
+
+    let edn_nil = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("nil")),
+      extra: vec![].into(),
+      sum_type: Some(edn_nominal),
+    });
+    assert_eq!(decode_map(&shape, &edn_nil).expect("EdnValue :nil -> None"), expected_none);
+
+    let json_null = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("null")),
+      extra: vec![].into(),
+      sum_type: Some(json_nominal),
+    });
+    assert_eq!(decode_map(&shape, &json_null).expect("JsonValue :null -> None"), expected_none);
+
+    assert!(
+      decode_map(&shape, &Calcit::Number(7.0)).is_err(),
+      "plain non-nil Number must not implicitly wrap into Option inside a union"
     );
   }
 }

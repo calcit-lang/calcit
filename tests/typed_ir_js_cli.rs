@@ -3049,7 +3049,8 @@ for (const members of [[1, 2], [2, 1]]) {
     throw new Error("decoding to a union with a matching nominal arm must preserve the wire value");
   }
 }
-// 5d. `JsonValue :null` decoded against `Option<Number> | String` retains `map_option` arm and decodes to `Option :none`:
+// 5d. Both `JsonValue :null` and raw `null` decoded against `Option<Number> | String` retain `map_option` arm and decode to `Option :none`,
+// while plain non-nil numbers are still not implicitly wrapped into Option inside a union:
 const optOrStrShape = JSON.stringify({
   root: 0,
   nodes: [
@@ -3063,6 +3064,79 @@ const jsonValNull = rt.$jsonParseValue("null").fields[0];
 const decodedOptOrStr = rt.$decodeMapAs(jsonValNull, optOrStrShape);
 if (!decodedOptOrStr || decodedOptOrStr.__enum !== "calcit.core/Option" || decodedOptOrStr.tag !== "none") {
   throw new Error("expected JsonValue :null against Option<Number> | String to decode as Option :none");
+}
+const decodedRawNilOptOrStr = rt.$decodeMapAs(null, optOrStrShape);
+if (!decodedRawNilOptOrStr || decodedRawNilOptOrStr.__enum !== "calcit.core/Option" || decodedRawNilOptOrStr.tag !== "none") {
+  throw new Error("expected raw null against Option<Number> | String to decode as Option :none");
+}
+let plainNumberRejectedInUnion = false;
+try {
+  rt.$decodeMapAs(7, optOrStrShape);
+} catch (_) {
+  plainNumberRejectedInUnion = true;
+}
+if (!plainNumberRejectedInUnion) {
+  throw new Error("expected plain Number against Option<Number> | String union to be rejected without implicit wrapping");
+}
+// 5e. JS closed-wire decoder rejects malformed wire payloads and duplicate decoded map keys / set values (parity with Native):
+const dynShape = JSON.stringify({ root: 0, nodes: [{ k: "dynamic" }] });
+const boolShape = JSON.stringify({ root: 0, nodes: [{ k: "bool" }] });
+const malformedJsonNum = Object.freeze({ __enum: "calcit.core/JsonValue", tag: "number", fields: [false] });
+let rejectedMalformedWire = false;
+try {
+  rt.$decodeMapAs(malformedJsonNum, boolShape);
+} catch (err) {
+  rejectedMalformedWire = String(err.message ?? err).includes("invalid calcit.core/JsonValue :number payload");
+}
+if (!rejectedMalformedWire) {
+  throw new Error("expected malformed JsonValue :number with boolean payload to be rejected");
+}
+const dupWireMap = Object.freeze({
+  __enum: "calcit.core/EdnValue",
+  tag: "map",
+  fields: [
+    new Map([
+      [Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["age"] }), Object.freeze({ __enum: "calcit.core/EdnValue", tag: "number", fields: [1] })],
+      [Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["age"] }), Object.freeze({ __enum: "calcit.core/EdnValue", tag: "number", fields: [2] })],
+    ]),
+  ],
+});
+let rejectedDupWireMapDynamic = false;
+try {
+  rt.$decodeMapAs(dupWireMap, dynShape);
+} catch (err) {
+  rejectedDupWireMapDynamic = String(err.message ?? err).includes("duplicate decoded map key");
+}
+if (!rejectedDupWireMapDynamic) {
+  throw new Error("expected duplicate decoded map key in Dynamic closed-wire unwrapping to be rejected");
+}
+let rejectedDupWireMapStruct = false;
+try {
+  rt.$decodeMapAs(dupWireMap, wireRecShape);
+} catch (err) {
+  rejectedDupWireMapStruct = String(err.message ?? err).includes("duplicate decoded map key");
+}
+if (!rejectedDupWireMapStruct) {
+  throw new Error("expected duplicate decoded map key in Struct closed-wire unwrapping to be rejected");
+}
+const dupWireSet = Object.freeze({
+  __enum: "calcit.core/EdnValue",
+  tag: "set",
+  fields: [
+    new Set([
+      Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["a"] }),
+      Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["a"] }),
+    ]),
+  ],
+});
+let rejectedDupWireSet = false;
+try {
+  rt.$decodeMapAs(dupWireSet, dynShape);
+} catch (err) {
+  rejectedDupWireSet = String(err.message ?? err).includes("duplicate decoded set value");
+}
+if (!rejectedDupWireSet) {
+  throw new Error("expected duplicate decoded set value in Dynamic closed-wire unwrapping to be rejected");
 }
 "#;
   let ambig_out = Command::new("node")

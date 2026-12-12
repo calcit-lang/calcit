@@ -24,6 +24,11 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
+## 待发布：Union Option 裸 `nil` 解码与 JS 封闭线协议严格校验
+
+- 含 `Option T` 成员的 `defunion` 在 `try-decode-map-as` / `decode-map-as` 下将裸 `nil` 与封闭线协议空值（`EdnValue :nil`、`JsonValue :null`）统一解码为 `None`，Native 与 JS 行为一致，同时不会把普通标量隐式包装进 `Option`。
+- JS 端封闭线协议解码对齐 Native 的严格校验：拒绝归一化后键冲突的 `EdnValue :map` / `JsonValue :object`、重复元素的 `EdnValue :set` 及载荷类型或变体元数不合法的畸形宿主 wire 对象；编译期同步拦截经 `deftype` 别名隐藏的嵌套 `Option<Option<T>>` 解码目标（`E_DECODER_DERIVE`）。
+
 ## 0.62.0-alpha.5 npm 默认导出函数调用合同与跨后端解码一致
 
 试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.5`。npm 的预发布渠道为 `next`。本版本主要补齐生态迁移中遇到的边界，用户可见变化如下：
