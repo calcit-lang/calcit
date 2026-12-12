@@ -791,6 +791,9 @@ impl GraphBuilder {
           return Err(DataShapeError::new("Option must resolve to calcit.core/Option"));
         };
         let inner = self.build_type(inner, default_ns)?;
+        if matches!(self.nodes.get(inner), Some(Some(DataShapeNode::MapOption { .. }))) {
+          return Err(DataShapeError::new("nested Option<Option<T>> is not supported by decode-map-as"));
+        }
         Ok(self.push(DataShapeNode::MapOption {
           nominal: Arc::new(nominal),
           nominal_path: Some((ns, def)),
@@ -1722,5 +1725,75 @@ mod tests {
       .write()
       .expect("cleanup program")
       .remove("regex.core");
+  }
+
+  #[test]
+  fn build_open_rejects_nested_option_hidden_behind_deftype_alias() {
+    let _guard = program::lock_program_test_state();
+    let option_prototype = CalcitStructValue::from_values(
+      Arc::new(CalcitStructDef::from_fields(
+        EdnTag::new("Option"),
+        vec![EdnTag::new("none"), EdnTag::new("some")],
+      )),
+      vec![
+        Calcit::List(Arc::new(CalcitList::default())),
+        Calcit::List(Arc::new(CalcitList::Vector(vec![Calcit::Number(0.0)]))),
+      ],
+    );
+    let option_def = Arc::new(
+      CalcitEnumDef::from_struct(option_prototype)
+        .expect("option enum")
+        .with_definition_ref("calcit.core", "Option"),
+    );
+    let prev_core_opt = program::lookup_runtime_ready("calcit.core", "Option");
+    program::write_runtime_ready("calcit.core", "Option", Calcit::EnumDef(option_def)).expect("register core Option");
+
+    let mut file = crate::program::ProgramFileData {
+      import_map: HashMap::new(),
+      defs: HashMap::new(),
+    };
+    let alias_code = cirru_parser::parse("deftype MaybeNum (Option Number)")
+      .expect("alias parses")
+      .remove(0);
+    let alias_calcit = crate::data::cirru::code_to_calcit(&alias_code, "app.opt-alias", "MaybeNum", vec![]).expect("calcit parses");
+    file.defs.insert(
+      Arc::from("MaybeNum"),
+      crate::program::ProgramDefEntry {
+        tags: HashSet::new(),
+        code: alias_calcit,
+        schema: crate::calcit::DYNAMIC_TYPE.clone(),
+        doc: Arc::from(""),
+        examples: vec![],
+        ffi: None,
+      },
+    );
+    crate::program::PROGRAM_CODE_DATA
+      .write()
+      .expect("write program")
+      .insert(Arc::from("app.opt-alias"), file);
+
+    let nested_via_alias = CalcitTypeAnnotation::TypeRef(
+      Arc::from("calcit.core/Option"),
+      Arc::new(vec![Arc::new(CalcitTypeAnnotation::TypeRef(
+        Arc::from("app.opt-alias/MaybeNum"),
+        Arc::new(vec![]),
+      ))]),
+    );
+    let err = DataShapeGraph::build_open(&nested_via_alias, "app.opt-alias")
+      .expect_err("Option<AliasToOption> must be rejected identically to Option<Option<T>>");
+    assert!(
+      err
+        .to_string()
+        .contains("nested Option<Option<T>> is not supported by decode-map-as"),
+      "unexpected error: {err}"
+    );
+
+    crate::program::PROGRAM_CODE_DATA
+      .write()
+      .expect("cleanup program")
+      .remove("app.opt-alias");
+    if let Some(prev) = prev_core_opt {
+      let _ = program::write_runtime_ready("calcit.core", "Option", prev);
+    }
   }
 }

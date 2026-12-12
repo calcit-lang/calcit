@@ -42,6 +42,10 @@
         'NumberOrString $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defunion NumberOrString Number String
           :examples $ []
+        'OptOrString $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion OptOrString (Option Number) String
+          :examples $ []
+          :schema $ quote UnionDef
         'Person $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defstruct Person (:name String) (:age Number)
           :examples $ []
@@ -373,6 +377,27 @@
                 assert= true $ result:err? $ try-decode-map-as
                   {} $ :label $ [] 1
                   Map Tag $ Option AttrScalar
+                , &unit
+              :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-union-option-nil)
+              :code $ quote $ do
+                assert= (Result :ok None) (try-decode-map-as nil test-edn.main/OptOrString)
+                assert= (Result :ok None)
+                  try-decode-map-as
+                    .unwrap $ json:parse |null
+                    , test-edn.main/OptOrString
+                assert= (Result :ok None)
+                  try-decode-map-as
+                    .unwrap $ edn:parse "|do nil"
+                    , test-edn.main/OptOrString
+                assert=
+                  Result :ok $ {} (:a None) (:b |ok)
+                    :c $ Some 3
+                  try-decode-map-as
+                    {} (:a nil) (:b |ok)
+                      :c $ Some 3
+                    Map Tag test-edn.main/OptOrString
+                assert= true $ .err? $ try-decode-map-as 7 test-edn.main/OptOrString
                 , &unit
               :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)

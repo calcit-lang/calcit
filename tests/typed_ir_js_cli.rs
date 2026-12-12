@@ -3049,7 +3049,8 @@ for (const members of [[1, 2], [2, 1]]) {
     throw new Error("decoding to a union with a matching nominal arm must preserve the wire value");
   }
 }
-// 5d. `JsonValue :null` decoded against `Option<Number> | String` retains `map_option` arm and decodes to `Option :none`:
+// 5d. Both `JsonValue :null` and raw `null` decoded against `Option<Number> | String` retain `map_option` arm and decode to `Option :none`,
+// while plain non-nil numbers are still not implicitly wrapped into Option inside a union:
 const optOrStrShape = JSON.stringify({
   root: 0,
   nodes: [
@@ -3063,6 +3064,127 @@ const jsonValNull = rt.$jsonParseValue("null").fields[0];
 const decodedOptOrStr = rt.$decodeMapAs(jsonValNull, optOrStrShape);
 if (!decodedOptOrStr || decodedOptOrStr.__enum !== "calcit.core/Option" || decodedOptOrStr.tag !== "none") {
   throw new Error("expected JsonValue :null against Option<Number> | String to decode as Option :none");
+}
+const decodedRawNilOptOrStr = rt.$decodeMapAs(null, optOrStrShape);
+if (!decodedRawNilOptOrStr || decodedRawNilOptOrStr.__enum !== "calcit.core/Option" || decodedRawNilOptOrStr.tag !== "none") {
+  throw new Error("expected raw null against Option<Number> | String to decode as Option :none");
+}
+let plainNumberRejectedInUnion = false;
+try {
+  rt.$decodeMapAs(7, optOrStrShape);
+} catch (_) {
+  plainNumberRejectedInUnion = true;
+}
+if (!plainNumberRejectedInUnion) {
+  throw new Error("expected plain Number against Option<Number> | String union to be rejected without implicit wrapping");
+}
+// 5e. JS closed-wire decoder rejects malformed wire payloads and duplicate decoded map keys / set values (parity with Native):
+const dynShape = JSON.stringify({ root: 0, nodes: [{ k: "dynamic" }] });
+const boolShape = JSON.stringify({ root: 0, nodes: [{ k: "bool" }] });
+const malformedJsonNum = Object.freeze({ __enum: "calcit.core/JsonValue", tag: "number", fields: [false] });
+let rejectedMalformedWire = false;
+try {
+  rt.$decodeMapAs(malformedJsonNum, boolShape);
+} catch (err) {
+  rejectedMalformedWire = String(err.message ?? err).includes("invalid calcit.core/JsonValue :number payload");
+}
+if (!rejectedMalformedWire) {
+  throw new Error("expected malformed JsonValue :number with boolean payload to be rejected");
+}
+const dupWireMap = Object.freeze({
+  __enum: "calcit.core/EdnValue",
+  tag: "map",
+  fields: [
+    new Map([
+      [Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["age"] }), Object.freeze({ __enum: "calcit.core/EdnValue", tag: "number", fields: [1] })],
+      [Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["age"] }), Object.freeze({ __enum: "calcit.core/EdnValue", tag: "number", fields: [2] })],
+    ]),
+  ],
+});
+let rejectedDupWireMapDynamic = false;
+try {
+  rt.$decodeMapAs(dupWireMap, dynShape);
+} catch (err) {
+  rejectedDupWireMapDynamic = String(err.message ?? err).includes("duplicate decoded map key");
+}
+if (!rejectedDupWireMapDynamic) {
+  throw new Error("expected duplicate decoded map key in Dynamic closed-wire unwrapping to be rejected");
+}
+let rejectedDupWireMapStruct = false;
+try {
+  rt.$decodeMapAs(dupWireMap, wireRecShape);
+} catch (err) {
+  rejectedDupWireMapStruct = String(err.message ?? err).includes("duplicate decoded map key");
+}
+if (!rejectedDupWireMapStruct) {
+  throw new Error("expected duplicate decoded map key in Struct closed-wire unwrapping to be rejected");
+}
+const jsonObject = (entries) => ({ __enum: "calcit.core/JsonValue", tag: "object", fields: [new Map(entries)] });
+const jsonNumber = (value) => ({ __enum: "calcit.core/JsonValue", tag: "number", fields: [value] });
+const jsonFieldCollision = rt.$tryDecodeMapAs(jsonObject([
+  [Symbol.for(":id"), jsonNumber(7)],
+  [{ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["id"] }, jsonNumber(8)],
+]), wireRecShape);
+if (jsonFieldCollision.tag !== "err" || !jsonFieldCollision.fields[0].includes("duplicate decoded map key")) {
+  throw new Error("expected duplicate normalized JsonValue object keys to be rejected before Struct decoding");
+}
+if (rt.$decodeMapAs(jsonObject([["id", jsonNumber(7)]]), wireRecShape).id !== 7) {
+  throw new Error("expected an ordinary JSON String field key to decode unchanged");
+}
+
+const listDynShape = JSON.stringify({ root: 0, nodes: [{ k: "list", inner: 1 }, { k: "dynamic" }] });
+let nestedWire = jsonNumber(1);
+for (let depth = 0; depth < 1024; depth++) {
+  nestedWire = { __enum: "calcit.core/JsonValue", tag: "array", fields: [[nestedWire]] };
+}
+if (rt.$tryDecodeMapAs(nestedWire, listDynShape).tag !== "ok") {
+  throw new Error("expected List<Dynamic> decoding at the 1024 depth limit to succeed");
+}
+nestedWire = { __enum: "calcit.core/JsonValue", tag: "array", fields: [[nestedWire]] };
+for (const shape of [dynShape, listDynShape]) {
+  const tooDeep = rt.$tryDecodeMapAs(nestedWire, shape);
+  if (tooDeep.tag !== "err" || !tooDeep.fields[0].includes("decode nesting exceeds 1024")) {
+    throw new Error("expected a shared nesting limit for Dynamic and List<Dynamic>");
+  }
+}
+
+const recursiveShape = JSON.stringify({
+  root: 0, nodes: [
+    { k: "list", inner: 1 },
+    { k: "struct", id: "demo.cr3290/Chain", name: "Chain", fields: [["value", 3], ["next", 2]] },
+    { k: "map_option", inner: 1 },
+    { k: "map_option", inner: 4 },
+    { k: "nil" },
+  ],
+});
+const absent = { __enum: "calcit.core/Option", tag: "none", fields: [] };
+let chain = new Map([["value", null], ["next", absent]]);
+for (let link = 1; link < 512; link++) {
+  chain = new Map([["value", absent], ["next", chain]]);
+}
+const optionNilTooDeep = rt.$tryDecodeMapAs([chain], recursiveShape);
+if (optionNilTooDeep.tag !== "err" || !optionNilTooDeep.fields[0].includes("decode nesting exceeds 1024")) {
+  throw new Error(`expected Option Nil depth error, got ${optionNilTooDeep.tag}: ${optionNilTooDeep.fields[0]}`);
+}
+
+const dupWireSet = Object.freeze({
+  __enum: "calcit.core/EdnValue",
+  tag: "set",
+  fields: [
+    new Set([
+      Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["a"] }),
+      Object.freeze({ __enum: "calcit.core/EdnValue", tag: "tag", fields: ["a"] }),
+    ]),
+  ],
+});
+let rejectedDupWireSet = false;
+try {
+  rt.$decodeMapAs(dupWireSet, dynShape);
+} catch (err) {
+  rejectedDupWireSet = String(err.message ?? err).includes("duplicate decoded set value");
+}
+if (!rejectedDupWireSet) {
+  throw new Error("expected duplicate decoded set value in Dynamic closed-wire unwrapping to be rejected");
 }
 "#;
   let ambig_out = Command::new("node")

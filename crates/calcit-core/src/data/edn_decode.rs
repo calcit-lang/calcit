@@ -14,6 +14,7 @@ const MAX_DECODE_DEPTH: usize = 1024;
 pub(crate) struct EdnDecodeError {
   pub(crate) path: String,
   pub(crate) message: String,
+  depth_exceeded: bool,
 }
 
 impl EdnDecodeError {
@@ -21,6 +22,14 @@ impl EdnDecodeError {
     Self {
       path: path.to_owned(),
       message: message.into(),
+      depth_exceeded: false,
+    }
+  }
+
+  fn depth_limit(path: &str) -> Self {
+    Self {
+      depth_exceeded: true,
+      ..Self::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}"))
     }
   }
 }
@@ -118,7 +127,7 @@ fn unwrap_wire_shallow(value: &Calcit, path: &str) -> Result<Option<Calcit>, Edn
 
 fn unwrap_wire_deep(value: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
   if depth > MAX_DECODE_DEPTH {
-    return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+    return Err(EdnDecodeError::depth_limit(path));
   }
   let Some(value) = unwrap_wire_shallow(value, path)? else {
     return Ok(value.clone());
@@ -160,7 +169,7 @@ fn unwrap_wire_deep(value: &Calcit, path: &str, depth: usize) -> Result<Calcit, 
 impl MapDecoder<'_> {
   fn decode_node(&self, node_id: usize, input: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
-      return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+      return Err(EdnDecodeError::depth_limit(path));
     }
     let node = self
       .shape
@@ -279,10 +288,11 @@ impl MapDecoder<'_> {
           // Runtime values reconstructed from snapshots may carry a distinct Arc for the
           // canonical core Option declaration; the canonical type path is enforced while
           // building the graph, so retain the nominal name fallback here.
-          && enum_value
-            .sum_type
-            .as_ref()
-            .is_some_and(|actual| Arc::ptr_eq(actual, nominal) || actual.name() == nominal.name())
+          && enum_value.sum_type.as_ref().is_some_and(|actual| {
+            Arc::ptr_eq(actual, nominal)
+              || actual.same_nominal_definition(nominal)
+              || ((actual.definition_ref().is_none() || nominal.definition_ref().is_none()) && actual.name() == nominal.name())
+          })
         {
           return match (enum_value.tag.as_ref(), enum_value.extra.as_ref()) {
             (Calcit::Tag(tag), []) if tag.ref_str() == "none" => Ok(input.to_owned()),
@@ -310,18 +320,19 @@ impl MapDecoder<'_> {
         // absence here, matching the JS decoder. The inner type is tried first so a
         // payload that itself admits `nil` (such as `Option Nil`) keeps `Option :some`.
         if matches!(input, Calcit::Nil) || matches!(unwrap_wire_shallow(input, path)?, Some(Calcit::Nil)) {
-          if let Ok(value) = self.decode_node(*inner, input, path, depth + 1) {
-            return Ok(Calcit::Enum(CalcitEnumValue {
+          return match self.decode_node(*inner, input, path, depth + 1) {
+            Ok(value) => Ok(Calcit::Enum(CalcitEnumValue {
               tag: Arc::new(Calcit::tag("some")),
               extra: vec![value].into(),
               sum_type: Some(nominal.clone()),
-            }));
-          }
-          return Ok(Calcit::Enum(CalcitEnumValue {
-            tag: Arc::new(Calcit::tag("none")),
-            extra: vec![].into(),
-            sum_type: Some(nominal.clone()),
-          }));
+            })),
+            Err(error) if error.depth_exceeded => Err(error),
+            Err(_) => Ok(Calcit::Enum(CalcitEnumValue {
+              tag: Arc::new(Calcit::tag("none")),
+              extra: vec![].into(),
+              sum_type: Some(nominal.clone()),
+            })),
+          };
         }
         let payload = self.decode_node(*inner, input, path, depth + 1)?;
         Ok(Calcit::Enum(CalcitEnumValue {
@@ -532,9 +543,10 @@ impl MapDecoder<'_> {
         let wire = unwrap_wire_shallow(input, path)?;
         let candidates = if wire.is_some() && !exact.is_empty() {
           exact
-        } else if let Some(unwrapped) = wire.as_ref() {
-          let mut candidates = self.shape.union_candidates(members, unwrapped, true);
-          if matches!(unwrapped, Calcit::Nil) {
+        } else {
+          let probe = wire.as_ref().unwrap_or(input);
+          let mut candidates = self.shape.union_candidates(members, probe, true);
+          if matches!(probe, Calcit::Nil) {
             candidates = members
               .iter()
               .copied()
@@ -544,8 +556,6 @@ impl MapDecoder<'_> {
               .collect();
           }
           candidates
-        } else {
-          self.shape.union_candidates(members, input, true)
         };
         let mut first_error = None;
         for member in candidates {
@@ -592,7 +602,7 @@ struct Decoder<'a> {
 impl Decoder<'_> {
   fn decode_node(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
-      return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+      return Err(EdnDecodeError::depth_limit(path));
     }
     let Some(node) = self.shape.nodes.get(node_id) else {
       return Err(EdnDecodeError::at(path, format!("invalid data shape node #{node_id}")));
@@ -1417,6 +1427,82 @@ mod tests {
     assert!(
       !crate::builtins::is_identical(&raw_transform_map, &decoded_transform_map),
       "transformed map value must allocate a new Map"
+    );
+  }
+
+  #[test]
+  fn map_option_preserves_nesting_limit_when_trying_nil_payload() {
+    let shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::MapOption {
+          nominal: option_enum(),
+          nominal_path: None,
+          inner: 1,
+        },
+        DataShapeNode::Nil,
+      ],
+    )
+    .expect("Option Nil shape");
+    let decoder = MapDecoder { shape: &shape };
+    let at_limit = decoder
+      .decode_node(0, &Calcit::Nil, "$", MAX_DECODE_DEPTH - 1)
+      .expect("inner nil is within the budget");
+    assert!(matches!(at_limit, Calcit::Enum(v) if v.tag.as_ref() == &Calcit::tag("some")));
+    let error = decoder
+      .decode_node(0, &Calcit::Nil, "$", MAX_DECODE_DEPTH)
+      .expect_err("the inner nil depth limit must propagate");
+    assert!(error.depth_exceeded);
+  }
+
+  #[test]
+  fn union_with_option_member_decodes_raw_and_wire_nil_as_none_without_wrapping_plain_values() {
+    let option_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "Option"));
+    let edn_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "EdnValue"));
+    let json_nominal = Arc::new((*option_enum()).clone().with_definition_ref("calcit.core", "JsonValue"));
+    let shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::Union {
+          name: Arc::from("OptOrStr"),
+          nominal_path: None,
+          members: vec![1, 3],
+        },
+        DataShapeNode::MapOption {
+          nominal: option_nominal.clone(),
+          nominal_path: Some((Arc::from("calcit.core"), Arc::from("Option"))),
+          inner: 2,
+        },
+        DataShapeNode::Number,
+        DataShapeNode::String,
+      ],
+    )
+    .expect("union with Option shape");
+
+    let expected_none = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("none")),
+      extra: vec![].into(),
+      sum_type: Some(option_nominal),
+    });
+    assert_eq!(decode_map(&shape, &Calcit::Nil).expect("raw nil -> None"), expected_none);
+
+    let edn_nil = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("nil")),
+      extra: vec![].into(),
+      sum_type: Some(edn_nominal),
+    });
+    assert_eq!(decode_map(&shape, &edn_nil).expect("EdnValue :nil -> None"), expected_none);
+
+    let json_null = Calcit::Enum(CalcitEnumValue {
+      tag: Arc::new(Calcit::tag("null")),
+      extra: vec![].into(),
+      sum_type: Some(json_nominal),
+    });
+    assert_eq!(decode_map(&shape, &json_null).expect("JsonValue :null -> None"), expected_none);
+
+    assert!(
+      decode_map(&shape, &Calcit::Number(7.0)).is_err(),
+      "plain non-nil Number must not implicitly wrap into Option inside a union"
     );
   }
 }
