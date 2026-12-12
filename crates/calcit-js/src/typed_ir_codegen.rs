@@ -10195,6 +10195,12 @@ function $isClosedWireEnum(val) {
 
 const $MAX_DECODE_DEPTH = 1024;
 
+class $DecodeDepthError extends Error {
+  constructor(path) {
+    super(`${path}: decode nesting exceeds ${$MAX_DECODE_DEPTH}`);
+  }
+}
+
 function $unwrapClosedWireMap(entries, normalizeMapKeys, path) {
   if (!normalizeMapKeys) return new Map(entries);
   const out = new Map();
@@ -10238,7 +10244,7 @@ function $unwrapClosedWireShallow(val, normalizeMapKeys = false, path = "$") {
 }
 
 function $unwrapClosedWireEnum(val, path = "$", depth = 0) {
-  if (depth > $MAX_DECODE_DEPTH) throw new Error(`${path}: decode nesting exceeds ${$MAX_DECODE_DEPTH}`);
+  if (depth > $MAX_DECODE_DEPTH) throw new $DecodeDepthError(path);
   if (!$isClosedWireEnum(val)) return val;
   const shallow = $unwrapClosedWireShallow(val, false, path);
   if (Array.isArray(shallow)) {
@@ -10317,7 +10323,7 @@ function $unionCandidates(members, nodes, val, mapToStruct) {
 }
 
 function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 0) {
-  if (depth > $MAX_DECODE_DEPTH) throw new Error(`${path}: decode nesting exceeds ${$MAX_DECODE_DEPTH}`);
+  if (depth > $MAX_DECODE_DEPTH) throw new $DecodeDepthError(path);
   const node = nodes[nodeIdx];
   const shortEnumExpected = node?.k === "enum"
     ? (node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id))
@@ -10378,7 +10384,8 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       if (val === null || wireNil) {
         try {
           return $some($decodeWithNode(val, node.inner, nodes, path, fromWire, depth + 1));
-        } catch (_) {
+        } catch (error) {
+          if (error instanceof $DecodeDepthError) throw error;
           return $none;
         }
       }

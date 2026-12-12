@@ -14,6 +14,7 @@ const MAX_DECODE_DEPTH: usize = 1024;
 pub(crate) struct EdnDecodeError {
   pub(crate) path: String,
   pub(crate) message: String,
+  depth_exceeded: bool,
 }
 
 impl EdnDecodeError {
@@ -21,6 +22,14 @@ impl EdnDecodeError {
     Self {
       path: path.to_owned(),
       message: message.into(),
+      depth_exceeded: false,
+    }
+  }
+
+  fn depth_limit(path: &str) -> Self {
+    Self {
+      depth_exceeded: true,
+      ..Self::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}"))
     }
   }
 }
@@ -118,7 +127,7 @@ fn unwrap_wire_shallow(value: &Calcit, path: &str) -> Result<Option<Calcit>, Edn
 
 fn unwrap_wire_deep(value: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
   if depth > MAX_DECODE_DEPTH {
-    return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+    return Err(EdnDecodeError::depth_limit(path));
   }
   let Some(value) = unwrap_wire_shallow(value, path)? else {
     return Ok(value.clone());
@@ -160,7 +169,7 @@ fn unwrap_wire_deep(value: &Calcit, path: &str, depth: usize) -> Result<Calcit, 
 impl MapDecoder<'_> {
   fn decode_node(&self, node_id: usize, input: &Calcit, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
-      return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+      return Err(EdnDecodeError::depth_limit(path));
     }
     let node = self
       .shape
@@ -311,18 +320,19 @@ impl MapDecoder<'_> {
         // absence here, matching the JS decoder. The inner type is tried first so a
         // payload that itself admits `nil` (such as `Option Nil`) keeps `Option :some`.
         if matches!(input, Calcit::Nil) || matches!(unwrap_wire_shallow(input, path)?, Some(Calcit::Nil)) {
-          if let Ok(value) = self.decode_node(*inner, input, path, depth + 1) {
-            return Ok(Calcit::Enum(CalcitEnumValue {
+          return match self.decode_node(*inner, input, path, depth + 1) {
+            Ok(value) => Ok(Calcit::Enum(CalcitEnumValue {
               tag: Arc::new(Calcit::tag("some")),
               extra: vec![value].into(),
               sum_type: Some(nominal.clone()),
-            }));
-          }
-          return Ok(Calcit::Enum(CalcitEnumValue {
-            tag: Arc::new(Calcit::tag("none")),
-            extra: vec![].into(),
-            sum_type: Some(nominal.clone()),
-          }));
+            })),
+            Err(error) if error.depth_exceeded => Err(error),
+            Err(_) => Ok(Calcit::Enum(CalcitEnumValue {
+              tag: Arc::new(Calcit::tag("none")),
+              extra: vec![].into(),
+              sum_type: Some(nominal.clone()),
+            })),
+          };
         }
         let payload = self.decode_node(*inner, input, path, depth + 1)?;
         Ok(Calcit::Enum(CalcitEnumValue {
@@ -592,7 +602,7 @@ struct Decoder<'a> {
 impl Decoder<'_> {
   fn decode_node(&self, node_id: usize, input: &Edn, path: &str, depth: usize) -> Result<Calcit, EdnDecodeError> {
     if depth > MAX_DECODE_DEPTH {
-      return Err(EdnDecodeError::at(path, format!("decode nesting exceeds {MAX_DECODE_DEPTH}")));
+      return Err(EdnDecodeError::depth_limit(path));
     }
     let Some(node) = self.shape.nodes.get(node_id) else {
       return Err(EdnDecodeError::at(path, format!("invalid data shape node #{node_id}")));
@@ -1418,6 +1428,31 @@ mod tests {
       !crate::builtins::is_identical(&raw_transform_map, &decoded_transform_map),
       "transformed map value must allocate a new Map"
     );
+  }
+
+  #[test]
+  fn map_option_preserves_nesting_limit_when_trying_nil_payload() {
+    let shape = DataShapeGraph::from_nodes(
+      0,
+      vec![
+        DataShapeNode::MapOption {
+          nominal: option_enum(),
+          nominal_path: None,
+          inner: 1,
+        },
+        DataShapeNode::Nil,
+      ],
+    )
+    .expect("Option Nil shape");
+    let decoder = MapDecoder { shape: &shape };
+    let at_limit = decoder
+      .decode_node(0, &Calcit::Nil, "$", MAX_DECODE_DEPTH - 1)
+      .expect("inner nil is within the budget");
+    assert!(matches!(at_limit, Calcit::Enum(v) if v.tag.as_ref() == &Calcit::tag("some")));
+    let error = decoder
+      .decode_node(0, &Calcit::Nil, "$", MAX_DECODE_DEPTH)
+      .expect_err("the inner nil depth limit must propagate");
+    assert!(error.depth_exceeded);
   }
 
   #[test]

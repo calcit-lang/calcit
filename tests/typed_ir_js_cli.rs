@@ -3148,6 +3148,25 @@ for (const shape of [dynShape, listDynShape]) {
   }
 }
 
+const recursiveShape = JSON.stringify({
+  root: 0, nodes: [
+    { k: "list", inner: 1 },
+    { k: "struct", id: "demo.cr3290/Chain", name: "Chain", fields: [["value", 3], ["next", 2]] },
+    { k: "map_option", inner: 1 },
+    { k: "map_option", inner: 4 },
+    { k: "nil" },
+  ],
+});
+const absent = { __enum: "calcit.core/Option", tag: "none", fields: [] };
+let chain = new Map([["value", null], ["next", absent]]);
+for (let link = 1; link < 512; link++) {
+  chain = new Map([["value", absent], ["next", chain]]);
+}
+const optionNilTooDeep = rt.$tryDecodeMapAs([chain], recursiveShape);
+if (optionNilTooDeep.tag !== "err" || !optionNilTooDeep.fields[0].includes("decode nesting exceeds 1024")) {
+  throw new Error(`expected Option Nil depth error, got ${optionNilTooDeep.tag}: ${optionNilTooDeep.fields[0]}`);
+}
+
 const dupWireSet = Object.freeze({
   __enum: "calcit.core/EdnValue",
   tag: "set",
