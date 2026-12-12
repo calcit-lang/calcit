@@ -306,7 +306,10 @@ impl MapDecoder<'_> {
             _ => Err(EdnDecodeError::at(path, "invalid Option value")),
           };
         }
-        if let Some(Calcit::Nil) = unwrap_wire_shallow(input, path)? {
+        // A raw `nil` and a wire `nil` (`EdnValue :nil` / `JsonValue :null`) both mean
+        // absence here, matching the JS decoder. The inner type is tried first so a
+        // payload that itself admits `nil` (such as `Option Nil`) keeps `Option :some`.
+        if matches!(input, Calcit::Nil) || matches!(unwrap_wire_shallow(input, path)?, Some(Calcit::Nil)) {
           if let Ok(value) = self.decode_node(*inner, input, path, depth + 1) {
             return Ok(Calcit::Enum(CalcitEnumValue {
               tag: Arc::new(Calcit::tag("some")),

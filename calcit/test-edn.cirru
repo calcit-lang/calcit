@@ -18,6 +18,10 @@
           :code $ quote $ def A-typed-person (parse-cirru-edn-as "|%{} :Person (:age 23) (:name |Top)" Person)
           :examples $ []
           :schema $ quote Person
+        'AttrScalar $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defunion AttrScalar String Tag Number Bool
+          :examples $ []
+          :schema $ quote UnionDef
         'BooleanFields $ %{} 'CodeEntry (:doc |)
           :code $ quote $ deftype BooleanFields (MapOf Bool)
           :examples $ []
@@ -352,6 +356,24 @@
                     decoded $ try-decode-map-as value $ Map EdnValue Number
                   assert= (Some 1)
                     .get (.unwrap decoded) (EdnValue :tag |a)
+              :tags $ #{} :closed-wire :unit
+            %{} 'TestEntry (:name |closed-wire-raw-nil-option)
+              :code $ quote $ do
+                assert=
+                  Result :ok $ {} (:label None)
+                    :count $ Some 3
+                  try-decode-map-as
+                    {} (:label nil) (:count 3)
+                    Map Tag $ Option AttrScalar
+                assert= (Result :ok None)
+                  try-decode-map-as nil $ Option AttrScalar
+                assert=
+                  Result :ok $ Some nil
+                  try-decode-map-as nil $ Option Nil
+                assert= true $ result:err? $ try-decode-map-as
+                  {} $ :label $ [] 1
+                  Map Tag $ Option AttrScalar
+                , &unit
               :tags $ #{} :closed-wire :unit
         'test-symbol $ %{} 'CodeEntry (:doc |)
           :code $ quote $ defn test-symbol () (log-title "|Testing symbol to edn")
