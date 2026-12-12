@@ -42,7 +42,10 @@ for (const internal of [
 // Runtime helpers and `memory` remain available, so rejecting internal slots did
 // not strip the reserved host symbols.
 assert.ok(exportNames.includes("memory"), "memory must remain exported");
-assert.ok(exportNames.includes("__str_new"), "__str_new must remain exported");
+assert.ok(
+  exportNames.includes("__str_new") || exportNames.includes("__perceus_str_new"),
+  "__str_new or __perceus_str_new must remain exported",
+);
 
 console.log("  unsupported internal slots are not exported  OK");
 console.log("  reserved runtime exports survive  OK");

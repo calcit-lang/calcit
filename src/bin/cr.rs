@@ -1238,6 +1238,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
     }
   }
 
+  let export_all_entry_ns = !is_wasi && options.boundary == calcit::wasm::WasmBoundary::Native;
   let check_warnings = RefCell::new(Vec::new());
   let (preprocess_res, mut visited_defs) = runner::preprocess::with_visited_defs_trace(|| -> Result<(), String> {
     runner::preprocess::ensure_ns_def_compiled(&init_ns, &init_def, &check_warnings, &call_stack).map_err(|failure| {
@@ -1245,18 +1246,20 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
       format!("Failed to preprocess `{init_ns}/{init_def}`: {headline}")
     })?;
-    runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
-      let headline = failure.headline();
-      let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
-      format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
-    })?;
+    if export_all_entry_ns {
+      runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
+        let headline = failure.headline();
+        let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+        format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
+      })?;
+    }
 
     let mut ordered_namespaces: Vec<&String> = reachable_namespaces.iter().collect();
     ordered_namespaces.sort();
     for ns in ordered_namespaces {
       let is_entry_ns = ns.as_str() == init_ns.as_str();
       let allow_export_root = (!is_realtime_wasi && !is_freestanding_component) || is_entry_pkg_ns(ns);
-      let allow_import_root = is_realtime_wasi && is_entry_pkg_ns(ns);
+      let allow_import_root = is_wasi && is_entry_pkg_ns(ns);
       let mut def_names = program::list_source_def_names(ns);
       def_names.sort();
       for def_name in &def_names {
@@ -1267,10 +1270,10 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
         if entry_opt.is_some_and(|entry| code_head_is(&entry.code, &["deftype"])) {
           continue;
         }
-        // Preprocess all definitions in `init_ns` (matching `wasm_cli.rs`), exported
-        // functions (scoped to entry package in `--world realtime`), realtime entry
-        // package imports, and nominal/trait/impl declarations.
-        let should_preprocess_root = is_entry_ns
+        // Only freestanding `calcit wasm --boundary native` exports every `defn` in `init_ns`.
+        // WASI (`command`, `http`, `realtime`) and Component builds trace from `init_fn`,
+        // explicit `defwasm-export` / entry-package `defwasm-import` roots, and nominal/impl defs.
+        let should_preprocess_root = (export_all_entry_ns && is_entry_ns)
           || entry_opt.is_some_and(|entry| {
             code_head_is(&entry.code, &["defstruct", "defenum", "deftrait", "defimpl"])
               || (allow_export_root && code_head_is(&entry.code, &["defwasm-export"]))
@@ -1290,7 +1293,34 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   });
   preprocess_res?;
   visited_defs.insert(format!("{init_ns}/{init_def}"));
-  visited_defs.insert(format!("{reload_ns}/{reload_def}"));
+  if export_all_entry_ns {
+    visited_defs.insert(format!("{reload_ns}/{reload_def}"));
+  } else {
+    // Preprocess `reload_fn` and remaining uncompiled definitions in `init_ns` AFTER tracing
+    // `visited_defs` so unreachable sibling `defn`s still receive ordinary preprocessing checks
+    // without polluting `visited_defs` or short-circuiting `with_visited_defs_trace` caching.
+    runner::preprocess::ensure_ns_def_compiled(&reload_ns, &reload_def, &check_warnings, &call_stack).map_err(|failure| {
+      let headline = failure.headline();
+      let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+      format!("Failed to preprocess `{reload_ns}/{reload_def}`: {headline}")
+    })?;
+    let mut entry_def_names = program::list_source_def_names(&init_ns);
+    entry_def_names.sort();
+    for def_name in &entry_def_names {
+      let entry_opt = snapshot.files.get(&init_ns).and_then(|f| {
+        let key: &str = def_name;
+        f.defs.get(key)
+      });
+      if entry_opt.is_some_and(|entry| code_head_is(&entry.code, &["deftype"])) {
+        continue;
+      }
+      runner::preprocess::ensure_ns_def_compiled(&init_ns, def_name, &check_warnings, &call_stack).map_err(|failure| {
+        let headline = failure.headline();
+        let _ = call_stack::display_stack_with_docs(&headline, &failure.stack, failure.location.as_ref(), failure.hint.as_deref());
+        format!("Failed to preprocess `{init_ns}/{def_name}`: {headline}")
+      })?;
+    }
+  }
 
   // Also include any project namespace reached only after macro expansion.
   for fqn in &visited_defs {
@@ -1327,6 +1357,7 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
   let mut typed_program = calcit::typed_ir::lower_compiled_program(&compiled, Some(&reachable_namespaces))?;
   for (ns, module) in &mut typed_program.modules {
     let is_entry_ns = ns.as_ref() == init_ns.as_str();
+    let allow_import_retain = is_wasi && is_entry_pkg_ns(ns.as_ref());
     let file_opt = snapshot.files.get(ns.as_ref());
     module.defs.retain(|def_name, _| {
       if file_opt
@@ -1335,16 +1366,17 @@ fn run_perceus_wasm_cli(options: &calcit::wasm::WasmCliOptions, is_wasi: bool) -
       {
         return false;
       }
-      if is_entry_ns || def_name.contains(":impl-") {
+      if (export_all_entry_ns && is_entry_ns) || def_name.contains(":impl-") {
         return true;
       }
       let fqn = format!("{ns}/{def_name}");
       if visited_defs.contains(&fqn) {
         return true;
       }
-      file_opt
-        .and_then(|file| file.defs.get(def_name.as_ref()))
-        .is_some_and(|e| code_head_is(&e.code, &["defwasm-export", "defstruct", "defenum", "deftrait", "defimpl"]))
+      file_opt.and_then(|file| file.defs.get(def_name.as_ref())).is_some_and(|e| {
+        code_head_is(&e.code, &["defwasm-export", "defstruct", "defenum", "deftrait", "defimpl"])
+          || (allow_import_retain && code_head_is(&e.code, &["defwasm-import"]))
+      })
     });
   }
   normalize_typed_program_for_perceus(&mut typed_program);

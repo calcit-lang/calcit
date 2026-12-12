@@ -7661,7 +7661,20 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
     },
     AddWatch | RemoveWatch | WriteFile => Arc::new(CalcitTypeAnnotation::Unit),
     ReadFile => Arc::new(CalcitTypeAnnotation::String),
-    ReadDir => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+    ReadDir | GetArgs => Arc::new(CalcitTypeAnnotation::List(Arc::new(CalcitTypeAnnotation::String))),
+    GetEnv => core_option_type(Arc::new(CalcitTypeAnnotation::String)),
+    UnixTimeMs | MonotonicTimeMs => Arc::new(CalcitTypeAnnotation::Number),
+    NativeGetCalcitBackend => Arc::new(CalcitTypeAnnotation::Tag),
+    NativeWaitMs | NativeFsWriteText | NativeFsWriteBytes => {
+      core_result_type(Arc::new(CalcitTypeAnnotation::Unit), Arc::new(CalcitTypeAnnotation::String))
+    }
+    NativeFsReadText | NativeReadStdinText => {
+      core_result_type(Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String))
+    }
+    NativeFsReadBytes | NativeSecureRandomBytes => {
+      core_result_type(Arc::new(CalcitTypeAnnotation::Buffer), Arc::new(CalcitTypeAnnotation::String))
+    }
+    NativeFsReadDir => infer_fs_read_dir_return_type(args),
     NativeBuffer | NativeBufferFromUtf8 => Arc::new(CalcitTypeAnnotation::Buffer),
     NativeBufferCount => Arc::new(CalcitTypeAnnotation::Number),
     NativeBufferToUtf8 => core_result_type(Arc::new(CalcitTypeAnnotation::String), Arc::new(CalcitTypeAnnotation::String)),
@@ -7847,6 +7860,87 @@ fn infer_proc_return_type(proc: CalcitProc, args: &[TypedExpr]) -> Arc<CalcitTyp
       .map(|sig| instantiate_proc_return_type(&sig.arg_types, &sig.return_type, args))
       .unwrap_or_else(|| DYNAMIC_TYPE.clone()),
   }
+}
+
+fn lookup_normalized_generic_binding(
+  bindings: &HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>,
+  name: &Arc<str>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  if let Some(found) = bindings.get(name) {
+    return Some(found.clone());
+  }
+  let bare = crate::calcit::type_annotation::source_type_variable(name).trim_start_matches('\'');
+  bindings
+    .get(bare)
+    .cloned()
+    .or_else(|| bindings.get(format!("'{bare}").as_str()).cloned())
+}
+
+pub(crate) fn synthesize_fs_read_dir_type_from_prototypes(
+  result_proto: &Arc<CalcitTypeAnnotation>,
+  path_proto: &Arc<CalcitTypeAnnotation>,
+) -> Option<Arc<CalcitTypeAnnotation>> {
+  let result_ty = CalcitTypeAnnotation::expand_schema_alias(result_proto);
+  let path_ty = CalcitTypeAnnotation::expand_schema_alias(path_proto);
+  let (CalcitTypeAnnotation::EnumDef(result_def)
+  | CalcitTypeAnnotation::EnumValue(result_def)
+  | CalcitTypeAnnotation::Enum(result_def, _)) = result_ty.as_ref()
+  else {
+    return None;
+  };
+  let (CalcitTypeAnnotation::StructDef(path_def)
+  | CalcitTypeAnnotation::StructValue(path_def)
+  | CalcitTypeAnnotation::Struct(path_def, _)) = path_ty.as_ref()
+  else {
+    return None;
+  };
+  if path_def.fields.len() != 1 || !path_def.where_bounds.is_empty() || !result_def.where_bounds().is_empty() {
+    return None;
+  }
+  let text = Arc::new(CalcitTypeAnnotation::String);
+  let mut bindings: HashMap<Arc<str>, Arc<CalcitTypeAnnotation>> = HashMap::new();
+  let field = path_def.field_types.first()?;
+  collect_type_var_bindings(field.as_ref(), &text, &mut bindings);
+  let path_instance = if path_def.generics.is_empty() {
+    Arc::new(CalcitTypeAnnotation::StructValue(path_def.clone()))
+  } else {
+    let path_args = path_def
+      .generics
+      .iter()
+      .map(|name| lookup_normalized_generic_binding(&bindings, name))
+      .collect::<Option<Vec<_>>>()?;
+    Arc::new(CalcitTypeAnnotation::Struct(path_def.clone(), Arc::new(path_args)))
+  };
+  let children = Arc::new(CalcitTypeAnnotation::List(path_instance));
+  bindings.clear();
+  for (tag, actual) in [("ok", children), ("err", text)] {
+    let variant = result_def.find_variant_by_name(tag)?;
+    let [payload] = variant.payload_types() else {
+      return None;
+    };
+    let payload = match result_def.definition_ref().and_then(|name| name.rsplit_once('/')) {
+      Some((ns, _)) => qualify_schema_type_refs_in_ns(payload, ns),
+      None => payload.clone(),
+    };
+    collect_type_var_bindings(payload.as_ref(), &actual, &mut bindings);
+  }
+  if result_def.generics().is_empty() {
+    Some(Arc::new(CalcitTypeAnnotation::EnumValue(result_def.clone())))
+  } else {
+    let result_args = result_def
+      .generics()
+      .iter()
+      .map(|name| lookup_normalized_generic_binding(&bindings, name))
+      .collect::<Option<Vec<_>>>()?;
+    Some(Arc::new(CalcitTypeAnnotation::Enum(result_def.clone(), Arc::new(result_args))))
+  }
+}
+
+fn infer_fs_read_dir_return_type(args: &[TypedExpr]) -> Arc<CalcitTypeAnnotation> {
+  if !(4..=5).contains(&args.len()) {
+    return DYNAMIC_TYPE.clone();
+  }
+  synthesize_fs_read_dir_type_from_prototypes(&args[0].ty, &args[1].ty).unwrap_or_else(|| DYNAMIC_TYPE.clone())
 }
 
 /// Instantiate a generic proc return type from the synthesized argument types.

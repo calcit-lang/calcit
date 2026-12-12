@@ -38,6 +38,7 @@ const parseArgs = (argv) => {
     snapshot: "crates/calcit-core/cirru/calcit-core.cirru", entry: undefined, exclusions: "scripts/core-tests-exclusions.cirru",
     supportMatrix: "docs/installation/wasm-support.md",
     reportUnexpectedPass: false, resultsJson: undefined,
+    perceus: process.env.CALCIT_WASM_PERCEUS === "1",
   };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
@@ -57,6 +58,7 @@ const parseArgs = (argv) => {
       case "--support-matrix": options.supportMatrix = value(); break;
       case "--report-unexpected-pass": options.reportUnexpectedPass = true; break;
       case "--results-json": options.resultsJson = value(); break;
+      case "--perceus": options.perceus = true; break;
       default: throw new Error(`unknown argument: ${flag}`);
     }
   }
@@ -479,7 +481,8 @@ const runWasi = (tests) => runMarked("wasi", tests, {
   head: "defn",
   compile: ({ snapshot, entry }) => {
     const output = join(fixture, `wasi-${wasiIndex++}`);
-    const emitted = attempt("wasi", snapshot, ...entry, "--emit-path", output);
+    const wasiCmd = options.perceus ? ["wasi", "--perceus"] : ["wasi"];
+    const emitted = attempt(...wasiCmd, snapshot, ...entry, "--emit-path", output);
     return emitted.status === 0 ? { ok: true, output } : { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
   },
   execute: (_built, { output }) => spawnSync(process.env.WASMTIME_CLI, [
@@ -553,7 +556,8 @@ const runWasm = async (tests) => {
     // a separate namespace, as user code calls core.
     const { snapshot, entry } = await buildSnapshot(subset, { withMain: false, owner: false });
     const output = join(fixture, `wasm-${buildIndex++}`);
-    const emitted = attempt("wasm", snapshot, ...entry, "--emit-path", output);
+    const wasmCmd = options.perceus ? ["wasm", "--perceus"] : ["wasm"];
+    const emitted = attempt(...wasmCmd, snapshot, ...entry, "--emit-path", output);
     if (emitted.status !== 0) return { ok: false, error: tail(`${emitted.stdout}\n${emitted.stderr}`) };
     // Codegen success is not enough: the engine must also accept the module.
     try {
@@ -571,6 +575,7 @@ const runWasm = async (tests) => {
   for (const test of tests) if (rejected.has(test.id)) record(test, "wasm", "compile-error", rejected.get(test.id));
   for (const { tests: group, artifact } of groups) {
     const { module, traps } = artifact;
+    const isPerceus = WebAssembly.Module.exports(module).some((item) => item.name === "__perceus_live_allocs");
     const trapsReached = (test) => [...traps.entries()]
       .filter(([id]) => { const [ns, def] = id.split("/"); return referencesDef(test, ns, def); })
       .map(([id, reason]) => `trapping stub ${id}: ${reason}`);
@@ -580,6 +585,18 @@ const runWasm = async (tests) => {
     // log_value receives any f64; only tagged heap strings decode as text.
     const readValue = (value) => {
       const memory = new DataView(instance.exports.memory.buffer);
+      if (isPerceus) {
+        if (Number.isInteger(value) && value >= 16 && value + 12 <= memory.byteLength) {
+          const descId = memory.getInt32(value + 4, true) & 0xffff;
+          if (descId === 1) {
+            const length = memory.getInt32(value + 8, true);
+            if (length >= 0 && value + 12 + length <= memory.byteLength) {
+              return new TextDecoder().decode(new Uint8Array(memory.buffer, value + 12, length));
+            }
+          }
+        }
+        return String(value);
+      }
       const stringTag = instance.exports.__string_tag?.value;
       if (Number.isInteger(value) && value >= 8 && value + 8 <= memory.byteLength
         && memory.getInt32(value - 8, true) === HEAP_MAGIC

@@ -3012,6 +3012,17 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
         comp_plan.preview1_random_idx = Some(next_import_idx);
         next_import_idx += 1;
       }
+      if comp_plan.uses_preview1_poll {
+        let poll_sig = intern_wasm_sig(
+          &mut type_sec,
+          &mut sig_cache,
+          vec![ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+          vec![ValType::I32],
+        );
+        import_sec.import("wasi_snapshot_preview1", "poll_oneoff", EntityType::Function(poll_sig));
+        comp_plan.preview1_poll_idx = Some(next_import_idx);
+        next_import_idx += 1;
+      }
     } else if registry.uses_stdio_line {
       let log_sig = intern_wasm_sig(&mut type_sec, &mut sig_cache, vec![ValType::I32, ValType::I32], vec![ValType::I32]);
       import_sec.import("io", "log_line", EntityType::Function(log_sig));
@@ -6090,6 +6101,7 @@ impl TypeRegistry {
       return resolve_type_slot(slot.as_ref()).and_then(|resolved| self.monomorphized_type_key(resolved.as_ref(), depth + 1));
     }
     match ty {
+      CalcitTypeAnnotation::Never => Some("never".to_owned()),
       CalcitTypeAnnotation::Nil => Some("nil".to_owned()),
       CalcitTypeAnnotation::Unit => Some("unit".to_owned()),
       CalcitTypeAnnotation::Bool => Some("bool".to_owned()),
@@ -20343,10 +20355,22 @@ impl<'a> FnCodegen<'a> {
         Ok(out)
       }
       CalcitTypeAnnotation::Buffer => self.emit_format_buffer_to_str(val_local),
-      _ => Err(PerceusCodegenError::new(
-        self.owner,
-        format!("cannot format type `{ty:?}` to string in Perceus RC WASM backend"),
-      )),
+      CalcitTypeAnnotation::Never => {
+        let out = self.alloc_local(ValType::I32);
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(out));
+        Ok(out)
+      }
+      _ => {
+        if allow_nil_and_unit && let Some(out) = crate::perceus_codecs::try_emit_local_compound_to_str(self, val_local, ty)? {
+          return Ok(out);
+        }
+        Err(PerceusCodegenError::new(
+          self.owner,
+          format!("cannot format type `{ty:?}` to string in Perceus RC WASM backend"),
+        ))
+      }
     }
   }
 

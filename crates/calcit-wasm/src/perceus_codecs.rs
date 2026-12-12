@@ -1879,6 +1879,14 @@ fn scan_expr_for_codecs(
             register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
           }
         }
+        CalcitProc::NativeStr => {
+          if let Some(a0) = args.first() {
+            let a_eff = resolve_effective_expr_type(a0, local_types);
+            if is_compound_str_format_target(a_eff.as_ref()) {
+              let _ = register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0);
+            }
+          }
+        }
         _ => {}
       }
       for a in args {
@@ -2014,6 +2022,14 @@ fn scan_core_codec_op(
       if let Some(a0) = args.first() {
         let a_eff = resolve_effective_expr_type(a0, local_types);
         register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
+      }
+    }
+    "str" | "str-spaced" | "println" | "eprintln" | "echo" | "&str" => {
+      for a in args {
+        let a_eff = resolve_effective_expr_type(a, local_types);
+        if is_compound_str_format_target(a_eff.as_ref()) {
+          let _ = register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0);
+        }
       }
     }
     "json:parse" | "&try-parse-json-value" => {
@@ -2774,6 +2790,69 @@ fn emit_edn_format_call(
   cg.emit(Instruction::LocalGet(sb));
   cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
   Ok(())
+}
+
+fn is_compound_str_format_target(ty: &CalcitTypeAnnotation) -> bool {
+  if let Some(expanded) = unwrap_schema_alias(ty) {
+    return is_compound_str_format_target(expanded.as_ref());
+  }
+  if let CalcitTypeAnnotation::TypeSlot(slot) = ty
+    && let Some(resolved) = calcit_core::calcit::resolve_type_slot(slot.as_ref())
+  {
+    return is_compound_str_format_target(resolved.as_ref());
+  }
+  matches!(
+    ty,
+    CalcitTypeAnnotation::List(_)
+      | CalcitTypeAnnotation::Set(_)
+      | CalcitTypeAnnotation::Map(_, _)
+      | CalcitTypeAnnotation::Tuple(_)
+      | CalcitTypeAnnotation::Struct(_, _)
+      | CalcitTypeAnnotation::StructValue(_)
+      | CalcitTypeAnnotation::Enum(_, _)
+      | CalcitTypeAnnotation::EnumValue(_)
+      | CalcitTypeAnnotation::TypeRef(_, _)
+      | CalcitTypeAnnotation::Any
+  )
+}
+
+pub(crate) fn try_emit_local_compound_to_str(
+  cg: &mut PerceusWasmCtx<'_>,
+  val_local: u32,
+  val_ty: &CalcitTypeAnnotation,
+) -> Result<Option<u32>, PerceusCodegenError> {
+  if !is_compound_str_format_target(val_ty) {
+    return Ok(None);
+  }
+  let norm = unwrap_schema_alias(val_ty).unwrap_or_else(|| Arc::new(val_ty.clone()));
+  let Some(base_key) = cg.registry.monomorphized_type_key(norm.as_ref(), 0) else {
+    return Ok(None);
+  };
+  let full_key = format!("edn:{base_key}");
+  let Some(spec) = cg.codecs.edn_formatters.get(&full_key) else {
+    return Ok(None);
+  };
+  let fn_idx = spec.fn_idx;
+  let vt = wasm_val_type(norm.as_ref());
+  let is_heap = classify_ownership(norm.as_ref()).is_heap_managed() && vt == ValType::I32;
+
+  let sb = cg.alloc_local(ValType::I32);
+  let out = cg.alloc_local(ValType::I32);
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_new));
+  cg.emit(Instruction::LocalTee(sb));
+  cg.emit(Instruction::LocalGet(val_local));
+  cg.emit(Instruction::I32Const(1));
+  cg.emit_raw(Instruction::Call(fn_idx));
+
+  if is_heap {
+    cg.emit(Instruction::LocalGet(val_local));
+    cg.emit(Instruction::Call(FN_RC_DROP));
+  }
+
+  cg.emit(Instruction::LocalGet(sb));
+  cg.emit_raw(Instruction::Call(cg.codecs.fn_sb_finish));
+  cg.emit(Instruction::LocalSet(out));
+  Ok(Some(out))
 }
 
 // ---------------------------------------------------------------------------
@@ -5920,6 +5999,9 @@ fn build_fn_edn_formatter(
   }
 
   match ty {
+    CalcitTypeAnnotation::Never => {
+      f.instruction(&Instruction::Unreachable);
+    }
     CalcitTypeAnnotation::Nil => {
       emit_push_rodata_lit(&mut f, env.registry, plan.fn_sb_push_bytes, 0, b"nil");
     }

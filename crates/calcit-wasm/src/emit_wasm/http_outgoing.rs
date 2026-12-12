@@ -2,7 +2,7 @@ use super::*;
 use wasm_compose::graph::{Component, CompositionGraph, EncodeOptions};
 use wasm_encoder::Section;
 
-pub(super) const MODULE: &str = "calcit:http/upstream@0.1.0";
+pub(crate) const MODULE: &str = "calcit:http/upstream@0.1.0";
 
 pub(super) fn core_imports_module(core: &[u8], module: &str) -> Result<bool, String> {
   for section in wasmparser::Parser::new(0).parse_all(core) {
