@@ -24,13 +24,19 @@ related:
 每一层通过后再收紧下一层，避免把所有失败混在一次升级里。类库/module 发布前的完整证据矩阵见
 [Calcit 类库项目验收与质量门禁](library-quality.md)。
 
-## 待发布：受检 Cirru EDN 的 Struct 合同
+## 0.62.0-alpha.5 npm 默认导出函数调用合同与跨后端解码一致
 
-- JS 中用 `try-parse-cirru-edn-as` / `parse-cirru-edn-as` 读取名义 Struct 时，按 Native 的合同要求正确记录名和完整字段集合。旧 Map 输入和额外字段的迁移见 [Cirru EDN 编解码](../data/edn.md)。
+试用时将 Calcit CLI 和 `@calcit/procs` 一起固定为 `0.62.0-alpha.5`。npm 的预发布渠道为 `next`。本版本主要补齐生态迁移中遇到的边界，用户可见变化如下：
 
-## 0.62.0-alpha.5 npm 默认导出函数的可声明调用合同
+1. **npm 默认导出函数可以声明调用合同**：`ns` 里用 `|pkg :default hud!` 导入的 npm 函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会被 `calcit js` 拒绝（`dynamic call target must have a closed Fn type`）。现在可以在带 `:features :js-ffi` 的适配函数里，用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名（见下方示例）。非函数值在 `js-cast` 时抛 `TypeError`，在 `try-js-cast` 时得到 `Option :none`。签名只接受闭合的 JS FFI 类型，不接受泛型、`:rest` 和 `:cases`。详见 [JavaScript 互操作](../features/js-interop.md)。
+2. **`Option` 位置的 `nil` 在 Native 与 JS 中解码一致**：`try-decode-map-as` / `decode-map-as` 把 `Option` 位置上的 `nil`（包括 `EdnValue :nil` 和 `JsonValue :null`）解码为 `None`；内层类型接受 `nil` 时（如 `Option Nil`）得到 `Some nil`。过去 Native 对裸 `nil` 报错而 JS 返回 `None`。
+3. **受检 Cirru EDN 的 Struct 合同**：JS 中用 `try-parse-cirru-edn-as` / `parse-cirru-edn-as` 读取名义 Struct 时，按 Native 的合同要求正确记录名和完整字段集合。旧 Map 输入和额外字段的迁移见 [Cirru EDN 编解码](../data/edn.md)。
+4. **封闭线协议值可直接解码**：`edn:parse` / `json:parse` 返回的 `EdnValue` / `JsonValue` 可直接传给 `try-decode-map-as`，Native 与 JS 行为一致。
+5. **新增受检 FFI 边界**：`:js-ffi` 中可用 `try-js` 把宿主异常转为 `Result`，并用 `js-value:as-array` / `as-buffer` / `as-callable` 收窄；Native 的 `(:open :decode)` 边界可用 `try-struct->map` 和 `&try-call-dylib-edn` / `&try-call-dylib-edn-fn`，替代 `struct?` 与 `try`。
+6. **诊断更易定位**：Static Core 审计与 CoreLint 报告带 `@坐标`（继承自外层时为 `~@坐标`），并在一次运行中列出多个独立错误。
+7. **WASI 流式 HTTP**：`calcit wasi --world http --perceus` 支持 `Fn HttpRequest ReadableByteStream (-> (Result HttpResponse String))` 流式入口与 `consume-readable-byte-stream`。
 
-`ns` 里用 `|pkg :default hud!` 导入的 npm 函数在 Typed Core JS 中是不透明的 `JsObject`，直接调用会被 `calcit js` 拒绝（`dynamic call target must have a closed Fn type`）。现在可以在带 `:features :js-ffi` 的适配函数里，用 `js-cast` 或 `try-js-cast` 把它收窄为闭合 `Fn` 签名：
+第 1 项的用法示例：
 
 ```cirru.no-check
 defn call-hud! (raw-hud)
@@ -39,8 +45,6 @@ defn call-hud! (raw-hud)
       hud $ js-cast raw-hud (Fn String Number (-> Number))
     hud |ok~ 4
 ```
-
-非函数值在 `js-cast` 时抛 `TypeError`，在 `try-js-cast` 时得到 `Option :none`。签名只接受闭合的 JS FFI 类型，不接受泛型、`:rest` 和 `:cases`。详见 [JavaScript 互操作](../features/js-interop.md)。
 
 ## 0.62.0-alpha.4 动态类型 API 退役与默认 `:dynamic :error` 门禁
 
