@@ -7829,6 +7829,8 @@ impl TypeRegistry {
   }
 
   fn register_dyn_box(&mut self, trait_def: &Arc<CalcitTrait>, concrete_ty: &Arc<CalcitTypeAnnotation>) -> Option<u32> {
+    let dyn_display = format!("(&dyn {})", trait_def.name);
+    self.intern_string(dyn_display.as_bytes());
     let trait_key = self.trait_canonical_key(trait_def);
     if let CalcitTypeAnnotation::DynTrait(inner_trait) = concrete_ty.as_ref()
       && self.trait_canonical_key(inner_trait) == trait_key
@@ -8275,8 +8277,10 @@ impl TypeRegistry {
       CalcitTypeAnnotation::Any => {
         self.uses_any_box = true;
       }
-      CalcitTypeAnnotation::DynTrait(_) => {
+      CalcitTypeAnnotation::DynTrait(trait_def) => {
         self.uses_dyn_box = true;
+        let dyn_display = format!("(&dyn {})", trait_def.name);
+        self.intern_string(dyn_display.as_bytes());
       }
       CalcitTypeAnnotation::BufList => {
         self.uses_buf_list = true;
@@ -12748,6 +12752,60 @@ impl<'a> CompileEnv<'a> {
   }
 }
 
+/// Rejects boxing `defunion` values whose reachable members include >= 2 unboxed
+/// scalar kinds (`Bool`, `Number`, `Tag`) that collide in WASM's scalar ABI.
+/// Uses `checked_members()` so nested unions resolve relative to each union's
+/// declaring namespace regardless of the call-site annotation namespace.
+fn reject_colliding_scalar_union_box(
+  owner: &str,
+  val_ty: &CalcitTypeAnnotation,
+  precomputed_key: &str,
+) -> Result<(), PerceusCodegenError> {
+  use calcit_core::calcit::UnionMemberKind;
+
+  let (union_name, union_def) = if let Some(union_name) = precomputed_key.strip_prefix("union:") {
+    let union_ty = CalcitTypeAnnotation::TypeRef(Arc::from(union_name), Arc::new(vec![]));
+    match union_ty.resolve_to_union() {
+      Some(def) => (union_name.to_owned(), def),
+      None => return Ok(()),
+    }
+  } else if let Some(def) = val_ty.resolve_to_union() {
+    (def.name.to_string(), def)
+  } else {
+    return Ok(());
+  };
+
+  let members = union_def
+    .checked_members()
+    .map_err(|err| PerceusCodegenError::new(owner, format!("E_WASM_NIL_TYPE_EVIDENCE: {err}")))?;
+  let mut kinds = std::collections::BTreeSet::new();
+  for member in members {
+    match member.kind {
+      UnionMemberKind::Bool => {
+        kinds.insert("bool");
+      }
+      UnionMemberKind::Number => {
+        kinds.insert("number");
+      }
+      UnionMemberKind::Tag => {
+        kinds.insert("tag");
+      }
+      _ => {}
+    }
+  }
+  if kinds.len() >= 2 {
+    let list: Vec<&str> = kinds.into_iter().collect();
+    return Err(PerceusCodegenError::new(
+      owner,
+      format!(
+        "E_WASM_NIL_TYPE_EVIDENCE: any:box on union `{union_name}` cannot distinguish unboxed scalar members ({}) in the current WASM scalar ABI; narrow with `match` before boxing",
+        list.join(", ")
+      ),
+    ));
+  }
+  Ok(())
+}
+
 /// `$any_eq_borrow(a_ptr: i32, b_ptr: i32) -> i32`:
 /// Non-consuming structural equality helper for `DESC_ANY` existential boxes.
 /// Emitted once as a standalone WASM function so recursive containers holding `Any`
@@ -14324,6 +14382,43 @@ fn build_rt_dispatch_hash_borrow(
     cg.block_depth -= 1;
   }
 
+  // Existential `Any` boxes (`DESC_ANY`): hash `type_tag_id` mixed with payload hash.
+  cg.emit(Instruction::LocalGet(desc));
+  cg.emit(Instruction::I32Const(DESC_ANY));
+  cg.emit(Instruction::I32Eq);
+  cg.emit(Instruction::If(BlockType::Empty));
+  cg.block_depth += 1;
+  {
+    let tag_id_local = cg.alloc_local(ValType::I32);
+    cg.emit(Instruction::LocalGet(ptr));
+    cg.emit(Instruction::I32Load(mem_i32(8)));
+    cg.emit(Instruction::LocalSet(tag_id_local));
+    for (&tag_id, concrete_ty) in &env.registry.boxed_any_types {
+      cg.emit(Instruction::LocalGet(tag_id_local));
+      cg.emit(Instruction::I32Const(tag_id));
+      cg.emit(Instruction::I32Eq);
+      cg.emit(Instruction::If(BlockType::Empty));
+      cg.block_depth += 1;
+      let v_ty = wasm_val_type(concrete_ty.as_ref());
+      let pv = cg.alloc_local(v_ty);
+      cg.emit(Instruction::LocalGet(ptr));
+      cg.emit_load_slot(16, v_ty);
+      cg.emit(Instruction::LocalSet(pv));
+      cg.emit_borrowed_hash(concrete_ty.as_ref(), pv, 0)?;
+      cg.emit(Instruction::LocalGet(tag_id_local));
+      cg.emit(Instruction::I32Const(0x9E37_79B9u32 as i32));
+      cg.emit(Instruction::I32Mul);
+      cg.emit(Instruction::I32Xor);
+      cg.emit(Instruction::Return);
+      cg.emit(Instruction::End);
+      cg.block_depth -= 1;
+    }
+    cg.emit(Instruction::LocalGet(tag_id_local));
+    cg.emit(Instruction::Return);
+  }
+  cg.emit(Instruction::End);
+  cg.block_depth -= 1;
+
   cg.emit(Instruction::LocalGet(ptr));
   Ok(cg.finish())
 }
@@ -15129,7 +15224,25 @@ impl<'a> FnCodegen<'a> {
         let init_eff = self.effective_type(init);
         let bind_eff = merge_type_evidence(&binding.ty, &init_eff);
         self.emit_expr(init)?;
+        let init_val_ty = wasm_val_type(init_eff.as_ref());
         let val_ty = wasm_val_type(bind_eff.as_ref());
+        if init_val_ty != val_ty {
+          match (init_val_ty, val_ty) {
+            (ValType::I32, ValType::F64) => {
+              if effective_ownership(init.ownership, init_eff.as_ref()).is_heap_managed() {
+                self.emit(Instruction::Call(FN_RC_DROP));
+              } else {
+                self.emit(Instruction::Drop);
+              }
+              self.emit(Instruction::F64Const(0.0.into()));
+            }
+            (ValType::F64, ValType::I32) => {
+              self.emit(Instruction::Drop);
+              self.emit(Instruction::I32Const(0));
+            }
+            _ => {}
+          }
+        }
         let local = binding.local();
         let wasm_idx = self.bind_local_typed(local.clone(), val_ty, bind_eff);
         self.emit(Instruction::LocalSet(wasm_idx));
@@ -18994,6 +19107,34 @@ impl<'a> FnCodegen<'a> {
     Ok(())
   }
 
+  fn emit_union_descriptor_predicate(&mut self, arg: &PerceusExpr, expected_desc: i32) -> Result<(), PerceusCodegenError> {
+    let eff = self.effective_type(arg);
+    let is_heap = effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() && wasm_val_type(eff.as_ref()) == ValType::I32;
+    self.emit_expr(arg)?;
+    let ptr = self.alloc_local(ValType::I32);
+    self.emit(Instruction::LocalTee(ptr));
+    self.emit(Instruction::If(BlockType::Result(ValType::I32)));
+    self.block_depth += 1;
+    self.emit(Instruction::LocalGet(ptr));
+    self.emit(Instruction::I32Load(mem_i32(4)));
+    self.emit(Instruction::I32Const(0xFFFF));
+    self.emit(Instruction::I32And);
+    self.emit(Instruction::I32Const(expected_desc));
+    self.emit(Instruction::I32Eq);
+    self.emit(Instruction::Else);
+    self.emit(Instruction::I32Const(0));
+    self.emit(Instruction::End);
+    self.block_depth -= 1;
+    if is_heap {
+      let res = self.alloc_local(ValType::I32);
+      self.emit(Instruction::LocalSet(res));
+      self.emit(Instruction::LocalGet(ptr));
+      self.emit(Instruction::Call(FN_RC_DROP));
+      self.emit(Instruction::LocalGet(res));
+    }
+    Ok(())
+  }
+
   fn emit_static_type_predicate(&mut self, arg: &PerceusExpr, matches_kind: bool) -> Result<(), PerceusCodegenError> {
     let eff = self.effective_type(arg);
     self.emit_expr(arg)?;
@@ -19547,7 +19688,11 @@ impl<'a> FnCodegen<'a> {
       CalcitProc::StringQuestion => {
         self.expect_arity("string?", args, 1)?;
         let eff = self.effective_type(&args[0]);
-        self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::String))
+        if eff.resolve_to_union().is_some() && wasm_val_type(eff.as_ref()) == ValType::I32 {
+          self.emit_union_descriptor_predicate(&args[0], DESC_STRING)
+        } else {
+          self.emit_static_type_predicate(&args[0], matches!(eff.as_ref(), CalcitTypeAnnotation::String))
+        }
       }
       CalcitProc::ListQuestion | CalcitProc::NativeListQ => {
         self.expect_arity("list?", args, 1)?;
@@ -22114,6 +22259,8 @@ impl<'a> FnCodegen<'a> {
 
   fn emit_any_box(&mut self, value: &PerceusExpr, precomputed_key: &str) -> Result<(), PerceusCodegenError> {
     let val_eff = self.effective_type(value);
+    let val_eff = unwrap_schema_alias(val_eff.as_ref()).unwrap_or(val_eff);
+    reject_colliding_scalar_union_box(self.owner, val_eff.as_ref(), precomputed_key)?;
     let type_tag_id = self
       .registry
       .lookup_any_type_id(val_eff.as_ref(), precomputed_key)
@@ -22599,7 +22746,19 @@ impl<'a> FnCodegen<'a> {
         Ok(out)
       }
       CalcitTypeAnnotation::Buffer => self.emit_format_buffer_to_str(val_local),
-      CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::DynTrait(_) | CalcitTypeAnnotation::Any => {
+      CalcitTypeAnnotation::DynTrait(trait_def) => {
+        self.emit(Instruction::LocalGet(val_local));
+        self.emit(Instruction::Call(FN_RC_DROP));
+        let text = format!("(&dyn {})", trait_def.name);
+        let (addr, len) = self.registry.lookup_string(text.as_bytes());
+        let out = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(addr));
+        self.emit(Instruction::I32Const(len));
+        self.emit(Instruction::Call(FN_STR_FROM_RODATA));
+        self.emit(Instruction::LocalSet(out));
+        Ok(out)
+      }
+      CalcitTypeAnnotation::AnonymousEnum | CalcitTypeAnnotation::Any => {
         self.emit(Instruction::LocalGet(val_local));
         self.emit(Instruction::Call(FN_RC_DROP));
         let (addr, len) = self.registry.lookup_string(b"");

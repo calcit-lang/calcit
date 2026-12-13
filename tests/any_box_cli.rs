@@ -526,7 +526,9 @@ fn any_box_handles_structs_aliases_and_unions_on_wasm() {
                 tag-ok $ match (any:downcast b-tag Tag)
                   (:some t) (&= t :ok)
                   (:none) false
-                json-bools $ assert-type (json-parse "|[false,true]") (List Bool)
+                json-bools $ match (try-decode-map-as (json-parse "|[false,true]") (List Bool))
+                  (:ok xs) xs
+                  (:err _) (assert-type ([]) (List Bool))
                 json-bool-ok $ match (first json-bools)
                   (:some jb)
                     let

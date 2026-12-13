@@ -6930,6 +6930,13 @@ fn infer_import_call_return_type(
           return Arc::new(CalcitTypeAnnotation::Tuple(Arc::new(vec![sig.return_type.clone(); s1.len()])));
         }
       }
+      ("nil->option", [v]) => {
+        return match CalcitTypeAnnotation::expand_schema_alias(&v.ty).as_ref() {
+          CalcitTypeAnnotation::Nil => core_option_type(Arc::new(CalcitTypeAnnotation::Never)),
+          CalcitTypeAnnotation::Nullable(inner, _) => core_option_type(inner.clone()),
+          _ => core_option_type(v.ty.clone()),
+        };
+      }
       _ => {}
     }
   }
@@ -7357,6 +7364,7 @@ fn infer_core_polymorphic_call_return(def: &str, args: &[TypedExpr]) -> Option<A
     ("repeat", [x, _]) => Some(Arc::new(CalcitTypeAnnotation::List(x.ty.clone()))),
     ("fold-while", [_, init, _]) => Some(init.ty.clone()),
     ("nil->option", [v]) => match CalcitTypeAnnotation::expand_schema_alias(&v.ty).as_ref() {
+      CalcitTypeAnnotation::Nil => Some(core_option_type(Arc::new(CalcitTypeAnnotation::Never))),
       CalcitTypeAnnotation::Nullable(inner, _) => Some(core_option_type(inner.clone())),
       _ => Some(core_option_type(v.ty.clone())),
     },
