@@ -367,7 +367,8 @@ fn perceus_json_cirru_edn_and_datashape_codecs_roundtrip_with_zero_leaks() {
         :code $ quote $ ns app.main
 "#;
 
-  let sibling_count = 8_000;
+  // Stay within the 4,096-item typed EDN list limit while still exercising bounded arena growth.
+  let sibling_count = 4_000;
   let snapshot = snapshot
     .replace("EDN_SIBLING_SOURCE", &format!("[]\\n{}", "  [] 1\\n".repeat(sibling_count)))
     .replace("JSON_LONG_SIGNIFICAND", &format!("1{}e-309", "0".repeat(309)));
