@@ -894,9 +894,11 @@ where
           continue;
         }
         // Only freestanding `calcit wasm --boundary native` exports every `defn` in `init_ns`.
-        // WASI (`command`, `http`, `realtime`) and Component builds trace from `init_fn`
-        // and explicit `defwasm-export` / Component entry-package `defwasm-import` roots.
+        // WASI (`command`, `http`, `realtime`) and Component builds trace from `init_fn`,
+        // synthetic test/example roots, and explicit `defwasm-export` / Component entry-package `defwasm-import` roots.
+        let is_synthetic_test_def = def_name.starts_with("&calcit:test:") || def_name.as_ref() == "&calcit:check-examples";
         let should_preprocess_root = (export_all_entry_ns && is_entry_ns)
+          || is_synthetic_test_def
           || entry_opt.is_some_and(|entry| {
             (allow_export_root && code_head_is(&entry.code, &["defwasm-export"]))
               || (allow_import_root && code_head_is(&entry.code, &["defwasm-import"]))
