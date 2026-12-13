@@ -10697,6 +10697,13 @@ impl ComponentModulePlan {
     let (too_large_addr, too_large_len) = env.registry.lookup_string(HTTP_STATIC_BODY_TOO_LARGE_MSG);
     let (internal_addr, internal_len) = env.registry.lookup_string(HTTP_STATIC_INTERNAL_ERROR_MSG);
 
+    let entry_borrowed_params: Vec<bool> = env
+      .user_fns
+      .values()
+      .find(|info| info.func_idx == entry_func_idx)
+      .map(|info| info.borrowed_heap_params.clone())
+      .unwrap_or_default();
+
     let hdr_layout = self.http_header_layout.as_ref().expect("HttpHeader");
     let req_layout = self.http_request_layout.as_ref().expect("HttpRequest");
     let resp_layout = self.http_response_layout.as_ref().expect("HttpResponse");
@@ -11271,6 +11278,14 @@ impl ComponentModulePlan {
         Instruction::LocalGet(stream_obj),
         Instruction::Call(entry_func_idx),
         Instruction::LocalSet(res_obj),
+      ]);
+      if entry_borrowed_params.first().copied().unwrap_or(false) {
+        b.extend([Instruction::LocalGet(req_obj), Instruction::Call(env.import_offset + FN_RC_DROP)]);
+      }
+      if entry_borrowed_params.get(1).copied().unwrap_or(false) {
+        b.extend([Instruction::LocalGet(stream_obj), Instruction::Call(env.import_offset + FN_RC_DROP)]);
+      }
+      b.extend([
         // Clear active token and ensure child `input-stream` drops before parent `incoming-body` if unconsumed.
         Instruction::I32Const(0),
         Instruction::GlobalSet(sg.stream_obj),
@@ -11569,6 +11584,9 @@ impl ComponentModulePlan {
         Instruction::Call(entry_func_idx),
         Instruction::LocalSet(res_obj),
       ]);
+      if entry_borrowed_params.first().copied().unwrap_or(false) {
+        b.extend([Instruction::LocalGet(req_obj), Instruction::Call(env.import_offset + FN_RC_DROP)]);
+      }
     }
 
     // 6. Inspect `Result<HttpResponse, String>`.
@@ -13869,13 +13887,18 @@ impl ComponentModulePlan {
       }
     }
 
-    // 2. Call user Perceus function (consumes heap `perceus_args`).
-    for arg_loc in perceus_args {
+    // 2. Call user Perceus function (consumes owned heap `perceus_args`, borrows `@borrow` params).
+    for &arg_loc in &perceus_args {
       b.emit(Instruction::LocalGet(arg_loc));
     }
     b.emit(Instruction::Call(user_info.func_idx));
     let ret_loc = b.local(user_info.ret_type);
     b.emit(Instruction::LocalSet(ret_loc));
+    for (i, &arg_loc) in perceus_args.iter().enumerate() {
+      if user_info.borrowed_heap_params.get(i).copied().unwrap_or(false) {
+        b.extend([Instruction::LocalGet(arg_loc), Instruction::Call(env.import_offset + FN_RC_DROP)]);
+      }
+    }
 
     // 3. Lower Perceus return value to Canonical ABI and `$rc_drop` the Perceus return value.
     let (res_cabi, res_ty) = &adapter.result;

@@ -123,6 +123,7 @@ struct PerceusSection {
   total_drops: usize,
   total_reuses: usize,
   scalar_elided_ops: usize,
+  borrowed_params: usize,
   errors: Vec<PerceusErrorEntry>,
 }
 
@@ -366,6 +367,7 @@ impl TypedIrReport {
         total_drops: stats.total_drops,
         total_reuses: stats.total_reuses,
         scalar_elided_ops: stats.scalar_elided_ops,
+        borrowed_params: stats.borrowed_params,
         errors: perceus_errors
           .into_iter()
           .map(|error| PerceusErrorEntry {
@@ -487,6 +489,7 @@ fn print_human(report: &TypedIrReport, revision: &str) {
   println!("- total drops: {}", report.perceus.total_drops);
   println!("- total reuses: {}", report.perceus.total_reuses);
   println!("- scalar elided ops: {}", report.perceus.scalar_elided_ops);
+  println!("- borrowed params: {}", report.perceus.borrowed_params);
   if !report.perceus.errors.is_empty() {
     println!("- verification errors:");
     for error in &report.perceus.errors {
@@ -620,6 +623,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     perceus_stats.total_drops += entry_perceus.stats.total_drops;
     perceus_stats.total_reuses += entry_perceus.stats.total_reuses;
     perceus_stats.scalar_elided_ops += entry_perceus.stats.scalar_elided_ops;
+    perceus_stats.borrowed_params += entry_perceus.stats.borrowed_params;
     for err in entry_perceus_errors {
       if !perceus_errors.iter().any(|e| e.owner == err.owner && e.message == err.message) {
         perceus_errors.push(err);
@@ -782,9 +786,14 @@ mod tests {
       lint_report,
       lint_errors,
       js_lint_errors,
-      PerceusStats::default(),
+      PerceusStats {
+        borrowed_params: 3,
+        ..PerceusStats::default()
+      },
       vec![],
     );
+
+    assert_eq!(report.perceus.borrowed_params, 3);
 
     assert!(!report.portable_ready);
     assert!(!report.js_target_ready);
