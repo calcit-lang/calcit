@@ -30581,6 +30581,7 @@ mod tests {
     live_allocs: i32,
     total_allocs: i32,
     reuse_hits: i32,
+    initial_heap_ptr: i32,
     heap_ptr: i32,
   }
 
@@ -30634,6 +30635,12 @@ mod tests {
     let mut store = Store::new(&engine, ());
     let instance = Instance::new(&mut store, &module, &[]).expect("instantiate wasm module");
 
+    let initial_heap_ptr = instance
+      .get_typed_func::<(), i32>(&mut store, "__perceus_heap_ptr")
+      .expect("get __perceus_heap_ptr")
+      .call(&mut store, ())
+      .expect("call __perceus_heap_ptr");
+
     let main_fn = instance
       .get_typed_func::<(), f64>(&mut store, "main")
       .expect("get exported main () -> f64");
@@ -30665,6 +30672,7 @@ mod tests {
       live_allocs,
       total_allocs,
       reuse_hits,
+      initial_heap_ptr,
       heap_ptr,
     }
   }
@@ -31026,7 +31034,7 @@ mod tests {
     // allocations recycle that exact cell via the size-class free list!
     assert_eq!(
       metrics.heap_ptr,
-      HEAP_BASE + 24,
+      metrics.initial_heap_ptr + 24,
       "free-list recycling must keep bump heap_ptr at exactly 1 cell (24 bytes)"
     );
   }
@@ -31142,9 +31150,9 @@ mod tests {
     assert_eq!(metrics.result, 2033.0);
     assert!(metrics.total_allocs > 10_000, "expected dynamic string allocations in loop");
     assert!(
-      metrics.heap_ptr < HEAP_BASE + 512,
+      metrics.heap_ptr < metrics.initial_heap_ptr + 512,
       "free-list recycling must keep string bump heap_ptr bounded (< {} bytes), got {}",
-      HEAP_BASE + 512,
+      metrics.initial_heap_ptr + 512,
       metrics.heap_ptr
     );
     assert_eq!(metrics.live_allocs, 0, "all dynamic and literal strings must be freed");
@@ -32373,7 +32381,7 @@ mod tests {
   #[test]
   fn str_replace_linear_unicode_trim_f64_scientific_and_general_pow_zero_leaks() {
     let _guard = program::lock_program_test_state();
-    let snapshot = "{}\n  :package |wasm-perceus-str-math\n  :entries $ {} $ :default\n    {} (:description |) (:init-fn 'demo.sm/main!) (:mode :native) (:reload-fn 'demo.sm/main!)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files $ {} $ 'demo.sm\n    %{} 'FileEntry\n      :defs $ {}\n        'main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn main! ()\n            let\n                replaced $ &str:replace |a--b--c--d |-- |+\n                untouched $ &str:replace (&str:concat |he |llo) |zzz |!\n                trimmed $ trim \"|\u{3000}\u{00A0}\u{2003}core\u{202F}\u{3000}\\n\"\n                big-s $ &str 100000000000000000000.0\n                tiny-s $ &str 0.0000000001\n                root4 $ pow 16 0.25\n                cube-rt $ round (pow 27 (/ 1 3))\n                huge-pow $ pow 2 100000000000000000000.0\n                s-ok $ if (and (&= replaced |a+b+c+d) (and (&= untouched |hello) (&= trimmed |core))) 10 0\n                fmt-ok $ if (and (&= big-s |1e20) (&= tiny-s |1e-10)) 20 0\n                inf-ok $ if (&= (&str huge-pow) |inf) 7 0\n              &+ root4 (&+ cube-rt (&+ s-ok (&+ fmt-ok inf-ok)))\n          :examples $ []\n          :schema $ quote $ Fn (-> Number)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns demo.sm\n";
+    let snapshot = "{}\n  :package |wasm-perceus-str-math\n  :entries $ {} $ :default\n    {} (:description |) (:init-fn 'demo.sm/main!) (:mode :native) (:reload-fn 'demo.sm/main!)\n      :feature-policy $ {}\n      :modules $ []\n      :type-slots $ {}\n  :files $ {} $ 'demo.sm\n    %{} 'FileEntry\n      :defs $ {}\n        'main! $ %{} 'CodeEntry (:doc |)\n          :code $ quote $ defn main! ()\n            let\n                replaced $ &str:replace |a--b--c--d |-- |+\n                untouched $ &str:replace (&str:concat |he |llo) |zzz |!\n                trimmed $ trim \"|\u{3000}\u{00A0}\u{2003}core\u{202F}\u{3000}\\n\"\n                big-s $ &str 100000000000000000000.0\n                tiny-s $ &str 0.0000000001\n                root4 $ pow 16 0.25\n                cube-rt $ round (pow 27 (/ 1 3))\n                huge-pow $ pow 2 100000000000000000000.0\n                s-ok $ if (and (&= replaced |a+b+c+d) (and (&= untouched |hello) (&= trimmed |core))) 10 0\n                fmt-ok $ if (and (&= big-s |100000000000000000000) (&= tiny-s |0.0000000001)) 20 0\n                inf-ok $ if (&= (&str huge-pow) |inf) 7 0\n              &+ root4 (&+ cube-rt (&+ s-ok (&+ fmt-ok inf-ok)))\n          :examples $ []\n          :schema $ quote $ Fn (-> Number)\n      :ns $ %{} 'NsEntry (:doc |)\n        :code $ quote $ ns demo.sm\n";
     let perceus = compile_snapshot_to_perceus(snapshot, "demo.sm", &["main!"]);
     let wasm = emit_perceus_program_to_wasm(
       &perceus,
