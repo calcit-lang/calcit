@@ -13,6 +13,7 @@ pub mod runner;
 pub mod snapshot;
 pub mod typed_ir;
 pub mod typed_ir_lint;
+pub mod typed_ir_opt;
 pub mod util;
 pub mod wasm;
 

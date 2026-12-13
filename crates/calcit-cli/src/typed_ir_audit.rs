@@ -5,6 +5,7 @@ use calcit_core::typed_ir::{
   TypedDefKind, TypedExportKind, TypedIrAudit, TypedProgram, audit_static_core_ir, audit_typed_js_target_ir, lower_compiled_program,
 };
 use calcit_core::typed_ir_lint::{CoreLintError, CoreLintErrorKind, CoreLintReport, lint_typed_program, lint_typed_program_for_js};
+use calcit_core::typed_ir_opt::{TypedIrOptStats, optimize_typed_program};
 use calcit_core::{program, snapshot};
 use serde::Serialize;
 
@@ -136,6 +137,7 @@ struct TypedIrReport {
   audit: TypedIrAuditSection,
   js_target: JsTargetReadinessSection,
   core_lint: CoreLintSection,
+  optimization: TypedIrOptStats,
   perceus: PerceusSection,
 }
 
@@ -255,6 +257,7 @@ impl TypedIrReport {
     lint_report: CoreLintReport,
     lint_errors: Vec<CoreLintError>,
     js_lint_errors: Vec<CoreLintError>,
+    optimization: TypedIrOptStats,
     stats: PerceusStats,
     perceus_errors: Vec<PerceusVerifyError>,
   ) -> Self {
@@ -360,6 +363,7 @@ impl TypedIrReport {
         expressions_checked: lint_report.expressions_checked,
         errors: lint_entries,
       },
+      optimization,
       perceus: PerceusSection {
         verified: perceus_verified,
         functions_analyzed: stats.functions_analyzed,
@@ -482,6 +486,11 @@ fn print_human(report: &TypedIrReport, revision: &str) {
     }
   }
   println!();
+  println!("## Typed IR Optimization");
+  println!("- folded constants: {}", report.optimization.folded_constants);
+  println!("- eliminated branches: {}", report.optimization.eliminated_branches);
+  println!("- eliminated pure lets: {}", report.optimization.eliminated_pure_lets);
+  println!();
   println!("## Perceus RC & In-Place Reuse");
   println!("- verified: {}", report.perceus.verified);
   println!("- functions analyzed: {}", report.perceus.functions_analyzed);
@@ -532,6 +541,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
   let mut lint_report = CoreLintReport::default();
   let mut lint_errors = Vec::new();
   let mut js_lint_errors = Vec::new();
+  let mut opt_stats = TypedIrOptStats::default();
   let mut perceus_stats = PerceusStats::default();
   let mut perceus_errors: Vec<calcit_core::perceus_rc::PerceusVerifyError> = Vec::new();
   let mut seen_defs: HashSet<(String, String)> = HashSet::new();
@@ -580,6 +590,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     let entry_audit = audit_static_core_ir(&typed_program);
     let entry_js_audit = audit_typed_js_target_ir(&typed_program);
     let entry_wasm_imports = collect_wasm_import_definitions(&typed_program);
+    let entry_opt_stats = optimize_typed_program(&mut typed_program);
     let (entry_lint_report, _) = lint_typed_program(&typed_program);
     let entry_perceus = lower_perceus_program(&typed_program);
     let entry_perceus_errors = match verify_perceus_program(&entry_perceus) {
@@ -618,6 +629,8 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     extend_unique_lint(&mut lint_errors, entry_lint_errors);
     extend_unique_lint(&mut js_lint_errors, entry_js_lint_errors);
 
+    opt_stats.merge(entry_opt_stats);
+
     perceus_stats.functions_analyzed += entry_perceus.stats.functions_analyzed;
     perceus_stats.total_dups += entry_perceus.stats.total_dups;
     perceus_stats.total_drops += entry_perceus.stats.total_drops;
@@ -640,6 +653,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
     lint_report,
     lint_errors,
     js_lint_errors,
+    opt_stats,
     perceus_stats,
     perceus_errors,
   );
@@ -663,6 +677,7 @@ pub fn run(options: &TypedIrCommand, snapshot: &snapshot::Snapshot, project_name
           "audit": report.audit,
           "js_target": report.js_target,
           "core_lint": report.core_lint,
+          "optimization": report.optimization,
           "perceus": report.perceus,
         },
         "diagnostics": [],
@@ -786,6 +801,7 @@ mod tests {
       lint_report,
       lint_errors,
       js_lint_errors,
+      TypedIrOptStats::default(),
       PerceusStats {
         borrowed_params: 3,
         ..PerceusStats::default()
