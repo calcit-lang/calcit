@@ -2085,8 +2085,159 @@ fn expr_references_local(expr: &TypedExpr, target_idx: u16, target_sym: &Arc<str
   }
 }
 
-type LocalGenericLambdaEnv = HashMap<(u16, Arc<str>), Vec<(Arc<CalcitTypeAnnotation>, TypedFn)>>;
-type LocalCoreAliasEnv = HashMap<(u16, Arc<str>), Vec<(Arc<str>, Arc<str>)>>;
+type LocalEnvDepths = HashMap<(u16, Arc<str>), usize>;
+type LocalGenericLambdaEnv = HashMap<(u16, Arc<str>), Vec<Option<(Arc<CalcitTypeAnnotation>, TypedFn, LocalEnvDepths)>>>;
+type LocalCoreAliasEnv = HashMap<(u16, Arc<str>), Vec<Option<(Arc<str>, Arc<str>)>>>;
+
+fn collect_free_locals_in_typed_expr(expr: &TypedExpr, bound: &mut HashSet<(u16, Arc<str>)>, out: &mut HashSet<(u16, Arc<str>)>) {
+  match &expr.kind {
+    TypedExprKind::Local { idx, sym } => {
+      let k = (*idx, sym.clone());
+      if !bound.contains(&k) {
+        out.insert(k);
+      }
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      collect_free_locals_in_typed_expr(init, bound, out);
+      let k = (binding.idx, binding.sym.clone());
+      let inserted = bound.insert(k.clone());
+      for e in body {
+        collect_free_locals_in_typed_expr(e, bound, out);
+      }
+      if inserted {
+        bound.remove(&k);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      collect_free_locals_in_typed_expr(cond, bound, out);
+      collect_free_locals_in_typed_expr(then_branch, bound, out);
+      collect_free_locals_in_typed_expr(else_branch, bound, out);
+    }
+    TypedExprKind::Do(xs)
+    | TypedExprKind::Recur(xs)
+    | TypedExprKind::ListLiteral { elements: xs, .. }
+    | TypedExprKind::SetLiteral { elements: xs, .. }
+    | TypedExprKind::TupleLiteral { elements: xs }
+    | TypedExprKind::CallProc { args: xs, .. }
+    | TypedExprKind::CallDirect { args: xs, .. }
+    | TypedExprKind::EnumConstruct { payloads: xs, .. } => {
+      for x in xs {
+        collect_free_locals_in_typed_expr(x, bound, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      collect_free_locals_in_typed_expr(callee, bound, out);
+      for a in args {
+        collect_free_locals_in_typed_expr(a, bound, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      collect_free_locals_in_typed_expr(receiver, bound, out);
+      for a in args {
+        collect_free_locals_in_typed_expr(a, bound, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      collect_free_locals_in_typed_expr(trait_ref, bound, out);
+      collect_free_locals_in_typed_expr(receiver, bound, out);
+      for a in args {
+        collect_free_locals_in_typed_expr(a, bound, out);
+      }
+    }
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        collect_free_locals_in_typed_expr(v, bound, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. }
+    | TypedExprKind::TupleNth { tuple: target, .. }
+    | TypedExprKind::DynBox { value: target, .. }
+    | TypedExprKind::AnyBox { value: target, .. }
+    | TypedExprKind::AnyDowncast { boxed: target, .. } => {
+      collect_free_locals_in_typed_expr(target, bound, out);
+    }
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      collect_free_locals_in_typed_expr(target, bound, out);
+      for u in updates {
+        collect_free_locals_in_typed_expr(&u.value, bound, out);
+      }
+    }
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        collect_free_locals_in_typed_expr(k, bound, out);
+        collect_free_locals_in_typed_expr(v, bound, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      collect_free_locals_in_typed_expr(scrutinee, bound, out);
+      for arm in arms {
+        let mut added = Vec::new();
+        if let calcit_core::typed_ir::TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            let k = (b.idx, b.sym.clone());
+            if bound.insert(k.clone()) {
+              added.push(k);
+            }
+          }
+        }
+        collect_free_locals_in_typed_expr(&arm.body, bound, out);
+        for k in added {
+          bound.remove(&k);
+        }
+      }
+    }
+    TypedExprKind::Lambda(f) => {
+      let mut added = Vec::new();
+      for p in &f.params {
+        let k = (p.idx, p.sym.clone());
+        if bound.insert(k.clone()) {
+          added.push(k);
+        }
+      }
+      for e in &f.body {
+        collect_free_locals_in_typed_expr(e, bound, out);
+      }
+      for k in added {
+        bound.remove(&k);
+      }
+    }
+    TypedExprKind::ResetRef { target, value } => {
+      collect_free_locals_in_typed_expr(target, bound, out);
+      collect_free_locals_in_typed_expr(value, bound, out);
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Opaque(_)
+    | TypedExprKind::JsHostBoundary(_) => {}
+  }
+}
+
+fn lambda_captures_unshadowed(
+  lfn: &TypedFn,
+  def_depths: &LocalEnvDepths,
+  local_env: &HashMap<(u16, Arc<str>), Vec<Arc<CalcitTypeAnnotation>>>,
+) -> bool {
+  let mut bound: HashSet<(u16, Arc<str>)> = lfn.params.iter().map(|p| (p.idx, p.sym.clone())).collect();
+  let mut free = HashSet::new();
+  for e in &lfn.body {
+    collect_free_locals_in_typed_expr(e, &mut bound, &mut free);
+  }
+  for k in free {
+    let cur_depth = local_env.get(&k).map(Vec::len).unwrap_or(0);
+    let def_depth = def_depths.get(&k).copied().unwrap_or(0);
+    if cur_depth != def_depth {
+      return false;
+    }
+  }
+  true
+}
 
 struct MonoState<'a> {
   templates: &'a HashMap<(Arc<str>, Arc<str>), TypedDef>,
@@ -2315,7 +2466,11 @@ impl<'a> MonoState<'a> {
 
         let key = (binding.idx, binding.sym.clone());
         if let Some(alias) = local_core_alias {
-          self.local_core_aliases.entry(key.clone()).or_default().push(alias);
+          self.local_core_aliases.entry(key.clone()).or_default().push(Some(alias));
+          let shadowed_lambda = self.local_generic_lambdas.contains_key(&key);
+          if shadowed_lambda {
+            self.local_generic_lambdas.entry(key.clone()).or_default().push(None);
+          }
           local_env.entry(key.clone()).or_default().push(binding.ty.clone());
           for e in body.iter_mut() {
             self.rewrite_expr(e, bindings, local_env, self_owner);
@@ -2329,6 +2484,9 @@ impl<'a> MonoState<'a> {
           if let Some(stack) = self.local_core_aliases.get_mut(&key) {
             stack.pop();
           }
+          if shadowed_lambda && let Some(stack) = self.local_generic_lambdas.get_mut(&key) {
+            stack.pop();
+          }
           let still_used = body.iter().any(|e| expr_references_local(e, binding.idx, &binding.sym));
           if !still_used {
             let taken_body = std::mem::take(body);
@@ -2336,8 +2494,17 @@ impl<'a> MonoState<'a> {
           } else {
             self.rewrite_expr(init, bindings, local_env, self_owner);
           }
-        } else if let Some(tmpl) = local_poly_template {
-          self.local_generic_lambdas.entry(key.clone()).or_default().push(tmpl);
+        } else if let Some((fn_ty, tmpl_lfn)) = local_poly_template {
+          let def_depths: LocalEnvDepths = local_env.iter().map(|(k, v)| (k.clone(), v.len())).collect();
+          self
+            .local_generic_lambdas
+            .entry(key.clone())
+            .or_default()
+            .push(Some((fn_ty, tmpl_lfn, def_depths)));
+          let shadowed_alias = self.local_core_aliases.contains_key(&key);
+          if shadowed_alias {
+            self.local_core_aliases.entry(key.clone()).or_default().push(None);
+          }
           local_env.entry(key.clone()).or_default().push(binding.ty.clone());
           for e in body.iter_mut() {
             self.rewrite_expr(e, bindings, local_env, self_owner);
@@ -2349,6 +2516,9 @@ impl<'a> MonoState<'a> {
             stack.pop();
           }
           if let Some(stack) = self.local_generic_lambdas.get_mut(&key) {
+            stack.pop();
+          }
+          if shadowed_alias && let Some(stack) = self.local_core_aliases.get_mut(&key) {
             stack.pop();
           }
           let still_used = body.iter().any(|e| expr_references_local(e, binding.idx, &binding.sym));
@@ -2369,6 +2539,14 @@ impl<'a> MonoState<'a> {
           } else {
             merge_type_evidence(&sub_b, &init.ty)
           };
+          let shadowed_lambda = self.local_generic_lambdas.contains_key(&key);
+          let shadowed_alias = self.local_core_aliases.contains_key(&key);
+          if shadowed_lambda {
+            self.local_generic_lambdas.entry(key.clone()).or_default().push(None);
+          }
+          if shadowed_alias {
+            self.local_core_aliases.entry(key.clone()).or_default().push(None);
+          }
           local_env.entry(key.clone()).or_default().push(binding.ty.clone());
           for e in body.iter_mut() {
             self.rewrite_expr(e, bindings, local_env, self_owner);
@@ -2377,6 +2555,12 @@ impl<'a> MonoState<'a> {
             expr.ty = merge_type_evidence(&expr.ty, &tail.ty);
           }
           if let Some(stack) = local_env.get_mut(&key) {
+            stack.pop();
+          }
+          if shadowed_lambda && let Some(stack) = self.local_generic_lambdas.get_mut(&key) {
+            stack.pop();
+          }
+          if shadowed_alias && let Some(stack) = self.local_core_aliases.get_mut(&key) {
             stack.pop();
           }
         }
@@ -2533,7 +2717,12 @@ impl<'a> MonoState<'a> {
           self.rewrite_expr(a, bindings, local_env, self_owner);
         }
         if let TypedExprKind::Local { sym, idx } = &callee.kind
-          && let Some((c_ns, c_def)) = self.local_core_aliases.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned()
+          && let Some((c_ns, c_def)) = self
+            .local_core_aliases
+            .get(&(*idx, sym.clone()))
+            .and_then(|s| s.last())
+            .and_then(|o| o.as_ref())
+            .cloned()
         {
           let taken_args = std::mem::take(args);
           expr.kind = TypedExprKind::CallDirect {
@@ -2546,8 +2735,14 @@ impl<'a> MonoState<'a> {
         let mut inner_bindings_override: Option<HashMap<Arc<str>, Arc<CalcitTypeAnnotation>>> = None;
         if self.local_lambda_depth < 8
           && let TypedExprKind::Local { sym, idx } = &callee.kind
-          && let Some((fn_ty, tmpl_lfn)) = self.local_generic_lambdas.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned()
+          && let Some((fn_ty, tmpl_lfn, def_depths)) = self
+            .local_generic_lambdas
+            .get(&(*idx, sym.clone()))
+            .and_then(|s| s.last())
+            .and_then(|o| o.as_ref())
+            .cloned()
           && tmpl_lfn.params.len() == args.len()
+          && lambda_captures_unshadowed(&tmpl_lfn, &def_depths, local_env)
         {
           let mut inner_bindings = bindings.clone();
           if let Some(sig) = fn_ty.resolve_to_fn() {
@@ -2726,10 +2921,16 @@ impl<'a> MonoState<'a> {
     let TypedExprKind::Local { sym, idx } = &arg.kind else {
       return;
     };
-    let Some((fn_ty, mut tmpl_lfn)) = self.local_generic_lambdas.get(&(*idx, sym.clone())).and_then(|s| s.last()).cloned() else {
+    let Some((fn_ty, mut tmpl_lfn, def_depths)) = self
+      .local_generic_lambdas
+      .get(&(*idx, sym.clone()))
+      .and_then(|s| s.last())
+      .and_then(|o| o.as_ref())
+      .cloned()
+    else {
       return;
     };
-    if tmpl_lfn.params.len() != expected_arg_tys.len() {
+    if tmpl_lfn.params.len() != expected_arg_tys.len() || !lambda_captures_unshadowed(&tmpl_lfn, &def_depths, local_env) {
       return;
     }
     let mut inner_bindings = bindings.clone();
@@ -7553,13 +7754,32 @@ impl TypeRegistry {
       if let Some(idx) = target_idx
         && variants[idx].payloads.len() == ov_payloads.len()
       {
-        variants[idx].payloads = ov_payloads.to_vec();
+        for (j, ov_slot) in ov_payloads.iter().enumerate() {
+          if !matches!(variants[idx].payload_types[j].as_ref(), CalcitTypeAnnotation::Nullable(_, _)) {
+            variants[idx].payloads[j] = *ov_slot;
+          }
+        }
       }
     }
     let var_sigs: Vec<String> = variants
       .iter()
       .map(|v| {
-        let p_sigs: Vec<&str> = v.payloads.iter().map(|&(vt, own)| slot_sig_token(vt, own)).collect();
+        let p_sigs: Vec<&str> = v
+          .payloads
+          .iter()
+          .enumerate()
+          .map(|(i, &(vt, own))| {
+            if v
+              .payload_types
+              .get(i)
+              .is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nullable(_, _)))
+            {
+              "nullable"
+            } else {
+              slot_sig_token(vt, own)
+            }
+          })
+          .collect();
         format!("{}({})", v.tag.ref_str(), p_sigs.join("+"))
       })
       .collect();
@@ -9474,7 +9694,7 @@ impl TypeRegistry {
       PerceusExprKind::CallMethod { receiver, method, args } => {
         let recv_eff = resolve_effective_expr_type(receiver, local_types);
         let clean_m = method.trim_start_matches('.').trim_start_matches(':');
-        if matches!(clean_m, "to-string" | "join-string" | "join") {
+        if matches!(clean_m, "to-string" | "join-string" | "join" | "debug") {
           self.uses_str_format = true;
         }
         if matches!(clean_m, "max" | "min") {
@@ -9585,7 +9805,7 @@ impl TypeRegistry {
         ..
       } => {
         let recv_eff = resolve_effective_expr_type(receiver, local_types);
-        if matches!(method.ref_str(), "to-string" | ".to-string") {
+        if matches!(method.ref_str(), "to-string" | ".to-string" | "debug" | ".debug") {
           self.uses_str_format = true;
         }
         if method.ref_str() == "get"
@@ -14708,7 +14928,29 @@ fn build_rt_dispatch_hash_borrow(
         cg.emit(Instruction::LocalGet(ptr));
         cg.emit_load_slot(EnumLayout::payload_offset(p_idx), p_val_ty);
         cg.emit(Instruction::LocalSet(p_tmp));
-        if p_own.is_heap_managed() && p_val_ty == ValType::I32 {
+        if let CalcitTypeAnnotation::Nullable(inner, _) = variant.payload_types[p_idx].as_ref() {
+          let opt_ty = CalcitTypeAnnotation::TypeRef(Arc::from("calcit.core/Option"), Arc::new(vec![inner.clone()]));
+          let none_idx = env
+            .registry
+            .lookup_enum_spec(None, &opt_ty, None)
+            .and_then(|ol| ol.resolve_variant_index(&EdnTag::new("none"), None))
+            .unwrap_or(0) as i32;
+          cg.emit(Instruction::LocalGet(p_tmp));
+          cg.emit(Instruction::I32Load(mem_i32(8)));
+          cg.emit(Instruction::I32Const(none_idx));
+          cg.emit(Instruction::I32Eq);
+          cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+          cg.block_depth += 1;
+          let zero_tmp = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(0));
+          cg.emit(Instruction::LocalSet(zero_tmp));
+          cg.emit_borrowed_hash(&CalcitTypeAnnotation::Nil, zero_tmp, 0)?;
+          cg.emit(Instruction::Else);
+          cg.emit(Instruction::LocalGet(p_tmp));
+          cg.emit(Instruction::Call(FN_DISPATCH_HASH_BORROW));
+          cg.emit(Instruction::End);
+          cg.block_depth -= 1;
+        } else if p_own.is_heap_managed() && p_val_ty == ValType::I32 {
           cg.emit(Instruction::LocalGet(p_tmp));
           cg.emit(Instruction::Call(FN_DISPATCH_HASH_BORROW));
         } else {
@@ -14794,9 +15036,10 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::End);
 
   const INV_PIO2: f64 = std::f64::consts::FRAC_2_PI;
-  const PIO2_1: f64 = f64::from_bits(0x3FF9_21FB_5440_0000);
-  const PIO2_2: f64 = f64::from_bits(0x3DD0_B461_1A60_0000);
-  const PIO2_3: f64 = f64::from_bits(0x3BA3_198A_2E03_7073);
+  const PIO2_1: f64 = f64::from_bits(0x3FF9_21FB_5400_0000);
+  const PIO2_2: f64 = f64::from_bits(0x3E11_0B46_1100_0000);
+  const PIO2_3: f64 = f64::from_bits(0x3C44_C4C6_6200_0000);
+  const PIO2_4: f64 = f64::from_bits(0x3A71_701B_839A_2520);
 
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::F64Const(Ieee64::from(INV_PIO2)));
@@ -14815,6 +15058,10 @@ fn build_rt_trig_f64(is_cos: bool) -> Function {
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalGet(6));
   f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_3)));
+  f.instruction(&Instruction::F64Mul);
+  f.instruction(&Instruction::F64Sub);
+  f.instruction(&Instruction::LocalGet(6));
+  f.instruction(&Instruction::F64Const(Ieee64::from(PIO2_4)));
   f.instruction(&Instruction::F64Mul);
   f.instruction(&Instruction::F64Sub);
   f.instruction(&Instruction::LocalTee(1)); // r
@@ -20550,17 +20797,16 @@ impl<'a> FnCodegen<'a> {
           Ok(())
         } else {
           let eff = self.effective_type(&args[0]);
-          self.emit_expr(&args[0])?;
           if matches!(eff.as_ref(), CalcitTypeAnnotation::Tag | CalcitTypeAnnotation::Symbol) {
-            Ok(())
+            self.emit_expr(&args[0])
           } else {
-            if !args[0].borrowed && effective_ownership(args[0].ownership, eff.as_ref()).is_heap_managed() {
-              self.emit(Instruction::Call(FN_RC_DROP));
-            } else {
-              self.emit(Instruction::Drop);
-            }
-            self.emit(Instruction::I32Const(0));
-            Ok(())
+            Err(PerceusCodegenError::new(
+              self.owner.to_owned(),
+              format!(
+                "E_WASM_TARGET: reachable `{}` cannot compile: turn-symbol requires a static string literal, tag, or symbol on Perceus WASM, got `{eff}`",
+                self.owner
+              ),
+            ))
           }
         }
       }
@@ -33749,7 +33995,37 @@ impl<'a> FnCodegen<'a> {
       self.emit(Instruction::I32Load(mem_i32(8)));
       self.emit(Instruction::If(BlockType::Empty));
       self.block_depth += 1;
-      self.emit(Instruction::Unreachable);
+      {
+        // Invoke the callback on the first entry so its side effects and raise execute.
+        let k_tmp = self.alloc_local(in_k_vt);
+        self.emit(Instruction::LocalGet(map_tmp));
+        self.emit_load_slot(16, in_k_vt);
+        self.emit(Instruction::LocalSet(k_tmp));
+        if in_k_heap {
+          self.emit(Instruction::LocalGet(k_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        let v_tmp = self.alloc_local(in_v_vt);
+        self.emit(Instruction::LocalGet(map_tmp));
+        self.emit_load_slot(24, in_v_vt);
+        self.emit(Instruction::LocalSet(v_tmp));
+        if in_v_heap {
+          self.emit(Instruction::LocalGet(v_tmp));
+          self.emit(Instruction::Call(FN_RC_DUP));
+        }
+        let type_idx = self.intern_sig(vec![ValType::I32, in_k_vt, in_v_vt], vec![ValType::I32]);
+        self.emit(Instruction::LocalGet(cb_tmp));
+        self.emit(Instruction::LocalGet(k_tmp));
+        self.emit(Instruction::LocalGet(v_tmp));
+        self.emit(Instruction::LocalGet(cb_tmp));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::CallIndirect {
+          type_index: type_idx,
+          table_index: 0,
+        });
+        self.emit(Instruction::Drop);
+        self.emit(Instruction::Unreachable);
+      }
       self.emit(Instruction::End);
       self.block_depth -= 1;
       if !map_expr.borrowed {

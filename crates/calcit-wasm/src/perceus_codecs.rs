@@ -2091,7 +2091,7 @@ fn static_check_typed_value_against_shape(
         Err(format!("decode-map-as failed at {path}: expected bool, got {input_ty}"))
       }
     }
-    ShapeNode::Number => {
+    ShapeNode::Number | ShapeNode::Numeric(_) => {
       if matches!(input_ty, CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_)) {
         Ok(())
       } else {
@@ -2156,6 +2156,60 @@ fn static_check_typed_value_against_shape(
   }
 }
 
+fn emit_cg_numeric_refinement_fits(cg: &mut PerceusWasmCtx<'_>, kind: CalcitNumericRefinement, val_f64: u32) {
+  use CalcitNumericRefinement::*;
+  let (min, max) = match kind {
+    Int8 => (-128.0, 127.0),
+    UInt8 => (0.0, 255.0),
+    Int16 => (-32_768.0, 32_767.0),
+    UInt16 => (0.0, 65_535.0),
+    Int32 => (-2_147_483_648.0, 2_147_483_647.0),
+    UInt32 => (0.0, 4_294_967_295.0),
+    Int64 => (-9_007_199_254_740_991.0, 9_007_199_254_740_991.0),
+    UInt64 => (0.0, 9_007_199_254_740_991.0),
+    Char => (0.0, 1_114_111.0),
+    Float64 => {
+      cg.emit(Instruction::I32Const(1));
+      return;
+    }
+    Float32 => {
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::F64Eq);
+      cg.emit(Instruction::LocalGet(val_f64));
+      cg.emit(Instruction::F64Abs);
+      cg.emit(Instruction::F64Const(Ieee64::from(f32::MAX as f64)));
+      cg.emit(Instruction::F64Le);
+      cg.emit(Instruction::I32And);
+      return;
+    }
+  };
+  // Finite, integer, and within [min, max].
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Trunc);
+  cg.emit(Instruction::F64Eq);
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Const(Ieee64::from(min)));
+  cg.emit(Instruction::F64Ge);
+  cg.emit(Instruction::I32And);
+  cg.emit(Instruction::LocalGet(val_f64));
+  cg.emit(Instruction::F64Const(Ieee64::from(max)));
+  cg.emit(Instruction::F64Le);
+  cg.emit(Instruction::I32And);
+  if matches!(kind, Char) {
+    // Reject UTF-16 surrogate code points 0xD800..=0xDFFF.
+    cg.emit(Instruction::LocalGet(val_f64));
+    cg.emit(Instruction::F64Const(Ieee64::from(0xD800 as f64)));
+    cg.emit(Instruction::F64Lt);
+    cg.emit(Instruction::LocalGet(val_f64));
+    cg.emit(Instruction::F64Const(Ieee64::from(0xDFFF as f64)));
+    cg.emit(Instruction::F64Gt);
+    cg.emit(Instruction::I32Or);
+    cg.emit(Instruction::I32And);
+  }
+}
+
 fn emit_static_try_decode_map_as(
   cg: &mut PerceusWasmCtx<'_>,
   expr_ty: &CalcitTypeAnnotation,
@@ -2194,6 +2248,55 @@ fn emit_static_try_decode_map_as(
   match check_res {
     Ok(()) => {
       let ok_ty = extract_applied_type_args(expr_ty).into_iter().next();
+      if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
+        let num_tmp = cg.alloc_local(ValType::F64);
+        cg.emit_expr(input_arg)?;
+        cg.emit(Instruction::LocalSet(num_tmp));
+        emit_cg_numeric_refinement_fits(cg, *kind, num_tmp);
+        cg.emit(Instruction::If(BlockType::Result(ValType::I32)));
+        cg.block_depth += 1;
+        {
+          let ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(r_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(ptr));
+          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::I32Const(ok_idx as i32));
+          cg.emit(Instruction::I32Store(mem_i32(8)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::LocalGet(num_tmp));
+          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::F64);
+          cg.emit(Instruction::LocalGet(ptr));
+        }
+        cg.emit(Instruction::Else);
+        {
+          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+          let (addr, len) = cg.registry.lookup_string(msg.as_bytes());
+          let msg_tmp = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(addr));
+          cg.emit(Instruction::I32Const(len));
+          cg.emit(Instruction::Call(FN_STR_FROM_RODATA));
+          cg.emit(Instruction::LocalSet(msg_tmp));
+          let ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(r_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(ptr));
+          cg.emit(Instruction::I32Const(r_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::I32Const(err_idx as i32));
+          cg.emit(Instruction::I32Store(mem_i32(8)));
+          cg.emit(Instruction::LocalGet(ptr));
+          cg.emit(Instruction::LocalGet(msg_tmp));
+          cg.emit_store_slot(EnumLayout::payload_offset(0), ValType::I32);
+          cg.emit(Instruction::LocalGet(ptr));
+        }
+        cg.emit(Instruction::End);
+        cg.block_depth -= 1;
+        return Ok(());
+      }
       let wraps_list_to_option = if let (Some(in_elem), Some(out_elem)) = (
         extract_list_elem_type(in_eff),
         ok_ty.as_ref().and_then(|t| extract_list_elem_type(t.as_ref())),
@@ -2201,6 +2304,14 @@ fn emit_static_try_decode_map_as(
         && !in_elem.is_option_type()
       {
         Some((in_elem, out_elem))
+      } else {
+        None
+      };
+      let wraps_direct_option = if let Some(out_t) = ok_ty.as_ref()
+        && out_t.is_option_type()
+        && !in_eff.is_option_type()
+      {
+        Some(out_t.clone())
       } else {
         None
       };
@@ -2212,7 +2323,12 @@ fn emit_static_try_decode_map_as(
       let val_tmp = cg.alloc_local(ok_vt);
       if let Some((in_elem, out_elem)) = wraps_list_to_option {
         let opt_layout = cg.resolve_enum_layout(None, out_elem.as_ref(), None)?.clone();
+        let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
         let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+        let opt_inner = extract_applied_type_args(out_elem.as_ref()).into_iter().next();
+        let inner_accepts_nil = opt_inner.as_ref().is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nil));
+        let in_elem_is_nullable = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nullable(_, _));
+        let in_elem_is_nil = matches!(in_elem.as_ref(), CalcitTypeAnnotation::Nil);
         let in_elem_vt = wasm_val_type(in_elem.as_ref());
         let in_elem_heap = classify_ownership(in_elem.as_ref()).is_heap_managed() && in_elem_vt == ValType::I32;
         cg.emit_expr(input_arg)?;
@@ -2246,24 +2362,36 @@ fn emit_static_try_decode_map_as(
             cg.emit(Instruction::LocalGet(e_tmp));
             cg.emit(Instruction::Call(FN_RC_DUP));
           }
-          let opt_ptr = cg.alloc_local(ValType::I32);
-          cg.emit(Instruction::I32Const(opt_layout.total_bytes));
-          cg.emit(Instruction::Call(FN_ALLOC));
-          cg.emit(Instruction::LocalTee(opt_ptr));
-          cg.emit(Instruction::I32Const(opt_layout.kind_and_size));
-          cg.emit(Instruction::I32Store(mem_i32(4)));
-          cg.emit(Instruction::LocalGet(opt_ptr));
-          cg.emit(Instruction::I32Const(some_idx));
-          cg.emit(Instruction::I32Store(mem_i32(8)));
-          cg.emit(Instruction::LocalGet(opt_ptr));
-          cg.emit(Instruction::LocalGet(e_tmp));
-          cg.emit_store_slot(EnumLayout::payload_offset(0), in_elem_vt);
+          let elem_out_ptr = if in_elem_is_nullable {
+            // `Nullable<T>` is already represented as `Option<T>`.
+            e_tmp
+          } else {
+            let opt_ptr = cg.alloc_local(ValType::I32);
+            cg.emit(Instruction::I32Const(opt_layout.total_bytes));
+            cg.emit(Instruction::Call(FN_ALLOC));
+            cg.emit(Instruction::LocalTee(opt_ptr));
+            cg.emit(Instruction::I32Const(opt_layout.kind_and_size));
+            cg.emit(Instruction::I32Store(mem_i32(4)));
+            if in_elem_is_nil && !inner_accepts_nil {
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::I32Const(none_idx));
+              cg.emit(Instruction::I32Store(mem_i32(8)));
+            } else {
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::I32Const(some_idx));
+              cg.emit(Instruction::I32Store(mem_i32(8)));
+              cg.emit(Instruction::LocalGet(opt_ptr));
+              cg.emit(Instruction::LocalGet(e_tmp));
+              cg.emit_store_slot(EnumLayout::payload_offset(0), in_elem_vt);
+            }
+            opt_ptr
+          };
           cg.emit(Instruction::LocalGet(dst_tmp));
           cg.emit(Instruction::LocalGet(i_tmp));
           cg.emit(Instruction::I32Const(3));
           cg.emit(Instruction::I32Shl);
           cg.emit(Instruction::I32Add);
-          cg.emit(Instruction::LocalGet(opt_ptr));
+          cg.emit(Instruction::LocalGet(elem_out_ptr));
           cg.emit_store_slot(16, ValType::I32);
           cg.emit(Instruction::LocalGet(i_tmp));
           cg.emit(Instruction::I32Const(1));
@@ -2280,6 +2408,41 @@ fn emit_static_try_decode_map_as(
         }
         cg.emit(Instruction::LocalGet(dst_tmp));
         cg.emit(Instruction::LocalSet(val_tmp));
+      } else if let Some(out_opt_ty) = wraps_direct_option {
+        if matches!(in_eff, CalcitTypeAnnotation::Nullable(_, _)) {
+          cg.emit_expr(input_arg)?;
+          cg.emit(Instruction::LocalSet(val_tmp));
+        } else {
+          let opt_layout = cg.resolve_enum_layout(None, out_opt_ty.as_ref(), None)?.clone();
+          let none_idx = opt_layout.resolve_variant_index(&EdnTag::new("none"), None).unwrap_or(0) as i32;
+          let some_idx = opt_layout.resolve_variant_index(&EdnTag::new("some"), None).unwrap_or(1) as i32;
+          let opt_inner = extract_applied_type_args(out_opt_ty.as_ref()).into_iter().next();
+          let inner_accepts_nil = opt_inner.as_ref().is_some_and(|t| matches!(t.as_ref(), CalcitTypeAnnotation::Nil));
+          let in_vt = wasm_val_type(in_eff);
+          let raw_tmp = cg.alloc_local(in_vt);
+          cg.emit_expr(input_arg)?;
+          cg.emit(Instruction::LocalSet(raw_tmp));
+          let opt_ptr = cg.alloc_local(ValType::I32);
+          cg.emit(Instruction::I32Const(opt_layout.total_bytes));
+          cg.emit(Instruction::Call(FN_ALLOC));
+          cg.emit(Instruction::LocalTee(opt_ptr));
+          cg.emit(Instruction::I32Const(opt_layout.kind_and_size));
+          cg.emit(Instruction::I32Store(mem_i32(4)));
+          if matches!(in_eff, CalcitTypeAnnotation::Nil) && !inner_accepts_nil {
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::I32Const(none_idx));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+          } else {
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::I32Const(some_idx));
+            cg.emit(Instruction::I32Store(mem_i32(8)));
+            cg.emit(Instruction::LocalGet(opt_ptr));
+            cg.emit(Instruction::LocalGet(raw_tmp));
+            cg.emit_store_slot(EnumLayout::payload_offset(0), in_vt);
+          }
+          cg.emit(Instruction::LocalGet(opt_ptr));
+          cg.emit(Instruction::LocalSet(val_tmp));
+        }
       } else {
         cg.emit_expr(input_arg)?;
         cg.emit(Instruction::LocalSet(val_tmp));
@@ -2432,6 +2595,13 @@ fn scan_core_codec_op(
         }
         let graph = parse_shape_graph_json(shape_json.as_ref()).map_err(|msg| PerceusCodegenError::new(owner, msg))?;
         registry.register_enum_spec(None, expr_ty.as_ref(), None);
+        if let Some(ok_t) = extract_applied_type_args(expr_ty.as_ref()).into_iter().next() {
+          registry.collect_type(ok_t.as_ref());
+        }
+        if let ShapeNode::Numeric(kind) = &graph.nodes[graph.root] {
+          let msg = format!("decode-map-as failed at $: number does not fit {}", kind.tag_name());
+          registry.intern_string(msg.as_bytes());
+        }
         if let Err(msg) = static_check_typed_value_against_shape(in_eff.as_ref(), &graph, graph.root, "$") {
           registry.intern_string(msg.as_bytes());
         }
