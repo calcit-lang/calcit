@@ -1068,6 +1068,8 @@ pub(crate) fn prepare_component_for_program(
   if plan.uses_stdout || plan.uses_stderr {
     let _ = registry.intern_string(b" ");
     let _ = registry.intern_string(b"\n");
+    let _ = registry.intern_string(b"Calcit raise");
+    let _ = registry.intern_string(b"<value>");
   }
   if plan.uses_stdin {
     let _ = registry.intern_string(READ_STDIN_ERR_MSG);
@@ -2750,6 +2752,14 @@ fn scan_expr_wasi_usage(
               plan.uses_stderr = true;
             }
           }
+          "&apply-proc" => {
+            if options.wasi
+              && options.boundary == WasmBoundary::Component
+              && matches!(args.first().map(|a| &a.kind), Some(PerceusExprKind::Literal(calcit_core::typed_ir::TypedLiteral::Str(s))) if s.as_ref() == "raise")
+            {
+              plan.uses_stderr = true;
+            }
+          }
           "get-args" | "&get-args" => {
             require_wasi_wait_capability(owner, "get-args", options)?;
             if options.boundary == WasmBoundary::Component {
@@ -2874,6 +2884,9 @@ fn scan_expr_wasi_usage(
       }
     }
     PerceusExprKind::CallProc { proc, args } => {
+      if matches!(proc, CalcitProc::Raise) && options.wasi && options.boundary == WasmBoundary::Component {
+        plan.uses_stderr = true;
+      }
       for arg in args {
         scan_expr_wasi_usage(owner, arg, options, plan, registry, local_types)?;
       }
@@ -10676,7 +10689,6 @@ impl ComponentModulePlan {
     let free_idx = self.fn_cabi_free.expect("cabi_free");
     let utf8_idx = self.fn_utf8_valid.expect("utf8_valid");
     let str_copy_idx = self.fn_str_from_cabi.expect("str_from_cabi");
-    let buf_copy_idx = self.fn_buf_from_cabi.expect("buf_from_cabi");
     let write_all_idx = self.fn_http_write_all.expect("http_write_all");
     let send_plain_idx = self.fn_http_send_plain.expect("http_send_plain");
 
@@ -11054,6 +11066,19 @@ impl ComponentModulePlan {
       Instruction::LocalSet(hdr_bad),
       Instruction::End,
       Instruction::End,
+    ]);
+    emit_check_is_content_length(&mut b, n_ptr, n_len, is_cl_name);
+    b.extend([Instruction::LocalGet(is_cl_name), Instruction::If(BlockType::Empty)]);
+    emit_parse_content_length(&mut b, v_ptr, v_len, parsed_cl);
+    b.extend([
+      Instruction::LocalGet(parsed_cl),
+      Instruction::I64Const(i64::from(MAX_HTTP_BODY_BYTES)),
+      Instruction::I64GtS,
+      Instruction::If(BlockType::Empty),
+      Instruction::I32Const(1),
+      Instruction::LocalSet(body_too_large),
+      Instruction::End,
+      Instruction::End,
       Instruction::LocalGet(n_ptr),
       Instruction::LocalGet(n_len),
       Instruction::Call(free_idx),
@@ -11095,6 +11120,27 @@ impl ComponentModulePlan {
       Instruction::I32Const(400),
       Instruction::I32Const(bad_req_addr),
       Instruction::I32Const(bad_req_len),
+      Instruction::LocalGet(retptr),
+      Instruction::Call(send_plain_idx),
+      Instruction::LocalGet(retptr),
+      Instruction::I32Const(HTTP_RETPTR_BYTES),
+      Instruction::Call(free_idx),
+      Instruction::Return,
+      Instruction::End,
+      Instruction::LocalGet(body_too_large),
+      Instruction::If(BlockType::Empty),
+      Instruction::LocalGet(hdrs_list),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(path_str),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(method_enum),
+      Instruction::Call(env.import_offset + FN_RC_DROP),
+      Instruction::LocalGet(0),
+      Instruction::Call(req_drop),
+      Instruction::LocalGet(1),
+      Instruction::I32Const(413),
+      Instruction::I32Const(too_large_addr),
+      Instruction::I32Const(too_large_len),
       Instruction::LocalGet(retptr),
       Instruction::Call(send_plain_idx),
       Instruction::LocalGet(retptr),
@@ -11294,7 +11340,9 @@ impl ComponentModulePlan {
         Instruction::LocalSet(body_too_large),
         Instruction::Br(2),
         Instruction::End,
-        // Grow `body_buf` if needed.
+        // Grow `body_buf` (a Perceus String/Buffer cell with 12-byte header) if needed.
+        // Capping growth at MAX_HTTP_BODY_BYTES and adopting `body_buf` directly as the
+        // HttpBody payload avoids a second 4 MiB copy under Wasmtime's 8 MiB memory cap.
         Instruction::LocalGet(body_len),
         Instruction::LocalGet(chunk_len),
         Instruction::I32Add,
@@ -11308,7 +11356,7 @@ impl ComponentModulePlan {
         Instruction::I32Const(4096),
         Instruction::Else,
         Instruction::LocalGet(body_cap),
-        Instruction::I32Const(1),
+        Instruction::I32Const(2),
         Instruction::I32Shl,
         Instruction::End,
         Instruction::LocalSet(new_cap),
@@ -11323,16 +11371,57 @@ impl ComponentModulePlan {
         Instruction::I32Add,
         Instruction::LocalSet(new_cap),
         Instruction::End,
-        Instruction::LocalGet(body_buf),
-        Instruction::LocalGet(body_cap),
-        Instruction::I32Const(1),
         Instruction::LocalGet(new_cap),
-        Instruction::Call(realloc_idx),
+        Instruction::I32Const(MAX_HTTP_BODY_BYTES),
+        Instruction::I32GtU,
+        Instruction::If(BlockType::Empty),
+        Instruction::I32Const(MAX_HTTP_BODY_BYTES),
+        Instruction::LocalSet(new_cap),
+        Instruction::End,
+        // alloc_bytes (reusing `body_enum`) = ((12 + new_cap) + 7) & !7
+        Instruction::LocalGet(new_cap),
+        Instruction::I32Const(19),
+        Instruction::I32Add,
+        Instruction::I32Const(-8),
+        Instruction::I32And,
+        Instruction::LocalTee(body_enum),
+        Instruction::Call(env.import_offset + FN_ALLOC),
+        Instruction::LocalTee(body_payload),
+        Instruction::I32Const(1),
+        Instruction::I32Store(mem_i32(0)),
+        Instruction::LocalGet(body_payload),
+        Instruction::LocalGet(body_enum),
+        Instruction::I32Const(LARGE_BLOCK_SIZE_TAG),
+        Instruction::LocalGet(body_enum),
+        Instruction::I32Const(FREE_LIST_MAX_BYTES),
+        Instruction::I32LtU,
+        Instruction::Select,
+        Instruction::I32Const(16),
+        Instruction::I32Shl,
+        Instruction::I32Const(DESC_BUFFER),
+        Instruction::I32Or,
+        Instruction::I32Store(mem_i32(4)),
+        Instruction::LocalGet(body_buf),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(body_payload),
+        Instruction::I32Const(12),
+        Instruction::I32Add,
+        Instruction::LocalGet(body_buf),
+        Instruction::I32Const(12),
+        Instruction::I32Add,
+        Instruction::LocalGet(body_len),
+        Instruction::MemoryCopy { src_mem: 0, dst_mem: 0 },
+        Instruction::LocalGet(body_buf),
+        Instruction::Call(env.import_offset + FN_FREE),
+        Instruction::End,
+        Instruction::LocalGet(body_payload),
         Instruction::LocalSet(body_buf),
         Instruction::LocalGet(new_cap),
         Instruction::LocalSet(body_cap),
         Instruction::End,
         Instruction::LocalGet(body_buf),
+        Instruction::I32Const(12),
+        Instruction::I32Add,
         Instruction::LocalGet(body_len),
         Instruction::I32Add,
         Instruction::LocalGet(chunk_ptr),
@@ -11361,8 +11450,10 @@ impl ComponentModulePlan {
         Instruction::I32Or,
         Instruction::If(BlockType::Empty),
         Instruction::LocalGet(body_buf),
-        Instruction::LocalGet(body_cap),
-        Instruction::Call(free_idx),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(body_buf),
+        Instruction::Call(env.import_offset + FN_FREE),
+        Instruction::End,
         Instruction::LocalGet(hdrs_list),
         Instruction::Call(env.import_offset + FN_RC_DROP),
         Instruction::LocalGet(path_str),
@@ -11392,7 +11483,7 @@ impl ComponentModulePlan {
         Instruction::End,
       ]);
 
-      // Build HttpBody (:empty / :text String / :bytes Buffer) and free `body_buf`.
+      // Build HttpBody (:empty / :text String / :bytes Buffer) adopting `body_buf` zero-copy.
       b.extend([
         Instruction::I32Const(body_layout.total_bytes),
         Instruction::Call(env.import_offset + FN_ALLOC),
@@ -11405,40 +11496,47 @@ impl ComponentModulePlan {
         Instruction::LocalGet(body_len),
         Instruction::I32Eqz,
         Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(body_buf),
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(body_buf),
+        Instruction::Call(env.import_offset + FN_FREE),
+        Instruction::End,
         Instruction::LocalGet(body_enum),
         Instruction::I32Const(body_empty_idx),
         Instruction::I32Store(mem_i32(8)),
         Instruction::Else,
         Instruction::LocalGet(body_buf),
         Instruction::LocalGet(body_len),
+        Instruction::I32Store(mem_i32(8)),
+        Instruction::LocalGet(body_buf),
+        Instruction::I32Const(12),
+        Instruction::I32Add,
+        Instruction::LocalGet(body_len),
         Instruction::Call(utf8_idx),
         Instruction::If(BlockType::Empty),
         Instruction::LocalGet(body_buf),
-        Instruction::LocalGet(body_len),
-        Instruction::Call(str_copy_idx),
-        Instruction::LocalSet(body_payload),
+        Instruction::LocalGet(body_buf),
+        Instruction::I32Load(mem_i32(4)),
+        Instruction::I32Const(!0xFFFF),
+        Instruction::I32And,
+        Instruction::I32Const(DESC_STRING),
+        Instruction::I32Or,
+        Instruction::I32Store(mem_i32(4)),
         Instruction::LocalGet(body_enum),
         Instruction::I32Const(body_text_idx),
         Instruction::I32Store(mem_i32(8)),
         Instruction::LocalGet(body_enum),
-        Instruction::LocalGet(body_payload),
+        Instruction::LocalGet(body_buf),
         Instruction::I32Store(mem_i32(body_text_off)),
         Instruction::Else,
-        Instruction::LocalGet(body_buf),
-        Instruction::LocalGet(body_len),
-        Instruction::Call(buf_copy_idx),
-        Instruction::LocalSet(body_payload),
         Instruction::LocalGet(body_enum),
         Instruction::I32Const(body_bytes_idx),
         Instruction::I32Store(mem_i32(8)),
         Instruction::LocalGet(body_enum),
-        Instruction::LocalGet(body_payload),
+        Instruction::LocalGet(body_buf),
         Instruction::I32Store(mem_i32(body_bytes_off)),
         Instruction::End,
         Instruction::End,
-        Instruction::LocalGet(body_buf),
-        Instruction::LocalGet(body_cap),
-        Instruction::Call(free_idx),
       ]);
 
       // 5. Construct Perceus `HttpRequest` (`rc = 1`) and invoke `entry_func_idx` (consumes `req_obj`!).
@@ -11508,7 +11606,7 @@ impl ComponentModulePlan {
       Instruction::F64Floor,
       Instruction::F64Ne,
       Instruction::LocalGet(status_f64),
-      Instruction::F64Const(Ieee64::from(100.0)),
+      Instruction::F64Const(Ieee64::from(200.0)),
       Instruction::F64Lt,
       Instruction::I32Or,
       Instruction::LocalGet(status_f64),
@@ -14475,6 +14573,226 @@ impl ComponentModulePlan {
 // ---------------------------------------------------------------------------
 // Expression-Level Dispatch Hooks Called from `perceus_codegen.rs`
 // ---------------------------------------------------------------------------
+
+pub(crate) fn emit_component_raise_spread_stderr(
+  ctx: &mut PerceusWasmCtx<'_>,
+  fixed_args: &[PerceusExpr],
+  tail_list: &PerceusExpr,
+) -> Result<(), PerceusCodegenError> {
+  let mut evaluated = Vec::with_capacity(fixed_args.len());
+  for arg in fixed_args {
+    let eff = ctx.effective_type(arg);
+    let v_ty = wasm_val_type(eff.as_ref());
+    let is_heap = effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() && v_ty == ValType::I32;
+    ctx.emit_expr(arg)?;
+    let tmp = ctx.alloc_local(v_ty);
+    ctx.emit(Instruction::LocalSet(tmp));
+    evaluated.push((tmp, eff, is_heap));
+  }
+  let list_eff = ctx.effective_type(tail_list);
+  let elem_ty = extract_list_elem_type(list_eff.as_ref()).unwrap_or_else(|| Arc::new(CalcitTypeAnnotation::Dynamic));
+  let elem_vt = wasm_val_type(elem_ty.as_ref());
+  ctx.emit_expr(tail_list)?;
+  let list_ptr = ctx.alloc_local(ValType::I32);
+  ctx.emit(Instruction::LocalSet(list_ptr));
+
+  if let Some(write_fn) = ctx.component.fn_cli_write_stderr {
+    let (prefix_addr, prefix_len) = ctx.registry.lookup_string(b"Calcit raise");
+    ctx.emit(Instruction::I32Const(prefix_addr));
+    ctx.emit(Instruction::I32Const(prefix_len));
+    ctx.emit_raw(Instruction::Call(write_fn));
+    let (sp_addr, sp_len) = ctx.registry.lookup_string(b" ");
+    let (val_addr, val_len) = ctx.registry.lookup_string(b"<value>");
+    for (tmp, eff, is_heap) in evaluated {
+      ctx.emit(Instruction::I32Const(sp_addr));
+      ctx.emit(Instruction::I32Const(sp_len));
+      ctx.emit_raw(Instruction::Call(write_fn));
+      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      let is_scalar = matches!(
+        norm.as_ref(),
+        CalcitTypeAnnotation::String
+          | CalcitTypeAnnotation::Number
+          | CalcitTypeAnnotation::Numeric(_)
+          | CalcitTypeAnnotation::Bool
+          | CalcitTypeAnnotation::Tag
+          | CalcitTypeAnnotation::Nil
+          | CalcitTypeAnnotation::Unit
+      );
+      if is_scalar {
+        let str_local = ctx.emit_local_to_str(tmp, norm.as_ref(), true, true)?;
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::I32Const(12));
+        ctx.emit(Instruction::I32Add);
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::I32Load(mem_i32(8)));
+        ctx.emit_raw(Instruction::Call(write_fn));
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        ctx.emit(Instruction::I32Const(val_addr));
+        ctx.emit(Instruction::I32Const(val_len));
+        ctx.emit_raw(Instruction::Call(write_fn));
+        if is_heap {
+          ctx.emit(Instruction::LocalGet(tmp));
+          ctx.emit(Instruction::Call(FN_RC_DROP));
+        }
+      }
+    }
+    let len_loc = ctx.alloc_local(ValType::I32);
+    let idx_loc = ctx.alloc_local(ValType::I32);
+    let elem_loc = ctx.alloc_local(elem_vt);
+    ctx.emit(Instruction::LocalGet(list_ptr));
+    ctx.emit(Instruction::I32Load(mem_i32(8)));
+    ctx.emit(Instruction::LocalSet(len_loc));
+    ctx.emit(Instruction::I32Const(0));
+    ctx.emit(Instruction::LocalSet(idx_loc));
+    ctx.emit(Instruction::Block(BlockType::Empty));
+    ctx.block_depth += 1;
+    ctx.emit(Instruction::Loop(BlockType::Empty));
+    ctx.block_depth += 1;
+    ctx.emit(Instruction::LocalGet(idx_loc));
+    ctx.emit(Instruction::LocalGet(len_loc));
+    ctx.emit(Instruction::I32GeU);
+    ctx.emit(Instruction::BrIf(1));
+    ctx.emit(Instruction::I32Const(sp_addr));
+    ctx.emit(Instruction::I32Const(sp_len));
+    ctx.emit_raw(Instruction::Call(write_fn));
+    ctx.emit(Instruction::LocalGet(list_ptr));
+    ctx.emit(Instruction::LocalGet(idx_loc));
+    ctx.emit(Instruction::I32Const(3));
+    ctx.emit(Instruction::I32Shl);
+    ctx.emit(Instruction::I32Add);
+    match elem_vt {
+      ValType::F64 => ctx.emit(Instruction::F64Load(mem_f64(16))),
+      _ => ctx.emit(Instruction::I32Load(mem_i32(16))),
+    }
+    ctx.emit(Instruction::LocalSet(elem_loc));
+    let norm = unwrap_schema_alias(elem_ty.as_ref()).unwrap_or_else(|| elem_ty.clone());
+    let is_scalar = matches!(
+      norm.as_ref(),
+      CalcitTypeAnnotation::String
+        | CalcitTypeAnnotation::Number
+        | CalcitTypeAnnotation::Numeric(_)
+        | CalcitTypeAnnotation::Bool
+        | CalcitTypeAnnotation::Tag
+        | CalcitTypeAnnotation::Nil
+        | CalcitTypeAnnotation::Unit
+    );
+    if is_scalar {
+      let elem_is_str = matches!(norm.as_ref(), CalcitTypeAnnotation::String);
+      if elem_is_str {
+        ctx.emit(Instruction::LocalGet(elem_loc));
+        ctx.emit(Instruction::Call(FN_RC_DUP));
+      }
+      let str_local = ctx.emit_local_to_str(elem_loc, norm.as_ref(), true, true)?;
+      ctx.emit(Instruction::LocalGet(str_local));
+      ctx.emit(Instruction::I32Const(12));
+      ctx.emit(Instruction::I32Add);
+      ctx.emit(Instruction::LocalGet(str_local));
+      ctx.emit(Instruction::I32Load(mem_i32(8)));
+      ctx.emit_raw(Instruction::Call(write_fn));
+      ctx.emit(Instruction::LocalGet(str_local));
+      ctx.emit(Instruction::Call(FN_RC_DROP));
+    } else {
+      ctx.emit(Instruction::I32Const(val_addr));
+      ctx.emit(Instruction::I32Const(val_len));
+      ctx.emit_raw(Instruction::Call(write_fn));
+    }
+    ctx.emit(Instruction::LocalGet(idx_loc));
+    ctx.emit(Instruction::I32Const(1));
+    ctx.emit(Instruction::I32Add);
+    ctx.emit(Instruction::LocalSet(idx_loc));
+    ctx.emit(Instruction::Br(0));
+    ctx.emit(Instruction::End);
+    ctx.block_depth -= 1;
+    ctx.emit(Instruction::End);
+    ctx.block_depth -= 1;
+    let (nl_addr, nl_len) = ctx.registry.lookup_string(b"\n");
+    ctx.emit(Instruction::I32Const(nl_addr));
+    ctx.emit(Instruction::I32Const(nl_len));
+    ctx.emit_raw(Instruction::Call(write_fn));
+  } else {
+    for (tmp, _, is_heap) in evaluated {
+      if is_heap {
+        ctx.emit(Instruction::LocalGet(tmp));
+        ctx.emit(Instruction::Call(FN_RC_DROP));
+      }
+    }
+  }
+  ctx.emit(Instruction::LocalGet(list_ptr));
+  ctx.emit(Instruction::Call(FN_RC_DROP));
+  ctx.emit(Instruction::Unreachable);
+  Ok(())
+}
+
+pub(crate) fn emit_component_raise_stderr(ctx: &mut PerceusWasmCtx<'_>, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
+  let mut evaluated = Vec::with_capacity(args.len());
+  for arg in args {
+    let eff = ctx.effective_type(arg);
+    let v_ty = wasm_val_type(eff.as_ref());
+    let is_heap = effective_ownership(arg.ownership, eff.as_ref()).is_heap_managed() && v_ty == ValType::I32;
+    ctx.emit_expr(arg)?;
+    let tmp = ctx.alloc_local(v_ty);
+    ctx.emit(Instruction::LocalSet(tmp));
+    evaluated.push((tmp, eff, is_heap));
+  }
+  if let Some(write_fn) = ctx.component.fn_cli_write_stderr {
+    let (prefix_addr, prefix_len) = ctx.registry.lookup_string(b"Calcit raise");
+    ctx.emit(Instruction::I32Const(prefix_addr));
+    ctx.emit(Instruction::I32Const(prefix_len));
+    ctx.emit_raw(Instruction::Call(write_fn));
+    let (sp_addr, sp_len) = ctx.registry.lookup_string(b" ");
+    let (val_addr, val_len) = ctx.registry.lookup_string(b"<value>");
+    for (tmp, eff, is_heap) in evaluated {
+      ctx.emit(Instruction::I32Const(sp_addr));
+      ctx.emit(Instruction::I32Const(sp_len));
+      ctx.emit_raw(Instruction::Call(write_fn));
+      let norm = unwrap_schema_alias(eff.as_ref()).unwrap_or_else(|| eff.clone());
+      let is_scalar = matches!(
+        norm.as_ref(),
+        CalcitTypeAnnotation::String
+          | CalcitTypeAnnotation::Number
+          | CalcitTypeAnnotation::Numeric(_)
+          | CalcitTypeAnnotation::Bool
+          | CalcitTypeAnnotation::Tag
+          | CalcitTypeAnnotation::Nil
+          | CalcitTypeAnnotation::Unit
+      );
+      if is_scalar {
+        let str_local = ctx.emit_local_to_str(tmp, norm.as_ref(), true, true)?;
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::I32Const(12));
+        ctx.emit(Instruction::I32Add);
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::I32Load(mem_i32(8)));
+        ctx.emit_raw(Instruction::Call(write_fn));
+        ctx.emit(Instruction::LocalGet(str_local));
+        ctx.emit(Instruction::Call(FN_RC_DROP));
+      } else {
+        ctx.emit(Instruction::I32Const(val_addr));
+        ctx.emit(Instruction::I32Const(val_len));
+        ctx.emit_raw(Instruction::Call(write_fn));
+        if is_heap {
+          ctx.emit(Instruction::LocalGet(tmp));
+          ctx.emit(Instruction::Call(FN_RC_DROP));
+        }
+      }
+    }
+    let (nl_addr, nl_len) = ctx.registry.lookup_string(b"\n");
+    ctx.emit(Instruction::I32Const(nl_addr));
+    ctx.emit(Instruction::I32Const(nl_len));
+    ctx.emit_raw(Instruction::Call(write_fn));
+  } else {
+    for (tmp, _, is_heap) in evaluated {
+      if is_heap {
+        ctx.emit(Instruction::LocalGet(tmp));
+        ctx.emit(Instruction::Call(FN_RC_DROP));
+      }
+    }
+  }
+  ctx.emit(Instruction::Unreachable);
+  Ok(())
+}
 
 pub(crate) fn emit_component_stdio_line(
   ctx: &mut PerceusWasmCtx<'_>,

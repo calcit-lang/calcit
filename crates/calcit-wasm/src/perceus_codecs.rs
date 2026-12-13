@@ -1882,6 +1882,14 @@ fn scan_expr_for_codecs(
             register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0)?;
           }
         }
+        CalcitProc::Raise => {
+          for a in args {
+            let a_eff = resolve_effective_expr_type(a, local_types);
+            if is_numeric_str_format_target(a_eff.as_ref()) {
+              plan.uses_number_format = true;
+            }
+          }
+        }
         CalcitProc::NativeNumberFormat => {
           plan.uses_number_format = true;
         }
@@ -2052,6 +2060,20 @@ fn scan_core_codec_op(
         }
         if is_compound_str_format_target(a_eff.as_ref()) {
           let _ = register_edn_formatter_for_type(owner, &a_eff, plan, registry, 0);
+        }
+      }
+    }
+    "&apply-proc" => {
+      if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "raise") {
+        for a in &args[1..args.len() - 1] {
+          let a_eff = resolve_effective_expr_type(a, local_types);
+          if is_numeric_str_format_target(a_eff.as_ref()) {
+            plan.uses_number_format = true;
+          }
+        }
+        let tail_eff = resolve_effective_expr_type(&args[args.len() - 1], local_types);
+        if extract_list_elem_type(tail_eff.as_ref()).is_some_and(|et| is_numeric_str_format_target(et.as_ref())) {
+          plan.uses_number_format = true;
         }
       }
     }

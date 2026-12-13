@@ -3385,6 +3385,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     (vec![ValType::I32], vec![ValType::I32]),                                           // $dispatch_hash_borrow
     (vec![ValType::F64], vec![ValType::F64]),                                           // $sin_f64
     (vec![ValType::F64], vec![ValType::F64]),                                           // $cos_f64
+    (vec![], vec![]),                                                                   // $list_bounds_trap
   ];
   for (params, results) in rt_sigs {
     let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, params, results);
@@ -3608,6 +3609,12 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   code_sec.function(&dispatch_hash_fn);
   code_sec.function(&build_rt_trig_f64(false));
   code_sec.function(&build_rt_trig_f64(true));
+  {
+    let mut trap_fn = Function::new([]);
+    trap_fn.instruction(&Instruction::Unreachable);
+    trap_fn.instruction(&Instruction::End);
+    code_sec.function(&trap_fn);
+  }
 
   // Emit user function bodies (including Perceus RC / Canonical ABI wrappers for `defwasm-import`).
   for (ns, def_name, perceus_fn) in &fn_entries {
@@ -3859,6 +3866,16 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     module.section(&data_sec);
   }
 
+  // Name the list-bounds trap helper so Wasmtime backtraces report `&list:nth: index out of bounds`
+  // even when stdio is not imported.
+  {
+    let mut fn_names = wasm_encoder::NameMap::new();
+    fn_names.append(import_offset + FN_LIST_BOUNDS_TRAP, "&list:nth: index out of bounds");
+    let mut names = wasm_encoder::NameSection::new();
+    names.functions(&fn_names);
+    module.section(&names);
+  }
+
   let bytes = module.finish();
 
   // Validate emitted WebAssembly bytes so we never return an invalid module.
@@ -3973,7 +3990,8 @@ pub(crate) const FN_DISPATCH_HASH_BORROW: u32 = 27;
 pub(crate) const FN_SIN_F64: u32 = 28;
 const BUFFER_UTF8_ERROR: &[u8] = b"invalid UTF-8 bytes";
 pub(crate) const FN_COS_F64: u32 = 29;
-pub(crate) const RUNTIME_FN_COUNT: u32 = 30;
+pub(crate) const FN_LIST_BOUNDS_TRAP: u32 = 30;
+pub(crate) const RUNTIME_FN_COUNT: u32 = 31;
 
 pub(crate) fn mem_u8(offset: u64) -> MemArg {
   MemArg {
@@ -7525,7 +7543,7 @@ impl TypeRegistry {
           }
           if matches!(
             callee_def.as_ref(),
-            "str" | "to-string" | "println" | "echo" | "eprintln" | "replace" | "join-string"
+            "str" | "to-string" | "println" | "echo" | "eprintln" | "replace" | "join-string" | "&apply-proc"
           ) {
             self.uses_str_format = true;
           }
@@ -7798,7 +7816,7 @@ impl TypeRegistry {
           CalcitProc::NativeStrFirst | CalcitProc::NativeStrNth => {
             self.collect_option_for_elem(Arc::new(CalcitTypeAnnotation::String));
           }
-          CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrReplace => {
+          CalcitProc::NativeStr | CalcitProc::TurnString | CalcitProc::NativeStrReplace | CalcitProc::Raise => {
             self.uses_str_format = true;
           }
           CalcitProc::TypeOf => {
@@ -14681,6 +14699,7 @@ impl<'a> FnCodegen<'a> {
     self.emit(Instruction::I32Eqz);
     self.emit(Instruction::If(BlockType::Empty));
     self.block_depth += 1;
+    self.emit(Instruction::Call(FN_LIST_BOUNDS_TRAP));
     self.emit(Instruction::Unreachable);
     self.emit(Instruction::End);
     self.block_depth -= 1;
@@ -17938,7 +17957,23 @@ impl<'a> FnCodegen<'a> {
           || matches!(eff.as_ref(), CalcitTypeAnnotation::Custom(c) if matches!(c.as_ref(), calcit_core::Calcit::Tag(t) if t.ref_str() == "enum"));
         self.emit_static_type_predicate(&args[0], ok)
       }
-      CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::Todo | CalcitProc::Raise => {
+      CalcitProc::Raise => {
+        if self.wasi && self.boundary == crate::WasmBoundary::Component {
+          return crate::perceus_component::emit_component_raise_stderr(self, args);
+        }
+        for arg in args {
+          let a_eff = self.effective_type(arg);
+          self.emit_expr(arg)?;
+          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        self.emit(Instruction::Unreachable);
+        Ok(())
+      }
+      CalcitProc::Unreachable | CalcitProc::NativeUnreachable | CalcitProc::Todo => {
         for arg in args {
           let a_eff = self.effective_type(arg);
           self.emit_expr(arg)?;
@@ -20019,6 +20054,26 @@ impl<'a> FnCodegen<'a> {
       "&assert-numeric" => {
         self.expect_arity("&assert-numeric", args, 1)?;
         self.emit_expr(&args[0])
+      }
+      "&apply-proc"
+        if args.len() >= 2 && matches!(&args[0].kind, PerceusExprKind::Literal(TypedLiteral::Str(s)) if s.as_ref() == "raise") =>
+      {
+        let fixed = &args[1..args.len() - 1];
+        let tail = &args[args.len() - 1];
+        if self.wasi && self.boundary == crate::WasmBoundary::Component {
+          return crate::perceus_component::emit_component_raise_spread_stderr(self, fixed, tail);
+        }
+        for arg in &args[1..] {
+          let a_eff = self.effective_type(arg);
+          self.emit_expr(arg)?;
+          if effective_ownership(arg.ownership, a_eff.as_ref()).is_heap_managed() && wasm_val_type(a_eff.as_ref()) == ValType::I32 {
+            self.emit(Instruction::Call(FN_RC_DROP));
+          } else {
+            self.emit(Instruction::Drop);
+          }
+        }
+        self.emit(Instruction::Unreachable);
+        Ok(())
       }
       _ => {
         if crate::perceus_codecs::try_emit_codec_core_call(self, expr_ty, name, args)? {
@@ -28572,6 +28627,90 @@ impl<'a> FnCodegen<'a> {
   fn emit_buffer_new(&mut self, args: &[PerceusExpr]) -> Result<(), PerceusCodegenError> {
     let mut bytes_locals = Vec::with_capacity(args.len());
     for arg in args {
+      if let PerceusExprKind::Literal(TypedLiteral::Str(hex)) = &arg.kind {
+        let trimmed = hex.trim();
+        let b = self.alloc_local(ValType::I32);
+        if trimmed.len() == 2
+          && let Ok(byte) = u8::from_str_radix(trimmed, 16)
+        {
+          self.emit(Instruction::I32Const(i32::from(byte)));
+          self.emit(Instruction::LocalSet(b));
+        } else {
+          self.emit(Instruction::Unreachable);
+        }
+        bytes_locals.push(b);
+        continue;
+      }
+      let arg_ty = self.effective_type(arg);
+      if matches!(arg_ty.as_ref(), CalcitTypeAnnotation::String) {
+        self.emit_expr(arg)?;
+        let s_ptr = self.alloc_local(ValType::I32);
+        self.emit(Instruction::LocalSet(s_ptr));
+        // Validate 2-hex-digit string at runtime
+        self.emit(Instruction::LocalGet(s_ptr));
+        self.emit(Instruction::I32Load(mem_i32(8)));
+        self.emit(Instruction::I32Const(2));
+        self.emit(Instruction::I32Ne);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit(Instruction::Unreachable);
+        self.emit(Instruction::End);
+
+        let b = self.alloc_local(ValType::I32);
+        let nib = self.alloc_local(ValType::I32);
+        let ch = self.alloc_local(ValType::I32);
+        self.emit(Instruction::I32Const(0));
+        self.emit(Instruction::LocalSet(b));
+        for byte_off in [12u64, 13u64] {
+          self.emit(Instruction::LocalGet(s_ptr));
+          self.emit(Instruction::I32Load8U(mem_u8(byte_off)));
+          self.emit(Instruction::LocalTee(ch));
+          self.emit(Instruction::I32Const(b'0' as i32));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'9' as i32));
+          self.emit(Instruction::I32LeU);
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'0' as i32));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(nib));
+          self.emit(Instruction::Else);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(0x20));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::LocalTee(ch));
+          self.emit(Instruction::I32Const(b'a' as i32));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'f' as i32));
+          self.emit(Instruction::I32LeU);
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.emit(Instruction::LocalGet(ch));
+          self.emit(Instruction::I32Const(b'a' as i32 - 10));
+          self.emit(Instruction::I32Sub);
+          self.emit(Instruction::LocalSet(nib));
+          self.emit(Instruction::Else);
+          self.emit(Instruction::Unreachable);
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+
+          self.emit(Instruction::LocalGet(b));
+          self.emit(Instruction::I32Const(4));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::LocalGet(nib));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::LocalSet(b));
+        }
+        if effective_ownership(arg.ownership, arg_ty.as_ref()).is_heap_managed() {
+          self.emit(Instruction::LocalGet(s_ptr));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
+        bytes_locals.push(b);
+        continue;
+      }
+
       self.emit_expr(arg)?;
       let f = self.alloc_local(ValType::F64);
       self.emit(Instruction::LocalTee(f));
