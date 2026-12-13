@@ -476,6 +476,40 @@ pub enum ReuseAllocKind {
   },
 }
 
+/// Calling convention ownership for a function parameter.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub enum ParamOwnership {
+  /// Caller transfers an owned reference (`+1`); callee is responsible for consuming or dropping it.
+  #[default]
+  Owned,
+  /// Caller lends a read-only reference (`+0`) guaranteed live across the call; callee must not drop or reuse it.
+  Borrowed,
+}
+
+impl ParamOwnership {
+  pub fn is_borrowed(self) -> bool {
+    matches!(self, Self::Borrowed)
+  }
+
+  pub fn is_owned(self) -> bool {
+    matches!(self, Self::Owned)
+  }
+}
+
+/// Returns `true` if `proc` supports a read-only borrowed (`+0`) heap argument
+/// at `arg_idx` without consuming or dropping it in Perceus WASM codegen.
+pub fn proc_arg_supports_borrow(proc: CalcitProc, arg_idx: usize, arity: usize) -> bool {
+  match proc {
+    CalcitProc::NativeListCount
+    | CalcitProc::NativeListEmpty
+    | CalcitProc::NativeStrUtf8ByteCount
+    | CalcitProc::NativeStrEmpty
+    | CalcitProc::NativeStrCount => arity == 1 && arg_idx == 0,
+    CalcitProc::NativeEquals | CalcitProc::Identical | CalcitProc::NativeStrConcat => arity == 2 && arg_idx < 2,
+    _ => false,
+  }
+}
+
 /// Summary statistics collected across a Perceus-lowered [`PerceusProgram`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PerceusStats {
@@ -484,6 +518,7 @@ pub struct PerceusStats {
   pub total_drops: usize,
   pub total_reuses: usize,
   pub scalar_elided_ops: usize,
+  pub borrowed_params: usize,
 }
 
 /// Whole-program Perceus-annotated Typed Core IR.
@@ -540,6 +575,7 @@ pub struct PerceusParam {
   pub idx: u16,
   pub ty: Arc<CalcitTypeAnnotation>,
   pub ownership: RcOwnershipClass,
+  pub param_ownership: ParamOwnership,
 }
 
 impl PerceusParam {
@@ -548,6 +584,7 @@ impl PerceusParam {
       sym: param.sym.clone(),
       idx: param.idx,
       ownership: classify_ownership(param.ty.as_ref()),
+      param_ownership: ParamOwnership::Owned,
       ty: param.ty.clone(),
     }
   }
@@ -602,6 +639,7 @@ pub struct PerceusMatchArm {
 pub struct PerceusExpr {
   pub ty: Arc<CalcitTypeAnnotation>,
   pub ownership: RcOwnershipClass,
+  pub borrowed: bool,
   pub kind: PerceusExprKind,
 }
 
@@ -611,11 +649,30 @@ impl PerceusExpr {
       PerceusExprKind::TypeValue(_) => RcOwnershipClass::UnboxedScalar,
       _ => classify_ownership(ty.as_ref()),
     };
-    Self { ty, ownership, kind }
+    Self {
+      ty,
+      ownership,
+      borrowed: false,
+      kind,
+    }
   }
 
   fn with_ownership(ty: Arc<CalcitTypeAnnotation>, ownership: RcOwnershipClass, kind: PerceusExprKind) -> Self {
-    Self { ty, ownership, kind }
+    Self {
+      ty,
+      ownership,
+      borrowed: false,
+      kind,
+    }
+  }
+
+  pub fn borrowed_local(ty: Arc<CalcitTypeAnnotation>, sym: Arc<str>, idx: u16) -> Self {
+    Self {
+      ty,
+      ownership: RcOwnershipClass::HeapManaged,
+      borrowed: true,
+      kind: PerceusExprKind::Local { sym, idx },
+    }
   }
 }
 
@@ -763,11 +820,537 @@ pub enum PerceusExprKind {
 }
 
 // ---------------------------------------------------------------------------
+// Whole-program SCC greatest fixed-point `@borrow` parameter inference
+// ---------------------------------------------------------------------------
+
+type FnKey = (Arc<str>, Arc<str>);
+type BorrowSigMap = HashMap<FnKey, Vec<ParamOwnership>>;
+
+/// Infer read-only `@borrow` parameter ownership across all top-level `Normal`
+/// non-variadic functions in `program` via monotone greatest-fixed-point
+/// contraction, upholding all four Perceus borrow safety invariants:
+///
+/// - **Invariant A (no escape / read-only use)**: a borrowed parameter may only
+///   appear in `StructFieldGet.target`, `Match.scrutinee`, a `Borrowed` slot of
+///   `CallDirect`, a `Borrowed` slot of `Recur`, or a borrow-aware `CallProc`.
+/// - **Invariant B (preserve in-place `DropReuse`)**: parameters eligible for
+///   in-place `StructFieldUpdate` / `Match` / `Let` / `StructConstruct` reuse
+///   stay `Owned` so `rc == 1` zero-allocation reuse is never forfeited.
+/// - **Invariant C (`Recur` cross-iteration liveness)**: every `Recur` argument
+///   flowing into a `Borrowed` parameter slot must be an unshadowed `Borrowed`
+///   parameter of the same enclosing function.
+/// - **Invariant D (caller aliasing safety)**: enforced during `CallDirect`
+///   lowering by keeping dead caller-owned borrowed arguments alive across the
+///   call and dropping them after return, automatically `Dup`ping any aliased
+///   `Owned` argument slot.
+fn is_concrete_heap_param_type(ty: &CalcitTypeAnnotation) -> bool {
+  match ty {
+    CalcitTypeAnnotation::Dynamic | CalcitTypeAnnotation::TypeVar(_) => false,
+    CalcitTypeAnnotation::TypeSlot(slot_name) => resolve_type_slot(slot_name.as_ref())
+      .map(|resolved| is_concrete_heap_param_type(resolved.as_ref()))
+      .unwrap_or(false),
+    _ => classify_ownership(ty).is_heap_managed(),
+  }
+}
+
+fn infer_borrowed_params(program: &TypedProgram) -> BorrowSigMap {
+  let mut candidates: Vec<(FnKey, &TypedFn)> = Vec::new();
+  let mut borrow_map: BorrowSigMap = HashMap::new();
+
+  for (ns, module) in &program.modules {
+    for (name, def) in &module.defs {
+      if let TypedDefKind::Function(typed_fn) = &def.kind
+        && matches!(typed_fn.export_kind, TypedExportKind::Normal)
+        && typed_fn.rest_param.is_none()
+        && !typed_fn.body.is_empty()
+      {
+        let mut local_counts: HashMap<PerceusLocal, usize> = HashMap::new();
+        for p in &typed_fn.params {
+          *local_counts.entry(PerceusLocal::from_param(p)).or_insert(0) += 1;
+        }
+        let reuse_params = collect_reuse_candidate_params(typed_fn);
+        let ownerships: Vec<ParamOwnership> = typed_fn
+          .params
+          .iter()
+          .enumerate()
+          .map(|(idx, p)| {
+            let local = PerceusLocal::from_param(p);
+            if is_concrete_heap_param_type(p.ty.as_ref())
+              && local_counts.get(&local).copied().unwrap_or(0) == 1
+              && !reuse_params.contains(&idx)
+            {
+              ParamOwnership::Borrowed
+            } else {
+              ParamOwnership::Owned
+            }
+          })
+          .collect();
+        let key = (ns.clone(), name.clone());
+        borrow_map.insert(key.clone(), ownerships);
+        candidates.push((key, typed_fn));
+      }
+    }
+  }
+
+  // Monotone greatest-fixed-point contraction across the whole call graph (including SCCs).
+  loop {
+    let mut changed = false;
+    for (key, typed_fn) in &candidates {
+      let current = borrow_map.get(key).expect("candidate present").clone();
+      if !current.iter().any(|o| o.is_borrowed()) {
+        continue;
+      }
+      let demoted = find_demoted_borrowed_params(typed_fn, &current, &borrow_map);
+      if !demoted.is_empty() {
+        let entry = borrow_map.get_mut(key).expect("candidate present");
+        for idx in demoted {
+          if entry[idx].is_borrowed() {
+            entry[idx] = ParamOwnership::Owned;
+            changed = true;
+          }
+        }
+      }
+    }
+    if !changed {
+      break;
+    }
+  }
+
+  borrow_map
+}
+
+/// Invariant B: collect parameter indices of `typed_fn` that are eligible for
+/// in-place `DropReuse` (`StructFieldUpdate`, `Match`, `Let`, or `StructConstruct`),
+/// so they stay `Owned` and preserve zero-allocation `rc == 1` reuse.
+fn collect_reuse_candidate_params(typed_fn: &TypedFn) -> BTreeSet<usize> {
+  let mut param_map: HashMap<PerceusLocal, (usize, Arc<CalcitTypeAnnotation>)> = HashMap::new();
+  for (i, p) in typed_fn.params.iter().enumerate() {
+    if classify_ownership(p.ty.as_ref()).is_heap_managed() {
+      param_map.insert(PerceusLocal::from_param(p), (i, p.ty.clone()));
+    }
+  }
+  let mut reuse_indices = BTreeSet::new();
+  if param_map.is_empty() {
+    return reuse_indices;
+  }
+  let shadowed = HashSet::new();
+  for expr in &typed_fn.body {
+    scan_reuse_candidate_params_in_expr(expr, &param_map, &shadowed, &mut reuse_indices);
+  }
+  reuse_indices
+}
+
+fn scan_reuse_candidate_params_in_expr(
+  expr: &TypedExpr,
+  param_map: &HashMap<PerceusLocal, (usize, Arc<CalcitTypeAnnotation>)>,
+  shadowed: &HashSet<PerceusLocal>,
+  out: &mut BTreeSet<usize>,
+) {
+  match &expr.kind {
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      if let TypedExprKind::Local { sym, idx } = &target.kind {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if !shadowed.contains(&local)
+          && let Some(&(p_idx, _)) = param_map.get(&local)
+          && !updates.iter().any(|u| expr_consumes_local(&u.value, &local))
+        {
+          out.insert(p_idx);
+        }
+      }
+      scan_reuse_candidate_params_in_expr(target, param_map, shadowed, out);
+      for u in updates {
+        scan_reuse_candidate_params_in_expr(&u.value, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::Match { scrutinee, enum_def, arms } => {
+      if let TypedExprKind::Local { sym, idx } = &scrutinee.kind {
+        let local = PerceusLocal::new(sym.clone(), *idx);
+        if !shadowed.contains(&local)
+          && let Some((p_idx, bound_ty)) = param_map.get(&local)
+        {
+          let cand = ReuseCandidate {
+            local: local.clone(),
+            ty: bound_ty.clone(),
+            enum_def: enum_def
+              .clone()
+              .or_else(|| scrutinee.ty.resolve_to_enum().map(Arc::new))
+              .or_else(|| bound_ty.resolve_to_enum().map(Arc::new)),
+            struct_def: scrutinee
+              .ty
+              .resolve_to_struct()
+              .or_else(|| bound_ty.resolve_to_struct())
+              .map(Arc::new),
+          };
+          let any_arm_reuses = arms.iter().any(|arm| {
+            let arm_shadows = match &arm.pattern {
+              TypedMatchPattern::Variant { bindings, .. } => bindings.iter().any(|b| PerceusLocal::from_param(b) == local),
+              TypedMatchPattern::Wildcard => false,
+            };
+            !arm_shadows && tail_can_reuse_candidate(&arm.body, &cand)
+          });
+          if any_arm_reuses {
+            out.insert(*p_idx);
+          }
+        }
+      }
+      scan_reuse_candidate_params_in_expr(scrutinee, param_map, shadowed, out);
+      for arm in arms {
+        let mut arm_shadowed = shadowed.clone();
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            arm_shadowed.insert(PerceusLocal::from_param(b));
+          }
+        }
+        scan_reuse_candidate_params_in_expr(&arm.body, param_map, &arm_shadowed, out);
+      }
+    }
+    TypedExprKind::Let { binding, init, body } => {
+      if let Some((tail, pre_tail)) = body.split_last() {
+        let binding_local = PerceusLocal::from_param(binding);
+        for (local, (p_idx, bound_ty)) in param_map {
+          if !shadowed.contains(local)
+            && *local != binding_local
+            && expr_mentions_local(init, local)
+            && !expr_consumes_local(init, local)
+            && !pre_tail.iter().any(|e| expr_consumes_local(e, local))
+          {
+            let struct_def = bound_ty.resolve_to_struct().map(Arc::new);
+            if struct_def.is_some() && tail_constructs_same_struct(tail, local, struct_def.as_ref(), bound_ty) {
+              out.insert(*p_idx);
+            }
+          }
+        }
+      }
+      scan_reuse_candidate_params_in_expr(init, param_map, shadowed, out);
+      let mut inner_shadowed = shadowed.clone();
+      inner_shadowed.insert(PerceusLocal::from_param(binding));
+      for e in body {
+        scan_reuse_candidate_params_in_expr(e, param_map, &inner_shadowed, out);
+      }
+    }
+    TypedExprKind::StructConstruct { struct_def, fields } => {
+      for (local, (p_idx, bound_ty)) in param_map {
+        if !shadowed.contains(local)
+          && fields.iter().any(|(_, v)| expr_mentions_local(v, local))
+          && !fields.iter().any(|(_, v)| expr_consumes_local(v, local))
+        {
+          let p_struct_def = bound_ty.resolve_to_struct().map(Arc::new);
+          if p_struct_def.is_some() && same_nominal_struct(p_struct_def.as_ref(), bound_ty, struct_def.as_ref(), &expr.ty) {
+            out.insert(*p_idx);
+          }
+        }
+      }
+      for (_, v) in fields {
+        scan_reuse_candidate_params_in_expr(v, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      scan_reuse_candidate_params_in_expr(cond, param_map, shadowed, out);
+      scan_reuse_candidate_params_in_expr(then_branch, param_map, shadowed, out);
+      scan_reuse_candidate_params_in_expr(else_branch, param_map, shadowed, out);
+    }
+    TypedExprKind::Recur(args)
+    | TypedExprKind::Do(args)
+    | TypedExprKind::CallDirect { args, .. }
+    | TypedExprKind::CallProc { args, .. }
+    | TypedExprKind::EnumConstruct { payloads: args, .. }
+    | TypedExprKind::ListLiteral { elements: args, .. }
+    | TypedExprKind::TupleLiteral { elements: args }
+    | TypedExprKind::SetLiteral { elements: args, .. } => {
+      for a in args {
+        scan_reuse_candidate_params_in_expr(a, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::CallDynamic { callee, args } => {
+      scan_reuse_candidate_params_in_expr(callee, param_map, shadowed, out);
+      for a in args {
+        scan_reuse_candidate_params_in_expr(a, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      scan_reuse_candidate_params_in_expr(receiver, param_map, shadowed, out);
+      for a in args {
+        scan_reuse_candidate_params_in_expr(a, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      scan_reuse_candidate_params_in_expr(trait_ref, param_map, shadowed, out);
+      scan_reuse_candidate_params_in_expr(receiver, param_map, shadowed, out);
+      for a in args {
+        scan_reuse_candidate_params_in_expr(a, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::StructFieldGet { target, .. } => scan_reuse_candidate_params_in_expr(target, param_map, shadowed, out),
+    TypedExprKind::TupleNth { tuple, .. } => scan_reuse_candidate_params_in_expr(tuple, param_map, shadowed, out),
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        scan_reuse_candidate_params_in_expr(k, param_map, shadowed, out);
+        scan_reuse_candidate_params_in_expr(v, param_map, shadowed, out);
+      }
+    }
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      scan_reuse_candidate_params_in_expr(value, param_map, shadowed, out);
+    }
+    TypedExprKind::AnyDowncast { boxed, .. } => scan_reuse_candidate_params_in_expr(boxed, param_map, shadowed, out),
+    TypedExprKind::ResetRef { target, value } => {
+      scan_reuse_candidate_params_in_expr(target, param_map, shadowed, out);
+      scan_reuse_candidate_params_in_expr(value, param_map, shadowed, out);
+    }
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| scan_reuse_candidate_params_in_expr(c, param_map, shadowed, out));
+    }
+    TypedExprKind::Literal(_)
+    | TypedExprKind::Local { .. }
+    | TypedExprKind::GlobalRef { .. }
+    | TypedExprKind::TypeValue(_)
+    | TypedExprKind::Lambda(_)
+    | TypedExprKind::Opaque(_) => {}
+  }
+}
+
+/// Invariants A & C: find any currently-`Borrowed` parameters of `typed_fn` that
+/// must be demoted to `Owned` given the current whole-program `borrow_map`.
+fn find_demoted_borrowed_params(
+  typed_fn: &TypedFn,
+  current_ownership: &[ParamOwnership],
+  borrow_map: &BorrowSigMap,
+) -> BTreeSet<usize> {
+  let mut borrowed_param_idx: HashMap<PerceusLocal, usize> = HashMap::new();
+  for (i, p) in typed_fn.params.iter().enumerate() {
+    if current_ownership.get(i).is_some_and(|o| o.is_borrowed()) {
+      borrowed_param_idx.insert(PerceusLocal::from_param(p), i);
+    }
+  }
+  let mut demoted = BTreeSet::new();
+  if borrowed_param_idx.is_empty() {
+    return demoted;
+  }
+  let shadowed = HashSet::new();
+  for expr in &typed_fn.body {
+    check_borrow_expr_in_fn(expr, current_ownership, &borrowed_param_idx, borrow_map, &shadowed, &mut demoted);
+  }
+  demoted
+}
+
+fn check_borrow_expr_in_fn(
+  expr: &TypedExpr,
+  current_ownership: &[ParamOwnership],
+  borrowed_param_idx: &HashMap<PerceusLocal, usize>,
+  borrow_map: &BorrowSigMap,
+  shadowed: &HashSet<PerceusLocal>,
+  demoted: &mut BTreeSet<usize>,
+) {
+  let is_active_borrowed_local = |e: &TypedExpr, shad: &HashSet<PerceusLocal>| -> bool {
+    if let TypedExprKind::Local { sym, idx } = &e.kind {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      !shad.contains(&local) && borrowed_param_idx.contains_key(&local)
+    } else {
+      false
+    }
+  };
+
+  match &expr.kind {
+    TypedExprKind::Literal(_) | TypedExprKind::GlobalRef { .. } | TypedExprKind::TypeValue(_) | TypedExprKind::Opaque(_) => {}
+
+    TypedExprKind::Local { sym, idx } => {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      if !shadowed.contains(&local)
+        && let Some(&p_idx) = borrowed_param_idx.get(&local)
+      {
+        demoted.insert(p_idx);
+      }
+    }
+
+    TypedExprKind::StructFieldGet { target, .. } => {
+      if !is_active_borrowed_local(target, shadowed) {
+        check_borrow_expr_in_fn(target, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::Match { scrutinee, arms, .. } => {
+      if !is_active_borrowed_local(scrutinee, shadowed) {
+        check_borrow_expr_in_fn(scrutinee, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+      for arm in arms {
+        let mut arm_shadowed = shadowed.clone();
+        if let TypedMatchPattern::Variant { bindings, .. } = &arm.pattern {
+          for b in bindings {
+            arm_shadowed.insert(PerceusLocal::from_param(b));
+          }
+        }
+        check_borrow_expr_in_fn(&arm.body, current_ownership, borrowed_param_idx, borrow_map, &arm_shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      let callee_sig = borrow_map.get(&(callee_ns.clone(), callee_def.clone()));
+      for (k, arg) in args.iter().enumerate() {
+        let slot_borrowed = callee_sig.is_some_and(|sig| sig.len() == args.len() && sig[k].is_borrowed());
+        if slot_borrowed && is_active_borrowed_local(arg, shadowed) {
+          continue;
+        }
+        check_borrow_expr_in_fn(arg, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::CallProc { proc, args } => {
+      for (k, arg) in args.iter().enumerate() {
+        if proc_arg_supports_borrow(*proc, k, args.len()) && is_active_borrowed_local(arg, shadowed) {
+          continue;
+        }
+        check_borrow_expr_in_fn(arg, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::Recur(args) => {
+      // Invariant C: every `Recur` argument flowing into a `Borrowed` slot must
+      // be an unshadowed `Borrowed` parameter of the same function.
+      if args.len() != current_ownership.len() {
+        for (k, o) in current_ownership.iter().enumerate() {
+          if o.is_borrowed() {
+            demoted.insert(k);
+          }
+        }
+        for arg in args {
+          check_borrow_expr_in_fn(arg, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+        }
+      } else {
+        for (k, arg) in args.iter().enumerate() {
+          if current_ownership[k].is_borrowed() {
+            if is_active_borrowed_local(arg, shadowed) {
+              continue;
+            }
+            demoted.insert(k);
+          }
+          check_borrow_expr_in_fn(arg, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+        }
+      }
+    }
+
+    TypedExprKind::Let { binding, init, body } => {
+      check_borrow_expr_in_fn(init, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      let mut inner_shadowed = shadowed.clone();
+      inner_shadowed.insert(PerceusLocal::from_param(binding));
+      for item in body {
+        check_borrow_expr_in_fn(item, current_ownership, borrowed_param_idx, borrow_map, &inner_shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::If {
+      cond,
+      then_branch,
+      else_branch,
+    } => {
+      check_borrow_expr_in_fn(cond, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      check_borrow_expr_in_fn(then_branch, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      check_borrow_expr_in_fn(else_branch, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+    }
+
+    TypedExprKind::Do(args)
+    | TypedExprKind::EnumConstruct { payloads: args, .. }
+    | TypedExprKind::ListLiteral { elements: args, .. }
+    | TypedExprKind::TupleLiteral { elements: args }
+    | TypedExprKind::SetLiteral { elements: args, .. } => {
+      for a in args {
+        check_borrow_expr_in_fn(a, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::CallDynamic { callee, args } => {
+      check_borrow_expr_in_fn(callee, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      for a in args {
+        check_borrow_expr_in_fn(a, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::CallMethod { receiver, args, .. } => {
+      check_borrow_expr_in_fn(receiver, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      for a in args {
+        check_borrow_expr_in_fn(a, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::TraitCall {
+      trait_ref, receiver, args, ..
+    } => {
+      check_borrow_expr_in_fn(trait_ref, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      check_borrow_expr_in_fn(receiver, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      for a in args {
+        check_borrow_expr_in_fn(a, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::StructConstruct { fields, .. } => {
+      for (_, v) in fields {
+        check_borrow_expr_in_fn(v, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::StructFieldUpdate { target, updates } => {
+      check_borrow_expr_in_fn(target, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      for u in updates {
+        check_borrow_expr_in_fn(&u.value, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::TupleNth { tuple, .. } => {
+      check_borrow_expr_in_fn(tuple, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+    }
+
+    TypedExprKind::MapLiteral { entries, .. } => {
+      for (k, v) in entries {
+        check_borrow_expr_in_fn(k, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+        check_borrow_expr_in_fn(v, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      }
+    }
+
+    TypedExprKind::DynBox { value, .. } | TypedExprKind::AnyBox { value, .. } => {
+      check_borrow_expr_in_fn(value, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+    }
+
+    TypedExprKind::AnyDowncast { boxed, .. } => {
+      check_borrow_expr_in_fn(boxed, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+    }
+
+    TypedExprKind::Lambda(inner) => {
+      for (free_local, _) in collect_free_locals_in_fn(inner) {
+        if !shadowed.contains(&free_local)
+          && let Some(&p_idx) = borrowed_param_idx.get(&free_local)
+        {
+          demoted.insert(p_idx);
+        }
+      }
+    }
+
+    TypedExprKind::ResetRef { target, value } => {
+      check_borrow_expr_in_fn(target, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      check_borrow_expr_in_fn(value, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+    }
+
+    TypedExprKind::JsHostBoundary(op) => {
+      op.for_each_child(|c| {
+        check_borrow_expr_in_fn(c, current_ownership, borrowed_param_idx, borrow_map, shadowed, demoted);
+      });
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Lowering pass: TypedProgram -> PerceusProgram
 // ---------------------------------------------------------------------------
 
 /// Lower an entire [`TypedProgram`] into a [`PerceusProgram`] with exact
-/// `Dup`/`Drop` insertion and in-place reuse tokens.
+/// `Dup`/`Drop` insertion, `@borrow` parameter inference, and in-place reuse tokens.
 pub fn lower_perceus_program(program: &TypedProgram) -> PerceusProgram {
   let mut static_type_defs: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
   for (ns, module) in &program.modules {
@@ -781,11 +1364,13 @@ pub fn lower_perceus_program(program: &TypedProgram) -> PerceusProgram {
     }
   }
 
+  let fn_borrow_sigs = infer_borrowed_params(program);
+
   let mut modules = BTreeMap::new();
   let mut total_stats = PerceusStats::default();
 
   for (ns, module) in &program.modules {
-    let lowered_module = lower_perceus_module(module, &static_type_defs, &mut total_stats);
+    let lowered_module = lower_perceus_module(module, &static_type_defs, &fn_borrow_sigs, &mut total_stats);
     modules.insert(ns.clone(), lowered_module);
   }
 
@@ -798,11 +1383,12 @@ pub fn lower_perceus_program(program: &TypedProgram) -> PerceusProgram {
 fn lower_perceus_module(
   module: &TypedModule,
   static_type_defs: &HashSet<(Arc<str>, Arc<str>)>,
+  fn_borrow_sigs: &BorrowSigMap,
   total_stats: &mut PerceusStats,
 ) -> PerceusModule {
   let mut defs = BTreeMap::new();
   for (name, def) in &module.defs {
-    let lowered = lower_perceus_def(def, static_type_defs, total_stats);
+    let lowered = lower_perceus_def(def, static_type_defs, fn_borrow_sigs, total_stats);
     defs.insert(name.clone(), lowered);
   }
   PerceusModule {
@@ -822,15 +1408,24 @@ fn is_compile_time_macro_def(def: &TypedDef, expr: &TypedExpr) -> bool {
   )
 }
 
-fn lower_perceus_def(def: &TypedDef, static_type_defs: &HashSet<(Arc<str>, Arc<str>)>, total_stats: &mut PerceusStats) -> PerceusDef {
+fn lower_perceus_def(
+  def: &TypedDef,
+  static_type_defs: &HashSet<(Arc<str>, Arc<str>)>,
+  fn_borrow_sigs: &BorrowSigMap,
+  total_stats: &mut PerceusStats,
+) -> PerceusDef {
   let kind = match &def.kind {
     TypedDefKind::Function(typed_fn) => {
-      let perceus_fn = lower_perceus_fn_with_defs(typed_fn, &[], static_type_defs);
+      let param_ownerships = fn_borrow_sigs
+        .get(&(def.ns.clone(), def.name.clone()))
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+      let perceus_fn = lower_perceus_fn_with_defs(typed_fn, &[], static_type_defs, fn_borrow_sigs, param_ownerships);
       merge_stats(total_stats, &perceus_fn.stats);
       PerceusDefKind::Function(perceus_fn)
     }
     TypedDefKind::GlobalRef { init, value_ty } => {
-      let mut ctx = FnLowerCtx::new(static_type_defs);
+      let mut ctx = FnLowerCtx::new(static_type_defs, fn_borrow_sigs, &[]);
       let live_out = LiveSet::new();
       let (lowered_init, _) = ctx.lower_expr(init, &live_out, None);
       merge_stats(total_stats, &ctx.stats);
@@ -843,7 +1438,7 @@ fn lower_perceus_def(def: &TypedDef, static_type_defs: &HashSet<(Arc<str>, Arc<s
     TypedDefKind::EnumDef(e) => PerceusDefKind::EnumDef(e.clone()),
     TypedDefKind::TraitDef(t) => PerceusDefKind::TraitDef(t.clone()),
     TypedDefKind::ImplDef(impl_def) => {
-      let lowered_impl = lower_perceus_impl(impl_def, static_type_defs, total_stats);
+      let lowered_impl = lower_perceus_impl(impl_def, static_type_defs, fn_borrow_sigs, total_stats);
       PerceusDefKind::ImplDef(lowered_impl)
     }
     TypedDefKind::Const(expr) => {
@@ -854,7 +1449,7 @@ fn lower_perceus_def(def: &TypedDef, static_type_defs: &HashSet<(Arc<str>, Arc<s
           PerceusExprKind::Opaque(Calcit::Nil),
         ))
       } else {
-        let mut ctx = FnLowerCtx::new(static_type_defs);
+        let mut ctx = FnLowerCtx::new(static_type_defs, fn_borrow_sigs, &[]);
         let live_out = LiveSet::new();
         let (lowered_expr, _) = ctx.lower_expr(expr, &live_out, None);
         merge_stats(total_stats, &ctx.stats);
@@ -875,11 +1470,12 @@ fn lower_perceus_def(def: &TypedDef, static_type_defs: &HashSet<(Arc<str>, Arc<s
 fn lower_perceus_impl(
   impl_def: &TypedImplDef,
   static_type_defs: &HashSet<(Arc<str>, Arc<str>)>,
+  fn_borrow_sigs: &BorrowSigMap,
   total_stats: &mut PerceusStats,
 ) -> PerceusImplDef {
   let mut methods = Vec::with_capacity(impl_def.methods.len());
   for (tag, expr) in &impl_def.methods {
-    let mut ctx = FnLowerCtx::new(static_type_defs);
+    let mut ctx = FnLowerCtx::new(static_type_defs, fn_borrow_sigs, &[]);
     let live_out = LiveSet::new();
     let (lowered, _) = ctx.lower_expr(expr, &live_out, None);
     merge_stats(total_stats, &ctx.stats);
@@ -895,18 +1491,28 @@ fn lower_perceus_impl(
 /// Lower a single [`TypedFn`] (with optional captured outer locals) into [`PerceusFn`].
 pub fn lower_perceus_fn(typed_fn: &TypedFn, captures: &[PerceusParam]) -> PerceusFn {
   let empty_defs = HashSet::new();
-  lower_perceus_fn_with_defs(typed_fn, captures, &empty_defs)
+  let empty_sigs = BorrowSigMap::new();
+  lower_perceus_fn_with_defs(typed_fn, captures, &empty_defs, &empty_sigs, &[])
 }
 
 fn lower_perceus_fn_with_defs(
   typed_fn: &TypedFn,
   captures: &[PerceusParam],
   static_type_defs: &HashSet<(Arc<str>, Arc<str>)>,
+  fn_borrow_sigs: &BorrowSigMap,
+  param_ownerships: &[ParamOwnership],
 ) -> PerceusFn {
-  let mut ctx = FnLowerCtx::new(static_type_defs);
+  let mut ctx = FnLowerCtx::new(static_type_defs, fn_borrow_sigs, param_ownerships);
   ctx.stats.functions_analyzed = 1;
 
-  let params: Vec<PerceusParam> = typed_fn.params.iter().map(PerceusParam::from_typed).collect();
+  let mut params: Vec<PerceusParam> = typed_fn.params.iter().map(PerceusParam::from_typed).collect();
+  for (i, param) in params.iter_mut().enumerate() {
+    if param_ownerships.get(i).is_some_and(|o| o.is_borrowed()) && param.ownership.is_heap_managed() {
+      param.param_ownership = ParamOwnership::Borrowed;
+      ctx.borrowed_params.insert(param.local());
+      ctx.stats.borrowed_params += 1;
+    }
+  }
   let rest_param = typed_fn.rest_param.as_ref().map(PerceusParam::from_typed);
 
   for param in params.iter().chain(rest_param.iter()).chain(captures.iter()) {
@@ -916,11 +1522,15 @@ fn lower_perceus_fn_with_defs(
   let live_out = LiveSet::new();
   let (mut body, live_body) = ctx.lower_sequence(&typed_fn.body, &live_out, None);
 
-  // Drop any unused heap-managed parameters (or captures) at function entry.
+  // Drop any unused owned heap-managed parameters (or captures) at function entry.
+  // Borrowed parameters are owned by the caller and must never be dropped by the callee.
   // For imports with empty body, no drops are inserted.
   if !body.is_empty() {
     let mut entry_drops: Vec<(PerceusLocal, Arc<CalcitTypeAnnotation>)> = Vec::new();
     for param in params.iter().chain(rest_param.iter()).chain(captures.iter()) {
+      if param.param_ownership.is_borrowed() {
+        continue;
+      }
       let local = param.local();
       if !live_body.contains(&local) {
         if param.ownership.is_heap_managed() {
@@ -952,6 +1562,7 @@ fn merge_stats(dst: &mut PerceusStats, src: &PerceusStats) {
   dst.total_drops += src.total_drops;
   dst.total_reuses += src.total_reuses;
   dst.scalar_elided_ops += src.scalar_elided_ops;
+  dst.borrowed_params += src.borrowed_params;
 }
 
 /// Deterministic set of live locals (both scalar and heap-managed, so scalar
@@ -970,6 +1581,9 @@ struct ReuseCandidate {
 
 struct FnLowerCtx<'a> {
   static_type_defs: &'a HashSet<(Arc<str>, Arc<str>)>,
+  fn_borrow_sigs: &'a BorrowSigMap,
+  current_fn_param_ownerships: &'a [ParamOwnership],
+  borrowed_params: HashSet<PerceusLocal>,
   local_types: HashMap<PerceusLocal, Arc<CalcitTypeAnnotation>>,
   next_token_id: u32,
   next_temp_idx: u16,
@@ -977,9 +1591,16 @@ struct FnLowerCtx<'a> {
 }
 
 impl<'a> FnLowerCtx<'a> {
-  fn new(static_type_defs: &'a HashSet<(Arc<str>, Arc<str>)>) -> Self {
+  fn new(
+    static_type_defs: &'a HashSet<(Arc<str>, Arc<str>)>,
+    fn_borrow_sigs: &'a BorrowSigMap,
+    current_fn_param_ownerships: &'a [ParamOwnership],
+  ) -> Self {
     Self {
       static_type_defs,
+      fn_borrow_sigs,
+      current_fn_param_ownerships,
+      borrowed_params: HashSet::new(),
       local_types: HashMap::new(),
       next_token_id: 0,
       // Start synthetic temps at a high u16 range to avoid colliding with real interned CalcitLocal indices.
@@ -1002,6 +1623,7 @@ impl<'a> FnLowerCtx<'a> {
       sym,
       idx,
       ownership: classify_ownership(ty.as_ref()),
+      param_ownership: ParamOwnership::Owned,
       ty,
     };
     self.record_local_type(&param.local(), &param.ty);
@@ -1181,6 +1803,7 @@ impl<'a> FnLowerCtx<'a> {
         };
 
         let prev_type = self.local_types.insert(binding_local.clone(), binding.ty.clone());
+        let shadowed_borrowed = self.borrowed_params.remove(&binding_local);
 
         // Handle shadowing: if an outer local with the same id is live after this `Let`,
         // hide it from `body` and restore it into `live_after_init`.
@@ -1209,10 +1832,13 @@ impl<'a> FnLowerCtx<'a> {
           }
         }
 
-        // Restore outer scope type and liveness for `init`.
+        // Restore outer scope type, borrowed flag, and liveness for `init`.
         live_body.remove(&binding_local);
         if shadowed_outer {
           live_body.insert(binding_local.clone());
+        }
+        if shadowed_borrowed {
+          self.borrowed_params.insert(binding_local.clone());
         }
         if let Some(old_ty) = prev_type {
           self.local_types.insert(binding_local, old_ty);
@@ -1300,9 +1926,26 @@ impl<'a> FnLowerCtx<'a> {
 
       TypedExprKind::Recur(args) => {
         // `Recur` diverges to the enclosing function header; nothing after `Recur` is live.
-        let empty = LiveSet::new();
-        let (lowered_args, live_in) = self.lower_expr_list(args, &empty);
-        (PerceusExpr::new(expr.ty.clone(), PerceusExprKind::Recur(lowered_args)), live_in)
+        let mut current_live = LiveSet::new();
+        let mut lowered_rev = Vec::with_capacity(args.len());
+        let has_matching_ownerships = self.current_fn_param_ownerships.len() == args.len();
+        for (i, arg) in args.iter().enumerate().rev() {
+          if has_matching_ownerships
+            && self.current_fn_param_ownerships[i].is_borrowed()
+            && let TypedExprKind::Local { sym, idx } = &arg.kind
+          {
+            let local = PerceusLocal::new(sym.clone(), *idx);
+            if self.borrowed_params.contains(&local) {
+              lowered_rev.push(PerceusExpr::borrowed_local(arg.ty.clone(), sym.clone(), *idx));
+              continue;
+            }
+          }
+          let (lowered, next_live) = self.lower_expr(arg, &current_live, None);
+          current_live = next_live;
+          lowered_rev.push(lowered);
+        }
+        lowered_rev.reverse();
+        (PerceusExpr::new(expr.ty.clone(), PerceusExprKind::Recur(lowered_rev)), current_live)
       }
 
       TypedExprKind::CallDirect {
@@ -1310,6 +1953,145 @@ impl<'a> FnLowerCtx<'a> {
         callee_def,
         args,
       } => {
+        if let Some(callee_sig) = self.fn_borrow_sigs.get(&(callee_ns.clone(), callee_def.clone()))
+          && callee_sig.len() == args.len()
+          && callee_sig.iter().any(|o| o.is_borrowed())
+        {
+          // Invariant D (Ullrich & de Moura §3.2):
+          // 1. Hoist any non-`Local` argument passed to a `Borrowed` slot into synthetic
+          //    `Let` bindings while preserving left-to-right evaluation order.
+          let last_hoist = args
+            .iter()
+            .enumerate()
+            .filter(|(i, arg)| callee_sig[*i].is_borrowed() && !matches!(arg.kind, TypedExprKind::Local { .. }))
+            .map(|(i, _)| i)
+            .max();
+          if let Some(hoist_end) = last_hoist {
+            let mut new_args = args.clone();
+            let mut hoisted: Vec<(TypedParam, TypedExpr)> = Vec::with_capacity(hoist_end + 1);
+            for (i, arg) in args[..=hoist_end].iter().enumerate() {
+              if matches!(arg.kind, TypedExprKind::Local { .. }) && !callee_sig[i].is_borrowed() {
+                continue;
+              }
+              if matches!(arg.kind, TypedExprKind::Local { .. }) && callee_sig[i].is_borrowed() {
+                continue;
+              }
+              let tmp = self.alloc_temp_param("barg", arg.ty.clone());
+              new_args[i] = TypedExpr {
+                ty: arg.ty.clone(),
+                kind: TypedExprKind::Local {
+                  sym: tmp.sym.clone(),
+                  idx: tmp.idx,
+                },
+                location: arg.location.clone(),
+              };
+              hoisted.push((
+                TypedParam {
+                  sym: tmp.sym,
+                  idx: tmp.idx,
+                  ty: tmp.ty,
+                },
+                arg.clone(),
+              ));
+            }
+            let mut synth = TypedExpr {
+              ty: expr.ty.clone(),
+              kind: TypedExprKind::CallDirect {
+                callee_ns: callee_ns.clone(),
+                callee_def: callee_def.clone(),
+                args: new_args,
+              },
+              location: expr.location.clone(),
+            };
+            for (binding, init) in hoisted.into_iter().rev() {
+              synth = TypedExpr {
+                ty: expr.ty.clone(),
+                kind: TypedExprKind::Let {
+                  binding,
+                  init: Box::new(init),
+                  body: vec![synth],
+                },
+                location: expr.location.clone(),
+              };
+            }
+            return self.lower_expr(&synth, live_out, None);
+          }
+
+          // 2. Collect unique caller-owned dead locals passed to `Borrowed` slots so they
+          //    stay live across the call (forcing `Dup` on any aliased `Owned` slot!) and
+          //    are dropped immediately after the call returns.
+          let mut caller_owned_dead_locals: BTreeMap<PerceusLocal, Arc<CalcitTypeAnnotation>> = BTreeMap::new();
+          let mut live_after_call = live_out.clone();
+          for (i, arg) in args.iter().enumerate() {
+            if callee_sig[i].is_borrowed()
+              && let TypedExprKind::Local { sym, idx } = &arg.kind
+            {
+              let (local, bound_ty, own) = self.resolve_local_binding(sym, *idx, &arg.ty);
+              if own.is_heap_managed() && !self.borrowed_params.contains(&local) {
+                if !live_out.contains(&local) {
+                  caller_owned_dead_locals.insert(local.clone(), bound_ty);
+                }
+                live_after_call.insert(local);
+              }
+            }
+          }
+
+          // 3. Lower arguments right-to-left starting from `live_after_call`.
+          let mut current_live = live_after_call;
+          let mut lowered_rev = Vec::with_capacity(args.len());
+          for (i, arg) in args.iter().enumerate().rev() {
+            if callee_sig[i].is_borrowed()
+              && let TypedExprKind::Local { sym, idx } = &arg.kind
+            {
+              let (local, _, own) = self.resolve_local_binding(sym, *idx, &arg.ty);
+              if own.is_heap_managed() {
+                if !self.borrowed_params.contains(&local) {
+                  current_live.insert(local);
+                }
+                lowered_rev.push(PerceusExpr::borrowed_local(arg.ty.clone(), sym.clone(), *idx));
+                continue;
+              }
+            }
+            let (lowered, next_live) = self.lower_expr(arg, &current_live, None);
+            current_live = next_live;
+            lowered_rev.push(lowered);
+          }
+          lowered_rev.reverse();
+
+          let call_node = PerceusExpr::new(
+            expr.ty.clone(),
+            PerceusExprKind::CallDirect {
+              callee_ns: callee_ns.clone(),
+              callee_def: callee_def.clone(),
+              args: lowered_rev,
+            },
+          );
+
+          if caller_owned_dead_locals.is_empty() {
+            return (call_node, current_live);
+          }
+
+          let tmp = self.alloc_temp_param("call", expr.ty.clone());
+          let tmp_local = PerceusExpr::new(
+            expr.ty.clone(),
+            PerceusExprKind::Local {
+              sym: tmp.sym.clone(),
+              idx: tmp.idx,
+            },
+          );
+          let drops: Vec<(PerceusLocal, Arc<CalcitTypeAnnotation>)> = caller_owned_dead_locals.into_iter().collect();
+          let drop_then_return = wrap_expr_with_drops(tmp_local, &drops, &mut self.stats);
+          let wrapped = PerceusExpr::new(
+            expr.ty.clone(),
+            PerceusExprKind::Let {
+              binding: tmp,
+              init: Box::new(call_node),
+              body: vec![drop_then_return],
+            },
+          );
+          return (wrapped, current_live);
+        }
+
         let (lowered_args, live_in) = self.lower_expr_list(args, live_out);
         (
           PerceusExpr::new(
@@ -1325,16 +2107,32 @@ impl<'a> FnLowerCtx<'a> {
       }
 
       TypedExprKind::CallProc { proc, args } => {
-        let (lowered_args, live_in) = self.lower_expr_list(args, live_out);
+        let mut current_live = live_out.clone();
+        let mut lowered_rev = Vec::with_capacity(args.len());
+        for (i, arg) in args.iter().enumerate().rev() {
+          if proc_arg_supports_borrow(*proc, i, args.len())
+            && let TypedExprKind::Local { sym, idx } = &arg.kind
+          {
+            let (local, _, own) = self.resolve_local_binding(sym, *idx, &arg.ty);
+            if own.is_heap_managed() && (self.borrowed_params.contains(&local) || current_live.contains(&local)) {
+              lowered_rev.push(PerceusExpr::borrowed_local(arg.ty.clone(), sym.clone(), *idx));
+              continue;
+            }
+          }
+          let (lowered, next_live) = self.lower_expr(arg, &current_live, None);
+          current_live = next_live;
+          lowered_rev.push(lowered);
+        }
+        lowered_rev.reverse();
         (
           PerceusExpr::new(
             expr.ty.clone(),
             PerceusExprKind::CallProc {
               proc: *proc,
-              args: lowered_args,
+              args: lowered_rev,
             },
           ),
-          live_in,
+          current_live,
         )
       }
 
@@ -1551,25 +2349,22 @@ impl<'a> FnLowerCtx<'a> {
         if let TypedExprKind::Local { sym, idx } = &target.kind {
           let (target_local, bound_ty, target_own) = self.resolve_local_binding(sym, *idx, &target.ty);
           if target_own.is_heap_managed() {
-            let mut live_in = live_out.clone();
-            let still_live_after = live_out.contains(&target_local);
-            live_in.insert(target_local.clone());
-
             let get_expr = PerceusExpr::new(
               expr.ty.clone(),
               PerceusExprKind::StructFieldGet {
-                target: Box::new(PerceusExpr::with_ownership(
-                  target.ty.clone(),
-                  RcOwnershipClass::HeapManaged,
-                  PerceusExprKind::Local {
-                    sym: sym.clone(),
-                    idx: *idx,
-                  },
-                )),
+                target: Box::new(PerceusExpr::borrowed_local(target.ty.clone(), sym.clone(), *idx)),
                 field: field.clone(),
                 field_index: *field_index,
               },
             );
+
+            if self.borrowed_params.contains(&target_local) {
+              return (get_expr, live_out.clone());
+            }
+
+            let mut live_in = live_out.clone();
+            let still_live_after = live_out.contains(&target_local);
+            live_in.insert(target_local.clone());
 
             if still_live_after {
               return (get_expr, live_in);
@@ -1939,10 +2734,11 @@ impl<'a> FnLowerCtx<'a> {
             idx: local.idx,
             ty,
             ownership,
+            param_ownership: ParamOwnership::Owned,
           });
         }
 
-        let lowered_fn = lower_perceus_fn_with_defs(lambda_fn, &captures, self.static_type_defs);
+        let lowered_fn = lower_perceus_fn_with_defs(lambda_fn, &captures, self.static_type_defs, self.fn_borrow_sigs, &[]);
         merge_stats(&mut self.stats, &lowered_fn.stats);
 
         let mut node = PerceusExpr::new(
@@ -2232,7 +3028,8 @@ impl<'a> FnLowerCtx<'a> {
       _ => None,
     };
 
-    let scrut_last_use = scrut_local_and_ty.as_ref().is_some_and(|(l, _)| !live_out.contains(l));
+    let scrut_is_borrowed_param = scrut_local_and_ty.as_ref().is_some_and(|(l, _)| self.borrowed_params.contains(l));
+    let scrut_last_use = !scrut_is_borrowed_param && scrut_local_and_ty.as_ref().is_some_and(|(l, _)| !live_out.contains(l));
     let scrut_reuse_cand = if scrut_last_use {
       scrut_local_and_ty.as_ref().map(|(local, bound_ty)| ReuseCandidate {
         local: local.clone(),
@@ -2285,14 +3082,18 @@ impl<'a> FnLowerCtx<'a> {
         TypedMatchPattern::Wildcard => (PerceusMatchPattern::Wildcard, Vec::new()),
       };
 
-      // Save shadowed outer types/liveness for pattern bindings.
+      // Save shadowed outer types/borrowed flags/liveness for pattern bindings.
       let mut saved_types: Vec<(PerceusLocal, Option<Arc<CalcitTypeAnnotation>>)> = Vec::new();
+      let mut shadowed_borrowed: Vec<PerceusLocal> = Vec::new();
       let mut shadowed_live: Vec<PerceusLocal> = Vec::new();
       let mut arm_live_out = live_out.clone();
       for b in &bound_params {
         let local = b.local();
         let prev = self.local_types.insert(local.clone(), b.ty.clone());
         saved_types.push((local.clone(), prev));
+        if self.borrowed_params.remove(&local) {
+          shadowed_borrowed.push(local.clone());
+        }
         if arm_live_out.remove(&local) {
           shadowed_live.push(local);
         }
@@ -2332,6 +3133,9 @@ impl<'a> FnLowerCtx<'a> {
       for shadowed in shadowed_live {
         live_arm.insert(shadowed);
       }
+      for shadowed in shadowed_borrowed {
+        self.borrowed_params.insert(shadowed);
+      }
       for (local, prev) in saved_types.into_iter().rev() {
         if let Some(old_ty) = prev {
           self.local_types.insert(local, old_ty);
@@ -2358,7 +3162,7 @@ impl<'a> FnLowerCtx<'a> {
     for (_, _, arm_live) in &lowered_arms {
       live_arms.extend(arm_live.iter().cloned());
     }
-    if let Some((ref s_local, _)) = scrut_local_and_ty {
+    if !scrut_is_borrowed_param && let Some((ref s_local, _)) = scrut_local_and_ty {
       live_arms.insert(s_local.clone());
     }
 
@@ -2384,16 +3188,11 @@ impl<'a> FnLowerCtx<'a> {
     // while ownership flows into the arms (already accounted for in `live_arms`).
     let (scrut_p, live_in) = if let Some((ref s_local, _)) = scrut_local_and_ty {
       let mut live = live_arms;
-      live.insert(s_local.clone());
+      if !scrut_is_borrowed_param {
+        live.insert(s_local.clone());
+      }
       (
-        PerceusExpr::with_ownership(
-          scrutinee.ty.clone(),
-          RcOwnershipClass::HeapManaged,
-          PerceusExprKind::Local {
-            sym: s_local.sym.clone(),
-            idx: s_local.idx,
-          },
-        ),
+        PerceusExpr::borrowed_local(scrutinee.ty.clone(), s_local.sym.clone(), s_local.idx),
         live,
       )
     } else {
@@ -3173,7 +3972,7 @@ pub fn verify_perceus_program(program: &PerceusProgram) -> Result<(), Vec<Perceu
       match &def.kind {
         PerceusDefKind::Function(func) => {
           verify_ref_safe_in_fn(&owner, func, Some(program), &mut errors);
-          verify_perceus_fn(&owner, func, &[], &mut errors);
+          verify_perceus_fn_in_program(&owner, func, &[], Some(program), &mut errors);
         }
         PerceusDefKind::GlobalRef { init, value_ty } => {
           if let Some(reason) = ref_payload_cycle_violation(value_ty.as_ref(), Some(program)) {
@@ -3183,18 +3982,18 @@ pub fn verify_perceus_program(program: &PerceusProgram) -> Result<(), Vec<Perceu
             });
           }
           verify_ref_safe_in_expr(&owner, init, Some(program), &mut errors);
-          verify_standalone_expr(&owner, init, &mut errors);
+          verify_standalone_expr(&owner, init, Some(program), &mut errors);
         }
         PerceusDefKind::ImplDef(impl_def) => {
           for (method_tag, expr) in &impl_def.methods {
             let method_owner = format!("{owner}.{}", method_tag.ref_str());
             verify_ref_safe_in_expr(&method_owner, expr, Some(program), &mut errors);
-            verify_standalone_expr(&method_owner, expr, &mut errors);
+            verify_standalone_expr(&method_owner, expr, Some(program), &mut errors);
           }
         }
         PerceusDefKind::Const(expr) => {
           verify_ref_safe_in_expr(&owner, expr, Some(program), &mut errors);
-          verify_standalone_expr(&owner, expr, &mut errors);
+          verify_standalone_expr(&owner, expr, Some(program), &mut errors);
         }
         PerceusDefKind::StructDef(struct_def) => {
           if struct_def.generics.is_empty() {
@@ -3415,25 +4214,89 @@ fn verify_ref_safe_in_expr(
   }
 }
 
-fn verify_standalone_expr(owner: &str, expr: &PerceusExpr, errors: &mut Vec<PerceusVerifyError>) {
+#[derive(Clone, Copy)]
+struct VerifyCtx<'a> {
+  program: Option<&'a PerceusProgram>,
+  current_fn_param_ownerships: &'a [ParamOwnership],
+}
+
+fn reject_borrowed_expr(owner: &str, site: &str, expr: &PerceusExpr, errors: &mut Vec<PerceusVerifyError>) {
+  if expr.borrowed {
+    errors.push(PerceusVerifyError {
+      owner: owner.to_owned(),
+      message: format!("illegal borrowed expression in owned position ({site})"),
+    });
+  }
+}
+
+fn verify_standalone_expr(owner: &str, expr: &PerceusExpr, program: Option<&PerceusProgram>, errors: &mut Vec<PerceusVerifyError>) {
+  let ctx = VerifyCtx {
+    program,
+    current_fn_param_ownerships: &[],
+  };
   let state = VerifyState::default();
-  if let VerifyOutcome::Normal(end_state) = verify_expr(owner, expr, state, errors) {
+  reject_borrowed_expr(owner, "top-level expression", expr, errors);
+  if let VerifyOutcome::Normal(end_state) = verify_expr(owner, expr, state, ctx, errors) {
     check_state_drained(owner, "top-level expression exit", &end_state, errors);
   }
 }
 
 /// Verify a single [`PerceusFn`] (optionally with captured outer locals).
 pub fn verify_perceus_fn(owner: &str, func: &PerceusFn, captures: &[PerceusParam], errors: &mut Vec<PerceusVerifyError>) {
+  verify_perceus_fn_in_program(owner, func, captures, None, errors);
+}
+
+fn verify_perceus_fn_in_program(
+  owner: &str,
+  func: &PerceusFn,
+  captures: &[PerceusParam],
+  program: Option<&PerceusProgram>,
+  errors: &mut Vec<PerceusVerifyError>,
+) {
   if func.body.is_empty() {
     return;
   }
   let mut state = VerifyState::default();
-  for param in func.params.iter().chain(func.rest_param.iter()).chain(captures.iter()) {
+  let param_ownerships: Vec<ParamOwnership> = func.params.iter().map(|p| p.param_ownership).collect();
+  for param in &func.params {
+    if param.param_ownership.is_borrowed() {
+      if !param.ownership.is_heap_managed() {
+        errors.push(PerceusVerifyError {
+          owner: owner.to_owned(),
+          message: format!(
+            "UnboxedScalar parameter `{}` (idx {}) cannot be marked Borrowed",
+            param.sym, param.idx
+          ),
+        });
+      } else {
+        state.borrowed_params.insert(param.local());
+      }
+    } else if param.ownership.is_heap_managed() {
+      state.owned.insert(param.local(), 1);
+    }
+  }
+  for param in func.rest_param.iter().chain(captures.iter()) {
+    if param.param_ownership.is_borrowed() {
+      errors.push(PerceusVerifyError {
+        owner: owner.to_owned(),
+        message: format!(
+          "rest parameter or capture `{}` (idx {}) cannot be marked Borrowed",
+          param.sym, param.idx
+        ),
+      });
+    }
     if param.ownership.is_heap_managed() {
       state.owned.insert(param.local(), 1);
     }
   }
-  if let VerifyOutcome::Normal(end_state) = verify_sequence(owner, &func.body, state, errors) {
+  if let Some(last) = func.body.last() {
+    reject_borrowed_expr(owner, "function return", last, errors);
+  }
+  let ctx = VerifyCtx {
+    program,
+    current_fn_param_ownerships: &param_ownerships,
+  };
+  if let VerifyOutcome::Normal(end_state) = verify_sequence(owner, &func.body, state, ctx, errors) {
     check_state_drained(owner, "function exit", &end_state, errors);
   }
 }
@@ -3442,6 +4305,8 @@ pub fn verify_perceus_fn(owner: &str, func: &PerceusFn, captures: &[PerceusParam
 struct VerifyState {
   /// Owned reference counts for currently-in-scope `HeapManaged` locals.
   owned: BTreeMap<PerceusLocal, usize>,
+  /// Currently-in-scope `HeapManaged` borrowed parameters (`+0`, owned by caller).
+  borrowed_params: BTreeSet<PerceusLocal>,
   /// Currently active `ReuseToken`s awaiting a matching `ReuseAlloc`.
   active_tokens: BTreeSet<ReuseToken>,
 }
@@ -3472,9 +4337,15 @@ fn check_state_drained(owner: &str, site: &str, state: &VerifyState, errors: &mu
   }
 }
 
-fn verify_sequence(owner: &str, exprs: &[PerceusExpr], mut state: VerifyState, errors: &mut Vec<PerceusVerifyError>) -> VerifyOutcome {
+fn verify_sequence(
+  owner: &str,
+  exprs: &[PerceusExpr],
+  mut state: VerifyState,
+  ctx: VerifyCtx<'_>,
+  errors: &mut Vec<PerceusVerifyError>,
+) -> VerifyOutcome {
   for expr in exprs {
-    match verify_expr(owner, expr, state, errors) {
+    match verify_expr(owner, expr, state, ctx, errors) {
       VerifyOutcome::Normal(next) => state = next,
       VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
     }
@@ -3482,13 +4353,24 @@ fn verify_sequence(owner: &str, exprs: &[PerceusExpr], mut state: VerifyState, e
   VerifyOutcome::Normal(state)
 }
 
-fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: &mut Vec<PerceusVerifyError>) -> VerifyOutcome {
+fn verify_expr(
+  owner: &str,
+  expr: &PerceusExpr,
+  mut state: VerifyState,
+  ctx: VerifyCtx<'_>,
+  errors: &mut Vec<PerceusVerifyError>,
+) -> VerifyOutcome {
   match &expr.kind {
     PerceusExprKind::Dup { local, ty, body } => {
       if classify_ownership(ty.as_ref()).is_scalar() {
         errors.push(PerceusVerifyError {
           owner: owner.to_owned(),
           message: format!("illegal Dup on UnboxedScalar local `{}` (idx {})", local.sym, local.idx),
+        });
+      } else if state.borrowed_params.contains(local) {
+        errors.push(PerceusVerifyError {
+          owner: owner.to_owned(),
+          message: format!("illegal Dup on borrowed parameter `{}` (idx {})", local.sym, local.idx),
         });
       } else {
         let count = state.owned.get(local).copied().unwrap_or(0);
@@ -3501,7 +4383,7 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
           state.owned.insert(local.clone(), count + 1);
         }
       }
-      verify_expr(owner, body, state, errors)
+      verify_expr(owner, body, state, ctx, errors)
     }
 
     PerceusExprKind::Drop { local, ty, body } => {
@@ -3509,6 +4391,11 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         errors.push(PerceusVerifyError {
           owner: owner.to_owned(),
           message: format!("illegal Drop on UnboxedScalar local `{}` (idx {})", local.sym, local.idx),
+        });
+      } else if state.borrowed_params.contains(local) {
+        errors.push(PerceusVerifyError {
+          owner: owner.to_owned(),
+          message: format!("illegal Drop on borrowed parameter `{}` (idx {})", local.sym, local.idx),
         });
       } else {
         let count = state.owned.get(local).copied().unwrap_or(0);
@@ -3521,7 +4408,7 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
           state.owned.insert(local.clone(), count - 1);
         }
       }
-      verify_expr(owner, body, state, errors)
+      verify_expr(owner, body, state, ctx, errors)
     }
 
     PerceusExprKind::DropReuse { local, ty, token, body } => {
@@ -3529,6 +4416,11 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         errors.push(PerceusVerifyError {
           owner: owner.to_owned(),
           message: format!("illegal DropReuse on UnboxedScalar local `{}` (idx {})", local.sym, local.idx),
+        });
+      } else if state.borrowed_params.contains(local) {
+        errors.push(PerceusVerifyError {
+          owner: owner.to_owned(),
+          message: format!("illegal DropReuse on borrowed parameter `{}` (idx {})", local.sym, local.idx),
         });
       } else {
         let count = state.owned.get(local).copied().unwrap_or(0);
@@ -3547,7 +4439,7 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
           message: format!("duplicate ReuseToken({}) introduced by DropReuse", token.0),
         });
       }
-      verify_expr(owner, body, state, errors)
+      verify_expr(owner, body, state, ctx, errors)
     }
 
     PerceusExprKind::ReuseAlloc { token, kind, .. } => {
@@ -3555,7 +4447,8 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         ReuseAllocKind::StructUpdate { updates } => {
           let mut cur = state;
           for u in updates {
-            match verify_expr(owner, &u.value, cur, errors) {
+            reject_borrowed_expr(owner, "ReuseAlloc::StructUpdate", &u.value, errors);
+            match verify_expr(owner, &u.value, cur, ctx, errors) {
               VerifyOutcome::Normal(s) => cur = s,
               VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
             }
@@ -3565,17 +4458,23 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         ReuseAllocKind::StructConstruct { fields, .. } => {
           let mut cur = state;
           for (_, v) in fields {
-            match verify_expr(owner, v, cur, errors) {
+            reject_borrowed_expr(owner, "ReuseAlloc::StructConstruct", v, errors);
+            match verify_expr(owner, v, cur, ctx, errors) {
               VerifyOutcome::Normal(s) => cur = s,
               VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
             }
           }
           cur
         }
-        ReuseAllocKind::EnumConstruct { payloads, .. } => match verify_sequence(owner, payloads, state, errors) {
-          VerifyOutcome::Normal(s) => s,
-          VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
-        },
+        ReuseAllocKind::EnumConstruct { payloads, .. } => {
+          for p in payloads {
+            reject_borrowed_expr(owner, "ReuseAlloc::EnumConstruct", p, errors);
+          }
+          match verify_sequence(owner, payloads, state, ctx, errors) {
+            VerifyOutcome::Normal(s) => s,
+            VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
+          }
+        }
       };
       let mut final_state = next_state;
       if !final_state.active_tokens.remove(token) {
@@ -3592,33 +4491,57 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
     }
 
     PerceusExprKind::Local { sym, idx } => {
-      if expr.ownership.is_heap_managed() {
-        let local = PerceusLocal::new(sym.clone(), *idx);
-        let count = state.owned.get(&local).copied().unwrap_or(0);
-        if count == 0 {
+      let local = PerceusLocal::new(sym.clone(), *idx);
+      if expr.borrowed {
+        if !expr.ownership.is_heap_managed() {
           errors.push(PerceusVerifyError {
             owner: owner.to_owned(),
-            message: format!("use-after-drop/move of heap local `{}` (idx {})", local.sym, local.idx),
+            message: format!("borrowed flag set on UnboxedScalar local `{}` (idx {})", local.sym, local.idx),
           });
         } else {
-          state.owned.insert(local, count - 1);
+          let is_alive = state.owned.get(&local).copied().unwrap_or(0) > 0 || state.borrowed_params.contains(&local);
+          if !is_alive {
+            errors.push(PerceusVerifyError {
+              owner: owner.to_owned(),
+              message: format!("borrowed use of dropped/unowned heap local `{}` (idx {})", local.sym, local.idx),
+            });
+          }
+        }
+      } else if expr.ownership.is_heap_managed() {
+        if state.borrowed_params.contains(&local) {
+          errors.push(PerceusVerifyError {
+            owner: owner.to_owned(),
+            message: format!("consuming use of borrowed parameter `{}` (idx {})", local.sym, local.idx),
+          });
+        } else {
+          let count = state.owned.get(&local).copied().unwrap_or(0);
+          if count == 0 {
+            errors.push(PerceusVerifyError {
+              owner: owner.to_owned(),
+              message: format!("use-after-drop/move of heap local `{}` (idx {})", local.sym, local.idx),
+            });
+          } else {
+            state.owned.insert(local, count - 1);
+          }
         }
       }
       VerifyOutcome::Normal(state)
     }
 
     PerceusExprKind::Let { binding, init, body } => {
-      let mut after_init = match verify_expr(owner, init, state, errors) {
+      reject_borrowed_expr(owner, "Let init", init, errors);
+      let mut after_init = match verify_expr(owner, init, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
       let local = binding.local();
       let saved_outer = after_init.owned.remove(&local);
+      let saved_borrowed = after_init.borrowed_params.remove(&local);
       if binding.ownership.is_heap_managed() {
         after_init.owned.insert(local.clone(), 1);
       }
 
-      match verify_sequence(owner, body, after_init, errors) {
+      match verify_sequence(owner, body, after_init, ctx, errors) {
         VerifyOutcome::Diverged => VerifyOutcome::Diverged,
         VerifyOutcome::Normal(mut after_body) => {
           if binding.ownership.is_heap_managed() {
@@ -3634,31 +4557,60 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
             }
           }
           if let Some(outer_count) = saved_outer {
-            after_body.owned.insert(local, outer_count);
+            after_body.owned.insert(local.clone(), outer_count);
+          }
+          if saved_borrowed {
+            after_body.borrowed_params.insert(local);
           }
           VerifyOutcome::Normal(after_body)
         }
       }
     }
 
-    PerceusExprKind::Do(items) => verify_sequence(owner, items, state, errors),
+    PerceusExprKind::Do(items) => verify_sequence(owner, items, state, ctx, errors),
 
     PerceusExprKind::If {
       cond,
       then_branch,
       else_branch,
     } => {
-      let after_cond = match verify_expr(owner, cond, state, errors) {
+      let after_cond = match verify_expr(owner, cond, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      let then_out = verify_expr(owner, then_branch, after_cond.clone(), errors);
-      let else_out = verify_expr(owner, else_branch, after_cond, errors);
+      let then_out = verify_expr(owner, then_branch, after_cond.clone(), ctx, errors);
+      let else_out = verify_expr(owner, else_branch, after_cond, ctx, errors);
       join_branch_outcomes(owner, "if branches", then_out, else_out, errors)
     }
 
     PerceusExprKind::Recur(args) => {
-      let after_args = match verify_sequence(owner, args, state, errors) {
+      if !ctx.current_fn_param_ownerships.is_empty() && ctx.current_fn_param_ownerships.len() == args.len() {
+        for (i, arg) in args.iter().enumerate() {
+          let expected_borrowed = ctx.current_fn_param_ownerships[i].is_borrowed();
+          if arg.borrowed != expected_borrowed {
+            errors.push(PerceusVerifyError {
+              owner: owner.to_owned(),
+              message: format!(
+                "Recur argument {i} borrow mismatch: expected borrowed={expected_borrowed}, got {}",
+                arg.borrowed
+              ),
+            });
+          }
+          if expected_borrowed {
+            let valid_borrow_local = matches!(
+              &arg.kind,
+              PerceusExprKind::Local { sym, idx } if state.borrowed_params.contains(&PerceusLocal::new(sym.clone(), *idx))
+            );
+            if !valid_borrow_local {
+              errors.push(PerceusVerifyError {
+                owner: owner.to_owned(),
+                message: format!("Recur argument {i} for Borrowed slot must be an unshadowed Borrowed parameter"),
+              });
+            }
+          }
+        }
+      }
+      let after_args = match verify_sequence(owner, args, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
@@ -3666,42 +4618,96 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
       VerifyOutcome::Diverged
     }
 
-    PerceusExprKind::CallDirect { args, .. } | PerceusExprKind::CallProc { args, .. } => verify_sequence(owner, args, state, errors),
+    PerceusExprKind::CallDirect {
+      callee_ns,
+      callee_def,
+      args,
+    } => {
+      if let Some(program) = ctx.program
+        && let Some(module) = program.modules.get(callee_ns)
+        && let Some(def) = module.defs.get(callee_def)
+        && let PerceusDefKind::Function(callee_fn) = &def.kind
+        && callee_fn.params.len() == args.len()
+      {
+        for (i, arg) in args.iter().enumerate() {
+          let expected_borrowed = callee_fn.params[i].param_ownership.is_borrowed();
+          if arg.borrowed != expected_borrowed {
+            errors.push(PerceusVerifyError {
+              owner: owner.to_owned(),
+              message: format!(
+                "CallDirect `{callee_ns}/{callee_def}` argument {i} borrow mismatch: expected borrowed={expected_borrowed}, got {}",
+                arg.borrowed
+              ),
+            });
+          }
+        }
+      } else {
+        for arg in args {
+          reject_borrowed_expr(owner, "CallDirect", arg, errors);
+        }
+      }
+      verify_sequence(owner, args, state, ctx, errors)
+    }
+
+    PerceusExprKind::CallProc { proc, args } => {
+      for (i, arg) in args.iter().enumerate() {
+        if arg.borrowed && !proc_arg_supports_borrow(*proc, i, args.len()) {
+          errors.push(PerceusVerifyError {
+            owner: owner.to_owned(),
+            message: format!("CallProc `{proc:?}` argument {i} does not support borrowed convention"),
+          });
+        }
+      }
+      verify_sequence(owner, args, state, ctx, errors)
+    }
 
     PerceusExprKind::CallDynamic { callee, args } => {
-      let after_callee = match verify_expr(owner, callee, state, errors) {
+      reject_borrowed_expr(owner, "CallDynamic callee", callee, errors);
+      for arg in args {
+        reject_borrowed_expr(owner, "CallDynamic arg", arg, errors);
+      }
+      let after_callee = match verify_expr(owner, callee, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      verify_sequence(owner, args, after_callee, errors)
+      verify_sequence(owner, args, after_callee, ctx, errors)
     }
 
     PerceusExprKind::CallMethod { receiver, args, .. } => {
-      let after_recv = match verify_expr(owner, receiver, state, errors) {
+      reject_borrowed_expr(owner, "CallMethod receiver", receiver, errors);
+      for arg in args {
+        reject_borrowed_expr(owner, "CallMethod arg", arg, errors);
+      }
+      let after_recv = match verify_expr(owner, receiver, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      verify_sequence(owner, args, after_recv, errors)
+      verify_sequence(owner, args, after_recv, ctx, errors)
     }
 
     PerceusExprKind::TraitCall {
       trait_ref, receiver, args, ..
     } => {
-      let s1 = match verify_expr(owner, trait_ref, state, errors) {
+      reject_borrowed_expr(owner, "TraitCall receiver", receiver, errors);
+      for arg in args {
+        reject_borrowed_expr(owner, "TraitCall arg", arg, errors);
+      }
+      let s1 = match verify_expr(owner, trait_ref, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      let s2 = match verify_expr(owner, receiver, s1, errors) {
+      let s2 = match verify_expr(owner, receiver, s1, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      verify_sequence(owner, args, s2, errors)
+      verify_sequence(owner, args, s2, ctx, errors)
     }
 
     PerceusExprKind::StructConstruct { fields, .. } => {
       let mut cur = state;
       for (_, val) in fields {
-        match verify_expr(owner, val, cur, errors) {
+        reject_borrowed_expr(owner, "StructConstruct field", val, errors);
+        match verify_expr(owner, val, cur, ctx, errors) {
           VerifyOutcome::Normal(s) => cur = s,
           VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
         }
@@ -3715,8 +4721,8 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         && target.ownership.is_heap_managed()
       {
         let local = PerceusLocal::new(sym.clone(), *idx);
-        let count = state.owned.get(&local).copied().unwrap_or(0);
-        if count == 0 {
+        let is_alive = state.owned.get(&local).copied().unwrap_or(0) > 0 || state.borrowed_params.contains(&local);
+        if !is_alive {
           errors.push(PerceusVerifyError {
             owner: owner.to_owned(),
             message: format!(
@@ -3727,17 +4733,19 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         }
         VerifyOutcome::Normal(state)
       } else {
-        verify_expr(owner, target, state, errors)
+        verify_expr(owner, target, state, ctx, errors)
       }
     }
 
     PerceusExprKind::StructFieldUpdate { target, updates } => {
-      let mut cur = match verify_expr(owner, target, state, errors) {
+      reject_borrowed_expr(owner, "StructFieldUpdate target", target, errors);
+      let mut cur = match verify_expr(owner, target, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
       for upd in updates {
-        match verify_expr(owner, &upd.value, cur, errors) {
+        reject_borrowed_expr(owner, "StructFieldUpdate value", &upd.value, errors);
+        match verify_expr(owner, &upd.value, cur, ctx, errors) {
           VerifyOutcome::Normal(s) => cur = s,
           VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
         }
@@ -3745,15 +4753,20 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
       VerifyOutcome::Normal(cur)
     }
 
-    PerceusExprKind::EnumConstruct { payloads, .. } => verify_sequence(owner, payloads, state, errors),
+    PerceusExprKind::EnumConstruct { payloads, .. } => {
+      for p in payloads {
+        reject_borrowed_expr(owner, "EnumConstruct payload", p, errors);
+      }
+      verify_sequence(owner, payloads, state, ctx, errors)
+    }
 
     PerceusExprKind::Match { scrutinee, arms, .. } => {
       let after_scrut = if let PerceusExprKind::Local { sym, idx } = &scrutinee.kind
         && scrutinee.ownership.is_heap_managed()
       {
         let local = PerceusLocal::new(sym.clone(), *idx);
-        let count = state.owned.get(&local).copied().unwrap_or(0);
-        if count == 0 {
+        let is_alive = state.owned.get(&local).copied().unwrap_or(0) > 0 || state.borrowed_params.contains(&local);
+        if !is_alive {
           errors.push(PerceusVerifyError {
             owner: owner.to_owned(),
             message: format!("Match on dropped/unowned heap local `{}` (idx {})", local.sym, local.idx),
@@ -3761,7 +4774,7 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         }
         state
       } else {
-        match verify_expr(owner, scrutinee, state, errors) {
+        match verify_expr(owner, scrutinee, state, ctx, errors) {
           VerifyOutcome::Normal(s) => s,
           VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
         }
@@ -3770,7 +4783,7 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
       let mut joined: Option<VerifyOutcome> = None;
       for arm in arms {
         let mut arm_state = after_scrut.clone();
-        let mut saved_outer: Vec<(PerceusLocal, Option<usize>)> = Vec::new();
+        let mut saved_outer: Vec<(PerceusLocal, Option<usize>, bool)> = Vec::new();
         let bound_params: &[PerceusParam] = match &arm.pattern {
           PerceusMatchPattern::Variant { bindings, .. } => bindings,
           PerceusMatchPattern::Wildcard => &[],
@@ -3778,13 +4791,14 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
         for b in bound_params {
           let local = b.local();
           let prev = arm_state.owned.remove(&local);
-          saved_outer.push((local.clone(), prev));
+          let prev_borrowed = arm_state.borrowed_params.remove(&local);
+          saved_outer.push((local.clone(), prev, prev_borrowed));
           if b.ownership.is_heap_managed() {
             arm_state.owned.insert(local, 1);
           }
         }
 
-        let arm_out = match verify_expr(owner, &arm.body, arm_state, errors) {
+        let arm_out = match verify_expr(owner, &arm.body, arm_state, ctx, errors) {
           VerifyOutcome::Diverged => VerifyOutcome::Diverged,
           VerifyOutcome::Normal(mut end) => {
             for b in bound_params {
@@ -3802,9 +4816,12 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
                 }
               }
             }
-            for (local, prev) in saved_outer.into_iter().rev() {
+            for (local, prev, prev_borrowed) in saved_outer.into_iter().rev() {
               if let Some(count) = prev {
-                end.owned.insert(local, count);
+                end.owned.insert(local.clone(), count);
+              }
+              if prev_borrowed {
+                end.borrowed_params.insert(local);
               }
             }
             VerifyOutcome::Normal(end)
@@ -3821,17 +4838,22 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
     }
 
     PerceusExprKind::ListLiteral { elements, .. } | PerceusExprKind::SetLiteral { elements, .. } => {
-      verify_sequence(owner, elements, state, errors)
+      for elem in elements {
+        reject_borrowed_expr(owner, "collection literal element", elem, errors);
+      }
+      verify_sequence(owner, elements, state, ctx, errors)
     }
 
     PerceusExprKind::MapLiteral { entries, .. } => {
       let mut cur = state;
       for (k, v) in entries {
-        cur = match verify_expr(owner, k, cur, errors) {
+        reject_borrowed_expr(owner, "MapLiteral key", k, errors);
+        reject_borrowed_expr(owner, "MapLiteral value", v, errors);
+        cur = match verify_expr(owner, k, cur, ctx, errors) {
           VerifyOutcome::Normal(s) => s,
           VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
         };
-        cur = match verify_expr(owner, v, cur, errors) {
+        cur = match verify_expr(owner, v, cur, ctx, errors) {
           VerifyOutcome::Normal(s) => s,
           VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
         };
@@ -3839,37 +4861,52 @@ fn verify_expr(owner: &str, expr: &PerceusExpr, mut state: VerifyState, errors: 
       VerifyOutcome::Normal(cur)
     }
 
-    PerceusExprKind::DynBox { value, .. } | PerceusExprKind::AnyBox { value, .. } => verify_expr(owner, value, state, errors),
+    PerceusExprKind::DynBox { value, .. } | PerceusExprKind::AnyBox { value, .. } => {
+      reject_borrowed_expr(owner, "box operand", value, errors);
+      verify_expr(owner, value, state, ctx, errors)
+    }
 
-    PerceusExprKind::AnyDowncast { boxed, .. } => verify_expr(owner, boxed, state, errors),
+    PerceusExprKind::AnyDowncast { boxed, .. } => {
+      reject_borrowed_expr(owner, "AnyDowncast operand", boxed, errors);
+      verify_expr(owner, boxed, state, ctx, errors)
+    }
 
     PerceusExprKind::Lambda { captures, func } => {
       // Closure creation consumes one owned reference per heap-managed capture.
       for cap in captures {
         if cap.ownership.is_heap_managed() {
           let local = cap.local();
-          let count = state.owned.get(&local).copied().unwrap_or(0);
-          if count == 0 {
+          if state.borrowed_params.contains(&local) {
             errors.push(PerceusVerifyError {
               owner: owner.to_owned(),
-              message: format!("closure capture of dropped/unowned heap local `{}` (idx {})", local.sym, local.idx),
+              message: format!("closure cannot capture borrowed parameter `{}` (idx {})", local.sym, local.idx),
             });
           } else {
-            state.owned.insert(local, count - 1);
+            let count = state.owned.get(&local).copied().unwrap_or(0);
+            if count == 0 {
+              errors.push(PerceusVerifyError {
+                owner: owner.to_owned(),
+                message: format!("closure capture of dropped/unowned heap local `{}` (idx {})", local.sym, local.idx),
+              });
+            } else {
+              state.owned.insert(local, count - 1);
+            }
           }
         }
       }
       let lambda_owner = format!("{owner}::<lambda>");
-      verify_perceus_fn(&lambda_owner, func, captures, errors);
+      verify_perceus_fn_in_program(&lambda_owner, func, captures, ctx.program, errors);
       VerifyOutcome::Normal(state)
     }
 
     PerceusExprKind::ResetRef { target, value } => {
-      let s1 = match verify_expr(owner, target, state, errors) {
+      reject_borrowed_expr(owner, "ResetRef target", target, errors);
+      reject_borrowed_expr(owner, "ResetRef value", value, errors);
+      let s1 = match verify_expr(owner, target, state, ctx, errors) {
         VerifyOutcome::Normal(s) => s,
         VerifyOutcome::Diverged => return VerifyOutcome::Diverged,
       };
-      verify_expr(owner, value, s1, errors)
+      verify_expr(owner, value, s1, ctx, errors)
     }
   }
 }
@@ -4336,13 +5373,27 @@ mod tests {
     verify_perceus_program(&perceus).expect("recur loops with heap accumulators must verify");
 
     let repeat_fn = get_fn(&perceus, "demo.recur", "repeat-str");
-    assert_eq!(repeat_fn.stats.total_dups, 1, "`suffix` is passed to both concat and recur");
     assert_eq!(
-      repeat_fn.stats.total_drops, 1,
-      "`suffix` must be dropped in the base-case `then` branch"
+      repeat_fn.params[2].param_ownership,
+      ParamOwnership::Borrowed,
+      "`suffix` should be automatically inferred as @borrow across concat and recur"
+    );
+    assert_eq!(repeat_fn.stats.borrowed_params, 1);
+    assert_eq!(
+      repeat_fn.stats.total_dups, 0,
+      "borrowed `suffix` eliminates per-iteration Dup in repeat-str"
+    );
+    assert_eq!(
+      repeat_fn.stats.total_drops, 0,
+      "borrowed `suffix` eliminates base-case Drop in repeat-str"
     );
 
     let step_fn = get_fn(&perceus, "demo.recur", "step-point");
+    assert_eq!(
+      step_fn.params[1].param_ownership,
+      ParamOwnership::Owned,
+      "Invariant B: reuse candidate `p` must remain Owned for in-place DropReuse"
+    );
     assert_eq!(step_fn.stats.total_dups, 0);
     assert_eq!(step_fn.stats.total_drops, 0);
     assert_eq!(
@@ -4364,6 +5415,7 @@ mod tests {
         idx: 1,
         ty: str_ty.clone(),
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: ParamOwnership::Owned,
       }],
       rest_param: None,
       return_ty: str_ty.clone(),
@@ -4399,12 +5451,14 @@ mod tests {
           idx: 0,
           ty: bool_ty.clone(),
           ownership: RcOwnershipClass::UnboxedScalar,
+          param_ownership: ParamOwnership::Owned,
         },
         PerceusParam {
           sym: Arc::from("x"),
           idx: 1,
           ty: str_ty.clone(),
           ownership: RcOwnershipClass::HeapManaged,
+          param_ownership: ParamOwnership::Owned,
         },
       ],
       rest_param: None,
@@ -4450,6 +5504,7 @@ mod tests {
         idx: 2,
         ty: num_ty.clone(),
         ownership: RcOwnershipClass::UnboxedScalar,
+        param_ownership: ParamOwnership::Owned,
       }],
       rest_param: None,
       return_ty: num_ty.clone(),
@@ -4483,6 +5538,7 @@ mod tests {
         idx: 3,
         ty: Arc::new(CalcitTypeAnnotation::String),
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: ParamOwnership::Owned,
       }],
       rest_param: None,
       return_ty: Arc::new(CalcitTypeAnnotation::Number),
@@ -5277,6 +6333,297 @@ mod tests {
     assert!(
       ref_payload_cycle_violation(&bad_holder_ty, None).is_some(),
       "Struct containing a closure must be rejected inside Ref<T>"
+    );
+  }
+
+  #[test]
+  fn borrow_inference_scc_mutual_recursion_and_four_safety_invariants() {
+    let snapshot_text = r#"
+{} (:about "|borrow inference invariants test") (:package |demo.borrow) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.borrow/main!) (:mode :native) (:reload-fn 'demo.borrow/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.borrow
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'Wrap $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Wrap (:s String)
+          :examples $ []
+          :schema nil
+        'ping-len $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn ping-len (n s)
+            if (&<= n 0) (&str:count s)
+              pong-len (&- n 1) s
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> Number)
+        'pong-len $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn pong-len (n s)
+            if (&<= n 0) (&str:utf8-byte-count s)
+              ping-len (&- n 1) s
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> Number)
+        'escape-ret $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn escape-ret (s)
+            , s
+          :examples $ []
+          :schema $ quote $ Fn String (-> String)
+        'escape-struct $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn escape-struct (s)
+            Wrap :s s
+          :examples $ []
+          :schema $ quote $ Fn String (-> Wrap)
+        'escape-lambda $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn escape-lambda (s)
+            fn () (&str:count s)
+          :examples $ []
+          :schema $ quote $ Fn String (-> (Fn (-> Number)))
+        'move-point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn move-point (p)
+            &struct:assoc p :x (&+ (:x p) 1)
+          :examples $ []
+          :schema $ quote $ Fn Point (-> Point)
+        'swap-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-read (n a b)
+            if (&<= n 0) (&+ (&str:count a) (&str:count b))
+              recur (&- n 1) b a
+          :examples $ []
+          :schema $ quote $ Fn Number String String (-> Number)
+        'grow-and-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn grow-and-read (n acc)
+            if (&<= n 0) (&str:count acc)
+              recur (&- n 1) (&str:concat acc |x)
+          :examples $ []
+          :schema $ quote $ Fn Number String (-> Number)
+        'sneaky $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky (borrowed-p owned-p)
+            let
+                updated $ &struct:assoc owned-p :x 99
+              &+ (:x borrowed-p) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'sneaky-rev $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky-rev (owned-p borrowed-p)
+            let
+                updated $ &struct:assoc owned-p :x 99
+              &+ (:x borrowed-p) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'call-sneaky $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-sneaky ()
+            let
+                p $ Point :x 10 :y 20
+              sneaky p p
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'call-sneaky-rev $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn call-sneaky-rev ()
+            let
+                p $ Point :x 10 :y 20
+              sneaky-rev p p
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            &+ (ping-len 4 |hello)
+              &+ (swap-read 3 |ab |cde)
+                &+ (grow-and-read 2 |a)
+                  &+ (call-sneaky) (call-sneaky-rev)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.borrow
+"#;
+    let perceus = compile_and_lower_perceus(
+      snapshot_text,
+      "demo.borrow",
+      &[
+        "Point",
+        "Wrap",
+        "ping-len",
+        "pong-len",
+        "escape-ret",
+        "escape-struct",
+        "escape-lambda",
+        "move-point",
+        "swap-read",
+        "grow-and-read",
+        "sneaky",
+        "sneaky-rev",
+        "call-sneaky",
+        "call-sneaky-rev",
+        "main!",
+      ],
+    );
+    verify_perceus_program(&perceus).expect("borrow-inferred SCC program must verify cleanly");
+
+    // Invariant A + SCC mutual recursion: both ping-len and pong-len borrow `s` with 0 Dup / 0 Drop.
+    let ping_fn = get_fn(&perceus, "demo.borrow", "ping-len");
+    let pong_fn = get_fn(&perceus, "demo.borrow", "pong-len");
+    assert_eq!(ping_fn.params[1].param_ownership, ParamOwnership::Borrowed);
+    assert_eq!(pong_fn.params[1].param_ownership, ParamOwnership::Borrowed);
+    assert_eq!(ping_fn.stats.total_dups, 0);
+    assert_eq!(ping_fn.stats.total_drops, 0);
+    assert_eq!(pong_fn.stats.total_dups, 0);
+    assert_eq!(pong_fn.stats.total_drops, 0);
+
+    // Invariant A: escaping params demote to Owned.
+    assert_eq!(
+      get_fn(&perceus, "demo.borrow", "escape-ret").params[0].param_ownership,
+      ParamOwnership::Owned
+    );
+    assert_eq!(
+      get_fn(&perceus, "demo.borrow", "escape-struct").params[0].param_ownership,
+      ParamOwnership::Owned
+    );
+    assert_eq!(
+      get_fn(&perceus, "demo.borrow", "escape-lambda").params[0].param_ownership,
+      ParamOwnership::Owned
+    );
+
+    // Invariant B: in-place reuse candidate stays Owned and keeps DropReuse.
+    let move_fn = get_fn(&perceus, "demo.borrow", "move-point");
+    assert_eq!(move_fn.params[0].param_ownership, ParamOwnership::Owned);
+    assert_eq!(move_fn.stats.total_reuses, 1);
+
+    // Invariant C: Recur swapping borrowed params keeps both Borrowed; passing fresh owned alloc demotes to Owned.
+    let swap_fn = get_fn(&perceus, "demo.borrow", "swap-read");
+    assert_eq!(swap_fn.params[1].param_ownership, ParamOwnership::Borrowed);
+    assert_eq!(swap_fn.params[2].param_ownership, ParamOwnership::Borrowed);
+    assert_eq!(swap_fn.stats.total_dups, 0);
+    assert_eq!(swap_fn.stats.total_drops, 0);
+    let grow_fn = get_fn(&perceus, "demo.borrow", "grow-and-read");
+    assert_eq!(grow_fn.params[1].param_ownership, ParamOwnership::Owned);
+
+    // Invariant D: aliasing `(sneaky p p)` and `(sneaky-rev p p)` auto-insert Dup + post-call Drop.
+    let sneaky_fn = get_fn(&perceus, "demo.borrow", "sneaky");
+    assert_eq!(sneaky_fn.params[0].param_ownership, ParamOwnership::Borrowed);
+    assert_eq!(sneaky_fn.params[1].param_ownership, ParamOwnership::Owned);
+    assert_eq!(sneaky_fn.stats.total_reuses, 1);
+
+    let call_sneaky = get_fn(&perceus, "demo.borrow", "call-sneaky");
+    assert!(call_sneaky.stats.total_dups >= 1, "aliased Owned+Borrowed call must Dup `p`");
+    assert!(call_sneaky.stats.total_drops >= 1, "caller must Drop dead borrowed `p` after call");
+
+    let call_sneaky_rev = get_fn(&perceus, "demo.borrow", "call-sneaky-rev");
+    assert!(
+      call_sneaky_rev.stats.total_dups >= 1,
+      "reversed aliased Owned+Borrowed call must Dup `p`"
+    );
+    assert!(
+      call_sneaky_rev.stats.total_drops >= 1,
+      "caller must Drop dead borrowed `p` after reversed call"
+    );
+  }
+
+  #[test]
+  fn verifier_rejects_invalid_borrow_ir() {
+    let str_ty = Arc::new(CalcitTypeAnnotation::String);
+    let num_ty = Arc::new(CalcitTypeAnnotation::Number);
+    let s_local = PerceusLocal::new(Arc::from("s"), 1);
+
+    // 1. Illegal Drop on Borrowed parameter.
+    let bad_drop = PerceusFn {
+      params: vec![PerceusParam {
+        sym: Arc::from("s"),
+        idx: 1,
+        ty: str_ty.clone(),
+        ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: ParamOwnership::Borrowed,
+      }],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![PerceusExpr::new(
+        num_ty.clone(),
+        PerceusExprKind::Drop {
+          local: s_local,
+          ty: str_ty.clone(),
+          body: Box::new(PerceusExpr::new(
+            num_ty.clone(),
+            PerceusExprKind::Literal(TypedLiteral::Number(1.0)),
+          )),
+        },
+      )],
+      export_kind: TypedExportKind::Normal,
+      stats: PerceusStats::default(),
+    };
+    let mut errs = Vec::new();
+    verify_perceus_fn("test/bad-drop-borrowed", &bad_drop, &[], &mut errs);
+    assert!(
+      errs.iter().any(|e| e.message.contains("illegal Drop on borrowed parameter")),
+      "expected illegal Drop on borrowed parameter error, got: {errs:?}"
+    );
+
+    // 2. Illegal consuming use of Borrowed parameter.
+    let bad_consume = PerceusFn {
+      params: vec![PerceusParam {
+        sym: Arc::from("s"),
+        idx: 1,
+        ty: str_ty.clone(),
+        ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: ParamOwnership::Borrowed,
+      }],
+      rest_param: None,
+      return_ty: str_ty.clone(),
+      body: vec![PerceusExpr::new(
+        str_ty.clone(),
+        PerceusExprKind::Local {
+          sym: Arc::from("s"),
+          idx: 1,
+        },
+      )],
+      export_kind: TypedExportKind::Normal,
+      stats: PerceusStats::default(),
+    };
+    let mut consume_errs = Vec::new();
+    verify_perceus_fn("test/bad-consume-borrowed", &bad_consume, &[], &mut consume_errs);
+    assert!(
+      consume_errs
+        .iter()
+        .any(|e| e.message.contains("consuming use of borrowed parameter")),
+      "expected consuming use error, got: {consume_errs:?}"
+    );
+
+    // 3. Recur passing an owned local into a Borrowed slot (violating Invariant C).
+    let bad_recur = PerceusFn {
+      params: vec![
+        PerceusParam {
+          sym: Arc::from("owned_s"),
+          idx: 0,
+          ty: str_ty.clone(),
+          ownership: RcOwnershipClass::HeapManaged,
+          param_ownership: ParamOwnership::Owned,
+        },
+        PerceusParam {
+          sym: Arc::from("s"),
+          idx: 1,
+          ty: str_ty.clone(),
+          ownership: RcOwnershipClass::HeapManaged,
+          param_ownership: ParamOwnership::Borrowed,
+        },
+      ],
+      rest_param: None,
+      return_ty: num_ty.clone(),
+      body: vec![PerceusExpr::new(
+        num_ty,
+        PerceusExprKind::Recur(vec![
+          PerceusExpr::new(str_ty.clone(), PerceusExprKind::Literal(TypedLiteral::Str(Arc::from("x")))),
+          PerceusExpr::borrowed_local(str_ty, Arc::from("owned_s"), 0),
+        ]),
+      )],
+      export_kind: TypedExportKind::Normal,
+      stats: PerceusStats::default(),
+    };
+    let mut recur_errs = Vec::new();
+    verify_perceus_fn("test/bad-recur-borrowed", &bad_recur, &[], &mut recur_errs);
+    assert!(
+      recur_errs.iter().any(|e| e.message.contains("unshadowed Borrowed parameter")),
+      "expected Invariant C Recur borrow error, got: {recur_errs:?}"
     );
   }
 }

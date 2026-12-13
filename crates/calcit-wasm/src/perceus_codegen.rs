@@ -3641,6 +3641,11 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
   for (offset, (ns, def_name, perceus_fn)) in fn_entries.iter().enumerate() {
     let func_idx = user_fn_base + offset as u32;
     let param_types: Vec<ValType> = perceus_fn.params.iter().map(|p| wasm_val_type(p.ty.as_ref())).collect();
+    let borrowed_heap_params: Vec<bool> = perceus_fn
+      .params
+      .iter()
+      .map(|p| p.ownership.is_heap_managed() && p.param_ownership.is_borrowed())
+      .collect();
     let ret_type = wasm_val_type(perceus_fn.return_ty.as_ref());
     let sig_idx = intern_wasm_sig(&mut type_sec, &mut sig_cache, param_types.clone(), vec![ret_type]);
     func_sec.function(sig_idx);
@@ -3649,6 +3654,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
       UserFnInfo {
         func_idx,
         param_types,
+        borrowed_heap_params,
         ret_type,
       },
     );
@@ -3674,6 +3680,7 @@ pub fn emit_perceus_program_to_wasm(program: &PerceusProgram, options: &PerceusW
     impl_fn_infos.push(UserFnInfo {
       func_idx,
       param_types: impl_entry.param_types.clone(),
+      borrowed_heap_params: vec![false; impl_entry.param_types.len()],
       ret_type: impl_entry.ret_type,
     });
   }
@@ -4383,6 +4390,7 @@ pub(crate) fn wasm_val_type(ty: &CalcitTypeAnnotation) -> ValType {
 pub(crate) struct UserFnInfo {
   pub(crate) func_idx: u32,
   pub(crate) param_types: Vec<ValType>,
+  pub(crate) borrowed_heap_params: Vec<bool>,
   pub(crate) ret_type: ValType,
 }
 
@@ -10911,14 +10919,30 @@ fn build_rt_set_remove_at() -> Function {
 
 fn build_global_fn_wrapper(info: &UserFnInfo) -> Function {
   // Param 0: env_ptr (i32)
-  // Params 1..=N: info.param_types
-  let mut f = Function::new([]);
+  // Params 1..=N: info.param_types (CallDynamic always passes Owned arguments)
+  let has_borrowed = info.borrowed_heap_params.iter().any(|&b| b);
+  let mut f = if has_borrowed {
+    Function::new([(1, info.ret_type)])
+  } else {
+    Function::new([])
+  };
   f.instruction(&Instruction::LocalGet(0));
   f.instruction(&Instruction::Call(FN_RC_DROP));
   for i in 0..info.param_types.len() {
     f.instruction(&Instruction::LocalGet((1 + i) as u32));
   }
   f.instruction(&Instruction::Call(info.func_idx));
+  if has_borrowed {
+    let ret_tmp = (1 + info.param_types.len()) as u32;
+    f.instruction(&Instruction::LocalSet(ret_tmp));
+    for (i, &is_borrowed) in info.borrowed_heap_params.iter().enumerate() {
+      if is_borrowed {
+        f.instruction(&Instruction::LocalGet((1 + i) as u32));
+        f.instruction(&Instruction::Call(FN_RC_DROP));
+      }
+    }
+    f.instruction(&Instruction::LocalGet(ret_tmp));
+  }
   f.instruction(&Instruction::End);
   f
 }
@@ -11747,12 +11771,14 @@ fn build_rt_any_eq_borrow(
         idx: 0,
         ty: any_ty.clone(),
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: calcit_core::perceus_rc::ParamOwnership::Owned,
       },
       PerceusParam {
         sym: Arc::from("b"),
         idx: 1,
         ty: any_ty,
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: calcit_core::perceus_rc::ParamOwnership::Owned,
       },
     ],
     rest_param: None,
@@ -11836,12 +11862,14 @@ fn build_rt_dispatch_eq_borrow(
         idx: 0,
         ty: any_ty.clone(),
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: calcit_core::perceus_rc::ParamOwnership::Owned,
       },
       PerceusParam {
         sym: Arc::from("b"),
         idx: 1,
         ty: any_ty,
         ownership: RcOwnershipClass::HeapManaged,
+        param_ownership: calcit_core::perceus_rc::ParamOwnership::Owned,
       },
     ],
     rest_param: None,
@@ -12777,6 +12805,7 @@ fn build_rt_dispatch_hash_borrow(
       idx: 0,
       ty: any_ty,
       ownership: RcOwnershipClass::HeapManaged,
+      param_ownership: calcit_core::perceus_rc::ParamOwnership::Owned,
     }],
     rest_param: None,
     return_ty: Arc::new(CalcitTypeAnnotation::Bool),
@@ -14827,8 +14856,10 @@ impl<'a> FnCodegen<'a> {
     let len_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(len_tmp));
 
-    self.emit(Instruction::LocalGet(xs_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
+    if !xs_expr.borrowed {
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
 
     self.emit(Instruction::LocalGet(len_tmp));
     self.emit(Instruction::F64ConvertI32U);
@@ -14844,8 +14875,10 @@ impl<'a> FnCodegen<'a> {
     let res_tmp = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(res_tmp));
 
-    self.emit(Instruction::LocalGet(xs_tmp));
-    self.emit(Instruction::Call(FN_RC_DROP));
+    if !xs_expr.borrowed {
+      self.emit(Instruction::LocalGet(xs_tmp));
+      self.emit(Instruction::Call(FN_RC_DROP));
+    }
 
     self.emit(Instruction::LocalGet(res_tmp));
     Ok(())
@@ -17680,10 +17713,10 @@ impl<'a> FnCodegen<'a> {
       let b_loc = self.alloc_local(rhs_ty);
       self.emit(Instruction::LocalSet(b_loc));
 
-      let (any_loc, concrete_loc, concrete_ty, concrete_vt, concrete_own) = if a_is_any {
-        (a_loc, b_loc, eff_b.as_ref(), rhs_ty, b_own)
+      let (any_loc, any_borrowed, concrete_loc, concrete_borrowed, concrete_ty, concrete_vt, concrete_own) = if a_is_any {
+        (a_loc, args[0].borrowed, b_loc, args[1].borrowed, eff_b.as_ref(), rhs_ty, b_own)
       } else {
-        (b_loc, a_loc, eff_a.as_ref(), lhs_ty, a_own)
+        (b_loc, args[1].borrowed, a_loc, args[0].borrowed, eff_a.as_ref(), lhs_ty, a_own)
       };
 
       let eq_res = self.alloc_local(ValType::I32);
@@ -17708,9 +17741,11 @@ impl<'a> FnCodegen<'a> {
       }
       self.emit(Instruction::LocalSet(eq_res));
 
-      self.emit(Instruction::LocalGet(any_loc));
-      self.emit(Instruction::Call(FN_RC_DROP));
-      if concrete_own.is_heap_managed() && concrete_vt == ValType::I32 {
+      if !any_borrowed {
+        self.emit(Instruction::LocalGet(any_loc));
+        self.emit(Instruction::Call(FN_RC_DROP));
+      }
+      if concrete_own.is_heap_managed() && concrete_vt == ValType::I32 && !concrete_borrowed {
         self.emit(Instruction::LocalGet(concrete_loc));
         self.emit(Instruction::Call(FN_RC_DROP));
       }
@@ -17742,13 +17777,13 @@ impl<'a> FnCodegen<'a> {
         && scalar_family(eff_a.as_ref()) != scalar_family(eff_b.as_ref()))
     {
       self.emit_expr(&args[0])?;
-      if a_own.is_heap_managed() && lhs_ty == ValType::I32 {
+      if a_own.is_heap_managed() && lhs_ty == ValType::I32 && !args[0].borrowed {
         self.emit(Instruction::Call(FN_RC_DROP));
       } else {
         self.emit(Instruction::Drop);
       }
       self.emit_expr(&args[1])?;
-      if b_own.is_heap_managed() && rhs_ty == ValType::I32 {
+      if b_own.is_heap_managed() && rhs_ty == ValType::I32 && !args[1].borrowed {
         self.emit(Instruction::Call(FN_RC_DROP));
       } else {
         self.emit(Instruction::Drop);
@@ -17787,11 +17822,11 @@ impl<'a> FnCodegen<'a> {
     let eq_res = self.alloc_local(ValType::I32);
     self.emit(Instruction::LocalSet(eq_res));
 
-    if a_own.is_heap_managed() {
+    if a_own.is_heap_managed() && !args[0].borrowed {
       self.emit(Instruction::LocalGet(a));
       self.emit(Instruction::Call(FN_RC_DROP));
     }
-    if b_own.is_heap_managed() {
+    if b_own.is_heap_managed() && !args[1].borrowed {
       self.emit(Instruction::LocalGet(b));
       self.emit(Instruction::Call(FN_RC_DROP));
     }
@@ -17924,11 +17959,11 @@ impl<'a> FnCodegen<'a> {
         let eq_res = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(eq_res));
 
-        if effective_ownership(args[0].ownership, eff_a.as_ref()).is_heap_managed() {
+        if effective_ownership(args[0].ownership, eff_a.as_ref()).is_heap_managed() && !args[0].borrowed {
           self.emit(Instruction::LocalGet(a));
           self.emit(Instruction::Call(FN_RC_DROP));
         }
-        if effective_ownership(args[1].ownership, eff_b.as_ref()).is_heap_managed() {
+        if effective_ownership(args[1].ownership, eff_b.as_ref()).is_heap_managed() && !args[1].borrowed {
           self.emit(Instruction::LocalGet(b));
           self.emit(Instruction::Call(FN_RC_DROP));
         }
@@ -17976,15 +18011,146 @@ impl<'a> FnCodegen<'a> {
         self.emit_expr(&args[1])?;
         let b = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(b));
-        self.emit(Instruction::LocalGet(a));
-        self.emit(Instruction::LocalGet(b));
-        self.emit(Instruction::Call(FN_STR_CONCAT));
+        if args[0].borrowed || args[1].borrowed {
+          let len_a = self.alloc_local(ValType::I32);
+          let len_b = self.alloc_local(ValType::I32);
+          let total_len = self.alloc_local(ValType::I32);
+          let aligned_bytes = self.alloc_local(ValType::I32);
+          let dst = self.alloc_local(ValType::I32);
+
+          self.emit(Instruction::LocalGet(a));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::LocalSet(len_a));
+
+          self.emit(Instruction::LocalGet(b));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::LocalSet(len_b));
+
+          self.emit(Instruction::LocalGet(len_a));
+          self.emit(Instruction::LocalGet(len_b));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalTee(total_len));
+
+          self.emit(Instruction::I32Const(19));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Const(-8));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::LocalTee(aligned_bytes));
+
+          self.emit(Instruction::Call(FN_ALLOC));
+          self.emit(Instruction::LocalTee(dst));
+          self.emit(Instruction::LocalGet(aligned_bytes));
+          self.emit(Instruction::I32Const(16));
+          self.emit(Instruction::I32Shl);
+          self.emit(Instruction::I32Const(DESC_STRING & 0xFFFF));
+          self.emit(Instruction::I32Or);
+          self.emit(Instruction::I32Store(mem_i32(4)));
+
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::LocalGet(total_len));
+          self.emit(Instruction::I32Store(mem_i32(8)));
+
+          self.emit(Instruction::LocalGet(len_a));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32GtU);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(a));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(len_a));
+          self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+
+          self.emit(Instruction::LocalGet(len_b));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::I32GtU);
+          self.emit(Instruction::If(BlockType::Empty));
+          self.block_depth += 1;
+          self.emit(Instruction::LocalGet(dst));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(len_a));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(b));
+          self.emit(Instruction::I32Const(12));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalGet(len_b));
+          self.emit(Instruction::MemoryCopy { dst_mem: 0, src_mem: 0 });
+          self.emit(Instruction::End);
+          self.block_depth -= 1;
+
+          if !args[0].borrowed {
+            self.emit(Instruction::LocalGet(a));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+          if !args[1].borrowed {
+            self.emit(Instruction::LocalGet(b));
+            self.emit(Instruction::Call(FN_RC_DROP));
+          }
+          self.emit(Instruction::LocalGet(dst));
+        } else {
+          self.emit(Instruction::LocalGet(a));
+          self.emit(Instruction::LocalGet(b));
+          self.emit(Instruction::Call(FN_STR_CONCAT));
+        }
         Ok(())
       }
       CalcitProc::NativeStrCount => {
         self.expect_arity("&str:count", args, 1)?;
-        self.emit_expr(&args[0])?;
-        self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+        if args[0].borrowed {
+          self.emit_expr(&args[0])?;
+          let s_tmp = self.alloc_local(ValType::I32);
+          let len_tmp = self.alloc_local(ValType::I32);
+          let i_tmp = self.alloc_local(ValType::I32);
+          let chars_tmp = self.alloc_local(ValType::I32);
+          self.emit(Instruction::LocalTee(s_tmp));
+          self.emit(Instruction::I32Load(mem_i32(8)));
+          self.emit(Instruction::LocalSet(len_tmp));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(i_tmp));
+          self.emit(Instruction::I32Const(0));
+          self.emit(Instruction::LocalSet(chars_tmp));
+
+          self.emit(Instruction::Block(BlockType::Empty));
+          self.emit(Instruction::Loop(BlockType::Empty));
+          self.block_depth += 2;
+          self.emit(Instruction::LocalGet(i_tmp));
+          self.emit(Instruction::LocalGet(len_tmp));
+          self.emit(Instruction::I32GeU);
+          self.emit(Instruction::BrIf(1));
+
+          self.emit(Instruction::LocalGet(chars_tmp));
+          self.emit(Instruction::LocalGet(s_tmp));
+          self.emit(Instruction::LocalGet(i_tmp));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::I32Load8U(mem_u8(12)));
+          self.emit(Instruction::I32Const(0xC0));
+          self.emit(Instruction::I32And);
+          self.emit(Instruction::I32Const(0x80));
+          self.emit(Instruction::I32Ne);
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(chars_tmp));
+
+          self.emit(Instruction::LocalGet(i_tmp));
+          self.emit(Instruction::I32Const(1));
+          self.emit(Instruction::I32Add);
+          self.emit(Instruction::LocalSet(i_tmp));
+          self.emit(Instruction::Br(0));
+          self.emit(Instruction::End);
+          self.emit(Instruction::End);
+          self.block_depth -= 2;
+
+          self.emit(Instruction::LocalGet(chars_tmp));
+          self.emit(Instruction::F64ConvertI32U);
+        } else {
+          self.emit_expr(&args[0])?;
+          self.emit(Instruction::Call(FN_STR_CHAR_COUNT));
+        }
         Ok(())
       }
       CalcitProc::NativeStrUtf8ByteCount => {
@@ -17995,8 +18161,10 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Load(mem_i32(8)));
         let len_tmp = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(len_tmp));
-        self.emit(Instruction::LocalGet(s_tmp));
-        self.emit(Instruction::Call(FN_RC_DROP));
+        if !args[0].borrowed {
+          self.emit(Instruction::LocalGet(s_tmp));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
         self.emit(Instruction::LocalGet(len_tmp));
         self.emit(Instruction::F64ConvertI32U);
         Ok(())
@@ -18010,8 +18178,10 @@ impl<'a> FnCodegen<'a> {
         self.emit(Instruction::I32Eqz);
         let z_tmp = self.alloc_local(ValType::I32);
         self.emit(Instruction::LocalSet(z_tmp));
-        self.emit(Instruction::LocalGet(s_tmp));
-        self.emit(Instruction::Call(FN_RC_DROP));
+        if !args[0].borrowed {
+          self.emit(Instruction::LocalGet(s_tmp));
+          self.emit(Instruction::Call(FN_RC_DROP));
+        }
         self.emit(Instruction::LocalGet(z_tmp));
         Ok(())
       }
@@ -32890,7 +33060,7 @@ mod tests {
           :examples $ []
           :schema nil
         'upgrade $ %{} 'CodeEntry (:doc |)
-          :code $ quote $ defn upgrade (s)
+          :code $ quote $ defwasm-export upgrade (s)
             BigMsg :triple 10 20 12
           :examples $ []
           :schema $ quote $ Fn SmallMsg (-> BigMsg)
@@ -32939,6 +33109,7 @@ mod tests {
       let forced_reuse = PerceusExpr {
         ty: big_ty.clone(),
         ownership: RcOwnershipClass::HeapManaged,
+        borrowed: false,
         kind: PerceusExprKind::DropReuse {
           local: s_param.local(),
           ty: s_param.ty,
@@ -32946,6 +33117,7 @@ mod tests {
           body: Box::new(PerceusExpr {
             ty: big_ty.clone(),
             ownership: RcOwnershipClass::HeapManaged,
+            borrowed: false,
             kind: PerceusExprKind::ReuseAlloc {
               token: tok,
               layout: ReuseLayout::Enum {
@@ -33092,6 +33264,187 @@ mod tests {
       live_fn.call(&mut store, ()).expect("post-drop-globals live_allocs"),
       0,
       "dropping module defref roots must bring live_allocs to 0"
+    );
+  }
+
+  #[test]
+  fn borrow_inference_aliasing_scc_recur_closure_trampoline_and_zero_leak_stress() {
+    let snapshot = r#"
+{} (:about |) (:package |demo.borrow) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.borrow/main!) (:mode :native) (:reload-fn 'demo.borrow/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.borrow
+    %{} 'FileEntry
+      :defs $ {}
+        'Point $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Point (:x Number) (:y Number)
+          :examples $ []
+          :schema nil
+        'sneaky $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky (borrowed-p owned-p)
+            let
+                updated $ &struct:assoc owned-p :x 999
+              &+ (&* (:x borrowed-p) 1000) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'sneaky-rev $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn sneaky-rev (owned-p borrowed-p)
+            let
+                updated $ &struct:assoc owned-p :x 999
+              &+ (&* (:x borrowed-p) 1000) (:x updated)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'read-pair $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn read-pair (a b)
+            &+ (:x a) (:y b)
+          :examples $ []
+          :schema $ quote $ Fn Point Point (-> Number)
+        'str-len-borrowed $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn str-len-borrowed (s)
+            &str:count s
+          :examples $ []
+          :schema $ quote $ Fn String (-> Number)
+        'apply-str-fn $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn apply-str-fn (f s)
+            f s
+          :examples $ []
+          :schema $ quote $ Fn (Fn String (-> Number)) String (-> Number)
+        'swap-read $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn swap-read (n a b acc)
+            if (&<= n 0) acc
+              recur (&- n 1) b a (&+ acc (&+ (&str:count a) (&str:utf8-byte-count b)))
+          :examples $ []
+          :schema $ quote $ Fn Number String String Number (-> Number)
+        'repeat-str $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn repeat-str (n acc suffix)
+            if (&<= n 0) (&str:count acc)
+              recur (&- n 1) (&str:concat acc suffix) suffix
+          :examples $ []
+          :schema $ quote $ Fn Number String String (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                p1 $ Point :x 10 :y 20
+                r1 $ sneaky p1 p1
+                p2 $ Point :x 11 :y 22
+                r2 $ sneaky-rev p2 p2
+                r3 $ read-pair (Point :x 3 :y 4) (Point :x 5 :y 6)
+                r4 $ apply-str-fn str-len-borrowed |hello-trampoline
+                r5 $ swap-read 1000 |ab |xyz 0
+                r6 $ repeat-str 200 | |xy
+              &+ r1 (&+ r2 (&+ r3 (&+ r4 (&+ r5 r6))))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.borrow
+"#;
+    let perceus = compile_snapshot_to_perceus(
+      snapshot,
+      "demo.borrow",
+      &[
+        "Point",
+        "sneaky",
+        "sneaky-rev",
+        "read-pair",
+        "str-len-borrowed",
+        "apply-str-fn",
+        "swap-read",
+        "repeat-str",
+        "main!",
+      ],
+    );
+    assert!(
+      perceus.stats.borrowed_params >= 7,
+      "expected >= 7 inferred borrowed params, got {}",
+      perceus.stats.borrowed_params
+    );
+
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.borrow".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit borrow wasm");
+    let metrics = run_wasm_main_f64(&wasm);
+    // r1 = 10*1000 + 999 = 10999 (proves borrowed-p was NOT overwritten by DropReuse on owned-p!)
+    // r2 = 11*1000 + 999 = 11999
+    // r3 = 3 + 6 = 9
+    // r4 = 16 ("hello-trampoline")
+    // r5 = 1000 * (2 + 3) = 5000
+    // r6 = 200 * 2 = 400
+    // total = 10999 + 11999 + 9 + 16 + 5000 + 400 = 28423
+    assert_eq!(metrics.result, 28423.0);
+    assert_eq!(
+      metrics.live_allocs, 0,
+      "zero leaks across borrowed aliasing, trampolines, and recur loops"
+    );
+  }
+
+  #[test]
+  fn container_rc1_inplace_list_assoc_and_loop_foldl_reuse_zero_leaks() {
+    let snapshot = r#"
+{} (:about |) (:package |demo.inplace) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.inplace/main!) (:mode :native) (:reload-fn 'demo.inplace/main!)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.inplace
+    %{} 'FileEntry
+      :defs $ {}
+        'assoc-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn assoc-loop (n xs)
+            if (&<= n 0) xs
+              recur (&- n 1) (&list:assoc xs 1 (&str:concat |v |x))
+          :examples $ []
+          :schema $ quote $ Fn Number (List String) (-> (List String))
+        'append-loop $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn append-loop (n xs)
+            if (&<= n 0) xs
+              recur (&- n 1) (append xs n)
+          :examples $ []
+          :schema $ quote $ Fn Number (List Number) (-> (List Number))
+        'main! $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn main! ()
+            let
+                unique-xs $ assoc-loop 500 ([] |a |b |c)
+                shared-base $ [] |orig0 |orig1
+                shared-next $ &list:assoc shared-base 1 |mutated
+                built $ append-loop 100 ([] 0)
+                folded $ foldl ([] 1 2 3 4 5) ([] 0)
+                  fn (acc x) (append acc x)
+                ok-shared $ if (&= (nth shared-base 1) (Option :some |orig1)) 1 0
+                ok-next $ if (&= (nth shared-next 1) (Option :some |mutated)) 1 0
+              &+ (&list:count unique-xs)
+                &+ (&list:count built)
+                  &+ (&list:count folded) (&+ ok-shared ok-next)
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.inplace
+"#;
+    let perceus = compile_snapshot_to_perceus(snapshot, "demo.inplace", &["assoc-loop", "append-loop", "main!"]);
+    let wasm = emit_perceus_program_to_wasm(
+      &perceus,
+      &PerceusWasmOptions {
+        entry: Some(("demo.inplace".to_owned(), "main!".to_owned())),
+        ..Default::default()
+      },
+    )
+    .expect("emit inplace wasm");
+    let metrics = run_wasm_main_f64(&wasm);
+    // unique-xs len = 3, built len = 101, folded len = 6, ok-shared = 1, ok-next = 1 => 112
+    assert_eq!(metrics.result, 112.0);
+    assert_eq!(metrics.live_allocs, 0, "zero leaks across rc==1 &list:assoc, append, and foldl");
+    assert!(
+      metrics.reuse_hits >= 550,
+      "expected >= 550 rc==1 container in-place reuse hits (500 assoc + append/foldl), got {}",
+      metrics.reuse_hits
     );
   }
 }
