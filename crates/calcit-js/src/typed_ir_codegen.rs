@@ -10515,7 +10515,8 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
     ? (node.name || (node.id.includes("/") ? node.id.slice(node.id.lastIndexOf("/") + 1) : node.id))
     : null;
   const preserveExactWireEnum = node?.k === "enum" && $isEnum(rawVal) && (rawVal.__enum === node.id || rawVal.__enum === shortEnumExpected);
-  const val = (!fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum)
+  const unwrappedClosedWire = !fromWire && $isClosedWireEnum(rawVal) && node?.k !== "union" && node?.k !== "map_option" && !preserveExactWireEnum;
+  const val = unwrappedClosedWire
     ? (node?.k === "dynamic" ? $unwrapClosedWireEnum(rawVal, path, depth) : $unwrapClosedWireShallow(rawVal, node?.k === "struct", path))
     : rawVal;
   switch (node.k) {
@@ -10675,23 +10676,30 @@ function $decodeWithNode(rawVal, nodeIdx, nodes, path, fromWire = true, depth = 
       const isMap = val instanceof Map;
       const isPlain = val !== null && typeof val === "object" && !Array.isArray(val) && !isMap && !$isStruct(val) && !$isEnum(val);
       if (!isMap && !isPlain) throw new Error(`${path}: expected map or struct for ${node.id}, got ${$typeLabel(val)}`);
-      const expectedFields = new Set(node.fields.map(([fName]) => fName));
-      if (isMap) {
-        for (const k of val.keys()) {
-          let keyName = null;
-          if (typeof k === "symbol" && (Symbol.keyFor(k) ?? "").startsWith(":")) {
-            keyName = (Symbol.keyFor(k) ?? "").slice(1);
-          } else if (typeof k === "string") {
-            keyName = k;
+      if (!unwrappedClosedWire) {
+        const expectedFields = new Set(node.fields.map(([fName]) => fName));
+        if (isMap) {
+          const seenFields = new Set();
+          for (const k of val.keys()) {
+            let keyName = null;
+            if (typeof k === "symbol" && (Symbol.keyFor(k) ?? "").startsWith(":")) {
+              keyName = (Symbol.keyFor(k) ?? "").slice(1);
+            } else if (typeof k === "string") {
+              keyName = k;
+            }
+            if (keyName === null || !expectedFields.has(keyName)) {
+              throw new Error(`${path}: unexpected field ${$toStr(k)} for ${node.id}`);
+            }
+            if (seenFields.has(keyName)) {
+              throw new Error(`${path}: duplicate field :${keyName} for ${node.id}`);
+            }
+            seenFields.add(keyName);
           }
-          if (keyName === null || !expectedFields.has(keyName)) {
-            throw new Error(`${path}: unexpected field ${$toStr(k)} for ${node.id}`);
-          }
-        }
-      } else {
-        for (const k of Object.keys(val)) {
-          if (!expectedFields.has(k)) {
-            throw new Error(`${path}: unexpected field :${k} for ${node.id}`);
+        } else {
+          for (const k of Object.keys(val)) {
+            if (!expectedFields.has(k)) {
+              throw new Error(`${path}: unexpected field :${k} for ${node.id}`);
+            }
           }
         }
       }
