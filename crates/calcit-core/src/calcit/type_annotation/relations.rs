@@ -1253,9 +1253,14 @@ pub(super) fn bounded_plain_type_relation<'a>(
       },
       (Type::TypeRef(actual_name, actual_args), Type::TypeRef(expected_name, expected_args)) => {
         if actual_name != expected_name
-          && let (Some(actual_alias), Some(expected_alias)) = (actual.resolve_schema_alias(), expected.resolve_schema_alias())
-          && !matches!(actual_alias.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_))
-          && !matches!(expected_alias.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_))
+          && (actual.expand_single_type_alias().is_some()
+            || expected.expand_single_type_alias().is_some()
+            || (actual
+              .resolve_schema_alias()
+              .is_some_and(|a| !matches!(a.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_)))
+              && expected
+                .resolve_schema_alias()
+                .is_some_and(|e| !matches!(e.as_ref(), Type::StructDef(_) | Type::EnumDef(_) | Type::Custom(_)))))
         {
           // Let the guarded alias-aware relation compare the expanded shapes.
           return Ok(None);

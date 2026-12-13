@@ -14731,4 +14731,52 @@ console.log(JSON.stringify({ beforeMain, initRes, dupErr, reloadRes, missingErr 
       assert_eq!(stdout, "28");
     }
   }
+
+  #[test]
+  fn generic_external_host_method_returning_ref_preserves_type_relationship_in_typed_js() {
+    let _guard = calcit_core::program::lock_program_test_state();
+    let snapshot_text = r#"
+{} (:about |) (:package |demo.hooks) (:version |0.1.0)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.hooks/use-atom) (:mode :js) (:reload-fn 'demo.hooks/use-atom) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.hooks
+    %{} 'FileEntry
+      :defs $ {}
+        'ReactHooksHost $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defexternal ReactHooksHost (:target :browser)
+            .use-cell $ Fn ReactHooksHost T (-> T) (:generics T)
+            .use-ref-cell $ Fn ReactHooksHost (Ref Cell) (-> (Ref Cell)) (:generics Cell)
+          :examples $ []
+          :schema $ quote Trait
+        'AtomState $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct AtomState (T)
+            :cell $ Ref T
+          :examples $ []
+          :schema $ quote StructDef
+        'use-atom $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn use-atom (hooks value)
+            let
+                host $ js-cast hooks ReactHooksHost
+                cell $ .use-cell host $ ref value
+                cell2 $ .use-ref-cell host cell
+              AtomState :cell cell2
+          :examples $ []
+          :schema $ quote $ Fn JsObject T (-> (AtomState T)) (:generics T) (:features :js-ffi)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.hooks
+"#;
+    let ir = compile_and_lower_snapshot(snapshot_text, "demo.hooks", &["ReactHooksHost", "AtomState", "use-atom"]);
+    calcit_core::typed_ir::validate_reachable_typed_js_target(&ir, &[("demo.hooks", "use-atom")])
+      .unwrap_or_else(|err| panic!("generic external host method returning Ref must pass JS-target validation, got: {err:#?}"));
+    let js = emit_typed_program_to_js(&ir).expect("emit generic external host method typed JS");
+    if let Some(stdout) = run_in_node(
+      &js,
+      "const host = { useCell: (x) => x, useRefCell: (x) => x }; const state = use_atom(host, 42); console.log(JSON.stringify(state.cell.value));",
+    ) {
+      assert_eq!(stdout, "42");
+    }
+  }
 }

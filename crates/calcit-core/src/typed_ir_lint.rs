@@ -5375,6 +5375,7 @@ fn verify_match_expr(
   let is_open_adhoc_enum = is_anonymous_enum_def(&resolved_enum);
 
   let mut covered_variants: HashSet<EdnTag> = HashSet::new();
+  let mut covered_open_variants: HashSet<(EdnTag, usize)> = HashSet::new();
   let mut has_wildcard = false;
   let mut joined_arm_ty: Option<Arc<CalcitTypeAnnotation>> = None;
 
@@ -5392,14 +5393,20 @@ fn verify_match_expr(
         let known_idx = resolved_enum.variants().iter().position(|v| v.tag == *tag);
         let Some(expected_idx) = known_idx.filter(|_| !is_open_adhoc_enum) else {
           if is_open_adhoc_enum {
-            let matches_known_shape = known_idx.is_none_or(|k| resolved_enum.variants()[k].payload_types().len() == bindings.len());
-            if matches_known_shape && !covered_variants.insert(tag.clone()) {
+            if !covered_open_variants.insert((tag.clone(), bindings.len())) {
               push_err(
                 errors,
                 owner,
                 CoreLintErrorKind::InvalidMatch,
-                format!("duplicate `match` arm for variant `:{tag}` on enum `{}`", resolved_enum.name()),
+                format!(
+                  "duplicate `match` arm for variant `:{tag}` (arity {}) on enum `{}`",
+                  bindings.len(),
+                  resolved_enum.name()
+                ),
               );
+            }
+            if known_idx.is_some_and(|k| resolved_enum.variants()[k].payload_types().len() == bindings.len()) {
+              covered_variants.insert(tag.clone());
             }
             for binding in bindings {
               if !ctx.allow_decode_dyn && contains_dynamic_type(&binding.ty) {
@@ -14502,5 +14509,275 @@ mod tests {
       panic!("concat with two struct-tuple lists must recover via return hint in Core Lint, got errors: {errs:#?}");
     });
     assert!(report.definitions_checked >= 3);
+  }
+
+  #[test]
+  fn deftype_parameterized_enum_and_struct_alias_equivalence_in_preprocess_and_core_lint() {
+    let _guard = program::lock_program_test_state();
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.alias/run) (:mode :native) (:reload-fn 'demo.alias/run) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.alias
+    %{} 'FileEntry
+      :defs $ {}
+        'NumResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NumResult (Result Number String)
+          :examples $ []
+          :schema $ quote TypeAlias
+        'Box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defstruct Box (T)
+            :value T
+          :examples $ []
+          :schema $ quote StructDef
+        'NumBox $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NumBox (Box Number)
+          :examples $ []
+          :schema $ quote TypeAlias
+        'accept-num-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-num-result (r)
+            match r
+              (:ok n) n
+              (:err _) 0
+          :examples $ []
+          :schema $ quote $ Fn NumResult (-> Number)
+        'return-num-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn return-num-result (ok?)
+            if ok? (Result :ok 42) (Result :err |bad)
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> NumResult)
+        'accept-raw-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-raw-result (r)
+            match r
+              (:ok n) n
+              (:err _) 0
+          :examples $ []
+          :schema $ quote $ Fn (Result Number String) (-> Number)
+        'return-raw-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn return-raw-result (r)
+            , r
+          :examples $ []
+          :schema $ quote $ Fn NumResult (-> (Result Number String))
+        'accept-num-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-num-box (b)
+            accept-raw-box b
+          :examples $ []
+          :schema $ quote $ Fn NumBox (-> Number)
+        'return-num-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn return-num-box (n)
+            Box :value n
+          :examples $ []
+          :schema $ quote $ Fn Number (-> NumBox)
+        'accept-raw-box $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-raw-box (b)
+            :value b
+          :examples $ []
+          :schema $ quote $ Fn (Box Number) (-> Number)
+        'run $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn run ()
+            let
+                raw-res $ if true (Result :ok 10) (Result :err |err)
+                aliased-res $ return-num-result true
+                a $ accept-num-result raw-res
+                b $ accept-raw-result aliased-res
+                c $ accept-raw-result (return-raw-result aliased-res)
+                d $ accept-num-box (Box :value 5)
+                e $ accept-raw-box (return-num-box 7)
+              &+ a (&+ b (&+ c (&+ d e)))
+          :examples $ []
+          :schema $ quote $ Fn (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.alias
+"#;
+    let edn = cirru_edn::parse(snapshot).expect("parse snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from(["demo.alias".to_owned()]);
+    preprocess::set_project_namespaces(&project_ns);
+    let extracted = program::extract_program_data(&snap).expect("extract program data");
+    *program::PROGRAM_CODE_DATA.write().expect("write program data") = extracted;
+    let core_warnings = RefCell::new(vec![]);
+    preprocess::ensure_ns_def_compiled(
+      crate::calcit::CORE_NS,
+      crate::calcit::BUILTIN_IMPLS_ENTRY,
+      &core_warnings,
+      &CallStackList::default(),
+    )
+    .expect("bootstrap core impls");
+    let warnings = RefCell::new(vec![]);
+    for def in [
+      "Box",
+      "accept-num-result",
+      "return-num-result",
+      "accept-raw-result",
+      "return-raw-result",
+      "accept-num-box",
+      "return-num-box",
+      "accept-raw-box",
+      "run",
+    ] {
+      preprocess::ensure_ns_def_compiled("demo.alias", def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|e| panic!("preprocess demo.alias/{def} failed: {e}"));
+    }
+    let user_warnings: Vec<_> = warnings
+      .borrow()
+      .iter()
+      .filter(|w| w.location().ns.as_ref() == "demo.alias")
+      .cloned()
+      .collect();
+    assert!(
+      user_warnings.is_empty(),
+      "deftype alias equivalence must not produce preprocess warnings, got: {user_warnings:#?}"
+    );
+    let compiled = program::clone_compiled_program_snapshot().expect("clone compiled snapshot");
+    let lowered = lower_compiled_program(&compiled, Some(&project_ns)).expect("lower to Typed Core IR");
+    {
+      let mut data = program::PROGRAM_CODE_DATA.write().expect("clear program data");
+      *data = Default::default();
+    }
+    let report = verify_typed_program(&lowered).unwrap_or_else(|errs| {
+      panic!("deftype alias equivalence must pass Core Lint, got errors: {errs:#?}");
+    });
+    assert!(report.definitions_checked >= 8);
+  }
+
+  #[test]
+  fn deftype_parameterized_enum_alias_rejects_mismatched_type_args_in_preprocess() {
+    let _guard = program::lock_program_test_state();
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.alias_bad/bad-call) (:mode :native) (:reload-fn 'demo.alias_bad/bad-call) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.alias_bad
+    %{} 'FileEntry
+      :defs $ {}
+        'NumResult $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ deftype NumResult (Result Number String)
+          :examples $ []
+          :schema $ quote TypeAlias
+        'accept-num-result $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn accept-num-result (r)
+            match r
+              (:ok n) n
+              (:err _) 0
+          :examples $ []
+          :schema $ quote $ Fn NumResult (-> Number)
+        'bad-call $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn bad-call (r)
+            accept-num-result r
+          :examples $ []
+          :schema $ quote $ Fn (Result String Number) (-> Number)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.alias_bad
+"#;
+    let edn = cirru_edn::parse(snapshot).expect("parse snapshot");
+    let mut snap = crate::snapshot::load_snapshot_data(&edn, "calcit.cirru").expect("load snapshot");
+    let core = crate::load_core_snapshot().expect("load core snapshot");
+    for (core_ns, file) in core.files {
+      snap.files.entry(core_ns).or_insert(file);
+    }
+    let project_ns: HashSet<String> = HashSet::from(["demo.alias_bad".to_owned()]);
+    preprocess::set_project_namespaces(&project_ns);
+    let extracted = program::extract_program_data(&snap).expect("extract program data");
+    *program::PROGRAM_CODE_DATA.write().expect("write program data") = extracted;
+    let core_warnings = RefCell::new(vec![]);
+    preprocess::ensure_ns_def_compiled(
+      crate::calcit::CORE_NS,
+      crate::calcit::BUILTIN_IMPLS_ENTRY,
+      &core_warnings,
+      &CallStackList::default(),
+    )
+    .expect("bootstrap core impls");
+    let warnings = RefCell::new(vec![]);
+    for def in ["accept-num-result", "bad-call"] {
+      preprocess::ensure_ns_def_compiled("demo.alias_bad", def, &warnings, &CallStackList::default())
+        .unwrap_or_else(|e| panic!("preprocess demo.alias_bad/{def} failed: {e}"));
+    }
+    let has_mismatch = warnings.borrow().iter().any(|w| w.code() == Some("E_FN_ARG_TYPE_MISMATCH"));
+    assert!(
+      has_mismatch,
+      "Result<String, Number> passed to NumResult (Result<Number, String>) must emit E_FN_ARG_TYPE_MISMATCH, got: {:#?}",
+      warnings.borrow()
+    );
+  }
+
+  #[test]
+  fn anonymous_enum_multi_arity_dyn_arms_pass_core_lint() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.anon/anon-multi) (:mode :native) (:reload-fn 'demo.anon/anon-multi) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.anon
+    %{} 'FileEntry
+      :defs $ {}
+        'anon-multi $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn anon-multi (flag)
+            let
+                x $ if flag (:: :a) (:: :b 1)
+              match x
+                (:dyn) 1
+                (:dyn _a) 2
+                (:dyn _a _b) 3
+                _ 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number) (:open :decode)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.anon
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.anon", &["anon-multi"]);
+    let (js_report, js_errs) = lint_typed_program_for_js(&lowered);
+    assert!(
+      js_errs.is_empty(),
+      "multi-arity AnonymousEnum :dyn arms with (:open :decode) must pass JS-target Core Lint, got errors: {js_errs:#?}"
+    );
+    assert!(js_report.definitions_checked >= 1);
+    let (_, portable_errs) = lint_typed_program(&lowered);
+    assert!(
+      !portable_errs.iter().any(|e| e.kind == CoreLintErrorKind::InvalidMatch),
+      "multi-arity AnonymousEnum :dyn arms must not report InvalidMatch in portable Core Lint, got: {portable_errs:#?}"
+    );
+  }
+
+  #[test]
+  fn anonymous_enum_duplicate_same_arity_arm_rejected_by_core_lint() {
+    let snapshot = r#"{} (:package |demo)
+  :entries $ {} $ :default
+    {} (:description |) (:init-fn 'demo.anon_dup/anon-dup) (:mode :native) (:reload-fn 'demo.anon_dup/anon-dup) (:target :browser)
+      :feature-policy $ {}
+      :modules $ []
+      :type-slots $ {}
+  :files $ {} $ 'demo.anon_dup
+    %{} 'FileEntry
+      :defs $ {}
+        'anon-dup $ %{} 'CodeEntry (:doc |)
+          :code $ quote $ defn anon-dup (flag)
+            let
+                x $ if flag (:: :a 1) (:: :b 2)
+              match x
+                (:dyn _a) 1
+                (:dyn _b) 2
+                _ 0
+          :examples $ []
+          :schema $ quote $ Fn Bool (-> Number) (:open :decode)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.anon_dup
+"#;
+    let lowered = compile_and_lower_snapshot(snapshot, "demo.anon_dup", &["anon-dup"]);
+    let errs = verify_typed_program(&lowered).expect_err("duplicate same-arity :dyn arm must be rejected");
+    assert!(
+      errs
+        .iter()
+        .any(|e| e.kind == CoreLintErrorKind::InvalidMatch && e.message.contains("duplicate `match` arm")),
+      "expected duplicate match arm InvalidMatch error, got: {errs:#?}"
+    );
   }
 }
