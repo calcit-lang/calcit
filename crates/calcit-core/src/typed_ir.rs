@@ -2109,7 +2109,11 @@ fn resolve_named_struct_def(ns: &str, name: &str, schema: &CalcitTypeAnnotation,
     return resolve_named_struct_def(ns, name, schema, base_items);
   }
   if let Some(def) = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])).resolve_to_struct() {
-    return Some(Arc::new(def.with_definition_ref(ns, name)));
+    return Some(Arc::new(if def.definition_ref.is_some() {
+      def
+    } else {
+      def.with_definition_ref(ns, name)
+    }));
   }
   if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeStructNew))) {
     if let Some(Calcit::StructDef(def)) =
@@ -2235,7 +2239,11 @@ fn resolve_named_enum_def(ns: &str, name: &str, schema: &CalcitTypeAnnotation, i
     return resolve_named_enum_def(ns, name, schema, base_items);
   }
   if let Some(def) = CalcitTypeAnnotation::TypeRef(Arc::from(format!("{ns}/{name}")), Arc::new(vec![])).resolve_to_enum() {
-    return Some(Arc::new(def.with_definition_ref(ns, name)));
+    return Some(Arc::new(if def.definition_ref().is_some() {
+      def
+    } else {
+      def.with_definition_ref(ns, name)
+    }));
   }
   if matches!(items.first(), Some(Calcit::Proc(CalcitProc::NativeEnumNew))) {
     if let Some(Calcit::EnumDef(def)) =
@@ -4919,7 +4927,14 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
       if then_ok && else_ok {
         if then_branch.ty == else_branch.ty {
           expr.ty = then_branch.ty.clone();
-        } else if is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_)) {
+        } else if is_dynamic_expr_type(&expr.ty)
+          || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
+          || !expr.ty.as_ref().is_proven_for(expected.as_ref())
+          || (!matches!(then_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+            && !then_branch.ty.as_ref().is_proven_for(expr.ty.as_ref()))
+          || (!matches!(else_branch.ty.as_ref(), CalcitTypeAnnotation::Never)
+            && !else_branch.ty.as_ref().is_proven_for(expr.ty.as_ref()))
+        {
           expr.ty = expected.clone();
         }
       }
@@ -4934,7 +4949,14 @@ fn coerce_expr_to_expected_type(expr: &mut TypedExpr, expected: &Arc<CalcitTypeA
           matches!(arm.body.ty.as_ref(), CalcitTypeAnnotation::Never)
             || (!is_dynamic_expr_type(&arm.body.ty) && arm.body.ty.as_ref().is_proven_for(expected.as_ref()))
         });
-      if all_ok && (is_dynamic_expr_type(&expr.ty) || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))) {
+      if all_ok
+        && (is_dynamic_expr_type(&expr.ty)
+          || matches!(expanded.as_ref(), CalcitTypeAnnotation::Tuple(_))
+          || !expr.ty.as_ref().is_proven_for(expected.as_ref())
+          || arms.iter().any(|arm| {
+            !matches!(arm.body.ty.as_ref(), CalcitTypeAnnotation::Never) && !arm.body.ty.as_ref().is_proven_for(expr.ty.as_ref())
+          }))
+      {
         expr.ty = expected.clone();
       }
       return;
@@ -5202,11 +5224,28 @@ fn infer_homogeneous_type<'a>(tys: impl Iterator<Item = &'a Arc<CalcitTypeAnnota
     match &inferred {
       None => inferred = Some(ty.clone()),
       Some(current) if current == ty => {}
-      Some(current) if current.as_ref().is_proven_for(ty.as_ref()) && ty.as_ref().is_proven_for(current.as_ref()) => {}
-      Some(current) if !is_dynamic_expr_type(current) && !is_dynamic_expr_type(ty) && current.as_ref().is_proven_for(ty.as_ref()) => {
+      Some(current)
+        if !matches!(current.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && !matches!(ty.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && current.as_ref().is_proven_for(ty.as_ref())
+          && ty.as_ref().is_proven_for(current.as_ref()) => {}
+      Some(current)
+        if !is_dynamic_expr_type(current)
+          && !is_dynamic_expr_type(ty)
+          && !matches!(current.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && !matches!(ty.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && (!ty.contains_type_var() || type_has_empty_never_slot(current))
+          && current.as_ref().is_proven_for(ty.as_ref()) =>
+      {
         inferred = Some(ty.clone());
       }
-      Some(current) if !is_dynamic_expr_type(current) && !is_dynamic_expr_type(ty) && ty.as_ref().is_proven_for(current.as_ref()) => {}
+      Some(current)
+        if !is_dynamic_expr_type(current)
+          && !is_dynamic_expr_type(ty)
+          && !matches!(current.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && !matches!(ty.as_ref(), CalcitTypeAnnotation::TypeVar(_))
+          && (!current.contains_type_var() || type_has_empty_never_slot(ty))
+          && ty.as_ref().is_proven_for(current.as_ref()) => {}
       Some(current) => {
         if matches!(current.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
           && matches!(ty.as_ref(), CalcitTypeAnnotation::Number | CalcitTypeAnnotation::Numeric(_))
