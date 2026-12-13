@@ -206,6 +206,8 @@ struct Checker<'a> {
   local_refs: HashSet<(Arc<str>, u16)>,
   /// Locals bound to core functions with open `:pass`-like callback slots.
   local_open_callback_slots: HashMap<(Arc<str>, u16), &'static [usize]>,
+  /// Effects carried by `let`- or `set!`-bound local callback values.
+  local_callback_effects: BoundCallbackEffects,
   /// Static types active in the current lexical scope for method/trait lookup.
   scope_types: super::ScopeTypes,
   /// `(owner, effect)` pairs already reported, one diagnostic each.
@@ -293,6 +295,7 @@ pub(crate) fn check_definition(ns: &str, def: &str, resolved: &Calcit) -> Vec<Lo
     def,
     local_refs: HashSet::new(),
     local_open_callback_slots: HashMap::new(),
+    local_callback_effects: HashMap::new(),
     scope_types,
     reported: HashSet::new(),
     dbg_reported: false,
@@ -362,20 +365,25 @@ impl Checker<'_> {
       Some(Calcit::Syntax(CalcitSyntax::HintFn | CalcitSyntax::Quote, _)) => {}
       Some(Calcit::Syntax(CalcitSyntax::Defn, _)) => self.walk_lambda(items, scope, near),
       Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) => {
-        // Local Ref, HOF-alias, and type bindings only belong inside their
-        // own lexical body; restore the outer state on exit so inner defs do
-        // not leak into outer same-named locals.
+        // Local Ref, HOF-alias, callback-effect, and type bindings only belong
+        // inside their own lexical body; restore the outer state on exit so
+        // inner defs do not leak into outer same-named locals while retaining
+        // `set!` updates to outer unshadowed bindings.
         let saved_refs = self.local_refs.clone();
         let saved_slots = self.local_open_callback_slots.clone();
+        let mut saved_callbacks = self.local_callback_effects.clone();
         let saved_types = self.scope_types.clone();
+        let mut shadowed_sym: Option<Arc<str>> = None;
         if let Some(Calcit::List(binding)) = items.get(1)
           && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
         {
           self.walk(init, scope, near);
-          // Read open-slot and local-ref provenance before `shadow` clears same-named outer bindings.
+          // Read open-slot, local-ref, and callback provenance before `shadow` clears same-named outer bindings.
           let init_slots = self.open_callback_slots_for_expr(init);
           let init_is_local_ref =
             is_ref_constructor(init) || matches!(init, Calcit::Local(src) if self.local_refs.contains(&(src.sym.clone(), src.idx)));
+          let mut init_callback_effects = Vec::new();
+          self.collect_callback_effects(init, &self.local_callback_effects, &self.scope_types, &mut init_callback_effects);
           self.shadow(&local.sym);
           if init_is_local_ref {
             self.local_refs.insert((local.sym.clone(), local.idx));
@@ -383,12 +391,18 @@ impl Checker<'_> {
           if let Some(slots) = init_slots {
             self.local_open_callback_slots.insert((local.sym.clone(), local.idx), slots);
           }
+          if !init_callback_effects.is_empty() {
+            self
+              .local_callback_effects
+              .insert((local.sym.clone(), local.idx), init_callback_effects);
+          }
           let init_type = if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
             local.type_info.clone()
           } else {
             super::type_inference::resolve_type_value(init, &self.scope_types).unwrap_or_else(|| local.type_info.clone())
           };
           self.scope_types.insert(local.sym.clone(), init_type);
+          shadowed_sym = Some(local.sym.clone());
         }
         let body = items.iter().skip(2).collect::<Vec<_>>();
         let ends_with_raise = matches!(body.last(), Some(Calcit::List(last)) if matches!(last.first(), Some(Calcit::Proc(CalcitProc::Raise | CalcitProc::Unreachable | CalcitProc::NativeUnreachable))));
@@ -400,8 +414,12 @@ impl Checker<'_> {
           self.walk(item, scope, near);
         }
         self.failure_report = previous;
+        merge_outer_callback_effects(&mut saved_callbacks, &self.local_callback_effects, |sym| {
+          shadowed_sym.as_ref() == Some(sym)
+        });
         self.local_refs = saved_refs;
         self.local_open_callback_slots = saved_slots;
+        self.local_callback_effects = saved_callbacks;
         self.scope_types = saved_types;
       }
       Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
@@ -409,16 +427,28 @@ impl Checker<'_> {
           self.walk(scrutinee, scope, near);
         }
         if let Some(branches) = super::type_inference::preprocessed_match_branches(items) {
+          let base_refs = self.local_refs.clone();
+          let base_slots = self.local_open_callback_slots.clone();
+          let base_callbacks = self.local_callback_effects.clone();
+          let base_types = self.scope_types.clone();
+          let mut merged_callbacks = base_callbacks.clone();
           for (pattern, body) in branches {
-            let saved_refs = self.local_refs.clone();
-            let saved_slots = self.local_open_callback_slots.clone();
-            let saved_types = self.scope_types.clone();
+            self.local_refs.clone_from(&base_refs);
+            self.local_open_callback_slots.clone_from(&base_slots);
+            self.local_callback_effects.clone_from(&base_callbacks);
+            self.scope_types.clone_from(&base_types);
+            let mut pattern_shadowed = HashSet::new();
+            collect_pattern_bound_names(pattern, &mut pattern_shadowed);
             self.bind_match_pattern_locals(pattern);
             self.walk(body, scope, near);
-            self.local_refs = saved_refs;
-            self.local_open_callback_slots = saved_slots;
-            self.scope_types = saved_types;
+            merge_outer_callback_effects(&mut merged_callbacks, &self.local_callback_effects, |sym| {
+              pattern_shadowed.contains(sym)
+            });
           }
+          self.local_refs = base_refs;
+          self.local_open_callback_slots = base_slots;
+          self.local_callback_effects = merged_callbacks;
+          self.scope_types = base_types;
         } else {
           for item in items.iter().skip(2) {
             self.walk(item, scope, near);
@@ -469,6 +499,23 @@ impl Checker<'_> {
         let handled_receiver = self.charge_method_call_effects(method_name.as_ref(), receiver_hint, &call_args, scope, near);
         let skip_count = if handled_receiver { 2 } else { 1 };
         for item in items.iter().skip(skip_count) {
+          self.walk(item, scope, near);
+        }
+      }
+      Some(head) if super::is_local_assignment(head) && matches!(items.get(1), Some(Calcit::Local(_))) => {
+        if let (Some(Calcit::Local(target)), Some(rhs)) = (items.get(1), items.get(2)) {
+          let mut rhs_effects = Vec::new();
+          self.collect_callback_effects(rhs, &self.local_callback_effects, &self.scope_types, &mut rhs_effects);
+          if !rhs_effects.is_empty() {
+            let entry = self.local_callback_effects.entry((target.sym.clone(), target.idx)).or_default();
+            for effect_entry in rhs_effects {
+              if !entry.contains(&effect_entry) {
+                entry.push(effect_entry);
+              }
+            }
+          }
+        }
+        for item in items.iter().skip(1) {
           self.walk(item, scope, near);
         }
       }
@@ -533,7 +580,7 @@ impl Checker<'_> {
       }
       Some(callee_expr @ Calcit::List(_)) => {
         let mut collected = Vec::new();
-        self.collect_callback_effects(callee_expr, &HashMap::new(), &mut collected);
+        self.collect_callback_effects(callee_expr, &self.local_callback_effects, &self.scope_types, &mut collected);
         for (effect, label) in collected {
           self.require(scope, effect, &format!("calls {label} that declares `:{}`", effect.feature()), near);
         }
@@ -549,9 +596,83 @@ impl Checker<'_> {
   /// already charged where they are referenced; this covers inline lambdas
   /// with their own hint and local `Fn` values whose type carries features.
   fn charge_pass_slot_callbacks(&mut self, head: Option<&Calcit>, args: &[&Calcit], scope: &Scope, near: Option<&NodeLocation>) {
-    let signature = self.callee_signature(head);
+    let (outer_sig, selected_case) = self.select_call_signature(head, args);
+    self.charge_selected_case_effects(head, outer_sig.as_deref(), selected_case.as_deref(), scope, near);
     let open_callback_slots = head.and_then(|expr| self.open_callback_slots_for_expr(expr)).unwrap_or(&[]);
-    self.charge_pass_signature_callbacks(signature.as_deref(), open_callback_slots, args, scope, near);
+    let effective_sig = selected_case.as_deref().or(outer_sig.as_deref());
+    self.charge_pass_signature_callbacks(effective_sig, open_callback_slots, args, scope, near);
+  }
+
+  fn callee_ns<'b>(&'b self, head: Option<&'b Calcit>) -> &'b str {
+    match head {
+      Some(Calcit::Import(import)) => import.ns.as_ref(),
+      Some(Calcit::Fn { info, .. }) => info.def_ns.as_ref(),
+      Some(Calcit::Proc(_)) => crate::calcit::CORE_NS,
+      _ => self.ns,
+    }
+  }
+
+  fn select_call_signature(
+    &self,
+    head: Option<&Calcit>,
+    args: &[&Calcit],
+  ) -> (Option<Arc<CalcitFnTypeAnnotation>>, Option<Arc<CalcitFnTypeAnnotation>>) {
+    let Some(signature) = self.callee_signature(head) else {
+      return (None, None);
+    };
+    if signature.cases.is_empty() {
+      return (Some(signature), None);
+    }
+    let args_list = crate::calcit::CalcitList::Vector(args.iter().copied().cloned().collect());
+    let callee_ns = self.callee_ns(head);
+    let selected = super::checked_call_contract::select_fn_case(&signature, callee_ns, &args_list, &self.scope_types);
+    (Some(signature), selected)
+  }
+
+  /// Charge effects declared on a selected `:cases` overload that are not
+  /// already present on the outer fallback signature. These are call-site
+  /// effects rather than outer-schema dependencies (`fix` cannot add `:io`/`:state`
+  /// to a polymorphic outer schema without breaking pure cases).
+  fn charge_selected_case_effects(
+    &mut self,
+    head: Option<&Calcit>,
+    outer_sig: Option<&CalcitFnTypeAnnotation>,
+    selected_case: Option<&CalcitFnTypeAnnotation>,
+    scope: &Scope,
+    near: Option<&NodeLocation>,
+  ) {
+    let Some(case_sig) = selected_case else {
+      return;
+    };
+    let case_effects = declared_effects(&case_sig.features);
+    if case_effects.is_empty() {
+      return;
+    }
+    let outer_effects = outer_sig.map(|sig| declared_effects(&sig.features)).unwrap_or_default();
+    let extra_case_effects: HashSet<Effect> = case_effects.difference(&outer_effects).copied().collect();
+    if extra_case_effects.is_empty() {
+      return;
+    }
+    let callee_desc = match head {
+      Some(Calcit::Import(import)) => format!("{}/{}", import.ns, import.def),
+      Some(Calcit::Fn { info, .. }) => format!("{}/{}", info.def_ns, info.name),
+      Some(Calcit::Local(local)) => format!("`{}`", local.sym),
+      Some(Calcit::Proc(proc)) => format!("`{proc}`"),
+      _ => String::from("a multi-case callable"),
+    };
+    let prev_via_dependency = self.via_dependency;
+    self.via_dependency = false;
+    for effect in [Effect::State, Effect::Io] {
+      if extra_case_effects.contains(&effect) {
+        self.require(
+          scope,
+          effect,
+          &format!("calls {callee_desc} whose selected case needs `:{}`", effect.feature()),
+          near,
+        );
+      }
+    }
+    self.via_dependency = prev_via_dependency;
   }
 
   fn charge_pass_signature_callbacks(
@@ -565,17 +686,16 @@ impl Checker<'_> {
     if signature.is_none() && open_callback_slots.is_empty() {
       return;
     }
-    let empty_bindings = HashMap::new();
     for (idx, arg) in args.iter().enumerate() {
       if matches!(arg, Calcit::Syntax(CalcitSyntax::ArgSpread, _)) {
         break;
       }
-      let slot = signature.and_then(|sig| sig.arg_types.get(idx).or(sig.rest_type.as_ref()));
-      if !slot.is_some_and(|slot| is_pass_slot(slot)) && !open_callback_slots.contains(&idx) {
+      let slot = signature.and_then(|sig| signature_slot_type(sig, idx));
+      if !slot.is_some_and(is_pass_slot) && !open_callback_slots.contains(&idx) {
         continue;
       }
       let mut collected = Vec::new();
-      self.collect_callback_effects(arg, &empty_bindings, &mut collected);
+      self.collect_callback_effects(arg, &self.local_callback_effects, &self.scope_types, &mut collected);
       for (effect, label) in collected {
         self.require(
           scope,
@@ -591,8 +711,12 @@ impl Checker<'_> {
   }
 
   fn local_schema_effects(&self, local: &CalcitLocal) -> HashSet<Effect> {
+    self.local_schema_effects_in(local, &self.scope_types)
+  }
+
+  fn local_schema_effects_in(&self, local: &CalcitLocal, scope_types: &super::ScopeTypes) -> HashSet<Effect> {
     let type_info = if matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
-      self.scope_types.get(&local.sym).unwrap_or(&local.type_info)
+      scope_types.get(&local.sym).unwrap_or(&local.type_info)
     } else {
       &local.type_info
     };
@@ -601,7 +725,13 @@ impl Checker<'_> {
       .unwrap_or_default()
   }
 
-  fn collect_callback_effects(&self, expr: &Calcit, let_effects: &BoundCallbackEffects, out: &mut Vec<(Effect, String)>) {
+  fn collect_callback_effects(
+    &self,
+    expr: &Calcit,
+    let_effects: &BoundCallbackEffects,
+    scope_types: &super::ScopeTypes,
+    out: &mut Vec<(Effect, String)>,
+  ) {
     match expr {
       Calcit::List(lambda) if matches!(lambda.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) => {
         for effect in lambda_declared_effects(lambda) {
@@ -609,29 +739,37 @@ impl Checker<'_> {
         }
       }
       Calcit::Local(local) => {
-        if let Some(bound) = let_effects.get(&(local.sym.clone(), local.idx)) {
-          out.extend(bound.iter().cloned());
-        } else {
-          let label = format!("`{}`", local.sym);
-          for effect in self.local_schema_effects(local) {
+        let label = format!("`{}`", local.sym);
+        let mut seen = HashSet::new();
+        for effect in self.local_schema_effects_in(local, scope_types) {
+          if seen.insert(effect) {
             out.push((effect, label.clone()));
+          }
+        }
+        if let Some(bound) = let_effects.get(&(local.sym.clone(), local.idx)) {
+          for (effect, bound_label) in bound {
+            if seen.insert(*effect) {
+              out.push((*effect, bound_label.clone()));
+            }
           }
         }
       }
       Calcit::List(items) => match items.first() {
         Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
           if let Some(then_branch) = items.get(2) {
-            self.collect_callback_effects(then_branch, let_effects, out);
+            self.collect_callback_effects(then_branch, let_effects, scope_types, out);
           }
           if let Some(else_branch) = items.get(3) {
-            self.collect_callback_effects(else_branch, let_effects, out);
+            self.collect_callback_effects(else_branch, let_effects, scope_types, out);
           }
         }
         Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) if items.len() >= 3 => {
           let mut inner = let_effects.clone();
+          let mut inner_scope = scope_types.clone();
           if let Some(Calcit::List(binding)) = items.get(1)
             && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
           {
+            self.apply_callback_assignments(init, &mut inner, scope_types);
             let mut bound = Vec::new();
             let label = format!("`{}`", local.sym);
             for effect in resolve_fn_in_ns(self.ns, &local.type_info)
@@ -640,18 +778,54 @@ impl Checker<'_> {
             {
               bound.push((effect, label.clone()));
             }
-            self.collect_callback_effects(init, let_effects, &mut bound);
+            self.collect_callback_effects(init, &inner, scope_types, &mut bound);
+            inner.retain(|(name, _), _| name != &local.sym);
             inner.insert((local.sym.clone(), local.idx), bound);
+            let init_type = if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
+              local.type_info.clone()
+            } else {
+              super::type_inference::resolve_type_value(init, scope_types).unwrap_or_else(|| local.type_info.clone())
+            };
+            inner_scope.insert(local.sym.clone(), init_type);
+          }
+          let body_len = items.len() - 2;
+          for item in items.iter().skip(2).take(body_len.saturating_sub(1)) {
+            self.apply_callback_assignments(item, &mut inner, &inner_scope);
           }
           if let Some(tail) = items.iter().last() {
-            self.collect_callback_effects(tail, &inner, out);
+            self.collect_callback_effects(tail, &inner, &inner_scope, out);
+          }
+        }
+        Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+          let branches: Vec<(&Calcit, &Calcit)> = if let Some(branches) = super::type_inference::preprocessed_match_branches(items) {
+            branches
+          } else {
+            items
+              .iter()
+              .skip(2)
+              .filter_map(|branch| match branch {
+                Calcit::List(pair) if pair.len() == 2 => Some((&pair[0], &pair[1])),
+                _ => None,
+              })
+              .collect()
+          };
+          for (pattern, body) in branches {
+            let mut arm_let_effects = let_effects.clone();
+            let mut arm_scope_types = scope_types.clone();
+            shadow_pattern_in_callback_scope(pattern, &mut arm_let_effects, &mut arm_scope_types);
+            self.collect_callback_effects(body, &arm_let_effects, &arm_scope_types, out);
           }
         }
         Some(Calcit::Import(import)) if import.ns.as_ref() == crate::calcit::CORE_NS && import.def.as_ref() == "do" => {
-          if items.len() >= 2
-            && let Some(tail) = items.iter().last()
-          {
-            self.collect_callback_effects(tail, let_effects, out);
+          if items.len() >= 2 {
+            let mut inner = let_effects.clone();
+            let stmt_count = items.len() - 1;
+            for item in items.iter().skip(1).take(stmt_count.saturating_sub(1)) {
+              self.apply_callback_assignments(item, &mut inner, scope_types);
+            }
+            if let Some(tail) = items.iter().last() {
+              self.collect_callback_effects(tail, &inner, scope_types, out);
+            }
           }
         }
         _ => {
@@ -660,9 +834,13 @@ impl Checker<'_> {
           } else {
             items.first()
           };
-          let result_type = super::type_inference::resolve_type_value(expr, &self.scope_types)
+          let result_type = super::type_inference::resolve_type_value(expr, scope_types)
             .filter(|resolved| !matches!(resolved.as_ref(), CalcitTypeAnnotation::Dynamic))
-            .or_else(|| self.callee_signature(call_head).map(|signature| signature.return_type.clone()));
+            .or_else(|| {
+              self
+                .callee_signature_in(call_head, scope_types)
+                .map(|signature| signature.return_type.clone())
+            });
           if let Some(result_type) = result_type
             && let Some(signature) = resolve_fn_in_ns(self.ns, &result_type)
           {
@@ -672,6 +850,104 @@ impl Checker<'_> {
           }
         }
       },
+      _ => {}
+    }
+  }
+
+  /// Track `set!` / `calcit.js/set!` updates in sequential statements within
+  /// `collect_callback_effects` (e.g. inside `do` or `CoreLet` bodies) without
+  /// leaking inner shadowed bindings.
+  fn apply_callback_assignments(&self, stmt: &Calcit, let_effects: &mut BoundCallbackEffects, scope_types: &super::ScopeTypes) {
+    let Calcit::List(items) = stmt else {
+      return;
+    };
+    match items.first() {
+      Some(Calcit::Syntax(CalcitSyntax::Defn | CalcitSyntax::HintFn | CalcitSyntax::Quote, _)) => {}
+      Some(head) if super::is_local_assignment(head) => {
+        if let (Some(Calcit::Local(target)), Some(rhs)) = (items.get(1), items.get(2)) {
+          let mut rhs_effects = Vec::new();
+          self.collect_callback_effects(rhs, let_effects, scope_types, &mut rhs_effects);
+          if !rhs_effects.is_empty() {
+            let entry = let_effects.entry((target.sym.clone(), target.idx)).or_default();
+            for effect_entry in rhs_effects {
+              if !entry.contains(&effect_entry) {
+                entry.push(effect_entry);
+              }
+            }
+          }
+        }
+      }
+      Some(Calcit::Import(import)) if import.ns.as_ref() == crate::calcit::CORE_NS && import.def.as_ref() == "do" => {
+        for item in items.iter().skip(1) {
+          self.apply_callback_assignments(item, let_effects, scope_types);
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::If, _)) => {
+        if let Some(then_branch) = items.get(2) {
+          self.apply_callback_assignments(then_branch, let_effects, scope_types);
+        }
+        if let Some(else_branch) = items.get(3) {
+          self.apply_callback_assignments(else_branch, let_effects, scope_types);
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::CoreLet, _)) if items.len() >= 3 => {
+        if let Some(Calcit::List(binding)) = items.get(1)
+          && let (Some(Calcit::Local(local)), Some(init)) = (binding.first(), binding.get(1))
+        {
+          self.apply_callback_assignments(init, let_effects, scope_types);
+          let mut inner = let_effects.clone();
+          let mut inner_scope = scope_types.clone();
+          let mut bound = Vec::new();
+          let label = format!("`{}`", local.sym);
+          for effect in resolve_fn_in_ns(self.ns, &local.type_info)
+            .map(|signature| declared_effects(&signature.features))
+            .unwrap_or_default()
+          {
+            bound.push((effect, label.clone()));
+          }
+          self.collect_callback_effects(init, let_effects, scope_types, &mut bound);
+          inner.retain(|(name, _), _| name != &local.sym);
+          inner.insert((local.sym.clone(), local.idx), bound);
+          let init_type = if !matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
+            local.type_info.clone()
+          } else {
+            super::type_inference::resolve_type_value(init, scope_types).unwrap_or_else(|| local.type_info.clone())
+          };
+          inner_scope.insert(local.sym.clone(), init_type);
+          for item in items.iter().skip(2) {
+            self.apply_callback_assignments(item, &mut inner, &inner_scope);
+          }
+          merge_outer_callback_effects(let_effects, &inner, |sym| sym == &local.sym);
+        } else {
+          for item in items.iter().skip(2) {
+            self.apply_callback_assignments(item, let_effects, scope_types);
+          }
+        }
+      }
+      Some(Calcit::Syntax(CalcitSyntax::Match, _)) => {
+        let branches: Vec<(&Calcit, &Calcit)> = if let Some(branches) = super::type_inference::preprocessed_match_branches(items) {
+          branches
+        } else {
+          items
+            .iter()
+            .skip(2)
+            .filter_map(|branch| match branch {
+              Calcit::List(pair) if pair.len() == 2 => Some((&pair[0], &pair[1])),
+              _ => None,
+            })
+            .collect()
+        };
+        let base_effects = let_effects.clone();
+        for (pattern, body) in branches {
+          let mut arm_effects = base_effects.clone();
+          let mut arm_scope = scope_types.clone();
+          let mut pattern_shadowed = HashSet::new();
+          collect_pattern_bound_names(pattern, &mut pattern_shadowed);
+          shadow_pattern_in_callback_scope(pattern, &mut arm_effects, &mut arm_scope);
+          self.apply_callback_assignments(body, &mut arm_effects, &arm_scope);
+          merge_outer_callback_effects(let_effects, &arm_effects, |sym| pattern_shadowed.contains(sym));
+        }
+      }
       _ => {}
     }
   }
@@ -752,7 +1028,19 @@ impl Checker<'_> {
     let Some(signature) = resolved.resolve_to_nonoptional_fn() else {
       return;
     };
-    for effect in declared_effects(&signature.features) {
+    let selected_case = if signature.cases.is_empty() {
+      None
+    } else {
+      let trait_ns = declaring
+        .definition_ref
+        .as_deref()
+        .and_then(|r| r.split_once('/').map(|(ns, _)| ns))
+        .unwrap_or(self.ns);
+      let args_list = crate::calcit::CalcitList::Vector(args.iter().copied().cloned().collect());
+      super::checked_call_contract::select_fn_case(&signature, trait_ns, &args_list, &self.scope_types)
+    };
+    let effective_sig = selected_case.as_deref().unwrap_or_else(|| signature.as_ref());
+    for effect in declared_effects(&effective_sig.features) {
       self.require(
         scope,
         effect,
@@ -764,7 +1052,7 @@ impl Checker<'_> {
         near,
       );
     }
-    self.charge_pass_signature_callbacks(Some(signature.as_ref()), &[], args, scope, near);
+    self.charge_pass_signature_callbacks(Some(effective_sig), &[], args, scope, near);
   }
 
   fn charge_import_effects(&mut self, import: &CalcitImport, scope: &Scope, near: Option<&NodeLocation>) {
@@ -896,6 +1184,10 @@ impl Checker<'_> {
         self.shadow(&local.sym);
         self.scope_types.insert(local.sym.clone(), local.type_info.clone());
       }
+      Calcit::Symbol { sym, .. } if sym.as_ref() != "_" => {
+        self.shadow(sym);
+        self.scope_types.insert(sym.clone(), crate::calcit::DYNAMIC_TYPE.clone());
+      }
       Calcit::List(parts) => {
         for part in parts.iter() {
           self.bind_match_pattern_locals(part);
@@ -905,10 +1197,11 @@ impl Checker<'_> {
     }
   }
 
-  /// Forget local Ref and HOF-slot provenance for every binding named `sym`.
+  /// Forget local Ref, HOF-slot, and bound callback-effect provenance for every binding named `sym`.
   fn shadow(&mut self, sym: &Arc<str>) {
     self.local_refs.retain(|(name, _)| name != sym);
     self.local_open_callback_slots.retain(|(name, _), _| name != sym);
+    self.local_callback_effects.retain(|(name, _), _| name != sym);
   }
 
   /// A nested function keeps the enclosing scope unless its own hint declares
@@ -917,6 +1210,7 @@ impl Checker<'_> {
     // Parameters shadow outer local Refs and types of the same name inside the body.
     let saved_refs = self.local_refs.clone();
     let saved_slots = self.local_open_callback_slots.clone();
+    let saved_callbacks = self.local_callback_effects.clone();
     let saved_types = self.scope_types.clone();
     if let Some(lambda_sig) = lambda_declared_signature(items) {
       self.scope_types.bind_function_generics(&lambda_sig, self.ns);
@@ -961,6 +1255,7 @@ impl Checker<'_> {
     }
     self.local_refs = saved_refs;
     self.local_open_callback_slots = saved_slots;
+    self.local_callback_effects = saved_callbacks;
     self.scope_types = saved_types;
   }
 
@@ -997,6 +1292,16 @@ impl Checker<'_> {
         &format!("calls `{}` whose Fn type declares `:{}`", local.sym, effect.feature()),
         near,
       );
+    }
+    if let Some(bound) = self.local_callback_effects.get(&(local.sym.clone(), local.idx)).cloned() {
+      for (effect, label) in bound {
+        self.require(
+          scope,
+          effect,
+          &format!("calls `{}` (bound to {label}, which declares `:{}`)", local.sym, effect.feature()),
+          near,
+        );
+      }
     }
   }
 
@@ -1193,6 +1498,10 @@ impl Checker<'_> {
   /// The declared signature of the callable at `head`: a core function or proc,
   /// project definition, local binding, inline lambda, or direct `Fn`.
   fn callee_signature(&self, head: Option<&Calcit>) -> Option<Arc<CalcitFnTypeAnnotation>> {
+    self.callee_signature_in(head, &self.scope_types)
+  }
+
+  fn callee_signature_in(&self, head: Option<&Calcit>, scope_types: &super::ScopeTypes) -> Option<Arc<CalcitFnTypeAnnotation>> {
     let def = match head? {
       Calcit::Import(import) if import.ns.as_ref() != crate::calcit::CORE_NS => {
         return lookup_non_core_import_schema(&import.ns, &import.def).resolve_to_fn();
@@ -1200,7 +1509,7 @@ impl Checker<'_> {
       Calcit::Import(import) => import.def.to_string(),
       Calcit::Local(local) => {
         let type_info = if matches!(local.type_info.as_ref(), CalcitTypeAnnotation::Dynamic) {
-          self.scope_types.get(&local.sym).unwrap_or(&local.type_info)
+          scope_types.get(&local.sym).unwrap_or(&local.type_info)
         } else {
           &local.type_info
         };
@@ -1212,7 +1521,7 @@ impl Checker<'_> {
       Calcit::List(items) => {
         if matches!(items.first(), Some(Calcit::Syntax(CalcitSyntax::CoreLet, _))) && items.len() >= 3 {
           let expr = head.expect("matched Some");
-          return super::type_inference::resolve_type_value(expr, &self.scope_types)
+          return super::type_inference::resolve_type_value(expr, scope_types)
             .filter(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
             .and_then(|ty| resolve_fn_in_ns(self.ns, &ty));
         }
@@ -1222,14 +1531,14 @@ impl Checker<'_> {
         {
           let tail = (items.len() >= 2).then(|| &items[items.len() - 1]);
           return tail.and_then(|expr| {
-            super::type_inference::resolve_type_value(expr, &self.scope_types)
+            super::type_inference::resolve_type_value(expr, scope_types)
               .filter(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
               .and_then(|ty| resolve_fn_in_ns(self.ns, &ty))
-              .or_else(|| self.callee_signature(Some(expr)))
+              .or_else(|| self.callee_signature_in(Some(expr), scope_types))
           });
         }
         let expr = head.expect("matched Some");
-        if let Some(ty) = super::type_inference::resolve_type_value(expr, &self.scope_types)
+        if let Some(ty) = super::type_inference::resolve_type_value(expr, scope_types)
           .filter(|ty| !matches!(ty.as_ref(), CalcitTypeAnnotation::Dynamic))
           && let Some(sig) = resolve_fn_in_ns(self.ns, &ty)
         {
@@ -1240,7 +1549,7 @@ impl Checker<'_> {
         } else {
           items.first()
         };
-        let return_type = self.callee_signature(call_head)?.return_type.clone();
+        let return_type = self.callee_signature_in(call_head, scope_types)?.return_type.clone();
         return resolve_fn_in_ns(self.ns, &return_type);
       }
       Calcit::Fn { info, .. } => {
@@ -1264,6 +1573,77 @@ impl Checker<'_> {
       _ => return None,
     };
     program::lookup_def_schema(crate::calcit::CORE_NS, &def).resolve_to_fn()
+  }
+}
+
+fn signature_slot_type(sig: &CalcitFnTypeAnnotation, idx: usize) -> Option<&CalcitTypeAnnotation> {
+  let raw = sig
+    .arg_types
+    .get(idx)
+    .or_else(|| {
+      sig
+        .arg_types
+        .last()
+        .filter(|last| matches!(last.as_ref(), CalcitTypeAnnotation::Variadic(_)))
+    })
+    .or(sig.rest_type.as_ref())?;
+  Some(match raw.as_ref() {
+    CalcitTypeAnnotation::Variadic(inner) => inner.as_ref(),
+    other => other,
+  })
+}
+
+fn collect_pattern_bound_names(pattern: &Calcit, out: &mut HashSet<Arc<str>>) {
+  match pattern {
+    Calcit::Local(local) => {
+      out.insert(local.sym.clone());
+    }
+    Calcit::Symbol { sym, .. } if sym.as_ref() != "_" => {
+      out.insert(sym.clone());
+    }
+    Calcit::List(parts) => {
+      for part in parts.iter() {
+        collect_pattern_bound_names(part, out);
+      }
+    }
+    _ => {}
+  }
+}
+
+fn merge_outer_callback_effects(
+  target: &mut BoundCallbackEffects,
+  inner: &BoundCallbackEffects,
+  is_shadowed: impl Fn(&Arc<str>) -> bool,
+) {
+  for ((sym, idx), effects) in inner {
+    if is_shadowed(sym) {
+      continue;
+    }
+    let entry = target.entry((sym.clone(), *idx)).or_default();
+    for effect_entry in effects {
+      if !entry.contains(effect_entry) {
+        entry.push(effect_entry.clone());
+      }
+    }
+  }
+}
+
+fn shadow_pattern_in_callback_scope(pattern: &Calcit, let_effects: &mut BoundCallbackEffects, scope_types: &mut super::ScopeTypes) {
+  match pattern {
+    Calcit::Local(local) => {
+      let_effects.retain(|(name, _), _| name != &local.sym);
+      scope_types.insert(local.sym.clone(), local.type_info.clone());
+    }
+    Calcit::Symbol { sym, .. } if sym.as_ref() != "_" => {
+      let_effects.retain(|(name, _), _| name != sym);
+      scope_types.insert(sym.clone(), crate::calcit::DYNAMIC_TYPE.clone());
+    }
+    Calcit::List(parts) => {
+      for part in parts.iter() {
+        shadow_pattern_in_callback_scope(part, let_effects, scope_types);
+      }
+    }
+    _ => {}
   }
 }
 
@@ -1310,4 +1690,760 @@ pub(crate) fn is_blocking_code(code: &str) -> bool {
     code,
     STATE_FEATURE_ERROR | IO_FEATURE_ERROR | DBG_IN_ENTRY_ERROR | GLOBAL_STATE_ERROR
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::calcit::{CalcitTypeAnnotation, SchemaKind};
+  use crate::call_stack::CallStackList;
+  use std::cell::RefCell;
+
+  struct SummaryGuard;
+
+  impl Drop for SummaryGuard {
+    fn drop(&mut self) {
+      let _ = take_effect_summaries();
+    }
+  }
+
+  fn load_test_snapshot(snapshot_cirru: &str) -> crate::program::ProgramTestStateGuard {
+    let guard = crate::program::lock_program_test_state();
+    let _ = super::super::take_advisories();
+    let core = crate::load_core_snapshot().expect("embedded core");
+    let edn = cirru_edn::parse(snapshot_cirru).expect("snapshot EDN should parse");
+    let snap = crate::snapshot::load_snapshot_data(&edn, "<effect-test>").expect("snapshot should load");
+    let mut data = crate::program::extract_program_data(&core).expect("core source");
+    data.extend(crate::program::extract_program_data(&snap).expect("test source"));
+    *crate::program::PROGRAM_CODE_DATA.write().expect("program code lock") = data;
+    guard
+  }
+
+  fn compile_def_warnings(ns: &str, def: &str) -> Vec<LocatedWarning> {
+    let _ = super::super::take_advisories();
+    let warnings = RefCell::new(vec![]);
+    let stack = CallStackList::default();
+    super::super::ensure_ns_def_compiled(ns, def, &warnings, &stack).expect("definition should compile");
+    let _ = super::super::take_advisories();
+    let compiled = crate::program::lookup_compiled_def(ns, def).expect("compiled def");
+    check_definition(ns, def, &compiled.preprocessed_code)
+  }
+
+  fn warning_codes(warnings: &[LocatedWarning]) -> Vec<String> {
+    warnings.iter().filter_map(|w| w.code().map(str::to_owned)).collect()
+  }
+
+  #[test]
+  fn signature_slot_type_unwraps_variadic_and_extends_trailing_slots() {
+    let pass_fn = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::from([cirru_edn::EdnTag::from("pass")])),
+    })));
+    let sig = CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![
+        Arc::new(CalcitTypeAnnotation::Number),
+        Arc::new(CalcitTypeAnnotation::Variadic(pass_fn.clone())),
+      ],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    };
+
+    assert_eq!(signature_slot_type(&sig, 0), Some(&CalcitTypeAnnotation::Number));
+    assert!(!is_pass_slot(signature_slot_type(&sig, 0).unwrap()));
+    assert_eq!(signature_slot_type(&sig, 1), Some(pass_fn.as_ref()));
+    assert!(is_pass_slot(signature_slot_type(&sig, 1).unwrap()));
+    assert_eq!(signature_slot_type(&sig, 2), Some(pass_fn.as_ref()));
+    assert!(is_pass_slot(signature_slot_type(&sig, 2).unwrap()));
+  }
+
+  #[test]
+  fn variadic_pass_slot_charges_first_and_subsequent_callbacks() {
+    let snapshot = r#"
+{}
+  :about "|variadic pass test"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.variadic/main!) (:reload-fn 'demo.variadic/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.variadic
+    %{} 'FileEntry
+      :defs $ {}
+        '*g $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *g 0
+          :schema $ quote $ Ref Number
+        'run-many $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn run-many (n & fns)
+            each fns $ fn (f) (f)
+          :schema $ quote $ Fn Number (& (Fn (-> Unit) (:features :pass))) (-> Unit)
+        'call-first-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn call-first-io ()
+            run-many 1 $ fn ()
+              hint-fn $ Fn (-> Unit) (:features :io)
+              get-args
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'call-second-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn call-second-state ()
+            run-many 1
+              fn () &unit
+              fn ()
+                hint-fn $ Fn (-> Unit) (:features :state)
+                deref *g
+                , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.variadic
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    let first_codes = warning_codes(&compile_def_warnings("demo.variadic", "call-first-io"));
+    assert_eq!(first_codes, vec![IO_FEATURE_ERROR], "first variadic callback should charge :io");
+    let second_codes = warning_codes(&compile_def_warnings("demo.variadic", "call-second-state"));
+    assert_eq!(
+      second_codes,
+      vec![STATE_FEATURE_ERROR],
+      "subsequent variadic callback should charge :state"
+    );
+  }
+
+  #[test]
+  fn cases_overload_selects_case_pass_slots_and_case_effects() {
+    let snapshot = r#"
+{}
+  :about "|cases overload test"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.cases/main!) (:reload-fn 'demo.cases/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.cases
+    %{} 'FileEntry
+      :defs $ {}
+        '*g $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *g 0
+          :schema $ quote $ Ref Number
+        'poly-hof $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn poly-hof (x cb)
+            cond
+              (number? x) (cb)
+              true &unit
+          :schema $ quote $ Fn Dynamic (Fn (-> Unit)) (-> Unit) (:open :reflect)
+            :cases
+              Fn Number (Fn (-> Unit) (:features :pass)) (-> Unit)
+              Fn String (Fn (-> Unit)) (-> Unit)
+        'poly-effect $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn poly-effect (x)
+            cond
+              (number? x) 1
+              true 2
+          :schema $ quote $ Fn Dynamic (-> Number) (:open :reflect)
+            :cases
+              Fn Number (-> Number)
+              Fn String (-> Number) (:features :io)
+        'uses-pass-case-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-pass-case-io ()
+            poly-hof 1 $ fn ()
+              hint-fn $ Fn (-> Unit) (:features :io)
+              get-args
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'uses-pass-case-state $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-pass-case-state ()
+            poly-hof 1 $ fn ()
+              hint-fn $ Fn (-> Unit) (:features :state)
+              deref *g
+              , &unit
+          :schema $ quote $ Fn (-> Unit)
+        'uses-non-pass-case $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn uses-non-pass-case ()
+            poly-hof |ok $ fn () &unit
+          :schema $ quote $ Fn (-> Unit)
+        'calls-pure-case $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn calls-pure-case ()
+            poly-effect 1
+          :schema $ quote $ Fn (-> Number)
+        'calls-io-case $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn calls-io-case ()
+            poly-effect |hi
+          :schema $ quote $ Fn (-> Number)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.cases
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.cases", "uses-pass-case-io")),
+      vec![IO_FEATURE_ERROR]
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.cases", "uses-pass-case-state")),
+      vec![STATE_FEATURE_ERROR]
+    );
+    assert!(
+      compile_def_warnings("demo.cases", "uses-non-pass-case").is_empty(),
+      "non-pass overload must stay unaffected"
+    );
+    assert!(
+      compile_def_warnings("demo.cases", "calls-pure-case").is_empty(),
+      "pure overload must stay pure"
+    );
+
+    start_effect_summaries();
+    let _summary_guard = SummaryGuard;
+    let io_case_codes = warning_codes(&compile_def_warnings("demo.cases", "calls-io-case"));
+    assert_eq!(io_case_codes, vec![IO_FEATURE_ERROR]);
+    let summaries = take_effect_summaries();
+    let summary = summaries
+      .get(&(Arc::from("demo.cases"), Arc::from("calls-io-case")))
+      .expect("summary recorded for calls-io-case");
+    assert!(
+      summary.io && !summary.state,
+      "extra selected-case effect must record direct summary.io for fixpoint: {summary:?}"
+    );
+  }
+
+  #[test]
+  fn match_callback_effects_charge_arms_and_respect_pattern_shadowing() {
+    let snapshot = r#"
+{}
+  :about "|match callback effects test"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.match/main!) (:reload-fn 'demo.match/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.match
+    %{} 'FileEntry
+      :defs $ {}
+        '*g $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *g 0
+          :schema $ quote $ Ref Number
+        'pass-mixed-match $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pass-mixed-match (opt)
+            each ([] 1) $ fn (_)
+              let
+                  cb $ match opt
+                    (:some _) $ fn ()
+                      hint-fn $ Fn (-> Unit) (:features :state)
+                      deref *g
+                      , &unit
+                    (:none) $ fn ()
+                      hint-fn $ Fn (-> Unit) (:features :io)
+                      get-args
+                      , &unit
+                (cb)
+          :schema $ quote $ Fn (Option Number) (-> Unit)
+        'pass-direct-match-to-each $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pass-direct-match-to-each (opt)
+            each ([] 1) $ match opt
+              (:some _) $ fn (n)
+                hint-fn $ Fn Number (-> Unit) (:features :state)
+                deref *g
+                , &unit
+              (:none) $ fn (n)
+                hint-fn $ Fn Number (-> Unit) (:features :io)
+                get-args
+                , &unit
+          :schema $ quote $ Fn (Option Number) (-> Unit)
+        'invoke-match-directly $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn invoke-match-directly (opt)
+            (match opt
+              (:some _) $ fn ()
+                hint-fn $ Fn (-> Unit) (:features :state)
+                deref *g
+                , &unit
+              (:none) $ fn ()
+                hint-fn $ Fn (-> Unit) (:features :io)
+                get-args
+                , &unit)
+          :schema $ quote $ Fn (Option Number) (-> Unit)
+        'shadowed-pattern-stays-pure $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn shadowed-pattern-stays-pure (opt)
+            let
+                cb $ fn (n)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              each ([] 1) $ match opt
+                (:some cb) cb
+                (:none) $ fn (n) &unit
+          :schema $ quote $ Fn (Option (Fn Number (-> Unit))) (-> Unit)
+        'unshadowed-outer-cb-charges $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn unshadowed-outer-cb-charges (opt)
+            let
+                cb $ fn (n)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              each ([] 1) $ match opt
+                (:some _) cb
+                (:none) $ fn (n) &unit
+          :schema $ quote $ Fn (Option Number) (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.match
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    let direct_each = warning_codes(&compile_def_warnings("demo.match", "pass-direct-match-to-each"));
+    assert!(
+      direct_each.contains(&STATE_FEATURE_ERROR.to_owned()) && direct_each.contains(&IO_FEATURE_ERROR.to_owned()),
+      "expected both :state and :io from indexed match passed to each, got {direct_each:?}"
+    );
+    let invoke_match = warning_codes(&compile_def_warnings("demo.match", "invoke-match-directly"));
+    assert!(
+      invoke_match.contains(&STATE_FEATURE_ERROR.to_owned()) && invoke_match.contains(&IO_FEATURE_ERROR.to_owned()),
+      "expected both :state and :io from immediately invoked match, got {invoke_match:?}"
+    );
+    let pass_mixed = warning_codes(&compile_def_warnings("demo.match", "pass-mixed-match"));
+    assert!(
+      pass_mixed.contains(&STATE_FEATURE_ERROR.to_owned()) && pass_mixed.contains(&IO_FEATURE_ERROR.to_owned()),
+      "expected both :state and :io from match bound in let and called, got {pass_mixed:?}"
+    );
+    assert!(
+      compile_def_warnings("demo.match", "shadowed-pattern-stays-pure").is_empty(),
+      "pattern variable `cb` must shadow outer `cb` in match arm"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.match", "unshadowed-outer-cb-charges")),
+      vec![IO_FEATURE_ERROR]
+    );
+  }
+
+  #[test]
+  fn let_bound_callback_effects_and_set_rebinding_track_usage_precisely() {
+    let snapshot = r#"
+{}
+  :about "|let and set! callback effects test"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.let-set/main!) (:reload-fn 'demo.let-set/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.let-set
+    %{} 'FileEntry
+      :defs $ {}
+        '*g $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defref *g 0
+          :schema $ quote $ Ref Number
+        'call-joined-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn call-joined-let (flag)
+            let
+                cb $ if flag
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :state)
+                    deref *g
+                    , &unit
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+              (cb)
+          :schema $ quote $ Fn Bool (-> Unit)
+        'pass-joined-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn pass-joined-let (flag)
+            let
+                cb $ if flag
+                  fn (n)
+                    hint-fn $ Fn Number (-> Unit) (:features :state)
+                    deref *g
+                    , &unit
+                  fn (n)
+                    hint-fn $ Fn Number (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+              each ([] 1) cb
+          :schema $ quote $ Fn Bool (-> Unit)
+        'return-unused-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn return-unused-let (flag)
+            let
+                cb $ if flag
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+                  fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+              , cb
+          :schema $ quote $ Fn Bool (-> (Fn (-> Unit) (:features :io)))
+        'self-shadowing-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn self-shadowing-let (flag)
+            let
+                f $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              let
+                  f $ if flag f (fn () &unit)
+                (f)
+          :schema $ quote $ Fn Bool (-> Unit)
+        'shadowed-pure-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn shadowed-pure-let ()
+            let
+                f $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              let
+                  f $ fn () &unit
+                (f)
+          :schema $ quote $ Fn (-> Unit)
+        'set-rebinds-io $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-rebinds-io ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              set! cb $ fn ()
+                hint-fn $ Fn (-> Unit) (:features :io)
+                get-args
+                , &unit
+              (cb)
+          :schema $ quote $ Fn (-> Unit)
+        'set-rebinds-unused $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-rebinds-unused ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              set! cb $ fn ()
+                hint-fn $ Fn (-> Unit) (:features :io)
+                get-args
+                , &unit
+              , cb
+          :schema $ quote $ Fn (-> (Fn (-> Unit) (:features :io)))
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.let-set
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    let call_joined = warning_codes(&compile_def_warnings("demo.let-set", "call-joined-let"));
+    assert!(
+      call_joined.contains(&STATE_FEATURE_ERROR.to_owned()) && call_joined.contains(&IO_FEATURE_ERROR.to_owned()),
+      "calling let-joined callback must charge :state and :io, got {call_joined:?}"
+    );
+    let pass_joined = warning_codes(&compile_def_warnings("demo.let-set", "pass-joined-let"));
+    assert!(
+      pass_joined.contains(&STATE_FEATURE_ERROR.to_owned()) && pass_joined.contains(&IO_FEATURE_ERROR.to_owned()),
+      "passing let-joined callback to :pass must charge :state and :io, got {pass_joined:?}"
+    );
+    assert!(
+      compile_def_warnings("demo.let-set", "return-unused-let").is_empty(),
+      "unused/returned effectful callback must not charge enclosing fn"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.let-set", "self-shadowing-let")),
+      vec![IO_FEATURE_ERROR],
+      "self-shadowing let init must read outer f before shadowing"
+    );
+    assert!(
+      compile_def_warnings("demo.let-set", "shadowed-pure-let").is_empty(),
+      "pure inner let binding must shadow outer effectful f"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.let-set", "set-rebinds-io")),
+      vec![IO_FEATURE_ERROR],
+      "calling callback after set! rebinding must charge :io"
+    );
+    assert!(
+      compile_def_warnings("demo.let-set", "set-rebinds-unused").is_empty(),
+      "set! without calling or passing callback must not charge enclosing fn"
+    );
+  }
+
+  #[test]
+  fn set_in_match_arm_inner_let_and_non_tail_do_propagates_without_leaking_shadows() {
+    let snapshot = r#"
+{}
+  :about "|nested set! propagation test"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.nested-set/main!) (:reload-fn 'demo.nested-set/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.nested-set
+    %{} 'FileEntry
+      :defs $ {}
+        'set-in-match-arm $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-in-match-arm (opt)
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              match opt
+                (:some _)
+                  calcit.js/set! cb $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+                (:none) &unit
+              (cb)
+          :schema $ quote $ Fn (Option Number) (-> Unit)
+        'set-in-inner-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-in-inner-let ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              let ((x 1))
+                calcit.js/set! cb $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              (cb)
+          :schema $ quote $ Fn (-> Unit)
+        'set-in-non-tail-do $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-in-non-tail-do ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              each ([] 1) $ do
+                calcit.js/set! cb $ fn (n)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+                , cb
+          :schema $ quote $ Fn (-> Unit)
+        'set-in-non-tail-core-let $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn set-in-non-tail-core-let ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              each ([] 1) $ let ((x 1))
+                calcit.js/set! cb $ fn (n)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+                , cb
+          :schema $ quote $ Fn (-> Unit)
+        'shadowed-set-in-match-stays-pure $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn shadowed-set-in-match-stays-pure (opt)
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              match opt
+                (:some cb)
+                  calcit.js/set! cb $ fn ()
+                    hint-fn $ Fn (-> Unit) (:features :io)
+                    get-args
+                    , &unit
+                (:none) &unit
+              (cb)
+          :schema $ quote $ Fn (Option Dynamic) (-> Unit)
+        'shadowed-set-in-inner-let-stays-pure $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn shadowed-set-in-inner-let-stays-pure ()
+            let
+                cb $ assert-type (fn () &unit) Dynamic
+              let
+                  cb $ assert-type (fn () &unit) Dynamic
+                calcit.js/set! cb $ fn ()
+                  hint-fn $ Fn (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+                , &unit
+              (cb)
+          :schema $ quote $ Fn (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.nested-set
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.nested-set", "set-in-match-arm")),
+      vec![IO_FEATURE_ERROR],
+      "calcit.js/set! on outer local inside match arm must charge subsequent call"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.nested-set", "set-in-inner-let")),
+      vec![IO_FEATURE_ERROR],
+      "calcit.js/set! on outer local inside inner let must charge subsequent call"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.nested-set", "set-in-non-tail-do")),
+      vec![IO_FEATURE_ERROR],
+      "calcit.js/set! in non-tail do statement must charge :pass callback"
+    );
+    assert_eq!(
+      warning_codes(&compile_def_warnings("demo.nested-set", "set-in-non-tail-core-let")),
+      vec![IO_FEATURE_ERROR],
+      "calcit.js/set! in non-tail let body statement must charge :pass callback"
+    );
+    assert!(
+      compile_def_warnings("demo.nested-set", "shadowed-set-in-match-stays-pure").is_empty(),
+      "calcit.js/set! on pattern-shadowed cb inside match arm must not leak to outer cb"
+    );
+    assert!(
+      compile_def_warnings("demo.nested-set", "shadowed-set-in-inner-let-stays-pure").is_empty(),
+      "calcit.js/set! on let-shadowed cb inside inner let must not leak to outer cb"
+    );
+  }
+
+  #[test]
+  fn variadic_arg_types_union_and_dynamic_pattern_shadowing_hold() {
+    let snapshot = r#"
+{}
+  :about "|extra edge cases"
+  :package |demo
+  :entries $ {} $ :default
+    {} (:init-fn 'demo.extra/main!) (:reload-fn 'demo.extra/main!) (:mode :native) (:modules $ [])
+  :files $ {} $ 'demo.extra
+    %{} 'FileEntry
+      :defs $ {}
+        'dynamic-match-shadows-outer-scope $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn dynamic-match-shadows-outer-scope (opt)
+            let
+                cb $ fn (n)
+                  hint-fn $ Fn Number (-> Unit) (:features :io)
+                  get-args
+                  , &unit
+              each ([] 1) $ match opt
+                (:some cb) cb
+                (:none) $ fn (n) &unit
+          :schema $ quote $ Fn (Option Dynamic) (-> Unit)
+        'main! $ %{} 'CodeEntry (:doc |) (:examples $ [])
+          :code $ quote $ defn main! () &unit
+          :schema $ quote $ Fn (-> Unit)
+      :ns $ %{} 'NsEntry (:doc |)
+        :code $ quote $ ns demo.extra
+"#;
+    let _guard = load_test_snapshot(snapshot);
+    assert!(
+      compile_def_warnings("demo.extra", "dynamic-match-shadows-outer-scope").is_empty(),
+      "Dynamic pattern binding `cb` must shadow outer `cb` in both let_effects and scope_types"
+    );
+
+    let pass_fn = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::from([cirru_edn::EdnTag::from("pass")])),
+    })));
+    let io_fn_ty = Arc::new(CalcitTypeAnnotation::Fn(Arc::new(CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::from([cirru_edn::EdnTag::from("io")])),
+    })));
+    let variadic_sig = CalcitFnTypeAnnotation {
+      open_reason: Default::default(),
+      cases: Default::default(),
+      guard: None,
+      runtime_arity: None,
+      generics: Arc::new(vec![]),
+      where_bounds: Arc::new(vec![]),
+      arg_types: vec![
+        Arc::new(CalcitTypeAnnotation::Number),
+        Arc::new(CalcitTypeAnnotation::Variadic(pass_fn)),
+      ],
+      return_type: Arc::new(CalcitTypeAnnotation::Unit),
+      fn_kind: SchemaKind::Fn,
+      rest_type: None,
+      features: Arc::new(HashSet::new()),
+    };
+    let pure_arg = Calcit::Number(0.0);
+    let mut checker = Checker {
+      ns: "demo.extra",
+      def: "main!",
+      local_refs: HashSet::new(),
+      local_open_callback_slots: HashMap::new(),
+      local_callback_effects: HashMap::new(),
+      scope_types: super::super::ScopeTypes::new(),
+      reported: HashSet::new(),
+      dbg_reported: false,
+      global_state_reported: false,
+      only_global_state: false,
+      failure_report: false,
+      advisories: vec![],
+      summary: None,
+      via_dependency: false,
+    };
+    let scope = Scope {
+      owner: String::from("demo.extra/main!"),
+      declared: HashSet::new(),
+      top: true,
+    };
+    let lambda_from_compiled = match crate::program::lookup_compiled_def("demo.extra", "dynamic-match-shadows-outer-scope") {
+      Some(def) => {
+        fn find_hinted_defn(node: &Calcit) -> Option<Calcit> {
+          match node {
+            Calcit::List(xs)
+              if matches!(xs.first(), Some(Calcit::Syntax(CalcitSyntax::Defn, _))) && !lambda_declared_effects(xs).is_empty() =>
+            {
+              Some(node.clone())
+            }
+            Calcit::List(xs) => xs.iter().find_map(find_hinted_defn),
+            _ => None,
+          }
+        }
+        find_hinted_defn(&def.preprocessed_code).expect("hinted lambda")
+      }
+      None => unreachable!(),
+    };
+    let arg_num = Calcit::Number(1.0);
+    checker.charge_pass_signature_callbacks(
+      Some(&variadic_sig),
+      &[],
+      &[&arg_num, &pure_arg, &lambda_from_compiled],
+      &scope,
+      None,
+    );
+    assert_eq!(warning_codes(&checker.advisories), vec![IO_FEATURE_ERROR]);
+
+    // Verify union of `local_schema_effects` (:io) and `local_callback_effects` (:state)
+    // in both `check_local_call` and `collect_callback_effects`.
+    let sym: Arc<str> = Arc::from("cb");
+    let local = CalcitLocal {
+      idx: CalcitLocal::track_sym(&sym),
+      sym: sym.clone(),
+      info: Arc::new(crate::calcit::CalcitSymbolInfo {
+        at_ns: Arc::from("demo.extra"),
+        at_def: Arc::from("main!"),
+      }),
+      location: None,
+      type_info: io_fn_ty,
+    };
+    checker.advisories.clear();
+    checker.reported.clear();
+    checker.local_callback_effects.insert(
+      (local.sym.clone(), local.idx),
+      vec![(Effect::State, String::from("an inline lambda"))],
+    );
+    checker.check_local_call(&local, &scope, None);
+    let call_codes = warning_codes(&checker.advisories);
+    assert!(
+      call_codes.contains(&STATE_FEATURE_ERROR.to_owned()) && call_codes.contains(&IO_FEATURE_ERROR.to_owned()),
+      "check_local_call must union schema and bound callback effects: {call_codes:?}"
+    );
+    let mut collected = Vec::new();
+    checker.collect_callback_effects(
+      &Calcit::Local(local),
+      &checker.local_callback_effects,
+      &checker.scope_types,
+      &mut collected,
+    );
+    let collected_effects: HashSet<Effect> = collected.into_iter().map(|(e, _)| e).collect();
+    assert_eq!(collected_effects, HashSet::from([Effect::State, Effect::Io]));
+  }
 }
